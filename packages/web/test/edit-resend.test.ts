@@ -7,7 +7,7 @@
  * 3. SSR 渲染行为：human 消息渲染编辑铅笔，agent/trigger 消息不渲染铅笔但保留复制。
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry } from '@helmx/protocol'
@@ -58,7 +58,7 @@ const att = (id: string, name: string, size = 100): PendingAttachment => ({
   mimeType: 'image/png',
 })
 
-test('attachmentsOfEditTarget：每次选择编辑目标整体替换附件，目标无附件时清空旧草稿', { timeout: 60_000 }, () => {
+test('attachmentsOfEditTarget：每次选择编辑目标整体替换附件，目标无附件时清空旧草稿', () => {
   // 目标带附件：转换为待发送草稿（保留 id/name/size/mimeType）。
   const withAtt = attachmentsOfEditTarget({
     text: '带图的问题',
@@ -74,13 +74,13 @@ test('attachmentsOfEditTarget：每次选择编辑目标整体替换附件，目
   assert.deepEqual(attachmentsOfEditTarget({ text: 'x', attachments: [] }), [])
 })
 
-test('isHistoricalEdit：仅 entryId 锚点存在时构成原地编辑', { timeout: 60_000 }, () => {
+test('isHistoricalEdit：仅 entryId 锚点存在时构成原地编辑', () => {
   assert.equal(isHistoricalEdit({ text: 'x', entryId: 5 }), true)
   assert.equal(isHistoricalEdit({ text: 'x' }), false)
   assert.equal(isHistoricalEdit({ text: 'x', attachments: [] }), false)
 })
 
-test('draftVersionOf / sameDraftVersion：文本、编辑目标、附件任一变化即视为草稿已修改', { timeout: 60_000 }, () => {
+test('draftVersionOf / sameDraftVersion：文本、编辑目标、附件任一变化即视为草稿已修改', () => {
   const base = draftVersionOf('文本', 5, [att('a1', '图')])
   assert.equal(sameDraftVersion(base, draftVersionOf('文本', 5, [att('a1', '图')])), true)
   // 文本变化
@@ -100,7 +100,7 @@ test('draftVersionOf / sameDraftVersion：文本、编辑目标、附件任一�
   )
 })
 
-test('shouldRestoreEditOnFailure：仅当 Composer 仍处于乐观清空后的期望状态才恢复', { timeout: 60_000 }, () => {
+test('shouldRestoreEditOnFailure：仅当 Composer 仍处于乐观清空后的期望状态才恢复', () => {
   // 期望状态 = 乐观清空后的（'', null, 原附件未变）
   const expected = draftVersionOf('', null, [att('a1', '图')])
   // 用户未动任何东西：恢复
@@ -114,7 +114,7 @@ test('shouldRestoreEditOnFailure：仅当 Composer 仍处于乐观清空后的�
   assert.equal(shouldRestoreEditOnFailure(draftVersionOf('', null, [att('a1', '图'), att('a2', 'y')]), expected), false)
 })
 
-test('SSR 行为：human 消息渲染编辑铅笔，agent/trigger 消息不渲染铅笔但保留复制', { timeout: 60_000 }, () => {
+test('SSR 行为：human 消息渲染编辑铅笔，agent/trigger 消息不渲染铅笔但保留复制', () => {
   const entries: ConversationEntry[] = [
     { id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } },
     { id: '2', kind: 'helmx.input', data: { text: 'Worker 已完成', origin: 'agent' } },

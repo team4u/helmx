@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test, onTestFinished } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -82,7 +82,7 @@ function installArtifactFetch(artifacts: TestArtifact[]): void {
     }
     return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
-  test.after?.(() => { globalThis.fetch = originalFetch })
+  onTestFinished(() => { globalThis.fetch = originalFetch })
 }
 
 const artifactMeta = (a: TestArtifact, conversationId: number): ArtifactMetadata => ({
@@ -168,7 +168,7 @@ function previewPanel(): HTMLElement | null {
 // 测试用例
 // ---------------------------------------------------------------------------
 
-test('Markdown 富文本预览复用会话大纲：显示章节数量并精确滚动到标题', { timeout: 60_000 }, async () => {
+test('Markdown 富文本预览复用会话大纲：显示章节数量并精确滚动到标题', async () => {
   installObjectUrlShim()
   const markdown = makeArtifact(
     'art-outline',
@@ -256,7 +256,7 @@ test('Markdown 富文本预览复用会话大纲：显示章节数量并精确�
   resetBody()
 })
 
-test('切产物竞态：旧 blob/text/name 不混入新产物 + ObjectURL 回收', { timeout: 60_000 }, async () => {
+test('切产物竞态：旧 blob/text/name 不混入新产物 + ObjectURL 回收', async () => {
   const shim = installObjectUrlShim()
   const csv = makeArtifact('art-a', new TextEncoder().encode('a,b\n1,2'), 'a.csv', 'text/csv')
   const json = makeArtifact('art-b', new TextEncoder().encode('{"x":1}'), 'b.json', 'application/json')
@@ -283,7 +283,7 @@ test('切产物竞态：旧 blob/text/name 不混入新产物 + ObjectURL 回收
   assert.equal(shim.active().length, 0, '卸载后 ObjectURL 全部回收')
 })
 
-test('文本超 1MiB：默认渲染显式超限说明（不截断伪装）', { timeout: 60_000 }, async () => {
+test('文本超 1MiB：默认渲染显式超限说明（不截断伪装）', async () => {
   installObjectUrlShim()
   const bigBytes = new Uint8Array(1024 * 1024 + 10)
   const big = makeArtifact('art-big', bigBytes, 'big.json', 'application/json')
@@ -300,7 +300,7 @@ test('文本超 1MiB：默认渲染显式超限说明（不截断伪装）', { t
   act(() => { root.unmount() })
 })
 
-test('ArtifactPreviewModal switches UI copy between en and zh-CN', { timeout: 60_000 }, async () => {
+test('ArtifactPreviewModal switches UI copy between en and zh-CN', async () => {
   installObjectUrlShim()
   const markdown = makeArtifact('art-i18n', new TextEncoder().encode('# Hello\n\nBody'), 'notes.md', 'text/markdown')
   installArtifactFetch([markdown])
@@ -335,7 +335,7 @@ test('ArtifactPreviewModal switches UI copy between en and zh-CN', { timeout: 60
   resetBody()
 })
 
-test('Markdown 产物预览期间元数据对象引用刷新时不卸载 MarkdownView 且保留滚动位置；深链命名后到仍正常解码', { timeout: 60_000 }, async () => {
+test('Markdown 产物预览期间元数据对象引用刷新时不卸载 MarkdownView 且保留滚动位置；深链命名后到仍正常解码', async () => {
   installObjectUrlShim()
   const markdown = makeArtifact(
     'art-stable-scroll',
@@ -401,7 +401,7 @@ test('Markdown 产物预览期间元数据对象引用刷新时不卸载 Markdow
   resetBody()
 })
 
-test('产物 Markdown 预览复用会话回合同一套样式与字体计算契约', { timeout: 60_000 }, async () => {
+test('产物 Markdown 预览复用会话回合同一套样式与字体计算契约', async () => {
   installObjectUrlShim()
   const markdown = makeArtifact(
     'art-style-parity',
@@ -453,7 +453,7 @@ test('产物 Markdown 预览复用会话回合同一套样式与字体计算契�
   }
 })
 
-test('FilePreviewBody：textState="binary"（含文本类文件解码失败回退）显示明确不支持在线预览提示而非卡在读取中', { timeout: 60_000 }, async () => {
+test('FilePreviewBody：textState="binary"（含文本类文件解码失败回退）显示明确不支持在线预览提示而非卡在读取中', async () => {
   const { FilePreviewBody } = await import('../src/conversation/FilePreviewBody.js')
   const { HostStoreProviders } = await import('./helpers/host-store.js')
   const store = buildStore({ artifacts: [] })
@@ -534,7 +534,7 @@ test('FilePreviewBody：textState="binary"（含文本类文件解码失败回�
   }
 })
 
-test('PreviewModalShell 分流文档工具条与纯媒体顶栏、锁定标题单行省略链并支持失败重试', { timeout: 60_000 }, async () => {
+test('PreviewModalShell 分流文档工具条与纯媒体顶栏、锁定标题单行省略链并支持失败重试', async () => {
   installObjectUrlShim()
   const md = makeArtifact(
     'art-layout-md',

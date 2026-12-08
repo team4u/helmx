@@ -15,12 +15,10 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { SkillKitExportResult, SkillKitsStatusResponse } from '@helmx/protocol'
 import { openHubHandlerEnv, useTempDir } from './helpers/hub-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 function writeTextSync(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true })
@@ -111,14 +109,14 @@ function createSamplePluginFixture(srcDir: string): void {
   )
 }
 
-test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> install/sync -> GET /api/skills/kits', TIMEOUT, async (t) => {
+test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> install/sync -> GET /api/skills/kits', async (t) => {
   const workDir = useTempDir(t, 'helmx-skill-kit-e2e-')
 
   // ---- 1. Producer Hub: export companion skill kit with bundle-mode plugin ----
   const producer = await openHubHandlerEnv({ prefix: 'helmx-kit-producer-' })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await producer.close()
-  }, TIMEOUT)
+  })
 
   // Place locally developed plugin with node_modules under producer's installed-plugins/, rescan and enable.
   createSamplePluginFixture(join(producer.dataDir, 'installed-plugins', 'calc-kit-plug'))
@@ -193,9 +191,9 @@ test('E2E cross-track: createHelmx export-kit (bundle) -> load_skill folding -> 
 
   // ---- 2. Consumer Hub: discover kit, test <skill_files> folding, install bundle, record baseline ----
   const consumer = await openHubHandlerEnv({ prefix: 'helmx-kit-consumer-' })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await consumer.close()
-  }, TIMEOUT)
+  })
 
   const consumerSkillDir = join(consumer.dataDir, 'skills', 'reviewer-kit')
   for (const [relPath, content] of Object.entries(exportedFiles)) {

@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, SkillSummary } from '@helmx/protocol/browser'
@@ -97,15 +97,15 @@ async function chooseSkillFile(host: HTMLElement, optionText: string): Promise<v
   })
 }
 
-describe('SkillPreviewModal & right-split navigation helpers', { timeout: 60_000 }, () => {
+describe('SkillPreviewModal & right-split navigation helpers', () => {
   afterEach(() => {
     for (const root of mountedRoots.splice(0)) {
       root.unmount()
     }
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('renders Hub skill content and switches reference files', { timeout: 60_000 }, async () => {
+  it('renders Hub skill content and switches reference files', async () => {
     const readCalls: Array<{ id: string; path?: string }> = []
     const readTransport: Pick<ScopedSkillTransport, 'readFile'> = {
       readFile: async (id, path) => {
@@ -142,7 +142,7 @@ describe('SkillPreviewModal & right-split navigation helpers', { timeout: 60_000
     assert.deepEqual(readCalls[1], { id: 'helmx-cli', path: 'references/guide.md' })
   })
 
-  it('loads merged catalog for conversation (nodeId, cwd) and reads node-sourced skill file', { timeout: 60_000 }, async () => {
+  it('loads merged catalog for conversation (nodeId, cwd) and reads node-sourced skill file', async () => {
     const conv = makeConversation({ id: 12, nodeId: 'gpu-node', cwd: '/srv/project' })
     const catalogCalls: Array<{ nodeId: string; cwd?: string }> = []
     const readCalls: Array<{ id: string; path?: string; opts?: { nodeId?: string; cwd?: string } }> = []
@@ -191,7 +191,7 @@ describe('SkillPreviewModal & right-split navigation helpers', { timeout: 60_000
     assert.ok(!host.textContent?.includes('Open in Skills Center'), 'workspace-cwd node skill omits Skills Center jump')
   })
 
-  it('renders honest error Callout when skill or conversation is missing (no silent fallback)', { timeout: 60_000 }, async () => {
+  it('renders honest error Callout when skill or conversation is missing (no silent fallback)', async () => {
     const missingSkill = await mountModal(
       {
         skillId: 'missing-skill',
@@ -221,7 +221,7 @@ describe('SkillPreviewModal & right-split navigation helpers', { timeout: 60_000
     assert.ok(convErrAlert.textContent?.includes('#999'))
   })
 
-  it('closes foreground modal before opening SkillCenter, while docked viewer stays open', { timeout: 60_000 }, async () => {
+  it('closes foreground modal before opening SkillCenter, while docked viewer stays open', async () => {
     const events: string[] = []
     const skill = makeSkill({ id: 'git-commit', name: 'Git Commit', source: 'agents' })
     const readTransport: Pick<ScopedSkillTransport, 'readFile'> = {
@@ -318,7 +318,7 @@ describe('SkillPreviewModal & right-split navigation helpers', { timeout: 60_000
     assert.deepEqual(events, ['open:skills:git-commit'], 'docked mode navigates without closing preview')
   })
 
-  it('shouldOpenCenterInRightSplit handles wide/narrow & empty/occupied right stage boundaries', { timeout: 60_000 }, () => {
+  it('shouldOpenCenterInRightSplit handles wide/narrow & empty/occupied right stage boundaries', () => {
     const origMatchMedia = window.matchMedia
     let viewportWidth = RIGHT_STAGE_INLINE_MIN_WIDTH
     Object.defineProperty(window, 'matchMedia', {

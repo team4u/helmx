@@ -18,7 +18,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError } from '@helmx/protocol'
-import { after, afterEach, before, describe, it } from 'node:test'
+import { afterAll, afterEach, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { AskService } from '../src/runtime/asks.js'
@@ -187,20 +187,20 @@ async function openSpawnHarness(options: { profiles?: Record<string, { model?: s
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await makeTempDir('helmx-spawn-ask-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // spawn: schema validation
 // ---------------------------------------------------------------------------
 
-describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () => {
-  it('enum / nested / additionalProperties violations all reject (not limited to top-level check)', { timeout: 60_000 }, async () => {
+describe('spawn schema: full JSON Schema validation', () => {
+  it('enum / nested / additionalProperties violations all reject (not limited to top-level check)', async () => {
     const th = await openSpawnHarness()
     try {
       // Round 1: enum violation + extra property -> tool rejects -> round 2 would return valid value.
@@ -228,7 +228,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('null top-level allowed: distinguishes valid null from undefined', { timeout: 60_000 }, async () => {
+  it('null top-level allowed: distinguishes valid null from undefined', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([
@@ -250,7 +250,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('multiline object text extraction (without tool call) passes full schema validation', { timeout: 60_000 }, async () => {
+  it('multiline object text extraction (without tool call) passes full schema validation', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([
@@ -272,7 +272,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('$async schema explicitly rejected with the declaration-boundary 400 contract (code, message, no details)', { timeout: 60_000 }, async () => {
+  it('$async schema explicitly rejected with the declaration-boundary 400 contract (code, message, no details)', async () => {
     const th = await openSpawnHarness()
     try {
       await assert.rejects(
@@ -294,7 +294,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('StructuredOutput tool: invalid args rejected, retried in same turn, succeeds via tool return', { timeout: 60_000 }, async () => {
+  it('StructuredOutput tool: invalid args rejected, retried in same turn, succeeds via tool return', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([
@@ -324,7 +324,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('StructuredOutput tool: defensively parses stringified JSON into object and validates cleanly', { timeout: 60_000 }, async () => {
+  it('StructuredOutput tool: defensively parses stringified JSON into object and validates cleanly', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([
@@ -367,7 +367,7 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
     }
   })
 
-  it('failing both attempts throws schema_validation_failed explicitly (with conversation diagnostics)', { timeout: 60_000 }, async () => {
+  it('failing both attempts throws schema_validation_failed explicitly (with conversation diagnostics)', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([
@@ -394,8 +394,8 @@ describe('spawn schema: full JSON Schema validation', { timeout: 60_000 }, () =>
 // spawn: abort / signal
 // ---------------------------------------------------------------------------
 
-describe('spawn abort: signal wired to SDK', { timeout: 60_000 }, () => {
-  it('aborted before creation: rejects immediately without creating child conversation', { timeout: 60_000 }, async () => {
+describe('spawn abort: signal wired to SDK', () => {
+  it('aborted before creation: rejects immediately without creating child conversation', async () => {
     const th = await openSpawnHarness()
     try {
       const controller = new AbortController()
@@ -416,7 +416,7 @@ describe('spawn abort: signal wired to SDK', { timeout: 60_000 }, () => {
     }
   })
 
-  it('aborted mid-run: conversation.abort takes effect with zero live tasks remaining', { timeout: 60_000 }, async () => {
+  it('aborted mid-run: conversation.abort takes effect with zero live tasks remaining', async () => {
     const th = await openSpawnHarness()
     try {
       // Suspend response provider: until resolved, turn remains inside model request so abort cancels in-flight execution.
@@ -456,7 +456,7 @@ describe('spawn abort: signal wired to SDK', { timeout: 60_000 }, () => {
     }
   })
 
-  it('direct child conversation.abort (without request.signal) settles with HelmxError aborted (499) instead of subagent_failed', { timeout: 60_000 }, async () => {
+  it('direct child conversation.abort (without request.signal) settles with HelmxError aborted (499) instead of subagent_failed', async () => {
     const th = await openSpawnHarness()
     try {
       let childId: number | undefined
@@ -506,8 +506,8 @@ describe('spawn abort: signal wired to SDK', { timeout: 60_000 }, () => {
 // spawn: strict resume
 // ---------------------------------------------------------------------------
 
-describe('spawn resume: never creates new conversation on false resume', { timeout: 60_000 }, () => {
-  it('missing ref rejects without creating child conversation', { timeout: 60_000 }, async () => {
+describe('spawn resume: never creates new conversation on false resume', () => {
+  it('missing ref rejects without creating child conversation', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('answer')])
@@ -536,7 +536,7 @@ describe('spawn resume: never creates new conversation on false resume', { timeo
     }
   })
 
-  it('agentId mapping resume: reuses original conversation; onResolved reports original id', { timeout: 60_000 }, async () => {
+  it('agentId mapping resume: reuses original conversation; onResolved reports original id', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('round 1'), fauxAssistantMessage('resume result')])
@@ -567,7 +567,7 @@ describe('spawn resume: never creates new conversation on false resume', { timeo
     }
   })
 
-  it('wrong parent ownership rejects resume (guards against cross-parent hijacking)', { timeout: 60_000 }, async () => {
+  it('wrong parent ownership rejects resume (guards against cross-parent hijacking)', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('round 1'), fauxAssistantMessage('unreachable')])
@@ -590,7 +590,7 @@ describe('spawn resume: never creates new conversation on false resume', { timeo
     }
   })
 
-  it('resume with schema: dynamically attaches StructuredOutput tool and accepts result', { timeout: 60_000 }, async () => {
+  it('resume with schema: dynamically attaches StructuredOutput tool and accepts result', async () => {
     const th = await openSpawnHarness()
     try {
       // Round 1 has no schema (plain text); resuming with schema dynamically attaches the tool and receives the structured output.
@@ -629,8 +629,8 @@ describe('spawn resume: never creates new conversation on false resume', { timeo
 // spawn: profile / effort / runtime / isolation / gate
 // ---------------------------------------------------------------------------
 
-describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
-  it('invalid profile returns explicit not_found', { timeout: 60_000 }, async () => {
+describe('spawn profile and runtime declaration', () => {
+  it('invalid profile returns explicit not_found', async () => {
     const th = await openSpawnHarness()
     try {
       await assert.rejects(
@@ -647,7 +647,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('external runtime syntax (colon agentType): explicit unsupported_runtime when no plugin handles it', { timeout: 60_000 }, async () => {
+  it('external runtime syntax (colon agentType): explicit unsupported_runtime when no plugin handles it', async () => {
     const th = await openSpawnHarness({
       profiles: {
         assistant: {},
@@ -668,7 +668,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('invalid effort enum rejects; valid value passes', { timeout: 60_000 }, async () => {
+  it('invalid effort enum rejects; valid value passes', async () => {
     const th = await openSpawnHarness()
     try {
       await assert.rejects(
@@ -692,7 +692,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('isolation returns explicit unsupported_runtime', { timeout: 60_000 }, async () => {
+  it('isolation returns explicit unsupported_runtime', async () => {
     const th = await openSpawnHarness()
     try {
       await assert.rejects(
@@ -709,7 +709,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('any namespace:kind external runtime (non-herdr) also yields unsupported_runtime when unclaimed (zero hardcoded plugin list in kernel)', { timeout: 60_000 }, async () => {
+  it('any namespace:kind external runtime (non-herdr) also yields unsupported_runtime when unclaimed (zero hardcoded plugin list in kernel)', async () => {
     const th = await openSpawnHarness()
     try {
       // Kernel hardcodes no plugin names: all namespaced runtimes like docker:devbox or ssh:remote
@@ -731,7 +731,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plain profileId (without colon) is unaffected by namespace rule (continues normal profile resolution)', { timeout: 60_000 }, async () => {
+  it('plain profileId (without colon) is unaffected by namespace rule (continues normal profile resolution)', async () => {
     const th = await openSpawnHarness()
     try {
       // Unregistered profile without colon yields not_found (not unsupported_runtime).
@@ -749,7 +749,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('tier/<id> and @<profile> in agentType reject early with 400 validation_error and corrective model/bare-id hint', { timeout: 60_000 }, async () => {
+  it('tier/<id> and @<profile> in agentType reject early with 400 validation_error and corrective model/bare-id hint', async () => {
     const th = await openSpawnHarness()
     try {
       await assert.rejects(
@@ -786,7 +786,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
     }
   })
 
-  it('gate executes in child conversation cwd (request.cwd) and preserves diagnostics on failure', { timeout: 60_000 }, async () => {
+  it('gate executes in child conversation cwd (request.cwd) and preserves diagnostics on failure', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('answer 1'), fauxAssistantMessage('answer 2')])
@@ -826,7 +826,7 @@ describe('spawn profile and runtime declaration', { timeout: 60_000 }, () => {
 // Ask: CAS / cancellation / validation
 // ---------------------------------------------------------------------------
 
-describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
+describe('Ask CAS and honest settlement', () => {
   let service: AskService
   let store: HelmxStore
   let database: HelmxDatabase | undefined
@@ -846,7 +846,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     } finally {
       await db.close()
     }
-  }, { timeout: 60_000 })
+  })
 
   async function openAskService(options: { validateConversation?: (id: number) => boolean } = {}): Promise<void> {
     const db = await openHelmxDatabase(join(rootDir, `ask-${Math.random().toString(36).slice(2)}`))
@@ -864,7 +864,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     })
   }
 
-  it('client CAS seq mismatch against persisted watermark: rejects 409 (never overwrites silently)', { timeout: 60_000 }, async () => {
+  it('client CAS seq mismatch against persisted watermark: rejects 409 (never overwrites silently)', async () => {
     await openAskService()
     const askPromise = service.createAsk({
       conversationId: 1,
@@ -882,7 +882,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     assert.equal(ok.status, 'answered')
   })
 
-  it('cancel/superseded: createAsk resolves cleanly (status distinguished, empty answers never backfill false approvals)', { timeout: 60_000 }, async () => {
+  it('cancel/superseded: createAsk resolves cleanly (status distinguished, empty answers never backfill false approvals)', async () => {
     await openAskService()
     const askPromise = service.createAsk({
       conversationId: 1,
@@ -909,7 +909,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     assert.deepEqual(superseded.answers, {})
   })
 
-  it('answer validation: unknown field / non-string / out-of-bounds select / invalid confirm / missing required', { timeout: 60_000 }, async () => {
+  it('answer validation: unknown field / non-string / out-of-bounds select / invalid confirm / missing required', async () => {
     await openAskService()
     const askPromise = service.createAsk({
       conversationId: 1,
@@ -934,7 +934,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     assert.equal(ok.status, 'answered')
   })
 
-  it('createAsk boundaries: duplicate name / invalid type / missing conversation / missing title', { timeout: 60_000 }, async () => {
+  it('createAsk boundaries: duplicate name / invalid type / missing conversation / missing title', async () => {
     await openAskService({ validateConversation: (id) => id === 1 })
     const expectValidation = (promise: Promise<unknown>) =>
       assert.rejects(promise, (err: unknown) => err instanceof HelmxError && err.code === 'validation_error')
@@ -988,7 +988,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     )
   })
 
-  it('pending asks remaining across restart: emits diagnostic notice', { timeout: 60_000 }, async () => {
+  it('pending asks remaining across restart: emits diagnostic notice', async () => {
     await openAskService()
     const askPromise = service.createAsk({
       conversationId: 1,
@@ -1009,7 +1009,7 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
     await service.cancelAsk(service.listAsks('pending')[0]!.id)
   })
 
-  it('LocalizedText fields: bilingual title/description/labels/options persist cleanly through store', { timeout: 60_000 }, async () => {
+  it('LocalizedText fields: bilingual title/description/labels/options persist cleanly through store', async () => {
     await openAskService()
     const localizedPromise = service.createAsk({
       id: 'ask-i18n-1',
@@ -1052,8 +1052,8 @@ describe('Ask CAS and honest settlement', { timeout: 60_000 }, () => {
 // spawn: real-time parentToolCallId propagation during run
 // ---------------------------------------------------------------------------
 
-describe('spawn parentToolCallId: real-time binding between parent tool call ID and child conversation', { timeout: 60_000 }, () => {
-  it('fresh spawn: request.parentToolCallId passes through intact without being dropped by engine', { timeout: 60_000 }, async () => {
+describe('spawn parentToolCallId: real-time binding between parent tool call ID and child conversation', () => {
+  it('fresh spawn: request.parentToolCallId passes through intact without being dropped by engine', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('done')])
@@ -1079,7 +1079,7 @@ describe('spawn parentToolCallId: real-time binding between parent tool call ID 
     }
   })
 
-  it('resume: host bindChildToolCall receives current tool call ID', { timeout: 60_000 }, async () => {
+  it('resume: host bindChildToolCall receives current tool call ID', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('round 1'), fauxAssistantMessage('resume done')])
@@ -1112,7 +1112,7 @@ describe('spawn parentToolCallId: real-time binding between parent tool call ID 
     }
   })
 
-  it('omitted parentToolCallId: resume does not invoke bindChildToolCall', { timeout: 60_000 }, async () => {
+  it('omitted parentToolCallId: resume does not invoke bindChildToolCall', async () => {
     const th = await openSpawnHarness()
     try {
       th.faux.setResponses([fauxAssistantMessage('round 1'), fauxAssistantMessage('continue again')])
@@ -1132,7 +1132,7 @@ describe('spawn parentToolCallId: real-time binding between parent tool call ID 
     }
   })
 
-  it('shared assistant answer extraction handles multi-message model, range fallback, rewind/reset stop, and redaction', { timeout: 60_000 }, async () => {
+  it('shared assistant answer extraction handles multi-message model, range fallback, rewind/reset stop, and redaction', async () => {
     // 1. assistantTextOfModel & assistantTextOfEntry across multiple model messages and non-assistant entries.
     assert.equal(
       assistantTextOfModel([

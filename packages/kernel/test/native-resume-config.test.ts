@@ -26,7 +26,7 @@ import type { AssistantMessage } from '@earendil-works/pi-ai'
 import { HelmxError } from '@helmx/protocol'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
@@ -117,13 +117,13 @@ function toolResultText(entry: { model?: unknown }): string {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await makeTempDir('helmx-native-resume-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(rootDir)
-}, { timeout: 60_000 })
+})
 
 /** Writes a real Profile file (ProfileService reads profiles/<id>/profile.json). */
 function writeProfile(dataDir: string, id: string, fields: Record<string, unknown>): void {
@@ -136,8 +136,8 @@ function writeProfile(dataDir: string, id: string, fields: Record<string, unknow
 // T1: custom cwd on initial spawn + resume without cwd -- onResolved/Gate/SDK cwd align
 // ---------------------------------------------------------------------------
 
-describe('resume config baseline: original conversation cwd', { timeout: 60_000 }, () => {
-  it('T1 custom cwd on initial spawn then resume without cwd: onResolved/Gate/SDK actual cwd all match (no fallback to Hub dir)', { timeout: 60_000 }, async () => {
+describe('resume config baseline: original conversation cwd', () => {
+  it('T1 custom cwd on initial spawn then resume without cwd: onResolved/Gate/SDK actual cwd all match (no fallback to Hub dir)', async () => {
     const dir = join(rootDir, 't1')
     const childDir = join(dir, 'child-work')
     mkdirSync(childDir, { recursive: true })
@@ -192,7 +192,7 @@ describe('resume config baseline: original conversation cwd', { timeout: 60_000 
     }
   })
 
-  it('T3 original conversation Profile inheritance: resume preserves Profile instead of defaulting to assistant, keeping model/cwd', { timeout: 60_000 }, async () => {
+  it('T3 original conversation Profile inheritance: resume preserves Profile instead of defaulting to assistant, keeping model/cwd', async () => {
     const dir = join(rootDir, 't3')
     const researchDir = join(dir, 'research-work')
     mkdirSync(researchDir, { recursive: true })
@@ -243,8 +243,8 @@ describe('resume config baseline: original conversation cwd', { timeout: 60_000 
 // T2: explicit cwd/model/effort on resume applied to SDK + mirror + across restarts
 // ---------------------------------------------------------------------------
 
-describe('resume explicit configuration changes', { timeout: 60_000 }, () => {
-  it('T2 resume explicit cwd/model/effort: applied (verified via faux requests) + mirror updated + identity kept + consistent after restart', { timeout: 60_000 }, async () => {
+describe('resume explicit configuration changes', () => {
+  it('T2 resume explicit cwd/model/effort: applied (verified via faux requests) + mirror updated + identity kept + consistent after restart', async () => {
     const dir = join(rootDir, 't2')
     const firstDir = join(dir, 'first')
     const movedDir = join(dir, 'moved')
@@ -339,8 +339,8 @@ describe('resume explicit configuration changes', { timeout: 60_000 }, () => {
 // T4: cross-parent resume rejection with zero config mutation
 // ---------------------------------------------------------------------------
 
-describe('cross-parent guard', { timeout: 60_000 }, () => {
-  it('T4 cross-parent resume rejects with not_found, leaves sub-conversation config untouched, and makes zero SDK requests', { timeout: 60_000 }, async () => {
+describe('cross-parent guard', () => {
+  it('T4 cross-parent resume rejects with not_found, leaves sub-conversation config untouched, and makes zero SDK requests', async () => {
     const dir = join(rootDir, 't4')
     const childDir = join(dir, 'child')
     mkdirSync(childDir, { recursive: true })

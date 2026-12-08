@@ -14,7 +14,7 @@
 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationEntry } from '@helmx/protocol'
@@ -72,24 +72,24 @@ function isHelmx(code: string): (err: unknown) => boolean {
 let root: string
 let savedHelmxModel: string | undefined
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-model-cfg-')
   // Manage all model sources explicitly in this file; isolate external env vars.
   savedHelmxModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   if (savedHelmxModel !== undefined) process.env['HELMX_MODEL'] = savedHelmxModel
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // 1. config.json.model alone takes effect (real faux request)
 // ---------------------------------------------------------------------------
 
-describe('config.json.model global model', { timeout: 60_000 }, () => {
-  it('without options/env, config.model applies to root and new conversations and drives real faux requests', { timeout: 60_000 }, async () => {
+describe('config.json.model global model', () => {
+  it('without options/env, config.model applies to root and new conversations and drives real faux requests', async () => {
     const dir = join(root, 'c1')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-1' }))
@@ -108,7 +108,7 @@ describe('config.json.model global model', { timeout: 60_000 }, () => {
     }
   })
 
-  it('throws config_corrupt explicitly on startup when config.model has invalid type/format', { timeout: 60_000 }, async () => {
+  it('throws config_corrupt explicitly on startup when config.model has invalid type/format', async () => {
     const dirNum = join(root, 'c2')
     mkdirSync(dirNum, { recursive: true })
     writeFileSync(join(dirNum, 'config.json'), JSON.stringify({ model: 123 }))
@@ -125,8 +125,8 @@ describe('config.json.model global model', { timeout: 60_000 }, () => {
 // 2. options.model > HELMX_MODEL > config.json.model
 // ---------------------------------------------------------------------------
 
-describe('global model source priority', { timeout: 60_000 }, () => {
-  it('env overrides config; options overrides env+config and aligns existing conversations after restart', { timeout: 60_000 }, async () => {
+describe('global model source priority', () => {
+  it('env overrides config; options overrides env+config and aligns existing conversations after restart', async () => {
     const dir = join(root, 'p2')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ model: 'faux/faux-2' }))
@@ -165,8 +165,8 @@ describe('global model source priority', { timeout: 60_000 }, () => {
 // 3. Profile and conversation override priority; empty model inherits
 // ---------------------------------------------------------------------------
 
-describe('Profile.model and conversation override', { timeout: 60_000 }, () => {
-  it('Profile overrides global; override overrides Profile; clearing falls back along chain; empty model inherits global', { timeout: 60_000 }, async () => {
+describe('Profile.model and conversation override', () => {
+  it('Profile overrides global; override overrides Profile; clearing falls back along chain; empty model inherits global', async () => {
     const dir = join(root, 'p3')
     writeProfile(dir, 'worker', { name: 'W', model: 'faux/faux-2' })
     writeProfile(dir, 'empty', { name: 'E', model: '' })
@@ -196,8 +196,8 @@ describe('Profile.model and conversation override', { timeout: 60_000 }, () => {
 // 4. assistant Profile precedence and restart persistence
 // ---------------------------------------------------------------------------
 
-describe('assistant Profile model', { timeout: 60_000 }, () => {
-  it('conversation #1 uses assistant Profile.model (above global); persists and submits after restart without global config', { timeout: 60_000 }, async () => {
+describe('assistant Profile model', () => {
+  it('conversation #1 uses assistant Profile.model (above global); persists and submits after restart without global config', async () => {
     const dir = join(root, 'p4')
     writeProfile(dir, 'assistant', { name: 'assist', model: 'faux/faux-2' })
     const k1 = await openRuntime(dir, { model: 'faux/faux-1', ids: ['faux-1', 'faux-2'] })
@@ -231,8 +231,8 @@ describe('assistant Profile model', { timeout: 60_000 }, () => {
 // 5. Creating conversation with explicit profileId: missing rejects; bound after creating real Profile
 // ---------------------------------------------------------------------------
 
-describe('createConversation explicit profileId validation', { timeout: 60_000 }, () => {
-  it('rejects when explicit default profile is missing; binds original ID after creating real default', { timeout: 60_000 }, async () => {
+describe('createConversation explicit profileId validation', () => {
+  it('rejects when explicit default profile is missing; binds original ID after creating real default', async () => {
     const dir = join(root, 'p5')
     const kernel = await openRuntime(dir)
     try {
@@ -260,8 +260,8 @@ describe('createConversation explicit profileId validation', { timeout: 60_000 }
 // 6. Corrupt / deleted Profile: explicit error without invoking faux provider
 // ---------------------------------------------------------------------------
 
-describe('corrupt and missing Profile explicit errors', { timeout: 60_000 }, () => {
-  it('corrupt JSON -> profile_read_failed; deleted -> profile_not_found / validation_error; zero faux calls', { timeout: 60_000 }, async () => {
+describe('corrupt and missing Profile explicit errors', () => {
+  it('corrupt JSON -> profile_read_failed; deleted -> profile_not_found / validation_error; zero faux calls', async () => {
     const dir = join(root, 'p6')
     writeProfile(dir, 'worker', { name: 'W', model: 'faux/faux-1' })
     const kernel = await openRuntime(dir)

@@ -6,7 +6,7 @@
  * 3) close_group force 出口（ignored 构建产物默认可收尾、真实脏成员默认拒绝、force: true 强制清理）；
  * 4) 真实子进程 SIGKILL 中断 worktree 成员生成 -> 重启无缝续跑、保留 worktree 并正常关组回收。
  */
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -40,25 +40,25 @@ import {
   type BoardViewDoc,
 } from '../src/swarm.js'
 
-describe('builtin:swarm worktree isolation, handoff & close_group recovery', { concurrency: 3, timeout: 60_000 }, () => {
+describe('builtin:swarm worktree isolation, handoff & close_group recovery', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
-  after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+  afterAll(() => gitTemplate.cleanup())
 
-  describe('shared worktree runtime', { concurrency: false, timeout: 60_000 }, () => {
+  describe('shared worktree runtime', () => {
     let sharedRoot = ''
     let sharedEnv: SwarmTestEnv | undefined
 
-    before(async () => {
+    beforeAll(async () => {
       sharedRoot = mkdtempSync(join(tmpdir(), 'helmx-swarm-wt-shared-'))
       sharedEnv = await openSwarmEnv(sharedRoot, gitTemplate)
-    }, { timeout: 60_000 })
+    })
 
-    after(async () => {
+    afterAll(async () => {
       await sharedEnv?.close().catch(() => {})
       if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
 
-  test('swarm-int2: Author(worktree) + Verifier(readonly) handoff, hold blocks workflow disable & cleanup_worktree, two-mode close_group retain & merge, and closed/detached board_status', { timeout: 60_000 }, async (t) => {
+  test('swarm-int2: Author(worktree) + Verifier(readonly) handoff, hold blocks workflow disable & cleanup_worktree, two-mode close_group retain & merge, and closed/detached board_status', async (t) => {
     const env = sharedEnv!
     const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-int2-repo-'), 'repo'))
     try {
@@ -411,7 +411,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
     }
   })
 
-  test('swarm-int13: builtin:workflow 停用 + builtin:worktree 启用 —— swarm 隔离派工、交接快照与释放清理完全正常（零静态依赖）', { timeout: 60_000 }, async (t) => {
+  test('swarm-int13: builtin:workflow 停用 + builtin:worktree 启用 —— swarm 隔离派工、交接快照与释放清理完全正常（零静态依赖）', async (t) => {
     const env = sharedEnv!
     const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-no-workflow-repo-'), 'repo'))
     try {
@@ -499,7 +499,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
     }
   })
 
-  test('swarm-int14: close_group force 出口 —— ignored 产物成员默认即可收尾；真实脏成员默认拒绝、force: true 放弃内容直接收尾', { timeout: 60_000 }, async (t) => {
+  test('swarm-int14: close_group force 出口 —— ignored 产物成员默认即可收尾；真实脏成员默认拒绝、force: true 放弃内容直接收尾', async (t) => {
     const env = sharedEnv!
     const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-int14-repo-'), 'repo'))
     try {
@@ -647,7 +647,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
     }
   })
 
-  test('swarm-int20: archive_worker & close_group never leak ManagedWorktreeHold when cleanup_worktree fails (e.g. worktree_locked)', { timeout: 60_000 }, async (t) => {
+  test('swarm-int20: archive_worker & close_group never leak ManagedWorktreeHold when cleanup_worktree fails (e.g. worktree_locked)', async (t) => {
     const env = sharedEnv!
     const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-hold-atomicity-repo-'), 'repo'))
     try {
@@ -714,7 +714,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
   })
   })
 
-  test('swarm-int19a: simulated non-Linux hubPlatform=darwin close_group settles holds and reports uncleanedWorktrees without false unmerged entries, while allowUnverifiedUsage cleans immediately', { timeout: 60_000 }, async (t) => {
+  test('swarm-int19a: simulated non-Linux hubPlatform=darwin close_group settles holds and reports uncleanedWorktrees without false unmerged entries, while allowUnverifiedUsage cleans immediately', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-nonlinux-a-'), gitTemplate, {
       hubPlatform: () => 'darwin',
     })
@@ -810,7 +810,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
     }
   })
 
-  test('swarm-int19b: simulated non-Linux hubPlatform=darwin mixed close_group & archive_worker retain unmerged and report uncleanedWorktrees cleanly', { timeout: 60_000 }, async (t) => {
+  test('swarm-int19b: simulated non-Linux hubPlatform=darwin mixed close_group & archive_worker retain unmerged and report uncleanedWorktrees cleanly', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-nonlinux-b-'), gitTemplate, {
       hubPlatform: () => 'darwin',
     })

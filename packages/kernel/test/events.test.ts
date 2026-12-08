@@ -8,7 +8,7 @@
  * persistSeq captured via callback). Wire framing, keepalive and byte budgets are covered by `@helmx/hub-http` tests.
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
 import { EventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
@@ -58,8 +58,8 @@ function makeFixture(opts?: {
 // openStream(): transport-neutral stream protocol
 // ---------------------------------------------------------------------------
 
-describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
-  it('handshake is `snapshot` carrying HelmxSnapshot; goLive releases buffered frames then live {seq, event} deltas', { timeout: 60_000 }, () => {
+describe('EventHub.openStream stream port', () => {
+  it('handshake is `snapshot` carrying HelmxSnapshot; goLive releases buffered frames then live {seq, event} deltas', () => {
     const { hub, snapshotValue } = makeFixture()
     snapshotValue.conversations = [summary(1, 'person assist')]
     const sink = new RecordingEventSink()
@@ -91,7 +91,7 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
     assert.equal(sink.closed, true, 'kernel-initiated close closes the transport sink')
   })
 
-  it('close() is idempotent from either side: transport abort (sink closed, then handle.close) and repeated handle.close', { timeout: 60_000 }, () => {
+  it('close() is idempotent from either side: transport abort (sink closed, then handle.close) and repeated handle.close', () => {
     const { hub } = makeFixture()
     const sink = new RecordingEventSink()
     const handle = hub.openStream(sink)
@@ -119,7 +119,7 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
     assert.equal(hub.subscriberCount, 0)
   })
 
-  it('goLive() is idempotent while live: a second call attaches no second transient sender, so every transient frame is delivered once', { timeout: 60_000 }, () => {
+  it('goLive() is idempotent while live: a second call attaches no second transient sender, so every transient frame is delivered once', () => {
     const { hub } = makeFixture()
     const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
     const sink = new RecordingEventSink()
@@ -135,7 +135,7 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
     assert.equal(senders.size, 0, 'close detaches the single sender')
   })
 
-  it('a rejected transient frame closes the handle exactly once: no further delivery attempts, goLive never re-attaches', { timeout: 60_000 }, () => {
+  it('a rejected transient frame closes the handle exactly once: no further delivery attempts, goLive never re-attaches', () => {
     const { hub } = makeFixture()
     const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
     const sink = new RecordingEventSink()
@@ -159,7 +159,7 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
     assert.equal(sink.closeCount, 1, 'explicit close after a backpressure close is a no-op')
   })
 
-  it('goLive() after close() returns false and re-attaches nothing', { timeout: 60_000 }, () => {
+  it('goLive() after close() returns false and re-attaches nothing', () => {
     const { hub } = makeFixture()
     const senders = (hub as unknown as { transientStreamSenders: Set<unknown> }).transientStreamSenders
     const sink = new RecordingEventSink()
@@ -176,7 +176,7 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
     assert.equal(hub.subscriberCount, 0)
   })
 
-  it('sink rejecting a live frame (over budget) evicts the subscription and closes the sink', { timeout: 60_000 }, () => {
+  it('sink rejecting a live frame (over budget) evicts the subscription and closes the sink', () => {
     const { hub } = makeFixture()
     const sink = new RejectingLiveSink()
     const handle = hub.openStream(sink)
@@ -194,8 +194,8 @@ describe('EventHub.openStream stream port', { timeout: 60_000 }, () => {
 // Slow consumer during the buffered phase (frame-count cap)
 // ---------------------------------------------------------------------------
 
-describe('EventHub buffered-phase overflow', { timeout: 60_000 }, () => {
-  it('re-entrant publishing during snapshot() overflowing the frame buffer closes the stream before any frame', { timeout: 60_000 }, () => {
+describe('EventHub buffered-phase overflow', () => {
+  it('re-entrant publishing during snapshot() overflowing the frame buffer closes the stream before any frame', () => {
     // Provider publishes 600 events synchronously during first call (>512 buffer cap).
     let reentrant = false
     const persisted: number[] = []
@@ -224,8 +224,8 @@ describe('EventHub buffered-phase overflow', { timeout: 60_000 }, () => {
 // Atomic window: subscribe before taking the snapshot so no frames are lost
 // ---------------------------------------------------------------------------
 
-describe('EventHub atomic subscribe -> snapshot window', { timeout: 60_000 }, () => {
-  it('events published during the window (higher seq) are buffered and delivered after the snapshot without loss or duplication', { timeout: 60_000 }, () => {
+describe('EventHub atomic subscribe -> snapshot window', () => {
+  it('events published during the window (higher seq) are buffered and delivered after the snapshot without loss or duplication', () => {
     // initialSeq matches snapshot.seq=5; a seq=6 event published before goLive must follow the snapshot exactly once.
     const { hub, snapshotValue } = makeFixture({ initialSeq: 5 })
     snapshotValue.conversations = [summary(1, 'race baseline')]
@@ -247,8 +247,8 @@ describe('EventHub atomic subscribe -> snapshot window', { timeout: 60_000 }, ()
 // Redaction: snapshots and events
 // ---------------------------------------------------------------------------
 
-describe('EventHub redaction', { timeout: 60_000 }, () => {
-  it('recursively redacts handshake snapshot fields: secret plaintext never appears', { timeout: 60_000 }, () => {
+describe('EventHub redaction', () => {
+  it('recursively redacts handshake snapshot fields: secret plaintext never appears', () => {
     const { hub, snapshotValue } = makeFixture()
     hub.redactFn = (t) => t.replaceAll('sk-secret', '[REDACTED]')
     snapshotValue.conversations = [{ ...summary(1, 'secret conversation'), doing: 'uploading sk-secret-token' }]
@@ -261,7 +261,7 @@ describe('EventHub redaction', { timeout: 60_000 }, () => {
     handle.close()
   })
 
-  it('recursively redacts published event payloads before serialization (safe with quotes/newlines)', { timeout: 60_000 }, () => {
+  it('recursively redacts published event payloads before serialization (safe with quotes/newlines)', () => {
     const { hub } = makeFixture()
     hub.redactFn = (t) => t.replaceAll('leak-me', '[REDACTED]')
     const sink = new RecordingEventSink()
@@ -278,7 +278,7 @@ describe('EventHub redaction', { timeout: 60_000 }, () => {
     handle.close()
   })
 
-  it('snapshot containing non-JSON value (Date) throws HelmxError explicitly in currentSnapshot and from openStream without leaking the subscription', { timeout: 60_000 }, () => {
+  it('snapshot containing non-JSON value (Date) throws HelmxError explicitly in currentSnapshot and from openStream without leaking the subscription', () => {
     const { hub, snapshotValue } = makeFixture()
     snapshotValue.conversations = [{ ...summary(1, 'x'), createdAt: new Date(0) as unknown as number }]
     assert.throws(() => hub.currentSnapshot(), /non-JSON objects/)
@@ -293,8 +293,8 @@ describe('EventHub redaction', { timeout: 60_000 }, () => {
 // Monotonic sequence assignment and event shapes
 // ---------------------------------------------------------------------------
 
-describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
-  it('failed validation does not advance seq (no seq gaps); subsequent valid events stay contiguous', { timeout: 60_000 }, () => {
+describe('EventHub.publish event shapes', () => {
+  it('failed validation does not advance seq (no seq gaps); subsequent valid events stay contiguous', () => {
     const { hub, persistedSeqs } = makeFixture()
     hub.publish('notification', { level: 'info', title: 'a' })
     assert.equal(hub.seq, 1)
@@ -307,7 +307,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.deepEqual(persistedSeqs, [1, 2])
   })
 
-  it('cyclic references in payload throw explicitly without silent fallback', { timeout: 60_000 }, () => {
+  it('cyclic references in payload throw explicitly without silent fallback', () => {
     const { hub } = makeFixture()
     const cyclic: Record<string, unknown> = { self: null }
     cyclic['self'] = cyclic
@@ -315,7 +315,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.equal(hub.seq, 0)
   })
 
-  it('plugin.changed accepts both enveloped {type,plugin,ui} and unwrapped {plugin,ui}; rejects bare summary missing ui', { timeout: 60_000 }, () => {
+  it('plugin.changed accepts both enveloped {type,plugin,ui} and unwrapped {plugin,ui}; rejects bare summary missing ui', () => {
     const { hub } = makeFixture()
     const plugin = {
       id: 'builtin:herdr',
@@ -352,7 +352,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     off2()
   })
 
-  it('other core event types accept both enveloped and unwrapped shapes', { timeout: 60_000 }, () => {
+  it('other core event types accept both enveloped and unwrapped shapes', () => {
     const { hub } = makeFixture()
     const conv = summary(3, 'dual shape')
     const frames: HelmxEventFrame[] = []
@@ -373,7 +373,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.equal(del2.conversationId, 10)
   })
 
-  it('conversation.upsert rejects invalid shapes without advancing seq (missing fields / wrong types / wrong optional field types)', { timeout: 60_000 }, () => {
+  it('conversation.upsert rejects invalid shapes without advancing seq (missing fields / wrong types / wrong optional field types)', () => {
     const { hub, persistedSeqs } = makeFixture()
     hub.publish('notification', { level: 'info', title: 'baseline' })
     assert.equal(hub.seq, 1)
@@ -418,7 +418,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.deepEqual(persistedSeqs, [1, 2])
   })
 
-  it('ask.upsert rejects invalid shapes without advancing seq (missing fields / invalid status / invalid field shapes)', { timeout: 60_000 }, () => {
+  it('ask.upsert rejects invalid shapes without advancing seq (missing fields / invalid status / invalid field shapes)', () => {
     const { hub, persistedSeqs } = makeFixture()
     hub.publish('notification', { level: 'info', title: 'baseline' })
     const baseAsk = {
@@ -571,7 +571,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     )
   })
 
-  it('notification rejects invalid payloads without advancing seq (never coerces level/title)', { timeout: 60_000 }, () => {
+  it('notification rejects invalid payloads without advancing seq (never coerces level/title)', () => {
     const { hub, persistedSeqs } = makeFixture()
     hub.publish('notification', { level: 'info', title: 'baseline' })
     assert.equal(hub.seq, 1)
@@ -597,7 +597,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.deepEqual(persistedSeqs, [1, 2, 3])
   })
 
-  it('node.changed accepts enveloped and unwrapped shapes, preserving complete NodeInfo including health and removed', { timeout: 60_000 }, () => {
+  it('node.changed accepts enveloped and unwrapped shapes, preserving complete NodeInfo including health and removed', () => {
     const { hub } = makeFixture()
     const frames: HelmxEventFrame[] = []
     const off = hub.subscribe((f) => frames.push(f))
@@ -648,7 +648,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.ok(!('payload' in e1), 'must not fall into CustomHelmxEvent payload wrapper')
   })
 
-  it('node.changed rejects invalid inputs without advancing seq', { timeout: 60_000 }, () => {
+  it('node.changed rejects invalid inputs without advancing seq', () => {
     const { hub, persistedSeqs } = makeFixture()
     hub.publish('notification', { level: 'info', title: 'baseline' })
     assert.equal(hub.seq, 1)
@@ -748,7 +748,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.equal(hub.seq, 5)
   })
 
-  it('profile.changed accepts enveloped and unwrapped shapes, preserving the full Profile payload and removed flag', { timeout: 60_000 }, () => {
+  it('profile.changed accepts enveloped and unwrapped shapes, preserving the full Profile payload and removed flag', () => {
     const { hub } = makeFixture()
     const frames: HelmxEventFrame[] = []
     const off = hub.subscribe((f) => frames.push(f))
@@ -787,7 +787,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.ok(!('payload' in e1), 'must not fall into CustomHelmxEvent payload wrapper')
   })
 
-  it('profile.changed rejects invalid inputs without advancing seq', { timeout: 60_000 }, () => {
+  it('profile.changed rejects invalid inputs without advancing seq', () => {
     const { hub, persistedSeqs } = makeFixture()
     hub.publish('notification', { level: 'info', title: 'baseline' })
     assert.equal(hub.seq, 1)
@@ -817,7 +817,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.equal(hub.seq, 2)
   })
 
-  it('unknown event types pass through as CustomHelmxEvent {type, payload} without posing as notifications', { timeout: 60_000 }, () => {
+  it('unknown event types pass through as CustomHelmxEvent {type, payload} without posing as notifications', () => {
     const { hub } = makeFixture()
     const frames: HelmxEventFrame[] = []
     const off = hub.subscribe((f) => frames.push(f))
@@ -838,7 +838,7 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
     assert.equal(core.payload, undefined, 'notification does not carry payload field')
   })
 
-  it('subscriber callback exception isolates failing subscriber without affecting peers', { timeout: 60_000 }, () => {
+  it('subscriber callback exception isolates failing subscriber without affecting peers', () => {
     const { hub } = makeFixture()
     const good: HelmxEventFrame[] = []
     const bad = (): void => {
@@ -856,8 +856,8 @@ describe('EventHub.publish event shapes', { timeout: 60_000 }, () => {
 // sseStream: public programmatic consumer (the transport path is `openStream` above)
 // ---------------------------------------------------------------------------
 
-describe('EventHub.sseStream programmatic consumer', { timeout: 60_000 }, () => {
-  it('returns unsubscribe handle; returning false unsubscribes and halts delivery', { timeout: 60_000 }, () => {
+describe('EventHub.sseStream programmatic consumer', () => {
+  it('returns unsubscribe handle; returning false unsubscribes and halts delivery', () => {
     const { hub } = makeFixture()
     const frames: SseFrame[] = []
     const sub = hub.sseStream((frame) => {
@@ -875,8 +875,8 @@ describe('EventHub.sseStream programmatic consumer', { timeout: 60_000 }, () => 
   })
 })
 
-describe('EventHub transient conversation.live.delta protocol', { timeout: 60_000 }, () => {
-  it('emits full conversation.live on baseline then compact LCP conversation.live.delta, resetting after terminal upsert/delete/inactive', { timeout: 60_000 }, () => {
+describe('EventHub transient conversation.live.delta protocol', () => {
+  it('emits full conversation.live on baseline then compact LCP conversation.live.delta, resetting after terminal upsert/delete/inactive', () => {
     const { hub } = makeFixture()
     const inProcessFrames: Array<{ live: { text: string; rev?: number } }> = []
     const hostDispatched: Array<{ type: string; live?: { text: string; rev?: number } }> = []
@@ -963,7 +963,7 @@ describe('EventHub transient conversation.live.delta protocol', { timeout: 60_00
     hub.close()
   })
 
-  it('transient senders attach on goLive and detach on close; the handshake carries the live baseline for later deltas', { timeout: 60_000 }, () => {
+  it('transient senders attach on goLive and detach on close; the handshake carries the live baseline for later deltas', () => {
     const { hub } = makeFixture()
     // Live before subscribing: the snapshot handshake must carry the exact rev baseline ...
     hub.publishTransientLive({ conversationId: 1, text: 'streaming', tools: [], updatedAt: 1 })
@@ -989,8 +989,8 @@ describe('EventHub transient conversation.live.delta protocol', { timeout: 60_00
   })
 })
 
-describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 }, () => {
-  it('dispatchInternalOnly validates & redacts and invokes hostDispatcher without advancing seq, ring, or SSE subscribers', { timeout: 60_000 }, () => {
+describe('EventHub internalPayload & dispatchInternalOnly', () => {
+  it('dispatchInternalOnly validates & redacts and invokes hostDispatcher without advancing seq, ring, or SSE subscribers', () => {
     const { hub, persistedSeqs } = makeFixture({ initialSeq: 10 })
     hub.redactFn = (t) => t.replaceAll('SECRET_VAL', '[REDACTED]')
     const sseFrames: HelmxEventFrame[] = []
@@ -1016,7 +1016,7 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
     hub.close()
   })
 
-  it('publish with internalPayload sends payload to streams/ring and redacted internalPayload to hostDispatcher atomically', { timeout: 60_000 }, () => {
+  it('publish with internalPayload sends payload to streams/ring and redacted internalPayload to hostDispatcher atomically', () => {
     const { hub, persistedSeqs } = makeFixture({ initialSeq: 5 })
     hub.redactFn = (t) => t.replaceAll('RAW_SECRET', '[REDACTED]')
     const sseFrames: HelmxEventFrame[] = []
@@ -1083,8 +1083,8 @@ describe('EventHub internalPayload & dispatchInternalOnly', { timeout: 60_000 },
   })
 })
 
-describe('EventHub subscriber/stream diagnostic isolation (B9)', { timeout: 60_000 }, () => {
-  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream/openStream consumers while preserving fault isolation', { timeout: 60_000 }, () => {
+describe('EventHub subscriber/stream diagnostic isolation (B9)', () => {
+  it('emits diagnostics for throwing subscribers, transient streams/listeners, and sseStream/openStream consumers while preserving fault isolation', () => {
     const diagnostics: KernelDiagnosticEvent[] = []
     const secret = 'sk-events-diag-secret'
     const emitDiagnostic = createDiagnosticEmitter({

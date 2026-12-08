@@ -6,7 +6,7 @@
  * - the slices compose back into the flat facade: slice members keep the facade's exact signatures.
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import type {
   HelmxHostActionApi,
   HelmxHostAgentApi,
@@ -118,7 +118,7 @@ type SignatureParity = [
   Equal<Parameters<HelmxHostConversationApi['resetConversationGuarded']>, Parameters<HelmxHostApi['resetConversationGuarded']>>,
 ]
 
-test('ctx.host capability slices partition HelmxHostApi exactly, own their members and keep facade signatures', { timeout: 60_000 }, () => {
+test('ctx.host capability slices partition HelmxHostApi exactly, own their members and keep facade signatures', () => {
   const partition: Partition = [true, true]
   assert.deepEqual(partition, [true, true], 'slice key union must equal keyof HelmxHostApi with zero overlap')
   const ownership: SliceOwnership = [true, true, true, true, true, true, true, true]

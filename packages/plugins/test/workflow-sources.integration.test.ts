@@ -1,4 +1,3 @@
-// @test-pool: node-shared
 /**
  * Skill × Workflow 伴生脚本直连与统一脚本来源端到端集成测试：
  * - 真实 `KernelRuntime` + `PluginHost` + `builtin:workflow` + `ScopedSkillService` + `EnvFabric` + faux provider；
@@ -16,7 +15,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
-import { describe, it, type TestContext } from 'node:test'
+import { describe, it, type TestContext } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
@@ -36,8 +35,6 @@ import { testRegistryOf } from '@helmx/envfabric/testing'
 
 /** The one fabric the kernel under test created through its factory (fake nodes register on its registry; test-only hook). */
 let createdFabric: EnvFabric | undefined
-
-const timeout = { timeout: 60_000 } as const
 
 function writeSkillFiles(baseDir: string, skillId: string, files: Record<string, string>): void {
   const dir = join(baseDir, skillId)
@@ -317,13 +314,13 @@ async function openTestKernel(t: TestContext, prefix: string, options: { cwdDirN
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(cwd, { recursive: true })
   const live: KernelRuntime[] = []
-  t.after(async () => {
+  t.onTestFinished(async () => {
     try {
       for (const instance of live) await instance.close()
     } finally {
       removeDirSync(root)
     }
-  }, timeout)
+  })
   const open = (provider: ReturnType<typeof makeFauxProvider>['provider']) =>
     KernelRuntime.open({
       execution: (ports) => {
@@ -359,8 +356,8 @@ async function openTestKernel(t: TestContext, prefix: string, options: { cwdDirN
   }
 }
 
-describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', timeout, () => {
-  it('workflows.save 支持三源互斥（script / 本地与远端 scriptPath / skill）、权限边界与离线 409', timeout, async (t) => {
+describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', () => {
+  it('workflows.save 支持三源互斥（script / 本地与远端 scriptPath / skill）、权限边界与离线 409', async (t) => {
     const { kernel, dataDir, cwd, root } = await openTestKernel(t, 'helmx-wf-sources-save-')
 
     // 注册不可用插件供 managedByPlugin 403 测试
@@ -536,7 +533,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
     )
   })
 
-  it('workflows.run 支持 skill 直连：meta.inputSchema 校验、展示名回退、优先级、Profile.skills 403、断点续跑与重启恢复', timeout, async (t) => {
+  it('workflows.run 支持 skill 直连：meta.inputSchema 校验、展示名回退、优先级、Profile.skills 403、断点续跑与重启恢复', async (t) => {
     const { kernel, dataDir, cwd, reopen } = await openTestKernel(t, 'helmx-wf-sources-skill-run-')
 
     // Hub Skill 带 meta.name + meta.inputSchema
@@ -758,7 +755,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
     assert.deepEqual(recovered?.skillSource, { skillId: 'pr-review', path: 'workflows/restartable.js' })
   })
 
-  it('远端节点 scriptPath 经 EnvFabric 读取、离线 409 不回退本机磁盘，且断点续跑依赖快照', timeout, async (t) => {
+  it('远端节点 scriptPath 经 EnvFabric 读取、离线 409 不回退本机磁盘，且断点续跑依赖快照', async (t) => {
     const { kernel, cwd } = await openTestKernel(t, 'helmx-wf-sources-remote-run-')
 
     const hubTrapPath = join(cwd, 'exists-on-hub.js')
@@ -857,7 +854,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
     assert.deepEqual(resumedRemote.result, { from: 'remote-rpc', tag: 'resumed' })
   })
 
-  it('SubagentWorkflow 工具支持 skill 直连与远端 scriptPath，并诚实报告权限与互斥错误', timeout, async (t) => {
+  it('SubagentWorkflow 工具支持 skill 直连与远端 scriptPath，并诚实报告权限与互斥错误', async (t) => {
     const { kernel, faux, dataDir, cwd } = await openTestKernel(t, 'helmx-wf-sources-tool-')
 
     writeSkillFiles(join(dataDir, 'skills'), 'reviewer', {
@@ -993,7 +990,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
     assert.deepEqual(inspectedRemote.run.result, { ok: true, where: 'remote-box' })
   })
 
-  it('DSL 嵌套 workflow() 支持 { script }、{ skill }（含 inputSchema 与权限）和远端 { scriptPath }（含离线 409）', timeout, async (t) => {
+  it('DSL 嵌套 workflow() 支持 { script }、{ skill }（含 inputSchema 与权限）和远端 { scriptPath }（含离线 409）', async (t) => {
     const { kernel, dataDir, cwd } = await openTestKernel(t, 'helmx-wf-sources-nested-')
 
     writeSkillFiles(join(dataDir, 'skills'), 'nest-skill', {
@@ -1087,7 +1084,7 @@ describe('Skill × Workflow 伴生脚本直连与统一脚本来源集成', time
     )
   })
 
-  it('Profile.restrictToCwd: true 严守 scriptPath 边界（save / run / SubagentWorkflow / 嵌套 workflow），同时放行 cwd 内脚本、已保存 name 与可见 skill', timeout, async (t) => {
+  it('Profile.restrictToCwd: true 严守 scriptPath 边界（save / run / SubagentWorkflow / 嵌套 workflow），同时放行 cwd 内脚本、已保存 name 与可见 skill', async (t) => {
     const { kernel, faux, dataDir, root, cwd: ws } = await openTestKernel(t, 'helmx-wf-sources-restrict-', {
       cwdDirName: 'repo',
     })

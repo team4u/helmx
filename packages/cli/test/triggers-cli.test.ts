@@ -9,7 +9,7 @@
  *
  * runner: tsx --test; every test has explicit timeout: 60_000.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ActionManifest } from '@helmx/protocol'
 import {
@@ -137,7 +137,7 @@ async function startTriggersHub(
   return startMockHub(routes, { defaultActions: triggersManifests(), autoRegisterCleanup: t })
 }
 
-test('cron subcommand family: top-level path, required flag validation, type coercion, and --json', { timeout: 60_000 }, async (t) => {
+test('cron subcommand family: top-level path, required flag validation, type coercion, and --json', async (t) => {
   const dir = useTempDir(t, 'helmx-triggers-cli-')
   const hub = await startTriggersHub(t, (actionId, body) => {
     if (actionId === 'cron_list') return { body: { jobs: [{ id: 'nightly', schedule: '0 3 * * *', text: 'aggregate', timezone: 'UTC', enabled: true, catchUp: false, nextRunAt: null }] } }
@@ -204,7 +204,7 @@ test('cron subcommand family: top-level path, required flag validation, type coe
   assert.deepEqual(JSON.parse(del.out), { deleted: true })
 })
 
-test('webhook subcommand family: create/list/delete top-level path and body shape', { timeout: 60_000 }, async (t) => {
+test('webhook subcommand family: create/list/delete top-level path and body shape', async (t) => {
   const dir = useTempDir(t, 'helmx-triggers-cli-')
   const hub = await startTriggersHub(t, (actionId, body) => {
     if (actionId === 'webhook_create') return { body: { webhook: { id: (body as { input: { id: string } }).input.id, hasSecret: true } } }
@@ -231,7 +231,7 @@ test('webhook subcommand family: create/list/delete top-level path and body shap
   assert.deepEqual(JSON.parse(del.out), { deleted: true })
 })
 
-test('cron/webhook actions support --current conversation context and --input full submission', { timeout: 60_000 }, async (t) => {
+test('cron/webhook actions support --current conversation context and --input full submission', async (t) => {
   const dir = useTempDir(t, 'helmx-triggers-cli-')
   const hub = await startTriggersHub(t)
   const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '5' })
@@ -262,7 +262,7 @@ test('cron/webhook actions support --current conversation context and --input fu
   assert.equal(parseCliError(extra).code, 'unexpected_positional')
 })
 
-test('help lists cron/webhook top-level commands and forwards server error envelopes', { timeout: 60_000 }, async (t) => {
+test('help lists cron/webhook top-level commands and forwards server error envelopes', async (t) => {
   const dir = useTempDir(t, 'helmx-triggers-cli-')
   const hub = await startTriggersHub(t, () => ({
     status: 409,
@@ -289,7 +289,7 @@ test('help lists cron/webhook top-level commands and forwards server error envel
   assert.equal(parseCliError(dup).code, 'triggers_job_exists')
 })
 
-test('cron and webhook do not conflict with core commands like conversations', { timeout: 60_000 }, async (t) => {
+test('cron and webhook do not conflict with core commands like conversations', async (t) => {
   const dir = useTempDir(t, 'helmx-triggers-cli-')
   const hub = await startTriggersHub(t)
   // Cannot reuse same mock server for core routes (startTriggersHub only mounts action routes);

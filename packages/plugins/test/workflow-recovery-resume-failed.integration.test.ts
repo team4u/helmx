@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
@@ -38,7 +38,7 @@ import { openWorkflowHubRuntime, runCli } from './helpers/workflow-recovery-harn
 import { makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次调用幂等 0 新拉起）与真 CLI helmx workflows resume-failed 端到端', { timeout: 60_000 }, async (t) => {
+test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次调用幂等 0 新拉起）与真 CLI helmx workflows resume-failed 端到端', async (t) => {
   const dataDir = useTempDir(t, 'helmx-t5-batch-')
   const externalResumes: AgentSpawnRequest[] = []
   const faux = makeFauxProvider()
@@ -316,7 +316,7 @@ test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次�
   }
 })
 
-test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_RECOVER=0 逃生阀', { timeout: 60_000 }, async (t) => {
+test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_RECOVER=0 逃生阀', async (t) => {
   const dataDir = useTempDir(t, 'helmx-safety-redlines-')
   const abortedIds: number[] = []
   const settledReports: WorkflowRunSummary[] = []

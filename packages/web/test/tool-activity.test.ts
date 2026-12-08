@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { after, afterEach, before, describe, test } from 'node:test'
+import { afterAll, afterEach, beforeAll, describe, test } from 'vitest'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,7 +27,7 @@ describe('tool-activity', () => {
   let dir = ''
   let compiled: Record<string, unknown> = {}
 
-  before(async () => {
+  beforeAll(async () => {
     Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
     mountSharedPluginNamespaces({ realHooks: true })
     dir = await mkdtemp(join(tmpdir(), 'helmx-tool-activity-'))
@@ -48,11 +48,11 @@ describe('tool-activity', () => {
     `)
     const { code } = await compilePluginClientModule('sample:background', dir, 'client.tsx', join(dir, 'cache'))
     compiled = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`) as Record<string, unknown>
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     if (dir) await rm(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => { globalThis.fetch = getBaselineFetch(); resetPluginClientCache() })
 
@@ -83,7 +83,7 @@ describe('tool-activity', () => {
     return e('output', { 'data-active': true }, [...(registry?.activeToolCallIds ?? [])].sort().join(','))
   }
 
-  test('共享 SDK 与真实产物持有同一个 useToolActivity；StrictMode 下同 callId 的多个来源独立释放', { timeout: 60_000 }, async () => {
+  test('共享 SDK 与真实产物持有同一个 useToolActivity；StrictMode 下同 callId 的多个来源独立释放', async () => {
     seed()
     assert.equal(compiled.sharedHook, SDK.useToolActivity)
     const ui = mount()
@@ -114,7 +114,7 @@ describe('tool-activity', () => {
     } finally { await ui.close() }
   })
 
-  test('plugin/module/export 身份替换与 error boundary 卸载真实插件时均释放原登记', { timeout: 60_000 }, async () => {
+  test('plugin/module/export 身份替换与 error boundary 卸载真实插件时均释放原登记', async () => {
     seed()
     const ui = mount()
     const errors: unknown[][] = []
@@ -141,7 +141,7 @@ describe('tool-activity', () => {
     } finally { console.error = originalError; await ui.close() }
   })
 
-  test('没有 timeline provider 的组件不登记全局活动，独立回合 Provider 互不干扰', { timeout: 60_000 }, async () => {
+  test('没有 timeline provider 的组件不登记全局活动，独立回合 Provider 互不干扰', async () => {
     seed()
     const ui = mount()
     try {
@@ -181,7 +181,7 @@ describe('tool-activity', () => {
     return { copy: labels.includes('复制'), regenerate: labels.includes(REGENERATE_LABEL), fork: labels.includes('从此处分叉新会话') }
   }
 
-  test('非 workflow 插件真实编译产物报告活动：后台活动期间保留复制/分叉、仅收起重新生成，重复 SSE 不循环，终态/停用释放', { timeout: 60_000 }, async () => {
+  test('非 workflow 插件真实编译产物报告活动：后台活动期间保留复制/分叉、仅收起重新生成，重复 SSE 不循环，终态/停用释放', async () => {
     seed()
     const ui = mount()
     const timeline = e(ConversationTimeline, { conversation, detailEntries: [...entries('call-a', 1), ...entries('call-b', 5)], onRequestEdit: () => {} })
@@ -223,7 +223,7 @@ describe('tool-activity', () => {
     ]
   }
 
-  test('已结算回合的后台活动只收起重新生成：页脚保留模型、时间、耗时、tooltip 与复制/分叉；生成中与阻塞时不渲染页脚', { timeout: 60_000 }, async () => {
+  test('已结算回合的后台活动只收起重新生成：页脚保留模型、时间、耗时、tooltip 与复制/分叉；生成中与阻塞时不渲染页脚', async () => {
     seed()
     const ui = mount()
     const startedAt = Date.UTC(2025, 0, 15, 10, 0, 0)

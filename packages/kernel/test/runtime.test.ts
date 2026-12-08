@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import { HelmxError, type TurnSettledPayload } from '@helmx/protocol'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { FTS_SCHEMA_VERSION, FTS_SCHEMA_VERSION_KEY, openHelmxDatabase } from '../src/runtime/sqlite.js'
 import { FileNotFoundError } from '@helmx/env-io'
@@ -27,16 +27,16 @@ import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-runtime-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
-  it('auto-creates root #1 as a normal assistant conversation (deletable); 5-state idle; profiles ensureDefault ready', { timeout: 60_000 }, async () => {
+describe('KernelRuntime basic lifecycle', () => {
+  it('auto-creates root #1 as a normal assistant conversation (deletable); 5-state idle; profiles ensureDefault ready', async () => {
     const kernel = await openRuntime(join(root, 't1'))
     try {
       const convs = kernel.conversations.listConversations()
@@ -56,7 +56,7 @@ describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
     }
   })
 
-  it('faux completion path: turn_settled completed, unread/done, auto-generated title', { timeout: 60_000 }, async () => {
+  it('faux completion path: turn_settled completed, unread/done, auto-generated title', async () => {
     const kernel = await openRuntime(join(root, 't2'))
     try {
       kernel.__faux.setResponses([
@@ -83,7 +83,7 @@ describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
     }
   })
 
-  it('attachment-only first input derives conversation title from first attachment filename', { timeout: 60_000 }, async () => {
+  it('attachment-only first input derives conversation title from first attachment filename', async () => {
     const kernel = await openRuntime(join(root, 't2-attach-title'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('received image')])
@@ -104,7 +104,7 @@ describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
     }
   })
 
-  it('failure path: runFailure maps to error status; turn_settled failed keeps exact inputs', { timeout: 60_000 }, async () => {
+  it('failure path: runFailure maps to error status; turn_settled failed keeps exact inputs', async () => {
     const kernel = await openRuntime(join(root, 't3'))
     try {
       kernel.__faux.setResponses([
@@ -119,7 +119,7 @@ describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
     }
   })
 
-  it('abort path: aborting while tool is in-flight -> aborted settles once; idle abort never fabricates settlement', { timeout: 60_000 }, async () => {
+  it('abort path: aborting while tool is in-flight -> aborted settles once; idle abort never fabricates settlement', async () => {
     const kernel = await openRuntime(join(root, 't4'))
     try {
       // Tool stays in-flight (real bash sleep 5s) so working state is deterministically observed before aborting.
@@ -159,8 +159,8 @@ describe('KernelRuntime basic lifecycle', { timeout: 60_000 }, () => {
   })
 })
 
-describe('busy origins and followUp', { timeout: 60_000 }, () => {
-  it('followUp while busy never drops input; turn_settled inputs match origins accurately', { timeout: 60_000 }, async () => {
+describe('busy origins and followUp', () => {
+  it('followUp while busy never drops input; turn_settled inputs match origins accurately', async () => {
     const kernel = await openRuntime(join(root, 't5'))
     try {
       // Two responses: initial turn + followUp turn
@@ -186,8 +186,8 @@ describe('busy origins and followUp', { timeout: 60_000 }, () => {
   })
 })
 
-describe('restart recovery', { timeout: 60_000 }, () => {
-  it('reopening after close preserves conversations/titles/seq/event seq; deleted initial conversation stays tombstoned', { timeout: 60_000 }, async () => {
+describe('restart recovery', () => {
+  it('reopening after close preserves conversations/titles/seq/event seq; deleted initial conversation stays tombstoned', async () => {
     const dir = join(root, 't6')
     const kernel = await openRuntime(dir)
     kernel.__faux.setResponses([fauxAssistantMessage('pre-restart answer')])
@@ -233,8 +233,8 @@ describe('restart recovery', { timeout: 60_000 }, () => {
   })
 })
 
-describe('Event stream snapshot + seq race (real kernel)', { timeout: 60_000 }, () => {
-  it('handshake snapshot frame comes first followed strictly by deltas with seq > snapshot.seq', { timeout: 60_000 }, async () => {
+describe('Event stream snapshot + seq race (real kernel)', () => {
+  it('handshake snapshot frame comes first followed strictly by deltas with seq > snapshot.seq', async () => {
     const kernel = await openRuntime(join(root, 't7'))
     try {
       const sink = new RecordingEventSink()
@@ -257,8 +257,8 @@ describe('Event stream snapshot + seq race (real kernel)', { timeout: 60_000 }, 
   })
 })
 
-describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () => {
-  it('start() clears single-flight promise on failure so retries start a fresh attempt rather than rethrowing stale error', { timeout: 60_000 }, async () => {
+describe('KernelRuntime start and close concurrency', () => {
+  it('start() clears single-flight promise on failure so retries start a fresh attempt rather than rethrowing stale error', async () => {
     const dir = join(root, 'start-retry')
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
     try {
@@ -280,7 +280,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('close() awaits in-flight start() convergence: services stop only after start finishes, preventing teardown races', { timeout: 60_000 }, async () => {
+  it('close() awaits in-flight start() convergence: services stop only after start finishes, preventing teardown races', async () => {
     const dir = join(root, 'close-waits-start')
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir: dir, cwd: dir, autoResume: false })
     try {
@@ -323,7 +323,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('startup auto-rebuilds FTS once when legacy unicode61 DDL is detected and skips rebuild on steady-state restarts', { timeout: 60_000 }, async () => {
+  it('startup auto-rebuilds FTS once when legacy unicode61 DDL is detected and skips rebuild on steady-state restarts', async () => {
     const dir = join(root, 'fts-startup-migrate')
     // 1. Create real conversations with Chinese messages and close cleanly.
     const k1 = await openRuntime(dir)
@@ -464,7 +464,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations without fabricating human/local defaults', { timeout: 60_000 }, async () => {
+  it('recoverExistingConversations tombstones 0-own-entry unmirrored orphan SDK conversations without fabricating human/local defaults', async () => {
     const dir = join(root, 'recover-zero-entry-orphan')
     const k1 = await openRuntime(dir)
     let orphanId = 0
@@ -520,7 +520,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('createConversation isolates cwd across nodes (suppresses mismatched profile.cwd and foreign parent cwd; allows node-agnostic profile.cwd and local fallback)', { timeout: 60_000 }, async () => {
+  it('createConversation isolates cwd across nodes (suppresses mismatched profile.cwd and foreign parent cwd; allows node-agnostic profile.cwd and local fallback)', async () => {
     const dir = join(root, 'create-conv-cross-node')
     const kernel = await openRuntime(dir)
     try {
@@ -595,7 +595,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('reconcile failure leaves runtime.started false so retrying start() re-runs pending reconciles and only then marks started', { timeout: 60_000 }, async () => {
+  it('reconcile failure leaves runtime.started false so retrying start() re-runs pending reconciles and only then marks started', async () => {
     const dir = await makeTempDir('helmx-rt-reconcile-retry-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -696,7 +696,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('real pi-durable SQLite turns pagination: aligns multi-step tool runs cleanly and works across forked conversations', { timeout: 60_000 }, async () => {
+  it('real pi-durable SQLite turns pagination: aligns multi-step tool runs cleanly and works across forked conversations', async () => {
     const dir = await makeTempDir('helmx-runtime-turns-')
     const kernel = await openRuntime(dir)
     try {
@@ -798,7 +798,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('offline remote node conversation: pure Hub tools (read_artifact) succeed while node-bound tools (read) reject with node_offline', { timeout: 60_000 }, async () => {
+  it('offline remote node conversation: pure Hub tools (read_artifact) succeed while node-bound tools (read) reject with node_offline', async () => {
     const dir = await makeTempDir('helmx-runtime-offline-hub-tools-')
     const kernel = await openRuntime(dir)
     try {
@@ -837,7 +837,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('peer fork artifact lineage survives KernelRuntime restart across multi-hop forks', { timeout: 60_000 }, async () => {
+  it('peer fork artifact lineage survives KernelRuntime restart across multi-hop forks', async () => {
     const dir = await makeTempDir('helmx-runtime-fork-lineage-restart-')
     let convSId = 0
     let fork1Id = 0
@@ -915,7 +915,7 @@ describe('KernelRuntime start and close concurrency', { timeout: 60_000 }, () =>
     }
   })
 
-  it('cold restart preserves peer fork independence and fails closed if helmx_conversations rows are missing', { timeout: 60_000 }, async () => {
+  it('cold restart preserves peer fork independence and fails closed if helmx_conversations rows are missing', async () => {
     const dir = await makeTempDir('helmx-runtime-fork-cold-recovery-')
     let sourceId = 0
     let peerForkId = 0

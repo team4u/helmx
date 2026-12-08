@@ -2,7 +2,7 @@
  * Pure-logic unit tests for space-navigation.ts and theme-preferences.ts (zero React / DOM dependencies).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary, Profile } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
@@ -100,7 +100,7 @@ function createMemoryStorage(initial: Record<string, string> = {}): Storage {
 // space-navigation: isSpaceTargetAvailable
 // ---------------------------------------------------------------------------
 
-test('isSpaceTargetAvailable: conversation targets judged by list presence; the system center is always available', { timeout: 60_000 }, () => {
+test('isSpaceTargetAvailable: conversation targets judged by list presence; the system center is always available', () => {
   const input = makeInput({ conversations: [makeConversation({ id: 7 })] })
   assert.equal(isSpaceTargetAvailable({ kind: 'conversation', conversationId: 7 }, input), true)
   assert.equal(isSpaceTargetAvailable({ kind: 'conversation', conversationId: 99 }, input), false)
@@ -116,7 +116,7 @@ test('isSpaceTargetAvailable: conversation targets judged by list presence; the 
   }
 })
 
-test('isSpaceTargetAvailable: agent passes while assets are not ready; once ready, profile existence is verified', { timeout: 60_000 }, () => {
+test('isSpaceTargetAvailable: agent passes while assets are not ready; once ready, profile existence is verified', () => {
   const target: ResolvedTarget = { kind: 'agent', profileId: 'coder' }
   assert.equal(isSpaceTargetAvailable(target, makeInput({ assetsLoaded: false, profiles: [] })), true)
   assert.equal(isSpaceTargetAvailable(target, makeInput({ assetsLoaded: true, profiles: [] })), false)
@@ -126,7 +126,7 @@ test('isSpaceTargetAvailable: agent passes while assets are not ready; once read
   )
 })
 
-test('isSpaceTargetAvailable: a screen is available only while a matching enabled contribution still exists', { timeout: 60_000 }, () => {
+test('isSpaceTargetAvailable: a screen is available only while a matching enabled contribution still exists', () => {
   const grouped = groupUiContributions([
     { pluginId: 'test:ui', surface: 'screen', spec: { id: 'board', label: '看板' } },
   ])
@@ -140,7 +140,7 @@ test('isSpaceTargetAvailable: a screen is available only while a matching enable
 // space-navigation: defaultSpaceTarget & resolveSpaceSwitch
 // ---------------------------------------------------------------------------
 
-test('defaultSpaceTarget: settings returns the profile center; views takes the first ordered sidebar item resolvable to a screen', { timeout: 60_000 }, () => {
+test('defaultSpaceTarget: settings returns the profile center; views takes the first ordered sidebar item resolvable to a screen', () => {
   assert.deepEqual(defaultSpaceTarget('settings', makeInput()), { kind: 'profiles' })
 
   const grouped = groupUiContributions([
@@ -157,7 +157,7 @@ test('defaultSpaceTarget: settings returns the profile center; views takes the f
   assert.equal(defaultSpaceTarget('views', makeInput()), null)
 })
 
-test('defaultSpaceTarget: conversations prefers the profile of the latest unarchived root conversation and filters disabled-plugin profiles', { timeout: 60_000 }, () => {
+test('defaultSpaceTarget: conversations prefers the profile of the latest unarchived root conversation and filters disabled-plugin profiles', () => {
   const profiles = [
     makeProfile('disabled-plugin-bot', { managedByPlugin: 'plugin:off' }),
     makeProfile('assistant'),
@@ -224,7 +224,7 @@ test('defaultSpaceTarget: conversations prefers the profile of the latest unarch
   )
 })
 
-test('space-navigation: enabled=true 且 status=failed 的插件托管 Profile 与 Screen 均不计入活跃导航目标', { timeout: 60_000 }, () => {
+test('space-navigation: enabled=true 且 status=failed 的插件托管 Profile 与 Screen 均不计入活跃导航目标', () => {
   const plugins = [
     {
       id: 'plugin:failed',
@@ -268,7 +268,7 @@ test('space-navigation: enabled=true 且 status=failed 的插件托管 Profile �
   )
 })
 
-test('resolveSpaceSwitch: same space no-op; first available open workspace tab in MRU order wins; otherwise falls back to default or unavailable', { timeout: 60_000 }, () => {
+test('resolveSpaceSwitch: same space no-op; first available open workspace tab in MRU order wins; otherwise falls back to default or unavailable', () => {
   const input = makeInput({
     conversations: [
       makeConversation({ id: 1, profileId: 'assistant', updatedAt: 10 }),
@@ -338,7 +338,7 @@ test('resolveSpaceSwitch: same space no-op; first available open workspace tab i
   )
 })
 
-test('quickEntry screen classification, space isolation and views switching', { timeout: 60_000 }, () => {
+test('quickEntry screen classification, space isolation and views switching', () => {
   const plugins = [
     { id: 'builtin:notes', enabled: true, status: 'active' as const },
     { id: 'builtin:triggers', enabled: true, status: 'active' as const },
@@ -407,7 +407,7 @@ test('quickEntry screen classification, space isolation and views switching', { 
   )
 })
 
-test('matchesScreenEntryTarget preserves screen matches across sp.* params and respects param-scoped entries', { timeout: 60_000 }, () => {
+test('matchesScreenEntryTarget preserves screen matches across sp.* params and respects param-scoped entries', () => {
   const entryNoParams: ResolvedTarget = { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' }
   const entryScoped: ResolvedTarget = {
     kind: 'screen',
@@ -454,7 +454,7 @@ test('matchesScreenEntryTarget preserves screen matches across sp.* params and r
 // space-navigation: standbyFallbackTarget & screen params patch
 // ---------------------------------------------------------------------------
 
-test('standbyFallbackTarget: no summary falls to the profile center; remote coordinates kept, local/empty omitted', { timeout: 60_000 }, () => {
+test('standbyFallbackTarget: no summary falls to the profile center; remote coordinates kept, local/empty omitted', () => {
   assert.deepEqual(standbyFallbackTarget(undefined), { kind: 'profiles' })
   assert.deepEqual(
     standbyFallbackTarget({ profileId: 'assistant', nodeId: 'local', cwd: '/tmp' }),
@@ -470,7 +470,7 @@ test('standbyFallbackTarget: no summary falls to the profile center; remote coor
   )
 })
 
-test('partitionScreenParamsPatch and applyScreenParamsPatch: illegal/prototype keys filtered; add/delete correct; empty params stay lean', { timeout: 60_000 }, () => {
+test('partitionScreenParamsPatch and applyScreenParamsPatch: illegal/prototype keys filtered; add/delete correct; empty params stay lean', () => {
   const patch = {
     tab: 'logs',
     filter: undefined,
@@ -512,7 +512,7 @@ test('partitionScreenParamsPatch and applyScreenParamsPatch: illegal/prototype k
 // theme-preferences
 // ---------------------------------------------------------------------------
 
-test('theme-preferences: preference read/write, cycle toggling and system scheme resolution', { timeout: 60_000 }, () => {
+test('theme-preferences: preference read/write, cycle toggling and system scheme resolution', () => {
   const storage = createMemoryStorage()
   assert.equal(getStoredPreference(storage), 'system')
 
@@ -542,7 +542,7 @@ test('theme-preferences: preference read/write, cycle toggling and system scheme
   assert.equal(resolveTheme('system', 'light'), 'light')
 })
 
-test('theme-preferences: quiet-notify toggle read/write and storage-failure-safe fallbacks', { timeout: 60_000 }, () => {
+test('theme-preferences: quiet-notify toggle read/write and storage-failure-safe fallbacks', () => {
   const storage = createMemoryStorage()
   assert.equal(getStoredQuietNotify(storage), false)
 
@@ -565,7 +565,7 @@ test('theme-preferences: quiet-notify toggle read/write and storage-failure-safe
   assert.doesNotThrow(() => persistQuietNotify(true, brokenStorage))
 })
 
-test('theme-preferences: UI language preference read/write, browser-default resolution and initial locale resolution', { timeout: 60_000 }, () => {
+test('theme-preferences: UI language preference read/write, browser-default resolution and initial locale resolution', () => {
   const storage = createMemoryStorage()
   // stored values normalize through normalizeLocaleTag: zh-* -> zh-CN, illegal/unsupported -> en
   storage.setItem(LOCALE_STORAGE_KEY, 'zh-TW')
@@ -601,7 +601,7 @@ test('theme-preferences: UI language preference read/write, browser-default reso
   assert.doesNotThrow(() => persistLocalePreference('zh-CN', brokenStorage))
 })
 
-test('theme-preferences: LocalePreference auto/manual read/write and resolveLocale', { timeout: 60_000 }, () => {
+test('theme-preferences: LocalePreference auto/manual read/write and resolveLocale', () => {
   const storage = createMemoryStorage()
   // Absent storage key resolves to 'auto'
   assert.equal(getStoredLocalePreference(storage), 'auto')

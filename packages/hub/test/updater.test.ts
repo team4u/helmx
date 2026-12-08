@@ -5,7 +5,7 @@
  * accepted switch via the spawn seam).
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { join } from 'node:path';
 import { useTempDir } from '@helmx/test-kit/node';
 import { writeCurrentRelease } from '@helmx/env-io';
@@ -33,7 +33,7 @@ function fakeCore(spec: { latest: string; fail?: Error }): HubUpdateCore {
   };
 }
 
-test('resolveUpdaterConfig: unmanaged without root, disabled at interval 0, invalid tag rejected', { timeout: 60_000 }, () => {
+test('resolveUpdaterConfig: unmanaged without root, disabled at interval 0, invalid tag rejected', () => {
   assert.equal(resolveUpdaterConfig({ root: undefined, env: {} }), null, 'no install root -> inactive');
   assert.equal(resolveUpdaterConfig({ root: '/r', env: { HELMX_HUB_UPDATE_INTERVAL_MS: '0' } }), null, 'interval 0 -> disabled');
   const active = resolveUpdaterConfig({ root: '/r', env: { HELMX_NPM_REGISTRY: 'https://registry.example.com/' } });
@@ -47,7 +47,7 @@ test('resolveUpdaterConfig: unmanaged without root, disabled at interval 0, inva
   assert.throws(() => resolveUpdaterConfig({ root: '/r', env: { HELMX_HUB_UPDATE_INTERVAL_MS: '-5' } }), /INTERVAL/);
 });
 
-test('isBlockedVersionActive: cooldown applies to the blocked version only', { timeout: 60_000 }, () => {
+test('isBlockedVersionActive: cooldown applies to the blocked version only', () => {
   const now = new Date('2026-11-20T12:00:00Z');
   const blocked = { version: '1.2.0', reason: 'r', at: '2026-11-20T11:50:00Z' };
   assert.equal(isBlockedVersionActive(blocked, '1.2.0', now), true, '10 minutes old, 30 minutes cooldown');
@@ -57,7 +57,7 @@ test('isBlockedVersionActive: cooldown applies to the blocked version only', { t
   assert.equal(isBlockedVersionActive(null, '1.2.0', now), false);
 });
 
-test('updater cycle: stages a newer release and writes the ready record; same version is a no-op', { timeout: 60_000 }, async (t) => {
+test('updater cycle: stages a newer release and writes the ready record; same version is a no-op', async (t) => {
   const root = useTempDir(t, 'helmx-hub-updater-');
   await writeCurrentRelease(root, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: 'start.mjs' } });
   const core = fakeCore({ latest: '1.1.0' });
@@ -73,7 +73,7 @@ test('updater cycle: stages a newer release and writes the ready record; same ve
     log: (line) => logs.push(line),
   });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
 
   await updater.triggerCheck();
   const ready = await readUpdateReady(root);
@@ -90,7 +90,7 @@ test('updater cycle: stages a newer release and writes the ready record; same ve
   assert.match(logs.join('\n'), /staged 1\.1\.0/);
 });
 
-test('updater cycle: registry failures are recorded honestly and never throw out of the cycle', { timeout: 60_000 }, async (t) => {
+test('updater cycle: registry failures are recorded honestly and never throw out of the cycle', async (t) => {
   const root = useTempDir(t, 'helmx-hub-updater-err-');
   await writeCurrentRelease(root, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: 'start.mjs' } });
   const updater = startHubUpdater({
@@ -102,14 +102,14 @@ test('updater cycle: registry failures are recorded honestly and never throw out
     intervalMs: 3_600_000,
   });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
   await updater.triggerCheck(); // must not reject
   assert.match(updater.status().lastError ?? '', /registry unreachable/);
   assert.equal(updater.status().readyVersion, null);
   assert.equal(await readUpdateReady(root), null);
 });
 
-test('hub-update routes: unmanaged hubs and missing candidates refuse honestly', { timeout: 60_000 }, async (t) => {
+test('hub-update routes: unmanaged hubs and missing candidates refuse honestly', async (t) => {
   const root = useTempDir(t, 'helmx-hub-routes-');
   const kernel = { activitySnapshot: () => emptyCounts(), dataDir: join(root, 'data') };
 
@@ -124,14 +124,14 @@ test('hub-update routes: unmanaged hubs and missing candidates refuse honestly',
   // Managed but nothing staged.
   const updater = startHubUpdater({ root, pkgName: '@fake/hub', env: {}, dataDir: kernel.dataDir, core: fakeCore({ latest: '1.0.0' }), intervalMs: 3_600_000 });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
   const managed = createHubUpdateRoutes({ updater, kernel, root, changelog: { available: false, sourcePath: null, sections: [], version: '1.0.0' }, upgrade: { upgradedFrom: null } });
   const noCandidate = await managed(makeApply());
   assert.ok(noCandidate !== undefined && noCandidate.status === 409);
   assert.equal((await noCandidate.json()).error.code, 'no_staged_update');
 });
 
-test('hub-update apply: busy gate defers, force bypasses, accepted switch answers 202', { timeout: 60_000 }, async (t) => {
+test('hub-update apply: busy gate defers, force bypasses, accepted switch answers 202', async (t) => {
   const root = useTempDir(t, 'helmx-hub-routes-apply-');
   await writeCurrentRelease(root, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: 'start.mjs' } });
   await writeUpdateReady(root, { version: '1.1.0', entryPath: 'start.mjs', releaseDir: '/fake/releases/1.1.0/uuid', tag: 'latest', stagedAt: new Date().toISOString() });
@@ -139,7 +139,7 @@ test('hub-update apply: busy gate defers, force bypasses, accepted switch answer
   const kernel = { activitySnapshot: () => counts, dataDir: join(root, 'data') };
   const updater = startHubUpdater({ root, pkgName: '@fake/hub', env: {}, dataDir: kernel.dataDir, core: fakeCore({ latest: '1.1.0' }), intervalMs: 3_600_000 });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
   const spawned: unknown[] = [];
   const routes = createHubUpdateRoutes({
     updater,
@@ -182,14 +182,14 @@ test('hub-update apply: busy gate defers, force bypasses, accepted switch answer
   await clearUpdateReady(root);
 });
 
-test('hub-update apply: enforces single-flight 409 lock, rejects >64KiB body with 413, and handles spawn error cleanly', { timeout: 60_000 }, async (t) => {
+test('hub-update apply: enforces single-flight 409 lock, rejects >64KiB body with 413, and handles spawn error cleanly', async (t) => {
   const root = useTempDir(t, 'helmx-hub-routes-guards-');
   await writeCurrentRelease(root, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: 'start.mjs' } });
   await writeUpdateReady(root, { version: '1.1.0', entryPath: 'start.mjs', releaseDir: '/fake/releases/1.1.0/uuid', tag: 'latest', stagedAt: new Date().toISOString() });
   const kernel = { activitySnapshot: () => emptyCounts(), dataDir: join(root, 'data') };
   const updater = startHubUpdater({ root, pkgName: '@fake/hub', env: {}, dataDir: kernel.dataDir, core: fakeCore({ latest: '1.1.0' }), intervalMs: 3_600_000 });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
 
   let releaseHandoff!: () => void;
   let handoffEntered!: () => void;
@@ -246,7 +246,7 @@ test('hub-update apply: enforces single-flight 409 lock, rejects >64KiB body wit
   await clearUpdateReady(root);
 });
 
-test('hub-update routes & updater: handle case-insensitive content-type and surface corrupt state errors explicitly', { timeout: 60_000 }, async (t) => {
+test('hub-update routes & updater: handle case-insensitive content-type and surface corrupt state errors explicitly', async (t) => {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const root = useTempDir(t, 'helmx-hub-corrupt-');
   const dataDir = join(root, 'data');
@@ -258,7 +258,7 @@ test('hub-update routes & updater: handle case-insensitive content-type and surf
   const kernel = { activitySnapshot: () => counts, dataDir };
   const updater = startHubUpdater({ root, pkgName: '@fake/hub', env: {}, dataDir, core: fakeCore({ latest: '1.1.0' }), intervalMs: 3_600_000 });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
 
   const routes = createHubUpdateRoutes({
     updater,
@@ -292,7 +292,7 @@ test('hub-update routes & updater: handle case-insensitive content-type and surf
   assert.match(updater.status().lastError ?? '', /update-ready\.json/);
 });
 
-test('hub-update routes: allow process tokens unless guarded (e.g. Plan Mode) and redact errors via context.redactor', { timeout: 60_000 }, async (t) => {
+test('hub-update routes: allow process tokens unless guarded (e.g. Plan Mode) and redact errors via context.redactor', async (t) => {
   const { mkdir } = await import('node:fs/promises');
   const root = useTempDir(t, 'helmx-hub-routes-sec-');
   const dataDir = join(root, 'data');
@@ -311,7 +311,7 @@ test('hub-update routes: allow process tokens unless guarded (e.g. Plan Mode) an
     intervalMs: 3_600_000,
   });
   assert.ok(updater !== null);
-  t.after(() => updater.stop(), { timeout: 60_000 });
+  t.onTestFinished(() => updater.stop());
   await updater.triggerCheck();
 
   let spawned = 0;

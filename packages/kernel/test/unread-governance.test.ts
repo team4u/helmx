@@ -16,7 +16,7 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary, TurnSettledPayload } from '@helmx/protocol'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
@@ -47,16 +47,16 @@ async function collectSettled(kernel: KernelRuntime): Promise<TurnSettledPayload
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-unread-governance-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('turn settlement unread governance', { timeout: 60_000 }, () => {
-  it('top-level human conversation completed: unread=true / done (existing semantics unchanged)', { timeout: 60_000 }, async () => {
+describe('turn settlement unread governance', () => {
+  it('top-level human conversation completed: unread=true / done (existing semantics unchanged)', async () => {
     const kernel = await openRuntime(join(root, 't1'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('top-level answer')])
@@ -71,7 +71,7 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
     }
   })
 
-  it('autonomous subagent completed: unread=false / idle, state consistent with events; list filters take effect', { timeout: 60_000 }, async () => {
+  it('autonomous subagent completed: unread=false / idle, state consistent with events; list filters take effect', async () => {
     const kernel = await openRuntime(join(root, 't2'))
     try {
       const settled = await collectSettled(kernel)
@@ -118,7 +118,7 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
     }
   })
 
-  it('human peer fork and human-owned child conversation completed: unread=true (not uniformly suppressed)', { timeout: 60_000 }, async () => {
+  it('human peer fork and human-owned child conversation completed: unread=true (not uniformly suppressed)', async () => {
     const kernel = await openRuntime(join(root, 't3'))
     try {
       kernel.__faux.setResponses([
@@ -154,7 +154,7 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
     }
   })
 
-  it('failure contract: failed -> unread=false / error', { timeout: 60_000 }, async () => {
+  it('failure contract: failed -> unread=false / error', async () => {
     const kernel = await openRuntime(join(root, 't4'))
     try {
       kernel.__faux.setResponses([
@@ -170,7 +170,7 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
     }
   })
 
-  it('abort contract: aborted -> unread=false / idle', { timeout: 60_000 }, async () => {
+  it('abort contract: aborted -> unread=false / idle', async () => {
     const kernel = await openRuntime(join(root, 't5'))
     try {
       kernel.__faux.setResponses([
@@ -192,7 +192,7 @@ describe('turn settlement unread governance', { timeout: 60_000 }, () => {
     }
   })
 
-  it('native spawn persists helmx.input (origin=agent) with tracker turn_settled inputs, bypasses input hooks, supports image attachments, structured output, and redaction', { timeout: 60_000 }, async () => {
+  it('native spawn persists helmx.input (origin=agent) with tracker turn_settled inputs, bypasses input hooks, supports image attachments, structured output, and redaction', async () => {
     const kernel = await openRuntime(join(root, 't6-spawn-shared-primitives'))
     try {
       const settled = await collectSettled(kernel)

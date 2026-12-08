@@ -5,7 +5,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/provid
 import assert from 'node:assert/strict'
 import { access, mkdir, readFile } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { initGitRepo } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED, cleanupAllowingUnverifiedUsage } from '@helmx/test-kit/node'
 import { runCli } from '../../cli/src/index.js'
@@ -42,7 +42,7 @@ async function eventually(check: () => Promise<boolean> | boolean, description: 
   await waitFor(check, { timeoutMs: 5_000, intervalMs: 20, message: description })
 }
 
-before(async () => {
+beforeAll(async () => {
   const root = await makeTempDir('helmx-node-app-')
   const hubDir = join(root, 'hub')
   const nodeDir = join(root, 'node')
@@ -116,13 +116,13 @@ before(async () => {
       }
     },
   }
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, { timeout: 60_000 })
+})
 
-test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行远端 gate、CLI 清理受管 worktree', { timeout: 60_000 }, async () => {
+test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行远端 gate、CLI 清理受管 worktree', async () => {
   const repoDir = join(env.remoteCwd, 'wt-repo')
   await mkdir(repoDir, { recursive: true })
   initGitRepo(repoDir, { 'base.txt': 'base' })
@@ -201,7 +201,7 @@ test('跨节点后台原生 subagent：真实 WS 节点分配 worktree、执行�
   await assert.rejects(access(wtPath), { code: 'ENOENT' })
 })
 
-test('HTTP /api/env/exec 参数边界校验与本机受管 Shell helmx 包装器入口', { timeout: 60_000 }, async () => {
+test('HTTP /api/env/exec 参数边界校验与本机受管 Shell helmx 包装器入口', async () => {
   for (const body of [
     { command: [] },
     { command: '   ' },
@@ -231,7 +231,7 @@ test('HTTP /api/env/exec 参数边界校验与本机受管 Shell helmx 包装器
   assert.equal(JSON.parse(result.output).authenticated, true)
 })
 
-test('节点全链路贯通：CLI、真实模型工具、Gate 与 Profile 子代理均在绑定节点执行', { timeout: 60_000 }, async () => {
+test('节点全链路贯通：CLI、真实模型工具、Gate 与 Profile 子代理均在绑定节点执行', async () => {
   const wsDir = join(env.remoteCwd, 'tools-ws')
   await mkdir(wsDir, { recursive: true })
   const kernel = env.hubEnv.kernel
@@ -309,7 +309,7 @@ test('节点全链路贯通：CLI、真实模型工具、Gate 与 Profile 子代
   assert.equal(await readFile(join(wsDir, 'native-gate'), 'utf8'), 'gate')
 })
 
-test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏、会话隔离及 HTTP abort 终止远端子进程树', { timeout: 60_000 }, async () => {
+test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏、会话隔离及 HTTP abort 终止远端子进程树', async () => {
   const streamDir = join(env.remoteCwd, 'stream-ws')
   await mkdir(streamDir, { recursive: true })
   const kernel = env.hubEnv.kernel
@@ -374,7 +374,7 @@ test('流式执行与跨节点取消：实时输出、跨 chunk 机密脱敏、�
   assert.equal(await readFile(heartbeatPath, 'utf8'), beforeLen)
 })
 
-test('Workflow + Worktree 动态远端 nodeId：本地父会话通过 subagent 与 DSL agent({ nodeId, cwd, isolation: worktree }) 在线分配远端工作树并执行远端 gate', { timeout: 60_000 }, async () => {
+test('Workflow + Worktree 动态远端 nodeId：本地父会话通过 subagent 与 DSL agent({ nodeId, cwd, isolation: worktree }) 在线分配远端工作树并执行远端 gate', async () => {
   const dynRepoDir = join(env.remoteCwd, 'dyn-wt-repo')
   await mkdir(dynRepoDir, { recursive: true })
   const initRepo = await env.cli([
@@ -495,7 +495,7 @@ test('Workflow + Worktree 动态远端 nodeId：本地父会话通过 subagent �
   }
 })
 
-test('节点断线与撤销：在途命令结果 unknown、重连绝不重放、移除后离线拒绝且不回落本机执行', { timeout: 60_000 }, async () => {
+test('节点断线与撤销：在途命令结果 unknown、重连绝不重放、移除后离线拒绝且不回落本机执行', async () => {
   const discDir = join(env.remoteCwd, 'disc-ws')
   await mkdir(discDir, { recursive: true })
   const countPath = join(discDir, 'executions.txt')

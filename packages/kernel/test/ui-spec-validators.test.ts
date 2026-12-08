@@ -6,7 +6,7 @@
  *
  * runner: tsx --test; explicit timeout: 60_000 per test.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { HelmxError, UI_SURFACES, type PluginUiContribution, type UiSurfaceName } from '@helmx/protocol';
 import { validateUiSpecEarly, validateUiSpecLate, type UiSpecContext } from '../src/plugins/ui-spec-validators.js';
@@ -43,7 +43,7 @@ function expectThrow(
 // Early phase: commandPalette / plugin.slot
 // ---------------------------------------------------------------------------
 
-test('commandPalette: slash+actionId+shortcut pass; reserved words, duplicate slash, and invalid/duplicate shortcut reject', { timeout: 60_000 }, () => {
+test('commandPalette: slash+actionId+shortcut pass; reserved words, duplicate slash, and invalid/duplicate shortcut reject', () => {
   const ctx = makeCtx('commandPalette', [
     { pluginId: 'p1', surface: 'commandPalette', spec: { id: 'c0', slash: 'chart' } },
   ]);
@@ -90,7 +90,7 @@ test('commandPalette: slash+actionId+shortcut pass; reserved words, duplicate sl
   );
 });
 
-test('commandPalette: target / keywords / description validation and triggerability (actionId | client | target)', { timeout: 60_000 }, () => {
+test('commandPalette: target / keywords / description validation and triggerability (actionId | client | target)', () => {
   const ctx = makeCtx('commandPalette');
   // Valid declarative navigation target alone (no actionId or client required)
   validateUiSpecEarly(
@@ -240,7 +240,7 @@ test('commandPalette: target / keywords / description validation and triggerabil
   );
 });
 
-test('screen and settings.panel: optional description and keywords validate cleanly', { timeout: 60_000 }, () => {
+test('screen and settings.panel: optional description and keywords validate cleanly', () => {
   for (const surface of ['screen', 'settings.panel'] as const) {
     const ctx = makeCtx(surface);
     validateUiSpecLate(
@@ -273,7 +273,7 @@ test('screen and settings.panel: optional description and keywords validate clea
   }
 });
 
-test('plugin.slot: valid target+client passes; missing client, extra slashes, and invalid segment identifiers reject', { timeout: 60_000 }, () => {
+test('plugin.slot: valid target+client passes; missing client, extra slashes, and invalid segment identifiers reject', () => {
   const validClient = { module: 'a.tsx', export: 'X' };
   validateUiSpecEarly('plugin.slot', { id: 's1', target: 'owner/panel', client: validClient }, 's1', makeCtx('plugin.slot'));
   expectThrow(
@@ -297,7 +297,7 @@ test('plugin.slot: valid target+client passes; missing client, extra slashes, an
 // Late phase
 // ---------------------------------------------------------------------------
 
-test('timeline.renderer: valid matchMeta passes; extra keys reject', { timeout: 60_000 }, () => {
+test('timeline.renderer: valid matchMeta passes; extra keys reject', () => {
   validateUiSpecLate('timeline.renderer', { id: 't1', matchMeta: { renderer: 'bash' } }, 't1', makeCtx('timeline.renderer'));
   expectThrow(
     () => validateUiSpecLate('timeline.renderer', { id: 't1', matchMeta: { renderer: 'bash', extra: 1 } }, 't1', makeCtx('timeline.renderer')),
@@ -306,7 +306,7 @@ test('timeline.renderer: valid matchMeta passes; extra keys reject', { timeout: 
   );
 });
 
-test('markdown.codeBlock: valid languages+client passes; duplicate languages and missing client reject', { timeout: 60_000 }, () => {
+test('markdown.codeBlock: valid languages+client passes; duplicate languages and missing client reject', () => {
   validateUiSpecLate(
     'markdown.codeBlock',
     { id: 'm1', languages: ['mermaid'], client: { module: 'a.tsx', export: 'X' } },
@@ -325,7 +325,7 @@ test('markdown.codeBlock: valid languages+client passes; duplicate languages and
   );
 });
 
-test('tool.view: valid toolNames+replaceRow+foldable passes; non-boolean replaceRow or foldable rejects', { timeout: 60_000 }, () => {
+test('tool.view: valid toolNames+replaceRow+foldable passes; non-boolean replaceRow or foldable rejects', () => {
   validateUiSpecLate('tool.view', { id: 'v1', toolNames: ['bash'], replaceRow: true, foldable: true }, 'v1', makeCtx('tool.view'));
   expectThrow(
     () => validateUiSpecLate('tool.view', { id: 'v1', toolNames: ['bash'], replaceRow: 'yes' }, 'v1', makeCtx('tool.view')),
@@ -339,7 +339,7 @@ test('tool.view: valid toolNames+replaceRow+foldable passes; non-boolean replace
   );
 });
 
-test('composer.completer: valid action/doc sources pass; invalid trigger, client track, and __proto__ itemsField reject', { timeout: 60_000 }, () => {
+test('composer.completer: valid action/doc sources pass; invalid trigger, client track, and __proto__ itemsField reject', () => {
   validateUiSpecLate(
     'composer.completer',
     { id: 'cp1', label: 'L', trigger: '@', source: { kind: 'action', actionId: 'list' } },
@@ -381,7 +381,7 @@ test('composer.completer: valid action/doc sources pass; invalid trigger, client
   );
 });
 
-test('workbench.panel: valid badge, layout, and preferredWidth pass; unknown badge keys and invalid layout/preferredWidth reject', { timeout: 60_000 }, () => {
+test('workbench.panel: valid badge, layout, and preferredWidth pass; unknown badge keys and invalid layout/preferredWidth reject', () => {
   validateUiSpecLate(
     'workbench.panel',
     {
@@ -416,7 +416,7 @@ test('workbench.panel: valid badge, layout, and preferredWidth pass; unknown bad
   );
 });
 
-test('commandPalette: acceptsArgs & argField validation', { timeout: 60_000 }, () => {
+test('commandPalette: acceptsArgs & argField validation', () => {
   const ctx = makeCtx('commandPalette');
   // Valid slash command with acceptsArgs + argField
   validateUiSpecEarly(
@@ -475,7 +475,7 @@ test('commandPalette: acceptsArgs & argField validation', { timeout: 60_000 }, (
   }
 });
 
-test('screen: workspaceTabs declarative multi-doc spec accepts valid config and rejects malformed/duplicate/subset/prototype inputs', { timeout: 60_000 }, () => {
+test('screen: workspaceTabs declarative multi-doc spec accepts valid config and rejects malformed/duplicate/subset/prototype inputs', () => {
   const ctx = makeCtx('screen');
 
   // Valid full declaration

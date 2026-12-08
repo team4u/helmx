@@ -19,7 +19,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -44,8 +44,6 @@ import {
 import { postProcessSerializedMarkdown } from '../src/primitives/markdown-editor/round-trip.js'
 import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/presets.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 ensureHappyDom()
 
@@ -90,10 +88,10 @@ afterEach(() => {
     entry.host.remove()
   }
   resetHappyDom()
-}, TIMEOUT)
+})
 
 describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
-  test('preserves CommonMark, GFM tables, task lists, relative links, mermaid fences, and GitHub Alerts', TIMEOUT, async () => {
+  test('preserves CommonMark, GFM tables, task lists, relative links, mermaid fences, and GitHub Alerts', async () => {
     const sample = [
       '# Heading 1',
       '',
@@ -155,7 +153,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.equal(postProcessSerializedMarkdown('> > \\[!TIP\\]\n> > nested'), '> > [!TIP]\n> > nested')
   })
 
-  test('round-trips all 5 {{...}} template slot syntaxes verbatim without backslash or autolink corruption', TIMEOUT, async () => {
+  test('round-trips all 5 {{...}} template slot syntaxes verbatim without backslash or autolink corruption', async () => {
     const templateSample = [
       'Inspect {{target}} in {{dir@directory?}} and {{entry@file}}',
       'Run on {{host@node}} with {{agent@profile=coder}} and {{reviewer@model=tier/reviewer}}',
@@ -168,7 +166,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.equal(res.markdown, templateSample)
   })
 
-  test('promptSafe mode keeps XML-like tags as editable text (zero html atom nodes) and keeps standalone [label] unescaped', TIMEOUT, async () => {
+  test('promptSafe mode keeps XML-like tags as editable text (zero html atom nodes) and keeps standalone [label] unescaped', async () => {
     const listPrompt = '<instructions>\n1. X\n</instructions>'
     const listRes = await inspectRoundTripMarkdownForTest(listPrompt, { promptSafe: true })
     assert.equal(listRes.nodeTypes.includes('html'), false, 'must not create atom:true html ProseMirror nodes')
@@ -196,7 +194,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.equal(inlineRes.markdown, inlinePrompt)
   })
 
-  test('preserves trailing newline state and supports clean single-line breaks in newline hardBreakStyle', TIMEOUT, async () => {
+  test('preserves trailing newline state and supports clean single-line breaks in newline hardBreakStyle', async () => {
     assert.equal(await roundTripMarkdownForTest(''), '')
     assert.equal(await roundTripMarkdownForTest('hello **world**'), 'hello **world**')
     assert.equal(await roundTripMarkdownForTest('hello **world**\n'), 'hello **world**\n')
@@ -237,7 +235,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     )
   })
 
-  test('deduplicates concurrent runtime loads, preloads runtime, and extracts highlight.js spans cleanly', TIMEOUT, async () => {
+  test('deduplicates concurrent runtime loads, preloads runtime, and extracts highlight.js spans cleanly', async () => {
     let calls = 0
     let failFirst = true
     const realRuntime = await preloadMarkdownEditorRuntime()
@@ -294,7 +292,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
 })
 
 describe('MarkdownEditor SSR & DOM interactions', () => {
-  test('renders document, field, and composer variants safely via SSR renderToString in en and zh-CN', TIMEOUT, () => {
+  test('renders document, field, and composer variants safely via SSR renderToString in en and zh-CN', () => {
     const htmlDocEn = renderToString(
       <MarkdownEditor
         variant="document"
@@ -339,7 +337,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(htmlComposer.includes('helmx-md-toolbar'), false, 'composer hides toolbar by default')
   })
 
-  test('wires FieldContext in field variant, syncs controlled value resets without false onChange, and switches modes', TIMEOUT, async () => {
+  test('wires FieldContext in field variant, syncs controlled value resets without false onChange, and switches modes', async () => {
     const emitted: string[] = []
     const editorRef = React.createRef<MarkdownEditorHandle>()
 
@@ -434,7 +432,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(ta.getAttribute('id'), label.htmlFor)
   })
 
-  test('promptSafe prefills keep trailing spaces through both setMarkdown and applyMarkdownEdit', TIMEOUT, async () => {
+  test('promptSafe prefills keep trailing spaces through both setMarkdown and applyMarkdownEdit', async () => {
     const editorRef = React.createRef<MarkdownEditorHandle>()
     const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
     let setDraft: ((next: string) => void) | null = null
@@ -482,7 +480,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(editorRef.current?.getMarkdown(), 'Line one\n')
   })
 
-  test('composer variant intercepts plain Enter outside structured blocks, allows Enter inside lists, and Shift+Enter inserts clean newline', TIMEOUT, async () => {
+  test('composer variant intercepts plain Enter outside structured blocks, allows Enter inside lists, and Shift+Enter inserts clean newline', async () => {
     const state = { draft: '' }
     const readDraft = (): string => state.draft
     let submitCount = 0
@@ -618,7 +616,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(submitCount, 1, 'Enter inside bullet list must not trigger composer submit')
   })
 
-  test('enableTemplateSlotInserter supports {{ quick-pick and toolbar builder in both WYSIWYG and Source modes', TIMEOUT, async () => {
+  test('enableTemplateSlotInserter supports {{ quick-pick and toolbar builder in both WYSIWYG and Source modes', async () => {
     let currentValue = ''
     const editorRef = React.createRef<MarkdownEditorHandle>()
 
@@ -690,7 +688,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     await waitForCondition(() => currentValue.includes('{{branch_name}}'), 'builder inserts token in Source mode')
   })
 
-  test('code_block NodeView renders StandardCodeBlock header (language picker, wrap, copy) and live highlight.js decorations', TIMEOUT, async () => {
+  test('code_block NodeView renders StandardCodeBlock header (language picker, wrap, copy) and live highlight.js decorations', async () => {
     let latestMd = '```ts\nexport const answer: number = 42\n```'
     const editorRef = React.createRef<MarkdownEditorHandle>()
 
@@ -758,7 +756,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(latestMd, '```dockerfile\nexport const answer: number = 42\n```')
   })
 
-  test('MarkdownEditorHostProvider renders 2-state embedded preview for mermaid blocks and decorates GitHub Alerts', TIMEOUT, async () => {
+  test('MarkdownEditorHostProvider renders 2-state embedded preview for mermaid blocks and decorates GitHub Alerts', async () => {
     const initialDoc = [
       'Intro paragraph.',
       '',
@@ -837,7 +835,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(modeBtn.textContent, 'Preview')
   })
 
-  test('destroys mount cleanly on <Activity mode="hidden"> / post-mount abort and flushes deferred focus after loading clears', { timeout: 60_000 }, async () => {
+  test('destroys mount cleanly on <Activity mode="hidden"> / post-mount abort and flushes deferred focus after loading clears', async () => {
     const styleEl = document.createElement('style')
     styleEl.textContent = '.helmx-md-host--hidden { display: none; }'
     document.head.appendChild(styleEl)
@@ -899,7 +897,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     }
   })
 
-  test('KeepAliveBoundary preserves live Milkdown instance and Undo history across hide -> show and destroys deterministically when boundary unmounts while hidden', TIMEOUT, async () => {
+  test('KeepAliveBoundary preserves live Milkdown instance and Undo history across hide -> show and destroys deterministically when boundary unmounts while hidden', async () => {
     const realRuntime = await preloadMarkdownEditorRuntime()
     let createCalls = 0
     let destroyCalls = 0
@@ -1000,7 +998,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(host.querySelectorAll('.helmx-md-mount').length, 0)
   })
 
-  test('switching mode to source while visible inside KeepAliveBoundary destroys Milkdown immediately and unregisters cleanly', TIMEOUT, async () => {
+  test('switching mode to source while visible inside KeepAliveBoundary destroys Milkdown immediately and unregisters cleanly', async () => {
     const realRuntime = await preloadMarkdownEditorRuntime()
     let createCalls = 0
     let destroyCalls = 0
@@ -1071,7 +1069,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(destroyCalls, 1)
   })
 
-  test('pins Insert variable trigger outside scrollable toolbar controls and prevents QuickPick modifier hijack or mid-slot open', TIMEOUT, async () => {
+  test('pins Insert variable trigger outside scrollable toolbar controls and prevents QuickPick modifier hijack or mid-slot open', async () => {
     // 1. Pure trigger helper distinguishes unclosed `{{` from closed `{{...}}` slots.
     assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', ''), true)
     assert.equal(hasTrailingDoubleBraceTrigger('Deploy {{', '\nnext'), true)
@@ -1178,7 +1176,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.ok(host.querySelector('.helmx-md-quickpick') === null)
   })
 
-  test('clicking host padding focuses WYSIWYG editor and clicking surface while loading flushes deferred focus + onReady once visible', TIMEOUT, async () => {
+  test('clicking host padding focuses WYSIWYG editor and clicking surface while loading flushes deferred focus + onReady once visible', async () => {
     let resolveLoader!: (runtime: MarkdownEditorRuntime) => void
     const deferredLoader = createMarkdownEditorLoader(
       () =>
@@ -1252,7 +1250,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.ok(document.activeElement === pm, 'clicking .helmx-md-host padding focuses ProseMirror')
   })
 
-  test('applyMarkdownEdit pushes onto WYSIWYG undo stack, keeps near cursor position, and preserves Source selection', TIMEOUT, async () => {
+  test('applyMarkdownEdit pushes onto WYSIWYG undo stack, keeps near cursor position, and preserves Source selection', async () => {
     const editorRef = React.createRef<MarkdownEditorHandle>()
     let latestValue = 'Intro\n\n[img](../assets/a.png)\n\nOutro paragraph'
     const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
@@ -1321,7 +1319,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(ta.value, 'Intro\n\nOutro paragraph')
   })
 
-  test('table NodeView wraps GFM tables in .helmx-md-table-wrap > table > tbody and preserves round-trip editing', TIMEOUT, async () => {
+  test('table NodeView wraps GFM tables in .helmx-md-table-wrap > table > tbody and preserves round-trip editing', async () => {
     const initialTableMd = [
       '| Col A | Col B | Col C | Col D |',
       '| --- | --- | --- | --- |',

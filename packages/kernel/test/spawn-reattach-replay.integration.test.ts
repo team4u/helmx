@@ -19,7 +19,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { TranscriptContext } from '@earendil-works/pi-ai'
 import { createModels } from '@earendil-works/pi-ai/models'
@@ -156,7 +156,7 @@ async function runSeederUntilSigkill(
   }
 }
 
-test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', { timeout: 60_000 }, async (t) => {
+test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid ID, wrong parent, and concurrent lock', async (t) => {
   // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
   // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
   const runtimes: KernelRuntime[] = []
@@ -358,7 +358,7 @@ test('spawnAgent reattach strong boundary validation: mutual exclusion, invalid 
   )
 })
 
-test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; unsafe never replays', { timeout: 60_000 }, async (t) => {
+test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; unsafe never replays', async (t) => {
   // ---- A) Replay replay: 'safe' plugin tool after graceful runtime.close() ----
   // Runtimes are closed BEFORE the dir is removed, in one hook (Windows: EBUSY on open SQLite handles,
   // and a failing after hook makes node:test skip the remaining hooks, leaking fs.watch handles).
@@ -468,10 +468,10 @@ test('PluginToolSpec.replay: safe replays across runtime.close() and SIGKILL; un
   // ---- B) Real SIGKILL crash: safe plugin tool auto-replays, unsafe never replays ----
   const killDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-sigkill-'))
   const seedDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-replay-seed-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(seedDir, { recursive: true, force: true })
     rmSync(killDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   const safeMarker = join(killDir, 'safe_runs.txt')
   const unsafeMarker = join(killDir, 'unsafe_runs.txt')
 
@@ -605,7 +605,7 @@ await new Promise(() => {})
   }
 })
 
-test('spawnAgent(requestId + reattach.conversationId) resumes in-place across runtime.close() (plain text / schema / pre-crash backfill / heal) with zero duplicate user messages', { timeout: 60_000 }, async (t) => {
+test('spawnAgent(requestId + reattach.conversationId) resumes in-place across runtime.close() (plain text / schema / pre-crash backfill / heal) with zero duplicate user messages', async (t) => {
   const schema = {
     type: 'object',
     properties: {
@@ -1017,13 +1017,13 @@ test('spawnAgent(requestId + reattach.conversationId) resumes in-place across ru
   assert.equal(await countUserEntries(r4b, childId4), 1)
 })
 
-test('spawnAgent(requestId + reattach.conversationId) recovers in-place across SIGKILL (both before-tool and after-tool backfill, gate verification, zero duplicate messages)', { timeout: 60_000 }, async (t) => {
+test('spawnAgent(requestId + reattach.conversationId) recovers in-place across SIGKILL (both before-tool and after-tool backfill, gate verification, zero duplicate messages)', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-reattach-sigkill-'))
   const seedDir = mkdtempSync(join(tmpdir(), 'helmx-reattach-sigkill-seed-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(seedDir, { recursive: true, force: true })
     rmSync(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   const childWorkDir = join(dir, 'child-workspace')
   const childWorkPost = join(dir, 'work-post')
   mkdirSync(childWorkDir, { recursive: true })

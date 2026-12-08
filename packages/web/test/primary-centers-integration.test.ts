@@ -21,7 +21,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { ensureHappyDom, flushMacrotask } from './helpers/dom-harness.js'
 
 ensureHappyDom()
@@ -60,7 +60,7 @@ function spyOpenTarget(store: import('../src/lib/helmx-store.js').HelmxExternalS
   }
 }
 
-test('Sidebar: the five settings-space entries navigate to primary targets uniformly, active state aligned with routing', { timeout: 60_000 }, async () => {
+test('Sidebar: the five settings-space entries navigate to primary targets uniformly, active state aligned with routing', async () => {
   const targets = [
     { kind: 'profiles' as const, label: 'Profile' },
     { kind: 'models' as const, label: 'Models & credentials' },
@@ -113,7 +113,7 @@ test('Sidebar: the five settings-space entries navigate to primary targets unifo
 // 2. Command palette (CommandPaletteModal) primary-target dispatch
 // ---------------------------------------------------------------------------
 
-test('CommandPaletteModal: the four quick items dispatch primary routes uniformly and close the palette', { timeout: 60_000 }, async () => {
+test('CommandPaletteModal: the four quick items dispatch primary routes uniformly and close the palette', async () => {
   const cases = [
     { title: 'Open agent profile center', kind: 'profiles' },
     { title: 'Open models and credentials center', kind: 'models' },
@@ -156,7 +156,7 @@ test('CommandPaletteModal: the four quick items dispatch primary routes uniforml
 // 4. URL hash encoding/decoding
 // ---------------------------------------------------------------------------
 
-test('URL hash contract: four-center round-trip encoding and sub-item deep links', { timeout: 60_000 }, () => {
+test('URL hash contract: four-center round-trip encoding and sub-item deep links', () => {
   const cases = [
     { hash: '#/settings/profiles', state: { primaryTarget: { kind: 'profiles' as const } } },
     { hash: '#/settings/profiles/watchdog', state: { primaryTarget: { kind: 'profiles' as const, profileId: 'watchdog' } } },
@@ -183,7 +183,7 @@ test('URL hash contract: four-center round-trip encoding and sub-item deep links
 // 5. The four center component groups: main-stage rendering and drawer interactions
 // ---------------------------------------------------------------------------
 
-test('four-center main-stage components: SSR structure and base container contract', { timeout: 60_000 }, () => {
+test('four-center main-stage components: SSR structure and base container contract', () => {
   const store = makeTestStore()
 
   // 1. ProfileCenter
@@ -225,7 +225,7 @@ test('four-center main-stage components: SSR structure and base container contra
   assert.ok(modelHtml.includes('btn-primary'))
 })
 
-test('four-center drawer wiring: carrying a sub-item ID auto-opens the matching 540px right slide-over drawer', { timeout: 60_000 }, () => {
+test('four-center drawer wiring: carrying a sub-item ID auto-opens the matching 540px right slide-over drawer', () => {
   // 1. Profiles opens the drawer when carrying a profileId
   const profileStore = makeTestStore({
     profiles: [

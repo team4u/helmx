@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, describe, it } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { PluginSummary, Profile, SkillSummary } from '@helmx/protocol/browser'
@@ -156,8 +156,8 @@ async function mountWithStore(
 // 1. Pure model tests (skill-reader-model & skill-center-model & skill-kits-api)
 // ---------------------------------------------------------------------------
 
-describe('skill-reader-model: grouping, filtering and semantic reference counts', { timeout: 60_000 }, () => {
-  it('decides flat Select vs grouped Popover accurately by count and directory breadth', { timeout: 60_000 }, () => {
+describe('skill-reader-model: grouping, filtering and semantic reference counts', () => {
+  it('decides flat Select vs grouped Popover accurately by count and directory breadth', () => {
     const single = buildSkillFileList([], enT)
     assert.equal(shouldUseGroupedSkillFilePicker(single), false)
 
@@ -181,7 +181,7 @@ describe('skill-reader-model: grouping, filtering and semantic reference counts'
     assert.equal(shouldUseGroupedSkillFilePicker(nestedSubdir), true)
   })
 
-  it('builds deterministic directory groups and filters by multi-token path keywords', { timeout: 60_000 }, () => {
+  it('builds deterministic directory groups and filters by multi-token path keywords', () => {
     const files = buildSkillFileList(LARGE_KIT_REFERENCES, enT)
     assert.equal(files.length, LARGE_KIT_REFERENCES.length + 1) // 24 files including SKILL.md
 
@@ -230,7 +230,7 @@ describe('skill-reader-model: grouping, filtering and semantic reference counts'
     assert.equal(filterSkillFileEntries(files, 'nonexistent-xyz').length, 0)
   })
 
-  it('summarizes semantic reference counts (docs, workflows, companion kit)', { timeout: 60_000 }, () => {
+  it('summarizes semantic reference counts (docs, workflows, companion kit)', () => {
     assert.deepEqual(summarizeSkillReferences(LARGE_KIT_REFERENCES), {
       totalCount: 23,
       referenceCount: 4, // references/overview.md, references/guides/security.md, scripts/lint.sh, NOTES.md
@@ -258,8 +258,8 @@ describe('skill-reader-model: grouping, filtering and semantic reference counts'
   })
 })
 
-describe('skill-kits-api & skill-center-model: defensive parsing and badge derivation', { timeout: 60_000 }, () => {
-  it('parses valid GET /api/skills/kits responses (preserving unknown backend diff fields) and rejects malformed payloads', { timeout: 60_000 }, async () => {
+describe('skill-kits-api & skill-center-model: defensive parsing and badge derivation', () => {
+  it('parses valid GET /api/skills/kits responses (preserving unknown backend diff fields) and rejects malformed payloads', async () => {
     const parsed = parseSkillKitsResponse(
       {
         kits: [
@@ -322,7 +322,7 @@ describe('skill-kits-api & skill-center-model: defensive parsing and badge deriv
     assert.deepEqual(calls, [undefined, { nodeId: 'gpu-1', cwd: '/srv/app' }])
   })
 
-  it('derives restrained kit badges and exact assistant sync draft prompts in zh-CN and en', { timeout: 60_000 }, () => {
+  it('derives restrained kit badges and exact assistant sync draft prompts in zh-CN and en', () => {
     assert.equal(getSkillKitBadge(false, undefined, zhT), null)
     assert.equal(getSkillKitBadge(true, undefined, zhT)?.label, '套件')
     assert.equal(getSkillKitBadge(true, undefined, zhT)?.tone, 'neutral')
@@ -366,16 +366,16 @@ describe('skill-kits-api & skill-center-model: defensive parsing and badge deriv
 // 2. Happy DOM tests: Grouped Popover search/keyboard nav & SkillPreviewModal
 // ---------------------------------------------------------------------------
 
-describe('SkillReaderView grouped searchable file picker (DetailDrawer & SkillPreviewModal)', { timeout: 60_000 }, () => {
+describe('SkillReaderView grouped searchable file picker (DetailDrawer & SkillPreviewModal)', () => {
   afterEach(() => {
     for (const root of mountedRoots.splice(0)) {
       root.unmount()
     }
     resetStandbyDrafts()
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('filters 24 multi-directory files via Popover SearchBox and switches plugin TS source via keyboard nav', { timeout: 60_000 }, async () => {
+  it('filters 24 multi-directory files via Popover SearchBox and switches plugin TS source via keyboard nav', async () => {
     const skill = makeLargeKitSkill()
     const readCalls: Array<{ id: string; path?: string }> = []
     const filesContent: Record<string, string> = {
@@ -464,7 +464,7 @@ describe('SkillReaderView grouped searchable file picker (DetailDrawer & SkillPr
     assert.ok(host.querySelector('.skill-file-picker-trigger')?.textContent?.includes('rules.ts'))
   })
 
-  it('works identically inside SkillPreviewModal for viewing embedded plugin TSX source', { timeout: 60_000 }, async () => {
+  it('works identically inside SkillPreviewModal for viewing embedded plugin TSX source', async () => {
     const skill = makeLargeKitSkill()
     const readTransport = {
       readFile: async (_id: string, path?: string) => ({
@@ -514,16 +514,16 @@ describe('SkillReaderView grouped searchable file picker (DetailDrawer & SkillPr
 // 3. Happy DOM tests: SkillCenter kits fetch, semantic badges, assistant sync
 // ---------------------------------------------------------------------------
 
-describe('SkillCenter companion kits, badges, non-blocking degradation and assistant sync handoff', { timeout: 60_000 }, () => {
+describe('SkillCenter companion kits, badges, non-blocking degradation and assistant sync handoff', () => {
   afterEach(() => {
     for (const root of mountedRoots.splice(0)) {
       root.unmount()
     }
     resetStandbyDrafts()
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  it('fetches GET /api/skills/kits, renders semantic counts & kit badges, and prefills assistant standby draft without auto-sending', { timeout: 60_000 }, async () => {
+  it('fetches GET /api/skills/kits, renders semantic counts & kit badges, and prefills assistant standby draft without auto-sending', async () => {
     const outdatedSkill = makeLargeKitSkill('review-suite')
     const uninstalledSkill = makeSkill({
       id: 'release-kit',
@@ -741,7 +741,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     }
   })
 
-  it('degrades non-blockingly when GET /api/skills/kits fails and recovers on Retry', { timeout: 60_000 }, async () => {
+  it('degrades non-blockingly when GET /api/skills/kits fails and recovers on Retry', async () => {
     const kitSkill = makeLargeKitSkill('review-suite')
     let shouldFail = true
     const transport: SkillKitsTransport = {
@@ -796,7 +796,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     assert.ok(syncedBadge !== null && syncedBadge.textContent?.includes('Kit · Sync pending'))
   })
 
-  it('forwards nodeId scope to GET /api/skills/kits when viewing a remote node in SkillCenter', { timeout: 60_000 }, async () => {
+  it('forwards nodeId scope to GET /api/skills/kits when viewing a remote node in SkillCenter', async () => {
     const nodeSkill = makeSkill({
       id: 'remote-kit',
       name: 'Remote Kit',
@@ -858,7 +858,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     }
   })
 
-  it('never calls the kit action and shows no kit diagnostics while builtin:skill-kits is disabled (no phantom UI)', { timeout: 60_000 }, async () => {
+  it('never calls the kit action and shows no kit diagnostics while builtin:skill-kits is disabled (no phantom UI)', async () => {
     const kitSkill = makeLargeKitSkill('review-suite')
     const originalFetch = globalThis.fetch
     const calls: string[] = []
@@ -898,7 +898,7 @@ describe('SkillCenter companion kits, badges, non-blocking degradation and assis
     }
   })
 
-  it('renders English sync CTA & neutral SkillCard SSR without kitStatus', { timeout: 60_000 }, async () => {
+  it('renders English sync CTA & neutral SkillCard SSR without kitStatus', async () => {
     const kitSkill = makeLargeKitSkill('review-suite')
     const { host } = await mountWithStore(
       e(SkillCard, {

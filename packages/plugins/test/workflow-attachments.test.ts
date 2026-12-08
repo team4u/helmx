@@ -19,7 +19,7 @@ import { strict as assert } from 'node:assert'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 
 import { HelmxError } from '@helmx/protocol'
 import {
@@ -30,8 +30,6 @@ import {
   type WorkflowSpawnRequest,
 } from '../src/workflow/dsl/index.js'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
@@ -105,7 +103,7 @@ function toEntries(appends: JournalWriteInput[]) {
 // ---------------------------------------------------------------------------
 
 describe('workflow agent attachments: worker boundary', () => {
-  it('rejects non-array attachments with a fatal error', timeout, async () => {
+  it('rejects non-array attachments with a fatal error', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script: META('att-not-array') + 'return await agent("p", { attachments: "art-1" })',
@@ -117,7 +115,7 @@ describe('workflow agent attachments: worker boundary', () => {
     assert.equal(host.audit().spawns.length, 0, 'no spawn may reach the host')
   })
 
-  it('rejects non-string items with a fatal error', timeout, async () => {
+  it('rejects non-string items with a fatal error', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script: META('att-not-string') + 'return await agent("p", { attachments: [1, 2] })',
@@ -129,7 +127,7 @@ describe('workflow agent attachments: worker boundary', () => {
     assert.equal(host.audit().spawns.length, 0)
   })
 
-  it('rejects empty and blank IDs with a fatal error', timeout, async () => {
+  it('rejects empty and blank IDs with a fatal error', async () => {
     for (const [name, literal] of [
       ['empty', "''"],
       ['blank', "'  '"],
@@ -147,7 +145,7 @@ describe('workflow agent attachments: worker boundary', () => {
     }
   })
 
-  it('accepts an empty array (no attachments this turn)', timeout, async () => {
+  it('accepts an empty array (no attachments this turn)', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script: META('att-empty-ok') + 'return await agent("p", { attachments: [] })',
@@ -158,7 +156,7 @@ describe('workflow agent attachments: worker boundary', () => {
     assert.deepEqual(host.audit().spawns, [{ prompt: 'p', attachments: [] }], 'empty array is forwarded as-is')
   })
 
-  it('forwards attachment IDs to the host spawn verbatim, combined with schema and gate', timeout, async () => {
+  it('forwards attachment IDs to the host spawn verbatim, combined with schema and gate', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script:
@@ -185,7 +183,7 @@ describe('workflow agent attachments: worker boundary', () => {
     assert.equal(gateHost.audit().gateRuns, 1)
   })
 
-  it('unknown option keys are still rejected (no silent drop of extra fields)', timeout, async () => {
+  it('unknown option keys are still rejected (no silent drop of extra fields)', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script: META('att-unknown') + 'return await agent("p", { attachment: ["x"] })',
@@ -212,7 +210,7 @@ describe('workflow agent attachments: host boundary', () => {
     return { status: 'skipped-by-design', spawns: 0 }
   }
 
-  it('invalid shapes are rejected before any host dispatch (shape guard)', timeout, async () => {
+  it('invalid shapes are rejected before any host dispatch (shape guard)', async () => {
     // worker vm 内 Array 来自受限 realm，但宿主侧消息反序列化后是普通数组；
     // isValidAttachments 的防御目标是宿主侧消息面（含未来新增调用方）。
     // 用真实脚本覆盖三条非法路径，断言 fatal + 零宿主调用已由上方 worker
@@ -241,7 +239,7 @@ describe('workflow agent attachments: host boundary', () => {
 // ---------------------------------------------------------------------------
 
 describe('workflow agent attachments: resume path', () => {
-  it('label resume forwards this turn\'s attachments; originals are not auto-carried', timeout, async () => {
+  it('label resume forwards this turn\'s attachments; originals are not auto-carried', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script:
@@ -262,7 +260,7 @@ describe('workflow agent attachments: resume path', () => {
     assert.deepEqual(audit.resumes[1]!.attachments, ['art-new'], 'resume attachments are forwarded verbatim')
   })
 
-  it('resume + attachments + schema + gate all combine (mutual-exclusion rules untouched)', timeout, async () => {
+  it('resume + attachments + schema + gate all combine (mutual-exclusion rules untouched)', async () => {
     const host = makeAuditHost()
     const result = await runWorkflow({
       script:
@@ -278,7 +276,7 @@ describe('workflow agent attachments: resume path', () => {
     assert.equal(audit.gateRuns, 1, 'gate still runs once on the resumed turn')
   })
 
-  it('resume mutual exclusions still reject model/agentType/isolation/effort', timeout, async () => {
+  it('resume mutual exclusions still reject model/agentType/isolation/effort', async () => {
     for (const opt of ['model', 'agentType', 'isolation', 'effort'] as const) {
       const value = opt === 'isolation' ? '"worktree"' : opt === 'effort' ? '"low"' : '"m"'
       const host = makeAuditHost()
@@ -302,7 +300,7 @@ describe('workflow agent attachments: resume path', () => {
 // ---------------------------------------------------------------------------
 
 describe('workflow agent attachments: journal key', () => {
-  it('attachments participate in the key: presence, ID and order all matter', timeout, () => {
+  it('attachments participate in the key: presence, ID and order all matter', () => {
     const base = { prompt: 'p', label: 'l' }
     const none = agentJournalKey(base)
     const empty = agentJournalKey({ ...base, attachments: [] })
@@ -316,7 +314,7 @@ describe('workflow agent attachments: journal key', () => {
     assert.notEqual(empty, one)
   })
 
-  it('v2 fixed slots prevent the schema/attachments collision of the v1 variadic tail', timeout, () => {
+  it('v2 fixed slots prevent the schema/attachments collision of the v1 variadic tail', () => {
     // v1 canonical：[p,l,m,t,e,i,g,r, ...(schema? [schema] : [])]
     // 若 v2 继续尾追加 attachments，v1 的 [...,schema] 行会与新 [..,schema?,'x'?]
     // 形状在四象限碰撞。v2 恒定固定槽（第10槽 attachments、第11槽 schema）后：
@@ -339,7 +337,7 @@ describe('workflow agent attachments: journal key', () => {
     void v1
   })
 
-  it('replay: changed attachments miss the cache and re-run live; identical ones replay', timeout, async () => {
+  it('replay: changed attachments miss the cache and re-run live; identical ones replay', async () => {
     // 附件字面量直嵌脚本（undefined 时省略字段）。
     const script = (ids: string[] | undefined) =>
       META('att-replay') +
@@ -443,7 +441,7 @@ function makeStateStore() {
 }
 
 describe('workflow agent attachments: service adapter to AgentSpawnRequest', () => {
-  it('initial spawn carries attachments through the real WorkflowService into the protocol request', timeout, async () => {
+  it('initial spawn carries attachments through the real WorkflowService into the protocol request', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-att-svc-'))
     const host = makeRecordingServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
@@ -462,7 +460,7 @@ describe('workflow agent attachments: service adapter to AgentSpawnRequest', () 
     }
   })
 
-  it('label resume carries this turn\'s attachments (not the original list) through the adapter', timeout, async () => {
+  it('label resume carries this turn\'s attachments (not the original list) through the adapter', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-att-svc-res-'))
     const host = makeRecordingServiceHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
@@ -486,7 +484,7 @@ describe('workflow agent attachments: service adapter to AgentSpawnRequest', () 
     }
   })
 
-  it('host spawn errors (e.g. artifact_forbidden) surface as agent failure, not swallowed', timeout, async () => {
+  it('host spawn errors (e.g. artifact_forbidden) surface as agent failure, not swallowed', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'wf-att-svc-deny-'))
     const host = makeRecordingServiceHost()
     const realSpawn = host.spawnAgent.bind(host)

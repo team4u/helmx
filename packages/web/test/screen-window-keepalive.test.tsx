@@ -5,7 +5,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, before, describe, test } from 'node:test'
+import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import type { Root } from 'react-dom/client'
@@ -133,9 +133,9 @@ function ScreenStageHarness({ limit }: { limit?: number }): React.JSX.Element {
 }
 
 describe('screen-window-keepalive', () => {
-  before(() => {
+  beforeAll(() => {
     mountSharedPluginNamespaces({ realHooks: true })
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => {
     if (root !== undefined) {
@@ -149,9 +149,9 @@ describe('screen-window-keepalive', () => {
     document.body.innerHTML = ''
     globalThis.fetch = originalFetch
     resetPluginClientCache()
-  }, { timeout: 60_000 })
+  })
 
-  test('pure screen-window-model: default limit is 16, two-tier LRU preserves active/dirty and prefers evicting idle over busy while strictly enforcing limit, and pruneScreenWindows drops closed & removed screens', { timeout: 60_000 }, () => {
+  test('pure screen-window-model: default limit is 16, two-tier LRU preserves active/dirty and prefers evicting idle over busy while strictly enforcing limit, and pruneScreenWindows drops closed & removed screens', () => {
     assert.equal(DEFAULT_SCREEN_WINDOW_LIMIT, 16)
     let windows: ReadonlyArray<ScreenWindowEntry> = []
     const dirty = new Set<string>(['screen:ext:notes/library?path=a.md'])
@@ -232,7 +232,7 @@ describe('screen-window-keepalive', () => {
     assert.equal(afterDisable.length, 0)
   })
 
-  test('Activity keep-alive preserves local state, frozen params, scrollTop/scrollLeft, blocks hidden setParams leaks, and hands off sidebar claim atomically across multi-doc tabs', { timeout: 60_000 }, async () => {
+  test('Activity keep-alive preserves local state, frozen params, scrollTop/scrollLeft, blocks hidden setParams leaks, and hands off sidebar claim atomically across multi-doc tabs', async () => {
     const observedParamsByInstance = new Map<string, string[]>()
     const capturedSetParams = new Map<string, (patch: Record<string, string | undefined>) => void>()
 
@@ -405,7 +405,7 @@ describe('screen-window-keepalive', () => {
     assert.equal(pluginSlot.querySelector('.notes-tree-probe')?.getAttribute('data-tree-path'), 'inbox/a.md')
   })
 
-  test('dirty metadata survives <Activity mode="hidden">, auto-pins preview tab, and async onBeforeTabClose veto auto-activates hidden tab', { timeout: 60_000 }, async () => {
+  test('dirty metadata survives <Activity mode="hidden">, auto-pins preview tab, and async onBeforeTabClose veto auto-activates hidden tab', async () => {
     let guardCalls = 0
     let resolveGuard: ((allow: boolean) => void) | null = null
 
@@ -568,7 +568,7 @@ describe('screen-window-keepalive', () => {
     )
   })
 
-  test('split-pane <ScreenHost isSplit> suppresses inherited topbarTrailing and reports multiDocHosted=false', { timeout: 60_000 }, async () => {
+  test('split-pane <ScreenHost isSplit> suppresses inherited topbarTrailing and reports multiDocHosted=false', async () => {
     let splitMultiDoc: boolean | undefined
 
     seedPluginClientModule(
@@ -614,7 +614,7 @@ describe('screen-window-keepalive', () => {
     )
   })
 
-  test('tabStatusTone & tabStatusLabel wire into WorkspaceTabBar, survive & update while hidden in <Activity mode="hidden">, and clear via null', { timeout: 60_000 }, async () => {
+  test('tabStatusTone & tabStatusLabel wire into WorkspaceTabBar, survive & update while hidden in <Activity mode="hidden">, and clear via null', async () => {
     const statusSetters = new Map<
       string,
       (next: { tone: StatusLightTone | null; label?: string }) => void
@@ -762,7 +762,7 @@ describe('screen-window-keepalive', () => {
     )
   })
 
-  test('ScreenWindowStage skips [data-activity-scroll="manual"] descendants during scroll restore while restoring normal scrollable descendants', { timeout: 60_000 }, async () => {
+  test('ScreenWindowStage skips [data-activity-scroll="manual"] descendants during scroll restore while restoring normal scrollable descendants', async () => {
     seedPluginClientModule(
       'ext:notes',
       'index.tsx',
@@ -865,7 +865,7 @@ describe('screen-window-keepalive', () => {
     assert.equal(dynamicBox.scrollTop, 410, 'dynamically marked [data-activity-scroll="manual"] skipped in restoreAll')
   })
 
-  test('ScreenWindowStage KeepAliveBoundary preserves imperative cleanups across tab switches and invokes them deterministically when closed or LRU-evicted while hidden', { timeout: 60_000 }, async () => {
+  test('ScreenWindowStage KeepAliveBoundary preserves imperative cleanups across tab switches and invokes them deterministically when closed or LRU-evicted while hidden', async () => {
     const cleanups: string[] = []
 
     seedPluginClientModule(

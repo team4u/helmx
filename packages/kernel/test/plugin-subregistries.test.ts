@@ -7,7 +7,7 @@
  * 3. UiRegistry
  * Exercises each sub-registry directly to verify independent behavior, boundary checks, and lifecycle semantics.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { HelmxError, type ConversationSummary } from '@helmx/protocol';
 import {
@@ -67,7 +67,7 @@ class MemorySessionDocStore implements PluginSessionDocStore {
   }
 }
 
-test('PluginDocRegistry handles document registration, isolation, change notifications, and lifecycle guards', { timeout: 60_000 }, async () => {
+test('PluginDocRegistry handles document registration, isolation, change notifications, and lifecycle guards', async () => {
   const store = new TrackedDocStore();
   const updates: Array<{ pluginId: string; name: string; value: unknown }> = [];
   const registry = new PluginDocRegistry(store, (pluginId, name, value) => {
@@ -154,7 +154,7 @@ function createSessionFixture() {
   return { registry, store, sessionStore, sessionEvents, existing, setUsable: (v: boolean) => (usable = v), assertUsable };
 }
 
-test('PluginDocRegistry: sessionDoc read/write, conversation isolation, and delete events emit initial value', { timeout: 60_000 }, async () => {
+test('PluginDocRegistry: sessionDoc read/write, conversation isolation, and delete events emit initial value', async () => {
   const f = createSessionFixture();
   const handle = f.registry.registerSessionDoc(
     'test-plugin',
@@ -214,7 +214,7 @@ test('PluginDocRegistry: sessionDoc read/write, conversation isolation, and dele
   assert.equal(f.sessionStore.flushed, true);
 });
 
-test('PluginDocRegistry: sessionDoc rejects missing conversations and invalid IDs rather than falling back globally', { timeout: 60_000 }, () => {
+test('PluginDocRegistry: sessionDoc rejects missing conversations and invalid IDs rather than falling back globally', () => {
   const f = createSessionFixture();
   const handle = f.registry.registerSessionDoc('test-plugin', 'convState', { text: 'init' }, undefined, f.assertUsable);
 
@@ -250,7 +250,7 @@ test('PluginDocRegistry: sessionDoc rejects missing conversations and invalid ID
   );
 });
 
-test('PluginDocRegistry: doc and sessionDoc share namespace and reject same-name collisions', { timeout: 60_000 }, () => {
+test('PluginDocRegistry: doc and sessionDoc share namespace and reject same-name collisions', () => {
   const f = createSessionFixture();
   f.registry.registerDoc('test-plugin', 'shared', { a: 1 }, undefined, f.assertUsable);
   assert.throws(
@@ -277,7 +277,7 @@ test('PluginDocRegistry: doc and sessionDoc share namespace and reject same-name
   );
 });
 
-test('PluginDocRegistry: missing sessionDoc ports reject explicitly with 501 without silent fallback', { timeout: 60_000 }, () => {
+test('PluginDocRegistry: missing sessionDoc ports reject explicitly with 501 without silent fallback', () => {
   // Without session ports: declaration throws 501 immediately
   const bare = new PluginDocRegistry(new MemoryDocStore(), () => {});
   assert.throws(
@@ -310,7 +310,7 @@ test('PluginDocRegistry: missing sessionDoc ports reject explicitly with 501 wit
   noEmit.registerSessionDoc('p', 'privateDoc', {}, undefined, () => {});
 });
 
-test('PluginDocRegistry: getPublicSessionDoc and kind mismatch diagnostics', { timeout: 60_000 }, () => {
+test('PluginDocRegistry: getPublicSessionDoc and kind mismatch diagnostics', () => {
   const f = createSessionFixture();
   f.registry.registerSessionDoc('test-plugin', 'convState', { text: 'init' }, { public: true }, f.assertUsable);
   f.registry.registerSessionDoc('test-plugin', 'privateConv', { secret: 1 }, undefined, f.assertUsable);
@@ -377,7 +377,7 @@ test('PluginDocRegistry: getPublicSessionDoc and kind mismatch diagnostics', { t
   );
 });
 
-test('PluginDocRegistry: defensive deep-cloning isolation and clear/removePlugin registry cleanup', { timeout: 60_000 }, () => {
+test('PluginDocRegistry: defensive deep-cloning isolation and clear/removePlugin registry cleanup', () => {
   const f = createSessionFixture();
   const sessionHandle = f.registry.registerSessionDoc(
     'test-plugin',
@@ -425,7 +425,7 @@ test('PluginDocRegistry: defensive deep-cloning isolation and clear/removePlugin
   assert.equal(f.registry.hasPublicSessionDoc('test-plugin', 'convState'), false);
 });
 
-test('CapabilityRegistry: tool/action declaration, list projection, and scope validation', { timeout: 60_000 }, async () => {
+test('CapabilityRegistry: tool/action declaration, list projection, and scope validation', async () => {
   const cap = new CapabilityRegistry();
   const tracker = new PluginTaskTracker();
 
@@ -518,7 +518,7 @@ test('CapabilityRegistry: tool/action declaration, list projection, and scope va
   );
 });
 
-test('CapabilityRegistry: presentationMetaSchema & exposeAsTool structuredOutputSchema validation and projection', { timeout: 60_000 }, () => {
+test('CapabilityRegistry: presentationMetaSchema & exposeAsTool structuredOutputSchema validation and projection', () => {
   const cap = new CapabilityRegistry();
   const outSchema = {
     type: 'object',
@@ -660,7 +660,7 @@ test('CapabilityRegistry: presentationMetaSchema & exposeAsTool structuredOutput
   assert.deepEqual(directTool.presentationMetaSchema, metaSchema);
 });
 
-test('UiRegistry: extension collection, parameter validation, and dependency checks', { timeout: 60_000 }, async () => {
+test('UiRegistry: extension collection, parameter validation, and dependency checks', async () => {
   const ui = new UiRegistry();
 
   ui.registerUi('p1', 'sidebar.item', {
@@ -683,7 +683,7 @@ test('UiRegistry: extension collection, parameter validation, and dependency che
   assert.equal((list[0]!.spec as { id: string }).id, 'p1Sidebar');
 });
 
-test('UiRegistry: listUi preserves activePluginIds iteration order or internal map insertion order when omitted', { timeout: 60_000 }, async () => {
+test('UiRegistry: listUi preserves activePluginIds iteration order or internal map insertion order when omitted', async () => {
   const ui = new UiRegistry();
 
   // B declares UI first
@@ -712,7 +712,7 @@ test('UiRegistry: listUi preserves activePluginIds iteration order or internal m
   assert.equal(defaultList[1]!.pluginId, 'A');
 });
 
-test('CapabilityRegistry: visibility registration validation, enforcement matrix, and unforgeable callerPluginId/callId', { timeout: 60_000 }, async () => {
+test('CapabilityRegistry: visibility registration validation, enforcement matrix, and unforgeable callerPluginId/callId', async () => {
   const cap = new CapabilityRegistry();
   const tracker = new PluginTaskTracker();
   const fakeConv = {
@@ -879,7 +879,7 @@ test('CapabilityRegistry: visibility registration validation, enforcement matrix
   assert.deepEqual(intOk, { callerPluginId: 'builtin:swarm', callId: null });
 });
 
-test('CapabilityRegistry: exposeAsTool object form validates options and derives explicit tool spec', { timeout: 60_000 }, async () => {
+test('CapabilityRegistry: exposeAsTool object form validates options and derives explicit tool spec', async () => {
   const cap = new CapabilityRegistry();
   const tracker = new PluginTaskTracker();
   const fakeConv = {
@@ -967,7 +967,7 @@ test('CapabilityRegistry: exposeAsTool object form validates options and derives
   });
 });
 
-test('assertUiCompleterActionBindings rejects internal actions while allowing ui/public actions', { timeout: 60_000 }, () => {
+test('assertUiCompleterActionBindings rejects internal actions while allowing ui/public actions', () => {
   const cap = new CapabilityRegistry();
   const ui = new UiRegistry();
   cap.registerAction('p1', {

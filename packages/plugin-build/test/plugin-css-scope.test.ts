@@ -11,10 +11,10 @@
  *   and `pluginId` attribute/keyframe escaping.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { PLUGIN_CSS_SCOPE_ATTR, PLUGIN_LAYER_NAME, scopePluginCss } from '../src/index.js'
 
-test('scopePluginCss: wraps in @layer plugin-ui, scopes selectors & @keyframes/animation names, and is idempotent', { timeout: 60_000 }, () => {
+test('scopePluginCss: wraps in @layer plugin-ui, scopes selectors & @keyframes/animation names, and is idempotent', () => {
   assert.equal(PLUGIN_CSS_SCOPE_ATTR, 'data-plugin-id')
   assert.equal(PLUGIN_LAYER_NAME, 'plugin-ui')
 
@@ -96,7 +96,7 @@ test('scopePluginCss: wraps in @layer plugin-ui, scopes selectors & @keyframes/a
   assert.equal(scopedTwice, scoped)
 })
 
-test('scopePluginCss: prefixed and quoted @keyframes rewrite animation values while preserving units, functions, custom props, and keywords', { timeout: 60_000 }, () => {
+test('scopePluginCss: prefixed and quoted @keyframes rewrite animation values while preserving units, functions, custom props, and keywords', () => {
   const raw = `
     @-webkit-keyframes "slide-up" {
       from { transform: translateY(8px); }
@@ -122,7 +122,7 @@ test('scopePluginCss: prefixed and quoted @keyframes rewrite animation values wh
   assert.ok(scoped.includes('animation: var(--custom-anim) 1.5s ease-in-out alternate infinite;'))
 })
 
-test('scopePluginCss: quote-aware comment stripping preserves /* */ inside strings and rewrites nested rule animations', { timeout: 60_000 }, () => {
+test('scopePluginCss: quote-aware comment stripping preserves /* */ inside strings and rewrites nested rule animations', () => {
   const raw = `
     @keyframes fadeSpin {
       from { opacity: 0; }
@@ -155,7 +155,7 @@ test('scopePluginCss: quote-aware comment stripping preserves /* */ inside strin
   assert.match(scoped, new RegExp(`@media \\(max-width: 640px\\)\\s*\\{[\\s\\S]*?animation:\\s*${scopedName} 400ms linear;`))
 })
 
-test('scopePluginCss: selector lists split only on top-level commas; parens, brackets, strings, and comments stay intact', { timeout: 60_000 }, () => {
+test('scopePluginCss: selector lists split only on top-level commas; parens, brackets, strings, and comments stay intact', () => {
   const scope = ':where([data-plugin-id="builtin:alpha"])'
   const scoped = scopePluginCss(
     ':is(.a, .b):not(.c, .d), [data-tags="x,y"], .lead /* drop, me */ .tail { color: red; }',
@@ -173,7 +173,7 @@ test('scopePluginCss: selector lists split only on top-level commas; parens, bra
   assert.equal(strayCloser, `@layer plugin-ui {\n${scope} a:not(b], c), a${scope}:not(b], c) { color: blue; }\n}`)
 })
 
-test('scopePluginCss: escapes quotes/backslashes in pluginId and returns blank CSS or blank pluginId unchanged', { timeout: 60_000 }, () => {
+test('scopePluginCss: escapes quotes/backslashes in pluginId and returns blank CSS or blank pluginId unchanged', () => {
   const trickyId = 'ext:a\\b"c/d'
   const scoped = scopePluginCss('@keyframes pop { to { opacity: 1; } } .box { animation: pop 100ms; }', trickyId)
   assert.ok(
@@ -189,7 +189,7 @@ test('scopePluginCss: escapes quotes/backslashes in pluginId and returns blank C
   assert.equal(scopePluginCss('.raw { color: red; }', '   '), '.raw { color: red; }')
 })
 
-test('scopePluginCss: prevents + / ~ sibling combinators from escaping plugin root while preserving paren/bracket/escape selectors and idempotency', { timeout: 60_000 }, () => {
+test('scopePluginCss: prevents + / ~ sibling combinators from escaping plugin root while preserving paren/bracket/escape selectors and idempotency', () => {
   const scope = ':where([data-plugin-id="builtin:sib"])'
   const raw = `
     .a + .b { color: red; }

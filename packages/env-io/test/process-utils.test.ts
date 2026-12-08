@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { test, type TestContext } from 'node:test';
+import { test, type TestContext } from 'vitest';
 import { deferred, sleep } from '@helmx/test-kit';
 import { useTempDir } from '@helmx/test-kit/node';
 import {
@@ -15,7 +15,7 @@ import {
   withCrossProcessFileLock,
 } from '../src/process-utils.js';
 
-test('parseLinuxStartTime parses raw field-22 ticks even when comm contains spaces and parentheses', { timeout: 60_000 }, () => {
+test('parseLinuxStartTime parses raw field-22 ticks even when comm contains spaces and parentheses', () => {
   const fields = Array.from({ length: 25 }, (_, i) => String(100 + i));
   fields[19] = '987654321';
   const stat = `12345 (my (weird) proc) ${fields.join(' ')}\n`;
@@ -24,7 +24,7 @@ test('parseLinuxStartTime parses raw field-22 ticks even when comm contains spac
   assert.equal(parseLinuxStartTime('123 (ok) S 1 2 3'), null);
 });
 
-test('isProcessAlive / waitForPidExit / readProcessStartTime work on current process', { timeout: 60_000 }, async () => {
+test('isProcessAlive / waitForPidExit / readProcessStartTime work on current process', async () => {
   assert.equal(isProcessAlive(process.pid), true);
   assert.equal(isProcessAlive(-1), false);
   let checks = 0;
@@ -51,11 +51,11 @@ test('isProcessAlive / waitForPidExit / readProcessStartTime work on current pro
   }
 });
 
-test('isProcessAlive fails closed: only ESRCH counts as dead', { timeout: 60_000 }, (t) => {
+test('isProcessAlive fails closed: only ESRCH counts as dead', (t) => {
   const realKill = process.kill;
-  t.after(() => {
+  t.onTestFinished(() => {
     process.kill = realKill;
-  }, { timeout: 60_000 });
+  });
   const killThrows = (code: string | undefined): void => {
     process.kill = (() => {
       throw Object.assign(new Error(code === undefined ? 'stubbed failure without errno code' : `${code}: stubbed`), code === undefined ? {} : { code });
@@ -75,7 +75,7 @@ test('isProcessAlive fails closed: only ESRCH counts as dead', { timeout: 60_000
   assert.equal(isProcessAlive(process.pid), true, 'restored: own pid is alive');
 });
 
-test('readLogTailBounded caps bytes and preserves UTF-8 across mid-file boundaries', { timeout: 60_000 }, async (t) => {
+test('readLogTailBounded caps bytes and preserves UTF-8 across mid-file boundaries', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-logtail-');
   const file = path.join(dir, 'app.log');
   const prefix = '前缀'.repeat(500);
@@ -88,7 +88,7 @@ test('readLogTailBounded caps bytes and preserves UTF-8 across mid-file boundari
   assert.equal(await readLogTailBounded(path.join(dir, 'missing.log'), 10), '');
 });
 
-test('readLogFrom reads incrementally by byte offset without splitting multi-byte UTF-8 chars', { timeout: 60_000 }, async (t) => {
+test('readLogFrom reads incrementally by byte offset without splitting multi-byte UTF-8 chars', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-logfrom-');
   const file = path.join(dir, 'stream.log');
   const payload = '你好世界Helmx🎉end\n';
@@ -107,7 +107,7 @@ test('readLogFrom reads incrementally by byte offset without splitting multi-byt
   assert.equal(collected, payload);
 });
 
-test('withCrossProcessFileLock recovers dead-PID stale locks, rejects live holders, and preserves corrupt locks', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock recovers dead-PID stale locks, rejects live holders, and preserves corrupt locks', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-');
   const lockPath = path.join(dir, 'resource.lock');
 
@@ -150,7 +150,7 @@ test('withCrossProcessFileLock recovers dead-PID stale locks, rejects live holde
   assert.equal(await fsp.stat(lockPath).then(() => true, () => false), true, 'empty/corrupt lock preserved');
 });
 
-test('readLogTailBounded and readLogFrom rethrow EISDIR instead of masking directory read errors as empty', { timeout: 60_000 }, async (t) => {
+test('readLogTailBounded and readLogFrom rethrow EISDIR instead of masking directory read errors as empty', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-logdir-');
   const subDir = path.join(dir, 'dir-as-log');
   await fsp.mkdir(subDir, { recursive: true });
@@ -165,7 +165,7 @@ test('readLogTailBounded and readLogFrom rethrow EISDIR instead of masking direc
   assert.deepEqual(await readLogFrom(path.join(dir, 'missing.log'), 0), { text: '', offset: 0 });
 });
 
-test('withCrossProcessFileLock stale-lock recovery preserves mutual exclusion under concurrent races', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock stale-lock recovery preserves mutual exclusion under concurrent races', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-race-');
   const lockPath = path.join(dir, 'race.lock');
   await fsp.writeFile(lockPath, '424242 dead-owner\n', 'utf8');
@@ -199,7 +199,7 @@ test('withCrossProcessFileLock stale-lock recovery preserves mutual exclusion un
   assert.equal(await fsp.stat(lockPath).then(() => true, () => false), false, 'lock removed cleanly after all waiters finish');
 });
 
-test('withCrossProcessFileLock holder displaced by a stalled stale breaker waits it out, never enters, and re-acquires', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock holder displaced by a stalled stale breaker waits it out, never enters, and re-acquires', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-stalled-breaker-');
   const lockPath = path.join(dir, 'stalled.lock');
   const deadOwner = '424242 dead-owner\n';
@@ -229,7 +229,7 @@ test('withCrossProcessFileLock holder displaced by a stalled stale breaker waits
       await releaseBreaker.promise;
     },
   });
-  t.after(() => releaseBreaker.resolve(), { timeout: 60_000 });
+  t.onTestFinished(() => releaseBreaker.resolve());
   await breakerConfirmedDead.promise;
   assert.equal(await fsp.readFile(lockPath, 'utf8'), deadOwner, 'dead lock stays untouched while the breaker is stalled');
   const markers = (await fsp.readdir(dir)).filter((name) => name.endsWith('.stale'));
@@ -270,7 +270,7 @@ function stubRmFailures(t: TestContext, fail: (file: string) => boolean, code: s
   const restore = (): void => {
     fsp.rm = realRm;
   };
-  t.after(restore, { timeout: 60_000 });
+  t.onTestFinished(restore);
   return restore;
 }
 
@@ -284,11 +284,11 @@ function stubMarkerWriteEnospc(t: TestContext): () => void {
   const restore = (): void => {
     fsp.writeFile = realWriteFile;
   };
-  t.after(restore, { timeout: 60_000 });
+  t.onTestFinished(restore);
   return restore;
 }
 
-test('withCrossProcessFileLock never leaves its own break marker or published lock behind silently', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock never leaves its own break marker or published lock behind silently', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-marker-hygiene-');
   const lockPath = path.join(dir, 'hygiene.lock');
   const deadOwner = '424242 dead-owner\n';
@@ -432,9 +432,9 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
     if (String(file) === lockPath) throw Object.assign(new Error('EACCES: stubbed permission denied, open'), { code: 'EACCES' });
     return realReadFile(file, options);
   }) as typeof fsp.readFile;
-  t.after(() => {
+  t.onTestFinished(() => {
     fsp.readFile = realReadFile;
-  }, { timeout: 60_000 });
+  });
   await assert.rejects(
     withCrossProcessFileLock(lockPath, async () => 'never', { waitMs: 0, pollMs: 5, settleGraceMs: 80, ioRetryMs: 40, isAlive }),
     (error: unknown) => {
@@ -448,7 +448,7 @@ test('withCrossProcessFileLock never leaves its own break marker or published lo
   await fsp.rm(liveMarker, { force: true });
 });
 
-test('withCrossProcessFileLock rides out transient EPERM/EBUSY on lock-file reads and stale-lock removal, and surfaces a persistent one unchanged', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock rides out transient EPERM/EBUSY on lock-file reads and stale-lock removal, and surfaces a persistent one unchanged', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-transient-io-');
   const lockPath = path.join(dir, 'transient.lock');
   const deadOwner = '424242 dead-owner\n';
@@ -470,9 +470,9 @@ test('withCrossProcessFileLock rides out transient EPERM/EBUSY on lock-file read
     }
     return realReadFile(file, options);
   }) as typeof fsp.readFile;
-  t.after(() => {
+  t.onTestFinished(() => {
     fsp.readFile = realReadFile;
-  }, { timeout: 60_000 });
+  });
 
   // 1. Three transient read failures are waited out inside the window; the dead lock is then broken and
   //    acquired exactly as on a quiet filesystem.
@@ -529,9 +529,9 @@ test('withCrossProcessFileLock rides out transient EPERM/EBUSY on lock-file read
     }
     await realRm(file, options);
   }) as typeof fsp.rm;
-  t.after(() => {
+  t.onTestFinished(() => {
     fsp.rm = realRm;
-  }, { timeout: 60_000 });
+  });
   await fsp.writeFile(lockPath, deadOwner, 'utf8');
   rmFailures = 2;
   const broke = await withCrossProcessFileLock(lockPath, async () => 'ok', { waitMs: 0, pollMs: 5, ioRetryMs: 200, isAlive });
@@ -561,7 +561,7 @@ test('withCrossProcessFileLock rides out transient EPERM/EBUSY on lock-file read
   assert.deepEqual(await leftovers(), [path.basename(lockPath)], 'the break marker is removed even when the stale lock could not be');
 });
 
-test('withCrossProcessFileLock ignores dead-PID break markers forever, bounds waiting on live ones by settleGraceMs when waitMs is 0, and reports them via onRecovering', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock ignores dead-PID break markers forever, bounds waiting on live ones by settleGraceMs when waitMs is 0, and reports them via onRecovering', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-markers-');
   const lockPath = path.join(dir, 'markers.lock');
   const deadMarker = `${lockPath}.424242.dead-uuid.stale`;
@@ -613,7 +613,7 @@ test('withCrossProcessFileLock ignores dead-PID break markers forever, bounds wa
   assert.equal(await fsp.stat(lockPath).then(() => true, () => false), false, 'own lock is released when acquisition fails');
 });
 
-test('withCrossProcessFileLock waits out the settle window for a fresh unowned lock before surfacing it as corrupt', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock waits out the settle window for a fresh unowned lock before surfacing it as corrupt', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-settle-');
   const lockPath = path.join(dir, 'settle.lock');
 
@@ -637,7 +637,7 @@ test('withCrossProcessFileLock waits out the settle window for a fresh unowned l
   const removal = setTimeout(() => {
     void fsp.rm(lockPath, { force: true });
   }, 40);
-  t.after(() => clearTimeout(removal), { timeout: 60_000 });
+  t.onTestFinished(() => clearTimeout(removal));
   const ran = await withCrossProcessFileLock(lockPath, async () => 'acquired', {
     waitMs: 5_000,
     pollMs: 5,
@@ -648,16 +648,16 @@ test('withCrossProcessFileLock waits out the settle window for a fresh unowned l
   assert.equal(await fsp.stat(lockPath).then(() => true, () => false), false, 'lock removed after completion');
 });
 
-test('withCrossProcessFileLock falls back to an exclusive wx create when the filesystem rejects hard links', { timeout: 60_000 }, async (t) => {
+test('withCrossProcessFileLock falls back to an exclusive wx create when the filesystem rejects hard links', async (t) => {
   const dir = useTempDir(t, 'helmx-env-io-lock-wx-');
   const lockPath = path.join(dir, 'wx.lock');
   const realLink = fsp.link;
   fsp.link = (async () => {
     throw Object.assign(new Error('hard links unsupported on this filesystem'), { code: 'EXDEV' });
   }) as typeof fsp.link;
-  t.after(() => {
+  t.onTestFinished(() => {
     fsp.link = realLink;
-  }, { timeout: 60_000 });
+  });
 
   const ran = await withCrossProcessFileLock(
     lockPath,

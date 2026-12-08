@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
@@ -16,7 +16,7 @@ async function fixture() {
 
 const nextLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-test('waitForIdle 等待真实回合的异步 turn_settled，回调携带已推进的终态水位', { timeout: 60_000 }, async () => {
+test('waitForIdle 等待真实回合的异步 turn_settled，回调携带已推进的终态水位', async () => {
   const env = await fixture()
   const started = deferred()
   const release = deferred()
@@ -53,7 +53,7 @@ test('waitForIdle 等待真实回合的异步 turn_settled，回调携带已推�
   }
 })
 
-test('输入 Hook 等待期间关停，释放后拒绝写入和启动新回合', { timeout: 60_000 }, async () => {
+test('输入 Hook 等待期间关停，释放后拒绝写入和启动新回合', async () => {
   const env = await fixture()
   const entered = deferred()
   const release = deferred()
@@ -82,7 +82,7 @@ test('输入 Hook 等待期间关停，释放后拒绝写入和启动新回合',
   }
 })
 
-test('close 等待所有并发会话的结算，不仅等待最后发起的一项', { timeout: 60_000 }, async () => {
+test('close 等待所有并发会话的结算，不仅等待最后发起的一项', async () => {
   const env = await fixture()
   const bothStarted = deferred()
   const order: number[] = []

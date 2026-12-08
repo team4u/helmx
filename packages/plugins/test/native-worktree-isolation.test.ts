@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { deferred } from '@helmx/test-kit'
 import { PluginHost, SecretStash } from '@helmx/kernel'
@@ -59,24 +59,22 @@ import {
 let rootDir: string
 let gitTemplate: GitTemplate
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-native-worktree-iso-'))
   gitTemplate = createGitTemplate('helmx-native-wt-iso-tpl-')
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   gitTemplate.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 function makeGitRepo(dir: string): string {
   return gitTemplate.cloneTo(dir)
 }
 
-describe('运行租约释放（原生子会话失败路径）', { concurrency: 4, timeout: 60_000 }, () => {
-  it('next 抛错且原生子会话确认停止：释放运行租约，保留 Worktree 记录与 agentId 绑定，cleanup 不再被 unknown 阻塞', {
-    timeout: 60_000,
-  }, async () => {
+describe('运行租约释放（原生子会话失败路径）', { concurrent: true }, () => {
+  it('next 抛错且原生子会话确认停止：释放运行租约，保留 Worktree 记录与 agentId 绑定，cleanup 不再被 unknown 阻塞', async () => {
     const dir = join(rootDir, 't21')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -120,9 +118,7 @@ describe('运行租约释放（原生子会话失败路径）', { concurrency: 4
     }
   })
 
-  it('onResolved 未触发或会话仍在运行：保留租约 fail-closed，cleanup 报 worktree_execution_unknown', {
-    timeout: 60_000,
-  }, async () => {
+  it('onResolved 未触发或会话仍在运行：保留租约 fail-closed，cleanup 报 worktree_execution_unknown', async () => {
     const dir = join(rootDir, 't21b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -170,7 +166,7 @@ describe('运行租约释放（原生子会话失败路径）', { concurrency: 4
     }
   })
 
-  it('resume 成功：清除该 worktree 下残留旧租约（不再阻塞后续 cleanup）', { timeout: 60_000 }, async () => {
+  it('resume 成功：清除该 worktree 下残留旧租约（不再阻塞后续 cleanup）', async () => {
     const dir = join(rootDir, 't21c')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -215,9 +211,7 @@ describe('运行租约释放（原生子会话失败路径）', { concurrency: 4
     }
   })
 
-  it('reconcileStoppedNativeLeases：仅回收无 executionId 的 pending 与已停止/不存在原生会话 running 租约；working 与外部 executionId 仍 fail-closed', {
-    timeout: 60_000,
-  }, async () => {
+  it('reconcileStoppedNativeLeases：仅回收无 executionId 的 pending 与已停止/不存在原生会话 running 租约；working 与外部 executionId 仍 fail-closed', async () => {
     const dir = join(rootDir, 't21d')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -314,10 +308,8 @@ describe('运行租约释放（原生子会话失败路径）', { concurrency: 4
   })
 })
 
-describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_worktree_hold', { concurrency: 4, timeout: 60_000 }, () => {
-  it('动作元数据与边界校验：visibility=internal、exposeAsTool=false、HTTP/run_action 403，非法入参显式 400 validation_error', {
-    timeout: 60_000,
-  }, async () => {
+describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_worktree_hold', { concurrent: true }, () => {
+  it('动作元数据与边界校验：visibility=internal、exposeAsTool=false、HTTP/run_action 403，非法入参显式 400 validation_error', async () => {
     const dir = join(rootDir, 't22-meta')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -416,9 +408,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('全闭环：acquire_worktree 绑定会话与持久锁 -> isPathInUse / cleanup(force:true) / disable(plugin_in_use) 硬拦截 -> release_worktree_hold 幂等与 mismatch 校验 -> 释放后恢复清理与停用', {
-    timeout: 60_000,
-  }, async () => {
+  it('全闭环：acquire_worktree 绑定会话与持久锁 -> isPathInUse / cleanup(force:true) / disable(plugin_in_use) 硬拦截 -> release_worktree_hold 幂等与 mismatch 校验 -> 释放后恢复清理与停用', async () => {
     const dir = join(rootDir, 't22-lifecycle')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -618,9 +608,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('独立注册：只挂 builtin:worktree（不注册 builtin:workflow）时动作、acquire/release 与停用门禁同样正常', {
-    timeout: 60_000,
-  }, async () => {
+  it('独立注册：只挂 builtin:worktree（不注册 builtin:workflow）时动作、acquire/release 与停用门禁同样正常', async () => {
     const dir = join(rootDir, 't22-standalone')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -687,9 +675,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('WorktreeStore.isPathInUse 纳入活跃 hold 记录；释放或置 removed 后解除占用', {
-    timeout: 60_000,
-  }, async () => {
+  it('WorktreeStore.isPathInUse 纳入活跃 hold 记录；释放或置 removed 后解除占用', async () => {
     const dir = join(rootDir, 't22-inuse')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -734,9 +720,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('机密与损坏防护：hold.label 自动脱敏落库；pluginId/holdId 含已登记机密前置拒绝不建孤儿树；损坏 hold 文档显式 worktree_doc_corrupted', {
-    timeout: 60_000,
-  }, async () => {
+  it('机密与损坏防护：hold.label 自动脱敏落库；pluginId/holdId 含已登记机密前置拒绝不建孤儿树；损坏 hold 文档显式 worktree_doc_corrupted', async () => {
     const dir = join(rootDir, 't22-secrets')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -831,9 +815,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('真实 PluginHost before_turn：active 记录按 conversationId 与 (nodeId, cwd) 注入上下文，cleanup 后撤销', {
-    timeout: 60_000,
-  }, async () => {
+  it('真实 PluginHost before_turn：active 记录按 conversationId 与 (nodeId, cwd) 注入上下文，cleanup 后撤销', async () => {
     const dir = join(rootDir, 't22-context-hook')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -947,9 +929,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('before_turn 上下文段落：所有 active 记录均注入（无论是否带 hold），undefined 与 removed 不注入', {
-    timeout: 60_000,
-  }, async () => {
+  it('before_turn 上下文段落：所有 active 记录均注入（无论是否带 hold），undefined 与 removed 不注入', async () => {
     const dir = join(rootDir, 't22-context-section')
     const repo = makeGitRepo(join(dir, 'repo'))
     // 源工作区留未提交改动，验证 dirtySource 诚实提示进入段落。
@@ -1001,9 +981,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
     }
   })
 
-  it('spawn 路径收敛单轨：prompt 不重复拼接 <worktree_context>，统一经 resolveWorktreeContextSection 注入', {
-    timeout: 60_000,
-  }, async () => {
+  it('spawn 路径收敛单轨：prompt 不重复拼接 <worktree_context>，统一经 resolveWorktreeContextSection 注入', async () => {
     const dir = join(rootDir, 't22-context-spawn-no-section')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -1035,8 +1013,8 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
   })
 })
 
-describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, timeout: 60_000 }, () => {
-  it('resumeWithWorktree 租约前置：远端验证窗口内并发 cleanup 被租约 fail-closed 拒绝；resume 正常续接', { timeout: 60_000 }, async () => {
+describe('WorktreeIsolation：租约与并发窗口保护', { concurrent: true }, () => {
+  it('resumeWithWorktree 租约前置：远端验证窗口内并发 cleanup 被租约 fail-closed 拒绝；resume 正常续接', async () => {
     const wtPath = '/wt/resume-race'
     const worktreeId = `local:${wtPath}`
     const handle = makeFakeIsolation({ gatedExistsPath: wtPath })
@@ -1083,7 +1061,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, ti
     assert.equal(handle.isolation.allocator.findActive({ worktreeId })?.path, wtPath)
   })
 
-  it('resumeWithWorktree 租约前置：验证失败（目录已消失）释放占位租约，不留永久占位', { timeout: 60_000 }, async () => {
+  it('resumeWithWorktree 租约前置：验证失败（目录已消失）释放占位租约，不留永久占位', async () => {
     const handle = makeFakeIsolation({ existsValue: false })
     handle.kvStore.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, 'local:/wt/resume-race', {
       id: 'local:/wt/resume-race',
@@ -1114,9 +1092,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, ti
     assert.equal(leaseCount(handle.kvStore), 0, 'neverStarted 路径必须释放占位租约')
   })
 
-  it('A4-3：liveLeaseTokens 保护进程内活跃 pending/reattach 租约不被 reconcileStoppedNativeLeases 误删，同时继续回收崩溃残留旧 KV 租约', {
-    timeout: 60_000,
-  }, async () => {
+  it('A4-3：liveLeaseTokens 保护进程内活跃 pending/reattach 租约不被 reconcileStoppedNativeLeases 误删，同时继续回收崩溃残留旧 KV 租约', async () => {
     const kvStore = new MemoryKvStore()
     kvStore.setParsed('builtin:worktree', LEASES_KV_NAMESPACE, 'stale-crashed-pending', {
       phase: 'pending',
@@ -1167,9 +1143,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, ti
     assert.equal(leaseCount(kvStore), 0, 'settleLease 结算后移除保护并清空 KV')
   })
 
-  it('A4-4：cleanup_worktree 先持锁移除期间 resume/reattach 阻塞等待，随后读取 removed 拒绝；resume 持锁验证期间 cleanup 阻塞且释放锁后拒绝', {
-    timeout: 60_000,
-  }, async () => {
+  it('A4-4：cleanup_worktree 先持锁移除期间 resume/reattach 阻塞等待，随后读取 removed 拒绝；resume 持锁验证期间 cleanup 阻塞且释放锁后拒绝', async () => {
     // 1) cleanup 先获取 withWorktreeLock 并停留在 git worktree remove 阶段：并发 resume 与 reattach 阻塞，待移除完成后读取 status=removed 拒绝
     const dir = mkdtempSync(join(rootDir, 'a4-4-race-a-'))
     const rawRepoDir = join(dir, 'repo')
@@ -1337,9 +1311,7 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, ti
     assert.equal(leaseCount(handleB.kvStore), 0)
   })
 
-  it('动态 nodeId：spawnWithWorktree / acquire_worktree 透传 requestNodeId、非法 nodeId 与 resume+nodeId 显式 400 validation_error', {
-    timeout: 60_000,
-  }, async () => {
+  it('动态 nodeId：spawnWithWorktree / acquire_worktree 透传 requestNodeId、非法 nodeId 与 resume+nodeId 显式 400 validation_error', async () => {
     const dir = join(rootDir, 't24-dyn-node')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -1540,8 +1512,8 @@ describe('WorktreeIsolation：租约与并发窗口保护', { concurrency: 4, ti
   })
 })
 
-describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 / 超长与特殊键 / service.stop flush）', { concurrency: 4, timeout: 60_000 }, () => {
-  it('按单条 KV 独立落库（零 worktree-state 文档写入）并在 service.stop 时经 stopWindow flush KV', { timeout: 60_000 }, async () => {
+describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 / 超长与特殊键 / service.stop flush）', { concurrent: true }, () => {
+  it('按单条 KV 独立落库（零 worktree-state 文档写入）并在 service.stop 时经 stopWindow flush KV', async () => {
     const dir = join(rootDir, 't25-kv-stop')
     const repo = makeGitRepo(join(dir, 'repo'))
     const kvStore = new MemoryKvStore()
@@ -1593,7 +1565,7 @@ describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 /
     }
   })
 
-  it('WorktreeStore 分页遍历突破单页 1000 条上限（records / listLeases / pruneConversation 全量可见）', { timeout: 60_000 }, async () => {
+  it('WorktreeStore 分页遍历突破单页 1000 条上限（records / listLeases / pruneConversation 全量可见）', async () => {
     const kvStore = new MemoryKvStore()
     const store = new WorktreeStore({
       kv: createMemoryWorktreeKv(kvStore),
@@ -1639,7 +1611,7 @@ describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 /
     )
   })
 
-  it('超长 worktreeId（>256 字符）、sha256: 前缀与含控制字符的 agentId 经单射键编码安全落库且可精确读写/裁剪', { timeout: 60_000 }, async () => {
+  it('超长 worktreeId（>256 字符）、sha256: 前缀与含控制字符的 agentId 经单射键编码安全落库且可精确读写/裁剪', async () => {
     const kvStore = new MemoryKvStore()
     const host = new PluginHost({
       buildProvider: createPluginBuildProvider(),
@@ -1711,7 +1683,7 @@ describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 /
     }
   })
 
-  it('reattachWithWorktree 预校验先行（验证失败零泄漏 running 租约）且 WorktreeStore 内存缓存使高频读取/hasActiveRecords 零重复 KV 扫描', { timeout: 60_000 }, async () => {
+  it('reattachWithWorktree 预校验先行（验证失败零泄漏 running 租约）且 WorktreeStore 内存缓存使高频读取/hasActiveRecords 零重复 KV 扫描', async () => {
     // 1) reattachWithWorktree（cwd 命中受管 worktree 且无 resume）：verifyForResume 失败时绝不残留 running 租约
     const reattachHandle = makeFakeIsolation({ existsValue: false })
     reattachHandle.kvStore.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, 'local:/wt/reattach-missing', {
@@ -1789,7 +1761,7 @@ describe('WorktreeStore KV 持久化契约（单条隔离 / >1000 分页遍历 /
     assert.equal(trackedStore.findById('local:/wt/cached-1')?.status, 'removed', 'removed 记录保留审计历史不按 TTL 静默删除')
   })
 
-  it('受管技能 worktree：启动自举、停用即时消失无幻影提示，且 workflow 技能不硬编码 builtin:worktree 动作', { timeout: 60_000 }, async () => {
+  it('受管技能 worktree：启动自举、停用即时消失无幻影提示，且 workflow 技能不硬编码 builtin:worktree 动作', async () => {
     const { createWorkflowPlugin } = await import('../src/workflow.js')
     const { createWorktreePlugin } = await import('../src/worktree.js')
     const { openMinimalRuntime } = await import('./helpers/plugin-test-env.js')

@@ -8,7 +8,7 @@
  * - `workflow()` nesting depth cap (`MAX_WORKFLOW_NESTING_DEPTH = 2`), `nestedCap`, `undefined` return support, and sibling `workflowRootPath` isolation.
  */
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { Worker } from 'node:worker_threads'
 import {
   MAX_WORKFLOW_NESTING_DEPTH,
@@ -20,7 +20,6 @@ import {
   type WorkflowSpawnRequest,
 } from '../src/workflow/dsl/index.js'
 
-const timeout = { timeout: 60_000 } as const
 const META = 'export const meta = { name: "worker-test", description: "test" }\n'
 
 interface WorkerOutcome {
@@ -135,11 +134,11 @@ function makeHost(
 }
 
 describe('thin worker RPC protocol & nesting', () => {
-  it('exports MAX_WORKFLOW_NESTING_DEPTH = 2', timeout, () => {
+  it('exports MAX_WORKFLOW_NESTING_DEPTH = 2', () => {
     assert.equal(MAX_WORKFLOW_NESTING_DEPTH, 2)
   })
 
-  it('forwards raw prompt/opts and deterministic scope coordinates', timeout, async () => {
+  it('forwards raw prompt/opts and deterministic scope coordinates', async () => {
     const outcome = await runWorkerRaw('const a = await agent("first"); const b = await agent("second"); return [a, b]')
     assert.equal(outcome.status, 'complete')
     assert.deepEqual(outcome.value, ['ok:first', 'ok:second'])
@@ -151,7 +150,7 @@ describe('thin worker RPC protocol & nesting', () => {
     assert.equal(outcome.agentCalls[0]?.withMeta, undefined)
   })
 
-  it('allows 2 nested workflow levels, isolates sibling workflowRootPath, and allows returning undefined', timeout, async () => {
+  it('allows 2 nested workflow levels, isolates sibling workflowRootPath, and allows returning undefined', async () => {
     const outcome = await runWorkerRaw('const u = await workflow("noop"); const d = await workflow("a"); return [u === undefined, d]', {
       workflows: {
         noop: 'const x = 1',
@@ -167,7 +166,7 @@ describe('thin worker RPC protocol & nesting', () => {
     assert.equal(outcome.agentCalls[0]?.scopeCallIndex, 0)
   })
 
-  it('rejects a 3rd nesting level and enforces nestedCap', timeout, async () => {
+  it('rejects a 3rd nesting level and enforces nestedCap', async () => {
     const tooDeep = await runWorkerRaw('return await workflow("a")', {
       workflows: { a: 'return await workflow("b")', b: 'return await workflow("c")', c: 'return 1' },
     })
@@ -182,7 +181,7 @@ describe('thin worker RPC protocol & nesting', () => {
     assert.match(capped.error ?? '', /exceeded its cap of 2 nested workflow\(\) calls/)
   })
 
-  it('single DETERMINISM_PRELUDE wrap does not fail on nested workflows', timeout, async () => {
+  it('single DETERMINISM_PRELUDE wrap does not fail on nested workflows', async () => {
     const outcome = await runWorkerRaw('return await workflow("a")', {
       workflows: { a: 'return typeof Math.random === "function" && typeof Date.now === "function"' },
     })
@@ -190,7 +189,7 @@ describe('thin worker RPC protocol & nesting', () => {
     assert.equal(outcome.value, true)
   })
 
-  it('forwards { script } and { skill: { skillId, path } } nested workflow refs and rejects invalid/conflicting refs', timeout, async () => {
+  it('forwards { script } and { skill: { skillId, path } } nested workflow refs and rejects invalid/conflicting refs', async () => {
     const seen: WorkerOutcome['workflowRefs'] = []
     const okOutcome = await runWorkerRaw(
       'const a = await workflow({ script: "export const meta = { name: \\"inline\\" }\\nreturn args.n + 1" }, { n: 2 });\n' +
@@ -231,7 +230,7 @@ describe('thin worker RPC protocol & nesting', () => {
 })
 
 describe('single-source host option validation & withMeta/goal schema parsing', () => {
-  it('forwards cwd, nodeId, effort (including off), timeoutMs, gateTimeoutMs, maxAttempts', timeout, async () => {
+  it('forwards cwd, nodeId, effort (including off), timeoutMs, gateTimeoutMs, maxAttempts', async () => {
     const { host, spawns } = makeHost()
     const res = await runWorkflow({
       script:
@@ -248,7 +247,7 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
     assert.equal(spawns[0]?.gateTimeoutMs, 1800000)
   })
 
-  it('rejects unknown keys, blank cwd, bad nodeId, bad ranges, and resume mutual exclusions', timeout, async () => {
+  it('rejects unknown keys, blank cwd, bad nodeId, bad ranges, and resume mutual exclusions', async () => {
     const { host } = makeHost()
     const cases: Array<[string, RegExp]> = [
       ['await agent("hi", { nope: 1 })', /opts\.nope is not a recognised option/],
@@ -272,7 +271,7 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
     }
   })
 
-  it('agent.withMeta({ schema }) and goal({ schema }) parse validated JSON into objects', timeout, async () => {
+  it('agent.withMeta({ schema }) and goal({ schema }) parse validated JSON into objects', async () => {
     const { host } = makeHost(async () => ({ ok: true, text: '{"done":true,"count":3}' }))
     const res = await runWorkflow({
       script:
@@ -290,7 +289,7 @@ describe('single-source host option validation & withMeta/goal schema parsing', 
     assert.deepEqual(val.b.output, { done: true, count: 3 })
   })
 
-  it('aligns worker boundary errors on invalid opts/actions & redacts terminal agent and action failures', timeout, async () => {
+  it('aligns worker boundary errors on invalid opts/actions & redacts terminal agent and action failures', async () => {
     const boundaryRes = await runWorkerRaw('await agent("x", { fn: () => {} }); return 1')
     assert.equal(boundaryRes.status, 'error')
     assert.match(boundaryRes.error ?? '', /Cannot pass a function across the workflow VM boundary \(at agent\(\) opts\.fn\)/)

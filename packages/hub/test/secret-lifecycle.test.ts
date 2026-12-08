@@ -4,13 +4,13 @@
  * - 插件配置 HTTP 在重启与停用时均隐藏动态机密并保持已声明配置掩码。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { SecretStash } from '@helmx/kernel'
 import { createHubHandler } from '@helmx/hub-http'
 import { CredentialService } from '@helmx/platform'
 import { createHubTestApp, useTempDir } from './helpers/hub-test-env.js'
 
-test('SecretStash 全局脱敏：支持直接脱敏、跨 chunk 流式脱敏与 clear 释放', { timeout: 60_000 }, () => {
+test('SecretStash 全局脱敏：支持直接脱敏、跨 chunk 流式脱敏与 clear 释放', () => {
   const stash = new SecretStash()
   stash.addRedaction('tok-abc-123')
   assert.equal(stash.redact('leak: tok-abc-123'), 'leak: [REDACTED]')
@@ -23,7 +23,7 @@ test('SecretStash 全局脱敏：支持直接脱敏、跨 chunk 流式脱敏与 
   assert.equal(stash.redact('leak: tok-abc-123'), 'leak: tok-abc-123')
 })
 
-test('插件配置 HTTP 在重启与停用时均隐藏动态机密并保持已声明配置掩码', { timeout: 60_000 }, async (t) => {
+test('插件配置 HTTP 在重启与停用时均隐藏动态机密并保持已声明配置掩码', async (t) => {
   const dataDir = useTempDir(t, 'helmx-config-namespace-')
   const pluginId = 'test:dynamic-credentials'
   const dynamicSecret = 'dynamic-hook-signing-key-7e4a'

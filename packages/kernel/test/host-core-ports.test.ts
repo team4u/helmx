@@ -14,9 +14,10 @@
  *   validation, attachment authorization, [Attached Files] manifest reaching the model, expiry).
  * Runner: tsx --test; every test specifies timeout: 60_000 against deadlocks.
  */
-import test from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import net from 'node:net'
@@ -149,10 +150,16 @@ function makeBackend(over: {
 
 let dataDir: string
 
-test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
-  dataDir = useTempDir(t, 'helmx-host-core-')
+describe('host public mechanism suite', () => {
+  beforeAll(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'helmx-host-core-'))
+  })
 
-  await t.test('epoch guard: post-disable calls on stale host handle reject 409 plugin_context_expired', { timeout: 60_000 }, async () => {
+  afterAll(async () => {
+    await rm(dataDir, { recursive: true, force: true })
+  })
+
+  test('epoch guard: post-disable calls on stale host handle reject 409 plugin_context_expired', async () => {
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeBackend({}), docs: new MemoryDocStore() })
     let captured: Parameters<NonNullable<Parameters<typeof host.register>[0]['definePlugin']>>[0]['host'] | undefined
     const def: PluginDefinition = {
@@ -207,7 +214,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     await host.unregister('p:epoch').catch(() => {})
   })
 
-  await t.test('every unwired optional backend port rejects 501 not_supported with diagnostics and never falls back to an unguarded sibling', { timeout: 60_000 }, async () => {
+  test('every unwired optional backend port rejects 501 not_supported with diagnostics and never falls back to an unguarded sibling', async () => {
     // The shared fixture stubs every optional port with a throwing `unsupported` function; clear them all
     // so each call below hits the wrapper's own 501 path (guard first, then the late-bound port lookup).
     // `deliverAgentReport` / `updateConversation` stay wired as sentinels: a guarded port falling back to
@@ -279,7 +286,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     await host.dispose()
   })
 
-  await t.test('ctx.host.kitSync: unwired object port rejects every member with 501 not_supported; a port installed after registration resolves at call time', { timeout: 60_000 }, async () => {
+  test('ctx.host.kitSync: unwired object port rejects every member with 501 not_supported; a port installed after registration resolves at call time', async () => {
     const backend: PluginHostBackend = { ...makeBackend({}), kitSync: undefined }
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs: new MemoryDocStore() })
     let api: HelmxHostApi | undefined
@@ -348,7 +355,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     await host.dispose()
   })
 
-  await t.test('optional backend ports resolve late-bound at call time and are invoked bound to the backend, with task tracking', { timeout: 60_000 }, async () => {
+  test('optional backend ports resolve late-bound at call time and are invoked bound to the backend, with task tracking', async () => {
     let releaseReset!: () => void
     const resetGate = new Promise<void>((resolve) => { releaseReset = resolve })
     // Class-instance backend whose optional port is a prototype method relying on `this`: an unbound
@@ -414,7 +421,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     await host.dispose()
   })
 
-  await t.test('withFileLock: re-checks epoch after acquiring lock inside queue before invoking fn', { timeout: 60_000 }, async () => {
+  test('withFileLock: re-checks epoch after acquiring lock inside queue before invoking fn', async () => {
     // Scenario: lock contention + forced host dispose (liveTasks preflight only blocks disable;
     // dispose immediately expires the epoch): queued fn from old epoch rejects 409 on lock acquisition.
     let releaseFirst: (() => void) | undefined
@@ -456,7 +463,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     )
   })
 
-  await t.test('openTunnel lifecycle tracking: TCP targets block disable while active, closing unblocks, failures never leak count', { timeout: 60_000 }, async () => {
+  test('openTunnel lifecycle tracking: TCP targets block disable while active, closing unblocks, failures never leak count', async () => {
     const stub: OpenTunnelStub = { calls: [], delayMs: 20, duplexes: [], failures: [] }
     const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeBackend({ openTunnel: stub }), docs: new MemoryDocStore() })
     let hostApi: Parameters<NonNullable<Parameters<typeof host.register>[0]['definePlugin']>>[0]['host'] | undefined
@@ -509,7 +516,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     void host.dispose()
   })
 
-  await t.test('openTunnel: host dispose destroys active and late-arriving Duplexes', { timeout: 60_000 }, async () => {
+  test('openTunnel: host dispose destroys active and late-arriving Duplexes', async () => {
     for (const delayMs of [0, 20]) {
       const stub: OpenTunnelStub = { calls: [], delayMs, duplexes: [], failures: [] }
       const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeBackend({ openTunnel: stub }), docs: new MemoryDocStore() })
@@ -530,7 +537,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('onUpdate: forwards string partials to output and silently drops late partials after settle', { timeout: 60_000 }, async () => {
+  test('onUpdate: forwards string partials to output and silently drops late partials after settle', async () => {
     // Tests tool-registry onUpdate wrapper semantics (outer path to pluginToolResult) with a minimal
     // controllable stub: forwards before settle, drops silently after settle.
     const chunks: string[] = []
@@ -556,7 +563,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     assert.deepEqual(chunks, ['part-1 ', 'part-2'])
   })
 
-  await t.test('prompt projection: only active tools populate sections without ghost residues; guidelines array expands', { timeout: 60_000 }, () => {
+  test('prompt projection: only active tools populate sections without ghost residues; guidelines array expands', () => {
     const base = [
       { id: 'profile.system', text: 'SYS' },
       { id: 'prompt.tools.update_memory', text: 'stale snippet (should be overwritten)' },
@@ -579,7 +586,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     assert.ok(!cleared.some((s) => s.id.startsWith('prompt.tools.')))
   })
 
-  await t.test('ctx.host.forkConversation: forwards args to real Runtime, boundary errors, liveTasks, and disable expiry', { timeout: 60_000 }, async (sub) => {
+  test('ctx.host.forkConversation: forwards args to real Runtime, boundary errors, liveTasks, and disable expiry', async (sub) => {
     // 1. liveTasks + epoch guard: in-flight forkConversation returns 409 plugin_has_live_tasks on disable;
     // once done and disabled, stale handle throws 409 plugin_context_expired.
     let resolveFork!: (summary: ReturnType<typeof makeConversation>) => void
@@ -711,7 +718,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('ctx.host.createArtifact / readArtifact / reset+compact (plain & guarded): real runtime wiring end-to-end', { timeout: 60_000 }, async (sub) => {
+  test('ctx.host.createArtifact / readArtifact / reset+compact (plain & guarded): real runtime wiring end-to-end', async (sub) => {
     const rtDir = useTempDir(sub, 'helmx-host-attach-rt-')
     const { models, faux } = makeFauxModels()
     // Response factory echoes whether the attachment manifest reached the model transcript.
@@ -1090,7 +1097,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('ctx.host.openTunnel({ host, port }): real KernelRuntime wiring end-to-end', { timeout: 60_000 }, async (sub) => {
+  test('ctx.host.openTunnel({ host, port }): real KernelRuntime wiring end-to-end', async (sub) => {
     const rtDir = useTempDir(sub, 'helmx-host-env-rt-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({
@@ -1139,7 +1146,7 @@ test('host public mechanism suite', { timeout: 60_000 }, async (t) => {
     }
   })
 
-  await t.test('ctx.host.nodeIpc.listNodes() + typed onEvent/emitEvent: real KernelRuntime wiring, defensive clone, and expiry', { timeout: 60_000 }, async (sub) => {
+  test('ctx.host.nodeIpc.listNodes() + typed onEvent/emitEvent: real KernelRuntime wiring, defensive clone, and expiry', async (sub) => {
     const rtDir = useTempDir(sub, 'helmx-host-nodes-rt-')
     const { models } = makeFauxModels()
     const runtime = await KernelRuntime.open({

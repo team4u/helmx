@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { test, type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import { createEnvFabric } from '@helmx/envfabric'
 import type { ScopedNodeFs } from '@helmx/protocol'
 import {
@@ -28,14 +28,12 @@ import {
 import { scanVaultNotesWithFs } from '../src/notes/vault.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
 /** Real execution port (`ctx.host.scopedFs`) factory for vault-rooted `ScopedNodeFs` handles. */
 async function openVaultFsFactory(t: TestContext): Promise<(rootPath: string) => ScopedNodeFs> {
   const fabric = createEnvFabric({})
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fabric.dispose()
-  }, TIMEOUT)
+  })
   return (rootPath) => fabric.execution.scopedFs({ nodeId: 'local', rootPath })
 }
 
@@ -45,7 +43,7 @@ async function fsSyncTarget(fs: ScopedNodeFs, id: string): Promise<NotesIndexVau
   return { id, readNote: makeNotesIndexReadNoteHook(fs), scannedNotes: scan.allNotes }
 }
 
-test('markdown-links: extracts pure standard Markdown links only (strictly ignores WikiLinks, images, code blocks, external URLs, assets, and escapes)', TIMEOUT, () => {
+test('markdown-links: extracts pure standard Markdown links only (strictly ignores WikiLinks, images, code blocks, external URLs, assets, and escapes)', () => {
   const md = [
     '# 架构总览',
     '',
@@ -82,7 +80,7 @@ test('markdown-links: extracts pure standard Markdown links only (strictly ignor
   )
 })
 
-test('markdown-links: buildRelativeNoteMarkdownLink builds same-vault relative links & cross-vault deep links and round-trips cleanly', TIMEOUT, () => {
+test('markdown-links: buildRelativeNoteMarkdownLink builds same-vault relative links & cross-vault deep links and round-trips cleanly', () => {
   const sameVault = buildRelativeNoteMarkdownLink(
     'default',
     'inbox/2026-12/capture.md',
@@ -140,7 +138,7 @@ test('markdown-links: buildRelativeNoteMarkdownLink builds same-vault relative l
   )
 })
 
-test('search-index: isolates DB under dataDir/notes-index.sqlite and auto-rebuilds on schema mismatch or corruption', TIMEOUT, async () => {
+test('search-index: isolates DB under dataDir/notes-index.sqlite and auto-rebuilds on schema mismatch or corruption', async () => {
   const dataDir = await makeTempDir('helmx-notes-index-rebuild')
   try {
     const dbPath = resolveNotesIndexDbPath(dataDir)
@@ -191,7 +189,7 @@ test('search-index: isolates DB under dataDir/notes-index.sqlite and auto-rebuil
   }
 })
 
-test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, injection safety, tier ranking, and snippets', TIMEOUT, async () => {
+test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, injection safety, tier ranking, and snippets', async () => {
   const dataDir = await makeTempDir('helmx-notes-index-search')
   try {
     const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
@@ -324,7 +322,7 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
   }
 })
 
-test('search-index: incremental syncVault/syncAllVaults skips unchanged files, prunes deleted files & unmounted vaults, and maintains cross-vault backlinks', TIMEOUT, async (t) => {
+test('search-index: incremental syncVault/syncAllVaults skips unchanged files, prunes deleted files & unmounted vaults, and maintains cross-vault backlinks', async (t) => {
   const rootDir = await makeTempDir('helmx-notes-index-sync')
   const vaultFs = await openVaultFsFactory(t)
   try {
@@ -432,7 +430,7 @@ test('search-index: incremental syncVault/syncAllVaults skips unchanged files, p
   }
 })
 
-test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVaultIds and supports vaultIds filter', TIMEOUT, async (t) => {
+test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVaultIds and supports vaultIds filter', async (t) => {
   const rootDir = await makeTempDir('helmx-notes-index-offline-preserve-')
   const vaultFs = await openVaultFsFactory(t)
   try {

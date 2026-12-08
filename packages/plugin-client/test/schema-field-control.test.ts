@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
@@ -44,7 +44,7 @@ function setInputVal(input: HTMLInputElement | HTMLTextAreaElement, value: strin
   })
 }
 
-test('schema-field-model: bilingual copy, string-list cleaning, and honest missing references', { timeout: 60_000 }, () => {
+test('schema-field-model: bilingual copy, string-list cleaning, and honest missing references', () => {
   const zhPicker = resolveModelPickerCopy('zh-CN')
   const enPicker = resolveModelPickerCopy('en')
   assert.equal(zhPicker.searchPlaceholder, '搜索模型…')
@@ -78,7 +78,7 @@ test('schema-field-model: bilingual copy, string-list cleaning, and honest missi
   assert.deepEqual(extra[1], { value: 'ghost', label: 'ghost（不存在）' })
 })
 
-test('SchemaFieldControl: SSR outside PluginClientHostContext never throws even for model/node/profile', { timeout: 60_000 }, () => {
+test('SchemaFieldControl: SSR outside PluginClientHostContext never throws even for model/node/profile', () => {
   const specs: SchemaFieldSpec[] = [
     { kind: 'boolean' },
     { kind: 'select', options: [{ value: 'a', label: 'A' }], allowUnset: true },
@@ -105,7 +105,7 @@ test('SchemaFieldControl: SSR outside PluginClientHostContext never throws even 
   }
 })
 
-test('SchemaFieldControl: renders all 9 kinds, preserves blank number without snapping to 0, and isolates catalog updates', { timeout: 60_000 }, async () => {
+test('SchemaFieldControl: renders all 9 kinds, preserves blank number without snapping to 0, and isolates catalog updates', async () => {
   const nodes: HostNodesSlice = [
     { id: 'local', kind: 'local', online: true },
     { id: 'gpu-1', kind: 'byom', online: false },
@@ -279,7 +279,7 @@ test('SchemaFieldControl: renders all 9 kinds, preserves blank number without sn
   }
 })
 
-test('SchemaFieldControl: kind="directory" renders DirectoryInput targeting browseNodeId / spec.nodeId', { timeout: 60_000 }, async () => {
+test('SchemaFieldControl: kind="directory" renders DirectoryInput targeting browseNodeId / spec.nodeId', async () => {
   const listCalls: Array<{ nodeId: string; path?: string }> = []
   const stableNodes: HostNodesSlice = [
     { id: 'local', kind: 'local', online: true },
@@ -363,7 +363,7 @@ test('SchemaFieldControl: kind="directory" renders DirectoryInput targeting brow
   }
 })
 
-test('SchemaFieldControl: { kind: "file", nodeId } SSR without provider + DOM file browse forwards includeFiles=true and updates value', { timeout: 60_000 }, async () => {
+test('SchemaFieldControl: { kind: "file", nodeId } SSR without provider + DOM file browse forwards includeFiles=true and updates value', async () => {
   const ssrHtml = renderToString(
     e(SchemaFieldControl, {
       spec: { kind: 'file', nodeId: 'gpu-1' },

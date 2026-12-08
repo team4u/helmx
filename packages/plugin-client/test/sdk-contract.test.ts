@@ -25,7 +25,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -54,7 +54,7 @@ const e = React.createElement
 // 1. Bidirectional export-list locking
 // ---------------------------------------------------------------------------
 
-test('every symbol in PLUGIN_CLIENT_SHARED_EXPORTS actually exists in this package runtime namespace and zero @helmx/ui primitives are re-exported', { timeout: 60_000 }, () => {
+test('every symbol in PLUGIN_CLIENT_SHARED_EXPORTS actually exists in this package runtime namespace and zero @helmx/ui primitives are re-exported', () => {
   const exportedNames = new Set(Object.keys(SDK))
   for (const name of PLUGIN_CLIENT_SHARED_EXPORTS) {
     assert.ok(exportedNames.has(name), `@helmx/plugin-client is missing manifest symbol ${name} (PLUGIN_CLIENT_SHARED_EXPORTS drifted from the implementation)`)
@@ -79,13 +79,13 @@ test('every symbol in PLUGIN_CLIENT_SHARED_EXPORTS actually exists in this packa
   }
 })
 
-test('default-chain model helper is in the SDK export manifest and shared by the component and pure entries', { timeout: 60_000 }, () => {
+test('default-chain model helper is in the SDK export manifest and shared by the component and pure entries', () => {
   assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('resolveDefaultChainThinkingLevel'))
   assert.equal(typeof SDK.resolveDefaultChainThinkingLevel, 'function')
   assert.ok(SDK.resolveDefaultChainThinkingLevel === PureSDK.resolveDefaultChainThinkingLevel)
 })
 
-test('host-facing symbols (port / context / factory / explicit-addressing hooks) are really exported', { timeout: 60_000 }, () => {
+test('host-facing symbols (port / context / factory / explicit-addressing hooks) are really exported', () => {
   for (const name of [
     'PluginClientHostContext',
     'usePluginClientHost',
@@ -407,7 +407,7 @@ function mount(tree: React.ReactNode): { host: HTMLElement; root: Root } {
 // 2. Hooks fetch through the port; missing port throws explicitly
 // ---------------------------------------------------------------------------
 
-test('usePluginDoc / useConversations / usePlugins fetch through the port; first access auto-triggers ensurePluginDoc', { timeout: 60_000 }, () => {
+test('usePluginDoc / useConversations / usePlugins fetch through the port; first access auto-triggers ensurePluginDoc', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   let docValue: unknown = 'unset'
@@ -435,7 +435,7 @@ test('usePluginDoc / useConversations / usePlugins fetch through the port; first
 // 1b. Screen params scope (host ScreenHost bridge)
 // ---------------------------------------------------------------------------
 
-test('useScreenParams: null outside a provided scope; inside it forwards params / isSplit and routes setParams verbatim', { timeout: 60_000 }, () => {
+test('useScreenParams: null outside a provided scope; inside it forwards params / isSplit and routes setParams verbatim', () => {
   const writes: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
   const scope: SDK.ScreenParamsScope = {
     params: { view: 'main', tab: 'all' },
@@ -471,7 +471,7 @@ test('useScreenParams: null outside a provided scope; inside it forwards params 
   void host
 })
 
-test('useHostModels: throws explicitly without host context; absent capability reports unknown (undefined, never fabricated)', { timeout: 60_000 }, () => {
+test('useHostModels: throws explicitly without host context; absent capability reports unknown (undefined, never fabricated)', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   function Probe(): React.ReactNode {
     void SDK.useHostModels()
@@ -495,7 +495,7 @@ test('useHostModels: throws explicitly without host context; absent capability r
   act(() => { void root.unmount() })
 })
 
-test('useHostModels: catalog revisions re-render exactly once; three-state semantics honest', { timeout: 60_000 }, () => {
+test('useHostModels: catalog revisions re-render exactly once; three-state semantics honest', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const entries: ReadonlyArray<SDK.HostModelEntry> = [
     { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off', 'high'] },
@@ -548,7 +548,7 @@ test('useHostModels: catalog revisions re-render exactly once; three-state seman
   act(() => { void root.unmount() })
 })
 
-test('useHostNodes & useHostProfiles: throw without host context, report undefined when absent/unloaded/SSR, and stay isolated from unrelated domain updates', { timeout: 60_000 }, () => {
+test('useHostNodes & useHostProfiles: throw without host context, report undefined when absent/unloaded/SSR, and stay isolated from unrelated domain updates', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   assert.throws(
     () => renderToString(e(function OutsideNodes() { void SDK.useHostNodes(); return null })),
@@ -696,7 +696,7 @@ test('useHostNodes & useHostProfiles: throw without host context, report undefin
   }
 })
 
-test('usePluginDoc auto-triggers ensurePluginDoc for a missing key (port forwarding)', { timeout: 60_000 }, () => {
+test('usePluginDoc auto-triggers ensurePluginDoc for a missing key (port forwarding)', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   function Probe(): React.ReactNode {
@@ -713,7 +713,7 @@ test('usePluginDoc auto-triggers ensurePluginDoc for a missing key (port forward
   act(() => { void root.unmount() })
 })
 
-test('usePluginSessionDoc: inherits the ctx conversation; explicit override wins; no conversation returns undefined', { timeout: 60_000 }, () => {
+test('usePluginSessionDoc: inherits the ctx conversation; explicit override wins; no conversation returns undefined', () => {
   const seen: string[] = []
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
@@ -762,7 +762,7 @@ test('usePluginSessionDoc: inherits the ctx conversation; explicit override wins
   assert.deepEqual([...new Set(seen)], ['p1/runs/7', 'other/runs/9'], 'subscription tuples resolve by inheritance and override (no tuple without conversation context)')
 })
 
-test('hooks throw explicitly without a host port (never silently degraded)', { timeout: 60_000 }, () => {
+test('hooks throw explicitly without a host port (never silently degraded)', () => {
   function Probe(): React.ReactNode {
     SDK.useConversations()
     return e('div', null, 'probe')
@@ -780,7 +780,7 @@ test('hooks throw explicitly without a host port (never silently degraded)', { t
 // 3. createPluginClientContext port forwarding
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext: actions / input / navigation / notifications / docs each forward to the port', { timeout: 60_000 }, async () => {
+test('createPluginClientContext: actions / input / navigation / notifications / docs each forward to the port', async () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], standbyCalls: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const ctx = SDK.createPluginClientContext(port, 'p1', 7, { draft: '', attachments: [], sending: false, setDraft() {}, insertText() {}, submit: () => Promise.resolve() })
@@ -896,7 +896,7 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
   ], 'doc reads go through the port (cross-plugin and explicit conversation win)')
 })
 
-test('createPluginClientContext: submitInput without conversation context rejects explicitly; invalid conversation IDs throw', { timeout: 60_000 }, async () => {
+test('createPluginClientContext: submitInput without conversation context rejects explicitly; invalid conversation IDs throw', async () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const ctx = SDK.createPluginClientContext(port, 'p1', undefined)
@@ -907,7 +907,7 @@ test('createPluginClientContext: submitInput without conversation context reject
   await assert.rejects(() => ctx.getPluginSessionDoc('runs'), /getPluginSessionDoc has no target conversation/)
 })
 
-test('createPluginClientContext.fetchRoute: strictly validates paths, delegates to port.fetchPluginRoute, returns raw Response, and rejects when unwired', { timeout: 60_000 }, async () => {
+test('createPluginClientContext.fetchRoute: strictly validates paths, delegates to port.fetchPluginRoute, returns raw Response, and rejects when unwired', async () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const routeCalls: Array<{ pluginId: string; path: string; init?: RequestInit }> = []
   const streamBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
@@ -988,7 +988,7 @@ test('createPluginClientContext.fetchRoute: strictly validates paths, delegates 
   )
 })
 
-test('createPluginClientContext.openWorkbench: resolves short local panelId, preserves host/explicit tabs, and forwards params atomically to port.openWorkbench', { timeout: 60_000 }, () => {
+test('createPluginClientContext.openWorkbench: resolves short local panelId, preserves host/explicit tabs, and forwards params atomically to port.openWorkbench', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const openCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> } | undefined> = []
   const port = makePort(log, {
@@ -1015,7 +1015,7 @@ test('createPluginClientContext.openWorkbench: resolves short local panelId, pre
   assert.deepEqual(log.workbench, [], 'when port.openWorkbench is provided, legacy two-step open/tab setters are skipped')
 })
 
-test('usePluginDocState & usePluginSessionDocState: loading / ready / error transitions and manual retry', { timeout: 60_000 }, () => {
+test('usePluginDocState & usePluginSessionDocState: loading / ready / error transitions and manual retry', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const retriedPublic: Array<{ pluginId: string; docName: string }> = []
   const retriedSession: SDK.PluginSessionDocKey[] = []
@@ -1130,7 +1130,7 @@ test('usePluginDocState & usePluginSessionDocState: loading / ready / error tran
 // 4. PluginSlot port contract
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext: missing port locale falls back to the default locale and derives a translator', { timeout: 60_000 }, () => {
+test('createPluginClientContext: missing port locale falls back to the default locale and derives a translator', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log, { locale: null, translate: null })
   const ctx = SDK.createPluginClientContext(port, 'p1', 7)
@@ -1139,7 +1139,7 @@ test('createPluginClientContext: missing port locale falls back to the default l
   assert.equal(ctx.translate({ 'zh-CN': '你好' }), '你好', 'derived translator falls back to the only declared locale')
 })
 
-test('usePluginLocale / usePluginTranslator: context takes precedence over port, then default', { timeout: 60_000 }, () => {
+test('usePluginLocale / usePluginTranslator: context takes precedence over port, then default', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const seen: Array<{ locale: string; translated: string }> = []
@@ -1172,7 +1172,7 @@ test('usePluginLocale / usePluginTranslator: context takes precedence over port,
   ])
 })
 
-test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant="inline" (SSR)', { timeout: 60_000 }, () => {
+test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant="inline" (SSR)', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log, { locale: 'en' })
   const pluginCtx = SDK.createPluginClientContext(port, 'builtin:workflow', 7)
@@ -1201,7 +1201,7 @@ test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant=
   assert.doesNotMatch(withoutArtifact, /<button/, 'empty artifactRef must not render an artifact button')
 })
 
-test('PluginSlot: short names qualify, lists render all matches, singles render the first, fallbacks render when empty, and missing owners warn', { timeout: 60_000 }, () => {
+test('PluginSlot: short names qualify, lists render all matches, singles render the first, fallbacks render when empty, and missing owners warn', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const portEn = makePort(log, { locale: 'en' })
   const portZh = makePort(log, { locale: 'zh-CN' })
@@ -1257,7 +1257,7 @@ test('PluginSlot: short names qualify, lists render all matches, singles render 
   act(() => { void badTarget.root.unmount() })
 })
 
-test('PluginSlot: reappearing contribution on the render chain warns of a cycle and nesting beyond depth 16 aborts', { timeout: 60_000 }, () => {
+test('PluginSlot: reappearing contribution on the render chain warns of a cycle and nesting beyond depth 16 aborts', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const portEn = makePort(log, { locale: 'en' })
   const portZh = makePort(log, { locale: 'zh-CN' })
@@ -1333,7 +1333,7 @@ test('PluginSlot: reappearing contribution on the render chain warns of a cycle 
 // 5. MarkdownView / CodeBlockView port delegation
 // ---------------------------------------------------------------------------
 
-test('MarkdownView / CodeBlockView render the host-port injected implementations (SSR safe) and forward className/onLinkClick', { timeout: 60_000 }, () => {
+test('MarkdownView / CodeBlockView render the host-port injected implementations (SSR safe) and forward className/onLinkClick', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const html = renderToString(
@@ -1385,7 +1385,7 @@ test('MarkdownView / CodeBlockView render the host-port injected implementations
   }
 })
 
-test('MarkdownText enforces strict standard URL filtering without leaking artifact:, file:, Windows drive, or unsafe protocols', { timeout: 60_000 }, () => {
+test('MarkdownText enforces strict standard URL filtering without leaking artifact:, file:, Windows drive, or unsafe protocols', () => {
   const md = [
     '[Ext](https://example.com/a)',
     '[Guide](docs/guide.md#L5)',
@@ -1418,7 +1418,7 @@ test('MarkdownText enforces strict standard URL filtering without leaking artifa
 // 6. useConversation lazy detail option & useSharedNowMs shared ticker
 // ---------------------------------------------------------------------------
 
-test('useConversation: includeDetail defaults to true, skips auto-load when false while preserving cached detail and manual reload', { timeout: 60_000 }, () => {
+test('useConversation: includeDetail defaults to true, skips auto-load when false while preserving cached detail and manual reload', () => {
   const loadCalls: Array<{ id: number; force?: boolean }> = []
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const cachedDetail = { id: 8, entries: [] } as unknown as ConversationDetail
@@ -1473,7 +1473,7 @@ test('useConversation: includeDetail defaults to true, skips auto-load when fals
   }
 })
 
-test('useConversation: includeLive: false skips live subscription and keeps live undefined', { timeout: 60_000 }, () => {
+test('useConversation: includeLive: false skips live subscription and keeps live undefined', () => {
   const liveSubscriptions: number[] = []
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log, {
@@ -1513,7 +1513,7 @@ test('useConversation: includeLive: false skips live subscription and keeps live
   }
 })
 
-test('useSharedNowMs: SSR returns undefined, 20 concurrent active consumers share one setInterval, and deactivation/unmount clears timer immediately', { timeout: 60_000 }, async () => {
+test('useSharedNowMs: SSR returns undefined, 20 concurrent active consumers share one setInterval, and deactivation/unmount clears timer immediately', async () => {
   // 1. SSR deterministic first frame returns undefined even when active=true.
   let ssrValue: number | undefined = 123
   function SsrProbe(): React.ReactNode {
@@ -1602,7 +1602,7 @@ test('useSharedNowMs: SSR returns undefined, 20 concurrent active consumers shar
   }
 })
 
-test('useSharedNowMs: consumes optional host port.getServerNow(), preserves this-binding and shared ticks, and falls back safely without Provider or on error', { timeout: 60_000 }, async () => {
+test('useSharedNowMs: consumes optional host port.getServerNow(), preserves this-binding and shared ticks, and falls back safely without Provider or on error', async () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   let fakeServerNow = 1_700_000_000_000
   let serverNowCalls = 0
@@ -1685,7 +1685,7 @@ test('useSharedNowMs: consumes optional host port.getServerNow(), preserves this
 // 7. usePluginConfig contract
 // ---------------------------------------------------------------------------
 
-test('usePluginConfig: returns current plugin publicConfig, falls back to stable empty object when absent, and updates reactively', { timeout: 60_000 }, () => {
+test('usePluginConfig: returns current plugin publicConfig, falls back to stable empty object when absent, and updates reactively', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const initialPlugins: PluginSummary[] = [
     {
@@ -1761,7 +1761,7 @@ test('usePluginConfig: returns current plugin publicConfig, falls back to stable
   }
 })
 
-test('usePluginConfig: throws explicitly when called outside <PluginUiView>', { timeout: 60_000 }, () => {
+test('usePluginConfig: throws explicitly when called outside <PluginUiView>', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   function OutsideProbe(): React.ReactNode {
@@ -1779,7 +1779,7 @@ test('usePluginConfig: throws explicitly when called outside <PluginUiView>', { 
 // 6. ToolCallDetails: shared inline tool-call details primitive
 // ---------------------------------------------------------------------------
 
-test('ToolCallDetails: renders raw input/output with host trace classes; the artifact button forwards ctx.openArtifact and labels localize', { timeout: 60_000 }, async () => {
+test('ToolCallDetails: renders raw input/output with host trace classes; the artifact button forwards ctx.openArtifact and labels localize', async () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const reactive = createReactivePort(log, { locale: 'zh-CN' })
   const ctx = SDK.createPluginClientContext(reactive.port, 'p1', 7)
@@ -1821,7 +1821,7 @@ test('ToolCallDetails: renders raw input/output with host trace classes; the art
   }
 })
 
-test('ToolCallDetails: defaultOpen=true renders expanded on first mount without requiring a second click', { timeout: 60_000 }, () => {
+test('ToolCallDetails: defaultOpen=true renders expanded on first mount without requiring a second click', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const { host, root } = mount(
@@ -1842,7 +1842,7 @@ test('ToolCallDetails: defaultOpen=true renders expanded on first mount without 
 // 8. Fine-grained domain & keyed subscription isolation (streaming frames)
 // ---------------------------------------------------------------------------
 
-test('streaming conversationLives frames only re-render the matching useConversation subscriber and never unrelated SDK hooks or controls', { timeout: 60_000 }, () => {
+test('streaming conversationLives frames only re-render the matching useConversation subscriber and never unrelated SDK hooks or controls', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const reactive = createReactivePort(log, {
     authenticated: false,
@@ -1987,7 +1987,7 @@ test('streaming conversationLives frames only re-render the matching useConversa
   }
 })
 
-test('ToolCallDetails: omitted facts render no section and no artifact button (never fabricates empty blocks)', { timeout: 60_000 }, () => {
+test('ToolCallDetails: omitted facts render no section and no artifact button (never fabricates empty blocks)', () => {
   const log: PortLog = { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
   const port = makePort(log)
   const { host, root } = mount(
@@ -2009,7 +2009,7 @@ test('ToolCallDetails: omitted facts render no section and no artifact button (n
 // 7. TimelineToolCallsContext / useTimelineToolCalls: per-toolName sharded store
 // ---------------------------------------------------------------------------
 
-test('useTimelineToolCalls: returns a referentially stable frozen empty array outside Provider and on SSR', { timeout: 60_000 }, () => {
+test('useTimelineToolCalls: returns a referentially stable frozen empty array outside Provider and on SSR', () => {
   const snapshots: Array<ReadonlyArray<SDK.TimelineToolCallSummary>> = []
   function OutsideProbe({ toolName }: { toolName: string }): React.ReactNode {
     const calls = SDK.useTimelineToolCalls(toolName)
@@ -2039,7 +2039,7 @@ test('useTimelineToolCalls: returns a referentially stable frozen empty array ou
   }
 })
 
-test('useTimelineToolCalls: shards by toolName so unrelated tool updates trigger zero re-renders and preserve unchanged references', { timeout: 60_000 }, () => {
+test('useTimelineToolCalls: shards by toolName so unrelated tool updates trigger zero re-renders and preserve unchanged references', () => {
   const inputSub1 = { prompt: 'audit', resume: 11 }
   const metaSub1 = { runId: 'wf_1', status: 'running' }
   const inputBash1 = { command: 'ls' }
@@ -2154,7 +2154,7 @@ test('useTimelineToolCalls: shards by toolName so unrelated tool updates trigger
   }
 })
 
-test('useTimelineToolCalls: dynamic toolName switching, empty toolName, and SSR inside Provider', { timeout: 60_000 }, () => {
+test('useTimelineToolCalls: dynamic toolName switching, empty toolName, and SSR inside Provider', () => {
   const store = SDK.createTimelineToolCallsStore([
     { callId: 's1', toolName: 'subagent', index: 0, status: 'done' },
     { callId: 'b1', toolName: 'bash', index: 1, status: 'running' },
@@ -2211,7 +2211,7 @@ test('useTimelineToolCalls: dynamic toolName switching, empty toolName, and SSR 
   }
 })
 
-test('createTimelineToolCallsStore: enforces lightweight summary boundary, prototype safety, and atomic rejection', { timeout: 60_000 }, () => {
+test('createTimelineToolCallsStore: enforces lightweight summary boundary, prototype safety, and atomic rejection', () => {
   const initialCall: SDK.TimelineToolCallSummary = {
     callId: 'keep-1',
     toolName: 'subagent',
@@ -2289,7 +2289,7 @@ test('createTimelineToolCallsStore: enforces lightweight summary boundary, proto
 // 7. ComposerCommandContext / createComposerCommandRegistry / useComposerCommand
 // ---------------------------------------------------------------------------
 
-test('createComposerCommandRegistry: version transitions, LIFO stacking, token-safe unregister, and unregistered invoke', { timeout: 60_000 }, () => {
+test('createComposerCommandRegistry: version transitions, LIFO stacking, token-safe unregister, and unregistered invoke', () => {
   const registry = SDK.createComposerCommandRegistry()
   let listenerCalls = 0
   const unsub = registry.subscribe(() => {
@@ -2362,7 +2362,7 @@ test('createComposerCommandRegistry: version transitions, LIFO stacking, token-s
   }
 })
 
-test('useComposerCommand: registers under PluginClientContext, keeps fresh closure without version churn, unregisters on unmount or undefined handler', { timeout: 60_000 }, () => {
+test('useComposerCommand: registers under PluginClientContext, keeps fresh closure without version churn, unregisters on unmount or undefined handler', () => {
   const { port } = createReactivePort({
     actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [],
   })

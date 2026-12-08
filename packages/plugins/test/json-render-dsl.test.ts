@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { ensureHappyDom } from '@helmx/test-kit/dom'
 import { evaluateSpecValue, type EvalScope } from '../src/json-render/client/evaluator.js'
 import {
@@ -20,7 +20,7 @@ import { jsonRenderTabFallbackTitle } from '../src/json-render/client/copy.js'
 // 双形态归一化
 // ---------------------------------------------------------------------------
 
-test('spec-normalize: 形态 A（树状简写）归一化为 NormalizedSpecNode 树', { timeout: 60_000 }, () => {
+test('spec-normalize: 形态 A（树状简写）归一化为 NormalizedSpecNode 树', () => {
   // superagent.ts settingsPanel 真实写法
   const spec = {
     component: 'Stack',
@@ -45,7 +45,7 @@ test('spec-normalize: 形态 A（树状简写）归一化为 NormalizedSpecNode 
   assert.equal('component' in result.root!.props, false)
 })
 
-test('spec-normalize: 形态 B（扁平 @json-render）归一化并保留 props', { timeout: 60_000 }, () => {
+test('spec-normalize: 形态 B（扁平 @json-render）归一化并保留 props', () => {
   const spec = {
     root: 'r',
     elements: {
@@ -63,7 +63,7 @@ test('spec-normalize: 形态 B（扁平 @json-render）归一化并保留 props'
   assert.equal(result.root!.children[0]!.props['text'], '内容')
 })
 
-test('spec-normalize: 非法输入降级并携带原因（不静默）', { timeout: 60_000 }, () => {
+test('spec-normalize: 非法输入降级并携带原因（不静默）', () => {
   assert.equal(normalizeSpec(null).degraded, true)
   assert.equal(normalizeSpec('text').degraded, true)
   assert.equal(normalizeSpec({}).degraded, true)
@@ -74,7 +74,7 @@ test('spec-normalize: 非法输入降级并携带原因（不静默）', { timeo
   assert.ok(bad.reason!.includes('missing'))
 })
 
-test('spec-normalize: 循环引用不致死循环', { timeout: 60_000 }, () => {
+test('spec-normalize: 循环引用不致死循环', () => {
   const spec = {
     root: 'a',
     elements: {
@@ -107,7 +107,7 @@ const kvScope: EvalScope = {
   },
 }
 
-test('KeyValueList: JSON Pointer key 写法求值作为展示值（superagent 真实写法）', { timeout: 60_000 }, () => {
+test('KeyValueList: JSON Pointer key 写法求值作为展示值（superagent 真实写法）', () => {
   const items = [
     { key: '/$docs/index/routerConversationId', label: '中枢会话' },
     { key: '/$docs/index/watchdogConversationId', label: '看门狗会话' },
@@ -119,7 +119,7 @@ test('KeyValueList: JSON Pointer key 写法求值作为展示值（superagent �
   ])
 })
 
-test('KeyValueList: .length 求值（triggers settingsPanel 真实写法）', { timeout: 60_000 }, () => {
+test('KeyValueList: .length 求值（triggers settingsPanel 真实写法）', () => {
   const items = [
     { key: '/$docs/crons/jobs/length', label: 'Cron 任务数' },
     { key: '/$docs/webhooks/webhooks/length', label: 'Webhook 端点数' },
@@ -131,7 +131,7 @@ test('KeyValueList: .length 求值（triggers settingsPanel 真实写法）', { 
   ])
 })
 
-test('KeyValueList: label+value 写法与已求值 value 直通', { timeout: 60_000 }, () => {
+test('KeyValueList: label+value 写法与已求值 value 直通', () => {
   // value 由 evaluateSpecValue 先行求值（整串单表达式保持原始类型）
   const evaluated = evaluateSpecValue<Array<Record<string, unknown>>>(
     [{ label: '名称', value: '{$docs.index.routerConversationId}' }],
@@ -145,7 +145,7 @@ test('KeyValueList: label+value 写法与已求值 value 直通', { timeout: 60_
 // Table 行动作 $row 求值
 // ---------------------------------------------------------------------------
 
-test('Table rowActions: $row 注入后 input 保持数字类型、target 插值为字符串', { timeout: 60_000 }, () => {
+test('Table rowActions: $row 注入后 input 保持数字类型、target 插值为字符串', () => {
   const scope: EvalScope = {
     $docs: {
       index: {
@@ -185,7 +185,7 @@ test('Table rowActions: $row 注入后 input 保持数字类型、target 插值�
   }
 })
 
-test('Table rowActions: split 打开（superagent timelineRenderer 真实写法）', { timeout: 60_000 }, () => {
+test('Table rowActions: split 打开（superagent timelineRenderer 真实写法）', () => {
   const scope: EvalScope = {
     $data: { entry: { data: { meta: { workerId: 12 } } } },
   }
@@ -204,7 +204,7 @@ test('Table rowActions: split 打开（superagent timelineRenderer 真实写法�
 // Switch $value 布尔注入与三指令边界
 // ---------------------------------------------------------------------------
 
-test('Switch: 新布尔值注入 $value 后 action input 保持 boolean', { timeout: 60_000 }, () => {
+test('Switch: 新布尔值注入 $value 后 action input 保持 boolean', () => {
   const scope: EvalScope = { $docs: { routing: { routerMode: true } }, $value: false }
   const action = resolveSpecAction(
     { type: 'helmx:action', actionId: 'set_router_mode', input: { enabled: '{$value}' } },
@@ -217,7 +217,7 @@ test('Switch: 新布尔值注入 $value 后 action input 保持 boolean', { time
   }
 })
 
-test('spec-action: helmx:send 目标解析与非法载荷显式拒绝', { timeout: 60_000 }, () => {
+test('spec-action: helmx:send 目标解析与非法载荷显式拒绝', () => {
   assert.equal(parseSendTarget('conversation:42'), 42)
   assert.equal(parseSendTarget('42'), 42)
   assert.equal(parseSendTarget('conversation:abc'), null)
@@ -238,7 +238,7 @@ test('spec-action: helmx:send 目标解析与非法载荷显式拒绝', { timeou
 // 格式化辅助
 // ---------------------------------------------------------------------------
 
-test('formatSpecText: undefined/null/数组/对象的展示格式', { timeout: 60_000 }, () => {
+test('formatSpecText: undefined/null/数组/对象的展示格式', () => {
   assert.equal(formatSpecText(undefined), '—')
   assert.equal(formatSpecText(null), 'null')
   assert.equal(formatSpecText(true), 'true')
@@ -252,7 +252,7 @@ test('formatSpecText: undefined/null/数组/对象的展示格式', { timeout: 6
 // 回归 1：Table rowActions 必须保留原始模板至行级 scope 点击时再求值
 // ---------------------------------------------------------------------------
 
-test('Table rowActions 回归: 外层 scope 不预求值，行级点击时 $row 注入后正确求值', { timeout: 60_000 }, () => {
+test('Table rowActions 回归: 外层 scope 不预求值，行级点击时 $row 注入后正确求值', () => {
   const tableScope: EvalScope = {
     $docs: {
       workers: [
@@ -299,7 +299,7 @@ test('Table rowActions 回归: 外层 scope 不预求值，行级点击时 $row 
   }
 })
 
-test('Table rowActions 回归: 若在外层 scope 预求值，target 会变成坏值 conversation:（旧 bug 机制）', { timeout: 60_000 }, () => {
+test('Table rowActions 回归: 若在外层 scope 预求值，target 会变成坏值 conversation:（旧 bug 机制）', () => {
   // 旧 bug 机制复现：外层无 $row 的 scope 下预求值 target 模板，$row 字段被吞成空串
   const premature = evaluateSpecValue<string>('conversation:{$row.conversationId}', { $docs: {} })
   assert.equal(premature, 'conversation:')
@@ -313,7 +313,7 @@ test('Table rowActions 回归: 若在外层 scope 预求值，target 会变成�
 // 回归 2：KeyValueList 渲染路径（未经 evalIn 预求值的原始 items）
 // ---------------------------------------------------------------------------
 
-test('KeyValueList 回归: 原始 pointer key 模板直接传入渲染 helper 也能求值（不再显示破折号）', { timeout: 60_000 }, () => {
+test('KeyValueList 回归: 原始 pointer key 模板直接传入渲染 helper 也能求值（不再显示破折号）', () => {
   // 修复后的 KeyValueListImpl 不再 evalIn(items)，直接把原始 items 交给本 helper
   // （这正是真实渲染所走的路径）
   const rawItems = [
@@ -329,7 +329,7 @@ test('KeyValueList 回归: 原始 pointer key 模板直接传入渲染 helper �
   ])
 })
 
-test('KeyValueList 回归: 旧 bug 场景——key 被预求值成数字也能正常展示', { timeout: 60_000 }, () => {
+test('KeyValueList 回归: 旧 bug 场景——key 被预求值成数字也能正常展示', () => {
   // 旧 bug 机制：若 items 被预求值，pointer key 变成 number，旧 helper 识别不出而显示破折号；
   // 修复后 helper 对已求值的具体值（非绑定表达式字符串）直接作展示值
   const preEvaluated = evaluateSpecValue<Array<Record<string, unknown>>>(
@@ -342,7 +342,7 @@ test('KeyValueList 回归: 旧 bug 场景——key 被预求值成数字也能�
   assert.deepEqual(resolved, [{ label: '中枢会话', value: '2' }])
 })
 
-test('KeyValueList 回归: 普通 key、label+value、pointer key 三种写法混用', { timeout: 60_000 }, () => {
+test('KeyValueList 回归: 普通 key、label+value、pointer key 三种写法混用', () => {
   const rawItems = [
     { key: 'plainKey' },
     { label: '名称', value: '直接值' },
@@ -362,7 +362,7 @@ test('KeyValueList 回归: 普通 key、label+value、pointer key 三种写法�
 // 回归 3：求值器安全加固
 // ---------------------------------------------------------------------------
 
-test('evaluator 回归: 普通文本 JSON 示例不被吃掉（非 $ 开头不识别为绑定）', { timeout: 60_000 }, () => {
+test('evaluator 回归: 普通文本 JSON 示例不被吃掉（非 $ 开头不识别为绑定）', () => {
   const scope: EvalScope = { $docs: {} }
   // 整串花括号内非 $ 开头：原样保留
   assert.equal(evaluateSpecValue('{"enabled":true}', scope), '{"enabled":true}')
@@ -378,7 +378,7 @@ test('evaluator 回归: 普通文本 JSON 示例不被吃掉（非 $ 开头不�
   assert.deepEqual(evaluateSpecValue('{$docs["recall-graph"]}', { $docs: { 'recall-graph': { n: 1 } } }), { n: 1 })
 })
 
-test('evaluator 回归: number/bool 类型保持不变', { timeout: 60_000 }, () => {
+test('evaluator 回归: number/bool 类型保持不变', () => {
   const scope: EvalScope = { $value: false, $row: { n: 12, b: true } }
   assert.equal(evaluateSpecValue('{$value}', scope), false)
   assert.equal(typeof evaluateSpecValue('{$value}', scope), 'boolean')
@@ -388,7 +388,7 @@ test('evaluator 回归: number/bool 类型保持不变', { timeout: 60_000 }, ()
   assert.equal(typeof evaluateSpecValue('{$row.b}', scope), 'boolean')
 })
 
-test('evaluator 回归: 原型链逃逸被阻断（只读 own property）', { timeout: 60_000 }, () => {
+test('evaluator 回归: 原型链逃逸被阻断（只读 own property）', () => {
   const scope: EvalScope = { $docs: {} }
   // __proto__ / constructor / prototype 都不是普通对象的 own property：一律 undefined
   assert.equal(evaluateSpecValue('{$docs.__proto__}', scope), undefined)
@@ -403,12 +403,12 @@ test('evaluator 回归: 原型链逃逸被阻断（只读 own property）', { ti
   assert.equal(withOwn, 'safe')
 })
 
-test('copy: Tabs 缺省标题跟随宿主 locale', { timeout: 60_000 }, () => {
+test('copy: Tabs 缺省标题跟随宿主 locale', () => {
   assert.equal(jsonRenderTabFallbackTitle(1, 'en'), 'Tab 1')
   assert.equal(jsonRenderTabFallbackTitle(2, 'zh-CN'), '标签页 2')
 })
 
-test('spec-normalize: MAX_SPEC_DEPTH=32 与 MAX_SPEC_NODES=1000 超限时安全降级（防病态深层/巨型 spec 卡死渲染）', { timeout: 60_000 }, async () => {
+test('spec-normalize: MAX_SPEC_DEPTH=32 与 MAX_SPEC_NODES=1000 超限时安全降级（防病态深层/巨型 spec 卡死渲染）', async () => {
   const { MAX_SPEC_DEPTH, MAX_SPEC_NODES } = await import('../src/json-render/client/spec-normalize.js')
   assert.equal(MAX_SPEC_DEPTH, 32)
   assert.equal(MAX_SPEC_NODES, 1000)
@@ -438,14 +438,14 @@ test('spec-normalize: MAX_SPEC_DEPTH=32 与 MAX_SPEC_NODES=1000 超限时安全�
   assert.match(wideRes.reason ?? '', /node/i)
 })
 
-test('spec-normalize: 扁平 elements 查表拦截原型链键（__proto__ / constructor / toString）', { timeout: 60_000 }, () => {
+test('spec-normalize: 扁平 elements 查表拦截原型链键（__proto__ / constructor / toString）', () => {
   for (const key of ['__proto__', 'constructor', 'toString']) {
     const res = normalizeSpec({ root: key, elements: {} })
     assert.equal(res.degraded, true, `扁平 root=${key} 不得命中原型链`)
   }
 })
 
-test('spec-primitives: 原型链查表拦截、组件切换 Hook 数量稳定，以及 Tabs / ActionBar 延迟求值回归', { timeout: 60_000 }, async (t) => {
+test('spec-primitives: 原型链查表拦截、组件切换 Hook 数量稳定，以及 Tabs / ActionBar 延迟求值回归', async (t) => {
   ensureHappyDom()
   const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
@@ -473,7 +473,7 @@ test('spec-primitives: 原型链查表拦截、组件切换 Hook 数量稳定，
 
   const here = dirname(fileURLToPath(import.meta.url))
   const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-primitives-'))
-  t.after(() => rmSync(cacheDir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(cacheDir, { recursive: true, force: true }))
   const compiled = await compilePluginClientModule(
     'builtin:json-render',
     resolve(here, '../src/json-render/client'),
@@ -489,7 +489,7 @@ test('spec-primitives: 原型链查表拦截、组件切换 Hook 数量稳定，
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
-  t.after(() => {
+  t.onTestFinished(() => {
     React.act(() => root.unmount())
     container.remove()
   })

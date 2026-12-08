@@ -6,7 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type {
   ConversationSummary,
   PluginSummary,
@@ -67,7 +67,7 @@ function entry(id: string, kind: string, extra: Record<string, unknown> = {}) {
 // 1. priority 降序稳定裁决
 // ---------------------------------------------------------------------------
 
-test('sortByPriorityDescStable：priority 降序，同优先级保持贡献顺序', { timeout: 60_000 }, () => {
+test('sortByPriorityDescStable：priority 降序，同优先级保持贡献顺序', () => {
   const items = [
     { pluginId: 'a', spec: { id: 'a1', priority: 0 } },
     { pluginId: 'b', spec: { id: 'b1', priority: 10 } },
@@ -80,7 +80,7 @@ test('sortByPriorityDescStable：priority 降序，同优先级保持贡献顺�
   assert.deepEqual(items.map((i) => i.pluginId), ['a', 'b', 'c', 'd', 'e'])
 })
 
-test('findToolView：priority 高者胜，同优先级先注册先命中', { timeout: 60_000 }, () => {
+test('findToolView：priority 高者胜，同优先级先注册先命中', () => {
   const views = [
     { pluginId: 'plugin-a', spec: { id: 'va', toolNames: ['bash'], priority: 0 } },
     { pluginId: 'plugin-b', spec: { id: 'vb', toolNames: ['bash'], priority: 10 } },
@@ -96,7 +96,7 @@ test('findToolView：priority 高者胜，同优先级先注册先命中', { tim
   assert.equal(findToolView('read', views), undefined)
 })
 
-test('findToolView：replaceRow 语义随命中 spec 透传，匹配层不做干预', { timeout: 60_000 }, () => {
+test('findToolView：replaceRow 语义随命中 spec 透传，匹配层不做干预', () => {
   const views = [
     { pluginId: 'inline', spec: { id: 'v1', toolNames: ['bash'], priority: 0, replaceRow: true } },
     { pluginId: 'wrap', spec: { id: 'v2', toolNames: ['bash'], priority: -1 } },
@@ -106,7 +106,7 @@ test('findToolView：replaceRow 语义随命中 spec 透传，匹配层不做干
   assert.equal(hit?.spec.replaceRow, true)
 })
 
-test('matchTimelineRenderer：priority 降序 + kinds/matchMeta 组合裁决', { timeout: 60_000 }, () => {
+test('matchTimelineRenderer：priority 降序 + kinds/matchMeta 组合裁决', () => {
   const renderers = [
     { pluginId: 'low', spec: { id: 'r0', matchMeta: { renderer: 'x' }, priority: 0 } },
     { pluginId: 'high', spec: { id: 'r1', matchMeta: { renderer: 'x' }, priority: 5 } },
@@ -126,7 +126,7 @@ test('matchTimelineRenderer：priority 降序 + kinds/matchMeta 组合裁决', {
   assert.equal(matchTimelineRenderer(entry('3', 'helmx.input', { data: { text: '普通' } }), renderers), undefined)
 })
 
-test('humanItemEntryKind：helmx.input 归一化优先，兜底 pi.user', { timeout: 60_000 }, () => {
+test('humanItemEntryKind：helmx.input 归一化优先，兜底 pi.user', () => {
   assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: false }), 'helmx.input')
   assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: true }), 'pi.user')
 })
@@ -135,7 +135,7 @@ test('humanItemEntryKind：helmx.input 归一化优先，兜底 pi.user', { time
 // 2. PluginDetailDrawer：同插件多 settings.panel 全量按 order 渲染
 // ---------------------------------------------------------------------------
 
-test('groupedUi.settingsPanels 排序与 PluginDetailDrawer 多面板全量渲染', { timeout: 60_000 }, async () => {
+test('groupedUi.settingsPanels 排序与 PluginDetailDrawer 多面板全量渲染', async () => {
   const contributions: PluginUiContribution[] = [
     { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p2', label: '第二面板', order: 20 } satisfies SettingsPanelSpec },
     { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p1', label: '第一面板', order: 10 } satisfies SettingsPanelSpec },
@@ -196,7 +196,7 @@ test('groupedUi.settingsPanels 排序与 PluginDetailDrawer 多面板全量渲�
 // 3. ConversationRowActionsMenu：人类自有根会话渲染、helmx 托管零残留与本地化
 // ---------------------------------------------------------------------------
 
-test('ConversationRowActionsMenu：仅在人类自有根会话时渲染菜单入口', { timeout: 60_000 }, () => {
+test('ConversationRowActionsMenu：仅在人类自有根会话时渲染菜单入口', () => {
   const humanStore = makeTestStore({ conversations: [humanConv] })
   const humanHtml = renderToString(
     e(HostStoreProviders, { value: humanStore }, e(ConversationRowActionsMenu, { conversation: humanConv })),
@@ -210,7 +210,7 @@ test('ConversationRowActionsMenu：仅在人类自有根会话时渲染菜单入
   assert.equal(emptyHtml, '', '无可渲染动作时零渲染、零视觉残留')
 })
 
-test('ConversationRowActionsMenu localizes copy in zh-CN', { timeout: 60_000 }, () => {
+test('ConversationRowActionsMenu localizes copy in zh-CN', () => {
   const storeZh = makeTestStore({
     locale: 'zh-CN',
     conversations: [humanConv],

@@ -7,7 +7,7 @@
  * profileId 不存在拒绝）+ 会话上下文拒绝 + isClosing 拒绝 + doc 损坏报错。
  * cron 调度使用工厂真实注册路径；本文件聚焦 webhook 与投递契约。
  */
-import test from 'node:test'
+import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -356,7 +356,7 @@ async function callWebhookRoute(
 // 组装契约
 // ---------------------------------------------------------------------------
 
-test('工厂注册：cron/webhook 动作、路由与声明式贡献完整注册', { timeout: 60_000 }, async () => {
+test('工厂注册：cron/webhook 动作、路由与声明式贡献完整注册', async () => {
   const h = await makeHarness()
   assert.ok(h.host.listActions().some((action) => action.id === 'cron_list'))
   const routes = h.host.listRoutes()
@@ -385,7 +385,7 @@ test('工厂注册：cron/webhook 动作、路由与声明式贡献完整注册'
 // webhook 生命周期动作
 // ---------------------------------------------------------------------------
 
-test('webhook_create：secret 落 credentials.json 0600 + stash 脱敏 + doc 无 secret + flush 生效', { timeout: 60_000 }, async () => {
+test('webhook_create：secret 落 credentials.json 0600 + stash 脱敏 + doc 无 secret + flush 生效', async () => {
   const h = await makeHarness()
   const secret = 's3cret-value-不上-model'
   const created = (await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
@@ -419,7 +419,7 @@ test('webhook_create：secret 落 credentials.json 0600 + stash 脱敏 + doc 无
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('webhook_create 校验：id/secret 形状、两目标互斥、重复 409、会话上下文 403', { timeout: 60_000 }, async () => {
+test('webhook_create 校验：id/secret 形状、两目标互斥、重复 409、会话上下文 403', async () => {
   const h = await makeHarness()
   await rejectsCode(
     h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'bad id', secret: 'x'.repeat(32) }),
@@ -498,7 +498,7 @@ test('webhook_create 校验：id/secret 形状、两目标互斥、重复 409、
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('webhook_list / webhook_delete：删除清理 secret 与 doc 条目；再删 404', { timeout: 60_000 }, async () => {
+test('webhook_list / webhook_delete：删除清理 secret 与 doc 条目；再删 404', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'a', secret: 'sa' })
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'b', secret: 'sb' })
@@ -520,7 +520,7 @@ test('webhook_list / webhook_delete：删除清理 secret 与 doc 条目；再�
 // 公开路由 HTTP 语义
 // ---------------------------------------------------------------------------
 
-test('公开路由：无签名/错签名/不存在端点均统一 401 unauthorized / 正确签名 202 且原始 text 投递', { timeout: 60_000 }, async () => {
+test('公开路由：无签名/错签名/不存在端点均统一 401 unauthorized / 正确签名 202 且原始 text 投递', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
 
@@ -564,7 +564,7 @@ test('公开路由：无签名/错签名/不存在端点均统一 401 unauthoriz
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('公开路由：签名覆盖原始字节（utf8 多字节）+ body 超限 413 + GET 404', { timeout: 60_000 }, async () => {
+test('公开路由：签名覆盖原始字节（utf8 多字节）+ body 超限 413 + GET 404', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   const text = '你好 webhook中文载荷'
@@ -610,7 +610,7 @@ test('公开路由：签名覆盖原始字节（utf8 多字节）+ body 超限 4
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('公开路由：targetConversationId 元数据生效（投递 envelope 携带）', { timeout: 60_000 }, async () => {
+test('公开路由：targetConversationId 元数据生效（投递 envelope 携带）', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
     id: 'hook',
@@ -624,7 +624,7 @@ test('公开路由：targetConversationId 元数据生效（投递 envelope 携�
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('公开路由：runtime 关闭中拒绝投递（runtime_closing 409）；目标会话不存在 404', { timeout: 60_000 }, async () => {
+test('公开路由：runtime 关闭中拒绝投递（runtime_closing 409）；目标会话不存在 404', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret', targetConversationId: 7 })
   h.backend.closing = true
@@ -643,7 +643,7 @@ test('公开路由：runtime 关闭中拒绝投递（runtime_closing 409）；�
 // 自动化会话模式（isolated / dedicated + keepLast 淘汰 + 不存在 Profile 拒绝）
 // ---------------------------------------------------------------------------
 
-test('mode=isolated 与 dedicated：不碰人类会话；isolated 每次新建并按 keepLast 清理；dedicated 复用同一 helmx 会话；不存在 Profile 拒绝', { timeout: 60_000 }, async () => {
+test('mode=isolated 与 dedicated：不碰人类会话；isolated 每次新建并按 keepLast 清理；dedicated 复用同一 helmx 会话；不存在 Profile 拒绝', async () => {
   const h = await makeHarness()
   // dedicated 模式：创建并持久化一个专属 helmx 会话，不复用人类 #4 / #7
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
@@ -712,7 +712,7 @@ test('mode=isolated 与 dedicated：不碰人类会话；isolated 每次新建�
 // doc 损坏与 secret 不一致（诚实性纪律）
 // ---------------------------------------------------------------------------
 
-test('doc 损坏：条目含 secret 字段 / 重复 id / 缺 hasSecret / 结构非法 → 显式 error，不静默重建', { timeout: 60_000 }, async () => {
+test('doc 损坏：条目含 secret 字段 / 重复 id / 缺 hasSecret / 结构非法 → 显式 error，不静默重建', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   // 直接篡改底层 doc store（模拟持久层污染）
@@ -726,7 +726,7 @@ test('doc 损坏：条目含 secret 字段 / 重复 id / 缺 hasSecret / 结构�
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('doc 边界：旧开发 doc 缺 rev/hasSecret / 双目标 / 越界字段 → 读入即拒，不静默修复', { timeout: 60_000 }, async () => {
+test('doc 边界：旧开发 doc 缺 rev/hasSecret / 双目标 / 越界字段 → 读入即拒，不静默修复', async () => {
   const h = await makeHarness()
   const key = 'builtin:triggers:webhooks'
   const seed = (webhooks: unknown[]): void => {
@@ -767,7 +767,7 @@ test('doc 边界：旧开发 doc 缺 rev/hasSecret / 双目标 / 越界字段 �
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('doc 与 secret 不一致：入口存在但 secret 缺失 → 显式 500（绝不静默放行无签名）', { timeout: 60_000 }, async () => {
+test('doc 与 secret 不一致：入口存在但 secret 缺失 → 显式 500（绝不静默放行无签名）', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   // doc 与 secret 不一致：入口存在但 secret 缺失（模拟 credentials.json 损坏）
@@ -784,7 +784,7 @@ test('doc 与 secret 不一致：入口存在但 secret 缺失 → 显式 500（
 // CredentialService.deletePluginSecret 精确删除（独立验证）
 // ---------------------------------------------------------------------------
 
-test('credentials.deletePluginSecret：精确删单键、空桶回收、幂等、其他键不受影响、恒 0600', { timeout: 60_000 }, async () => {
+test('credentials.deletePluginSecret：精确删单键、空桶回收、幂等、其他键不受影响、恒 0600', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-credentials-del-'))
   const svc = new CredentialService(dataDir)
   await svc.setPluginSecret('builtin:triggers', 'webhook:a', 'sa')
@@ -815,7 +815,7 @@ test('credentials.deletePluginSecret：精确删单键、空桶回收、幂等�
 // service 生命周期：停用解除 secret 脱敏登记
 // ---------------------------------------------------------------------------
 
-test('停用/启用周期：secret 脱敏登记随 service stop 解除、重启后重新登记', { timeout: 60_000 }, async () => {
+test('停用/启用周期：secret 脱敏登记随 service stop 解除、重启后重新登记', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   assert.ok(h.stash.redact('x topsecret y').includes('[REDACTED]'))
@@ -834,7 +834,7 @@ test('停用/启用周期：secret 脱敏登记随 service stop 解除、重启�
 // 边界加固：坏 UTF8 显式拒绝 / 已删入口不投递 / 停用门禁（真实 PluginHost）
 // ---------------------------------------------------------------------------
 
-test('无效 UTF8：签名正确（覆盖原始字节）但 body 非法 UTF8 → 400 invalid_body，不静默替换', { timeout: 60_000 }, async () => {
+test('无效 UTF8：签名正确（覆盖原始字节）但 body 非法 UTF8 → 400 invalid_body，不静默替换', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   // 0xff 为非法 UTF8 序列；签名按原始字节计算（正确）
@@ -850,7 +850,7 @@ test('无效 UTF8：签名正确（覆盖原始字节）但 body 非法 UTF8 →
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('投递开始后删除：已在途事件完成，新请求 401', { timeout: 60_000 }, async () => {
+test('投递开始后删除：已在途事件完成，新请求 401', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   // 用 dispatch 门禁阻塞在 handler 内部：body 已读、dispatch 未完时删除入口
@@ -879,7 +879,7 @@ test('投递开始后删除：已在途事件完成，新请求 401', { timeout:
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('读取请求体期间删除或重建端点，旧请求不再投递', { timeout: 60_000 }, async () => {
+test('读取请求体期间删除或重建端点，旧请求不再投递', async () => {
   for (const recreate of [false, true]) {
     const h = await makeHarness()
     await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'old-secret' })
@@ -925,7 +925,7 @@ test('读取请求体期间删除或重建端点，旧请求不再投递', { tim
   }
 })
 
-test('停用门禁：dispatch 挂起时 disable 得 409 plugin_has_live_tasks；release 后 disable 成功；旧 handler 拒绝', { timeout: 60_000 }, async () => {
+test('停用门禁：dispatch 挂起时 disable 得 409 plugin_has_live_tasks；release 后 disable 成功；旧 handler 拒绝', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   let releaseGate!: () => void
@@ -969,7 +969,7 @@ test('停用门禁：dispatch 挂起时 disable 得 409 plugin_has_live_tasks；
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('stop 有界等待：在途请求永不收敛时超时放行并如实记录（不挂死停用）', { timeout: 60_000 }, async (t) => {
+test('stop 有界等待：在途请求永不收敛时超时放行并如实记录（不挂死停用）', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   const handler = h.host.listRoutes().find((r) => r.path.endsWith('/webhook/:id'))!.handler
@@ -1009,21 +1009,21 @@ test('stop 有界等待：在途请求永不收敛时超时放行并如实记录
   // 有界等待用 mock timers 驱动（真实 10s 不进测试）；仅 mock setTimeout。
   // 注：force disable 仍受 liveTasks 闸门拦截（保护不拆除在途请求）；无界等待
   // 的真实风险面是 dispose（close 语义无条件 stop），故性此路径验证。
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  vi.useFakeTimers({ toFake: ['setTimeout'] })
   try {
     const disposing = h.host.dispose()
     await new Promise<void>((resolve) => setImmediate(resolve))
-    t.mock.timers.tick(STOP_REQUEST_WAIT_MS)
+    vi.advanceTimersByTime(STOP_REQUEST_WAIT_MS)
     await disposing
   } finally {
-    t.mock.timers.reset()
+    vi.useRealTimers()
     console.error = originalError
   }
   assert.ok(errors.some((line) => line.includes('unconverged')), '超时必须如实记录未收敛请求数')
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('停用门禁：body 读取阶段（凭据已查、body 未读完）disable 同样 409；release 后停用成功', { timeout: 60_000 }, async () => {
+test('停用门禁：body 读取阶段（凭据已查、body 未读完）disable 同样 409；release 后停用成功', async () => {
   const h = await makeHarness()
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret: 'topsecret' })
   // 预捕获旧 handler（停用后用残留句柄验证拒绝）
@@ -1080,7 +1080,7 @@ test('停用门禁：body 读取阶段（凭据已查、body 未读完）disable
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('webhook_delete 立即释放对应 SecretStash 脱敏 disposer，同时保留其余 webhook 机密脱敏', { timeout: 60_000 }, async () => {
+test('webhook_delete 立即释放对应 SecretStash 脱敏 disposer，同时保留其余 webhook 机密脱敏', async () => {
   const h = await makeHarness()
   const secretA = 'whsec-disposer-release-alpha-12345'
   const secretB = 'whsec-disposer-keep-beta-67890'
@@ -1101,7 +1101,7 @@ test('webhook_delete 立即释放对应 SecretStash 脱敏 disposer，同时保�
 // webhook_update：无 secret 元数据/目标更新、rev 换代、会话上下文可用与边界校验
 // ---------------------------------------------------------------------------
 
-test('webhook_update：描述更新/清空、secret 与 createdAt 不变、rev 换代与 flush 失败回滚', { timeout: 60_000 }, async () => {
+test('webhook_update：描述更新/清空、secret 与 createdAt 不变、rev 换代与 flush 失败回滚', async () => {
   const h = await makeHarness()
   const secret = 'whsec-immutable-across-update'
   const created = (await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
@@ -1157,7 +1157,7 @@ test('webhook_update：描述更新/清空、secret 与 createdAt 不变、rev �
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('webhook_update：目标模式切换（isolated <-> dedicated <-> targetConversationId）与 dedicatedConversationId 失效', { timeout: 60_000 }, async () => {
+test('webhook_update：目标模式切换（isolated <-> dedicated <-> targetConversationId）与 dedicatedConversationId 失效', async () => {
   const h = await makeHarness()
   const secret = 'whsec-mode-switch'
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
@@ -1238,7 +1238,7 @@ test('webhook_update：目标模式切换（isolated <-> dedicated <-> targetCon
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('webhook_update：边界校验、显式拒绝 secret、会话上下文（run_action）可调而 webhook_create 保持 403', { timeout: 60_000 }, async () => {
+test('webhook_update：边界校验、显式拒绝 secret、会话上下文（run_action）可调而 webhook_create 保持 403', async () => {
   const h = await makeHarness()
   const secret = 'whsec-scope-check'
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
@@ -1303,7 +1303,7 @@ test('webhook_update：边界校验、显式拒绝 secret、会话上下文（ru
   rmSync(h.dataDir, { recursive: true, force: true })
 })
 
-test('webhook_update：读取请求体期间更新端点换代 rev → 在途旧请求返回 409 webhook_changed 不投递', { timeout: 60_000 }, async () => {
+test('webhook_update：读取请求体期间更新端点换代 rev → 在途旧请求返回 409 webhook_changed 不投递', async () => {
   const h = await makeHarness()
   const secret = 'whsec-inflight-rev'
   await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'hook', secret })
@@ -1363,7 +1363,7 @@ test('webhook_update：读取请求体期间更新端点换代 rev → 在途旧
   }
 })
 
-test('webhook_delete：doc.flush() 失败回滚元数据且保留 secret（不误报 webhook_delete_secret_failed）', { timeout: 60_000 }, async () => {
+test('webhook_delete：doc.flush() 失败回滚元数据且保留 secret（不误报 webhook_delete_secret_failed）', async () => {
   const h = await makeHarness()
   const secret = 'whsec-rollback-secret'
   try {
@@ -1403,7 +1403,7 @@ test('webhook_delete：doc.flush() 失败回滚元数据且保留 secret（不�
   }
 })
 
-test('公开路由安全边界：缺失或格式非法签名绝不触发 secrets.get；未知/非法 ID 与已知端点错签返回完全一致的 401 unauthorized', { timeout: 60_000 }, async () => {
+test('公开路由安全边界：缺失或格式非法签名绝不触发 secrets.get；未知/非法 ID 与已知端点错签返回完全一致的 401 unauthorized', async () => {
   const h = await makeHarness()
   try {
     await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', { id: 'known', secret: 'topsecret' })
@@ -1510,7 +1510,7 @@ test('公开路由安全边界：缺失或格式非法签名绝不触发 secrets
   }
 })
 
-test('createWebhookRequestTracker：run() 同步抛错返回 rejected Promise 且不泄漏 activeCount / liveTasks', { timeout: 60_000 }, async () => {
+test('createWebhookRequestTracker：run() 同步抛错返回 rejected Promise 且不泄漏 activeCount / liveTasks', async () => {
   let active = true
   const tracker = createWebhookRequestTracker(() => active)
 
@@ -1573,7 +1573,7 @@ test('createWebhookRequestTracker：run() 同步抛错返回 rejected Promise �
 // 回归测试：Task 1 (isolated/dedicated tag 隔离) / Task 2 (防重放+幂等) / Task 3 (A6 脱敏)
 // ---------------------------------------------------------------------------
 
-test('mode 双向切换回归：isolated 与 dedicated 携带独立模式标签，绝不互相误删或误复用', { timeout: 60_000 }, async () => {
+test('mode 双向切换回归：isolated 与 dedicated 携带独立模式标签，绝不互相误删或误复用', async () => {
   const h = await makeHarness()
   const secret = 'whsec-mode-isolation-tags'
   try {
@@ -1636,7 +1636,7 @@ test('mode 双向切换回归：isolated 与 dedicated 携带独立模式标签�
   }
 })
 
-test('公开路由防重放与幂等：±300s 窗口校验、拒绝旧签名、TTL 幂等去重与失败不污染缓存', { timeout: 60_000 }, async (t) => {
+test('公开路由防重放与幂等：±300s 窗口校验、拒绝旧签名、TTL 幂等去重与失败不污染缓存', async () => {
   const h = await makeHarness()
   const secret = 'whsec-replay-idempotency'
   try {
@@ -1645,7 +1645,7 @@ test('公开路由防重放与幂等：±300s 窗口校验、拒绝旧签名、T
     const route = h.host.listRoutes().find((r) => r.path.endsWith('/webhook/:id'))!
 
     const fixedNowMs = Date.parse('2026-06-01T12:00:00.000Z')
-    t.mock.timers.enable({ apis: ['Date'], now: fixedNowMs })
+    vi.useFakeTimers({ toFake: ['Date'], now: fixedNowMs })
     const nowSec = Math.floor(fixedNowMs / 1000)
 
     // 1. 旧格式签名（仅对 body 计算 HMAC、无 timestamp/deliveryId 或用 rawBody 签）必须 401
@@ -1711,7 +1711,7 @@ test('公开路由防重放与幂等：±300s 窗口校验、拒绝旧签名、T
     assert.equal(h.backend.dispatched.at(-1)!.id, 'webhook:hook-b:evt_123:abc')
 
     // 4. TTL 过期后允许再次投递
-    t.mock.timers.tick(WEBHOOK_DEDUP_TTL_MS + 1)
+    vi.advanceTimersByTime(WEBHOOK_DEDUP_TTL_MS + 1)
     const afterTtlSec = Math.floor(Date.now() / 1000)
     const afterTtlRes = await callWebhookRoute(h.host, 'hook-a', 'after-ttl', secret, {
       timestamp: String(afterTtlSec),
@@ -1735,13 +1735,13 @@ test('公开路由防重放与幂等：±300s 窗口校验、拒绝旧签名、T
     assert.equal(recoveredTry.status, 202)
     assert.equal(h.backend.dispatched.length, 6)
   } finally {
-    t.mock.timers.reset()
+    vi.useRealTimers()
     await h.host.dispose()
     rmSync(h.dataDir, { recursive: true, force: true })
   }
 })
 
-test('A6 脱敏：webhook_create/update 写前脱敏 description；入站文本在 escapeXml 之前经 host.redact 脱敏', { timeout: 60_000 }, async () => {
+test('A6 脱敏：webhook_create/update 写前脱敏 description；入站文本在 escapeXml 之前经 host.redact 脱敏', async () => {
   const h = await makeHarness()
   const leaked = 'sk-<secret>&token'
   const release = h.stash.addRedaction(leaked)
@@ -1771,11 +1771,11 @@ test('A6 脱敏：webhook_create/update 写前脱敏 description；入站文本�
   }
 })
 
-test('KV 持久化去重：停用启用与重启后在 TTL 窗口内仍拦截重放，过期或删建后放行并透传 requestId', { timeout: 60_000 }, async (t) => {
+test('KV 持久化去重：停用启用与重启后在 TTL 窗口内仍拦截重放，过期或删建后放行并透传 requestId', async () => {
   const h = await makeHarness()
   const secret = 'whsec-kv-persist'
   const baseMs = 1_750_000_000_000
-  t.mock.timers.enable({ apis: ['Date'], now: baseMs })
+  vi.useFakeTimers({ toFake: ['Date'], now: baseMs })
   let host2: PluginHost | undefined
   try {
     await h.host.invokeAction(TRIGGERS_PLUGIN_ID, 'webhook_create', {
@@ -1823,7 +1823,7 @@ test('KV 持久化去重：停用启用与重启后在 TTL 窗口内仍拦截重
     assert.equal(h.backend.dispatched.length, 1, '重启恢复 KV 后 TTL 窗口内仍应幂等拦截')
 
     // 3. TTL 过期后，携带新时间戳与相同 deliveryId 应重新放行
-    t.mock.timers.tick(WEBHOOK_DEDUP_TTL_MS + 1)
+    vi.advanceTimersByTime(WEBHOOK_DEDUP_TTL_MS + 1)
     const ts2 = String(Math.floor(Date.now() / 1000))
     const afterExpiry = await callWebhookRoute(host2, 'hook-persist', 'fresh-after-ttl', secret, {
       timestamp: ts2,
@@ -1847,7 +1847,7 @@ test('KV 持久化去重：停用启用与重启后在 TTL 窗口内仍拦截重
     assert.equal(afterRecreate.status, 202)
     assert.equal(h.backend.dispatched.length, 3)
   } finally {
-    t.mock.timers.reset()
+    vi.useRealTimers()
     await host2?.dispose()
     await h.host.dispose()
     rmSync(h.dataDir, { recursive: true, force: true })

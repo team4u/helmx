@@ -6,7 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import type { AskAnswers, AskFieldSpec, AskSpec } from '@helmx/protocol'
 import {
   focusConfirmButtonByDigit,
@@ -117,7 +117,7 @@ function stepperNav(key: string, mods: Mods = {}): { consumed: boolean; steps: n
 }
 
 describe('ask-dock keyboard model', () => {
-  test('Ctrl/Cmd+Enter submits a complete card, advances an incomplete stepper, and never submits a single-confirm', { timeout: 60_000 }, async () => {
+  test('Ctrl/Cmd+Enter submits a complete card, advances an incomplete stepper, and never submits a single-confirm', async () => {
     const complete = makeBridge({ ask: askOf([textField('q')]), curAnswers: { q: 'x' } })
     const ctrlEnter = keyEvent('Enter', { ctrl: true })
     assert.equal(handleModifierEnter(complete.kb, ctrlEnter), true, 'event consumed')
@@ -151,7 +151,7 @@ describe('ask-dock keyboard model', () => {
     assert.equal(handleModifierEnter(complete.kb, keyEvent('a', { ctrl: true })), false)
   })
 
-  test('stepper navigation keys step back/forward with clamping and leave Shift+Arrow alone', { timeout: 60_000 }, () => {
+  test('stepper navigation keys step back/forward with clamping and leave Shift+Arrow alone', () => {
     const flat = makeBridge()
     assert.equal(handleStepNavigationKeys(flat.kb, keyEvent('ArrowRight')), false, 'non-stepper ignores navigation')
     assert.deepEqual(flat.log.steps, [])
@@ -173,7 +173,7 @@ describe('ask-dock keyboard model', () => {
     assert.deepEqual(shifted.steps, [])
   })
 
-  test('stepper navigation clamps at both ends', { timeout: 60_000 }, () => {
+  test('stepper navigation clamps at both ends', () => {
     const first = makeBridge({ isStepper: true, lastStepIndex: 2, curStep: 0 })
     handleStepNavigationKeys(first.kb, keyEvent('ArrowLeft'))
     assert.deepEqual(first.log.steps, [0], 'stays on the first step')
@@ -182,7 +182,7 @@ describe('ask-dock keyboard model', () => {
     assert.deepEqual(last.log.steps, [2], 'stays on the last step')
   })
 
-  test('Escape inside the form moves focus to an enabled Cancel/Skip button unless focus is already there', { timeout: 60_000 }, () => {
+  test('Escape inside the form moves focus to an enabled Cancel/Skip button unless focus is already there', () => {
     const cancelBtn = document.createElement('button')
     cancelBtn.className = 'ask-dock-cancel'
     document.body.appendChild(cancelBtn)
@@ -212,7 +212,7 @@ describe('ask-dock keyboard model', () => {
     }
   })
 
-  test('digits pick or toggle presets, keep focus on the picked option only when the step does not move, and open Other one past the last preset', { timeout: 60_000 }, () => {
+  test('digits pick or toggle presets, keep focus on the picked option only when the step does not move, and open Other one past the last preset', () => {
     const field = choiceField('q', { allowCustom: true })
     const ask = askOf([field])
     const target: AskKeyboardChoiceTarget = { field, fieldIndex: 0 }
@@ -255,7 +255,7 @@ describe('ask-dock keyboard model', () => {
     assert.deepEqual(multi.log.optionFocus, [['m', 0], ['m', 1]])
   })
 
-  test('ArrowDown/ArrowUp move through the active choice field or enter the current step control from card/window, but never from inside a radio/checkbox', { timeout: 60_000 }, () => {
+  test('ArrowDown/ArrowUp move through the active choice field or enter the current step control from card/window, but never from inside a radio/checkbox', () => {
     const field = choiceField('q', { allowCustom: true })
     const ask = askOf([field])
     const target: AskKeyboardChoiceTarget = { field, fieldIndex: 0 }
@@ -311,7 +311,7 @@ describe('ask-dock keyboard model', () => {
     assert.deepEqual(onChild.log.focusedSteps, [], 'focus inside a non-choice control is left where it is')
   })
 
-  test('Enter advances or submits from a non-interactive target and keeps native activation for buttons and links', { timeout: 60_000 }, () => {
+  test('Enter advances or submits from a non-interactive target and keeps native activation for buttons and links', () => {
     const plain = makeBridge({ curStep: 1, curAnswers: { q: 'x' } })
     const enter = keyEvent('Enter')
     assert.equal(handleEnterAdvance(plain.kb, enter), true)
@@ -329,7 +329,7 @@ describe('ask-dock keyboard model', () => {
     assert.equal(handleEnterAdvance(plain.kb, keyEvent('a')), false)
   })
 
-  test('digits 1/2 focus the enabled confirm buttons of the sole confirm step when no choice field owns digits', { timeout: 60_000 }, () => {
+  test('digits 1/2 focus the enabled confirm buttons of the sole confirm step when no choice field owns digits', () => {
     const form = document.createElement('form')
     form.innerHTML =
       '<div class="ask-dock-step-panel"><div class="ask-dock-confirm-actions">' +

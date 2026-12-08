@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
@@ -74,7 +74,7 @@ const cmd = (pluginId: string, spec: Record<string, unknown>) => ({
   spec: { id: `cmd-${pluginId}`, title: `命令 ${pluginId}`, ...spec },
 })
 
-test('isValidPluginSlash: reserved words and the skill: prefix are rejected; valid lowercase triggers pass', { timeout: 60_000 }, () => {
+test('isValidPluginSlash: reserved words and the skill: prefix are rejected; valid lowercase triggers pass', () => {
   assert.equal(isValidPluginSlash('archive'), true)
   assert.equal(isValidPluginSlash('run-tests2'), true)
   assert.equal(isValidPluginSlash('a:b_c-d'), true)
@@ -87,7 +87,7 @@ test('isValidPluginSlash: reserved words and the skill: prefix are rejected; val
   assert.equal(isValidPluginSlash('/x'), false)
 })
 
-test('pluginSlashCommandsFor: only commands declaring slash+actionId and matching scope; duplicate slash takes the first', { timeout: 60_000 }, () => {
+test('pluginSlashCommandsFor: only commands declaring slash+actionId and matching scope; duplicate slash takes the first', () => {
   const commands = [
     cmd('p1', { slash: 'archive', actionId: 'archive' }),
     cmd('p1', { slash: 'noop' }), // no actionId: nothing to execute, excluded from completion
@@ -126,7 +126,7 @@ test('pluginSlashCommandsFor: only commands declaring slash+actionId and matchin
   assert.deepEqual(mismatchedStandby.map((c) => c.spec.slash), ['archive'])
 })
 
-test('buildSlashMenuItems: three-source merge; plugin commands run without write-back', { timeout: 60_000 }, () => {
+test('buildSlashMenuItems: three-source merge; plugin commands run without write-back', () => {
   const executed: string[] = []
   const items = buildSlashMenuItems(
     [
@@ -171,7 +171,7 @@ test('buildSlashMenuItems: three-source merge; plugin commands run without write
   assert.equal(argPluginItem?.run, undefined)
 })
 
-test('matchPluginSlash: exact hit by default; accepts trailing args only when acceptsArgs is true', { timeout: 60_000 }, () => {
+test('matchPluginSlash: exact hit by default; accepts trailing args only when acceptsArgs is true', () => {
   const commands = [
     cmd('p1', { slash: 'archive', actionId: 'archive' }),
     cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask' }),
@@ -188,7 +188,7 @@ test('matchPluginSlash: exact hit by default; accepts trailing args only when ac
   assert.equal(matchPluginSlash('/new', commands), undefined, 'reserved words never hit plugin commands')
 })
 
-test('insertAtCaret / removeTokenBeforeCaret / replaceSlashToken: caret insertion and trigger-token replacement', { timeout: 60_000 }, () => {
+test('insertAtCaret / removeTokenBeforeCaret / replaceSlashToken: caret insertion and trigger-token replacement', () => {
   assert.deepEqual(insertAtCaret('hello', 5, '@a1 '), { next: 'hello@a1 ', nextCaret: 9 })
   assert.deepEqual(insertAtCaret('hello', 0, 'x'), { next: 'xhello', nextCaret: 1 })
   assert.deepEqual(insertAtCaret('hello', 99, '!'), { next: 'hello!', nextCaret: 6 }, 'out-of-range clamps to the end')
@@ -203,7 +203,7 @@ test('insertAtCaret / removeTokenBeforeCaret / replaceSlashToken: caret insertio
   assert.deepEqual(replaceSlashToken('plain', 5, '/new'), { next: 'plain/new', nextCaret: 9 })
 })
 
-test('executePluginSlashAction: unified success/failure notices, optional conversationId, and argField merge', { timeout: 60_000 }, async () => {
+test('executePluginSlashAction: unified success/failure notices, optional conversationId, and argField merge', async () => {
   const notices: Array<{ level: string; title: string; target?: unknown }> = []
   const invoked: Array<{ pluginId: string; actionId: string; input?: unknown; conversationId?: number | undefined }> = []
   await executePluginSlashAction(cmd('p1', { slash: 'ping', title: '诊断', actionId: 'ping' }), {
@@ -253,7 +253,7 @@ test('executePluginSlashAction: unified success/failure notices, optional conver
   assert.match(notices[2]!.title, /\/ping/)
 })
 
-test('commandActionPluginId / commandHint: cross-plugin routing and hint derivation', { timeout: 60_000 }, () => {
+test('commandActionPluginId / commandHint: cross-plugin routing and hint derivation', () => {
   assert.equal(commandActionPluginId(cmd('p1', { actionId: 'a' })), 'p1')
   assert.equal(commandActionPluginId(cmd('p1', { actionId: 'a', actionPluginId: 'p2' })), 'p2')
   assert.equal(commandHint({ id: 'x', title: 't', description: '归档当前会话' } as never, 'p1', 'en'), '归档当前会话')
@@ -262,7 +262,7 @@ test('commandActionPluginId / commandHint: cross-plugin routing and hint derivat
   assert.equal(commandHint({ id: 'x', title: 't' } as never, 'p1', 'en'), 'p1')
 })
 
-test('LocalizedText 命令元数据：hint 与通知正文按 locale 解析，纯字符串透传', { timeout: 60_000 }, async () => {
+test('LocalizedText 命令元数据：hint 与通知正文按 locale 解析，纯字符串透传', async () => {
   // commandHint：description 地图按 locale 解析；空解析回落 action 寻址
   const localizedSpec = {
     id: 'x',
@@ -328,7 +328,7 @@ test('LocalizedText 命令元数据：hint 与通知正文按 locale 解析，�
   assert.equal(notices[1]!.body, 'down')
 })
 
-test('commandsForConversation: ⌘K and / share the same scope filtering', { timeout: 60_000 }, () => {
+test('commandsForConversation: ⌘K and / share the same scope filtering', () => {
   const commands = [
     cmd('p1', { slash: 'archive', actionId: 'archive' }),
     cmd('p3', { actionId: 'w', scope: { tags: ['worker'] } }),
@@ -443,7 +443,7 @@ const sendButtonOf = (host: HTMLElement): HTMLButtonElement => {
   assert.fail('send button not found')
 }
 
-test('interaction: type a draft and submit; the draft clears and the request body is correct; failure restores it', { timeout: 60_000 }, async () => {
+test('interaction: type a draft and submit; the draft clears and the request body is correct; failure restores it', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const conversation = summary(1, 'idle')
@@ -468,7 +468,7 @@ test('interaction: type a draft and submit; the draft clears and the request bod
   }
 })
 
-test('interaction: draft restore on send failure (rollback after optimistic clear); the error stays visible', { timeout: 60_000 }, async () => {
+test('interaction: draft restore on send failure (rollback after optimistic clear); the error stays visible', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, false)
   const conversation = summary(2, 'idle')
@@ -490,7 +490,7 @@ test('interaction: draft restore on send failure (rollback after optimistic clea
   }
 })
 
-test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter queues (followUp)', { timeout: 60_000 }, async () => {
+test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter queues (followUp)', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const conversation = summary(3, 'working')
@@ -517,7 +517,7 @@ test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter que
   }
 })
 
-test('interaction: /new without a host callback neither resets nor lands input; /clear still resets the context immediately', { timeout: 60_000 }, async () => {
+test('interaction: /new without a host callback neither resets nor lands input; /clear still resets the context immediately', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const { host, unmount } = await mountComposer(summary(4, 'idle'), [])
@@ -561,7 +561,7 @@ test('interaction: /new without a host callback neither resets nor lands input; 
   }
 })
 
-test('interaction: unknown slash words never swallow the draft; they submit as plain text', { timeout: 60_000 }, async () => {
+test('interaction: unknown slash words never swallow the draft; they submit as plain text', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const { host, unmount } = await mountComposer(summary(5, 'idle'), [])
@@ -614,7 +614,7 @@ const archiveCommandUi: PluginUiContribution[] = [
   },
 ]
 
-test('interaction: a draft whose first token hits a plugin command executes the action (context carries the conversation id) and clears', { timeout: 60_000 }, async () => {
+test('interaction: a draft whose first token hits a plugin command executes the action (context carries the conversation id) and clears', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const { host, unmount } = await mountComposer(summary(6, 'idle'), archiveCommandUi)
@@ -644,7 +644,7 @@ test('interaction: a draft whose first token hits a plugin command executes the 
   }
 })
 
-test('action routing: actionPluginId cross-plugin routing + conversationId as the fourth argument', { timeout: 60_000 }, async () => {
+test('action routing: actionPluginId cross-plugin routing + conversationId as the fourth argument', async () => {
   const store = makeStore(summary(7, 'idle'), archiveCommandUi)
   const commands = store.getGroupedUi().commands
   const cross = commands.find((c: { spec: { id: string } }) => c.spec.id === 'cross')!
@@ -654,7 +654,7 @@ test('action routing: actionPluginId cross-plugin routing + conversationId as th
   assert.equal(store.actionCalls[0]!.conversationId, 7)
 })
 
-test('the slash popover merges plugin commands: typing /ar pops /archive; picking runs without write-back', { timeout: 60_000 }, async () => {
+test('the slash popover merges plugin commands: typing /ar pops /archive; picking runs without write-back', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const { host, unmount } = await mountComposer(summary(8, 'idle'), archiveCommandUi)
@@ -695,7 +695,7 @@ async function mountControllerProbe(conversation: ConversationSummary) {
   return { ...mounted, controller: controller! }
 }
 
-test('controller real integration: setDraft then submit in the same event uses the newest draft; a reject busy policy never becomes steer', { timeout: 60_000 }, async () => {
+test('controller real integration: setDraft then submit in the same event uses the newest draft; a reject busy policy never becomes steer', async () => {
   const captured: CapturedRequest[] = []
   const restore = stubFetch(captured, true)
   const app = await mountControllerProbe(summary(31, 'working'))
@@ -711,7 +711,7 @@ test('controller real integration: setDraft then submit in the same event uses t
   } finally { app.unmount(); restore() }
 })
 
-test('controller real integration: failure rejects and restores the draft; explicit text consumes no draft; insertion replaces the selection', { timeout: 60_000 }, async () => {
+test('controller real integration: failure rejects and restores the draft; explicit text consumes no draft; insertion replaces the selection', async () => {
   const captured: CapturedRequest[] = []
   let restore = stubFetch(captured, false)
   const app = await mountControllerProbe(summary(32))
@@ -734,7 +734,7 @@ test('controller real integration: failure rejects and restores the draft; expli
   } finally { app.unmount(); restore() }
 })
 
-test('a failing plugin slash keeps the original draft and diagnoses explicitly', { timeout: 60_000 }, async () => {
+test('a failing plugin slash keeps the original draft and diagnoses explicitly', async () => {
   const restore = stubFetch([], true)
   const app = await mountComposer(summary(33), [{ pluginId: 'test:slash', surface: 'commandPalette', spec: {
     id: 'archive', title: '归档', slash: 'archive', actionId: 'archive',
@@ -750,7 +750,7 @@ test('a failing plugin slash keeps the original draft and diagnoses explicitly',
   } finally { app.unmount(); restore() }
 })
 
-test('plugin slash pick clears partial token optimistically, shows in-flight banner + spinner, and settles cleanly', { timeout: 60_000 }, async () => {
+test('plugin slash pick clears partial token optimistically, shows in-flight banner + spinner, and settles cleanly', async () => {
   const restore = stubFetch([], true)
   const app = await mountComposer(summary(34, 'idle'), archiveCommandUi)
   let resolveAction!: () => void
@@ -785,7 +785,7 @@ test('plugin slash pick clears partial token optimistically, shows in-flight ban
   } finally { app.unmount(); restore() }
 })
 
-test('failing plugin slash rolls back untouched draft but preserves user edits made during execution', { timeout: 60_000 }, async () => {
+test('failing plugin slash rolls back untouched draft but preserves user edits made during execution', async () => {
   const restore = stubFetch([], true)
   const appA = await mountComposer(summary(35, 'idle'), archiveCommandUi)
   let rejectA!: (err: Error) => void
@@ -829,7 +829,7 @@ test('failing plugin slash rolls back untouched draft but preserves user edits m
   } finally { appB.unmount(); restoreB() }
 })
 
-test('direct plugin slash Enter on working conversation clears optimistically, shows banner, and keeps abort button enabled', { timeout: 60_000 }, async () => {
+test('direct plugin slash Enter on working conversation clears optimistically, shows banner, and keeps abort button enabled', async () => {
   const restore = stubFetch([], true)
   const app = await mountComposer(summary(37, 'working'), archiveCommandUi)
   let resolveAction!: () => void
@@ -857,12 +857,12 @@ test('direct plugin slash Enter on working conversation clears optimistically, s
   } finally { app.unmount(); restore() }
 })
 
-test('busyEnterMode: Enter steers by default, ⌘/Ctrl+Enter queues', { timeout: 60_000 }, () => {
+test('busyEnterMode: Enter steers by default, ⌘/Ctrl+Enter queues', () => {
   assert.equal(busyEnterMode(false), 'steer')
   assert.equal(busyEnterMode(true), 'followUp')
 })
 
-test('host unified acceptsArgs prefill: declarative command without frontend handler prefills /<slash> + trailing space across shortcut and bare Enter, preserves unrelated drafts, and skips empty RPC', { timeout: 60_000 }, async () => {
+test('host unified acceptsArgs prefill: declarative command without frontend handler prefills /<slash> + trailing space across shortcut and bare Enter, preserves unrelated drafts, and skips empty RPC', async () => {
   const restore = stubFetch([], true)
   const grepCommandUi: PluginUiContribution[] = [
     {

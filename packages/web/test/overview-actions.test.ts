@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -32,9 +32,9 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 
 afterEach(() => {
   disposeOverviewTestEnv()
-}, { timeout: 60_000 })
+})
 
-test('ConversationOverview batch mode: card click toggles selection, helmx roots stay protected, exit clears', { timeout: 60_000 }, async () => {
+test('ConversationOverview batch mode: card click toggles selection, helmx roots stay protected, exit clears', async () => {
   const store = batchScenarioStore()
   const mount = await mountOverview(store)
   try {
@@ -105,7 +105,7 @@ test('ConversationOverview batch mode: card click toggles selection, helmx roots
   }
 })
 
-test('ConversationOverview batch archive PATCHes every selected root and exits batch mode', { timeout: 60_000 }, async () => {
+test('ConversationOverview batch archive PATCHes every selected root and exits batch mode', async () => {
   const stub = installConversationMutationStub()
   const store = batchScenarioStore()
   const mount = await mountOverview(store)
@@ -141,7 +141,7 @@ test('ConversationOverview batch archive PATCHes every selected root and exits b
   }
 })
 
-test('ConversationOverview batch delete requires confirmation and DELETEs each selected root', { timeout: 60_000 }, async () => {
+test('ConversationOverview batch delete requires confirmation and DELETEs each selected root', async () => {
   const stub = installConversationMutationStub()
   const store = batchScenarioStore()
   const mount = await mountOverview(store)
@@ -195,7 +195,7 @@ test('ConversationOverview batch delete requires confirmation and DELETEs each s
   }
 })
 
-test('ConversationOverview card actions menu: archive and delete for human roots, view-only for helmx roots', { timeout: 60_000 }, async () => {
+test('ConversationOverview card actions menu: archive and delete for human roots, view-only for helmx roots', async () => {
   const stub = installConversationMutationStub()
   const store = batchScenarioStore()
   const mount = await mountOverview(store)
@@ -232,7 +232,7 @@ test('ConversationOverview card actions menu: archive and delete for human roots
   }
 })
 
-test('ConversationOverview search box narrows by title/summary and rides the q route param with a clear button', { timeout: 60_000 }, async () => {
+test('ConversationOverview search box narrows by title/summary and rides the q route param with a clear button', async () => {
   patchOverviewSearchDebounceMs(5)
   const store = overviewScenarioStore()
   const mount = await mountOverview(store)
@@ -277,7 +277,7 @@ test('ConversationOverview search box narrows by title/summary and rides the q r
   }
 })
 
-test('ConversationOverview batch boundary: selection stays within the visible selectable cards as filters change', { timeout: 60_000 }, async () => {
+test('ConversationOverview batch boundary: selection stays within the visible selectable cards as filters change', async () => {
   const stub = installConversationMutationStub()
   const store = batchScenarioStore()
   const mount = await mountOverview(store)
@@ -324,7 +324,7 @@ test('ConversationOverview batch boundary: selection stays within the visible se
   }
 })
 
-test('ConversationOverview new topic: the only creatable agent gets a direct standby button', { timeout: 60_000 }, async () => {
+test('ConversationOverview new topic: the only creatable agent gets a direct standby button', async () => {
   const store = overviewStore({
     profiles: [{ id: 'coder', name: '编码专员' }],
     conversations: [conv({ id: 2, title: '在跑的调研', profileId: 'coder', status: 'working', createdAt: 8000, updatedAt: 8000 })],
@@ -349,7 +349,7 @@ test('ConversationOverview new topic: the only creatable agent gets a direct sta
   }
 })
 
-test('ConversationOverview new topic: multiple agents open a dropdown with the latest-active agent first and @node suffixes', { timeout: 60_000 }, async () => {
+test('ConversationOverview new topic: multiple agents open a dropdown with the latest-active agent first and @node suffixes', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 1, title: '最近的助手会话', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }),
@@ -384,7 +384,7 @@ test('ConversationOverview new topic: multiple agents open a dropdown with the l
   }
 })
 
-test('ConversationOverview new topic: no creatable agent renders no button', { timeout: 60_000 }, async () => {
+test('ConversationOverview new topic: no creatable agent renders no button', async () => {
   const store = overviewStore({
     profiles: [{ id: 'disabled-agent', name: '停用插件角色', managedByPlugin: 'ext:off' }],
     plugins: [{ id: 'ext:off', name: 'Off', version: '1.0.0', enabled: false, hooks: [], actions: [], tools: [] }],
@@ -399,7 +399,7 @@ test('ConversationOverview new topic: no creatable agent renders no button', { t
   }
 })
 
-test('ConversationOverview protected card keeps the view-only menu actions (peek + right split); settled automated card allows deletion', { timeout: 60_000 }, async () => {
+test('ConversationOverview protected card keeps the view-only menu actions (peek + right split); settled automated card allows deletion', async () => {
   const store = overviewStore({
     conversations: [
       conv({ id: 7, title: '应用会话', profileId: 'assistant', ownedBy: 'helmx', tags: ['app'], status: 'working', createdAt: 9000, updatedAt: 9000 }),
@@ -462,7 +462,7 @@ test('ConversationOverview protected card keeps the view-only menu actions (peek
   }
 })
 
-test('ConversationOverview section collapse hides cards, excludes them from batch selection, and auto-expands during search', { timeout: 60_000 }, async () => {
+test('ConversationOverview section collapse hides cards, excludes them from batch selection, and auto-expands during search', async () => {
   const store = overviewScenarioStore()
   const mount = await mountOverview(store)
   try {
@@ -529,7 +529,7 @@ test('ConversationOverview section collapse hides cards, excludes them from batc
   }
 })
 
-test('ConversationOverview archived tab & unified card menu: archived tab appears conditionally, no standalone peek button, and menu peek opens drawer', { timeout: 60_000 }, async () => {
+test('ConversationOverview archived tab & unified card menu: archived tab appears conditionally, no standalone peek button, and menu peek opens drawer', async () => {
   const noArchivedStore = overviewStore({
     conversations: [
       conv({ id: 1, title: '进行中任务', profileId: 'coder', status: 'working', createdAt: 9000, updatedAt: 9000 }),

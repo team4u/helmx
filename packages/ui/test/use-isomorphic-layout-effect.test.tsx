@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 
 const { act } = await import('react')
@@ -17,7 +17,7 @@ const { useIsomorphicLayoutEffect } = await import('../src/index.js')
 
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 
-test('useIsomorphicLayoutEffect is the shared commit-phase hook: layout effect sees committed DOM before passive effects', { timeout: 60_000 }, async () => {
+test('useIsomorphicLayoutEffect is the shared commit-phase hook: layout effect sees committed DOM before passive effects', async () => {
   assert.equal(typeof useIsomorphicLayoutEffect, 'function')
   assert.ok(useIsomorphicLayoutEffect === React.useLayoutEffect, 'in a DOM environment it must be React.useLayoutEffect')
   assert.ok(useIsomorphicLayoutEffect !== React.useEffect)

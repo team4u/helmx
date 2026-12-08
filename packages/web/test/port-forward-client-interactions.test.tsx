@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -34,7 +34,6 @@ const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 interface Components {
@@ -46,7 +45,7 @@ interface Components {
 let components: Components
 
 describe('port-forward-client-interactions', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [managerMod, slotMod, settingsMod] = await Promise.all([
       importBuiltinClientModule('builtin:port-forward', 'manager.tsx'),
@@ -58,7 +57,7 @@ describe('port-forward-client-interactions', () => {
       NodePortForwardsSection: slotMod['NodePortForwardsSection'] as Components['NodePortForwardsSection'],
       PortForwardSettingsPanel: settingsMod['PortForwardSettingsPanel'] as Components['PortForwardSettingsPanel'],
     }
-  }, TIMEOUT)
+  })
 
   interface SpyCtx extends PluginClientContextType {
     screenCalls: string[]
@@ -223,7 +222,7 @@ describe('port-forward-client-interactions', () => {
     },
   }
 
-  test('manager screen: loading, single-CTA empty state, no subtitle, no stage kv-grid, and zero Emoji', TIMEOUT, async () => {
+  test('manager screen: loading, single-CTA empty state, no subtitle, no stage kv-grid, and zero Emoji', async () => {
     const spy = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
     const loadingMount = await mount(
@@ -286,7 +285,7 @@ describe('port-forward-client-interactions', () => {
     }
   })
 
-  test('manager screen: SelectCard grid, StatusLight tones, pill counts, search & reset, Switch toggle, DropdownMenu bulk actions, and ConfirmDialog delete', TIMEOUT, async () => {
+  test('manager screen: SelectCard grid, StatusLight tones, pill counts, search & reset, Switch toggle, DropdownMenu bulk actions, and ConfirmDialog delete', async () => {
     const spy = makeSpyCtx()
     setBuiltinClientStub({
       docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME },
@@ -492,7 +491,7 @@ describe('port-forward-client-interactions', () => {
     }
   })
 
-  test('drawer form: edit runtime KvGrid, nodes undefined disables Select, unknown node preserved, non-loopback warns & blocks when disallowed, valid create submits', TIMEOUT, async () => {
+  test('drawer form: edit runtime KvGrid, nodes undefined disables Select, unknown node preserved, non-loopback warns & blocks when disallowed, valid create submits', async () => {
     const spy = makeSpyCtx()
 
     // 1. nodes === undefined while editing rule bound to 'deleted-node' -> Select must be disabled + runtime KvGrid shown
@@ -676,7 +675,7 @@ describe('port-forward-client-interactions', () => {
     }
   })
 
-  test('NodePortForwardsSection and PortForwardSettingsPanel: filtering and deep-link navigation', TIMEOUT, async () => {
+  test('NodePortForwardsSection and PortForwardSettingsPanel: filtering and deep-link navigation', async () => {
     const spy = makeSpyCtx()
     setBuiltinClientStub({
       docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME },

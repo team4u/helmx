@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
@@ -19,7 +19,7 @@ const { ConversationTimeline } = await import('../src/conversation/ConversationT
 // 1. formatMessageTime 纯函数测试
 // ---------------------------------------------------------------------------
 
-test('formatMessageTime：当天返回 HH:mm，跨天返回 MM-DD HH:mm，非法返回空串', { timeout: 60_000 }, () => {
+test('formatMessageTime：当天返回 HH:mm，跨天返回 MM-DD HH:mm，非法返回空串', () => {
   // 假定当前参考时间为 2026-11-10 16:30:00 (本地时间)
   const refDate = new Date(2026, 10, 10, 16, 30, 0)
   const now = refDate.getTime()
@@ -52,7 +52,7 @@ test('formatMessageTime：当天返回 HH:mm，跨天返回 MM-DD HH:mm，非法
   assert.equal(formatMessageTime(Number.POSITIVE_INFINITY), '')
 })
 
-test('formatFullTimestamp：返回 YYYY-MM-DD HH:mm:ss 完整时间戳，非法返回空串', { timeout: 60_000 }, () => {
+test('formatFullTimestamp：返回 YYYY-MM-DD HH:mm:ss 完整时间戳，非法返回空串', () => {
   const d = new Date(2026, 10, 10, 14, 28, 32)
   assert.equal(formatFullTimestamp(d.getTime()), '2026-11-10 14:28:32')
 
@@ -62,7 +62,7 @@ test('formatFullTimestamp：返回 YYYY-MM-DD HH:mm:ss 完整时间戳，非法�
   assert.equal(formatFullTimestamp(Number.NaN), '')
 })
 
-test('formatTokens：pi footer 分档（<1000 原值；<10000 一位小数 k；<1M 取整 k；<10M 一位小数 M）', { timeout: 60_000 }, () => {
+test('formatTokens：pi footer 分档（<1000 原值；<10000 一位小数 k；<1M 取整 k；<10M 一位小数 M）', () => {
   assert.equal(formatTokens(0), '0')
   assert.equal(formatTokens(999), '999')
   assert.equal(formatTokens(1_000), '1.0k')
@@ -82,7 +82,7 @@ test('formatTokens：pi footer 分档（<1000 原值；<10000 一位小数 k；<
 // 2. timeline-model 时间与耗时解析
 // ---------------------------------------------------------------------------
 
-test('timeline-model：HumanInputItem 透传 createdAt（helmx.input 与 entry.createdAt 兜底）', { timeout: 60_000 }, () => {
+test('timeline-model：HumanInputItem 透传 createdAt（helmx.input 与 entry.createdAt 兜底）', () => {
   const t1 = 1731234500000
   const t2 = 1731234600000
 
@@ -112,7 +112,7 @@ test('timeline-model：HumanInputItem 透传 createdAt（helmx.input 与 entry.c
   assert.equal(item2.createdAt, t2)
 })
 
-test('timeline-model：live.queuedInputs 透传 createdAt', { timeout: 60_000 }, () => {
+test('timeline-model：live.queuedInputs 透传 createdAt', () => {
   const tQueued = 1731234700000
   const items = buildTimelineItems([], {
     live: {
@@ -139,7 +139,7 @@ test('timeline-model：live.queuedInputs 透传 createdAt', { timeout: 60_000 },
   assert.equal(item.createdAt, tQueued)
 })
 
-test('timeline-model：AssistantTurn 正确解析 startedAt, settledAt 与 durationMs', { timeout: 60_000 }, () => {
+test('timeline-model：AssistantTurn 正确解析 startedAt, settledAt 与 durationMs', () => {
   const startMs = 1731234510000
   const durationMs = 3200
 
@@ -168,7 +168,7 @@ test('timeline-model：AssistantTurn 正确解析 startedAt, settledAt 与 durat
   assert.equal(turn.durationMs, durationMs)
 })
 
-test('timeline-model：toolCall 运行耗时锚点 = 响应结束时刻（timestamp+durationMs），缺 durationMs 不锚定', { timeout: 60_000 }, () => {
+test('timeline-model：toolCall 运行耗时锚点 = 响应结束时刻（timestamp+durationMs），缺 durationMs 不锚定', () => {
   const startMs = 1731234510000
   const durationMs = 2800
   const toolEntry = (message: Record<string, unknown>): ConversationEntry => ({
@@ -207,7 +207,7 @@ test('timeline-model：toolCall 运行耗时锚点 = 响应结束时刻（timest
   assert.equal(unanchoredTool?.startedAt, undefined, '无 durationMs 不编造起点')
 })
 
-test('timeline-model：多步骤回合按真实端到端跨度结算 durationMs，并保留 modelDurationMs / toolDurationMs 拆解', { timeout: 60_000 }, () => {
+test('timeline-model：多步骤回合按真实端到端跨度结算 durationMs，并保留 modelDurationMs / toolDurationMs 拆解', () => {
   const step1Start = 1731234510000
   const step1Duration = 1200 // 1731234511200 settled
   const step2Start = 1731234515000
@@ -266,7 +266,7 @@ test('timeline-model：多步骤回合按真实端到端跨度结算 durationMs�
   assert.equal(turn.toolDurationMs, 400)
 })
 
-test('timeline-model：appendToolResultEntry 推进 settledAt（entry.createdAt 或 startedAt+durationMs），遗留无时间戳数据回退累加', { timeout: 60_000 }, () => {
+test('timeline-model：appendToolResultEntry 推进 settledAt（entry.createdAt 或 startedAt+durationMs），遗留无时间戳数据回退累加', () => {
   const startMs = 1731234510000
 
   // 1. 工具后中止/无后续 assistant：entry.createdAt 推进 settledAt
@@ -347,7 +347,7 @@ test('timeline-model：appendToolResultEntry 推进 settledAt（entry.createdAt 
   assert.equal(legacyNoTimestamps.toolDurationMs, 800)
 })
 
-test('timeline-model：无显式 durationMs 但有跨度 timestamp 时得出 durationMs', { timeout: 60_000 }, () => {
+test('timeline-model：无显式 durationMs 但有跨度 timestamp 时得出 durationMs', () => {
   const step1Start = 1731234510000
   const step2Start = 1731234515000
 
@@ -434,7 +434,7 @@ function firstGroup(turn: AssistantTurn): Extract<AssistantTurn['segments'][numb
   return seg
 }
 
-test('timeline-model：合格响应（思考+工具调用、无正文）的模型耗时归属到首个思考块，组内各计一次', { timeout: 60_000 }, () => {
+test('timeline-model：合格响应（思考+工具调用、无正文）的模型耗时归属到首个思考块，组内各计一次', () => {
   const entries: ConversationEntry[] = [
     processEntry({
       id: '1',
@@ -466,7 +466,7 @@ test('timeline-model：合格响应（思考+工具调用、无正文）的模�
   assert.equal(turn.toolDurationMs, 500)
 })
 
-test('timeline-model：含非空可见正文的响应不进入过程统计，footer 回合耗时按端到端跨度结算', { timeout: 60_000 }, () => {
+test('timeline-model：含非空可见正文的响应不进入过程统计，footer 回合耗时按端到端跨度结算', () => {
   const entries: ConversationEntry[] = [
     processEntry({
       id: '1',
@@ -494,7 +494,7 @@ test('timeline-model：含非空可见正文的响应不进入过程统计，foo
   assert.equal(turn.toolDurationMs, 500)
 })
 
-test('timeline-model：同一响应含多个思考块时耗时只归属一次（首个思考块）', { timeout: 60_000 }, () => {
+test('timeline-model：同一响应含多个思考块时耗时只归属一次（首个思考块）', () => {
   const entries: ConversationEntry[] = [
     processEntry({
       id: '1',
@@ -518,7 +518,7 @@ test('timeline-model：同一响应含多个思考块时耗时只归属一次（
   assert.equal(summarizeStepGroup(group.steps).modelDurationMs, 2000)
 })
 
-test('timeline-model：正文把回合拆成多个折叠组时，每条响应耗时只进入其所在组（跨组去重）', { timeout: 60_000 }, () => {
+test('timeline-model：正文把回合拆成多个折叠组时，每条响应耗时只进入其所在组（跨组去重）', () => {
   const t0 = 1731234510000
   const entries: ConversationEntry[] = [
     processEntry({
@@ -568,7 +568,7 @@ test('timeline-model：正文把回合拆成多个折叠组时，每条响应耗
   assert.equal(turn.durationMs, 5000)
 })
 
-test('timeline-model：toolView 特殊卡把工具行拆出折叠组后，响应耗时仍只随思考块归属一次', { timeout: 60_000 }, () => {
+test('timeline-model：toolView 特殊卡把工具行拆出折叠组后，响应耗时仍只随思考块归属一次', () => {
   const entries: ConversationEntry[] = [
     processEntry({
       id: '1',
@@ -594,7 +594,7 @@ test('timeline-model：toolView 特殊卡把工具行拆出折叠组后，响应
   assert.ok(standalone !== undefined, 'toolView card stays a standalone segment')
 })
 
-test('timeline-model：非法（NaN/负数/Infinity）与缺失的 durationMs 不伪造归属，边界处剔除负的工具耗时', { timeout: 60_000 }, () => {
+test('timeline-model：非法（NaN/负数/Infinity）与缺失的 durationMs 不伪造归属，边界处剔除负的工具耗时', () => {
   for (const bad of [Number.NaN, -5, 0, Number.POSITIVE_INFINITY]) {
     const entries: ConversationEntry[] = [
       processEntry({
@@ -650,7 +650,7 @@ test('timeline-model：非法（NaN/负数/Infinity）与缺失的 durationMs �
   assert.equal('toolDurationMs' in summarizeStepGroup(negativeGroup.steps), false)
 })
 
-test('timeline-model：并行工具与顺序工具在累计口径下如实求和，缺失耗时的旧工具不贡献', { timeout: 60_000 }, () => {
+test('timeline-model：并行工具与顺序工具在累计口径下如实求和，缺失耗时的旧工具不贡献', () => {
   // 两个并行工具各 5s：累计口径为 10s（UI 端以「工具累计」标注，不冒充墙钟流逝）
   const parallel: ConversationEntry[] = [
     processEntry({
@@ -721,7 +721,7 @@ function makeSummary(id: number, status: 'idle' | 'working'): ConversationSummar
   }
 }
 
-test('ConversationTimeline：完成回合渲染时间与耗时，以及 Tooltip 完整本地化时间', { timeout: 60_000 }, () => {
+test('ConversationTimeline：完成回合渲染时间与耗时，以及 Tooltip 完整本地化时间', () => {
   const conv = makeSummary(1, 'idle')
 
   const d = new Date(2026, 10, 10, 14, 28, 32)
@@ -775,7 +775,7 @@ test('ConversationTimeline：完成回合渲染时间与耗时，以及 Tooltip 
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 })
 
-test('ConversationTimeline：含工具回合的底部 Tooltip 展示端到端总耗时与模型/工具累计拆解（en / zh-CN）', { timeout: 60_000 }, () => {
+test('ConversationTimeline：含工具回合的底部 Tooltip 展示端到端总耗时与模型/工具累计拆解（en / zh-CN）', () => {
   const conv = makeSummary(1, 'idle')
   const startMs = new Date(2026, 10, 10, 14, 28, 0).getTime()
   const entries: ConversationEntry[] = [
@@ -836,7 +836,7 @@ test('ConversationTimeline：含工具回合的底部 Tooltip 展示端到端总
   assert.match(htmlZh, /模型 5\.0s · 工具 28\.0s/)
 })
 
-test('ConversationTimeline：并行工具按并集墙钟结算并同时披露累计值；重试开销独立透出且单次失败不误标重试', { timeout: 60_000 }, () => {
+test('ConversationTimeline：并行工具按并集墙钟结算并同时披露累计值；重试开销独立透出且单次失败不误标重试', () => {
   const conv = makeSummary(1, 'idle')
   const t0 = new Date(2026, 10, 10, 14, 30, 0).getTime()
 
@@ -1030,7 +1030,7 @@ test('ConversationTimeline：并行工具按并集墙钟结算并同时披露累
   assert.match(htmlLegacy, /Tools cumulative 10\.0s/)
 })
 
-test('ConversationTimeline：回合处于 busy（working/live）时不提前渲染时间与耗时', { timeout: 60_000 }, () => {
+test('ConversationTimeline：回合处于 busy（working/live）时不提前渲染时间与耗时', () => {
   const convWorking = makeSummary(1, 'working')
 
   const startMs = 1731234510000
@@ -1077,12 +1077,11 @@ test('ConversationTimeline：回合处于 busy（working/live）时不提前渲�
   assert.doesNotMatch(html, /Took 3\.2s/)
 })
 
-
 // ---------------------------------------------------------------------------
 // 3. server-clock：浏览器↔Hub 时钟偏差估计（运行中秒表的服务端时钟域）
 // ---------------------------------------------------------------------------
 
-test('server-clock：offset 样本被单向网络延迟抬高，滑窗取最小值逼近真实偏差', { timeout: 60_000 }, () => {
+test('server-clock：offset 样本被单向网络延迟抬高，滑窗取最小值逼近真实偏差', () => {
   let local = 10_000
   const clock = createServerClock(() => local)
   // 服务端真实时刻 ≈ 8000（真实偏差 +2000）；网络延迟 50/120/30ms 只会让样本比 2000 更大
@@ -1102,7 +1101,7 @@ test('server-clock：offset 样本被单向网络延迟抬高，滑窗取最小�
   assert.equal(clock.offsetMs(), 2001)
 })
 
-test('server-clock：本地时钟中途被校正后，窗口轮换自愈到新偏差', { timeout: 60_000 }, () => {
+test('server-clock：本地时钟中途被校正后，窗口轮换自愈到新偏差', () => {
   let local = 10_000
   const clock = createServerClock(() => local)
   for (let i = 0; i < 32; i++) {
@@ -1120,7 +1119,7 @@ test('server-clock：本地时钟中途被校正后，窗口轮换自愈到新�
   assert.equal(clock.now(), (5000 + 31) - -4000)
 })
 
-test('server-clock：非法 epoch 忽略，无样本时偏差为 0（等价旧行为）', { timeout: 60_000 }, () => {
+test('server-clock：非法 epoch 忽略，无样本时偏差为 0（等价旧行为）', () => {
   const clock = createServerClock(() => 10_000)
   clock.observeServerEpoch(Number.NaN)
   clock.observeServerEpoch(0)

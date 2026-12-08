@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -32,7 +32,6 @@ const origRevokeObjectUrl = URL.revokeObjectURL
 const roots: Array<{ root: Root; host: HTMLElement }> = []
 describe("timeline-workbench-ux", () => {
 
-
   afterEach(async () => {
     while (roots.length > 0) {
       const item = roots.pop()!
@@ -47,7 +46,7 @@ describe("timeline-workbench-ux", () => {
     URL.revokeObjectURL = origRevokeObjectUrl
     resetSessionDocSubscriptions()
     resetPluginClientCache()
-  }, { timeout: 60_000 })
+  })
 
   function mountNode() {
     const host = document.createElement('div')
@@ -179,7 +178,7 @@ describe("timeline-workbench-ux", () => {
     ]
   }
 
-  test('ConversationTimeline Ctrl+O 仅作用于目标面板最新含过程回合且与手动点击不冲突', { timeout: 60_000 }, async () => {
+  test('ConversationTimeline Ctrl+O 仅作用于目标面板最新含过程回合且与手动点击不冲突', async () => {
     const convPrimary = makeConversation(1)
     const convSplit = makeConversation(2)
     const convDrawer = makeConversation(3)
@@ -312,7 +311,7 @@ describe("timeline-workbench-ux", () => {
     assert.equal(splitTurn2Toggle.getAttribute('aria-expanded'), 'true')
   })
 
-  test('ConversationPane 顶栏类名、分屏隐藏容器、标题 Popover 与抽屉环境条及按钮顺序正确', { timeout: 60_000 }, async () => {
+  test('ConversationPane 顶栏类名、分屏隐藏容器、标题 Popover 与抽屉环境条及按钮顺序正确', async () => {
     const conv = makeConversation(42, {
       title: '端到端联调主会话',
       profileId: 'coder',
@@ -390,7 +389,7 @@ describe("timeline-workbench-ux", () => {
     )
   })
 
-  test('ConversationPane 子会话顶栏提供父会话回退入口并走统一导航', { timeout: 60_000 }, async () => {
+  test('ConversationPane 子会话顶栏提供父会话回退入口并走统一导航', async () => {
     const parent = makeConversation(41, { title: '父任务' })
     const child = makeConversation(42, { title: '子任务', parentConversationId: 41 })
     const store = makeTestStore({
@@ -408,7 +407,7 @@ describe("timeline-workbench-ux", () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
   })
 
-  test('ConversationPane 分叉会话顶栏提供源会话回跳按钮与标题浮层血统元信息', { timeout: 60_000 }, async () => {
+  test('ConversationPane 分叉会话顶栏提供源会话回跳按钮与标题浮层血统元信息', async () => {
     const source = makeConversation(41, { title: '原始探索' })
     const forked = makeConversation(42, {
       title: '分叉实验',
@@ -452,7 +451,7 @@ describe("timeline-workbench-ux", () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 41 })
   })
 
-  test('ConversationPane 分叉源会话已删除时渲染不可点击静态标签并保留浮层已删除标记', { timeout: 60_000 }, async () => {
+  test('ConversationPane 分叉源会话已删除时渲染不可点击静态标签并保留浮层已删除标记', async () => {
     const forked = makeConversation(43, {
       title: '孤立分叉',
       forkedFrom: { conversationId: 41, entryId: 9 },
@@ -520,7 +519,7 @@ describe("timeline-workbench-ux", () => {
     assert.doesNotMatch(popover2.textContent ?? '', /entry #/)
   })
 
-  test('ConversationPane 右侧舞台无条件隐藏顶栏返回芯片、血缘归入可点击标题浮层且主舞台保留返航', { timeout: 60_000 }, async () => {
+  test('ConversationPane 右侧舞台无条件隐藏顶栏返回芯片、血缘归入可点击标题浮层且主舞台保留返航', async () => {
     const rootMain = makeConversation(1, { title: '根主会话' })
     const midChild = makeConversation(12, { title: '中间子代理', parentConversationId: 1 })
     const grandChild = makeConversation(15, { title: '孙子代理', parentConversationId: 12 })
@@ -700,7 +699,7 @@ describe("timeline-workbench-ux", () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 40 })
   })
 
-  test('RightStage 通用防套娃不变量：全 5 类主目标正反向切换与窄屏/放大/桌面内联行为', { timeout: 60_000 }, () => {
+  test('RightStage 通用防套娃不变量：全 5 类主目标正反向切换与窄屏/放大/桌面内联行为', () => {
     const origMatchMedia = window.matchMedia
     const origInnerWidth = window.innerWidth
     const setViewportWidth = (width: number): void => {
@@ -895,7 +894,7 @@ describe("timeline-workbench-ux", () => {
     }
   })
 
-  test('ArtifactsTab 分离正式产物与 spill、支持预览下载与插件工作台', { timeout: 60_000 }, async () => {
+  test('ArtifactsTab 分离正式产物与 spill、支持预览下载与插件工作台', async () => {
     const registered = makeArtifact('art-reg', 'registered', 'summary-report.md', 'text/markdown', 2048)
     const uploaded = makeArtifact('art-up', 'upload', 'diagram.png', 'image/png', 4096)
     const spill1 = makeArtifact('art-spill-1', 'spill', 'bash-stdout-001.log', 'text/plain', 65_536)
@@ -1121,7 +1120,7 @@ describe("timeline-workbench-ux", () => {
     await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') === null)
   })
 
-  test('WorkbenchDrawer supports en and zh-CN localization', { timeout: 60_000 }, async () => {
+  test('WorkbenchDrawer supports en and zh-CN localization', async () => {
     const conv = makeConversation(1)
     const registered: ArtifactMetadata = {
       id: 'art-zh-reg',
@@ -1166,7 +1165,7 @@ describe("timeline-workbench-ux", () => {
     localStorage.removeItem('helmx:locale')
   })
 
-  test('ConversationPane 加载失败分屏分支：显示错误与重试按钮，不重复渲染关闭分屏入口', { timeout: 60_000 }, () => {
+  test('ConversationPane 加载失败分屏分支：显示错误与重试按钮，不重复渲染关闭分屏入口', () => {
     const store = makeTestStore({
       loadErrors: { 'conversation:42': '500 内部错误' },
     })
@@ -1179,7 +1178,7 @@ describe("timeline-workbench-ux", () => {
     assert.ok(!html.includes('split-close-btn'), '分屏收起/关闭统一归属右舞台标签栏')
   })
 
-  test('ConversationPane 加载中分屏分支：直接展示加载态，不重复渲染关闭分屏入口', { timeout: 60_000 }, () => {
+  test('ConversationPane 加载中分屏分支：直接展示加载态，不重复渲染关闭分屏入口', () => {
     const store = makeTestStore({})
     const html = renderToString(
       e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 42, isSplit: true })),
@@ -1188,7 +1187,7 @@ describe("timeline-workbench-ux", () => {
     assert.ok(!html.includes('split-close-btn'))
   })
 
-  test('ConversationPane 非分屏分支：早退不渲染分屏关闭按钮', { timeout: 60_000 }, () => {
+  test('ConversationPane 非分屏分支：早退不渲染分屏关闭按钮', () => {
     const store = makeTestStore({})
     const html = renderToString(
       e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 42 })),
@@ -1196,7 +1195,7 @@ describe("timeline-workbench-ux", () => {
     assert.ok(!html.includes('split-close-btn'))
   })
 
-  test('动态工作台按 scope/order/public-doc badge 渲染，首帧前保留深链、确认不可用后回退首个页签', { timeout: 60_000 }, async () => {
+  test('动态工作台按 scope/order/public-doc badge 渲染，首帧前保留深链、确认不可用后回退首个页签', async () => {
     const requested = 'plugin:sample/queue'
     const selections: string[] = []
     const panels: PluginUiContribution[] = [
@@ -1279,7 +1278,7 @@ describe("timeline-workbench-ux", () => {
     globalThis.fetch = originalFetch
   })
 
-  test('RightStageShell 将 openRightWorkbench 的 params 透传给目标插件面板，并在再次聚焦或切页时更新/清理', { timeout: 60_000 }, async () => {
+  test('RightStageShell 将 openRightWorkbench 的 params 透传给目标插件面板，并在再次聚焦或切页时更新/清理', async () => {
     const receivedParams: Array<Readonly<Record<string, unknown>> | undefined> = []
     function FocusPanel(props: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) {
       receivedParams.push(props.params)
@@ -1324,7 +1323,7 @@ describe("timeline-workbench-ux", () => {
     assert.equal(ui.host.querySelector('[data-testid="focus-panel"]')?.textContent, 'none')
   })
 
-  test('RightStageTabBar 紧凑切换器融合已打开标签（含子代理）与未打开工作台面板分段、还原真实图标并驱动 data-badge-tone', { timeout: 60_000 }, async () => {
+  test('RightStageTabBar 紧凑切换器融合已打开标签（含子代理）与未打开工作台面板分段、还原真实图标并驱动 data-badge-tone', async () => {
     const conv1 = makeConversation(1, { title: '主会话' })
     const conv11 = makeConversation(11, { title: '子代理排查', parentConversationId: 1 })
     const registered = makeArtifact('art-compact-1', 'registered', 'report.md', 'text/markdown', 1024)
@@ -1467,7 +1466,7 @@ describe("timeline-workbench-ux", () => {
     assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'accent', '打开 warn 面板后，未打开的 accent 面板驱动 data-badge-tone="accent"')
   })
 
-  test('RightStageTabBar 紧凑标签列表与桌面工作台面板菜单在 popstate、hashchange 或收起右舞台时自动关闭无残留', { timeout: 60_000 }, async () => {
+  test('RightStageTabBar 紧凑标签列表与桌面工作台面板菜单在 popstate、hashchange 或收起右舞台时自动关闭无残留', async () => {
     const conv1 = makeConversation(1, { title: '主会话' })
     const conv11 = makeConversation(11, { title: '子代理会话', parentConversationId: 1 })
     const store = makeTestStore({

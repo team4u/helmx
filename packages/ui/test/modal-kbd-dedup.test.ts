@@ -15,7 +15,7 @@
  * - DataTable empty state rendering `<EmptyState compact title={emptyLabel} />`.
  */
 import './helpers/register-happy-dom.js'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
 
@@ -43,7 +43,7 @@ const e = React.createElement
 // 1. ModalDialog
 // ---------------------------------------------------------------------------
 
-test('ModalDialog SSR: open=false renders empty; open=true renders all composable slots and size tiers', { timeout: 60_000 }, () => {
+test('ModalDialog SSR: open=false renders empty; open=true renders all composable slots and size tiers', () => {
   assert.ok(
     (UI_SHARED_EXPORTS as readonly string[]).includes('ModalDialog'),
     'UI_SHARED_EXPORTS must include ModalDialog',
@@ -101,7 +101,7 @@ test('ModalDialog SSR: open=false renders empty; open=true renders all composabl
   assert.ok(!fullscreenHtml.includes('aria-describedby='), 'omitted description should not emit aria-describedby')
 })
 
-test('ModalDialog DOM: focuses container by default, funnels close button & Escape once, respects closeDisabled and custom onOpenAutoFocus', { timeout: 60_000 }, async () => {
+test('ModalDialog DOM: focuses container by default, funnels close button & Escape once, respects closeDisabled and custom onOpenAutoFocus', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -197,7 +197,7 @@ test('ModalDialog DOM: focuses container by default, funnels close button & Esca
 // 2. Kbd
 // ---------------------------------------------------------------------------
 
-test('Kbd SSR + DOM: renders unified .helmx-kbd badge with size/desktopOnly modifiers and forwards ref', { timeout: 60_000 }, async () => {
+test('Kbd SSR + DOM: renders unified .helmx-kbd badge with size/desktopOnly modifiers and forwards ref', async () => {
   assert.ok(
     (UI_SHARED_EXPORTS as readonly string[]).includes('Kbd'),
     'UI_SHARED_EXPORTS must include Kbd',
@@ -237,7 +237,7 @@ test('Kbd SSR + DOM: renders unified .helmx-kbd badge with size/desktopOnly modi
 // 3. TabsList scrollable overflow masks
 // ---------------------------------------------------------------------------
 
-test('TabsList scrollable DOM: updates data-overflow-left and data-overflow-right on mount, scroll, and ResizeObserver', { timeout: 60_000 }, async () => {
+test('TabsList scrollable DOM: updates data-overflow-left and data-overflow-right on mount, scroll, and ResizeObserver', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -321,7 +321,7 @@ test('TabsList scrollable DOM: updates data-overflow-left and data-overflow-righ
 // 4. DropdownMenuItem structured slots
 // ---------------------------------------------------------------------------
 
-test('DropdownMenuItem SSR: supports structured slots (icon/description/shortcut/trailing/checked/danger) and preserves plain children', { timeout: 60_000 }, () => {
+test('DropdownMenuItem SSR: supports structured slots (icon/description/shortcut/trailing/checked/danger) and preserves plain children', () => {
   const html = renderToString(
     e(
       DropdownMenu,
@@ -374,7 +374,7 @@ test('DropdownMenuItem SSR: supports structured slots (icon/description/shortcut
 // 5. SearchBox surface + MultiSelect subtle SearchBox
 // ---------------------------------------------------------------------------
 
-test('SearchBox SSR: surface="default|subtle|frameless" maps cleanly and composes with size="sm" and className', { timeout: 60_000 }, () => {
+test('SearchBox SSR: surface="default|subtle|frameless" maps cleanly and composes with size="sm" and className', () => {
   const defHtml = renderToString(
     e(SearchBox, { value: '', onChange: () => {}, surface: 'default', className: 'extra' }),
   )
@@ -401,7 +401,7 @@ test('SearchBox SSR: surface="default|subtle|frameless" maps cleanly and compose
   )
 })
 
-test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle") and filters + clears options', { timeout: 60_000 }, async () => {
+test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle") and filters + clears options', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -458,7 +458,7 @@ test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle
 // 6. DataTable EmptyState compact
 // ---------------------------------------------------------------------------
 
-test('DataTable DOM: empty row renders <EmptyState compact title={emptyLabel} /> inside td.table-empty', { timeout: 60_000 }, async () => {
+test('DataTable DOM: empty row renders <EmptyState compact title={emptyLabel} /> inside td.table-empty', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)

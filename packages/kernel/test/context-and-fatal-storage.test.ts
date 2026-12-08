@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { startHub } from '@helmx/hub-http'
 import {
   KernelRuntime,
@@ -49,13 +49,13 @@ import { cleanupDir, makeFauxModels, makeTempDir } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-ctx-faults-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 /** Platform services built by the runtime's factory (captured for tests that exercise the plugin secret store). */
 let platformServices: PlatformServices | undefined
@@ -134,8 +134,8 @@ async function makeToolDeps(dir: string): Promise<HelmxToolDeps> {
   }
 }
 
-describe('tool layer Chord Context passthrough and structuredOutputSchema coverage', { timeout: 60_000 }, () => {
-  it('read / write / edit / bash and resolveToolTarget pass current execution context through to api.agent', { timeout: 60_000 }, async () => {
+describe('tool layer Chord Context passthrough and structuredOutputSchema coverage', () => {
+  it('read / write / edit / bash and resolveToolTarget pass current execution context through to api.agent', async () => {
     const dir = join(root, 'tools-ctx')
     const deps = await makeToolDeps(dir)
     const samplePath = join(dir, 'sample.txt')
@@ -199,8 +199,8 @@ describe('tool layer Chord Context passthrough and structuredOutputSchema covera
   })
 })
 
-describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', { timeout: 60_000 }, () => {
-  it('waitForInput unblocks immediately with aborted error when signal aborts, without cancelling background durable turn', { timeout: 60_000 }, async () => {
+describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', () => {
+  it('waitForInput unblocks immediately with aborted error when signal aborts, without cancelling background durable turn', async () => {
     const dir = join(root, 'wait-abort-direct')
     const kernel = await openTestRuntime(dir)
     try {
@@ -249,7 +249,7 @@ describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', { timeout: 60_
     }
   })
 
-  it('POST /api/conversations/:id/input?wait=1 client disconnect immediately unblocks server wait while background turn completes', { timeout: 60_000 }, async () => {
+  it('POST /api/conversations/:id/input?wait=1 client disconnect immediately unblocks server wait while background turn completes', async () => {
     const dir = join(root, 'wait-abort-http')
     const kernel = await openTestRuntime(dir)
     const hub = await startHub({ kernel, port: 0 })
@@ -344,8 +344,8 @@ describe('waitForInput and HTTP ?wait=1 AbortSignal passthrough', { timeout: 60_
   })
 })
 
-describe('harness.closed, HelmxStore fatal storage circuit breaker, and DiagnosticSink', { timeout: 60_000 }, () => {
-  it('normal close() does not set fatalError or emit fault diagnostics', { timeout: 60_000 }, async () => {
+describe('harness.closed, HelmxStore fatal storage circuit breaker, and DiagnosticSink', () => {
+  it('normal close() does not set fatalError or emit fault diagnostics', async () => {
     const dir = join(root, 'normal-close')
     const diagnostics: KernelDiagnosticEvent[] = []
     const kernel = await openTestRuntime(dir, { onDiagnostic: (e) => diagnostics.push(e) })
@@ -382,7 +382,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await assert.rejects(() => kernel.artifacts.deleteConversation(1), isClosedErr)
   })
 
-  it('harness.closed ending in failure records fatalError, reports redacted diagnostics, publishes error notification, and rejects subsequent writes', { timeout: 60_000 }, async () => {
+  it('harness.closed ending in failure records fatalError, reports redacted diagnostics, publishes error notification, and rejects subsequent writes', async () => {
     const dir = join(root, 'harness-failed')
     const diagnostics: KernelDiagnosticEvent[] = []
     const kernel = await openTestRuntime(dir, { onDiagnostic: (e) => diagnostics.push(e) })
@@ -464,7 +464,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     }
   })
 
-  it('fatal race: a platform write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after a fatal storage fault', { timeout: 60_000 }, async () => {
+  it('fatal race: a platform write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after a fatal storage fault', async () => {
     const dir = join(root, 'harness-fatal-race')
     const kernel = await openTestRuntime(dir, {})
     try {
@@ -500,7 +500,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     }
   })
 
-  it('HelmxStore instance-scoped onError isolates multiple KernelRuntime instances and routes diagnostics and internal notifications', { timeout: 60_000 }, async () => {
+  it('HelmxStore instance-scoped onError isolates multiple KernelRuntime instances and routes diagnostics and internal notifications', async () => {
     const dirA = join(root, 'multi-a')
     const dirB = join(root, 'multi-b')
     const diagA: KernelDiagnosticEvent[] = []
@@ -569,7 +569,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     }
   })
 
-  it('DiagnosticSink auto-redacts, isolates throwing sinks, and safely formats null-prototype error objects', { timeout: 60_000 }, async () => {
+  it('DiagnosticSink auto-redacts, isolates throwing sinks, and safely formats null-prototype error objects', async () => {
     const captured: KernelDiagnosticEvent[] = []
     const stash = new SecretStash()
     stash.addRedaction('super-secret-value')
@@ -636,7 +636,7 @@ describe('harness.closed, HelmxStore fatal storage circuit breaker, and Diagnost
     await db.close()
   })
 
-  it('KernelRuntime internal async/listener/teardown errors funnel centrally into onDiagnostic', { timeout: 60_000 }, async () => {
+  it('KernelRuntime internal async/listener/teardown errors funnel centrally into onDiagnostic', async () => {
     const dir = join(root, 'runtime-diag')
     const diagnostics: KernelDiagnosticEvent[] = []
     const kernel = await openTestRuntime(dir, { onDiagnostic: (e) => diagnostics.push(e) })

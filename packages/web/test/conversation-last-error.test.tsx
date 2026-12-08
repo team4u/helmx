@@ -10,7 +10,7 @@
  * 4. conversationStatusTooltip：error 附带 lastError（侧栏红点 tooltip 同源）。
  */
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
@@ -57,7 +57,7 @@ conversations: [conversation], conversationDetails: { 1: { ...conversation, entr
   return html
 }
 
-test('timeline SSR：error 状态渲染 role=alert 错误块并展示具体 lastError', { timeout: 60_000 }, () => {
+test('timeline SSR：error 状态渲染 role=alert 错误块并展示具体 lastError', () => {
   const html = renderTimelineHtml(
     baseConversation({ status: 'error', lastError: 'model_error: provider 503 quota exceeded' }),
     [{ id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } }],
@@ -69,7 +69,7 @@ test('timeline SSR：error 状态渲染 role=alert 错误块并展示具体 last
   assert.match(html, /model_error: provider 503 quota exceeded/)
 })
 
-test('timeline SSR：lastError 空缺时仅显示明确通用文案，不编造详情', { timeout: 60_000 }, () => {
+test('timeline SSR：lastError 空缺时仅显示明确通用文案，不编造详情', () => {
   const html = renderTimelineHtml(
     baseConversation({ status: 'error' }),
     [{ id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } }],
@@ -79,7 +79,7 @@ test('timeline SSR：lastError 空缺时仅显示明确通用文案，不编造�
   assert.match(html, /The model or service request failed/)
 })
 
-test('timeline SSR：非 error 状态不渲染失败诊断块', { timeout: 60_000 }, () => {
+test('timeline SSR：非 error 状态不渲染失败诊断块', () => {
   const html = renderTimelineHtml(
     baseConversation({ status: 'done' }),
     [{ id: '1', kind: 'helmx.input', data: { text: '人类提问', origin: 'human' } }],
@@ -88,7 +88,7 @@ test('timeline SSR：非 error 状态不渲染失败诊断块', { timeout: 60_00
   assert.doesNotMatch(html, /role="alert"/)
 })
 
-test('timeline SSR：失败卡始终提供基于当前进度续跑的重试与忽略操作；仅存在可编辑 human 输入时展示编辑并重发', { timeout: 60_000 }, () => {
+test('timeline SSR：失败卡始终提供基于当前进度续跑的重试与忽略操作；仅存在可编辑 human 输入时展示编辑并重发', () => {
   // 有可靠 human 输入锚点：同时提供一键继续重试、编辑并重发与忽略快捷操作。
   const withHuman = renderTimelineHtml(
     baseConversation({ status: 'error', lastError: 'model_error: boom' }),
@@ -110,7 +110,7 @@ test('timeline SSR：失败卡始终提供基于当前进度续跑的重试与�
   assert.match(withoutHuman, /role="alert"/)
 })
 
-test('timeline SSR：最新已完成助手回复展示一键重新生成操作；运行中隐藏', { timeout: 60_000 }, () => {
+test('timeline SSR：最新已完成助手回复展示一键重新生成操作；运行中隐藏', () => {
   const entries: ConversationEntry[] = [
     { id: '1', kind: 'helmx.input', data: { text: '帮我总结', origin: 'human' } },
     { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: '这是回复。' }] }] },
@@ -122,7 +122,7 @@ test('timeline SSR：最新已完成助手回复展示一键重新生成操作�
   assert.doesNotMatch(workingHtml, /aria-label="Regenerate response"/, 'working conversation hides Regenerate button')
 })
 
-test('conversationStatusTooltip：error 附带 lastError 诊断摘要', { timeout: 60_000 }, () => {
+test('conversationStatusTooltip：error 附带 lastError 诊断摘要', () => {
   assert.equal(conversationStatusTooltip('error', undefined, undefined, enT), 'Error')
   assert.equal(
     conversationStatusTooltip('error', undefined, 'model_error: provider 503', enT),

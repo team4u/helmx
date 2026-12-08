@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   CORE_CLI_COMMAND_PATHS,
   SKILL_CORE_OPERATIONS,
@@ -21,8 +21,6 @@ import {
 } from '@helmx/protocol'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { openHubHandlerEnv, useTempDir, type HubHandlerTestEnv } from './helpers/hub-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 const PLUGIN_ID = SKILL_KITS_PLUGIN_ID
 const CORE_OWNER = 'core:skills'
@@ -71,7 +69,7 @@ async function runActionOk(env: HubHandlerTestEnv, input: Record<string, unknown
   return result.text
 }
 
-test('core:skills.kits_* keep their original identity, HTTP/CLI contract and run_action reachability while builtin:skill-kits implements them (internal) and gates them on its lifecycle', TIMEOUT, async (t) => {
+test('core:skills.kits_* keep their original identity, HTTP/CLI contract and run_action reachability while builtin:skill-kits implements them (internal) and gates them on its lifecycle', async (t) => {
   const workDir = useTempDir(t, 'helmx-skill-kits-plugin-')
   const extRoot = join(workDir, 'agents-skills')
   const demoKitDir = join(extRoot, 'demo-kit')
@@ -92,9 +90,9 @@ test('core:skills.kits_* keep their original identity, HTTP/CLI contract and run
   writeTextSync(join(demoKitDir, 'helmx/profiles/kit-helper/SYSTEM.md'), '# Kit Helper\n')
 
   const env = await openHubHandlerEnv({ prefix: 'helmx-skill-kits-hub-', externalSkillRoots: [extRoot] })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await env.close()
-  }, TIMEOUT)
+  })
 
   // 1. Registered and enabled by the composition root; its SOP skill is a plugin managed skill (not core-owned).
   const plugin = env.kernel.plugins.get(PLUGIN_ID)

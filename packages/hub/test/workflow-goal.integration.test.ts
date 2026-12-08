@@ -37,7 +37,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { PROCESS_SCAN_SUPPORTED, assertSiblingWorktreeDir } from '@helmx/test-kit/node'
 import {
@@ -109,12 +109,12 @@ function routedResponses(route: ModelRoute, count: number) {
 let rootDir: string
 let gitTemplate: GitTemplate
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-workflow-goal-'))
   gitTemplate = createGitTemplate('helmx-workflow-goal-tpl-')
 })
 
-after(() => {
+afterAll(() => {
   gitTemplate?.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
 })
@@ -189,8 +189,8 @@ function gateHasExited(pid: number): boolean {
 // T2: Automatic goal retry on failure (real KernelRuntime + worktree isolation + real gate timeout)
 // ---------------------------------------------------------------------------
 
-describe('T2 goal gate automatic retry (real kernel / faux / WorkflowService / worktree)', { timeout: 60_000 }, () => {
-  it('reuses same conversation and worktree across 3 attempts: gate timeout kill / exit 1 / success, attempts=3', { timeout: 60_000 }, async () => {
+describe('T2 goal gate automatic retry (real kernel / faux / WorkflowService / worktree)', () => {
+  it('reuses same conversation and worktree across 3 attempts: gate timeout kill / exit 1 / success, attempts=3', async () => {
     const dir = join(rootDir, 't2')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const dataDir = join(dir, 'data')
@@ -336,8 +336,8 @@ describe('T2 goal gate automatic retry (real kernel / faux / WorkflowService / w
 // T3: 3-level nested identical labels + resumeFromRunId checkpoint resume
 // ---------------------------------------------------------------------------
 
-describe('T3 3-level nested identical plan labels and resumeFromRunId checkpoint resume', { timeout: 60_000 }, () => {
-  it('module A hits cache completely while only module B failed node reruns live, restoring full metadata', { timeout: 60_000 }, async () => {
+describe('T3 3-level nested identical plan labels and resumeFromRunId checkpoint resume', () => {
+  it('module A hits cache completely while only module B failed node reruns live, restoring full metadata', async () => {
     const dir = join(rootDir, 't3')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const dataDir = join(dir, 'data')

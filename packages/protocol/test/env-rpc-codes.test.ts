@@ -3,7 +3,7 @@
  * - Error code unions (`node_draining` vs `aborted` vs `RpcFileErrorCode`);
  * - TCP tunnel target DTO shapes.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   type NodeAutoUpgradePhase,
@@ -22,7 +22,7 @@ import {
 } from '@helmx/protocol'
 
 describe('env-rpc error code unions: node_draining', () => {
-  it('RpcExecutionErrorCode and NodeTunnelErrorCode both include node_draining; aborted kept', { timeout: 60_000 }, () => {
+  it('RpcExecutionErrorCode and NodeTunnelErrorCode both include node_draining; aborted kept', () => {
     const execCode: RpcExecutionErrorCode = 'node_draining'
     const tunnelCode: NodeTunnelErrorCode = 'node_draining'
     assert.equal(execCode, 'node_draining')
@@ -34,7 +34,7 @@ describe('env-rpc error code unions: node_draining', () => {
     assert.equal(tunnelAborted, 'aborted')
   })
 
-  it('RpcFileErrorCode does not include node_draining (file operations do not participate in upgrade drain rejection)', { timeout: 60_000 }, () => {
+  it('RpcFileErrorCode does not include node_draining (file operations do not participate in upgrade drain rejection)', () => {
     // @ts-expect-error node_draining is not a file operation error code
     const bad: RpcFileErrorCode = 'node_draining'
     void bad
@@ -42,7 +42,7 @@ describe('env-rpc error code unions: node_draining', () => {
     assert.equal(fileAborted, 'aborted')
   })
 
-  it('RpcEnvError can carry node_draining and pass through envExec / nodeTunnelOpen return unions', { timeout: 60_000 }, () => {
+  it('RpcEnvError can carry node_draining and pass through envExec / nodeTunnelOpen return unions', () => {
     const drainingError: RpcEnvError = {
       code: 'node_draining',
       message: 'daemon is draining (upgrade in progress), rejecting new commands',
@@ -56,7 +56,7 @@ describe('env-rpc error code unions: node_draining', () => {
     assert.equal(rpc, rpc)
   })
 
-  it('NodeUpgradeErrorCode source_mode is allowed on RpcEnvError without polluting RpcFileErrorCode', { timeout: 60_000 }, () => {
+  it('NodeUpgradeErrorCode source_mode is allowed on RpcEnvError without polluting RpcFileErrorCode', () => {
     const code: NodeUpgradeErrorCode = 'source_mode'
     const err: RpcEnvError = { code, message: 'source_mode: manual restart required' }
     assert.equal(err.code, 'source_mode')
@@ -67,7 +67,7 @@ describe('env-rpc error code unions: node_draining', () => {
 })
 
 describe('env-rpc installMode and autoUpgrade DTOs', () => {
-  it('NodeInfo and NodeRegisterInput accept optional installMode and autoUpgrade while remaining backward compatible', { timeout: 60_000 }, () => {
+  it('NodeInfo and NodeRegisterInput accept optional installMode and autoUpgrade while remaining backward compatible', () => {
     const mode: NodeInstallMode = 'source'
     const phases: readonly NodeAutoUpgradePhase[] = [
       'pending',
@@ -120,7 +120,7 @@ describe('env-rpc installMode and autoUpgrade DTOs', () => {
 })
 
 describe('env-rpc tunnel DTO', () => {
-  it('NodeTunnelTarget and NodeTunnelOpenInput support TCP host:port targets', { timeout: 60_000 }, () => {
+  it('NodeTunnelTarget and NodeTunnelOpenInput support TCP host:port targets', () => {
     const tcp: NodeTunnelTarget = { host: '127.0.0.1', port: 8080 }
     const openInput: NodeTunnelOpenInput = {
       tunnelId: 't-tcp',

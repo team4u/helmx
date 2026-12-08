@@ -2,7 +2,7 @@
  * End-to-end core CLI tests against an in-process HTTP mock Hub (real fetch boundary):
  * conversations CRUD, thinkingLevel, asks, skills, providers/credentials, artifacts, search, models & filter.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import {
@@ -15,7 +15,7 @@ import {
   useTempDir,
 } from './helpers/cli-harness.js'
 
-test('conversations list (protocol-driven): omits default params, --all/--parent/--top-level map to queryParams, rejects invalid combinations client-side', { timeout: 60_000 }, async (t) => {
+test('conversations list (protocol-driven): omits default params, --all/--parent/--top-level map to queryParams, rejects invalid combinations client-side', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const listBody: unknown[] = []
   // Query keys and their order come from the protocol `queryParams` declaration; booleans serialize as true/false.
@@ -99,7 +99,7 @@ test('conversations list (protocol-driven): omits default params, --all/--parent
   assert.equal(parseCliError(stray).code, 'unexpected_positional')
 })
 
-test('thinkingLevel CLI passthrough: global default, current conversation override, and Profile merge', { timeout: 60_000 }, async (t) => {
+test('thinkingLevel CLI passthrough: global default, current conversation override, and Profile merge', async (t) => {
   const dir = useTempDir(t, 'helmx-thinking-cli-')
   const hub = await startMockHub(
     {
@@ -153,7 +153,7 @@ test('thinkingLevel CLI passthrough: global default, current conversation overri
   assert.deepEqual(JSON.parse(profile.out), { id: 'worker', model: 'faux/model', name: 'Worker', thinkingLevel: 'high' })
 })
 
-test('conversations create/send/abort/update/delete paths, bodies, and --current', { timeout: 60_000 }, async (t) => {
+test('conversations create/send/abort/update/delete paths, bodies, and --current', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -326,7 +326,7 @@ test('conversations create/send/abort/update/delete paths, bodies, and --current
   assert.deepEqual(hub.recorded.hits.at(-1)?.body, { ids: [7] })
 })
 
-test('--current missing/invalid and explicit missing IDs fail explicitly', { timeout: 60_000 }, async (t) => {
+test('--current missing/invalid and explicit missing IDs fail explicitly', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -344,7 +344,7 @@ test('--current missing/invalid and explicit missing IDs fail explicitly', { tim
   assert.equal(parseCliError(none).code, 'missing_conversation_target')
 })
 
-test('asks answer sends answers JSON and expectedStateSeq', { timeout: 60_000 }, async (t) => {
+test('asks answer sends answers JSON and expectedStateSeq', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -359,7 +359,7 @@ test('asks answer sends answers JSON and expectedStateSeq', { timeout: 60_000 },
   assert.deepEqual(hit.body, { answers: { field: 'value', tags: ['a', 'b'] }, expectedStateSeq: 10 })
 })
 
-test('asks list supports --conversation, --current, and --status filters while keeping bare invocation unchanged', { timeout: 60_000 }, async (t) => {
+test('asks list supports --conversation, --current, and --status filters while keeping bare invocation unchanged', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-asks-filter-')
   const hub = await startMockHub(
     {
@@ -411,7 +411,7 @@ test('asks list supports --conversation, --current, and --status filters while k
   assert.equal(parseCliError(badPendingAsk).code, 'invalid_flag_value')
 })
 
-test('skills read prints {text} directly as raw text in non-JSON mode', { timeout: 60_000 }, async (t) => {
+test('skills read prints {text} directly as raw text in non-JSON mode', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -432,7 +432,7 @@ test('skills read prints {text} directly as raw text in non-JSON mode', { timeou
   assert.deepEqual(JSON.parse(sub.out), { text: 'manual content' })
 })
 
-test('providers set sends full array; credentials set/delete use REST paths', { timeout: 60_000 }, async (t) => {
+test('providers set sends full array; credentials set/delete use REST paths', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -459,7 +459,7 @@ test('providers set sends full array; credentials set/delete use REST paths', { 
   assert.equal(del.code, 0, del.err)
 })
 
-test('artifacts: streams text directly, requires --output for binary, lists via conversation endpoint', { timeout: 60_000 }, async (t) => {
+test('artifacts: streams text directly, requires --output for binary, lists via conversation endpoint', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -485,7 +485,7 @@ test('artifacts: streams text directly, requires --output for binary, lists via 
   assert.equal(text.out, 'abc\n')
 })
 
-test('search,models,plugins,actions list,status', { timeout: 60_000 }, async (t) => {
+test('search,models,plugins,actions list,status', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -740,7 +740,7 @@ test('search,models,plugins,actions list,status', { timeout: 60_000 }, async (t)
   assert.match(human.out, /openai\s+gpt\s+true/)
 })
 
-test('models filter: lists disabled models / --disable full-replace / --clear resets (PUT /api/models/filter)', { timeout: 60_000 }, async (t) => {
+test('models filter: lists disabled models / --disable full-replace / --clear resets (PUT /api/models/filter)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const catalog = {
     models: [
@@ -832,7 +832,7 @@ test('models filter: lists disabled models / --disable full-replace / --clear re
   assert.notEqual(mutex.code, 0)
 })
 
-test('strict decimal numeric flags and command-aware --json/--help value preservation', { timeout: 60_000 }, async (t) => {
+test('strict decimal numeric flags and command-aware --json/--help value preservation', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-flags-')
   const hub = await startMockHub(
     {

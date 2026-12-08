@@ -11,7 +11,7 @@
  * - name release after clear/remove.
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { HelmxError } from '@helmx/protocol';
 import { UiRegistry } from '../src/plugins/ui-registry.js';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
@@ -28,7 +28,7 @@ function registerCommand(ui: UiRegistry, pluginId: string, id: string, slash?: s
   ui.registerUi(pluginId, 'commandPalette', spec);
 }
 
-test('markdown.codeBlock: validates languages shape, rejects duplicates, requires client', { timeout: 60_000 }, () => {
+test('markdown.codeBlock: validates languages shape, rejects duplicates, requires client', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   const client = { module: 'index.tsx', export: 'C' };
 
@@ -64,7 +64,7 @@ test('markdown.codeBlock: validates languages shape, rejects duplicates, require
   );
 });
 
-test('priority/order must be finite safe integers', { timeout: 60_000 }, () => {
+test('priority/order must be finite safe integers', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   ui.registerUi('p1', 'sidebar.item', { id: 'ok1', label: 'A', priority: 10, order: -3 });
   ui.registerUi('p1', 'sidebar.item', { id: 'ok2', label: 'B', priority: 0 });
@@ -80,7 +80,7 @@ test('priority/order must be finite safe integers', { timeout: 60_000 }, () => {
   }
 });
 
-test('commandPalette: slash format, reserved words, and intra-plugin duplicates', { timeout: 60_000 }, () => {
+test('commandPalette: slash format, reserved words, and intra-plugin duplicates', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   registerCommand(ui, 'p1', 'cmd1', 'wf');
   registerCommand(ui, 'p1', 'cmd2'); // omitting slash is valid
@@ -132,7 +132,7 @@ test('commandPalette: slash format, reserved words, and intra-plugin duplicates'
   assert.throws(() => ui.registerUi('p1', 'screen', null), isHelmxError('invalid_ui_spec'));
 });
 
-test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key fields', { timeout: 60_000 }, () => {
+test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key fields', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   const validBadge = {
     doc: 'task-board',
@@ -201,7 +201,7 @@ test('sidebar.item badge: plain-object shape, unknown keys, unsafe doc-key field
   );
 });
 
-test('assertCrossPluginUnique: checks across active+pending while excluding self', { timeout: 60_000 }, () => {
+test('assertCrossPluginUnique: checks across active+pending while excluding self', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   registerCommand(ui, 'a', 'cmd', 'wf');
   registerCommand(ui, 'b', 'cmd', 'wf'); // conflicts with a
@@ -236,7 +236,7 @@ test('assertCrossPluginUnique: checks across active+pending while excluding self
   );
 });
 
-test('inactive probe reserves no global names: disabled-by-default registrations skip final check', { timeout: 60_000 }, () => {
+test('inactive probe reserves no global names: disabled-by-default registrations skip final check', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   registerCommand(ui, 'probe', 'cmd', 'wf');
 
@@ -257,7 +257,7 @@ test('inactive probe reserves no global names: disabled-by-default registrations
   );
 });
 
-test('clear/remove releases registered names and UI declarations', { timeout: 60_000 }, () => {
+test('clear/remove releases registered names and UI declarations', () => {
   const ui = new UiRegistry(createPluginBuildProvider());
   registerCommand(ui, 'a', 'cmd', 'wf');
   ui.registerUi('a', 'sidebar.item', { id: 's1', label: 'S', docs: ['d1'] });

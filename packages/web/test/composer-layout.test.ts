@@ -1,4 +1,4 @@
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { canConfigureSessionEnv, envDraftError, envDraftOnNodeChange, formatEnvSubtitle } from '../src/conversation/composer-model.js'
@@ -7,7 +7,7 @@ const enT = createWebTranslator('en')
 
 const e = (kind: string) => ({ kind })
 
-test('canConfigureSessionEnv: configurable only for empty conversations or after a handoff-less /reset with no new messages', { timeout: 60_000 }, () => {
+test('canConfigureSessionEnv: configurable only for empty conversations or after a handoff-less /reset with no new messages', () => {
   // An empty conversation (idle, no entries) is allowed.
   assert.equal(canConfigureSessionEnv([], 'idle'), true)
   // Not allowed while details are still loading (no flapping config UI in the gap).
@@ -70,7 +70,7 @@ test('canConfigureSessionEnv: configurable only for empty conversations or after
   assert.equal(canConfigureSessionEnv([e('helmx.notice')], 'idle'), true)
 })
 
-test('starting-environment draft: switching nodes never keeps the old cwd; validation rejects empty/relative paths', { timeout: 60_000 }, () => {
+test('starting-environment draft: switching nodes never keeps the old cwd; validation rejects empty/relative paths', () => {
   // Node unchanged: the cwd draft is kept.
   assert.deepEqual(
     envDraftOnNodeChange({ nodeId: 'local', cwd: '/root/code/helm' }, 'local'),
@@ -90,7 +90,7 @@ test('starting-environment draft: switching nodes never keeps the old cwd; valid
   assert.equal(envDraftError({ nodeId: 'win-node', cwd: 'C:/workspace/helmx' }, enT), null)
 })
 
-test('formatEnvSubtitle: local omits @local, remote carries the @node prefix, tooltip keeps full info', { timeout: 60_000 }, () => {
+test('formatEnvSubtitle: local omits @local, remote carries the @node prefix, tooltip keeps full info', () => {
   // Local: omits @local, shows profileId · the last two cwd segments.
   assert.deepEqual(formatEnvSubtitle({ profileId: 'assistant', nodeId: 'local', cwd: '/root/code/helm' }, enT), {
     text: 'assistant · code/helm',
@@ -115,7 +115,7 @@ test('formatEnvSubtitle: local omits @local, remote carries the @node prefix, to
   )
 })
 
-test('formatEnvSubtitle: Windows backslashes and root paths; compact mode keeps only the remote node identity', { timeout: 60_000 }, () => {
+test('formatEnvSubtitle: Windows backslashes and root paths; compact mode keeps only the remote node identity', () => {
   // Windows backslashes split into segments, still taking the last two.
   assert.equal(
     formatEnvSubtitle({ profileId: 'p', nodeId: 'win-node', cwd: 'C:\\Users\\dev\\work\\helmx' }, enT).text,

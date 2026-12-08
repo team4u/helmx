@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -65,10 +65,10 @@ function makeSummary(id: number): ConversationSummary {
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
-describe('viewer-window-pool-model pure state machine', { timeout: 60_000 }, () => {
-  test('persists and clamps modal dock ratio safely', { timeout: 60_000 }, () => {
+describe('viewer-window-pool-model pure state machine', () => {
+  test('persists and clamps modal dock ratio safely', () => {
     const mem = new Map<string, string>()
     const reader = { getItem: (k: string) => mem.get(k) ?? null }
     const writer = { setItem: (k: string, v: string) => { mem.set(k, v) } }
@@ -80,7 +80,7 @@ describe('viewer-window-pool-model pure state machine', { timeout: 60_000 }, () 
     assert.equal(loadModalDockRatio(reader), 0.24)
   })
 
-  test('retains parked viewers across activeModal switches, suspends/restores across transient Mod+K, and evicts oldest parked beyond capacity', { timeout: 60_000 }, () => {
+  test('retains parked viewers across activeModal switches, suspends/restores across transient Mod+K, and evicts oldest parked beyond capacity', () => {
     let pool: ViewerPoolItem[] = []
     const art1 = { kind: 'artifact-preview' as const, artifactId: 'a1', conversationId: 1 }
     const file2 = { kind: 'workspace-file' as const, conversationId: 2, path: 'docs/spec.md' }
@@ -141,7 +141,7 @@ describe('viewer-window-pool-model pure state machine', { timeout: 60_000 }, () 
     assert.deepEqual(pool.map((i) => i.key), ['artifact:a5'])
   })
 
-  test('tracks skill-preview pool keys, suspends/restores across transient Mod+K, and prunes only conversation-bound skill previews', { timeout: 60_000 }, () => {
+  test('tracks skill-preview pool keys, suspends/restores across transient Mod+K, and prunes only conversation-bound skill previews', () => {
     let pool: ViewerPoolItem[] = []
     const convSkill = { kind: 'skill-preview' as const, skillId: 'git-commit', conversationId: 1 }
     const hubSkill = { kind: 'skill-preview' as const, skillId: 'helmx-cli' }
@@ -170,7 +170,7 @@ describe('viewer-window-pool-model pure state machine', { timeout: 60_000 }, () 
   })
 })
 
-describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
+describe('ViewerWindowStage DOM integration', () => {
   function StubArtifactModal({ artifactId, windowId, onWindowModeChange, onClose }: ArtifactPreviewModalProps) {
     const [viewMode, setViewMode] = useState<'rich' | 'source'>('rich')
     return (
@@ -242,7 +242,7 @@ describe('ViewerWindowStage DOM integration', { timeout: 60_000 }, () => {
     )
   }
 
-  test('docks artifact without unmount, opens second file modal concurrently, updates docked line range in place, and prunes deleted conversation viewers', { timeout: 60_000 }, async () => {
+  test('docks artifact without unmount, opens second file modal concurrently, updates docked line range in place, and prunes deleted conversation viewers', async () => {
     const store = makeTestStore({
       conversations: [makeSummary(1), makeSummary(2)],
     })

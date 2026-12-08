@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, after, before, test } from 'node:test'
+import { describe, afterAll, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -34,12 +34,12 @@ const e = React.createElement
 
 describe("session-docs-hooks", () => {
 
-  before(() => {
+  beforeAll(() => {
     patchSessionDocTimings({ subscribeDebounceMs: 0 })
   })
-  after(() => {
+  afterAll(() => {
     resetSessionDocTimings()
-  }, { timeout: 60_000 })
+  })
 
   const multiplexFrame = (
     action: 'snapshot' | 'updated' | 'deleted',
@@ -110,7 +110,7 @@ describe("session-docs-hooks", () => {
     }
   }
 
-  test('宿主端口在 store 变更后保留订阅与加载函数身份', { timeout: 60_000 }, () => {
+  test('宿主端口在 store 变更后保留订阅与加载函数身份', () => {
     const store = stableSessionDocStore()
     const initial = createPluginClientHostPort(store)
     store.updateLive((prev) => ({ ...prev, conversations: [] }))
@@ -120,7 +120,7 @@ describe("session-docs-hooks", () => {
     }
   })
 
-  test('StrictMode 挂载-卸载-重挂载：订阅恢复且引用稳定（不无限重渲染）', { timeout: 60_000 }, async () => {
+  test('StrictMode 挂载-卸载-重挂载：订阅恢复且引用稳定（不无限重渲染）', async () => {
     resetSessionDocSubscriptions()
     const restore = bindSessionDocRuntime(async () => {
       return new Response(
@@ -142,7 +142,7 @@ describe("session-docs-hooks", () => {
     restore()
   })
 
-  test('store 引用更换（全局 SSE 重渲染）不退订重开流，且多文档合并为单条请求', { timeout: 60_000 }, async () => {
+  test('store 引用更换（全局 SSE 重渲染）不退订重开流，且多文档合并为单条请求', async () => {
     resetSessionDocSubscriptions()
     let streamOpens = 0
     let capturedUrl = ''
@@ -181,7 +181,7 @@ describe("session-docs-hooks", () => {
     restore()
   })
 
-  test('delete 帧初值契约：单值 hook 一致暴露 initial', { timeout: 60_000 }, async () => {
+  test('delete 帧初值契约：单值 hook 一致暴露 initial', async () => {
     resetSessionDocSubscriptions()
     const restore = bindSessionDocRuntime(async () => {
       return new Response(
@@ -203,7 +203,7 @@ describe("session-docs-hooks", () => {
     restore()
   })
 
-  test('订阅请求携带 Bearer（鉴权回归）', { timeout: 60_000 }, async () => {
+  test('订阅请求携带 Bearer（鉴权回归）', async () => {
     resetSessionDocSubscriptions()
     let capturedAuth: string | undefined
     const restore = bindSessionDocRuntime(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -228,7 +228,7 @@ describe("session-docs-hooks", () => {
     restore()
   })
 
-  test('usePluginSessionDocState：三态 loading -> error -> retry() -> ready 端到端链路', { timeout: 60_000 }, async () => {
+  test('usePluginSessionDocState：三态 loading -> error -> retry() -> ready 端到端链路', async () => {
     resetSessionDocSubscriptions()
     let attempt = 0
     const restore = bindSessionDocRuntime(async () => {

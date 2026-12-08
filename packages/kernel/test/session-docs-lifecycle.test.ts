@@ -9,7 +9,7 @@
  * - Conversation deleted while stream open (`conversation.deleted`): server terminates stream via event push;
  * - `kernel.close()` closes all dedicated sessionDoc streams and releases lifecycle subscriptions.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -169,7 +169,7 @@ async function readUntilDone(
   }
 }
 
-test('dedicated SSE: disables plugin and closes active sessionDoc stream (event-driven)', { timeout: 60_000 }, async () => {
+test('dedicated SSE: disables plugin and closes active sessionDoc stream (event-driven)', async () => {
   const app = await openApp()
   try {
     app.metrics.set(1, { n: 1 })
@@ -194,7 +194,7 @@ test('dedicated SSE: disables plugin and closes active sessionDoc stream (event-
   }
 })
 
-test('dedicated SSE: deletes conversation and closes active sessionDoc stream (conversation.deleted)', { timeout: 60_000 }, async () => {
+test('dedicated SSE: deletes conversation and closes active sessionDoc stream (conversation.deleted)', async () => {
   const app = await openApp()
   try {
     // Create an isolated conversation to verify cascade without relying on seeded IDs.
@@ -214,7 +214,7 @@ test('dedicated SSE: deletes conversation and closes active sessionDoc stream (c
   }
 })
 
-test('kernel.close(): closes all dedicated sessionDoc streams and releases subscriptions', { timeout: 60_000 }, async () => {
+test('kernel.close(): closes all dedicated sessionDoc streams and releases subscriptions', async () => {
   const app = await openApp()
   app.metrics.set(1, { n: 1 })
   const res = await fetch(sseUrl(app.url, 1), {
@@ -229,7 +229,7 @@ test('kernel.close(): closes all dedicated sessionDoc streams and releases subsc
   await app.close()
 })
 
-test('transient sessionDoc (durable: false): HTTP GET + dedicated SSE + conversation.deleted cleanup with zero SQLite rows', { timeout: 60_000 }, async () => {
+test('transient sessionDoc (durable: false): HTTP GET + dedicated SSE + conversation.deleted cleanup with zero SQLite rows', async () => {
   const app = await openApp()
   try {
     let transient!: PluginSessionDocHandle<{ step: number } | null>
@@ -279,7 +279,7 @@ test('transient sessionDoc (durable: false): HTTP GET + dedicated SSE + conversa
   }
 })
 
-test('dedicated & multiplexed SSE: failed-while-enabled dependent closes matching streams, preserves active/config updates, and re-establishes after recovery', { timeout: 60_000 }, async () => {
+test('dedicated & multiplexed SSE: failed-while-enabled dependent closes matching streams, preserves active/config updates, and re-establishes after recovery', async () => {
   const app = await openApp()
   const otherController = new AbortController()
   const recoveredDedicatedController = new AbortController()
@@ -419,7 +419,7 @@ test('dedicated & multiplexed SSE: failed-while-enabled dependent closes matchin
   }
 })
 
-test('dedicated SSE: non-active plugin.changed summaries (transitional status=disabled and error-carrying failed summary) close streams while active summaries stay open', { timeout: 60_000 }, async () => {
+test('dedicated SSE: non-active plugin.changed summaries (transitional status=disabled and error-carrying failed summary) close streams while active summaries stay open', async () => {
   const app = await openApp()
   const activeController = new AbortController()
   try {

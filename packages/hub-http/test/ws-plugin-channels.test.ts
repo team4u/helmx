@@ -1,4 +1,3 @@
-// @test-pool: node-shared
 /**
  * `@helmx/hub-http` plugin bidirectional channel tests:
  * - `isWsOriginAllowed` unit coverage (absent, loopback, same-host, allowlist, `null`, third-party, non-HTTP(S));
@@ -12,7 +11,7 @@
  *     single-use ticket replay rejection, and `(4009, 'plugin_stopped')` close on plugin disable/stop.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { WebSocket, type RawData } from 'ws'
 import { HelmxError, type PluginChannelConnection, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, ProcessTokenAuthority, SecretStash } from '@helmx/kernel'
@@ -193,7 +192,7 @@ async function createChannelHubHarness(options: {
   }
 }
 
-test('isWsOriginAllowed enforces loopback, same-host, allowlist, and rejects null and third-party origins', { timeout: 60_000 }, () => {
+test('isWsOriginAllowed enforces loopback, same-host, allowlist, and rejects null and third-party origins', () => {
   assert.equal(isWsOriginAllowed(undefined, '127.0.0.1:3202'), true, 'absent Origin permitted for non-browser callers')
   assert.equal(isWsOriginAllowed('http://localhost:3201', '127.0.0.1:3202'), true)
   assert.equal(isWsOriginAllowed('http://127.0.0.1:3201', '127.0.0.1:3202'), true)
@@ -214,7 +213,7 @@ test('isWsOriginAllowed enforces loopback, same-host, allowlist, and rejects nul
   assert.equal(isWsOriginAllowed('http://localhost:3201/path', '127.0.0.1:3202'), false)
 })
 
-test('HTTP ticket route enforces user-only Bearer auth, content-type, and plugin active state', { timeout: 60_000 }, async () => {
+test('HTTP ticket route enforces user-only Bearer auth, content-type, and plugin active state', async () => {
   const env = await createChannelHubHarness({
     plugins: [
       {
@@ -280,7 +279,7 @@ test('HTTP ticket route enforces user-only Bearer auth, content-type, and plugin
   }
 })
 
-test('WS /ws/plugins gateway: Origin 403 gate, query ban, first-frame auth/timeout/tamper-proof, bidirectional frames, and 4009 plugin_stopped', { timeout: 60_000 }, async () => {
+test('WS /ws/plugins gateway: Origin 403 gate, query ban, first-frame auth/timeout/tamper-proof, bidirectional frames, and 4009 plugin_stopped', async () => {
   const connectedScopes: Array<{ terminalId: string }> = []
   const activeConns: PluginChannelConnection[] = []
 

@@ -13,7 +13,7 @@
  *    and getProbeFacts reflects real activity changes.
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -76,7 +76,7 @@ function eventsOf(c: Collector): TrackerEvents {
 // 1. Pure function: toConversationEntry
 // ---------------------------------------------------------------------------
 
-describe('toConversationEntry', { timeout: 60_000 }, () => {
+describe('toConversationEntry', () => {
   it('stringifies id and preserves kind/data/model (model carries assistant text)', () => {
     const entry = toConversationEntry({
       id: 42,
@@ -128,7 +128,7 @@ describe('toConversationEntry', { timeout: 60_000 }, () => {
 // 2. Pure function: deriveConversationLive
 // ---------------------------------------------------------------------------
 
-describe('deriveConversationLive', { timeout: 60_000 }, () => {
+describe('deriveConversationLive', () => {
   it('concatenates cumulative text blocks in order from generation.message', () => {
     const live = deriveConversationLive(
       5,
@@ -192,7 +192,7 @@ describe('deriveConversationLive', { timeout: 60_000 }, () => {
 // 3. EventHub: four core event types
 // ---------------------------------------------------------------------------
 
-describe('EventHub core event types', { timeout: 60_000 }, () => {
+describe('EventHub core event types', () => {
   function makeHub(snapshot?: Partial<HelmxSnapshot>): { hub: EventHub; frames: HelmxEventFrame[] } {
     const frames: HelmxEventFrame[] = []
     const hub = new EventHub({
@@ -246,7 +246,7 @@ describe('EventHub core event types', { timeout: 60_000 }, () => {
     assert.deepEqual(e2.entry, entry)
   })
 
-  it('conversation.live: EventHub.publish rejects as transient; publishTransientLive delivers via subscribeTransientLive and keeps seq=0', { timeout: 60_000 }, async () => {
+  it('conversation.live: EventHub.publish rejects as transient; publishTransientLive delivers via subscribeTransientLive and keeps seq=0', async () => {
     const { hub, frames } = makeHub()
     try {
       assert.throws(
@@ -318,7 +318,7 @@ describe('EventHub core event types', { timeout: 60_000 }, () => {
     assert.equal(frames.length, 0)
   })
 
-  it('unified pre-publish redaction protects entry/live/doc against leaking plaintext secrets', { timeout: 60_000 }, () => {
+  it('unified pre-publish redaction protects entry/live/doc against leaking plaintext secrets', () => {
     const { hub, frames } = makeHub()
     hub.redactFn = (t) => t.replaceAll('sk-plain', '[REDACTED]')
     const liveReceived: HelmxTransientLiveFrame[] = []
@@ -348,16 +348,16 @@ describe('EventHub core event types', { timeout: 60_000 }, () => {
 // 4. Real SDK: faux provider driving ConversationTracker
 // ---------------------------------------------------------------------------
 
-describe('ConversationTracker real SDK timeline and live events', { timeout: 60_000 }, () => {
+describe('ConversationTracker real SDK timeline and live events', () => {
   let root = ''
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-timeline-')
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
   /** Real Harness + SQLite + faux provider + tracker (never mocks KernelRuntime). */
   type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
@@ -400,7 +400,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   }
 
-  it('full faux path: initial observe skips history; new persisted entries emit once in id order; live updates and flushes on settle', { timeout: 60_000 }, async () => {
+  it('full faux path: initial observe skips history; new persisted entries emit once in id order; live updates and flushes on settle', async () => {
     const { tracker, harness, collector, faux, close } = await openTracker()
     try {
       const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
@@ -457,7 +457,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   })
 
-  it('live throttling: merges snapshots during run and stops on terminal state; interval obeys throttle window', { timeout: 60_000 }, async () => {
+  it('live throttling: merges snapshots during run and stops on terminal state; interval obeys throttle window', async () => {
     const { tracker, harness, collector, faux, close } = await openTracker()
     try {
       const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
@@ -489,7 +489,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   })
 
-  it('stopObserving clears timers and emits no more entry/live events (zero ghost events)', { timeout: 60_000 }, async () => {
+  it('stopObserving clears timers and emits no more entry/live events (zero ghost events)', async () => {
     const { tracker, harness, collector, close } = await openTracker()
     try {
       const conv = await harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: 'faux', modelId: 'faux-1' } } }, BACKGROUND_CONTEXT)
@@ -510,7 +510,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   })
 
-  it('preserves meta from helmx.input entry.data end-to-end into turn_settled payload', { timeout: 60_000 }, async () => {
+  it('preserves meta from helmx.input entry.data end-to-end into turn_settled payload', async () => {
     const settled: Array<{ inputs: Array<{ meta?: Record<string, unknown> }> }> = []
     const dir = join(root, `meta-${Date.now()}`)
     const database = await openHelmxDatabase(dir)
@@ -582,7 +582,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   })
 
-  it('submissionIndex: bindSubmission hits on markConsumed and clears index on settle without leaks', { timeout: 60_000 }, async () => {
+  it('submissionIndex: bindSubmission hits on markConsumed and clears index on settle without leaks', async () => {
     const settled: Array<{ inputs: Array<{ id: string; meta?: Record<string, unknown> }> }> = []
     const dir = join(root, `index-${Date.now()}`)
     const database = await openHelmxDatabase(dir)
@@ -649,7 +649,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   })
 
-  it('ConversationSummary.lastEntryId tracks latest visible entry across observe, turn, system-only write, and restart', { timeout: 60_000 }, async () => {
+  it('ConversationSummary.lastEntryId tracks latest visible entry across observe, turn, system-only write, and restart', async () => {
     const dir = join(root, `last-entry-${Date.now()}`)
     const database = await openHelmxDatabase(dir)
     const store = new HelmxStore(database)
@@ -778,7 +778,7 @@ describe('ConversationTracker real SDK timeline and live events', { timeout: 60_
     }
   })
 
-  it('deduplicates onAssistantText by entryId across repeated streaming snapshots, skips history on adoptInitial, and resets on rewind invalidation', { timeout: 60_000 }, async () => {
+  it('deduplicates onAssistantText by entryId across repeated streaming snapshots, skips history on adoptInitial, and resets on rewind invalidation', async () => {
     const dir = join(root, `fts-dedup-${Date.now()}`)
     const database = await openHelmxDatabase(dir)
     const store = new HelmxStore(database)

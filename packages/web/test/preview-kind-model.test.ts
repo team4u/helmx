@@ -6,7 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { ensureHappyDom, flushMicrotasks, resetHappyDom } from './helpers/dom-harness.js'
@@ -26,7 +26,7 @@ ensureHappyDom()
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import('react-dom/client')
 
-test('deriveFilePreviewKind：媒体 / PDF 不按文本解码，Markdown 固定 markdown 高亮，文本按后缀推导语言', { timeout: 60_000 }, () => {
+test('deriveFilePreviewKind：媒体 / PDF 不按文本解码，Markdown 固定 markdown 高亮，文本按后缀推导语言', () => {
   const image = deriveFilePreviewKind('a.png', 'image/png')
   assert.equal(image.isImage, true)
   assert.equal(image.isTextLike, false)
@@ -51,7 +51,7 @@ interface Probe {
   state: FilePreviewLoadState | null
 }
 
-test('useRefreshablePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载回收旧 ObjectURL 并 abort 在途请求', { timeout: 60_000 }, async () => {
+test('useRefreshablePreviewBlobLoad：加载成功创建 ObjectURL；切换目标与卸载回收旧 ObjectURL 并 abort 在途请求', async () => {
   resetHappyDom()
   const created: string[] = []
   const revoked: string[] = []
@@ -128,7 +128,7 @@ test('useRefreshablePreviewBlobLoad：加载成功创建 ObjectURL；切换目�
   }
 })
 
-test('useRefreshablePreviewBlobLoad：加载失败显式落 error 并透出消息，不编造内容', { timeout: 60_000 }, async () => {
+test('useRefreshablePreviewBlobLoad：加载失败显式落 error 并透出消息，不编造内容', async () => {
   resetHappyDom()
   const probe: Probe = { state: null }
   const phases2: string[] = []
@@ -157,7 +157,7 @@ test('useRefreshablePreviewBlobLoad：加载失败显式落 error 并透出消�
   }
 })
 
-test('workspace-refresh-model：回合结算判定、焦点防抖冷却与字节比对', { timeout: 60_000 }, () => {
+test('workspace-refresh-model：回合结算判定、焦点防抖冷却与字节比对', () => {
   assert.equal(hasWorkspaceConversationSettled({}, { id: 1, status: 'idle', completionSeq: 1 }), false)
   assert.equal(
     hasWorkspaceConversationSettled(
@@ -200,7 +200,7 @@ test('workspace-refresh-model：回合结算判定、焦点防抖冷却与字节
   assert.equal(areBlobBytesEqual(new Uint8Array([1, 2, 3]), new Uint8Array([1, 9, 3])), false)
 })
 
-test('useRefreshablePreviewBlobLoad：同字节短路零重渲染、变更字节无闪烁替换后回收旧 URL、失败保旧内容可重试', { timeout: 60_000 }, async () => {
+test('useRefreshablePreviewBlobLoad：同字节短路零重渲染、变更字节无闪烁替换后回收旧 URL、失败保旧内容可重试', async () => {
   resetHappyDom()
   const origCreate = URL.createObjectURL
   const origRevoke = URL.revokeObjectURL

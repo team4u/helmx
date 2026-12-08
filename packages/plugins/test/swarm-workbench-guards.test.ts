@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import { CLIENT_SHARED_GLOBALS, compilePluginClientModule } from '@helmx/plugin-build'
@@ -68,7 +68,7 @@ function makeBoardViewDoc(groupId: string, coordinatorConversationId: number) {
   }
 }
 
-test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / conversationId change guard stale close_group callbacks', { timeout: 60_000 }, async (t) => {
+test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / conversationId change guard stale close_group callbacks', async (t) => {
   ensureHappyDom()
   const req = createRequire(new URL('../../plugin-client/package.json', import.meta.url))
   const React = req('react') as typeof import('react')
@@ -90,10 +90,10 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   g['IS_REACT_ACT_ENVIRONMENT'] = true
 
   const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-guard-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     resetHappyDom()
     rmSync(cacheDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const here = dirname(fileURLToPath(import.meta.url))
   const compiled = await compilePluginClientModule(
@@ -188,12 +188,12 @@ test('SwarmWorkbenchPanel: member cards omit header abort, and unmount / convers
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = ReactDOMClient.createRoot(host)
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await React.act(async () => {
       root.unmount()
     })
     host.remove()
-  }, { timeout: 60_000 })
+  })
   const renderPanel = (conv: ConversationSummary) =>
     React.createElement(
       HelmxUi.UiLocaleProvider,

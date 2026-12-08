@@ -9,7 +9,7 @@
  *   3) completed run（含 saved 与内联）Radix Popover 重放表单：空白沿用原 args、JSON 覆盖、非法 JSON 拦截、双击防重。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
@@ -128,7 +128,7 @@ function setControlledValue(input: HTMLInputElement, value: string): void {
 // 1. 纯逻辑：builtin:changes 边界解析与 args 校验
 // ---------------------------------------------------------------------------
 
-test('parseWorktreeInspectResult / buildChangesScreenTarget', { timeout: 60_000 }, () => {
+test('parseWorktreeInspectResult / buildChangesScreenTarget', () => {
   const parsed = chg.parseWorktreeInspectResult(INSPECT_RAW)
   assert.ok(parsed !== undefined)
   assert.equal(parsed.record.id, 'local:/repo/.helmx-worktrees/app-ab12cd34')
@@ -144,7 +144,7 @@ test('parseWorktreeInspectResult / buildChangesScreenTarget', { timeout: 60_000 
   )
 })
 
-test('parseWorkflowArgsInput：空串无 args；合法 JSON 透传；非法 JSON 显式报错', { timeout: 60_000 }, () => {
+test('parseWorkflowArgsInput：空串无 args；合法 JSON 透传；非法 JSON 显式报错', () => {
   assert.deepEqual(m.parseWorkflowArgsInput(''), { ok: true })
   assert.deepEqual(m.parseWorkflowArgsInput('   '), { ok: true })
   assert.deepEqual(m.parseWorkflowArgsInput('{"a":1}'), { ok: true, args: { a: 1 } })
@@ -160,7 +160,7 @@ test('parseWorkflowArgsInput：空串无 args；合法 JSON 透传；非法 JSON
 // 2. DOM 集成：Changes 只读插槽（View changes）与 Replay Popover
 // ---------------------------------------------------------------------------
 
-test('工作流节点卡 WorktreeInspectSlot 工作台切签看改动 + 展开详情不重复；completed run Replay Popover 表单', { timeout: 60_000 }, async () => {
+test('工作流节点卡 WorktreeInspectSlot 工作台切签看改动 + 展开详情不重复；completed run Replay Popover 表单', async () => {
   const parent = makeConvSummary(1, { cwd: '/repo' })
   const wtNode = node({
     id: 'c1',
@@ -229,7 +229,7 @@ test('工作流节点卡 WorktreeInspectSlot 工作台切签看改动 + 展开�
   }
 })
 
-test('Replay Popover：显式 JSON args 覆盖、非法 JSON 阻断提交、在途双击防重', { timeout: 60_000 }, async () => {
+test('Replay Popover：显式 JSON args 覆盖、非法 JSON 阻断提交、在途双击防重', async () => {
   const parent = makeConvSummary(1)
   const inlineRun = run({ id: 'wf_inline', status: 'completed', nodes: [] })
   let resolveRun: ((v: unknown) => void) | undefined
@@ -272,7 +272,7 @@ test('Replay Popover：显式 JSON args 覆盖、非法 JSON 阻断提交、在�
   }
 })
 
-test('独立子代理卡与直接挂载的 WorkflowWorktreeInspectSlot：无 parentConversationId 也可渲染，按 nodeId 构造 target 且不触发抽屉', { timeout: 60_000 }, async () => {
+test('独立子代理卡与直接挂载的 WorkflowWorktreeInspectSlot：无 parentConversationId 也可渲染，按 nodeId 构造 target 且不触发抽屉', async () => {
   const parent = makeConvSummary(1)
   const child12 = makeConvSummary(12, { parentConversationId: 1, nodeId: 'remote-1', cwd: '/wt' })
   const bgRun = run({

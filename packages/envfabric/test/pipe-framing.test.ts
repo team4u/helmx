@@ -7,7 +7,7 @@
  * - Protocol violation rejections (`HelmxError('node_pipe_protocol_error')`) on unknown tag,
  *   oversize payload (`> 256 KiB`), non-zero `stdin_eof`, and terminal failed decoder state.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   HelmxError,
@@ -21,7 +21,7 @@ import {
   encodePipeFramesChunked,
 } from '../src/pipe-framing.js'
 
-test('encodePipeFrame + PipeFrameDecoder roundtrips all frame types and binary payloads', { timeout: 60_000 }, () => {
+test('encodePipeFrame + PipeFrameDecoder roundtrips all frame types and binary payloads', () => {
   const inputs = [
     { type: NODE_PIPE_FRAME.STDIN, payload: Buffer.from('hello 中文\x00world', 'utf8') },
     { type: NODE_PIPE_FRAME.STDIN_EOF, payload: Buffer.alloc(0) },
@@ -43,7 +43,7 @@ test('encodePipeFrame + PipeFrameDecoder roundtrips all frame types and binary p
   }
 })
 
-test('PipeFrameDecoder reassembles frames split byte-by-byte and at arbitrary boundaries', { timeout: 60_000 }, () => {
+test('PipeFrameDecoder reassembles frames split byte-by-byte and at arbitrary boundaries', () => {
   const f1 = encodePipeFrame(NODE_PIPE_FRAME.STDOUT, Buffer.from('alpha-β-1', 'utf8'))
   const f2 = encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF)
   const f3 = encodePipeFrame(NODE_PIPE_FRAME.STDERR, Buffer.from('gamma-γ-3', 'utf8'))
@@ -77,7 +77,7 @@ test('PipeFrameDecoder reassembles frames split byte-by-byte and at arbitrary bo
   assert.equal(decoder2.hasIncompleteFrame(), false)
 })
 
-test('encodePipeFramesChunked splits payloads > 256 KiB into exact bounded frames', { timeout: 60_000 }, () => {
+test('encodePipeFramesChunked splits payloads > 256 KiB into exact bounded frames', () => {
   const totalBytes = NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES * 2 + 123
   const data = Buffer.allocUnsafe(totalBytes)
   for (let i = 0; i < totalBytes; i++) data[i] = i & 0xff
@@ -95,7 +95,7 @@ test('encodePipeFramesChunked splits payloads > 256 KiB into exact bounded frame
   assert.deepEqual(reassembled, data)
 })
 
-test('codec rejects unknown frame types, oversize payloads (> 256 KiB), and non-empty stdin_eof', { timeout: 60_000 }, () => {
+test('codec rejects unknown frame types, oversize payloads (> 256 KiB), and non-empty stdin_eof', () => {
   // Encoder rejects oversize
   assert.throws(
     () => encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.alloc(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES + 1)),

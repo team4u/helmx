@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fsp from 'node:fs/promises'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import { useTempDir } from '@helmx/test-kit/node'
 import {
@@ -23,7 +23,7 @@ import {
   type ServiceExec,
 } from '../src/index.js'
 
-test('controlEndpoint namespaces products, normalizes dataDir, and fails fast past sun_path limit', { timeout: 60_000 }, () => {
+test('controlEndpoint namespaces products, normalizes dataDir, and fails fast past sun_path limit', () => {
   const hub = controlEndpoint('/data', 'abc', 'helmx-hub')
   const node = controlEndpoint('/data', 'abc', 'helmx-node')
   if (process.platform === 'win32') {
@@ -61,7 +61,7 @@ test('controlEndpoint namespaces products, normalizes dataDir, and fails fast pa
   assert.notEqual(hub, controlEndpoint('/other', 'abc', 'helmx-hub'))
 })
 
-test('control roundtrip: status answers with product-owned state, mismatched instanceId is rejected', { timeout: 60_000 }, async (t) => {
+test('control roundtrip: status answers with product-owned state, mismatched instanceId is rejected', async (t) => {
   const dir = useTempDir(t, 'hctl-')
   const dataDir = join(dir, 'data')
   const instanceId = 'a'.repeat(32)
@@ -73,7 +73,7 @@ test('control roundtrip: status answers with product-owned state, mismatched ins
     onStop: async () => {},
   })
   await server.listening
-  t.after(() => server.close(), { timeout: 60_000 })
+  t.onTestFinished(() => server.close())
 
   const status = await controlRequest(endpoint, { type: 'status', instanceId }, CONTROL_TIMEOUT_MS, {
     pid: process.pid,
@@ -96,7 +96,7 @@ test('control roundtrip: status answers with product-owned state, mismatched ins
   assert.equal(unknown.error, 'upgrade_not_supported')
 })
 
-test('control stop runs the handler, replies, and closes the server', { timeout: 60_000 }, async (t) => {
+test('control stop runs the handler, replies, and closes the server', async (t) => {
   const dir = useTempDir(t, 'hctl-stop-')
   const dataDir = join(dir, 'data')
   const instanceId = 'c'.repeat(32)
@@ -111,7 +111,7 @@ test('control stop runs the handler, replies, and closes the server', { timeout:
     },
   })
   await server.listening
-  t.after(() => server.close(), { timeout: 60_000 })
+  t.onTestFinished(() => server.close())
 
   const reply = await controlRequest(endpoint, { type: 'stop', instanceId }, 15_000, { pid: process.pid, instanceId })
   assert.ok(reply !== null && reply.ok === true)
@@ -121,7 +121,7 @@ test('control stop runs the handler, replies, and closes the server', { timeout:
   assert.equal(after, null, 'server is closed after stop')
 })
 
-test('control stop aligns response pid with onStatus().pid rather than process.pid', { timeout: 60_000 }, async (t) => {
+test('control stop aligns response pid with onStatus().pid rather than process.pid', async (t) => {
   const dir = useTempDir(t, 'hctl-pid-')
   const instanceId = '9'.repeat(32)
   const endpoint = controlEndpoint(join(dir, 'data'), instanceId, 'helmx-test')
@@ -133,7 +133,7 @@ test('control stop aligns response pid with onStatus().pid rather than process.p
     onStop: async () => {},
   })
   await server.listening
-  t.after(() => server.close(), { timeout: 60_000 })
+  t.onTestFinished(() => server.close())
 
   const reply = await controlRequest(endpoint, { type: 'stop', instanceId }, 15_000, {
     pid: reportedPid,
@@ -143,7 +143,7 @@ test('control stop aligns response pid with onStatus().pid rather than process.p
   assert.equal(reply.pid, reportedPid)
 })
 
-test('control stop settles even when the client vanishes before the reply is written', { timeout: 60_000 }, async (t) => {
+test('control stop settles even when the client vanishes before the reply is written', async (t) => {
   // Named pipe on Windows / UDS elsewhere (controlEndpoint): the server writes its stop reply to a peer
   // that already destroyed itself. No error may escape the server and `close()` must still settle.
   const net = await import('node:net')
@@ -189,7 +189,7 @@ test('control stop settles even when the client vanishes before the reply is wri
   assert.equal(await controlRequest(endpoint, { type: 'status', instanceId }, 500), null, 'server is closed after stop')
 })
 
-test('controlRequest settles immediately on server disconnect and preserves split multi-byte UTF-8 payloads', { timeout: 60_000 }, async (t) => {
+test('controlRequest settles immediately on server disconnect and preserves split multi-byte UTF-8 payloads', async (t) => {
   const net = await import('node:net')
   const dir = useTempDir(t, 'hctl-utf8-')
   const disconnectEndpoint = controlEndpoint(join(dir, 'drop'), 'd'.repeat(32), 'helmx-drop')
@@ -201,9 +201,9 @@ test('controlRequest settles immediately on server disconnect and preserves spli
     dropServer.once('error', reject)
     dropServer.listen(disconnectEndpoint, () => resolve())
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await new Promise<void>((resolve) => dropServer.close(() => resolve()))
-  }, { timeout: 60_000 })
+  })
 
   const startMs = Date.now()
   const dropped = await controlRequest(disconnectEndpoint, { type: 'status', instanceId: 'd'.repeat(32) }, 30_000)
@@ -226,7 +226,7 @@ test('controlRequest settles immediately on server disconnect and preserves spli
     },
   })
   await server.listening
-  t.after(() => server.close(), { timeout: 60_000 })
+  t.onTestFinished(() => server.close())
 
   // Split multi-byte UTF-8 frame mid-codepoint on client -> server write and verify server StringDecoder
   const rawPayload = Buffer.from(
@@ -288,9 +288,9 @@ test('controlRequest settles immediately on server disconnect and preserves spli
     splitServer.once('error', reject)
     splitServer.listen(splitSrvEndpoint, () => resolve())
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await new Promise<void>((resolve) => splitServer.close(() => resolve()))
-  }, { timeout: 60_000 })
+  })
 
   const clientRes = await controlRequest(splitSrvEndpoint, { type: 'status', instanceId: utf8Instance }, 5_000, {
     pid: process.pid,
@@ -300,7 +300,7 @@ test('controlRequest settles immediately on server disconnect and preserves spli
   assert.equal(clientRes.state, richText)
 })
 
-test('createControlServer creates parent dirs, sets 0600 on Unix, and never deletes foreign files on EADDRINUSE', { timeout: 60_000 }, async (t) => {
+test('createControlServer creates parent dirs, sets 0600 on Unix, and never deletes foreign files on EADDRINUSE', async (t) => {
   const dir = useTempDir(t, 'hctl-perms-')
   const dataDir = join(dir, 'nested', 'data')
   const instanceId = '7'.repeat(32)
@@ -313,7 +313,7 @@ test('createControlServer creates parent dirs, sets 0600 on Unix, and never dele
     onStop: async () => {},
   })
   await server.listening
-  t.after(() => server.close(), { timeout: 60_000 })
+  t.onTestFinished(() => server.close())
 
   if (process.platform !== 'win32') {
     const stat = await fsp.stat(endpoint)
@@ -352,7 +352,7 @@ test('createControlServer creates parent dirs, sets 0600 on Unix, and never dele
   }
 })
 
-test('removeStaleControlEndpoint unlinks only real Unix sockets and ignores non-sockets/symlinks/missing paths', { timeout: 60_000 }, async (t) => {
+test('removeStaleControlEndpoint unlinks only real Unix sockets and ignores non-sockets/symlinks/missing paths', async (t) => {
   if (process.platform === 'win32') {
     await removeStaleControlEndpoint('\\\\.\\pipe\\helmx-nonexistent')
     return
@@ -382,9 +382,9 @@ test('removeStaleControlEndpoint unlinks only real Unix sockets and ignores non-
     ],
     { stdio: ['ignore', 'pipe', 'pipe'] },
   )
-  t.after(() => {
+  t.onTestFinished(() => {
     try { child.kill('SIGKILL') } catch {}
-  }, { timeout: 60_000 })
+  })
   await new Promise<void>((resolve, reject) => {
     let out = ''
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -413,7 +413,7 @@ test('removeStaleControlEndpoint unlinks only real Unix sockets and ignores non-
   await assert.rejects(fsp.lstat(deadSock), { code: 'ENOENT' }, 'dead socket itself is removed')
 })
 
-test('os-service renderer is profile-driven (hub and node units differ only through the profile)', { timeout: 60_000 }, () => {
+test('os-service renderer is profile-driven (hub and node units differ only through the profile)', () => {
   const hub = renderServiceSpec({
     platform: 'linux',
     nodePath: '/usr/bin/node',
@@ -466,7 +466,7 @@ const testProfile: OsServiceProfile = {
   logPath: '/data/test.log',
 }
 
-test('renderServiceSpec snapshots envPath on darwin/linux and skips win32 or empty values', { timeout: 60_000 }, () => {
+test('renderServiceSpec snapshots envPath on darwin/linux and skips win32 or empty values', () => {
   const darwinPath = '/opt/my tools/bin:/usr/local/bin:/tmp/a&b<c>d\'e"f:%h:$HOME'
   const darwin = renderServiceSpec({
     platform: 'darwin',
@@ -535,7 +535,7 @@ test('renderServiceSpec snapshots envPath on darwin/linux and skips win32 or emp
   )
 })
 
-test('resolveStableNodePath prefers non-ephemeral matching symlink and skips shims/ephemeral dirs', { timeout: 60_000 }, async (t) => {
+test('resolveStableNodePath prefers non-ephemeral matching symlink and skips shims/ephemeral dirs', async (t) => {
   if (process.platform === 'win32') return
   const dir = useTempDir(t, 'helmx-stable-node-')
   const cellarV24 = join(dir, 'cellar', '24.0.0', 'bin')
@@ -600,7 +600,7 @@ test('resolveStableNodePath prefers non-ephemeral matching symlink and skips shi
   assert.equal(resolveStableNodePath(execPath, undefined, { platform: 'linux' }), execPath)
 })
 
-test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PATH, reload/restart, and ignore dirty env on read/uninstall', { timeout: 60_000 }, async (t) => {
+test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PATH, reload/restart, and ignore dirty env on read/uninstall', async (t) => {
   const root = useTempDir(t, 'helmx-os-service-rt-')
   const dataDir = join(root, 'data')
   const home = join(root, 'home')
@@ -755,7 +755,7 @@ test('installOsService, getOsServiceStatus, and uninstallOsService round-trip PA
   )
 })
 
-test('installOsService orders stop -> beforeStart -> write -> register/start, checks Linux linger, and handles Windows Run + RestartOnFailure', { timeout: 60_000 }, async (t) => {
+test('installOsService orders stop -> beforeStart -> write -> register/start, checks Linux linger, and handles Windows Run + RestartOnFailure', async (t) => {
   const root = useTempDir(t, 'helmx-os-service-ext-')
   const dataDir = join(root, 'data')
   const home = join(root, 'home')
@@ -958,7 +958,7 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
   assert.equal((rootCheck?.warning ?? '').includes('sudo loginctl'), false)
 })
 
-test('installOsService stops transitional Linux units, auto-enables linger, invokes afterStart only when started, and reads Linux diagnostics', { timeout: 60_000 }, async (t) => {
+test('installOsService stops transitional Linux units, auto-enables linger, invokes afterStart only when started, and reads Linux diagnostics', async (t) => {
   const root = useTempDir(t, 'helmx-os-service-hardening-')
   const dataDir = join(root, 'data')
   const home = join(root, 'home')

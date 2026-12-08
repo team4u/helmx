@@ -12,7 +12,7 @@
  *   percent-encoding.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { formatTargetValue, parseTargetValue } from '../src/lib/target-path-model.js'
 import { formatLocationHash, parseLocationHash, type WorkspaceLocationState } from '../src/lib/url-hash-model.js'
 import { resolveTargetString, type ResolvedTarget } from '../src/lib/types.js'
@@ -26,7 +26,7 @@ const state = (primaryTarget: ResolvedTarget): WorkspaceLocationState => ({
 /** What the address bar resolves for `#/<path>`, by the exact same codec. */
 const hashTarget = (path: string): ResolvedTarget => parseLocationHash(`#/${path}`).primaryTarget
 
-test('target-path codec: parse <-> format round-trip every path form and keep reserved segments out of ids', { timeout: 60_000 }, () => {
+test('target-path codec: parse <-> format round-trip every path form and keep reserved segments out of ids', () => {
   const targets: ResolvedTarget[] = [
     { kind: 'conversation', conversationId: 42 },
     { kind: 'agent', profileId: 'assistant' },
@@ -83,7 +83,7 @@ test('target-path codec: parse <-> format round-trip every path form and keep re
   }
 })
 
-test('declarative center targets share the hash grammar: every <center>:<sub> string equals its #/settings/<center>/<sub> hash', { timeout: 60_000 }, () => {
+test('declarative center targets share the hash grammar: every <center>:<sub> string equals its #/settings/<center>/<sub> hash', () => {
   const pairs: Array<[string, string]> = [
     ['plugins', 'settings/plugins'],
     ['plugins:', 'settings/plugins'],
@@ -135,7 +135,7 @@ test('declarative center targets share the hash grammar: every <center>:<sub> st
   assert.deepEqual(parseLocationHash(formatLocationHash(state(providerDefaults!))).primaryTarget, providerDefaults)
 })
 
-test('declarative center targets: the former parser drift is closed — ids never contain slashes and trailing slashes are not sub-items', { timeout: 60_000 }, () => {
+test('declarative center targets: the former parser drift is closed — ids never contain slashes and trailing slashes are not sub-items', () => {
   // Before the unification these fell through as raw ids (`pluginId: 'a/b'`, `skillId: 'a/b'`, `providerId: 'x/defaults'`).
   for (const raw of [
     'plugins:a/b',

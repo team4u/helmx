@@ -3,7 +3,7 @@
  * keeping `checks.map(c => c.id)` equal to `['manifest', 'backend', 'register', 'client']` and failing
  * with structured error code `plugin_client_ui_hygiene_failed` plus exact `file:line:rule` details).
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -64,9 +64,9 @@ function writeExternalClientPlugin(
   return dir;
 }
 
-test('doctorPluginDir: clean external plugin (SDK primitives, gated :hover, comments with Emoji, hyphenated classes, typography) passes 4-stage check', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir: clean external plugin (SDK primitives, gated :hover, comments with Emoji, hyphenated classes, typography) passes 4-stage check', async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-ui-clean-');
-  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
+  t.onTestFinished(() => cleanupDir(baseDir));
   const buildProvider = createPluginBuildProvider();
 
   const pluginDir = writeExternalClientPlugin(baseDir, 'ext-ui-clean', {
@@ -125,9 +125,9 @@ export function MainScreen() {
   assert.deepEqual(report.screens, ['main']);
 });
 
-test('doctorPluginDir: each UI/CSS hygiene violation fails the client check with plugin_client_ui_hygiene_failed and exact file:line:rule details', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir: each UI/CSS hygiene violation fails the client check with plugin_client_ui_hygiene_failed and exact file:line:rule details', async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-ui-fail-');
-  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
+  t.onTestFinished(() => cleanupDir(baseDir));
   const buildProvider = createPluginBuildProvider();
 
   const cases: ReadonlyArray<{
@@ -333,7 +333,7 @@ export function MainScreen() {
   }
 });
 
-test('plugin-ui-hygiene scanners: handle nested JSX props, JSX text apostrophes/URLs, template classes, and CSS OR/not media lists accurately', { timeout: 60_000 }, () => {
+test('plugin-ui-hygiene scanners: handle nested JSX props, JSX text apostrophes/URLs, template classes, and CSS OR/not media lists accurately', () => {
   const tsxViolations = scanPluginTsxUiHygiene(
     'client/nested.tsx',
     `import { Screen } from '@helmx/ui'
@@ -383,7 +383,7 @@ export function Nested({ active, prefix, variant }: { active: boolean; prefix: s
   );
 });
 
-test('plugin-ui-hygiene TSX scanner matches AST ui-hygiene.mjs across legacy container/modal/tab/kbd edge cases and all repo UI files', { timeout: 60_000 }, () => {
+test('plugin-ui-hygiene TSX scanner matches AST ui-hygiene.mjs across legacy container/modal/tab/kbd edge cases and all repo UI files', () => {
   const edgeCorpus = `import { Card, Kbd, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 export function EdgeCorpus({ active, variant, suffix }: { active: boolean; variant: string; suffix: string }) {
   return (

@@ -2,7 +2,7 @@
  * PluginHost manifest, doctor & host-port boundary tests: getManifest/listManifests projections,
  * doctorPluginDir dry-run validation & Proxy guards, ctx.host.invokeAction visibility, execEnv, and prepareAction.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,13 +43,13 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   events = []
   eventPayloads = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
-test('ctx.host.execEnv: real invoke backend(required port)+ in-flight task protect (withTask) block stop disable', { timeout: 60_000 }, async () => {
+test('ctx.host.execEnv: real invoke backend(required port)+ in-flight task protect (withTask) block stop disable', async () => {
   let finishExec!: (res: { ok: boolean; exitCode: number; output: string; timedOut: boolean }) => void;
   const execPromise = new Promise<{ ok: boolean; exitCode: number; output: string; timedOut: boolean }>((resolve) => {
     finishExec = resolve;
@@ -97,7 +97,7 @@ test('ctx.host.execEnv: real invoke backend(required port)+ in-flight task prote
   assert.equal(host.list().find((p) => p.id === 'p:exec-live')!.enabled, false);
 });
 
-test('ctx.action idempotent: register phase validate and manifest reverse reflect', { timeout: 60_000 }, async () => {
+test('ctx.action idempotent: register phase validate and manifest reverse reflect', async () => {
   const host = makeHost();
   // must be boolean
   await assert.rejects(
@@ -150,7 +150,7 @@ test('ctx.action idempotent: register phase validate and manifest reverse reflec
   assert.equal(writeM?.idempotent, false);
 });
 
-test('prepareAction:Pre-flight pre- validate state,scope and inputSchema and return idempotent', { timeout: 60_000 }, async () => {
+test('prepareAction:Pre-flight pre- validate state,scope and inputSchema and return idempotent', async () => {
   const host = makeHost();
   await host.register({
     id: 'p:prep',
@@ -186,9 +186,9 @@ test('prepareAction:Pre-flight pre- validate state,scope and inputSchema and ret
   throwsCode(() => host.prepareAction('p:prep', 'safe-read', { name: 'helmx' }), 'plugin_disabled');
 });
 
-test('PluginHost.getManifest / listManifests: stably sorted read-only projection without provider execution or secret/private leaks', { timeout: 60_000 }, async (t) => {
+test('PluginHost.getManifest / listManifests: stably sorted read-only projection without provider execution or secret/private leaks', async (t) => {
   const testDataDir = await makeTempDir('helmx-manifest-host-');
-  t.after(() => cleanupDir(testDataDir), { timeout: 60_000 });
+  t.onTestFinished(() => cleanupDir(testDataDir));
   const clientRoot = join(testDataDir, 'client-src');
   mkdirSync(join(clientRoot, 'panels'), { recursive: true });
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function MainView() { return "ok"; }\n');
@@ -214,7 +214,7 @@ test('PluginHost.getManifest / listManifests: stably sorted read-only projection
     },
     redactText: (text) => text.replaceAll('PLUGIN_SECRET_MARKER', '[REDACTED]'),
   });
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   await host.register({
     id: 'a:dep',
@@ -421,9 +421,9 @@ test('PluginHost.getManifest / listManifests: stably sorted read-only projection
   throwsCode(() => host.listManifests(), 'plugin_host_disposed');
 });
 
-test('doctorPluginDir captures validated PluginManifestProjection during dry-run and rejects intra-plugin tool conflicts', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir captures validated PluginManifestProjection during dry-run and rejects intra-plugin tool conflicts', async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-manifest-');
-  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
+  t.onTestFinished(() => cleanupDir(baseDir));
   const buildProvider = createPluginBuildProvider();
 
   // 1. Healthy plugin with capabilities -> report.manifest carries full dry-run capabilities before teardown
@@ -506,7 +506,7 @@ test('doctorPluginDir captures validated PluginManifestProjection during dry-run
   assert.equal(badReport.manifest, undefined, 'failed register must not emit partial manifest');
 });
 
-test('PluginHost: ctx.host.invokeAction stamps unforgeable callerPluginId and enforces action visibility', { timeout: 60_000 }, async () => {
+test('PluginHost: ctx.host.invokeAction stamps unforgeable callerPluginId and enforces action visibility', async () => {
   const host = makeHost();
   try {
     await host.register({
@@ -603,9 +603,9 @@ test('PluginHost: ctx.host.invokeAction stamps unforgeable callerPluginId and en
   }
 });
 
-test('doctorPluginDir rejects arbitrary top-level ctx.host.* and nested sub-port calls via Proxy with 501 unsupported', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir rejects arbitrary top-level ctx.host.* and nested sub-port calls via Proxy with 501 unsupported', async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-proxy-');
-  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
+  t.onTestFinished(() => cleanupDir(baseDir));
   const buildProvider = createPluginBuildProvider();
 
   for (const [slug, callExpr] of [
@@ -627,9 +627,9 @@ test('doctorPluginDir rejects arbitrary top-level ctx.host.* and nested sub-port
   }
 });
 
-test('doctorPluginDir supports durable/transient ctx.sessionDoc and top-level ctx.host.onEvent while still rejecting runtime conversation reads', { timeout: 60_000 }, async (t) => {
+test('doctorPluginDir supports durable/transient ctx.sessionDoc and top-level ctx.host.onEvent while still rejecting runtime conversation reads', async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-parity-');
-  t.after(() => cleanupDir(baseDir), { timeout: 60_000 });
+  t.onTestFinished(() => cleanupDir(baseDir));
   const buildProvider = createPluginBuildProvider();
 
   // 1. External plugin declaring durable + transient sessionDocs and top-level host.onEvent passes doctor cleanly

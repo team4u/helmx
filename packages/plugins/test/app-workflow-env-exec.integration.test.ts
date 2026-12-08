@@ -16,7 +16,7 @@
  *
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import { strict as assert } from 'node:assert'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -111,7 +111,7 @@ async function makeEnv(): Promise<Env> {
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "d" }\n`
 
-test('env.exec1: 插件边界真实 shell——会话 (nodeId,cwd) 传递、失败默认拒绝、allowFailure 放行', { timeout: 60_000 }, async () => {
+test('env.exec1: 插件边界真实 shell——会话 (nodeId,cwd) 传递、失败默认拒绝、allowFailure 放行', async () => {
   const env = await makeEnv()
   try {
     const sentinel = join(env.convCwd, 'cwd-proof.txt')
@@ -179,7 +179,7 @@ test('env.exec1: 插件边界真实 shell——会话 (nodeId,cwd) 传递、失�
   }
 })
 
-test('env.exec2: 普通插件动作 preflight invalid input 不锁死 resume；声明 idempotent 生效', { timeout: 60_000 }, async () => {
+test('env.exec2: 普通插件动作 preflight invalid input 不锁死 resume；声明 idempotent 生效', async () => {
   const env = await makeEnv()
   try {
     // 1) 非法入参（test:probe.echo text 为空串）经 ctx.host.prepareAction 在
@@ -239,7 +239,7 @@ test('env.exec2: 普通插件动作 preflight invalid input 不锁死 resume；�
   }
 })
 
-test('env.exec3: 插件声明 idempotent: true 的动作在账本生效（resume 失败步安全重跑）', { timeout: 60_000 }, async (t) => {
+test('env.exec3: 插件声明 idempotent: true 的动作在账本生效（resume 失败步安全重跑）', async (t) => {
   const dataDir = useTempDir(t, 'helmx-wf-idem-')
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })

@@ -7,7 +7,7 @@
  * 5. Disabling `builtin:title` immediately removes `/title` command & stops auto-titling; re-enabling restores both.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
@@ -56,7 +56,7 @@ async function openTitleIntegrationEnv(): Promise<IntegrationEnv> {
   }
 }
 
-test('builtin:title integration: default enabled, silent first-turn titling, /clear cutoff, model override, and disable/enable', { timeout: 60_000 }, async () => {
+test('builtin:title integration: default enabled, silent first-turn titling, /clear cutoff, model override, and disable/enable', async () => {
   const env = await openTitleIntegrationEnv()
   try {
     const kernel = env.app.kernel

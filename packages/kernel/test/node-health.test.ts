@@ -9,7 +9,7 @@
  *    (uptimeSec/loadAvg/memFreeBytes/memTotalBytes/diskFreeBytes/diskTotalBytes) consistent with host OS
  *    metrics; once a node goes offline (online: false), stale health is cleared.
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import os from 'node:os'
@@ -252,7 +252,7 @@ function assertCompleteHealth(health: unknown): void {
 
 let rootDir: string
 
-test('setup: create temporary directory', { timeout: 60_000 }, async () => {
+test('setup: create temporary directory', async () => {
   rootDir = await makeTempDir('helmx-node-health-')
 })
 
@@ -260,7 +260,7 @@ test('setup: create temporary directory', { timeout: 60_000 }, async () => {
 // 1. sanitizeNodeHealth boundary validation
 // ---------------------------------------------------------------------------
 
-test('sanitizeNodeHealth: preserves all valid fields and strips unknown extra fields', { timeout: 60_000 }, () => {
+test('sanitizeNodeHealth: preserves all valid fields and strips unknown extra fields', () => {
   const raw = {
     ...validHealth(),
     extraField: 'dirty',
@@ -278,7 +278,7 @@ test('sanitizeNodeHealth: preserves all valid fields and strips unknown extra fi
   assert.equal(clean !== undefined && 'extraField' in clean, false, 'unvalidated extra fields must never pass through')
 })
 
-test('sanitizeNodeHealth: invalid required field discards entire payload (returns undefined, never throws)', { timeout: 60_000 }, () => {
+test('sanitizeNodeHealth: invalid required field discards entire payload (returns undefined, never throws)', () => {
   const bad: unknown[] = [
     undefined,
     null,
@@ -311,7 +311,7 @@ test('sanitizeNodeHealth: invalid required field discards entire payload (return
   }
 })
 
-test('sanitizeNodeHealth: invalid optional disk fields are omitted individually without dropping valid fields', { timeout: 60_000 }, () => {
+test('sanitizeNodeHealth: invalid optional disk fields are omitted individually without dropping valid fields', () => {
   const noDisk = sanitizeNodeHealth({ ...validHealth(), diskFreeBytes: undefined })
   assert.ok(noDisk !== undefined)
   assert.equal('diskFreeBytes' in noDisk, false, 'missing diskFreeBytes must not leave an empty property key')
@@ -332,7 +332,7 @@ test('sanitizeNodeHealth: invalid optional disk fields are omitted individually 
 // 2. Registry: filter health on register + refresh via noteHeartbeat + tamper guard
 // ---------------------------------------------------------------------------
 
-test('register: stores valid health, filters invalid health, omits health key when missing', { timeout: 60_000 }, async () => {
+test('register: stores valid health, filters invalid health, omits health key when missing', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const good = validHealth()
@@ -356,7 +356,7 @@ test('register: stores valid health, filters invalid health, omits health key wh
   }
 })
 
-test('noteHeartbeat: updates snapshot in real time; payloadless heartbeat updates lastSeenAt only; invalid payload does not overwrite', { timeout: 60_000 }, async () => {
+test('noteHeartbeat: updates snapshot in real time; payloadless heartbeat updates lastSeenAt only; invalid payload does not overwrite', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const first = validHealth()
@@ -389,7 +389,7 @@ test('noteHeartbeat: updates snapshot in real time; payloadless heartbeat update
   }
 })
 
-test('noteHeartbeat: forged heartbeat from non-owning socket cannot tamper with another node (returns false)', { timeout: 60_000 }, async () => {
+test('noteHeartbeat: forged heartbeat from non-owning socket cannot tamper with another node (returns false)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const victim = validHealth()
@@ -426,7 +426,7 @@ test('noteHeartbeat: forged heartbeat from non-owning socket cannot tamper with 
 // 3. Real /ws/node gateway pipeline: register and heartbeat carrying health
 // ---------------------------------------------------------------------------
 
-test('/ws/node: register and heartbeat health snapshots persist on active connection', { timeout: 60_000 }, async () => {
+test('/ws/node: register and heartbeat health snapshots persist on active connection', async () => {
   const hub = await startGatewayHub()
   try {
     const node = await connectNode(hub.url, 'ws-health-node')
@@ -461,7 +461,7 @@ test('/ws/node: register and heartbeat health snapshots persist on active connec
 // 4. GET /api/nodes: complete health for local and online BYOM; offline leaves no stale health
 // ---------------------------------------------------------------------------
 
-test('GET /api/nodes: local and online BYOM carry real complete health; offline retains no stale health', { timeout: 60_000 }, async () => {
+test('GET /api/nodes: local and online BYOM carry real complete health; offline retains no stale health', async () => {
   const dir = await mkdtemp(join(rootDir, 'api-'))
   const app = await openHubApp(dir)
   try {
@@ -612,7 +612,7 @@ async function connectNodeWithToken(
 // 5. NodeManager token persistence atomicity & serialization (B2)
 // ---------------------------------------------------------------------------
 
-test('NodeManager: a failed config.json.nodes write rolls back nothing because issueNodeToken/removeNode persist the node-level change before mutating memory, listeners, redactions, or active connections', { timeout: 60_000 }, async () => {
+test('NodeManager: a failed config.json.nodes write rolls back nothing because issueNodeToken/removeNode persist the node-level change before mutating memory, listeners, redactions, or active connections', async () => {
   const dir = await mkdtemp(join(rootDir, 'token-atomic-'))
   const configFile = new JsonConfigFile(join(dir, 'config.json'))
   // Narrow config port consumed by the platform node credential service (the real locked/atomic mechanism stays
@@ -751,7 +751,7 @@ test('NodeManager: a failed config.json.nodes write rolls back nothing because i
   }
 })
 
-test('NodeManager-issued tokens authenticate the real registry through the platform digest table (fail-closed: unknown node, wrong token, rotated and removed credentials all reject)', { timeout: 60_000 }, async () => {
+test('NodeManager-issued tokens authenticate the real registry through the platform digest table (fail-closed: unknown node, wrong token, rotated and removed credentials all reject)', async () => {
   const dir = await mkdtemp(join(rootDir, 'token-auth-'))
   const stash = new SecretStash()
   const nodeCredentials = new NodeTokenService(new JsonConfigFile(join(dir, 'config.json')), { addRedaction: (secret) => stash.addRedaction(secret) })
@@ -819,7 +819,7 @@ test('NodeManager-issued tokens authenticate the real registry through the platf
   }
 })
 
-test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed without connectionChangedListeners, and stale health expires past heartbeatTimeoutMs', { timeout: 60_000 }, async () => {
+test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed without connectionChangedListeners, and stale health expires past heartbeatTimeoutMs', async () => {
   const dir = await mkdtemp(join(rootDir, 'health-events-ttl-'))
   const nodeCredentials = new NodeTokenService(new JsonConfigFile(join(dir, 'config.json')), { addRedaction: () => () => {} })
   const published: Array<{ type: string; payload: unknown }> = []
@@ -901,6 +901,6 @@ test('NodeRegistry & NodeManager: changed health heartbeat emits node.changed wi
   }
 })
 
-test('teardown: clean up temporary directory', { timeout: 60_000 }, async () => {
+test('teardown: clean up temporary directory', async () => {
   await cleanupDir(rootDir)
 })

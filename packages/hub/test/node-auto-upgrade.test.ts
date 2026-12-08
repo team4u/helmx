@@ -12,7 +12,7 @@
  * The node side is a programmable fixture over the shared `@helmx/test-kit/node-ws` transport;
  * the Hub side (`openHubApp`, `provisionNode`) is composed from `createHelmx` + `startHub`.
  */
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
@@ -46,13 +46,13 @@ const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = await mkdtemp(join(tmpdir(), 'helmx-node-auto-upgrade-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   if (rootDir) rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 interface FixturePlan {
   rpcResult: RpcResult<NodeUpgradeResult>
@@ -272,7 +272,7 @@ function authHeaders(token: string): Record<string, string> {
 // Auto-upgrade (Hub-pinned version follow, source exemption, startup/busy gates, retry, dedupe)
 // ---------------------------------------------------------------------------
 
-test('resolveAutoUpgradeNodesEnabled: enabled by default; 0/false/off/no disable explicitly', { timeout: 60_000 }, () => {
+test('resolveAutoUpgradeNodesEnabled: enabled by default; 0/false/off/no disable explicitly', () => {
   assert.equal(resolveAutoUpgradeNodesEnabled({}), true)
   assert.equal(resolveAutoUpgradeNodesEnabled({ HELMX_AUTO_UPGRADE_NODES: '' }), true)
   assert.equal(resolveAutoUpgradeNodesEnabled({ HELMX_AUTO_UPGRADE_NODES: '1' }), true)
@@ -283,7 +283,7 @@ test('resolveAutoUpgradeNodesEnabled: enabled by default; 0/false/off/no disable
   assert.equal(resolveAutoUpgradeNodesEnabled({ HELMX_AUTO_UPGRADE_NODES: 'no' }), false)
 })
 
-test('auto-upgrade enabled by default: pins Hub version (never npm latest) and converges NodeInfo; disable switch stops it', { timeout: 60_000 }, async () => {
+test('auto-upgrade enabled by default: pins Hub version (never npm latest) and converges NodeInfo; disable switch stops it', async () => {
   const [dirOn, dirOptOff] = await Promise.all([
     mkdtemp(join(rootDir, 'auto-default-on-')),
     mkdtemp(join(rootDir, 'auto-opt-off-')),
@@ -378,8 +378,8 @@ test('auto-upgrade enabled by default: pins Hub version (never npm latest) and c
   }
 })
 
-describe('node-auto-upgrade (concurrent)', { concurrency: 4, timeout: 60_000 }, () => {
-test('auto-upgrade skips source/link nodes unconditionally and exposes source_skipped on NodeInfo, node.changed, and notification', { timeout: 60_000 }, async () => {
+describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
+test('auto-upgrade skips source/link nodes unconditionally and exposes source_skipped on NodeInfo, node.changed, and notification', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-src-skip-'))
   const app = await openHubApp(dir)
   try {
@@ -427,7 +427,7 @@ test('auto-upgrade skips source/link nodes unconditionally and exposes source_sk
   }
 })
 
-test('auto-upgrade startup gate: defers older node during two-phase boot (autoStart: false -> startHub -> kernel.start()) until kernel.start() finishes recovery', { timeout: 60_000 }, async () => {
+test('auto-upgrade startup gate: defers older node during two-phase boot (autoStart: false -> startHub -> kernel.start()) until kernel.start() finishes recovery', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-startup-gate-'))
   // Two-phase boot matching hub/main.ts: open listener before kernel.start().
   const app = await openHubApp(dir, { autoStart: false })
@@ -470,7 +470,7 @@ test('auto-upgrade startup gate: defers older node during two-phase boot (autoSt
   }
 })
 
-test('auto-upgrade busy gate: defers while bound conversation has an active turn and upgrades after turn settles via bounded retry', { timeout: 60_000 }, async () => {
+test('auto-upgrade busy gate: defers while bound conversation has an active turn and upgrades after turn settles via bounded retry', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-busy-gate-'))
   let enteredTurn!: () => void
   const turnStarted = new Promise<void>((resolve) => {
@@ -550,7 +550,7 @@ test('auto-upgrade busy gate: defers while bound conversation has an active turn
   }
 })
 
-test('auto-upgrade retry and terminal skips: recovers after backoff and reconnect, skips terminal not_supported, and deduplicates concurrent triggers', { timeout: 60_000 }, async () => {
+test('auto-upgrade retry and terminal skips: recovers after backoff and reconnect, skips terminal not_supported, and deduplicates concurrent triggers', async () => {
   const [dir, dirReconn] = await Promise.all([
     mkdtemp(join(rootDir, 'auto-retry-')),
     mkdtemp(join(rootDir, 'auto-reconn-')),
@@ -790,7 +790,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
   }
 })
 
-test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mode): never auto-upgrades, sets no retry timer, emits no failure alert, allows manual upgrade and release recovery', { timeout: 60_000 }, async () => {
+test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mode): never auto-upgrades, sets no retry timer, emits no failure alert, allows manual upgrade and release recovery', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-unknown-mode-'))
   const app = await openHubApp(dir, {
     nodeUpgradeTimeoutMs: 1_500,
@@ -935,7 +935,7 @@ test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mo
   }
 })
 
-test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime installMode, transitions cleanly to source or release, and disposes cleanly', { timeout: 60_000 }, async () => {
+test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime installMode, transitions cleanly to source or release, and disposes cleanly', async () => {
   let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0' }
   let upgradeCalls = 0
   const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: string; body?: string }> = []
@@ -1006,7 +1006,7 @@ test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime 
   assert.equal(upgradeCalls, 1, 'disposed coordinator ignores late callbacks')
 })
 
-test('createHelmx app.close() disposes coordinator and clears kernel autoUpgradeStatusProvider', { timeout: 60_000 }, async () => {
+test('createHelmx app.close() disposes coordinator and clears kernel autoUpgradeStatusProvider', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-dispose-'))
   const app = await openHubApp(dir, { autoStart: false })
   const issued = await app.kernel.nodes.issueNodeToken('dispose-node')
@@ -1023,7 +1023,7 @@ test('createHelmx app.close() disposes coordinator and clears kernel autoUpgrade
   assert.equal(app.autoUpgrade.statusOf('dispose-node'), undefined, 'close() must dispose coordinator entries and timers')
 })
 
-test('auto-upgrade bounded retries: stays silent on intermediate failures, notifies once on exhaustion with nodes:<id> view, stops across reconnects, and recovers on manual upgrade', { timeout: 60_000 }, async () => {
+test('auto-upgrade bounded retries: stays silent on intermediate failures, notifies once on exhaustion with nodes:<id> view, stops across reconnects, and recovers on manual upgrade', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-max-attempts-'))
   const app = await openHubApp(dir, {
     nodeUpgradeTimeoutMs: 1_500,
@@ -1111,7 +1111,7 @@ test('auto-upgrade bounded retries: stays silent on intermediate failures, notif
   }
 })
 
-test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and busy-error offline cleanup cleanly', { timeout: 60_000 }, async () => {
+test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and busy-error offline cleanup cleanly', async () => {
   const { HelmxError } = await import('@helmx/protocol')
   let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = {
     version: '0.1.0',
@@ -1183,7 +1183,7 @@ test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and
   }
 })
 
-test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.code alone — terminal skips never retry, busy re-parks without consuming an attempt', { timeout: 60_000 }, async () => {
+test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.code alone — terminal skips never retry, busy re-parks without consuming an attempt', async () => {
   const { HelmxError } = await import('@helmx/protocol')
   const onlineNode: { version?: string; installMode?: NodeInstallMode } = { version: '0.1.0', installMode: 'release' }
   let upgradeCalls = 0
@@ -1270,7 +1270,7 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
   }
 })
 
-test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sleep/disconnect never exhausts retries, cooldown aligns backoff, and exhausted probe recovers silently', { timeout: 60_000 }, async () => {
+test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sleep/disconnect never exhausts retries, cooldown aligns backoff, and exhausted probe recovers silently', async () => {
   const { HelmxError } = await import('@helmx/protocol')
   let now = 1_700_000_000_000
   let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = {
@@ -1435,7 +1435,7 @@ test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sle
   }
 })
 
-test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/retry: validates eligibility, respects busy gate, passes force=true, and recovers exhausted node', { timeout: 60_000 }, async () => {
+test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/retry: validates eligibility, respects busy gate, passes force=true, and recovers exhausted node', async () => {
   const dir = await mkdtemp(join(rootDir, 'auto-manual-retry-'))
   const app = await openHubApp(dir, {
     nodeUpgradeTimeoutMs: 1_500,

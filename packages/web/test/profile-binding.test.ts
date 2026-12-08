@@ -10,7 +10,7 @@
  * 直引 kernel 源码，确保断言约束真实持久化行为。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,7 +28,7 @@ async function detailOf(svc: ProfileService, id: string): Promise<Profile> {
   return { ...profile, system: await svc.getSystem(id) }
 }
 
-test('Profile 文件资产拒绝未知字段，不静默忽略', { timeout: 60_000 }, async () => {
+test('Profile 文件资产拒绝未知字段，不静默忽略', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-invalid-target-'))
   try {
     const service = new ProfileService(dir)
@@ -41,7 +41,7 @@ test('Profile 文件资产拒绝未知字段，不静默忽略', { timeout: 60_0
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test('只改 name 的载荷保存后完整保留执行配置；MEMORY.md 不受 Profile 保存影响', { timeout: 60_000 }, async () => {
+test('只改 name 的载荷保存后完整保留执行配置；MEMORY.md 不受 Profile 保存影响', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-binding-'))
   try {
     const svc = new ProfileService(dir)
@@ -114,7 +114,7 @@ test('只改 name 的载荷保存后完整保留执行配置；MEMORY.md 不受 
   }
 })
 
-test('清空 nodeId 的载荷保存后 profile.json 不再回读出 nodeId（回退默认 local）', { timeout: 60_000 }, async () => {
+test('清空 nodeId 的载荷保存后 profile.json 不再回读出 nodeId（回退默认 local）', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-binding-'))
   try {
     const svc = new ProfileService(dir)
@@ -147,7 +147,7 @@ test('清空 nodeId 的载荷保存后 profile.json 不再回读出 nodeId（回
   }
 })
 
-test('Profile 契约删除 memory 字段后请求携带 memory 被边界拒绝', { timeout: 60_000 }, async () => {
+test('Profile 契约删除 memory 字段后请求携带 memory 被边界拒绝', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-profile-memory-reject-'))
   try {
     // HTTP 边界（parseProfileBody 白名单）拒绝 memory 字段。

@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -122,9 +122,9 @@ afterEach(() => {
   mounted?.unmount()
   mounted = null
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
-test('useCenterDrawerNavigation：主屏按 primaryTarget 解析选中项；未知 id 与异类目标均关闭抽屉', { timeout: 60_000 }, () => {
+test('useCenterDrawerNavigation：主屏按 primaryTarget 解析选中项；未知 id 与异类目标均关闭抽屉', () => {
   const h = mountNodes({}, { primaryTarget: { kind: 'nodes', nodeId: 'b' } })
   assert.deepEqual(h.probedTarget(), { kind: 'nodes', nodeId: 'b' })
   assert.deepEqual(h.nav().target, { kind: 'nodes', nodeId: 'b' })
@@ -147,7 +147,7 @@ test('useCenterDrawerNavigation：主屏按 primaryTarget 解析选中项；未�
   assert.equal(h.nav().isDrawerOpen, false)
 })
 
-test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / navigate 携带 split: true 且不触碰主屏', { timeout: 60_000 }, () => {
+test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / navigate 携带 split: true 且不触碰主屏', () => {
   const h = mountNodes(
     { isSplit: true },
     {
@@ -178,7 +178,7 @@ test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / na
   assert.equal(h.nav().isDrawerOpen, false)
 })
 
-test('useCenterDrawerNavigation：createId 保留段进入新建态并打开抽屉；未声明 createId 时 new 只是普通 id', { timeout: 60_000 }, () => {
+test('useCenterDrawerNavigation：createId 保留段进入新建态并打开抽屉；未声明 createId 时 new 只是普通 id', () => {
   const creating = mountNodes({ createId: 'new' }, { primaryTarget: { kind: 'nodes', nodeId: 'new' } })
   assert.equal(creating.nav().selectedId, 'new')
   assert.equal(creating.nav().selectedItem, null)
@@ -199,7 +199,7 @@ test('useCenterDrawerNavigation：createId 保留段进入新建态并打开抽�
   assert.equal(plain.nav().isDrawerOpen, false)
 })
 
-test('useCenterDrawerNavigation：navigate 透传 history 且允许跨中心目标', { timeout: 60_000 }, () => {
+test('useCenterDrawerNavigation：navigate 透传 history 且允许跨中心目标', () => {
   const h = mountNodes({}, { primaryTarget: { kind: 'nodes', nodeId: 'b' } })
   act(() => h.nav().navigate({ kind: 'skills', skillId: 'git-commit' }, { history: 'push' }))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'skills', skillId: 'git-commit' }, opts: { history: 'push' } })

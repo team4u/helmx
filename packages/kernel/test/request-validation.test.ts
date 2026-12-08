@@ -8,7 +8,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { REQUEST_SCHEMAS } from '@helmx/protocol'
 import {
   assertBodySchema,
@@ -33,8 +33,8 @@ function capture(fn: () => unknown): ValidationError {
   throw new Error('expected a ValidationError to be thrown')
 }
 
-describe('assertBodySchema unknown-field diagnostics', { timeout: 60_000 }, () => {
-  it('single unknown field: message names the field and the error contract stays intact', { timeout: 60_000 }, () => {
+describe('assertBodySchema unknown-field diagnostics', () => {
+  it('single unknown field: message names the field and the error contract stays intact', () => {
     const error = capture(() =>
       assertBodySchema(REQUEST_SCHEMAS.conversationFork, { entryId: 1, rogue: true }, 'fork body'),
     )
@@ -50,7 +50,7 @@ describe('assertBodySchema unknown-field diagnostics', { timeout: 60_000 }, () =
     )
   })
 
-  it('root and nested unknown fields are merged in issue order and deduplicated', { timeout: 60_000 }, () => {
+  it('root and nested unknown fields are merged in issue order and deduplicated', () => {
     const error = capture(() =>
       parseInputBody({
         text: 'hi',
@@ -67,7 +67,7 @@ describe('assertBodySchema unknown-field diagnostics', { timeout: 60_000 }, () =
     )
   })
 
-  it('no suffix for unrelated failures; valid bodies still pass through', { timeout: 60_000 }, () => {
+  it('no suffix for unrelated failures; valid bodies still pass through', () => {
     const error = capture(() => parseConversationForkBody({ entryId: 0 }))
     assert.match(error.message, /\/entryId must be >= 1/)
     assert.doesNotMatch(error.message, /unsupported field/)

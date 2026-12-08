@@ -5,7 +5,7 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { assertSpawnRequestTitle, normalizeSpawnTitle } from '../src/runtime/spawn.js'
 import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
@@ -13,16 +13,16 @@ import { assertThrowsSync, openRuntime } from './helpers/runtime-fixture.js'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-runtime-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('Ask CAS and persistence boundaries', { timeout: 60_000 }, () => {
-  it('CAS: answering with stale client expectedStateSeq returns 409, matching seq answers', { timeout: 60_000 }, async () => {
+describe('Ask CAS and persistence boundaries', () => {
+  it('CAS: answering with stale client expectedStateSeq returns 409, matching seq answers', async () => {
     const kernel = await openRuntime(join(root, 't9'))
     try {
       const askPromise = kernel.asks.createAsk({
@@ -49,7 +49,7 @@ describe('Ask CAS and persistence boundaries', { timeout: 60_000 }, () => {
     }
   })
 
-  it('CAS against live conversation stateChangeSeq: createAsk own blocked bump does not self-supersede, later state advance supersedes, unwatermarked client seq conflict rejects 409', { timeout: 60_000 }, async () => {
+  it('CAS against live conversation stateChangeSeq: createAsk own blocked bump does not self-supersede, later state advance supersedes, unwatermarked client seq conflict rejects 409', async () => {
     const kernel = await openRuntime(join(root, 't9-live-cas'))
     try {
       // 1) Caller captures current stateChangeSeq before createAsk; createAsk bumps seq via setPendingAskCount,
@@ -107,7 +107,7 @@ describe('Ask CAS and persistence boundaries', { timeout: 60_000 }, () => {
     }
   })
 
-  it('CAS survives process restart: creation self-bump persists across close/reopen so first answer succeeds, while post-restart state advance still supersedes', { timeout: 60_000 }, async () => {
+  it('CAS survives process restart: creation self-bump persists across close/reopen so first answer succeeds, while post-restart state advance still supersedes', async () => {
     const dir = join(root, 't9-live-cas-restart')
     const kernel1 = await openRuntime(dir)
     let ask1Id = ''
@@ -170,7 +170,7 @@ describe('Ask CAS and persistence boundaries', { timeout: 60_000 }, () => {
     }
   })
 
-  it('createConversation validates ownedBy before creating SDK conversation (no orphan pi_conversations row across restart)', { timeout: 60_000 }, async () => {
+  it('createConversation validates ownedBy before creating SDK conversation (no orphan pi_conversations row across restart)', async () => {
     const dir = join(root, 't9-ownedby-preflight')
     const kernel = await openRuntime(dir)
     try {
@@ -192,7 +192,7 @@ describe('Ask CAS and persistence boundaries', { timeout: 60_000 }, () => {
     }
   })
 
-  it('persisted pending asks remain across restart alongside diagnostic notice (no silent discard)', { timeout: 60_000 }, async () => {
+  it('persisted pending asks remain across restart alongside diagnostic notice (no silent discard)', async () => {
     const dir = join(root, 't10')
     const kernel = await openRuntime(dir)
     const askPromise = kernel.asks.createAsk({
@@ -213,8 +213,8 @@ describe('Ask CAS and persistence boundaries', { timeout: 60_000 }, () => {
   })
 })
 
-describe('real tool execution', { timeout: 60_000 }, () => {
-  it('executes bash tool, spills oversized output to artifact, and supports pagination via read_artifact', { timeout: 60_000 }, async () => {
+describe('real tool execution', () => {
+  it('executes bash tool, spills oversized output to artifact, and supports pagination via read_artifact', async () => {
     const kernel = await openRuntime(join(root, 't11'))
     try {
       // Model runs bash generating >50KiB output (triggers spill), then summarizes.
@@ -238,7 +238,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
     }
   })
 
-  it('runGate runs real shell commands for both success and failure', { timeout: 60_000 }, async () => {
+  it('runGate runs real shell commands for both success and failure', async () => {
     const kernel = await openRuntime(join(root, 't12'))
     try {
       const ok = await kernel.agentSpawn.runGate('true', { conversationId: 1 })
@@ -251,7 +251,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
     }
   })
 
-  it('failed runGate prevents spawn from succeeding (explicit gate_failed)', { timeout: 60_000 }, async () => {
+  it('failed runGate prevents spawn from succeeding (explicit gate_failed)', async () => {
     const kernel = await openRuntime(join(root, 't13'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('answer')])
@@ -269,7 +269,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
     }
   })
 
-  it('spawn gateTimeoutMs kills process group on timeout, reports full structure to onGateResult, and populates gate_failed details', { timeout: 60_000 }, async () => {
+  it('spawn gateTimeoutMs kills process group on timeout, reports full structure to onGateResult, and populates gate_failed details', async () => {
     const kernel = await openRuntime(join(root, 't19'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('answer')])
@@ -307,7 +307,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
     }
   })
 
-  it('spawn gate failure: onGateResult includes exitCode and gate_failed details retains last 4000 characters', { timeout: 60_000 }, async () => {
+  it('spawn gate failure: onGateResult includes exitCode and gate_failed details retains last 4000 characters', async () => {
     const kernel = await openRuntime(join(root, 't20'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('answer')])
@@ -339,7 +339,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
     }
   })
 
-  it('invalid gateTimeoutMs rejected explicitly at execution boundary', { timeout: 60_000 }, async () => {
+  it('invalid gateTimeoutMs rejected explicitly at execution boundary', async () => {
     const kernel = await openRuntime(join(root, 't21'))
     try {
       for (const bad of [0, -5, 1.5, Number.NaN, 1_800_001]) {
@@ -361,7 +361,7 @@ describe('real tool execution', { timeout: 60_000 }, () => {
     }
   })
 
-  it('spawn gate: a passing command printing >1 MiB passes with bounded diagnostics instead of gate_failed', { timeout: 60_000 }, async () => {
+  it('spawn gate: a passing command printing >1 MiB passes with bounded diagnostics instead of gate_failed', async () => {
     const kernel = await openRuntime(join(root, 't22'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('answer')])
@@ -386,8 +386,8 @@ describe('real tool execution', { timeout: 60_000 }, () => {
   })
 })
 
-describe('native subagent', { timeout: 60_000 }, () => {
-  it('validates schema and returns object; reports convId/effectiveCwd to onResolved', { timeout: 60_000 }, async () => {
+describe('native subagent', () => {
+  it('validates schema and returns object; reports convId/effectiveCwd to onResolved', async () => {
     const kernel = await openRuntime(join(root, 't14'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('{"answer": 42}')])
@@ -417,7 +417,7 @@ describe('native subagent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('two schema failures emit schema_validation_failed; herdr: prefix yields unsupported_runtime', { timeout: 60_000 }, async () => {
+  it('two schema failures emit schema_validation_failed; herdr: prefix yields unsupported_runtime', async () => {
     const kernel = await openRuntime(join(root, 't15'))
     try {
       kernel.__faux.setResponses([
@@ -447,7 +447,7 @@ describe('native subagent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('resume reuses original child convId; worktree request fails explicitly when workflow plugin is disabled', { timeout: 60_000 }, async () => {
+  it('resume reuses original child convId; worktree request fails explicitly when workflow plugin is disabled', async () => {
     const kernel = await openRuntime(join(root, 't16'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('first run result'), fauxAssistantMessage('resume result')])
@@ -477,7 +477,7 @@ describe('native subagent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('spawnAgent title boundary validation rejects non-strings and control characters before creating child conversations', { timeout: 60_000 }, async () => {
+  it('spawnAgent title boundary validation rejects non-strings and control characters before creating child conversations', async () => {
     const kernel = await openRuntime(join(root, 'spawn-title-validation'))
     try {
       const convCountBefore = kernel.conversations.listConversations().length
@@ -539,7 +539,7 @@ describe('native subagent', { timeout: 60_000 }, () => {
     }
   })
 
-  it('spawnAgent normalizes title on fresh creation (trim, redact secrets, cap 120 chars, fallback on blank) and preserves title on resume', { timeout: 60_000 }, async () => {
+  it('spawnAgent normalizes title on fresh creation (trim, redact secrets, cap 120 chars, fallback on blank) and preserves title on resume', async () => {
     const kernel = await openRuntime(join(root, 'spawn-title-normalize'))
     try {
       // Register global redaction tokens.

@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol'
 import { ensureHappyDom } from './helpers/dom-harness.js'
 
@@ -39,7 +39,7 @@ const slotContribution = (pluginId: string, id: string, target: string, extra: R
 // 纯函数
 // ---------------------------------------------------------------------------
 
-test('isValidSlotTarget：恰一个 / 且两段标识符合法', { timeout: 60_000 }, () => {
+test('isValidSlotTarget：恰一个 / 且两段标识符合法', () => {
   assert.equal(isValidSlotTarget('builtin:herdr/overview-header'), true)
   assert.equal(isValidSlotTarget('a/b/c'), false, '两个 / 非法')
   assert.equal(isValidSlotTarget('/b'), false)
@@ -49,7 +49,7 @@ test('isValidSlotTarget：恰一个 / 且两段标识符合法', { timeout: 60_0
   assert.equal(isValidSlotTarget(''), false)
 })
 
-test('collectSlotItems：target 全等 + scope 过滤 + priority 降序 order 升序稳定', { timeout: 60_000 }, () => {
+test('collectSlotItems：target 全等 + scope 过滤 + priority 降序 order 升序稳定', () => {
   const items = [
     { pluginId: 'p1', spec: { id: 'a', target: 'owner/zone', client: { module: 'a.tsx', export: 'A' } } },               // priority 0, order 100
     { pluginId: 'p2', spec: { id: 'b', target: 'owner/zone', client: { module: 'b.tsx', export: 'B' }, priority: 10 } }, // 高优先
@@ -90,7 +90,7 @@ function renderToString(host: HTMLElement, element: React.ReactElement): Root {
   return root!
 }
 
-test('PluginSlot：短名拼全限定、贡献项渲染、子项 ctx.pluginId 是贡献者', { timeout: 60_000 }, () => {
+test('PluginSlot：短名拼全限定、贡献项渲染、子项 ctx.pluginId 是贡献者', () => {
   // 贡献者插件 p2 提供一个 client 组件读取 usePluginContext 暴露 pluginId
   const contribModule = {
     ZoneBadge: (props: Record<string, unknown>) => {
@@ -113,7 +113,7 @@ test('PluginSlot：短名拼全限定、贡献项渲染、子项 ctx.pluginId �
   act(() => { root.unmount() })
 })
 
-test('PluginSlot：single 取首项、无命中回退 fallback', { timeout: 60_000 }, () => {
+test('PluginSlot：single 取首项、无命中回退 fallback', () => {
   seedPluginClientModule('p1', 'a.tsx', { ItemA: () => e('div', null, 'A') })
   seedPluginClientModule('p2', 'b.tsx', { ItemB: () => e('div', null, 'B') })
   const store = slotContributionUi([
@@ -140,7 +140,7 @@ test('PluginSlot：single 取首项、无命中回退 fallback', { timeout: 60_0
   act(() => { root2.unmount() })
 })
 
-test('PluginSlot：环检测显式告警且不死循环', { timeout: 60_000 }, () => {
+test('PluginSlot：环检测显式告警且不死循环', () => {
   // 构造 owner 的插件组件渲染 <PluginSlot name="loop">，p2 的贡献项再渲染
   // 指向 owner/loop 的 <PluginSlot name="loop">（同名自嵌套等价环）。
   // 用 client 组件自嵌套最简模型：贡献项组件渲染 PluginSlot 同名插槽。
@@ -167,7 +167,7 @@ test('PluginSlot：环检测显式告警且不死循环', { timeout: 60_000 }, (
   act(() => { root.unmount() })
 })
 
-test('matchesUiScope：按模型供应商、profileId 与 tags 组合过滤（原 ui-scope.test.ts 合并）', { timeout: 60_000 }, () => {
+test('matchesUiScope：按模型供应商、profileId 与 tags 组合过滤（原 ui-scope.test.ts 合并）', () => {
   const scopeConversation: ConversationSummary = {
     id: 1, title: 'Scope fixture', profileId: 'assistant', tags: ['work'],
     cwd: '/tmp', model: 'example/group/nested-model', thinkingLevel: '', status: 'idle',
@@ -184,7 +184,7 @@ test('matchesUiScope：按模型供应商、profileId 与 tags 组合过滤（�
   assert.equal(matchesUiScope(undefined, undefined), true)
 })
 
-test('PluginSlot：DOM 锚点、无 className 零布局盒、inline 与错误隔离降级语义', { timeout: 60_000 }, () => {
+test('PluginSlot：DOM 锚点、无 className 零布局盒、inline 与错误隔离降级语义', () => {
   seedPluginClientModule('p-ok', 'ok.tsx', { OkItem: () => e('span', { 'data-ok': '1' }, 'ok-item') })
   seedPluginClientModule('p-boom', 'boom.tsx', {
     BoomItem: () => {
@@ -250,7 +250,7 @@ test('PluginSlot：DOM 锚点、无 className 零布局盒、inline 与错误隔
   }
 })
 
-test('createPluginClientHostPort：slots.collectItems 在 conversations 缺席时回退 conversationDetails 解析 scope', { timeout: 60_000 }, () => {
+test('createPluginClientHostPort：slots.collectItems 在 conversations 缺席时回退 conversationDetails 解析 scope', () => {
   const conv: ConversationSummary = {
     id: 77,
     title: 'Detail-only conv',
@@ -286,7 +286,7 @@ test('createPluginClientHostPort：slots.collectItems 在 conversations 缺席�
   assert.equal(port.slots.collectItems('owner/detail-scope', 999).length, 0)
 })
 
-test('createPluginClientHostPort：slots.collectItems 在无 conversationId 时基于 standby scopeTarget 评估 scope', { timeout: 60_000 }, () => {
+test('createPluginClientHostPort：slots.collectItems 在无 conversationId 时基于 standby scopeTarget 评估 scope', () => {
   const store = makeTestStore({
     uiContributions: [
       slotContribution('p1', 'by-profile', 'builtin:composer/toolbar', {

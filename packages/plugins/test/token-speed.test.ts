@@ -11,7 +11,7 @@
  *    （节流、尾帧补写、阶段变化立即写、失败尝试即时清零、终态结算）、上下文失效 marker
  *    清空、会话删除清理、停用/重启用与配置热更新。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -129,7 +129,7 @@ function respEnd(
 // 1. 纯算法层
 // ---------------------------------------------------------------------------
 
-test('SlidingWindow：spread 事件按实际跨度；最小跨度 100ms 防单点尖峰', { timeout: 60_000 }, () => {
+test('SlidingWindow：spread 事件按实际跨度；最小跨度 100ms 防单点尖峰', () => {
   const win = new SlidingWindow(WINDOW, MIN_SPAN)
   for (let i = 0; i < 5; i += 1) win.record(i * 100, 100, 1)
   assert.ok(Math.abs(win.getTps(500) - 1000) < 1e-6)
@@ -140,7 +140,7 @@ test('SlidingWindow：spread 事件按实际跨度；最小跨度 100ms 防单�
   assert.equal(win.getTps(2000), 0)
 })
 
-test('SlidingWindow：burst/stall 与静默锚点——同段向前延伸跨度；跨段绝不延伸', { timeout: 60_000 }, () => {
+test('SlidingWindow：burst/stall 与静默锚点——同段向前延伸跨度；跨段绝不延伸', () => {
   const win = new SlidingWindow(WINDOW, MIN_SPAN)
   win.record(0, 20, 1)
   win.record(4_000, 500, 1)
@@ -158,7 +158,7 @@ test('SlidingWindow：burst/stall 与静默锚点——同段向前延伸跨度�
   assert.ok(Math.abs(cross.getTps(4_000) - 5000) < 1e-6, '跨段冲刷只用最小跨度，不把间隙拉进分母')
 })
 
-test('SlidingWindow：压缩不改变结果；reset 清空', { timeout: 60_000 }, () => {
+test('SlidingWindow：压缩不改变结果；reset 清空', () => {
   const win = new SlidingWindow(WINDOW, MIN_SPAN)
   for (let i = 0; i < 6000; i += 1) win.record(i, 1, 1)
   assert.ok(win.getTps(6000) > 0)
@@ -166,7 +166,7 @@ test('SlidingWindow：压缩不改变结果；reset 清空', { timeout: 60_000 }
   assert.equal(win.getTps(6000), 0)
 })
 
-test('estimateTokensOf：CJK 感知估算（CJK 0.7 tok/char，ASCII 0.25 tok/char）', { timeout: 60_000 }, () => {
+test('estimateTokensOf：CJK 感知估算（CJK 0.7 tok/char，ASCII 0.25 tok/char）', () => {
   assert.equal(estimateTokensOf(0), 0)
   assert.equal(estimateTokensOf(1, 0), 1)
   assert.equal(estimateTokensOf(400, 0), 100)
@@ -175,7 +175,7 @@ test('estimateTokensOf：CJK 感知估算（CJK 0.7 tok/char，ASCII 0.25 tok/ch
   assert.equal(estimateTokensOf(20, 10), Math.ceil(10 * 0.7 + 10 * 0.25), '混合中英文按各自权重累加向上取整')
 })
 
-test('状态机：非思考短回复（60ms 解码）依然精确统计实时与终态 TPS 及精确 TTFT', { timeout: 60_000 }, () => {
+test('状态机：非思考短回复（60ms 解码）依然精确统计实时与终态 TPS 及精确 TTFT', () => {
   const tracker = trackerOf()
   tracker.observeStream(reqStart(1, 1000))
   tracker.observeStream(blkStart(1, 1180, 'text'))
@@ -201,7 +201,7 @@ test('状态机：非思考短回复（60ms 解码）依然精确统计实时与
   assert.ok(Math.abs(settled.tps! - (18 / 60) * 1000) < 1e-6, '60ms 真实净解码跨度 18/0.06 = 300 tok/s')
 })
 
-test('状态机：非思考短工具调用（toolCall 原始 delta 流）实时计量并在工具执行期暂停计时', { timeout: 60_000 }, () => {
+test('状态机：非思考短工具调用（toolCall 原始 delta 流）实时计量并在工具执行期暂停计时', () => {
   const tracker = trackerOf()
   tracker.observeStream(reqStart(1, 0))
   tracker.observeStream(blkStart(1, 100, 'toolCall', { chars: 4 }))
@@ -236,7 +236,7 @@ test('状态机：非思考短工具调用（toolCall 原始 delta 流）实时�
   assert.ok(Math.abs(settled.tps! - (124 / 280) * 1000) < 1e-6)
 })
 
-test('状态机：静默/加密思考模式（thinking_start -> 5s -> thinking_end 无 delta）正确计入解码耗时', { timeout: 60_000 }, () => {
+test('状态机：静默/加密思考模式（thinking_start -> 5s -> thinking_end 无 delta）正确计入解码耗时', () => {
   const tracker = trackerOf()
   tracker.observeStream(reqStart(1, 0))
   tracker.observeStream(blkStart(1, 100, 'thinking'))
@@ -257,7 +257,7 @@ test('状态机：静默/加密思考模式（thinking_start -> 5s -> thinking_e
   assert.ok(Math.abs(settled.tps! - (270 / 5_200) * 1000) < 1e-6)
 })
 
-test('状态机：provider usage 优先且不因 stagnant/faux 前置 usage 双倍计数', { timeout: 60_000 }, () => {
+test('状态机：provider usage 优先且不因 stagnant/faux 前置 usage 双倍计数', () => {
   // 1) faux 式前置 usageOutput：start 报 120，后续 delta 仍保持 120，流式总量保持 120 不膨胀为 240
   const fauxTracker = trackerOf()
   fauxTracker.observeStream(reqStart(1, 0))
@@ -283,7 +283,7 @@ test('状态机：provider usage 优先且不因 stagnant/faux 前置 usage 双�
   assert.equal(settled.source, 'provider')
 })
 
-test('状态机：中途接入（无 request_start）省略 TTFT，整条 usage 对账不进终态速率', { timeout: 60_000 }, () => {
+test('状态机：中途接入（无 request_start）省略 TTFT，整条 usage 对账不进终态速率', () => {
   const tracker = trackerOf()
   tracker.observeStream(chunk(7, 100, 'text', 40, { usageOutput: 5_000 }))
   let live = tracker.liveStatus(100)!
@@ -300,7 +300,7 @@ test('状态机：中途接入（无 request_start）省略 TTFT，整条 usage 
   assert.equal(settled.tps, undefined, 'suffix 时长 × 整条 usage 不可配对，不伪造终态速率')
 })
 
-test('状态机：整包单块响应（decodeSpan < 20ms）混合流式与端到端诚实兜底 + 1-token 守卫', { timeout: 60_000 }, () => {
+test('状态机：整包单块响应（decodeSpan < 20ms）混合流式与端到端诚实兜底 + 1-token 守卫', () => {
   // 1) 全回合均为整包单块（>= 2 tok, reqMs >= 100ms）-> basis: 'end_to_end'
   const buffered = trackerOf()
   buffered.observeStream(reqStart(1, 0))
@@ -347,7 +347,7 @@ test('状态机：整包单块响应（decodeSpan < 20ms）混合流式与端到
   assert.equal(singleTok.settle(200), undefined)
 })
 
-test('展示模型：实时/工具暂停/终态/整包口径区分；无可靠速率返回 null；中英双语切换', { timeout: 60_000 }, () => {
+test('展示模型：实时/工具暂停/终态/整包口径区分；无可靠速率返回 null；中英双语切换', () => {
   const base = { outputTokens: 500, decodeMs: 4_000, source: 'mixed', windowMs: 1000 }
   assert.equal(tokenSpeedLabelOf({ ...base, phase: 'tools' }), null)
   assert.equal(tokenSpeedLabelOf({ ...base, phase: 'decoding', tps: 0 }), null)
@@ -379,7 +379,7 @@ test('展示模型：实时/工具暂停/终态/整包口径区分；无可靠�
   assert.match(liveZh.title, /实时解码 52 tok\/s（1\.0s 滑动窗口速率，口径 供应商 usage；不含首字延迟与工具执行；已生成 500 tok \/ 解码 4\.0s）$/)
 })
 
-test('事件守卫：asConversationStreamEvent 校验全部变体并拒绝非法载荷', { timeout: 60_000 }, () => {
+test('事件守卫：asConversationStreamEvent 校验全部变体并拒绝非法载荷', () => {
   assert.equal(asConversationStreamEvent(null), undefined)
   assert.equal(asConversationStreamEvent({ type: 'conversation.live' }), undefined)
   assert.equal(asConversationStreamEvent({ type: 'conversation.stream', kind: 'request_start', conversationId: 0, taskId: 1, attempt: 1, at: 1 }), undefined)
@@ -567,7 +567,7 @@ async function openPlugin(options?: { now?: () => number }): Promise<Harness> {
   }
 }
 
-test('插件装配：原始流事件驱动 sessionDoc（首测立即写 + 节流 + 阶段变化立即写 + 失败尝试即时清零）', { timeout: 60_000 }, async () => {
+test('插件装配：原始流事件驱动 sessionDoc（首测立即写 + 节流 + 阶段变化立即写 + 失败尝试即时清零）', async () => {
   const { backend, docOf, writesOf, close } = await openPlugin()
   try {
     const cid = 1
@@ -607,7 +607,7 @@ test('插件装配：原始流事件驱动 sessionDoc（首测立即写 + 节流
   }
 })
 
-test('插件装配：节流尾帧延迟补写；reset/turn_settled 取消待写定时器不回写幽灵文档', { timeout: 60_000 }, async () => {
+test('插件装配：节流尾帧延迟补写；reset/turn_settled 取消待写定时器不回写幽灵文档', async () => {
   let fakeClock = 100
   const { backend, host, docOf, writesOf, close } = await openPlugin({ now: () => fakeClock })
   try {
@@ -651,7 +651,7 @@ test('插件装配：节流尾帧延迟补写；reset/turn_settled 取消待写�
   }
 })
 
-test('插件装配：终态对账——response_end usage 到达 + turn_settled 结算写 settled', { timeout: 60_000 }, async () => {
+test('插件装配：终态对账——response_end usage 到达 + turn_settled 结算写 settled', async () => {
   const { backend, host, docOf, close } = await openPlugin()
   try {
     const cid = 2
@@ -692,7 +692,7 @@ test('插件装配：终态对账——response_end usage 到达 + turn_settled 
   }
 })
 
-test('插件装配：会话删除与停用彻底清理；上下文失效 marker 清空', { timeout: 60_000 }, async () => {
+test('插件装配：会话删除与停用彻底清理；上下文失效 marker 清空', async () => {
   const { host, backend, docOf, writesOf, sessionDocs, close } = await openPlugin()
   try {
     const cid = 3
@@ -750,14 +750,14 @@ test('插件装配：会话删除与停用彻底清理；上下文失效 marker 
   }
 })
 
-test('文档写入节流常量与窗口配置存在性', { timeout: 60_000 }, () => {
+test('文档写入节流常量与窗口配置存在性', () => {
   assert.equal(DOC_WRITE_INTERVAL_MS, 120)
   const definition: PluginDefinition = createTokenSpeedPlugin()
   assert.equal(definition.id, TOKEN_SPEED_PLUGIN_ID)
   assert.equal(typeof definition.clientRoot, 'string')
 })
 
-test('配置热更新：修改 slidingWindowMs 经 plugin.changed 即时热生效并覆盖节流待写帧，扩大窗口回溯已保留样本', { timeout: 60_000 }, async () => {
+test('配置热更新：修改 slidingWindowMs 经 plugin.changed 即时热生效并覆盖节流待写帧，扩大窗口回溯已保留样本', async () => {
   const sw = new SlidingWindow(1000, MIN_SPAN)
   sw.record(100, 100, 1)
   sw.record(600, 100, 1)

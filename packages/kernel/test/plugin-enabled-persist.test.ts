@@ -13,7 +13,7 @@
  *
  * runner: tsx --test; explicit timeout: 60_000 per test to guard against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach } from 'vitest';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -161,17 +161,17 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-toggle-test-');
   docs = new MemoryDocStore();
   events = [];
-}, { timeout: 60_000 });
+});
 
 afterEach(async () => {
   await cleanupDir(dataDir);
-}, { timeout: 60_000 });
+});
 
 // ---------------------------------------------------------------------------
 // Default-disabled registration: no external connection, no UI, schema kept, ctx expires immediately
 // ---------------------------------------------------------------------------
 
-test('enabled:false registration runs declarations for schema without starting services, exposing UI, or keeping old ctx', { timeout: 60_000 }, async () => {
+test('enabled:false registration runs declarations for schema without starting services, exposing UI, or keeping old ctx', async () => {
   const store = new MemoryToggleStore();
   const host = makeHost(store);
   const started: string[] = [];
@@ -234,7 +234,7 @@ test('enabled:false registration runs declarations for schema without starting s
   );
 });
 
-test('disabled registration emits plugin.changed with enabled:false and ui:[]', { timeout: 60_000 }, async () => {
+test('disabled registration emits plugin.changed with enabled:false and ui:[]', async () => {
   const host = makeHost(new MemoryToggleStore());
   const rec = recorder;
   await host.register(servicePlugin('builtin:herdr'), { enabled: false });
@@ -249,7 +249,7 @@ test('disabled registration emits plugin.changed with enabled:false and ui:[]', 
 // Configure before enabling (configSchema preserved across disable)
 // ---------------------------------------------------------------------------
 
-test('setConfig while disabled then enable: config takes effect, definePlugin reads it, and service starts', { timeout: 60_000 }, async () => {
+test('setConfig while disabled then enable: config takes effect, definePlugin reads it, and service starts', async () => {
   const store = new MemoryToggleStore();
   const host = makeHost(store);
   const started: string[] = [];
@@ -294,7 +294,7 @@ test('setConfig while disabled then enable: config takes effect, definePlugin re
   assert.equal(store.enabled.get('builtin:herdr'), false);
 });
 
-test('disable clears active capabilities while retaining configSchema consistently with disabled registration', { timeout: 60_000 }, async () => {
+test('disable clears active capabilities while retaining configSchema consistently with disabled registration', async () => {
   const host = makeHost(new MemoryToggleStore());
   await host.register(servicePlugin('builtin:herdr'));
   assert.equal(host.listUi().length, 1);
@@ -310,7 +310,7 @@ test('disable clears active capabilities while retaining configSchema consistent
 // Toggle state survives across restarts (in-memory store mock + real file store)
 // ---------------------------------------------------------------------------
 
-test('toggle state persists across restarts (in-memory store): enabled overrides disabled default; disabled overrides enabled default', { timeout: 60_000 }, async () => {
+test('toggle state persists across restarts (in-memory store): enabled overrides disabled default; disabled overrides enabled default', async () => {
   const store = new MemoryToggleStore();
   const h1 = makeHost(store);
   await h1.register(servicePlugin('builtin:herdr'), { enabled: false });
@@ -338,7 +338,7 @@ test('toggle state persists across restarts (in-memory store): enabled overrides
   assert.deepEqual(started3, [], 'service must never start on restart when persisted false');
 });
 
-test('unpersisted plugins do not write defaults on register; in-memory host behavior unchanged', { timeout: 60_000 }, async () => {
+test('unpersisted plugins do not write defaults on register; in-memory host behavior unchanged', async () => {
   const store = new MemoryToggleStore();
   const host = makeHost(store);
   await host.register(servicePlugin('p:fresh'));
@@ -353,7 +353,7 @@ test('unpersisted plugins do not write defaults on register; in-memory host beha
   assert.equal(bare.list().find((p) => p.id === 'p:bare')!.enabled, false);
 });
 
-test('HelmxPluginConfigStore: pluginEnabled persists to config.json independently of plugins config/credentials across restarts', { timeout: 60_000 }, async () => {
+test('HelmxPluginConfigStore: pluginEnabled persists to config.json independently of plugins config/credentials across restarts', async () => {
   const credentialsDir = join(dataDir, 'cred');
   mkdirSync(credentialsDir, { recursive: true });
   const config = new JsonConfigFile(join(dataDir, 'config.json'));
@@ -381,7 +381,7 @@ test('HelmxPluginConfigStore: pluginEnabled persists to config.json independentl
   assert.equal(store2.get('builtin:herdr')['endpoint'], 'unix:///x');
 });
 
-test('HelmxPluginConfigStore load: invalid structure or non-boolean pluginEnabled fails explicitly with config_corrupt', { timeout: 60_000 }, async () => {
+test('HelmxPluginConfigStore load: invalid structure or non-boolean pluginEnabled fails explicitly with config_corrupt', async () => {
   const credentialsDir = join(dataDir, 'cred');
   mkdirSync(credentialsDir, { recursive: true });
   const write = (content: unknown) =>
@@ -400,7 +400,7 @@ test('HelmxPluginConfigStore load: invalid structure or non-boolean pluginEnable
   );
 });
 
-test('HelmxPluginConfigStore setEnabled: non-boolean argument fails 400 validation_error without disk write', { timeout: 60_000 }, async () => {
+test('HelmxPluginConfigStore setEnabled: non-boolean argument fails 400 validation_error without disk write', async () => {
   const credentialsDir = join(dataDir, 'cred');
   mkdirSync(credentialsDir, { recursive: true });
   const store = new HelmxPluginConfigStore({ config: new JsonConfigFile(join(dataDir, 'config.json')), secrets: new CredentialService(credentialsDir) });
@@ -412,7 +412,7 @@ test('HelmxPluginConfigStore setEnabled: non-boolean argument fails 400 validati
   assert.equal(existsSync(join(dataDir, 'config.json')), false);
 });
 
-test('HelmxPluginConfigStore set: a failing secret step never leaves the mirror behind what already reached disk', { timeout: 60_000 }, async () => {
+test('HelmxPluginConfigStore set: a failing secret step never leaves the mirror behind what already reached disk', async () => {
   const credentialsDir = join(dataDir, 'cred');
   mkdirSync(credentialsDir, { recursive: true });
   const credentials = new CredentialService(credentialsDir);
@@ -458,7 +458,7 @@ test('HelmxPluginConfigStore set: a failing secret step never leaves the mirror 
 // Dual failure diagnostics: stop failure / persistence failure
 // ---------------------------------------------------------------------------
 
-test('disable persistence failure: plugin is still deactivated, emits plugin.changed(enabled:false, ui:[]), and throws JSON-safe error', { timeout: 60_000 }, async () => {
+test('disable persistence failure: plugin is still deactivated, emits plugin.changed(enabled:false, ui:[]), and throws JSON-safe error', async () => {
   const store = new MemoryToggleStore();
   store.failSetEnabled = new Error('read-only disk');
   const host = makeHost(store);
@@ -481,7 +481,7 @@ test('disable persistence failure: plugin is still deactivated, emits plugin.cha
   assert.deepEqual(changed.at(-1)!.ui, []);
 });
 
-test('disable dual failure (stop + persist): stop error is primary and persistError is aggregated in details', { timeout: 60_000 }, async () => {
+test('disable dual failure (stop + persist): stop error is primary and persistError is aggregated in details', async () => {
   const store = new MemoryToggleStore();
   store.failSetEnabled = new Error('disk full');
   const host = makeHost(store);
@@ -511,7 +511,7 @@ test('disable dual failure (stop + persist): stop error is primary and persistEr
   assert.equal(pluginChangedPayloads(rec).length, before + 1);
 });
 
-test('enable persistence failure: rolls back to disabled, records enable error via failed plugin.changed frame, and recovers cleanly on retry', { timeout: 60_000 }, async () => {
+test('enable persistence failure: rolls back to disabled, records enable error via failed plugin.changed frame, and recovers cleanly on retry', async () => {
   const store = new MemoryToggleStore();
   const host = makeHost(store);
   await host.register(servicePlugin('builtin:herdr'), { enabled: false });
@@ -550,7 +550,7 @@ test('enable persistence failure: rolls back to disabled, records enable error v
 // Service liveTasks keep-alive gate
 // ---------------------------------------------------------------------------
 
-test('liveTasks keep-alive gate blocks disable/unregister even without tracker tasks and allows disable once drained', { timeout: 60_000 }, async () => {
+test('liveTasks keep-alive gate blocks disable/unregister even without tracker tasks and allows disable once drained', async () => {
   const store = new MemoryToggleStore();
   const host = makeHost(store);
   const panes = new Set<string>();
@@ -575,7 +575,7 @@ test('liveTasks keep-alive gate blocks disable/unregister even without tracker t
   assert.equal(store.enabled.get('builtin:herdr'), false);
 });
 
-test('liveTasks exception or invalid output fails explicitly with plugin_live_tasks_check_failed rather than passing empty', { timeout: 60_000 }, async () => {
+test('liveTasks exception or invalid output fails explicitly with plugin_live_tasks_check_failed rather than passing empty', async () => {
   const host = makeHost();
   await host.register(
     servicePlugin('builtin:herdr', {
@@ -601,7 +601,7 @@ test('liveTasks exception or invalid output fails explicitly with plugin_live_ta
   await assertRejectsCode(() => host2.disable('builtin:herdr'), 'plugin_live_tasks_check_failed');
 });
 
-test('liveTasks registration validation rejects non-function with invalid_service_spec; unstarted services skip check', { timeout: 60_000 }, async () => {
+test('liveTasks registration validation rejects non-function with invalid_service_spec; unstarted services skip check', async () => {
   const host = makeHost();
   await assert.rejects(
     host.register({
@@ -632,7 +632,7 @@ test('liveTasks registration validation rejects non-function with invalid_servic
 // Epoch / old ctx expiration (disabled registration and enable rebuild new cycle)
 // ---------------------------------------------------------------------------
 
-test('disabled registration and re-enable each retire old ctx and rebuild a new epoch cycle', { timeout: 60_000 }, async () => {
+test('disabled registration and re-enable each retire old ctx and rebuild a new epoch cycle', async () => {
   const host = makeHost(new MemoryToggleStore());
   let stolen: Parameters<NonNullable<PluginDefinition['definePlugin']>>[0] | undefined;
   await host.register(
@@ -659,7 +659,7 @@ test('disabled registration and re-enable each retire old ctx and rebuild a new 
   );
 });
 
-test('register rolls back cleanly regardless of options.enabled when definePlugin throws', { timeout: 60_000 }, async () => {
+test('register rolls back cleanly regardless of options.enabled when definePlugin throws', async () => {
   const host = makeHost(new MemoryToggleStore());
   const bad: PluginDefinition = {
     id: 'p:boom',

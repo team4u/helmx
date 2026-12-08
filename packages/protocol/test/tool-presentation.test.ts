@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   ARTIFACT_READ_META_SCHEMA,
   ARTIFACT_REGISTER_META_SCHEMA,
@@ -52,7 +52,7 @@ function validate(value: unknown): void {
   assert.equal(validateEditToolResult(value).ok, true)
 }
 
-test('edit presentation contract accepts real line numbers, truncated diffs and no-op results', { timeout: 60_000 }, () => {
+test('edit presentation contract accepts real line numbers, truncated diffs and no-op results', () => {
   validate(result())
   validate({ ...result(), artifactId: 'art-edit-1' })
   const truncated = result()
@@ -66,7 +66,7 @@ test('edit presentation contract accepts real line numbers, truncated diffs and 
   validate(unchanged)
 })
 
-test('edit presentation boundary rejects missing fields, wrong row shapes and unrepresentable line numbers', { timeout: 60_000 }, () => {
+test('edit presentation boundary rejects missing fields, wrong row shapes and unrepresentable line numbers', () => {
   const invalid: unknown[] = [
     { path: '/workspace/example.ts', nodeId: 'local', replaced: true },
     { ...result(), replaced: false },
@@ -90,7 +90,7 @@ test('edit presentation boundary rejects missing fields, wrong row shapes and un
   }
 })
 
-test('edit presentation boundary rejects excess rows and over-long row text', { timeout: 60_000 }, () => {
+test('edit presentation boundary rejects excess rows and over-long row text', () => {
   const row = { kind: 'add', newLine: 1, text: 'line' }
   const tooManyRows = { ...result(), diff: { ...result().diff, rows: Array.from({ length: TOOL_DIFF_MAX_ROWS + 1 }, () => row) } }
   const tooLongRow = { ...result(), diff: { ...result().diff, rows: [{ ...row, text: 'x'.repeat(TOOL_DIFF_MAX_ROW_CHARS + 1) }] } }
@@ -103,7 +103,7 @@ test('edit presentation boundary rejects excess rows and over-long row text', { 
   }
 })
 
-test('schema validator rejects $async and malformed JSON Schema declarations with invalid_plugin_schema', { timeout: 60_000 }, () => {
+test('schema validator rejects $async and malformed JSON Schema declarations with invalid_plugin_schema', () => {
   assertSchemaCompilable(EDIT_TOOL_RESULT_SCHEMA)
   const badSchemas: unknown[] = [
     null,
@@ -129,7 +129,7 @@ test('schema validator rejects $async and malformed JSON Schema declarations wit
   }
 })
 
-test('assertBoundedPresentationMeta: enforces 64 KiB UTF-8 byte cap, depth 12, and 2000 nodes without truncation', { timeout: 60_000 }, () => {
+test('assertBoundedPresentationMeta: enforces 64 KiB UTF-8 byte cap, depth 12, and 2000 nodes without truncation', () => {
   assert.equal(TOOL_PRESENTATION_META_MAX_BYTES, 65_536)
   assert.equal(TOOL_PRESENTATION_META_MAX_DEPTH, 12)
   assert.equal(TOOL_PRESENTATION_META_MAX_NODES, 2_000)
@@ -193,7 +193,7 @@ test('assertBoundedPresentationMeta: enforces 64 KiB UTF-8 byte cap, depth 12, a
   assert.deepEqual(assertBoundedPresentationMeta(nullProto), { ok: true })
 })
 
-test('assertBoundedPresentationMeta: rejects non-plain objects, prototype keys, cycles, non-finite/undefined/sparse values, and supports redact + schema', { timeout: 60_000 }, () => {
+test('assertBoundedPresentationMeta: rejects non-plain objects, prototype keys, cycles, non-finite/undefined/sparse values, and supports redact + schema', () => {
   class Box {
     value = 1
   }
@@ -297,7 +297,7 @@ test('assertBoundedPresentationMeta: rejects non-plain objects, prototype keys, 
   )
 })
 
-test('assertBoundedPresentationMeta: inspects Reflect.ownKeys and rejects symbol keys, non-enumerable properties, and array extra fields without silent dropping', { timeout: 60_000 }, () => {
+test('assertBoundedPresentationMeta: inspects Reflect.ownKeys and rejects symbol keys, non-enumerable properties, and array extra fields without silent dropping', () => {
   const redact = (t: string) => t.replaceAll('SECRET', '[REDACTED]')
 
   // 1. Symbol own keys on objects (enumerable, non-enumerable, well-known, nested, null-prototype).
@@ -516,7 +516,7 @@ test('assertBoundedPresentationMeta: inspects Reflect.ownKeys and rejects symbol
   )
 })
 
-test('kernel builtin tool presentationMeta schemas compile and enforce strict shapes', { timeout: 60_000 }, () => {
+test('kernel builtin tool presentationMeta schemas compile and enforce strict shapes', () => {
   for (const schema of Object.values(KERNEL_TOOL_PRESENTATION_META_SCHEMAS)) {
     assertSchemaCompilable(schema)
   }
@@ -602,7 +602,7 @@ test('kernel builtin tool presentationMeta schemas compile and enforce strict sh
   )
 })
 
-test('KERNEL_TOOL_NAMES is the single source of truth for the 9 foundational kernel tools', { timeout: 60_000 }, () => {
+test('KERNEL_TOOL_NAMES is the single source of truth for the 9 foundational kernel tools', () => {
   const expected: readonly KernelToolName[] = [
     'bash',
     'read',
@@ -621,7 +621,7 @@ test('KERNEL_TOOL_NAMES is the single source of truth for the 9 foundational ker
   }
 })
 
-test('assertJsonSafe and REQUEST_SCHEMAS: shared strict JSON validation and compilable HTTP request schemas', { timeout: 60_000 }, () => {
+test('assertJsonSafe and REQUEST_SCHEMAS: shared strict JSON validation and compilable HTTP request schemas', () => {
   const redact = (text: string): string => text.replaceAll('SECRET', '[REDACTED]')
   const safe = assertJsonSafe(
     { token: 'SECRET', nested: [1, { SECRET_KEY: 'ok' }] },

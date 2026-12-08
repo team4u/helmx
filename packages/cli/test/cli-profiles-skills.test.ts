@@ -4,7 +4,7 @@
  * mutual exclusion and invalid list local validation, merge preserving node/cwd/runtime/tags,
  * --input full replacement vs merge, --json output, and --help text.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -28,7 +28,7 @@ const EXISTING_WORKER = {
   system: '# SYSTEM',
 }
 
-test('profiles create --skills: writes allowlist to body; [] disables all skills', { timeout: 60_000 }, async (t) => {
+test('profiles create --skills: writes allowlist to body; [] disables all skills', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -45,7 +45,7 @@ test('profiles create --skills: writes allowlist to body; [] disables all skills
   assert.deepEqual(hub.hits.at(-1)?.body, { id: 'minimal', skills: [] })
 })
 
-test('profiles update --skills: GET-merges and replaces only skills while keeping nodeId/cwd/runtime/tags', { timeout: 60_000 }, async (t) => {
+test('profiles update --skills: GET-merges and replaces only skills while keeping nodeId/cwd/runtime/tags', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub(
     {
@@ -73,7 +73,7 @@ test('profiles update --skills: GET-merges and replaces only skills while keepin
   assert.equal('system' in body, false)
 })
 
-test('profiles update --skills "[]": passes empty array through (disables all without dropping key)', { timeout: 60_000 }, async (t) => {
+test('profiles update --skills "[]": passes empty array through (disables all without dropping key)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub(
     {
@@ -91,7 +91,7 @@ test('profiles update --skills "[]": passes empty array through (disables all wi
   assert.equal((put.body as Record<string, unknown>).cwd, '/srv/work')
 })
 
-test('profiles update --all-skills: deletes merged skills key to restore all available skills', { timeout: 60_000 }, async (t) => {
+test('profiles update --all-skills: deletes merged skills key to restore all available skills', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub(
     {
@@ -111,7 +111,7 @@ test('profiles update --all-skills: deletes merged skills key to restore all ava
   assert.deepEqual(body.tags, ['ci'])
 })
 
-test('--skills and --all-skills mutual exclusion: create/update reject locally with conflicting_flags', { timeout: 60_000 }, async (t) => {
+test('--skills and --all-skills mutual exclusion: create/update reject locally with conflicting_flags', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -126,7 +126,7 @@ test('--skills and --all-skills mutual exclusion: create/update reject locally w
   assert.equal(parseCliError(update).code, 'conflicting_flags')
 })
 
-test('invalid --skills list rejected locally: non-string array / non-array JSON', { timeout: 60_000 }, async (t) => {
+test('invalid --skills list rejected locally: non-string array / non-array JSON', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -148,7 +148,7 @@ test('invalid --skills list rejected locally: non-string array / non-array JSON'
   assert.equal(parseCliError(update).code, 'invalid_flag_value')
 })
 
-test('--input preserves full-replacement semantics; semantic flags override matching fields when combined', { timeout: 60_000 }, async (t) => {
+test('--input preserves full-replacement semantics; semantic flags override matching fields when combined', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub({ 'PUT /api/profiles/solo': (body) => ({ body }) }, { autoRegisterCleanup: t })
 
@@ -189,7 +189,7 @@ test('--input preserves full-replacement semantics; semantic flags override matc
   assert.equal('skills' in (put3.body as Record<string, unknown>), false)
 })
 
-test('--help and --json output: help shows --skills/--all-skills, --json echoes Hub response', { timeout: 60_000 }, async (t) => {
+test('--help and --json output: help shows --skills/--all-skills, --json echoes Hub response', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-skills-')
   const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -211,7 +211,7 @@ test('--help and --json output: help shows --skills/--all-skills, --json echoes 
   assert.deepEqual(JSON.parse(r.out), { id: 'bot', skills: ['git-commit', 'herdr'] })
 })
 
-test('profiles --restrict-to-cwd: create writes the guardrail; update merges and preserves other bindings', { timeout: 60_000 }, async (t) => {
+test('profiles --restrict-to-cwd: create writes the guardrail; update merges and preserves other bindings', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-profiles-restrict-')
   const hub = await startMockHub(
     {

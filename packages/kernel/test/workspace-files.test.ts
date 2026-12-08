@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { createPlatform } from '@helmx/platform'
 import http from 'node:http'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
@@ -23,8 +23,8 @@ import { KernelRuntime, MAX_ARTIFACT_BYTES, detectWorkspaceFileMime } from '../s
 import { createHubHandler, type KernelHttpTarget } from '@helmx/hub-http'
 import { cleanupDir, makeFauxModels, makeTempDir, waitFor } from './helpers.js'
 
-describe('detectWorkspaceFileMime', { timeout: 60_000 }, () => {
-  it('classifies markdown, structured text, source/config extensions, and binary formats', { timeout: 60_000 }, () => {
+describe('detectWorkspaceFileMime', () => {
+  it('classifies markdown, structured text, source/config extensions, and binary formats', () => {
     for (const name of ['README.md', 'guide.markdown', 'page.mdx']) {
       assert.deepEqual(detectWorkspaceFileMime(name), { mimeType: 'text/markdown', isText: true }, name)
     }
@@ -81,7 +81,7 @@ describe('detectWorkspaceFileMime', { timeout: 60_000 }, () => {
     }
   })
 
-  it('sniffs unknown/extensionless files up to 8 KiB for UTF-8 validity and NUL absence', { timeout: 60_000 }, () => {
+  it('sniffs unknown/extensionless files up to 8 KiB for UTF-8 validity and NUL absence', () => {
     assert.deepEqual(detectWorkspaceFileMime('unknownfile'), {
       mimeType: 'application/octet-stream',
       isText: false,
@@ -127,7 +127,7 @@ describe('detectWorkspaceFileMime', { timeout: 60_000 }, () => {
   })
 })
 
-describe('workspace file reader & HTTP GET /api/conversations/:id/files/content', { timeout: 60_000 }, () => {
+describe('workspace file reader & HTTP GET /api/conversations/:id/files/content', () => {
   let root: string
   let dataDir: string
   let workspaceDir: string
@@ -139,7 +139,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
   let token: string
   let convId: number
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-ws-files-')
     dataDir = join(root, 'data')
     workspaceDir = join(root, 'workspace')
@@ -179,12 +179,12 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
 
     const conv = await kernel.conversations.createConversation({ title: 'ws-files', cwd: workspaceDir })
     convId = conv.id
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await kernel.close()
     await cleanupDir(root)
-  }, { timeout: 60_000 })
+  })
 
   async function requestFile(id: number, query: string): Promise<Response> {
     return handler(
@@ -194,7 +194,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     )
   }
 
-  it('reads local workspace files, subdirectories, safe .. traversal, and safe symlinks with expected headers', { timeout: 60_000 }, async () => {
+  it('reads local workspace files, subdirectories, safe .. traversal, and safe symlinks with expected headers', async () => {
     await writeFile(join(workspaceDir, 'readme.md'), '# Title\nHello 世界\n', 'utf8')
     await writeFile(join(workspaceDir, 'sub', 'nested', 'code.ts'), 'export const x = 1\n', 'utf8')
     await symlink(join(workspaceDir, 'sub', 'nested', 'code.ts'), join(workspaceDir, 'safe-link.ts'))
@@ -222,7 +222,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(await safeLinkRes.text(), 'export const x = 1\n')
   })
 
-  it('rejects escaping .. paths, absolute outside paths, and escaping symlinks with 403', { timeout: 60_000 }, async () => {
+  it('rejects escaping .. paths, absolute outside paths, and escaping symlinks with 403', async () => {
     const outsideSecret = join(outsideDir, 'secret.txt')
     await writeFile(outsideSecret, 'top-secret-outside', 'utf8')
     await symlink(outsideSecret, join(workspaceDir, 'escape-link.txt'))
@@ -243,7 +243,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     }
   })
 
-  it('validates query params, cwd root, directories, missing files, missing conversations, and >15 MiB files', { timeout: 60_000 }, async () => {
+  it('validates query params, cwd root, directories, missing files, missing conversations, and >15 MiB files', async () => {
     const noPath = await requestFile(convId, '')
     assert.equal(noPath.status, 400)
     assert.equal(((await noPath.json()) as { error: { code: string } }).error.code, 'validation_error')
@@ -283,7 +283,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(((await tooLarge.json()) as { error: { code: string } }).error.code, 'file_too_large')
   })
 
-  it('redacts SecretStash secrets from .env, .ts, and extensionless text files while preserving binary PNG bytes', { timeout: 60_000 }, async () => {
+  it('redacts SecretStash secrets from .env, .ts, and extensionless text files while preserving binary PNG bytes', async () => {
     const secretVal = 'sk-workspace-secret-token-xyz-987654'
     kernel.stash.addRedaction(secretVal)
     const placeholder = '[REDACTED]'
@@ -311,7 +311,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.deepEqual([...new Uint8Array(await pngRes.arrayBuffer())], [...pngBytes])
   })
 
-  it('sets inline disposition and sandbox CSP for inline HTML and SVG', { timeout: 60_000 }, async () => {
+  it('sets inline disposition and sandbox CSP for inline HTML and SVG', async () => {
     await writeFile(join(workspaceDir, 'page.html'), '<h1>Hello</h1><script>alert(1)</script>', 'utf8')
     await writeFile(join(workspaceDir, 'chart.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8')
 
@@ -334,7 +334,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(htmlAttach.headers.get('content-security-policy'), null)
   })
 
-  it('returns 501 not_implemented when conversations.readConversationFile is absent', { timeout: 60_000 }, async () => {
+  it('returns 501 not_implemented when conversations.readConversationFile is absent', async () => {
     const stubKernel = {
       dataDir,
       auth: kernel.auth,
@@ -386,7 +386,7 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'not_implemented')
   })
 
-  it('reads remote node workspace files over EnvFabric and rejects offline nodes with 409 node_offline', { timeout: 60_000 }, async () => {
+  it('reads remote node workspace files over EnvFabric and rejects offline nodes with 409 node_offline', async () => {
     const remoteWs = join(root, 'remote-ws')
     const remoteData = join(root, 'remote-node-data')
     const remoteOutside = join(root, 'remote-outside.txt')

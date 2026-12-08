@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { useTempDir } from '@helmx/test-kit/node';
 import { unpackPayloadTarball } from '@helmx/env-io/hub-payload';
 import {
@@ -52,7 +52,7 @@ function fileMember(name: string, content = 'x'): Buffer[] {
   return [ustarHeader(name, '0', { size: 512 }), body];
 }
 
-test('a well-formed package/ archive unpacks to the destination root with the prefix stripped', { timeout: 60_000 }, async (t) => {
+test('a well-formed package/ archive unpacks to the destination root with the prefix stripped', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-untar-');
   const payloadDir = path.join(root, 'payload');
   await writeFakePayload({ dir: payloadDir, pkgName: PKG, version: '1.0.0' });
@@ -67,7 +67,7 @@ test('a well-formed package/ archive unpacks to the destination root with the pr
   assert.equal(JSON.parse(readFileSync(path.join(dest, 'package.json'), 'utf8')).name, PKG);
 });
 
-test('unpack rejects links, escapes, foreign roots, and backslashes with explicit errors', { timeout: 60_000 }, async (t) => {
+test('unpack rejects links, escapes, foreign roots, and backslashes with explicit errors', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-untarevil-');
   const dest = path.join(root, 'dest');
   const write = async (name: string, members: Buffer[]): Promise<string> => {
@@ -125,7 +125,7 @@ test('unpack rejects links, escapes, foreign roots, and backslashes with explici
   }
 });
 
-test('unpack rejects empty archives, directory-only archives, and missing package.json', { timeout: 60_000 }, async (t) => {
+test('unpack rejects empty archives, directory-only archives, and missing package.json', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-untarempty-');
   const dest = path.join(root, 'dest');
   await fsp.mkdir(dest, { recursive: true });
@@ -145,7 +145,7 @@ test('unpack rejects empty archives, directory-only archives, and missing packag
   await assert.rejects(unpackPayloadTarball(noManifest, dest), /has no package\/package\.json member/);
 });
 
-test('unpack refuses corrupt archives instead of partial extraction', { timeout: 60_000 }, async (t) => {
+test('unpack refuses corrupt archives instead of partial extraction', async (t) => {
   const root = useTempDir(t, 'helmx-launcher-untarcorrupt-');
   const dest = path.join(root, 'dest');
   await fsp.mkdir(dest, { recursive: true });

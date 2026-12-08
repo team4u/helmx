@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { fileURLToPath } from 'node:url'
 import { registerPluginTsRoot } from '@helmx/env-io'
 import { scanExternalPlugins } from '@helmx/plugin-build'
@@ -120,7 +120,7 @@ let demoCounter = ''
 let cycleCounter = ''
 let cleanDirPath = ''
 
-before(async () => {
+beforeAll(async () => {
   sharedDataDir = await makeTempDir('helmx-ext-ts-')
   outsideDir = await makeTempDir('helmx-ext-ts-out-')
   const pluginsDir = join(sharedDataDir, 'installed-plugins')
@@ -242,18 +242,18 @@ export default {
   writeFileSync(join(pluginsDir, 'dotdot', 'index.ts'), "import { x } from '../../evil-dotdot.js'\nexport default { id: 'dotdot', tag: x, definePlugin() {} }\n")
 
   sharedApp = (await createHubTestApp({ dataDir: sharedDataDir, cwd: sharedDataDir })).app
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await sharedApp?.close().catch(() => {})
   const finalState = debugBackendTsLoaderState()
   assert.equal(finalState.activeRoots, 0, 'all PluginHost TS roots must be released after final app.close()')
   assert.equal(finalState.hooksInstalled, false, 'module hooks must deregister when activeRoots reaches 0')
   await cleanupDir(sharedDataDir)
   await cleanupDir(outsideDir)
-}, { timeout: 60_000 })
+})
 
-test('TS/TSX 外部插件全链路：依赖闭包、内置/npm 模块、@helmx 同构类、json、import.meta.url、别名/动静态同一性与无磁盘中间产物', { timeout: 60_000 }, async () => {
+test('TS/TSX 外部插件全链路：依赖闭包、内置/npm 模块、@helmx 同构类、json、import.meta.url、别名/动静态同一性与无磁盘中间产物', async () => {
   const plugins = sharedApp.kernel.plugins
   const summary = plugins.list().find((p) => p.id === 'ts-demo')!
   assert.equal(summary.enabled, false)
@@ -301,7 +301,7 @@ test('TS/TSX 外部插件全链路：依赖闭包、内置/npm 模块、@helmx �
   assert.deepEqual(added, [])
 })
 
-test('TS 语法错误定位与 4 类越界/逃逸契约：全部降级为 failed，外部 evil 源码零执行', { timeout: 60_000 }, () => {
+test('TS 语法错误定位与 4 类越界/逃逸契约：全部降级为 failed，外部 evil 源码零执行', () => {
   const byId = new Map(sharedApp.kernel.plugins.list().map((p) => [p.id, p]))
 
   const brokenTs = byId.get('broken-ts')!
@@ -334,7 +334,7 @@ test('TS 语法错误定位与 4 类越界/逃逸契约：全部降级为 failed
   assert.equal(globalFlag('__escDotdotSentinel'), undefined)
 })
 
-test('ID 冲突失败后释放 TS 根并支持改 ID 重载，以及 scanExternalPlugins 直调 TS 插件', { timeout: 60_000 }, async () => {
+test('ID 冲突失败后释放 TS 根并支持改 ID 重载，以及 scanExternalPlugins 直调 TS 插件', async () => {
   const pluginsDir = join(sharedDataDir, 'installed-plugins')
   const second = join(pluginsDir, 'second')
   mkdirSync(second, { recursive: true })
@@ -369,7 +369,7 @@ test('ID 冲突失败后释放 TS 根并支持改 ID 重载，以及 scanExterna
   assert.deepEqual(await sharedApp.kernel.plugins.invokeAction('second-fixed', 'ok', {}), { ok: true })
 })
 
-test('TS 根释放、引用计数与 fallback 映射（纯 node 子进程生产保真验证）', { timeout: 60_000 }, async (t) => {
+test('TS 根释放、引用计数与 fallback 映射（纯 node 子进程生产保真验证）', async (t) => {
   const dirPath = useTempDir(t, 'helmx-ext-rootrel-')
   const out = useTempDir(t, 'helmx-ext-rootout-')
   writeFileSync(join(dirPath, 'mapped.ts'), 'export const v = 42\n')
@@ -419,7 +419,7 @@ console.log('CHILD_OK');
   registerPluginTsRoot(refDir, { transform })()
 })
 
-test('PluginHost 绑定 TS 根生命周期：运行期动态 import 持续可用，重载回滚与 dispose 后引用计数归零并注销 hooks', { timeout: 60_000 }, async (t) => {
+test('PluginHost 绑定 TS 根生命周期：运行期动态 import 持续可用，重载回滚与 dispose 后引用计数归零并注销 hooks', async (t) => {
   const baselineRoots = debugBackendTsLoaderState().activeRoots
   assert.ok(baselineRoots > 0, 'sharedApp should hold active TS roots before opening isolated app')
 

@@ -3,7 +3,7 @@
  * provenance URLs, `/capture` args, Markdown builder, transcript preparation, strict model JSON parsing).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HelmxError, type ConversationEntry } from '@helmx/protocol'
 import {
   buildCapturedNoteMarkdown,
@@ -16,9 +16,7 @@ import {
 } from '../src/notes/capture.js'
 import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
-test('capture: parseSourceConversationUrl & formatSourceConversationUrl round-trip strictly', TIMEOUT, () => {
+test('capture: parseSourceConversationUrl & formatSourceConversationUrl round-trip strictly', () => {
   assert.equal(formatSourceConversationUrl(17), 'helmx://conversation/17')
   assert.equal(formatSourceConversationUrl(17, 42), 'helmx://conversation/17#entry-42')
 
@@ -48,7 +46,7 @@ test('capture: parseSourceConversationUrl & formatSourceConversationUrl round-tr
   assert.throws(() => formatSourceConversationUrl(1, -2), /positive safe integer/)
 })
 
-test('capture: parseCaptureArgs parses optional vault prefixes and hint text', TIMEOUT, () => {
+test('capture: parseCaptureArgs parses optional vault prefixes and hint text', () => {
   assert.deepEqual(parseCaptureArgs(undefined), {})
   assert.deepEqual(parseCaptureArgs('   '), {})
   assert.deepEqual(parseCaptureArgs('架构决策要点'), { hint: '架构决策要点' })
@@ -66,7 +64,7 @@ test('capture: parseCaptureArgs parses optional vault prefixes and hint text', T
   assert.throws(() => parseCaptureArgs('--vault ../escape 恶意'), /Invalid Vault ID/)
 })
 
-test('capture: buildCapturedNoteMarkdown strips AI fluff and round-trips cleanly with parseNoteMarkdown', TIMEOUT, () => {
+test('capture: buildCapturedNoteMarkdown strips AI fluff and round-trips cleanly with parseNoteMarkdown', () => {
   const md = buildCapturedNoteMarkdown({
     title: '微内核边界决策',
     conversationId: 88,
@@ -90,7 +88,7 @@ test('capture: buildCapturedNoteMarkdown strips AI fluff and round-trips cleanly
   })
 })
 
-test('capture: prepareConversationTranscriptForCapture slices post-reset, strips trailing /capture, preserves >20 turns including middle conclusions under budget, and parseCaptureModelOutput validates JSON', TIMEOUT, () => {
+test('capture: prepareConversationTranscriptForCapture slices post-reset, strips trailing /capture, preserves >20 turns including middle conclusions under budget, and parseCaptureModelOutput validates JSON', () => {
   const entries: ConversationEntry[] = [
     { id: '1', kind: 'helmx.input', data: { text: 'pre-reset ignored message', origin: 'human' } },
     { id: '2', kind: 'pi.reset' },

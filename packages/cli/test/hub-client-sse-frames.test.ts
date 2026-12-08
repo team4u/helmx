@@ -4,7 +4,7 @@
  * - 流结束时挂起的 `\r` 原样并入尾部；未以空行终止的尾帧按 SSE 语义丢弃，不派发。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HubClient } from '../src/hub-client.js'
 
 type Frame = { event: string; data: string }
@@ -40,7 +40,7 @@ async function collect(chunks: string[]): Promise<Frame[]> {
   return frames
 }
 
-test('streamSse holds a chunk-trailing CR until the next chunk: CRLF split anywhere never splits or duplicates a frame', { timeout: 60_000 }, async () => {
+test('streamSse holds a chunk-trailing CR until the next chunk: CRLF split anywhere never splits or duplicates a frame', async () => {
   // Frame terminator "\r\n\r\n" split as "data: one\r" | "\n" | "\n"
   assert.deepEqual(await collect(['data: one\r', '\n', '\n']), [{ event: 'message', data: 'one' }])
   // A chunk that is only "\r" appends nothing and keeps the CR pending; the next chunks complete "\r\n\r\n"
@@ -49,7 +49,7 @@ test('streamSse holds a chunk-trailing CR until the next chunk: CRLF split anywh
   assert.deepEqual(await collect(['event: tick\r', '\ndata: a\r\n\r\n']), [{ event: 'tick', data: 'a' }])
 })
 
-test('streamSse end of stream: a held CR is emitted as-is and an unterminated final frame is discarded (SSE semantics)', { timeout: 60_000 }, async () => {
+test('streamSse end of stream: a held CR is emitted as-is and an unterminated final frame is discarded (SSE semantics)', async () => {
   assert.deepEqual(await collect(['data: three\n\ndata: tail\r']), [{ event: 'message', data: 'three' }])
   assert.deepEqual(await collect(['data: x\n\n\r']), [{ event: 'message', data: 'x' }])
 })

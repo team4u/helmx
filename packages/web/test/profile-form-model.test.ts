@@ -4,7 +4,7 @@
  * - mergeHydratedDetailPreservingEdits：异步详情只回填用户未触碰的字段，保留进行中的编辑。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { Profile } from '@helmx/protocol'
 import {
   createInitialForm,
@@ -34,7 +34,7 @@ function makeProfile(partial: Partial<Profile> = {}): Profile {
   } as Profile
 }
 
-test('isProfileFormDirty：新建模式空表单不脏，任一字段非空 / 开关开启即脏', { timeout: 60_000 }, () => {
+test('isProfileFormDirty：新建模式空表单不脏，任一字段非空 / 开关开启即脏', () => {
   const empty = createInitialForm(null, true, keyFactory())
   assert.equal(isProfileFormDirty(empty, empty, true), false)
   assert.equal(isProfileFormDirty({ ...empty, id: '  ' }, empty, true), false)
@@ -44,7 +44,7 @@ test('isProfileFormDirty：新建模式空表单不脏，任一字段非空 / �
   assert.equal(isProfileFormDirty({ ...empty, starters: toStarterFormItems(makeProfile().starters, keyFactory()) }, empty, true), true)
 })
 
-test('isProfileFormDirty：编辑模式逐项对比基线，技能白名单比较与顺序无关，starters 比较 label / prompt', { timeout: 60_000 }, () => {
+test('isProfileFormDirty：编辑模式逐项对比基线，技能白名单比较与顺序无关，starters 比较 label / prompt', () => {
   const profile = makeProfile()
   const baseline = createInitialForm(profile, false, keyFactory())
   assert.equal(isProfileFormDirty(baseline, baseline, false), false)
@@ -71,7 +71,7 @@ test('isProfileFormDirty：编辑模式逐项对比基线，技能白名单比�
   )
 })
 
-test('mergeProfileDetailIntoForm / mergeHydratedDetailPreservingEdits：仅回填未编辑字段并刷新 source', { timeout: 60_000 }, () => {
+test('mergeProfileDetailIntoForm / mergeHydratedDetailPreservingEdits：仅回填未编辑字段并刷新 source', () => {
   const profile = makeProfile()
   const initial = createInitialForm(profile, false, keyFactory())
   const detail = makeProfile({ name: 'Coder v2', system: 'be verbose', skills: ['git-commit', 'memory', 'plan'] })

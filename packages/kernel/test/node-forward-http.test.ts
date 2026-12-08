@@ -5,7 +5,7 @@
  * GET list/detail (including 404), DELETE stop (idempotent 404), and events NDJSON.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { withTimeout } from '@helmx/test-kit'
 import { handleApi, type CoreRoutesTarget } from '@helmx/hub-http'
 import { createEnvFabric, NodeForwardService, type NodeForwardEvent, type NodeForwardSession } from '@helmx/envfabric'
@@ -80,7 +80,7 @@ const post = async (kernel: CoreRoutesTarget, path: string, body?: unknown): Pro
   }
 }
 
-test('POST /api/nodes/:id/forward validates and creates session', { timeout: 60_000 }, async () => {
+test('POST /api/nodes/:id/forward validates and creates session', async () => {
   const kernel = makeKernel({ sessions: new Map(), events: [] })
   // Valid creation.
   const ok = await post(kernel, '/api/nodes/node-a/forward', { listenHost: '127.0.0.1', listenPort: 18080, targetHost: 'db.internal', targetPort: 5432 })
@@ -102,7 +102,7 @@ test('POST /api/nodes/:id/forward validates and creates session', { timeout: 60_
   }
 })
 
-test('GET list/detail and DELETE stop (including 404 cases)', { timeout: 60_000 }, async () => {
+test('GET list/detail and DELETE stop (including 404 cases)', async () => {
   const kernel = makeKernel({ sessions: new Map(), events: [] })
   const created = await post(kernel, '/api/nodes/node-a/forward', { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
   assert.equal(created.status, 201)
@@ -125,7 +125,7 @@ test('GET list/detail and DELETE stop (including 404 cases)', { timeout: 60_000 
   )
 })
 
-test('GET events emits NDJSON started frame first and closes stream on disconnect', { timeout: 60_000 }, async () => {
+test('GET events emits NDJSON started frame first and closes stream on disconnect', async () => {
   const kernel = makeKernel({ sessions: new Map(), events: [] })
   const created = await post(kernel, '/api/nodes/node-a/forward', { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
   assert.equal(created.status, 201)
@@ -150,7 +150,7 @@ test('GET events emits NDJSON started frame first and closes stream on disconnec
   assert.equal(missing.status, 404)
 })
 
-test('GET events ends stream cleanly after terminal stopped frame without hanging listeners', { timeout: 60_000 }, async () => {
+test('GET events ends stream cleanly after terminal stopped frame without hanging listeners', async () => {
   const over = { sessions: new Map<string, NodeForwardSession>(), events: [] as ((event: NodeForwardEvent) => void)[] }
   const kernel = makeKernel(over)
   const created = await post(kernel, '/api/nodes/node-a/forward', { listenHost: '127.0.0.1', listenPort: 18080, targetPort: 8080 })
@@ -185,7 +185,7 @@ test('GET events ends stream cleanly after terminal stopped frame without hangin
   }
 })
 
-test('GET events acts as lease holder: acquires on attach and releases on abort/cancel without leaks', { timeout: 60_000 }, async () => {
+test('GET events acts as lease holder: acquires on attach and releases on abort/cancel without leaks', async () => {
   const lease = { acquisitions: 0, releases: 0, onLastRelease: undefined as (() => void) | undefined }
   const over = { sessions: new Map<string, NodeForwardSession>(), events: [] as ((event: NodeForwardEvent) => void)[], lease }
   const kernel = makeKernel(over)
@@ -229,7 +229,7 @@ test('GET events acts as lease holder: acquires on attach and releases on abort/
   assert.equal(lease2.releases, 1, 'client cancel releases lease identically')
 })
 
-test('real NodeForwardService preserves private #forwards receiver across GET /:forwardId and GET /:forwardId/events', { timeout: 60_000 }, async () => {
+test('real NodeForwardService preserves private #forwards receiver across GET /:forwardId and GET /:forwardId/events', async () => {
   const fabric = createEnvFabric({ authenticate: () => false })
   const nodeForward = new NodeForwardService(fabric.execution)
   const kernel = {

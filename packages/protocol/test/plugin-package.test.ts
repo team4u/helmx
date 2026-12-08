@@ -11,7 +11,7 @@
  * - CORE_CLI_COMMAND_PATHS includes the plugins install/update/remove command paths.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   CORE_CLI_COMMAND_PATHS,
   HelmxError,
@@ -32,7 +32,7 @@ import {
   type PluginUpdateResult,
 } from '@helmx/protocol'
 
-test('PluginPackageSource: npm/git/local three-variant discriminated union with type guards', { timeout: 60_000 }, () => {
+test('PluginPackageSource: npm/git/local three-variant discriminated union with type guards', () => {
   function describeSource(src: PluginPackageSource): string {
     switch (src.kind) {
       case 'npm':
@@ -72,7 +72,7 @@ test('PluginPackageSource: npm/git/local three-variant discriminated union with 
   )
 })
 
-test('PluginPackageRecord / install / update / remove result model contract lock', { timeout: 60_000 }, () => {
+test('PluginPackageRecord / install / update / remove result model contract lock', () => {
   type RecordKeys = keyof PluginPackageRecord
   type InstallKeys = keyof PluginInstallResult
   type UpdateKeys = keyof PluginUpdateResult
@@ -87,7 +87,7 @@ test('PluginPackageRecord / install / update / remove result model contract lock
   assert.deepEqual(typeLocks, [true, true, true, true])
 })
 
-test('PluginSummary.managed is an additive optional field (type guards and structural defense)', { timeout: 60_000 }, () => {
+test('PluginSummary.managed is an additive optional field (type guards and structural defense)', () => {
   type ManagedOptional = undefined extends PluginSummary['managed'] ? true : false
   const optCheck: ManagedOptional = true
   assert.equal(optCheck, true)
@@ -103,7 +103,7 @@ test('PluginSummary.managed is an additive optional field (type guards and struc
   assert.equal(legacy.managed, undefined)
 })
 
-test('CORE_CLI_COMMAND_PATHS includes plugins install/update/remove/build/manifest/types without duplicates', { timeout: 60_000 }, () => {
+test('CORE_CLI_COMMAND_PATHS includes plugins install/update/remove/build/manifest/types without duplicates', () => {
   const paths: readonly string[] = CORE_CLI_COMMAND_PATHS
   for (const cmd of ['plugins manifest', 'plugins types', 'plugins build', 'plugins install', 'plugins update', 'plugins remove']) {
     assert.ok(paths.includes(cmd), `should include ${cmd}`)
@@ -129,7 +129,7 @@ test('CORE_CLI_COMMAND_PATHS includes plugins install/update/remove/build/manife
   assert.deepEqual(overlap, [], 'UI_SHARED_EXPORTS and PLUGIN_CLIENT_SHARED_EXPORTS must be strictly disjoint')
 })
 
-test('PrebuiltClientManifest validation and chunk path helpers enforce integrity and path containment', { timeout: 60_000 }, () => {
+test('PrebuiltClientManifest validation and chunk path helpers enforce integrity and path containment', () => {
   assert.equal(
     prebuiltChunkFileName('index.tsx-a1b2c3.deadbeef.mjs', 'mermaid.core-123.js'),
     'index.tsx-a1b2c3.deadbeef.chunk.mermaid.core-123.js',
@@ -173,7 +173,7 @@ test('PrebuiltClientManifest validation and chunk path helpers enforce integrity
   }
 })
 
-test('assertModuleRefShape rejects dot segments, parent escapes, absolute paths, and backslashes', { timeout: 60_000 }, () => {
+test('assertModuleRefShape rejects dot segments, parent escapes, absolute paths, and backslashes', () => {
   assert.doesNotThrow(() => assertModuleRefShape('p', 'client.tsx'))
   assert.doesNotThrow(() => assertModuleRefShape('p', 'sub/panel.tsx'))
   for (const bad of ['./panel.tsx', 'sub/./panel.tsx', '../panel.tsx', 'sub/../panel.tsx', '/abs/panel.tsx', 'a\\panel.tsx']) {
@@ -185,7 +185,7 @@ test('assertModuleRefShape rejects dot segments, parent escapes, absolute paths,
   }
 })
 
-test('compareCodeUnit compares strings by UTF-16 code units', { timeout: 60_000 }, () => {
+test('compareCodeUnit compares strings by UTF-16 code units', () => {
   assert.equal(compareCodeUnit('a', 'b'), -1)
   assert.equal(compareCodeUnit('b', 'a'), 1)
   assert.equal(compareCodeUnit('a', 'a'), 0)

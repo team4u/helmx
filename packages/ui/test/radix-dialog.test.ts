@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -17,7 +17,7 @@ import {
 
 const e = React.createElement
 
-test('Dialog inline parameter: explicit forced inline rendering and custom class inheritance', { timeout: 60_000 }, () => {
+test('Dialog inline parameter: explicit forced inline rendering and custom class inheritance', () => {
   const html = renderToString(
     e(
       Dialog,
@@ -48,7 +48,7 @@ test('Dialog inline parameter: explicit forced inline rendering and custom class
   assert.ok(!/class="modal/.test(html), 'must not emit the retired .modal-* vocabulary')
 })
 
-test('Dialog DOM interaction contract: role="dialog", accessibility associations and the onOpenChange full chain', { timeout: 60_000 }, async () => {
+test('Dialog DOM interaction contract: role="dialog", accessibility associations and the onOpenChange full chain', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -172,7 +172,7 @@ test('Dialog DOM interaction contract: role="dialog", accessibility associations
   }
 })
 
-test('Dialog maintains unbounded nesting levels automatically: a newly opened overlay and content always sit above the parent Dialog', { timeout: 60_000 }, async () => {
+test('Dialog maintains unbounded nesting levels automatically: a newly opened overlay and content always sit above the parent Dialog', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -225,7 +225,7 @@ test('Dialog maintains unbounded nesting levels automatically: a newly opened ov
   }
 })
 
-test('Dialog with open=false renders no content initially', { timeout: 60_000 }, async () => {
+test('Dialog with open=false renders no content initially', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -256,7 +256,7 @@ test('Dialog with open=false renders no content initially', { timeout: 60_000 },
   container.remove()
 })
 
-test('ConfirmDialog blocks Escape dismissal while pending and resumes Escape dismissal when idle', { timeout: 60_000 }, async () => {
+test('ConfirmDialog blocks Escape dismissal while pending and resumes Escape dismissal when idle', async () => {
   const { ConfirmDialog } = await import('../src/primitives/AlertDialog.js')
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -326,7 +326,7 @@ test('ConfirmDialog blocks Escape dismissal while pending and resumes Escape dis
   }
 })
 
-test('DialogContent DOM: focuses dialog container by default instead of inner close button, and honors explicit onOpenAutoFocus', { timeout: 60_000 }, async () => {
+test('DialogContent DOM: focuses dialog container by default instead of inner close button, and honors explicit onOpenAutoFocus', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)

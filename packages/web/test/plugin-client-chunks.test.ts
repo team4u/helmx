@@ -10,13 +10,12 @@
  * - 浏览器 Blob import 真实错误显式上报（不回退 data URL 掩盖）。
  */
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import {
   evictPluginClientCache,
   resetPluginClientCache,
   PluginClientError,
 } from '../src/lib/plugin-client.js'
-
 
 type ImportChunk = (
   pluginId: string,
@@ -78,14 +77,13 @@ function makeChunkFixture() {
 }
 describe("plugin-client-chunks", () => {
 
-
   afterEach(() => {
     globalThis.fetch = originalFetch
     delete evalLogSlot.__chunkEvalLog
     resetPluginClientCache()
-  }, { timeout: 60_000 })
+  })
 
-  test('preload 并发去重：同一 chunk 多次引用零重复网络请求，缓存命中不再 fetch', { timeout: 60_000 }, async () => {
+  test('preload 并发去重：同一 chunk 多次引用零重复网络请求，缓存命中不再 fetch', async () => {
     const fx = makeChunkFixture()
     evalLogSlot.__chunkEvalLog = []
     fx.addChunk('p', 'index.tsx', 'h1', 'dep1.js')
@@ -102,7 +100,7 @@ describe("plugin-client-chunks", () => {
     assert.equal(fx.fetchLog.length, 3, '缓存命中不得重新 fetch')
   })
 
-  test('模块求值按拓扑顺序：preload（依赖）先于目标 chunk 求值', { timeout: 60_000 }, async () => {
+  test('模块求值按拓扑顺序：preload（依赖）先于目标 chunk 求值', async () => {
     const fx = makeChunkFixture()
     evalLogSlot.__chunkEvalLog = []
     fx.addChunk('p', 'index.tsx', 'h1', 'shared.js', 'shared')
@@ -114,7 +112,7 @@ describe("plugin-client-chunks", () => {
     assert.equal(all[all.length - 1], 'leaf', '目标 chunk 最后求值')
   })
 
-  test('preload fetch 失败：不产生 unhandled rejection，错误显式抛出，修复后可重试', { timeout: 60_000 }, async () => {
+  test('preload fetch 失败：不产生 unhandled rejection，错误显式抛出，修复后可重试', async () => {
     const fx = makeChunkFixture()
     evalLogSlot.__chunkEvalLog = []
     const unhandled: unknown[] = []
@@ -142,7 +140,7 @@ describe("plugin-client-chunks", () => {
     }
   })
 
-  test('evict 清除本插件共享表条目；同 key 可重新加载', { timeout: 60_000 }, async () => {
+  test('evict 清除本插件共享表条目；同 key 可重新加载', async () => {
     const fx = makeChunkFixture()
     evalLogSlot.__chunkEvalLog = []
     fx.addChunk('p', 'index.tsx', 'h1', 'dep1.js')
@@ -161,7 +159,7 @@ describe("plugin-client-chunks", () => {
     assert.ok(Object.hasOwn(share, shareKey('p', 'index.tsx', 'h1', 'leaf.js')), '重载后共享表重新登记')
   })
 
-  test('evict 竞态：fetch 在途时 evict，放行后显式失效且绝不求值旧产物', { timeout: 60_000 }, async () => {
+  test('evict 竞态：fetch 在途时 evict，放行后显式失效且绝不求值旧产物', async () => {
     makeChunkFixture()
     evalLogSlot.__chunkEvalLog = []
     // 挂起 fetch：直到测试显式放行
@@ -183,7 +181,7 @@ describe("plugin-client-chunks", () => {
     assert.equal(share === undefined ? 0 : Object.keys(share).length, 0, '失效后不得回写共享表')
   })
 
-  test('共享表隔离：两插件同源同 hash，停用 A 不删 B 的共享条目，B 的 chunk 仍可加载', { timeout: 60_000 }, async () => {
+  test('共享表隔离：两插件同源同 hash，停用 A 不删 B 的共享条目，B 的 chunk 仍可加载', async () => {
     const fx = makeChunkFixture()
     evalLogSlot.__chunkEvalLog = []
     fx.addChunk('pluginA', 'index.tsx', 'samehash', 'shared.js', 'shared')
@@ -209,7 +207,7 @@ describe("plugin-client-chunks", () => {
     assert.equal(Object.keys(share).length, 0, 'reset 清空全部共享表')
   })
 
-  test('浏览器 Blob import 真实错误：不回退 data URL，模块求值错误原样抛出', { timeout: 60_000 }, async () => {
+  test('浏览器 Blob import 真实错误：不回退 data URL，模块求值错误原样抛出', async () => {
     const fx = makeChunkFixture()
     fx.addRawChunk('bad.js', 'throw new Error("chunk 求值失败")\nexport const v = 1\n')
     await assert.rejects(

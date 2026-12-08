@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test, type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import type { Profile, SkillSummary } from '@helmx/protocol'
 import { jsonResponse } from '@helmx/test-kit'
 import React, { act } from 'react'
@@ -36,7 +36,7 @@ const EMOJI_REGEX = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 // Pure model: skills tri-state normalization (profile-center-model)
 // ---------------------------------------------------------------------------
 
-test('buildProfileSavePayload: the skills tri-state is preserved in full; [] and undefined never normalize into each other', { timeout: 60_000 }, () => {
+test('buildProfileSavePayload: the skills tri-state is preserved in full; [] and undefined never normalize into each other', () => {
   // undefined: the key is absent (follow all)
   const all = buildProfileSavePayload({
     id: 'p',
@@ -89,7 +89,7 @@ test('buildProfileSavePayload: the skills tri-state is preserved in full; [] and
 // Skill description summaries (summarizeSingleLine + drawer SSR)
 // ---------------------------------------------------------------------------
 
-test('summarizeSingleLine: 空白折叠为单行、边界与截断省略号', { timeout: 60_000 }, () => {
+test('summarizeSingleLine: 空白折叠为单行、边界与截断省略号', () => {
   assert.equal(summarizeSingleLine(undefined), '')
   assert.equal(summarizeSingleLine('   \n\t  '), '')
   assert.equal(summarizeSingleLine('审查当前改动。'), '审查当前改动。')
@@ -106,7 +106,7 @@ test('summarizeSingleLine: 空白折叠为单行、边界与截断省略号', { 
   assert.equal(Array.from(cut).length, 120)
 })
 
-test('ProfileDetailDrawer: 技能白名单列表渲染名称行与描述摘要（无描述技能不渲染摘要行）', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: 技能白名单列表渲染名称行与描述摘要（无描述技能不渲染摘要行）', () => {
   const longDesc = `开头 ${'很'.repeat(200)} 结尾`
   const profile: Profile = { id: 'helper', name: '助手', tags: [], skills: [] }
   const skills: SkillSummary[] = [
@@ -200,7 +200,7 @@ interface MountedSkillsDrawer {
  * so no late fetch can reset the form mid-test. Teardown goes through t.after.
  */
 async function mountSkillsDrawer(
-  t: Pick<TestContext, 'after'>,
+  t: Pick<TestContext, 'onTestFinished'>,
   skills: SkillSummary[],
   onClose: () => void,
 ): Promise<MountedSkillsDrawer> {
@@ -226,13 +226,13 @@ async function mountSkillsDrawer(
     })
   }
   await setOpen(true)
-  t.after(() => {
+  t.onTestFinished(() => {
     act(() => {
       root.unmount()
     })
     host.remove()
     globalThis.fetch = originalFetch
-  }, { timeout: 60_000 })
+  })
 
   await waitForCondition(() => host.querySelector('.primary-drawer-title')?.textContent === detail.name)
   const searchInput = host.querySelector<HTMLInputElement>('.search-box input')
@@ -246,7 +246,7 @@ async function mountSkillsDrawer(
 // Skill allowlist search: SSR (threshold gate, all-skills mode, zero emoji)
 // ---------------------------------------------------------------------------
 
-test('ProfileDetailDrawer: 白名单模式候选技能超过阈值时渲染搜索框并保留全部复选框', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: 白名单模式候选技能超过阈值时渲染搜索框并保留全部复选框', () => {
   const html = renderSkillsDrawerHtml(allowlistProfile, searchSkills)
   assert.match(html, /aria-label="Search skills"/, '搜索框按 ariaLabel 渲染无障碍名称')
   assert.match(html, /placeholder="Search skills by name, ID or description…"/, '搜索框渲染 placeholder')
@@ -260,14 +260,14 @@ test('ProfileDetailDrawer: 白名单模式候选技能超过阈值时渲染搜�
   assert.doesNotMatch(html, /No matching skills/, '未过滤时不渲染无匹配空态')
 })
 
-test('ProfileDetailDrawer: 候选技能不超过阈值时不渲染搜索框（阈值边界 5 项）', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: 候选技能不超过阈值时不渲染搜索框（阈值边界 5 项）', () => {
   const html = renderSkillsDrawerHtml(allowlistProfile, searchSkills.slice(0, 5))
   assert.doesNotMatch(html, /aria-label="Search skills"/, '5 个技能不超过 PROFILE_SKILL_SEARCH_THRESHOLD=5')
   assert.ok(!html.includes('search-box'), '阈值之下不渲染 SearchBox')
   assert.equal(countCheckboxes(html), 5, '5 个技能仍全部渲染')
 })
 
-test('ProfileDetailDrawer: 全部可用技能模式不渲染搜索框', { timeout: 60_000 }, () => {
+test('ProfileDetailDrawer: 全部可用技能模式不渲染搜索框', () => {
   const html = renderSkillsDrawerHtml({ id: 'helper', name: '助手', tags: [] }, searchSkills)
   assert.doesNotMatch(html, /aria-label="Search skills"/, 'skills: undefined 走全部技能提示，不渲染搜索框')
   assert.ok(!html.includes('profile-skills-scroll'), '全部技能模式不渲染白名单列表')
@@ -279,7 +279,7 @@ test('ProfileDetailDrawer: 全部可用技能模式不渲染搜索框', { timeou
 // Skill allowlist search: DOM interaction (filter, empty state, clear, selection)
 // ---------------------------------------------------------------------------
 
-test('ProfileDetailDrawer: 技能搜索按名称 / ID / 描述过滤为匹配项，无匹配渲染空态，清除后恢复全量', { timeout: 60_000 }, async (t) => {
+test('ProfileDetailDrawer: 技能搜索按名称 / ID / 描述过滤为匹配项，无匹配渲染空态，清除后恢复全量', async (t) => {
   const { host, searchInput } = await mountSkillsDrawer(t, searchSkills, () => {})
   assert.equal(listCheckboxes(host).length, 6, '初始渲染全部 6 个候选技能')
   assert.ok(host.querySelector('.search-box-clear') === null, '关键词为空时不渲染清除按钮')
@@ -326,7 +326,7 @@ test('ProfileDetailDrawer: 技能搜索按名称 / ID / 描述过滤为匹配项
   assert.ok(host.querySelector('.search-box-clear') === null, '清除后按钮消失')
 })
 
-test('ProfileDetailDrawer: 过滤态勾选的技能在清空搜索后仍保持选中（选中态不随过滤丢失）', { timeout: 60_000 }, async (t) => {
+test('ProfileDetailDrawer: 过滤态勾选的技能在清空搜索后仍保持选中（选中态不随过滤丢失）', async (t) => {
   const { host, searchInput } = await mountSkillsDrawer(t, searchSkills, () => {})
   // 选取一个初始不在视口的技能：先过滤到 delta，勾选
   await act(async () => {
@@ -359,7 +359,7 @@ test('ProfileDetailDrawer: 过滤态勾选的技能在清空搜索后仍保持�
 // Skill allowlist search: layered Escape (focus-scoped, via DetailDrawer.onEscapeKeyDown)
 // ---------------------------------------------------------------------------
 
-test('ProfileDetailDrawer: 焦点在技能搜索框时 Esc 先清空关键词再关抽屉；IME 组合中不关；焦点在别处直接走关闭链', { timeout: 60_000 }, async (t) => {
+test('ProfileDetailDrawer: 焦点在技能搜索框时 Esc 先清空关键词再关抽屉；IME 组合中不关；焦点在别处直接走关闭链', async (t) => {
   let closeCalls = 0
   const { host, searchInput, content } = await mountSkillsDrawer(t, searchSkills, () => {
     closeCalls += 1
@@ -410,7 +410,7 @@ test('ProfileDetailDrawer: 焦点在技能搜索框时 Esc 先清空关键词再
   assert.equal(searchInput.value, 'beta', '焦点不在搜索框时 Esc 不清空关键词')
 })
 
-test('ProfileDetailDrawer: 切回「全部可用技能」清空关键词，抽屉重开后关键词重置', { timeout: 60_000 }, async (t) => {
+test('ProfileDetailDrawer: 切回「全部可用技能」清空关键词，抽屉重开后关键词重置', async (t) => {
   const { host, searchInput, setOpen } = await mountSkillsDrawer(t, searchSkills, () => {})
   await act(async () => {
     typeIntoControl(searchInput, 'alpha')

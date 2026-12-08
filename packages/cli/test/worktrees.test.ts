@@ -11,7 +11,7 @@
  *
  * Runner: node:test; every test sets an explicit timeout: 60_000.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -87,7 +87,7 @@ function contextOf(hit: MockHttpHit | undefined): Record<string, unknown> {
   return body !== undefined && body.conversationId !== undefined ? { conversationId: body.conversationId } : {}
 }
 
-test('mutually exclusive selectors: --worktree-id / --conversation-id / --path (--node-id) each produce valid input', { timeout: 60_000 }, async (t) => {
+test('mutually exclusive selectors: --worktree-id / --conversation-id / --path (--node-id) each produce valid input', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const hub = await startWorktreesHub(t)
   const env = makeCliEnv(hub.url, dir)
@@ -112,7 +112,7 @@ test('mutually exclusive selectors: --worktree-id / --conversation-id / --path (
   assert.deepEqual(inputOf(hub.hits.at(-1)), { path: '/srv/.helmx-worktrees/r-1', nodeId: 'build-box' })
 })
 
-test('--current reads HELMX_CONVERSATION_ID and injects action conversationId context', { timeout: 60_000 }, async (t) => {
+test('--current reads HELMX_CONVERSATION_ID and injects action conversationId context', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const hub = await startWorktreesHub(t)
   const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
@@ -128,7 +128,7 @@ test('--current reads HELMX_CONVERSATION_ID and injects action conversationId co
   assert.equal(parseCliError(missing).code, 'current_conversation_missing')
 })
 
-test('--delete-branch/--force pass through input; --json outputs raw JSON and human mode prints generic key-value pairs', { timeout: 60_000 }, async (t) => {
+test('--delete-branch/--force pass through input; --json outputs raw JSON and human mode prints generic key-value pairs', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const hub = await startWorktreesHub(t, () => ({
     body: { worktreeId: 'local:/wt/a', removed: true, path: '/wt/a', branch: 'helmx/spawn-x', nodeId: 'local', branchDeleted: true },
@@ -159,7 +159,7 @@ test('--delete-branch/--force pass through input; --json outputs raw JSON and hu
   assert.match(idem.out, /removed\s+false/)
 })
 
-test('--merged-into passes mergedInto ref; omits key when unset (server uses baseBranch precedence)', { timeout: 60_000 }, async (t) => {
+test('--merged-into passes mergedInto ref; omits key when unset (server uses baseBranch precedence)', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const hub = await startWorktreesHub(t)
   const env = makeCliEnv(hub.url, dir)
@@ -175,7 +175,7 @@ test('--merged-into passes mergedInto ref; omits key when unset (server uses bas
   assert.deepEqual(inputOf(hub.hits.at(-1)), { conversationId: 7 })
 })
 
-test('unknown flags, unexpected positionals, and --input conflicts reject before contacting Hub', { timeout: 60_000 }, async (t) => {
+test('unknown flags, unexpected positionals, and --input conflicts reject before contacting Hub', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const hub = await startWorktreesHub(t)
   const env = makeCliEnv(hub.url, dir)
@@ -193,7 +193,7 @@ test('unknown flags, unexpected positionals, and --input conflicts reject before
   await expectError(['worktrees', 'cleanup', '--conversation-id', 'abc', '--json'], 'invalid_flag_value')
 })
 
-test('passes through server error messages (dirty worktree 409) and lists dynamic action in help', { timeout: 60_000 }, async (t) => {
+test('passes through server error messages (dirty worktree 409) and lists dynamic action in help', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const hub = await startWorktreesHub(t, () => ({
     status: 409,
@@ -232,7 +232,7 @@ test('passes through server error messages (dirty worktree 409) and lists dynami
   assert.match(cmdHelp.out, /--allow-unverified-usage/)
 })
 
-test('--allow-unverified-usage passes allowUnverifiedUsage and surfaces 501 worktree_usage_unverifiable', { timeout: 60_000 }, async (t) => {
+test('--allow-unverified-usage passes allowUnverifiedUsage and surfaces 501 worktree_usage_unverifiable', async (t) => {
   const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const okHub = await startWorktreesHub(t, () => ({
     body: { ...CLEANUP_OK, branchDeleted: true, processUsage: 'unverified' },

@@ -2,7 +2,7 @@
  * builtin:swarm 纯模型与 UI 注册契约测试（无 DOM / Happy-DOM / esbuild 依赖，归入 pure 池）。
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import {
   COMPOSER_DOCK_SLOT,
   parseNonEmptyLocalizedText,
@@ -131,7 +131,7 @@ function boardViewFixture(overrides: Record<string, unknown> = {}): Record<strin
 }
 
 describe('swarm-client-model', () => {
-  test('UI 注册契约：toolView/slot/workbenchPanel/回执/补全源，零 screen 与顶栏 action，双语文案非空且无 Emoji', { timeout: 60_000 }, () => {
+  test('UI 注册契约：toolView/slot/workbenchPanel/回执/补全源，零 screen 与顶栏 action，双语文案非空且无 Emoji', () => {
     const recorded: Array<{ method: string; spec: Record<string, unknown> }> = []
     const uiProxy = new Proxy(
       {},
@@ -223,7 +223,7 @@ describe('swarm-client-model', () => {
     }
   })
 
-  test('纯模型抽查：严格边界解析与正交交付进度', { timeout: 60_000 }, () => {
+  test('纯模型抽查：严格边界解析与正交交付进度', () => {
     const validView = parseBoardView(boardViewFixture())
     assert.ok(validView !== undefined)
     assert.equal(postDigestLine('line one\nline two', 10), 'line one')
@@ -266,7 +266,7 @@ describe('swarm-client-model', () => {
     )
   })
 
-  test('linkifyPostRefs 保留代码块、行内代码与既有链接，仅转正文引用并跳过自身 seq', { timeout: 60_000 }, () => {
+  test('linkifyPostRefs 保留代码块、行内代码与既有链接，仅转正文引用并跳过自身 seq', () => {
     assert.equal(
       linkifyPostRefs(
         '见 #12 与（#5），忽略 `#9` 与 [已链接 #8](https://example.com) 与自身 #20。\n```\n#7 in fence\n```',
@@ -276,7 +276,7 @@ describe('swarm-client-model', () => {
     )
   })
 
-  test('时间观测纯模型与边界解析：宽松解析成员耗时、结单冻结总耗时、首轮去重/多轮累计/阻塞等待与黑板时间偏移', { timeout: 60_000 }, () => {
+  test('时间观测纯模型与边界解析：宽松解析成员耗时、结单冻结总耗时、首轮去重/多轮累计/阻塞等待与黑板时间偏移', () => {
     const T0 = 1_700_000_000_000
     const NOW = T0 + 185_000 // +3m05s
 
@@ -463,7 +463,7 @@ describe('swarm-client-model', () => {
     assert.equal(postNegativeFallback?.label, postNegativeFallback?.fullTimestamp, '负偏移回退紧凑时刻')
   })
 
-  test('buildSwarmTraySummary：在途成员严格按 conversationId 升序固定，不因 blocked/working 或名字字典序跳动', { timeout: 60_000 }, () => {
+  test('buildSwarmTraySummary：在途成员严格按 conversationId 升序固定，不因 blocked/working 或名字字典序跳动', () => {
     const view = parseBoardView(
       boardViewFixture({
         members: [
@@ -516,7 +516,7 @@ describe('swarm-client-model', () => {
     )
   })
 
-  test('多组列表模型：索引容量常量同步、严格边界解析、来源覆盖优先级与同名时间消歧', { timeout: 60_000 }, () => {
+  test('多组列表模型：索引容量常量同步、严格边界解析、来源覆盖优先级与同名时间消歧', () => {
     assert.equal(SWARM_INDEX_CLOSED_GROUPS_CAP, MAX_INDEX_CLOSED_GROUPS, '客户端上限常量与后端保持一致')
 
     const indexDoc = {
@@ -651,7 +651,7 @@ describe('swarm-client-model', () => {
     assert.equal(labels.get('g5'), '同刻重名 · T4 #2')
   })
 
-  test('buildSwarmPanelModel(recentLimit: null) 完整保留 250 条帖子与 #12（不发生 slice(0, 200) 截断）', { timeout: 60_000 }, () => {
+  test('buildSwarmPanelModel(recentLimit: null) 完整保留 250 条帖子与 #12（不发生 slice(0, 200) 截断）', () => {
     const base = parseBoardView(boardViewFixture())!
     const posts250 = Array.from({ length: 250 }, (_, i) => ({
       seq: i + 1,
@@ -677,7 +677,7 @@ describe('swarm-client-model', () => {
     assert.ok(full.recentPosts.some((p) => p.seq === 12), '早期帖 #12 必须完整保留')
   })
 
-  test('parseBoardReportMeta & summarizeBoardReportHeader: 合并相邻看板消息去重排序并按紧急度汇总', { timeout: 60_000 }, () => {
+  test('parseBoardReportMeta & summarizeBoardReportHeader: 合并相邻看板消息去重排序并按紧急度汇总', () => {
     const e1 = {
       id: 'rep-1',
       kind: 'helmx.input',
@@ -751,7 +751,7 @@ describe('swarm-client-model', () => {
     assert.equal(single.idleCatchup, true)
   })
 
-  test('parseSilentExitNudgeMeta: 提取 groupId / workerName / taskSeq 并容忍缺失字段', { timeout: 60_000 }, async () => {
+  test('parseSilentExitNudgeMeta: 提取 groupId / workerName / taskSeq 并容忍缺失字段', async () => {
     const { parseSilentExitNudgeMeta } = await import(
       new URL('../../plugins/src/swarm/client/board-model.ts', import.meta.url).href
     )

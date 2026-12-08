@@ -11,7 +11,7 @@
  *
  * Runner: tsx --test; every test specifies timeout: 60_000 against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, type PluginDocHandle, type PluginSessionDocHandle } from '@helmx/protocol'
 import {
@@ -92,17 +92,17 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   sessionDocs = new MemorySessionDocStore()
   events = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // Global doc
 // ---------------------------------------------------------------------------
 
-test('doc initial exceeds limit: register rejects with plugin_doc_too_large and complete details', { timeout: 60_000 }, async () => {
+test('doc initial exceeds limit: register rejects with plugin_doc_too_large and complete details', async () => {
   const host = makeHost()
   const big = 'x'.repeat(PLUGIN_DOC_MAX_JSON_BYTES) // serialized = cap + 2 bytes (quotes)
   const err = (await assertRejectsCode(
@@ -124,7 +124,7 @@ test('doc initial exceeds limit: register rejects with plugin_doc_too_large and 
   assert.equal(docs.store.size, 0)
 })
 
-test('doc set/update exceeds limit: rejects leaving prior value unchanged, skips durable store and public events', { timeout: 60_000 }, async () => {
+test('doc set/update exceeds limit: rejects leaving prior value unchanged, skips durable store and public events', async () => {
   let handle: PluginDocHandle<{ keep: string; blob?: string }> | undefined
   const host = makeHost()
   await host.register({
@@ -160,7 +160,7 @@ test('doc set/update exceeds limit: rejects leaving prior value unchanged, skips
   assert.equal(events.length, baseline)
 })
 
-test('doc boundary: serialized JSON exactly equal to cap succeeds', { timeout: 60_000 }, async () => {
+test('doc boundary: serialized JSON exactly equal to cap succeeds', async () => {
   let handle: PluginDocHandle<string> | undefined
   const host = makeHost()
   await host.register({
@@ -182,7 +182,7 @@ test('doc boundary: serialized JSON exactly equal to cap succeeds', { timeout: 6
 // Conversation sessionDoc
 // ---------------------------------------------------------------------------
 
-test('sessionDoc initial exceeds limit: register rejects with plugin_doc_too_large', { timeout: 60_000 }, async () => {
+test('sessionDoc initial exceeds limit: register rejects with plugin_doc_too_large', async () => {
   const host = makeHost()
   await assertRejectsCode(
     () =>
@@ -203,7 +203,7 @@ test('sessionDoc initial exceeds limit: register rejects with plugin_doc_too_lar
   assert.equal(sessionDocs.store.size, 0)
 })
 
-test('sessionDoc set/update exceeds limit: rejects leaving prior value intact, skips durable store and events', { timeout: 60_000 }, async () => {
+test('sessionDoc set/update exceeds limit: rejects leaving prior value intact, skips durable store and events', async () => {
   let handle: PluginSessionDocHandle<{ n: number; blob?: string }> | undefined
   const host = new PluginHost({ buildProvider: createPluginBuildProvider(),
     dataDir,
@@ -249,7 +249,7 @@ test('sessionDoc set/update exceeds limit: rejects leaving prior value intact, s
   assert.equal(events.length, baseline)
 })
 
-test('sessionDoc boundary: serialized JSON exactly equal to cap succeeds', { timeout: 60_000 }, async () => {
+test('sessionDoc boundary: serialized JSON exactly equal to cap succeeds', async () => {
   let handle: PluginSessionDocHandle<string> | undefined
   const host = new PluginHost({ buildProvider: createPluginBuildProvider(),
     dataDir,
@@ -276,7 +276,7 @@ test('sessionDoc boundary: serialized JSON exactly equal to cap succeeds', { tim
 // Constructor cap injection & existing explicit failures
 // ---------------------------------------------------------------------------
 
-test('maxDocJsonBytes constructor parameter enforces smaller cap without breaking existing API', { timeout: 60_000 }, () => {
+test('maxDocJsonBytes constructor parameter enforces smaller cap without breaking existing API', () => {
   const store = new MemoryDocStore()
   const registry = new PluginDocRegistry(
     store,
@@ -292,7 +292,7 @@ test('maxDocJsonBytes constructor parameter enforces smaller cap without breakin
   assert.equal(store.get('p:small:blob', '').length, 61)
 })
 
-test('default cap constant is 2 MiB; unserializable values keep existing explicit failures', { timeout: 60_000 }, async () => {
+test('default cap constant is 2 MiB; unserializable values keep existing explicit failures', async () => {
   assert.equal(PLUGIN_DOC_MAX_JSON_BYTES, 2 * 1024 * 1024)
   let handle: PluginDocHandle<unknown> | undefined
   const host = makeHost()
@@ -311,7 +311,7 @@ test('default cap constant is 2 MiB; unserializable values keep existing explici
   throwsCode(() => h.set(circular), 'invalid_json_value')
 })
 
-test('sessionDoc set/update serializes JSON once and preserves full isolation across transient/durable/emit boundaries', { timeout: 60_000 }, () => {
+test('sessionDoc set/update serializes JSON once and preserves full isolation across transient/durable/emit boundaries', () => {
   const sStore = new MemorySessionDocStore()
   const emittedSession: Array<{ value: { nested: { n: number } }; deleted?: boolean }> = []
   const emittedGlobal: Array<{ nested: { n: number } }> = []

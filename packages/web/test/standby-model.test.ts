@@ -5,7 +5,7 @@
  * input assembly, and the attachment size cap.
  */
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'node:test'
+import { describe, afterEach, test } from 'vitest'
 import type { ArtifactMetadata, ConversationInit, ConversationSummary, Profile } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -42,7 +42,6 @@ import {
 } from '../src/conversation/standby-model.js'
 const enT = createWebTranslator('en')
 describe("standby-model", () => {
-
 
   afterEach(() => resetStandbyDrafts())
 
@@ -129,7 +128,7 @@ describe("standby-model", () => {
     return executeStandbySend(key, profileId, deps, enT)
   }
 
-  test('synchronous dedupe: a second call after the sending flag is claimed returns busy with no duplicate create', { timeout: 60_000 }, async () => {
+  test('synchronous dedupe: a second call after the sending flag is claimed returns busy with no duplicate create', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     let releaseCreate!: () => void
@@ -151,7 +150,7 @@ describe("standby-model", () => {
     assert.equal(log.submits.length, 1)
   })
 
-  test('step order: create -> patch thinkingLevel -> per-file upload -> submit carries attachments', { timeout: 60_000 }, async () => {
+  test('step order: create -> patch thinkingLevel -> per-file upload -> submit carries attachments', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     const { draft } = admitStandbyFiles(getStandbyDraft(key), [makeFile('a.txt'), makeFile('b.txt')], enT)
@@ -167,7 +166,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(key).text, '', 'the draft clears on success')
   })
 
-  test('no thinkingLevel patch when unset; no environment fields when not customized', { timeout: 60_000 }, async () => {
+  test('no thinkingLevel patch when unset; no environment fields when not customized', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     updateStandbyDraft(key, { text: '默认配置' })
@@ -177,7 +176,7 @@ describe("standby-model", () => {
     assert.equal(log.submits[0]!.payload.attachments, undefined)
   })
 
-  test('create failure: failed, no anchor, draft preserved; retry re-creates', { timeout: 60_000 }, async () => {
+  test('create failure: failed, no anchor, draft preserved; retry re-creates', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     log.failures.create = new Error('boom')
@@ -194,7 +193,7 @@ describe("standby-model", () => {
     assert.equal(log.creates.length, 2)
   })
 
-  test('submit failure after create: the real id is kept; retry never re-creates', { timeout: 60_000 }, async () => {
+  test('submit failure after create: the real id is kept; retry never re-creates', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     log.failures.submit = new Error('submit boom')
@@ -207,7 +206,7 @@ describe("standby-model", () => {
     assert.equal(log.submits.length, 2)
   })
 
-  test('partial upload failure: uploaded files are finalized; retry uploads only the missing files', { timeout: 60_000 }, async () => {
+  test('partial upload failure: uploaded files are finalized; retry uploads only the missing files', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     log.failures.uploadNames = ['b.txt']
@@ -225,7 +224,7 @@ describe("standby-model", () => {
     assert.deepEqual(log.submits[0]!.payload.attachments, ['art-1', 'art-2'])
   })
 
-  test('user switched away: no navigation, a background notice instead; replace-navigation only while still viewing', { timeout: 60_000 }, async () => {
+  test('user switched away: no navigation, a background notice instead; replace-navigation only while still viewing', async () => {
     const awayKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const awayLog = makeLog()
     awayLog.viewing = false
@@ -242,7 +241,7 @@ describe("standby-model", () => {
     assert.deepEqual(hereLog.backgroundNotices, [])
   })
 
-  test('after a successful clear, finally never revives the empty record', { timeout: 60_000 }, async () => {
+  test('after a successful clear, finally never revives the empty record', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     updateStandbyDraft(key, { text: '清理校验' })
@@ -255,7 +254,7 @@ describe("standby-model", () => {
     })
   })
 
-  test('executeStandbySend forwards nextTurnModel/nextTurnThinkingLevel only on submit while create/patch keep baseline', { timeout: 60_000 }, async () => {
+  test('executeStandbySend forwards nextTurnModel/nextTurnThinkingLevel only on submit while create/patch keep baseline', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     updateStandbyDraft(key, {
@@ -280,7 +279,7 @@ describe("standby-model", () => {
     }])
   })
 
-  test('buildStandbyCreateInit: environment/model ride along only when explicitly set', { timeout: 60_000 }, () => {
+  test('buildStandbyCreateInit: environment/model ride along only when explicitly set', () => {
     assert.deepEqual(buildStandbyCreateInit('p', { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: undefined }), { profileId: 'p' })
     assert.deepEqual(
       buildStandbyCreateInit('p', { envCustomized: true, envNodeId: 'remote', envCwd: ' /w ', model: '' }),
@@ -292,14 +291,14 @@ describe("standby-model", () => {
     )
   })
 
-  test('standbyEnvError: always passes when not customized; applies the absolute-path validation once customized', { timeout: 60_000 }, () => {
+  test('standbyEnvError: always passes when not customized; applies the absolute-path validation once customized', () => {
     assert.equal(standbyEnvError({ envCustomized: false, envNodeId: undefined, envCwd: undefined }, enT), null)
     assert.equal(standbyEnvError({ envCustomized: true, envNodeId: 'r', envCwd: '' }, enT), 'Enter the working directory on the target node (absolute path)')
     assert.equal(standbyEnvError({ envCustomized: true, envNodeId: 'r', envCwd: 'relative/path' }, enT), 'Working directory must be an absolute path (POSIX / or Windows drive letter)')
     assert.equal(standbyEnvError({ envCustomized: true, envNodeId: 'r', envCwd: '/abs' }, enT), null)
   })
 
-  test('admitStandbyFiles: rejects above the 15 MiB cap and keeps accepted items', { timeout: 60_000 }, () => {
+  test('admitStandbyFiles: rejects above the 15 MiB cap and keeps accepted items', () => {
     const big = makeFile('big.bin')
     Object.defineProperty(big, 'size', { value: 16 * 1024 * 1024 })
     const small = makeFile('small.txt')
@@ -310,18 +309,18 @@ describe("standby-model", () => {
     assert.equal(draft.localFiles.length, 1)
   })
 
-  test('inheritedEnvOf: empty values are not inherited; the local node default is the caller decision', { timeout: 60_000 }, () => {
+  test('inheritedEnvOf: empty values are not inherited; the local node default is the caller decision', () => {
     assert.deepEqual(inheritedEnvOf({}), {})
     assert.deepEqual(inheritedEnvOf({ nodeId: 'remote', cwd: '/w' }), { nodeId: 'remote', cwd: '/w' })
     assert.deepEqual(inheritedEnvOf({ nodeId: '', cwd: '' }), {})
   })
 
-  test('clearStandbyDraft: clearing an absent key broadcasts no error', { timeout: 60_000 }, () => {
+  test('clearStandbyDraft: clearing an absent key broadcasts no error', () => {
     clearStandbyDraft('missing:key')
     assert.equal(getStandbyDraft('missing:key').text, '')
   })
 
-  test('standbyManageAction: /new clears the draft; /clear and /compact need an existing conversation; the rest is plain input', { timeout: 60_000 }, () => {
+  test('standbyManageAction: /new clears the draft; /clear and /compact need an existing conversation; the rest is plain input', () => {
     assert.deepEqual(standbyManageAction('/new'), { kind: 'clear-draft' })
     assert.deepEqual(standbyManageAction('  /new  '), { kind: 'clear-draft' })
     assert.deepEqual(standbyManageAction('/clear'), { kind: 'needs-conversation', command: '/clear' })
@@ -331,7 +330,7 @@ describe("standby-model", () => {
     assert.equal(standbyManageAction('请帮我执行 /new'), null, 'non-exact hits are not intercepted')
   })
 
-  test('standbyDraftKey: unambiguous full entry coordinate, empty values normalized', { timeout: 60_000 }, () => {
+  test('standbyDraftKey: unambiguous full entry coordinate, empty values normalized', () => {
     const plain = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const r1 = standbyDraftKey({ panel: 'primary', profileId: 'assistant', nodeId: 'r1', cwd: '/a' })
     const r2 = standbyDraftKey({ panel: 'primary', profileId: 'assistant', nodeId: 'r2', cwd: '/b' })
@@ -347,7 +346,7 @@ describe("standby-model", () => {
     )
   })
 
-  test('resetEnvStandbyDraft: clears the environment and moves the text; never overwrites an existing target draft', { timeout: 60_000 }, () => {
+  test('resetEnvStandbyDraft: clears the environment and moves the text; never overwrites an existing target draft', () => {
     const from = standbyDraftKey({ panel: 'primary', profileId: 'p', nodeId: 'r1', cwd: '/a' })
     const to = standbyDraftKey({ panel: 'primary', profileId: 'p' })
     updateStandbyDraft(from, { text: '跟随正文', envCustomized: true, envNodeId: 'r1', envCwd: '/a' })
@@ -367,7 +366,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(from2).text, '分屏草稿')
   })
 
-  test('epoch voiding: after a reset, in-flight responses return stale — no anchor write, no submit, no notice', { timeout: 60_000 }, async () => {
+  test('epoch voiding: after a reset, in-flight responses return stale — no anchor write, no submit, no notice', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     let releaseCreate!: () => void
@@ -394,7 +393,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(key).sending, false)
   })
 
-  test('epoch voiding: a reset during the upload wait stops the submit; finalized uploads are voided', { timeout: 60_000 }, async () => {
+  test('epoch voiding: a reset during the upload wait stops the submit; finalized uploads are voided', async () => {
     const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const log = makeLog()
     let releaseUpload!: () => void
@@ -416,7 +415,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(key).uploaded.length, 0, 'the response must not revive attachments')
   })
 
-  test('admitStandbyFiles: fake-File plain objects are rejected at admission; real Files stage normally', { timeout: 60_000 }, () => {
+  test('admitStandbyFiles: fake-File plain objects are rejected at admission; real Files stage normally', () => {
     // Plain objects riding synthetic events (name/size fields only, no arrayBuffer): they once sneaked
     // into drafts and threw synchronously at file.arrayBuffer() during the first send's uploadArtifact,
     // cutting the anchored chain in half (verified in a browser).
@@ -436,7 +435,7 @@ describe("standby-model", () => {
     assert.equal(draft.localFiles.length, 2, 'fake objects never enter localFiles')
   })
 
-  test('setStandbyDraftInputMeta: isolates keys, rejects empty/prototype keys, stays non-dirty, and forwards meta on first send', { timeout: 60_000 }, async () => {
+  test('setStandbyDraftInputMeta: isolates keys, rejects empty/prototype keys, stays non-dirty, and forwards meta on first send', async () => {
     const primaryKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
 
@@ -469,7 +468,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(primaryKey).inputMeta, undefined, 'cleared draft resets inputMeta after successful send')
   })
 
-  test('transferStandbyDraftOnProfileSwitch: none cases (same key, missing, empty, sending, anchored)', { timeout: 60_000 }, () => {
+  test('transferStandbyDraftOnProfileSwitch: none cases (same key, missing, empty, sending, anchored)', () => {
     const a = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const b = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
 
@@ -495,7 +494,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(b).text, '')
   })
 
-  test('transferStandbyDraftOnProfileSwitch: migrates text, localFiles, inputMeta only and notifies listeners', { timeout: 60_000 }, () => {
+  test('transferStandbyDraftOnProfileSwitch: migrates text, localFiles, inputMeta only and notifies listeners', () => {
     const from = standbyDraftKey({ panel: 'primary', profileId: 'assistant', nodeId: 'remote-1', cwd: '/work' })
     const to = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
     const { draft } = admitStandbyFiles(getStandbyDraft(from), [makeFile('spec.md', 'hello')], enT)
@@ -544,7 +543,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(to).inputMeta, undefined)
   })
 
-  test('transferStandbyDraftOnProfileSwitch: never overwrites an occupied target (text, files, uploaded, sending, anchored)', { timeout: 60_000 }, () => {
+  test('transferStandbyDraftOnProfileSwitch: never overwrites an occupied target (text, files, uploaded, sending, anchored)', () => {
     const from = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const to = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
 
@@ -574,7 +573,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyDraft(to).model, undefined)
   })
 
-  test('shouldAutoFocusStandbyTextarea: enforces all 4 guards', { timeout: 60_000 }, () => {
+  test('shouldAutoFocusStandbyTextarea: enforces all 4 guards', () => {
     const desktopMatchMedia = () => ({ matches: false })
     const coarseMatchMedia = (q: string) => ({ matches: q === '(hover: none) and (pointer: coarse)' })
     const ownTextarea = {
@@ -807,7 +806,7 @@ describe("standby-model", () => {
     )
   })
 
-  test('standby profile picker helpers: options, meta formatting, query filter, and active-index stepping', { timeout: 60_000 }, () => {
+  test('standby profile picker helpers: options, meta formatting, query filter, and active-index stepping', () => {
     assert.equal(STANDBY_PROFILE_SEARCH_THRESHOLD, 5)
     assert.equal(formatStandbyBoundModelShort(undefined), undefined)
     assert.equal(formatStandbyBoundModelShort('   '), undefined)
@@ -881,7 +880,7 @@ describe("standby-model", () => {
     assert.equal(initialStandbyProfileActiveIndex(options, 'coder', 'wri'), 0)
   })
 
-  test('requestStandbyFocus: monotonic tickets, targeted clear, and resetStandbyDrafts cleanup', { timeout: 60_000 }, () => {
+  test('requestStandbyFocus: monotonic tickets, targeted clear, and resetStandbyDrafts cleanup', () => {
     assert.equal(getStandbyFocusRequest(), null)
     const seq1 = requestStandbyFocus({ panel: 'primary', profileId: 'assistant' })
     const seq2 = requestStandbyFocus({ panel: 'split', profileId: 'coder', explicit: true, caret: 'end' })
@@ -908,7 +907,7 @@ describe("standby-model", () => {
     assert.equal(getStandbyFocusRequest(), null)
   })
 
-  test('mergeStandbyDraftAppendText: stages into empty draft, appends sequentially, and deduplicates by token', { timeout: 60_000 }, () => {
+  test('mergeStandbyDraftAppendText: stages into empty draft, appends sequentially, and deduplicates by token', () => {
     // Blank appendText is a no-op
     assert.deepEqual(mergeStandbyDraftAppendText('existing', '   '), {
       text: 'existing',
@@ -960,7 +959,7 @@ describe("standby-model", () => {
     )
   })
 
-  test('references: marks draft dirty, transfers on profile switch, and submits directly on first send', { timeout: 60_000 }, async () => {
+  test('references: marks draft dirty, transfers on profile switch, and submits directly on first send', async () => {
     const keyA = standbyDraftKey({ panel: 'split', profileId: 'notes' })
     const keyB = standbyDraftKey({ panel: 'split', profileId: 'coder' })
     const overviewRef = {

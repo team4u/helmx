@@ -9,7 +9,7 @@
  * 5) 主控分层唤醒（review 越过长跑成员、无唤醒 done 触发 stall、inflightReport 权威恢复、跨重启补报）；
  * 6) 唤醒投递游标推进与回合结算竞态：回合先结算时已结算的 inflight 唤醒先归并，静默退场续催与兜底 [blocker] 不被吞掉。
  */
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -62,25 +62,25 @@ import { createEnvFabric } from '@helmx/envfabric'
 // 链路可超过 waitFor 默认 5s；与 workflow/subagent 测试的链式等待惯例一致。
 const CHAIN_WAIT_MS = 20_000
 
-describe('builtin:swarm board routing, settlement & self-healing', { concurrency: 3, timeout: 60_000 }, () => {
+describe('builtin:swarm board routing, settlement & self-healing', { concurrent: true }, () => {
   const gitTemplate = createGitTemplate()
-  after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+  afterAll(() => gitTemplate.cleanup())
 
-  describe('shared routing runtime', { concurrency: false, timeout: 60_000 }, () => {
+  describe('shared routing runtime', () => {
     let sharedRoot = ''
     let sharedEnv: SwarmTestEnv | undefined
 
-    before(async () => {
+    beforeAll(async () => {
       sharedRoot = mkdtempSync(join(tmpdir(), 'helmx-swarm-routing-shared-'))
       sharedEnv = await openSwarmEnv(sharedRoot, gitTemplate)
-    }, { timeout: 60_000 })
+    })
 
-    after(async () => {
+    afterAll(async () => {
       await sharedEnv?.close().catch(() => {})
       if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
 
-  test('swarm-int3: forkFrom clean anchor, direct targeting & passive wake=false coalescing, abort_worker brake, switch_worker_model, inspect_worker, and @ completions', { timeout: 60_000 }, async () => {
+  test('swarm-int3: forkFrom clean anchor, direct targeting & passive wake=false coalescing, abort_worker brake, switch_worker_model, inspect_worker, and @ completions', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -227,7 +227,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', { timeout: 60_000 }, async () => {
+  test('swarm-int6: multi-tool-round worker turn settles once — no mid-turn silent-exit nudge, no false system blocker, single post-done coordinator report', async () => {
     const env = sharedEnv!
     const { app, faux, repoDir } = env
     let groupId = ''
@@ -300,7 +300,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int16: switch_worker_model effort+prompt one-shot resume, board_status model summary, and 0-token peer hop circuit breaker', { timeout: 60_000 }, async () => {
+  test('swarm-int16: switch_worker_model effort+prompt one-shot resume, board_status model summary, and 0-token peer hop circuit breaker', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -477,7 +477,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int18: forkFrom worker persists forked=true & context boundary, non-forked worker follows builtin:workflow.maxSubagentDepth (default 1, opt-in 2)', { timeout: 60_000 }, async () => {
+  test('swarm-int18: forkFrom worker persists forked=true & context boundary, non-forked worker follows builtin:workflow.maxSubagentDepth (default 1, opt-in 2)', async () => {
     const env = sharedEnv!
     try {
       const { kernel } = env.app
@@ -664,7 +664,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int23: abort_worker disarms pending wakeup, settles before immediate archive, supports resume sweeping unread posts + silent-exit nudge, preserves idle catch-up, and avoids false stall', { timeout: 60_000 }, async () => {
+  test('swarm-int23: abort_worker disarms pending wakeup, settles before immediate archive, supports resume sweeping unread posts + silent-exit nudge, preserves idle catch-up, and avoids false stall', async () => {
     const env = sharedEnv!
     const cleanupGroups: Array<{ groupId: string; coordId: number }> = []
     try {
@@ -991,7 +991,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
   })
   })
 
-  test('swarm-int4: failed turn auto [blocker], At-Most-Once Silent-Exit Nudge -> fallback [blocker], 0-Token [stall], and Hub restart recovery', { timeout: 60_000 }, async (t) => {
+  test('swarm-int4: failed turn auto [blocker], At-Most-Once Silent-Exit Nudge -> fallback [blocker], 0-Token [stall], and Hub restart recovery', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-selfheal-')
     const dataDir = join(root, 'data')
     const repoDir = join(root, 'repo')
@@ -1147,7 +1147,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int21: worker turn settling before the wakeup cursor write still merges the settled wakeup, nudges silent exit once, and lands the fallback [blocker]', { timeout: 60_000 }, async (t) => {
+  test('swarm-int21: worker turn settling before the wakeup cursor write still merges the settled wakeup, nudges silent exit once, and lands the fallback [blocker]', async (t) => {
     // 回归：dispatch_worker 的唤醒投递在 submitInputGuarded 接纳后才推进 readCursorSeq（dispatcher 第 3 步）；
     // 工人回合若先结算，onMemberTurnSettled 曾把仍挂在 inflightWakeup 的这轮误判为"仍有待投递"而吞掉静默退场续催。
     // 这里用 createCollabGroupRuntime 的宿主端口 + deferred 门控确定性地复现"回合先结算、游标后落地"的顺序（无固定 sleep）。
@@ -1275,10 +1275,10 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     writeFileSync(join(groupDir, 'meta.json'), `${JSON.stringify(fixture, null, 2)}\n`, 'utf8')
 
     runtime = createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-    t.after(async () => {
+    t.onTestFinished(async () => {
       cursorGate.resolve()
       await runtime?.stopAndClear()
-    }, { timeout: 60_000 })
+    })
     const memberNow = () => runtime!.getGroup(groupId)!.members.find((m) => m.name === 'mute')!
     const wakeupSubmits = () => submitted.filter((s) => s.requestId.startsWith('swarm-wakeup:'))
 
@@ -1321,7 +1321,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     assert.deepEqual(errors, [])
   })
 
-  test('swarm-int11: done non-race catch-up, failed-turn paused wakeup & switch_worker_model resume, active worker delete lock + disabled-period reconcile', { timeout: 60_000 }, async (t) => {
+  test('swarm-int11: done non-race catch-up, failed-turn paused wakeup & switch_worker_model resume, active worker delete lock + disabled-period reconcile', async (t) => {
     const env = await openSwarmEnv(useTempDir(t, 'helmx-swarm-int7-'), gitTemplate)
     try {
       const { kernel } = env.app
@@ -1549,7 +1549,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int15: per-slice done wakes coordinator past slow worker, mid-flight review wakes while sender keeps working, unwoken done triggers stall, authoritative inflightReport recovery, and persisted idle catch-up across restart', { timeout: 60_000 }, async (t) => {
+  test('swarm-int15: per-slice done wakes coordinator past slow worker, mid-flight review wakes while sender keeps working, unwoken done triggers stall, authoritative inflightReport recovery, and persisted idle catch-up across restart', async (t) => {
     const root = useTempDir(t, 'helmx-swarm-int15-')
 
     // ---- Part 1 & 2: Long-running worker + per-slice done wake + mid-flight review immediate wake while sender works + unwoken done stall ----
@@ -1940,7 +1940,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
     }
   })
 
-  test('swarm-int16: builtin:swarm exposes all SWARM_TOOL_NAMES via PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID', { timeout: 60_000 }, async (t) => {
+  test('swarm-int16: builtin:swarm exposes all SWARM_TOOL_NAMES via PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'helmx-swarm-cap-it-'))
     const repoDir = join(root, 'repo')
     const dataDir = join(root, 'data')
@@ -1961,10 +1961,10 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrency
       providers: [faux.provider],
       autoResume: false,
     })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       await kernel.close().catch(() => {})
       rmSync(root, { recursive: true, force: true })
-    }, { timeout: 60_000 })
+    })
 
     await kernel.plugins.register(createSwarmPlugin())
     await kernel.start()

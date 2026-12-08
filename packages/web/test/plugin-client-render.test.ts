@@ -13,7 +13,7 @@
  * Blob 动态 import；import 语义（模块求值、命名导出解析）完全一致。
  */
 import assert from 'node:assert/strict'
-import { describe, test, before, after } from 'node:test'
+import { describe, test, beforeAll, afterAll } from 'vitest'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,8 +36,7 @@ let dataDir: string
 let clientRoot: string
 describe("plugin-client-render", () => {
 
-
-  before(async () => {
+  beforeAll(async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'helmx-web-client-'))
     clientRoot = join(dataDir, 'src')
     await mkdir(clientRoot, { recursive: true })
@@ -67,11 +66,11 @@ describe("plugin-client-render", () => {
   export const sharedHooks = { usePluginContext, usePluginDoc }
   `,
     )
-  }, { timeout: 60_000 })
+  })
 
-  after(async () => {
+  afterAll(async () => {
     await rm(dataDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   async function importCompiled(): Promise<Record<string, unknown>> {
     const { code } = await compilePluginClientModule('test:web-client', clientRoot, 'client.tsx', dataDir)
@@ -80,7 +79,7 @@ describe("plugin-client-render", () => {
     return (await import(url)) as Record<string, unknown>
   }
 
-  test('编译产物动态 import：共享依赖经 __helmx_shared_* 命名空间解析', { timeout: 60_000 }, async () => {
+  test('编译产物动态 import：共享依赖经 __helmx_shared_* 命名空间解析', async () => {
     g.__helmx_shared_react = React
     g.__helmx_shared_react_jsx_runtime = ReactJsxRuntime
     g.__helmx_shared_lucide_react = LucideReact
@@ -91,7 +90,7 @@ describe("plugin-client-render", () => {
     assert.equal(typeof mod.ToolCard, 'function')
   })
 
-  test('renderToString 真实渲染 Screen 组件（Props: pluginId/screenId；共享 React + lucide）', { timeout: 60_000 }, async () => {
+  test('renderToString 真实渲染 Screen 组件（Props: pluginId/screenId；共享 React + lucide）', async () => {
     const mod = await importCompiled()
     const ScreenPanel = mod.ScreenPanel as (props: { pluginId: string; screenId: string }) => React.ReactElement
     const html = renderToString(e(ScreenPanel, { pluginId: 'test:web-client', screenId: 'panel' }))
@@ -99,7 +98,7 @@ describe("plugin-client-render", () => {
     assert.match(html, /lucide-save|save/)
   })
 
-  test('renderToString 真实渲染 ToolView 与 Workbench 面板组件（协议标准 Props）', { timeout: 60_000 }, async () => {
+  test('renderToString 真实渲染 ToolView 与 Workbench 面板组件（协议标准 Props）', async () => {
     const mod = await importCompiled()
     const ToolCard = mod.ToolCard as (props: { toolName: string; status: string; callId: string }) => React.ReactElement
     const html1 = renderToString(e(ToolCard, { toolName: 'bash', status: 'done', callId: 'c-1' }))
@@ -110,7 +109,7 @@ describe("plugin-client-render", () => {
     assert.match(html2, /conv:.*7.*巡检/)
   })
 
-  test('共享 React 断言：插件组件与宿主使用同一 React 实例', { timeout: 60_000 }, async () => {
+  test('共享 React 断言：插件组件与宿主使用同一 React 实例', async () => {
     const mod = await importCompiled()
     const shared = mod.sharedReact as { useState: unknown }
     assert.equal(shared.useState, React.useState, '插件必须持有宿主的同一个 hook 函数')
@@ -118,7 +117,7 @@ describe("plugin-client-render", () => {
     assert.equal(g.__helmx_shared_react_jsx_runtime, ReactJsxRuntime)
   })
 
-  test("'@helmx/ui' 与 '@helmx/plugin-client' 共享模块：产物内原语与 hooks 与宿主为同一实例", { timeout: 60_000 }, async () => {
+  test("'@helmx/ui' 与 '@helmx/plugin-client' 共享模块：产物内原语与 hooks 与宿主为同一实例", async () => {
     const mod = await importCompiled()
     const ui = mod.sharedUi as { Button: unknown }
     const hooks = mod.sharedHooks as { usePluginContext: unknown; usePluginDoc: unknown }
@@ -127,7 +126,7 @@ describe("plugin-client-render", () => {
     assert.equal(hooks.usePluginDoc, HelmxPluginClient.usePluginDoc)
   })
 
-  test('requireClientExport：导出缺失显式报错并列出可用导出', { timeout: 60_000 }, async () => {
+  test('requireClientExport：导出缺失显式报错并列出可用导出', async () => {
     const mod = await importCompiled()
     assert.throws(
       () => requireClientExport('test:web-client', 'client.tsx', 'NotExists', mod),

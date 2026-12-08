@@ -11,7 +11,7 @@
  * 6. CLI 层非零退出（真 createHelmx + port 0 Hub + tsx 子进程真 CLI）：helmx workflows runs 在损坏时 exitCode !== 0。
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it, test } from 'node:test'
+import { afterAll, beforeAll, describe, it, test } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,8 +36,6 @@ import { createWorkflowPlugin } from '../src/workflow.js'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { deferred, makeFauxProvider, MemoryKvStore } from './helpers/plugin-test-env.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function detailFileOf(dataDir: string, runId: string, _conversationId = 1): string {
   return join(dataDir, 'runs', `${runId}.detail.json`)
@@ -137,9 +135,9 @@ function makeValidHeader(over: Record<string, unknown> = {}): RunHeader {
 describe('WorkflowService listRuns integrity', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-list-int-'))
 
-  after(() => rmSync(dataDir, { recursive: true, force: true }))
+  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
 
-  it('normal path: active + settled runs, restart, dedupe, createdAt desc, getRun 404 preserved', timeout, async (t) => {
+  it('normal path: active + settled runs, restart, dedupe, createdAt desc, getRun 404 preserved', async (t) => {
     const kv = createMemoryKvStore<RunHeader>()
     const { service } = await runTwoSettledRuns(dataDir, kv)
     const ready = deferred()
@@ -152,11 +150,11 @@ describe('WorkflowService listRuns integrity', () => {
       return realSpawn(request)
     }
     const activeService = new WorkflowService({ dataDir, host, kv })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       resume.resolve()
       await activeService.close()
       await service.close()
-    }, { timeout: 60_000 })
+    })
     const active = await activeService.run({ conversationId: 1, script: META('hist-int-active') + 'return await agent("hang")' })
     await ready.promise
     let runs = activeService.listRuns()
@@ -185,7 +183,7 @@ describe('WorkflowService listRuns integrity', () => {
     await revived.close()
   })
 
-  it('KV header shape violations (non-object / id mismatch / bad fields) fail as workflow_record_corrupt', timeout, async () => {
+  it('KV header shape violations (non-object / id mismatch / bad fields) fail as workflow_record_corrupt', async () => {
     const cases: Array<{ name: string; key: string; value: unknown; wantProblem: string }> = [
       { name: 'null header', key: 'wf_null00000001', value: null, wantProblem: 'not an object' },
       { name: 'array header', key: 'wf_arr000000001', value: [], wantProblem: 'not an object' },
@@ -219,7 +217,7 @@ describe('WorkflowService listRuns integrity', () => {
     }
   })
 
-  it('global createdAt desc order: two actives straddle a newer settled run; dedupe holds', timeout, async (t) => {
+  it('global createdAt desc order: two actives straddle a newer settled run; dedupe holds', async (t) => {
     const kv = createMemoryKvStore<RunHeader>()
     const host = makeServiceHost()
     const ready = [deferred(), deferred()]
@@ -233,10 +231,10 @@ describe('WorkflowService listRuns integrity', () => {
       return realSpawn(request)
     }
     const service = new WorkflowService({ dataDir, host, kv })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       for (const gate of resume) gate.resolve()
       await service.close()
-    }, { timeout: 60_000 })
+    })
     const olderActive = await service.run({ conversationId: 1, script: META('ord-a') + 'return await agent("hang-a")' })
     await ready[0]!.promise
     const settled = await service.run({ conversationId: 1, script: META('ord-mid') + 'return 1' })
@@ -253,7 +251,7 @@ describe('WorkflowService listRuns integrity', () => {
     assert.deepEqual(final.map((r) => r.id), [newerActive.id, settled.id, olderActive.id])
   })
 
-  it('detail file corruption (invalid JSON / non-object / id mismatch) fails getRun as workflow_record_corrupt; listRuns stays zero-IO', timeout, async () => {
+  it('detail file corruption (invalid JSON / non-object / id mismatch) fails getRun as workflow_record_corrupt; listRuns stays zero-IO', async () => {
     const kv = createMemoryKvStore<RunHeader>()
     const { service, ids } = await runTwoSettledRuns(dataDir, kv)
     const victim = ids[0]!
@@ -289,7 +287,7 @@ describe('WorkflowService listRuns integrity', () => {
     await s3.close()
   })
 
-  it('KV list() throwing surfaces as explicit workflow_index_corrupt; listActiveRuns zero KV reads', timeout, async () => {
+  it('KV list() throwing surfaces as explicit workflow_index_corrupt; listActiveRuns zero KV reads', async () => {
     const inner = createMemoryKvStore<RunHeader>()
     const { service, ids } = await runTwoSettledRuns(dataDir, inner)
     const victim = ids[0]!
@@ -332,7 +330,7 @@ describe('WorkflowService listRuns integrity', () => {
     await failingSvc.close()
   })
 
-  it('restart (init) over corrupt KV header blocks recovery explicitly (no silent skip)', timeout, async () => {
+  it('restart (init) over corrupt KV header blocks recovery explicitly (no silent skip)', async () => {
     const kv = createMemoryKvStore<RunHeader>()
     kv.set('wf_corrupt_init01', { id: 'wf_corrupt_init01', status: 'bogus' } as unknown as RunHeader)
     const revived = new WorkflowService({ dataDir, host: makeServiceHost(), kv })
@@ -384,7 +382,7 @@ describe('workflow listRuns failure visibility over HTTP (plugin actions)', () =
   let auth: AccountService
   let token: string
 
-  before(async () => {
+  beforeAll(async () => {
     auth = new AccountService(dataDir)
     const handler = createHubHandler(
       {
@@ -410,13 +408,13 @@ describe('workflow listRuns failure visibility over HTTP (plugin actions)', () =
     )
     assert.equal(res.status, 200)
     token = ((await res.json()) as { token: string }).token
-  }, timeout)
+  })
 
-  after(() => {
+  afterAll(() => {
     rmSync(dataDir, { recursive: true, force: true })
   })
 
-  it('POST /api/actions/.../runs returns 500 workflow_record_corrupt on corrupt KV row, never a short 200 list', timeout, async () => {
+  it('POST /api/actions/.../runs returns 500 workflow_record_corrupt on corrupt KV row, never a short 200 list', async () => {
     const kv = new MemoryKvStore()
     kv.put('builtin:workflow', 'runs', 'wf_http_bad00001', JSON.stringify({ id: 'wf_http_bad00001', status: 'weird' }))
     const host = new PluginHost({
@@ -445,7 +443,7 @@ describe('workflow listRuns failure visibility over HTTP (plugin actions)', () =
     await host.dispose()
   })
 
-  it('inspect action for a corrupt detail file returns 500 workflow_record_corrupt (404 kept for missing)', timeout, async () => {
+  it('inspect action for a corrupt detail file returns 500 workflow_record_corrupt (404 kept for missing)', async () => {
     const pluginDataDir = join(dataDir, 'corrupt-detail-plugins')
     const engineDir = pluginEngineDataDir(pluginDataDir)
     const kv = new MemoryKvStore()
@@ -524,7 +522,7 @@ function runCliChild(args: string[], env: NodeJS.ProcessEnv, timeoutMs = 30_000)
   })
 }
 
-test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错误码（真 Hub + 真 CLI 子进程）', timeout, async () => {
+test('CLI: helmx workflows inspect 在 detail 损坏时非零退出并显示错误码（真 Hub + 真 CLI 子进程）', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-cli-int-'))
   const faux = makeFauxProvider()
   const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })

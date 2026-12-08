@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, test } from 'node:test'
+import { afterEach, beforeEach, describe, test } from 'vitest'
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
@@ -48,9 +48,9 @@ describe('omnibox-selection', () => {
       root.unmount()
     })
     host.remove()
-  }, { timeout: 60_000 })
+  })
 
-  test('pins selectedId across async arrivals, wraps on arrows, and guards hover until pointer moves', { timeout: 60_000 }, async () => {
+  test('pins selectedId across async arrivals, wraps on arrows, and guards hover until pointer moves', async () => {
     let latest: OmniboxSelection | undefined
 
     function Harness({ rows }: { rows: OmniboxItem[] }) {
@@ -121,7 +121,7 @@ describe('omnibox-selection', () => {
     assert.equal(latest?.selectedId, 'page:b')
   })
 
-  test('First-Paint Anchor pins first sync row against async above-insertion, lets ArrowUp reach context hit, and skips anchoring for empty sync / empty query / contextOnly', { timeout: 60_000 }, async () => {
+  test('First-Paint Anchor pins first sync row against async above-insertion, lets ArrowUp reach context hit, and skips anchoring for empty sync / empty query / contextOnly', async () => {
     let latest: OmniboxSelection | undefined
 
     interface Props {
@@ -277,7 +277,7 @@ describe('omnibox-selection', () => {
     assert.equal(latest?.selectedIdx, 1)
   })
 
-  test('in-place row removal clamps selection to neighbor index instead of jumping back to 0', { timeout: 60_000 }, async () => {
+  test('in-place row removal clamps selection to neighbor index instead of jumping back to 0', async () => {
     let latest: OmniboxSelection | undefined
 
     function Harness({ rows }: { rows: OmniboxItem[] }) {

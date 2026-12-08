@@ -24,7 +24,7 @@ import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory'
 import { HelmxError } from '@helmx/protocol'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { runNativeSpawn, type NativeSpawnDeps } from '../src/runtime/spawn.js'
 import { RuntimeAgentSpawn } from '../src/runtime/runtime-agent-spawn.js'
@@ -205,7 +205,7 @@ async function openSpawnEnv(options: {
   }
 }
 
-test('fresh spawn: cwd is normalized identically across SDK create, mirror, and onResolved (local platform)', { timeout: 60_000 }, async () => {
+test('fresh spawn: cwd is normalized identically across SDK create, mirror, and onResolved (local platform)', async () => {
   const env = await openSpawnEnv({ hubPlatform: process.platform })
   try {
     const wtRoot = join(env.defaultCwd, 'wt/a/c')
@@ -228,7 +228,7 @@ test('fresh spawn: cwd is normalized identically across SDK create, mirror, and 
   }
 })
 
-test('fresh spawn: remote win32 node (registered platform injected) -- deterministic WSL path conversion', { timeout: 60_000 }, async () => {
+test('fresh spawn: remote win32 node (registered platform injected) -- deterministic WSL path conversion', async () => {
   const env = await openSpawnEnv({
     platforms: { 'win-build': 'win32' },
     profiles: { assistant: { nodeId: 'win-build' } },
@@ -255,7 +255,7 @@ test('fresh spawn: remote win32 node (registered platform injected) -- determini
   }
 })
 
-test('fresh spawn: unmappable POSIX cwd on remote win32 node fails explicitly without creating child conversation', { timeout: 60_000 }, async () => {
+test('fresh spawn: unmappable POSIX cwd on remote win32 node fails explicitly without creating child conversation', async () => {
   const env = await openSpawnEnv({ platforms: { 'win-build': 'win32' }, profiles: { assistant: { nodeId: 'win-build' } } })
   try {
     await assert.rejects(
@@ -268,7 +268,7 @@ test('fresh spawn: unmappable POSIX cwd on remote win32 node fails explicitly wi
   }
 })
 
-test('fresh spawn: remote node with unknown platform -- passes cwd through unmodified (never guesses platform)', { timeout: 60_000 }, async () => {
+test('fresh spawn: remote node with unknown platform -- passes cwd through unmodified (never guesses platform)', async () => {
   const env = await openSpawnEnv({
     profiles: { assistant: { nodeId: 'mystery-node' } },
     remoteDirs: new Set(['/home/build']),
@@ -283,7 +283,7 @@ test('fresh spawn: remote node with unknown platform -- passes cwd through unmod
   }
 })
 
-test('fresh spawn: relative cwd rejects (preserves existing absolute path contract)', { timeout: 60_000 }, async () => {
+test('fresh spawn: relative cwd rejects (preserves existing absolute path contract)', async () => {
   const env = await openSpawnEnv()
   try {
     for (const bad of ['relative/ws', 'C:relative']) {
@@ -299,7 +299,7 @@ test('fresh spawn: relative cwd rejects (preserves existing absolute path contra
   }
 })
 
-test('resume: preserves original conversation cwd by default (no recompute, no update)', { timeout: 60_000 }, async () => {
+test('resume: preserves original conversation cwd by default (no recompute, no update)', async () => {
   // Inject POSIX Hub platform: /tmp default cwd at end of fallback chain cannot map on win32 hosts,
   // and this case asserts resume semantics rather than cross-platform normalization.
   const env = await openSpawnEnv({ hubPlatform: 'linux' })
@@ -318,7 +318,7 @@ test('resume: preserves original conversation cwd by default (no recompute, no u
   }
 })
 
-test('resume: explicit cwd is passed through updateConversation port (normalized identically at service layer)', { timeout: 60_000 }, async () => {
+test('resume: explicit cwd is passed through updateConversation port (normalized identically at service layer)', async () => {
   const env = await openSpawnEnv({ hubPlatform: 'linux' })
   try {
     env.faux.setResponses([fauxAssistantMessage('first'), fauxAssistantMessage('second')])
@@ -377,7 +377,7 @@ function spawnTargetResolver(options: {
     spawn.resolveSpawnTarget(input)
 }
 
-test('resolveSpawnTarget: normalizes sourceCwd per resolved node platform (win32 convert / unknown passthrough / posix canonical)', { timeout: 60_000 }, async () => {
+test('resolveSpawnTarget: normalizes sourceCwd per resolved node platform (win32 convert / unknown passthrough / posix canonical)', async () => {
   // Remote win32: explicit requestCwd and profile/parent fallbacks all normalize per target platform.
   const resolve = spawnTargetResolver({ platforms: { 'win-build': 'win32' }, parent: { cwd: '/mnt/c/parent', nodeId: 'win-build' } })
   assert.deepEqual(
@@ -395,7 +395,7 @@ test('resolveSpawnTarget: normalizes sourceCwd per resolved node platform (win32
   assert.equal((await local({ parentConversationId: 1, requestCwd: '/tmp/x/./y/../z' })).sourceCwd, '/tmp/x/z')
 })
 
-test('resolveSpawnTarget: unmappable POSIX sourceCwd on remote win32 target rejects explicitly (no silent worktree dir)', { timeout: 60_000 }, async () => {
+test('resolveSpawnTarget: unmappable POSIX sourceCwd on remote win32 target rejects explicitly (no silent worktree dir)', async () => {
   const resolve = spawnTargetResolver({ platforms: { 'win-build': 'win32' }, parent: { nodeId: 'win-build' } })
   await assert.rejects(
     resolve({ parentConversationId: 1, requestCwd: '/home/build' }),
@@ -453,7 +453,7 @@ function spawnEntryGuard(options: {
   return (request: Record<string, unknown>) => spawn.spawnAgent(request as never)
 }
 
-test('spawnAgent guard: restricted parent rejects explicit cwd outside the parent cwd with path_outside_workspace', { timeout: 60_000 }, async () => {
+test('spawnAgent guard: restricted parent rejects explicit cwd outside the parent cwd with path_outside_workspace', async () => {
   const spawn = spawnEntryGuard({ restricted: true, parentCwd: '/tmp/helmx/repo' })
   await assert.rejects(
     spawn({ parentConversationId: 1, prompt: 'x', cwd: '/etc' }),
@@ -475,7 +475,7 @@ test('spawnAgent guard: restricted parent rejects explicit cwd outside the paren
   )
 })
 
-test('spawnAgent guard: inside cwd / unrestricted parent / absent cwd all pass the guard', { timeout: 60_000 }, async () => {
+test('spawnAgent guard: inside cwd / unrestricted parent / absent cwd all pass the guard', async () => {
   const restricted = spawnEntryGuard({ restricted: true, parentCwd: '/tmp/helmx/repo' })
   // Inside subdir and the cwd itself pass; execution proceeds until the hook sentinel.
   await assert.rejects(restricted({ parentConversationId: 1, prompt: 'x', cwd: '/tmp/helmx/repo/sub' }), /past-guard/)
@@ -488,7 +488,7 @@ test('spawnAgent guard: inside cwd / unrestricted parent / absent cwd all pass t
 // Dynamic nodeId precedence, cross-node cwd isolation, validation, and restrictToCwd guardrails
 // ---------------------------------------------------------------------------
 
-test('resolveSpawnTargetNodeId & resolveSpawnTargetChain: requestNodeId precedence and cross-node cwd isolation', { timeout: 60_000 }, () => {
+test('resolveSpawnTargetNodeId & resolveSpawnTargetChain: requestNodeId precedence and cross-node cwd isolation', () => {
   const identity = (cwd: string) => cwd
 
   // 1. Explicit requestNodeId always wins, including explicit 'local' overriding remote parent/Profile and forkSameProfile.
@@ -585,7 +585,7 @@ test('resolveSpawnTargetNodeId & resolveSpawnTargetChain: requestNodeId preceden
   )
 })
 
-test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote missing cwd 400, and resume+nodeId / invalid nodeId 400', { timeout: 60_000 }, async () => {
+test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote missing cwd 400, and resume+nodeId / invalid nodeId 400', async () => {
   const env = await openSpawnEnv({
     hubPlatform: 'linux',
     platforms: { 'win-build': 'win32' },
@@ -674,7 +674,7 @@ test('runNativeSpawn: dynamic nodeId override, explicit local fallback, remote m
   }
 })
 
-test('spawnAgent entry guard: rejects invalid nodeId, resume+nodeId, and restrictToCwd cross-node before hooks', { timeout: 60_000 }, async () => {
+test('spawnAgent entry guard: rejects invalid nodeId, resume+nodeId, and restrictToCwd cross-node before hooks', async () => {
   const restrictedLocal = spawnEntryGuard({ restricted: true, parentCwd: '/tmp/helmx/repo' })
   // Invalid nodeId and resume+nodeId reject 400 before hooks (never reach past-guard).
   await assert.rejects(
@@ -740,7 +740,7 @@ test('spawnAgent entry guard: rejects invalid nodeId, resume+nodeId, and restric
   )
 })
 
-test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd against cross-node (requestNodeId or remote profile) and out-of-cwd', { timeout: 60_000 }, async () => {
+test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd against cross-node (requestNodeId or remote profile) and out-of-cwd', async () => {
   const restricted = spawnTargetResolver({
     platforms: { 'gpu-1': 'linux', 'win-build': 'win32' },
     hubPlatform: 'linux',
@@ -817,7 +817,7 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd aga
   )
 })
 
-test('runNativeSpawn: validates target (nodeId, cwd) directory existence before child creation (missing/file/symlink/remote/permission)', { timeout: 60_000 }, async () => {
+test('runNativeSpawn: validates target (nodeId, cwd) directory existence before child creation (missing/file/symlink/remote/permission)', async () => {
   // 1) Local path through the execution port (real in-process env): missing/file -> 400 cwd_not_found + Hub/Docker hint; symlink-to-dir passes.
   const localEnv = await openSpawnEnv({ hubPlatform: 'linux' })
   try {

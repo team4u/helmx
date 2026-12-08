@@ -7,7 +7,7 @@
  * - `helmx-node doctor [--json]`: unbound identity / 0644 permissions / root warning / read-only
  *   WS Hub probe `rttMs` and zero secret leakage.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -29,7 +29,7 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. collectNodeHealth
 // ---------------------------------------------------------------------------
 
-test('collectNodeHealth returns valid base metrics and disk space fields', { timeout: 60_000 }, async () => {
+test('collectNodeHealth returns valid base metrics and disk space fields', async () => {
   const snapshot = await collectNodeHealth();
   assert.equal(typeof snapshot.collectedAt, 'number');
   assert.ok(snapshot.collectedAt > 0);
@@ -83,7 +83,7 @@ const startDoctorHub = (expectedToken: string) =>
     },
   });
 
-test('createNodeDaemon: register and heartbeat include real health snapshots', { timeout: 60_000 }, async () => {
+test('createNodeDaemon: register and heartbeat include real health snapshots', async () => {
   const dir = await tempDir('helmx-node-daemon-health-');
   const token = 'health-node:secret-1';
   const hub = await startDoctorHub(token);
@@ -153,7 +153,7 @@ async function killOrphanGrandchild(pidFile: string): Promise<void> {
   }
 }
 
-test('envAbortExec 500ms drain guard does not hang when grandchild holds stdout open', { timeout: 60_000 }, async () => {
+test('envAbortExec 500ms drain guard does not hang when grandchild holds stdout open', async () => {
   const dir = await tempDir('helmx-node-drain-abort-');
   const pidFile = path.join(dir, 'grandchild.pid');
   let markFirstOutput: (() => void) | undefined;
@@ -197,7 +197,7 @@ test('envAbortExec 500ms drain guard does not hang when grandchild holds stdout 
   }
 });
 
-test('command timeout drain guard forces timeout settlement without hanging dispose', { timeout: 60_000 }, async () => {
+test('command timeout drain guard forces timeout settlement without hanging dispose', async () => {
   const dir = await tempDir('helmx-node-drain-timeout-');
   const pidFile = path.join(dir, 'grandchild.pid');
   const server = createNodeEnvRpcServer({ defaultCwd: dir, abortDrainGraceMs: 200 });
@@ -253,7 +253,7 @@ async function runCli(argv: string[], env: NodeJS.ProcessEnv = {}): Promise<Capt
   return { out, err, code };
 }
 
-test('doctor reports ok=false with exit code 1 when identity is unbound', { timeout: 60_000 }, async () => {
+test('doctor reports ok=false with exit code 1 when identity is unbound', async () => {
   const dir = await tempDir('helmx-node-doctor-none-');
   try {
     // Point Herdr IPC probe to an isolated path instead of real ~/.config/herdr
@@ -269,7 +269,7 @@ test('doctor reports ok=false with exit code 1 when identity is unbound', { time
   }
 });
 
-test('doctor reports error when node.json has 0644 permissions (exit code 1; skipped on Windows without POSIX modes)', { timeout: 60_000 }, async () => {
+test('doctor reports error when node.json has 0644 permissions (exit code 1; skipped on Windows without POSIX modes)', async () => {
   if (process.platform === 'win32') return; // NTFS uses ACLs rather than stat.mode 0644; production check exempts win32
   const dir = await tempDir('helmx-node-doctor-mode-');
   try {
@@ -291,7 +291,7 @@ test('doctor reports error when node.json has 0644 permissions (exit code 1; ski
   }
 });
 
-test('doctor warns on root privilege while remaining ok=true (exit code 0) when identity and Hub pass', { timeout: 60_000 }, async () => {
+test('doctor warns on root privilege while remaining ok=true (exit code 0) when identity and Hub pass', async () => {
   const dir = await tempDir('helmx-node-doctor-root-');
   const token = 'doctor-ok-node:secret-1';
   const hub = await startDoctorHub(token);
@@ -322,15 +322,15 @@ test('doctor warns on root privilege while remaining ok=true (exit code 0) when 
   }
 });
 
-test('doctor performs read-only WS Hub probe (zero register calls, zero eviction) and never leaks token', { timeout: 60_000 }, async (t) => {
+test('doctor performs read-only WS Hub probe (zero register calls, zero eviction) and never leaks token', async (t) => {
   const dir = await tempDir('helmx-node-doctor-hub-');
   const token = 'doctor-hub-node:secret-1';
   // Same nodeId is online: sending register would evict it, so read-only probe must never send register.
   const hub = await startDoctorHub(token);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   await writeNodeIdentity(dir, { nodeId: 'doctor-hub-node', token, hubUrl: hub.url });
   const report = await runNodeDoctor({
     dataDir: dir,
@@ -360,14 +360,14 @@ test('doctor performs read-only WS Hub probe (zero register calls, zero eviction
   assert.equal(cliReport.hubUrl, hub.url);
 });
 
-test('doctor probe does not disrupt an online daemon with the same nodeId', { timeout: 60_000 }, async (t) => {
+test('doctor probe does not disrupt an online daemon with the same nodeId', async (t) => {
   const dir = await tempDir('helmx-node-doctor-live-');
   const token = 'doctor-live-node:secret-1';
   const hub = await startDoctorHub(token);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }, { timeout: 60_000 });
+  });
   const daemon = await createNodeDaemon({
     hubUrl: hub.url,
     identity: { nodeId: 'doctor-live-node', token },
@@ -397,7 +397,7 @@ test('doctor probe does not disrupt an online daemon with the same nodeId', { ti
   }
 });
 
-test('doctor reports hub error truthfully when Hub is unreachable', { timeout: 60_000 }, async () => {
+test('doctor reports hub error truthfully when Hub is unreachable', async () => {
   const dir = await tempDir('helmx-node-doctor-dead-');
   try {
     // Nothing listens on port 1: handshake fails immediately with connection refused
@@ -416,16 +416,16 @@ test('doctor reports hub error truthfully when Hub is unreachable', { timeout: 6
   }
 });
 
-test('doctor reports Linux systemd user linger status only when helmx-node.service exists', { timeout: 60_000 }, async (t) => {
+test('doctor reports Linux systemd user linger status only when helmx-node.service exists', async (t) => {
   const dir = await tempDir('helmx-node-doctor-linger-');
   const home = path.join(dir, 'home');
   const lingerDir = path.join(dir, 'linger');
   const token = 'doctor-linger:secret-1';
   const hub = await startDoctorHub(token);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
 
   await writeNodeIdentity(dir, { nodeId: 'doctor-linger', token, hubUrl: hub.url });
   await fs.mkdir(lingerDir, { recursive: true });
@@ -486,14 +486,14 @@ test('doctor reports Linux systemd user linger status only when helmx-node.servi
   assert.equal((rootSvc?.message ?? '').includes('sudo loginctl enable-linger root'), false);
 });
 
-test('doctor release check validates current.json integrity and skew in release mode only', { timeout: 60_000 }, async (t) => {
+test('doctor release check validates current.json integrity and skew in release mode only', async (t) => {
   const dir = await tempDir('helmx-node-doctor-release-');
   const token = 'doctor-rel:secret-1';
   const hub = await startDoctorHub(token);
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await hub.close();
     await fs.rm(dir, { recursive: true, force: true });
-  }, { timeout: 60_000 });
+  });
   await writeNodeIdentity(dir, { nodeId: 'doctor-rel', token, hubUrl: hub.url });
 
   // Source mode omits release check even if current.json is corrupt

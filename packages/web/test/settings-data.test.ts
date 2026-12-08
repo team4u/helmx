@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { PluginConfigFieldSchema, Profile } from '@helmx/protocol'
 import {
   buildPluginConfigPayload,
@@ -22,7 +22,7 @@ const SECRET_SCHEMA: Record<string, PluginConfigFieldSchema> = {
   verbose: { type: 'boolean', default: false },
 }
 
-test('secret field initial values are always the empty string: the server mask ****** never pours into the form', { timeout: 60_000 }, () => {
+test('secret field initial values are always the empty string: the server mask ****** never pours into the form', () => {
   // GET config returns '******' for a configured secret (see the kernel redactConfigValues)
   assert.equal(configFieldInitialValue(SECRET_SCHEMA.apiKey!, '******'), '')
   assert.equal(configFieldInitialValue(SECRET_SCHEMA.apiKey!, ''), '')
@@ -30,7 +30,7 @@ test('secret field initial values are always the empty string: the server mask *
   assert.equal(configFieldInitialValue({ type: 'string', secret: true, default: 'secret-default' }, undefined), '')
 })
 
-test('non-secret field initial values echo the server value or the schema default', { timeout: 60_000 }, () => {
+test('non-secret field initial values echo the server value or the schema default', () => {
   assert.equal(configFieldInitialValue(SECRET_SCHEMA.baseUrl!, 'https://override.example.com'), 'https://override.example.com')
   assert.equal(configFieldInitialValue(SECRET_SCHEMA.baseUrl!, undefined), 'https://api.example.com')
   assert.equal(configFieldInitialValue(SECRET_SCHEMA.retries!, 7), 7)
@@ -41,7 +41,7 @@ test('non-secret field initial values echo the server value or the schema defaul
   assert.equal(configFieldInitialValue({ type: 'string' }, undefined), '')
 })
 
-test('unchanged secrets are omitted from the save payload: neither six asterisks nor empty strings enter the payload', { timeout: 60_000 }, () => {
+test('unchanged secrets are omitted from the save payload: neither six asterisks nor empty strings enter the payload', () => {
   // The user opens the form (secret starts empty) and saves without touching any secret
   const values = {
     apiKey: '', // secret unchanged
@@ -54,7 +54,7 @@ test('unchanged secrets are omitted from the save payload: neither six asterisks
   assert.deepEqual(payload, { baseUrl: 'https://override.example.com', retries: 3, verbose: true })
 })
 
-test('modified secrets enter the save payload with the new value; whitespace-only input counts as unchanged', { timeout: 60_000 }, () => {
+test('modified secrets enter the save payload with the new value; whitespace-only input counts as unchanged', () => {
   const payload = buildPluginConfigPayload(SECRET_SCHEMA, {
     apiKey: 'sk-new-value',
     baseUrl: 'https://api.example.com',
@@ -72,7 +72,7 @@ test('modified secrets enter the save payload with the new value; whitespace-onl
   assert.equal('apiKey' in blank, false, 'whitespace-only input counts as unchanged')
 })
 
-test('the mask itself is never submitted as a new key', { timeout: 60_000 }, () => {
+test('the mask itself is never submitted as a new key', () => {
   // Even if an abnormal path poured the mask into the form values, payload construction must drop it
   const payload = buildPluginConfigPayload(SECRET_SCHEMA, {
     apiKey: '******',
@@ -83,14 +83,14 @@ test('the mask itself is never submitted as a new key', { timeout: 60_000 }, () 
   assert.equal('apiKey' in payload, false)
 })
 
-test('secretConfigured decides the placeholder hint purely from the raw server value', { timeout: 60_000 }, () => {
+test('secretConfigured decides the placeholder hint purely from the raw server value', () => {
   assert.equal(secretConfigured('******'), true)
   assert.equal(secretConfigured(''), false)
   assert.equal(secretConfigured(undefined), false)
   assert.equal(secretConfigured(123), false)
 })
 
-test('string[] and enum fields: initial value cloning, payload building, and enum option fallback', { timeout: 60_000 }, () => {
+test('string[] and enum fields: initial value cloning, payload building, and enum option fallback', () => {
   const defaultTags = ['alpha', 'beta']
   const schema: Record<string, PluginConfigFieldSchema> = {
     tags: { type: 'string[]', default: defaultTags },
@@ -169,7 +169,7 @@ function payloadFromProfile(
   })
 }
 
-test('仅改展示名：载荷仍携带完整基础配置，不丢节点/目录；system 省略', { timeout: 60_000 }, () => {
+test('仅改展示名：载荷仍携带完整基础配置，不丢节点/目录；system 省略', () => {
   const payload = payloadFromProfile(baseProfile(), { name: '重构工人' })
   assert.equal(payload.name, '重构工人')
   assert.equal(payload.model, 'zhipu/glm-4.6', 'PUT 整体替换：未改的 model 必须随载荷保留')
@@ -179,7 +179,7 @@ test('仅改展示名：载荷仍携带完整基础配置，不丢节点/目录�
   assert.equal('system' in payload, false, '未编辑 system 时必须省略')
 })
 
-test('未做任何修改：载荷为完整规范化基础配置', { timeout: 60_000 }, () => {
+test('未做任何修改：载荷为完整规范化基础配置', () => {
   const payload = payloadFromProfile(baseProfile())
   assert.deepEqual(payload, {
     id: 'coder',
@@ -191,7 +191,7 @@ test('未做任何修改：载荷为完整规范化基础配置', { timeout: 60_
   })
 })
 
-test('基线无可选字段：载荷仍提交骨架（tags 空数组），不携带 undefined 键', { timeout: 60_000 }, () => {
+test('基线无可选字段：载荷仍提交骨架（tags 空数组），不携带 undefined 键', () => {
   const payload = payloadFromProfile({ id: 'bare', tags: undefined })
   assert.deepEqual(payload, { id: 'bare', tags: [] })
   assert.equal('nodeId' in payload, false)
@@ -200,7 +200,7 @@ test('基线无可选字段：载荷仍提交骨架（tags 空数组），不携
   assert.equal('memory' in payload, false)
 })
 
-test('载荷永不携带 memory 且不泄漏 UI 扩展字段', { timeout: 60_000 }, () => {
+test('载荷永不携带 memory 且不泄漏 UI 扩展字段', () => {
   const enriched = baseProfile({ description: 'ui desc', defaultModel: 'zhipu/glm-4.6', isSystem: false })
   const payload = payloadFromProfile(enriched)
   assert.equal('memory' in payload, false)
@@ -212,7 +212,7 @@ test('载荷永不携带 memory 且不泄漏 UI 扩展字段', { timeout: 60_000
   assert.equal('memory' in payload2, false)
 })
 
-test('新建 Profile：提交完整基础配置 + 当前 system 全文', { timeout: 60_000 }, () => {
+test('新建 Profile：提交完整基础配置 + 当前 system 全文', () => {
   const payload = payloadFromProfile(
     { ...baseProfile(), id: 'reviewer', system: '# 新提示词' },
     { isNew: true, source: null },
@@ -231,7 +231,7 @@ test('新建 Profile：提交完整基础配置 + 当前 system 全文', { timeo
 // Profile 顶层 nodeId / cwd（普通会话执行默认节点与工作目录）
 // ---------------------------------------------------------------------------
 
-test('顶层 nodeId / cwd 修改进入载荷；清空归一为省略（删除覆盖，回退 local）', { timeout: 60_000 }, () => {
+test('顶层 nodeId / cwd 修改进入载荷；清空归一为省略（删除覆盖，回退 local）', () => {
   const base = baseProfile()
   const payload = payloadFromProfile(base, { nodeId: 'gpu-node-2', cwd: '/srv/work2' })
   assert.equal(payload.nodeId, 'gpu-node-2')
@@ -249,7 +249,7 @@ test('顶层 nodeId / cwd 修改进入载荷；清空归一为省略（删除覆
 // tags：普通标签编辑，不涉及生命周期语义
 // ---------------------------------------------------------------------------
 
-test('tags 修改随完整载荷提交；清空时提交空数组（整体替换语义可清空）', { timeout: 60_000 }, () => {
+test('tags 修改随完整载荷提交；清空时提交空数组（整体替换语义可清空）', () => {
   const base = baseProfile()
   const payload = payloadFromProfile(base, { tags: ['worker', 'coder'] })
   assert.deepEqual(payload.tags, ['worker', 'coder'])
@@ -259,7 +259,7 @@ test('tags 修改随完整载荷提交；清空时提交空数组（整体替换
   assert.equal(clearedPayload.name, '代码工人')
 })
 
-test('model 清空与修改：trim 后空串归一为省略（删除覆盖，回退默认模型）', { timeout: 60_000 }, () => {
+test('model 清空与修改：trim 后空串归一为省略（删除覆盖，回退默认模型）', () => {
   const base = baseProfile({ model: 'zhipu/glm-4.6' })
   const cleared = payloadFromProfile(base, { model: '  ' })
   assert.equal('model' in cleared, false)
@@ -268,7 +268,7 @@ test('model 清空与修改：trim 后空串归一为省略（删除覆盖，回
   assert.equal(changed.model, 'zhipu/glm-5')
 })
 
-test('载荷永不携带未编辑的 system 大文本快照（防 Object.assign 泄漏）', { timeout: 60_000 }, () => {
+test('载荷永不携带未编辑的 system 大文本快照（防 Object.assign 泄漏）', () => {
   const base = baseProfile()
   const payload = payloadFromProfile(base)
   assert.equal('system' in payload, false)

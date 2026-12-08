@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { createModels } from '@earendil-works/pi-ai/models'
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'
 
-test('concurrent native-spawn structured output subagents isolate validation and result slots per conversation', { timeout: 60_000 }, async () => {
+test('concurrent native-spawn structured output subagents isolate validation and result slots per conversation', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'helmx-structured-concurrent-'))
   const models = createModels()
   const faux = fauxProvider()

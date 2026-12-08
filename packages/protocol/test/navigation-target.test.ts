@@ -7,17 +7,15 @@
  * - Canonical Web location hash formatting (`#/views/...?sp.<k>=<v>`, `#/c/<id>`, `#/a/<id>`).
  */
 import assert from 'node:assert/strict'
-import test, { describe } from 'node:test'
+import { test, describe } from 'vitest'
 import {
   formatNavigationTargetHash,
   parseNavigationTarget,
   parseScreenTargetQuery,
 } from '../src/navigation-target.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
-
-describe('navigation-target pure codec', TIMEOUT, () => {
-  test('parses valid explicit-scheme navigation targets across plugins, conversations, agents, and artifacts', TIMEOUT, () => {
+describe('navigation-target pure codec', () => {
+  test('parses valid explicit-scheme navigation targets across plugins, conversations, agents, and artifacts', () => {
     assert.deepEqual(
       parseNavigationTarget('screen:builtin:notes/library?vault=archive&path=inbox%2F2026-12%2F%E9%80%9F%E8%AE%B0%201.md'),
       {
@@ -68,7 +66,7 @@ describe('navigation-target pure codec', TIMEOUT, () => {
     })
   })
 
-  test('rejects bare words, unsafe schemes, malformed query strings, prototype keys, and control characters', TIMEOUT, () => {
+  test('rejects bare words, unsafe schemes, malformed query strings, prototype keys, and control characters', () => {
     const invalidTargets = [
       '',
       '   ',
@@ -115,7 +113,7 @@ describe('navigation-target pure codec', TIMEOUT, () => {
     assert.equal(parseScreenTargetQuery('a=%00'), null)
   })
 
-  test('formats static targets into canonical sp.* Web location hashes and returns null for dynamic or overlay targets', TIMEOUT, () => {
+  test('formats static targets into canonical sp.* Web location hashes and returns null for dynamic or overlay targets', () => {
     assert.equal(
       formatNavigationTargetHash('screen:builtin:notes/library?vault=archive&path=inbox%2Fnote.md'),
       '#/views/builtin:notes/library?sp.path=inbox%2Fnote.md&sp.vault=archive',

@@ -19,7 +19,7 @@
  * provably unbound (500 internal_error), and each attempt is byte-snapshotted on its own. Queued writes that
  * passed the pre-check re-check the guard under the queue/file lock, so a close() during the wait never lands.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { randomBytes, createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -102,8 +102,8 @@ function platformWriteEntries(
 const isHelmx = (code: string, status: number) => (err: unknown) =>
   err instanceof HelmxError && err.code === code && err.status === status
 
-describe('platform ports', { timeout: 60_000 }, () => {
-  it('open() without a platform factory fails explicitly with platform_unavailable and touches no storage', { timeout: 60_000 }, async () => {
+describe('platform ports', () => {
+  it('open() without a platform factory fails explicitly with platform_unavailable and touches no storage', async () => {
     const root = await makeTempDir('helmx-platform-missing-')
     const dataDir = join(root, 'data')
     try {
@@ -121,7 +121,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
-  it('open() without an EnvFabric factory fails explicitly with env_fabric_unavailable and touches no storage', { timeout: 60_000 }, async () => {
+  it('open() without an EnvFabric factory fails explicitly with env_fabric_unavailable and touches no storage', async () => {
     // Same discipline as the platform factory: the kernel never constructs an EnvFabric itself (no local-only
     // default), so a missing `execution` factory is a composition error reported before any storage is created.
     const root = await makeTempDir('helmx-envfabric-missing-')
@@ -140,7 +140,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
-  it('a factory result without a node credential port fails the boot explicitly with platform_unavailable (node authentication never falls back to a local token table or an accept-all stub)', { timeout: 60_000 }, async () => {
+  it('a factory result without a node credential port fails the boot explicitly with platform_unavailable (node authentication never falls back to a local token table or an accept-all stub)', async () => {
     const root = await makeTempDir('helmx-platform-node-credentials-missing-')
     const dataDir = join(root, 'data')
     try {
@@ -161,7 +161,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
-  it('factory-built services reach the runtime as narrow consumer ports (no lookup surface); closed state rejects every write entry with 503 and leaves disk byte-identical', { timeout: 60_000 }, async () => {
+  it('factory-built services reach the runtime as narrow consumer ports (no lookup surface); closed state rejects every write entry with 503 and leaves disk byte-identical', async () => {
     const root = await makeTempDir('helmx-platform-ports-')
     const dataDir = join(root, 'data')
     const hosts: PlatformHostPorts[] = []
@@ -255,7 +255,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     await cleanupDir(root)
   })
 
-  it('unbound state: inside the awaited factory barrier, host.assertWritable() and every real write entry fail closed with 500 internal_error and leave disk byte-identical', { timeout: 60_000 }, async () => {
+  it('unbound state: inside the awaited factory barrier, host.assertWritable() and every real write entry fail closed with 500 internal_error and leave disk byte-identical', async () => {
     const root = await makeTempDir('helmx-platform-prebind-')
     const dataDir = join(root, 'data')
     // The kernel awaits an async factory before assembling or binding anything, so everything recorded here
@@ -335,7 +335,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
-  it('closed race: a write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after close()', { timeout: 60_000 }, async () => {
+  it('closed race: a write that passed the pre-check while queued behind the file lock re-checks the guard under the lock and never lands after close()', async () => {
     const root = await makeTempDir('helmx-platform-close-race-')
     const dataDir = join(root, 'data')
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: root, autoResume: false })
@@ -363,7 +363,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
-  it('closed race on instance queues (providers/templates): writes that passed the pre-check reject on their queue turn once close() flipped the state, and nothing lands', { timeout: 60_000 }, async () => {
+  it('closed race on instance queues (providers/templates): writes that passed the pre-check reject on their queue turn once close() flipped the state, and nothing lands', async () => {
     const root = await makeTempDir('helmx-platform-close-race-queue-')
     const dataDir = join(root, 'data')
     const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: root, autoResume: false })
@@ -394,7 +394,7 @@ describe('platform ports', { timeout: 60_000 }, () => {
     }
   })
 
-  it('the bound host guard is consulted exactly once by every default store write entry before anything lands on disk', { timeout: 60_000 }, async () => {
+  it('the bound host guard is consulted exactly once by every default store write entry before anything lands on disk', async () => {
     const root = await makeTempDir('helmx-platform-bootstrap-')
     const dataDir = join(root, 'data')
     const boot = await bootstrapKernelRuntime({ platform: createPlatform, execution: createEnvFabric, dataDir, cwd: root })

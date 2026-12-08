@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import test, { afterEach, beforeEach, describe } from 'node:test'
+import { test, afterEach, beforeEach, describe } from 'vitest'
 import * as React from 'react'
 import { StrictMode, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -135,16 +135,16 @@ function mount(element: React.ReactElement): {
   }
 }
 
-describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, () => {
+describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
   beforeEach(() => {
     ensureHappyDom()
-  }, { timeout: 60_000 })
+  })
 
   afterEach(() => {
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  test('WorkspaceFileSurface renders modal-free loading, loaded Markdown, and explicit error states', { timeout: 60_000 }, async () => {
+  test('WorkspaceFileSurface renders modal-free loading, loaded Markdown, and explicit error states', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     const pending = deferred<Response>()
@@ -242,7 +242,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
     }
   })
 
-  test('WorkspaceFileSurface defaults #L startLine to source view with line badge and toggles cleanly to rich view', { timeout: 60_000 }, async () => {
+  test('WorkspaceFileSurface defaults #L startLine to source view with line badge and toggles cleanly to rich view', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -297,7 +297,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
     }
   })
 
-  test('WorkspaceFileSurface pauses focus/settlement revalidation while active=false and revalidates when active flips false -> true', { timeout: 60_000 }, async () => {
+  test('WorkspaceFileSurface pauses focus/settlement revalidation while active=false and revalidates when active flips false -> true', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     let fetchCount = 0
@@ -369,7 +369,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
     }
   })
 
-  test('WorkspaceFileSurface revalidates on focus when active=true and notifies on manual refresh error', { timeout: 60_000 }, async () => {
+  test('WorkspaceFileSurface revalidates on focus when active=true and notifies on manual refresh error', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     let fetchCount = 0
@@ -432,7 +432,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
     }
   })
 
-  test('WorkspaceFileSurface survives React 19 StrictMode double-mount with live blob URLs and revokes all on unmount', { timeout: 60_000 }, async () => {
+  test('WorkspaceFileSurface survives React 19 StrictMode double-mount with live blob URLs and revokes all on unmount', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -470,7 +470,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
     }
   })
 
-  test('ArtifactPreviewSurface loads blob + metadata, toggles Markdown Rich/Source, and cleans up StrictMode double-mount', { timeout: 60_000 }, async () => {
+  test('ArtifactPreviewSurface loads blob + metadata, toggles Markdown Rich/Source, and cleans up StrictMode double-mount', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     const mdBytes = new TextEncoder().encode('# Report\n\n## Summary\n\nDetails')
@@ -578,7 +578,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', { timeout: 60_000 }, (
     }
   })
 
-  test('ArtifactPreviewSurface supports explicit retry when initial blob fetch fails', { timeout: 60_000 }, async () => {
+  test('ArtifactPreviewSurface supports explicit retry when initial blob fetch fails', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     let attempt = 0

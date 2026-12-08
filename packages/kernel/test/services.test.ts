@@ -4,7 +4,7 @@
  * SecretStash isolation, credentials 0600 without leaks,
  * and ArtifactService spill thresholds & UTF-8 safety. SkillStore behavior itself is tested in `@helmx/platform`.
  */
-import { after, test } from 'node:test'
+import { afterAll, test } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
@@ -79,16 +79,15 @@ import {
   resolveDataDir,
 } from '../src/services/index.js'
 
-
 const testDir = dirname(fileURLToPath(import.meta.url))
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-svc-e2e-'))
 let scratchSeq = 0
 
-after(async () => {
+afterAll(async () => {
   // Windows releases just-closed handles (watchers, SQLite) asynchronously, so a transient EBUSY/EPERM here is
   // retried with Node's bounded linear backoff; a genuinely leaked handle still exhausts the retries and fails.
   await rm(scratchRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-}, { timeout: 60_000 })
+})
 
 /** Isolated temporary dataDir per test (real file semantics). */
 async function freshDataDir(): Promise<string> {
@@ -122,7 +121,7 @@ async function expectReject(fn: () => Promise<unknown>, re: RegExp): Promise<unk
 // ---------------------------------------------------------------------------
 // paths.ts
 // ---------------------------------------------------------------------------
-test('paths: resolveDataDir priority (override > env > default) and ensureDataDir directory layout', { timeout: 60_000 }, async () => {
+test('paths: resolveDataDir priority (override > env > default) and ensureDataDir directory layout', async () => {
   const dir = await freshDataDir()
   assert.equal(resolveDataDir(dir), dir)
   const prev = process.env.HELMX_DATA_DIR
@@ -148,7 +147,7 @@ test('paths: resolveDataDir priority (override > env > default) and ensureDataDi
 // ---------------------------------------------------------------------------
 // atomic-file.ts
 // ---------------------------------------------------------------------------
-test('atomic-file: atomic writes leave no tmp files, enforce 0600, and surface JSON errors', { timeout: 60_000 }, async () => {
+test('atomic-file: atomic writes leave no tmp files, enforce 0600, and surface JSON errors', async () => {
   const dir = await freshDataDir()
   const path = join(dir, 'profiles', 'p1', 'MEMORY.md')
   await atomicWriteFile(path, 'hello 世界')
@@ -170,7 +169,7 @@ test('atomic-file: atomic writes leave no tmp files, enforce 0600, and surface J
 // ---------------------------------------------------------------------------
 // ProfileService
 // ---------------------------------------------------------------------------
-test('profiles: ensureDefault leaves model empty, skips overwriting existing entries, enforces CRUD and default protection', { timeout: 60_000 }, async () => {
+test('profiles: ensureDefault leaves model empty, skips overwriting existing entries, enforces CRUD and default protection', async () => {
   const dataDir = await freshDataDir()
   const profiles = new ProfileService(dataDir)
   const p = await profiles.ensureDefault()
@@ -207,7 +206,7 @@ test('profiles: ensureDefault leaves model empty, skips overwriting existing ent
   )
 })
 
-test('profiles: save never reads or writes MEMORY.md (memory owned by builtin:memory)', { timeout: 60_000 }, async () => {
+test('profiles: save never reads or writes MEMORY.md (memory owned by builtin:memory)', async () => {
   const dataDir = await freshDataDir()
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
@@ -222,7 +221,7 @@ test('profiles: save never reads or writes MEMORY.md (memory owned by builtin:me
   assert.ok(!existsSync(join(dataDir, 'profiles', 'writer2', 'MEMORY.md')))
 })
 
-test('profiles: SYSTEM_DEFAULT Layer 0 retains artifact rule without hardcoded plugin names or UI catalogs', { timeout: 60_000 }, async () => {
+test('profiles: SYSTEM_DEFAULT Layer 0 retains artifact rule without hardcoded plugin names or UI catalogs', async () => {
   const dataDir = await freshDataDir()
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
@@ -237,7 +236,7 @@ test('profiles: SYSTEM_DEFAULT Layer 0 retains artifact rule without hardcoded p
   assert.ok(system.includes('artifact:<id>'), 'must retain artifact registration and inline render rule')
 })
 
-test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI extensions, and runtime capabilities (drift guard)', { timeout: 60_000 }, () => {
+test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI extensions, and runtime capabilities (drift guard)', () => {
   assert.ok(!HELMX_CLI_SKILL_MD.includes('references/generative-ui.md'), 'must not reference migrated generative-ui.md')
   assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'skill-and-plugin-dev.md'), 'plugin dev manual belongs to plugin-dev, not helmx-cli')
   assert.ok(!Object.hasOwn(HELMX_CLI_SKILL_ASSET.references, 'ui-hig.md'), 'ui-hig reference belongs to plugin-dev, not helmx-cli')
@@ -466,7 +465,7 @@ test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI exten
   )
 })
 
-test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) matches plugin-dev references/ui-hig.md and references/ui-patterns.md byte-for-byte and wires mandatory gates', { timeout: 60_000 }, async () => {
+test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) matches plugin-dev references/ui-hig.md and references/ui-patterns.md byte-for-byte and wires mandatory gates', async () => {
   const repoRoot = resolve(testDir, '..', '..', '..')
   const skillRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'SKILL.md'), 'utf8')).replace(/\r\n/g, '\n')
   const patternsRaw = (await readFile(join(repoRoot, '.helmx', 'skills', 'helmx-ui', 'references', 'patterns.md'), 'utf8')).replace(/\r\n/g, '\n')
@@ -625,7 +624,7 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   }
 })
 
-test('core-skills: kernel-owned core skills declare core:* ownership, split plugin-dev/conversations/profiles/nodes, and leave zero placeholders', { timeout: 60_000 }, () => {
+test('core-skills: kernel-owned core skills declare core:* ownership, split plugin-dev/conversations/profiles/nodes, and leave zero placeholders', () => {
   assert.deepEqual(
     CORE_MANAGED_SKILLS.map((entry) => [entry.asset.id, entry.owner]),
     [
@@ -762,7 +761,7 @@ async function seedSkill(dataDir: string, id: string, refs: string[] = []): Prom
   }
 }
 
-test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill active owners while preserving disabled plugin skills and symlink safety', { timeout: 60_000 }, async () => {
+test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill active owners while preserving disabled plugin skills and symlink safety', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
 
@@ -817,7 +816,7 @@ test('skills: bootstrapCoreSkills and reconcileManagedOwners retire zero-skill a
   assert.ok(existsSync(join(dataDir, 'skills', 'linked-skill-md-dir', 'SKILL.md')), 'dir with symlinked SKILL.md must be skipped')
 })
 
-test('runtime: startup bootstraps core:* skills, retires active zero-skill builtin:mentions dirs while keeping disabled plugin skills, and unifies ensurePluginSkill frontmatter parsing', { timeout: 60_000 }, async () => {
+test('runtime: startup bootstraps core:* skills, retires active zero-skill builtin:mentions dirs while keeping disabled plugin skills, and unifies ensurePluginSkill frontmatter parsing', async () => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'skills', 'mentions-legacy'), { recursive: true })
   await writeFile(
@@ -938,7 +937,7 @@ test('runtime: startup bootstraps core:* skills, retires active zero-skill built
   }
 })
 
-test('profiles: skills tri-state (omitted default, empty array persisted, allowlist deduped, invalid rejected)', { timeout: 60_000 }, async () => {
+test('profiles: skills tri-state (omitted default, empty array persisted, allowlist deduped, invalid rejected)', async () => {
   const dataDir = await freshDataDir()
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
@@ -977,7 +976,7 @@ test('profiles: skills tri-state (omitted default, empty array persisted, allowl
 // ---------------------------------------------------------------------------
 // AssetWatcher
 // ---------------------------------------------------------------------------
-test('watcher: 150ms debounce catches atomic renames without tmp files and stops reporting after close', { timeout: 60_000 }, async () => {
+test('watcher: 150ms debounce catches atomic renames without tmp files and stops reporting after close', async () => {
   const dataDir = await freshDataDir()
   await ensureDataDir(dataDir)
   const events: string[][] = []
@@ -1009,7 +1008,7 @@ test('watcher: 150ms debounce catches atomic renames without tmp files and stops
   assert.equal(events.length, countBefore)
 })
 
-test('watcher: missing directory emits explicit error via onError rather than failing silently', { timeout: 60_000 }, async () => {
+test('watcher: missing directory emits explicit error via onError rather than failing silently', async () => {
   const dataDir = await freshDataDir()
   const missing = join(dataDir, 'no-such-dir')
   const errors: Error[] = []
@@ -1026,7 +1025,7 @@ test('watcher: missing directory emits explicit error via onError rather than fa
 // ---------------------------------------------------------------------------
 // SecretStash
 // ---------------------------------------------------------------------------
-test('stash: addRedaction global literal redaction, regex-special characters, ref-counted release, and clear', { timeout: 60_000 }, async () => {
+test('stash: addRedaction global literal redaction, regex-special characters, ref-counted release, and clear', async () => {
   const stash = new SecretStash()
   const managed = 'managed-token-value-abc123'
   stash.addRedaction(managed)
@@ -1051,7 +1050,7 @@ test('stash: addRedaction global literal redaction, regex-special characters, re
   assert.throws(() => stash.addRedaction(''), /non-empty/)
 })
 
-test('stash: idempotent markers and stale release handles stay isolated', { timeout: 60_000 }, () => {
+test('stash: idempotent markers and stale release handles stay isolated', () => {
   const stash = new SecretStash()
   const value = 'internal-example-for-redaction'
   const releaseOld = stash.addRedaction(value)
@@ -1071,7 +1070,7 @@ test('stash: idempotent markers and stale release handles stay isolated', { time
 // ---------------------------------------------------------------------------
 // CredentialService & ProviderService
 // ---------------------------------------------------------------------------
-test('credentials: set/get/list/delete enforce 0600 and stay isolated from providers.json secrets', { timeout: 60_000 }, async () => {
+test('credentials: set/get/list/delete enforce 0600 and stay isolated from providers.json secrets', async () => {
   const dataDir = await freshDataDir()
   const credentials = new CredentialService(dataDir)
   assert.deepEqual(await credentials.list(), [])
@@ -1132,7 +1131,7 @@ test('credentials: set/get/list/delete enforce 0600 and stay isolated from provi
 // ---------------------------------------------------------------------------
 // ArtifactService
 // ---------------------------------------------------------------------------
-test('artifacts: register copies files cleanly, readContent reads, list & deleteConversation cascade', { timeout: 60_000 }, async () => {
+test('artifacts: register copies files cleanly, readContent reads, list & deleteConversation cascade', async () => {
   const dataDir = await freshDataDir()
   await ensureDataDir(dataDir)
   const repository = new InMemoryArtifactRepository()
@@ -1165,7 +1164,7 @@ test('artifacts: register copies files cleanly, readContent reads, list & delete
   assert.notEqual(evilName, undefined)
 })
 
-test('artifacts: spill 32KiB threshold, 4KiB UTF-8 safe preview, secret redaction, id/path references', { timeout: 60_000 }, async () => {
+test('artifacts: spill 32KiB threshold, 4KiB UTF-8 safe preview, secret redaction, id/path references', async () => {
   const dataDir = await freshDataDir()
   await ensureDataDir(dataDir)
   const repository = new InMemoryArtifactRepository()
@@ -1243,7 +1242,7 @@ test('artifacts: spill 32KiB threshold, 4KiB UTF-8 safe preview, secret redactio
   assert.ok(directRead.endsWith('\ntail-line'))
 })
 
-test('artifacts: redacts text artifacts on register, preserves binary bytes, and rejects forged metadata paths', { timeout: 60_000 }, async () => {
+test('artifacts: redacts text artifacts on register, preserves binary bytes, and rejects forged metadata paths', async () => {
   const dataDir = await freshDataDir()
   await ensureDataDir(dataDir)
   const repository = new InMemoryArtifactRepository()
@@ -1288,7 +1287,7 @@ test('artifacts: redacts text artifacts on register, preserves binary bytes, and
 // ---------------------------------------------------------------------------
 // Cross-instance in-process concurrency serialization
 // ---------------------------------------------------------------------------
-test('concurrency regression: separate CredentialService instances preserve all written credentials', { timeout: 60_000 }, async () => {
+test('concurrency regression: separate CredentialService instances preserve all written credentials', async () => {
   const dataDir = await freshDataDir()
   const services = Array.from({ length: 5 }, () => new CredentialService(dataDir))
   await Promise.all(
@@ -1301,7 +1300,7 @@ test('concurrency regression: separate CredentialService instances preserve all 
   }
 })
 
-test('cross-process lock regression: rejects corrupt locks, breaks dead holders, waits on live holders, leaves zero residue', { timeout: 60_000 }, async () => {
+test('cross-process lock regression: rejects corrupt locks, breaks dead holders, waits on live holders, leaves zero residue', async () => {
   const dataDir = await freshDataDir()
   const target = join(dataDir, 'credentials.json')
   const lockFile = `${target}.lock`
@@ -1349,7 +1348,7 @@ test('cross-process lock regression: rejects corrupt locks, breaks dead holders,
   assert.deepEqual(leftovers, [], 'no lock leftovers on clean path')
 })
 
-test('cross-process lock regression: waits for real child lock holder during CredentialService.set without losing updates', { timeout: 60_000 }, async () => {
+test('cross-process lock regression: waits for real child lock holder during CredentialService.set without losing updates', async () => {
   const dataDir = await freshDataDir()
   const svc = new CredentialService(dataDir)
   await svc.set('pre', 'sk-pre-0123456789')
@@ -1373,7 +1372,7 @@ test('cross-process lock regression: waits for real child lock holder during Cre
   assert.equal(await svc.get('pre'), 'sk-pre-0123456789')
 })
 
-test('cross-process lock regression: concurrent CLI-protocol process and CredentialService preserve both cli and provider keys', { timeout: 60_000 }, async () => {
+test('cross-process lock regression: concurrent CLI-protocol process and CredentialService preserve both cli and provider keys', async () => {
   const require = createRequire(import.meta.url)
   const tsxCli = require.resolve('tsx/cli')
   const repoRoot = dirname(testDir)
@@ -1434,7 +1433,7 @@ test('cross-process lock regression: concurrent CLI-protocol process and Credent
   }
 })
 
-test('concurrency regression: separate MemoryStore instances appending concurrently lose zero lines', { timeout: 60_000 }, async () => {
+test('concurrency regression: separate MemoryStore instances appending concurrently lose zero lines', async () => {
   const dataDir = await freshDataDir()
   const base = new MemoryStore(createProfileFileHost(dataDir))
   await base.ensureMemory('assistant')
@@ -1450,7 +1449,7 @@ test('concurrency regression: separate MemoryStore instances appending concurren
   assert.equal(lines.length, 1 + 5)
 })
 
-test('credentials regression: preserves unknown top-level CLI keys and rejects malformed structures without clobbering', { timeout: 60_000 }, async () => {
+test('credentials regression: preserves unknown top-level CLI keys and rejects malformed structures without clobbering', async () => {
   const dataDir = await freshDataDir()
   const credentials = new CredentialService(dataDir)
 
@@ -1507,7 +1506,7 @@ test('credentials regression: preserves unknown top-level CLI keys and rejects m
 // ---------------------------------------------------------------------------
 // Integration: atomic memory update + real-time watcher awareness
 // ---------------------------------------------------------------------------
-test('integration: MemoryStore atomic updates detected cleanly by watcher without tmp file events', { timeout: 60_000 }, async () => {
+test('integration: MemoryStore atomic updates detected cleanly by watcher without tmp file events', async () => {
   const dataDir = await freshDataDir()
   await ensureDataDir(dataDir)
   const store = new MemoryStore(createProfileFileHost(dataDir))
@@ -1535,7 +1534,7 @@ test('integration: MemoryStore atomic updates detected cleanly by watcher withou
 // Cross-process lock: write grace period (wait/retry when fresh empty lock mtime < 1500ms)
 // ---------------------------------------------------------------------------
 
-test('cross-process lock regression: waits during write grace window for fresh empty locks instead of flagging corrupt; errors once expired', { timeout: 60_000 }, async () => {
+test('cross-process lock regression: waits during write grace window for fresh empty locks instead of flagging corrupt; errors once expired', async () => {
   const dataDir = await freshDataDir()
   const target = join(dataDir, 'credentials.json')
   const lockFile = `${target}.lock`
@@ -1569,7 +1568,7 @@ test('cross-process lock regression: waits during write grace window for fresh e
   assert.ok(!existsSync(lockFile))
 })
 
-test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; SecretStash 1-char streaming redactor and ArtifactService.readSlice work accurately', { timeout: 60_000 }, async () => {
+test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; SecretStash 1-char streaming redactor and ArtifactService.readSlice work accurately', async () => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'nested'), { recursive: true })
   const seen: string[] = []
@@ -1622,14 +1621,14 @@ test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; Secret
   )
 })
 
-test('tsx cli is resolvable and runnable', { timeout: 60_000 }, () => {
+test('tsx cli is resolvable and runnable', () => {
   // Run the repo's tsx CLI through the current node binary: on Windows `tsx` is a `tsx.cmd` shim that
   // `spawnSync` refuses to launch without a shell (EINVAL), so PATH spawning is not portable.
   const res = spawnSync(process.execPath, [createRequire(import.meta.url).resolve('tsx/cli'), '--version'], { encoding: 'utf8' })
   assert.equal(res.status, 0, `tsx --version must exit 0: ${res.stderr || String(res.error)}`)
 })
 
-test('profiles: restrictToCwd persists and reloads; non-boolean rejects at the boundary', { timeout: 60_000 }, async () => {
+test('profiles: restrictToCwd persists and reloads; non-boolean rejects at the boundary', async () => {
   const dataDir = await freshDataDir()
   const profiles = new ProfileService(dataDir)
   await profiles.save({ id: 'worker', name: 'worker', tags: ['worker'], restrictToCwd: true })

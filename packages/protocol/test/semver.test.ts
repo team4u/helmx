@@ -4,7 +4,7 @@
  * alphanumeric / ASCII lexicographic / build metadata excluded), v-prefix
  * stripping, and explicit rejection of invalid input.
  */
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   SemverFormatError,
@@ -45,7 +45,7 @@ describe('isStrictSemver / parseStrictSemver', () => {
     '1.2.3-beta..1',
   ]
   for (const text of valid) {
-    it(`valid: "${text}"`, { timeout: 60_000 }, () => {
+    it(`valid: "${text}"`, () => {
       assert.equal(isStrictSemver(text), true)
       const parsed = parseStrictSemver(text)
       assert.ok(parsed !== null)
@@ -53,7 +53,7 @@ describe('isStrictSemver / parseStrictSemver', () => {
     })
   }
   for (const text of invalid) {
-    it(`invalid: "${text}"`, { timeout: 60_000 }, () => {
+    it(`invalid: "${text}"`, () => {
       assert.equal(isStrictSemver(text), false)
       assert.equal(parseStrictSemver(text), null)
     })
@@ -79,28 +79,28 @@ describe('compareStrictSemver precedence', () => {
   for (let i = 0; i < ordered.length; i++) {
     for (let j = 0; j < ordered.length; j++) {
       const expected = i < j ? -1 : i > j ? 1 : 0
-      it(`compare("${ordered[i]}", "${ordered[j]}") = ${expected}`, { timeout: 60_000 }, () => {
+      it(`compare("${ordered[i]}", "${ordered[j]}") = ${expected}`, () => {
         assert.equal(compareStrictSemver(ordered[i]!, ordered[j]!), expected)
       })
     }
   }
 
-  it('numeric segments compare numerically: 2 < 11', { timeout: 60_000 }, () => {
+  it('numeric segments compare numerically: 2 < 11', () => {
     assert.equal(compareStrictSemver('1.0.0-alpha.2', '1.0.0-alpha.11'), -1)
   })
 
-  it('build metadata excluded from comparison; core numbers take precedence', { timeout: 60_000 }, () => {
+  it('build metadata excluded from comparison; core numbers take precedence', () => {
     assert.equal(compareStrictSemver('1.0.0+build.123', '1.0.0+build.456'), 0)
     assert.equal(compareStrictSemver('1.0.0+sha.a1b2c3', '1.0.0'), 0)
     assert.equal(compareStrictSemver('1.0.0-rc.1+b1', '1.0.0-rc.2+b2'), -1)
     assert.equal(compareStrictSemver('1.0.1+a', '1.0.0+b'), 1)
   })
 
-  it('fewer prerelease segments sort lower', { timeout: 60_000 }, () => {
+  it('fewer prerelease segments sort lower', () => {
     assert.equal(compareStrictSemver('1.0.0-alpha', '1.0.0-alpha.1'), -1)
   })
 
-  it('invalid input explicitly rejected: throws SemverFormatError naming the invalid side', { timeout: 60_000 }, () => {
+  it('invalid input explicitly rejected: throws SemverFormatError naming the invalid side', () => {
     for (const bad of ['1.2', 'v1.2.3', 'latest', '']) {
       assert.throws(() => compareStrictSemver(bad, '1.0.0'), SemverFormatError)
       assert.throws(() => compareStrictSemver('1.0.0', bad), SemverFormatError)
@@ -124,7 +124,7 @@ describe('stripSemverVPrefix', () => {
     ['', ''],
   ]
   for (const [raw, expected] of cases) {
-    it(`"${raw}" -> "${expected}"`, { timeout: 60_000 }, () => {
+    it(`"${raw}" -> "${expected}"`, () => {
       assert.equal(stripSemverVPrefix(raw), expected)
     })
   }

@@ -1,4 +1,3 @@
-// @test-pool: node-shared
 // runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 /**
  * workflow-resume-replay.test.ts — resume 账本重放的副作用零重复回归（真实引擎）。
@@ -20,7 +19,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import {
   actionJournalKey,
   agentJournalKey,
@@ -30,8 +29,6 @@ import {
   type WorkflowJournalEntry,
   type WorkflowSpawnResult,
 } from '../src/workflow/dsl/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
@@ -116,7 +113,7 @@ function makeJournalSink() {
 // ---------------------------------------------------------------------------
 
 describe('workflow resume replay side-effect safety', () => {
-  it('replays a successful prefix containing a resumed agent call without re-running any external handler', timeout, async () => {
+  it('replays a successful prefix containing a resumed agent call without re-running any external handler', async () => {
     // 首次 run：action → agent(label a) → agent({ resume: 'a' })。
     // resume 调用在账本中落 resumed:true 行——这是缺陷Triggers。
     const script =
@@ -169,7 +166,7 @@ describe('workflow resume replay side-effect safety', () => {
   // ② 缓存前缀之后需要 live resume：显式失败，不伪造 live child
   // -------------------------------------------------------------------------
 
-  it('a live resume required after a cached prefix fails explicitly without faking a live child', timeout, async () => {
+  it('a live resume required after a cached prefix fails explicitly without faking a live child', async () => {
     // 脚本带开关：第二次调用只在前缀之后新增（前缀调用完全一致）。
     const script = (withTail: boolean) =>
       META('replay-then-live-resume') +
@@ -207,7 +204,7 @@ describe('workflow resume replay side-effect safety', () => {
   // ③ gate 参与 journal key：改 gate → key 失配 → 新 gate 确实执行
   // -------------------------------------------------------------------------
 
-  it('changing the gate command breaks the agent journal key so the new gate really runs', timeout, async () => {
+  it('changing the gate command breaks the agent journal key so the new gate really runs', async () => {
     // key 结构断言：gate 进入 canonical 槽（不同 gate ⇒ 不同 key）。
     const base = { prompt: 'g', label: 'gl' }
     const keyNoGate = agentJournalKey(base)
@@ -259,7 +256,7 @@ describe('workflow resume replay side-effect safety', () => {
   // ④ 正常 native/live 同 label resume（无账本）行为不变
   // -------------------------------------------------------------------------
 
-  it('native same-label resume without a journal still resumes the live child', timeout, async () => {
+  it('native same-label resume without a journal still resumes the live child', async () => {
     const host = makeAuditedHost()
     const script =
       META('live-resume') +
@@ -280,7 +277,7 @@ describe('workflow resume replay side-effect safety', () => {
   // 伪造/不一致 resumed 行不被当合法缓存（拒绝而非放行）
   // ---------------------------------------------------------------------------
 
-  it('an inconsistent journal line (plain agent key marked resumed:true) is not a legal cache and breaks the prefix', timeout, async () => {
+  it('an inconsistent journal line (plain agent key marked resumed:true) is not a legal cache and breaks the prefix', async () => {
     // 普通 agent 调用（payload 无 resume）却落了 resumed:true —— 两者不可能由
     // 引擎真实产生一致写出。该行按失配处理：live 重跑，绝不当作合法缓存复用。
     const key = agentJournalKey({ prompt: 'p' })
@@ -299,7 +296,7 @@ describe('workflow resume replay side-effect safety', () => {
     assert.equal(result.replayedCount, 0)
   })
 
-  it('an inconsistent journal line (resume call missing the resumed mark) fails the resume explicitly (no forged cache)', timeout, async () => {
+  it('an inconsistent journal line (resume call missing the resumed mark) fails the resume explicitly (no forged cache)', async () => {
     // 反向不一致：resume 调用的账本行却缺失 resumed 标记——同样不可能由引擎
     // 真实写出，拒绝作合法缓存。断链后该 resume 只能续接缓存子上下文，引擎
     // 以「replayed context 不可续接」显式失败，不伪造缓存文本、不重建假续接。
@@ -324,7 +321,7 @@ describe('workflow resume replay side-effect safety', () => {
   })
 })
 
-it('delegation depth reaches spawn/resume and changing it invalidates actual replay', timeout, async () => {
+it('delegation depth reaches spawn/resume and changing it invalidates actual replay', async () => {
   const script = (depth: number) => META('depth-replay') + `
     await agent("first", { label: "lead", maxSubagentDepth: ${depth} })
     return agent("again", { resume: "lead", maxSubagentDepth: ${depth} })
@@ -358,7 +355,7 @@ it('delegation depth reaches spawn/resume and changing it invalidates actual rep
 // ---------------------------------------------------------------------------
 
 describe('journal key stability', () => {
-  it('agentJournalKey is stable across key insertion order and distinguishes every option', timeout, () => {
+  it('agentJournalKey is stable across key insertion order and distinguishes every option', () => {
     const a = agentJournalKey({ prompt: 'p', label: 'l', model: 'm', agentType: 't', effort: 'e', isolation: 'worktree', gate: 'g' })
     const b = agentJournalKey({ gate: 'g', isolation: 'worktree', effort: 'e', agentType: 't', model: 'm', label: 'l', prompt: 'p' })
     assert.equal(a, b, 'canonical key must not depend on input object key order')
@@ -368,14 +365,14 @@ describe('journal key stability', () => {
     assert.notEqual(agentJournalKey({ prompt: 'p', maxSubagentDepth: 2 }), agentJournalKey({ prompt: 'p', maxSubagentDepth: 3 }), 'different delegation limits must invalidate replay')
   })
 
-  it('actionJournalKey distinguishes actionId and serialized input', timeout, () => {
+  it('actionJournalKey distinguishes actionId and serialized input', () => {
     assert.notEqual(actionJournalKey('a', '{}'), actionJournalKey('b', '{}'))
     assert.notEqual(actionJournalKey('a', '{"x":1}'), actionJournalKey('a', '{"x":2}'))
   })
 })
 
-describe('跨步原生子会话断点续接（replayed label + execution.conversationId）', timeout, () => {
-  it('replayed label 含原生 conversationId（无 executionId）时，后续新增 agent({ resume: label }) 自动透传 resumeRef 续接原子会话', timeout, async () => {
+describe('跨步原生子会话断点续接（replayed label + execution.conversationId）', () => {
+  it('replayed label 含原生 conversationId（无 executionId）时，后续新增 agent({ resume: label }) 自动透传 resumeRef 续接原子会话', async () => {
     const journal: WorkflowJournalEntry[] = []
     let capturedResumeRef: string | undefined
     const pass1Host: WorkflowHost = {
@@ -470,7 +467,7 @@ describe('跨步原生子会话断点续接（replayed label + execution.convers
     assert.equal(capturedResumeRef, '42', '必须将账本中的原生 conversationId 作为 resumeRef 透传')
   })
 
-  it('replayed label 含外部 executionId 时，仍维持 replayed context 不可续接拒绝（绝不伪造续接）', timeout, async () => {
+  it('replayed label 含外部 executionId 时，仍维持 replayed context 不可续接拒绝（绝不伪造续接）', async () => {
     const key = agentJournalKey({ prompt: 'first', label: 'ext' })
     const entries: WorkflowJournalEntry[] = [
       {

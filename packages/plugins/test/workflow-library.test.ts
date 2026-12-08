@@ -9,7 +9,7 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import {
   mkdirSync,
   mkdtempSync,
@@ -31,8 +31,6 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
-
-const timeout = { timeout: 60_000 } as const
 
 function makeStateStore() {
   return createMemoryKvStore()
@@ -65,13 +63,13 @@ const GOOD_SCRIPT = [
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'helmx-wf-library-'))
-}, timeout)
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(root, { recursive: true, force: true })
-}, timeout)
+})
 
 /** 断言 HelmxError（同步或异步；code + 可选 status / message 正则）。 */
 function assertHelmxError(fn: () => unknown, code: string, messageRe?: RegExp): HelmxError {
@@ -132,8 +130,8 @@ function makeMemoryExecutionEnv(nodeId: string, files: Record<string, string>): 
   } as unknown as ExecutionEnv
 }
 
-describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
-  it('新建：写入文件、返回真实摘要（created: true + 真实文件事实）', timeout, async () => {
+describe('WorkflowService.save：script 源', () => {
+  it('新建：写入文件、返回真实摘要（created: true + 真实文件事实）', async () => {
     const dataDir = join(root, 'save-new')
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -153,7 +151,7 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
     }
   })
 
-  it('重复保存默认拒绝（409 workflow_already_exists）；overwrite: true 覆盖', timeout, async () => {
+  it('重复保存默认拒绝（409 workflow_already_exists）；overwrite: true 覆盖', async () => {
     const dataDir = join(root, 'save-overwrite')
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -173,7 +171,7 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
     }
   })
 
-  it('重复创建被 409 拒绝且无临时文件泄漏（link 原子占位 + tmp 清理）', timeout, async () => {
+  it('重复创建被 409 拒绝且无临时文件泄漏（link 原子占位 + tmp 清理）', async () => {
     const dataDir = join(root, 'save-race')
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -192,7 +190,7 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
     }
   })
 
-  it('非法 meta / 语法错误脚本显式拒绝，不写文件', timeout, async () => {
+  it('非法 meta / 语法错误脚本显式拒绝，不写文件', async () => {
     const dataDir = join(root, 'save-invalid')
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -215,7 +213,7 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
     }
   })
 
-  it('显式 name 与 meta.name 不一致拒绝；缺省 name 用 meta.name', timeout, async () => {
+  it('显式 name 与 meta.name 不一致拒绝；缺省 name 用 meta.name', async () => {
     const dataDir = join(root, 'save-name')
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -231,7 +229,7 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
     }
   })
 
-  it('名称安全：路径穿越 / 非法字符拒绝；空 script 拒绝', timeout, async () => {
+  it('名称安全：路径穿越 / 非法字符拒绝；空 script 拒绝', async () => {
     const dataDir = join(root, 'save-safe')
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     try {
@@ -244,7 +242,7 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
     }
   })
 
-  it('符号链接指向目录外拒绝（不读不写）', timeout, async () => {
+  it('符号链接指向目录外拒绝（不读不写）', async () => {
     const dataDir = join(root, 'save-symlink')
     const workflows = join(dataDir, 'workflows')
     mkdirSync(workflows, { recursive: true })
@@ -268,8 +266,8 @@ describe('WorkflowService.save：script 源', { timeout: 60_000 }, () => {
   })
 })
 
-describe('WorkflowService.save：scriptPath（本地与远端节点）、skill 与三源互斥', { timeout: 60_000 }, () => {
-  it('scriptPath 支持本地磁盘、会话内相对路径按远端节点解析、独立远端 nodeId；离线报 409、缺失报 404、超长报 400', timeout, async () => {
+describe('WorkflowService.save：scriptPath（本地与远端节点）、skill 与三源互斥', () => {
+  it('scriptPath 支持本地磁盘、会话内相对路径按远端节点解析、独立远端 nodeId；离线报 409、缺失报 404、超长报 400', async () => {
     const dataDir = join(root, 'save-sources-path')
     const localScript = join(root, 'local-save-src.js')
     writeFileSync(localScript, GOOD_SCRIPT, 'utf8')
@@ -358,7 +356,7 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
     }
   })
 
-  it('skill 来源保存、透传 conversationId/nodeId/cwd 权限、及三源互斥/缺失 400 校验', timeout, async () => {
+  it('skill 来源保存、透传 conversationId/nodeId/cwd 权限、及三源互斥/缺失 400 校验', async () => {
     const dataDir = join(root, 'save-sources-skill')
     const skillScript = 'export const meta = { name: "skill-review", description: "来自技能包" }\nreturn 42'
     const calls: Array<{ skillId: string; path?: string; options?: HostSkillReadOptions }> = []
@@ -456,7 +454,7 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
     }
   })
 
-  it('readNodeScriptFile：restrictToCwd 在任何 IO 之前拦截越界路径（POSIX/Windows/同前缀/~/无 cwd）并放行 cwd 内脚本', timeout, async () => {
+  it('readNodeScriptFile：restrictToCwd 在任何 IO 之前拦截越界路径（POSIX/Windows/同前缀/~/无 cwd）并放行 cwd 内脚本', async () => {
     const dataDir = join(root, 'save-restrict-unit')
     const library = new WorkflowLibrary(dataDir)
     let onlineChecked = 0
@@ -571,8 +569,8 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
   })
 })
 
-describe('WorkflowService.get / delete / list', { timeout: 60_000 }, () => {
-  it('get：返回只读源码与元数据；不存在 404；非法名拒绝', timeout, async () => {
+describe('WorkflowService.get / delete / list', () => {
+  it('get：返回只读源码与元数据；不存在 404；非法名拒绝', async () => {
     const dataDir = join(root, 'get')
     mkdirSync(join(dataDir, 'workflows'), { recursive: true })
     writeFileSync(join(dataDir, 'workflows', 'release.js'), GOOD_SCRIPT, 'utf-8')
@@ -591,7 +589,7 @@ describe('WorkflowService.get / delete / list', { timeout: 60_000 }, () => {
     }
   })
 
-  it('delete：删除定义文件；不存在 404；目录条目与越界符号链接拒绝', timeout, async () => {
+  it('delete：删除定义文件；不存在 404；目录条目与越界符号链接拒绝', async () => {
     const dataDir = join(root, 'delete')
     const workflows = join(dataDir, 'workflows')
     mkdirSync(workflows, { recursive: true })
@@ -618,7 +616,7 @@ describe('WorkflowService.get / delete / list', { timeout: 60_000 }, () => {
     }
   })
 
-  it('list：每条携带真实 updatedAt / size 文件事实', timeout, async () => {
+  it('list：每条携带真实 updatedAt / size 文件事实', async () => {
     const dataDir = join(root, 'list-stats')
     const workflows = join(dataDir, 'workflows')
     mkdirSync(workflows, { recursive: true })

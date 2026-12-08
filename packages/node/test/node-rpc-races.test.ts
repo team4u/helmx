@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import net from 'node:net'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js'
 
-test('node does not inherit case-variant Helmx_Token from host environment', { timeout: 60_000 }, async () => {
+test('node does not inherit case-variant Helmx_Token from host environment', async () => {
   const previous = process.env.Helmx_Token
   process.env.Helmx_Token = 'mixed-case-host-credential'
   let output = ''
@@ -24,7 +24,7 @@ test('node does not inherit case-variant Helmx_Token from host environment', { t
   }
 })
 
-test('opening a binary reader concurrently with dispose leaks no handles', { timeout: 60_000 }, async (t) => {
+test('opening a binary reader concurrently with dispose leaks no handles', async (t) => {
   const dir = useTempDir(t, 'helmx-reader-race-')
   await writeFile(join(dir, 'file.txt'), 'content')
   for (let index = 0; index < 20; index++) {
@@ -41,7 +41,7 @@ test('opening a binary reader concurrently with dispose leaks no handles', { tim
   }
 })
 
-test('TCP tunnel destroys peer cleanly on dispose during WS tunnel handshake', { timeout: 60_000 }, async (t) => {
+test('TCP tunnel destroys peer cleanly on dispose during WS tunnel handshake', async (t) => {
   const dir = useTempDir(t, 'helmx-tcp-handshake-race-')
   const sockets = new Set<net.Socket>()
   const connected = deferred()
@@ -72,7 +72,7 @@ test('TCP tunnel destroys peer cleanly on dispose during WS tunnel handshake', {
   }
 })
 
-test('TCP tunnel abort cancels pending handshake and cleans up active count', { timeout: 60_000 }, async (t) => {
+test('TCP tunnel abort cancels pending handshake and cleans up active count', async (t) => {
   const dir = useTempDir(t, 'helmx-tcp-abort-race-')
   const sockets = new Set<net.Socket>()
   const connected = deferred()

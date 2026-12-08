@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, ModelTierCatalogEntry } from '@helmx/protocol'
@@ -164,9 +164,9 @@ function stubComposerApis(opts?: { submitError?: Error }): {
 describe('Composer one-turn override & runtimeModelOverride', () => {
   afterEach(() => {
     resetHappyDom()
-  }, { timeout: 60_000 })
+  })
 
-  test('stages nextTurnMode in popover, allows X clear, forwards { model, thinkingLevel } on send, and clears on success', { timeout: 60_000 }, async () => {
+  test('stages nextTurnMode in popover, allows X clear, forwards { model, thinkingLevel } on send, and clears on success', async () => {
     const api = stubComposerApis()
     const h = await mountComposerApp(makeConv(1, { modelOverride: 'faux/glm-4.6' }))
     try {
@@ -220,7 +220,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('preserves staged override on submit failure and clears immediately when conversation.id changes', { timeout: 60_000 }, async () => {
+  test('preserves staged override on submit failure and clears immediately when conversation.id changes', async () => {
     const opts: { submitError?: Error } = { submitError: new Error('network glitch') }
     const api = stubComposerApis(opts)
     const conv1 = makeConv(1)
@@ -249,7 +249,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('disables and clears staged nextTurnMode when busy, blocked, compacting, or pendingAsk; allows idle history editing and ownedBy=helmx', { timeout: 60_000 }, async () => {
+  test('disables and clears staged nextTurnMode when busy, blocked, compacting, or pendingAsk; allows idle history editing and ownedBy=helmx', async () => {
     const api = stubComposerApis()
     const h = await mountComposerApp(makeConv(1))
     try {
@@ -345,7 +345,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('displays runtimeModelOverride indicator with baseline, handles profile/global baseline, promotes running model via full PATCH, and renders tier modelOverride as the resolved concrete model', { timeout: 60_000 }, async () => {
+  test('displays runtimeModelOverride indicator with baseline, handles profile/global baseline, promotes running model via full PATCH, and renders tier modelOverride as the resolved concrete model', async () => {
     const api = stubComposerApis()
     const h = await mountComposerApp(
       makeConv(1, {
@@ -410,7 +410,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('renders inherited effectiveModelRef tier in the hover title (button shows the concrete model) and shows Temp badge during runtimeModelOverride', { timeout: 60_000 }, async () => {
+  test('renders inherited effectiveModelRef tier in the hover title (button shows the concrete model) and shows Temp badge during runtimeModelOverride', async () => {
     const h = await mountComposerApp(
       makeConv(1, {
         model: 'anthropic/claude-3-7-sonnet',
@@ -469,7 +469,7 @@ describe('Composer one-turn override & runtimeModelOverride', () => {
     }
   })
 
-  test('staged one-turn hover names the baseline concrete model when no override or tier is configured', { timeout: 60_000 }, async () => {
+  test('staged one-turn hover names the baseline concrete model when no override or tier is configured', async () => {
     const api = stubComposerApis()
     const h = await mountComposerApp(makeConv(1, { model: 'anthropic/claude-3-7-sonnet' }))
     try {

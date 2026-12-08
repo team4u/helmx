@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError } from '@helmx/protocol'
 import { extractWorktreeExecutionMeta, type GitDiffFileResult, type WorktreeInspectResult } from '@helmx/plugins/contracts'
@@ -37,15 +37,15 @@ const PROCESS_SCAN_ON = process.platform === 'linux'
 let rootDir: string
 let gitTemplate: GitTemplate
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-worktree-inspect-'))
   gitTemplate = createGitTemplate('helmx-worktree-inspect-tpl-')
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   gitTemplate?.cleanup()
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 interface RuntimeEnv {
   app: HubTestApp
@@ -109,8 +109,8 @@ async function spawnCleanWorktree(env: RuntimeEnv): Promise<{ worktreeId: string
   }
 }
 
-describe('builtin:worktree managed worktree read-only inspection actions', { concurrency: 4, timeout: 60_000 }, () => {
-  it('lists real metadata after spawn and inspects real structured summary, commits, scopes, and file diffs', { timeout: 60_000 }, async () => {
+describe('builtin:worktree managed worktree read-only inspection actions', { concurrent: true }, () => {
+  it('lists real metadata after spawn and inspects real structured summary, commits, scopes, and file diffs', async () => {
     const dir = join(rootDir, 't1')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const env = await openRuntime(join(dir, 'data'), repo)
@@ -209,7 +209,7 @@ describe('builtin:worktree managed worktree read-only inspection actions', { con
     }
   })
 
-  it('honest boundaries: unregistered path 404, mutually exclusive/empty selectors 400, cleaned-up record returns metadata only', { timeout: 60_000 }, async () => {
+  it('honest boundaries: unregistered path 404, mutually exclusive/empty selectors 400, cleaned-up record returns metadata only', async () => {
     const dir = join(rootDir, 't2')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const env = await openRuntime(join(dir, 'data'), repo)
@@ -267,9 +267,7 @@ describe('builtin:worktree managed worktree read-only inspection actions', { con
     }
   })
 
-  it('tracks staged, unstaged, renamed, and untracked-only files cleanly via -z summary', {
-    timeout: 60_000,
-  }, async () => {
+  it('tracks staged, unstaged, renamed, and untracked-only files cleanly via -z summary', async () => {
     const dir = join(rootDir, 't3')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const env = await openRuntime(join(dir, 'data'), repo)
@@ -306,9 +304,7 @@ describe('builtin:worktree managed worktree read-only inspection actions', { con
     }
   })
 
-  it('survives >1.2 MiB repo diff without output_limit_exceeded, loads small files, rejects huge file with too_large, and preserves true dirtyFileCount over 500 files', {
-    timeout: 60_000,
-  }, async () => {
+  it('survives >1.2 MiB repo diff without output_limit_exceeded, loads small files, rejects huge file with too_large, and preserves true dirtyFileCount over 500 files', async () => {
     const dir = join(rootDir, 't5')
     const repo = gitTemplate.cloneTo(join(dir, 'repo'))
     const env = await openRuntime(join(dir, 'data'), repo)

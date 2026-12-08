@@ -4,7 +4,7 @@
  * and fence-bounding rules are pinned here at the protocol level.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   SKILL_SLASH_COMMAND_PREFIX,
   expandSkillDirectoryPrefix,
@@ -19,7 +19,7 @@ import {
   parseLeadingSkillInvocation as parseFromBrowser,
 } from '../src/browser.js'
 
-test('parseSkillFrontmatterLines: keeps YAML order and duplicate keys, skips comments and blank lines, strips symmetric quotes', { timeout: 60_000 }, () => {
+test('parseSkillFrontmatterLines: keeps YAML order and duplicate keys, skips comments and blank lines, strips symmetric quotes', () => {
   assert.deepEqual(
     parseSkillFrontmatterLines(['# comment', '', 'license: MIT', 'name: "quoted name"', "description: 'It''s fine'", 'name: dup', 'note: a"b']),
     [
@@ -33,7 +33,7 @@ test('parseSkillFrontmatterLines: keeps YAML order and duplicate keys, skips com
   assert.deepEqual(parseSkillFrontmatterLines([]), [])
 })
 
-test('parseSkillFrontmatterLines: folded and literal block scalars end at the first shallower line and never run past the given lines', { timeout: 60_000 }, () => {
+test('parseSkillFrontmatterLines: folded and literal block scalars end at the first shallower line and never run past the given lines', () => {
   // Folded: trimmed lines joined by spaces; a blank line inside the block is a separator, trailing blanks are dropped.
   assert.deepEqual(parseSkillFrontmatterLines(['description: >-', '  A', '', '  B', 'name: x']), [
     { key: 'description', value: 'A B' },
@@ -52,7 +52,7 @@ test('parseSkillFrontmatterLines: folded and literal block scalars end at the fi
   ])
 })
 
-test('parseSkillFrontmatter: last duplicate key wins, missing fence yields empty fields, empty managedByPlugin throws', { timeout: 60_000 }, () => {
+test('parseSkillFrontmatter: last duplicate key wins, missing fence yields empty fields, empty managedByPlugin throws', () => {
   assert.deepEqual(parseSkillFrontmatter('---\nname: a\ndescription: >\n  first\n  second\nname: b\n---\nbody'), {
     name: 'b',
     description: 'first second',
@@ -61,7 +61,7 @@ test('parseSkillFrontmatter: last duplicate key wins, missing fence yields empty
   assert.throws(() => parseSkillFrontmatter('---\nmanagedByPlugin:\n---\n'), /managedByPlugin value is empty/)
 })
 
-test('parseLeadingSkillInvocation: matches bare, single-line, multiline, leading-space inputs and rejects invalid or mid-sentence forms', { timeout: 60_000 }, () => {
+test('parseLeadingSkillInvocation: matches bare, single-line, multiline, leading-space inputs and rejects invalid or mid-sentence forms', () => {
   assert.equal(SKILL_SLASH_COMMAND_PREFIX, '/skill:')
   assert.equal(parseLeadingSkillInvocation, parseFromBrowser)
 
@@ -107,7 +107,7 @@ test('parseLeadingSkillInvocation: matches bare, single-line, multiline, leading
   }
 })
 
-test('formatSkillFilesIndex: prints small non-plugin skills flat in deterministic order', { timeout: 60_000 }, () => {
+test('formatSkillFilesIndex: prints small non-plugin skills flat in deterministic order', () => {
   assert.equal(formatSkillFilesIndex, formatFromBrowser)
   assert.equal(expandSkillDirectoryPrefix, expandFromBrowser)
   assert.equal(formatSkillFilesIndex([]), '')
@@ -133,7 +133,7 @@ test('formatSkillFilesIndex: prints small non-plugin skills flat in deterministi
   assert.equal(formatSkillFilesIndex(exactly20), exactly20.join('\n'))
 })
 
-test('formatSkillFilesIndex: always folds helmx/plugins/<id>/ while keeping kit metadata and primary directories direct', { timeout: 60_000 }, () => {
+test('formatSkillFilesIndex: always folds helmx/plugins/<id>/ while keeping kit metadata and primary directories direct', () => {
   // Even with <= 20 total files, helmx/plugins/<id>/ is collapsed into a single summary line
   const kitRefs = [
     'helmx/plugins/review-panel/dist-client/chunk-a.mjs',
@@ -170,7 +170,7 @@ test('formatSkillFilesIndex: always folds helmx/plugins/<id>/ while keeping kit 
   assert.equal(formatSkillFilesIndex([...kitRefs].reverse()), output)
 })
 
-test('formatSkillFilesIndex: folds remaining > 8 subdirectories on large skills and caps preview to 3 items', { timeout: 60_000 }, () => {
+test('formatSkillFilesIndex: folds remaining > 8 subdirectories on large skills and caps preview to 3 items', () => {
   const largeRefs = [
     'README.md',
     'references/overview.md',
@@ -208,7 +208,7 @@ test('formatSkillFilesIndex: folds remaining > 8 subdirectories on large skills 
   )
 })
 
-test('expandSkillDirectoryPrefix: normalizes trailing slash, expands single level with subdir counts/hints, and rejects unsafe or non-dir paths', { timeout: 60_000 }, () => {
+test('expandSkillDirectoryPrefix: normalizes trailing slash, expands single level with subdir counts/hints, and rejects unsafe or non-dir paths', () => {
   const refs = [
     'references/guide.md',
     'helmx/plugins/app/plugin.json',

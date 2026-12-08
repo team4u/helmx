@@ -13,7 +13,7 @@
  *   never a dead active stream).
  * Real daemon end-to-end byte pass-through is covered in env-fabric.test.ts / node-tunnel-binary.test.ts.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
@@ -57,7 +57,7 @@ async function registerFakeNode(registry: NodeRegistry, nodeId: string, nodeTunn
 
 const tunnelOk: TunnelOpenFn = () => Promise.resolve({ ok: true, value: null })
 
-test('openTunnel: offline node 409, unimplemented nodeTunnelOpen 501', { timeout: 60_000 }, async () => {
+test('openTunnel: offline node 409, unimplemented nodeTunnelOpen 501', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     await assert.rejects(
@@ -75,7 +75,7 @@ test('openTunnel: offline node 409, unimplemented nodeTunnelOpen 501', { timeout
   }
 })
 
-test('openTunnel + acceptTunnel: single-use consumption and identity validation', { timeout: 60_000 }, async () => {
+test('openTunnel + acceptTunnel: single-use consumption and identity validation', async () => {
   const registry = new NodeRegistry({ authenticate: (id, token) => token === `${id}:secret` })
   try {
     let tunnelId = ''
@@ -113,7 +113,7 @@ test('openTunnel + acceptTunnel: single-use consumption and identity validation'
   }
 })
 
-test('node disconnect cleans up pending tunnels (rejects 409 without hanging)', { timeout: 60_000 }, async () => {
+test('node disconnect cleans up pending tunnels (rejects 409 without hanging)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const socket = await registerFakeNode(registry, 'node-c', tunnelOk)
@@ -131,7 +131,7 @@ test('node disconnect cleans up pending tunnels (rejects 409 without hanging)', 
   }
 })
 
-test('openTunnel: signal abort cleans up pending tunnel (499 aborted)', { timeout: 60_000 }, async () => {
+test('openTunnel: signal abort cleans up pending tunnel (499 aborted)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const socket = await registerFakeNode(registry, 'node-d', tunnelOk)
@@ -151,7 +151,7 @@ test('openTunnel: signal abort cleans up pending tunnel (499 aborted)', { timeou
   }
 })
 
-test('openTunnel: draining rejection maps to node_draining(503), distinct from aborted(499)/timeout(504)', { timeout: 60_000 }, async () => {
+test('openTunnel: draining rejection maps to node_draining(503), distinct from aborted(499)/timeout(504)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     // Node RPC explicitly returning node_draining (rejecting new work during upgrade drain) maps stably
@@ -197,7 +197,7 @@ test('openTunnel: draining rejection maps to node_draining(503), distinct from a
   }
 })
 
-test('openTunnel target validation and local direct TCP pass-through', { timeout: 60_000 }, async () => {
+test('openTunnel target validation and local direct TCP pass-through', async () => {
   let fabric: EnvFabric | undefined
   try {
     fabric = createEnvFabric({ authenticate: () => true })
@@ -263,7 +263,7 @@ test('openTunnel target validation and local direct TCP pass-through', { timeout
   }
 })
 
-test('tunnel gateway: non-JSON / non-hello first frame returns error frame; unknown tunnelId rejects immediately', { timeout: 60_000 }, async () => {
+test('tunnel gateway: non-JSON / non-hello first frame returns error frame; unknown tunnelId rejects immediately', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
   const gateway = attachNodeTunnelGateway(server, { registry })
@@ -307,7 +307,7 @@ test('tunnel gateway: non-JSON / non-hello first frame returns error frame; unkn
   }
 })
 
-test('tunnel gateway: silent connection without hello closes after first-frame timeout (code 4001, no accumulation)', { timeout: 60_000 }, async () => {
+test('tunnel gateway: silent connection without hello closes after first-frame timeout (code 4001, no accumulation)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
   const gateway = attachNodeTunnelGateway(server, { registry, helloTimeoutMs: 150 })
@@ -337,7 +337,7 @@ test('tunnel gateway: silent connection without hello closes after first-frame t
   }
 })
 
-test('tunnel gateway: socket closed during async auth rejects the pending tunnel explicitly (no ok frame, no dead active stream)', { timeout: 60_000 }, async () => {
+test('tunnel gateway: socket closed during async auth rejects the pending tunnel explicitly (no ok frame, no dead active stream)', async () => {
   const authGate = deferred<void>()
   // Registration authenticates immediately; only the gateway handshake below is held open.
   let holdAuth = false
@@ -387,7 +387,7 @@ test('tunnel gateway: socket closed during async auth rejects the pending tunnel
   }
 })
 
-test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames before size limit & JSON parse', { timeout: 60_000 }, async () => {
+test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames before size limit & JSON parse', async () => {
   const hello = JSON.stringify({ tunnelId: 't-1', nodeId: 'node-x', token: 'node-x:secret' })
   const buf = Buffer.from(hello, 'utf8')
   const part1 = buf.subarray(0, 12)
@@ -466,7 +466,7 @@ function wireBirpcPair(
   return { hubRpc: hubEnd, sentFrames: () => frames }
 }
 
-test('NodeControlPort: capability comes from the registration declaration, never from the birpc proxy; metadata never leaks rpc/socket', { timeout: 60_000 }, async () => {
+test('NodeControlPort: capability comes from the registration declaration, never from the birpc proxy; metadata never leaks rpc/socket', async () => {
   const fabric = createEnvFabric({ authenticate: () => true })
   try {
     const registry = testRegistryOf(fabric)
@@ -603,7 +603,7 @@ test('NodeControlPort: capability comes from the registration declaration, never
   }
 })
 
-test('local tunnel: dispose closes active and in-flight connections and rejects new tunnels once closed', { timeout: 60_000 }, async (t) => {
+test('local tunnel: dispose closes active and in-flight connections and rejects new tunnels once closed', async (t) => {
   const sockets = new Set<net.Socket>()
   const server = net.createServer((socket) => {
     sockets.add(socket)
@@ -613,10 +613,10 @@ test('local tunnel: dispose closes active and in-flight connections and rejects 
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const port = (server.address() as net.AddressInfo).port
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const socket of sockets) socket.destroy()
     await new Promise<void>((resolve) => server.close(() => resolve()))
-  }, { timeout: 60_000 })
+  })
   const fabric = createEnvFabric({})
   const duplex = await fabric.execution.openTunnel('local', { port })
   const closed = once(duplex, 'close')

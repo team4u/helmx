@@ -18,7 +18,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, after, before, test } from 'node:test'
+import { describe, afterAll, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -48,8 +48,7 @@ Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
 describe("sse-resume", () => {
 
-
-  before(() => {
+  beforeAll(() => {
     patchSseClientTimings({
       idleTimeoutMs: 150,
       reconnectBaseMs: 8,
@@ -58,9 +57,9 @@ describe("sse-resume", () => {
     })
   })
 
-  after(() => {
+  afterAll(() => {
     resetSseClientTimings()
-  }, { timeout: 60_000 })
+  })
 
   // ---------------------------------------------------------------------------
   // Stubs: controlled SSE streams + fetch routing
@@ -246,7 +245,7 @@ describe("sse-resume", () => {
   // Cases
   // ---------------------------------------------------------------------------
 
-  test('disconnect resume: dual-credential handshake, replay applied frame by frame, live only after reaching headSeq, no detail GETs', { timeout: 60_000 }, async () => {
+  test('disconnect resume: dual-credential handshake, replay applied frame by frame, live only after reaching headSeq, no detail GETs', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -297,7 +296,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('handshake mismatch: the server resumed frame differs from local credentials; credentials invalidated, next connection forced full', { timeout: 60_000 }, async () => {
+  test('handshake mismatch: the server resumed frame differs from local credentials; credentials invalidated, next connection forced full', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -336,7 +335,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('snapshot apply failure: credentials invalidated, next connection forced full (never repeatedly carrying a corrupt watermark)', { timeout: 60_000 }, async () => {
+  test('snapshot apply failure: credentials invalidated, next connection forced full (never repeatedly carrying a corrupt watermark)', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -360,7 +359,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('logout/re-auth clears resume credentials: a new identity must not reuse the old authorization watermark', { timeout: 60_000 }, async () => {
+  test('logout/re-auth clears resume credentials: a new identity must not reuse the old authorization watermark', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -396,7 +395,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('plugin.changed enabled-state hot reload invalidates the client module cache (both the live and resume-replay paths)', { timeout: 60_000 }, async () => {
+  test('plugin.changed enabled-state hot reload invalidates the client module cache (both the live and resume-replay paths)', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -441,7 +440,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('profile.changed triggers a profile catalog refresh: CLI-created roles appear in the sidebar/center without a manual reload', { timeout: 60_000 }, async () => {
+  test('profile.changed triggers a profile catalog refresh: CLI-created roles appear in the sidebar/center without a manual reload', async () => {
     localStorage.setItem('helmx:token', 't1')
     // The catalog endpoint serves a growing list: initially only the default assistant, after the event also 'researcher'.
     const profileLists = [
@@ -576,7 +575,7 @@ describe("sse-resume", () => {
   ]
 
   for (const scenario of scenarios) {
-    test(`protocol-boundary failure invalidates credentials for the next full sync: ${scenario.name}`, { timeout: 60_000 }, async () => {
+    test(`protocol-boundary failure invalidates credentials for the next full sync: ${scenario.name}`, async () => {
       localStorage.setItem('helmx:token', 't1')
       const h = await mountProvider()
       try {
@@ -589,7 +588,7 @@ describe("sse-resume", () => {
     })
   }
 
-  test('瞬态 conversation.live 不消耗 seq/afterSeq，resumed.conversationLives 对账实时视图', { timeout: 60_000 }, async () => {
+  test('瞬态 conversation.live 不消耗 seq/afterSeq，resumed.conversationLives 对账实时视图', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -637,7 +636,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('snapshot 重连增量对账插件缓存与 loadErrors：保留未变更插件模块和样式，仅清变更/停用插件错误', { timeout: 60_000 }, async () => {
+  test('snapshot 重连增量对账插件缓存与 loadErrors：保留未变更插件模块和样式，仅清变更/停用插件错误', async () => {
     localStorage.setItem('helmx:token', 't1')
     const KeepPanel = () => null
     const ChangePanel = () => null
@@ -714,7 +713,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('snapshot 重连 SWR 保活：未变更可见会话跳过详情/产物 GET；变更会话后台静默刷新不清空时间线', { timeout: 60_000 }, async () => {
+  test('snapshot 重连 SWR 保活：未变更可见会话跳过详情/产物 GET；变更会话后台静默刷新不清空时间线', async () => {
     localStorage.setItem('helmx:token', 't1')
     let detailCalls = 0
     let artifactCalls = 0
@@ -842,7 +841,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('isConfigOnlyPluginChange distinguishes publicConfig-only updates from status, hash, UI, and metadata changes', { timeout: 60_000 }, () => {
+  test('isConfigOnlyPluginChange distinguishes publicConfig-only updates from status, hash, UI, and metadata changes', () => {
     const basePlugin = {
       ...pluginSummary('cfg:unit'),
       status: 'active' as const,
@@ -978,7 +977,7 @@ describe("sse-resume", () => {
     )
   })
 
-  test('plugin.changed config-only update preserves client module, CSS, pluginDocs, and mounted React component state (live & resume-replay)', { timeout: 60_000 }, async () => {
+  test('plugin.changed config-only update preserves client module, CSS, pluginDocs, and mounted React component state (live & resume-replay)', async () => {
     localStorage.setItem('helmx:token', 't1')
     const { PluginSlot, usePluginConfig, usePluginDoc } = await import('@helmx/plugin-client')
 
@@ -1162,7 +1161,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('plugin.changed invalidates cache and rejects late inflight loads on disable, enable, failed, removed, and clientHashes change', { timeout: 60_000 }, async () => {
+  test('plugin.changed invalidates cache and rejects late inflight loads on disable, enable, failed, removed, and clientHashes change', async () => {
     localStorage.setItem('helmx:token', 't1')
     const fetchResolvers = new Map<string, (res: Response) => void>()
     const h = await mountProvider({
@@ -1320,7 +1319,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('syncPlugins adopts publicConfig/clientHashes/status updates when enabled stays true, and ensurePluginDoc skips failed plugins', { timeout: 60_000 }, async () => {
+  test('syncPlugins adopts publicConfig/clientHashes/status updates when enabled stays true, and ensurePluginDoc skips failed plugins', async () => {
     localStorage.setItem('helmx:token', 't1')
     let otherDocCalls = 0
     let failDocCalls = 0
@@ -1401,7 +1400,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('config-only plugin.changed preserves same-plugin failedDocs, inflight doc requests, and loadErrors without redundant retries', { timeout: 60_000 }, async () => {
+  test('config-only plugin.changed preserves same-plugin failedDocs, inflight doc requests, and loadErrors without redundant retries', async () => {
     localStorage.setItem('helmx:token', 't1')
     let missingCalls = 0
     let slowCalls = 0
@@ -1496,7 +1495,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('non-config-only plugin.changed clears doc:<pluginId>/ in failedDocs and loadErrors across metadata, hash, failed, and disabled transitions without affecting other plugins', { timeout: 60_000 }, async () => {
+  test('non-config-only plugin.changed clears doc:<pluginId>/ in failedDocs and loadErrors across metadata, hash, failed, and disabled transitions without affecting other plugins', async () => {
     localStorage.setItem('helmx:token', 't1')
     let targetCalls = 0
     let otherCalls = 0
@@ -1655,7 +1654,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('syncPlugins reconciles client cache, UI contributions, pluginDocs, loadErrors, and sessionDocs when SSE plugin.changed frames are missing', { timeout: 60_000 }, async () => {
+  test('syncPlugins reconciles client cache, UI contributions, pluginDocs, loadErrors, and sessionDocs when SSE plugin.changed frames are missing', async () => {
     localStorage.setItem('helmx:token', 't1')
     resetSessionDocSubscriptions()
     const { PluginSlot } = await import('@helmx/plugin-client')
@@ -1899,7 +1898,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('首帧 snapshot.serverTime 与 resumed.serverTime 立即校准 serverNow()（即使无活跃 conversationLives）', { timeout: 60_000 }, async () => {
+  test('首帧 snapshot.serverTime 与 resumed.serverTime 立即校准 serverNow()（即使无活跃 conversationLives）', async () => {
     const { resetServerClock, serverNow } = await import('../src/lib/server-clock.js')
     resetServerClock()
     localStorage.setItem('helmx:token', 't1')
@@ -1943,7 +1942,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('瞬态 conversation.live.delta 按 LCP 增量更新实时视图，baseRev 失配时强制全量重同步', { timeout: 60_000 }, async () => {
+  test('瞬态 conversation.live.delta 按 LCP 增量更新实时视图，baseRev 失配时强制全量重同步', async () => {
     localStorage.setItem('helmx:token', 't1')
     const h = await mountProvider()
     try {
@@ -2040,7 +2039,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('plugin re-enable restores still-mounted sessionDoc subscriptions across plugin.changed, snapshot, and syncPlugins without resurrecting deleted conversations', { timeout: 60_000 }, async () => {
+  test('plugin re-enable restores still-mounted sessionDoc subscriptions across plugin.changed, snapshot, and syncPlugins without resurrecting deleted conversations', async () => {
     resetSessionDocSubscriptions()
     const origDebounce = sessionDocTimings.subscribeDebounceMs
     patchSessionDocTimings({ subscribeDebounceMs: 0 })
@@ -2141,7 +2140,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('reconnect snapshot deleting visible conversations syncs primary fallback, rightStack, modal, and suppresses 404 detail/artifact requests', { timeout: 60_000 }, async () => {
+  test('reconnect snapshot deleting visible conversations syncs primary fallback, rightStack, modal, and suppresses 404 detail/artifact requests', async () => {
     const detailRequested: number[] = []
     const artifactsRequested: number[] = []
     const historyLog: Array<{ method: 'push' | 'replace'; hash: string }> = []
@@ -2250,7 +2249,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('initial snapshot preserves unseen deep-link conversation target honestly without rewriting', { timeout: 60_000 }, async () => {
+  test('initial snapshot preserves unseen deep-link conversation target honestly without rewriting', async () => {
     const h = await mountProvider({
       hash: '#/c/999',
       onFetch: (path) => {
@@ -2282,7 +2281,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('401 on standalone bearer binary fetch or plugin module fetch triggers unified logout via HelmxStoreProvider', { timeout: 60_000 }, async () => {
+  test('401 on standalone bearer binary fetch or plugin module fetch triggers unified logout via HelmxStoreProvider', async () => {
     setStoredToken('live-tok')
     const h = await mountProvider({
       onFetch: (path) => {
@@ -2346,7 +2345,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('P1-1：resumed 在 seq < headSeq 时延后到追平重放后才应用 conversationLives，防止旧终态 upsert 误删新一轮 live', { timeout: 60_000 }, async () => {
+  test('P1-1：resumed 在 seq < headSeq 时延后到追平重放后才应用 conversationLives，防止旧终态 upsert 误删新一轮 live', async () => {
     setStoredToken('t-p1-1')
     const h = await mountProvider()
     try {
@@ -2409,7 +2408,7 @@ describe("sse-resume", () => {
     }
   })
 
-  test('P1-3：在途 SSE/文件/上传/API 请求于 token 刷新后收到旧纪元 401，不误触发登出', { timeout: 60_000 }, async () => {
+  test('P1-3：在途 SSE/文件/上传/API 请求于 token 刷新后收到旧纪元 401，不误触发登出', async () => {
     setStoredToken('tok-old')
     let releaseStaleBlob: ((res: Response) => void) | undefined
     let releaseStaleWs: ((res: Response) => void) | undefined

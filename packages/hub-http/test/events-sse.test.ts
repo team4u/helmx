@@ -10,7 +10,7 @@
  * Event semantics themselves (seq/epoch/ring/redaction) are covered by the kernel's port contract tests.
  */
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, test } from 'node:test'
+import { afterEach, beforeEach, test } from 'vitest'
 import { HelmxError, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSnapshot } from '@helmx/protocol'
 import { EventHub, type SnapshotProvider } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
@@ -181,13 +181,13 @@ beforeEach(async () => {
   token = (await auth.setup('test-password-123')).token
   liveHubs = []
   openReaders = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   for (const hub of liveHubs) hub.close()
   for (const reader of openReaders) await reader.cancel().catch(() => {})
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 function track<T extends HubFixture>(fixture: T): T {
   liveHubs.push(fixture.hub)
@@ -198,7 +198,7 @@ function track<T extends HubFixture>(fixture: T): T {
 // Wire protocol
 // ---------------------------------------------------------------------------
 
-test('emits SSE headers, `event: snapshot` first, then `event: <type>` + `{seq, event}` deltas', { timeout: 60_000 }, async () => {
+test('emits SSE headers, `event: snapshot` first, then `event: <type>` + `{seq, event}` deltas', async () => {
   const { hub, snapshotValue } = track(makeHub())
   snapshotValue.conversations = [makeConversationSummary({ id: 1, title: 'person assist' })]
   const controller = new AbortController()
@@ -223,7 +223,7 @@ test('emits SSE headers, `event: snapshot` first, then `event: <type>` + `{seq, 
   })
 })
 
-test('Request.signal abort and ReadableStream.cancel unsubscribe immediately and end the response stream', { timeout: 60_000 }, async () => {
+test('Request.signal abort and ReadableStream.cancel unsubscribe immediately and end the response stream', async () => {
   const { hub } = track(makeHub())
   const handler = makeHandler(hub)
   const controller = new AbortController()
@@ -243,7 +243,7 @@ test('Request.signal abort and ReadableStream.cancel unsubscribe immediately and
   assert.equal(hub.subscriberCount, 0, 'cancel must unsubscribe synchronously')
 })
 
-test('runtime close() ends connected streams (EOF) and leaves zero subscribers', { timeout: 60_000 }, async () => {
+test('runtime close() ends connected streams (EOF) and leaves zero subscribers', async () => {
   const { hub } = track(makeHub())
   const first = await openStream(makeHandler(hub))
   const second = await openStream(makeHandler(hub))
@@ -255,14 +255,14 @@ test('runtime close() ends connected streams (EOF) and leaves zero subscribers',
   assert.match(first.text(), /event: snapshot/)
 })
 
-test('unauthenticated request returns 401 without opening a stream', { timeout: 60_000 }, async () => {
+test('unauthenticated request returns 401 without opening a stream', async () => {
   const { hub } = track(makeHub())
   const res = await makeHandler(hub)(new Request('http://127.0.0.1:3202/api/events'))
   assert.equal(res.status, 401)
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('snapshot provider failure maps to a structured error response and leaks no subscription', { timeout: 60_000 }, async () => {
+test('snapshot provider failure maps to a structured error response and leaks no subscription', async () => {
   const hub = track(makeHub({ snapshot: () => { throw new HelmxError('snapshot_unavailable', 'store is closing', 503) } })).hub
   const res = await makeHandler(hub)(new Request('http://127.0.0.1:3202/api/events', { headers: { authorization: `Bearer ${token}` } }))
   assert.equal(res.status, 503)
@@ -271,7 +271,7 @@ test('snapshot provider failure maps to a structured error response and leaks no
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('unhandled snapshot error becomes 500 internal_error without leaking details', { timeout: 60_000 }, async () => {
+test('unhandled snapshot error becomes 500 internal_error without leaking details', async () => {
   const hub = track(makeHub({ snapshot: () => { throw new Error('boom sk-secret-value') } })).hub
   const originalError = console.error
   console.error = () => {}
@@ -291,7 +291,7 @@ test('unhandled snapshot error becomes 500 internal_error without leaking detail
 // Resume credentials (HTTP query validation) + replay transport
 // ---------------------------------------------------------------------------
 
-test('malformed ?afterSeq/?bootId return explicit 400 invalid_input and never subscribe', { timeout: 60_000 }, async () => {
+test('malformed ?afterSeq/?bootId return explicit 400 invalid_input and never subscribe', async () => {
   const { hub } = track(makeHub({ bootId: 'b1' }))
   const handler = makeHandler(hub)
   const badCases = [
@@ -320,7 +320,7 @@ test('malformed ?afterSeq/?bootId return explicit 400 invalid_input and never su
   }
 })
 
-test('resumed stream replays ring frames ahead of buffered live frames, then starts idle keepalive', { timeout: 60_000 }, async () => {
+test('resumed stream replays ring frames ahead of buffered live frames, then starts idle keepalive', async () => {
   const { hub } = track(makeHub({ bootId: 'b1' }))
   publishNotes(hub, 5)
   const controller = new AbortController()
@@ -347,7 +347,7 @@ test('resumed stream replays ring frames ahead of buffered live frames, then sta
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('large replay exceeding the pending byte budget still reaches an active reader via pull pacing', { timeout: 60_000 }, async () => {
+test('large replay exceeding the pending byte budget still reaches an active reader via pull pacing', async () => {
   const { hub } = track(makeHub({ bootId: 'b1', ringMaxBytes: 256 * 1024 }))
   publishNotes(hub, 40, { bodyLength: 1000 })
   const controller = new AbortController()
@@ -364,7 +364,7 @@ test('large replay exceeding the pending byte budget still reaches an active rea
   await stream.readLoop
 })
 
-test('unread consumer with live frames overflowing the budget during catch-up is closed without leaking', { timeout: 60_000 }, async () => {
+test('unread consumer with live frames overflowing the budget during catch-up is closed without leaking', async () => {
   const { hub } = track(makeHub({ bootId: 'b1', ringMaxBytes: 256 * 1024 }))
   publishNotes(hub, 20, { bodyLength: 1000 })
   const controller = new AbortController()
@@ -382,7 +382,7 @@ test('unread consumer with live frames overflowing the budget during catch-up is
   controller.abort()
 })
 
-test('unknown bootId falls back to a snapshot on a normal 200 event-stream', { timeout: 60_000 }, async () => {
+test('unknown bootId falls back to a snapshot on a normal 200 event-stream', async () => {
   const { hub } = track(makeHub({ bootId: 'b1' }))
   publishNotes(hub, 2)
   const stream = await openStream(makeHandler(hub), '/api/events?afterSeq=0&bootId=other-boot')
@@ -397,7 +397,7 @@ test('unknown bootId falls back to a snapshot on a normal 200 event-stream', { t
 // Backpressure: slow consumer
 // ---------------------------------------------------------------------------
 
-test('exceeding the pending byte budget closes the slow consumer explicitly; chunk-by-chunk readers stay subscribed', { timeout: 60_000 }, async () => {
+test('exceeding the pending byte budget closes the slow consumer explicitly; chunk-by-chunk readers stay subscribed', async () => {
   const { hub } = track(makeHub())
   const handler = makeHandler(hub, { maxPendingBytes: 1024 })
   const controller = new AbortController()
@@ -427,7 +427,7 @@ test('exceeding the pending byte budget closes the slow consumer explicitly; chu
   await steady.reader.cancel()
 })
 
-test('re-entrant publishing inside the snapshot provider overflowing the frame buffer closes the stream before any frame', { timeout: 60_000 }, async () => {
+test('re-entrant publishing inside the snapshot provider overflowing the frame buffer closes the stream before any frame', async () => {
   let reentrant = false
   const { hub } = track(makeHub({
     snapshot: () => {
@@ -448,7 +448,7 @@ test('re-entrant publishing inside the snapshot provider overflowing the frame b
 // Idle heartbeat
 // ---------------------------------------------------------------------------
 
-test('idle heartbeat emits `: keepalive` comment lines without business events or seq advancement', { timeout: 60_000 }, async () => {
+test('idle heartbeat emits `: keepalive` comment lines without business events or seq advancement', async () => {
   const { hub } = track(makeHub())
   const controller = new AbortController()
   const { reader } = await rawOpen(makeHandler(hub, { keepaliveMs: 20 }), '/api/events', controller.signal)
@@ -465,7 +465,7 @@ test('idle heartbeat emits `: keepalive` comment lines without business events o
   await readToDone(reader)
 })
 
-test('abort and cancel stop the heartbeat timer (no bytes after close) and pre-aborted requests never subscribe', { timeout: 60_000 }, async () => {
+test('abort and cancel stop the heartbeat timer (no bytes after close) and pre-aborted requests never subscribe', async () => {
   const { hub } = track(makeHub())
   const handler = makeHandler(hub, { keepaliveMs: 10 })
   const controller = new AbortController()
@@ -494,7 +494,7 @@ test('abort and cancel stop the heartbeat timer (no bytes after close) and pre-a
   assert.equal((await preRes.body!.getReader().read()).done, true, 'pre-aborted stream ends without frames')
 })
 
-test('heartbeat accumulation obeys the byte cap and closes unread consumers; keepaliveMs=0 emits no idle bytes', { timeout: 60_000 }, async () => {
+test('heartbeat accumulation obeys the byte cap and closes unread consumers; keepaliveMs=0 emits no idle bytes', async () => {
   const { hub } = track(makeHub())
   const controller = new AbortController()
   // 320B budget: the ~150B snapshot fits, ~14B heartbeats trip the cap within a few ticks.
@@ -516,7 +516,7 @@ test('heartbeat accumulation obeys the byte cap and closes unread consumers; kee
 // Transient live frames over HTTP
 // ---------------------------------------------------------------------------
 
-test('transient conversation.live frames reach HTTP clients only after the snapshot and never advance seq', { timeout: 60_000 }, async () => {
+test('transient conversation.live frames reach HTTP clients only after the snapshot and never advance seq', async () => {
   const { hub } = track(makeHub())
   hub.redactFn = (t) => t.replaceAll('sk-secret-xyz', '[REDACTED]')
   const stream = await openStream(makeHandler(hub, { keepaliveMs: 0 }))

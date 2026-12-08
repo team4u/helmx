@@ -5,7 +5,7 @@
  * error exit codes, and --json.
  * End-to-end forwarding (real Hub + daemon + byte relay) lives in kernel integration tests.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -40,7 +40,7 @@ const defaultForwardEventsRoute: Record<string, MockRouteHandler> = {
   }),
 }
 
-test('nodes forward: POST creates forward with exact body mapping; unexpected stream drop exits non-zero', { timeout: 60_000 }, async (t) => {
+test('nodes forward: POST creates forward with exact body mapping; unexpected stream drop exits non-zero', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub(
     {
@@ -70,7 +70,7 @@ test('nodes forward: POST creates forward with exact body mapping; unexpected st
   assert.ok(del !== undefined, 'should explicitly DELETE forward after stream drop')
 })
 
-test('nodes forward: bare listen port defaults listenHost to 127.0.0.1; bare target port defaults targetHost to 127.0.0.1; IPv6 bracketed listen address parsed', { timeout: 60_000 }, async (t) => {
+test('nodes forward: bare listen port defaults listenHost to 127.0.0.1; bare target port defaults targetHost to 127.0.0.1; IPv6 bracketed listen address parsed', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub(
     {
@@ -96,7 +96,7 @@ test('nodes forward: bare listen port defaults listenHost to 127.0.0.1; bare tar
   assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path === '/api/nodes/node-bare/forward'))
 })
 
-test('nodes forward: purely numeric 3-positional nodeId resolves as target node while 2-positional stays missing node target', { timeout: 60_000 }, async (t) => {
+test('nodes forward: purely numeric 3-positional nodeId resolves as target node while 2-positional stays missing node target', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-num-')
   const hub = await startMockHub(
     {
@@ -114,7 +114,7 @@ test('nodes forward: purely numeric 3-positional nodeId resolves as target node 
   assert.ok(hub.hits.some((h) => h.method === 'POST' && h.path === '/api/nodes/12345/forward'))
 })
 
-test('nodes forward: argument validation rejects missing positionals and bad ports', { timeout: 60_000 }, async (t) => {
+test('nodes forward: argument validation rejects missing positionals and bad ports', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -136,7 +136,7 @@ test('nodes forward: argument validation rejects missing positionals and bad por
   assert.equal(hub.hits.length, 0, 'all validation failures must happen on CLI before hitting Hub')
 })
 
-test('nodes forward: Hub validation error (400 validation_error) exits non-zero', { timeout: 60_000 }, async (t) => {
+test('nodes forward: Hub validation error (400 validation_error) exits non-zero', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub(
     {
@@ -152,7 +152,7 @@ test('nodes forward: Hub validation error (400 validation_error) exits non-zero'
   assert.match(result.err, /validation_error|listenPort/)
 })
 
-test('nodes forward: exits 0 on stopped terminal event (both human and --json modes)', { timeout: 60_000 }, async (t) => {
+test('nodes forward: exits 0 on stopped terminal event (both human and --json modes)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   for (const json of [false, true]) {
     const hub = await startMockHub({
@@ -175,7 +175,7 @@ test('nodes forward: exits 0 on stopped terminal event (both human and --json mo
   }
 })
 
-test('nodes forward: non-404 cleanup failure exits non-zero without falsely reporting success', { timeout: 60_000 }, async (t) => {
+test('nodes forward: non-404 cleanup failure exits non-zero without falsely reporting success', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub(
     {
@@ -196,7 +196,7 @@ test('nodes forward: non-404 cleanup failure exits non-zero without falsely repo
   assert.match(result.err, /forward_cleanup_failed|cleanup failed/, 'explicitly reports cleanup failure')
 })
 
-test('nodes forward: --current resolves HELMX_NODE_ID; mutually exclusive with explicit nodeId', { timeout: 60_000 }, async (t) => {
+test('nodes forward: --current resolves HELMX_NODE_ID; mutually exclusive with explicit nodeId', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub(
     {
@@ -222,7 +222,7 @@ test('nodes forward: --current resolves HELMX_NODE_ID; mutually exclusive with e
   assert.match(missing.err, /HELMX_NODE_ID/)
 })
 
-test('nodes forwards / forward-inspect / forward-stop: human output and --json', { timeout: 60_000 }, async (t) => {
+test('nodes forwards / forward-inspect / forward-stop: human output and --json', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-forward-')
   const hub = await startMockHub(
     {

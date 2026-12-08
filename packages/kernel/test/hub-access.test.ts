@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import type { NetworkInterfaceInfo } from 'node:os'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { useTempDir } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
@@ -57,7 +57,7 @@ const SAMPLE_INTERFACES: NodeJS.Dict<NetworkInterfaceInfo[]> = {
   eth1: [ipv4('203.0.113.10')],
 }
 
-test('buildHubAccessInfo wildcard 0.0.0.0: sorts reachable IPv4 + hostname + virtual + loopback', { timeout: 60_000 }, () => {
+test('buildHubAccessInfo wildcard 0.0.0.0: sorts reachable IPv4 + hostname + virtual + loopback', () => {
   const info = buildHubAccessInfo({
     listen: { host: '0.0.0.0', port: 3202 },
     interfaces: SAMPLE_INTERFACES,
@@ -81,7 +81,7 @@ test('buildHubAccessInfo wildcard 0.0.0.0: sorts reachable IPv4 + hostname + vir
   ])
 })
 
-test('buildHubAccessInfo wildcard ::: includes IPv4 and global/ULA IPv6 while skipping link-local fe80::', { timeout: 60_000 }, () => {
+test('buildHubAccessInfo wildcard ::: includes IPv4 and global/ULA IPv6 while skipping link-local fe80::', () => {
   const info = buildHubAccessInfo({
     listen: { host: '::', port: 3202 },
     interfaces: {
@@ -101,7 +101,7 @@ test('buildHubAccessInfo wildcard ::: includes IPv4 and global/ULA IPv6 while sk
   ])
 })
 
-test('buildHubAccessInfo specific non-loopback IP: exposes only bound IP + matched NIC + OS hostname', { timeout: 60_000 }, () => {
+test('buildHubAccessInfo specific non-loopback IP: exposes only bound IP + matched NIC + OS hostname', () => {
   const lan = buildHubAccessInfo({
     listen: { host: '192.168.1.10', port: 3202 },
     interfaces: SAMPLE_INTERFACES,
@@ -135,7 +135,7 @@ test('buildHubAccessInfo specific non-loopback IP: exposes only bound IP + match
   ])
 })
 
-test('buildHubAccessInfo specific hostname: exposes bound hostname, resolved socket IP, and OS hostname', { timeout: 60_000 }, () => {
+test('buildHubAccessInfo specific hostname: exposes bound hostname, resolved socket IP, and OS hostname', () => {
   const info = buildHubAccessInfo({
     listen: { host: 'hub.lan', resolvedAddress: '192.168.1.10', port: 3202 },
     interfaces: SAMPLE_INTERFACES,
@@ -151,7 +151,7 @@ test('buildHubAccessInfo specific hostname: exposes bound hostname, resolved soc
   ])
 })
 
-test('buildHubAccessInfo loopback-only: sets loopbackOnly=true and never fabricates LAN IPs or hostname', { timeout: 60_000 }, () => {
+test('buildHubAccessInfo loopback-only: sets loopbackOnly=true and never fabricates LAN IPs or hostname', () => {
   for (const host of ['127.0.0.1', '::1', 'localhost']) {
     const info = buildHubAccessInfo({
       listen: { host, port: 3202 },
@@ -167,7 +167,7 @@ test('buildHubAccessInfo loopback-only: sets loopbackOnly=true and never fabrica
   }
 })
 
-test('startHub integration: GET /api/nodes local.hubAccess and POST /api/nodes/issue hubAccess reflect real listener', { timeout: 60_000 }, async (t) => {
+test('startHub integration: GET /api/nodes local.hubAccess and POST /api/nodes/issue hubAccess reflect real listener', async (t) => {
   const { models } = makeFauxModels()
   // 1. Loopback listener
   const dir1 = useTempDir(t, 'helmx-hub-access-lo-')
@@ -281,7 +281,7 @@ test('startHub integration: GET /api/nodes local.hubAccess and POST /api/nodes/i
   }
 })
 
-test('parseHostsFileForFqdn & resolveHostFqdn: discovers canonical FQDN via hosts/DNS/Win32 while rejecting stubs', { timeout: 60_000 }, async () => {
+test('parseHostsFileForFqdn & resolveHostFqdn: discovers canonical FQDN via hosts/DNS/Win32 while rejecting stubs', async () => {
   // 1. parseHostsFileForFqdn skips comments & loopback stubs, preferring `<shortHost>.<domain>`
   const hosts = [
     '127.0.0.1 localhost localhost.localdomain',
@@ -363,7 +363,7 @@ test('parseHostsFileForFqdn & resolveHostFqdn: discovers canonical FQDN via host
   )
 })
 
-test('buildHubAccessInfo hostFqdn: prefers valid FQDN over short osHostname and ignores loopback stubs', { timeout: 60_000 }, () => {
+test('buildHubAccessInfo hostFqdn: prefers valid FQDN over short osHostname and ignores loopback stubs', () => {
   const wildcard = buildHubAccessInfo({
     listen: { host: '0.0.0.0', port: 3202 },
     interfaces: { eth0: [ipv4('192.168.1.10')] },
@@ -398,7 +398,7 @@ test('buildHubAccessInfo hostFqdn: prefers valid FQDN over short osHostname and 
   )
 })
 
-test('GET /api/nodes/endpoints and POST /api/nodes/issue: server connectGuide, explicit --hub validation, and 503 unavailable', { timeout: 60_000 }, async (t) => {
+test('GET /api/nodes/endpoints and POST /api/nodes/issue: server connectGuide, explicit --hub validation, and 503 unavailable', async (t) => {
   const dir = useTempDir(t, 'helmx-hub-endpoints-')
   const bareManager = new NodeManager({
     dataDir: dir,
@@ -510,7 +510,7 @@ test('GET /api/nodes/endpoints and POST /api/nodes/issue: server connectGuide, e
   }
 })
 
-test('HELMX_PUBLIC_URL (publicUrl): prioritized ahead of container/LAN NICs, overrides loopbackOnly, deduplicates, and fails fast on invalid URL', { timeout: 60_000 }, async (t) => {
+test('HELMX_PUBLIC_URL (publicUrl): prioritized ahead of container/LAN NICs, overrides loopbackOnly, deduplicates, and fails fast on invalid URL', async (t) => {
   // 1. Container wildcard 0.0.0.0:3202 behind host port mapping 3333 places publicUrl first cleanly
   const mapped = buildHubAccessInfo({
     listen: { host: '0.0.0.0', port: 3202 },

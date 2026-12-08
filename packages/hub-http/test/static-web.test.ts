@@ -13,7 +13,7 @@
  *
  * Runner: tsx --test; every case has explicit timeout: 60_000 against deadlocks.
  */
-import test, { before, after } from 'node:test'
+import { test, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { gunzipSync } from 'node:zlib'
@@ -119,7 +119,7 @@ let webDist: string
 let handler: (req: Request) => Promise<Response>
 let token: string | undefined
 
-before(async () => {
+beforeAll(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'helmx-static-'))
   webDist = join(dataDir, 'web-dist')
   await mkdir(join(webDist, 'assets'), { recursive: true })
@@ -131,17 +131,17 @@ before(async () => {
   handler = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(webDist) })
   // Complete setup once (account state is persisted in dataDir; repeating setup returns 409)
   token = (await new AccountService(dataDir).setup('static-test-password')).token
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await rm(dataDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // Core static serving
 // ---------------------------------------------------------------------------
 
-test('path / returns index.html (text/html + no-cache)', { timeout: 60_000 }, async () => {
+test('path / returns index.html (text/html + no-cache)', async () => {
   const res = await call(handler, 'GET', '/')
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8')
@@ -149,7 +149,7 @@ test('path / returns index.html (text/html + no-cache)', { timeout: 60_000 }, as
   assert.ok(res.text.includes('helmx web'))
 })
 
-test('HEAD / strips body in Response layer: identical status code and headers (includes content-length)', { timeout: 60_000 }, async () => {
+test('HEAD / strips body in Response layer: identical status code and headers (includes content-length)', async () => {
   const res = await handler(new Request(`${BASE}/`, { method: 'HEAD' }))
   assert.equal(res.status, 200)
   assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8')
@@ -159,7 +159,7 @@ test('HEAD / strips body in Response layer: identical status code and headers (i
   assert.ok(res.body === null || (await res.text()) === '')
 })
 
-test('hashed static assets: proper Content-Type and immutable long-lived cache', { timeout: 60_000 }, async () => {
+test('hashed static assets: proper Content-Type and immutable long-lived cache', async () => {
   const js = await call(handler, 'GET', '/assets/app-B1b2C3.js')
   assert.equal(js.status, 200)
   assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8')
@@ -180,7 +180,7 @@ test('hashed static assets: proper Content-Type and immutable long-lived cache',
   assert.equal(svg.headers.get('content-type'), 'image/svg+xml')
 })
 
-test('SPA client route fallback: extensionless paths return index.html (200 text/html)', { timeout: 60_000 }, async () => {
+test('SPA client route fallback: extensionless paths return index.html (200 text/html)', async () => {
   for (const path of ['/conversations/42', '/settings', '/plugins/builtin:superagent/recall-graph', '/some/deep/route']) {
     const res = await call(handler, 'GET', path)
     assert.equal(res.status, 200, `path ${path} should fall back to index.html`)
@@ -189,14 +189,14 @@ test('SPA client route fallback: extensionless paths return index.html (200 text
   }
 })
 
-test('missing file with extension: 404 (HTML fallback must not hide missing assets)', { timeout: 60_000 }, async () => {
+test('missing file with extension: 404 (HTML fallback must not hide missing assets)', async () => {
   const res = await call(handler, 'GET', '/missing.js')
   assert.equal(res.status, 404)
   const css = await call(handler, 'GET', '/assets/not-built-aaa.css')
   assert.equal(css.status, 404)
 })
 
-test('.. traversal interception: requests resolving outside webDistDir return 404', { timeout: 60_000 }, async () => {
+test('.. traversal interception: requests resolving outside webDistDir return 404', async () => {
   // Node fetch Request normalizes ../ in URLs; test both encoded segments and explicit Request construction
   const encoded = await call(handler, 'GET', '/%2e%2e/config.json')
   assert.equal(encoded.status, 404)
@@ -207,7 +207,7 @@ test('.. traversal interception: requests resolving outside webDistDir return 40
   assert.ok(!res.headers.get('content-type')?.includes('json'))
 })
 
-test('symlink escape rejected: symlink inside webDistDir pointing outside returns 404', { timeout: 60_000 }, async () => {
+test('symlink escape rejected: symlink inside webDistDir pointing outside returns 404', async () => {
   const secretFile = join(dataDir, 'secret.json')
   await writeFile(secretFile, '{"secret":true}')
   await symlink(secretFile, join(webDist, 'leaked.json'))
@@ -220,7 +220,7 @@ test('symlink escape rejected: symlink inside webDistDir pointing outside return
   }
 })
 
-test('extensionless out-of-bounds symlink cannot fake SPA success: still 404, no index.html fallback', { timeout: 60_000 }, async () => {
+test('extensionless out-of-bounds symlink cannot fake SPA success: still 404, no index.html fallback', async () => {
   const secretFile = join(dataDir, 'secret2.json')
   await writeFile(secretFile, '{"secret":true}')
   await symlink(secretFile, join(webDist, 'leaked-noext'))
@@ -233,7 +233,7 @@ test('extensionless out-of-bounds symlink cannot fake SPA success: still 404, no
   }
 })
 
-test('root path is a file (not directory): createStaticServe rejects and startHub({ webDistDir }) fails explicitly with web_dist_invalid', { timeout: 60_000 }, async () => {
+test('root path is a file (not directory): createStaticServe rejects and startHub({ webDistDir }) fails explicitly with web_dist_invalid', async () => {
   const filePath = join(dataDir, 'not-a-dir')
   await writeFile(filePath, 'x')
   await assert.rejects(createStaticServe(filePath), /not a directory/)
@@ -243,7 +243,7 @@ test('root path is a file (not directory): createStaticServe rejects and startHu
   )
 })
 
-test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (applies even as root)', { timeout: 60_000 }, async () => {
+test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (applies even as root)', async () => {
   const root = await mkdtemp(join(tmpdir(), 'helmx-static-eloop-'))
   try {
     await mkdir(join(root, 'assets'), { recursive: true })
@@ -260,7 +260,7 @@ test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (appl
   }
 })
 
-test('unknown /api route still returns JSON 404 not_found (static hosting must not swallow API namespace)', { timeout: 60_000 }, async () => {
+test('unknown /api route still returns JSON 404 not_found (static hosting must not swallow API namespace)', async () => {
   assert.ok(token, 'setup should have completed auth')
   const res = await handler(
     new Request(`${BASE}/api/unknown-endpoint`, { method: 'GET', headers: { authorization: `Bearer ${token}` } }),
@@ -271,7 +271,7 @@ test('unknown /api route still returns JSON 404 not_found (static hosting must n
   assert.equal(body.error.code, 'not_found')
 })
 
-test('exact /api path (no trailing segment) also routes through API router', { timeout: 60_000 }, async () => {
+test('exact /api path (no trailing segment) also routes through API router', async () => {
   assert.ok(token)
   const res = await handler(
     new Request(`${BASE}/api`, { method: 'GET', headers: { authorization: `Bearer ${token}` } }),
@@ -286,7 +286,7 @@ test('exact /api path (no trailing segment) also routes through API router', { t
 // Toggles and compatibility
 // ---------------------------------------------------------------------------
 
-test('no staticServe port injected (pure API mode): non-/api returns JSON 404', { timeout: 60_000 }, async () => {
+test('no staticServe port injected (pure API mode): non-/api returns JSON 404', async () => {
   const disabled = createHubHandler({ kernel: makeKernel(dataDir) })
   const res = await call(disabled, 'GET', '/')
   assert.equal(res.status, 404)
@@ -295,14 +295,14 @@ test('no staticServe port injected (pure API mode): non-/api returns JSON 404', 
   assert.equal(asset.status, 404)
 })
 
-test('missing directory is an explicit ENOENT from createStaticServe (missing stays distinguishable from unreadable)', { timeout: 60_000 }, async () => {
+test('missing directory is an explicit ENOENT from createStaticServe (missing stays distinguishable from unreadable)', async () => {
   await assert.rejects(
     createStaticServe(join(dataDir, 'no-such-dist')),
     (err: unknown) => (err as NodeJS.ErrnoException).code === 'ENOENT',
   )
 })
 
-test('single-arg invocation (kernel): disables static hosting by default (pure API, no default directory probing)', { timeout: 60_000 }, async () => {
+test('single-arg invocation (kernel): disables static hosting by default (pure API, no default directory probing)', async () => {
   const legacy = createHubHandler(makeKernel(dataDir))
   // Kernel performs no default directory probing (web dir is a hub product policy): regardless of any sibling web dist,
   // non-/api always returns JSON 404; embedded Kernel HTTP defaults never vary by environment.
@@ -311,7 +311,7 @@ test('single-arg invocation (kernel): disables static hosting by default (pure A
   assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
 })
 
-test('non-GET/HEAD method (POST /) bypasses static hosting and returns JSON 404', { timeout: 60_000 }, async () => {
+test('non-GET/HEAD method (POST /) bypasses static hosting and returns JSON 404', async () => {
   const res = await call(handler, 'POST', '/')
   assert.equal(res.status, 404)
   assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
@@ -321,7 +321,7 @@ test('non-GET/HEAD method (POST /) bypasses static hosting and returns JSON 404'
 // startHub (production node layer) integration: webDistDir pass-through
 // ---------------------------------------------------------------------------
 
-test('startHub(port:0) with explicit webDistDir: real HTTP static delivery + HEAD without body', { timeout: 60_000 }, async () => {
+test('startHub(port:0) with explicit webDistDir: real HTTP static delivery + HEAD without body', async () => {
   const hub = await startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: webDist })
   try {
     const res = await fetch(`${hub.url}/assets/app-B1b2C3.js`)
@@ -343,7 +343,7 @@ test('startHub(port:0) with explicit webDistDir: real HTTP static delivery + HEA
   }
 })
 
-test('startHub(port:0) with webDistDir: false: static hosting disabled, non-/api returns JSON 404', { timeout: 60_000 }, async () => {
+test('startHub(port:0) with webDistDir: false: static hosting disabled, non-/api returns JSON 404', async () => {
   const hub = await startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: false })
   try {
     const res = await fetch(`${hub.url}/`)
@@ -356,7 +356,7 @@ test('startHub(port:0) with webDistDir: false: static hosting disabled, non-/api
   }
 })
 
-test('startHub(port:0) with explicit nonexistent directory: startup fails explicitly with a diagnostic naming the directory (never silently disabled)', { timeout: 60_000 }, async () => {
+test('startHub(port:0) with explicit nonexistent directory: startup fails explicitly with a diagnostic naming the directory (never silently disabled)', async () => {
   await assert.rejects(
     startHub({ kernel: makeKernel(dataDir), port: 0, webDistDir: join(dataDir, 'no-such-dist') }),
     (err: unknown) =>
@@ -372,7 +372,7 @@ test('startHub(port:0) with explicit nonexistent directory: startup fails explic
 // static gzip
 // ---------------------------------------------------------------------------
 
-test('static text asset gzip: compresses above threshold, valid Vary/Content-Length, hits cache, skips PNG', { timeout: 60_000 }, async () => {
+test('static text asset gzip: compresses above threshold, valid Vary/Content-Length, hits cache, skips PNG', async () => {
   const bigJs = `console.log(${JSON.stringify('v'.repeat(4096))});\n`
   await writeFile(join(webDist, 'assets', 'big-A1b2.js'), bigJs)
   const smallJs = 'console.log(1)\n'

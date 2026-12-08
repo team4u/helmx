@@ -2,7 +2,7 @@
  * PluginHost tool, CLI command & core-action tests: cli.command semantic paths, provider-safe tool names,
  * cross-plugin tool/CLI collision guards, concurrent register/enable races, and reserved core:* actions.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, actionToolAlias, type PluginConfigStore } from '../src/plugins/index.js'
@@ -30,13 +30,13 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   events = []
   eventPayloads = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
-test('cli.command semantic path: valid declarations propagate to manifest; action id forbids dots', { timeout: 60_000 }, async () => {
+test('cli.command semantic path: valid declarations propagate to manifest; action id forbids dots', async () => {
   const host = makeHost();
   await host.register({
     id: 'builtin:triggers',
@@ -120,7 +120,7 @@ test('cli.command semantic path: valid declarations propagate to manifest; actio
   );
 });
 
-test('exposeAsTool derive tool name provider-safe: simulated provider request tool name regex all via', { timeout: 60_000 }, async () => {
+test('exposeAsTool derive tool name provider-safe: simulated provider request tool name regex all via', async () => {
   const host = makeHost();
   await host.register({
     id: 'builtin:test',
@@ -159,7 +159,7 @@ test('exposeAsTool derive tool name provider-safe: simulated provider request to
   assert.deepEqual(await host.executeTool('builtin:test.do_thing', {}, { conversationId: 1 }), { ok: true });
 });
 
-test('ctx.tool name provider-safe validate: point/over long reject; different long id alias do not collision', { timeout: 60_000 }, async () => {
+test('ctx.tool name provider-safe validate: point/over long reject; different long id alias do not collision', async () => {
   const host = makeHost();
   // point and over long can through use id validate but however provider-safe validate
   for (const [i, name] of ['has.dot', 'a'.repeat(65)].entries()) {
@@ -214,7 +214,7 @@ test('ctx.tool name provider-safe validate: point/over long reject; different lo
   assert.equal(new Set(names).size, names.length); // three alias mutual do not identical
 });
 
-test('tool & CLI command uniqueness: rejects kernel/core/intra-plugin collisions at registration and cross-plugin collisions at enable commit', { timeout: 60_000 }, async () => {
+test('tool & CLI command uniqueness: rejects kernel/core/intra-plugin collisions at registration and cross-plugin collisions at enable commit', async () => {
   const host = makeHost();
   const emptySchema = { type: 'object', properties: {} } as const;
   try {
@@ -454,7 +454,7 @@ test('tool & CLI command uniqueness: rejects kernel/core/intra-plugin collisions
   }
 });
 
-test('concurrent enable race with colliding tool or CLI command commits only one winner and rolls back loser', { timeout: 60_000 }, async () => {
+test('concurrent enable race with colliding tool or CLI command commits only one winner and rolls back loser', async () => {
   const emptySchema = { type: 'object', properties: {} } as const;
   for (const kind of ['tool', 'cli'] as const) {
     const enabled = new Map<string, boolean>();
@@ -511,7 +511,7 @@ test('concurrent enable race with colliding tool or CLI command commits only one
   }
 });
 
-test('concurrent register race with colliding tool or CLI command commits only one winner and rolls back loser', { timeout: 60_000 }, async () => {
+test('concurrent register race with colliding tool or CLI command commits only one winner and rolls back loser', async () => {
   const emptySchema = { type: 'object', properties: {} } as const;
   for (const kind of ['tool', 'cli'] as const) {
     let arrived = 0;
@@ -574,7 +574,7 @@ test('concurrent register race with colliding tool or CLI command commits only o
   }
 });
 
-test('PluginHost.registerCoreAction: reserves core:* namespace, stays invisible in plugin listings, and rejects core:* plugin registrations', { timeout: 60_000 }, async () => {
+test('PluginHost.registerCoreAction: reserves core:* namespace, stays invisible in plugin listings, and rejects core:* plugin registrations', async () => {
   const host = makeHost();
   try {
     // Standalone PluginHost starts with zero core actions.

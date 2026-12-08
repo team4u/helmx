@@ -10,7 +10,7 @@
  * - 采集方式：对 21 个内置插件工厂以全透传录制 ctx 执行 definePlugin，
  *   只读登记事实，不 mock 行为（getConfig 返回空对象触发缺省路径）。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { parseNonEmptyLocalizedText, type LocalizedText, type PluginDefinition } from '@helmx/protocol'
 
@@ -35,8 +35,6 @@ import { createNotesPlugin } from '../src/notes.js'
 import { createSkillKitsPlugin } from '../src/skill-kits.js'
 import { createBtwPlugin } from '../src/btw.js'
 import { createTerminalPlugin } from '../src/terminal.js'
-
-const timeout = { timeout: 60_000 } as const
 
 /** 全部内置插件工厂（与 @helmx/hub 注册清单一一对应）。 */
 const FACTORIES: ReadonlyArray<() => PluginDefinition> = [
@@ -170,7 +168,7 @@ function assertEnglishSchemaDescriptions(where: string, node: unknown): void {
   }
 }
 
-test('显示元数据：全部内置插件 name/description 与 UI/configSchema 文案为 en+zh-CN 双语资源', timeout, () => {
+test('显示元数据：全部内置插件 name/description 与 UI/configSchema 文案为 en+zh-CN 双语资源', () => {
   const registrations = recordAllPlugins()
   assert.equal(registrations.length, 21, '内置插件工厂数量')
   for (const { definition, ui, configSchema } of registrations) {
@@ -195,7 +193,7 @@ test('显示元数据：全部内置插件 name/description 与 UI/configSchema 
   }
 })
 
-test('执行文案：action/tool 注册描述固定英文纯 string（不本地化、无中文）', timeout, () => {
+test('执行文案：action/tool 注册描述固定英文纯 string（不本地化、无中文）', () => {
   const registrations = recordAllPlugins()
   for (const { definition, actions, tools } of registrations) {
     for (const action of actions) {

@@ -21,7 +21,7 @@
  */
 import { strict as assert } from 'node:assert'
 import { withTimeout } from '@helmx/test-kit'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationEntry, HelmxEventFrame, MaybePromise } from '@helmx/protocol'
@@ -35,13 +35,13 @@ type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-host-event-delivery-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 async function openRuntime(dir: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
@@ -74,8 +74,8 @@ async function registerEntryListener(
   })
 }
 
-describe('host event single-delivery contract', { timeout: 60_000 }, () => {
-  it('public broadcast emitHostEvent(conversation.entry): fires internal once with envelope, Promise waits for async listeners, SSE emits once', { timeout: 60_000 }, async () => {
+describe('host event single-delivery contract', () => {
+  it('public broadcast emitHostEvent(conversation.entry): fires internal once with envelope, Promise waits for async listeners, SSE emits once', async () => {
     const kernel = await openRuntime(join(root, 'public-emit-once'))
     try {
       const gate = deferred()
@@ -126,7 +126,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plugin.changed special publish path also waits for async internal listeners', { timeout: 60_000 }, async () => {
+  it('plugin.changed special publish path also waits for async internal listeners', async () => {
     const kernel = await openRuntime(join(root, 'plugin-event-await'))
     const gate = deferred()
     const entered = deferred()
@@ -158,7 +158,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('plugin.changed emits even if refreshPluginTools throws', { timeout: 60_000 }, async () => {
+  it('plugin.changed emits even if refreshPluginTools throws', async () => {
     const kernel = await openRuntime(join(root, 'plugin-changed-refresh-throw'))
     try {
       ;(kernel as unknown as { refreshPluginTools: () => void }).refreshPluginTools = () => {
@@ -176,7 +176,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('EventHub.close detaches host dispatcher rather than retaining runtime callback', { timeout: 60_000 }, () => {
+  it('EventHub.close detaches host dispatcher rather than retaining runtime callback', () => {
     const events = new EventHub({
       initialSeq: 0,
       snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
@@ -191,7 +191,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     assert.equal(delivered, 1)
   })
 
-  it('kernel-generated events (real commit): internal listener and SSE frames align 1-to-1, once each', { timeout: 60_000 }, async () => {
+  it('kernel-generated events (real commit): internal listener and SSE frames align 1-to-1, once each', async () => {
     const kernel = await openRuntime(join(root, 'auto-events-once'))
     try {
       const internalEntries: Array<{ id: string; kind: string }> = []
@@ -239,7 +239,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('SSE conversation.entry projects signatures & oversized toolResult while internal listeners receive raw entries', { timeout: 60_000 }, async () => {
+  it('SSE conversation.entry projects signatures & oversized toolResult while internal listeners receive raw entries', async () => {
     const kernel = await openRuntime(join(root, 'sse-entry-projection'))
     try {
       const internalEntries: ConversationEntry[] = []
@@ -324,7 +324,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('broadcast:false skips SSE (without advancing seq) and invokes internal listener once', { timeout: 60_000 }, async () => {
+  it('broadcast:false skips SSE (without advancing seq) and invokes internal listener once', async () => {
     const kernel = await openRuntime(join(root, 'private-emit-once'))
     try {
       const received: unknown[] = []
@@ -371,7 +371,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('kernel auto-event path is non-blocking: slow listeners do not stall publish, errors produce no unhandledRejection', { timeout: 60_000 }, async () => {
+  it('kernel auto-event path is non-blocking: slow listeners do not stall publish, errors produce no unhandledRejection', async () => {
     const kernel = await openRuntime(join(root, 'auto-nonblocking'))
     try {
       const unhandled: unknown[] = []
@@ -416,7 +416,7 @@ describe('host event single-delivery contract', { timeout: 60_000 }, () => {
     }
   })
 
-  it('dispatchInternalEvent isolates listener throws: subsequent listeners run and no unhandledRejection occurs', { timeout: 60_000 }, async () => {
+  it('dispatchInternalEvent isolates listener throws: subsequent listeners run and no unhandledRejection occurs', async () => {
     const kernel = await openRuntime(join(root, 'internal-listener-isolation'))
     const unhandled: unknown[] = []
     const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }

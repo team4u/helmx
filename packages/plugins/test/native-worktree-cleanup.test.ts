@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { removeDirSync } from '@helmx/test-kit/node'
 import { type ManagedWorktreeRecord } from '../src/worktree/worktree.js'
@@ -36,23 +36,23 @@ import {
 let rootDir: string
 let gitTemplate: GitTemplate
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-native-worktree-cleanup-'))
   gitTemplate = createGitTemplate('helmx-native-wt-cleanup-tpl-')
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   gitTemplate.cleanup()
   removeDirSync(rootDir)
-}, { timeout: 60_000 })
+})
 
 function makeGitRepo(dir: string): string {
   return gitTemplate.cloneTo(dir)
 }
 
-describe('cleanup_worktree 安全与清理全链路', { concurrency: 4, timeout: 60_000 }, () => {
-describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
-  it('脏工作区（未提交文件）force=false 显式拒绝 worktree_dirty', { timeout: 60_000 }, async () => {
+describe('cleanup_worktree 安全与清理全链路', { concurrent: true }, () => {
+describe('cleanup_worktree', { concurrent: true }, () => {
+  it('脏工作区（未提交文件）force=false 显式拒绝 worktree_dirty', async () => {
     const dir = join(rootDir, 't6a')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -90,7 +90,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('未合入提交（分支领先主仓 HEAD）force=false 显式拒绝 worktree_dirty', { timeout: 60_000 }, async () => {
+  it('未合入提交（分支领先主仓 HEAD）force=false 显式拒绝 worktree_dirty', async () => {
     const dir = join(rootDir, 't6b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -128,7 +128,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('force: true + deleteBranch: true 成功移除 worktree 与分支；记录置 removed；二次清理幂等', { timeout: 60_000 }, async () => {
+  it('force: true + deleteBranch: true 成功移除 worktree 与分支；记录置 removed；二次清理幂等', async () => {
     const dir = join(rootDir, 't6c')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -178,7 +178,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('未登记路径显式 not_found（绝不误删外部目录）；缺参数 validation_error', { timeout: 60_000 }, async () => {
+  it('未登记路径显式 not_found（绝不误删外部目录）；缺参数 validation_error', async () => {
     const dir = join(rootDir, 't6d')
     mkdirSync(dir, { recursive: true })
     const allocator = bareAllocator(new MemoryKvStore())
@@ -210,7 +210,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('createCleanupWorktreeTool：脏工作区返回 isError + 清晰指引；成功返回 ok 摘要', { timeout: 60_000 }, async () => {
+  it('createCleanupWorktreeTool：脏工作区返回 isError + 清晰指引；成功返回 ok 摘要', async () => {
     const dir = join(rootDir, 't6e')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -261,7 +261,7 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
     }
   })
 
-  it('cleanup_worktree 目录缺失 force 恢复路径：structuredOutput 保留 prune.output，presentationMeta 仅保留有界 pruneRan/pruneOk 索引', { timeout: 60_000 }, async () => {
+  it('cleanup_worktree 目录缺失 force 恢复路径：structuredOutput 保留 prune.output，presentationMeta 仅保留有界 pruneRan/pruneOk 索引', async () => {
     const dir = join(rootDir, 't6f-meta')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))
@@ -317,8 +317,8 @@ describe('cleanup_worktree', { concurrency: 4, timeout: 60_000 }, () => {
   })
 })
 
-describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
-  it('多节点同名路径：未指定 nodeId 显式 validation_error；指定 nodeId 或 worktreeId 精确清理', { timeout: 60_000 }, async () => {
+describe('同路径跨节点歧义', () => {
+  it('多节点同名路径：未指定 nodeId 显式 validation_error；指定 nodeId 或 worktreeId 精确清理', async () => {
     const dir = join(rootDir, 't8')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -381,7 +381,7 @@ describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
     }
   })
 
-  it('选择器互斥：worktreeId 与 conversationId/path 互斥；nodeId 仅搭 path；缺选择器 validation_error', { timeout: 60_000 }, async () => {
+  it('选择器互斥：worktreeId 与 conversationId/path 互斥；nodeId 仅搭 path；缺选择器 validation_error', async () => {
     const docs = new MemoryKvStore()
     const allocator = bareAllocator(docs)
     const cases: Array<Record<string, unknown>> = [
@@ -404,8 +404,8 @@ describe('同路径跨节点歧义', { timeout: 60_000 }, () => {
   })
 })
 
-describe('状态命令失败 fail closed', { timeout: 60_000 }, () => {
-  it('git status 失败（索引损坏）不删除、不当作干净、不当作目录缺失', { timeout: 60_000 }, async () => {
+describe('状态命令失败 fail closed', () => {
+  it('git status 失败（索引损坏）不删除、不当作干净、不当作目录缺失', async () => {
     const dir = join(rootDir, 't9')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -433,8 +433,8 @@ describe('状态命令失败 fail closed', { timeout: 60_000 }, () => {
   })
 })
 
-describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 }, () => {
-  it('分支被改签（worktree 改 checkout 其他分支）拒绝 worktree_owner_mismatch，force 也不可越过', { timeout: 60_000 }, async () => {
+describe('登记路径被替换/挪用：归属校验拒绝', () => {
+  it('分支被改签（worktree 改 checkout 其他分支）拒绝 worktree_owner_mismatch，force 也不可越过', async () => {
     const dir = join(rootDir, 't10a')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -462,7 +462,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
     }
   })
 
-  it('登记路径指向主工作树（repoRoot 被改写为主仓自身）显式拒绝 main_worktree', { timeout: 60_000 }, async () => {
+  it('登记路径指向主工作树（repoRoot 被改写为主仓自身）显式拒绝 main_worktree', async () => {
     const dir = join(rootDir, 't10b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -498,7 +498,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
     }
   })
 
-  it('git worktree lock 后拒绝清理（worktree_locked；force 不可越过）', { timeout: 60_000 }, async () => {
+  it('git worktree lock 后拒绝清理（worktree_locked；force 不可越过）', async () => {
     const dir = join(rootDir, 't10c')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -528,7 +528,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
     }
   })
 
-  it('目录缺失：节点真实 fs 探测证实后显式 worktree_missing 且登记保留（不 prune 全仓）', { timeout: 60_000 }, async () => {
+  it('目录缺失：节点真实 fs 探测证实后显式 worktree_missing 且登记保留（不 prune 全仓）', async () => {
     const dir = join(rootDir, 't10d')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -555,7 +555,7 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
     }
   })
 
-  it('软链替换：登记路径经真实路径解析指向主工作树，拒绝 symlink_redirect/main_worktree', { timeout: 60_000 }, async () => {
+  it('软链替换：登记路径经真实路径解析指向主工作树，拒绝 symlink_redirect/main_worktree', async () => {
     const dir = join(rootDir, 't10e')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -583,8 +583,8 @@ describe('登记路径被替换/挪用：归属校验拒绝', { timeout: 60_000 
   })
 })
 
-describe('分支删除部分失败', { timeout: 60_000 }, () => {
-  it('worktree 已移除但分支删除失败：记录先置 removed（branchDeleted:false + 诊断），可重试成功', { timeout: 60_000 }, async () => {
+describe('分支删除部分失败', () => {
+  it('worktree 已移除但分支删除失败：记录先置 removed（branchDeleted:false + 诊断），可重试成功', async () => {
     const dir = join(rootDir, 't11')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -630,8 +630,8 @@ describe('分支删除部分失败', { timeout: 60_000 }, () => {
   })
 })
 
-describe('cleanup_worktree 工具 schema 扩展', { timeout: 60_000 }, () => {
-  it('工具支持 worktreeId/nodeId 参数透传且幂等返回 removed:false', { timeout: 60_000 }, async () => {
+describe('cleanup_worktree 工具 schema 扩展', () => {
+  it('工具支持 worktreeId/nodeId 参数透传且幂等返回 removed:false', async () => {
     const dir = join(rootDir, 't14')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -657,8 +657,8 @@ describe('cleanup_worktree 工具 schema 扩展', { timeout: 60_000 }, () => {
   })
 })
 
-describe('ignored 内容不阻断 cleanup（脏检查口径与 git worktree remove 对齐）', { timeout: 60_000 }, () => {
-  it('仅含 gitignored 产物（dist/ 与 .env）的 worktree 无 force 可正常清理；分支保留', { timeout: 60_000 }, async () => {
+describe('ignored 内容不阻断 cleanup（脏检查口径与 git worktree remove 对齐）', () => {
+  it('仅含 gitignored 产物（dist/ 与 .env）的 worktree 无 force 可正常清理；分支保留', async () => {
     const dir = join(rootDir, 't15')
     const repo = makeGitRepo(join(dir, 'repo'))
     // 主仓先提交 .gitignore（忽略 dist/ 与 .env）。
@@ -695,7 +695,7 @@ describe('ignored 内容不阻断 cleanup（脏检查口径与 git worktree remo
     }
   })
 
-  it('含未跟踪非 ignored 文件仍拒绝 worktree_dirty（保护面只放开 ignored，不缩到零）', { timeout: 60_000 }, async () => {
+  it('含未跟踪非 ignored 文件仍拒绝 worktree_dirty（保护面只放开 ignored，不缩到零）', async () => {
     const dir = join(rootDir, 't15b')
     const repo = makeGitRepo(join(dir, 'repo'))
     writeFileSync(join(repo, '.gitignore'), 'dist/\n')
@@ -726,8 +726,8 @@ describe('ignored 内容不阻断 cleanup（脏检查口径与 git worktree remo
   })
 })
 
-describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, () => {
-  it('外部删除目录：默认 worktree_missing 诚实拒绝并提示 force 出口；force 二次复核后清登记、prune git 残留、保留分支', { timeout: 60_000 }, async () => {
+describe('目录缺失态恢复（force 登记清除）', () => {
+  it('外部删除目录：默认 worktree_missing 诚实拒绝并提示 force 出口；force 二次复核后清登记、prune git 残留、保留分支', async () => {
     const dir = join(rootDir, 't15c')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -769,7 +769,7 @@ describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, (
     }
   })
 
-  it('force + deleteBranch：未合入提交的分支按 force 语义删除；登记清除留 removedReason', { timeout: 60_000 }, async () => {
+  it('force + deleteBranch：未合入提交的分支按 force 语义删除；登记清除留 removedReason', async () => {
     const dir = join(rootDir, 't15d')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -797,8 +797,8 @@ describe('目录缺失态恢复（force 登记清除）', { timeout: 60_000 }, (
   })
 })
 
-describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () => {
-  it('mergedInto 严格形状校验：空白/范围操作符/前置 - 均 validation_error 且不清理', { timeout: 60_000 }, async () => {
+describe('cleanup mergedInto 与参考提交优先级', () => {
+  it('mergedInto 严格形状校验：空白/范围操作符/前置 - 均 validation_error 且不清理', async () => {
     const dir = join(rootDir, 't20')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -823,7 +823,7 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
     }
   })
 
-  it('mergedInto 指向不存在的分支/提交：显式拒绝且不回退（记录保留）', { timeout: 60_000 }, async () => {
+  it('mergedInto 指向不存在的分支/提交：显式拒绝且不回退（记录保留）', async () => {
     const dir = join(rootDir, 't20b')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -845,7 +845,7 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
     }
   })
 
-  it('显式 mergedInto 优先于 baseBranch；缺省走 baseBranch 已合入即允许删除（branch -D）', { timeout: 60_000 }, async () => {
+  it('显式 mergedInto 优先于 baseBranch；缺省走 baseBranch 已合入即允许删除（branch -D）', async () => {
     const dir = join(rootDir, 't20c')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -902,7 +902,7 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
     }
   })
 
-  it('removed 记录重试删除分支同样按参考确认后用 -D（mergedInto 优先 baseBranch）', { timeout: 60_000 }, async () => {
+  it('removed 记录重试删除分支同样按参考确认后用 -D（mergedInto 优先 baseBranch）', async () => {
     const dir = join(rootDir, 't20d')
     const repo = makeGitRepo(join(dir, 'repo'))
     const docs = new MemoryKvStore()
@@ -944,10 +944,8 @@ describe('cleanup mergedInto 与参考提交优先级', { timeout: 60_000 }, () 
   })
 })
 
-describe('pruneConversation：裁剪绑定与已 removed 记录，绝不删 active 记录与租约', { timeout: 60_000 }, () => {
-  it('按子会话或父会话裁剪绑定与 removed 记录，严格保留 active 记录与活跃/fail-closed 租约', {
-    timeout: 60_000,
-  }, async () => {
+describe('pruneConversation：裁剪绑定与已 removed 记录，绝不删 active 记录与租约', () => {
+  it('按子会话或父会话裁剪绑定与 removed 记录，严格保留 active 记录与活跃/fail-closed 租约', async () => {
     const dir = join(rootDir, 't22-prune')
     const repo = makeGitRepo(join(dir, 'repo'))
     const th = await openSpawnHarness(repo, join(dir, 'data'))

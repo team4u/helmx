@@ -13,7 +13,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, beforeEach, describe, test } from 'node:test'
+import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -25,8 +25,6 @@ ensureHappyDom()
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface HeadingItem {
   id: string
@@ -115,7 +113,7 @@ async function flushAnimationFrames(): Promise<void> {
 }
 
 describe('notes-outline-jump', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [tocMod, outlineMod] = await Promise.all([
       importBuiltinClientModule('builtin:notes', 'toc.ts'),
@@ -125,15 +123,14 @@ describe('notes-outline-jump', () => {
       extractMarkdownHeadings: tocMod['extractMarkdownHeadings'] as OutlineMods['extractMarkdownHeadings'],
       NoteOutlinePopover: outlineMod['NoteOutlinePopover'] as OutlineMods['NoteOutlinePopover'],
     }
-  }, TIMEOUT)
+  })
 
   beforeEach(() => {
     resetHappyDom()
-  }, TIMEOUT)
+  })
 
   test(
     'matches rendered prose headings without DOM ids (inline formatting, entities, images) and ignores raw-record decoys & popover self-items',
-    TIMEOUT,
     () => {
       const markdown = [
         '# Document Title',
@@ -229,7 +226,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'never self-matches popover option buttons when containerRef is omitted',
-    TIMEOUT,
     () => {
       const headings: HeadingItem[] = [
         { id: 'intro', level: 2, text: 'Intro', line: 1 },
@@ -282,7 +278,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'disambiguates duplicate heading texts across identical and mixed levels',
-    TIMEOUT,
     () => {
       const markdown = [
         '## Summary',
@@ -359,7 +354,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'prevents Radix onCloseAutoFocus focus snap-back to trigger on jump, but preserves focus restoration on Escape',
-    TIMEOUT,
     async () => {
       const headings: HeadingItem[] = [
         { id: 'part-1', level: 2, text: 'Part 1', line: 1 },
@@ -486,7 +480,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'scrolls the actual scrollable ancestor on mobile/narrow layouts and recovers via post-close rAF when first scroll is dropped',
-    TIMEOUT,
     async () => {
       const headings: HeadingItem[] = [
         { id: 'sec-a', level: 2, text: 'Section A', line: 1 },
@@ -601,7 +594,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'tracks active heading on scroll and upon opening an already-scrolled container',
-    TIMEOUT,
     async () => {
       const headings: HeadingItem[] = [
         { id: 'h-1', level: 2, text: 'First Section', line: 1 },
@@ -702,7 +694,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'ignores touch pointerenter so mobile tap does not mutate hover selection before click',
-    TIMEOUT,
     () => {
       const headings: HeadingItem[] = [
         { id: 'one', level: 2, text: 'One', line: 1 },
@@ -755,7 +746,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'renders documentTitle "Scroll to Top" entry, supports filtering & keyboard Enter, prevents focus snap-back, clears active heading, and smoothly scrolls to top: 0',
-    TIMEOUT,
     async () => {
       const headings: HeadingItem[] = [
         { id: 'sec-1', level: 2, text: 'Background', line: 1 },
@@ -897,7 +887,6 @@ describe('notes-outline-jump', () => {
 
   test(
     'auto-centers the active .is-current heading inside .notes-outline-list on open via listEl.scrollTop without calling scrollIntoView on outer ancestors',
-    TIMEOUT,
     async () => {
       const headings: HeadingItem[] = Array.from({ length: 20 }, (_, i) => ({
         id: `sec-${i + 1}`,

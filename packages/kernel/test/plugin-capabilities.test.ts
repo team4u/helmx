@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { createPlatform } from '@helmx/platform'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ModelTiersCapability, type ModelTierSpec } from '@helmx/protocol'
 import { PluginHost } from '../src/plugins/index.js'
@@ -23,7 +23,7 @@ function makeHost(dataDir: string): PluginHost {
   })
 }
 
-test('ctx.provide / ctx.consume: typed sharing across plugins, validation, manual release, and auto-release on disable/rollback', { timeout: 60_000 }, async () => {
+test('ctx.provide / ctx.consume: typed sharing across plugins, validation, manual release, and auto-release on disable/rollback', async () => {
   const dataDir = await makeTempDir('helmx-cap-basic-')
   const host = makeHost(dataDir)
   try {
@@ -139,7 +139,7 @@ test('ctx.provide / ctx.consume: typed sharing across plugins, validation, manua
   }
 })
 
-test('ctx.provide / ctx.consume: strict capabilityId validation, epoch guards, and force-disable dependent hiding', { timeout: 60_000 }, async () => {
+test('ctx.provide / ctx.consume: strict capabilityId validation, epoch guards, and force-disable dependent hiding', async () => {
   const dataDir = await makeTempDir('helmx-cap-guards-')
   const host = makeHost(dataDir)
   try {
@@ -219,7 +219,7 @@ test('ctx.provide / ctx.consume: strict capabilityId validation, epoch guards, a
   }
 })
 
-test('KernelRuntime ModelRegistry consumes helmx.model-tiers via capability registry (mount, onChanged realign, conflict 409, disable unmount)', { timeout: 60_000 }, async () => {
+test('KernelRuntime ModelRegistry consumes helmx.model-tiers via capability registry (mount, onChanged realign, conflict 409, disable unmount)', async () => {
   const dataDir = await makeTempDir('helmx-cap-tiers-')
   const faux = fauxProvider({
     provider: 'faux-cap',
@@ -309,7 +309,7 @@ test('KernelRuntime ModelRegistry consumes helmx.model-tiers via capability regi
   }
 })
 
-test('ctx.onCapabilityChanged: validates ID/listener, notifies active subscriber, supports idempotent unsubscribe, auto-releases on disable/rollback, and enforces epoch guard', { timeout: 60_000 }, async () => {
+test('ctx.onCapabilityChanged: validates ID/listener, notifies active subscriber, supports idempotent unsubscribe, auto-releases on disable/rollback, and enforces epoch guard', async () => {
   const dataDir = await makeTempDir('helmx-cap-onchanged-')
   const host = makeHost(dataDir)
   try {

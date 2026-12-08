@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -209,9 +209,9 @@ function resetEmptyHash(): void {
 
 // ---------------------------------------------------------------------------
 
-test('空 Hash 首页落地：存在可见根会话时仍统一以 replace 落到对话空间默认角色待命页', { timeout: 60_000 }, async (t) => {
+test('空 Hash 首页落地：存在可见根会话时仍统一以 replace 落到对话空间默认角色待命页', async (t) => {
   const stub = stubFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   resetEmptyHash()
   const app = mountApp()
   const historyLengthAtBoot = window.history.length
@@ -228,9 +228,9 @@ test('空 Hash 首页落地：存在可见根会话时仍统一以 replace 落�
   }
 })
 
-test('空 Hash 首页落地：无会话时落到首个可用角色', { timeout: 60_000 }, async (t) => {
+test('空 Hash 首页落地：无会话时落到首个可用角色', async (t) => {
   const stub = stubFetch({ snapshotPayload: snapshotOf([]) })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   resetEmptyHash()
   const app = mountApp()
   try {
@@ -243,9 +243,9 @@ test('空 Hash 首页落地：无会话时落到首个可用角色', { timeout: 
   }
 })
 
-test('显式主屏目标不触发落地：保持角色中心与原 URL', { timeout: 60_000 }, async (t) => {
+test('显式主屏目标不触发落地：保持角色中心与原 URL', async (t) => {
   const stub = stubFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   window.history.replaceState(null, '', '#/settings/profiles')
   const app = mountApp()
   try {
@@ -258,7 +258,7 @@ test('显式主屏目标不触发落地：保持角色中心与原 URL', { timeo
   }
 })
 
-test('取消落地：就绪前已有导航则以既有意图优先，不再落地', { timeout: 60_000 }, async (t) => {
+test('取消落地：就绪前已有导航则以既有意图优先，不再落地', async (t) => {
   let releaseProfiles!: () => void
   const gate = new Promise<void>((resolve) => { releaseProfiles = resolve })
   const stub = stubFetch({
@@ -266,7 +266,7 @@ test('取消落地：就绪前已有导航则以既有意图优先，不再落�
     // /api/profiles 挂起：assetsLoaded 钉在 false，落地条件在释放前恒不满足。
     profilesResponse: async () => { await gate; return [{ id: 'assistant', name: 'Assistant' }] },
   })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   resetEmptyHash()
   const app = mountApp()
   try {
@@ -287,9 +287,9 @@ test('取消落地：就绪前已有导航则以既有意图优先，不再落�
   }
 })
 
-test('弹窗深链入口不落地：无显式主屏目标但有弹窗时主屏保持角色中心', { timeout: 60_000 }, async (t) => {
+test('弹窗深链入口不落地：无显式主屏目标但有弹窗时主屏保持角色中心', async (t) => {
   const stub = stubFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   window.history.replaceState(null, '', '#/?modal=artifact&id=abc')
   const app = mountApp()
   try {
@@ -310,7 +310,7 @@ test('弹窗深链入口不落地：无显式主屏目标但有弹窗时主屏�
 // App 级集成：落地中性骨架屏（不闪 ProfileCenter）、连接横幅 1500ms 防抖与懒加载
 // ---------------------------------------------------------------------------
 
-test('App 空 Hash 落地期渲染 .home-landing-skeleton，绝不闪现 ProfileCenter 后再跳走', { timeout: 60_000 }, async (t) => {
+test('App 空 Hash 落地期渲染 .home-landing-skeleton，绝不闪现 ProfileCenter 后再跳走', async (t) => {
   let releaseProfiles!: () => void
   const profilesGate = new Promise<void>((resolve) => { releaseProfiles = resolve })
   const stub = stubFetch({
@@ -320,7 +320,7 @@ test('App 空 Hash 落地期渲染 .home-landing-skeleton，绝不闪现 Profile
       return [{ id: 'assistant', name: 'Assistant' }]
     },
   })
-  t.after(() => {
+  t.onTestFinished(() => {
     releaseProfiles()
     stub.restore()
   })
@@ -366,12 +366,12 @@ test('App 空 Hash 落地期渲染 .home-landing-skeleton，绝不闪现 Profile
   }
 })
 
-test('App 空 Hash 且无任何角色/会话时：就绪后揭开 ProfileCenter 兜底（不永久卡在骨架屏）', { timeout: 60_000 }, async (t) => {
+test('App 空 Hash 且无任何角色/会话时：就绪后揭开 ProfileCenter 兜底（不永久卡在骨架屏）', async (t) => {
   const stub = stubFetch({
     snapshotPayload: snapshotOf([]),
     profilesResponse: async () => [],
   })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   resetEmptyHash()
 
   const host = document.createElement('div')
@@ -393,7 +393,7 @@ test('App 空 Hash 且无任何角色/会话时：就绪后揭开 ProfileCenter 
   }
 })
 
-test('App 连接横幅防抖：1500ms 内闪断不出现，断线持续 >=1500ms 才浮现，重连即消', { timeout: 60_000 }, async (t) => {
+test('App 连接横幅防抖：1500ms 内闪断不出现，断线持续 >=1500ms 才浮现，重连即消', async (t) => {
   const originalFetch = globalThis.fetch
   patchSseClientTimings({
     reconnectBaseMs: 15,
@@ -430,12 +430,12 @@ test('App 连接横幅防抖：1500ms 内闪断不出现，断线持续 >=1500ms
     if (path === '/api/profiles') return jsonResponse([{ id: 'assistant', name: 'Assistant' }])
     return jsonResponse([])
   }) as typeof fetch
-  t.after(() => {
+  t.onTestFinished(() => {
     allowSecondConnect = true
     releaseSecondConnect?.()
     resetSseClientTimings()
     globalThis.fetch = originalFetch
-  }, { timeout: 60_000 })
+  })
 
   window.history.replaceState(null, '', '#/a/assistant')
   const host = document.createElement('div')
@@ -485,9 +485,9 @@ test('App 连接横幅防抖：1500ms 内闪断不出现，断线持续 >=1500ms
   }
 })
 
-test('App 懒加载中心路由（#/settings/models）：Suspense 后渲染 ModelCenter', { timeout: 60_000 }, async (t) => {
+test('App 懒加载中心路由（#/settings/models）：Suspense 后渲染 ModelCenter', async (t) => {
   const stub = stubFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   window.history.replaceState(null, '', '#/settings/models')
 
   const host = document.createElement('div')
@@ -509,14 +509,14 @@ test('App 懒加载中心路由（#/settings/models）：Suspense 后渲染 Mode
   }
 })
 
-test('慢资产接口阻塞 assetsLoaded 时，只要 profilesLoaded 就绪即立即完成首页落地', { timeout: 60_000 }, async (t) => {
+test('慢资产接口阻塞 assetsLoaded 时，只要 profilesLoaded 就绪即立即完成首页落地', async (t) => {
   let releaseModels!: () => void
   const modelsGate = new Promise<void>((resolve) => { releaseModels = resolve })
   const stub = stubFetch({
     snapshotPayload: snapshotOf([CONV_ROOT]),
     modelsResponse: async () => { await modelsGate; return [] },
   })
-  t.after(() => stub.restore())
+  t.onTestFinished(() => stub.restore())
   resetEmptyHash()
   const app = mountApp()
   const historyLengthAtBoot = window.history.length

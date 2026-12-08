@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import test from 'node:test'
+import { test } from 'vitest'
 import ts from 'typescript'
 
 const packagesDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -142,7 +142,7 @@ function hasPublicExport(manifest: PackageManifest, specifier: string): boolean 
   })
 }
 
-test('production packages maintain one-way dependencies and cross boundaries only via declared public exports', { timeout: 60_000 }, () => {
+test('production packages maintain one-way dependencies and cross boundaries only via declared public exports', () => {
   const packages = workspacePackages()
   const names = new Set(packages.map(({ manifest }) => manifest.name))
   for (const name of ['@helmx/kernel', '@helmx/platform', '@helmx/plugins', '@helmx/hub', '@helmx/hub-http', '@helmx/ui', '@helmx/plugin-client', '@helmx/plugin-build', '@helmx/env-io', '@helmx/envfabric']) {
@@ -203,7 +203,7 @@ test('production packages maintain one-way dependencies and cross boundaries onl
   assert.deepEqual(violations, [], violations.join('\n'))
 })
 
-test('kernel contains no builtin-plugin sources and no plugin-only dependencies', { timeout: 60_000 }, () => {
+test('kernel contains no builtin-plugin sources and no plugin-only dependencies', () => {
   const kernel = workspacePackages().find(({ manifest }) => manifest.name === '@helmx/kernel')!
   assert.ok(!existsSync(join(kernel.root, 'src/builtin-plugins')), 'builtin plugins must belong to a separate package')
   for (const dependency of ['mermaid', 'cron-parser', 'esbuild', 'react', 'react-dom', 'lucide-react']) {
@@ -221,7 +221,7 @@ function stripComments(text: string): string {
     .replace(/`(?:\\.|[^`\\])*`/g, '``')
 }
 
-test('companion skill kit policy lives only in @helmx/plugins (builtin:skill-kits); the kernel exposes just the ctx.host.kitSync port', { timeout: 60_000 }, () => {
+test('companion skill kit policy lives only in @helmx/plugins (builtin:skill-kits); the kernel exposes just the ctx.host.kitSync port', () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
   const plugins = packages.find(({ manifest }) => manifest.name === '@helmx/plugins')!
@@ -251,7 +251,7 @@ test('companion skill kit policy lives only in @helmx/plugins (builtin:skill-kit
   assert.equal(/builtin:skill-kits\./.test(skillMd), false, 'SOP must not reference the internal implementation action ids')
 })
 
-test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', { timeout: 60_000 }, () => {
+test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as a plain dependency', () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
   const envfabric = packages.find(({ manifest }) => manifest.name === '@helmx/envfabric')!
@@ -301,7 +301,7 @@ test('env mechanism lives only in @helmx/envfabric and the kernel consumes it as
   }
 })
 
-test('HTTP transport lives only in @helmx/hub-http and the kernel exposes no Web request handler', { timeout: 60_000 }, () => {
+test('HTTP transport lives only in @helmx/hub-http and the kernel exposes no Web request handler', () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
   const hubHttp = packages.find(({ manifest }) => manifest.name === '@helmx/hub-http')!
@@ -333,7 +333,7 @@ test('HTTP transport lives only in @helmx/hub-http and the kernel exposes no Web
   assert.ok('@helmx/hub-http' in (hub.manifest.dependencies ?? {}), '@helmx/hub must declare @helmx/hub-http as a production dependency (it starts the listener)')
 })
 
-test('config file mechanism lives only in @helmx/env-io and the kernel binds it to config.json behind narrow ports', { timeout: 60_000 }, () => {
+test('config file mechanism lives only in @helmx/env-io and the kernel binds it to config.json behind narrow ports', () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
   const envIo = packages.find(({ manifest }) => manifest.name === '@helmx/env-io')!
@@ -357,7 +357,7 @@ test('config file mechanism lives only in @helmx/env-io and the kernel binds it 
   }
 })
 
-test('node token policy lives only in @helmx/platform and the kernel consumes it through NodeCredentialPort', { timeout: 60_000 }, () => {
+test('node token policy lives only in @helmx/platform and the kernel consumes it through NodeCredentialPort', () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
   const platform = packages.find(({ manifest }) => manifest.name === '@helmx/platform')!
@@ -387,7 +387,7 @@ test('node token policy lives only in @helmx/platform and the kernel consumes it
   assert.match(bootstrap, /addRedaction: \(secret: string\) => \{/, 'bootstrap binds the redaction port handed to the platform factory')
 })
 
-test('CLI wrapper installation is Hub product policy; the kernel carries only the CliBinDirectoryPort', { timeout: 60_000 }, () => {
+test('CLI wrapper installation is Hub product policy; the kernel carries only the CliBinDirectoryPort', () => {
   const packages = workspacePackages()
   const kernel = packages.find(({ manifest }) => manifest.name === '@helmx/kernel')!
   const hub = packages.find(({ manifest }) => manifest.name === '@helmx/hub')!
@@ -410,7 +410,7 @@ test('CLI wrapper installation is Hub product policy; the kernel carries only th
   assert.ok(/cliBin:\s*options\.cliBin\s*\?\?\s*installCliBinDir/.test(app), 'createHelmx must inject installCliBinDir as the default cliBin port')
 })
 
-test('workspace production dependency graph is acyclic', { timeout: 60_000 }, () => {
+test('workspace production dependency graph is acyclic', () => {
   const packages = workspacePackages()
   const graph = new Map(packages.map(({ manifest }) => [manifest.name, Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies })]))
   const visited = new Set<string>()
@@ -508,7 +508,7 @@ function isForbiddenBrowserRuntimeImport(specifier: string): string | undefined 
   return undefined
 }
 
-test('browser sources and @helmx/protocol/browser transitive closure never import node:* / pi-* / backend entries', { timeout: 60_000 }, () => {
+test('browser sources and @helmx/protocol/browser transitive closure never import node:* / pi-* / backend entries', () => {
   const violations: string[] = []
   const browserEntry = join(packagesDir, 'protocol/src/browser.ts')
   assert.ok(existsSync(browserEntry), 'missing @helmx/protocol/browser entry file')
@@ -688,7 +688,7 @@ function scanAnyAndSuppressions(
   }
 }
 
-test('all workspace packages/*/src contain zero any types and zero TS suppression directives', { timeout: 60_000 }, () => {
+test('all workspace packages/*/src contain zero any types and zero TS suppression directives', () => {
   const violations: string[] = []
   const suppressionPattern = /@(?:ts-ignore|ts-expect-error|ts-nocheck)\b/
 
@@ -701,7 +701,7 @@ test('all workspace packages/*/src contain zero any types and zero TS suppressio
   assert.deepEqual(violations, [], violations.join('\n'))
 })
 
-test('sibling package tests never import ../../kernel/src/ across package boundaries', { timeout: 60_000 }, () => {
+test('sibling package tests never import ../../kernel/src/ across package boundaries', () => {
   const violations: string[] = []
   const kernelSrcRoot = resolve(packagesDir, 'kernel/src')
   for (const pkgName of ['plugins', 'hub', 'cli', 'web', 'ui', 'plugin-client']) {

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, describe, test } from 'node:test'
+import { afterAll, describe, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import type { HelmxEventFrame } from '@helmx/protocol'
@@ -36,11 +36,11 @@ import { createGitTemplate, deferred, makeFauxProvider, useTempDir, waitFor } fr
 import { createEnvFabric } from '@helmx/envfabric'
 
 const gitTemplate = createGitTemplate()
-after(() => gitTemplate.cleanup(), { timeout: 60_000 })
+afterAll(() => gitTemplate.cleanup())
 
-describe('T1：原生后台单子代理（Worktree + Schema + Gate）close() 与 SIGKILL 无感恢复', { concurrency: 4, timeout: 60_000 }, () => {
+describe('T1：原生后台单子代理（Worktree + Schema + Gate）close() 与 SIGKILL 无感恢复', { concurrent: true }, () => {
 
-test('T1-A: 原生后台单子代理（isolation:worktree + schema + gate）经 close() 优雅挂起后重启原位重挂完成且零重复消息/零重复树', { timeout: 60_000 }, async (t) => {
+test('T1-A: 原生后台单子代理（isolation:worktree + schema + gate）经 close() 优雅挂起后重启原位重挂完成且零重复消息/零重复树', async (t) => {
   const root = useTempDir(t, 'helmx-t1-graceful-')
   const repoDir = gitTemplate.cloneTo(join(root, 'repo'))
   const dataDir = join(root, 'data')
@@ -223,7 +223,7 @@ test('T1-A: 原生后台单子代理（isolation:worktree + schema + gate）经 
   }
 })
 
-test('T1-B: 原生后台单子代理经真实子进程 SIGKILL 强杀后重启原位恢复完成（crashRecoveries=1）', { timeout: 60_000 }, async (t) => {
+test('T1-B: 原生后台单子代理经真实子进程 SIGKILL 强杀后重启原位恢复完成（crashRecoveries=1）', async (t) => {
   const root = useTempDir(t, 'helmx-t1-sigkill-')
   const repoDir = gitTemplate.cloneTo(join(root, 'repo'))
   const dataDir = join(root, 'data')

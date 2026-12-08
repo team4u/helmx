@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -150,7 +150,7 @@ function findButton(root: HTMLElement, text: string): HTMLButtonElement | undefi
 
 const panelMount = (h: Harness): string | null => h.host.querySelector('.loader-panel')?.getAttribute('data-mount') ?? null
 
-test('PluginUiView：loading → 失败显式报错 → 重试成功渲染；缓存命中重挂载零请求零闪烁', { timeout: 60_000 }, async () => {
+test('PluginUiView：loading → 失败显式报错 → 重试成功渲染；缓存命中重挂载零请求零闪烁', async () => {
   const h = await mountHarness()
   try {
     await h.render(React.createElement(PluginUiView, { pluginId: PLUGIN_ID, spec: SPEC }))
@@ -192,7 +192,7 @@ test('PluginUiView：loading → 失败显式报错 → 重试成功渲染；缓
   }
 })
 
-test('缓存失效原地重载：失效提交即 loading 且旧组件不残留、仅重载一次；无关插件失效不重载', { timeout: 60_000 }, async () => {
+test('缓存失效原地重载：失效提交即 loading 且旧组件不残留、仅重载一次；无关插件失效不重载', async () => {
   const h = await mountHarness()
   try {
     await h.render(React.createElement(PluginUiView, { pluginId: PLUGIN_ID, spec: SPEC }))
@@ -220,7 +220,7 @@ test('缓存失效原地重载：失效提交即 loading 且旧组件不残留�
   }
 })
 
-test('CodeBlockRenderer：加载失败保留语言头 / 复制 / 源码全文，重试成功后渲染插件组件', { timeout: 60_000 }, async () => {
+test('CodeBlockRenderer：加载失败保留语言头 / 复制 / 源码全文，重试成功后渲染插件组件', async () => {
   const h = await mountHarness()
   try {
     const contribution: PluginUiContribution = {
@@ -256,7 +256,7 @@ test('CodeBlockRenderer：加载失败保留语言头 / 复制 / 源码全文，
   }
 })
 
-test('ViewBoundary 按加载生命周期重置：崩溃后经缓存失效重载新代码无需手动“重新渲染”', { timeout: 60_000 }, async () => {
+test('ViewBoundary 按加载生命周期重置：崩溃后经缓存失效重载新代码无需手动“重新渲染”', async () => {
   const h = await mountHarness()
   try {
     globals.__helmxLoaderCrash = true
@@ -280,7 +280,7 @@ test('ViewBoundary 按加载生命周期重置：崩溃后经缓存失效重载�
   }
 })
 
-test('P1-3：插件模块拉取期间 token 刷新后旧纪元 401 响应不派发 helmx:unauthorized', { timeout: 60_000 }, async () => {
+test('P1-3：插件模块拉取期间 token 刷新后旧纪元 401 响应不派发 helmx:unauthorized', async () => {
   const originalFetch = globalThis.fetch
   const unauthorizedEvents: string[] = []
   const onUnauthorized = () => unauthorizedEvents.push('helmx:unauthorized')

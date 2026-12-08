@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { after, test, type TestContext } from 'node:test'
+import { afterAll, test, vi, type TestContext } from 'vitest'
 import fs, { existsSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, utimes, writeFile } from 'node:fs/promises'
@@ -19,7 +19,7 @@ import { SkillService } from '../src/index.js'
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-platform-skills-'))
 let scratchSeq = 0
 
-after(() => cleanupDir(scratchRoot), { timeout: 60_000 })
+afterAll(() => cleanupDir(scratchRoot))
 
 /** Isolated temporary dataDir per test (real file semantics). */
 async function freshDataDir(): Promise<string> {
@@ -43,7 +43,7 @@ async function seedSkill(dataDir: string, id: string, refs: string[] = []): Prom
   }
 }
 
-test('skills: list returns references paths; readFile defaults to SKILL.md and reads nested files', { timeout: 60_000 }, async () => {
+test('skills: list returns references paths; readFile defaults to SKILL.md and reads nested files', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/guide.md', 'references/rules/table.md'])
@@ -64,7 +64,7 @@ test('skills: list returns references paths; readFile defaults to SKILL.md and r
   assert.ok(nested.includes('table'))
 })
 
-test('skills: strictly rejects absolute paths, .. traversal, backslashes, and symlink escapes', { timeout: 60_000 }, async () => {
+test('skills: strictly rejects absolute paths, .. traversal, backslashes, and symlink escapes', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/guide.md'])
@@ -106,7 +106,7 @@ test('skills: strictly rejects absolute paths, .. traversal, backslashes, and sy
   await assert.rejects(() => skills.readFile('../demo'), /illegal skill id/)
 })
 
-test('skills: ensureSkill managed overrides — bootstrap, restore source on restart, fill missing files, reject symlink targets, enforce read-only', { timeout: 60_000 }, async () => {
+test('skills: ensureSkill managed overrides — bootstrap, restore source on restart, fill missing files, reject symlink targets, enforce read-only', async () => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'skills'), { recursive: true })
   const skills = new SkillService(dataDir)
@@ -207,7 +207,7 @@ test('skills: ensureSkill managed overrides — bootstrap, restore source on res
   assert.ok(!existsSync(join(dataDir, 'skills', 'ok-id')), 'invalid reference must not leave partial asset')
 })
 
-test('skills: readFile rejects skill files exceeding MAX_SKILL_FILE_BYTES with 413 skill_file_too_large', { timeout: 60_000 }, async () => {
+test('skills: readFile rejects skill files exceeding MAX_SKILL_FILE_BYTES with 413 skill_file_too_large', async () => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'skills'), { recursive: true })
   const skills = new SkillService(dataDir)
@@ -222,7 +222,7 @@ test('skills: readFile rejects skill files exceeding MAX_SKILL_FILE_BYTES with 4
   )
 })
 
-test('skills: user-authored skills are unaffected by managed overrides (ensureSkill untouched, saveCustomSkill permitted)', { timeout: 60_000 }, async () => {
+test('skills: user-authored skills are unaffected by managed overrides (ensureSkill untouched, saveCustomSkill permitted)', async () => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'skills'), { recursive: true })
   const skills = new SkillService(dataDir)
@@ -245,7 +245,7 @@ test('skills: user-authored skills are unaffected by managed overrides (ensureSk
   assert.ok((await skills.readFile('user-skill', 'references/extra.md')).includes('user appended'))
 })
 
-test('skills: saveCustomSkill & deleteCustomSkill enforce frontmatter/managed/external/symlink boundaries and atomic reference sync', { timeout: 60_000 }, async () => {
+test('skills: saveCustomSkill & deleteCustomSkill enforce frontmatter/managed/external/symlink boundaries and atomic reference sync', async () => {
   const dataDir = await freshDataDir()
   const extRoot = await freshDataDir()
   await mkdir(join(dataDir, 'skills'), { recursive: true })
@@ -407,7 +407,7 @@ test('skills: saveCustomSkill & deleteCustomSkill enforce frontmatter/managed/ex
   assert.equal(await skills.get('deploy-runbook'), undefined)
 })
 
-test('skills: ensureSkill rejects symlinked dirs and file/dir collisions without writing outside skills root', { timeout: 60_000 }, async () => {
+test('skills: ensureSkill rejects symlinked dirs and file/dir collisions without writing outside skills root', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const asset = {
@@ -465,7 +465,7 @@ test('skills: ensureSkill rejects symlinked dirs and file/dir collisions without
   )
 })
 
-test('skills: ensureSkill reconciles to the declared asset — prunes retired references and retired same-owner skill dirs', { timeout: 60_000 }, async () => {
+test('skills: ensureSkill reconciles to the declared asset — prunes retired references and retired same-owner skill dirs', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const owner = 'builtin:demo-owner'
@@ -542,7 +542,7 @@ test('skills: ensureSkill reconciles to the declared asset — prunes retired re
   assert.ok(!existsSync(join(dataDir, 'skills', 'bad-frontmatter')), 'malformed frontmatter must not leave partial dir')
 })
 
-test('skills: saveCustomSkill refuses to write through a symlinked references directory (references -> outside): 403 skill_path_escape, outside untouched, bundle byte-identical', { timeout: 60_000 }, async () => {
+test('skills: saveCustomSkill refuses to write through a symlinked references directory (references -> outside): 403 skill_path_escape, outside untouched, bundle byte-identical', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo')
@@ -596,7 +596,7 @@ test('skills: saveCustomSkill refuses to write through a symlinked references di
   assert.deepEqual(await readdir(join(dataDir, 'skills', 'managed-demo')), ['references'])
 })
 
-test('skills: ensureSkill enforces the per-file byte budget before touching disk (413 skill_file_too_large, nothing written)', { timeout: 60_000 }, async () => {
+test('skills: ensureSkill enforces the per-file byte budget before touching disk (413 skill_file_too_large, nothing written)', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const asset = {
@@ -630,7 +630,7 @@ test('skills: ensureSkill enforces the per-file byte budget before touching disk
   assert.equal((await readFile(join(dataDir, 'skills', 'budget-asset', 'references', 'guide.md'))).length, MAX_SKILL_FILE_BYTES)
 })
 
-test('skills: saveCustomSkill commits the whole bundle in one synchronous turn — a host close scheduled at the lock-turn checkpoint never overlaps an atomic rename', { timeout: 60_000 }, async (t) => {
+test('skills: saveCustomSkill commits the whole bundle in one synchronous turn — a host close scheduled at the lock-turn checkpoint never overlaps an atomic rename', async (t) => {
   const dataDir = await freshDataDir()
   await mkdir(join(dataDir, 'skills'), { recursive: true })
   let writable = true
@@ -647,11 +647,11 @@ test('skills: saveCustomSkill commits the whole bundle in one synchronous turn �
   const renamesWhileClosed: string[] = []
   const realRenameSync = fs.renameSync.bind(fs)
   const realRename = fsp.rename.bind(fsp)
-  const stubSync = t.mock.method(fs, 'renameSync', (...args: Parameters<typeof fs.renameSync>) => {
+  const stubSync = vi.spyOn(fs, 'renameSync').mockImplementation((...args: Parameters<typeof fs.renameSync>) => {
     if (!writable) renamesWhileClosed.push(String(args[1]))
     return realRenameSync(...args)
   })
-  const stubAsync = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const stubAsync = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     if (!writable) renamesWhileClosed.push(String(args[1]))
     return realRename(...args)
   })
@@ -669,8 +669,8 @@ test('skills: saveCustomSkill commits the whole bundle in one synchronous turn �
     // no second guarded mutation follows the commit.
     assert.equal(guardCalls, 4)
   } finally {
-    stubSync.mock.restore()
-    stubAsync.mock.restore()
+    stubSync.mockRestore()
+    stubAsync.mockRestore()
   }
 })
 
@@ -685,14 +685,15 @@ function failFsCalls(
 ): { injected: () => number; restore: () => void } {
   const real = (fs[name] as (...args: unknown[]) => unknown).bind(fs)
   let failures = 0
-  const mock = t.mock.method(fs, name, ((...args: unknown[]) => {
+  const spy = vi.spyOn(fs, name).mockImplementation(((...args: unknown[]) => {
     if (match(String(args[0]), args[1] === undefined ? undefined : String(args[1]))) {
       failures += 1
       throw Object.assign(new Error(`${code}: injected ${name} failure`), { code })
     }
     return real(...args)
   }) as never)
-  return { injected: () => failures, restore: () => mock.mock.restore() }
+  t.onTestFinished(() => spy.mockRestore())
+  return { injected: () => failures, restore: () => spy.mockRestore() }
 }
 
 const isErrno = (code: string) => (err: unknown) => (err as { code?: unknown }).code === code
@@ -734,7 +735,7 @@ async function snapshotTree(root: string): Promise<string[]> {
   return out
 }
 
-test('skills: saveCustomSkill never exposes a half-updated bundle — a failed staging write or prune leaves the previous bundle byte-for-byte and metadata identical, no residue', { timeout: 60_000 }, async (t) => {
+test('skills: saveCustomSkill never exposes a half-updated bundle — a failed staging write or prune leaves the previous bundle byte-for-byte and metadata identical, no residue', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/keep.md', 'references/retired.md'])
@@ -768,7 +769,7 @@ test('skills: saveCustomSkill never exposes a half-updated bundle — a failed s
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
 })
 
-test('skills: saveCustomSkill — a failed swap restores the previous bundle (bytes, references and metadata) and leaves no residue', { timeout: 60_000 }, async (t) => {
+test('skills: saveCustomSkill — a failed swap restores the previous bundle (bytes, references and metadata) and leaves no residue', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/keep.md', 'references/retired.md'])
@@ -804,7 +805,7 @@ test('skills: saveCustomSkill — a failed swap restores the previous bundle (by
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'])
 })
 
-test('skills: saveCustomSkill — when even the rollback fails, both copies are kept and every path is reported; the next save sweeps the residue', { timeout: 60_000 }, async (t) => {
+test('skills: saveCustomSkill — when even the rollback fails, both copies are kept and every path is reported; the next save sweeps the residue', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/keep.md'])
@@ -834,7 +835,7 @@ test('skills: saveCustomSkill — when even the rollback fails, both copies are 
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the next save under the same lock sweeps the crash residue')
 })
 
-test('skills: saveCustomSkill — a failed cleanup after the swap is reported, the complete new bundle is visible, and the residue is swept later', { timeout: 60_000 }, async (t) => {
+test('skills: saveCustomSkill — a failed cleanup after the swap is reported, the complete new bundle is visible, and the residue is swept later', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/keep.md'])
@@ -857,7 +858,7 @@ test('skills: saveCustomSkill — a failed cleanup after the swap is reported, t
   assert.deepEqual(await readdir(join(dataDir, 'skills')), ['demo'], 'the next save sweeps the leftover copy')
 })
 
-test('skills: saveCustomSkill publishes the complete bundle verbatim — hidden/build entries and modes preserved, undeclared files pruned, no residue; a SKILL.md-only update keeps the directory in place', { timeout: 60_000 }, async () => {
+test('skills: saveCustomSkill publishes the complete bundle verbatim — hidden/build entries and modes preserved, undeclared files pruned, no residue; a SKILL.md-only update keeps the directory in place', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/old.md'])
@@ -899,7 +900,7 @@ test('skills: saveCustomSkill publishes the complete bundle verbatim — hidden/
   assert.deepEqual((await readdir(join(dataDir, 'skills'))).sort(), ['demo', 'fresh'])
 })
 
-test('skills: existence probes treat only ENOENT as missing — an EACCES on a protection or read probe rejects explicitly instead of permitting or skipping', { timeout: 60_000 }, async (t) => {
+test('skills: existence probes treat only ENOENT as missing — an EACCES on a protection or read probe rejects explicitly instead of permitting or skipping', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await seedSkill(dataDir, 'demo', ['references/keep.md'])
@@ -916,7 +917,7 @@ test('skills: existence probes treat only ENOENT as missing — an EACCES on a p
   assert.deepEqual(await snapshotFiles(dataDir), before)
 })
 
-test('skills: prune unlinks undeclared symlinks by name — a dangling link and a link to a directory are removed, never followed (custom save and managed bootstrap)', { timeout: 60_000 }, async () => {
+test('skills: prune unlinks undeclared symlinks by name — a dangling link and a link to a directory are removed, never followed (custom save and managed bootstrap)', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const outside = await freshDataDir()
@@ -951,7 +952,7 @@ test('skills: prune unlinks undeclared symlinks by name — a dangling link and 
   assert.deepEqual(await readdir(outside), ['sub'])
 })
 
-test('skills: deleteCustomSkill honors the commit-recovery contract — from the crash state (live renamed aside, publication failed) it removes exactly the id\'s own copies, counts as deleted and touches no outside path', { timeout: 60_000 }, async (t) => {
+test('skills: deleteCustomSkill honors the commit-recovery contract — from the crash state (live renamed aside, publication failed) it removes exactly the id\'s own copies, counts as deleted and touches no outside path', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const outside = await freshDataDir()
@@ -991,7 +992,7 @@ test('skills: deleteCustomSkill honors the commit-recovery contract — from the
   )
 })
 
-test('skills: deleteCustomSkill removes the staging-only residue of an interrupted first create and counts as deleted; no live and no residue is 404', { timeout: 60_000 }, async () => {
+test('skills: deleteCustomSkill removes the staging-only residue of an interrupted first create and counts as deleted; no live and no residue is 404', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   await mkdir(join(dataDir, 'skills'), { recursive: true })
@@ -1013,7 +1014,7 @@ test('skills: deleteCustomSkill removes the staging-only residue of an interrupt
   )
 })
 
-test('skills: deleteCustomSkill fails explicitly when residue cannot be inspected (EACCES is never "no residue") and removes nothing', { timeout: 60_000 }, async (t) => {
+test('skills: deleteCustomSkill fails explicitly when residue cannot be inspected (EACCES is never "no residue") and removes nothing', async (t) => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const previous = join(dataDir, 'skills', '.demo.3b241101-e2bb-4255-8caf-4136c566a962.previous')
@@ -1027,7 +1028,7 @@ test('skills: deleteCustomSkill fails explicitly when residue cannot be inspecte
   assert.deepEqual(await snapshotTree(dataDir), before, 'nothing is removed when the residue cannot be confirmed')
 })
 
-test('skills: residue sweeping recognizes only v4 tokens — UUID-shaped names of another version, another variant or an uppercase non-variant nibble are foreign directories that neither delete nor save ever removes', { timeout: 60_000 }, async () => {
+test('skills: residue sweeping recognizes only v4 tokens — UUID-shaped names of another version, another variant or an uppercase non-variant nibble are foreign directories that neither delete nor save ever removes', async () => {
   const dataDir = await freshDataDir()
   const skills = new SkillService(dataDir)
   const skillsRoot = join(dataDir, 'skills')

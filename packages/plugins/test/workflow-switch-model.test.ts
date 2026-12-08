@@ -6,13 +6,11 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { switchWorkflowModel, type SwitchModelHostPorts, type SwitchModelRunPorts } from '../src/workflow/switch-model.js'
 import { WorkflowService, createMemoryKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-
-const T = { timeout: 60_000 } as const
 
 function makeConv(overrides: Partial<ConversationSummary> & { id: number }): ConversationSummary {
   return {
@@ -36,8 +34,8 @@ function makeConv(overrides: Partial<ConversationSummary> & { id: number }): Con
   }
 }
 
-describe('switchWorkflowModel contract', T, () => {
-  it('supports live hot-switch on running subagent, idle update on settled subagent, and rejects invalid/out-of-scope/ask_pending calls', T, async () => {
+describe('switchWorkflowModel contract', () => {
+  it('supports live hot-switch on running subagent, idle update on settled subagent, and rejects invalid/out-of-scope/ask_pending calls', async () => {
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
       [10, makeConv({ id: 10, parentConversationId: 1, model: 'openai/gpt-5', thinkingLevel: 'low', status: 'working' })],
@@ -158,7 +156,7 @@ describe('switchWorkflowModel contract', T, () => {
     )
   })
 
-  it('supports DSL workflow running native agent node hot-switch by nodeId or unique auto-match, and rejects restart/ambiguous/external', T, async () => {
+  it('supports DSL workflow running native agent node hot-switch by nodeId or unique auto-match, and rejects restart/ambiguous/external', async () => {
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
       [21, makeConv({ id: 21, parentConversationId: 1, model: 'openai/gpt-5', thinkingLevel: 'medium', status: 'working' })],
@@ -235,10 +233,10 @@ describe('switchWorkflowModel contract', T, () => {
   })
 })
 
-describe('WorkflowService same-runId in-place subagent restart & thinkingLevel projection', T, () => {
-  it('restarts running subagent in place under the same runId without spurious abort report and delivers final result on new model', T, async (t) => {
+describe('WorkflowService same-runId in-place subagent restart & thinkingLevel projection', () => {
+  it('restarts running subagent in place under the same runId without spurious abort report and delivers final result on new model', async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-swm-'))
-    t.after(() => rmSync(dir, { recursive: true, force: true }), { timeout: 60_000 })
+    t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
 
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],
@@ -287,7 +285,7 @@ describe('WorkflowService same-runId in-place subagent restart & thinkingLevel p
     }
 
     const svc = new WorkflowService({ dataDir: dir, kv: createMemoryKvStore(), host })
-    t.after(async () => svc.close(), { timeout: 60_000 })
+    t.onTestFinished(async () => svc.close())
 
     const started = await svc.startBackgroundAgent({
       parentConversationId: 1,

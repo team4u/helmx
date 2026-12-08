@@ -5,7 +5,7 @@
  * and honest human output (unconfirmed results never print success).
  * Every test specifies explicit timeout: 60_000.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -28,7 +28,7 @@ const UPGRADE_OK = { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0',
 // nodes upgrade --check
 // ---------------------------------------------------------------------------
 
-test('nodes upgrade --check: GET /upgrade/check (no query); --registry encoded into query string', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade --check: GET /upgrade/check (no query); --registry encoded into query string', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub(
     {
@@ -64,7 +64,7 @@ test('nodes upgrade --check: GET /upgrade/check (no query); --registry encoded i
 // nodes upgrade (execute)
 // ---------------------------------------------------------------------------
 
-test('nodes upgrade: POST /upgrade empty body (upgrades to latest); --version/--registry/--force go in body', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade: POST /upgrade empty body (upgrades to latest); --version/--registry/--force go in body', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub(
     {
@@ -93,7 +93,7 @@ test('nodes upgrade: POST /upgrade empty body (upgrades to latest); --version/--
   })
 })
 
-test('nodes upgrade: nodeId path encoding (special characters safely escaped)', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade: nodeId path encoding (special characters safely escaped)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub(
     {
@@ -106,7 +106,7 @@ test('nodes upgrade: nodeId path encoding (special characters safely escaped)', 
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes/gpu.box-1/upgrade')
 })
 
-test('nodes upgrade human output: shows versions and pid on success; no-op message when up to date; exits 1 on failure without printing success', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade human output: shows versions and pid on success; no-op message when up to date; exits 1 on failure without printing success', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const noop = { ok: true, previousVersion: '0.2.0', targetVersion: '0.2.0', upgraded: false }
   const failed = { ok: false, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: false }
@@ -138,7 +138,7 @@ test('nodes upgrade human output: shows versions and pid on success; no-op messa
   assert.doesNotMatch(fail.out, /upgraded:|does not need an upgrade/, 'failed result must never show success wording')
 })
 
-test('nodes upgrade --json: HTTP 200 with ok:false also exits 1 with JSON error envelope on stderr', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade --json: HTTP 200 with ok:false also exits 1 with JSON error envelope on stderr', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const failed = { ok: false, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: false }
   const hub = await startMockHub(
@@ -155,7 +155,7 @@ test('nodes upgrade --json: HTTP 200 with ok:false also exits 1 with JSON error 
   assert.equal(r.out.trim(), '', '--json must not print success payload to stdout on failure')
 })
 
-test('nodes upgrade: unconfirmed result (Hub 502 node_upgrade_unconfirmed) exits with error and prints no success', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade: unconfirmed result (Hub 502 node_upgrade_unconfirmed) exits with error and prints no success', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub(
     {
@@ -176,7 +176,7 @@ test('nodes upgrade: unconfirmed result (Hub 502 node_upgrade_unconfirmed) exits
 // flag mutual exclusions and --current
 // ---------------------------------------------------------------------------
 
-test('nodes upgrade: --check and --version/--force are mutually exclusive (rejected explicitly)', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade: --check and --version/--force are mutually exclusive (rejected explicitly)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -190,7 +190,7 @@ test('nodes upgrade: --check and --version/--force are mutually exclusive (rejec
   assert.equal(hub.hits.length, 0, 'mutual exclusion rejected before sending HTTP request')
 })
 
-test('nodes upgrade --current: reads HELMX_NODE_ID; mutually exclusive with nodeId; errors explicitly when missing', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade --current: reads HELMX_NODE_ID; mutually exclusive with nodeId; errors explicitly when missing', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub(
     {
@@ -213,7 +213,7 @@ test('nodes upgrade --current: reads HELMX_NODE_ID; mutually exclusive with node
   assert.match(missing.err, /HELMX_NODE_ID/)
 })
 
-test('nodes upgrade: rejects unknown flag; errors on missing node target; rejects invalid --check response shape', { timeout: 60_000 }, async (t) => {
+test('nodes upgrade: rejects unknown flag; errors on missing node target; rejects invalid --check response shape', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const hub = await startMockHub(
     {
@@ -236,7 +236,7 @@ test('nodes upgrade: rejects unknown flag; errors on missing node target; reject
   assert.match(badShape.err, /invalid_response|field/)
 })
 
-test('nodes list: human table includes version column', { timeout: 60_000 }, async (t) => {
+test('nodes list: human table includes version column', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-upgrade-')
   const nodes = [
     { id: 'local', kind: 'local', online: true, version: '0.2.0', hostname: 'hub', platform: 'linux' },
@@ -250,7 +250,7 @@ test('nodes list: human table includes version column', { timeout: 60_000 }, asy
   assert.match(r.out, /0\.2\.0/)
 })
 
-test('nodes retry-upgrade: triggers POST /api/nodes/:id/auto-upgrade/retry, supports --json and surfaces Hub errors', { timeout: 60_000 }, async (t) => {
+test('nodes retry-upgrade: triggers POST /api/nodes/:id/auto-upgrade/retry, supports --json and surfaces Hub errors', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-node-retry-upgrade-')
   const hub = await startMockHub(
     {

@@ -7,7 +7,7 @@
  * - --watch consuming dedicated session doc SSE (snapshot + delta frames);
  * - 404 structured error passthrough.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
@@ -17,7 +17,7 @@ import {
   useTempDir,
 } from './helpers/cli-harness.js'
 
-test('plugins doc --conversation: appends conversationId query param and prints raw JSON with --json', { timeout: 60_000 }, async (t) => {
+test('plugins doc --conversation: appends conversationId query param and prints raw JSON with --json', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-sd-')
   const docBody = { pluginId: 'p:sd', name: 'metrics', conversationId: 7, value: { n: 3 } }
   const hub = await startMockHub(
@@ -34,7 +34,7 @@ test('plugins doc --conversation: appends conversationId query param and prints 
   assert.equal(hub.hits[0]!.authorization, 'Bearer t-test')
 })
 
-test('plugins doc --current: reads HELMX_CONVERSATION_ID; rejects when combined with --conversation', { timeout: 60_000 }, async (t) => {
+test('plugins doc --current: reads HELMX_CONVERSATION_ID; rejects when combined with --conversation', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-sd-')
   const docBody = { pluginId: 'p:sd', name: 'metrics', conversationId: 42, value: 'text-value' }
   const hub = await startMockHub(
@@ -59,7 +59,7 @@ test('plugins doc --current: reads HELMX_CONVERSATION_ID; rejects when combined 
   assert.equal(hub.hits.length, 1, 'mutual exclusion failure sends no extra request')
 })
 
-test('plugins doc --watch: subscribes to dedicated SSE and prints snapshot + delta frames (NDJSON)', { timeout: 60_000 }, async (t) => {
+test('plugins doc --watch: subscribes to dedicated SSE and prints snapshot + delta frames (NDJSON)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-sd-')
   const snapshot = { seq: 1, doc: { pluginId: 'p:sd', name: 'metrics', conversationId: 1, value: { n: 1 } } }
   const delta = { seq: 2, event: { type: 'plugin.session_doc.updated', doc: { pluginId: 'p:sd', name: 'metrics', conversationId: 1, value: { n: 2 } } } }
@@ -82,7 +82,7 @@ test('plugins doc --watch: subscribes to dedicated SSE and prints snapshot + del
   assert.match(r.out, /"n":2/)
 })
 
-test('plugins doc --watch without conversation target: errors explicitly without connecting', { timeout: 60_000 }, async (t) => {
+test('plugins doc --watch without conversation target: errors explicitly without connecting', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-sd-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const r = await runCliCaptured(['plugins', 'doc', 'p:sd', 'metrics', '--watch', '--json'], makeCliEnv(hub.url, dir))
@@ -91,7 +91,7 @@ test('plugins doc --watch without conversation target: errors explicitly without
   assert.equal(hub.hits.length, 0)
 })
 
-test('plugins doc 404 structured error passthrough (plugin disabled / conversation deleted: signals CLI to stop)', { timeout: 60_000 }, async (t) => {
+test('plugins doc 404 structured error passthrough (plugin disabled / conversation deleted: signals CLI to stop)', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-sd-')
   const hub = await startMockHub(
     {

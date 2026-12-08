@@ -17,7 +17,7 @@
  *
  * Runner: node --test / run-tests; timeout: 60_000.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -297,11 +297,11 @@ function freshWorkspace(): string {
 // Local workspace integration via TurnContextAssembler
 // ---------------------------------------------------------------------------
 
-test('TurnContextAssembler: AGENTS.md -> profile.agents between profile.system and profile.skills, updated on next turn', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: AGENTS.md -> profile.agents between profile.system and profile.skills, updated on next turn', async (t) => {
   const workspace = freshWorkspace()
   writeFileSync(join(workspace, AGENTS_MD_FILENAME), '# 项目约定\n\n所有提交使用中文 Conventional Commits。\n')
   const env = await makeEnv(workspace)
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   const hubSkillDir = join(env.dataDir, 'skills', 'hub-sample')
   mkdirSync(hubSkillDir, { recursive: true })
@@ -329,49 +329,49 @@ test('TurnContextAssembler: AGENTS.md -> profile.agents between profile.system a
   assert.ok(!agentsAgain.text.includes('所有提交使用中文 Conventional Commits'))
 })
 
-test('TurnContextAssembler: missing / blank / directory AGENTS.md emits no AGENTS section', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: missing / blank / directory AGENTS.md emits no AGENTS section', async (t) => {
   const emptyWs = freshWorkspace()
   const noFile = await makeEnv(emptyWs)
-  t.after(() => noFile.close(), { timeout: 60_000 })
+  t.onTestFinished(() => noFile.close())
   const s1 = await assembleTurn(noFile, makeTurn(emptyWs))
   assert.ok(!s1.some((s) => s.id === 'profile.agents' || s.id === 'profile.agents-unavailable'))
 
   const blankWs = freshWorkspace()
   writeFileSync(join(blankWs, AGENTS_MD_FILENAME), '   \n\t\n')
   const blank = await makeEnv(blankWs)
-  t.after(() => blank.close(), { timeout: 60_000 })
+  t.onTestFinished(() => blank.close())
   const s2 = await assembleTurn(blank, makeTurn(blankWs))
   assert.ok(!s2.some((s) => s.id === 'profile.agents' || s.id === 'profile.agents-unavailable'))
 
   const dirWs = freshWorkspace()
   mkdirSync(join(dirWs, AGENTS_MD_FILENAME))
   const dirEnv = await makeEnv(dirWs)
-  t.after(() => dirEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => dirEnv.close())
   const s3 = await assembleTurn(dirEnv, makeTurn(dirWs))
   assert.ok(!s3.some((s) => s.id === 'profile.agents' || s.id === 'profile.agents-unavailable'))
 })
 
-test('TurnContextAssembler: AGENTS.md secrets are redacted before injection', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: AGENTS.md secrets are redacted before injection', async (t) => {
   const workspace = freshWorkspace()
   const fakeSecret = 'FAKE_SECRET_TOKEN_42'
   writeFileSync(join(workspace, AGENTS_MD_FILENAME), `部署令牌：${fakeSecret}，请保密。\n`)
   const env = await makeEnv(workspace, {
     redact: (text) => text.replaceAll(fakeSecret, 'REDACTED_MARKER'),
   })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace))
   const agents = sections.find((s) => s.id === 'profile.agents')!
   assert.ok(agents.text.includes('REDACTED_MARKER'))
   assert.ok(!agents.text.includes(fakeSecret))
 })
 
-test(`TurnContextAssembler: AGENTS.md over ${MAX_AGENTS_MD_CHARS} chars is truncated with explicit note`, { timeout: 60_000 }, async (t) => {
+test(`TurnContextAssembler: AGENTS.md over ${MAX_AGENTS_MD_CHARS} chars is truncated with explicit note`, async (t) => {
   const workspace = freshWorkspace()
   const filler = '约'.repeat(500)
   const long = `${filler}\n`.repeat(MAX_AGENTS_MD_CHARS / 500 + 2)
   writeFileSync(join(workspace, AGENTS_MD_FILENAME), long)
   const env = await makeEnv(workspace)
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace))
   const agents = sections.find((s) => s.id === 'profile.agents')!
   const note = `[helmx notice: AGENTS.md exceeded the ${MAX_AGENTS_MD_CHARS}-character limit; showing the first ${MAX_AGENTS_MD_CHARS} characters above]`
@@ -384,12 +384,12 @@ test(`TurnContextAssembler: AGENTS.md over ${MAX_AGENTS_MD_CHARS} chars is trunc
   assert.equal(body, long.slice(0, MAX_AGENTS_MD_CHARS))
 })
 
-test(`TurnContextAssembler: local file exceeding ${MAX_AGENTS_MD_BYTES} bytes fails handle info check without reading body`, { timeout: 60_000 }, async (t) => {
+test(`TurnContextAssembler: local file exceeding ${MAX_AGENTS_MD_BYTES} bytes fails handle info check without reading body`, async (t) => {
   const workspace = freshWorkspace()
   const size = MAX_AGENTS_MD_BYTES + 1
   writeFileSync(join(workspace, AGENTS_MD_FILENAME), Buffer.alloc(size, 0x61))
   const env = await makeEnv(workspace)
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(unavailable.text.includes(`${size} bytes`))
@@ -397,7 +397,7 @@ test(`TurnContextAssembler: local file exceeding ${MAX_AGENTS_MD_BYTES} bytes fa
   assert.ok(!sections.some((s) => s.id === 'profile.agents'))
 })
 
-test('TurnContextAssembler: executionEnv throwing unsupported surfaces profile.agents-unavailable rather than skipping', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: executionEnv throwing unsupported surfaces profile.agents-unavailable rather than skipping', async (t) => {
   const workspace = freshWorkspace()
   writeFileSync(join(workspace, AGENTS_MD_FILENAME), '# 约定\n')
   const env = await makeEnv(workspace, {
@@ -405,7 +405,7 @@ test('TurnContextAssembler: executionEnv throwing unsupported surfaces profile.a
       throw new HelmxError('unsupported', 'test fixture does not implement host capability: host.executionEnv', 501)
     },
   })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(unavailable)
@@ -418,7 +418,7 @@ test('TurnContextAssembler: executionEnv throwing unsupported surfaces profile.a
 // Remote node controlled executionEnv / bounded openBinaryReader contract
 // ---------------------------------------------------------------------------
 
-test('TurnContextAssembler: remote online node reads via openBinaryReader (Windows path + noFollow)', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: remote online node reads via openBinaryReader (Windows path + noFollow)', async (t) => {
   const workspace = 'C:\\repo'
   const remoteEnv = fakeEnv({
     openBinaryReader: () => ({ ok: true, value: { text: '# 远端约定\n\n使用 pnpm。\n' } }),
@@ -430,7 +430,7 @@ test('TurnContextAssembler: remote online node reads via openBinaryReader (Windo
       return remoteEnv
     },
   })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace, { nodeId: 'remote-1' }))
   const agents = sections.find((s) => s.id === 'profile.agents')!
   assert.ok(agents.text.includes('<project_instructions path="C:\\repo\\AGENTS.md">'))
@@ -446,11 +446,11 @@ test('TurnContextAssembler: remote online node reads via openBinaryReader (Windo
   assert.ok(!remoteEnv.calls.some((c) => c.op === 'readTextFile'))
 })
 
-test('TurnContextAssembler: remote POSIX path joins cleanly with noFollow', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: remote POSIX path joins cleanly with noFollow', async (t) => {
   const workspace = '/srv/app'
   const remoteEnv = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { text: '# srv 约定\n' } }) })
   const env = await makeEnv(workspace, { envFor: () => remoteEnv })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   await assembleTurn(env, makeTurn(workspace, { nodeId: 'remote-2' }))
   const openCalls = remoteEnv.calls.filter((c) => c.op === 'openBinaryReader') as Array<{
     op: 'openBinaryReader'
@@ -462,7 +462,7 @@ test('TurnContextAssembler: remote POSIX path joins cleanly with noFollow', { ti
   assert.ok(!remoteEnv.calls.some((c) => c.op === 'readTextFile'))
 })
 
-test('TurnContextAssembler: remote offline node injects agents-unavailable without touching executionEnv', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: remote offline node injects agents-unavailable without touching executionEnv', async (t) => {
   const workspace = '/srv/app'
   const env = await makeEnv(workspace, {
     online: (nodeId) => nodeId !== 'remote-1',
@@ -470,7 +470,7 @@ test('TurnContextAssembler: remote offline node injects agents-unavailable witho
       throw new Error('must not touch executionEnv when offline')
     },
   })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace, { nodeId: 'remote-1' }))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(unavailable.text.startsWith('<project_instructions_unavailable path="/srv/app/AGENTS.md" node="remote-1">'))
@@ -479,7 +479,7 @@ test('TurnContextAssembler: remote offline node injects agents-unavailable witho
   assert.equal(env.envCalls.length, 0)
 })
 
-test('TurnContextAssembler: isOnline throwing node_ipc_unavailable injects agents-unavailable', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: isOnline throwing node_ipc_unavailable injects agents-unavailable', async (t) => {
   const workspace = '/srv/app'
   const env = await makeEnv(workspace, {
     online: () => {
@@ -489,7 +489,7 @@ test('TurnContextAssembler: isOnline throwing node_ipc_unavailable injects agent
       throw new Error('must not touch executionEnv after probe failure')
     },
   })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, makeTurn(workspace, { nodeId: 'remote-1' }))
   const unavailable = sections.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(unavailable.text.includes('online status of target node remote-1 (node_ipc_unavailable)'))
@@ -498,7 +498,7 @@ test('TurnContextAssembler: isOnline throwing node_ipc_unavailable injects agent
   assert.equal(env.envCalls.length, 0)
 })
 
-test('TurnContextAssembler: remote read errors & close errors close handles and redact diagnostics', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: remote read errors & close errors close handles and redact diagnostics', async (t) => {
   const workspace = '/srv/app'
   const envDenied = await makeEnv(workspace, {
     envFor: () =>
@@ -514,7 +514,7 @@ test('TurnContextAssembler: remote read errors & close errors close handles and 
         }),
       }),
   })
-  t.after(() => envDenied.close(), { timeout: 60_000 })
+  t.onTestFinished(() => envDenied.close())
   const s1 = await assembleTurn(envDenied, makeTurn(workspace, { nodeId: 'remote-1' }))
   const u1 = s1.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(u1.text.includes('Failed to read workspace /srv/app/AGENTS.md (permission_denied)'))
@@ -531,7 +531,7 @@ test('TurnContextAssembler: remote read errors & close errors close handles and 
     }),
   })
   const envThrow = await makeEnv('/srv/app-throw', { envFor: () => throwEnv })
-  t.after(() => envThrow.close(), { timeout: 60_000 })
+  t.onTestFinished(() => envThrow.close())
   const s2 = await assembleTurn(envThrow, makeTurn(workspace, { nodeId: 'remote-1' }))
   const u2 = s2.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(u2.text.includes('(node_offline)'))
@@ -547,7 +547,7 @@ test('TurnContextAssembler: remote read errors & close errors close handles and 
     redact: (text) => text.replaceAll('SECRET_c1', '[REDACTED]'),
     envFor: () => closeErrEnv,
   })
-  t.after(() => envClose.close(), { timeout: 60_000 })
+  t.onTestFinished(() => envClose.close())
   const s3 = await assembleTurn(envClose, makeTurn(workspace, { nodeId: 'remote-1' }))
   const u3 = s3.find((s) => s.id === 'profile.agents-unavailable')!
   assert.ok(u3.text.includes('close 失败'))
@@ -556,13 +556,13 @@ test('TurnContextAssembler: remote read errors & close errors close handles and 
   assert.deepEqual(opsOf(closeErrEnv), ['canonicalPath', 'openBinaryReader', 'info', 'read', 'info', 'close'])
 })
 
-test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-regular kind, noFollow, symlink, mtime/size shift, short read, UTF-8)', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-regular kind, noFollow, symlink, mtime/size shift, short read, UTF-8)', async (t) => {
   const workspace = '/srv/app'
 
   // 1. handle info > MAX_AGENTS_MD_BYTES skips read
   const overEnv = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { size: MAX_AGENTS_MD_BYTES + 1, mtimeMs: 5 } }) })
   const e1 = await makeEnv(workspace, { envFor: () => overEnv })
-  t.after(() => e1.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e1.close())
   const s1 = await assembleTurn(e1, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(s1.find((s) => s.id === 'profile.agents-unavailable')!.text.includes(`${MAX_AGENTS_MD_BYTES + 1} bytes`))
   assert.deepEqual(opsOf(overEnv), ['canonicalPath', 'openBinaryReader', 'info', 'close'])
@@ -578,7 +578,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
     }),
   })
   const e2 = await makeEnv('/srv/app-2', { envFor: () => growEnv })
-  t.after(() => e2.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e2.close())
   const s2 = await assembleTurn(e2, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(
     s2.find((s) => s.id === 'profile.agents-unavailable')!.text.includes(
@@ -590,14 +590,14 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
   // 3. invalid (FIFO) and directory kind stop safely
   const invalidEnv = fakeEnv({ openBinaryReader: (path) => ({ ok: false, error: new FileError('invalid', 'Not a regular file', path) }) })
   const e3 = await makeEnv('/srv/app-3', { envFor: () => invalidEnv })
-  t.after(() => e3.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e3.close())
   const s3 = await assembleTurn(e3, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(s3.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('(invalid)'))
   assert.deepEqual(opsOf(invalidEnv), ['canonicalPath', 'openBinaryReader'])
 
   const dirEnv = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { kind: 'directory' } }) })
   const e4 = await makeEnv('/srv/app-4', { envFor: () => dirEnv })
-  t.after(() => e4.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e4.close())
   const s4 = await assembleTurn(e4, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(s4.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('not a regular file (kind=directory)'))
   assert.deepEqual(opsOf(dirEnv), ['canonicalPath', 'openBinaryReader', 'info', 'close'])
@@ -609,7 +609,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
     openBinaryReader: () => ({ ok: true, value: { text: '# 共享约定\n' } }),
   })
   const e5 = await makeEnv('/srv/app-5', { envFor: () => linkEnv })
-  t.after(() => e5.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e5.close())
   const s5 = await assembleTurn(e5, makeTurn('/repo', { nodeId: 'remote-1' }))
   assert.ok(s5.find((s) => s.id === 'profile.agents')!.text.includes('<project_instructions path="/repo/AGENTS.md">'))
   assert.deepEqual(
@@ -622,7 +622,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
     openBinaryReader: (path) => ({ ok: false, error: new FileError('invalid', 'ELOOP: symbolic links', path) }),
   })
   const e6 = await makeEnv('/srv/app-6', { envFor: () => eloopEnv })
-  t.after(() => e6.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e6.close())
   const s6 = await assembleTurn(e6, makeTurn('/repo', { nodeId: 'remote-1' }))
   assert.ok(s6.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('ELOOP'))
 
@@ -640,7 +640,7 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
     }),
   })
   const e7 = await makeEnv('/srv/app-7', { envFor: () => mtimeEnv })
-  t.after(() => e7.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e7.close())
   const s7 = await assembleTurn(e7, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(s7.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('mtime 1 -> 2'))
 
@@ -657,14 +657,14 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
     }),
   })
   const e8 = await makeEnv('/srv/app-8', { envFor: () => shortEnv })
-  t.after(() => e8.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e8.close())
   const s8 = await assembleTurn(e8, makeTurn(workspace, { nodeId: 'remote-1' }))
   assert.ok(s8.find((s) => s.id === 'profile.agents-unavailable')!.text.includes('read 7 bytes, mismatching stable size 10'))
 
   const utf8Text = '# 约定 𠮷 中文 emoji 🚀 конец\n'
   const utf8Env = fakeEnv({ openBinaryReader: () => ({ ok: true, value: { text: utf8Text } }) })
   const e9 = await makeEnv('/srv/app-9', { envFor: () => utf8Env })
-  t.after(() => e9.close(), { timeout: 60_000 })
+  t.onTestFinished(() => e9.close())
   const s9 = await assembleTurn(e9, makeTurn(workspace, { nodeId: 'remote-1' }))
   const body = s9
     .find((s) => s.id === 'profile.agents')!
@@ -672,11 +672,11 @@ test('TurnContextAssembler: bounded handle invariants (oversized info/read, non-
   assert.equal(body, utf8Text)
 })
 
-test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warning dedupe, and load_skill stripping clearing profile.skills', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warning dedupe, and load_skill stripping clearing profile.skills', async (t) => {
   const workspace = freshWorkspace()
   writeFileSync(join(workspace, AGENTS_MD_FILENAME), '# 约定\n')
   const env = await makeEnv(workspace)
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   const hubSkillDir = join(env.dataDir, 'skills', 'demo-skill')
   mkdirSync(hubSkillDir, { recursive: true })
@@ -786,7 +786,7 @@ test('TurnContextAssembler + HookBridge: restrictToCwd, missing SYSTEM.md warnin
 // Direct pure function tests: computeAgentsMdSection
 // ---------------------------------------------------------------------------
 
-test('computeAgentsMdSection: empty cwd skips executionEnv and nodeIpc', { timeout: 60_000 }, async () => {
+test('computeAgentsMdSection: empty cwd skips executionEnv and nodeIpc', async () => {
   const host: AgentsMdHostPort = {
     executionEnv() {
       throw new Error('empty cwd must not call executionEnv')
@@ -802,7 +802,7 @@ test('computeAgentsMdSection: empty cwd skips executionEnv and nodeIpc', { timeo
   assert.deepEqual(await computeAgentsMdSection(host, undefined, ''), { kind: 'none' })
 })
 
-test('computeAgentsMdSection: open errors (not_found, is_directory, EISDIR), dangling symlink, blank content, and isOnline error redaction', { timeout: 60_000 }, async () => {
+test('computeAgentsMdSection: open errors (not_found, is_directory, EISDIR), dangling symlink, blank content, and isOnline error redaction', async () => {
   const hostOfOpenError = (code: FileErrorCode, message: string): AgentsMdHostPort =>
     hostOf(
       fakeEnv({
@@ -854,11 +854,11 @@ test('computeAgentsMdSection: open errors (not_found, is_directory, EISDIR), dan
   }
 })
 
-test('TurnContextAssembler: profile.runtime-env is in PRE_HOOK_PROFILE_SECTION_IDS, byte-constant per conversation, and XML-escaped', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler: profile.runtime-env is in PRE_HOOK_PROFILE_SECTION_IDS, byte-constant per conversation, and XML-escaped', async (t) => {
   assert.equal(PRE_HOOK_PROFILE_SECTION_IDS.has('profile.runtime-env'), true)
   const workspace = freshWorkspace()
   const env = await makeEnv(workspace, { online: () => false })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   const convHuman = makeConversation(1, { cwd: workspace, nodeId: 'local', ownedBy: 'human' })
   const turn1 = await env.assembler.prepare(convHuman)

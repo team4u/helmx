@@ -21,7 +21,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { test, type TestContext } from 'node:test'
+import { test, type TestContext } from 'vitest'
 import { createEnvFabric } from '@helmx/envfabric'
 import type { HelmxError, ScopedNodeFs } from '@helmx/protocol'
 import {
@@ -76,8 +76,6 @@ import {
   makeTempDir,
   sameRealPath,
 } from './helpers/plugin-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 // Minimal valid magic-byte fixtures for MIME sniffing tests.
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
@@ -136,9 +134,9 @@ async function openFsHost(t: TestContext): Promise<{
   lockDeps: (signal?: AbortSignal) => VaultAssetFsLockDeps
 }> {
   const fabric = createEnvFabric({})
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await fabric.dispose()
-  }, TIMEOUT)
+  })
   const execution = fabric.execution
   const withTargetLock: VaultAssetFsLockDeps['withTargetLock'] = (target, fn, opts) =>
     execution.withTargetLock(target, fn, opts)
@@ -164,7 +162,7 @@ async function streamReadAsset(
   return { bytes, mime: streamRes.mimeType, inlineSafe: streamRes.inlineSafe, size: streamRes.size }
 }
 
-test('constants & normalizeAssetRelPath: enforces strict assets/... POSIX relative paths and rejects escapes, hidden segments, and .md', TIMEOUT, () => {
+test('constants & normalizeAssetRelPath: enforces strict assets/... POSIX relative paths and rejects escapes, hidden segments, and .md', () => {
   assert.equal(NOTES_ASSET_DIR, 'assets')
   assert.equal(NOTES_MAX_ASSET_BYTES, 20 * 1024 * 1024)
   assert.equal(NOTES_MAX_SCAN_ASSETS, 2000)
@@ -205,7 +203,7 @@ test('constants & normalizeAssetRelPath: enforces strict assets/... POSIX relati
   assertThrowsValidation(() => normalizeAssetRelPath(null as unknown as string), 'should reject non-string')
 })
 
-test('sanitizeAssetFilename: sanitizes unsafe names, neutralizes Windows reserved names, rejects .md, and bounds long names', TIMEOUT, () => {
+test('sanitizeAssetFilename: sanitizes unsafe names, neutralizes Windows reserved names, rejects .md, and bounds long names', () => {
   assert.equal(sanitizeAssetFilename('架构图   (1).png'), '架构图 (1).png')
   assert.equal(sanitizeAssetFilename('../../evil/photo.png'), 'photo.png')
   assert.equal(sanitizeAssetFilename('C:\\Users\\alice\\shot.jpg'), 'shot.jpg')
@@ -234,12 +232,12 @@ test('sanitizeAssetFilename: sanitizes unsafe names, neutralizes Windows reserve
   }
 })
 
-test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots (regular occupants advance the suffix) and fail-closes with 403 on a dangling-symlink slot (intentional contract)', TIMEOUT, async (t) => {
+test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots (regular occupants advance the suffix) and fail-closes with 403 on a dangling-symlink slot (intentional contract)', async (t) => {
   const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-alloc-')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await cleanupDir(vaultDir)
-  }, TIMEOUT)
+  })
   const fs = host.fsFor(vaultDir)
   const LOCK_DEPS = host.lockDeps()
   const fixedNow = new Date(2026, 11, 3, 14, 5, 9) // 2026-12-03 14:05:09 local
@@ -267,7 +265,7 @@ test('writeVaultAssetWithFs allocates collision-free assets/YYYY-MM slots (regul
   )
 })
 
-test('buildRelativeAssetMarkdownLink: computes exact POSIX relative paths and CommonMark-encodes spaces/parens/#/question/percent', TIMEOUT, () => {
+test('buildRelativeAssetMarkdownLink: computes exact POSIX relative paths and CommonMark-encodes spaces/parens/#/question/percent', () => {
   assert.equal(
     computeRelativeAssetPath('inbox/2026-12/note.md', 'assets/2026-12/pic.png'),
     '../../assets/2026-12/pic.png',
@@ -300,7 +298,7 @@ test('buildRelativeAssetMarkdownLink: computes exact POSIX relative paths and Co
   assert.equal(decodeURIComponent('../../assets/2026-12/架构图%20%281%29.png'), '../../assets/2026-12/架构图 (1).png')
 })
 
-test('sniffAssetMime: detects magic bytes across media formats and strictly marks SVG/HTML/XML/JS/CSS/text/unknown as inlineSafe=false', TIMEOUT, () => {
+test('sniffAssetMime: detects magic bytes across media formats and strictly marks SVG/HTML/XML/JS/CSS/text/unknown as inlineSafe=false', () => {
   // Magic-byte detections work even with generic .bin extension
   assert.deepEqual(sniffAssetMime(PNG_BYTES, 'mystery.bin'), { mime: 'image/png', inlineSafe: true })
   assert.deepEqual(sniffAssetMime(JPEG_BYTES, 'mystery.bin'), { mime: 'image/jpeg', inlineSafe: true })
@@ -353,7 +351,7 @@ test('sniffAssetMime: detects magic bytes across media formats and strictly mark
   })
 })
 
-test('buildAssetContentDisposition & buildAssetDownloadResponse: handles Unicode RFC 5987, ETag/304, nosniff, and forces octet-stream attachment for SVG/CSV/download', TIMEOUT, async () => {
+test('buildAssetContentDisposition & buildAssetDownloadResponse: handles Unicode RFC 5987, ETag/304, nosniff, and forces octet-stream attachment for SVG/CSV/download', async () => {
   // Unicode filename never crashes Node Headers
   const zhDisp = buildAssetContentDisposition('架构图 (2026) "v1"\r\n.png', false)
   assert.ok(/^attachment; filename="[^"]+"; filename\*=UTF-8''/.test(zhDisp))
@@ -434,7 +432,7 @@ test('buildAssetContentDisposition & buildAssetDownloadResponse: handles Unicode
   assert.deepEqual(new Uint8Array(await csvRes.arrayBuffer()), gbkCsvBytes)
 })
 
-test('readAssetUploadStreamWithLimit: streams chunks, fast-rejects Content-Length > limit, and aborts stream immediately on overflow', TIMEOUT, async () => {
+test('readAssetUploadStreamWithLimit: streams chunks, fast-rejects Content-Length > limit, and aborts stream immediately on overflow', async () => {
   // Normal multi-chunk stream
   const okStream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -497,14 +495,14 @@ test('readAssetUploadStreamWithLimit: streams chunks, fast-rejects Content-Lengt
   assert.equal(emptyBytes.byteLength, 0)
 })
 
-test('Vault asset lifecycle via ScopedNodeFs: write, stream-read, list, import, delete, collision no-overwrite, and symlink containment attacks', TIMEOUT, async (t) => {
+test('Vault asset lifecycle via ScopedNodeFs: write, stream-read, list, import, delete, collision no-overwrite, and symlink containment attacks', async (t) => {
   const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-vault-')
   const outsideDir = await makeTempDir('helmx-notes-outside-')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await cleanupDir(vaultDir)
     await cleanupDir(outsideDir)
-  }, TIMEOUT)
+  })
   const fs = host.fsFor(vaultDir)
   const LOCK_DEPS = host.lockDeps()
 
@@ -718,7 +716,7 @@ test('Vault asset lifecycle via ScopedNodeFs: write, stream-read, list, import, 
   await assertRejectsCode(() => deleteVaultAssetWithFs(fs, savedSvg.path, LOCK_DEPS), 'not_found', 404)
 })
 
-test('JSON Schemas: all asset action schemas contain strictly plain English descriptions (zero Han characters)', TIMEOUT, () => {
+test('JSON Schemas: all asset action schemas contain strictly plain English descriptions (zero Han characters)', () => {
   const HAN_RE = /[\u4e00-\u9fff]/
   let descriptionCount = 0
 
@@ -758,7 +756,7 @@ test('JSON Schemas: all asset action schemas contain strictly plain English desc
   assert.ok(descriptionCount >= 15, `expected rich English schema descriptions, found ${descriptionCount}`)
 })
 
-test('asset-refs & client parity: extracts inline, image, reference-def, and HTML refs cleanly while removing targets losslessly', TIMEOUT, () => {
+test('asset-refs & client parity: extracts inline, image, reference-def, and HTML refs cleanly while removing targets losslessly', () => {
   const notePath = 'topics/guide.md'
   const markdown = [
     '# Guide',
@@ -821,7 +819,7 @@ test('asset-refs & client parity: extracts inline, image, reference-def, and HTM
   assert.equal(midLine.markdown, 'Before after\n\n\nSecond para')
 })
 
-test('VaultAssetBlobCache.evict aborts inflight fetch and revokes cached URL immediately', TIMEOUT, async () => {
+test('VaultAssetBlobCache.evict aborts inflight fetch and revokes cached URL immediately', async () => {
   const revoked: string[] = []
   let seq = 0
   let inflightAborted = false
@@ -866,7 +864,7 @@ test('VaultAssetBlobCache.evict aborts inflight fetch and revokes cached URL imm
   assert.equal(await slowPromise, null)
 })
 
-test('scanVaultAssetReferencesWithFs, queryVaultAssetsWithFs, deleteVaultAssetWithFs 409/force, and deleteVaultNoteWithFs orphan protection', TIMEOUT, async (t) => {
+test('scanVaultAssetReferencesWithFs, queryVaultAssetsWithFs, deleteVaultAssetWithFs 409/force, and deleteVaultNoteWithFs orphan protection', async (t) => {
   const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-asset-refs-')
   try {
@@ -1022,7 +1020,7 @@ test('scanVaultAssetReferencesWithFs, queryVaultAssetsWithFs, deleteVaultAssetWi
   }
 })
 
-test('external vault assets: allowAnyVaultFolder stream-read security + multi-vault VaultAssetBlobCache isolation', TIMEOUT, async (t) => {
+test('external vault assets: allowAnyVaultFolder stream-read security + multi-vault VaultAssetBlobCache isolation', async (t) => {
   const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-ext-assets-')
   const outsideDir = await makeTempDir('helmx-notes-ext-outside-')
@@ -1095,7 +1093,7 @@ test('external vault assets: allowAnyVaultFolder stream-read security + multi-va
   }
 })
 
-test('characterization (P2, pre-existing at baseline): ScopedNodeFs guards symlink LEAVES and the Vault root, but not assets/ directory symlinks', TIMEOUT, async (t) => {
+test('characterization (P2, pre-existing at baseline): ScopedNodeFs guards symlink LEAVES and the Vault root, but not assets/ directory symlinks', async (t) => {
   // Recorded during the 全仓精简 audit (independent review P2): the deleted local helpers (dead code at baseline
   // `eb2836dbd`, production already used `*WithFs`) enforced an extra `assets/` real-root
   // containment that the cross-node `ScopedNodeFs` port does not provide — it only rejects
@@ -1106,10 +1104,10 @@ test('characterization (P2, pre-existing at baseline): ScopedNodeFs guards symli
   const host = await openFsHost(t)
   const vaultDir = await makeTempDir('helmx-notes-dirsymlink-')
   const outsideDir = await makeTempDir('helmx-notes-dirsymlink-outside-')
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await cleanupDir(vaultDir)
     await cleanupDir(outsideDir)
-  }, TIMEOUT)
+  })
   const fs = host.fsFor(vaultDir)
   const LOCK_DEPS = host.lockDeps()
 
@@ -1155,7 +1153,7 @@ test('characterization (P2, pre-existing at baseline): ScopedNodeFs guards symli
   const listed = await listVaultAssetsWithFs(fs, host.scanNodeTree)
   assert.deepEqual(listed.map((item) => item.path), ['assets/workspace.json'])
 })
-test('text-primitives: shared link href resolution, CommonMark destination encoding, and label escaping', TIMEOUT, () => {
+test('text-primitives: shared link href resolution, CommonMark destination encoding, and label escaping', () => {
   // resolveRelativeHrefPath: decodes and resolves relative to the note directory, then applies
   // the safety boundary shared by the assets/ (asset-refs) and .md (markdown-links) policies.
   assert.equal(resolveRelativeHrefPath('inbox/2026-12/note.md', '../../assets/2026-12/pic.png'), 'assets/2026-12/pic.png')

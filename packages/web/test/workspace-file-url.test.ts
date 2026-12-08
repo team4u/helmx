@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { describe } from 'node:test'
+import { test, describe } from 'vitest'
 import {
   buildSameTreeWorkspacesMap,
   isDisallowedFileUrl,
@@ -8,8 +8,8 @@ import {
   type WorkspaceConversationNode,
 } from '../src/conversation/workspace-file-url.js'
 
-describe('workspace-file-url: isDisallowedFileUrl', { timeout: 60_000 }, () => {
-  test('recognizes file: scheme and bare Windows drive/UNC paths case-insensitively', { timeout: 60_000 }, () => {
+describe('workspace-file-url: isDisallowedFileUrl', () => {
+  test('recognizes file: scheme and bare Windows drive/UNC paths case-insensitively', () => {
     assert.equal(isDisallowedFileUrl('file:///etc/passwd'), true)
     assert.equal(isDisallowedFileUrl('  FILE:///C:/secret.txt  '), true)
     assert.equal(isDisallowedFileUrl('file:relative.txt'), true)
@@ -26,8 +26,8 @@ describe('workspace-file-url: isDisallowedFileUrl', { timeout: 60_000 }, () => {
   })
 })
 
-describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () => {
-  test('parses relative workspace paths and line/column fragments', { timeout: 60_000 }, () => {
+describe('workspace-file-url: parseWorkspaceFileRef', () => {
+  test('parses relative workspace paths and line/column fragments', () => {
     assert.deepEqual(parseWorkspaceFileRef('README.md'), { path: 'README.md' })
     assert.deepEqual(parseWorkspaceFileRef('./docs/guide.md'), { path: 'docs/guide.md' })
     assert.deepEqual(parseWorkspaceFileRef('docs/guide.md#install'), { path: 'docs/guide.md' })
@@ -38,7 +38,7 @@ describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () =>
     assert.deepEqual(parseWorkspaceFileRef('docs/my%20notes.md#L3'), { path: 'docs/my notes.md', startLine: 3 })
   })
 
-  test('resolves relative to workspaceBaseDir and blocks root escapes', { timeout: 60_000 }, () => {
+  test('resolves relative to workspaceBaseDir and blocks root escapes', () => {
     assert.deepEqual(
       parseWorkspaceFileRef('./images/arch.png', { workspaceBaseDir: 'docs/sub' }),
       { path: 'docs/sub/images/arch.png' },
@@ -55,7 +55,7 @@ describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () =>
     assert.equal(parseWorkspaceFileRef('docs/'), null)
   })
 
-  test('handles POSIX and Windows file:// URLs strictly inside conversationCwd', { timeout: 60_000 }, () => {
+  test('handles POSIX and Windows file:// URLs strictly inside conversationCwd', () => {
     assert.equal(parseWorkspaceFileRef('file:///repo/src/a.ts'), null)
     assert.equal(parseWorkspaceFileRef('file:///etc/passwd', { conversationCwd: '/repo' }), null)
     assert.equal(parseWorkspaceFileRef('file:///repo-other/a.ts', { conversationCwd: '/repo' }), null)
@@ -81,7 +81,7 @@ describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () =>
     )
   })
 
-  test('narrows bare POSIX and Windows absolute paths strictly inside non-root conversationCwd', { timeout: 60_000 }, () => {
+  test('narrows bare POSIX and Windows absolute paths strictly inside non-root conversationCwd', () => {
     assert.deepEqual(
       parseWorkspaceFileRef('/root/code/helm/packages/plugins/src/profile/skill/SKILL.md', {
         conversationCwd: '/root/code/helm',
@@ -129,7 +129,7 @@ describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () =>
     assert.equal(parseWorkspaceFileRef('/api/artifacts/1/content', { conversationCwd: 'C:\\Users\\Alice\\Repo' }), null)
   })
 
-  test('parses compiler-style trailing :line(:col) suffixes', { timeout: 60_000 }, () => {
+  test('parses compiler-style trailing :line(:col) suffixes', () => {
     assert.deepEqual(
       parseWorkspaceFileRef('packages/protocol/src/plugin.ts:420'),
       { path: 'packages/protocol/src/plugin.ts', startLine: 420 },
@@ -185,7 +185,7 @@ describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () =>
     assert.deepEqual(parseWorkspaceFileRef('src/app.ts:12345678'), { path: 'src/app.ts:12345678' })
   })
 
-  test('rejects anchors, protocol-relative, API/root paths, query strings, schemes, and bare web hosts', { timeout: 60_000 }, () => {
+  test('rejects anchors, protocol-relative, API/root paths, query strings, schemes, and bare web hosts', () => {
     const rejected = [
       undefined,
       '',
@@ -224,8 +224,8 @@ describe('workspace-file-url: parseWorkspaceFileRef', { timeout: 60_000 }, () =>
   })
 })
 
-describe('workspace-file-url: buildSameTreeWorkspacesMap & resolveWorkspaceFileRef', { timeout: 60_000 }, () => {
-  test('groups multi-level trees by rootConversationId and nodeId with cycle guard and empty cwd support', { timeout: 60_000 }, () => {
+describe('workspace-file-url: buildSameTreeWorkspacesMap & resolveWorkspaceFileRef', () => {
+  test('groups multi-level trees by rootConversationId and nodeId with cycle guard and empty cwd support', () => {
     const nodes: WorkspaceConversationNode[] = [
       { id: 1, nodeId: 'local', cwd: '/root/code/helm' },
       { id: 2, nodeId: 'local', cwd: '/root/code/.helmx-worktrees/helm-bbcc88d1', parentConversationId: 1 },
@@ -266,7 +266,7 @@ describe('workspace-file-url: buildSameTreeWorkspacesMap & resolveWorkspaceFileR
     assert.equal(Object.isFrozen(map.get(1)), true)
   })
 
-  test('resolves worktree absolute paths and file:// URLs across same tree while isolating relative paths, external paths, and other trees/nodes', { timeout: 60_000 }, () => {
+  test('resolves worktree absolute paths and file:// URLs across same tree while isolating relative paths, external paths, and other trees/nodes', () => {
     const nodes: WorkspaceConversationNode[] = [
       { id: 1, nodeId: 'local', cwd: '/root/code/helm' },
       { id: 2, nodeId: 'local', cwd: '/root/code/.helmx-worktrees/helm-bbcc88d1', parentConversationId: 1 },

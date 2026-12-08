@@ -6,7 +6,7 @@
  * - 入队后复核到协作组已结单：直接返回已结单结果，不重复收尾；
  * - 正常收尾顺序：落 closed 终态（成员归档、closeSummary 去空白）→ 打归档标签 → 同步主控投影。
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError } from '@helmx/protocol'
 import {
@@ -168,7 +168,7 @@ function isBusyError(err: unknown, memberName: string): boolean {
   return details['groupId'] === GROUP_ID && details['memberName'] === memberName
 }
 
-test('closeGroup：在途成员（working / 在途唤醒 / 结算中）默认 409 swarm_worker_busy，不产生任何收尾写入且释放 closing 标记', { timeout: 60_000 }, async () => {
+test('closeGroup：在途成员（working / 在途唤醒 / 结算中）默认 409 swarm_worker_busy，不产生任何收尾写入且释放 closing 标记', async () => {
   const working = makeHarness({ statusById: { 11: 'working', 12: 'idle' } })
   await assert.rejects(working.handlers.closeGroup({ groupId: GROUP_ID }, 1), (err: unknown) => isBusyError(err, 'w1'))
   assert.deepEqual(working.calls, [])
@@ -184,7 +184,7 @@ test('closeGroup：在途成员（working / 在途唤醒 / 结算中）默认 40
   assert.equal(settling.dispatchGuard.isClosing(GROUP_ID), false)
 })
 
-test('closeGroup：abortRunning 只中止 working / blocked 成员（expectedOwnership: helmx），随后按序落 closed 终态、打归档标签并同步投影', { timeout: 60_000 }, async () => {
+test('closeGroup：abortRunning 只中止 working / blocked 成员（expectedOwnership: helmx），随后按序落 closed 终态、打归档标签并同步投影', async () => {
   const h = makeHarness({ statusById: { 11: 'working', 12: 'blocked', 13: 'idle' } })
   const closed = await h.handlers.closeGroup({ groupId: GROUP_ID, abortRunning: true, summary: '  收尾说明  ' }, 1)
   assert.deepEqual(closed, { closed: true, groupId: GROUP_ID, retainedWorktrees: [] })
@@ -217,7 +217,7 @@ test('closeGroup：abortRunning 只中止 working / blocked 成员（expectedOwn
   assert.ok(h.calls.includes(`tag:1:${JSON.stringify([ARCHIVED_COORDINATOR_TAG])}`))
 })
 
-test('closeGroup：入队后复核到协作组已结单时直接返回已结单结果，不重复收尾', { timeout: 60_000 }, async () => {
+test('closeGroup：入队后复核到协作组已结单时直接返回已结单结果，不重复收尾', async () => {
   const retained = { memberName: 'w1', nodeId: 'local', worktreeId: 'local:/repo/wt-w1', branch: 'helmx/w1', path: '/repo/wt-w1', commitsAhead: 1 }
   // 第一次 getGroup（入队前解析）仍为 active；第二次（队列内复核）已被并发结单。
   const h = makeHarness({
@@ -229,7 +229,7 @@ test('closeGroup：入队后复核到协作组已结单时直接返回已结单�
   assert.equal(h.dispatchGuard.isClosing(GROUP_ID), false)
 })
 
-test('closeGroup：abortConversationGuarded 遇 409 state_seq_conflict 时透传 CAS 冲突、不落 closed 且释放 closing 标记', { timeout: 60_000 }, async () => {
+test('closeGroup：abortConversationGuarded 遇 409 state_seq_conflict 时透传 CAS 冲突、不落 closed 且释放 closing 标记', async () => {
   const h = makeHarness({
     statusById: { 11: 'working' },
     stateSeqById: { 11: 42 },
@@ -246,7 +246,7 @@ test('closeGroup：abortConversationGuarded 遇 409 state_seq_conflict 时透传
   assert.equal(h.dispatchGuard.isClosing(GROUP_ID), false)
 })
 
-test('closeGroup：abortRunning 先全员中止再并发等结算；结算后仍忙则诚实拒绝 409 swarm_worker_busy', { timeout: 60_000 }, async () => {
+test('closeGroup：abortRunning 先全员中止再并发等结算；结算后仍忙则诚实拒绝 409 swarm_worker_busy', async () => {
   const twoPhase = makeHarness({
     statusById: { 11: 'working', 12: 'blocked', 13: 'idle' },
     onWaitForWorkerSettled: async () => true,
@@ -272,7 +272,7 @@ test('closeGroup：abortRunning 先全员中止再并发等结算；结算后仍
   assert.equal(stuck.dispatchGuard.isClosing(GROUP_ID), false)
 })
 
-test('boardPost：worktree 已停用/动作不可用/记录缺失时 done 与 handoff 仍落板且省略快照；node_offline 等真实故障继续抛出', { timeout: 60_000 }, async () => {
+test('boardPost：worktree 已停用/动作不可用/记录缺失时 done 与 handoff 仍落板且省略快照；node_offline 等真实故障继续抛出', async () => {
   for (const errCode of ['plugin_disabled', 'unknown_action', 'not_found'] as const) {
     const worker = makeMember({ name: 'w1', conversationId: 11, worktreeId: 'local:/repo/wt-w1' })
     const group: CollabGroupRecord = {

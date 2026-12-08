@@ -7,7 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, before, test } from 'node:test'
+import { describe, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -43,7 +43,7 @@ function findTab(container: HTMLElement, text: string): HTMLButtonElement {
 let components: Components
 describe("triggers-client-interactions", () => {
 
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [managerMod, settingsMod] = await Promise.all([
       importBuiltinClientModule('builtin:triggers', 'manager.tsx'),
@@ -53,7 +53,7 @@ describe("triggers-client-interactions", () => {
       TriggersManagerScreen: managerMod['TriggersManagerScreen'] as Components['TriggersManagerScreen'],
       TriggersSettingsPanel: settingsMod['TriggersSettingsPanel'] as Components['TriggersSettingsPanel'],
     }
-  }, { timeout: 60_000 })
+  })
 
   interface SpyCtx extends PluginClientContextType {
     screenCalls: string[]
@@ -172,11 +172,11 @@ describe("triggers-client-interactions", () => {
     },
   ]
 
-  before(() => {
+  beforeAll(() => {
     setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
   })
 
-  test('manager screen：单栏工具栏（SegmentedControl + TabCount + SearchBox）与 Cron 名册行渲染', { timeout: 60_000 }, async () => {
+  test('manager screen：单栏工具栏（SegmentedControl + TabCount + SearchBox）与 Cron 名册行渲染', async () => {
     const spy = makeSpyCtx()
     const { host, unmount } = await mount(
       spy,
@@ -214,7 +214,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('manager screen：cron / webhook 行动作立即触发与删除；在途时统一禁用全部行按钮', { timeout: 60_000 }, async () => {
+  test('manager screen：cron / webhook 行动作立即触发与删除；在途时统一禁用全部行按钮', async () => {
     const spy = makeSpyCtx()
     let release: (() => void) | undefined
     spy.callAction = async (actionId, input) => {
@@ -317,7 +317,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('manager screen：切换 Webhook 标签渲染名册与 secret 边界提示', { timeout: 60_000 }, async () => {
+  test('manager screen：切换 Webhook 标签渲染名册与 secret 边界提示', async () => {
     const spy = makeSpyCtx()
     const { host, unmount } = await mount(
       spy,
@@ -337,7 +337,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('manager screen：doc 未到达展示加载态、空 doc 展示空状态', { timeout: 60_000 }, async () => {
+  test('manager screen：doc 未到达展示加载态、空 doc 展示空状态', async () => {
     setBuiltinClientStub({ docs: { crons: undefined, webhooks: undefined } })
     try {
       const spy = makeSpyCtx()
@@ -370,7 +370,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('manager screen：动作失败显式展示错误不静默', { timeout: 60_000 }, async () => {
+  test('manager screen：动作失败显式展示错误不静默', async () => {
     const failing = makeSpyCtx()
     failing.callAction = async () => {
       throw new Error('目标会话不存在')
@@ -450,7 +450,7 @@ describe("triggers-client-interactions", () => {
     }
   }
 
-  test('manager screen：Screen .screen-heading 排版，点击 Cron / Webhook 名册行打开右侧详情抽屉', { timeout: 60_000 }, async () => {
+  test('manager screen：Screen .screen-heading 排版，点击 Cron / Webhook 名册行打开右侧详情抽屉', async () => {
     const spy = makeSpyCtx()
     const mounted = await mountHostedScreen(spy)
     const { host, unmount } = mounted
@@ -530,7 +530,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('manager screen：实时运行记录从 conversations 投影至 SDK List，支持抽屉速览与整页打开', { timeout: 60_000 }, async () => {
+  test('manager screen：实时运行记录从 conversations 投影至 SDK List，支持抽屉速览与整页打开', async () => {
     const spy = makeSpyCtx()
     const mounted = await mountHostedScreen(spy)
     const { host, unmount } = mounted
@@ -573,7 +573,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('settingsPanel：计数、CLI 引导与打开管理入口', { timeout: 60_000 }, async () => {
+  test('settingsPanel：计数、CLI 引导与打开管理入口', async () => {
     const spy = makeSpyCtx()
     const { host, unmount } = await mount(spy, e(components.TriggersSettingsPanel, {}))
     try {
@@ -592,7 +592,7 @@ describe("triggers-client-interactions", () => {
     }
   })
 
-  test('zh-CN locale：Triggers 管理页与设置面板切为中文文案', { timeout: 60_000 }, async () => {
+  test('zh-CN locale：Triggers 管理页与设置面板切为中文文案', async () => {
     const spy = makeSpyCtx('zh-CN')
     const { host: mgrHost, unmount: unmountMgr } = await mount(
       spy,

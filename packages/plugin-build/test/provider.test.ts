@@ -8,7 +8,7 @@
  * - compileClientModule: compiles a real module through the port (a cache hit yields the same hash).
  */
 import assert from 'node:assert/strict'
-import { test, beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,7 +33,7 @@ afterEach(() => {
   rmSync(workDir, { recursive: true, force: true })
 })
 
-test('transformBackendTs: transforms ts source to ESM, preserving import/export semantics', { timeout: 60_000 }, () => {
+test('transformBackendTs: transforms ts source to ESM, preserving import/export semantics', () => {
   const code = transformBackendTs({
     source: 'export const x: number = 1;\nimport { join } from "node:path";\nexport { join };',
     file: join(workDir, 'a.ts'),
@@ -43,7 +43,7 @@ test('transformBackendTs: transforms ts source to ESM, preserving import/export 
   assert.match(code, /node:path/)
 })
 
-test('transformBackendTs: tsx uses JSX automatic (the output imports react/jsx-runtime, no inlined React)', { timeout: 60_000 }, () => {
+test('transformBackendTs: tsx uses JSX automatic (the output imports react/jsx-runtime, no inlined React)', () => {
   const code = transformBackendTs({
     source: 'export const El = () => <div>hi</div>;',
     file: join(workDir, 'b.tsx'),
@@ -53,7 +53,7 @@ test('transformBackendTs: tsx uses JSX automatic (the output imports react/jsx-r
   assert.match(code, /jsx/)
 })
 
-test('transformBackendTs: syntax errors are re-thrown verbatim with locations (diagnostics never silently swallowed)', { timeout: 60_000 }, () => {
+test('transformBackendTs: syntax errors are re-thrown verbatim with locations (diagnostics never silently swallowed)', () => {
   const file = join(workDir, 'bad.ts')
   assert.throws(
     () =>
@@ -71,7 +71,7 @@ test('transformBackendTs: syntax errors are re-thrown verbatim with locations (d
   )
 })
 
-test('port: compileClientModule compiles a real module and hits the disk cache (same hash)', { timeout: 60_000 }, async () => {
+test('port: compileClientModule compiles a real module and hits the disk cache (same hash)', async () => {
   const clientRoot = join(workDir, 'client')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const v = 41;\n')
@@ -102,7 +102,7 @@ test('port: compileClientModule compiles a real module and hits the disk cache (
   assert.equal(second.code, first.code)
 })
 
-test('port: compileClientModule rejects an illegal moduleRef (the same validation as the kernel registration boundary)', { timeout: 60_000 }, async () => {
+test('port: compileClientModule rejects an illegal moduleRef (the same validation as the kernel registration boundary)', async () => {
   const clientRoot = join(workDir, 'client2')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const v = 1;\n')
@@ -119,7 +119,7 @@ test('port: compileClientModule rejects an illegal moduleRef (the same validatio
   )
 })
 
-test('contract pure functions: assertModuleRefShape and clientNpmRootsOf shapes (protocol as the single source of truth)', { timeout: 60_000 }, () => {
+test('contract pure functions: assertModuleRefShape and clientNpmRootsOf shapes (protocol as the single source of truth)', () => {
   assert.throws(() => assertModuleRefShape('p', 'a/../b.tsx'), (err: unknown) => {
     assert.ok(err instanceof HelmxError)
     assert.equal((err as HelmxError).code, 'invalid_client_module')
@@ -137,7 +137,7 @@ test('contract pure functions: assertModuleRefShape and clientNpmRootsOf shapes 
   )
 })
 
-test('concurrent compilePluginClientModule calls safely share the cache directory with no leftover temp files', { timeout: 60_000 }, async () => {
+test('concurrent compilePluginClientModule calls safely share the cache directory with no leftover temp files', async () => {
   clearClientCompilerMemoryCache()
   const clientRoot = join(workDir, 'concurrent-client')
   const sharedCacheDir = join(workDir, 'shared-cache')
@@ -188,7 +188,7 @@ test('concurrent compilePluginClientModule calls safely share the cache director
   clearClientCompilerMemoryCache()
 })
 
-test('client-cache: recordMemoryCache skips on missing stat, readCachedResult validates containment, lazy chunk fails if deleted, and superseded bundles are pruned', { timeout: 60_000 }, async () => {
+test('client-cache: recordMemoryCache skips on missing stat, readCachedResult validates containment, lazy chunk fails if deleted, and superseded bundles are pruned', async () => {
   const {
     DEPS_LIST_VERSION,
     lookupMemoryCache,

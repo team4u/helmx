@@ -4,7 +4,7 @@
  * bind-once and fail-loud — so a regression cannot reintroduce silent `undefined` fallbacks.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { LateBound } from '../src/runtime/late-bound.js'
 
@@ -21,7 +21,7 @@ function isInternalError(error: unknown, slotName: string): boolean {
   )
 }
 
-test('LateBound reads before bind fail loudly with the slot name (never a silent undefined)', { timeout: 60_000 }, () => {
+test('LateBound reads before bind fail loudly with the slot name (never a silent undefined)', () => {
   const slot = new LateBound<Probe>('nodes')
   assert.throws(
     () => slot.get(),
@@ -29,7 +29,7 @@ test('LateBound reads before bind fail loudly with the slot name (never a silent
   )
 })
 
-test('LateBound bind returns the instance so assembly keeps plain const references and later reads resolve it', { timeout: 60_000 }, () => {
+test('LateBound bind returns the instance so assembly keeps plain const references and later reads resolve it', () => {
   const slot = new LateBound<Probe>('conversations')
   const instance: Probe = { id: 'svc' }
   const bound = slot.bind(instance)
@@ -38,7 +38,7 @@ test('LateBound bind returns the instance so assembly keeps plain const referenc
   assert.ok(slot.get() === instance, 'reads are stable across calls')
 })
 
-test('LateBound is bind-once: a second binding is rejected and never replaces the live service', { timeout: 60_000 }, () => {
+test('LateBound is bind-once: a second binding is rejected and never replaces the live service', () => {
   const slot = new LateBound<Probe>('tracker')
   const first: Probe = { id: 'first' }
   slot.bind(first)
@@ -49,7 +49,7 @@ test('LateBound is bind-once: a second binding is rejected and never replaces th
   assert.ok(slot.get() === first, 'original binding survives the rejected second bind')
 })
 
-test('LateBound closures declared before bind resolve the bound instance once assembly fills the slot', { timeout: 60_000 }, () => {
+test('LateBound closures declared before bind resolve the bound instance once assembly fills the slot', () => {
   // Mirrors `events.snapshot` -> core services: a closure created early, invoked only after binding.
   const slot = new LateBound<Probe>('asks')
   const forwardRead = (): string => slot.get().id

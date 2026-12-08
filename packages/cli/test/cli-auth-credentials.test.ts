@@ -1,7 +1,7 @@
 /**
  * CLI authentication, credential isolation, origin binding, cross-process locking & offline help/update tests.
  */
-import test from 'node:test'
+import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -41,7 +41,7 @@ function resolveTsxCli(): string {
   return require.resolve('tsx/cli')
 }
 
-test('setup/login exchanges token and writes 0600 cli-token without modifying providers/pluginSecrets', { timeout: 60_000 }, async (t) => {
+test('setup/login exchanges token and writes 0600 cli-token without modifying providers/pluginSecrets', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const credFile = path.join(dir, 'credentials.json')
   const tokenFile = path.join(dir, 'cli-token')
@@ -72,7 +72,7 @@ test('setup/login exchanges token and writes 0600 cli-token without modifying pr
   assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer env-tok')
 })
 
-test('hub unreachable and 401 suggest login', { timeout: 60_000 }, async (t) => {
+test('hub unreachable and 401 suggest login', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const unreachable = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv('http://127.0.0.1:1', dir, { HELMX_TOKEN: 'x' }))
   assert.equal(unreachable.code, 1)
@@ -91,7 +91,7 @@ test('hub unreachable and 401 suggest login', { timeout: 60_000 }, async (t) => 
   assert.match(err.message, /helmx login/)
 })
 
-test('fails explicitly without a token (no silent unauthenticated fallback); --json outputs valid error JSON', { timeout: 60_000 }, async (t) => {
+test('fails explicitly without a token (no silent unauthenticated fallback); --json outputs valid error JSON', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
   const r = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: undefined }))
@@ -99,7 +99,7 @@ test('fails explicitly without a token (no silent unauthenticated fallback); --j
   assert.equal(parseCliError(r).code, 'unauthorized')
 })
 
-test('unknown and missing commands return dedicated error codes', { timeout: 60_000 }, async (t) => {
+test('unknown and missing commands return dedicated error codes', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -117,7 +117,7 @@ test('unknown and missing commands return dedicated error codes', { timeout: 60_
   assert.equal(parseCliError(partial).code, 'unknown_command')
 })
 
-test('setup --password end-to-end; --help works even when Hub is offline', { timeout: 60_000 }, async (t) => {
+test('setup --password end-to-end; --help works even when Hub is offline', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -140,7 +140,7 @@ test('setup --password end-to-end; --help works even when Hub is offline', { tim
   assert.match(help.out, /Core commands/)
 })
 
-test('corrupt cli-token does not fall back to unauthenticated; core commands fail explicitly, --help still renders with diagnostic', { timeout: 60_000 }, async (t) => {
+test('corrupt cli-token does not fall back to unauthenticated; core commands fail explicitly, --help still renders with diagnostic', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   // Corrupt token file: reads must error instead of pretending the user is simply logged out
   await fsp.writeFile(path.join(dir, 'cli-token'), '{ broken json !!', 'utf8')
@@ -169,7 +169,7 @@ test('corrupt cli-token does not fall back to unauthenticated; core commands fai
   assert.match(human.err, /CLI credentials file is corrupt/)
 })
 
-test('status works without a token and attaches token when present to report real authentication state', { timeout: 60_000 }, async (t) => {
+test('status works without a token and attaches token when present to report real authentication state', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   // Without stored token: status must not fail with unauthorized
   const hub = await startMockHub(
@@ -211,7 +211,7 @@ test('status works without a token and attaches token when present to report rea
   assert.equal(setup.code, 0, setup.err)
 })
 
-test('send honors -- separator: --json after -- is sent as message text rather than parsed globally', { timeout: 60_000 }, async (t) => {
+test('send honors -- separator: --json after -- is sent as message text rather than parsed globally', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub({ 'POST /api/conversations/1/input': () => ({ body: { ok: true } }) }, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -230,7 +230,7 @@ test('send honors -- separator: --json after -- is sent as message text rather t
   assert.deepEqual((hub.recorded.hits.at(-1)?.body as { text: string; origin: string }), { text: 'plain text', origin: 'agent' })
 })
 
-test('cross-Hub isolation: ignores stored token when HELMX_HUB_URL points to a different Hub', { timeout: 60_000 }, async (t) => {
+test('cross-Hub isolation: ignores stored token when HELMX_HUB_URL points to a different Hub', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   // Old Hub: credentials file stores its hubUrl and token
   const oldHub = await startMockHub(
@@ -281,7 +281,7 @@ test('cross-Hub isolation: ignores stored token when HELMX_HUB_URL points to a d
   assert.equal(oldHub.recorded.hits.at(-1)?.authorization, 'Bearer tok-old-hub')
 })
 
-test('setup persists credentials even when data directory does not exist yet (creates dir before acquiring lock)', { timeout: 60_000 }, async (t) => {
+test('setup persists credentials even when data directory does not exist yet (creates dir before acquiring lock)', async (t) => {
   const parentDir = useTempDir(t, 'helmx-cli-fresh-')
   const dir = path.join(parentDir, 'nested-data') // Directory does not exist yet
   const hub = await startMockHub({ 'POST /api/auth/setup': () => ({ body: { token: 'tok-fresh' } }) }, { autoRegisterCleanup: t })
@@ -295,7 +295,7 @@ test('setup persists credentials even when data directory does not exist yet (cr
   assert.deepEqual(leftovers, [])
 })
 
-test('cross-process concurrency: child CLI cli-token writes and Hub credentials.json writes do not interfere when login responses are released together', { timeout: 60_000 }, async (t) => {
+test('cross-process concurrency: child CLI cli-token writes and Hub credentials.json writes do not interfere when login responses are released together', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-race-')
   const contenders = 4
   const arrived = deferred()
@@ -370,7 +370,7 @@ test('cross-process concurrency: child CLI cli-token writes and Hub credentials.
   assert.deepEqual(leftovers, [])
 })
 
-test('origin binding: cli-token only authenticates the matching Hub and omits token when targeting another Hub', { timeout: 60_000 }, async (t) => {
+test('origin binding: cli-token only authenticates the matching Hub and omits token when targeting another Hub', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
@@ -402,7 +402,7 @@ test('origin binding: cli-token only authenticates the matching Hub and omits to
   assert.equal(JSON.parse(probe.out).authenticated, false, 'new Hub must not receive old Hub token')
 })
 
-test('origin binding: missing or blank hubUrl in stored credentials never forwards token to any Hub', { timeout: 60_000 }, async (t) => {
+test('origin binding: missing or blank hubUrl in stored credentials never forwards token to any Hub', async (t) => {
   // Direct unit boundary checks on resolveEndpoint
   assert.deepEqual(
     resolveEndpoint({ HELMX_HUB_URL: 'https://arbitrary.example:3202' }, { token: 'tok-unbound' }),
@@ -458,7 +458,7 @@ test('origin binding: missing or blank hubUrl in stored credentials never forwar
   assert.equal(parseCliError(list).code, 'unauthorized')
 })
 
-test('corrupt cli-token errors explicitly; HELMX_TOKEN env var bypasses disk reads', { timeout: 60_000 }, async (t) => {
+test('corrupt cli-token errors explicitly; HELMX_TOKEN env var bypasses disk reads', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
   await fsp.writeFile(path.join(dir, 'cli-token'), '{ broken !!', { mode: 0o600 })
@@ -475,7 +475,7 @@ test('corrupt cli-token errors explicitly; HELMX_TOKEN env var bypasses disk rea
   assert.equal(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8'), '{ broken !!')
 })
 
-test('HELMX_TOKEN without HELMX_HUB_URL fails inside HELMX_ENV=1 and otherwise respects stored remote hubUrl', { timeout: 60_000 }, async (t) => {
+test('HELMX_TOKEN without HELMX_HUB_URL fails inside HELMX_ENV=1 and otherwise respects stored remote hubUrl', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-env-endpoint-')
   const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
   await updateCliCredentials(dir, { hubUrl: hub.url, token: 'stored-tok' })
@@ -496,7 +496,7 @@ test('HELMX_TOKEN without HELMX_HUB_URL fails inside HELMX_ENV=1 and otherwise r
   assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer override-tok')
 })
 
-test('fails explicitly on permission error reading existing credential lock while preserving lock and token files', { timeout: 60_000 }, async (t) => {
+test('fails explicitly on permission error reading existing credential lock while preserving lock and token files', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-lock-error-')
   const lockPath = path.join(dir, 'cli-token.lock')
   const tokenPath = path.join(dir, 'cli-token')
@@ -504,23 +504,23 @@ test('fails explicitly on permission error reading existing credential lock whil
   await fsp.writeFile(lockPath, owner)
   await fsp.writeFile(tokenPath, 'original')
   const readFile = fsp.readFile.bind(fsp)
-  const stub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+  const stub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
     if (String(args[0]) === lockPath) throw Object.assign(new Error('access denied'), { code: 'EACCES' })
     return readFile(...args)
-  })
+  }) as typeof fsp.readFile)
   try {
     await assert.rejects(updateCliCredentials(dir, { token: 'replacement' }), (error: unknown) =>
       error instanceof CliError && error.code === 'credentials_lock_failed')
-    stub.mock.restore()
+    stub.mockRestore()
     assert.equal(await readFile(lockPath, 'utf8'), owner)
     assert.equal(await readFile(tokenPath, 'utf8'), 'original')
     assert.deepEqual((await fsp.readdir(dir)).sort(), ['cli-token', 'cli-token.lock'])
   } finally {
-    stub.mock.restore()
+    stub.mockRestore()
   }
 })
 
-test('helmx update --check queries the selected channel without loading Hub credentials', { timeout: 60_000 }, async (t) => {
+test('helmx update --check queries the selected channel without loading Hub credentials', async (t) => {
   const dataDir = useTempDir(t, 'helmx-cli-update-data-')
   const installRoot = path.join(dataDir, 'installation')
   await fsp.writeFile(path.join(dataDir, 'cli-token'), 'invalid-json')
@@ -547,7 +547,7 @@ test('helmx update --check queries the selected channel without loading Hub cred
   await assert.rejects(fsp.stat(installRoot), { code: 'ENOENT' })
 })
 
-test('helmx update/start help and flag validation work offline', { timeout: 60_000 }, async (t) => {
+test('helmx update/start help and flag validation work offline', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-update-flags-')
   const env = makeCliEnv('http://127.0.0.1:1', dir, { HELMX_HUB_INSTALL_ROOT: path.join(dir, 'install') })
   let requests = 0

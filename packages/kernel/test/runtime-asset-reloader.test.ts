@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it } from 'node:test'
+import { describe, it, vi } from 'vitest'
 import { AssetReloader } from '../src/runtime/asset-reloader.js'
 
 function createDeferred<T = void>() {
@@ -15,8 +15,8 @@ function createDeferred<T = void>() {
   return { promise, resolve, reject }
 }
 
-describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
-  it('refreshes plugin config mirror on config.json change and explicitly reports errors via notifyError', { timeout: 60_000 }, async () => {
+describe('AssetReloader unit tests', () => {
+  it('refreshes plugin config mirror on config.json change and explicitly reports errors via notifyError', async () => {
     const notifications: Array<{ title: string; error: unknown }> = []
     const errorDeferred = createDeferred<void>()
 
@@ -42,9 +42,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await reloader.close()
   })
 
-  it('debounces providers/credentials changes over 200ms into a single reloadModels call', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('debounces providers/credentials changes over 200ms into a single reloadModels call', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     let reloadCount = 0
     const reloader = new AssetReloader({
@@ -58,27 +58,27 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
 
     // t = 0: first change starts the debounce timer
     reloader.onAssetsChanged(['providers.json'])
-    t.mock.timers.tick(100)
+    vi.advanceTimersByTime(100)
     await Promise.resolve()
     assert.equal(reloadCount, 0, 'debounce window must not trigger at 100ms')
 
     // t = 100: second change resets the 200ms debounce window
     reloader.onAssetsChanged(['credentials.json'])
-    t.mock.timers.tick(150)
+    vi.advanceTimersByTime(150)
     await Promise.resolve()
     assert.equal(reloadCount, 0, 'only 150ms since second change; must not trigger yet')
 
     // t = 300: 200ms elapsed since second change
-    t.mock.timers.tick(50)
+    vi.advanceTimersByTime(50)
     await reloader.waitForInflight()
     assert.equal(reloadCount, 1, 'should trigger exactly one reload after debounce window completes')
 
     await reloader.close()
   })
 
-  it('serializes two reloadModels calls so max concurrency is 1', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('serializes two reloadModels calls so max concurrency is 1', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     let concurrency = 0
     let maxConcurrency = 0
@@ -109,7 +109,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
 
     // Trigger first reload
     reloader.onAssetsChanged(['providers.json'])
-    t.mock.timers.tick(200)
+    vi.advanceTimersByTime(200)
     await gate1Started.promise
     assert.equal(startedCount, 1)
     assert.equal(concurrency, 1)
@@ -117,7 +117,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
 
     // Trigger second reload while first reload is blocked
     reloader.onAssetsChanged(['credentials.json'])
-    t.mock.timers.tick(200)
+    vi.advanceTimersByTime(200)
     // Timer fired and queued onto reloadChain, but blocked behind first reload
     assert.equal(startedCount, 1)
     assert.equal(concurrency, 1)
@@ -140,9 +140,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await reloader.close()
   })
 
-  it('respects external ownership when externalModels is true and never triggers reloadModels', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('respects external ownership when externalModels is true and never triggers reloadModels', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     let reloadCount = 0
     const reloader = new AssetReloader({
@@ -157,16 +157,16 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
 
     reloader.onAssetsChanged(['providers.json'])
     reloader.onAssetsChanged(['credentials.json'])
-    t.mock.timers.tick(500)
+    vi.advanceTimersByTime(500)
 
     assert.equal(reloadCount, 0, 'when external models are injected, reloadModels must not overwrite them')
 
     await reloader.close()
   })
 
-  it('ignores non-hot-reloadable paths such as profiles and skills', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('ignores non-hot-reloadable paths such as profiles and skills', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     let reloadModelsCount = 0
     let reloadConfigCount = 0
@@ -188,7 +188,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
       'state.sqlite',
       'other.txt',
     ])
-    t.mock.timers.tick(500)
+    vi.advanceTimersByTime(500)
 
     assert.equal(reloadModelsCount, 0)
     assert.equal(reloadConfigCount, 0)
@@ -196,9 +196,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await reloader.close()
   })
 
-  it('cancels pending debounce timer on stop without triggering reload', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('cancels pending debounce timer on stop without triggering reload', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     let reloadCount = 0
     const reloader = new AssetReloader({
@@ -211,20 +211,20 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     })
 
     reloader.onAssetsChanged(['providers.json'])
-    t.mock.timers.tick(100)
+    vi.advanceTimersByTime(100)
 
     // Stop before the 200ms debounce expires
     reloader.stop()
-    t.mock.timers.tick(500)
+    vi.advanceTimersByTime(500)
 
     assert.equal(reloadCount, 0, 'stop should cancel pending debounce timer without reloading')
     await reloader.waitForInflight()
     assert.equal(reloadCount, 0)
   })
 
-  it('ignores new asset events after stop', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('ignores new asset events after stop', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     let reloadModelsCount = 0
     let reloadConfigCount = 0
@@ -242,7 +242,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
 
     reloader.stop()
     reloader.onAssetsChanged(['providers.json', 'credentials.json', 'config.json'])
-    t.mock.timers.tick(500)
+    vi.advanceTimersByTime(500)
 
     assert.equal(reloadModelsCount, 0, 'model asset events after stop must be discarded')
     assert.equal(reloadConfigCount, 0, 'config events after stop must be discarded')
@@ -250,9 +250,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await reloader.waitForInflight()
   })
 
-  it('waits for in-flight reload completion after stop via waitForInflight', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('waits for in-flight reload completion after stop via waitForInflight', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     const gateStarted = createDeferred<void>()
     const gate = createDeferred<void>()
@@ -270,7 +270,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     })
 
     reloader.onAssetsChanged(['providers.json'])
-    t.mock.timers.tick(200)
+    vi.advanceTimersByTime(200)
     await gateStarted.promise
     assert.equal(finished, false, 'reload is currently in progress')
 
@@ -281,9 +281,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     assert.equal(finished, true, 'waitForInflight must await full convergence of in-flight reloads')
   })
 
-  it('notifies original error without unhandled rejections when in-flight reload fails after stop', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('notifies original error without unhandled rejections when in-flight reload fails after stop', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
 
     const notifications: Array<{ title: string; error: unknown }> = []
     const gateStarted = createDeferred<void>()
@@ -302,7 +302,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     })
 
     reloader.onAssetsChanged(['providers.json'])
-    t.mock.timers.tick(200)
+    vi.advanceTimersByTime(200)
     await gateStarted.promise
 
     // Reload has started and is in-flight; call stop now
@@ -320,7 +320,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     assert.equal(notifications[0]!.error, failure)
   })
 
-  it('also awaits already-started plugin config mirror refresh after stop to avoid writes after closing persistence', { timeout: 60_000 }, async () => {
+  it('also awaits already-started plugin config mirror refresh after stop to avoid writes after closing persistence', async () => {
     const started = createDeferred()
     const gate = createDeferred()
     const reloader = new AssetReloader({
@@ -346,9 +346,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     assert.equal(drained, true)
   })
 
-  it('explicitly rejects shutdown barrier instead of pretending success if notifyError throws', { timeout: 60_000 }, async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    t.after(() => t.mock.timers.reset())
+  it('explicitly rejects shutdown barrier instead of pretending success if notifyError throws', async (t) => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    t.onTestFinished(() => vi.useRealTimers())
     const started = createDeferred()
     const gate = createDeferred()
     const reloadFailure = new Error('reload failed')
@@ -368,7 +368,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     })
 
     reloader.onAssetsChanged(['providers.json'])
-    t.mock.timers.tick(200)
+    vi.advanceTimersByTime(200)
     await started.promise
     reloader.stop()
     const rejected = assert.rejects(reloader.waitForInflight(), (error) => error === reportFailure)
@@ -376,7 +376,7 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await rejected
   })
 
-  it('explicitly reports watcher errors via notifyError rather than failing silently', { timeout: 60_000 }, async () => {
+  it('explicitly reports watcher errors via notifyError rather than failing silently', async () => {
     const notifications: Array<{ title: string; error: unknown }> = []
     let watcherOnError: ((err: Error) => void) | undefined
 
@@ -408,9 +408,9 @@ describe('AssetReloader unit tests', { timeout: 60_000 }, () => {
     await reloader.close()
   })
 
-  it('watches top-level dataDir non-recursively and attaches the only recursive watcher to profiles/ (never to skills/)', { timeout: 60_000 }, async (t) => {
+  it('watches top-level dataDir non-recursively and attaches the only recursive watcher to profiles/ (never to skills/)', async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'helmx-asset-reloader-targeted-'))
-    t.after(() => rm(dir, { recursive: true, force: true }))
+    t.onTestFinished(() => rm(dir, { recursive: true, force: true }))
     await mkdir(join(dir, 'profiles'), { recursive: true })
     await mkdir(join(dir, 'skills'), { recursive: true }) // exists on disk but is never watched
     await mkdir(join(dir, 'artifacts', '1'), { recursive: true })

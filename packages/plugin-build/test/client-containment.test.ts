@@ -15,7 +15,7 @@
  *   an ancestor workspace `package.json`).
  */
 import assert from 'node:assert/strict'
-import { after, describe, test } from 'node:test'
+import { afterAll, describe, test } from 'vitest'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,7 +26,7 @@ import {
   findPackageDirOf,
 } from '../src/client-compiler.js'
 
-after(() => {
+afterAll(() => {
   clearClientCompilerMemoryCache()
 })
 
@@ -73,8 +73,8 @@ async function evalBundle(code: string): Promise<Record<string, unknown>> {
   return (await import(url)) as Record<string, unknown>
 }
 
-describe('client-containment security boundaries', { concurrency: 4, timeout: 60_000 }, () => {
-test('unauthorized absolute imports are rejected across POSIX, Windows/UNC, in-root, node_modules, dynamic import, and CSS @import', { timeout: 60_000 }, withWorkDir(async (workDir) => {
+describe('client-containment security boundaries', { concurrent: true }, () => {
+test('unauthorized absolute imports are rejected across POSIX, Windows/UNC, in-root, node_modules, dynamic import, and CSS @import', withWorkDir(async (workDir) => {
   const outsideDir = join(workDir, 'outside')
   const outsideNmDir = join(outsideDir, 'node_modules')
   mkdirSync(outsideDir, { recursive: true })
@@ -197,7 +197,7 @@ test('unauthorized absolute imports are rejected across POSIX, Windows/UNC, in-r
   )
 }))
 
-test('empty npmRoots forbids all node_modules access (bare, relative, extensionless, nested ./node_modules, symlink, absolute)', { timeout: 60_000 }, withWorkDir(async (workDir) => {
+test('empty npmRoots forbids all node_modules access (bare, relative, extensionless, nested ./node_modules, symlink, absolute)', withWorkDir(async (workDir) => {
   const pluginDir = join(workDir, 'empty-roots-plugin')
   const clientRoot = join(pluginDir, 'client')
   mkdirSync(clientRoot, { recursive: true })
@@ -270,7 +270,7 @@ test('empty npmRoots forbids all node_modules access (bare, relative, extensionl
   )
 }))
 
-test('symlink boundaries: rejects escapes from clientRoot, into declared npm, inside declared npm, and via package.json main; permits valid internal and pnpm-style symlinks', { timeout: 60_000 }, withWorkDir(async (workDir) => {
+test('symlink boundaries: rejects escapes from clientRoot, into declared npm, inside declared npm, and via package.json main; permits valid internal and pnpm-style symlinks', withWorkDir(async (workDir) => {
   const outsideDir = join(workDir, 'sym-outside')
   mkdirSync(outsideDir, { recursive: true })
   const outsideFile = join(outsideDir, 'secret.ts')
@@ -367,7 +367,7 @@ test('symlink boundaries: rejects escapes from clientRoot, into declared npm, in
   )
 }))
 
-test('transitive dependencies: allows declared package transitive chains (multi-hop, scoped, pnpm symlink, #imports) while blocking direct undeclared imports, sibling traversal, symlink escapes, and orphan dirs', { timeout: 60_000 }, withWorkDir(async (workDir) => {
+test('transitive dependencies: allows declared package transitive chains (multi-hop, scoped, pnpm symlink, #imports) while blocking direct undeclared imports, sibling traversal, symlink escapes, and orphan dirs', withWorkDir(async (workDir) => {
   const outsideDir = join(workDir, 'trans-outside')
   mkdirSync(outsideDir, { recursive: true })
   const outsideSecret = join(outsideDir, 'secret.js')
@@ -587,7 +587,7 @@ test('transitive dependencies: allows declared package transitive chains (multi-
   )
 }))
 
-test('symlink-free fast-path safety: authorized package containing a relative symlink escape still rejects out of bounds', { timeout: 60_000 }, withWorkDir(async (workDir) => {
+test('symlink-free fast-path safety: authorized package containing a relative symlink escape still rejects out of bounds', withWorkDir(async (workDir) => {
   const outsideDir = join(workDir, 'pkg-rel-sym-outside')
   mkdirSync(outsideDir, { recursive: true })
   const outsideSecret = join(outsideDir, 'secret.js')
@@ -613,7 +613,7 @@ test('symlink-free fast-path safety: authorized package containing a relative sy
   )
 }))
 
-test('findPackageDirOf: resolves package root across normal/scoped/pnpm/sub-package.json layouts and returns null instead of fileReal or climbing past node_modules', { timeout: 60_000 }, withWorkDir((workDir) => {
+test('findPackageDirOf: resolves package root across normal/scoped/pnpm/sub-package.json layouts and returns null instead of fileReal or climbing past node_modules', withWorkDir((workDir) => {
   const repoDir = join(workDir, 'repo')
   const nmDir = join(repoDir, 'node_modules')
   mkdirSync(nmDir, { recursive: true })
@@ -676,7 +676,7 @@ test('findPackageDirOf: resolves package root across normal/scoped/pnpm/sub-pack
   assert.equal(found, null)
 }))
 
-test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserves non-ENOENT errors', { timeout: 60_000 }, withWorkDir(async (workDir) => {
+test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserves non-ENOENT errors', withWorkDir(async (workDir) => {
   const { assertEntryInsideRoot, realpathOrNull } = await import('../src/client-paths.js')
   const pluginDir = join(workDir, 'entry-nm')
   mkdirSync(join(pluginDir, 'node_modules', 'pkg'), { recursive: true })

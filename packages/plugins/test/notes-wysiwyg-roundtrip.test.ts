@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   CLIENT_SHARED_GLOBALS,
@@ -25,11 +25,10 @@ import {
   updateFrontmatterTitle,
 } from '../src/notes/client/note-segments.ts'
 
-const TIMEOUT = { timeout: 60_000 } as const
 const here = dirname(fileURLToPath(import.meta.url))
 const notesClientRoot = resolve(here, '../src/notes/client')
 
-test('note-segments: lossless split and join across BOM, CRLF/LF, comments, custom fields, multiple ---, unclosed YAML, and raw record', TIMEOUT, () => {
+test('note-segments: lossless split and join across BOM, CRLF/LF, comments, custom fields, multiple ---, unclosed YAML, and raw record', () => {
   const fixtures: ReadonlyArray<{ name: string; raw: string; expectedTitle?: string; unclosed?: boolean; hasRaw?: boolean }> = [
     {
       name: 'full note with BOM, CRLF, YAML comments, custom fields, horizontal rule, and raw record',
@@ -131,7 +130,7 @@ test('note-segments: lossless split and join across BOM, CRLF/LF, comments, cust
   }
 })
 
-test('note-segments: joinNoteSegments never glues edited body onto --- frontmatter or ### 原始记录 dividers', TIMEOUT, () => {
+test('note-segments: joinNoteSegments never glues edited body onto --- frontmatter or ### 原始记录 dividers', () => {
   // 1. Originally empty body before raw record -> user types body text.
   const emptyBodyRaw = '---\ntitle: "Note"\n---\n\n---\n\n### 原始记录\n\nOriginal\n'
   const parts1 = splitNoteSegments(emptyBodyRaw)
@@ -165,7 +164,7 @@ test('note-segments: joinNoteSegments never glues edited body onto --- frontmatt
   assert.equal(edited4, 'Updated line\n\n---\n### 原始记录\nTail')
 })
 
-test('note-segments: updateFrontmatterTitle updates top-level title in-place with JSON escaping and preserves all comments/fields/EOL', TIMEOUT, () => {
+test('note-segments: updateFrontmatterTitle updates top-level title in-place with JSON escaping and preserves all comments/fields/EOL', () => {
   const crlfRaw = [
     '---',
     '# top comment',
@@ -198,7 +197,7 @@ test('note-segments: updateFrontmatterTitle updates top-level title in-place wit
   assert.equal(blockUpdated, '---\ntitle: "Single Line"\ntags: [x]\n---\n\n')
 })
 
-test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui MarkdownEditor with zero private chunks and renders cleanly via renderToString', TIMEOUT, async () => {
+test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui MarkdownEditor with zero private chunks and renders cleanly via renderToString', async () => {
   const tempRoot = await makeTempDir('helmx-notes-editor-build-')
   const outDir = join(tempRoot, 'dist-client')
 

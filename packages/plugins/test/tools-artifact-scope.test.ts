@@ -23,7 +23,7 @@ import { open } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   ArtifactService,
@@ -49,13 +49,13 @@ import {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-artifact-scope-'))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 async function makeDeps(dir: string, extra: Partial<HelmxToolDeps> = {}): Promise<HelmxToolDeps> {
   await ensureDataDir(dir)
@@ -275,8 +275,8 @@ const BINARY_SAMPLE = Buffer.from([
   0x9f, 0x98, 0x80, 0x0a,
 ])
 
-describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, () => {
-  it('非文本二进制登记成功；删除源文件后产物仍可读取且字节保真', { timeout: 60_000 }, async () => {
+describe('register_artifact：local 真实字节登记', () => {
+  it('非文本二进制登记成功；删除源文件后产物仍可读取且字节保真', async () => {
     const dir = join(rootDir, 'ra-local-1')
     const deps = await makeDeps(dir)
     const source = join(dir, 'chart.bin')
@@ -312,7 +312,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     )
   })
 
-  it('自定义 name/mimeType 生效；空文件登记成功（size 0）', { timeout: 60_000 }, async () => {
+  it('自定义 name/mimeType 生效；空文件登记成功（size 0）', async () => {
     const dir = join(rootDir, 'ra-local-2')
     const deps = await makeDeps(dir)
     writeFileSync(join(dir, 'empty.dat'), Buffer.alloc(0))
@@ -330,7 +330,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     assert.equal((await deps.artifacts.readBuffer(structured.artifactId)).byteLength, 0)
   })
 
-  it('目录与特殊文件（FIFO）拒绝；文本类 mime 的产物经 stash 脱敏', { timeout: 60_000 }, async () => {
+  it('目录与特殊文件（FIFO）拒绝；文本类 mime 的产物经 stash 脱敏', async () => {
     const dir = join(rootDir, 'ra-local-3')
     const stash = new SecretStash()
     const secretValue = '{{SECRET_ra_local_3}}'
@@ -363,7 +363,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     assert.ok(stored.includes('[REDACTED'))
   })
 
-  it('超过 15 MiB 显式 artifact_too_large（fd 预检拒绝，不读超限内容）', { timeout: 60_000 }, async () => {
+  it('超过 15 MiB 显式 artifact_too_large（fd 预检拒绝，不读超限内容）', async () => {
     const dir = join(rootDir, 'ra-local-4')
     const deps = await makeDeps(dir)
     const big = join(dir, 'big.bin')
@@ -376,7 +376,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     assert.ok(text.includes('15 MiB'))
   })
 
-  it('短读不当作完整文件：受限每次 read 字节数的真实句柄循环读到 EOF 还原全文', { timeout: 60_000 }, async () => {
+  it('短读不当作完整文件：受限每次 read 字节数的真实句柄循环读到 EOF 还原全文', async () => {
     const dir = join(rootDir, 'ra-local-5')
     mkdirSync(dir, { recursive: true })
     // 1) 真实临时文件 + 包装真实 FileHandle：每次 read 最多 3 字节（强制短读），
@@ -409,7 +409,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     assert.deepEqual([...Buffer.from(await deps.artifacts.readBuffer(structured.artifactId))], [...payload])
   })
 
-  it('读途中增长/追加：中途变更显式 file_changed，绝不把旧 size 前缀登记成功', { timeout: 60_000 }, async () => {
+  it('读途中增长/追加：中途变更显式 file_changed，绝不把旧 size 前缀登记成功', async () => {
     const dir = join(rootDir, 'ra-local-6')
     mkdirSync(dir, { recursive: true })
     const source = join(dir, 'growing.bin')
@@ -455,7 +455,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     assert.equal(structured.size, 600 * 1024 + 4096)
   })
 
-  it('预算实证超限：真实 15 MiB+1 文件经 helper 显式 artifact_too_large（读到上限+1 即停）', { timeout: 60_000 }, async () => {
+  it('预算实证超限：真实 15 MiB+1 文件经 helper 显式 artifact_too_large（读到上限+1 即停）', async () => {
     const dir = join(rootDir, 'ra-local-7')
     mkdirSync(dir, { recursive: true })
     const huge = join(dir, 'huge.bin')
@@ -472,7 +472,7 @@ describe('register_artifact：local 真实字节登记', { timeout: 60_000 }, ()
     }
   })
 
-  it('local 节点优先走注入的 ExecutionEnv（与远端同轨，绝不绕过 env 直读本机磁盘）', { timeout: 60_000 }, async () => {
+  it('local 节点优先走注入的 ExecutionEnv（与远端同轨，绝不绕过 env 直读本机磁盘）', async () => {
     const dir = join(rootDir, 'ra-local-env-injection')
     mkdirSync(dir, { recursive: true })
     // 真实磁盘放一份不同内容：若绕过 ExecutionEnv 会错读这份本地内容
@@ -506,8 +506,8 @@ function limitReads(handle: FileHandle, maxPerRead: number): ArtifactReadHandle 
   }
 }
 
-describe('register_artifact：remote 节点真实字节与显式拒绝', { timeout: 60_000 }, () => {
-  it('经 EnvFabric 有界读取远端字节成功；canonical 路径回显（软链解析后）；句柄关闭', { timeout: 60_000 }, async () => {
+describe('register_artifact：remote 节点真实字节与显式拒绝', () => {
+  it('经 EnvFabric 有界读取远端字节成功；canonical 路径回显（软链解析后）；句柄关闭', async () => {
     const dir = join(rootDir, 'ra-remote-1')
     const { env, calls, readers } = makeRemoteFileEnv({
       canonical: { '/proj/link.bin': '/proj/real-data.bin' },
@@ -542,7 +542,7 @@ describe('register_artifact：remote 节点真实字节与显式拒绝', { timeo
     assert.deepEqual([...stored], [...BINARY_SAMPLE], '远端字节原样保真')
   })
 
-  it('节点离线显式 node_offline（执行端口恒注入，离线即显式拒绝）；绝不读取本机同路径', { timeout: 60_000 }, async () => {
+  it('节点离线显式 node_offline（执行端口恒注入，离线即显式拒绝）；绝不读取本机同路径', async () => {
     const dir = join(rootDir, 'ra-remote-2')
     // 本机放置同名文件：若工具回退 local 就会误读它（防御性断言）。
     mkdirSync(join(dir, 'proj'), { recursive: true })
@@ -568,7 +568,7 @@ describe('register_artifact：remote 节点真实字节与显式拒绝', { timeo
     assert.equal(calls.length, 0, '离线不得发起任何远端读取')
   })
 
-  it('读前 fileInfo 超限拒绝（不打开 reader）；预检小文件但读取增长超限同样实证拒绝且关闭句柄', { timeout: 60_000 }, async () => {
+  it('读前 fileInfo 超限拒绝（不打开 reader）；预检小文件但读取增长超限同样实证拒绝且关闭句柄', async () => {
     const dir = join(rootDir, 'ra-remote-3')
     const cap = 15 * 1024 * 1024
     // 读前超限：fileInfo.size > 上限，openBinaryReader 绝不发起。
@@ -616,7 +616,7 @@ describe('register_artifact：remote 节点真实字节与显式拒绝', { timeo
     assert.equal(grew.readers[0]!.closed, true, '超限失败路径也释放句柄')
   })
 
-  it('读取途中 info 变化 / 读取长短与稳定 size 不一致均 file_changed，不截断当成功；失败路径全部关闭句柄', { timeout: 60_000 }, async () => {
+  it('读取途中 info 变化 / 读取长短与稳定 size 不一致均 file_changed，不截断当成功；失败路径全部关闭句柄', async () => {
     const dir = join(rootDir, 'ra-remote-4')
     // 读途中追加：第二次 info 上报更大的 size（读后复核观察到变更）。
     const mutated = makeRemoteFileEnv({
@@ -695,8 +695,8 @@ describe('register_artifact：remote 节点真实字节与显式拒绝', { timeo
   })
 })
 
-describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', { timeout: 60_000 }, () => {
-  it('write/edit 成功消息与结构化输出回显绝对路径 + nodeId（非原始入参）', { timeout: 60_000 }, async () => {
+describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', () => {
+  it('write/edit 成功消息与结构化输出回显绝对路径 + nodeId（非原始入参）', async () => {
     const dir = join(rootDir, 'echo-1')
     const deps = await makeDeps(dir)
     const writeTool = createWriteTool(deps)
@@ -728,7 +728,7 @@ describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', { timeo
     assert.ok((editResult.output as Array<{ text: string }>)[0]!.text.includes(canonicalExpected))
   })
 
-  it('read 结构化输出回显词法绝对路径 + nodeId（远端为 canonical 路径）', { timeout: 60_000 }, async () => {
+  it('read 结构化输出回显词法绝对路径 + nodeId（远端为 canonical 路径）', async () => {
     const dir = join(rootDir, 'echo-2')
     const deps = await makeDeps(dir)
     writeFileSync(join(dir, 'note.txt'), '内容')
@@ -770,7 +770,7 @@ describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', { timeo
     assert.equal(remoteStructured.nodeId, 'n1')
   })
 
-  it('bash 结构化输出携带实际 nodeId/cwd；文本 stdout 原样', { timeout: 60_000 }, async () => {
+  it('bash 结构化输出携带实际 nodeId/cwd；文本 stdout 原样', async () => {
     const dir = join(rootDir, 'echo-3')
     const deps = await makeDeps(dir)
     const tool = createBashTool(deps)
@@ -797,7 +797,7 @@ describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', { timeo
     assert.equal(failStructured.cwd, dir)
   })
 
-  it('远端 win32 目标：bash 结构化 cwd 是规范化后 Windows 路径（/mnt/c 与 /c 视图均不回显原始入参）', { timeout: 60_000 }, async () => {
+  it('远端 win32 目标：bash 结构化 cwd 是规范化后 Windows 路径（/mnt/c 与 /c 视图均不回显原始入参）', async () => {
     const execCalls: Array<{ cwd?: string }> = []
     const recEnv = {
       id: 'remote:rec-exec',
@@ -827,8 +827,8 @@ describe('read/write/edit/bash：真实 target 路径与 nodeId 回显', { timeo
   })
 })
 
-describe('HELMX_EXECUTION_SCOPE：稳定锚点与受管覆盖锁定', { timeout: 60_000 }, () => {
-  it('executionScopeHash：格式 helmx-<24hex>；同输入恒定；跨会话/节点/cwd/实例隔离', { timeout: 60_000 }, () => {
+describe('HELMX_EXECUTION_SCOPE：稳定锚点与受管覆盖锁定', () => {
+  it('executionScopeHash：格式 helmx-<24hex>；同输入恒定；跨会话/节点/cwd/实例隔离', () => {
     const a = executionScopeHash('/data', 7, 'local', '/work')
     assert.match(a, /^helmx-[0-9a-f]{24}$/)
     assert.equal(a, executionScopeHash('/data', 7, 'local', '/work'), '同输入必须恒定（多命令相同）')
@@ -843,7 +843,7 @@ describe('HELMX_EXECUTION_SCOPE：稳定锚点与受管覆盖锁定', { timeout:
     )
   })
 
-  it('buildManagedEnv 注入 scope；buildToolEnv 受管固定覆盖逐调用注入', { timeout: 60_000 }, async () => {
+  it('buildManagedEnv 注入 scope；buildToolEnv 受管固定覆盖逐调用注入', async () => {
     const deps = await makeDeps(join(rootDir, 'scope-1'))
     const managed = buildManagedEnv(deps, '/work', 9, 'local')
     assert.equal(managed['HELMX_EXECUTION_SCOPE'], executionScopeHash(deps.dataDir, 9, 'local', '/work'))
@@ -856,7 +856,7 @@ describe('HELMX_EXECUTION_SCOPE：稳定锚点与受管覆盖锁定', { timeout:
     assert.equal(composed['OTHER'], 'kept', '非受管键正常透传')
   })
 
-  it('runShell 子进程可见 scope：同会话同靶点多命令恒定、跨会话隔离', { timeout: 60_000 }, async () => {
+  it('runShell 子进程可见 scope：同会话同靶点多命令恒定、跨会话隔离', async () => {
     const deps = await makeDeps(join(rootDir, 'scope-2'))
     mkdirSync(join(rootDir, 'scope-2', 'sub'), { recursive: true })
     const readScope = async (conversationId: number, cwd?: string) => {
@@ -880,7 +880,7 @@ describe('HELMX_EXECUTION_SCOPE：稳定锚点与受管覆盖锁定', { timeout:
     assert.equal(s1a, executionScopeHash(deps.dataDir, 1, 'local', deps.defaultCwd))
   })
 
-  it('宿主继承的 scope（含大小写变体）被剥除；受管值固定覆盖', { timeout: 60_000 }, () => {
+  it('宿主继承的 scope（含大小写变体）被剥除；受管值固定覆盖', () => {
     const saved: Record<string, string | undefined> = {}
     const injected: Array<[string, string]> = [
       ['HELMX_EXECUTION_SCOPE', 'host-scope'],
@@ -904,7 +904,7 @@ describe('HELMX_EXECUTION_SCOPE：稳定锚点与受管覆盖锁定', { timeout:
     }
   })
 
-  it('scope 别名劫持防护：runShell 子进程读到 canonical scope 而非宿主大小写变体', { timeout: 60_000 }, async () => {
+  it('scope 别名劫持防护：runShell 子进程读到 canonical scope 而非宿主大小写变体', async () => {
     const dir = join(rootDir, 'scope-alias-1')
     const deps = await makeDeps(dir)
     const env = buildManagedEnv(deps, '/work', 1, 'local')

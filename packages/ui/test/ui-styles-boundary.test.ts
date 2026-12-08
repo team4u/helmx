@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import ts from 'typescript'
 import { PLUGIN_CLIENT_SHARED_EXPORTS, UI_SHARED_EXPORTS } from '@helmx/protocol'
 import * as HelmxUi from '../src/index.js'
@@ -314,7 +314,7 @@ function extractCssVarRefs(text: string): Array<{ name: string; line: number }> 
   return refs
 }
 
-test('@helmx/ui CSS self-closure: every literal className token in packages/ui/src is defined in packages/ui/src/**/*.css', { timeout: 60_000 }, () => {
+test('@helmx/ui CSS self-closure: every literal className token in packages/ui/src is defined in packages/ui/src/**/*.css', () => {
   const cssFiles = listFiles(UI_SRC_DIR, /\.css$/)
   assert.ok(cssFiles.length >= 20, `expected colocated CSS files in packages/ui/src, got ${cssFiles.length}`)
 
@@ -359,7 +359,7 @@ test('@helmx/ui CSS self-closure: every literal className token in packages/ui/s
   }
 })
 
-test('@helmx/ui tokens.css dark/light symmetry and var(--token) self-closure', { timeout: 60_000 }, () => {
+test('@helmx/ui tokens.css dark/light symmetry and var(--token) self-closure', () => {
   const tokensCss = stripCssComments(readFileSync(join(UI_SRC_DIR, 'tokens.css'), 'utf8'))
   const lightBlock = tokensCss.match(/:root,\s*:root\[data-theme='light'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
   const darkBlock = tokensCss.match(/:root\[data-theme='dark'\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
@@ -422,7 +422,7 @@ test('@helmx/ui tokens.css dark/light symmetry and var(--token) self-closure', {
   }
 })
 
-test('@helmx/ui exports have exact bi-directional parity with UI_SHARED_EXPORTS + UI_HOST_EXPORTS and zero overlap with PLUGIN_CLIENT_SHARED_EXPORTS', { timeout: 60_000 }, () => {
+test('@helmx/ui exports have exact bi-directional parity with UI_SHARED_EXPORTS + UI_HOST_EXPORTS and zero overlap with PLUGIN_CLIENT_SHARED_EXPORTS', () => {
   const actualExports = Object.keys(HelmxUi).sort()
   const expectedExports = [...UI_SHARED_EXPORTS, ...UI_HOST_EXPORTS].sort()
   assert.deepEqual(actualExports, expectedExports)
@@ -436,7 +436,7 @@ test('@helmx/ui exports have exact bi-directional parity with UI_SHARED_EXPORTS 
   assert.deepEqual(overlap, [], 'UI_SHARED_EXPORTS and PLUGIN_CLIENT_SHARED_EXPORTS must have zero overlap')
 })
 
-test('@helmx/ui decoupling: zero imports of @helmx/plugin-client, plugin runtime contexts, or .css in packages/ui/src', { timeout: 60_000 }, () => {
+test('@helmx/ui decoupling: zero imports of @helmx/plugin-client, plugin runtime contexts, or .css in packages/ui/src', () => {
   const sourceFiles = listFiles(UI_SRC_DIR, /\.(ts|tsx)$/)
   assert.ok(sourceFiles.length > 20)
   for (const file of sourceFiles) {

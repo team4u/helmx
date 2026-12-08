@@ -14,7 +14,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, before, describe, test } from 'node:test'
+import { afterEach, beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type {
@@ -47,7 +47,6 @@ const { PluginClientContext, PluginClientHostContext } = HelmxPluginClient
 const { importBuiltinClientModule, mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
 
 const e = React.createElement
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 let rawModule: Record<string, unknown>
@@ -135,17 +134,17 @@ function makeReceipt(overrides: Partial<ContextReceiptRecord> = {}): ContextRece
   }
 }
 
-describe('context-receipt-client-interactions', TIMEOUT, () => {
-  before(async () => {
+describe('context-receipt-client-interactions', () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces({ realHooks: true })
     const mod = await importBuiltinClientModule(CONTEXT_RECEIPT_PLUGIN_ID, 'index.tsx')
     rawModule = mod
     ContextReceiptPill = mod['ContextReceiptPill'] as typeof ContextReceiptPill
-  }, TIMEOUT)
+  })
 
   afterEach(() => {
     resetHappyDom()
-  }, TIMEOUT)
+  })
 
   function createSessionDocHarness(initialValue?: ContextReceiptSessionDoc | null) {
     const states = new Map<string, PluginSessionDocState>()
@@ -244,12 +243,12 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     return { ctx, calls }
   }
 
-  test('enforces Fast Refresh module export invariant', TIMEOUT, () => {
+  test('enforces Fast Refresh module export invariant', () => {
     const exportNames = Object.keys(rawModule).filter((k) => k !== '__helmxClientCss')
     assert.deepEqual(exportNames, ['ContextReceiptPill'])
   })
 
-  test('renders null on standby and empty conversations when both contextUsage and receipt doc are absent', TIMEOUT, async () => {
+  test('renders null on standby and empty conversations when both contextUsage and receipt doc are absent', async () => {
     const { ctx } = makeCtx()
     const harness = createSessionDocHarness(null)
     const container = document.createElement('div')
@@ -300,7 +299,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('renders neutral pill with zero svg on cold open and shows current window bar + compact EmptyState in Popover', TIMEOUT, async () => {
+  test('renders neutral pill with zero svg on cold open and shows current window bar + compact EmptyState in Popover', async () => {
     const { ctx } = makeCtx({ locale: 'en' })
     const harness = createSessionDocHarness(null)
     const container = document.createElement('div')
@@ -346,7 +345,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('separates capacity tones (>70% warn, >90% err) from drift/warn dot, suppresses dot while compacting, and auto-surfaces anomalies before collapse', TIMEOUT, async () => {
+  test('separates capacity tones (>70% warn, >90% err) from drift/warn dot, suppresses dot while compacting, and auto-surfaces anomalies before collapse', async () => {
     const driftedLowUsage = makeReceipt({
       seq: 2,
       baselineStatus: 'drifted',
@@ -479,7 +478,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('loads history on open when historyCount > 1, switches requests, supports zh-CN, and surfaces errors honestly', TIMEOUT, async () => {
+  test('loads history on open when historyCount > 1, switches requests, supports zh-CN, and surfaces errors honestly', async () => {
     const r1 = makeReceipt({
       seq: 1,
       model: 'faux/faux-1',
@@ -573,7 +572,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('keeps first-turn pending pill visible via ~ fallback, stays honest on unreported/failed, and refreshes live open Popover on settlement', TIMEOUT, async () => {
+  test('keeps first-turn pending pill visible via ~ fallback, stays honest on unreported/failed, and refreshes live open Popover on settlement', async () => {
     const r1 = makeReceipt({
       seq: 1,
       outcome: 'ok',
@@ -726,7 +725,7 @@ describe('context-receipt-client-interactions', TIMEOUT, () => {
     }
   })
 
-  test('hides cache hit row & history tags when a session has never reported cache, but surfaces 0% miss after prior cache activity', TIMEOUT, async () => {
+  test('hides cache hit row & history tags when a session has never reported cache, but surfaces 0% miss after prior cache activity', async () => {
     const noCacheR1 = makeReceipt({
       seq: 1,
       outcome: 'ok',

@@ -3,7 +3,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import { flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
@@ -31,9 +31,9 @@ describe('conversation-right-stage-desktop', () => {
   afterEach(() => {
     reset()
     window.matchMedia = originalMatchMedia
-  }, { timeout: 60_000 })
+  })
 
-  test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc、双向 Dock 互斥与单新话题入口', { timeout: 60_000 }, async () => {
+  test('桌面端 (>= 1024px) 流内双栏：智能宽度 (0.58/0.5 不缩窄、手动比例优先)、[Maximize/Restore]+Esc、双向 Dock 互斥与单新话题入口', async () => {
     mockViewportWidth(true)
     await mountReal('#/c/1?right=wb/artifacts', {
       list: conversations,
@@ -162,7 +162,7 @@ describe('conversation-right-stage-desktop', () => {
     assert.equal(countNewTopic(primaryPane.querySelector('.conversation-window-stage')), 1, '主屏保留新话题入口')
   })
 
-  test('桌面端 (>= 1024px) 按会话独立记忆与恢复完整伴随右舞台标签组；< 1024px 窄屏切走保持收起不误弹窗', { timeout: 60_000 }, async () => {
+  test('桌面端 (>= 1024px) 按会话独立记忆与恢复完整伴随右舞台标签组；< 1024px 窄屏切走保持收起不误弹窗', async () => {
     try {
       mockViewportWidth(true)
       await mountMemory('#/c/1?right=wb/artifacts')
@@ -364,7 +364,7 @@ describe('conversation-right-stage-desktop', () => {
     }
   })
 
-  test('端到端集成：桌面文件/产物点击挂载真实 PreviewSurface、预览槽复用与双击固定、active 保活切换及窄屏弹窗/深链回退', { timeout: 60_000 }, async () => {
+  test('端到端集成：桌面文件/产物点击挂载真实 PreviewSurface、预览槽复用与双击固定、active 保活切换及窄屏弹窗/深链回退', async () => {
     const origCreateObjectUrl = URL.createObjectURL
     const origRevokeObjectUrl = URL.revokeObjectURL
     let urlSeq = 0
@@ -642,7 +642,7 @@ describe('conversation-right-stage-desktop', () => {
     }
   })
 
-  test('右舞台 TabStrip 动作菜单（···）：screen/conversation 显示 Move to main 并晋升为主视图，workbench/file/artifact 不显示 Move to main', { timeout: 60_000 }, async () => {
+  test('右舞台 TabStrip 动作菜单（···）：screen/conversation 显示 Move to main 并晋升为主视图，workbench/file/artifact 不显示 Move to main', async () => {
     const screenUi = {
       pluginId: 'sample',
       surface: 'screen',

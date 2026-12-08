@@ -6,7 +6,7 @@
  * corrupt record).
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { join } from 'node:path';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { useTempDir } from '@helmx/test-kit/node';
@@ -31,7 +31,7 @@ const SAMPLE = `# Changelog
 - ci(release): Trusted Publishing
 `;
 
-test('parseChangelog extracts sections newest-first with strict headings', { timeout: 60_000 }, () => {
+test('parseChangelog extracts sections newest-first with strict headings', () => {
   const sections = parseChangelog(SAMPLE);
   assert.deepEqual(
     sections.map((section) => section.version),
@@ -43,7 +43,7 @@ test('parseChangelog extracts sections newest-first with strict headings', { tim
   assert.equal(parseChangelog('# Changelog\n\nnothing here\n').length, 0, 'unparsable file yields zero sections');
 });
 
-test('sliceChangelog keeps versions strictly newer than from, flagging unmatched origins', { timeout: 60_000 }, () => {
+test('sliceChangelog keeps versions strictly newer than from, flagging unmatched origins', () => {
   const sections = parseChangelog(SAMPLE);
   const matched = sliceChangelog(sections, '0.1.1');
   assert.deepEqual(matched.sections.map((s) => s.version), ['0.2.0', '0.1.2']);
@@ -61,7 +61,7 @@ test('sliceChangelog keeps versions strictly newer than from, flagging unmatched
   assert.equal(full.fromMatched, true);
 });
 
-test('loadHubChangelog: env path, disable values, and honest unavailable states', { timeout: 60_000 }, async (t) => {
+test('loadHubChangelog: env path, disable values, and honest unavailable states', async (t) => {
   const root = useTempDir(t, 'helmx-changelog-load-');
   const file = join(root, 'CHANGELOG.md');
   await writeFile(file, SAMPLE, 'utf8');
@@ -89,7 +89,7 @@ function makeRoutes(options?: { changelog?: Parameters<typeof createHubUpdateRou
   });
 }
 
-test('changelog route: full, sliced, invalid-from, and absent shapes', { timeout: 60_000 }, async () => {
+test('changelog route: full, sliced, invalid-from, and absent shapes', async () => {
   const routes = makeRoutes();
   const full = await routes(new Request('http://x/api/hub-update/changelog'));
   assert.ok(full !== undefined && full.status === 200);
@@ -122,7 +122,7 @@ test('changelog route: full, sliced, invalid-from, and absent shapes', { timeout
   assert.equal(untouched, undefined, 'other paths fall through');
 });
 
-test('status surface carries upgradedFrom and changelogAvailable for the Web notice', { timeout: 60_000 }, async () => {
+test('status surface carries upgradedFrom and changelogAvailable for the Web notice', async () => {
   const upgraded = makeRoutes({ upgradeFrom: '0.1.1' });
   const status = await upgraded(new Request('http://x/api/hub-update/status'));
   assert.ok(status !== undefined);
@@ -132,7 +132,7 @@ test('status surface carries upgradedFrom and changelogAvailable for the Web not
   assert.equal(body.currentVersion, '0.2.0', 'current version falls back to the hub package version when the updater is inactive');
 });
 
-test('recordRunVersion reports upgrades once and rewrites honestly', { timeout: 60_000 }, async (t) => {
+test('recordRunVersion reports upgrades once and rewrites honestly', async (t) => {
   const root = useTempDir(t, 'helmx-run-version-');
   const dataDir = join(root, 'data');
 

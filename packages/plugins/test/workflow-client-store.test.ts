@@ -8,7 +8,7 @@
  * - TimelineToolCallsContext 仅订阅 subagent 分片，无关工具更新零通知/零重渲染。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { TimelineToolCallSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -27,7 +27,7 @@ const mod = await importWorkflowClientModule('index.tsx', undefined, { realHooks
 const SubagentToolView = mod['SubagentToolView'] as React.ComponentType<Record<string, unknown>>
 const WorkflowToolView = mod['WorkflowToolView'] as React.ComponentType<Record<string, unknown>>
 
-test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 detail 加载且零 live 60Hz 订阅、点击开抽屉', { timeout: 60_000 }, () => {
+test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 detail 加载且零 live 60Hz 订阅、点击开抽屉', () => {
   const parent = makeConvSummary(1)
   const child = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'call-bg' })
   const run: WorkflowRunSummary = {
@@ -96,7 +96,7 @@ test('SubagentToolView：消费 runs 增量、登记/释放后台活动、零 de
   }
 })
 
-test('真实子会话 working/blocked 独立报告活动；静态文本不伪造活动', { timeout: 60_000 }, () => {
+test('真实子会话 working/blocked 独立报告活动；静态文本不伪造活动', () => {
   const parent = makeConvSummary(1)
   const child = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'child-call' })
   for (const status of ['working', 'blocked', 'idle', 'done', 'error'] as const) {
@@ -140,7 +140,7 @@ test('真实子会话 working/blocked 独立报告活动；静态文本不伪造
   }
 })
 
-test('WorkflowToolView 与外部 subagent 按真实 run.running 报告活动，终态与卸载释放', { timeout: 60_000 }, () => {
+test('WorkflowToolView 与外部 subagent 按真实 run.running 报告活动，终态与卸载释放', () => {
   const parent = makeConvSummary(1)
   for (const toolName of ['SubagentWorkflow', 'subagent'] as const) {
     const callId = `${toolName}-call`
@@ -173,7 +173,7 @@ test('WorkflowToolView 与外部 subagent 按真实 run.running 报告活动，�
   }
 })
 
-test('resume 仅最新调用报告活动；卸载旧卡不误删新卡登记；外部 executionId 同样去重', { timeout: 60_000 }, () => {
+test('resume 仅最新调用报告活动；卸载旧卡不误删新卡登记；外部 executionId 同样去重', () => {
   const parent = makeConvSummary(1)
   const child = makeConvSummary(11, { status: 'working', parentConversationId: 1, parentToolCallId: 'old-call' })
   const oldRun: WorkflowRunSummary = {
@@ -221,7 +221,7 @@ test('resume 仅最新调用报告活动；卸载旧卡不误删新卡登记；�
   }
 })
 
-test('SubagentToolView 仅订阅 subagent 分片，无关工具更新零通知/零重渲染', { timeout: 60_000 }, () => {
+test('SubagentToolView 仅订阅 subagent 分片，无关工具更新零通知/零重渲染', () => {
   const parent = makeConvSummary(1)
   const child = makeConvSummary(11, { status: 'working', parentConversationId: 1, parentToolCallId: 'new-call' })
   const meta = { ok: true, execution: { conversationId: 11 } }

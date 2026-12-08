@@ -14,7 +14,7 @@
  *
  * Runner: node --test / run-tests; timeout: 60_000.
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -251,9 +251,9 @@ const SKILL_MD = (name: string, description: string): string =>
 // scanNodeSkills unit tests
 // ---------------------------------------------------------------------------
 
-test('scanNodeSkills: workspace without .helmx/skills is an ordinary empty (ok, no diagnostics)', { timeout: 60_000 }, async (t) => {
+test('scanNodeSkills: workspace without .helmx/skills is an ordinary empty (ok, no diagnostics)', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   const host: NodeSkillsHostPort = {
     executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }),
     redact: (text) => text,
@@ -264,7 +264,7 @@ test('scanNodeSkills: workspace without .helmx/skills is an ordinary empty (ok, 
   assert.deepEqual((scan as { skills: SkillSummary[] }).skills, [])
 })
 
-test('scanNodeSkills: local with empty cwd resolves to empty without touching executionEnv; remote with empty cwd scans machine roots', { timeout: 60_000 }, async (t) => {
+test('scanNodeSkills: local with empty cwd resolves to empty without touching executionEnv; remote with empty cwd scans machine roots', async (t) => {
   let envCreated = false
   const hostNoCall: NodeSkillsHostPort = {
     executionEnv: () => {
@@ -280,7 +280,7 @@ test('scanNodeSkills: local with empty cwd resolves to empty without touching ex
   assert.ok(!envCreated)
 
   const fakeHome = mkdtempSync(join(tmpdir(), 'helmx-node-home-'))
-  t.after(() => rmSync(fakeHome, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(fakeHome, { recursive: true, force: true }))
   const remoteSharedDir = join(fakeHome, '.agents', 'skills', 'remote-shared')
   mkdirSync(remoteSharedDir, { recursive: true })
   writeFileSync(join(remoteSharedDir, 'SKILL.md'), SKILL_MD('Remote Shared', 'from ~/.agents/skills'))
@@ -298,9 +298,9 @@ test('scanNodeSkills: local with empty cwd resolves to empty without touching ex
 // TurnContextAssembler skill catalog injection & isolation
 // ---------------------------------------------------------------------------
 
-test('TurnContextAssembler injects node skills into <available_skills> and skips invalid entries', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler injects node skills into <available_skills> and skips invalid entries', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   writeNodeSkill(workspace, 'deploy-helper', SKILL_MD('Deploy Helper', 'Node-local deploy runbook'), {
     'references/runbook.md': '# runbook\nstep 1\n',
     'references/advanced/tuning.md': '# tuning\n',
@@ -322,7 +322,7 @@ test('TurnContextAssembler injects node skills into <available_skills> and skips
   writeFileSync(join(brokenDir, 'SKILL.md'), '---\nmanagedByPlugin:\n---\nbody\n')
 
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const sections = await assembleTurn(env, workspace)
   const catalog = skillSection(sections)
   assert.ok(catalog !== undefined)
@@ -345,9 +345,9 @@ test('TurnContextAssembler injects node skills into <available_skills> and skips
   assert.equal(loadedRef.includes('<skill_files>'), false)
 })
 
-test('node SKILL.md managedByPlugin is stripped — the node cannot fake a host-managed skill', { timeout: 60_000 }, async (t) => {
+test('node SKILL.md managedByPlugin is stripped — the node cannot fake a host-managed skill', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   writeNodeSkill(workspace, 'fake-managed', '---\nname: Fake\nmanagedByPlugin: builtin:mentions\n---\nbody\n')
   const host: NodeSkillsHostPort = {
     executionEnv: (_nodeId, cwd) => new NodeExecutionEnv({ cwd }),
@@ -362,12 +362,12 @@ test('node SKILL.md managedByPlugin is stripped — the node cannot fake a host-
   assert.equal(skill.source, 'node')
 })
 
-test('same-name priority: Hub dataDir skill wins the catalog and load_skill; the node version is unreachable', { timeout: 60_000 }, async (t) => {
+test('same-name priority: Hub dataDir skill wins the catalog and load_skill; the node version is unreachable', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   writeNodeSkill(workspace, 'shared-name', SKILL_MD('Node Variant', 'node description must not surface'))
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub description wins'))
   env.conversations.set(1, makeConversation(1, { cwd: workspace }))
 
@@ -384,16 +384,16 @@ test('same-name priority: Hub dataDir skill wins the catalog and load_skill; the
   assert.equal(env.envCalls.length, callsAfterCatalog)
 })
 
-test('node skills are isolated per conversation (nodeId, cwd)', { timeout: 60_000 }, async (t) => {
+test('node skills are isolated per conversation (nodeId, cwd)', async (t) => {
   const wsA = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
   const wsB = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(wsA, { recursive: true, force: true })
     rmSync(wsB, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   writeNodeSkill(wsA, 'ws-a-only', SKILL_MD('A Only', 'from workspace A'))
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   const catalogA = skillSection(await assembleTurn(env, wsA))
   const catalogB = skillSection(await assembleTurn(env, wsB))
@@ -401,13 +401,13 @@ test('node skills are isolated per conversation (nodeId, cwd)', { timeout: 60_00
   assert.ok(!catalogB?.includes('ws-a-only'))
 })
 
-test('remote node skills route through executionEnv(nodeId, cwd) with online precheck; offline surfaces explicit diagnostic', { timeout: 60_000 }, async (t) => {
+test('remote node skills route through executionEnv(nodeId, cwd) with online precheck; offline surfaces explicit diagnostic', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   writeNodeSkill(workspace, 'remote-skill', SKILL_MD('Remote Skill', 'lives on the remote node'))
   const onlineChecked: string[] = []
   const env = await makeEnv({ online: (nodeId) => (onlineChecked.push(nodeId), true) })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   const catalog = skillSection(await assembleTurn(env, workspace, { nodeId: 'remote-1' }))
   assert.ok(catalog?.includes('remote-skill'))
@@ -416,7 +416,7 @@ test('remote node skills route through executionEnv(nodeId, cwd) with online pre
 
   // Offline node
   const offlineEnv = await makeEnv({ online: () => false })
-  t.after(() => offlineEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => offlineEnv.close())
   offlineEnv.conversations.set(1, makeConversation(1, { cwd: workspace, nodeId: 'remote-1' }))
   const sections = await assembleTurn(offlineEnv, workspace, { nodeId: 'remote-1' })
   const unavailable = sections.find((s) => s.id === 'profile.node-skills-unavailable')
@@ -436,14 +436,14 @@ test('remote node skills route through executionEnv(nodeId, cwd) with online pre
       throw new HelmxError('node_ipc_unavailable', 'EnvFabric not wired', 501)
     },
   })
-  t.after(() => unwiredEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => unwiredEnv.close())
   const unwiredSections = await assembleTurn(unwiredEnv, workspace, { nodeId: 'remote-1' })
   assert.ok(unwiredSections.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('node_ipc_unavailable'))
 })
 
-test('load_skill reads node SKILL.md and references live, enforces path safety & Profile whitelist', { timeout: 60_000 }, async (t) => {
+test('load_skill reads node SKILL.md and references live, enforces path safety & Profile whitelist', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   const dir = writeNodeSkill(
     workspace,
     'node-tool',
@@ -452,7 +452,7 @@ test('load_skill reads node SKILL.md and references live, enforces path safety &
   )
   writeNodeSkill(workspace, 'node-other', SKILL_MD('Node Other', 'd'))
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   env.conversations.set(1, makeConversation(1, { cwd: workspace }))
 
   assert.ok((await loadSkillOk(env, 1, { skillId: 'node-tool' })).includes('# Node Tool'))
@@ -517,9 +517,9 @@ function controlledEnv(
   })
 }
 
-test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symlink dir skip, mid-read size change (502)', { timeout: 60_000 }, async (t) => {
+test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symlink dir skip, mid-read size change (502)', async (t) => {
   const workspace = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(workspace, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(workspace, { recursive: true, force: true }))
   writeNodeSkill(workspace, 'node-tool', SKILL_MD('Node Tool', 'd'))
 
   const permEnv = await makeEnv({
@@ -531,7 +531,7 @@ test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symli
             : { ok: true, value: [] as FileInfo[] },
       }),
   })
-  t.after(() => permEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => permEnv.close())
   writeHubSkill(permEnv.dataDir, 'hub-sample', SKILL_MD('Hub Sample', 'Hub fallback skill'))
   const sections = await assembleTurn(permEnv, workspace, { nodeId: 'remote-1' })
   assert.ok(sections.find((s) => s.id === 'profile.node-skills-unavailable')!.text.includes('permission_denied'))
@@ -544,7 +544,7 @@ test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symli
     nodeIpc: { isOnline: () => true },
   }
   const hugeWs = mkdtempSync(join(tmpdir(), 'helmx-node-huge-'))
-  t.after(() => rmSync(hugeWs, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(hugeWs, { recursive: true, force: true }))
   const hugeDir = join(hugeWs, NODE_SKILLS_RELATIVE_DIR, 'huge-skill')
   mkdirSync(hugeDir, { recursive: true })
   writeFileSync(join(hugeDir, 'SKILL.md'), 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 1))
@@ -553,7 +553,7 @@ test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symli
   assert.ok((hugeScan as { reason: string }).reason.includes('huge-skill'))
 
   const capWs = mkdtempSync(join(tmpdir(), 'helmx-node-cap-'))
-  t.after(() => rmSync(capWs, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(capWs, { recursive: true, force: true }))
   for (let i = 0; i <= MAX_NODE_SKILLS; i++) {
     writeNodeSkill(capWs, `s${i.toString().padStart(4, '0')}`, SKILL_MD(`s${i}`, 'd'))
   }
@@ -562,7 +562,7 @@ test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symli
   assert.ok((capScan as { reason: string }).reason.includes(String(MAX_NODE_SKILLS)))
 
   const symWs = mkdtempSync(join(tmpdir(), 'helmx-node-sym-'))
-  t.after(() => rmSync(symWs, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(symWs, { recursive: true, force: true }))
   const real = writeNodeSkill(symWs, 'real-skill', SKILL_MD('Real', 'd'))
   symlinkSync(real, join(symWs, NODE_SKILLS_RELATIVE_DIR, 'linked-skill'))
   const symScan = await scanNodeSkills(hostPort, 'local', symWs)
@@ -593,7 +593,7 @@ test('listDir permission failure, oversized SKILL.md, MAX_NODE_SKILLS cap, symli
         },
       }),
   })
-  t.after(() => raceEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => raceEnv.close())
   raceEnv.conversations.set(1, makeConversation(1, { cwd: workspace, nodeId: 'remote-1' }))
   const err = await loadSkillErr(raceEnv, 1, { skillId: 'node-tool' })
   assert.equal(err.code, 'node_skill_read_failed')
@@ -619,10 +619,10 @@ async function actionErr(
   assert.fail(`expected core:skills.${actionId} to throw`)
 }
 
-test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires explicit coordinates, shadows node duplicates, reports races', { timeout: 60_000 }, async (t) => {
+test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires explicit coordinates, shadows node duplicates, reports races', async (t) => {
   const manifests = (await (async () => {
     const env = await makeEnv()
-    t.after(() => env.close(), { timeout: 60_000 })
+    t.onTestFinished(() => env.close())
     // `skills.kits_*` are delegated to `builtin:skill-kits`: without that plugin registered the identities are
     // gated out of the catalog and reject explicitly (never a kernel fallback); once it is registered and active
     // they appear with their original metadata and delegate to the plugin's internal actions.
@@ -672,16 +672,16 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
 
   const wsA = mkdtempSync(join(tmpdir(), 'helmx-core-skills-a-'))
   const wsB = mkdtempSync(join(tmpdir(), 'helmx-core-skills-b-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(wsA, { recursive: true, force: true })
     rmSync(wsB, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   writeNodeSkill(wsA, 'shared-name', SKILL_MD('Node Variant', 'shadowed node copy'))
   writeNodeSkill(wsA, 'node-only', SKILL_MD('Node Only', 'node body'), { 'references/guide.md': '# node guide\n' })
   writeNodeSkill(wsB, 'ws-b-skill', SKILL_MD('WS B', 'from B'))
 
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   writeHubSkill(env.dataDir, 'shared-name', SKILL_MD('Hub Variant', 'hub wins'))
   env.conversations.set(1, makeConversation(1, { cwd: wsA }))
 
@@ -779,14 +779,14 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
 
   // Unregistered/offline rejection + post-boundary TOCTOU race
   const offlineEnv = await makeEnv({ online: () => false })
-  t.after(() => offlineEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => offlineEnv.close())
   const ghostErr = await actionErr(offlineEnv, 'catalog', { nodeId: 'ghost-node', cwd: wsA })
   assert.equal(ghostErr.code, 'validation_error')
   assert.ok(ghostErr.message.includes('not currently registered'))
 
   let onlineCalls = 0
   const raceEnv = await makeEnv({ online: () => (onlineCalls += 1) === 1 })
-  t.after(() => raceEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => raceEnv.close())
   writeHubSkill(raceEnv.dataDir, 'hub-skill', SKILL_MD('Hub Skill', 'still listed'))
   const raceCatalog = (await raceEnv.host.invokeAction('core:skills', 'catalog', { nodeId: 'remote-1', cwd: wsA })) as {
     nodeUnavailable?: string
@@ -798,17 +798,17 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
 
   let readCalls = 0
   const readRaceEnv = await makeEnv({ online: () => (readCalls += 1) === 1 })
-  t.after(() => readRaceEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => readRaceEnv.close())
   const readRaceErr = await actionErr(readRaceEnv, 'read', { id: 'node-only', nodeId: 'remote-1', cwd: wsA })
   assert.equal(readRaceErr.code, 'node_offline')
   assert.equal(readRaceErr.status, 409)
 })
 
-test('remote node machine roots (~/.helmx/skills > ~/.agents/skills > <cwd>/.helmx/skills): priority, read isolation, and home-as-cwd dedup', { timeout: 60_000 }, async (t) => {
+test('remote node machine roots (~/.helmx/skills > ~/.agents/skills > <cwd>/.helmx/skills): priority, read isolation, and home-as-cwd dedup', async (t) => {
   const ws = mkdtempSync(join(tmpdir(), 'helmx-node-skills-ws-'))
-  t.after(() => rmSync(ws, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   writeHubSkill(env.dataDir, 'hub-wins', SKILL_MD('Hub Wins', 'from hub'))
   const writeRootSkill = (root: string, id: string, md: string, refs: Record<string, string> = {}) => {
@@ -873,11 +873,11 @@ test('remote node machine roots (~/.helmx/skills > ~/.agents/skills > <cwd>/.hel
   assert.equal(homeAsCwd.skills.filter((s) => s.id === 'node-helmx-only').length, 1)
 })
 
-test('TurnContextAssembler deduplicates profiles.get(profileId) to a single lookup per turn', { timeout: 60_000 }, async (t) => {
+test('TurnContextAssembler deduplicates profiles.get(profileId) to a single lookup per turn', async (t) => {
   const ws = mkdtempSync(join(tmpdir(), 'helmx-profile-dedup-'))
-  t.after(() => rmSync(ws, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   let getCount = 0
   const originalGet = env.profiles.get.bind(env.profiles)
@@ -890,9 +890,9 @@ test('TurnContextAssembler deduplicates profiles.get(profileId) to a single look
   assert.equal(getCount, 1)
 })
 
-test('node-skills optimizations: shadowed Hub IDs skip IO, reference depth/cap bounds, frontmatter.name redacts, and TTL cache invalidates on miss', { timeout: 60_000 }, async (t) => {
+test('node-skills optimizations: shadowed Hub IDs skip IO, reference depth/cap bounds, frontmatter.name redacts, and TTL cache invalidates on miss', async (t) => {
   const ws = mkdtempSync(join(tmpdir(), 'helmx-node-skills-opt-'))
-  t.after(() => rmSync(ws, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
 
   const shadowedDir = writeNodeSkill(ws, 'hub-shadowed', SKILL_MD('Shadowed Node', 'should never be opened'), {
     'references/never-listed.md': 'nope',
@@ -964,7 +964,7 @@ test('node-skills optimizations: shadowed Hub IDs skip IO, reference depth/cap b
   assert.equal(listRootCalls, 2)
 
   const manyWs = mkdtempSync(join(tmpdir(), 'helmx-node-skills-cap-'))
-  t.after(() => rmSync(manyWs, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(manyWs, { recursive: true, force: true }))
   const refs: Record<string, string> = {}
   for (let b = 0; b < 10; b += 1) {
     for (let f = 0; f < 100; f += 1) {
@@ -994,11 +994,11 @@ test('node-skills optimizations: shadowed Hub IDs skip IO, reference depth/cap b
   assert.ok(bucketListCalls <= 6)
 })
 
-test('node skill ID / fallback name / references / shadowedSkillIds / diagnostics / readNodeSkillFile errors are redacted', { timeout: 60_000 }, async (t) => {
+test('node skill ID / fallback name / references / shadowedSkillIds / diagnostics / readNodeSkillFile errors are redacted', async (t) => {
   const secretA = 'sk-id-secret-alpha'
   const secretB = 'sk-id-secret-beta'
   const ws = mkdtempSync(join(tmpdir(), 'helmx-node-skills-id-redact-'))
-  t.after(() => rmSync(ws, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
 
   writeNodeSkill(
     ws,
@@ -1048,7 +1048,7 @@ test('node skill ID / fallback name / references / shadowedSkillIds / diagnostic
   assert.equal(cached.skills[0]!.name, 'tool-[REDACTED]-[REDACTED]')
 
   const env = await makeEnv({ redact: dynamicRedact })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   const catalog = skillSection(await assembleTurn(env, ws))
   assert.ok(catalog !== undefined)
   assert.equal(catalog.includes(secretA), false)
@@ -1056,7 +1056,7 @@ test('node skill ID / fallback name / references / shadowedSkillIds / diagnostic
   assert.ok(catalog.includes('tool-[REDACTED]-[REDACTED]'))
 
   const badWs = mkdtempSync(join(tmpdir(), 'helmx-node-skills-bad-id-'))
-  t.after(() => rmSync(badWs, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(badWs, { recursive: true, force: true }))
   writeNodeSkill(badWs, `big-${secretA}`, 'x'.repeat(MAX_NODE_SKILL_FILE_BYTES + 16))
   const unavail = await scanNodeSkills(
     { nodeIpc: { isOnline: () => true }, redact: dynamicRedact, executionEnv: () => new NodeExecutionEnv({ cwd: badWs }) } as never,
@@ -1086,11 +1086,11 @@ test('node skill ID / fallback name / references / shadowedSkillIds / diagnostic
   await assertErrRedacted(() => readNodeSkillFile(offlineHost as never, 'remote-1', ws, `remote-${secretA}`, 'SKILL.md'), 'node_offline')
 })
 
-test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open intermediate symlink swaps on node:local', { timeout: 60_000 }, async (t) => {
+test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open intermediate symlink swaps on node:local', async (t) => {
   const { readFileBounded } = await import('../src/runtime/bounded-file-reader.js')
   const { renameSync } = await import('node:fs')
   const base = mkdtempSync(join(tmpdir(), 'helmx-bounded-toctou-'))
-  t.after(() => rmSync(base, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(base, { recursive: true, force: true }))
 
   const realRoot = join(base, 'real-root')
   const subDir = join(realRoot, 'sub')
@@ -1136,16 +1136,16 @@ test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open i
 // ScopedSkillService.readForHost (`ctx.host.skills.readFile` plugin host port)
 // ---------------------------------------------------------------------------
 
-test('ScopedSkillService.readForHost: conversation scope enforces Profile.skills, active plugin ownership, Hub > ~/.agents > node priority, and validation', { timeout: 60_000 }, async (t) => {
+test('ScopedSkillService.readForHost: conversation scope enforces Profile.skills, active plugin ownership, Hub > ~/.agents > node priority, and validation', async (t) => {
   const ws = mkdtempSync(join(tmpdir(), 'helmx-host-skill-ws-'))
   const extAgentsRoot = mkdtempSync(join(tmpdir(), 'helmx-host-skill-agents-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(ws, { recursive: true, force: true })
     rmSync(extAgentsRoot, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   // Rebind SkillService with an isolated external `~/.agents/skills` root to verify 3-tier priority: Hub > ~/.agents > node workspace.
   const skillsWithExt = new SkillService(env.dataDir, [extAgentsRoot])
@@ -1249,15 +1249,15 @@ test('ScopedSkillService.readForHost: conversation scope enforces Profile.skills
   )
 })
 
-test('ScopedSkillService.readForHost: standalone scope supports (nodeId, cwd, profileId), rejects disabled plugins and offline remote nodes (409)', { timeout: 60_000 }, async (t) => {
+test('ScopedSkillService.readForHost: standalone scope supports (nodeId, cwd, profileId), rejects disabled plugins and offline remote nodes (409)', async (t) => {
   const ws = mkdtempSync(join(tmpdir(), 'helmx-host-skill-standalone-'))
-  t.after(() => rmSync(ws, { recursive: true, force: true }), { timeout: 60_000 })
+  t.onTestFinished(() => rmSync(ws, { recursive: true, force: true }))
   writeNodeSkill(ws, 'ws-wf', SKILL_MD('WS WF', 'workspace skill'), {
     'workflows/build.js': 'export const meta = { name: "ws-build" }\nreturn "built"',
   })
 
   const env = await makeEnv()
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
   writeHubSkill(env.dataDir, 'hub-only', SKILL_MD('Hub Only', 'from hub'))
   writeFileSync(join(env.dataDir, 'skills', 'hub-only', 'main.js'), 'return "hub-only"')
 
@@ -1312,27 +1312,27 @@ test('ScopedSkillService.readForHost: standalone scope supports (nodeId, cwd, pr
 
   // Offline remote node -> 409 node_offline
   const offlineEnv = await makeEnv({ online: () => false })
-  t.after(() => offlineEnv.close(), { timeout: 60_000 })
+  t.onTestFinished(() => offlineEnv.close())
   await assert.rejects(
     () => offlineEnv.scopedSkills.readForHost('ws-wf', 'workflows/build.js', { nodeId: 'remote-1', cwd: ws }),
     (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
   )
 })
 
-test('load_skill: progressive <skill_files> folding, *.gz filtering, subdirectory prefix expansion (Hub & remote node parity), and 403 whitelist guard', { timeout: 60_000 }, async (t) => {
+test('load_skill: progressive <skill_files> folding, *.gz filtering, subdirectory prefix expansion (Hub & remote node parity), and 403 whitelist guard', async (t) => {
   const secretToken = 'sk-dir-secret-999'
   const ws = mkdtempSync(join(tmpdir(), 'helmx-skill-tree-ws-'))
   const outside = mkdtempSync(join(tmpdir(), 'helmx-skill-tree-outside-'))
-  t.after(() => {
+  t.onTestFinished(() => {
     rmSync(ws, { recursive: true, force: true })
     rmSync(outside, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
   writeFileSync(join(outside, 'leak.txt'), 'secret outside')
 
   const env = await makeEnv({
     redact: (text) => text.split(secretToken).join('[REDACTED]'),
   })
-  t.after(() => env.close(), { timeout: 60_000 })
+  t.onTestFinished(() => env.close())
 
   const buildKitFiles = (): Record<string, string> => {
     const files: Record<string, string> = {

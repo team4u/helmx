@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React, { act, useState } from 'react'
 import { renderToString } from 'react-dom/server'
 import { createRoot } from 'react-dom/client'
@@ -46,7 +46,7 @@ function StatefulScrollableChild({ id }: { id: string }) {
   )
 }
 
-test('ModalDialog dockable SSR: renders cleanly without DOM or provider', { timeout: 60_000 }, () => {
+test('ModalDialog dockable SSR: renders cleanly without DOM or provider', () => {
   const html = renderToString(
     e(ModalDialog, {
       open: true,
@@ -63,7 +63,7 @@ test('ModalDialog dockable SSR: renders cleanly without DOM or provider', { time
   assert.ok(html.includes('helmx-modal-backdrop'))
 })
 
-test('ModalDialog dockable DOM: switches modal <-> docked <-> minimized <-> fullscreen with zero unmount, preserving state and scrollTop, and exits overlayStack when non-modal', { timeout: 60_000 }, async () => {
+test('ModalDialog dockable DOM: switches modal <-> docked <-> minimized <-> fullscreen with zero unmount, preserving state and scrollTop, and exits overlayStack when non-modal', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -240,7 +240,7 @@ test('ModalDialog dockable DOM: switches modal <-> docked <-> minimized <-> full
   }
 })
 
-test('ModalWindowRegistry single-docked contention: docking B parks A into minimized shelf and restoring A swaps back without unmount', { timeout: 60_000 }, async () => {
+test('ModalWindowRegistry single-docked contention: docking B parks A into minimized shelf and restoring A swaps back without unmount', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -319,7 +319,7 @@ test('ModalWindowRegistry single-docked contention: docking B parks A into minim
   }
 })
 
-test('ModalDialog dockable separates headerActions (.helmx-modal-header-tools) from windowControls (.helmx-modal-header-actions) and renders optional toolbar slot', { timeout: 60_000 }, async () => {
+test('ModalDialog dockable separates headerActions (.helmx-modal-header-tools) from windowControls (.helmx-modal-header-actions) and renders optional toolbar slot', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -373,7 +373,7 @@ test('ModalDialog dockable separates headerActions (.helmx-modal-header-tools) f
   }
 })
 
-test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized shelf is never judged as an outside tap and never closes the window', { timeout: 60_000 }, async () => {
+test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized shelf is never judged as an outside tap and never closes the window', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)

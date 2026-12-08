@@ -16,7 +16,7 @@
  *    reply produces valid usage; compaction failure emits exactly one redacted notification without repeating.
  */
 import { strict as assert } from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import { join } from 'node:path'
 import type { ContextView } from '@earendil-works/pi-durable'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
@@ -108,8 +108,8 @@ function viewOf(spec: ViewSpec): ContextView {
   return { head, entries, contributions, messages } as unknown as ContextView
 }
 
-describe('estimateTokens: pi-agent compaction chars/4 heuristic (pinned expectations)', { timeout: 60_000 }, () => {
-  it('user/toolResult: text chars / 4 rounded up; images count as 4800 chars', { timeout: 60_000 }, () => {
+describe('estimateTokens: pi-agent compaction chars/4 heuristic (pinned expectations)', () => {
+  it('user/toolResult: text chars / 4 rounded up; images count as 4800 chars', () => {
     assert.equal(estimateTokens(userMessage('a'.repeat(400))), 100)
     assert.equal(estimateTokens(userMessage('a'.repeat(401))), 101)
     assert.equal(estimateTokens(userMessage('a'.repeat(3))), 1)
@@ -133,7 +133,7 @@ describe('estimateTokens: pi-agent compaction chars/4 heuristic (pinned expectat
     assert.equal(estimateTokens(toolResult), 100)
   })
 
-  it('assistant: text + thinking chars + toolCall name and argument JSON chars', { timeout: 60_000 }, () => {
+  it('assistant: text + thinking chars + toolCall name and argument JSON chars', () => {
     const args = { path: '/tmp/x' }
     const assistant: Message = {
       role: 'assistant',
@@ -153,7 +153,7 @@ describe('estimateTokens: pi-agent compaction chars/4 heuristic (pinned expectat
     assert.equal(estimateTokens(assistant), Math.ceil(expectedChars / 4))
   })
 
-  it('system: content + section values (null skipped) + toolsAdded JSON summed before single ceil(/4)', { timeout: 60_000 }, () => {
+  it('system: content + section values (null skipped) + toolsAdded JSON summed before single ceil(/4)', () => {
     const tool: Tool = { name: 'demo', description: 'd'.repeat(100), parameters: {} }
     const toolsChars = JSON.stringify([tool]).length
     assert.equal(
@@ -169,8 +169,8 @@ describe('estimateTokens: pi-agent compaction chars/4 heuristic (pinned expectat
   })
 })
 
-describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned expectations)', { timeout: 60_000 }, () => {
-  it('measured anchor: latest valid assistant usage after head + trailing message chars/4 estimate', { timeout: 60_000 }, () => {
+describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned expectations)', () => {
+  it('measured anchor: latest valid assistant usage after head + trailing message chars/4 estimate', () => {
     const anchor = assistantMessage({ input: 1_000, output: 50 }, 'm'.repeat(400)) // usage 1050
     const trailingUser = userMessage('c'.repeat(400)) // 100
     const view = viewOf({
@@ -183,14 +183,14 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 1_050 + 100)
   })
 
-  it('no measured anchor (no head, no edits): full estimation', { timeout: 60_000 }, () => {
+  it('no measured anchor (no head, no edits): full estimation', () => {
     const user = userMessage('x'.repeat(400)) // 100
     const anchorless = assistantMessage({ input: 0, output: 0 }, 'y'.repeat(400)) // 100
     const view = viewOf({ entries: [[11, [user]], [12, [anchorless]]] })
     assert.equal(estimateContextUsage(view).tokens, 200)
   })
 
-  it('multiple measured assistants: selects latest (first match scanning from tail)', { timeout: 60_000 }, () => {
+  it('multiple measured assistants: selects latest (first match scanning from tail)', () => {
     const older = assistantMessage({ input: 2_000, output: 10 }, 'a'.repeat(400))
     const newer = assistantMessage({ input: 3_000, output: 20 }, 'b'.repeat(400)) // usage 3020
     const view = viewOf({
@@ -202,7 +202,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 3_020)
   })
 
-  it('aborted/error assistant is never used as anchor (matching pi getAssistantUsage filter)', { timeout: 60_000 }, () => {
+  it('aborted/error assistant is never used as anchor (matching pi getAssistantUsage filter)', () => {
     const aborted = assistantMessage({ input: 8_000, output: 10 }, 'a'.repeat(400), 'aborted') // 100
     const errored = assistantMessage({ input: 8_500, output: 10 }, 'b'.repeat(400), 'error') // 100
     const trailingUser = userMessage('c'.repeat(400)) // 100
@@ -212,7 +212,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 300)
   })
 
-  it('rewind boundary (latest entry with non-empty edits) invalidates earlier anchors: falls back to full estimation (pi semantics)', { timeout: 60_000 }, () => {
+  it('rewind boundary (latest entry with non-empty edits) invalidates earlier anchors: falls back to full estimation (pi semantics)', () => {
     const anchor = assistantMessage({ input: 5_000, output: 10 }, 'm'.repeat(400)) // 5010
     const newUser = userMessage('n'.repeat(400)) // 100
     const view = viewOf({
@@ -229,7 +229,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 100 + 100)
   })
 
-  it('new usage after edit restores measured anchor (anchor newer than edit boundary)', { timeout: 60_000 }, () => {
+  it('new usage after edit restores measured anchor (anchor newer than edit boundary)', () => {
     const stale = assistantMessage({ input: 5_000, output: 10 }, 'm'.repeat(400)) // 5010
     const fresh = assistantMessage({ input: 3_000, output: 40 }, 'p'.repeat(400)) // 3040
     const view = viewOf({
@@ -244,7 +244,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 3_040)
   })
 
-  it('compaction head (pi.compaction) with no subsequent valid usage: tokens=null (never fakes known context from summary estimate)', { timeout: 60_000 }, () => {
+  it('compaction head (pi.compaction) with no subsequent valid usage: tokens=null (never fakes known context from summary estimate)', () => {
     const kept = assistantMessage({ input: 40_000, output: 100 }, 'k'.repeat(400))
     const summary = userMessage('s'.repeat(400))
     // Kept prefix entry ID is below compaction marker: its usage reflects pre-compaction context and cannot be used.
@@ -259,7 +259,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, null)
   })
 
-  it('new reply after compaction head: uses post-compaction measured usage', { timeout: 60_000 }, () => {
+  it('new reply after compaction head: uses post-compaction measured usage', () => {
     const kept = assistantMessage({ input: 40_000, output: 100 }, 'k'.repeat(400))
     const summary = userMessage('s'.repeat(400))
     const fresh = assistantMessage({ input: 3_000, output: 40 }, 'p'.repeat(400)) // 3040
@@ -276,7 +276,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 3_040)
   })
 
-  it('valid post-compaction reply later invalidated by edit: falls back to full estimation (non-null, independent checks)', { timeout: 60_000 }, () => {
+  it('valid post-compaction reply later invalidated by edit: falls back to full estimation (non-null, independent checks)', () => {
     const kept = assistantMessage({ input: 40_000, output: 100 }, 'k'.repeat(400)) // 100
     const summary = userMessage('s'.repeat(400)) // 100
     const fresh = assistantMessage({ input: 3_000, output: 40 }, 'p'.repeat(400)) // 100 (usage 3040)
@@ -296,7 +296,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 100 + 100 + 100)
   })
 
-  it('only valid post-compaction reply omitted by edit: no valid post-compaction assistant -> tokens=null', { timeout: 60_000 }, () => {
+  it('only valid post-compaction reply omitted by edit: no valid post-compaction assistant -> tokens=null', () => {
     const kept = assistantMessage({ input: 40_000, output: 100 }, 'k'.repeat(400))
     const summary = userMessage('s'.repeat(400))
     const view = viewOf({
@@ -313,7 +313,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, null)
   })
 
-  it('reset head (pi.reset) starts fresh context: full estimation is exact (0 rather than null)', { timeout: 60_000 }, () => {
+  it('reset head (pi.reset) starts fresh context: full estimation is exact (0 rather than null)', () => {
     const empty = viewOf({ headId: 50, headKind: 'pi.reset', entries: [[50, []], [51, []]] })
     assert.equal(estimateContextUsage(empty).tokens, 0)
     const withHandoff = viewOf({
@@ -324,7 +324,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(withHandoff).tokens, 100)
   })
 
-  it('full estimation folds active system state: named section overrides avoid double-counting replaced/deleted sections', { timeout: 60_000 }, () => {
+  it('full estimation folds active system state: named section overrides avoid double-counting replaced/deleted sections', () => {
     const sys1 = systemMessage({ sections: { intro: 'x'.repeat(400) } })
     const sys2 = systemMessage({ sections: { intro: null, guide: 'y'.repeat(400) } })
     const user = userMessage('z'.repeat(400))
@@ -334,7 +334,7 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
     assert.equal(estimateContextUsage(view).tokens, 200)
   })
 
-  it('full estimation folds active system state: replayed tools count once (matching actual prompt size)', { timeout: 60_000 }, () => {
+  it('full estimation folds active system state: replayed tools count once (matching actual prompt size)', () => {
     const tool: Tool = { name: 'demo', description: 'd'.repeat(100), parameters: {} }
     const toolsChars = JSON.stringify([tool]).length
     const sys1 = systemMessage({ toolsAdded: [tool] })
@@ -349,8 +349,8 @@ describe('estimateContextUsage: parity with pi-agent getContextUsage (pinned exp
   })
 })
 
-describe('contextUsage assembly & compaction failure notifications', { timeout: 60_000 }, () => {
-  it('compactingOf: true when compactions non-empty; undefined when empty or absent', { timeout: 60_000 }, () => {
+describe('contextUsage assembly & compaction failure notifications', () => {
+  it('compactingOf: true when compactions non-empty; undefined when empty or absent', () => {
     assert.equal(compactingOf(undefined), undefined)
     assert.equal(compactingOf([]), undefined)
     assert.equal(compactingOf([{ taskId: 1, trigger: 'threshold', blocking: true }]), true)
@@ -358,7 +358,7 @@ describe('contextUsage assembly & compaction failure notifications', { timeout: 
     assert.equal(compactingOf([{ taskId: 3, trigger: 'unknown-future', blocking: false }]), true)
   })
 
-  it('compactionFailureNoticeOf: trigger wording + redaction + 400-char cap', { timeout: 60_000 }, () => {
+  it('compactionFailureNoticeOf: trigger wording + redaction + 400-char cap', () => {
     assert.equal(
       compactionFailureNoticeOf({ taskId: 1, trigger: 'manual', error: 'sk-abc gateway 500' }, (t) => t.replace('sk-abc', '***')),
       'manual-triggered context compaction failed: *** gateway 500',
@@ -371,7 +371,7 @@ describe('contextUsage assembly & compaction failure notifications', { timeout: 
     assert.ok(long.length < 500, 'error summary must be truncated')
   })
 
-  it('assembleContextUsage: omits optional fields when undefined; cache key distinguishes every payload field', { timeout: 60_000 }, () => {
+  it('assembleContextUsage: omits optional fields when undefined; cache key distinguishes every payload field', () => {
     const base = assembleContextUsage({ estimate: { tokens: 100 } })
     assert.deepEqual(base, { tokens: 100 })
     const nullTokens = assembleContextUsage({ estimate: { tokens: null }, contextWindow: 128_000 })
@@ -395,7 +395,7 @@ describe('contextUsage assembly & compaction failure notifications', { timeout: 
   })
 })
 
-describe('event boundary: conversation.upsert contextUsage shape validation', { timeout: 60_000 }, () => {
+describe('event boundary: conversation.upsert contextUsage shape validation', () => {
   function hubOf(): EventHub {
     return new EventHub({
       initialSeq: 0,
@@ -430,7 +430,7 @@ describe('event boundary: conversation.upsert contextUsage shape validation', { 
     updatedAt: 0,
   }
 
-  it('accepts valid shapes (nullable tokens; boolean compacting) and rejects removed dead fields or invalid shapes', { timeout: 60_000 }, () => {
+  it('accepts valid shapes (nullable tokens; boolean compacting) and rejects removed dead fields or invalid shapes', () => {
     const hub = hubOf()
     hub.publish('conversation.upsert', {
       conversation: {
@@ -477,13 +477,13 @@ type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
 
 let root = ''
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-context-usage-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
 async function openRuntime(name: string): Promise<KernelRuntime & { __faux: FauxHandle }> {
   const { models, faux } = makeFauxModels()
@@ -527,8 +527,8 @@ function recordCompactionFailureNotices(kernel: KernelRuntime, conversationId: n
   return { notices, stop: unsubscribe }
 }
 
-describe('integration: summary carries contextUsage and publishes events', { timeout: 60_000 }, () => {
-  it('idle historical conversation after restart: first detail read does not block and background populates contextUsage', { timeout: 60_000 }, async () => {
+describe('integration: summary carries contextUsage and publishes events', () => {
+  it('idle historical conversation after restart: first detail read does not block and background populates contextUsage', async () => {
     const kernel = await openRuntime('idle-detail')
     kernel.__faux.setResponses([fauxAssistantMessage('history answer')])
     await kernel.conversations.submitInput(1, 'history issue')
@@ -554,7 +554,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
     }
   })
 
-  it('compat gateway default model: includes tokens while omitting contextWindow (never fabricates)', { timeout: 60_000 }, async () => {
+  it('compat gateway default model: includes tokens while omitting contextWindow (never fabricates)', async () => {
     const compatConfig: ProviderConfig = {
       id: 'gw-static',
       protocol: 'openai',
@@ -587,7 +587,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
     }
   })
 
-  it('post-turn tokens matches measured anchor; usage-only updates do not advance stateChangeSeq', { timeout: 60_000 }, async () => {
+  it('post-turn tokens matches measured anchor; usage-only updates do not advance stateChangeSeq', async () => {
     const kernel = await openRuntime('settle-usage')
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('answer one')])
@@ -619,7 +619,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
     }
   })
 
-  it('reset zeroes context usage (tokens=0 without measured anchor)', { timeout: 60_000 }, async () => {
+  it('reset zeroes context usage (tokens=0 without measured anchor)', async () => {
     const kernel = await openRuntime('reset-usage')
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('answer')])
@@ -639,7 +639,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
     }
   })
 
-  it('manual compaction on idle conversation: streams compacting=true, sets tokens=null afterwards, and restores measured after next reply', { timeout: 60_000 }, async () => {
+  it('manual compaction on idle conversation: streams compacting=true, sets tokens=null afterwards, and restores measured after next reply', async () => {
     const kernel = await openRuntime('manual-compact')
     // Seed context larger than keepRecentTokens (20000) so selectCut has a compactable prefix.
     const bigInput = '大规模上下文素材。'.repeat(5_000)
@@ -695,7 +695,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
     }
   })
 
-  it('compaction failure emits exactly one redacted notification without repeating on subsequent turns', { timeout: 60_000 }, async () => {
+  it('compaction failure emits exactly one redacted notification without repeating on subsequent turns', async () => {
     const kernel = await openRuntime('compact-failure')
     // 3 large turns ensure a compactable prefix beyond keepRecentTokens (20000).
     const bigInput = '失败场景上下文素材。'.repeat(5_000)
@@ -736,7 +736,7 @@ describe('integration: summary carries contextUsage and publishes events', { tim
     }
   })
 
-  it('first-turn multi-step run publishes measured tokens mid-run before settlement (never frozen at 0)', { timeout: 60_000 }, async () => {
+  it('first-turn multi-step run publishes measured tokens mid-run before settlement (never frozen at 0)', async () => {
     const kernel = await openRuntime('mid-run-live-usage')
     // Populate initial empty cache (tokens=0) before the first turn starts, reproducing a newly opened conversation.
     await kernel.conversations.getConversationDetail(1, { limit: 10 })

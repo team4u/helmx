@@ -5,7 +5,7 @@
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError } from '@helmx/protocol'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
@@ -16,16 +16,16 @@ import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
 
-before(async () => {
+beforeAll(async () => {
   root = await makeTempDir('helmx-runtime-')
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   await cleanupDir(root)
-}, { timeout: 60_000 })
+})
 
-describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
-  it('dispatchTrigger defaults to human-owned assistant entry without preemption by newer helmx conversations', { timeout: 60_000 }, async () => {
+describe('triggers and cascading deletion', () => {
+  it('dispatchTrigger defaults to human-owned assistant entry without preemption by newer helmx conversations', async () => {
     const kernel = await openRuntime(join(root, 'trigger-ownership'))
     try {
       const humanId = 1
@@ -47,7 +47,7 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
     }
   })
 
-  it('dispatchTrigger coalesces default entry creation under concurrency; explicit target delivers directly', { timeout: 60_000 }, async () => {
+  it('dispatchTrigger coalesces default entry creation under concurrency; explicit target delivers directly', async () => {
     const kernel = await openRuntime(join(root, 'trigger-single-flight'))
     try {
       await kernel.conversations.deleteConversation(1)
@@ -96,7 +96,7 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
     }
   })
 
-  it('dispatchTrigger cleans up in-flight slot on default creation failure so subsequent calls can retry', { timeout: 60_000 }, async (t) => {
+  it('dispatchTrigger cleans up in-flight slot on default creation failure so subsequent calls can retry', async () => {
     const kernel = await openRuntime(join(root, 'trigger-create-retry'))
     try {
       await kernel.conversations.deleteConversation(1)
@@ -105,7 +105,7 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
       }).conversations
       const originalCreate = service.createConversation.bind(service)
       let attempts = 0
-      const mocked = t.mock.method(service, 'createConversation', async (init: Record<string, unknown>) => {
+      const mocked = vi.spyOn(service, 'createConversation').mockImplementation(async (init: Record<string, unknown>) => {
         attempts += 1
         if (attempts === 1) throw new HelmxError('create_failed', 'create fault probe needle', 500)
         return originalCreate(init)
@@ -118,13 +118,13 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
       assert.equal(attempts, 2)
       assert.equal(kernel.conversations.listConversations().length, 1)
       await kernel.conversations.waitForIdle(kernel.conversations.listConversations()[0]!.id)
-      mocked.mock.restore()
+      mocked.mockRestore()
     } finally {
       await kernel.close()
     }
   })
 
-  it('dispatchTrigger defangs payload before delivering to default assistant conversation (origin trigger)', { timeout: 60_000 }, async () => {
+  it('dispatchTrigger defangs payload before delivering to default assistant conversation (origin trigger)', async () => {
     const kernel = await openRuntime(join(root, 't17'))
     try {
       kernel.__faux.setResponses([fauxAssistantMessage('handled external event')])
@@ -145,7 +145,7 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
     }
   })
 
-  it('dispatchTrigger honors envelope.whenBusy=followUp while busy and rejects invalid whenBusy with 400', { timeout: 60_000 }, async () => {
+  it('dispatchTrigger honors envelope.whenBusy=followUp while busy and rejects invalid whenBusy with 400', async () => {
     const kernel = await openRuntime(join(root, 'trigger-when-busy'))
     try {
       const gate = deferred<void>()
@@ -213,7 +213,7 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
     }
   })
 
-  it('deleteConversation cascades to asks/artifacts/FTS + tombstone stays deleted across restart', { timeout: 60_000 }, async () => {
+  it('deleteConversation cascades to asks/artifacts/FTS + tombstone stays deleted across restart', async () => {
     const dir = join(root, 't18')
     const kernel = await openRuntime(dir)
     kernel.__faux.setResponses([fauxAssistantMessage('ok')])
@@ -244,8 +244,8 @@ describe('triggers and cascading deletion', { timeout: 60_000 }, () => {
   })
 })
 
-describe('model resolution chain and mirrors: explicit override > profile.model > global default', { timeout: 60_000 }, () => {
-  it('global default applies; profile.model overrides global; explicit model sets override', { timeout: 60_000 }, async () => {
+describe('model resolution chain and mirrors: explicit override > profile.model > global default', () => {
+  it('global default applies; profile.model overrides global; explicit model sets override', async () => {
     const dir = join(root, 'm1')
     writeProfile(dir, 'worker-a', { name: 'A', model: 'faux/faux-1' })
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
@@ -274,7 +274,7 @@ describe('model resolution chain and mirrors: explicit override > profile.model 
     }
   })
 
-  it('when all layers unset, submit fails explicitly with model_not_configured; summary stays empty string without fabrication', { timeout: 60_000 }, async () => {
+  it('when all layers unset, submit fails explicitly with model_not_configured; summary stays empty string without fabrication', async () => {
     const dir = join(root, 'm2')
     // No global model passed and assistant profile defines no model.
     const { models } = makeFauxModels()
@@ -298,7 +298,7 @@ describe('model resolution chain and mirrors: explicit override > profile.model 
     }
   })
 
-  it('inheritance semantics persist across restarts: conversations without override recompute from profile/global', { timeout: 60_000 }, async () => {
+  it('inheritance semantics persist across restarts: conversations without override recompute from profile/global', async () => {
     const dir = join(root, 'm3')
     writeProfile(dir, 'p', { name: 'P', model: 'faux/faux-1' })
     const k1 = await openRuntime(dir, { model: 'faux/faux-1' })
@@ -326,7 +326,7 @@ describe('model resolution chain and mirrors: explicit override > profile.model 
     }
   })
 
-  it('child spawn summary returns actual resolvedModel; request.model sets child override', { timeout: 60_000 }, async () => {
+  it('child spawn summary returns actual resolvedModel; request.model sets child override', async () => {
     const dir = join(root, 'm4')
     writeProfile(dir, 'spawnable', { name: 'S', model: 'faux/faux-1' })
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
@@ -361,8 +361,8 @@ describe('model resolution chain and mirrors: explicit override > profile.model 
   })
 })
 
-describe('Profile unknown field boundary validation', { timeout: 60_000 }, () => {
-  it('removed runtime field rejects explicitly at save boundary', { timeout: 60_000 }, async () => {
+describe('Profile unknown field boundary validation', () => {
+  it('removed runtime field rejects explicitly at save boundary', async () => {
     const dir = join(root, 'pr1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -377,8 +377,8 @@ describe('Profile unknown field boundary validation', { timeout: 60_000 }, () =>
   })
 })
 
-describe('conversation management protection and ownership', { timeout: 60_000 }, () => {
-  it('managed conversation deletion returns 409 with owners; deletes cleanly after release; initial conversation has no ID exemption', { timeout: 60_000 }, async () => {
+describe('conversation management protection and ownership', () => {
+  it('managed conversation deletion returns 409 with owners; deletes cleanly after release; initial conversation has no ID exemption', async () => {
     const dir = join(root, 'o1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -410,7 +410,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     }
   })
 
-  it('deleteConversation cascades the derived child subtree leaves-first; a managed descendant blocks the entire subtree', { timeout: 60_000 }, async () => {
+  it('deleteConversation cascades the derived child subtree leaves-first; a managed descendant blocks the entire subtree', async () => {
     const dir = join(root, 'o2')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -443,7 +443,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     }
   })
 
-  it('deleteConversations aggregates partial failures per item; same-batch parent+child ids collapse to deleted', { timeout: 60_000 }, async () => {
+  it('deleteConversations aggregates partial failures per item; same-batch parent+child ids collapse to deleted', async () => {
     const dir = join(root, 'o3')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -471,7 +471,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     }
   })
 
-  it('markConversationOwnership: generic marking; child spawn automatically defaults to helmx', { timeout: 60_000 }, async () => {
+  it('markConversationOwnership: generic marking; child spawn automatically defaults to helmx', async () => {
     const dir = join(root, 'o2')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -497,7 +497,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     }
   })
 
-  it('native spawn child conversations have zero business tags (tags: [])', { timeout: 60_000 }, async () => {
+  it('native spawn child conversations have zero business tags (tags: [])', async () => {
     const dir = join(root, 'o3')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -517,7 +517,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     }
   })
 
-  it('createConversation({ ownedBy: "helmx" }) emits ownedBy atomically on first upsert, supports listConversations({ ownedBy }), and validates invalid ownedBy', { timeout: 60_000 }, async () => {
+  it('createConversation({ ownedBy: "helmx" }) emits ownedBy atomically on first upsert, supports listConversations({ ownedBy }), and validates invalid ownedBy', async () => {
     const dir = join(root, 'o-atomic-owner')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -557,7 +557,7 @@ describe('conversation management protection and ownership', { timeout: 60_000 }
     }
   })
 
-  it('deleteConversationGuarded enforces ownership, active status, management lock, and CAS watermark atomically', { timeout: 60_000 }, async () => {
+  it('deleteConversationGuarded enforces ownership, active status, management lock, and CAS watermark atomically', async () => {
     const dir = join(root, 'o-guarded-del')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {

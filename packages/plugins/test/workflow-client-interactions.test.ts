@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
@@ -50,7 +50,7 @@ function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
   return found
 }
 
-test('时间线行与工作台节点主按钮点击触发 openConversationDrawer，动作按钮为同级 sibling 不冒泡', { timeout: 60_000 }, async () => {
+test('时间线行与工作台节点主按钮点击触发 openConversationDrawer，动作按钮为同级 sibling 不冒泡', async () => {
   const parent = makeConvSummary(1)
   const child11 = makeConvSummary(11, { parentConversationId: 1, parentToolCallId: 'call-bg', status: 'working', doing: '正在跑测试' })
   const bgRun: WorkflowRunSummary = {
@@ -119,7 +119,7 @@ test('时间线行与工作台节点主按钮点击触发 openConversationDrawer
   }
 })
 
-test('WorkflowToolView 点击定位工作台 runId；外部子代理点击定位工作台不虚构原生子会话', { timeout: 60_000 }, () => {
+test('WorkflowToolView 点击定位工作台 runId；外部子代理点击定位工作台不虚构原生子会话', () => {
   const parent = makeConvSummary(1)
   const wfRun: WorkflowRunSummary = {
     id: 'wf_nodes',
@@ -194,7 +194,7 @@ test('WorkflowToolView 点击定位工作台 runId；外部子代理点击定位
   }
 })
 
-test('单卡后台子代理 Resume：派发 run({ resumeFromRunId, conversationId })、防连点、resumedByRunId 接管后隐藏', { timeout: 60_000 }, async () => {
+test('单卡后台子代理 Resume：派发 run({ resumeFromRunId, conversationId })、防连点、resumedByRunId 接管后隐藏', async () => {
   const parent = makeConvSummary(1)
   const child11 = makeConvSummary(11, { parentConversationId: 1, status: 'error' })
   const failedSub: WorkflowRunSummary = {
@@ -257,7 +257,7 @@ test('单卡后台子代理 Resume：派发 run({ resumeFromRunId, conversationI
   }
 })
 
-test('工作台顶栏「Resume failed (N)」显隐、防连点、skipped 提示与非法响应体报错', { timeout: 60_000 }, async () => {
+test('工作台顶栏「Resume failed (N)」显隐、防连点、skipped 提示与非法响应体报错', async () => {
   const parent = makeConvSummary(1)
   const runs: WorkflowRunSummary[] = [
     { id: 'wf_f1', name: '流 1', conversationId: 1, kind: 'workflow', status: 'failed', resumable: true, createdAt: 1, updatedAt: 2, nodes: [{ id: 'a', kind: 'agent', status: 'failed' }] },
@@ -315,7 +315,7 @@ test('工作台顶栏「Resume failed (N)」显隐、防连点、skipped 提示�
   }
 })
 
-test('WorkflowWorkbenchPanel 呈现 runsStatus loading 与 error 状态（不伪装成无任务空态）', { timeout: 60_000 }, async () => {
+test('WorkflowWorkbenchPanel 呈现 runsStatus loading 与 error 状态（不伪装成无任务空态）', async () => {
   const stubMod = await importWorkflowClientModule('workbench.tsx', undefined, { realHooks: false, scope: 'status-states' })
   const StubPanel = stubMod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
   const parent = makeConvSummary(1)
@@ -340,7 +340,7 @@ test('WorkflowWorkbenchPanel 呈现 runsStatus loading 与 error 状态（不伪
   }
 })
 
-test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽章、无重复展开按钮、次要元信息独立分行为 .wf-node-meta', { timeout: 60_000 }, () => {
+test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽章、无重复展开按钮、次要元信息独立分行为 .wf-node-meta', () => {
   const parent = makeConvSummary(1)
   const childManaged = makeConvSummary(502, {
     parentConversationId: 1,
@@ -535,7 +535,7 @@ test('时间线与工作台防撑爆契约：helmx/spawn-* 收为紧凑图标徽
   }
 })
 
-test('窄屏元信息契约：工作台节点 meta 的托管 spawn 分支只显示短号、手工分支保持全名；汇报 / 纠偏卡的会话号（.wf-trace-id）在窄屏不单独占行', { timeout: 60_000 }, () => {
+test('窄屏元信息契约：工作台节点 meta 的托管 spawn 分支只显示短号、手工分支保持全名；汇报 / 纠偏卡的会话号（.wf-trace-id）在窄屏不单独占行', () => {
   const parent = makeConvSummary(1)
   const childManaged = makeConvSummary(801, { parentConversationId: 1, parentToolCallId: 'call-short', profileId: 'code2', status: 'working', title: '托管短号' })
   const childCustom = makeConvSummary(802, { parentConversationId: 1, parentToolCallId: 'call-full', profileId: 'reviewer', status: 'idle', title: '手工分支' })
@@ -592,7 +592,7 @@ test('窄屏元信息契约：工作台节点 meta 的托管 spawn 分支只显�
   assert.match(narrow, /\.helmx-timeline-row\[data-stacked\] \.helmx-timeline-row-secondary:has\(> \.wf-trace-id\) \{\s*display: none;\s*\}/, '窄屏堆叠卡隐藏只含会话号的 secondary')
 })
 
-test('已结束的同步 isolation:worktree subagent 行在时间线直接挂载只读分屏检视按钮且点击不打开抽屉', { timeout: 60_000 }, async () => {
+test('已结束的同步 isolation:worktree subagent 行在时间线直接挂载只读分屏检视按钮且点击不打开抽屉', async () => {
   const parent = makeConvSummary(1)
   const abortedChild = makeConvSummary(601, {
     parentConversationId: 1,
@@ -650,7 +650,7 @@ test('已结束的同步 isolation:worktree subagent 行在时间线直接挂载
   }
 })
 
-test('SubagentToolView：受管 worktree 仅凭 descriptor.id 元数据即渲染紧凑徽章，不依赖私有分支前缀', { timeout: 60_000 }, () => {
+test('SubagentToolView：受管 worktree 仅凭 descriptor.id 元数据即渲染紧凑徽章，不依赖私有分支前缀', () => {
   const parent = makeConvSummary(1)
   const child = makeConvSummary(701, { parentConversationId: 1, parentToolCallId: 'call-meta-wt', status: 'idle' })
   const h = createWorkflowHostHarness({
@@ -692,7 +692,7 @@ test('SubagentToolView：受管 worktree 仅凭 descriptor.id 元数据即渲染
   }
 })
 
-test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 色调节点框展示原因；resumable=true 正常续跑且报错标签为续跑失败', { timeout: 60_000 }, async () => {
+test('aborted 卡片：resumable=false 隐藏续跑按钮并在 KvGrid 与 warn 色调节点框展示原因；resumable=true 正常续跑且报错标签为续跑失败', async () => {
   const parent = makeConvSummary(1)
   const nonResumableAborted: WorkflowRunSummary = {
     id: 'wf_abort_no',

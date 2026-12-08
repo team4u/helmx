@@ -9,7 +9,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -122,7 +122,7 @@ function withLocaleStorage(locale: 'en' | 'zh-CN' | null, fn: () => Promise<void
   return fn().finally(() => localStorage.removeItem('helmx:locale'))
 }
 
-test('zh-CN 持久化偏好：资产失败 toast 用中文标题，错误协议正文原样不译', { timeout: 60_000 }, async () => {
+test('zh-CN 持久化偏好：资产失败 toast 用中文标题，错误协议正文原样不译', async () => {
   await withLocaleStorage('zh-CN', async () => {
     const fetchStub = installFetch({ skillsFailMessage: 'skills backend down' })
     try {
@@ -140,7 +140,7 @@ test('zh-CN 持久化偏好：资产失败 toast 用中文标题，错误协议�
   })
 })
 
-test('缺省 locale 为 en：同一失败用英文标题，错误正文同样原样', { timeout: 60_000 }, async () => {
+test('缺省 locale 为 en：同一失败用英文标题，错误正文同样原样', async () => {
   await withLocaleStorage(null, async () => {
     const fetchStub = installFetch({ skillsFailMessage: 'skills backend down' })
     try {
@@ -157,7 +157,7 @@ test('缺省 locale 为 en：同一失败用英文标题，错误正文同样原
   })
 })
 
-test('切换语言：不重新请求静态资产、不重连 SSE；切换后新失败 toast 用新语言且偏好落盘', { timeout: 60_000 }, async () => {
+test('切换语言：不重新请求静态资产、不重连 SSE；切换后新失败 toast 用新语言且偏好落盘', async () => {
   await withLocaleStorage(null, async () => {
     const fetchStub = installFetch({ nodesFailMessage: 'nodes backend down' })
     try {
@@ -189,7 +189,7 @@ test('切换语言：不重新请求静态资产、不重连 SSE；切换后新�
   })
 })
 
-test('后台通知权限被拒：警告 toast 随 locale（zh-CN）', { timeout: 60_000 }, async () => {
+test('后台通知权限被拒：警告 toast 随 locale（zh-CN）', async () => {
   await withLocaleStorage('zh-CN', async () => {
     const fetchStub = installFetch({})
     const originalNotification = (globalThis as Record<string, unknown>).Notification
@@ -213,7 +213,7 @@ test('后台通知权限被拒：警告 toast 随 locale（zh-CN）', { timeout:
   })
 })
 
-test('内核连接失败：authError 前缀随 locale，协议错误详情原样', { timeout: 60_000 }, async () => {
+test('内核连接失败：authError 前缀随 locale，协议错误详情原样', async () => {
   await withLocaleStorage('zh-CN', async () => {
     const fetchStub = installFetch({ authFailMessage: 'hub unreachable' })
     try {
@@ -249,7 +249,7 @@ function withBrowserLanguages(initial: string[], fn: (setLangs: (next: string[])
   })
 }
 
-test('auto 语言模式：跟随 navigator.languages 与 languagechange，手动覆盖后不再被浏览器语言覆盖', { timeout: 60_000 }, async () => {
+test('auto 语言模式：跟随 navigator.languages 与 languagechange，手动覆盖后不再被浏览器语言覆盖', async () => {
   await withLocaleStorage(null, async () => {
     await withBrowserLanguages(['en-US'], async (setLangs) => {
       const fetchStub = installFetch({})

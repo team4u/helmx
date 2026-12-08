@@ -17,7 +17,7 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   EDIT_TOOL_RESULT_SCHEMA,
@@ -78,18 +78,18 @@ function assertRows(actual: ToolDiffRow[], expected: ToolDiffRow[]): void {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   // Realpath the temp root: on Windows `os.tmpdir()` may carry an 8.3 short name (RUNNER~1) while the product
   // resolves existing files through `realpath` (long name); expectations must compare canonical paths.
   rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'helmx-edit-diff-')))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
-describe('computeMultiEditDiff pure function: row number and window', { timeout: 60_000 }, () => {
-  it('row inside replace: precise row number,±3 context window, row level count', { timeout: 60_000 }, () => {
+describe('computeMultiEditDiff pure function: row number and window', () => {
+  it('row inside replace: precise row number,±3 context window, row level count', () => {
     const original = numberedLines(12)
     const diff = diffOf(original, 'l7', 'L7')
     assert.equal(diff.truncated, false)
@@ -108,7 +108,7 @@ describe('computeMultiEditDiff pure function: row number and window', { timeout:
     ])
   })
 
-  it('large prefix under row number from real scan ( 100 row edit, window 97-103)', { timeout: 60_000 }, () => {
+  it('large prefix under row number from real scan ( 100 row edit, window 97-103)', () => {
     const original = numberedLines(120)
     const diff = diffOf(original, 'l100', 'CHANGED')
     assert.equal(diff.firstChangedLine, 100)
@@ -123,7 +123,7 @@ describe('computeMultiEditDiff pure function: row number and window', { timeout:
     assert.ok(contexts.every((row) => row.oldLine === row.newLine))
   })
 
-  it('file open head edit: window from 1 row start (do not out of bounds)', { timeout: 60_000 }, () => {
+  it('file open head edit: window from 1 row start (do not out of bounds)', () => {
     const original = numberedLines(8)
     const diff = diffOf(original, 'l1', 'FIRST')
     assert.equal(diff.firstChangedLine, 1)
@@ -133,7 +133,7 @@ describe('computeMultiEditDiff pure function: row number and window', { timeout:
     assert.equal(last.oldLine, 4)
   })
 
-  it('many row replace: first change row and increase delete count', { timeout: 60_000 }, () => {
+  it('many row replace: first change row and increase delete count', () => {
     const original = numberedLines(12)
     const diff = diffOf(original, 'l5\nl6\n', 'n1\nn2\nn3\n')
     assert.equal(diff.addedLines, 3)
@@ -156,7 +156,7 @@ describe('computeMultiEditDiff pure function: row number and window', { timeout:
     )
   })
 
-  it('pure delete (in part):firstChangedLine is delete point new row number', { timeout: 60_000 }, () => {
+  it('pure delete (in part):firstChangedLine is delete point new row number', () => {
     const original = '1\n2\n3\n4\n5\n'
     const diff = diffOf(original, '3\n', '')
     assert.equal(diff.addedLines, 0)
@@ -171,21 +171,21 @@ describe('computeMultiEditDiff pure function: row number and window', { timeout:
     ])
   })
 
-  it('pure delete (EOF):firstChangedLine clamp to new file end row', { timeout: 60_000 }, () => {
+  it('pure delete (EOF):firstChangedLine clamp to new file end row', () => {
     const diff = diffOf('a\nb\nc\n', 'c\n', '')
     assert.equal(diff.removedLines, 1)
     assert.equal(diff.firstChangedLine, 2, 'new file shared 2 row,EOF delete take end row')
   })
 
-  it('whole file delete empty:firstChangedLine clamp to 1(Schema most small value)', { timeout: 60_000 }, () => {
+  it('whole file delete empty:firstChangedLine clamp to 1(Schema most small value)', () => {
     const diff = diffOf('a\nb\n', 'a\nb\n', '')
     assert.equal(diff.removedLines, 2)
     assert.equal(diff.firstChangedLine, 1)
   })
 })
 
-describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_000 }, () => {
-  it('CRLF: row text strip \r, row number and count correct', { timeout: 60_000 }, () => {
+describe('computeMultiEditDiff pure function: row boundary form', () => {
+  it('CRLF: row text strip \r, row number and count correct', () => {
     const original = 'a\r\nb\r\nc\r\n'
     const diff = diffOf(original, 'b', 'B')
     assert.equal(diff.addedLines, 1)
@@ -200,7 +200,7 @@ describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_
     ])
   })
 
-  it('CRLF and LF mixed and change contains CRLF row', { timeout: 60_000 }, () => {
+  it('CRLF and LF mixed and change contains CRLF row', () => {
     const original = 'x\r\ny\nz'
     const diff = diffOf(original, 'x', 'X')
     assert.equal(diff.firstChangedLine, 1)
@@ -212,7 +212,7 @@ describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_
     ])
   })
 
-  it('tail without newline: end row edit row text without newline and counter correct', { timeout: 60_000 }, () => {
+  it('tail without newline: end row edit row text without newline and counter correct', () => {
     const original = 'a\nb\nc'
     const diff = diffOf(original, 'c', 'C')
     assert.equal(diff.addedLines, 1)
@@ -226,14 +226,14 @@ describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_
     ])
   })
 
-  it('replace introduce tail newline (c -> c\n): real row level difference', { timeout: 60_000 }, () => {
+  it('replace introduce tail newline (c -> c\n): real row level difference', () => {
     const diff = diffOf('a\nb\nc', 'c', 'c\n')
     // old end row 'c'(without newline) by 'c\n' replace: row level difference table now is delete 1 increase 1(contains end row newline change).
     assert.equal(diff.removedLines, 1)
     assert.equal(diff.addedLines >= 1, true)
   })
 
-  it('tail part empty row reference and replace: empty row row number real', { timeout: 60_000 }, () => {
+  it('tail part empty row reference and replace: empty row row number real', () => {
     const original = 'a\nb\n\n\n'
     const diff = diffOf(original, 'b\n\n\n', 'B\n')
     assert.equal(diff.addedLines, 1)
@@ -248,7 +248,7 @@ describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_
     ])
   })
 
-  it('duplicate context: same text different row number (row number real do not collapse)', { timeout: 60_000 }, () => {
+  it('duplicate context: same text different row number (row number real do not collapse)', () => {
     const original = 'r\nr\nr\nTARGET\nr\nr\nr\n'
     const diff = diffOf(original, 'TARGET', 'DONE')
     const contexts = diff.rows.filter((r) => r.kind === 'context')
@@ -256,7 +256,7 @@ describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_
     assert.deepEqual(rowTexts(contexts), ['r', 'r', 'r', 'r', 'r', 'r'])
   })
 
-  it('row inside pure insert (without whole row increase delete): still is delete old row increase new row', { timeout: 60_000 }, () => {
+  it('row inside pure insert (without whole row increase delete): still is delete old row increase new row', () => {
     const diff = diffOf('alpha\nbeta\n', 'beta', 'bbeta')
     assert.equal(diff.addedLines, 1)
     assert.equal(diff.removedLines, 1)
@@ -264,8 +264,8 @@ describe('computeMultiEditDiff pure function: row boundary form', { timeout: 60_
   })
 })
 
-describe('computeMultiEditDiff pure function: pre- compute and truncate', { timeout: 60_000 }, () => {
-  it('huge long row: single row text truncate to cap, count override complete difference, does not huge long row pass back', { timeout: 60_000 }, () => {
+describe('computeMultiEditDiff pure function: pre- compute and truncate', () => {
+  it('huge long row: single row text truncate to cap, count override complete difference, does not huge long row pass back', () => {
     const long = 'x'.repeat(9_000)
     const original = `head\n${long}\ntail\n`
     const diff = diffOf(original, long, long.replace(/^x/, 'y'))
@@ -280,7 +280,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     }
   })
 
-  it('huge long row truncate avoid open UTF-16 proxy for (produces no half character)', { timeout: 60_000 }, () => {
+  it('huge long row truncate avoid open UTF-16 proxy for (produces no half character)', () => {
     // 1  BMP character + 3000  emoji(each 2 code unit): truncate point in high proxy items on.
     const line = 'x' + '😊'.repeat(3_000)
     const original = `${line}\n`
@@ -292,7 +292,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     }
   })
 
-  it('row count pre- compute:rows ≤ 160,truncated=true, count override complete difference', { timeout: 60_000 }, () => {
+  it('row count pre- compute:rows ≤ 160,truncated=true, count override complete difference', () => {
     const oldBlock = Array.from({ length: 200 }, (_, i) => `old-${i}`).join('\n') + '\n'
     const newBlock = Array.from({ length: 200 }, (_, i) => `new-${i}`).join('\n') + '\n'
     const original = `before\n${oldBlock}after\n`
@@ -306,7 +306,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     assert.equal(diff.firstChangedLine, 2)
   })
 
-  it('cumulative text pre- compute: with redaction after text count, total text do not over limit and truncated=true', { timeout: 60_000 }, () => {
+  it('cumulative text pre- compute: with redaction after text count, total text do not over limit and truncated=true', () => {
     const line = 'c'.repeat(1_000)
     const oldBlock = Array.from({ length: 60 }, (_, i) => `${line}-old-${i}`).join('\n') + '\n'
     const newBlock = Array.from({ length: 60 }, (_, i) => `${line}-new-${i}`).join('\n') + '\n'
@@ -320,7 +320,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     assert.ok(diff.rows.length < 60, 'text pre- compute should first at row count pre- compute truncate')
   })
 
-  it('no-op(oldText === newText):rows=[] counts=0 firstChangedLine=replace which in row', { timeout: 60_000 }, () => {
+  it('no-op(oldText === newText):rows=[] counts=0 firstChangedLine=replace which in row', () => {
     const original = numberedLines(10)
     const diff = diffOf(original, 'l4', 'l4')
     assert.deepEqual(diff, {
@@ -332,7 +332,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     })
   })
 
-  it('replace zone between out of bounds: precondition throws immediately before writing', { timeout: 60_000 }, () => {
+  it('replace zone between out of bounds: precondition throws immediately before writing', () => {
     assert.throws(
       () => computeMultiEditDiff('abc', 'abc', [{ matchOffset: 3, replacedLength: 2, insertedLength: 2 }], identityRedact),
       /Edit diff precondition failed/,
@@ -348,7 +348,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     assert.throws(() => computeMultiEditDiff('abc', 'abc', [], identityRedact), /Edit diff precondition failed/)
   })
 
-  it('algorithm pre- compute (maxEditLength) over limit: whole segment replace means, public before suffix keep, count consistent,truncated=true', { timeout: 60_000 }, () => {
+  it('algorithm pre- compute (maxEditLength) over limit: whole segment replace means, public before suffix keep, count consistent,truncated=true', () => {
     // 2100 row old chunk replace is 2100 row all new new chunk: edit length far over pre- compute 2000,diffLines over limit.
     const oldBlock = Array.from({ length: 2_100 }, (_, i) => `old-${i}`).join('\n') + '\n'
     const newBlock = Array.from({ length: 2_100 }, (_, i) => `new-${i}`).join('\n') + '\n'
@@ -369,7 +369,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     assert.equal(firstRemove.text, 'old-0')
   })
 
-  it('algorithm pre- compute inside same rule mode window does not trigger whole segment means (most small difference normal produce out)', { timeout: 60_000 }, () => {
+  it('algorithm pre- compute inside same rule mode window does not trigger whole segment means (most small difference normal produce out)', () => {
     // 800 row mutual swap (edit length < 2000): produce out most small difference while non- whole segment replace; same rule mode guarantee
     // two branch rule mode fairly, over limit behavior indeed by edit length drive.
     const oldBlock = Array.from({ length: 800 }, (_, i) => `old-${i}`).join('\n') + '\n'
@@ -385,7 +385,7 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
     assert.equal(diff.firstChangedLine, 2)
   })
 
-  it('sparse change only keep each change surrounding context, row count pre- compute do not swallow after continue change', { timeout: 60_000 }, () => {
+  it('sparse change only keep each change surrounding context, row count pre- compute do not swallow after continue change', () => {
     const original = Array.from({ length: 400 }, (_, i) => `line-${i + 1}`).join('\n') + '\n'
     const updated = original.replace('line-20\n', 'changed-20\n').replace('line-380\n', 'changed-380\n')
     const diff = computeMultiEditDiff(
@@ -406,8 +406,8 @@ describe('computeMultiEditDiff pure function: pre- compute and truncate', { time
   })
 })
 
-describe('computeMultiEditDiff pure function: redaction', { timeout: 60_000 }, () => {
-  it('single row secret: row text replace is placeholder, row number/count and not redaction consistent', { timeout: 60_000 }, () => {
+describe('computeMultiEditDiff pure function: redaction', () => {
+  it('single row secret: row text replace is placeholder, row number/count and not redaction consistent', () => {
     const original = 'l1\nl2 token=s3cret-value\nl3\n'
     const redact = (text: string): string => text.split('s3cret-value').join('[REDACTED]')
     const plain = diffOf(original, 'l2', 'L2')
@@ -426,7 +426,7 @@ describe('computeMultiEditDiff pure function: redaction', { timeout: 60_000 }, (
     )
   })
 
-  it('across row secret (contains newline): row count change, fall back rows=[]/truncated=true, count keep original text', { timeout: 60_000 }, () => {
+  it('across row secret (contains newline): row count change, fall back rows=[]/truncated=true, count keep original text', () => {
     const original = 'a\nHEAD\nTAIL\nb\n'
     // secret 'HEAD\nTAIL' horizontal across 2,3 row; whole value redaction after row count 4 -> 3.
     const redact = (text: string): string => text.split('HEAD\nTAIL').join('[X]')
@@ -441,7 +441,7 @@ describe('computeMultiEditDiff pure function: redaction', { timeout: 60_000 }, (
     assert.ok(!serialized.includes('HEAD') && !serialized.includes('TAIL'))
   })
 
-  it('horizontal across window boundary many row secret: all text first row redaction, window inside leftover segment never leak leak', { timeout: 60_000 }, () => {
+  it('horizontal across window boundary many row secret: all text first row redaction, window inside leftover segment never leak leak', () => {
     // window is 3-9 row (edit 6 row); secret horizontal across 2/3 row (window boundary).
     // if first trim window again redaction, window inside 'BOUNDARY-TAIL' leftover segment hit do not whole value secret while leak leak.
     const original =
@@ -460,7 +460,7 @@ describe('computeMultiEditDiff pure function: redaction', { timeout: 60_000 }, (
     assert.equal(diff.firstChangedLine, 6)
   })
 
-  it('secret only in window outside row: all text redaction row count do not change, window row per common render and without secret', { timeout: 60_000 }, () => {
+  it('secret only in window outside row: all text redaction row count do not change, window row per common render and without secret', () => {
     const original = 'secret-line=s3cret\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n'
     const redact = (text: string): string => text.split('s3cret').join('[R]')
     const diff = diffOf(original, 'l5', 'L5', redact)
@@ -575,8 +575,8 @@ function makeStubFabric(env: ReturnType<typeof makeRemoteEnv>): ExecutionTargetP
   } as never
 }
 
-describe('edit tool:local real difference structure output', { timeout: 60_000 }, () => {
-  it('local: structure output conforms to protocol Schema,diff row number/text/count real;newText literal write ($& do not explain)', { timeout: 60_000 }, async () => {
+describe('edit tool:local real difference structure output', () => {
+  it('local: structure output conforms to protocol Schema,diff row number/text/count real;newText literal write ($& do not explain)', async () => {
     const dir = join(rootDir, 'tool-local')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -609,7 +609,7 @@ describe('edit tool:local real difference structure output', { timeout: 60_000 }
     assert.equal(readFileSync(file, 'utf8'), 'alpha\nBETA $& \\1\nomega\n')
   })
 
-  it('failed (missing/many time appear):isError and never produce succeeded diff, file byte do not change', { timeout: 60_000 }, async () => {
+  it('failed (missing/many time appear):isError and never produce succeeded diff, file byte do not change', async () => {
     const dir = join(rootDir, 'tool-fail')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -626,7 +626,7 @@ describe('edit tool:local real difference structure output', { timeout: 60_000 }
     assert.equal(readFileSync(file, 'utf8'), 'a\nsame\nb\nsame\nc\n', 'failed path file must keep original')
   })
 
-  it('real SecretStash redaction throughout structure output (huge long row truncate still without leaking)', { timeout: 60_000 }, async () => {
+  it('real SecretStash redaction throughout structure output (huge long row truncate still without leaking)', async () => {
     const dir = join(rootDir, 'tool-redact')
     mkdirSync(dir, { recursive: true })
     const stash = new SecretStash()
@@ -657,8 +657,8 @@ describe('edit tool:local real difference structure output', { timeout: 60_000 }
   })
 })
 
-describe('edit tool: remote sharing the same pure function', { timeout: 60_000 }, () => {
-  it('remote and local for same content produce out fully consistent diff; file write back remote memory file table', { timeout: 60_000 }, async () => {
+describe('edit tool: remote sharing the same pure function', () => {
+  it('remote and local for same content produce out fully consistent diff; file write back remote memory file table', async () => {
     // local side (real disk).
     const localDir = join(rootDir, 'share-local')
     mkdirSync(localDir, { recursive: true })
@@ -694,7 +694,7 @@ describe('edit tool: remote sharing the same pure function', { timeout: 60_000 }
     assert.equal(files.get('/workspace/same.txt'), content.replace('five', 'FIVE'))
   })
 
-  it('remote oldText missing: failed and remote file table do not change, without structure output', { timeout: 60_000 }, async () => {
+  it('remote oldText missing: failed and remote file table do not change, without structure output', async () => {
     const remoteDir = join(rootDir, 'remote-fail')
     const remoteDeps = await makeRealDeps(remoteDir)
     const files = new Map<string, string>([['/workspace/x.txt', 'a\nb\n']])
@@ -711,7 +711,7 @@ describe('edit tool: remote sharing the same pure function', { timeout: 60_000 }
     assert.equal(files.get('/workspace/x.txt'), 'a\nb\n')
   })
 
-  it('computeMultiEditDiff: 10000-line file distant dual edits produce bounded disjoint windows with accurate shifted newLines', { timeout: 60_000 }, () => {
+  it('computeMultiEditDiff: 10000-line file distant dual edits produce bounded disjoint windows with accurate shifted newLines', () => {
     const lines = Array.from({ length: 10_000 }, (_, i) => `row-${i + 1}`)
     const original = `${lines.join('\n')}\n`
     const firstOld = 'row-5'
@@ -744,7 +744,7 @@ describe('edit tool: remote sharing the same pure function', { timeout: 60_000 }
     assert.ok(secondAdd && secondAdd.kind === 'add' && secondAdd.newLine === 9_996)
   })
 
-  it('A2-P1-2: multi-byte CJK & JSON-escaped diffs respect TOOL_PRESENTATION_META_MAX_BYTES and preflight aborts extreme paths before disk write', { timeout: 60_000 }, async () => {
+  it('A2-P1-2: multi-byte CJK & JSON-escaped diffs respect TOOL_PRESENTATION_META_MAX_BYTES and preflight aborts extreme paths before disk write', async () => {
     // 1. Multi-byte CJK + JSON-escaped control chars (< 32,768 chars, > 64 KiB serialized JSON) trim to stay within budget.
     const escapedLine = '\u0001"\\中'.repeat(900) // ~3600 chars, serializes to ~10+ KiB per row
     const original = `${escapedLine}\n`.repeat(12)

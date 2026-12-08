@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { mkdir, symlink, utimes, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   HELMX_SEARCH_CAPABILITY_ID,
   parseNonEmptyLocalizedText,
@@ -48,8 +48,6 @@ import {
   makeTempDir,
   openMinimalRuntime,
 } from './helpers/plugin-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 /** Emoji detector for UI metadata hygiene checks (pictographs, symbols, variation selectors). */
 const EMOJI_RE = /\p{Extended_Pictographic}/u
@@ -184,7 +182,7 @@ async function findFreeLoopbackPort(): Promise<number> {
   return port
 }
 
-test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and one-line compaction', TIMEOUT, () => {
+test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and one-line compaction', () => {
   assert.equal(scoreSearchFields('', { primary: ['alpha'] }), undefined)
   assert.equal(scoreSearchFields('   ', { primary: ['alpha'] }), undefined)
 
@@ -327,7 +325,7 @@ test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and o
   assert.equal(compactOneLine('abcdefghij', 6), 'abcde…')
 })
 
-test('enriched UI specs: screens, settingsPanels, and navigation commands pass PluginHost validation with bilingual copy and zero Emoji', TIMEOUT, async () => {
+test('enriched UI specs: screens, settingsPanels, and navigation commands pass PluginHost validation with bilingual copy and zero Emoji', async () => {
   const env = await openTestApp()
   try {
     const contributions = env.app.kernel.plugins.listUi()
@@ -525,7 +523,7 @@ test('enriched UI specs: screens, settingsPanels, and navigation commands pass P
   }
 })
 
-test('builtin:workflow helmx.search: searches & suggests saved definitions with valid ?wf= deep links, redaction, limit/signal, and disable cleanup', TIMEOUT, async () => {
+test('builtin:workflow helmx.search: searches & suggests saved definitions with valid ?wf= deep links, redaction, limit/signal, and disable cleanup', async () => {
   const env = await openTestApp()
   try {
     const wfSecret = 'sk-workflow-secret-token-778899'
@@ -645,7 +643,7 @@ test('builtin:workflow helmx.search: searches & suggests saved definitions with 
   }
 })
 
-test('builtin:triggers helmx.search: searches & suggests crons + webhooks with enabled/errored priority, ZERO secret leaks, and disable cleanup', TIMEOUT, async () => {
+test('builtin:triggers helmx.search: searches & suggests crons + webhooks with enabled/errored priority, ZERO secret leaks, and disable cleanup', async () => {
   const env = await openTestApp()
   try {
     const webhookSecret = 'whsec_ultra_sensitive_secret_token_987654321'
@@ -772,7 +770,7 @@ test('builtin:triggers helmx.search: searches & suggests crons + webhooks with e
   }
 })
 
-test('builtin:triggers suggest(): prioritizes errored crons ahead of healthy enabled crons, webhooks, and disabled crons', TIMEOUT, async () => {
+test('builtin:triggers suggest(): prioritizes errored crons ahead of healthy enabled crons, webhooks, and disabled crons', async () => {
   const rt = await openMinimalRuntime([], { prefix: 'helmx-omnibox-triggers-err-' })
   try {
     const futureRunAt = Date.now() + 3_600_000
@@ -874,7 +872,7 @@ test('builtin:triggers suggest(): prioritizes errored crons ahead of healthy ena
   }
 })
 
-test('builtin:tiers helmx.search: declares models surface affinity, searches & suggests active template + tiers, redacts secrets, and releases on disable', TIMEOUT, async () => {
+test('builtin:tiers helmx.search: declares models surface affinity, searches & suggests active template + tiers, redacts secrets, and releases on disable', async () => {
   const env = await openTestApp()
   try {
     const tierSecret = 'sk-tier-secret-445566'
@@ -1001,7 +999,7 @@ test('builtin:tiers helmx.search: declares models surface affinity, searches & s
   }
 })
 
-test('builtin:port-forward helmx.search: declares nodes surface affinity, prioritizes error->listening->stopped & active nodeId in suggest/search, redacts secrets, and releases on disable', TIMEOUT, async () => {
+test('builtin:port-forward helmx.search: declares nodes surface affinity, prioritizes error->listening->stopped & active nodeId in suggest/search, redacts secrets, and releases on disable', async () => {
   const env = await openTestApp()
   const blocker = await bindEphemeralServer()
   try {
@@ -1173,7 +1171,7 @@ test('builtin:port-forward helmx.search: declares nodes surface affinity, priori
   }
 })
 
-test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware priority/boost, skips hidden & escaping symlinks, redacts secrets, respects limit/signal, and releases on disable', TIMEOUT, async () => {
+test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware priority/boost, skips hidden & escaping symlinks, redacts secrets, respects limit/signal, and releases on disable', async () => {
   const outsideDir = await makeTempDir('helmx-omnibox-notes-outside-')
   const env = await openTestApp()
   try {
@@ -1435,7 +1433,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
   }
 })
 
-test('builtin:notes helmx.search multi-vault: searches & suggests across default + external vaults with label subtitle, ?vault= target, ignored dirs, and cache invalidation', TIMEOUT, async () => {
+test('builtin:notes helmx.search multi-vault: searches & suggests across default + external vaults with label subtitle, ?vault= target, ignored dirs, and cache invalidation', async () => {
   const extVaultDir = await makeTempDir('helmx-omnibox-ext-vault-')
   const env = await openTestApp()
   try {

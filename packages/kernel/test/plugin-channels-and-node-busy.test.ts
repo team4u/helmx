@@ -10,7 +10,7 @@
  *   plugin-ID hardcoding) and `KernelRuntime.describeNodeBusy` integration.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   HelmxError,
   type PluginChannelConnection,
@@ -120,7 +120,7 @@ async function createChannelHost(options: {
   }
 }
 
-test('ctx.channel: validates channel spec, enforces per-plugin uniqueness, and guards context phase', { timeout: 60_000 }, async () => {
+test('ctx.channel: validates channel spec, enforces per-plugin uniqueness, and guards context phase', async () => {
   const env = await createChannelHost()
   try {
     // Invalid channel ID
@@ -212,7 +212,7 @@ test('ctx.channel: validates channel spec, enforces per-plugin uniqueness, and g
   }
 })
 
-test('channel tickets: resource-bound grantedScope, atomic single-use consume, target mismatch burn, and injectable TTL expiry', { timeout: 60_000 }, async () => {
+test('channel tickets: resource-bound grantedScope, atomic single-use consume, target mismatch burn, and injectable TTL expiry', async () => {
   let nowMs = 1_700_000_000_000
   const env = await createChannelHost({ ticketTtlMs: 10_000, now: () => nowMs })
   try {
@@ -303,7 +303,7 @@ test('channel tickets: resource-bound grantedScope, atomic single-use consume, t
   }
 })
 
-test('channel lifecycle: disable, stop, and epoch cycle revoke tickets and close active connections with 4009 plugin_stopped', { timeout: 60_000 }, async () => {
+test('channel lifecycle: disable, stop, and epoch cycle revoke tickets and close active connections with 4009 plugin_stopped', async () => {
   const env = await createChannelHost()
   try {
     let blockInUse = false
@@ -384,7 +384,7 @@ test('channel lifecycle: disable, stop, and epoch cycle revoke tickets and close
   }
 })
 
-test('PluginHost.describeNodeBusy aggregates active services with fail-closed error isolation and redaction', { timeout: 60_000 }, async () => {
+test('PluginHost.describeNodeBusy aggregates active services with fail-closed error isolation and redaction', async () => {
   const stash = new SecretStash()
   const secretValue = 'sk-super-secret-node-busy-token-987654'
   stash.addRedaction(secretValue)
@@ -474,7 +474,7 @@ test('PluginHost.describeNodeBusy aggregates active services with fail-closed er
   }
 })
 
-test('KernelRuntime.describeNodeBusy delegates to PluginHost.describeNodeBusy after core checks', { timeout: 60_000 }, async () => {
+test('KernelRuntime.describeNodeBusy delegates to PluginHost.describeNodeBusy after core checks', async () => {
   const dir = await makeTempDir('helmx-runtime-node-busy-')
   const runtime = await openRuntime(dir)
   try {

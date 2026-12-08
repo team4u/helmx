@@ -10,7 +10,7 @@
  * - `getBlockingPipeCount()` / `getActiveWorkloadCount()` excludes `detachable: true` pipes so node
  *   upgrades drain cleanly; `setDraining(false)` restores admission.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -39,7 +39,7 @@ function duplexPair(): [DuplexType, DuplexType] {
   ];
 }
 
-test('nodePipeOpen validates parameters strictly', { timeout: 60_000 }, async () => {
+test('nodePipeOpen validates parameters strictly', async () => {
   const dir = await makeTempDir('helmx-node-pipe-val-');
   const server = createNodeEnvRpcServer({
     defaultCwd: dir,
@@ -74,7 +74,7 @@ test('nodePipeOpen validates parameters strictly', { timeout: 60_000 }, async ()
   }
 });
 
-test('nodePipeOpen NEVER spawns child process if /ws/node-pipe handshake fails (no orphan processes)', { timeout: 60_000 }, async () => {
+test('nodePipeOpen NEVER spawns child process if /ws/node-pipe handshake fails (no orphan processes)', async () => {
   const dir = await makeTempDir('helmx-node-pipe-no-orphan-');
   const sentinelFile = path.join(dir, 'should-not-exist.txt');
   const server = createNodeEnvRpcServer({
@@ -100,7 +100,7 @@ test('nodePipeOpen NEVER spawns child process if /ws/node-pipe handshake fails (
   }
 });
 
-test('openNodePipeStream performs hello handshake and respects ok vs error frames and generation check', { timeout: 60_000 }, async () => {
+test('openNodePipeStream performs hello handshake and respects ok vs error frames and generation check', async () => {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise<void>((resolve) => wss.once('listening', resolve));
   const address = wss.address();
@@ -163,7 +163,7 @@ test('openNodePipeStream performs hello handshake and respects ok vs error frame
   }
 });
 
-test('draining tears down detachable pipes immediately, excludes them from blocking count, keeps blocking pipes alive, and recovers on setDraining(false)', { timeout: 60_000 }, async () => {
+test('draining tears down detachable pipes immediately, excludes them from blocking count, keeps blocking pipes alive, and recovers on setDraining(false)', async () => {
   const dir = await makeTempDir('helmx-node-pipe-drain-');
   const hubSides = new Map<string, DuplexType>();
   const server = createNodeEnvRpcServer({
@@ -269,7 +269,7 @@ test('draining tears down detachable pipes immediately, excludes them from block
   }
 });
 
-test('DaemonConnectionManager advertises capabilities.pipeProcess, excludes detachable pipes from getActiveWorkloadCount, and tears them down on applyDraining(true)', { timeout: 60_000 }, async () => {
+test('DaemonConnectionManager advertises capabilities.pipeProcess, excludes detachable pipes from getActiveWorkloadCount, and tears them down on applyDraining(true)', async () => {
   const dir = await makeTempDir('helmx-node-conn-pipe-');
   const httpServer = http.createServer();
   const nodeWss = new WebSocketServer({ noServer: true });

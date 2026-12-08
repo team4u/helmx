@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test, vi } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { getJsonConfigGeneration, JsonConfigFile } from '@helmx/env-io'
 import { cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
@@ -42,9 +42,9 @@ function harness(dataDir: string) {
 
 const isHelmx = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
 
-test('issueToken: nodeId:secret format, only the sha256 digest lands in config.json.nodes (other keys preserved), plaintext registered for redaction', { timeout: 60_000 }, async (t) => {
+test('issueToken: nodeId:secret format, only the sha256 digest lands in config.json.nodes (other keys preserved), plaintext registered for redaction', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-issue-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   // Another config.json consumer (model defaults / account setup) already owns keys in the same file.
   await new JsonConfigFile(join(dataDir, 'config.json')).update({ model: 'faux/faux-1', auth: { setup: true }, nested: { a: 1 } })
   const { tokens, live, config } = harness(dataDir)
@@ -74,9 +74,9 @@ test('issueToken: nodeId:secret format, only the sha256 digest lands in config.j
   assert.deepEqual([...live].sort(), [issued.token, issued.token.slice('gpu-box:'.length)].sort(), 'token and secret are both redacted')
 })
 
-test('load: a fresh instance reads the persisted table (restart semantics); missing table is empty; malformed tables fail explicitly', { timeout: 60_000 }, async (t) => {
+test('load: a fresh instance reads the persisted table (restart semantics); missing table is empty; malformed tables fail explicitly', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-load-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const first = harness(dataDir)
   const issued = await first.tokens.issueToken('restart-node', (x) => x)
   await first.tokens.dispose()
@@ -88,7 +88,7 @@ test('load: a fresh instance reads the persisted table (restart semantics); miss
   assert.equal(second.live.size, 0, 'loading digests registers no plaintext (none exists anymore)')
 
   const emptyDir = await makeTempDir('helmx-node-token-empty-')
-  t.after(() => cleanupDir(emptyDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(emptyDir))
   const empty = harness(emptyDir)
   await empty.tokens.load()
   assert.deepEqual([...empty.tokens.nodeIds()], [])
@@ -100,7 +100,7 @@ test('load: a fresh instance reads the persisted table (restart semantics); miss
     ['empty digest', { 'gpu-box': '' }],
   ] as const) {
     const dir = await makeTempDir(`helmx-node-token-corrupt-${label.replace(/\s+/g, '-')}-`)
-    t.after(() => cleanupDir(dir), { timeout: 60_000 })
+    t.onTestFinished(() => cleanupDir(dir))
     await new JsonConfigFile(join(dir, 'config.json')).update({ nodes } as Record<string, unknown>)
     const { tokens } = harness(dir)
     await assert.rejects(() => tokens.load(), isHelmx('config_corrupt', 500), `${label}: must fail explicitly instead of silently dropping`)
@@ -108,9 +108,9 @@ test('load: a fresh instance reads the persisted table (restart semantics); miss
   }
 })
 
-test('assertIssuableNodeId: local cannot be issued, malformed nodeIds are validation errors', { timeout: 60_000 }, async (t) => {
+test('assertIssuableNodeId: local cannot be issued, malformed nodeIds are validation errors', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-nodeid-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const { tokens } = harness(dataDir)
   assert.throws(() => tokens.assertIssuableNodeId('local'), isHelmx('cannot_issue_local', 400))
   for (const invalid of ['', '_lead', '-lead', 'has space', 'a'.repeat(129), 'bad/id']) {
@@ -121,9 +121,9 @@ test('assertIssuableNodeId: local cannot be issued, malformed nodeIds are valida
   assert.deepEqual(await snapshotFiles(dataDir), {}, 'rejected issuances write nothing')
 })
 
-test('removeToken: persists removal before the hooks, releases redactions; unknown -> 404, local -> 400', { timeout: 60_000 }, async (t) => {
+test('removeToken: persists removal before the hooks, releases redactions; unknown -> 404, local -> 400', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-remove-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const { tokens, live, config } = harness(dataDir)
   const issued = await tokens.issueToken('gpu-box', (x) => x)
   await tokens.issueToken('keep-box', () => undefined)
@@ -150,9 +150,9 @@ test('removeToken: persists removal before the hooks, releases redactions; unkno
   assert.equal(live.size, 2, 'only the removed node redactions are released')
 })
 
-test('rotation: a re-issued token replaces the digest and swaps the plaintext redactions', { timeout: 60_000 }, async (t) => {
+test('rotation: a re-issued token replaces the digest and swaps the plaintext redactions', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-rotate-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const { tokens, live, config } = harness(dataDir)
   const first = await tokens.issueToken('gpu-box', (x) => x)
   const second = await tokens.issueToken('gpu-box', (x) => x)
@@ -164,9 +164,9 @@ test('rotation: a re-issued token replaces the digest and swaps the plaintext re
   assert.equal(live.size, 2)
 })
 
-test('persist-before-commit: a failed config.json write commits nothing (memory, redactions, hooks); concurrent issues serialize', { timeout: 60_000 }, async (t) => {
+test('persist-before-commit: a failed config.json write commits nothing (memory, redactions, hooks); concurrent issues serialize', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-atomic-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const file = new JsonConfigFile(join(dataDir, 'config.json'))
   const config: NodeTokenConfigPort = {
     get: () => file.get(),
@@ -240,9 +240,9 @@ test('persist-before-commit: a failed config.json write commits nothing (memory,
 const nodesOf = async (dataDir: string): Promise<Record<string, string>> =>
   (await new JsonConfigFile(join(dataDir, 'config.json')).get())['nodes'] as Record<string, string>
 
-test('in-lock node-level mutation: two independently loaded instances interleave issue/remove without losing the other node digests or any root field', { timeout: 60_000 }, async (t) => {
+test('in-lock node-level mutation: two independently loaded instances interleave issue/remove without losing the other node digests or any root field', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-two-instances-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   // Another config.json consumer owns root keys, and a previously registered node is already on disk.
   const root = { model: 'faux/faux-1', auth: { setup: true, tokens: { t1: 'digest-1' } } }
   await new JsonConfigFile(join(dataDir, 'config.json')).update({ ...root, nodes: { 'seed-node': sha256('seed-node:old') } })
@@ -299,9 +299,9 @@ test('in-lock node-level mutation: two independently loaded instances interleave
   assert.equal(restarted.tokens.has('b-node'), false)
 })
 
-test('in-lock node-level mutation: a table corrupted by another writer after load fails explicitly and commits nothing', { timeout: 60_000 }, async (t) => {
+test('in-lock node-level mutation: a table corrupted by another writer after load fails explicitly and commits nothing', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-corrupt-on-write-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const { tokens, live } = harness(dataDir)
   const issued = await tokens.issueToken('seed-node', (x) => x)
   // An external writer corrupts the shared table after this instance loaded it.
@@ -353,9 +353,9 @@ async function observeConfigFacts(file: JsonConfigFile): Promise<{ generation():
   }
 }
 
-test('rename window: a host that turns non-writable as the temp file closes is vetoed before any rename attempt; bytes, generation, memory, redactions and hooks stay untouched', { timeout: 60_000 }, async (t) => {
+test('rename window: a host that turns non-writable as the temp file closes is vetoed before any rename attempt; bytes, generation, memory, redactions and hooks stay untouched', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-rename-window-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   // Seed through a permissive instance so the guarded instance also has a registered node to remove.
   const seeded = await harness(dataDir).tokens.issueToken('seeded-node', (x) => x)
   let hostClosed = false
@@ -387,7 +387,7 @@ test('rename window: a host that turns non-writable as the temp file closes is v
   // (The cross-process lock file is also created through `fsp.open` on its own temp; it closes before the mutate
   // callback runs, so only the atomic-write temp `.<uuid>.tmp` may flip the host here.)
   const realOpen = fsp.open.bind(fsp)
-  const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+  const openStub = vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
     const handle = await realOpen(...args)
     if (isAtomicWriteTemp(String(args[0]))) {
       const realClose = handle.close.bind(handle)
@@ -400,7 +400,7 @@ test('rename window: a host that turns non-writable as the temp file closes is v
   })
   const realRename = fsp.rename.bind(fsp)
   let configRenameAttempts = 0
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     if (String(args[1]).endsWith(join(dataDir, 'config.json'))) configRenameAttempts += 1
     return realRename(...args)
   })
@@ -429,14 +429,14 @@ test('rename window: a host that turns non-writable as the temp file closes is v
     assert.equal(facts.generation(), generationBefore)
     assert.equal(tokens.digestOf('seeded-node'), sha256(seeded.token), 'a vetoed removal keeps the registered digest')
   } finally {
-    renameStub.mock.restore()
-    openStub.mock.restore()
+    renameStub.mockRestore()
+    openStub.mockRestore()
   }
 })
 
-test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', { timeout: 60_000 }, async (t) => {
+test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', async (t) => {
   const dataDir = await makeTempDir('helmx-node-token-rename-retry-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const seeded = await harness(dataDir).tokens.issueToken('seeded-node', (x) => x)
   const guard = guardUntilHostCloses()
   const file = new JsonConfigFile(join(dataDir, 'config.json'))
@@ -458,7 +458,7 @@ test('rename retry window: a transient EPERM backoff during which the host close
   const generationBefore = facts.generation()
   const realRename = fsp.rename.bind(fsp)
   let configRenameAttempts = 0
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     if (String(args[1]).endsWith(join(dataDir, 'config.json'))) {
       configRenameAttempts += 1
       // First attempt: transient target lock (Windows handle contention) — the host closes during the backoff.
@@ -477,6 +477,6 @@ test('rename retry window: a transient EPERM backoff during which the host close
     assert.equal(live.size, 0, 'a vetoed retry registers no plaintext redaction')
     assert.deepEqual(await nodesOf(dataDir), { 'seeded-node': sha256(seeded.token) })
   } finally {
-    renameStub.mock.restore()
+    renameStub.mockRestore()
   }
 })

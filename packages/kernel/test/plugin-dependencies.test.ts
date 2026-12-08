@@ -13,7 +13,7 @@
  *
  * Runner: tsx --test; every test specifies timeout: 60_000 against deadlocks.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -63,17 +63,17 @@ beforeEach(async () => {
   dataDir = await makeTempDir('helmx-plugin-deps-')
   docs = new MemoryDocStore()
   events = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // Declaration boundary and summary projection
 // ---------------------------------------------------------------------------
 
-test('dependency declaration: rejects invalid shapes, deduplicates entries, and exposes dependencies in summary', { timeout: 60_000 }, async () => {
+test('dependency declaration: rejects invalid shapes, deduplicates entries, and exposes dependencies in summary', async () => {
   const host = makeHost()
   await assertRejectsCode(() => host.register(def('bad', ['ok-id', 'bad@^1.0'])), 'invalid_plugin_definition', 400)
   await assertRejectsCode(() => host.register(def('bad2', ['x', 42 as unknown as string])), 'invalid_plugin_definition', 400)
@@ -90,7 +90,7 @@ test('dependency declaration: rejects invalid shapes, deduplicates entries, and 
   assert.equal(plain.dependencies, undefined, 'summary omits empty array when no dependencies are declared')
 })
 
-test('self-dependency and two-plugin cycle reject explicitly at registration with plugin_dependency_cycle', { timeout: 60_000 }, async () => {
+test('self-dependency and two-plugin cycle reject explicitly at registration with plugin_dependency_cycle', async () => {
   const host = makeHost()
   await assertRejectsCode(() => host.register(def('self', ['self'])), 'plugin_dependency_cycle', 409)
 
@@ -105,7 +105,7 @@ test('self-dependency and two-plugin cycle reject explicitly at registration wit
 // Enable dependency checks
 // ---------------------------------------------------------------------------
 
-test('enable dependency validation: missing / registered-only disabled / succeeds once dependency enabled', { timeout: 60_000 }, async () => {
+test('enable dependency validation: missing / registered-only disabled / succeeds once dependency enabled', async () => {
   const host = makeHost()
   await host.register(def('user', ['missing-dep']), { enabled: false })
   await host.register(def('user2', ['disabled-dep']), { enabled: false })
@@ -125,7 +125,7 @@ test('enable dependency validation: missing / registered-only disabled / succeed
   assert.equal(host.get('user3')?.status, 'active')
 })
 
-test('eager-enabled register also validates dependencies; recovers once dependency is registered', { timeout: 60_000 }, async () => {
+test('eager-enabled register also validates dependencies; recovers once dependency is registered', async () => {
   const host = makeHost()
   await assertRejectsCode(() => host.register(def('eager', ['not-there']), { enabled: true }), 'plugin_dependency_missing', 409)
   assert.equal(host.list().some((s) => s.id === 'eager'), false)
@@ -141,7 +141,7 @@ test('eager-enabled register also validates dependencies; recovers once dependen
 // Topological startup / shutdown
 // ---------------------------------------------------------------------------
 
-test('global startup barrier prepares/starts in dependency order and stops in reverse order, keeping registration order within layers', { timeout: 60_000 }, async () => {
+test('global startup barrier prepares/starts in dependency order and stops in reverse order, keeping registration order within layers', async () => {
   const order: string[] = []
   const svc = (label: string) => ({
     id: `svc-${label}`,
@@ -208,7 +208,7 @@ test('global startup barrier prepares/starts in dependency order and stops in re
   await host.dispose()
 })
 
-test('hot enable: enabling directly while dependencies are already active runs prepare+start immediately', { timeout: 60_000 }, async () => {
+test('hot enable: enabling directly while dependencies are already active runs prepare+start immediately', async () => {
   const order: string[] = []
   const host = makeHost()
   await host.register({
@@ -233,7 +233,7 @@ test('hot enable: enabling directly while dependencies are already active runs p
 // Dependency protection
 // ---------------------------------------------------------------------------
 
-test('non-forced disable while depended upon is blocked by plugin_in_use (including transitive dependents)', { timeout: 60_000 }, async () => {
+test('non-forced disable while depended upon is blocked by plugin_in_use (including transitive dependents)', async () => {
   const host = makeHost()
   await host.register(def('base'), { enabled: true })
   await host.register(def('mid', ['base']), { enabled: true })
@@ -251,7 +251,7 @@ test('non-forced disable while depended upon is blocked by plugin_in_use (includ
   await host.dispose()
 })
 
-test('forced disable succeeds and explicitly marks dependents (status=failed + plugin.changed) without silent errors', { timeout: 60_000 }, async () => {
+test('forced disable succeeds and explicitly marks dependents (status=failed + plugin.changed) without silent errors', async () => {
   const host = makeHost()
   await host.register(def('base'), { enabled: true })
   await host.register(def('user', ['base']), { enabled: true })
@@ -290,7 +290,7 @@ test('forced disable succeeds and explicitly marks dependents (status=failed + p
   await host.dispose()
 })
 
-test('failed-while-enabled dependent clears clientHashes, ui, capabilities, and public docs until recovered', { timeout: 60_000 }, async () => {
+test('failed-while-enabled dependent clears clientHashes, ui, capabilities, and public docs until recovered', async () => {
   const clientRoot = join(dataDir, 'dep-client')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function DepScreen() { return "dep-ok"; }\n')
@@ -433,7 +433,7 @@ test('failed-while-enabled dependent clears clientHashes, ui, capabilities, and 
   await host.dispose()
 })
 
-test('unregister while depended upon rejects when dependent is enabled; succeeds once dependent is disabled', { timeout: 60_000 }, async () => {
+test('unregister while depended upon rejects when dependent is enabled; succeeds once dependent is disabled', async () => {
   const host = makeHost()
   await host.register(def('base'), { enabled: true })
   await host.register(def('user', ['base']), { enabled: true })
@@ -451,7 +451,7 @@ test('unregister while depended upon rejects when dependent is enabled; succeeds
 // Concurrency without deadlock
 // ---------------------------------------------------------------------------
 
-test('concurrent mixed register/enable/disable operations settle cleanly without deadlocks', { timeout: 60_000 }, async () => {
+test('concurrent mixed register/enable/disable operations settle cleanly without deadlocks', async () => {
   const host = makeHost()
   const ops: Array<Promise<unknown>> = []
   for (let i = 0; i < 6; i++) {
@@ -483,7 +483,7 @@ test('concurrent mixed register/enable/disable operations settle cleanly without
 // Explicit reconcile lifecycle phase & topological ordering (hard + soft edges)
 // ---------------------------------------------------------------------------
 
-test('reconcile phase runs in topological order (hard dependencies + soft reconcileAfter) independent of registration order', { timeout: 60_000 }, async () => {
+test('reconcile phase runs in topological order (hard dependencies + soft reconcileAfter) independent of registration order', async () => {
   const order: string[] = []
   const host = makeHost({ deferServices: true })
 
@@ -601,7 +601,7 @@ test('reconcile phase runs in topological order (hard dependencies + soft reconc
   await host.dispose()
 })
 
-test('reconcile validates service specs, rejects cycles explicitly, and isolates external reconcile failures', { timeout: 60_000 }, async () => {
+test('reconcile validates service specs, rejects cycles explicitly, and isolates external reconcile failures', async () => {
   const host = makeHost({ deferServices: true })
 
   // Invalid reconcile / reconcileAfter declarations fail at registration boundary.
@@ -698,7 +698,7 @@ test('reconcile validates service specs, rejects cycles explicitly, and isolates
   await host.dispose()
 })
 
-test('global start barrier rollback stops every started plugin in reverse order even after isolated plugins fail start()', { timeout: 60_000 }, async () => {
+test('global start barrier rollback stops every started plugin in reverse order even after isolated plugins fail start()', async () => {
   // Case 1: isolated failure mid-list followed by both built-in and isolated started plugins before a built-in failure.
   const host1 = makeHost({ deferServices: true })
   const events1: string[] = []
@@ -829,7 +829,7 @@ test('global start barrier rollback stops every started plugin in reverse order 
   await host2.dispose()
 })
 
-test('service start and reconcile barriers re-check dependencies before each step after isolated failure', { timeout: 60_000 }, async () => {
+test('service start and reconcile barriers re-check dependencies before each step after isolated failure', async () => {
   const host = makeHost({ deferServices: true })
   const trace: string[] = []
   try {

@@ -10,7 +10,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { after, before, describe, it, test } from 'node:test';
+import { afterAll, beforeAll, describe, it, test } from 'vitest';
 import type { HubActivityCounts, HubActivityFile } from '@helmx/protocol';
 import { waitFor } from '@helmx/test-kit/node';
 import { hubActivityFilePath, startActivityHeartbeat, type ActivityHeartbeat } from '../src/activity-heartbeat.js';
@@ -24,23 +24,23 @@ const BUSY: HubActivityCounts = { activeConversations: 1, activeCompactions: 0, 
 const parseFile = async (file: string): Promise<HubActivityFile> =>
   JSON.parse(await fsp.readFile(file, 'utf8')) as HubActivityFile;
 
-describe('activity heartbeat writer', { timeout: 60_000 }, () => {
+describe('activity heartbeat writer', () => {
   let root = '';
   let hearts: ActivityHeartbeat[] = [];
 
-  before(async () => {
+  beforeAll(async () => {
     root = await makeTempDir('helmx-activity-hb-');
-  }, { timeout: 60_000 });
-  after(async () => {
+  });
+  afterAll(async () => {
     for (const heart of hearts) await heart.stop().catch(() => undefined);
     await cleanupDir(root);
-  }, { timeout: 60_000 });
+  });
 
   test('hubActivityFilePath places the heartbeat at the data dir root', () => {
     assert.equal(hubActivityFilePath('/data'), path.join('/data', 'hub-activity.json'));
   });
 
-  it('writes a complete record immediately on start and refreshes periodically', { timeout: 60_000 }, async (t) => {
+  it('writes a complete record immediately on start and refreshes periodically', async (t) => {
     const dir = path.join(root, 'periodic');
     let counts = { ...IDLE };
     let busyListener: (() => void) | undefined;
@@ -57,9 +57,9 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
       intervalMs: 60,
     });
     hearts.push(heart);
-    t.after(() => {
+    t.onTestFinished(() => {
       void heart.stop();
-    }, { timeout: 60_000 });
+    });
 
     const file = hubActivityFilePath(dir);
     const first = await parseFile(file);
@@ -81,7 +81,7 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
     await heart.stop();
   });
 
-  it('rewrites synchronously on the idle→busy transition (before any reader can act)', { timeout: 60_000 }, async (t) => {
+  it('rewrites synchronously on the idle→busy transition (before any reader can act)', async (t) => {
     const dir = path.join(root, 'transition');
     const file = hubActivityFilePath(dir);
     let counts: HubActivityCounts = { ...IDLE };
@@ -99,9 +99,9 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
       intervalMs: 3_600_000, // effectively never: only the transition path may write
     });
     hearts.push(heart);
-    t.after(() => {
+    t.onTestFinished(() => {
       void heart.stop();
-    }, { timeout: 60_000 });
+    });
 
     await parseFile(file); // initial write landed
     counts = { activeConversations: 2, activeCompactions: 1, queuedConversations: 0, settlingConversations: 0 };
@@ -120,7 +120,7 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
     await assert.rejects(fsp.readFile(file));
   });
 
-  it('never throws on write failures: reports through the sink and recovers on the next tick', { timeout: 60_000 }, async (t) => {
+  it('never throws on write failures: reports through the sink and recovers on the next tick', async (t) => {
     const dir = path.join(root, 'failure');
     const file = hubActivityFilePath(dir);
     const failures: unknown[] = [];
@@ -135,9 +135,9 @@ describe('activity heartbeat writer', { timeout: 60_000 }, () => {
       },
     });
     hearts.push(heart);
-    t.after(() => {
+    t.onTestFinished(() => {
       void heart.stop();
-    }, { timeout: 60_000 });
+    });
 
     await fsp.rm(dir, { recursive: true, force: true });
     await fsp.writeFile(dir, 'occupied by a file'); // the data dir path is now a file: writes fail

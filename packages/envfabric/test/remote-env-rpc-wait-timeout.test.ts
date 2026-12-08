@@ -8,7 +8,7 @@
  * - Queue wait time prior to entering the lock does not count against rpcWaitTimeoutMs (which bounds
  *   only the RPC wait itself).
  */
-import { test, describe } from 'node:test'
+import { test, describe } from 'vitest'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
@@ -70,8 +70,8 @@ function makeControlledNode() {
 
 const WAIT_MS = 200
 
-describe('RemoteExecutionEnv bounded RPC wait for file operations', { timeout: 60_000 }, () => {
-  test('disconnect inside lock window without reconnect: throws node_offline after timeout, releases lock, unblocks queue', { timeout: 60_000 }, async () => {
+describe('RemoteExecutionEnv bounded RPC wait for file operations', () => {
+  test('disconnect inside lock window without reconnect: throws node_offline after timeout, releases lock, unblocks queue', async () => {
     const node = makeControlledNode()
     const env = new RemoteExecutionEnv(node.resolver, { nodeId: 'offline-node', cwd: '/w', rpcWaitTimeoutMs: WAIT_MS })
     const target = '/w/a.txt'
@@ -124,7 +124,7 @@ describe('RemoteExecutionEnv bounded RPC wait for file operations', { timeout: 6
     assert.equal(fileMutationQueueSize(), 0, 'queue empties once chain completes')
   })
 
-  test('file operations stay unaffected while node is online (fast path without timeout overhead)', { timeout: 60_000 }, async () => {
+  test('file operations stay unaffected while node is online (fast path without timeout overhead)', async () => {
     const node = makeControlledNode()
     const env = new RemoteExecutionEnv(node.resolver, { nodeId: 'online-node', cwd: '/w', rpcWaitTimeoutMs: WAIT_MS })
     const result = await env.writeFile('/w/b.txt', 'content', BACKGROUND_CONTEXT)
@@ -132,7 +132,7 @@ describe('RemoteExecutionEnv bounded RPC wait for file operations', { timeout: 6
     assert.equal(node.files.get('/w/b.txt'), 'content')
   })
 
-  test('key resolution (absolutePath/canonicalPath) is also bounded: fails fast when offline instead of hanging', { timeout: 60_000 }, async () => {
+  test('key resolution (absolutePath/canonicalPath) is also bounded: fails fast when offline instead of hanging', async () => {
     const node = makeControlledNode()
     node.state.online = false
     const env = new RemoteExecutionEnv(node.resolver, { nodeId: 'dead-node', cwd: '/w', rpcWaitTimeoutMs: WAIT_MS })
@@ -143,7 +143,7 @@ describe('RemoteExecutionEnv bounded RPC wait for file operations', { timeout: 6
     assert.equal(fileMutationQueueSize(), 0)
   })
 
-  test('openTextLineReader/openBinaryReader/openDirReader abort waitForNodeOnline signal on rpcWaitTimeoutMs without leaking waiters', { timeout: 60_000 }, async () => {
+  test('openTextLineReader/openBinaryReader/openDirReader abort waitForNodeOnline signal on rpcWaitTimeoutMs without leaking waiters', async () => {
     let activeWaiters = 0
     const resolver: NodeRpcResolver = {
       getNodeEnvRpc: () => undefined,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   BUILTIN_NAMESPACE_PREFIX,
   CORE_NAMESPACE_PREFIX,
@@ -20,7 +20,7 @@ const managed: SkillSummary = { ...ordinary, managedByPlugin: 'community:review'
 const coreManaged: SkillSummary = { id: 'helmx-cli', name: 'Helmx CLI', references: [], managedByPlugin: 'core:host' }
 const malformedCoreManaged: SkillSummary = { id: 'bad-core', name: 'Bad Core', references: [], managedByPlugin: 'core:' }
 
-test('skill policy: default allows all, empty array disables all, explicit lists match by ID only', { timeout: 60_000 }, () => {
+test('skill policy: default allows all, empty array disables all, explicit lists match by ID only', () => {
   const enabled = new Set<string>()
   assert.equal(isSkillAvailable(ordinary, {}, enabled), true)
   assert.equal(isSkillAvailable(ordinary, { skills: [] }, enabled), false)
@@ -28,7 +28,7 @@ test('skill policy: default allows all, empty array disables all, explicit lists
   assert.equal(isSkillAvailable(ordinary, { skills: ['other'] }, enabled), false)
 })
 
-test('skill policy: managed skills of disabled or unregistered plugins are unavailable even when allowlisted', { timeout: 60_000 }, () => {
+test('skill policy: managed skills of disabled or unregistered plugins are unavailable even when allowlisted', () => {
   assert.equal(isSkillAvailable(managed, {}, new Set()), false)
   assert.equal(isSkillAvailable(managed, { skills: ['review'] }, new Set()), false)
   const enabled = new Set(['community:review'])
@@ -37,7 +37,7 @@ test('skill policy: managed skills of disabled or unregistered plugins are unava
   assert.equal(isSkillAvailable(managed, { skills: [] }, enabled), false)
 })
 
-test('skill policy: core:* managed skills are always active regardless of enabledPluginIds, while still respecting profile allowlist', { timeout: 60_000 }, () => {
+test('skill policy: core:* managed skills are always active regardless of enabledPluginIds, while still respecting profile allowlist', () => {
   const emptyEnabled = new Set<string>()
   assert.equal(isSkillOwnerActive(undefined, emptyEnabled), true)
   assert.equal(isSkillOwnerActive('core:host', emptyEnabled), true)
@@ -65,7 +65,7 @@ test('skill policy: core:* managed skills are always active regardless of enable
   assert.equal(isSkillAvailable(malformedCoreManaged, {}, emptyEnabled), false)
 })
 
-test('namespace predicates: core: and builtin: detection, validation, and prefix stripping', { timeout: 60_000 }, () => {
+test('namespace predicates: core: and builtin: detection, validation, and prefix stripping', () => {
   assert.equal(CORE_NAMESPACE_PREFIX, 'core:')
   assert.equal(BUILTIN_NAMESPACE_PREFIX, 'builtin:')
   assert.ok(CORE_OWNER_ID_PATTERN.test('core:conversations'))

@@ -13,7 +13,7 @@
  * - `KernelRuntime` wired with `createPluginManagement`: end-to-end install / remove through
  *   `kernel.pluginManagement`, and corrupt `config.json.pluginPackages` boot rejection (`config_corrupt`).
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,11 +33,11 @@ let workDir: string
 
 beforeEach(async () => {
   workDir = await makeTempDir('helmx-pkg-port-')
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(workDir)
-}, { timeout: 60_000 })
+})
 
 function writeLocalPlugin(parent: string, id: string, version = '1.0.0'): string {
   const dir = join(parent, id)
@@ -63,7 +63,7 @@ function writeLocalPlugin(parent: string, id: string, version = '1.0.0'): string
   return dir
 }
 
-test('PluginHost + createPluginManagement: install, update, restart with managed metadata, rescan, and remove', { timeout: 60_000 }, async () => {
+test('PluginHost + createPluginManagement: install, update, restart with managed metadata, rescan, and remove', async () => {
   const dataDir = join(workDir, 'host-wired')
   const srcRoot = join(workDir, 'src')
   mkdirSync(dataDir, { recursive: true })
@@ -121,7 +121,7 @@ test('PluginHost + createPluginManagement: install, update, restart with managed
   }
 })
 
-test('KernelRuntime: unwired pluginManagementProvider rejects HTTP doctor/reload/rescan/install/update/remove with 501 unsupported_plugin_management', { timeout: 60_000 }, async () => {
+test('KernelRuntime: unwired pluginManagementProvider rejects HTTP doctor/reload/rescan/install/update/remove with 501 unsupported_plugin_management', async () => {
   const dataDir = join(workDir, 'kernel-unwired')
   const models = createModels()
   models.setProvider(fauxProvider({ tokensPerSecond: 1 }).provider)
@@ -171,7 +171,7 @@ test('KernelRuntime: unwired pluginManagementProvider rejects HTTP doctor/reload
   }
 })
 
-test('KernelRuntime: wired pluginManagementProvider warms records on boot (rejecting corrupt config) and exposes kernel.pluginManagement', { timeout: 60_000 }, async () => {
+test('KernelRuntime: wired pluginManagementProvider warms records on boot (rejecting corrupt config) and exposes kernel.pluginManagement', async () => {
   const dataDir = join(workDir, 'kernel-wired')
   const srcDir = writeLocalPlugin(join(workDir, 'src-kernel'), 'kernel-pkg', '1.0.0')
   const models = createModels()

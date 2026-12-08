@@ -1,5 +1,5 @@
 import './helpers/register-happy-dom.js'
-import { afterEach, test } from 'node:test'
+import { afterEach, test } from 'vitest'
 import assert from 'node:assert/strict'
 import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -13,9 +13,9 @@ const e = React.createElement
 
 afterEach(() => {
   resetHappyDom()
-}, { timeout: 60_000 })
+})
 
-test('ConfirmDialog SSR (renderToString)：inline={true} 或纯 Node 环境自动内联降级，渲染 role="alertdialog" 与 Quiet Surface 样式', { timeout: 60_000 }, () => {
+test('ConfirmDialog SSR (renderToString)：inline={true} 或纯 Node 环境自动内联降级，渲染 role="alertdialog" 与 Quiet Surface 样式', () => {
   const html = renderToString(
     e(ConfirmDialog, {
       open: true,
@@ -47,7 +47,7 @@ test('ConfirmDialog SSR (renderToString)：inline={true} 或纯 Node 环境自�
   assert.ok(html.includes('取消'), '取消按钮文案正确')
 })
 
-test('ConfirmDialog DOM 结构与无障碍契约：role="alertdialog"、标题与描述关联、按钮样式', { timeout: 60_000 }, async () => {
+test('ConfirmDialog DOM 结构与无障碍契约：role="alertdialog"、标题与描述关联、按钮样式', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -106,7 +106,7 @@ test('ConfirmDialog DOM 结构与无障碍契约：role="alertdialog"、标题�
   container.remove()
 })
 
-test('ConfirmDialog 交互：点击确认按钮触发 onConfirm 回调与 onOpenChange(false)', { timeout: 60_000 }, async () => {
+test('ConfirmDialog 交互：点击确认按钮触发 onConfirm 回调与 onOpenChange(false)', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -157,7 +157,7 @@ test('ConfirmDialog 交互：点击确认按钮触发 onConfirm 回调与 onOpen
   container.remove()
 })
 
-test('ConfirmDialog 交互：点击取消按钮触发 onCancel 回调与 onOpenChange(false)', { timeout: 60_000 }, async () => {
+test('ConfirmDialog 交互：点击取消按钮触发 onCancel 回调与 onOpenChange(false)', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -206,7 +206,7 @@ test('ConfirmDialog 交互：点击取消按钮触发 onCancel 回调与 onOpenC
   container.remove()
 })
 
-test('ConfirmDialog 交互：Esc 键盘响应触发 onCancel 回调与 onOpenChange(false)', { timeout: 60_000 }, async () => {
+test('ConfirmDialog 交互：Esc 键盘响应触发 onCancel 回调与 onOpenChange(false)', async () => {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
@@ -252,7 +252,7 @@ test('ConfirmDialog 交互：Esc 键盘响应触发 onCancel 回调与 onOpenCha
   container.remove()
 })
 
-test('AlertDialog 原语与复合属性在 SSR 下行为一致', { timeout: 60_000 }, () => {
+test('AlertDialog 原语与复合属性在 SSR 下行为一致', () => {
   const html = renderToString(
     e(
       AlertDialog,
@@ -285,7 +285,7 @@ test('AlertDialog 原语与复合属性在 SSR 下行为一致', { timeout: 60_0
   assert.ok(html.includes('确认'))
 })
 
-test('AlertDialog 底层原语默认绑定 canonical helmx-modal-* 词汇（无需显式 className）', { timeout: 60_000 }, () => {
+test('AlertDialog 底层原语默认绑定 canonical helmx-modal-* 词汇（无需显式 className）', () => {
   const html = renderToString(
     e(
       AlertDialog,
@@ -312,7 +312,7 @@ test('AlertDialog 底层原语默认绑定 canonical helmx-modal-* 词汇（无�
   assert.ok(!/class="modal/.test(html), '不得回退到旧 .modal-* 词汇')
 })
 
-test('ConfirmDialog pending：确认按钮经 Button pending 进入 busy 态（禁用 + aria-busy + 加载图标）', { timeout: 60_000 }, () => {
+test('ConfirmDialog pending：确认按钮经 Button pending 进入 busy 态（禁用 + aria-busy + 加载图标）', () => {
   const html = renderToString(
     e(ConfirmDialog, {
       open: true,
@@ -334,7 +334,7 @@ test('ConfirmDialog pending：确认按钮经 Button pending 进入 busy 态（�
   assert.ok(!cancelBtn?.includes('aria-busy'), '取消按钮不进入 busy 态')
 })
 
-test('ConfirmDialog 支持在 description 下方渲染可选 children 内容', { timeout: 60_000 }, () => {
+test('ConfirmDialog 支持在 description 下方渲染可选 children 内容', () => {
   const html = renderToString(
     e(
       ConfirmDialog,

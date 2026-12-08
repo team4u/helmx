@@ -16,7 +16,7 @@ import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { describe, test } from 'node:test'
+import { describe, test, vi } from 'vitest'
 import { JsonConfigFile, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
@@ -76,7 +76,7 @@ function collect(child: ChildProcess & { stdout: NonNullable<ChildProcess['stdou
  * releases them together, and one JSON outcome per child is returned. Children are only ever killed by handle.
  */
 async function raceAccountChildren(
-  t: { after: (fn: () => Promise<void>, options: { timeout: number }) => void },
+  t: { onTestFinished: (fn: () => Promise<void>) => void },
   dataDir: string,
   password: string,
   mode: 'setup' | 'login',
@@ -102,7 +102,7 @@ async function raceAccountChildren(
     for (const child of children) {
       if (child.exitCode === null) child.kill()
     }
-    t.after(() => cleanupDir(barrierDir), { timeout: 60_000 })
+    t.onTestFinished(() => cleanupDir(barrierDir))
   }
 }
 
@@ -123,10 +123,10 @@ async function assertNoLockLeft(dataDir: string): Promise<void> {
   assert.equal(existsSync(lockFile), false, `the cross-process lock must be released (${lockFile})`)
 }
 
-describe('AccountService', { concurrency: 4, timeout: 60_000 }, () => {
-test('account policy: single setup, weak/duplicate/login rejections carry stable codes and messages, digests persist without plaintext', { timeout: 60_000 }, async (t) => {
+describe('AccountService', { concurrent: true }, () => {
+test('account policy: single setup, weak/duplicate/login rejections carry stable codes and messages, digests persist without plaintext', async (t) => {
   const dataDir = await makeTempDir('helmx-account-policy-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const account = new AccountService(dataDir)
   assert.deepEqual(await account.status(), { configured: false })
 
@@ -171,9 +171,9 @@ test('account policy: single setup, weak/duplicate/login rejections carry stable
   await assertNoLockLeft(dataDir)
 })
 
-test('separate AccountService instances in one process permit exactly one concurrent setup and preserve interleaved foreign config.json keys', { timeout: 60_000 }, async (t) => {
+test('separate AccountService instances in one process permit exactly one concurrent setup and preserve interleaved foreign config.json keys', async (t) => {
   const dataDir = await makeTempDir('helmx-account-instances-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const results = await Promise.allSettled(
     Array.from({ length: 6 }, (_, i) => new AccountService(dataDir).setup(`instance-pw-${i}-12345678`)),
   )
@@ -189,7 +189,7 @@ test('separate AccountService instances in one process permit exactly one concur
   // Foreign `config.json` writers (the kernel's plugin config mirror / model defaults) share the same mechanism;
   // the account key must survive every interleave and vice versa.
   const dataDir2 = await makeTempDir('helmx-account-interleave-')
-  t.after(() => cleanupDir(dataDir2), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir2))
   const foreign = new JsonConfigFile(join(dataDir2, 'config.json'))
   await Promise.all([
     new AccountService(dataDir2).setup('interleave-pw-12345678'),
@@ -206,9 +206,9 @@ test('separate AccountService instances in one process permit exactly one concur
   assert.equal((await readAuth(dataDir2)).config['theme'], 'dark', 'the account write must preserve foreign config keys')
 })
 
-test('cross-process race: independent OS processes racing setup see exactly one success and the winner keeps its token', { timeout: 60_000 }, async (t) => {
+test('cross-process race: independent OS processes racing setup see exactly one success and the winner keeps its token', async (t) => {
   const dataDir = await makeTempDir('helmx-account-xproc-setup-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const racers = 3
   const outcomes = await raceAccountChildren(t, dataDir, 'xproc-setup-pw-12345678', 'setup', racers)
   assert.equal(outcomes.length, racers)
@@ -227,9 +227,9 @@ test('cross-process race: independent OS processes racing setup see exactly one 
   await assertNoLockLeft(dataDir)
 })
 
-test('cross-process race: concurrent logins from independent processes and a foreign JsonConfigFile writer keep every token and key', { timeout: 60_000 }, async (t) => {
+test('cross-process race: concurrent logins from independent processes and a foreign JsonConfigFile writer keep every token and key', async (t) => {
   const dataDir = await makeTempDir('helmx-account-xproc-login-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const account = new AccountService(dataDir)
   const { token: setupToken } = await account.setup('xproc-login-pw-12345678')
   const foreign = new JsonConfigFile(join(dataDir, 'config.json'))
@@ -256,9 +256,9 @@ test('cross-process race: concurrent logins from independent processes and a for
   await assertNoLockLeft(dataDir)
 })
 
-test('sparse token tables never overwrite an existing key: t1 + t3 continues at t2 then t4, sibling digests untouched', { timeout: 60_000 }, async (t) => {
+test('sparse token tables never overwrite an existing key: t1 + t3 continues at t2 then t4, sibling digests untouched', async (t) => {
   const dataDir = await makeTempDir('helmx-account-sparse-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const account = new AccountService(dataDir)
   await account.setup('sparse-password-123')
   const { token: removed } = await account.login('sparse-password-123')
@@ -295,14 +295,14 @@ test('sparse token tables never overwrite an existing key: t1 + t3 continues at 
 })
 })
 
-test('login never issues against unverified credentials: an external reset landing between verification and the write rejects as auth_state_conflict', { timeout: 60_000 }, async (t) => {
+test('login never issues against unverified credentials: an external reset landing between verification and the write rejects as auth_state_conflict', async (t) => {
   const dataDir = await makeTempDir('helmx-account-conflict-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const account = new AccountService(dataDir)
   await account.setup('conflict-password-123')
   const realReadFile = fsp.readFile.bind(fsp)
   let configReads = 0
-  const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+  const readStub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
     if (String(args[0]).endsWith(join(dataDir, 'config.json'))) {
       configReads += 1
       // Read #1 backs the password verification; before read #2 (inside the write lock) an external editor that
@@ -319,21 +319,21 @@ test('login never issues against unverified credentials: an external reset landi
       }
     }
     return realReadFile(...args)
-  })
+  }) as typeof fsp.readFile)
   try {
     await assert.rejects(() => account.login('conflict-password-123'), isHelmx('auth_state_conflict', 409))
     const { auth } = await readAuth(dataDir)
     assert.deepEqual(Object.keys(auth.tokens), ['t1'], 'no token was appended against the replaced credentials')
     assert.equal(auth.passwordHash, 'ab'.repeat(64), "the external writer's credentials are left intact")
   } finally {
-    readStub.mock.restore()
+    readStub.mockRestore()
   }
   await assertNoLockLeft(dataDir)
 })
 
-test('lock failure is an explicit failure, never success: an aged corrupt config.json.lock rejects setup/login and leaves the file untouched', { timeout: 60_000 }, async (t) => {
+test('lock failure is an explicit failure, never success: an aged corrupt config.json.lock rejects setup/login and leaves the file untouched', async (t) => {
   const dataDir = await makeTempDir('helmx-account-lock-fail-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const lockFile = `${join(await fsp.realpath(dataDir), 'config.json')}.lock`
   await fsp.writeFile(lockFile, 'not-a-pid garbage\n', { mode: 0o600 })
   const aged = new Date(Date.now() - 60_000)
@@ -359,9 +359,9 @@ test('lock failure is an explicit failure, never success: an aged corrupt config
   assert.notEqual(second, token)
 })
 
-test('snapshot cache: steady-state zero readFile across instances and symlinked dataDir; kernel-instance writes and external-edit invalidation drop it; corrupt auth is never cached', { timeout: 60_000 }, async (t) => {
+test('snapshot cache: steady-state zero readFile across instances and symlinked dataDir; kernel-instance writes and external-edit invalidation drop it; corrupt auth is never cached', async (t) => {
   const root = await makeTempDir('helmx-account-cache-')
-  t.after(() => cleanupDir(root), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(root))
   const dataDir = join(root, 'data')
   const linkDir = join(root, 'data-link')
   await fsp.mkdir(dataDir, { recursive: true })
@@ -377,10 +377,10 @@ test('snapshot cache: steady-state zero readFile across instances and symlinked 
 
   const realReadFile = fsp.readFile.bind(fsp)
   let configReadCount = 0
-  const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+  const readStub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
     if (String(args[0]).endsWith('config.json')) configReadCount += 1
     return realReadFile(...args)
-  })
+  }) as typeof fsp.readFile)
   try {
     // Cold read happens once; steady state across any instance (including the symlink alias) never re-reads disk.
     assert.equal(await accountA.verifyToken(token), true)
@@ -428,18 +428,18 @@ test('snapshot cache: steady-state zero readFile across instances and symlinked 
     await kernelWriter.invalidateCache()
     assert.deepEqual(await accountA.status(), { configured: false })
   } finally {
-    readStub.mock.restore()
+    readStub.mockRestore()
   }
 })
 
-test('cold read racing a concurrent setup never backfills a stale unconfigured snapshot (ABA guard)', { timeout: 60_000 }, async (t) => {
+test('cold read racing a concurrent setup never backfills a stale unconfigured snapshot (ABA guard)', async (t) => {
   const dataDir = await makeTempDir('helmx-account-aba-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const account = new AccountService(dataDir)
   const realReadFile = fsp.readFile.bind(fsp)
   let injectedSetup = false
   let setupPromise: Promise<{ token: string }> | undefined
-  const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+  const readStub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
     if (String(args[0]).endsWith('config.json') && !injectedSetup) {
       injectedSetup = true
       // The setup queues behind the in-flight cold read on the config lock; the read must not cache its
@@ -447,7 +447,7 @@ test('cold read racing a concurrent setup never backfills a stale unconfigured s
       setupPromise = account.setup('aba-password-123')
     }
     return realReadFile(...args)
-  })
+  }) as typeof fsp.readFile)
   try {
     const [statusBefore] = await Promise.all([account.status()])
     assert.equal(statusBefore.configured, false)
@@ -456,13 +456,13 @@ test('cold read racing a concurrent setup never backfills a stale unconfigured s
     assert.deepEqual(await account.status(), { configured: true })
     assert.equal(await account.verifyToken(token), true)
   } finally {
-    readStub.mock.restore()
+    readStub.mockRestore()
   }
 })
 
-test('a dataDir that does not exist yet reads uncached and reports unconfigured (no fabricated files)', { timeout: 60_000 }, async (t) => {
+test('a dataDir that does not exist yet reads uncached and reports unconfigured (no fabricated files)', async (t) => {
   const root = await makeTempDir('helmx-account-nodir-')
-  t.after(() => cleanupDir(root), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(root))
   const dataDir = join(root, 'missing')
   const account = new AccountService(dataDir)
   assert.deepEqual(await account.status(), { configured: false })
@@ -488,9 +488,9 @@ function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions
   }
 }
 
-test('final-write guard: setup and login re-check the live guard through beforeRename, after every write await and right before the committing rename', { timeout: 60_000 }, async (t) => {
+test('final-write guard: setup and login re-check the live guard through beforeRename, after every write await and right before the committing rename', async (t) => {
   const root = await makeTempDir('helmx-account-final-guard-')
-  t.after(() => cleanupDir(root), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(root))
   const dataDir = join(root, 'data')
   await fsp.mkdir(dataDir, { recursive: true })
   // Guard sequence per entry: pre-check (1) -> beforeRename final check (2), after the scrypt awaits, inside the
@@ -514,7 +514,7 @@ test('final-write guard: setup and login re-check the live guard through beforeR
   // itself can observe it, and it must veto the commit.
   let hostClosed = false
   const realOpen = fsp.open.bind(fsp)
-  const openStub = t.mock.method(fsp, 'open', async (...args: Parameters<typeof fsp.open>) => {
+  const openStub = vi.spyOn(fsp, 'open').mockImplementation(async (...args: Parameters<typeof fsp.open>) => {
     const handle = await realOpen(...args)
     const realClose = handle.close.bind(handle)
     handle.close = async () => {
@@ -531,7 +531,7 @@ test('final-write guard: setup and login re-check the live guard through beforeR
     }
     await assert.rejects(() => new AccountService(dataDir, lateGuard).login('final-guard-pw-123'), isHelmx('runtime_closed', 503))
   } finally {
-    openStub.mock.restore()
+    openStub.mockRestore()
   }
   assert.equal(hostClosed, true, 'the write reached its last pre-rename await')
   assert.deepEqual(await snapshotFiles(root), seeded, 'a login vetoed at the rename commits nothing and leaves no residue')
@@ -561,15 +561,15 @@ function guardUntilHostCloses(): { options: PlatformWriteOptions; close(): void;
   }
 }
 
-test('waiting on the config lock: the host closing while login queues behind another config.json holder is vetoed at the rename, never committed', { timeout: 60_000 }, async (t) => {
+test('waiting on the config lock: the host closing while login queues behind another config.json holder is vetoed at the rename, never committed', async (t) => {
   const dataDir = await makeTempDir('helmx-account-lock-wait-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   const seeded = await new AccountService(dataDir).setup('lock-wait-pw-12345678')
   const seededSnapshot = await snapshotFiles(dataDir)
   const guard = guardUntilHostCloses()
   const realRename = fsp.rename.bind(fsp)
   let configRenameAttempts = 0
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     if (String(args[1]).endsWith(join(dataDir, 'config.json'))) configRenameAttempts += 1
     return realRename(...args)
   })
@@ -596,19 +596,19 @@ test('waiting on the config lock: the host closing while login queues behind ano
     assert.deepEqual(await snapshotFiles(dataDir), seededSnapshot, 'the committed file is byte-identical and no temp/lock residue remains')
     assert.equal(await new AccountService(dataDir).verifyToken(seeded.token), true)
   } finally {
-    renameStub.mock.restore()
+    renameStub.mockRestore()
   }
 })
 
-test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', { timeout: 60_000 }, async (t) => {
+test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', async (t) => {
   const dataDir = await makeTempDir('helmx-account-rename-retry-')
-  t.after(() => cleanupDir(dataDir), { timeout: 60_000 })
+  t.onTestFinished(() => cleanupDir(dataDir))
   await new AccountService(dataDir).setup('rename-retry-pw-123456')
   const seededSnapshot = await snapshotFiles(dataDir)
   const guard = guardUntilHostCloses()
   const realRename = fsp.rename.bind(fsp)
   let configRenameAttempts = 0
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     if (String(args[1]).endsWith(join(dataDir, 'config.json'))) {
       configRenameAttempts += 1
       // First attempt: transient target lock (Windows handle contention) — the host closes during the backoff.
@@ -622,6 +622,6 @@ test('rename retry window: a transient EPERM backoff during which the host close
     assert.equal(configRenameAttempts, 1, 'the retried attempt was vetoed before reaching fsp.rename')
     assert.deepEqual(await snapshotFiles(dataDir), seededSnapshot, 'the original file survives the veto and no temp file is left behind')
   } finally {
-    renameStub.mock.restore()
+    renameStub.mockRestore()
   }
 })

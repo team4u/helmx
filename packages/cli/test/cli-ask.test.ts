@@ -4,7 +4,7 @@
  * keeping conversation on turn error, --delete-on-success, --timeout validation and wait timeout,
  * and strict wait response validation (malformed keeps conversation; empty text is valid).
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import type { ConversationInputResult } from '@helmx/protocol'
 import type { StdinSource } from '../src/options.js'
@@ -42,7 +42,7 @@ const waitResult = (answer: string, conversationId = 9): ConversationInputResult
 
 const createdSummary = (id = 9) => ({ id, title: 't', profileId: 'default', tags: [] })
 
-test('ask basic flow: create conversation + ?wait=1; --json returns structured envelope, human mode outputs answer text only', { timeout: 60_000 }, async (t) => {
+test('ask basic flow: create conversation + ?wait=1; --json returns structured envelope, human mode outputs answer text only', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const hub = await startMockHub(
     {
@@ -81,7 +81,7 @@ test('ask basic flow: create conversation + ?wait=1; --json returns structured e
   assert.equal(hub.hits.length, 4)
 })
 
-test('ask piped stdin: joins with positional prompt using blank line; usable standalone; skipped in TTY', { timeout: 60_000 }, async (t) => {
+test('ask piped stdin: joins with positional prompt using blank line; usable standalone; skipped in TTY', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const hub = await startMockHub(
     {
@@ -100,7 +100,7 @@ test('ask piped stdin: joins with positional prompt using blank line; usable sta
   assert.deepEqual(stdinOnly.body, { text: 'only stdin', whenBusy: 'reject' })
 })
 
-test('ask empty input and extra positional args reject explicitly without contacting Hub', { timeout: 60_000 }, async (t) => {
+test('ask empty input and extra positional args reject explicitly without contacting Hub', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const hub = await startMockHub({}, { autoRegisterCleanup: t })
   const env = makeCliEnv(hub.url, dir)
@@ -123,7 +123,7 @@ test('ask empty input and extra positional args reject explicitly without contac
   assert.equal(hub.hits.length, 0)
 })
 
-test('ask creation failure: passes through upstream error message (without conversationId)', { timeout: 60_000 }, async (t) => {
+test('ask creation failure: passes through upstream error message (without conversationId)', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const hub = await startMockHub(
     {
@@ -142,7 +142,7 @@ test('ask creation failure: passes through upstream error message (without conve
   assert.equal(res.out, '')
 })
 
-test('ask generation failure: keeps conversation and error includes inspectable ID and details.conversationId', { timeout: 60_000 }, async (t) => {
+test('ask generation failure: keeps conversation and error includes inspectable ID and details.conversationId', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const hub = await startMockHub(
     {
@@ -166,7 +166,7 @@ test('ask generation failure: keeps conversation and error includes inspectable 
   assert.equal(res.out, '')
 })
 
-test('ask --delete-on-success: deletes on success; keeps conversation and errors explicitly if delete fails', { timeout: 60_000 }, async (t) => {
+test('ask --delete-on-success: deletes on success; keeps conversation and errors explicitly if delete fails', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const okHub = await startMockHub(
     {
@@ -203,7 +203,7 @@ test('ask --delete-on-success: deletes on success; keeps conversation and errors
   assert.equal(failRes.out, '')
 })
 
-test('ask strictly validates wait response: malformed/null/mismatched conversation returns invalid_response without deleting; empty text is valid', { timeout: 60_000 }, async (t) => {
+test('ask strictly validates wait response: malformed/null/mismatched conversation returns invalid_response without deleting; empty text is valid', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const badCases: Array<{ name: string; body: unknown }> = [
     { name: 'empty object', body: {} },
@@ -263,7 +263,7 @@ test('ask strictly validates wait response: malformed/null/mismatched conversati
   assert.equal(human.out, '')
 })
 
-test('ask --timeout: invalid values rejected; timeout keeps conversation and reports ID', { timeout: 60_000 }, async (t) => {
+test('ask --timeout: invalid values rejected; timeout keeps conversation and reports ID', async (t) => {
   const dir = useTempDir(t, 'helmx-ask-test-')
   const hub = await startMockHub(
     {

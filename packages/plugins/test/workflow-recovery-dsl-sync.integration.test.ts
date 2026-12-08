@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KernelRuntime } from '@helmx/kernel'
@@ -43,9 +43,9 @@ import {
 } from './helpers/workflow-recovery-harness.js'
 import { deferred, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
 
-describe('T2 / T3：DSL 工作流与同步子代理跨重启原位续跑与幂等重放', { concurrency: 4, timeout: 60_000 }, () => {
+describe('T2 / T3：DSL 工作流与同步子代理跨重启原位续跑与幂等重放', { concurrent: true }, () => {
 
-test('T2-A: DSL 多阶段混合并发工作流经 close() 后按原 runId 原位续跑（已完成 agent/action 零重跑且账本零重复行）', { timeout: 60_000 }, async (t) => {
+test('T2-A: DSL 多阶段混合并发工作流经 close() 后按原 runId 原位续跑（已完成 agent/action 零重跑且账本零重复行）', async (t) => {
   const dataDir = useTempDir(t, 'helmx-t2-graceful-')
   let sideEffectCount = 0
   const enteredHoldB = deferred<void>()
@@ -201,7 +201,7 @@ return { s1, count: act.count, pa, pb, s3 }
   }
 })
 
-test('T2-B: DSL 工作流经真实 SIGKILL 强杀恢复 + 截断 agent_started 尾行容错 + 悬挂非幂等 action_started 诚实阻断', { timeout: 60_000 }, async (t) => {
+test('T2-B: DSL 工作流经真实 SIGKILL 强杀恢复 + 截断 agent_started 尾行容错 + 悬挂非幂等 action_started 诚实阻断', async (t) => {
   const root = useTempDir(t, 'helmx-t2-sigkill-')
   const dataDir = join(root, 'data')
   const seedDir = join(root, 'seed')
@@ -346,7 +346,7 @@ process.kill(process.pid, 'SIGKILL')
 // T3：同步 subagent 与同步 SubagentWorkflow 工具跨重启幂等重放（replay: 'safe'）
 // ---------------------------------------------------------------------------
 
-test('T3: 同步 subagent 与同步 SubagentWorkflow 在父回合 ToolTask 执行中遇 close() 重启后按 (conversationId, callId) 幂等重放，零重复派生', { timeout: 60_000 }, async (t) => {
+test('T3: 同步 subagent 与同步 SubagentWorkflow 在父回合 ToolTask 执行中遇 close() 重启后按 (conversationId, callId) 幂等重放，零重复派生', async (t) => {
   await Promise.all((['subagent', 'SubagentWorkflow'] as const).map(async (mode) => {
     const dataDir = useTempDir(t, `helmx-t3-${mode}-`)
     const enteredChildHold = deferred<void>()

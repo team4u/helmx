@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, describe, it, type TestContext } from 'node:test'
+import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createFauxCore, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, deriveConversationTitle } from '@helmx/protocol'
@@ -15,11 +15,11 @@ import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let savedModel: string | undefined
-before(() => {
+beforeAll(() => {
   savedModel = process.env['HELMX_MODEL']
   delete process.env['HELMX_MODEL']
 })
-after(() => {
+afterAll(() => {
   if (savedModel === undefined) delete process.env['HELMX_MODEL']
   else process.env['HELMX_MODEL'] = savedModel
 })
@@ -100,16 +100,16 @@ async function openFixture(t: TestContext) {
     model: 'faux/base',
     models: models as never,
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await kernel.close()
     await cleanupDir(dataDir)
-  }, { timeout: 60_000 })
+  })
   await kernel.models.setDefaultModel('faux/base', 'low')
   return { kernel, core, dataDir }
 }
 
-describe('server-side /skill:<id> inline expansion in submitInput', { timeout: 60_000 }, () => {
-  it('expands <skill> + <skill_files> + remainder into turn 1 model prompt while keeping helmx.input text and auto-title clean', { timeout: 60_000 }, async (t) => {
+describe('server-side /skill:<id> inline expansion in submitInput', () => {
+  it('expands <skill> + <skill_files> + remainder into turn 1 model prompt while keeping helmx.input text and auto-title clean', async (t) => {
     const { kernel, core, dataDir } = await openFixture(t)
     writeSkill(
       dataDir,
@@ -169,7 +169,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', { timeout: 6
     assert.ok(observedPrompts[2]!.endsWith('\n</skill>\n\nedited follow-up'))
   })
 
-  it('rejects disallowed (403), nonexistent (404), and invalid syntax (400) invocations without silent fallback', { timeout: 60_000 }, async (t) => {
+  it('rejects disallowed (403), nonexistent (404), and invalid syntax (400) invocations without silent fallback', async (t) => {
     const { kernel, dataDir } = await openFixture(t)
     writeSkill(dataDir, 'blocked-skill', '---\nname: Blocked\ndescription: Disallowed\n---\n\nBody.\n')
     await kernel.profiles.save({
@@ -214,7 +214,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', { timeout: 6
     )
   })
 
-  it('ignores /skill: prefix on origin=agent deliveries and combines with model + modelScope overrides', { timeout: 60_000 }, async (t) => {
+  it('ignores /skill: prefix on origin=agent deliveries and combines with model + modelScope overrides', async (t) => {
     const { kernel, core, dataDir } = await openFixture(t)
     writeSkill(dataDir, 'my-skill', '---\nname: My Skill\ndescription: Skill\n---\n\n# Body\n')
 
@@ -277,7 +277,7 @@ describe('server-side /skill:<id> inline expansion in submitInput', { timeout: 6
     assert.ok(observedPrompts[2]!.includes('<skill id="my-skill">'))
   })
 
-  it('folds helmx/plugins/<id>/ in turn-1 /skill:<id> inline <skill_files> while keeping references and workflows visible and skipping *.gz', { timeout: 60_000 }, async (t) => {
+  it('folds helmx/plugins/<id>/ in turn-1 /skill:<id> inline <skill_files> while keeping references and workflows visible and skipping *.gz', async (t) => {
     const { kernel, core, dataDir } = await openFixture(t)
     const pluginRefs: Record<string, string> = {
       'references/guide.md': '# Guide\n',

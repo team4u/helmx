@@ -21,7 +21,7 @@
  *   (same-uid child process) remain unaffected; complete asserts boolean and fail-closed diagnostics.
  */
 
-import { test, describe, it, before, after } from 'node:test'
+import { test, describe, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
@@ -38,11 +38,11 @@ import { testRegistryOf } from '../src/testing.js'
 
 let rootDir: string
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-pathusage-rpc-'))
 })
 
-after(() => {
+afterAll(() => {
   rmSync(rootDir, { recursive: true, force: true })
 })
 
@@ -106,7 +106,7 @@ function holdProcess(target: string): { pid: number; stop: () => Promise<void> }
   }
 }
 
-test('real daemon: envPathUsage scans on the node side via WS RPC', { timeout: 60_000 }, async () => {
+test('real daemon: envPathUsage scans on the node side via WS RPC', async () => {
   const hub = await startHub()
   const dataDir = join(rootDir, 'node-data')
   mkdirSync(dataDir, { recursive: true })
@@ -261,8 +261,8 @@ async function expectSnapshotRejected(
   return caught as HelmxError
 }
 
-describe('legacy daemon / offline node / argument validation (fails explicitly without local fallback)', { timeout: 60_000 }, () => {
-  it('legacy daemon lacking envPathUsage returns path_usage_not_supported (501)', { timeout: 60_000 }, async () => {
+describe('legacy daemon / offline node / argument validation (fails explicitly without local fallback)', () => {
+  it('legacy daemon lacking envPathUsage returns path_usage_not_supported (501)', async () => {
     const hub = await startHubWithFakeNode(undefined)
     try {
       await assert.rejects(
@@ -279,7 +279,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
     }
   })
 
-  it('unregistered node throws node_offline (409)', { timeout: 60_000 }, async () => {
+  it('unregistered node throws node_offline (409)', async () => {
     const fabric = createEnvFabric({})
     try {
       await assert.rejects(
@@ -295,7 +295,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
     }
   })
 
-  it('invalid remote path throws validation_error pre-RPC (same rules for local and remote)', { timeout: 60_000 }, async () => {
+  it('invalid remote path throws validation_error pre-RPC (same rules for local and remote)', async () => {
     for (const platform of ['linux', 'win32', undefined]) {
       let rpcCalls = 0
       const hub = await startHubWithFakeNode(
@@ -325,7 +325,7 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
     }
   })
 
-  it('local Hub on a non-Linux platform still validates input first, then rejects not_supported', { timeout: 60_000 }, async () => {
+  it('local Hub on a non-Linux platform still validates input first, then rejects not_supported', async () => {
     const fabric = createEnvFabric({ hubPlatform: () => 'win32' })
     try {
       await assert.rejects(
@@ -354,8 +354,8 @@ describe('legacy daemon / offline node / argument validation (fails explicitly w
   })
 })
 
-describe('strict validation of node snapshots/envelopes (malformed payloads over real RPC)', { timeout: 60_000 }, () => {
-  it('snapshot path mismatch rejects (empty snapshot for another directory cannot authorize cleanup)', { timeout: 60_000 }, async () => {
+describe('strict validation of node snapshots/envelopes (malformed payloads over real RPC)', () => {
+  it('snapshot path mismatch rejects (empty snapshot for another directory cannot authorize cleanup)', async () => {
     const hub = await startHubWithFakeNode(async () => ({
       ok: true,
       value: { path: '/other/dir', processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] },
@@ -368,7 +368,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('contradictory counts (truncated=true with matchedTotal=0) rejects', { timeout: 60_000 }, async () => {
+  it('contradictory counts (truncated=true with matchedTotal=0) rejects', async () => {
     const hub = await startHubWithFakeNode(async (input) => ({
       ok: true,
       value: { path: input.path, processes: [], matchedTotal: 0, processesTruncated: true, complete: true, diagnostics: [] },
@@ -384,7 +384,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('invalid unobservable value (negative / non-integer) rejects schema validation', { timeout: 60_000 }, async () => {
+  it('invalid unobservable value (negative / non-integer) rejects schema validation', async () => {
     for (const bad of [-1, 1.5, '3']) {
       const hub = await startHubWithFakeNode(async (input) => ({
         ok: true,
@@ -399,7 +399,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('omitted unobservable defaults to 0 (legacy nodes rejecting all reads already set complete=false); valid counts pass through', { timeout: 60_000 }, async () => {
+  it('omitted unobservable defaults to 0 (legacy nodes rejecting all reads already set complete=false); valid counts pass through', async () => {
     const hub = await startHubWithFakeNode(async (input) => ({
       ok: true,
       value: { path: input.path, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] },
@@ -434,7 +434,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('non-strict-boolean ok (ok:1 / missing ok) rejects as protocol violation without TypeError', { timeout: 60_000 }, async () => {
+  it('non-strict-boolean ok (ok:1 / missing ok) rejects as protocol violation without TypeError', async () => {
     for (const payload of [
       { ok: 1, value: null },
       { value: null },
@@ -450,7 +450,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('duplicate PID entries reject (multiple references from same process must be deduplicated)', { timeout: 60_000 }, async () => {
+  it('duplicate PID entries reject (multiple references from same process must be deduplicated)', async () => {
     const hub = await startHubWithFakeNode(async (input) => ({
       ok: true,
       value: {
@@ -473,7 +473,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('failed branch missing valid code/message error envelope rejects as protocol violation', { timeout: 60_000 }, async () => {
+  it('failed branch missing valid code/message error envelope rejects as protocol violation', async () => {
     for (const badError of [undefined, { code: 'x' }, { message: 'm' }, 'text']) {
       const hub = await startHubWithFakeNode(async () => ({ ok: false, error: badError }))
       try {
@@ -485,7 +485,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('valid ok:false preserves error classification (node_path_usage_failed retains node code)', { timeout: 60_000 }, async () => {
+  it('valid ok:false preserves error classification (node_path_usage_failed retains node code)', async () => {
     const hub = await startHubWithFakeNode(async () => ({
       ok: false,
       error: { code: 'permission_denied', message: 'no access to /proc/1/fd' },
@@ -506,7 +506,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('remote ok:false not_supported maps to 501 path_usage_not_supported (not 502 node_path_usage_failed)', { timeout: 60_000 }, async () => {
+  it('remote ok:false not_supported maps to 501 path_usage_not_supported (not 502 node_path_usage_failed)', async () => {
     const hub = await startHubWithFakeNode(
       async () => ({
         ok: false,
@@ -529,7 +529,7 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
     }
   })
 
-  it('remote node with platform=undefined rejects Windows paths pre-RPC as 501 path_usage_not_supported while still validating relative paths as 400', { timeout: 60_000 }, async () => {
+  it('remote node with platform=undefined rejects Windows paths pre-RPC as 501 path_usage_not_supported while still validating relative paths as 400', async () => {
     let rpcCalls = 0
     const hub = await startHubWithFakeNode(
       async () => {

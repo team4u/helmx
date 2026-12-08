@@ -2,7 +2,7 @@
  * PluginHost routes, UI specs & client bundle cache tests: relative HTTP routes, serializable UI specs,
  * client compile epoch guards, clientHashes precompile/reload lifecycle, and HTTP client.mjs ?hash= immutable caching.
  */
-import test, { beforeEach, afterEach } from 'node:test'
+import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -37,13 +37,13 @@ beforeEach(async () => {
   docs = new MemoryDocStore()
   events = []
   eventPayloads = []
-}, { timeout: 60_000 })
+})
 
 afterEach(async () => {
   await cleanupDir(dataDir)
-}, { timeout: 60_000 })
+})
 
-test('routing declaration relative path: host prepends plugin namespace; rejects full /api prefix, dot segments, query strings, and empty segments', { timeout: 60_000 }, async () => {
+test('routing declaration relative path: host prepends plugin namespace; rejects full /api prefix, dot segments, query strings, and empty segments', async () => {
   const host = makeHost();
   await host.register({
     id: 'triggers',
@@ -125,7 +125,7 @@ test('routing declaration relative path: host prepends plugin namespace; rejects
   await rejectPath('/');
 });
 
-test('UI seven class ten function unify collect can serialization spec; cannot serialization spec reject', { timeout: 60_000 }, async () => {
+test('UI seven class ten function unify collect can serialization spec; cannot serialization spec reject', async () => {
   const host = makeHost();
   const uiClientRoot = join(dataDir, 'p-ui-client');
   mkdirSync(uiClientRoot, { recursive: true });
@@ -190,7 +190,7 @@ test('UI seven class ten function unify collect can serialization spec; cannot s
   );
 });
 
-test('in-flight client module compile regression: unregister then re-register same ID (epoch resets to 1) rejects stale artifact', { timeout: 60_000 }, async (t) => {
+test('in-flight client module compile regression: unregister then re-register same ID (epoch resets to 1) rejects stale artifact', async (t) => {
   let compileStartedResolve!: () => void;
   const compileStarted = new Promise<void>((r) => { compileStartedResolve = r; });
   let compileFinishResolve!: () => void;
@@ -212,7 +212,7 @@ test('in-flight client module compile regression: unregister then re-register sa
       },
     },
   });
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   const clientDir = join(dataDir, 'client-src');
   mkdirSync(clientDir, { recursive: true });
@@ -248,9 +248,9 @@ test('in-flight client module compile regression: unregister then re-register sa
   );
 });
 
-test('clientHashes: precompiled on register/enable, carried in list/get/plugin.changed, cleared on disable/unregister', { timeout: 60_000 }, async (t) => {
+test('clientHashes: precompiled on register/enable, carried in list/get/plugin.changed, cleared on disable/unregister', async (t) => {
   const host = makeHost();
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   const changedSummaries = () =>
     eventPayloads
@@ -325,9 +325,9 @@ test('clientHashes: precompiled on register/enable, carried in list/get/plugin.c
   assert.equal(afterUnregister.clientHashes, undefined);
 });
 
-test('clientHashes: precompile failure preserves explicit error and isolated failure diagnostic without fabricating hashes', { timeout: 60_000 }, async (t) => {
+test('clientHashes: precompile failure preserves explicit error and isolated failure diagnostic without fabricating hashes', async (t) => {
   const host = makeHost();
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   const brokenRoot = join(dataDir, 'broken-client');
   mkdirSync(brokenRoot, { recursive: true });
@@ -381,9 +381,9 @@ test('clientHashes: precompile failure preserves explicit error and isolated fai
   assert.equal(rolledBack?.clientHashes, undefined);
 });
 
-test('pluginSummaryOf / emitPluginChanged: deactivating window and enabled+lastError never leak active status, clientHashes, or UI', { timeout: 60_000 }, async (t) => {
+test('pluginSummaryOf / emitPluginChanged: deactivating window and enabled+lastError never leak active status, clientHashes, or UI', async (t) => {
   const host = makeHost();
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
 
   const clientRoot = join(dataDir, 'deactivating-client');
   mkdirSync(clientRoot, { recursive: true });
@@ -438,9 +438,9 @@ test('pluginSummaryOf / emitPluginChanged: deactivating window and enabled+lastE
   assert.equal(afterDisable.clientHashes, undefined);
 });
 
-test('clientHashes: hot reload recompiles and emits updated clientHashes immediately', { timeout: 60_000 }, async (t) => {
+test('clientHashes: hot reload recompiles and emits updated clientHashes immediately', async (t) => {
   const host = makeHost();
-  t.after(() => host.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => host.dispose());
   const management = createPluginManagementFor(host, dataDir);
 
   const pluginDir = join(dataDir, 'installed-plugins', 'ext-hash-reload');
@@ -489,11 +489,11 @@ test('clientHashes: hot reload recompiles and emits updated clientHashes immedia
   assert.ok(changed.some((p) => p.enabled && p.clientHashes?.['index.tsx'] === hashV2));
 });
 
-test('HTTP client.mjs main module ?hash=: immutable cache on match, 304 on ETag, 409 client_module_stale on mismatch, no-cache without hash', { timeout: 60_000 }, async (t) => {
+test('HTTP client.mjs main module ?hash=: immutable cache on match, 304 on ETag, 409 client_module_stale on mismatch, no-cache without hash', async (t) => {
   const auth = new AccountService(dataDir);
   const processTokens = new ProcessTokenAuthority(dataDir);
   const httpHost = makeHost();
-  t.after(() => httpHost.dispose(), { timeout: 60_000 });
+  t.onTestFinished(() => httpHost.dispose());
 
   const clientRoot = join(dataDir, 'http-client-hash');
   mkdirSync(clientRoot, { recursive: true });

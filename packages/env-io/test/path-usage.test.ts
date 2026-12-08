@@ -2,7 +2,7 @@
  * Pure path-usage scan orchestration tests (injected I/O; zero real `/proc` dependency, cross-platform).
  */
 
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { scanPathUsage, validatePosixScanPath, type PathUsageIo } from '../src/index.js'
 
@@ -75,8 +75,8 @@ function makeIo(fixture: Fixture, realpaths: Record<string, string> = {}, statUi
   return io
 }
 
-describe('validatePosixScanPath', { timeout: 60_000 }, () => {
-  it('rejects relative paths, NUL, empty, dot segments, double slashes, and >4096 chars; normalizes trailing slash', { timeout: 60_000 }, () => {
+describe('validatePosixScanPath', () => {
+  it('rejects relative paths, NUL, empty, dot segments, double slashes, and >4096 chars; normalizes trailing slash', () => {
     assert.equal(validatePosixScanPath('/a/b').ok, true)
     assert.deepEqual(validatePosixScanPath('/a/b/'), { ok: true, value: '/a/b' })
     assert.equal(validatePosixScanPath('/').ok, true)
@@ -86,8 +86,8 @@ describe('validatePosixScanPath', { timeout: 60_000 }, () => {
   })
 })
 
-describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
-  it('matches cwd/fd hits, reads comm, and deduplicates multiple refs per PID with cwd taking precedence', { timeout: 60_000 }, async () => {
+describe('scanPathUsage (injected io)', () => {
+  it('matches cwd/fd hits, reads comm, and deduplicates multiple refs per PID with cwd taking precedence', async () => {
     const io = makeIo({
       pids: {
         '10': { cwd: '/wt/sub', fds: {}, comm: 'worker\n' },
@@ -108,7 +108,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.ok(r.value.processes.some((p) => p.pid === 10 && p.name === 'worker' && p.path === '/wt/sub'))
   })
 
-  it('enforces component boundaries (/a does not match /ab or /ax)', { timeout: 60_000 }, async () => {
+  it('enforces component boundaries (/a does not match /ab or /ax)', async () => {
     const io = makeIo({
       pids: {
         '20': { cwd: '/ab' },
@@ -124,7 +124,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.value.processes[0]!.pid, 22)
   })
 
-  it('strips " (deleted)" suffix when matching while preserving original path in report', { timeout: 60_000 }, async () => {
+  it('strips " (deleted)" suffix when matching while preserving original path in report', async () => {
     const io = makeIo({ pids: { '30': { cwd: '/wt/gone (deleted)', fds: {} }, '31': { cwd: '/wt (deleted)', fds: {} } } })
     const r = await scanPathUsage('/wt', { io, platform: 'linux' })
     assert.equal(r.ok, true)
@@ -133,7 +133,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.ok(r.value.processes.every((p) => p.path.includes('(deleted)')))
   })
 
-  it('also matches via resolved realpath when target traverses a symlink', { timeout: 60_000 }, async () => {
+  it('also matches via resolved realpath when target traverses a symlink', async () => {
     const io = makeIo({ pids: { '40': { cwd: '/real/inner', fds: {} } } }, { '/link': '/real' })
     const r = await scanPathUsage('/link', { io, platform: 'linux' })
     assert.equal(r.ok, true)
@@ -142,7 +142,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.value.path, '/link')
   })
 
-  it('ignores ENOENT/ESRCH exit races and preserves complete=true', { timeout: 60_000 }, async () => {
+  it('ignores ENOENT/ESRCH exit races and preserves complete=true', async () => {
     const io = makeIo({
       pids: {
         '50': { cwd: err('ENOENT'), fds: {} },
@@ -157,7 +157,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.deepEqual(r.value.diagnostics, [])
   })
 
-  it('counts persistent EACCES regardless of UID as unobservable while preserving complete=true', { timeout: 60_000 }, async () => {
+  it('counts persistent EACCES regardless of UID as unobservable while preserving complete=true', async () => {
     const io = makeIo({
       pids: {
         '60': { cwd: err('EACCES', 'denied'), uid: 0 }, // cross-uid root-owned process
@@ -181,7 +181,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     )
   })
 
-  it('marks complete=false on non-permission read errors like EIO (fail-closed)', { timeout: 60_000 }, async () => {
+  it('marks complete=false on non-permission read errors like EIO (fail-closed)', async () => {
     const io = makeIo({ pids: { '66': { cwd: err('EIO', 'io error') } } })
     const r = await scanPathUsage('/wt', { io, platform: 'linux' })
     assert.equal(r.ok, true)
@@ -191,7 +191,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.ok(r.value.diagnostics.some((d) => d.includes('pid 66') && d.includes('EIO') && d.includes('unknown')), String(r.value.diagnostics))
   })
 
-  it('classifies stat errors by errno: EACCES -> unobservable, EIO -> complete=false', { timeout: 60_000 }, async () => {
+  it('classifies stat errors by errno: EACCES -> unobservable, EIO -> complete=false', async () => {
     const base = makeIo({ pids: { '67': { cwd: err('EACCES', 'denied') } } })
     const statDenied: PathUsageIo = { ...base, stat: async () => { throw err('EACCES', 'stat denied') } }
     const a = await scanPathUsage('/wt', { io: statDenied, platform: 'linux' })
@@ -209,7 +209,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(b.value.unobservable, 0)
   })
 
-  it('reports verified matches alongside unobservable blind spots', { timeout: 60_000 }, async () => {
+  it('reports verified matches alongside unobservable blind spots', async () => {
     const io = makeIo({
       pids: {
         '67': { cwd: '/wt/sub', fds: {}, comm: 'worker\n', uid: 1000 },
@@ -225,7 +225,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.value.processes[0]!.pid, 67)
   })
 
-  it('deduplicates multiple EACCES/EPERM denials for the same PID', { timeout: 60_000 }, async () => {
+  it('deduplicates multiple EACCES/EPERM denials for the same PID', async () => {
     const io = makeIo({ pids: { '70': { cwd: err('EPERM'), fds: undefined, uid: 0 } } })
     const r = await scanPathUsage('/wt', { io, platform: 'linux' })
     assert.equal(r.ok, true)
@@ -235,7 +235,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.value.diagnostics.filter((d) => d.includes('pid 70')).length, 1)
   })
 
-  it('enforces maxPids (complete=false) and maxReported truncation (preserving matchedTotal)', { timeout: 60_000 }, async () => {
+  it('enforces maxPids (complete=false) and maxReported truncation (preserving matchedTotal)', async () => {
     const pids: Fixture['pids'] = {}
     for (let i = 0; i < 5; i++) pids[String(100 + i)] = { cwd: `/wt/x${i}`, fds: { '3': `/wt/x${i}/f` } }
     const io = makeIo({ pids })
@@ -255,7 +255,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(reported.value.processesTruncated, true)
   })
 
-  it('rejects non-linux platforms explicitly with not_supported', { timeout: 60_000 }, async () => {
+  it('rejects non-linux platforms explicitly with not_supported', async () => {
     for (const platform of ['darwin', 'win32', 'freebsd']) {
       const r = await scanPathUsage('/wt', { io: makeIo({ pids: {} }), platform })
       assert.equal(r.ok, false)
@@ -278,7 +278,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     }
   })
 
-  it('rejects invalid target paths with invalid', { timeout: 60_000 }, async () => {
+  it('rejects invalid target paths with invalid', async () => {
     for (const bad of ['rel/x', '/a\0b', '/a/../b']) {
       const r = await scanPathUsage(bad, { io: makeIo({ pids: {} }), platform: 'linux' })
       assert.equal(r.ok, false)
@@ -287,7 +287,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     }
   })
 
-  it('returns aborted when signal is already aborted', { timeout: 60_000 }, async () => {
+  it('returns aborted when signal is already aborted', async () => {
     const controller = new AbortController()
     controller.abort()
     const r = await scanPathUsage('/wt', { io: makeIo({ pids: { '1': { cwd: '/x' } } }), platform: 'linux', signal: controller.signal })
@@ -296,7 +296,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.error.code, 'aborted')
   })
 
-  it('fails closed when /proc cannot be listed (EACCES -> not_supported, others -> unknown)', { timeout: 60_000 }, async () => {
+  it('fails closed when /proc cannot be listed (EACCES -> not_supported, others -> unknown)', async () => {
     const base = makeIo({ pids: {} })
     const denied: PathUsageIo = { ...base, readdir: async () => { throw err('EACCES', 'no') } }
     const r1 = await scanPathUsage('/wt', { io: denied, platform: 'linux' })
@@ -309,7 +309,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     if (!r2.ok) assert.equal(r2.error.code, 'unknown')
   })
 
-  it('still reports matched process when comm is unreadable', { timeout: 60_000 }, async () => {
+  it('still reports matched process when comm is unreadable', async () => {
     const io = makeIo({ pids: { '80': { cwd: '/wt', fds: {}, comm: err('EACCES') } } })
     const r = await scanPathUsage('/wt', { io, platform: 'linux' })
     assert.equal(r.ok, true)
@@ -319,7 +319,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.value.complete, true, 'unreadable comm does not affect match or completeness')
   })
 
-  it('handles per-fd errors when fd dir is readable (EACCES/EPERM -> unobservable, EIO -> complete=false)', { timeout: 60_000 }, async () => {
+  it('handles per-fd errors when fd dir is readable (EACCES/EPERM -> unobservable, EIO -> complete=false)', async () => {
     for (const code of ['EACCES', 'EPERM', 'EIO']) {
       const io = makeIo({
         pids: {
@@ -345,7 +345,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     }
   })
 
-  it('aborts promptly mid-scan inside fd loop', { timeout: 60_000 }, async () => {
+  it('aborts promptly mid-scan inside fd loop', async () => {
     const controller = new AbortController()
     const fds: Record<string, string> = {}
     for (let i = 0; i < 8; i++) fds[String(i)] = `/wt/f${i}`
@@ -366,7 +366,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.error.code, 'aborted', 'fd loop must check abort signal on each step')
   })
 
-  it('re-checks stat on denied read: ignores exit race vs records persistent EACCES', { timeout: 60_000 }, async () => {
+  it('re-checks stat on denied read: ignores exit race vs records persistent EACCES', async () => {
     const exitedIo = makeIo({ pids: { '96': { cwd: '/safe', fds: undefined, gone: true } } })
     const a = await scanPathUsage('/wt', { io: exitedIo, platform: 'linux' })
     assert.equal(a.ok, true)
@@ -389,7 +389,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.ok(c.value.diagnostics.some((d) => d.includes('pid 98') && d.includes('fd')))
   })
 
-  it('adopts retry success after transient EACCES without recording a blind spot', { timeout: 60_000 }, async () => {
+  it('adopts retry success after transient EACCES without recording a blind spot', async () => {
     const base = makeIo({ pids: { '99': { cwd: '/safe', fds: { '3': '/wt/a.txt' }, comm: 'flaky\n' } } })
     let fdReads = 0
     const flaky: PathUsageIo = {
@@ -410,7 +410,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     assert.equal(r.value.processes[0]!.pid, 99)
   })
 
-  it('handles target realpath errors: EACCES/EPERM -> permission_denied, ENOENT -> fallback to raw path, others -> unknown', { timeout: 60_000 }, async () => {
+  it('handles target realpath errors: EACCES/EPERM -> permission_denied, ENOENT -> fallback to raw path, others -> unknown', async () => {
     const base = makeIo({ pids: { '1': { cwd: '/wt', fds: {} } } })
     const denied: PathUsageIo = { ...base, realpath: async () => { throw err('EACCES', 'no access') } }
     const r1 = await scanPathUsage('/wt', { io: denied, platform: 'linux' })
@@ -432,7 +432,7 @@ describe('scanPathUsage (injected io)', { timeout: 60_000 }, () => {
     if (r4.ok) assert.equal(r4.value.matchedTotal, 1)
   })
 
-  it('skips /fd scan once cwd matches and preserves ascending order across multi-batch scans', { timeout: 60_000 }, async () => {
+  it('skips /fd scan once cwd matches and preserves ascending order across multi-batch scans', async () => {
     const fdDirsRead: string[] = []
     const pids: Fixture['pids'] = {}
     for (let i = 1; i <= 35; i += 1) {

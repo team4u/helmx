@@ -11,7 +11,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, describe, test } from 'node:test'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Profile } from '@helmx/protocol'
@@ -112,9 +112,9 @@ async function waitForManagedEditable(host: HTMLElement, selector = 'textarea.co
 }
 
 describe('standby-pane UX', () => {
-  afterEach(cleanup, { timeout: 60_000 })
+  afterEach(cleanup)
 
-  test('4-guard auto-focus: focuses textarea on mount when focused desktop fine-pointer panel has no overlays or other focused input', { timeout: 60_000 }, async () => {
+  test('4-guard auto-focus: focuses textarea on mount when focused desktop fine-pointer panel has no overlays or other focused input', async () => {
     stubMatchMedia(() => false)
     const store = makeStandbyStore()
     mounted = await mountDomRoot(
@@ -125,7 +125,7 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === pm, 'focused primary standby pane auto-focuses its WYSIWYG editor')
   })
 
-  test('4-guard auto-focus: blocks unfocused split pane, open modal/drawer/dialog, mobile/coarse pointer, and other focused input', { timeout: 60_000 }, async () => {
+  test('4-guard auto-focus: blocks unfocused split pane, open modal/drawer/dialog, mobile/coarse pointer, and other focused input', async () => {
     stubMatchMedia(() => false)
 
     // 1. Unfocused split pane (focusedPanel='primary', split pane mounts)
@@ -276,7 +276,7 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === oppositeInput, 'editable input in opposite split panel keeps focus')
   })
 
-  test('focus-composer panel shortcut focuses matching standby textarea without modifying draft and ignores other panel', { timeout: 60_000 }, async () => {
+  test('focus-composer panel shortcut focuses matching standby textarea without modifying draft and ignores other panel', async () => {
     stubMatchMedia(() => false)
     const key = standbyDraftKey({ panel: 'split', profileId: 'coder' })
     updateStandbyDraft(key, { text: 'keep my draft' })
@@ -310,7 +310,7 @@ describe('standby-pane UX', () => {
     assert.equal(pm.textContent?.trim(), 'keep my draft', 'focus-composer preserves existing draft text')
   })
 
-  test('central StandbyProfilePicker: static label for single profile or configLocked; switches with history replace and migrates/preserves draft', { timeout: 60_000 }, async () => {
+  test('central StandbyProfilePicker: static label for single profile or configLocked; switches with history replace and migrates/preserves draft', async () => {
     stubMatchMedia(() => false)
 
     // Single profile -> static central label, plain topbar title, no picker trigger
@@ -417,7 +417,7 @@ describe('standby-pane UX', () => {
     assert.match(notices[0]?.title ?? '', /Target profile already has an unsent draft/)
   })
 
-  test('StandbyProfilePicker search threshold (>= 6), keyboard nav, Escape return-focus, and coarse touch guard', { timeout: 60_000 }, async () => {
+  test('StandbyProfilePicker search threshold (>= 6), keyboard nav, Escape return-focus, and coarse touch guard', async () => {
     const sixProfiles: Profile[] = [
       { id: 'assistant', name: 'Assistant' },
       { id: 'coder', name: 'Coder', tags: ['engineering'], cwd: '/repo/code' },
@@ -534,7 +534,7 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === nextTouchPm, 'explicitly picking profile on coarse touch focuses standby editor')
   })
 
-  test('toggle-profile-picker shortcut opens/toggles popover in matching panel, ignores other panel, and falls back to composer when locked', { timeout: 60_000 }, async () => {
+  test('toggle-profile-picker shortcut opens/toggles popover in matching panel, ignores other panel, and falls back to composer when locked', async () => {
     stubMatchMedia(() => false)
     const splitStore = makeStandbyStore({
       primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -589,7 +589,7 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === lockedPm, 'locked standby falls back to focusing editor')
   })
 
-  test('shortcut hints strip: shows Switch profile hint when switchable, 3 hints for single profile, localizes in zh-CN, and hides on zero-model CTA', { timeout: 60_000 }, async () => {
+  test('shortcut hints strip: shows Switch profile hint when switchable, 3 hints for single profile, localizes in zh-CN, and hides on zero-model CTA', async () => {
     stubMatchMedia(() => false)
     const store = makeStandbyStore()
     mounted = await mountDomRoot(
@@ -777,7 +777,7 @@ describe('standby-pane UX', () => {
     assert.equal(occupiedDupStore.getNotices().some((n) => n.level === 'warning'), true, 'warns user on target-occupied')
   })
 
-  test('StandbyEnvBar Custom button auto-focuses cwd input on desktop non-touch and skips focus on coarse touch', { timeout: 60_000 }, async () => {
+  test('StandbyEnvBar Custom button auto-focuses cwd input on desktop non-touch and skips focus on coarse touch', async () => {
     stubMatchMedia(() => false)
     const store = makeStandbyStore()
     mounted = await mountDomRoot(
@@ -815,7 +815,7 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement !== touchCwdInput, 'coarse touch device does not auto-focus cwd input')
   })
 
-  test('explicit requestStandbyFocus with caret="end" preserves WYSIWYG focus and places caret at end of staged draft', { timeout: 60_000 }, async () => {
+  test('explicit requestStandbyFocus with caret="end" preserves WYSIWYG focus and places caret at end of staged draft', async () => {
     stubMatchMedia(() => false)
     const draftKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
     const initialDraft = '[Vault Overview](topics/overview.md)\n'
@@ -842,7 +842,7 @@ describe('standby-pane UX', () => {
     assert.ok((pm.textContent ?? '').endsWith('TAIL'), 'caret lands at end of staged WYSIWYG draft')
   })
 
-  test('auto-focus and explicit focus recover when browser ignores focus() inside .helmx-md-host--hidden during async Milkdown load', { timeout: 60_000 }, async () => {
+  test('auto-focus and explicit focus recover when browser ignores focus() inside .helmx-md-host--hidden during async Milkdown load', async () => {
     stubMatchMedia(() => false)
     const origFocus = HTMLElement.prototype.focus
     HTMLElement.prototype.focus = function (options?: FocusOptions): void {
@@ -874,7 +874,7 @@ describe('standby-pane UX', () => {
     }
   })
 
-  test('references render as removable .composer-file-ref-chip capsules, support click navigation, enable empty-body send, and split send navigates with replaceTarget', { timeout: 60_000 }, async () => {
+  test('references render as removable .composer-file-ref-chip capsules, support click navigation, enable empty-body send, and split send navigates with replaceTarget', async () => {
     stubMatchMedia(() => false)
     const splitKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
     const overviewRef = {
@@ -1004,7 +1004,7 @@ describe('standby-pane UX', () => {
     }
   })
 
-  test('openAgentStandby(split:true) & openTarget sync focusedPanel and focus split standby composer on initial & repeat calls', { timeout: 60_000 }, async () => {
+  test('openAgentStandby(split:true) & openTarget sync focusedPanel and focus split standby composer on initial & repeat calls', async () => {
     stubMatchMedia(() => false)
     const store = makeStandbyStore({
       primaryTarget: { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' },
@@ -1084,7 +1084,7 @@ describe('standby-pane UX', () => {
     assert.equal(store.getFocusedPanel(), 'primary')
   })
 
-  test('StandbyComposer @ completion item carrying reference strips token and stages deduped capsule', { timeout: 60_000 }, async () => {
+  test('StandbyComposer @ completion item carrying reference strips token and stages deduped capsule', async () => {
     stubMatchMedia(() => false)
     const noteRef = {
       provider: 'plugin:docs',

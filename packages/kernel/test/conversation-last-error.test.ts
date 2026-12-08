@@ -26,7 +26,7 @@
  * Driven through real KernelRuntime (faux provider + real SQLite + real observer pipeline).
  */
 import { strict as assert } from 'node:assert'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
@@ -105,7 +105,7 @@ async function makeEnv(prefix: string): Promise<Env> {
   }
 }
 
-test('failed terminal state: lastError passes through to getConversation and conversation.upsert; clears on next succeeded turn', { timeout: 60_000 }, async () => {
+test('failed terminal state: lastError passes through to getConversation and conversation.upsert; clears on next succeeded turn', async () => {
   const env = await makeEnv('helmx-last-error-basic-')
   try {
     // First turn fails: faux returns stopReason=error + errorMessage.
@@ -155,7 +155,7 @@ test('failed terminal state: lastError passes through to getConversation and con
   }
 })
 
-test('failure durability: lastError stays visible across process restart (authoritative state in pi.live)', { timeout: 60_000 }, async () => {
+test('failure durability: lastError stays visible across process restart (authoritative state in pi.live)', async () => {
   const dataDir = await makeTempDir('helmx-last-error-restart-')
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
@@ -189,7 +189,7 @@ test('failure durability: lastError stays visible across process restart (author
   }
 })
 
-test('redaction: when error detail echoes a registered stash secret, lastError shows only placeholder', { timeout: 60_000 }, async () => {
+test('redaction: when error detail echoes a registered stash secret, lastError shows only placeholder', async () => {
   const env = await makeEnv('helmx-last-error-redact-')
   try {
     const secretValue = 'sk-helmx-test-9f3ab2c7deadbeef'
@@ -220,7 +220,7 @@ test('redaction: when error detail echoes a registered stash secret, lastError s
   }
 })
 
-test('semantic equality granularity: same error status with changed error content emits summary update', { timeout: 60_000 }, async () => {
+test('semantic equality granularity: same error status with changed error content emits summary update', async () => {
   const env = await makeEnv('helmx-last-error-dedup-')
   try {
     // First failure.
@@ -253,7 +253,7 @@ test('semantic equality granularity: same error status with changed error conten
   }
 })
 
-test('clearError: acknowledging a failure clears it everywhere, survives restart, and a new failure reports again', { timeout: 60_000 }, async () => {
+test('clearError: acknowledging a failure clears it everywhere, survives restart, and a new failure reports again', async () => {
   const dataDir = await makeTempDir('helmx-last-error-ack-')
   const { models, faux } = makeFauxModels()
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
@@ -318,7 +318,7 @@ test('clearError: acknowledging a failure clears it everywhere, survives restart
   }
 })
 
-test('clearError without a residual failure succeeds as a no-op and never masks the next failure', { timeout: 60_000 }, async () => {
+test('clearError without a residual failure succeeds as a no-op and never masks the next failure', async () => {
   const env = await makeEnv('helmx-last-error-ack-nofailure-')
   try {
     const before = env.kernel.conversations.getConversation(1)
@@ -341,7 +341,7 @@ test('clearError without a residual failure succeeds as a no-op and never masks 
   }
 })
 
-test('display-flag-only patches never touch execution configuration: a runtime model override survives clearError and unread PATCHes', { timeout: 60_000 }, async () => {
+test('display-flag-only patches never touch execution configuration: a runtime model override survives clearError and unread PATCHes', async () => {
   const dataDir = await makeTempDir('helmx-last-error-flags-')
   const { models, faux } = makeFauxModels({ models: [{ id: 'faux-1' }, { id: 'faux-2' }] })
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', models })
@@ -373,7 +373,7 @@ test('display-flag-only patches never touch execution configuration: a runtime m
   }
 })
 
-test('clearError is bound to the state the caller saw: a stale expectedStateSeq is rejected (409) without acknowledging the failure', { timeout: 60_000 }, async () => {
+test('clearError is bound to the state the caller saw: a stale expectedStateSeq is rejected (409) without acknowledging the failure', async () => {
   const env = await makeEnv('helmx-last-error-ack-cas-')
   try {
     await failTurn(env.kernel, env.faux, 1, 'failure behind a stale watermark', 'stale cas failure')

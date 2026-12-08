@@ -12,7 +12,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { before, describe, test } from 'node:test'
+import { beforeAll, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -37,8 +37,6 @@ import { flushMacrotask } from './helpers/dom-harness.js'
 const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 interface Scope {
   readonly params: Record<string, string>
@@ -230,7 +228,7 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 }
 
 describe('port-forward-manager-model', () => {
-  before(async () => {
+  beforeAll(async () => {
     mountSharedPluginNamespaces()
     const [modelMod, listMod, formMod] = await Promise.all([
       importBuiltinClientModule('builtin:port-forward', 'usePortForwardManagerModel.ts'),
@@ -245,9 +243,9 @@ describe('port-forward-manager-model', () => {
       PortForwardRuleList: listMod['PortForwardRuleList'] as LoadedModules['PortForwardRuleList'],
       PortForwardRuleDrawer: formMod['PortForwardRuleDrawer'] as LoadedModules['PortForwardRuleDrawer'],
     }
-  }, TIMEOUT)
+  })
 
-  test('split modules export only the hook / PascalCase components (Fast Refresh contract)', TIMEOUT, () => {
+  test('split modules export only the hook / PascalCase components (Fast Refresh contract)', () => {
     assert.deepEqual(Object.keys(rawModelModule).filter((k) => k !== '__helmxClientCss').sort(), ['usePortForwardManagerModel'])
     assert.deepEqual(Object.keys(rawListModule).filter((k) => k !== '__helmxClientCss').sort(), ['PortForwardRuleList'])
     assert.deepEqual(Object.keys(rawFormModule).filter((k) => k !== '__helmxClientCss').sort(), ['PortForwardRuleDrawer'])
@@ -256,7 +254,7 @@ describe('port-forward-manager-model', () => {
     assert.equal(typeof loaded.PortForwardRuleDrawer, 'function')
   })
 
-  test('model: loading gate, row synthesis + counts, status/search/node filtering and resetFilters clears the URL node param', TIMEOUT, async () => {
+  test('model: loading gate, row synthesis + counts, status/search/node filtering and resetFilters clears the URL node param', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
     const loading = await mountModel(ctx)
@@ -314,7 +312,7 @@ describe('port-forward-manager-model', () => {
     }
   })
 
-  test('model: drawer routing pushes closed→open, replaces open→switch, closes symmetrically; create/edit drafts hydrate once per target', TIMEOUT, async () => {
+  test('model: drawer routing pushes closed→open, replaces open→switch, closes symmetrically; create/edit drafts hydrate once per target', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({
       docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME },
@@ -376,7 +374,7 @@ describe('port-forward-manager-model', () => {
     }
   })
 
-  test('model: submitDraft is validation-gated (public bind disabled, invalid port) then creates / updates with notice + drawer close', TIMEOUT, async () => {
+  test('model: submitDraft is validation-gated (public bind disabled, invalid port) then creates / updates with notice + drawer close', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({
       docs: { rules: SAMPLE_RULES, runtime: SAMPLE_RUNTIME },
@@ -437,7 +435,7 @@ describe('port-forward-manager-model', () => {
     }
   })
 
-  test('model: toggle/delete/bulk actions run with notices, share one pending mutex, and a closed drawer drops a staged delete', TIMEOUT, async () => {
+  test('model: toggle/delete/bulk actions run with notices, share one pending mutex, and a closed drawer drops a staged delete', async () => {
     let releaseStop: (() => void) | undefined
     const ctx = makeSpyCtx({
       callAction: (actionId) =>
@@ -528,7 +526,7 @@ describe('port-forward-manager-model', () => {
     }
   })
 
-  test('PortForwardRuleList: empty / filter-empty states and row toggle / delete / select callbacks with busy gating', TIMEOUT, async () => {
+  test('PortForwardRuleList: empty / filter-empty states and row toggle / delete / select callbacks with busy gating', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
 
@@ -649,7 +647,7 @@ describe('port-forward-manager-model', () => {
     }
   })
 
-  test('PortForwardRuleDrawer: not-found body, create/edit titles, public-bind warning, nodes loading, Cmd/Ctrl+Enter gating and footer callbacks', TIMEOUT, async () => {
+  test('PortForwardRuleDrawer: not-found body, create/edit titles, public-bind warning, nodes loading, Cmd/Ctrl+Enter gating and footer callbacks', async () => {
     const ctx = makeSpyCtx()
     setBuiltinClientStub({ docs: {}, hostNodes: SAMPLE_NODES })
 

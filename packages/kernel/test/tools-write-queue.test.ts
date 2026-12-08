@@ -15,7 +15,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
-import { after, before, describe, it } from 'node:test'
+import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { createEditTool, createReadTool, createWriteTool } from '../src/runtime/tools.js'
 import { createLocalExecutionEnv, localWithFileMutationQueue, createEnvFabric } from '@helmx/envfabric'
@@ -70,17 +70,17 @@ async function makeRealDeps(dir: string): Promise<HelmxToolDeps> {
 
 let rootDir: string
 
-before(async () => {
+beforeAll(async () => {
   // Canonical (native realpath) temp root: the product canonicalizes through `fs/promises.realpath` (native
   // implementation, long names on Windows) while `fs.realpathSync` is the JS implementation (keeps 8.3 short names
   // such as RUNNER~1); expectations must be built from the native form so lock keys compare equal.
   rootDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'helmx-write-queue-')))
-}, { timeout: 60_000 })
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
   await rm(rootDir, { recursive: true, force: true }).catch(() => {})
-}, { timeout: 60_000 })
+})
 
 /**
  * Platform-aware symlink creation. Windows requires the `SeCreateSymbolicLinkPrivilege` privilege (or Developer
@@ -149,8 +149,8 @@ async function runQueuedBehindHold<T>(
   return await queuedTask
 }
 
-describe('write/edit mutual exclusion queue and symlink semantics under path contract', { timeout: 60_000 }, () => {
-  it('queuing waits cleanly and writes succeed after prior lock holder releases (queue only serializes without rejecting paths)', { timeout: 60_000 }, async () => {
+describe('write/edit mutual exclusion queue and symlink semantics under path contract', () => {
+  it('queuing waits cleanly and writes succeed after prior lock holder releases (queue only serializes without rejecting paths)', async () => {
     const dir = join(rootDir, 'q1')
     mkdirSync(dir, { recursive: true })
     const victim = join(dir, 'victim.txt')
@@ -166,7 +166,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(victim, 'utf8'), 'QUEUED')
   })
 
-  it('target replaced with external symlink during wait window: write follows symlink to real target (matching bash privileges)', { timeout: 60_000 }, async (t) => {
+  it('target replaced with external symlink during wait window: write follows symlink to real target (matching bash privileges)', async (t) => {
     const dir = join(rootDir, 'w1')
     mkdirSync(dir, { recursive: true })
     const outer = join(rootDir, 'w1-outer')
@@ -195,7 +195,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(join(outer, 'stolen.txt'), 'utf8'), 'ESCAPED')
   })
 
-  it('same setup for edit: replaced with symlink during wait window reads/modifies/writes real target via symlink', { timeout: 60_000 }, async (t) => {
+  it('same setup for edit: replaced with symlink during wait window reads/modifies/writes real target via symlink', async (t) => {
     const dir = join(rootDir, 'e1')
     mkdirSync(dir, { recursive: true })
     const outer = join(rootDir, 'e1-outer')
@@ -226,7 +226,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(join(outer, 'stolen-edit.txt'), 'utf8'), 'hello ESCAPED world')
   })
 
-  it('dangling symlink: write follows symlink to create file at target (matching bash redirection semantics)', { timeout: 60_000 }, async (t) => {
+  it('dangling symlink: write follows symlink to create file at target (matching bash redirection semantics)', async (t) => {
     const dir = join(rootDir, 'w2')
     mkdirSync(dir, { recursive: true })
     const outer = join(rootDir, 'w2-outer')
@@ -242,7 +242,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(readFileSync(join(outer, 'not-yet-created.txt'), 'utf8'), 'CREATED')
   })
 
-  it('writing new file under an in-cwd symlink directory traverses normally', { timeout: 60_000 }, async (t) => {
+  it('writing new file under an in-cwd symlink directory traverses normally', async (t) => {
     const dir = join(rootDir, 'w3')
     mkdirSync(join(dir, 'real-sub'), { recursive: true })
     // Directory symlink: explicit 'dir' type on Windows (target exists, so auto-detection would also succeed).
@@ -260,7 +260,7 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
     assert.equal(!!readBack.isError, false)
   })
 
-  it('regular write and edit are unaffected (file overwrite and unique-match replace work normally)', { timeout: 60_000 }, async () => {
+  it('regular write and edit are unaffected (file overwrite and unique-match replace work normally)', async () => {
     const dir = join(rootDir, 'w4')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -283,8 +283,8 @@ describe('write/edit mutual exclusion queue and symlink semantics under path con
   })
 })
 
-describe('read tool fd read path', { timeout: 60_000 }, () => {
-  it('fd read returns expected contents and directory / oversized-file rejection paths remain intact', { timeout: 60_000 }, async () => {
+describe('read tool fd read path', () => {
+  it('fd read returns expected contents and directory / oversized-file rejection paths remain intact', async () => {
     const dir = join(rootDir, 'r1')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -313,8 +313,8 @@ describe('read tool fd read path', { timeout: 60_000 }, () => {
   })
 })
 
-describe('atomic write permissions, dangling symlinks, wait-window retarget, and edit snapshot guards', { timeout: 60_000 }, () => {
-  it('write preserves existing POSIX permissions (e.g. 0755) and writes through dangling symlinks without replacing symlink', { timeout: 60_000 }, async () => {
+describe('atomic write permissions, dangling symlinks, wait-window retarget, and edit snapshot guards', () => {
+  it('write preserves existing POSIX permissions (e.g. 0755) and writes through dangling symlinks without replacing symlink', async () => {
     const dir = join(rootDir, 'perms-dangling')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -344,7 +344,7 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
     assert.equal(readFileSync(realTarget, 'utf8'), 'via-dangling')
   })
 
-  it('edit re-resolves symlink target after queue wait and updates structuredOutput.path cleanly', { timeout: 60_000 }, async () => {
+  it('edit re-resolves symlink target after queue wait and updates structuredOutput.path cleanly', async () => {
     const dir = join(rootDir, 'queue-retarget-path')
     mkdirSync(dir, { recursive: true })
     const deps = await makeRealDeps(dir)
@@ -377,7 +377,7 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
     assert.equal(readFileSync(fileB, 'utf8'), 'value=2\n')
   })
 
-  it('edit aborts before write when file bytes change between snapshot read and pre-write verification', { timeout: 60_000 }, async () => {
+  it('edit aborts before write when file bytes change between snapshot read and pre-write verification', async () => {
     const dir = join(rootDir, 'edit-snapshot-race')
     mkdirSync(dir, { recursive: true })
     const baseDeps = await makeRealDeps(dir)
@@ -423,7 +423,7 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
     assert.equal(currentBytes.toString('utf8'), 'alpha=external\n')
   })
 
-  it('local execution env writeFile creates parents, preserves mode, follows dangling symlinks, and returns FileError without throwing', { timeout: 60_000 }, async (t) => {
+  it('local execution env writeFile creates parents, preserves mode, follows dangling symlinks, and returns FileError without throwing', async (t) => {
     const dir = join(rootDir, 'local-host-atomic-write')
     mkdirSync(dir, { recursive: true })
     const env = createLocalExecutionEnv({ cwd: dir })

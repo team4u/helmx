@@ -5,7 +5,7 @@
  * 2. HTTP 边界 parseProfileBody 同规（POST /api/profiles + GET 回读），
  *    未知键 starters 形状错误 400（不静默丢弃）。
  */
-import test from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -20,7 +20,7 @@ import { makeTempDir } from './helpers/plugin-test-env.js'
 
 const freshDir = () => makeTempDir('helmx-starters-')
 
-test('profiles starters：合法输入持久化、label trim、prompt 保留原文、空数组显式保留', { timeout: 60_000 }, async () => {
+test('profiles starters：合法输入持久化、label trim、prompt 保留原文、空数组显式保留', async () => {
   const dataDir = await freshDir()
   const profiles = new ProfileService(dataDir)
 
@@ -56,7 +56,7 @@ test('profiles starters：合法输入持久化、label trim、prompt 保留原�
   assert.equal(noKey.starters, undefined)
 })
 
-test('profiles starters：非法形状显式拒绝（不静默丢弃/截断）', { timeout: 60_000 }, async () => {
+test('profiles starters：非法形状显式拒绝（不静默丢弃/截断）', async () => {
   const dataDir = await freshDir()
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
@@ -127,7 +127,7 @@ async function apiCall(
   return { status: res.status, json: text.length > 0 ? JSON.parse(text) : null }
 }
 
-test('profiles starters HTTP：POST/GET 回读、PUT [] 清空、非法 400 不落盘', { timeout: 60_000 }, async () => {
+test('profiles starters HTTP：POST/GET 回读、PUT [] 清空、非法 400 不落盘', async () => {
   const { handler, token } = await makeApiEnv()
 
   // POST 带 starters：落盘 + 回读（label trim、prompt 原文）
@@ -174,7 +174,7 @@ test('profiles starters HTTP：POST/GET 回读、PUT [] 清空、非法 400 不�
   assert.match(tooMany.json.error.message, /starters at most 20 items/)
 })
 
-test('profiles.ensureDefault：创建默认 assistant Profile 并声明 core:profiles 托管', { timeout: 60_000 }, async () => {
+test('profiles.ensureDefault：创建默认 assistant Profile 并声明 core:profiles 托管', async () => {
   const dataDir = await freshDir()
   const profiles = new ProfileService(dataDir)
   try {

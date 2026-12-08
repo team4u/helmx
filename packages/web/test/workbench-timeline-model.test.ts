@@ -2,7 +2,7 @@
  * timeline-model 与 workbench-model 纯函数测试（pure 池）。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ArtifactMetadata, PluginUiContribution } from '@helmx/protocol'
 import { buildTimelineItems, findLatestProcessTurnKey, type TimelineItem } from '../src/conversation/timeline-model.js'
 import {
@@ -36,7 +36,7 @@ function makeArtifact(
   }
 }
 
-test('timeline-model findLatestProcessTurnKey 选中最新一条含过程步骤的助手回合', { timeout: 60_000 }, () => {
+test('timeline-model findLatestProcessTurnKey 选中最新一条含过程步骤的助手回合', () => {
   const items: TimelineItem[] = [
     {
       kind: 'assistant',
@@ -81,7 +81,7 @@ test('timeline-model findLatestProcessTurnKey 选中最新一条含过程步骤�
   assert.equal(findLatestProcessTurnKey([]), undefined)
 })
 
-test('workbench-model 严格分离正式产物与 spill、去重计数并按 locale 解析插件页签标题', { timeout: 60_000 }, () => {
+test('workbench-model 严格分离正式产物与 spill、去重计数并按 locale 解析插件页签标题', () => {
   const registered = makeArtifact('art-reg', 'registered', 'summary-report.md', 'text/markdown', 2048)
   const uploaded = makeArtifact('art-up', 'upload', 'diagram.png', 'image/png', 4096)
   const spill1 = makeArtifact('art-spill-1', 'spill', 'bash-stdout-001.log', 'text/plain', 65_536)

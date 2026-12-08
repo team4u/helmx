@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { createModels, type Provider } from '@earendil-works/pi-ai'
 import { fauxProvider, fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
@@ -16,7 +16,7 @@ import { HelmxError } from '@helmx/protocol'
 import { deferred, makeFauxModels, useTempDir, waitFor } from './helpers.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
-test('externally injected model catalog retains caller ownership across reloads', { timeout: 60_000 }, async () => {
+test('externally injected model catalog retains caller ownership across reloads', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-external-providers-'))
   const models = createModels()
   models.setProvider(fauxProvider({ models: [{ id: 'fixture-external' }] }).provider)
@@ -34,7 +34,7 @@ test('externally injected model catalog retains caller ownership across reloads'
   }
 })
 
-test('full provider startup load, hot reload on key add/remove, and read failures without silent fallback', { timeout: 60_000 }, async () => {
+test('full provider startup load, hot reload on key add/remove, and read failures without silent fallback', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-provider-registry-'))
   const previousEnv = process.env['DEEPSEEK_API_KEY']
   delete process.env['DEEPSEEK_API_KEY']
@@ -72,7 +72,7 @@ test('full provider startup load, hot reload on key add/remove, and read failure
   }
 })
 
-test('runtime provider registration: catalog/ownership/conflict rejection/idempotent unregister/event emission', { timeout: 60_000 }, async () => {
+test('runtime provider registration: catalog/ownership/conflict rejection/idempotent unregister/event emission', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-register-'))
   let kernel: KernelRuntime | undefined
   try {
@@ -135,7 +135,7 @@ test('runtime provider registration: catalog/ownership/conflict rejection/idempo
   }
 })
 
-test('runtime provider in-flight stream counter and teardown preflight (409 when busy, allowed once settled)', { timeout: 60_000 }, async () => {
+test('runtime provider in-flight stream counter and teardown preflight (409 when busy, allowed once settled)', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-busy-'))
   let kernel: KernelRuntime | undefined
   try {
@@ -174,7 +174,7 @@ test('runtime provider in-flight stream counter and teardown preflight (409 when
   }
 })
 
-test('disabling plugin rejects new model refreshes once service stop starts, avoiding post-preflight unload race', { timeout: 60_000 }, async () => {
+test('disabling plugin rejects new model refreshes once service stop starts, avoiding post-preflight unload race', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-provider-stop-'))
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
   let stopEntered!: () => void
@@ -208,7 +208,7 @@ test('disabling plugin rejects new model refreshes once service stop starts, avo
   }
 })
 
-test('refreshModels: target filtering, error sanitization, models.changed event, and catalog snapshot', { timeout: 60_000 }, async () => {
+test('refreshModels: target filtering, error sanitization, models.changed event, and catalog snapshot', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-refresh-'))
   let kernel: KernelRuntime | undefined
   try {
@@ -251,7 +251,7 @@ test('refreshModels: target filtering, error sanitization, models.changed event,
   }
 })
 
-test('corrupted models-store.json causes reloadModels and startup to fail explicitly instead of resetting to empty catalog', { timeout: 60_000 }, async () => {
+test('corrupted models-store.json causes reloadModels and startup to fail explicitly instead of resetting to empty catalog', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-corrupt-store-'))
   let kernel: KernelRuntime | undefined
   try {
@@ -275,7 +275,7 @@ test('corrupted models-store.json causes reloadModels and startup to fail explic
   }
 })
 
-test('provider unregister preserves registration and ownership when rebuild fails; retries cleanly once store is repaired', { timeout: 60_000 }, async () => {
+test('provider unregister preserves registration and ownership when rebuild fails; retries cleanly once store is repaired', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-runtime-unregister-retry-'))
   const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, autoResume: false })
   try {
@@ -293,7 +293,7 @@ test('provider unregister preserves registration and ownership when rebuild fail
   }
 })
 
-test('externally injected model catalog rejects runtime registration and refresh explicitly rather than succeeding silently', { timeout: 60_000 }, async () => {
+test('externally injected model catalog rejects runtime registration and refresh explicitly rather than succeeding silently', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'helmx-external-unsupported-'))
   const models = createModels()
   models.setProvider(fauxProvider({ models: [{ id: 'fixture-external' }] }).provider)
@@ -315,7 +315,7 @@ test('externally injected model catalog rejects runtime registration and refresh
   }
 })
 
-test('during provider unregister rebuild window: new stream acquisitions reject explicitly with runtime_provider_retiring', { timeout: 60_000 }, async (t) => {
+test('during provider unregister rebuild window: new stream acquisitions reject explicitly with runtime_provider_retiring', async (t) => {
   const dataDir = useTempDir(t, 'helmx-provider-retiring-')
   await ensureDataDir(dataDir)
   const providersSvc = new ProviderService(dataDir)

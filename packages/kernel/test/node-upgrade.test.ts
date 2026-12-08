@@ -22,7 +22,7 @@
  *    `NodeManager`/`KernelRuntime` lifecycle ports.
  * The node side is a programmable fixture over the shared `@helmx/test-kit/node-ws` transport.
  */
-import { after, before, describe, test } from 'node:test'
+import { afterAll, beforeAll, describe, test } from 'vitest'
 import { createPlatform } from '@helmx/platform'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -63,19 +63,19 @@ void mkdtemp
 
 let rootDir: string
 
-before(() => {
+beforeAll(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'helmx-node-upgrade-'))
-}, { timeout: 60_000 })
+})
 
-after(() => {
+afterAll(() => {
   if (rootDir) rmSync(rootDir, { recursive: true, force: true })
-}, { timeout: 60_000 })
+})
 
 // ---------------------------------------------------------------------------
 // version semantics unit
 // ---------------------------------------------------------------------------
 
-test('normalizeExplicitVersion: trims and strips single v prefix; rejects invalid inputs explicitly', { timeout: 60_000 }, () => {
+test('normalizeExplicitVersion: trims and strips single v prefix; rejects invalid inputs explicitly', () => {
   assert.equal(normalizeExplicitVersion('1.2.3'), '1.2.3')
   assert.equal(normalizeExplicitVersion(' v1.2.3 '), '1.2.3')
   assert.equal(normalizeExplicitVersion('V2.0.0-rc.1+build.5'), '2.0.0-rc.1+build.5')
@@ -85,7 +85,7 @@ test('normalizeExplicitVersion: trims and strips single v prefix; rejects invali
   assert.throws(() => normalizeExplicitVersion('1.2.3.4'), /SemVer/)
 })
 
-test('compareStrictSemVer: sorts major/minor/patch/prerelease versions', { timeout: 60_000 }, () => {
+test('compareStrictSemVer: sorts major/minor/patch/prerelease versions', () => {
   assert.equal(compareStrictSemVer('1.2.3', '1.2.3'), 0)
   assert.equal(compareStrictSemVer('0.9.9', '1.0.0'), -1)
   assert.equal(compareStrictSemVer('1.10.0', '1.9.0'), 1)
@@ -95,7 +95,7 @@ test('compareStrictSemVer: sorts major/minor/patch/prerelease versions', { timeo
   assert.equal(compareStrictSemVer('1.0.0-alpha', '1.0.0-beta'), -1)
 })
 
-test('hubVersion: read kernel package.json(strictly SemVer)', { timeout: 60_000 }, () => {
+test('hubVersion: read kernel package.json(strictly SemVer)', () => {
   const v = hubVersion()
   assert.match(v, /^\d+\.\d+\.\d+/, `hub version must be strictly SemVer:${v}`)
 })
@@ -161,8 +161,8 @@ async function registerRaw(
   return { socket, outcome }
 }
 
-describe('node-upgrade (concurrent)', { concurrency: 4, timeout: 60_000 }, () => {
-test('registry.register: rejects invalid version, installMode, or empty upgradeAttemptId explicitly; stores valid installMode', { timeout: 60_000 }, async () => {
+describe('node-upgrade (concurrent)', { concurrent: true }, () => {
+test('registry.register: rejects invalid version, installMode, or empty upgradeAttemptId explicitly; stores valid installMode', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const badVersion = await registerRaw(registry, 'n1', { version: '' })
@@ -196,7 +196,7 @@ test('registry.register: rejects invalid version, installMode, or empty upgradeA
   }
 })
 
-test('registry: registration alone (without commit) never resolves waiter; matching commit succeeds', { timeout: 60_000 }, async () => {
+test('registry: registration alone (without commit) never resolves waiter; matching commit succeeds', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const { socket } = await registerRaw(registry, 'n1', { version: '1.0.0' })
@@ -236,7 +236,7 @@ test('registry: registration alone (without commit) never resolves waiter; match
   }
 })
 
-test('registry: reject wrong attemptId / wrong version / mismatched previousVersion / invalid pid (never false positive)', { timeout: 60_000 }, async () => {
+test('registry: reject wrong attemptId / wrong version / mismatched previousVersion / invalid pid (never false positive)', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const { socket } = await registerRaw(registry, 'n1', { version: '1.1.0', upgradeAttemptId: 'a1' })
@@ -293,7 +293,7 @@ test('registry: reject wrong attemptId / wrong version / mismatched previousVers
   }
 })
 
-test('registry: heartbeat with commit ACKs actual acceptance result; plain heartbeat always ACKs true', { timeout: 60_000 }, async () => {
+test('registry: heartbeat with commit ACKs actual acceptance result; plain heartbeat always ACKs true', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     // No waiter: valid commit (local CLI path) ACKs true.
@@ -339,7 +339,7 @@ test('registry: heartbeat with commit ACKs actual acceptance result; plain heart
   }
 })
 
-test('registry: reject concurrent beginUpgrade on same node; original socket disconnect does not clear waiter', { timeout: 60_000 }, async () => {
+test('registry: reject concurrent beginUpgrade on same node; original socket disconnect does not clear waiter', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const { socket } = await registerRaw(registry, 'n1', { version: '1.0.0' })
@@ -357,7 +357,7 @@ test('registry: reject concurrent beginUpgrade on same node; original socket dis
   }
 })
 
-test('registry: original RPC disconnect followed by candidate commit still succeeds; timeout fails explicitly', { timeout: 60_000 }, async () => {
+test('registry: original RPC disconnect followed by candidate commit still succeeds; timeout fails explicitly', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   try {
     const { socket } = await registerRaw(registry, 'n1', { version: '1.0.0' })
@@ -642,7 +642,7 @@ function authHeaders(token: string): Record<string, string> {
 // HTTP / RPC integration: upgrade orchestration (success, false-success guard, error mapping)
 // ---------------------------------------------------------------------------
 
-test('upgrade: candidate registration alone (without commit) never succeeds -- explicit unconfirmed error', { timeout: 60_000 }, async () => {
+test('upgrade: candidate registration alone (without commit) never succeeds -- explicit unconfirmed error', async () => {
   const dir = await mkdtemp(join(rootDir, 'no-commit-'))
   const app = await openHubApp(dir)
   try {
@@ -666,7 +666,7 @@ test('upgrade: candidate registration alone (without commit) never succeeds -- e
   }
 })
 
-test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms result', { timeout: 60_000 }, async () => {
+test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms result', async () => {
   const dir = await mkdtemp(join(rootDir, 'commit-ok-'))
   const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
@@ -698,7 +698,7 @@ test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms
   }
 })
 
-test('upgrade: structured node rejection maps to 400/501/502 without false success', { timeout: 60_000 }, async () => {
+test('upgrade: structured node rejection maps to 400/501/502 without false success', async () => {
   const dir = await mkdtemp(join(rootDir, 'reject-'))
   const app = await openHubApp(dir)
   try {
@@ -723,7 +723,7 @@ test('upgrade: structured node rejection maps to 400/501/502 without false succe
   }
 })
 
-test('upgrade: explicit no-op (ok: true, upgraded: false) returns normally without waiting for commit', { timeout: 60_000 }, async () => {
+test('upgrade: explicit no-op (ok: true, upgraded: false) returns normally without waiting for commit', async () => {
   const dir = await mkdtemp(join(rootDir, 'noop-'))
   const app = await openHubApp(dir)
   try {
@@ -752,7 +752,7 @@ test('upgrade: explicit no-op (ok: true, upgraded: false) returns normally witho
   }
 })
 
-test('upgrade error mapping: local 400 / unknown 404 / offline 409 / unsupported 501', { timeout: 60_000 }, async () => {
+test('upgrade error mapping: local 400 / unknown 404 / offline 409 / unsupported 501', async () => {
   const dir = await mkdtemp(join(rootDir, 'errors-'))
   const app = await openHubApp(dir)
   try {
@@ -788,7 +788,7 @@ test('upgrade error mapping: local 400 / unknown 404 / offline 409 / unsupported
   }
 })
 
-test('upgrade check: passes through node result (including blocked); validates body/query boundaries', { timeout: 60_000 }, async () => {
+test('upgrade check: passes through node result (including blocked); validates body/query boundaries', async () => {
   const dir = await mkdtemp(join(rootDir, 'check-'))
   const app = await openHubApp(dir)
   try {
@@ -845,7 +845,7 @@ test('upgrade check: passes through node result (including blocked); validates b
   }
 })
 
-test('upgrade: node disconnects mid-RPC -- never falsely succeeds (unconfirmed 502)', { timeout: 60_000 }, async () => {
+test('upgrade: node disconnects mid-RPC -- never falsely succeeds (unconfirmed 502)', async () => {
   const dir = await mkdtemp(join(rootDir, 'rpc-drop-'))
   const app = await openHubApp(dir)
   try {
@@ -877,7 +877,7 @@ test('upgrade: node disconnects mid-RPC -- never falsely succeeds (unconfirmed 5
 // Manual source-mode guard + bare KernelRuntime mechanism boundary & lifecycle ports
 // ---------------------------------------------------------------------------
 
-test('manual POST /api/nodes/:id/upgrade rejects source-mode nodes with 501 node_upgrade_source_mode (both preflight and RPC)', { timeout: 60_000 }, async () => {
+test('manual POST /api/nodes/:id/upgrade rejects source-mode nodes with 501 node_upgrade_source_mode (both preflight and RPC)', async () => {
   const dir = await mkdtemp(join(rootDir, 'manual-src-'))
   const app = await openHubApp(dir)
   try {
@@ -919,7 +919,7 @@ test('manual POST /api/nodes/:id/upgrade rejects source-mode nodes with 501 node
   }
 })
 
-test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgrading or projecting autoUpgrade by default', { timeout: 60_000 }, async () => {
+test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgrading or projecting autoUpgrade by default', async () => {
   const dir = await mkdtemp(join(rootDir, 'bare-ports-'))
   const app = await openHubApp(dir, { autoResume: false })
   try {
@@ -1011,7 +1011,7 @@ test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgradin
   }
 })
 
-test('upgrade: waits for commit after candidate registers 50ms later even when transport disconnects first', { timeout: 60_000 }, async () => {
+test('upgrade: waits for commit after candidate registers 50ms later even when transport disconnects first', async () => {
   const dir = await mkdtemp(join(rootDir, 'late-commit-'))
   const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
@@ -1040,7 +1040,7 @@ test('upgrade: waits for commit after candidate registers 50ms later even when t
   }
 })
 
-test('upgrade: in-flight RPC closed by candidate takeover (reply swallowed as undefined) -- waits for real commit and succeeds', { timeout: 60_000 }, async () => {
+test('upgrade: in-flight RPC closed by candidate takeover (reply swallowed as undefined) -- waits for real commit and succeeds', async () => {
   const dir = await mkdtemp(join(rootDir, 'inflight-close-'))
   const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
@@ -1075,7 +1075,7 @@ test('upgrade: in-flight RPC closed by candidate takeover (reply swallowed as un
   }
 })
 
-test('upgrade: RPC never returns and no candidate arrives -- fails within short bounded timeout (no 30min hang)', { timeout: 60_000 }, async () => {
+test('upgrade: RPC never returns and no candidate arrives -- fails within short bounded timeout (no 30min hang)', async () => {
   const dir = await mkdtemp(join(rootDir, 'hang-'))
   const app = await openHubApp(dir) // nodeUpgradeTimeoutMs = 600
   try {
@@ -1103,7 +1103,7 @@ test('upgrade: RPC never returns and no candidate arrives -- fails within short 
   }
 })
 
-test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can upgrade again (no permanent busy lock)', { timeout: 60_000 }, async () => {
+test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can upgrade again (no permanent busy lock)', async () => {
   const dir = await mkdtemp(join(rootDir, 'busy-'))
   const app = await openHubApp(dir)
   try {
@@ -1135,7 +1135,7 @@ test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can
   }
 })
 
-test('upgrade: uses real currentVersion from check as previousVersion when node omits reported version (never unknown)', { timeout: 60_000 }, async () => {
+test('upgrade: uses real currentVersion from check as previousVersion when node omits reported version (never unknown)', async () => {
   const dir = await mkdtemp(join(rootDir, 'prev-'))
   const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
   try {
@@ -1160,7 +1160,7 @@ test('upgrade: uses real currentVersion from check as previousVersion when node 
   }
 })
 
-test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps to 409 node_upgrade_cooldown and retry port validates/delegates cleanly', { timeout: 60_000 }, async () => {
+test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps to 409 node_upgrade_cooldown and retry port validates/delegates cleanly', async () => {
   const dir = await mkdtemp(join(rootDir, 'cooldown-retry-route-'))
   const app = await openHubApp(dir)
   try {
@@ -1223,7 +1223,7 @@ test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps t
 
 })
 
-test('registry.openTunnel rejects malformed RPC results with 502 and ws-gateway catches async dispatch rejections without unhandledRejection', { timeout: 60_000 }, async () => {
+test('registry.openTunnel rejects malformed RPC results with 502 and ws-gateway catches async dispatch rejections without unhandledRejection', async () => {
   const registry = new NodeRegistry({ authenticate: () => true })
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }

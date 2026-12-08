@@ -1,4 +1,3 @@
-// @test-pool: node-shared
 // runWorkflow 在内部启动真实 worker_threads / vm realm，分类器不跟随 ../src 导入，故由本文件显式声明后端信号。
 /**
  * workflow-examples.test.ts — docs/workflows/examples 三个示例脚本（cross-review /
@@ -23,7 +22,7 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import type { AgentExecutionInfo } from '@helmx/protocol'
 import type { WorkflowNodeState } from '../src/contracts.js'
 import {
@@ -34,8 +33,6 @@ import {
   type WorkflowSpawnResult,
 } from '../src/workflow/dsl/index.js'
 
-const timeout = { timeout: 60_000 } as const
-
 const examplesDir = fileURLToPath(new URL('../../../docs/workflows/examples', import.meta.url))
 const example = (name: string): string => readFileSync(`${examplesDir}/${name}.js`, 'utf8')
 
@@ -45,7 +42,7 @@ const example = (name: string): string => readFileSync(`${examplesDir}/${name}.j
 
 describe('workflow examples precheck', () => {
   for (const name of ['cross-review', 'module-dev', 'arch-master']) {
-    it(`${name} passes syntax and metadata precheck`, timeout, () => {
+    it(`${name} passes syntax and metadata precheck`, () => {
       const checked = precheckScriptSyntax(example(name))
       assert.equal(checked.meta.name, name)
       assert.ok(checked.meta.description.length > 0)
@@ -255,7 +252,7 @@ interface ReviewValue {
 }
 
 describe('cross-review example', () => {
-  it('create_and_refine closes the loop: first fix resumes author, false positives rejected, round 2 clean', timeout, async () => {
+  it('create_and_refine closes the loop: first fix resumes author, false positives rejected, round 2 clean', async () => {
     const { host, agentCalls, resumeCalls } = makeHost({
       agents: {
         planner: () => agentOk(jsonText(planJson('create_and_refine'))),
@@ -296,7 +293,7 @@ describe('cross-review example', () => {
     assert.ok(resumeCalls[0]!.prompt.includes('verdictMissing'), '修复指令说明存疑标记语义')
   })
 
-  it('fix_in_place: failed verifier keeps the finding as verdictMissing instead of dropping it; first fix is a fresh spawn', timeout, async () => {
+  it('fix_in_place: failed verifier keeps the finding as verdictMissing instead of dropping it; first fix is a fresh spawn', async () => {
     const { host, agentCalls, resumeCalls } = makeHost({
       agents: {
         planner: () => agentOk(jsonText(planJson('fix_in_place'))),
@@ -328,7 +325,7 @@ describe('cross-review example', () => {
     assert.equal(resumeCalls.length, 0)
   })
 
-  it('review_only: a failed check dimension fails the run explicitly instead of masquerading as clean', timeout, async () => {
+  it('review_only: a failed check dimension fails the run explicitly instead of masquerading as clean', async () => {
     const { host } = makeHost({
       agents: {
         planner: () => agentOk(jsonText(planJson('review_only'))),
@@ -383,7 +380,7 @@ const taskAgents = {
 }
 
 describe('module-dev example', () => {
-  it('parallel_tasks: streaming merge with idempotent command, mergedInto cleanup, and race-free phase attribution', timeout, async () => {
+  it('parallel_tasks: streaming merge with idempotent command, mergedInto cleanup, and race-free phase attribution', async () => {
     const { host, agentCalls, actionCalls } = makeHost({
       agents: {
         plan: () => goalJson({ strategy: 'parallel_tasks', tasks: [TASK_T1, TASK_T2] }, MOD_WT),
@@ -437,7 +434,7 @@ describe('module-dev example', () => {
     }
   })
 
-  it('parallel_tasks: merge conflict and failed module gate are repaired by goal agents, not by silent pass', timeout, async () => {
+  it('parallel_tasks: merge conflict and failed module gate are repaired by goal agents, not by silent pass', async () => {
     const { host, agentCalls } = makeHost({
       agents: {
         plan: () => goalJson({ strategy: 'parallel_tasks', tasks: [TASK_T1] }, MOD_WT),
@@ -470,7 +467,7 @@ describe('module-dev example', () => {
     assert.ok(modfix.prompt.includes('2 tests failed'))
   })
 
-  it('parallel_tasks: overlapping task files are rejected explicitly', timeout, async () => {
+  it('parallel_tasks: overlapping task files are rejected explicitly', async () => {
     const { host } = makeHost({
       agents: {
         plan: () =>
@@ -493,7 +490,7 @@ describe('module-dev example', () => {
     assert.ok(result.error!.includes('packages/auth/shared.ts'))
   })
 
-  it('review_then_tasks: nested cross-review conclusions flow into the task objective', timeout, async () => {
+  it('review_then_tasks: nested cross-review conclusions flow into the task objective', async () => {
     const { host, agentCalls } = makeHost({
       agents: {
         plan: () => goalJson({ strategy: 'review_then_tasks', tasks: [TASK_T1] }, MOD_WT),
@@ -527,7 +524,7 @@ const ARCH_ARGS = {
 }
 
 describe('arch-master example', () => {
-  it('runs the real module-dev child workflow and repairs the failed full-repo gate via goal', timeout, async () => {
+  it('runs the real module-dev child workflow and repairs the failed full-repo gate via goal', async () => {
     const { host, agentCalls, actionCalls } = makeHost({
       agents: {
         'contract-first': () => withGate(agentOk('contract committed'), true),
@@ -575,7 +572,7 @@ describe('arch-master example', () => {
     assert.deepEqual(cleanup.input, { worktreeId: 'wt-mod', mergedInto: 'HEAD', deleteBranch: true })
   })
 
-  it('repairs a root merge conflict via goal before cleanup', timeout, async () => {
+  it('repairs a root merge conflict via goal before cleanup', async () => {
     const { host, agentCalls } = makeHost({
       agents: {
         plan: () => goalJson({ strategy: 'direct', directInstruction: '实现登录' }, MOD_WT),
@@ -605,7 +602,7 @@ describe('arch-master example', () => {
     assert.ok(conflict.prompt.includes('CONFLICT'))
   })
 
-  it('fails explicitly when a module child workflow fails (parallel null is not completion)', timeout, async () => {
+  it('fails explicitly when a module child workflow fails (parallel null is not completion)', async () => {
     const { host } = makeHost({
       agents: {
         // 非法 strategy：module-dev 的 schema 校验失败 → 子工作流抛错 → parallel 折为 null。

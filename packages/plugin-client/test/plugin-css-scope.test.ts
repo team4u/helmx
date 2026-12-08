@@ -8,7 +8,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 
 const { act } = await import('react')
@@ -42,7 +42,7 @@ function makePluginCtx(pluginId: string) {
   }
 }
 
-test('PluginScope SSR: renders display:contents anchor inside plugin context and passes through unwrapped outside', { timeout: 60_000 }, () => {
+test('PluginScope SSR: renders display:contents anchor inside plugin context and passes through unwrapped outside', () => {
   const outside = renderToString(e(PluginScope, null, e('span', { className: 'host-chip' }, 'Host')))
   assert.doesNotMatch(outside, /data-plugin-id/)
   assert.match(outside, /host-chip/)
@@ -63,7 +63,7 @@ test('PluginScope SSR: renders display:contents anchor inside plugin context and
   assert.match(explicit, /data-plugin-id="ext:custom"/)
 })
 
-test('PluginScope DOM: data-plugin-id anchor and SDK portal stamping isolate pre-scoped rules across host, plugins, and portals', { timeout: 60_000 }, async () => {
+test('PluginScope DOM: data-plugin-id anchor and SDK portal stamping isolate pre-scoped rules across host, plugins, and portals', async () => {
   const hostStyle = document.createElement('style')
   hostStyle.textContent = `
     .box { color: rgb(10, 10, 10); }

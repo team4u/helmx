@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { cpSync, mkdtempSync, readFileSync, rmSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, test, type TestContext } from 'node:test'
+import { describe, test, type TestContext } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { setImmediate as nextTurn } from 'node:timers/promises'
@@ -37,13 +37,11 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 
-const timeout = { timeout: 60_000 } as const
-
 // ---------------------------------------------------------------------------
 // journal：key v5 / execution+gate / 截断 agent 行 / 串行写与 poisoned / redactPlainValue
 // ---------------------------------------------------------------------------
 
-test('agentJournalKey v5：cwd 与 nodeId 参与指纹，未提供时键值稳定', timeout, () => {
+test('agentJournalKey v5：cwd 与 nodeId 参与指纹，未提供时键值稳定', () => {
   const base = { prompt: 'p', label: 'l' }
   const withoutCwd = agentJournalKey(base)
   assert.equal(agentJournalKey({ ...base }), withoutCwd, '同输入同键（版本前缀稳定）')
@@ -63,9 +61,9 @@ test('agentJournalKey v5：cwd 与 nodeId 参与指纹，未提供时键值稳�
   )
 })
 
-test('agent 行携带 execution/gate 落盘可回读，不触发 actionUncertain；截断真实 writer agent 行容错', timeout, async (t) => {
+test('agent 行携带 execution/gate 落盘可回读，不触发 actionUncertain；截断真实 writer agent 行容错', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-journal-v5-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'workflow-wf_x.jsonl')
   const writer = new JournalWriter(path)
   await writer.append({
@@ -112,9 +110,9 @@ test('agent 行携带 execution/gate 落盘可回读，不触发 actionUncertain
   assert.equal(corrupt.actionUncertain, false, 'agent 行损坏不冒充 action 不确定')
 })
 
-test('JournalWriter 并发写入保持 seq 严格递增，关键行写入失败触发 poisoned 熔断', timeout, async (t) => {
+test('JournalWriter 并发写入保持 seq 严格递增，关键行写入失败触发 poisoned 熔断', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-journal-serial-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   const path = join(dir, 'serial.jsonl')
   const writer = new JournalWriter(path)
   await Promise.all([
@@ -138,7 +136,7 @@ test('JournalWriter 并发写入保持 seq 严格递增，关键行写入失败�
   )
 })
 
-test('账本版本/序号损坏和相同 seq 的冲突记录不能掩盖已执行 action', timeout, (t) => {
+test('账本版本/序号损坏和相同 seq 的冲突记录不能掩盖已执行 action', (t) => {
   const env = makeEnv(t, async () => 'unused')
   const path = join(env.dataDir, 'journal-corrupt.jsonl')
   const agent = { v: 1, seq: 0, type: 'agent', index: 0, key: 'agent', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'done' }
@@ -165,7 +163,7 @@ test('账本版本/序号损坏和相同 seq 的冲突记录不能掩盖已执�
   assert.equal(readJournal(path).actionUncertain, true, '其他 scope 的终态不能掩盖悬挂的非幂等意图')
 })
 
-test('redactJournalEntry 与 redactPlainValue：逐值脱敏且递归穿透 Object.create(null)', timeout, () => {
+test('redactJournalEntry 与 redactPlainValue：逐值脱敏且递归穿透 Object.create(null)', () => {
   const redact = (text: string): string => text.replaceAll('sec', '***')
   const agentEntry: JournalWriteInput = {
     type: 'agent',
@@ -231,12 +229,11 @@ function makeEnv(
   }
   const service = new WorkflowService({ dataDir, kv, host })
   // after 钩子不受测试 timeout 覆盖：close() 若因残留 run 永不收敛会静默拖死整个分片，显式给钩子超时让故障可见。
-  t.after(
+  t.onTestFinished(
     async () => {
       await service.close().catch(() => {})
       rmSync(dataDir, { recursive: true, force: true })
     },
-    timeout,
   )
   return { dataDir, kv, service, guardedAborts }
 }
@@ -251,7 +248,7 @@ const readDetailFile = (dataDir: string, conversationId: number, runId: string) 
 // KV RunHeader + 懒落盘 RunDetail 存储契约
 // ---------------------------------------------------------------------------
 
-test('run 完成后：KV 仅存轻量 RunHeader（无 script/args/result），重量内容落 wf-<runId>.detail.json', timeout, async (t) => {
+test('run 完成后：KV 仅存轻量 RunHeader（无 script/args/result），重量内容落 wf-<runId>.detail.json', async (t) => {
   const env = makeEnv(t, async () => '结果')
   const started = await env.service.run({
     conversationId: 1,
@@ -284,7 +281,7 @@ test('run 完成后：KV 仅存轻量 RunHeader（无 script/args/result），�
   assert.equal(headerNodes[0]?.['outputPreview'], '结果', 'KV RunHeader.nodes 仅保留单行 outputPreview')
 })
 
-test('run 完成后跨重启可从 KV + Detail 读回摘要', timeout, async (t) => {
+test('run 完成后跨重启可从 KV + Detail 读回摘要', async (t) => {
   const env = makeEnv(t, async () => '结果')
   const started = await env.service.run({
     conversationId: 2,
@@ -314,7 +311,7 @@ test('run 完成后跨重启可从 KV + Detail 读回摘要', timeout, async (t)
 // 单键原子 replayedFrom 派生接管索引（零双写）
 // ---------------------------------------------------------------------------
 
-test('resumeFromRunId：由新 run 的 replayedFrom 单键原子派生 resumedByRunId，重复 resume 409 且跨重启持久生效', timeout, async (t) => {
+test('resumeFromRunId：由新 run 的 replayedFrom 单键原子派生 resumedByRunId，重复 resume 409 且跨重启持久生效', async (t) => {
   const takeoverNotifications: Array<{ id: string; resumedByRunId?: string; resumable?: boolean }> = []
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-takeover-'))
   const kv = createMemoryKvStore<RunHeader>()
@@ -334,10 +331,10 @@ test('resumeFromRunId：由新 run 的 replayedFrom 单键原子派生 resumedBy
       takeoverNotifications.push({ id: prior.id, resumedByRunId: prior.resumedByRunId, resumable: prior.resumable })
     },
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await service.close().catch(() => {})
     rmSync(dataDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const first = await service.run(
     {
@@ -382,7 +379,7 @@ test('resumeFromRunId：由新 run 的 replayedFrom 单键原子派生 resumedBy
 // 节点 prompt 截断：Header <= 256，Detail <= 1024
 // ---------------------------------------------------------------------------
 
-test('节点 prompt 截断：KV Header 截断在 256 字符内，Detail 截断在 1024 字符内', timeout, async (t) => {
+test('节点 prompt 截断：KV Header 截断在 256 字符内，Detail 截断在 1024 字符内', async (t) => {
   const env = makeEnv(t, async () => '结果')
   const longPrompt = 'x'.repeat(3000)
   const started = await env.service.run({
@@ -405,7 +402,7 @@ test('节点 prompt 截断：KV Header 截断在 256 字符内，Detail 截断�
 // 公开 WorkflowService.run 驱动：失败保留 executionInfo/gate、timeoutMs、resumeAgent requestId
 // ---------------------------------------------------------------------------
 
-test('agent 失败分支保留 executionInfo 与 gate 回报（不丢弃 Worktree/会话坐标）', timeout, async (t) => {
+test('agent 失败分支保留 executionInfo 与 gate 回报（不丢弃 Worktree/会话坐标）', async (t) => {
   const custom = makeEnv(
     t,
     async (proto: unknown) => {
@@ -437,8 +434,8 @@ test('agent 失败分支保留 executionInfo 与 gate 回报（不丢弃 Worktre
   assert.equal(out.gate?.output, '门禁输出')
 })
 
-describe('agent timeoutMs 并发验证', { concurrency: 3 }, () => {
-  test('agent timeoutMs：超时守卫中止子会话并返回 [agent_timeout]（保留 executionInfo；signal.reason 为 TimeoutError；timedOut=true）', timeout, async (t) => {
+describe('agent timeoutMs 并发验证', { concurrent: true }, () => {
+  test('agent timeoutMs：超时守卫中止子会话并返回 [agent_timeout]（保留 executionInfo；signal.reason 为 TimeoutError；timedOut=true）', async (t) => {
     let observedReason: unknown
     const custom = makeEnv(t, (proto: unknown) => {
       const request = proto as { onResolved?: (info: unknown) => void; signal?: AbortSignal }
@@ -469,7 +466,7 @@ describe('agent timeoutMs 并发验证', { concurrency: 3 }, () => {
     assert.equal(reason?.name, 'TimeoutError')
   })
 
-  test('agent 超时：返回前等完自己触发的守卫中止（后续 resume 不撞在途 abort）', timeout, async (t) => {
+  test('agent 超时：返回前等完自己触发的守卫中止（后续 resume 不撞在途 abort）', async (t) => {
     const abortEntered = deferred()
     const abortGate = deferred()
     let attemptCount = 0
@@ -512,7 +509,7 @@ describe('agent timeoutMs 并发验证', { concurrency: 3 }, () => {
     assert.deepEqual(custom.guardedAborts, [12])
   })
 
-  test('外部回合超时保留执行方诊断，不宣称底层进程已停止', timeout, async (t) => {
+  test('外部回合超时保留执行方诊断，不宣称底层进程已停止', async (t) => {
     const custom = makeEnv(t, (proto: unknown) => {
       const request = proto as { onResolved?: (info: unknown) => void; signal?: AbortSignal }
       request.onResolved?.({ nodeId: 'local', executionId: 'pane-timeout' })
@@ -542,7 +539,7 @@ describe('agent timeoutMs 并发验证', { concurrency: 3 }, () => {
   })
 })
 
-test('agent timeoutMs 非法值在边界显式拒绝（1_000..3_600_000）且 resumeAgent 透传 requestId', timeout, async (t) => {
+test('agent timeoutMs 非法值在边界显式拒绝（1_000..3_600_000）且 resumeAgent 透传 requestId', async (t) => {
   const requestIds: Array<string | undefined> = []
   const custom = makeEnv(t, async (proto: unknown) => {
     const req = proto as { requestId?: string; onResolved?: (info: unknown) => void }
@@ -575,7 +572,7 @@ test('agent timeoutMs 非法值在边界显式拒绝（1_000..3_600_000）且 re
 // Bug 回归：abort(runId) 不阻断兄弟后台运行向父会话汇报
 // ---------------------------------------------------------------------------
 
-test('abort(runId) 绝不污染父会话取消态，兄弟后台 run 完成时正常向父会话汇报', timeout, async (t) => {
+test('abort(runId) 绝不污染父会话取消态，兄弟后台 run 完成时正常向父会话汇报', async (t) => {
   const settledIds: string[] = []
   let releaseSibling!: () => void
   const siblingEntered = deferred<void>()
@@ -621,7 +618,7 @@ test('abort(runId) 绝不污染父会话取消态，兄弟后台 run 完成时�
 // Bug 回归：suspend() 写盘已完成的 action 终态行，避免重启误报 uncertain
 // ---------------------------------------------------------------------------
 
-test('suspend() 期间正在完成的 action 必写终态行，重启后 readJournal.actionUncertain=false', timeout, async (t) => {
+test('suspend() 期间正在完成的 action 必写终态行，重启后 readJournal.actionUncertain=false', async (t) => {
   const actionEntered = deferred<void>()
   const releaseAction = deferred<void>()
   const env = makeEnv(
@@ -724,9 +721,9 @@ function seedPersistedRun(
   return { journalPath, detailFile }
 }
 
-test('跨重启 resume：失败 attempt 行的 execution.conversationId 经 resumeRef 直传 AgentSpawnRequest.resume（不拼 runId）', timeout, async (t) => {
+test('跨重启 resume：失败 attempt 行的 execution.conversationId 经 resumeRef 直传 AgentSpawnRequest.resume（不拼 runId）', async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-restart-resume-'))
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
   const convId = 9
   const priorRunId = 'wf_seedfail0001'
   const prompt = '跨重启续接任务'
@@ -780,7 +777,7 @@ test('跨重启 resume：失败 attempt 行的 execution.conversationId 经 resu
   }
 })
 
-test('prepare/init 读取损坏 KV header：显式 workflow_record_corrupt 拒绝，且不修改记录或中止子会话', timeout, async (t) => {
+test('prepare/init 读取损坏 KV header：显式 workflow_record_corrupt 拒绝，且不修改记录或中止子会话', async (t) => {
   const kv = createMemoryKvStore<RunHeader>()
   const env = makeEnv(t, async () => 'unused', undefined, kv)
   seedPersistedRun(env.dataDir, kv, {
@@ -804,7 +801,7 @@ test('prepare/init 读取损坏 KV header：显式 workflow_record_corrupt 拒�
   assert.deepEqual(env.guardedAborts, [], '损坏 header 下不得触发任何子会话中止')
 })
 
-test('resume 并发防双接管：首个 resume flush 窗口内第二个并发 resume 409', timeout, async (t) => {
+test('resume 并发防双接管：首个 resume flush 窗口内第二个并发 resume 409', async (t) => {
   const baseKv = createMemoryKvStore<RunHeader>()
   let releaseFlush: (() => void) | undefined
   const flushGate = new Promise<void>((resolve) => {
@@ -855,7 +852,7 @@ test('resume 并发防双接管：首个 resume flush 窗口内第二个并发 r
 // gate.exitCode/timedOut 全链保留
 // ---------------------------------------------------------------------------
 
-test('节点 gate.exitCode/timedOut 全链保留（进度折叠与脱敏不丢诊断字段）', timeout, async (t) => {
+test('节点 gate.exitCode/timedOut 全链保留（进度折叠与脱敏不丢诊断字段）', async (t) => {
   const env = makeEnv(
     t,
     async (proto: unknown) => {
@@ -884,7 +881,7 @@ test('节点 gate.exitCode/timedOut 全链保留（进度折叠与脱敏不丢�
   assert.equal(persisted.nodes![0]!.gate!.timedOut, true)
 })
 
-test('startBackgroundAgent 节点 gate.exitCode/timedOut 保留', timeout, async (t) => {
+test('startBackgroundAgent 节点 gate.exitCode/timedOut 保留', async (t) => {
   const env = makeEnv(t, async (proto: unknown) => {
     const request = proto as {
       onResolved?: (info: unknown) => void
@@ -906,7 +903,7 @@ test('startBackgroundAgent 节点 gate.exitCode/timedOut 保留', timeout, async
   assert.equal(node.gate?.timedOut, true)
 })
 
-test('startWorkflowRun 命名优先级与 label 边界校验，及 agent title 透传（fresh 传、resume 不传）', timeout, async (t) => {
+test('startWorkflowRun 命名优先级与 label 边界校验，及 agent title 透传（fresh 传、resume 不传）', async (t) => {
   const spawns: Array<Record<string, unknown>> = []
   const env = makeEnv(t, async (proto: unknown) => {
     const req = proto as Record<string, unknown> & { onResolved?: (info: unknown) => void }
@@ -1000,7 +997,7 @@ async function assertPending(promise: Promise<unknown>, ms: number): Promise<voi
   assert.equal(outcome, 'pending', '窗口期内不得提前返回')
 }
 
-test('run 注册时序：启动窗口内 wait() 不得假返回，放行 running 快照后才拿真实结果', timeout, async (t) => {
+test('run 注册时序：启动窗口内 wait() 不得假返回，放行 running 快照后才拿真实结果', async (t) => {
   const gated = makeGatedSnapshotKv()
   const env = makeEnv(t, async () => 'ok', undefined, gated.kv)
   try {
@@ -1025,7 +1022,7 @@ test('run 注册时序：启动窗口内 wait() 不得假返回，放行 running
   }
 })
 
-test('run 注册时序：启动窗口内 abort() 返回时 run 必已终态', timeout, async (t) => {
+test('run 注册时序：启动窗口内 abort() 返回时 run 必已终态', async (t) => {
   const gated = makeGatedSnapshotKv()
   const env = makeEnv(t, async () => 'ok', undefined, gated.kv)
   try {
@@ -1050,7 +1047,7 @@ test('run 注册时序：启动窗口内 abort() 返回时 run 必已终态', ti
   }
 })
 
-test('停机屏障：init 完成后、active.set 前复查 closed，close 与 run 启动并发时越障启动显式拒绝', timeout, async (t) => {
+test('停机屏障：init 完成后、active.set 前复查 closed，close 与 run 启动并发时越障启动显式拒绝', async (t) => {
   const env = makeEnv(t, async () => 'ok')
   const runPromise = env.service.run({
     conversationId: 1,
@@ -1065,7 +1062,7 @@ test('停机屏障：init 完成后、active.set 前复查 closed，close 与 ru
   await rejection
 })
 
-test('emitEvent 收口：宿主适配器 async 抛错时 run 生命周期不受影响且不产生 unhandledRejection', timeout, async (t) => {
+test('emitEvent 收口：宿主适配器 async 抛错时 run 生命周期不受影响且不产生 unhandledRejection', async (t) => {
   const env = makeEnv(t, async () => 'ok', {
     emitEvent: async () => {
       throw new HelmxError('workflow_index_corrupt', '读取工作流 run 索引失败（模拟）', 500)
@@ -1081,7 +1078,7 @@ test('emitEvent 收口：宿主适配器 async 抛错时 run 生命周期不受�
   })
 })
 
-test('settledAt 防漂移：终态一次性写入，notifiedAt 与接管绝不覆盖 settledAt', timeout, async (t) => {
+test('settledAt 防漂移：终态一次性写入，notifiedAt 与接管绝不覆盖 settledAt', async (t) => {
   const notifyEntered = deferred()
   const notifyRelease = deferred()
   const env = makeEnv(t, async () => '结果', {
@@ -1120,7 +1117,7 @@ test('settledAt 防漂移：终态一次性写入，notifiedAt 与接管绝不�
   assert.equal(summary.settledAt, initialSettledAt)
 })
 
-test('settledAt 覆盖恢复标终态与优雅挂起：suspend 保持 phase=suspended 不写 settledAt，非自动恢复标 failed 写 settledAt', timeout, async (t) => {
+test('settledAt 覆盖恢复标终态与优雅挂起：suspend 保持 phase=suspended 不写 settledAt，非自动恢复标 failed 写 settledAt', async (t) => {
   const started = deferred()
   const hang = deferred()
   const suspendEnv = makeEnv(t, (proto: unknown) => {
@@ -1155,9 +1152,9 @@ test('settledAt 覆盖恢复标终态与优雅挂起：suspend 保持 phase=susp
       emitEvent: () => {},
     },
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await revived.close()
-  }, { timeout: 60_000 })
+  })
   await revived.init()
   const recoveredSummary = revived.getRun(running.id)
   assert.equal(recoveredSummary.status, 'failed')
@@ -1165,7 +1162,7 @@ test('settledAt 覆盖恢复标终态与优雅挂起：suspend 保持 phase=susp
   assert.equal(suspendEnv.kv.get(running.id)!.settledAt, recoveredSummary.settledAt)
 })
 
-test('停机结算排空：active 已移除但 onRunSettled 仍在途时，suspend/close/wait 必须等结算彻底完成才返回', timeout, async (t) => {
+test('停机结算排空：active 已移除但 onRunSettled 仍在途时，suspend/close/wait 必须等结算彻底完成才返回', async (t) => {
   const settledEntered = deferred()
   const settledRelease = deferred()
   let settledDone = false
@@ -1196,7 +1193,7 @@ test('停机结算排空：active 已移除但 onRunSettled 仍在途时，suspe
   assert.equal(await waitPromise, 99)
 })
 
-test('onRunSettled 失败先脱敏再写入 stderr sink，绝不向 stderr 泄漏原始秘钥', timeout, async (t) => {
+test('onRunSettled 失败先脱敏再写入 stderr sink，绝不向 stderr 泄漏原始秘钥', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-stderr-redact-'))
   const stderrChunks: string[] = []
 
@@ -1218,10 +1215,10 @@ test('onRunSettled 失败先脱敏再写入 stderr sink，绝不向 stderr 泄�
       },
     },
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await svc.close()
     rmSync(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const started = await svc.run({
     conversationId: 77,
@@ -1237,7 +1234,7 @@ test('onRunSettled 失败先脱敏再写入 stderr sink，绝不向 stderr 泄�
   assert.match(finalSummary.error ?? '', /\[REDACTED\]/)
 })
 
-test('DSL agent() 未显式指定 opts.model 时由 onResolved 回填子会话真实模型，并在结算与 checkpoint 重放中持久保留', timeout, async (t) => {
+test('DSL agent() 未显式指定 opts.model 时由 onResolved 回填子会话真实模型，并在结算与 checkpoint 重放中持久保留', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-node-model-'))
   const kv = createMemoryKvStore<RunHeader>()
   const convModels = new Map<number, string>([
@@ -1270,10 +1267,10 @@ test('DSL agent() 未显式指定 opts.model 时由 onResolved 回填子会话�
     emitEvent: () => {},
   }
   const svc = new WorkflowService({ dataDir: dir, kv, host })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await svc.close()
     rmSync(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const script =
     'export const meta = { name: "persist-node-model", description: "d" }\n' +
@@ -1303,19 +1300,19 @@ test('DSL agent() 未显式指定 opts.model 时由 onResolved 回填子会话�
   assert.equal(kv.get(replayed.id)?.nodes?.[0]?.model, 'anthropic/claude-sonnet-4-5')
 })
 
-test('A4-1：resumeFromRunId 同步创建空 journal 再落 running header；零字节崩溃重启只读合并 replayedFrom，非幂等 action 不重跑且无重复坐标', timeout, async (t) => {
+test('A4-1：resumeFromRunId 同步创建空 journal 再落 running header；零字节崩溃重启只读合并 replayedFrom，非幂等 action 不重跑且无重复坐标', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-'))
   const crashDir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-crash-'))
   const kv = createMemoryKvStore<RunHeader>()
   const crashKv = createMemoryKvStore<RunHeader>()
   let svc1: WorkflowService | undefined
   let svc2: WorkflowService | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await svc1?.close()
     await svc2?.close()
     rmSync(dir, { recursive: true, force: true })
     rmSync(crashDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   let actionCalls = 0
   const spawnedPrompts: string[] = []
@@ -1435,19 +1432,19 @@ test('A4-1：resumeFromRunId 同步创建空 journal 再落 running header；零
   }
 })
 
-test('A4-1：hasExplicitScriptOverride 脚本分叉后，分叉点及后续旧条目不被只读继承误命中', timeout, async (t) => {
+test('A4-1：hasExplicitScriptOverride 脚本分叉后，分叉点及后续旧条目不被只读继承误命中', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-diverge-'))
   const crashDir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-1-diverge-crash-'))
   const kv = createMemoryKvStore<RunHeader>()
   const crashKv = createMemoryKvStore<RunHeader>()
   let svc1: WorkflowService | undefined
   let svc2: WorkflowService | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await svc1?.close()
     await svc2?.close()
     rmSync(dir, { recursive: true, force: true })
     rmSync(crashDir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   let failRun1 = true
   let tailActionCalls = 0
@@ -1535,7 +1532,7 @@ test('A4-1：hasExplicitScriptOverride 脚本分叉后，分叉点及后续旧�
   )
 })
 
-test('A4-2：已有运行缺失 journal（ENOENT missing:true）拒绝盲重跑；幂等 action 双次重启恢复不抛重复坐标', timeout, async (t) => {
+test('A4-2：已有运行缺失 journal（ENOENT missing:true）拒绝盲重跑；幂等 action 双次重启恢复不抛重复坐标', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-'))
   const doubleDir = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-dbl1-'))
   const doubleDir2 = mkdtempSync(join(tmpdir(), 'helmx-wf-a4-2-dbl2-'))
@@ -1546,7 +1543,7 @@ test('A4-2：已有运行缺失 journal（ENOENT missing:true）拒绝盲重跑�
   let dbl1: WorkflowService | undefined
   let dbl2: WorkflowService | undefined
   let dbl3: WorkflowService | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await svc?.close()
     await dbl1?.close()
     await dbl2?.close()
@@ -1555,7 +1552,7 @@ test('A4-2：已有运行缺失 journal（ENOENT missing:true）拒绝盲重跑�
     rmSync(doubleDir, { recursive: true, force: true })
     rmSync(doubleDir2, { recursive: true, force: true })
     rmSync(doubleDir3, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   // 1) ENOENT 缺失账本拒绝 resumeFromRunId 与 startup_in_place
   const missingHost: WorkflowServiceHost = {
@@ -1711,7 +1708,7 @@ test('A4-2：已有运行缺失 journal（ENOENT missing:true）拒绝盲重跑�
   assert.equal(idemCallsAfterRestart2, 0, '双次重启后第二条同坐标 idempotent:true 条目覆盖前者并命中缓存')
 })
 
-test('A6：saveDetail 落盘前对 detail.script 与 detail.progress 脱敏，不破坏内存实时执行', timeout, async (t) => {
+test('A6：saveDetail 落盘前对 detail.script 与 detail.progress 脱敏，不破坏内存实时执行', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-a6-'))
   const kv = createMemoryKvStore<RunHeader>()
   let sawUnredactedLive = false
@@ -1733,10 +1730,10 @@ test('A6：saveDetail 落盘前对 detail.script 与 detail.progress 脱敏，�
     host,
     redact: (text) => text.replaceAll('TOP_SECRET_A6', '[REDACTED]'),
   })
-  t.after(async () => {
+  t.onTestFinished(async () => {
     await svc.close()
     rmSync(dir, { recursive: true, force: true })
-  }, { timeout: 60_000 })
+  })
 
   const script =
     'export const meta = { name: "a6-redact", description: "d" }\n' +
@@ -1760,7 +1757,7 @@ test('A6：saveDetail 落盘前对 detail.script 与 detail.progress 脱敏，�
   )
 })
 
-test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_seq_conflict 时重读 seq 并单次重试', timeout, async () => {
+test('Plugins P1：createWorkflowEngineHost abortConversationGuarded 在 state_seq_conflict 时重读 seq 并单次重试', async () => {
   let seq = 1
   const abortCalls: Array<{ id: number; guard?: { expectedOwnership?: 'helmx'; expectedStateSeq?: number } }> = []
   let failOnceWithConflict = true

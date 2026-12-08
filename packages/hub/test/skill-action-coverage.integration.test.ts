@@ -11,10 +11,8 @@ import { CORE_OPERATIONS, type CoreOperationSpec } from '@helmx/protocol'
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { openHubTestEnv, type HubTestEnv } from './helpers/hub-test-env.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 /**
  * Public conversation-reachable actions intentionally driven by UI/CLI or dedicated tools
@@ -123,13 +121,13 @@ interface CapturedRequest {
 let env: HubTestEnv
 const captured: CapturedRequest[] = []
 
-before(async () => {
+beforeAll(async () => {
   env = await openHubTestEnv({ prefix: 'helmx-skill-action-coverage-' })
-}, TIMEOUT)
+})
 
-after(async () => {
+afterAll(async () => {
   await env?.close()
-}, TIMEOUT)
+})
 
 function extractToolResultsFromMessages(messages: ReadonlyArray<unknown>): ExtractedToolResult[] {
   const out: ExtractedToolResult[] = []
@@ -216,7 +214,7 @@ async function loadManagedSkillDocs(): Promise<ManagedSkillDocs[]> {
   return managed
 }
 
-test('contract gate: every reachable hidden action is documented in same-owner SKILL.md (or allowlist) without 403/cross-plugin phantoms', TIMEOUT, async () => {
+test('contract gate: every reachable hidden action is documented in same-owner SKILL.md (or allowlist) without 403/cross-plugin phantoms', async () => {
   const allActions = env.kernel.plugins.listActions()
   const managedDocs = await loadManagedSkillDocs()
   const pluginDependencies = new Map<string, ReadonlySet<string>>(
@@ -312,7 +310,7 @@ test('contract gate: every reachable hidden action is documented in same-owner S
   }
 })
 
-test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and builtin visibility:ui allowlist', TIMEOUT, () => {
+test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and builtin visibility:ui allowlist', () => {
   const liveActions = env.kernel.plugins.listActions()
   const liveActionByQualifiedId = new Map<string, (typeof liveActions)[number]>(
     liveActions.map((manifest) => [`${manifest.pluginId}.${manifest.id}`, manifest] as const),
@@ -434,7 +432,7 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
   assert.ok('model' in captureProps, 'builtin:notes.capture_conversation inputSchema must expose model')
 })
 
-test('byte budgets & zero-spill runtime: managed skills and individual references stay bounded; unfiltered run_action discover & oversized references never spill', TIMEOUT, async () => {
+test('byte budgets & zero-spill runtime: managed skills and individual references stay bounded; unfiltered run_action discover & oversized references never spill', async () => {
   const managedDocs = await loadManagedSkillDocs()
   const maxRefBytes = 32 * 1024
   for (const skill of managedDocs) {
@@ -539,7 +537,7 @@ test('byte budgets & zero-spill runtime: managed skills and individual reference
   }
 })
 
-test('lifecycle: builtin:port-forward skill appears in <available_skills> and disappears cleanly on disable', TIMEOUT, async () => {
+test('lifecycle: builtin:port-forward skill appears in <available_skills> and disappears cleanly on disable', async () => {
   const conv = await env.kernel.conversations.createConversation({ title: 'port-forward-skill-lifecycle' })
   try {
     captured.length = 0

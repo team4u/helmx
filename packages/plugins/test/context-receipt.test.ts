@@ -8,7 +8,7 @@
  * - Minimal KernelRuntime plugin actions (`get`, `history`), validation, and cleanup.
  */
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ConversationTurnContextEvent, type ConversationTurnContextSection } from '@helmx/protocol'
 import {
@@ -45,7 +45,6 @@ import {
 } from '../src/context-receipt/client/copy.js'
 import { openMinimalRuntime } from './helpers/plugin-test-env.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 function hex(ch: string): string {
@@ -83,8 +82,8 @@ function makeEvent(
   }
 }
 
-describe('ContextReceiptTracker state machine', TIMEOUT, () => {
-  test('tracks initial -> stable -> drift reasons -> relative reordering -> model & boundary resets', TIMEOUT, () => {
+describe('ContextReceiptTracker state machine', () => {
+  test('tracks initial -> stable -> drift reasons -> relative reordering -> model & boundary resets', () => {
     const tracker = new ContextReceiptTracker({ maxHistory: 3 })
 
     // 1. Initial baseline
@@ -216,7 +215,7 @@ describe('ContextReceiptTracker state machine', TIMEOUT, () => {
     assert.equal(r7.prefixChanged, false)
   })
 
-  test('correlates settled pi.assistant entries in FIFO order, tracks prompt deltas across retries, and refuses reset resurrection', TIMEOUT, () => {
+  test('correlates settled pi.assistant entries in FIFO order, tracks prompt deltas across retries, and refuses reset resurrection', () => {
     const tracker = new ContextReceiptTracker({ maxHistory: 6 })
 
     // Req 1: initial baseline -> pending, no estimatedTokensDelta
@@ -341,10 +340,10 @@ describe('ContextReceiptTracker state machine', TIMEOUT, () => {
   })
 })
 
-describe('asAssistantEntryFact boundary parser', TIMEOUT, () => {
+describe('asAssistantEntryFact boundary parser', () => {
   const redactSecret = (text: string): string => text.replace(/sk-secret-[a-z0-9]+/g, '[REDACTED]')
 
-  test('extracts normalized usage, omits 0-prompt/failed usage, redacts errors, and requires taskId', TIMEOUT, () => {
+  test('extracts normalized usage, omits 0-prompt/failed usage, redacts errors, and requires taskId', () => {
     const okPayload = {
       type: 'conversation.entry',
       conversationId: 5,
@@ -472,8 +471,8 @@ describe('asAssistantEntryFact boundary parser', TIMEOUT, () => {
   })
 })
 
-describe('asConversationTurnContextEvent boundary parser', TIMEOUT, () => {
-  test('accepts valid payloads and rejects invalid shapes', TIMEOUT, () => {
+describe('asConversationTurnContextEvent boundary parser', () => {
+  test('accepts valid payloads and rejects invalid shapes', () => {
     const valid = makeEvent()
     assert.deepEqual(asConversationTurnContextEvent(valid), valid)
     assert.equal(asConversationTurnContextEvent(null), undefined)
@@ -492,8 +491,8 @@ describe('asConversationTurnContextEvent boundary parser', TIMEOUT, () => {
   })
 })
 
-describe('client pure helpers and zero Emoji copy', TIMEOUT, () => {
-  test('parses docs/history safely, sorts warn & drifted sections first, and enforces zero Emoji', TIMEOUT, () => {
+describe('client pure helpers and zero Emoji copy', () => {
+  test('parses docs/history safely, sorts warn & drifted sections first, and enforces zero Emoji', () => {
     const tracker = new ContextReceiptTracker()
     const doc = tracker.observe(
       makeEvent({
@@ -610,7 +609,7 @@ describe('client pure helpers and zero Emoji copy', TIMEOUT, () => {
     }
   })
 
-  test('formats pi-tier context tokens, resolves usage/compacting/first-turn fallbacks, and computes 100%-summed bucket shares', TIMEOUT, () => {
+  test('formats pi-tier context tokens, resolves usage/compacting/first-turn fallbacks, and computes 100%-summed bucket shares', () => {
     assert.equal(formatContextTokens(0), '0')
     assert.equal(formatContextTokens(999), '999')
     assert.equal(formatContextTokens(1_000), '1.0k')
@@ -686,8 +685,8 @@ describe('client pure helpers and zero Emoji copy', TIMEOUT, () => {
   })
 })
 
-describe('builtin:context-receipt minimal runtime actions and lifecycle', TIMEOUT, () => {
-  test('supports get/history actions, input validation, rewind/reset transitions, and deletion cleanup', TIMEOUT, async () => {
+describe('builtin:context-receipt minimal runtime actions and lifecycle', () => {
+  test('supports get/history actions, input validation, rewind/reset transitions, and deletion cleanup', async () => {
     const rt = await openMinimalRuntime([createContextReceiptPlugin({ maxHistory: 3 })])
     try {
       const conv = await rt.kernel.conversations.createConversation({ title: 'receipt unit' })

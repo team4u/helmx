@@ -7,7 +7,7 @@
  * - buildActiveTraySummary 一级进度口径、blocked 审批优先目标与 settled 父节点不泄漏旧 doing。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
 import {
@@ -83,7 +83,7 @@ function subagentRun(
 // 1. 统一状态模型（诚实 aborted 与 StatusLight 单一映射）
 // ---------------------------------------------------------------------------
 
-test('aggregateStatuses 与 executionLightStatus：blocked > working > error > aborted > pending > done', { timeout: 60_000 }, () => {
+test('aggregateStatuses 与 executionLightStatus：blocked > working > error > aborted > pending > done', () => {
   assert.equal(m.aggregateStatuses([]), 'pending')
   assert.equal(m.aggregateStatuses(['done', 'done']), 'done')
   assert.equal(m.aggregateStatuses(['pending', 'done']), 'pending')
@@ -100,7 +100,7 @@ test('aggregateStatuses 与 executionLightStatus：blocked > working > error > a
   assert.equal(m.executionLightStatus('pending'), 'pending')
 })
 
-test('statusFromRun / statusFromRunNode / statusFromConversation / effectiveRunStatus 诚实保留 aborted', { timeout: 60_000 }, () => {
+test('statusFromRun / statusFromRunNode / statusFromConversation / effectiveRunStatus 诚实保留 aborted', () => {
   assert.equal(m.statusFromRun({ status: 'running' }), 'working')
   assert.equal(m.statusFromRun({ status: 'completed' }), 'done')
   assert.equal(m.statusFromRun({ status: 'aborted' }), 'aborted')
@@ -132,7 +132,7 @@ test('statusFromRun / statusFromRunNode / statusFromConversation / effectiveRunS
 // 2. runs 唯一根源：人类 fork 与无 run 会话绝不泄漏
 // ---------------------------------------------------------------------------
 
-test('buildExecutionTree 回归：人类 fork 与无 WorkflowRun 会话绝不进入执行树、工作台或托盘', { timeout: 60_000 }, () => {
+test('buildExecutionTree 回归：人类 fork 与无 WorkflowRun 会话绝不进入执行树、工作台或托盘', () => {
   const humanFork = summary(50, 'working', 1, { ownedBy: 'human', title: '人类分叉分支', doing: '人类对话' })
   const orphanWorker = summary(60, 'working', 1, { ownedBy: 'helmx', tags: ['worker'], title: '孤儿 Worker' })
   const realSub = summary(11, 'working', 1, { ownedBy: 'helmx', title: '真子代理', doing: '跑测试' })
@@ -163,7 +163,7 @@ test('buildExecutionTree 回归：人类 fork 与无 WorkflowRun 会话绝不进
 // 3. 多层递归构树、DSL 认领、外部 executionId（统一 kind=agent）、去重与环路保护
 // ---------------------------------------------------------------------------
 
-test('buildExecutionTree：任意深度递归 + 自底向上聚合 + Active-First 排序', { timeout: 60_000 }, () => {
+test('buildExecutionTree：任意深度递归 + 自底向上聚合 + Active-First 排序', () => {
   const conversations = [
     summary(1, 'working'),
     summary(11, 'done', 1, { updatedAt: 40 }),
@@ -191,7 +191,7 @@ test('buildExecutionTree：任意深度递归 + 自底向上聚合 + Active-Firs
   assert.deepEqual(child.children[0]!.children.map((n) => n.conversationId), [31, 32])
 })
 
-test('buildExecutionTree：DSL run 认领会话挂 run 下；外部 subagent 统一为 kind=agent 且不虚构 summary', { timeout: 60_000 }, () => {
+test('buildExecutionTree：DSL run 认领会话挂 run 下；外部 subagent 统一为 kind=agent 且不虚构 summary', () => {
   const conversations = [
     summary(1, 'idle'),
     summary(11, 'done', 1),
@@ -242,7 +242,7 @@ test('buildExecutionTree：DSL run 认领会话挂 run 下；外部 subagent 统
   assert.equal(missingConv.status, 'working')
 })
 
-test('buildExecutionTree：重复 runId 去重与成环防御', { timeout: 60_000 }, () => {
+test('buildExecutionTree：重复 runId 去重与成环防御', () => {
   const conversations = [summary(1, 'idle'), summary(11, 'done', 21), summary(21, 'done', 11)]
   const dup = subagentRun('wf_loop_11', 21, 11, 'completed')
   const runs = [
@@ -267,7 +267,7 @@ test('buildExecutionTree：重复 runId 去重与成环防御', { timeout: 60_00
 // 4. resolveNodeTitle 单一来源与 buildActiveTraySummary 策略
 // ---------------------------------------------------------------------------
 
-test('resolveNodeTitle：自定义标题 > 非占位 run.name > toolLabel/node.label > prompt > 兜底（isFallback 标记防重复 #id）', { timeout: 60_000 }, () => {
+test('resolveNodeTitle：自定义标题 > 非占位 run.name > toolLabel/node.label > prompt > 兜底（isFallback 标记防重复 #id）', () => {
   assert.deepEqual(
     m.resolveNodeTitle({ kind: 'agent', conversationId: 11, summary: summary(11, 'done', 1, { title: '修复登录超时' }) }),
     { text: '修复登录超时', isFallback: false },
@@ -303,7 +303,7 @@ test('resolveNodeTitle：自定义标题 > 非占位 run.name > toolLabel/node.l
   )
 })
 
-test('buildActiveTraySummary：一级进度口径、blocked 优先定位审批子孙、settled 父不泄漏旧 doing', { timeout: 60_000 }, () => {
+test('buildActiveTraySummary：一级进度口径、blocked 优先定位审批子孙、settled 父不泄漏旧 doing', () => {
   // 根 → B(11) → C(21) 单链不显示 0/2
   const singleChain = m.buildActiveTraySummary({
     rootConversationId: 1,
@@ -360,7 +360,7 @@ test('buildActiveTraySummary：一级进度口径、blocked 优先定位审批�
   assert.equal(settledParent.items[0]!.activityConversationId, 21)
 })
 
-test('buildActiveTraySummary：按固定 ID 升序排列不随状态/updatedAt 跳动、兜底标题去 #ID 与 startedAt 跳过 0 回退', { timeout: 60_000 }, () => {
+test('buildActiveTraySummary：按固定 ID 升序排列不随状态/updatedAt 跳动、兜底标题去 #ID 与 startedAt 跳过 0 回退', () => {
   const rootConv = summary(1, 'working')
   const conv11 = summary(11, 'working', 1, { title: '子任务 A', updatedAt: 1_000, createdAt: 100 })
   const conv12 = summary(12, 'working', 1, { title: '子任务 B', updatedAt: 9_000, createdAt: 200 })
@@ -455,7 +455,7 @@ test('buildActiveTraySummary：按固定 ID 升序排列不随状态/updatedAt �
   assert.equal(fallbackEn.items[0]!.startedAt, 13_000, 'node.startedAt 缺失时应回退到 summary.runStartedAt')
 })
 
-test('统一列表排序规则：活跃置顶（blocked > working），其余已结束按时间倒序（failed 不插队于更新的 completed）', { timeout: 60_000 }, () => {
+test('统一列表排序规则：活跃置顶（blocked > working），其余已结束按时间倒序（failed 不插队于更新的 completed）', () => {
   assert.equal(m.isActiveExecutionStatus('blocked'), true)
   assert.equal(m.isActiveExecutionStatus('working'), true)
   assert.equal(m.isActiveExecutionStatus('error'), false)
@@ -546,7 +546,7 @@ test('统一列表排序规则：活跃置顶（blocked > working），其余已
 // 5. 活跃项稳定排序：创建锚点取代 updatedAt（工作台处理中子代理不再跳动）
 // ---------------------------------------------------------------------------
 
-test('buildExecutionTree：working 同桶按创建锚点旧→新且 updatedAt 推进不改位；blocked > working；已结束仍按 updatedAt 倒序', { timeout: 60_000 }, () => {
+test('buildExecutionTree：working 同桶按创建锚点旧→新且 updatedAt 推进不改位；blocked > working；已结束仍按 updatedAt 倒序', () => {
   const rootConv = summary(1, 'working')
   // 三个 working 子会话：会话 createdAt 为锚点，旧→新应为 11 < 12 < 13
   const conv11 = summary(11, 'working', 1, { createdAt: 100, updatedAt: 1_000 })
@@ -639,7 +639,7 @@ test('buildExecutionTree：working 同桶按创建锚点旧→新且 updatedAt �
   assert.deepEqual(settledAfter.map(keyOf), [11, 14, 15], '已结束项继续按 updatedAt 倒序')
 })
 
-test('buildExecutionTree：相同创建锚点的 tie-break 为传递全序（conversation-backed 先于 run-only → conversationId 升序 → run.id 升序）', { timeout: 60_000 }, () => {
+test('buildExecutionTree：相同创建锚点的 tie-break 为传递全序（conversation-backed 先于 run-only → conversationId 升序 → run.id 升序）', () => {
   const rootConv = summary(1, 'working')
   const keyOf = (n: { conversationId?: number; run?: { id: string } }): number | string => n.conversationId ?? n.run!.id
   const build = (runs: WorkflowRunSummary[], conversations: ConversationSummary[]) =>
@@ -693,7 +693,7 @@ test('buildExecutionTree：相同创建锚点的 tie-break 为传递全序（con
   assert.deepEqual(build([r20, r19], [conv20, conv19]), [19, 20], '已结束同 updatedAt 时按 conversationId 升序兜底')
 })
 
-test('sortWorkflowRunsForDisplay：活跃 run 按 createdAt 倒序（新启动在前）且不受 updatedAt 影响；已结束按 updatedAt 倒序', { timeout: 60_000 }, () => {
+test('sortWorkflowRunsForDisplay：活跃 run 按 createdAt 倒序（新启动在前）且不受 updatedAt 影响；已结束按 updatedAt 倒序', () => {
   const rOlder = run({ id: 'wf_active_old', status: 'running', createdAt: 100, updatedAt: 5_000 })
   const rMiddle = run({ id: 'wf_active_mid', status: 'running', createdAt: 200, updatedAt: 3_000 })
   const rNewer = run({ id: 'wf_active_new', status: 'running', createdAt: 300, updatedAt: 400 })

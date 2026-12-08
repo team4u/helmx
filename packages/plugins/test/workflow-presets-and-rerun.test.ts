@@ -10,7 +10,7 @@
  *   不落入宿主计数徽标缺省 warn）与 helmx.search 预设优先推荐。
  */
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
+import { afterAll, beforeAll, test } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,8 +31,6 @@ import {
   type RunHeader,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
-
-const TIMEOUT = { timeout: 60_000 } as const
 
 const DEPLOY_SCRIPT = [
   'export const meta = {',
@@ -118,15 +116,15 @@ function makeHost(opts?: {
 
 let tmpRoot: string
 
-before(async () => {
+beforeAll(async () => {
   tmpRoot = mkdtempSync(join(tmpdir(), 'helmx-wf-presets-'))
-}, TIMEOUT)
+})
 
-after(async () => {
+afterAll(async () => {
   rmSync(tmpRoot, { recursive: true, force: true })
-}, TIMEOUT)
+})
 
-test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严格隔离的 lastRun 聚合', TIMEOUT, async () => {
+test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严格隔离的 lastRun 聚合', async () => {
   const dataDir = mkdtempSync(join(tmpRoot, 'crud-'))
   const runsKv = createMemoryKvStore<RunHeader>()
   const presetsKv = createMemoryKvStore<WorkflowPreset>()
@@ -298,7 +296,7 @@ test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严
   }
 })
 
-test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、继承 presetId）与 SecretStash 脱敏防线', TIMEOUT, async () => {
+test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、继承 presetId）与 SecretStash 脱敏防线', async () => {
   const dataDir = mkdtempSync(join(tmpRoot, 'rerun-'))
   const runsKv = createMemoryKvStore<RunHeader>()
   const presetsKv = createMemoryKvStore<WorkflowPreset>()
@@ -391,7 +389,7 @@ test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、�
   }
 })
 
-test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRunningCount 角标与 helmx.search 预设优先推荐', TIMEOUT, async () => {
+test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRunningCount 角标与 helmx.search 预设优先推荐', async () => {
   const dataDir = mkdtempSync(join(tmpRoot, 'plugin-'))
   class PresetTestBackend extends PluginHostBackendFixtureBase {
     override listConversations() {

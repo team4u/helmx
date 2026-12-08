@@ -10,7 +10,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
@@ -69,7 +69,7 @@ function screenStore(
 // PluginCard 组件：打开视图按钮渲染与导航回调
 // ---------------------------------------------------------------------------
 
-test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻止冒泡并以主屏 target 导航', { timeout: 60_000 }, async () => {
+test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻止冒泡并以主屏 target 导航', async () => {
   const selections: string[] = []
   const store = screenStore([APP_PLUGIN], SCREEN_UI)
   const host = document.createElement('div')
@@ -118,7 +118,7 @@ test('PluginCard：enabled 且有 Screen 时底栏渲染打开视图，点击阻
   host.remove()
 })
 
-test('PluginCard：停用或无 Screen 时不渲染打开按钮（无 Provider 也可渲染）', { timeout: 60_000 }, async () => {
+test('PluginCard：停用或无 Screen 时不渲染打开按钮（无 Provider 也可渲染）', async () => {
   for (const plugin of [makePlugin({ id: 'todo-app', enabled: false }), APP_PLUGIN]) {
     const store = screenStore([plugin], plugin.enabled ? [] : SCREEN_UI)
     const host = document.createElement('div')
@@ -154,7 +154,7 @@ test('PluginCard：停用或无 Screen 时不渲染打开按钮（无 Provider �
 // PluginDetailDrawer DOM 行为契约：enabled 插件经 openTarget 打开主视图并支持 split（零 history 直操作）
 // ---------------------------------------------------------------------------
 
-test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主视图并支持 split（零 history 直操作）', { timeout: 60_000 }, async () => {
+test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主视图并支持 split（零 history 直操作）', async () => {
   const store = screenStore([APP_PLUGIN], SCREEN_UI)
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async () =>
@@ -215,7 +215,7 @@ test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主�
   }
 })
 
-test('enabled=true 且 status=failed：不暴露可用 Screen（卡片/抽屉/模型均隐藏打开入口），但保留故障样式与停用开关', { timeout: 60_000 }, async () => {
+test('enabled=true 且 status=failed：不暴露可用 Screen（卡片/抽屉/模型均隐藏打开入口），但保留故障样式与停用开关', async () => {
   const failedEnabledPlugin = makePlugin({
     id: 'todo-app',
     name: '待办应用',

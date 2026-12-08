@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import { runCli } from '../src/index.js'
 import { HubClient } from '../src/hub-client.js'
 import { CliError } from '../src/errors.js'
@@ -17,7 +17,7 @@ async function consume(frames: unknown[], options: { raw?: string; mime?: string
   return { code, out, error: err ? JSON.parse(err).error : undefined }
 }
 
-test('core command help does not access Hub or dynamic plugin manifests', { timeout: 60_000 }, async () => {
+test('core command help does not access Hub or dynamic plugin manifests', async () => {
   let out = ''
   const code = await runCli(['nodes', 'list', '--help'], {
     env: {}, stdout: (text) => { out += text }, stderr: (text) => assert.fail(text),
@@ -27,7 +27,7 @@ test('core command help does not access Hub or dynamic plugin manifests', { time
   assert.match(out, /nodes list/)
 })
 
-test('NDJSON consumes first output chunk immediately without waiting for terminal frame', { timeout: 60_000 }, async () => {
+test('NDJSON consumes first output chunk immediately without waiting for terminal frame', async () => {
   const encoder = new TextEncoder()
   let streamController: ReadableStreamDefaultController<Uint8Array>
   const stream = new ReadableStream<Uint8Array>({
@@ -52,7 +52,7 @@ test('NDJSON consumes first output chunk immediately without waiting for termina
   assert.equal(code, 0)
 })
 
-test('env exec --stream human mode routes stdout and stderr frames to their respective streams', { timeout: 60_000 }, async () => {
+test('env exec --stream human mode routes stdout and stderr frames to their respective streams', async () => {
   const frames = [
     { type: 'output', stream: 'stdout', text: 'out-1\n' },
     { type: 'output', stream: 'stderr', text: 'err-1\n' },
@@ -74,13 +74,13 @@ test('env exec --stream human mode routes stdout and stderr frames to their resp
   assert.equal(err, 'err-1\nerr-2\n')
 })
 
-test('NDJSON premature stream end never treats unknown result as success', { timeout: 60_000 }, async () => {
+test('NDJSON premature stream end never treats unknown result as success', async () => {
   const result = await consume([{ type: 'output', stream: 'stdout', text: 'started' }])
   assert.equal(result.code, 1)
   assert.equal(result.error.code, 'stream_incomplete')
 })
 
-test('NDJSON error frame preserves original error code, message, and details', { timeout: 60_000 }, async () => {
+test('NDJSON error frame preserves original error code, message, and details', async () => {
   const result = await consume([{ type: 'error', error: { code: 'node_offline', message: 'node disconnected', details: { nodeId: 'build-box' } } }])
   assert.equal(result.code, 1)
   assert.equal(result.error.code, 'node_offline')
@@ -88,7 +88,7 @@ test('NDJSON error frame preserves original error code, message, and details', {
   assert.deepEqual(result.error.details, { nodeId: 'build-box' })
 })
 
-test('NDJSON rejects malformed frames, legacy exit frames, and trailing frames after exit', { timeout: 60_000 }, async () => {
+test('NDJSON rejects malformed frames, legacy exit frames, and trailing frames after exit', async () => {
   const cases = [
     [{ type: 'output', text: 'missing stream' }],
     [{ type: 'exit', ok: true, exitCode: '0', timedOut: false }],
@@ -106,7 +106,7 @@ test('NDJSON rejects malformed frames, legacy exit frames, and trailing frames a
   assert.equal(wrongMime.error.code, 'invalid_response')
 })
 
-test('NDJSON handles UTF-8 trailing frame without newline; JSON output preserves exit type and failure exit code', { timeout: 60_000 }, async () => {
+test('NDJSON handles UTF-8 trailing frame without newline; JSON output preserves exit type and failure exit code', async () => {
   const success = await consume([], { raw: JSON.stringify({ type: 'exit', ok: true, exitCode: 0, timedOut: false }) })
   assert.equal(success.code, 0)
   assert.equal(JSON.parse(success.out).type, 'exit')
@@ -115,7 +115,7 @@ test('NDJSON handles UTF-8 trailing frame without newline; JSON output preserves
   assert.equal(failure.error.code, 'env_exec_failed')
 })
 
-test('HubClient streamNdjson & streamSse: connect timeout, index-cursor multi-frame chunks, CRLF splits, and 4 MiB frame cap', { timeout: 60_000 }, async () => {
+test('HubClient streamNdjson & streamSse: connect timeout, index-cursor multi-frame chunks, CRLF splits, and 4 MiB frame cap', async () => {
   const makeIo = (fetchImpl: typeof fetch) => ({
     env: {},
     out: () => {},

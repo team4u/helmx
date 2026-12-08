@@ -6,8 +6,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-
+import { test } from 'vitest'
 
 const { ApiClientError, artifactsApi, conversationsApi, pluginsApi } = await import('../src/lib/api.js')
 
@@ -39,7 +38,7 @@ function installFetchCapture(): { requests: CapturedRequest[]; restore: () => vo
   }
 }
 
-test('pluginsApi.disable：未传 opts 时不携带请求体', { timeout: 60_000 }, async () => {
+test('pluginsApi.disable：未传 opts 时不携带请求体', async () => {
   const { requests, restore } = installFetchCapture()
   try {
     await pluginsApi.disable('builtin:workflow')
@@ -52,7 +51,7 @@ test('pluginsApi.disable：未传 opts 时不携带请求体', { timeout: 60_000
   }
 })
 
-test('pluginsApi.disable：force === true 时携带 { force: true } 请求体', { timeout: 60_000 }, async () => {
+test('pluginsApi.disable：force === true 时携带 { force: true } 请求体', async () => {
   const { requests, restore } = installFetchCapture()
   try {
     await pluginsApi.disable('builtin:herdr', { force: true })
@@ -65,7 +64,7 @@ test('pluginsApi.disable：force === true 时携带 { force: true } 请求体', 
   }
 })
 
-test('pluginsApi.disable：显式 force === false 时不携带请求体', { timeout: 60_000 }, async () => {
+test('pluginsApi.disable：显式 force === false 时不携带请求体', async () => {
   const { requests, restore } = installFetchCapture()
   try {
     await pluginsApi.disable('builtin:triggers', { force: false })
@@ -76,7 +75,7 @@ test('pluginsApi.disable：显式 force === false 时不携带请求体', { time
   }
 })
 
-test('独立 Bearer 二进制 fetch（uploadArtifact / fetchWorkspaceFileBlob / artifactsApi.fetchBlob）401 统一派发 helmx:unauthorized', { timeout: 60_000 }, async () => {
+test('独立 Bearer 二进制 fetch（uploadArtifact / fetchWorkspaceFileBlob / artifactsApi.fetchBlob）401 统一派发 helmx:unauthorized', async () => {
   const originalFetch = globalThis.fetch
   const events: string[] = []
   const onUnauthorized = (ev: Event): void => {

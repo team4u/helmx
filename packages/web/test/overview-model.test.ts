@@ -9,7 +9,7 @@
  * - 侧栏精简总览后代切片、工作集截断、分组工作集与新话题候选排序。
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -87,7 +87,7 @@ function buildCards(
 // 纯函数：卡片构建与排序
 // ---------------------------------------------------------------------------
 
-test('buildOverviewCards: attention trees lead, quiet trees follow; bucket order then createdAt descending', { timeout: 60_000 }, () => {
+test('buildOverviewCards: attention trees lead, quiet trees follow; bucket order then createdAt descending', () => {
   const cards = buildCards([
     conv({ id: 1, status: 'blocked' }),
     conv({ id: 2, status: 'working' }),
@@ -108,7 +108,7 @@ test('buildOverviewCards: attention trees lead, quiet trees follow; bucket order
   )
 })
 
-test('buildOverviewCards: descendants list is signal-first and deterministic; hidden count stays honest against the view cap', { timeout: 60_000 }, () => {
+test('buildOverviewCards: descendants list is signal-first and deterministic; hidden count stays honest against the view cap', () => {
   const members = [
     conv({ id: 1, createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 11, parentConversationId: 1, status: 'idle', createdAt: 9100 }),
@@ -137,7 +137,7 @@ test('buildOverviewCards: descendants list is signal-first and deterministic; hi
   assert.equal(card.summaryText, '2 sub-conversations active', 'honest summary falls back to the active descendant count')
 })
 
-test('buildOverviewCards inherits the attention exposure boundaries', { timeout: 60_000 }, () => {
+test('buildOverviewCards inherits the attention exposure boundaries', () => {
   const archived = buildCards([conv({ id: 1, tags: [ARCHIVED_TAG], status: 'working' })])
   assert.equal(archived.length, 0, 'archived root trees never enter the overview')
   const hidden = buildCards([conv({ id: 2, status: 'working' })], new Map(), {
@@ -157,7 +157,7 @@ test('buildOverviewCards inherits the attention exposure boundaries', { timeout:
 // 纯函数：筛选
 // ---------------------------------------------------------------------------
 
-test('filterOverviewCards: bucket/profile/node AND combos; quiet only in all; local node normalization', { timeout: 60_000 }, () => {
+test('filterOverviewCards: bucket/profile/node AND combos; quiet only in all; local node normalization', () => {
   const cards = buildCards([
     conv({ id: 1, status: 'blocked', profileId: 'assistant' }),
     conv({ id: 2, status: 'working', profileId: 'coder', nodeId: 'remote-1' }),
@@ -190,7 +190,7 @@ test('filterOverviewCards: bucket/profile/node AND combos; quiet only in all; lo
   assert.deepEqual(overviewNodeOptions(cards).sort(), ['local', 'remote-1'])
 })
 
-test('buildOverviewCards: memberIds carry the whole tree (root + descendants)', { timeout: 60_000 }, () => {
+test('buildOverviewCards: memberIds carry the whole tree (root + descendants)', () => {
   const cards = buildCards([
     conv({ id: 1, status: 'working' }),
     conv({ id: 11, parentConversationId: 1, status: 'idle' }),
@@ -204,7 +204,7 @@ test('buildOverviewCards: memberIds carry the whole tree (root + descendants)', 
   assert.equal(byId.get(1)!.automated, false)
 })
 
-test('filterOverviewCards: query matches root title, profile label, honest summary and descendant titles; ANDs with the other dimensions', { timeout: 60_000 }, () => {
+test('filterOverviewCards: query matches root title, profile label, honest summary and descendant titles; ANDs with the other dimensions', () => {
   const cards = buildCards([
     conv({ id: 1, title: '出错的重构', profileId: 'assistant', status: 'error', createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 11, parentConversationId: 1, title: '待审批子任务', status: 'blocked', createdAt: 9100, updatedAt: 9200 }),
@@ -226,7 +226,7 @@ test('filterOverviewCards: query matches root title, profile label, honest summa
   )
 })
 
-test('overviewBucketCounts: bucket badges count inside the profile/node/source/query context, never misleading global totals', { timeout: 60_000 }, () => {
+test('overviewBucketCounts: bucket badges count inside the profile/node/source/query context, never misleading global totals', () => {
   const cards = buildCards([
     conv({ id: 1, title: '出错的重构', status: 'blocked', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }),
     conv({ id: 2, title: '在跑的调研', status: 'working', profileId: 'coder', createdAt: 8000, updatedAt: 8000 }),
@@ -266,7 +266,7 @@ test('overviewBucketCounts: bucket badges count inside the profile/node/source/q
   )
 })
 
-test('parseOverviewFilterParams / overviewFilterParamsRepair: deep-link params parse to the canonical filter; invalid values fall back and get repaired', { timeout: 60_000 }, () => {
+test('parseOverviewFilterParams / overviewFilterParamsRepair: deep-link params parse to the canonical filter; invalid values fall back and get repaired', () => {
   assert.deepEqual(parseOverviewFilterParams(undefined), {
     bucket: 'all',
     profileId: '',
@@ -307,7 +307,7 @@ test('parseOverviewFilterParams / overviewFilterParamsRepair: deep-link params p
   assert.deepEqual(overviewFilterParamsRepair({ tab: 'runs' }), { tab: undefined }, 'unknown keys are deleted (the overview owns its sp. namespace)')
 })
 
-test('groupOverviewCards / overviewShouldShowSectionHeaders: status, profile and node groupings preserve urgency-first order and flatten redundant single-value headers', { timeout: 60_000 }, () => {
+test('groupOverviewCards / overviewShouldShowSectionHeaders: status, profile and node groupings preserve urgency-first order and flatten redundant single-value headers', () => {
   const cards = buildCards(
     [
       conv({ id: 1, title: '卡住了', profileId: 'assistant', status: 'blocked', createdAt: 9000 }),
@@ -373,7 +373,7 @@ test('groupOverviewCards / overviewShouldShowSectionHeaders: status, profile and
 // URL：#/overview 解析与序列化
 // ---------------------------------------------------------------------------
 
-test('#/overview parses and serializes round-trip; belongs to the conversations space', { timeout: 60_000 }, () => {
+test('#/overview parses and serializes round-trip; belongs to the conversations space', () => {
   const parsed = parseLocationHash('#/overview')
   assert.deepEqual(parsed.primaryTarget, { kind: 'overview' })
   assert.equal(hashHasPrimaryTarget('#/overview'), true)
@@ -383,7 +383,7 @@ test('#/overview parses and serializes round-trip; belongs to the conversations 
   assert.deepEqual(rightParsed.rightFrame, { kind: 'overview' }, 'the overview can ride the right stage (same canonical path via the right param)')
 })
 
-test('#/overview filter state rides the sp./ssp. route-param namespaces round-trip; history policy keeps param-only changes replace', { timeout: 60_000 }, () => {
+test('#/overview filter state rides the sp./ssp. route-param namespaces round-trip; history policy keeps param-only changes replace', () => {
   // 深链解析：主屏 sp.* 归主屏 overview，右舞台 ssp.* 归右舞台 overview。
   const parsed = parseLocationHash('#/overview?sp.bucket=running&sp.profile=coder&sp.q=%E8%B0%83%E7%A0%94&right=overview&ssp.source=automated')
   assert.deepEqual(parsed.primaryTarget, {
@@ -436,7 +436,7 @@ test('#/overview filter state rides the sp./ssp. route-param namespaces round-tr
 // 时间观测纯函数：单卡计时与后代芯片秒表
 // ---------------------------------------------------------------------------
 
-test('overview timing pure helpers: earliest pendingAskSince, root/descendant runStartedAt, settled runDurationMs, and zero-timer gate', { timeout: 60_000 }, () => {
+test('overview timing pure helpers: earliest pendingAskSince, root/descendant runStartedAt, settled runDurationMs, and zero-timer gate', () => {
   const now = 100_000
   const cards = buildCards([
     // 1. needs_attention：树内两处 blocked，取最早 pendingAskSince (now - 45s)
@@ -480,7 +480,7 @@ test('overview timing pure helpers: earliest pendingAskSince, root/descendant ru
 // 共享纯函数：新话题候选与侧栏精简总览后代切片 / 主项裁决 / 工作集分组
 // ---------------------------------------------------------------------------
 
-test('buildNewTopicCandidates: latest active root profile leads, archived roots ignored, hidden plugins excluded', { timeout: 60_000 }, () => {
+test('buildNewTopicCandidates: latest active root profile leads, archived roots ignored, hidden plugins excluded', () => {
   const candidates = buildNewTopicCandidates({
     profiles: [
       { id: 'assistant', name: '个人助理' },
@@ -503,7 +503,7 @@ test('buildNewTopicCandidates: latest active root profile leads, archived roots 
   )
 })
 
-test('resolveSidebarOverviewDescendants & resolveSidebarOverviewPrimaryTarget: auto-surfaces active/viewed/matched descendants and avoids root-vs-child jump deadlock', { timeout: 60_000 }, () => {
+test('resolveSidebarOverviewDescendants & resolveSidebarOverviewPrimaryTarget: auto-surfaces active/viewed/matched descendants and avoids root-vs-child jump deadlock', () => {
   const cards = buildCards([
     conv({ id: 10, title: '主任务', status: 'idle', createdAt: 9000 }),
     conv({ id: 11, parentConversationId: 10, title: '审批子代理', status: 'blocked', pendingAskCount: 1, pendingAskSince: 5000, createdAt: 9200 }),
@@ -561,7 +561,7 @@ test('resolveSidebarOverviewDescendants & resolveSidebarOverviewPrimaryTarget: a
   assert.equal(expandedSlice.hasCollapsibleQuiet, true)
 })
 
-test('resolveSidebarOverviewDescendants: switching the viewed child never reorders sibling rows while the current branch stays inside the auto cap', { timeout: 60_000 }, () => {
+test('resolveSidebarOverviewDescendants: switching the viewed child never reorders sibling rows while the current branch stays inside the auto cap', () => {
   const visibleIds = (
     card: OverviewCard,
     input: { expanded: boolean; activeConversationIds: ReadonlySet<number> },
@@ -624,7 +624,7 @@ test('resolveSidebarOverviewDescendants: switching the viewed child never reorde
   assert.equal(capped.hiddenCount, 1)
 })
 
-test('sidebar descendants stay bounded for wide and nested agent trees while preserving their direct-parent spine', { timeout: 60_000 }, () => {
+test('sidebar descendants stay bounded for wide and nested agent trees while preserving their direct-parent spine', () => {
   const conversations = [conv({ id: 100, status: 'idle' })]
   for (let index = 0; index < 18; index++) {
     const childId = 200 + index
@@ -670,7 +670,7 @@ test('sidebar descendants stay bounded for wide and nested agent trees while pre
   assert.equal(expanded.visible.length, 18, 'manual expansion still renders direct children only')
 })
 
-test('buildSidebarWorkingSet: keeps all active trees, caps quiet by updatedAt desc, preserves viewed quiet root/descendant, and bypasses cap when searching', { timeout: 60_000 }, () => {
+test('buildSidebarWorkingSet: keeps all active trees, caps quiet by updatedAt desc, preserves viewed quiet root/descendant, and bypasses cap when searching', () => {
   const quietList = Array.from({ length: SIDEBAR_RECENT_QUIET_LIMIT + 4 }, (_, index) => {
     const id = 100 + index
     // Make id=100 have the oldest createdAt but newest updatedAt (should lead Recent)
@@ -705,7 +705,7 @@ test('buildSidebarWorkingSet: keeps all active trees, caps quiet by updatedAt de
   assert.deepEqual(searchWs.cards.map((c) => c.root.id), [102])
 })
 
-test('buildSidebarWorkingSet and buildNewTopicCandidates exclude automated helmx roots', { timeout: 60_000 }, () => {
+test('buildSidebarWorkingSet and buildNewTopicCandidates exclude automated helmx roots', () => {
   const conversations = [
     conv({ id: 1, title: '人类对话', profileId: 'assistant', status: 'idle', createdAt: 1000, updatedAt: 1000 }),
     conv({ id: 2, title: 'Cron · deploy', profileId: 'coder', ownedBy: 'helmx', tags: ['trigger', 'cron:deploy'], status: 'working', createdAt: 5000, updatedAt: 5000 }),
@@ -735,7 +735,7 @@ test('buildSidebarWorkingSet and buildNewTopicCandidates exclude automated helmx
   )
 })
 
-test('buildSidebarGroupedWorkingSet and sidebar group-by persistence: per-group quiet caps, empty creatable profiles, node grouping, and search bypass', { timeout: 60_000 }, () => {
+test('buildSidebarGroupedWorkingSet and sidebar group-by persistence: per-group quiet caps, empty creatable profiles, node grouping, and search bypass', () => {
   const memory = new Map<string, string>()
   const storage = {
     getItem: (k: string) => memory.get(k) ?? null,

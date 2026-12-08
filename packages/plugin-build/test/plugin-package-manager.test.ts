@@ -12,7 +12,7 @@
  *
  * Every test specifies `{ timeout: 60_000 }` against deadlocks.
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { rename as fsRename } from 'node:fs/promises'
@@ -57,7 +57,7 @@ async function assertRejectsCode(
 // Source parser & tailLines
 // ---------------------------------------------------------------------------
 
-test('parsePluginSource: npm normalization and rejection', { timeout: 60_000 }, () => {
+test('parsePluginSource: npm normalization and rejection', () => {
   const npm = parsePluginSource('npm:helmx-plugin-foo@^1.2.0', '/wd')
   assert.equal(npm.kind, 'npm')
   assert.ok(npm.kind === 'npm')
@@ -100,7 +100,7 @@ test('parsePluginSource: npm normalization and rejection', { timeout: 60_000 }, 
   }
 })
 
-test('parsePluginSource: git shorthand / SCP / https with @ref / #subdirectory', { timeout: 60_000 }, () => {
+test('parsePluginSource: git shorthand / SCP / https with @ref / #subdirectory', () => {
   const short = parsePluginSource('git:github.com/user/repo@v1', '/wd')
   assert.ok(short.kind === 'git')
   if (short.kind !== 'git') return
@@ -163,7 +163,7 @@ test('parsePluginSource: git shorthand / SCP / https with @ref / #subdirectory',
   }
 })
 
-test('parsePluginSource: strict git repo validation (rejects path traversal and local relative paths)', { timeout: 60_000 }, () => {
+test('parsePluginSource: strict git repo validation (rejects path traversal and local relative paths)', () => {
   for (const ok of ['git:https://github.com/user/repo.git', 'git:github.com/user/repo', 'git:git@github.com:user/repo.git']) {
     const parsed = parsePluginSource(ok, '/wd')
     assert.ok(parsed.kind === 'git', `should accept: ${ok}`)
@@ -177,7 +177,7 @@ test('parsePluginSource: strict git repo validation (rejects path traversal and 
   }
 })
 
-test('parsePluginSource: resolves absolute and relative local paths', { timeout: 60_000 }, () => {
+test('parsePluginSource: resolves absolute and relative local paths', () => {
   // Local paths resolve with the host's native semantics (drive roots and separators on Windows).
   const abs = parsePluginSource(resolve('/abs/plugins/foo'), resolve('/wd'))
   assert.ok(abs.kind === 'local')
@@ -211,12 +211,12 @@ test('parsePluginSource: resolves absolute and relative local paths', { timeout:
   }
 })
 
-test('tailLines: preserves trailing lines and trims surrounding whitespace', { timeout: 60_000 }, () => {
+test('tailLines: preserves trailing lines and trims surrounding whitespace', () => {
   assert.equal(tailLines('a\nb\nc\nd', 2), 'c\nd')
   assert.equal(tailLines('  only-one  \n', 40), 'only-one')
 })
 
-test('install from a Windows-style local path missing on this host fails honestly with 404 (resolved on the Hub)', { timeout: 60_000 }, async () => {
+test('install from a Windows-style local path missing on this host fails honestly with 404 (resolved on the Hub)', async () => {
   const env = makeEnv()
   try {
     await assert.rejects(
@@ -513,7 +513,7 @@ const FAIL_RUNNER: PackageRunner = async (_cmd, _args) => ({
 // Local install / remove transactions & createPluginManagement
 // ---------------------------------------------------------------------------
 
-test('createPluginManagement: builds PluginManagementPort with load/getRecord/listRecords/install/remove', { timeout: 60_000 }, async () => {
+test('createPluginManagement: builds PluginManagementPort with load/getRecord/listRecords/install/remove', async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'factory-demo', '1.2.3')
@@ -547,7 +547,7 @@ test('createPluginManagement: builds PluginManagementPort with load/getRecord/li
   }
 })
 
-test('local install copies into managed directory (non-symlink), persists record, and remove keeps user source intact', { timeout: 60_000 }, async () => {
+test('local install copies into managed directory (non-symlink), persists record, and remove keeps user source intact', async () => {
   const env = makeEnv()
   try {
     const userSrcParent = mkdtempSync(join(tmpdir(), 'helmx-pkg-usersrc-'))
@@ -585,7 +585,7 @@ test('local install copies into managed directory (non-symlink), persists record
   }
 })
 
-test('staging failure cleanup leaves zero artifacts after failed git clone', { timeout: 60_000 }, async () => {
+test('staging failure cleanup leaves zero artifacts after failed git clone', async () => {
   const env = makeEnv(FAIL_RUNNER)
   try {
     await assert.rejects(
@@ -602,7 +602,7 @@ test('staging failure cleanup leaves zero artifacts after failed git clone', { t
   }
 })
 
-test('doctor failure prevents corrupt plugin from entering managed directory and cleans staging', { timeout: 60_000 }, async () => {
+test('doctor failure prevents corrupt plugin from entering managed directory and cleans staging', async () => {
   const env = makeEnv()
   try {
     const badParent = mkdtempSync(join(tmpdir(), 'helmx-pkg-bad-'))
@@ -623,7 +623,7 @@ test('doctor failure prevents corrupt plugin from entering managed directory and
   }
 })
 
-test('git install: ref/subdirectory layout excludes node_modules and .git', { timeout: 60_000 }, async () => {
+test('git install: ref/subdirectory layout excludes node_modules and .git', async () => {
   const env = makeEnv(
     gitCloneRunner((repo) => {
       const sub = join(repo, 'packages', 'inner-plugin')
@@ -653,7 +653,7 @@ test('git install: ref/subdirectory layout excludes node_modules and .git', { ti
   }
 })
 
-test('update returns 404 without record and resyncs updated version from local source', { timeout: 60_000 }, async () => {
+test('update returns 404 without record and resyncs updated version from local source', async () => {
   const env = makeEnv()
   try {
     await assert.rejects(
@@ -676,7 +676,7 @@ test('update returns 404 without record and resyncs updated version from local s
   }
 })
 
-test('remove rejects explicitly when purge fails while keeping directory and record retryable', { timeout: 60_000 }, async () => {
+test('remove rejects explicitly when purge fails while keeping directory and record retryable', async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'purge-fail-plugin')
@@ -704,7 +704,7 @@ test('remove rejects explicitly when purge fails while keeping directory and rec
   }
 })
 
-test('remove protects builtin: and core: namespaces with 403 and rejects unmanaged plugins with 404 (update returns 404 for unmanaged/reserved IDs)', { timeout: 60_000 }, async () => {
+test('remove protects builtin: and core: namespaces with 403 and rejects unmanaged plugins with 404 (update returns 404 for unmanaged/reserved IDs)', async () => {
   const env = makeEnv()
   try {
     await assert.rejects(
@@ -732,7 +732,7 @@ test('remove protects builtin: and core: namespaces with 403 and rejects unmanag
   }
 })
 
-test('path security rejects local self-install targeting inside the managed tree', { timeout: 60_000 }, async () => {
+test('path security rejects local self-install targeting inside the managed tree', async () => {
   const env = makeEnv()
   try {
     const inside = join(env.dataDir, 'installed-plugins', 'inside-plugin')
@@ -748,7 +748,7 @@ test('path security rejects local self-install targeting inside the managed tree
   }
 })
 
-test('update safety preflight rejects 409 on active tasks without modifying existing directory contents', { timeout: 60_000 }, async () => {
+test('update safety preflight rejects 409 on active tasks without modifying existing directory contents', async () => {
   const env = makeEnv()
   try {
     const userSrc = writeLocalPlugin(env.cwd, 'busy-plugin', '1.0.0')
@@ -773,7 +773,7 @@ test('update safety preflight rejects 409 on active tasks without modifying exis
   }
 })
 
-test('runtime dependencies install in staging before doctor passes for local plugins with package.json', { timeout: 60_000 }, async () => {
+test('runtime dependencies install in staging before doctor passes for local plugins with package.json', async () => {
   const depsInstalled: string[] = []
   const runner: PackageRunner = async (cmd, args, opts) => {
     if (cmd === 'npm' && args[0] === 'install') {
@@ -803,7 +803,7 @@ test('runtime dependencies install in staging before doctor passes for local plu
   }
 })
 
-test('install transaction rolls back and deletes newly copied target directory when registration fails', { timeout: 60_000 }, async () => {
+test('install transaction rolls back and deletes newly copied target directory when registration fails', async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'rollback-plugin')
@@ -827,7 +827,7 @@ test('install transaction rolls back and deletes newly copied target directory w
   }
 })
 
-test('honest update rollback: failed restore reload no longer falsely reports old version active', { timeout: 60_000 }, async () => {
+test('honest update rollback: failed restore reload no longer falsely reports old version active', async () => {
   const env = makeEnv()
   let updateCalls = 0
   env.reloadInstalledPlugin.fn = async (pluginId) => {
@@ -852,7 +852,7 @@ test('honest update rollback: failed restore reload no longer falsely reports ol
   }
 })
 
-test('successful update rollback path: restore reload success still reports rolledBack:true', { timeout: 60_000 }, async () => {
+test('successful update rollback path: restore reload success still reports rolledBack:true', async () => {
   const env = makeEnv()
   const original = env.reloadInstalledPlugin.fn
   let calls = 0
@@ -876,7 +876,7 @@ test('successful update rollback path: restore reload success still reports roll
   }
 })
 
-test('install record save fails and rollback deregister fails: keeps directory and instance, rolledBack:false', { timeout: 60_000 }, async () => {
+test('install record save fails and rollback deregister fails: keeps directory and instance, rolledBack:false', async () => {
   const env = makeEnv()
   env.host.unregister = async () => {
     throw new HelmxError('plugin_has_live_tasks', 'simulated live task blocks removal', 409, { pluginId: 'keep-dir' })
@@ -896,7 +896,7 @@ test('install record save fails and rollback deregister fails: keeps directory a
   }
 })
 
-test('install register fails due to concurrent same-name instance: preserves directory for that instance, rolledBack:false', { timeout: 60_000 }, async () => {
+test('install register fails due to concurrent same-name instance: preserves directory for that instance, rolledBack:false', async () => {
   const env = makeEnv()
   let registerAttempted = false
   env.host.register = async (definition) => {
@@ -923,7 +923,7 @@ test('install register fails due to concurrent same-name instance: preserves dir
   }
 })
 
-test('install: same canonical local source hot-updates idempotently; different source / unmanaged / occupied return 409', { timeout: 60_000 }, async () => {
+test('install: same canonical local source hot-updates idempotently; different source / unmanaged / occupied return 409', async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'dup-plugin', '1.0.0')
@@ -978,7 +978,7 @@ test('install: same canonical local source hot-updates idempotently; different s
   }
 })
 
-test('install when enable fails keeps plugin disabled, reports enableError, and recovers on same-source reinstall', { timeout: 60_000 }, async () => {
+test('install when enable fails keeps plugin disabled, reports enableError, and recovers on same-source reinstall', async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'enablefail-plugin', '1.0.0')
@@ -1016,7 +1016,7 @@ test('install when enable fails keeps plugin disabled, reports enableError, and 
 // Package record store: corrupt state rejected explicitly; restart recovery
 // ---------------------------------------------------------------------------
 
-test('store: corrupt pluginPackages throws config_corrupt explicitly; update save preserves existing id', { timeout: 60_000 }, async () => {
+test('store: corrupt pluginPackages throws config_corrupt explicitly; update save preserves existing id', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-pkg-store-'))
   try {
     writeFileSync(join(dataDir, 'config.json'), JSON.stringify({ pluginPackages: 'not-an-object' }))
@@ -1039,7 +1039,7 @@ test('store: corrupt pluginPackages throws config_corrupt explicitly; update sav
 // Controlled package runner: Windows npm resolution, output cap, process-tree timeout
 // ---------------------------------------------------------------------------
 
-test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), caps output tail, and kills process tree on timeout', { timeout: 60_000 }, async () => {
+test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), caps output tail, and kills process tree on timeout', async () => {
   const workDir = mkdtempSync(join(tmpdir(), 'helmx-pkg-runner-'))
   try {
     const fakeNpmCli = join(workDir, 'fake-npm-cli.cjs')
@@ -1140,7 +1140,7 @@ test('createPackageRunner: routes npm through resolveNpmCommand (Windows-safe), 
   }
 })
 
-test('install, local reinstall, and update notify host after record persistence; unchanged source skips reload with changed:false', { timeout: 60_000 }, async () => {
+test('install, local reinstall, and update notify host after record persistence; unchanged source skips reload with changed:false', async () => {
   const env = makeEnv()
   const observedOnNotify: Array<{ id: string; version?: string; sourceRaw?: string }> = []
   const origNotify = env.host.notifyPluginChanged.bind(env.host)
@@ -1195,7 +1195,7 @@ test('install, local reinstall, and update notify host after record persistence;
   }
 })
 
-test('install rejects local source missing explicit manifest (plugin.json or package.json#helmx) and isolates code under installed-plugins', { timeout: 60_000 }, async () => {
+test('install rejects local source missing explicit manifest (plugin.json or package.json#helmx) and isolates code under installed-plugins', async () => {
   const env = makeEnv()
   try {
     const manifestless = join(env.cwd, 'no-manifest')
@@ -1212,7 +1212,7 @@ test('install rejects local source missing explicit manifest (plugin.json or pac
   }
 })
 
-test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node_modules, and runs the doctor once per install/update', { timeout: 60_000 }, async () => {
+test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node_modules, and runs the doctor once per install/update', async () => {
   const { cpSync } = await import('node:fs')
   const scratch = mkdtempSync(join(tmpdir(), 'helmx-npm-tar-'))
   const packCalls: string[][] = []
@@ -1271,7 +1271,7 @@ test('npm install passes "--" before spec, strips tarball symlinks/dotfiles/node
   }
 })
 
-test('local reinstall rolls back when store.save fails; corrupt package.json rejects with plugin_manifest_invalid; update errors label update stage', { timeout: 60_000 }, async () => {
+test('local reinstall rolls back when store.save fails; corrupt package.json rejects with plugin_manifest_invalid; update errors label update stage', async () => {
   const env = makeEnv()
   try {
     const src = writeLocalPlugin(env.cwd, 'reinstall-rb', '1.0.0')
@@ -1313,7 +1313,7 @@ test('local reinstall rolls back when store.save fails; corrupt package.json rej
   }
 })
 
-test('store: assertSourceShape rejects non-string fields, delete throws config_corrupt on corrupt record, load clears mirror when undefined', { timeout: 60_000 }, async () => {
+test('store: assertSourceShape rejects non-string fields, delete throws config_corrupt on corrupt record, load clears mirror when undefined', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-pkg-store-hard-'))
   try {
     const cfgPort = createJsonConfigPort(dataDir)
@@ -1367,7 +1367,7 @@ test('store: assertSourceShape rejects non-string fields, delete throws config_c
   }
 })
 
-test('A3-2: update and same-source reinstall preserve staging backup and report backupPath when rollback rename fails', { timeout: 60_000 }, async () => {
+test('A3-2: update and same-source reinstall preserve staging backup and report backupPath when rollback rename fails', async () => {
   // 1. update(): swap fails (payload -> target) AND restore fails (backup -> target): staging/backup must survive.
   {
     const env = makeEnv()

@@ -4,7 +4,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import React from 'react'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 
@@ -48,11 +48,11 @@ function makePointerEvent(
   return ev
 }
 
-test('ZoomPanStage registered in UI_SHARED_EXPORTS', { timeout: 60_000 }, () => {
+test('ZoomPanStage registered in UI_SHARED_EXPORTS', () => {
   assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('ZoomPanStage'))
 })
 
-test('zoom-pan-model pure geometry helpers', { timeout: 60_000 }, () => {
+test('zoom-pan-model pure geometry helpers', () => {
   assert.equal(clampZoomScale(0.1, 0.25, 5), 0.25)
   assert.equal(clampZoomScale(10, 0.25, 5), 5)
   assert.equal(clampZoomScale(Number.NaN, 0.25, 5), 1)
@@ -94,7 +94,7 @@ test('zoom-pan-model pure geometry helpers', { timeout: 60_000 }, () => {
   assert.deepEqual(computeDoubleTapZoom(1, 0.25, 5, false), { scale: 1, offset: { x: 0, y: 0 } })
 })
 
-test('ZoomPanStage SSR renderToString outputs clean markup with controls', { timeout: 60_000 }, () => {
+test('ZoomPanStage SSR renderToString outputs clean markup with controls', () => {
   const html = renderToString(
     e(ZoomPanStage, {
       showControls: true,
@@ -107,7 +107,7 @@ test('ZoomPanStage SSR renderToString outputs clean markup with controls', { tim
   assert.match(html, /100(?:<!-- -->)?%/)
 })
 
-test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double-click, and controls', { timeout: 60_000 }, async () => {
+test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double-click, and controls', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -188,7 +188,7 @@ test('ZoomPanStage DOM: drag pan, two-finger pinch, 2->1 handover, wheel, double
   }
 })
 
-test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D translate and zero scale() bitmap stretch', { timeout: 60_000 }, async () => {
+test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D translate and zero scale() bitmap stretch', async () => {
   // Pure contain-size & anchored zoom step math
   assert.deepEqual(
     computeContainSize({ width: 2400, height: 1200 }, { width: 1048, height: 648 }, { padding: 24 }),
@@ -267,7 +267,7 @@ test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D tr
   }
 })
 
-test('ZoomPanStage keyboard shortcuts ignore modifiers, defaultPrevented, hidden/inert stages, and external modal dialogs', { timeout: 60_000 }, async () => {
+test('ZoomPanStage keyboard shortcuts ignore modifiers, defaultPrevented, hidden/inert stages, and external modal dialogs', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)

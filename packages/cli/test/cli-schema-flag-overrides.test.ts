@@ -8,7 +8,7 @@
  * - the real composite commands keep protocol-typed flags with their CLI-local help text (offline `--help`).
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   CONVERSATION_CORE_OPERATIONS,
   MODEL_THINKING_LEVELS,
@@ -59,7 +59,7 @@ function isTableConflict(expected: RegExp): (err: unknown) => boolean {
     err instanceof CliError && err.code === 'command_table_conflict' && expected.test(err.message)
 }
 
-test('schemaFlag keeps the protocol name/type/required and applies only CLI-local help/required overrides', { timeout: 60_000 }, () => {
+test('schemaFlag keeps the protocol name/type/required and applies only CLI-local help/required overrides', () => {
   // Real operations: string / json / number / boolean types flow from the schema, required stays false.
   assert.deepEqual(schemaFlag(NODE_UPGRADE_SPEC, 'version', { help: 'cli help' }), {
     name: 'version',
@@ -102,7 +102,7 @@ test('schemaFlag keeps the protocol name/type/required and applies only CLI-loca
   })
 })
 
-test('schemaFlag refuses a flag the protocol does not expose instead of fabricating a hand-typed fallback', { timeout: 60_000 }, () => {
+test('schemaFlag refuses a flag the protocol does not expose instead of fabricating a hand-typed fallback', () => {
   // `plugins.config_set` aliases `values` to the reserved `--input` name, so nothing is derived for it:
   // the composite handler must declare a CLI-local flag, not a guessed `{ name: 'input', type }`.
   assert.equal(schemaFlagsForOperation(PLUGIN_CONFIG_SET_SPEC).some((f) => f.name === 'input'), false)
@@ -113,7 +113,7 @@ test('schemaFlag refuses a flag the protocol does not expose instead of fabricat
   assert.throws(() => schemaFlag(DEMO_SPEC, 'nope'), isTableConflict(/demo\.run.*--nope/))
 })
 
-test('schemaFlagsWithHelp replaces help for named flags in schema order, keeps unlisted flags, and rejects stale names', { timeout: 60_000 }, () => {
+test('schemaFlagsWithHelp replaces help for named flags in schema order, keeps unlisted flags, and rejects stale names', () => {
   const [derivedEntryId, derivedTitle] = schemaFlagsForOperation(FORK_SPEC)
   const flags = schemaFlagsWithHelp(FORK_SPEC, { title: 'cli title help' })
   assert.deepEqual(flags.map((f) => f.name), ['entry-id', 'title'])
@@ -163,7 +163,7 @@ const COMPOSITE_FLAG_TYPES: Readonly<Record<string, Readonly<Record<string, Flag
   },
 }
 
-test('composite commands expose the expected flag types and stay optional as the protocol declares', { timeout: 60_000 }, () => {
+test('composite commands expose the expected flag types and stay optional as the protocol declares', () => {
   const byPath = new Map(coreCommands().map((cmd) => [cmd.path.join(' '), cmd] as const))
   for (const [path, expected] of Object.entries(COMPOSITE_FLAG_TYPES)) {
     const cmd = byPath.get(path)
@@ -203,7 +203,7 @@ test('composite commands expose the expected flag types and stay optional as the
   }
 })
 
-test('composite command --help renders protocol-typed flags with CLI-local help text without contacting Hub', { timeout: 60_000 }, async (t) => {
+test('composite command --help renders protocol-typed flags with CLI-local help text without contacting Hub', async (t) => {
   const dir = useTempDir(t, 'helmx-schema-flag-help-')
   // Unreachable Hub on purpose: static command help must never depend on Hub or credentials.
   const env = makeCliEnv('http://127.0.0.1:1', dir)

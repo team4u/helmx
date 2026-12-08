@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import { HelmxError } from '@helmx/protocol'
 import { assertSafeMessageSurgery, systemSectionsOf, withSections, withToolDeclarations } from '../src/runtime/hook-projection.js'
 
-test('final sections replacement clears trailing system patches so deactivated action references cannot leak back via fallback', { timeout: 60_000 }, () => {
+test('final sections replacement clears trailing system patches so deactivated action references cannot leak back via fallback', () => {
   const history = { role: 'user', content: 'continue' }
   const messages = [
     { role: 'system', content: 'host', sections: { 'profile.system': 'SYS', 'prompt.actions': 'stale catalog' } },
@@ -32,7 +32,7 @@ test('final sections replacement clears trailing system patches so deactivated a
   assert.deepEqual(systemSectionsOf(withSections(messages, updated)), updated, 'new catalog is not overwritten by trailing stale patches')
 })
 
-test('withToolDeclarations clears trailing system tool deltas so mid-transcript SDK reorders cannot resurrect stripped tools', { timeout: 60_000 }, () => {
+test('withToolDeclarations clears trailing system tool deltas so mid-transcript SDK reorders cannot resurrect stripped tools', () => {
   const readTool = { name: 'read', description: 'Read file', parameters: {} as never }
   const writeTool = { name: 'write', description: 'Write file', parameters: {} as never }
   const planSaveTool = { name: 'plan_save', description: 'Save plan', parameters: {} as never }
@@ -71,7 +71,7 @@ test('withToolDeclarations clears trailing system tool deltas so mid-transcript 
   assert.equal(JSON.stringify(messages), original, 'does not mutate original messages')
 })
 
-test('assertSafeMessageSurgery: leading system base content is immutable while sections, tool declarations, and appended history stay writable', { timeout: 60_000 }, () => {
+test('assertSafeMessageSurgery: leading system base content is immutable while sections, tool declarations, and appended history stay writable', () => {
   const isRewriteOutOfBounds = (detail: string) => (err: unknown) =>
     err instanceof HelmxError && err.code === 'invalid_hook_result' && err.status === 500 && err.message.includes(detail)
   const history = { role: 'user', content: 'hi' }

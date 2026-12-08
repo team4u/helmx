@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { test } from 'vitest'
 import {
   ASK_CORE_OPERATIONS,
   AUTH_CORE_OPERATIONS,
@@ -41,7 +41,7 @@ function queryParamFieldEntries(
   return Object.entries(queryParams as Readonly<Record<string, string>>)
 }
 
-test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid schemas/HTTP routes, and CLI path parity', { timeout: 60_000 }, () => {
+test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid schemas/HTTP routes, and CLI path parity', () => {
   const expectedMerged: readonly CoreOperationSpec[] = [
     ...NODE_CORE_OPERATIONS,
     ...CONVERSATION_CORE_OPERATIONS,
@@ -215,7 +215,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
   }
 })
 
-test('CORE_OPERATIONS enforces exact action exclusion and governance scope security invariants across all domains', { timeout: 60_000 }, () => {
+test('CORE_OPERATIONS enforces exact action exclusion and governance scope security invariants across all domains', () => {
   /**
    * Frozen allowlist of Core Operations permitted to declare `action: false` (every entry requires an explicit
    * security red-line or UI/view-helper rationale). Business mutations such as `conversations.bulk_delete` and
@@ -341,7 +341,7 @@ test('CORE_OPERATIONS enforces exact action exclusion and governance scope secur
   }
 })
 
-test('CONVERSATION_DTO_SCHEMAS.summary validates optional forkedFrom lineage orthogonally to parentConversationId', { timeout: 60_000 }, () => {
+test('CONVERSATION_DTO_SCHEMAS.summary validates optional forkedFrom lineage orthogonally to parentConversationId', () => {
   const baseSummary = {
     id: 2,
     profileId: 'assistant',

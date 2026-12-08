@@ -12,7 +12,7 @@
  *    interleaved with the kernel plugin config store's setEnabled achieves zero failures;
  * 4. HTTP E2E reproduction of the same contention through `@helmx/hub-http` (zero 500s across reads and toggles).
  */
-import test from 'node:test'
+import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { join } from 'node:path'
@@ -66,8 +66,8 @@ function assertBudgetExhausted(failure: NodeJS.ErrnoException, calls: number, to
   assert.ok(waitedMs < 10_000, `backoff must be bounded and converge quickly, actual ${waitedMs}ms`)
 }
 
-test('copyFilePrivate bounded exhaustion on persistent EPERM: preserve code, attach retry diagnostics, clean tmp, keep old destination intact', { timeout: 60_000 }, async (t) => {
-  const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+test('copyFilePrivate bounded exhaustion on persistent EPERM: preserve code, attach retry diagnostics, clean tmp, keep old destination intact', async () => {
+  const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     void args
     throw errnoError('EPERM', 'EPERM: operation not permitted, rename')
   })
@@ -93,17 +93,17 @@ test('copyFilePrivate bounded exhaustion on persistent EPERM: preserve code, att
         },
       )
       assert.ok(failure !== undefined)
-      assertBudgetExhausted(failure, stub.mock.callCount(), retry.totalMs, Date.now() - startedAt)
+      assertBudgetExhausted(failure, stub.mock.calls.length, retry.totalMs, Date.now() - startedAt)
       assert.equal(await fsp.readFile(dest, 'utf8'), 'old-content')
       await assertNoTmpLeftovers(dir)
     })
   } finally {
-    stub.mock.restore()
+    stub.mockRestore()
   }
 })
 
-test('POSIX persistent EPERM (unified all-platform retry) still fails honestly after bounded backoff: code preserved, diagnostics attached, tmp cleaned, no target fabricated', { timeout: 60_000 }, async (t) => {
-  const stub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+test('POSIX persistent EPERM (unified all-platform retry) still fails honestly after bounded backoff: code preserved, diagnostics attached, tmp cleaned, no target fabricated', async () => {
+  const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     void args
     throw errnoError('EPERM', 'EPERM: operation not permitted')
   })
@@ -127,22 +127,22 @@ test('POSIX persistent EPERM (unified all-platform retry) still fails honestly a
       )
       assert.ok(failure !== undefined)
       // Unified semantics: transient codes are retried on POSIX too (at least one retry, exhausted only at the budget).
-      assertBudgetExhausted(failure, stub.mock.callCount(), retry.totalMs, Date.now() - startedAt)
+      assertBudgetExhausted(failure, stub.mock.calls.length, retry.totalMs, Date.now() - startedAt)
       assert.equal(await fsp.readFile(target, 'utf8').then(() => 'exists', () => 'missing'), 'missing', 'failed write must not fabricate a target')
       await assertNoTmpLeftovers(dir)
     })
   } finally {
-    stub.mock.restore()
+    stub.mockRestore()
   }
 })
 
-test('Windows handle contention simulation: high-frequency verifyToken/status concurrent with setEnabled yields zero failures', { timeout: 60_000 }, async (t) => {
+test('Windows handle contention simulation: high-frequency verifyToken/status concurrent with setEnabled yields zero failures', async () => {
   const restore = fakePlatform('win32')
   const realReadFile = fsp.readFile.bind(fsp)
   const realRename = fsp.rename.bind(fsp)
   let activeConfigReaders = 0
 
-  const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+  const readStub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
     const isConfig = String(args[0]).endsWith('config.json')
     if (isConfig) activeConfigReaders += 1
     try {
@@ -151,8 +151,8 @@ test('Windows handle contention simulation: high-frequency verifyToken/status co
     } finally {
       if (isConfig) activeConfigReaders -= 1
     }
-  })
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  }) as typeof fsp.readFile)
+  const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     // If any config.json read handle is still open (simulating external reader handle lock), mimic Windows EPERM
     if (String(args[1]).endsWith('config.json') && activeConfigReaders > 0) {
       throw errnoError('EPERM', 'EPERM: operation not permitted (active handle)')
@@ -193,20 +193,20 @@ test('Windows handle contention simulation: high-frequency verifyToken/status co
       await assertNoTmpLeftovers(dir)
     })
   } finally {
-    renameStub.mock.restore()
-    readStub.mock.restore()
+    renameStub.mockRestore()
+    readStub.mockRestore()
     restore()
   }
 })
 
-test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /api/plugins + GET /api/auth/status and plugin toggles yield zero 500s', { timeout: 60_000 }, async (t) => {
+test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /api/plugins + GET /api/auth/status and plugin toggles yield zero 500s', async () => {
   const restore = fakePlatform('win32')
   const realReadFile = fsp.readFile.bind(fsp)
   const realRename = fsp.rename.bind(fsp)
   let activeConfigReaders = 0
   let configReadCount = 0
 
-  const readStub = t.mock.method(fsp, 'readFile', async (...args: Parameters<typeof fsp.readFile>) => {
+  const readStub = vi.spyOn(fsp, 'readFile').mockImplementation((async (...args: Parameters<typeof fsp.readFile>) => {
     const isConfig = String(args[0]).endsWith('config.json')
     if (isConfig) {
       activeConfigReaders += 1
@@ -218,8 +218,8 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
     } finally {
       if (isConfig) activeConfigReaders -= 1
     }
-  })
-  const renameStub = t.mock.method(fsp, 'rename', async (...args: Parameters<typeof fsp.rename>) => {
+  }) as typeof fsp.readFile)
+  const renameStub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
     if (String(args[1]).endsWith('config.json') && activeConfigReaders > 0) {
       throw errnoError('EPERM', 'EPERM: operation not permitted (active handle)')
     }
@@ -313,8 +313,8 @@ test('HTTP E2E reproduction: under Windows handle contention, concurrent GET /ap
       }
     })
   } finally {
-    renameStub.mock.restore()
-    readStub.mock.restore()
+    renameStub.mockRestore()
+    readStub.mockRestore()
     restore()
   }
 })

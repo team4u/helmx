@@ -5,7 +5,7 @@
  * three must agree, and the browser entry must carry the same runtime constants as the root.
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import * as browserExports from '../src/browser.js'
 import * as rootExports from '../src/index.js'
 import { CONVERSATION_DTO_SCHEMAS, CONVERSATION_STATUSES, HelmxError, REQUEST_SCHEMAS, isConversationStatus, validateOrThrow } from '../src/index.js'
@@ -13,26 +13,26 @@ import { CONVERSATION_DTO_SCHEMAS, CONVERSATION_STATUSES, HelmxError, REQUEST_SC
 const CANONICAL = ['working', 'blocked', 'done', 'idle', 'error'] as const
 
 describe('CONVERSATION_STATUSES / isConversationStatus', () => {
-  it('locks the five-state machine in canonical order without duplicates', { timeout: 60_000 }, () => {
+  it('locks the five-state machine in canonical order without duplicates', () => {
     assert.deepEqual([...CONVERSATION_STATUSES], CANONICAL)
     assert.equal(new Set(CONVERSATION_STATUSES).size, CANONICAL.length)
   })
 
-  it('accepts exactly the five statuses and never coerces non-members', { timeout: 60_000 }, () => {
+  it('accepts exactly the five statuses and never coerces non-members', () => {
     for (const status of CANONICAL) assert.equal(isConversationStatus(status), true, status)
     for (const bad of ['paused', 'Working', 'done ', '', ['working'], null, undefined, 1, { status: 'idle' }]) {
       assert.equal(isConversationStatus(bad), false, String(bad))
     }
   })
 
-  it('is exported identically by the root and browser entries', { timeout: 60_000 }, () => {
+  it('is exported identically by the root and browser entries', () => {
     assert.equal(browserExports.CONVERSATION_STATUSES, rootExports.CONVERSATION_STATUSES)
     assert.equal(browserExports.isConversationStatus, rootExports.isConversationStatus)
   })
 })
 
 describe('conversationListQuery status enum', () => {
-  it('is derived from CONVERSATION_STATUSES: every status passes while unknown or non-string values are rejected', { timeout: 60_000 }, () => {
+  it('is derived from CONVERSATION_STATUSES: every status passes while unknown or non-string values are rejected', () => {
     assert.deepEqual(REQUEST_SCHEMAS.conversationListQuery.properties.status.enum, [...CANONICAL])
     for (const status of CANONICAL) {
       assert.doesNotThrow(() => validateOrThrow(REQUEST_SCHEMAS.conversationListQuery, { status }, 'list query'))
@@ -46,7 +46,7 @@ describe('conversationListQuery status enum', () => {
     }
   })
 
-  it('documents mutual exclusivity on parentConversationId, topLevelOnly, and all without JSON Schema not/allOf', { timeout: 60_000 }, () => {
+  it('documents mutual exclusivity on parentConversationId, topLevelOnly, and all without JSON Schema not/allOf', () => {
     const schema = REQUEST_SCHEMAS.conversationListQuery
     assert.equal('not' in schema, false)
     assert.equal('allOf' in schema, false)
@@ -58,7 +58,7 @@ describe('conversationListQuery status enum', () => {
 })
 
 describe('CONVERSATION_DTO_SCHEMAS.summary status enum', () => {
-  it('is derived from CONVERSATION_STATUSES: every status passes while unknown or non-string values are rejected', { timeout: 60_000 }, () => {
+  it('is derived from CONVERSATION_STATUSES: every status passes while unknown or non-string values are rejected', () => {
     assert.deepEqual(CONVERSATION_DTO_SCHEMAS.summary.properties.status.enum, [...CANONICAL])
     const base = {
       id: 1,

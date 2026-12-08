@@ -6,7 +6,7 @@
  *   `envExec` / `envReadTextFile`, reconnects, and auth rejection (`4003`);
  * - `runNodeCli`: `status` / service templates (3 platforms) / `--help` / `--json`.
  */
-import test from 'node:test';
+import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -30,7 +30,7 @@ import { fileURLToPath } from 'node:url';
 // 0. Minimal dependency guard: keep @helmx/node runtime dependencies bounded
 // ---------------------------------------------------------------------------
 
-test('@helmx/node runtime dependencies stay minimal and explicit', { timeout: 60_000 }, async () => {
+test('@helmx/node runtime dependencies stay minimal and explicit', async () => {
   const packageJsonPath = fileURLToPath(new URL('../package.json', import.meta.url));
   const pkg = JSON.parse(await fs.readFile(packageJsonPath, 'utf8')) as { dependencies?: Record<string, string> };
   assert.deepEqual(
@@ -40,7 +40,6 @@ test('@helmx/node runtime dependencies stay minimal and explicit', { timeout: 60
   );
 });
 
-
 /** Poll until an observable condition holds (instead of fixed sleeps), failing explicitly on timeout. */
 const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> =>
   kitWaitFor(condition, { timeoutMs, intervalMs: 10, message: `wait timed out: ${what}` });
@@ -49,7 +48,7 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. NodeEnvRpcServer: files, directories, readers, exec, and dispose
 // ---------------------------------------------------------------------------
 
-test('env file read/write and directory listing', { timeout: 60_000 }, async () => {
+test('env file read/write and directory listing', async () => {
   const dir = await tempDir('helmx-node-env-');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
@@ -95,7 +94,7 @@ test('env file read/write and directory listing', { timeout: 60_000 }, async () 
   }
 });
 
-test('Text/Binary/Dir Reader lifecycle and dispose cleanup', { timeout: 60_000 }, async () => {
+test('Text/Binary/Dir Reader lifecycle and dispose cleanup', async () => {
   const dir = await tempDir('helmx-node-readers-');
   await fs.writeFile(path.join(dir, 'lines.txt'), 'one\ntwo\nthree\n');
   await fs.writeFile(path.join(dir, 'data.bin'), Buffer.from([0x41, 0x0a, 0x43, 0x44])); // "A\nCD": 1 newline
@@ -154,7 +153,7 @@ test('Text/Binary/Dir Reader lifecycle and dispose cleanup', { timeout: 60_000 }
   }
 });
 
-test('envExec streams output and envAbortExec terminates child process tree immediately', { timeout: 60_000 }, async () => {
+test('envExec streams output and envAbortExec terminates child process tree immediately', async () => {
   const dir = await tempDir('helmx-node-exec-');
   const chunks: EnvExecOutputEvent[] = [];
   const server = createNodeEnvRpcServer({
@@ -208,7 +207,7 @@ test('envExec streams output and envAbortExec terminates child process tree imme
 // 2. identity persist
 // ---------------------------------------------------------------------------
 
-test('parseJoinToken valid and invalid tokens', { timeout: 60_000 }, () => {
+test('parseJoinToken valid and invalid tokens', () => {
   assert.deepEqual(parseJoinToken('node-1:secret'), { nodeId: 'node-1', secret: 'secret' });
   assert.deepEqual(parseJoinToken('abc.def-2:s3cr3t!'), { nodeId: 'abc.def-2', secret: 's3cr3t!' });
   assert.equal(parseJoinToken(''), null);
@@ -220,7 +219,7 @@ test('parseJoinToken valid and invalid tokens', { timeout: 60_000 }, () => {
   assert.deepEqual(parseJoinToken('n1:a:b'), { nodeId: 'n1', secret: 'a:b' });
 });
 
-test('bindIdentityFromJoinToken: initial write 0600, same nodeId rotation, cross-nodeId rejection', { timeout: 60_000 }, async () => {
+test('bindIdentityFromJoinToken: initial write 0600, same nodeId rotation, cross-nodeId rejection', async () => {
   const dir = await tempDir('helmx-node-identity-');
   try {
     // First-time bind
@@ -286,7 +285,7 @@ function startHubFixture(options: {
   });
 }
 
-test('createNodeDaemon: register + heartbeat + reverse envExec/envReadTextFile', { timeout: 60_000 }, async () => {
+test('createNodeDaemon: register + heartbeat + reverse envExec/envReadTextFile', async () => {
   const dir = await tempDir('helmx-node-daemon-');
   const execOutputs: EnvExecOutputEvent[] = [];
   const token = 'work-a:secret-a';
@@ -343,7 +342,7 @@ test('createNodeDaemon: register + heartbeat + reverse envExec/envReadTextFile',
   }
 });
 
-test('createNodeDaemon: disconnect disposes old generation and reconnects cleanly', { timeout: 60_000 }, async () => {
+test('createNodeDaemon: disconnect disposes old generation and reconnects cleanly', async () => {
   const dir = await tempDir('helmx-node-daemon-reconnect-');
   const execOutputs: EnvExecOutputEvent[] = [];
   const token = 'work-b:secret-b';
@@ -390,7 +389,7 @@ test('createNodeDaemon: disconnect disposes old generation and reconnects cleanl
   }
 });
 
-test('createNodeDaemon: auth rejection (4003) does not report connected', { timeout: 60_000 }, async () => {
+test('createNodeDaemon: auth rejection (4003) does not report connected', async () => {
   const dir = await tempDir('helmx-node-daemon-auth-');
   const execOutputs: EnvExecOutputEvent[] = [];
   const hub = await startHubFixture({ expectedToken: 'right:secret', reject: true, execOutputs });
@@ -434,7 +433,7 @@ async function runCli(argv: string[], env: NodeJS.ProcessEnv = {}): Promise<Capt
   return { out, err, code };
 }
 
-test('runNodeCli --help, unknown command/option, and error envelope', { timeout: 60_000 }, async () => {
+test('runNodeCli --help, unknown command/option, and error envelope', async () => {
   const help = await runCli(['--help']);
   assert.equal(help.code, 0);
   assert.match(help.out, /helmx-node/);
@@ -501,7 +500,7 @@ test('runNodeCli --help, unknown command/option, and error envelope', { timeout:
   }
 });
 
-test('runNodeCli status --json: unbound/bound/stale pid and zero secret leakage', { timeout: 60_000 }, async () => {
+test('runNodeCli status --json: unbound/bound/stale pid and zero secret leakage', async () => {
   const dir = await tempDir('helmx-node-cli-status-');
   try {
     // Unbound
@@ -557,7 +556,7 @@ test('runNodeCli status --json: unbound/bound/stale pid and zero secret leakage'
   }
 });
 
-test('runNodeCli stop: explicit error without pid, cleans stale pid, rejects corrupt pid file', { timeout: 60_000 }, async () => {
+test('runNodeCli stop: explicit error without pid, cleans stale pid, rejects corrupt pid file', async () => {
   const dir = await tempDir('helmx-node-cli-stop-');
   try {
     // Missing pid file: fails explicitly instead of reporting silent success
@@ -593,7 +592,7 @@ test('runNodeCli stop: explicit error without pid, cleans stale pid, rejects cor
   }
 });
 
-test('service template rendering: darwin/linux/win32 (spaces, Unicode paths, special character escaping)', { timeout: 60_000 }, () => {
+test('service template rendering: darwin/linux/win32 (spaces, Unicode paths, special character escaping)', () => {
   const dataDir = '/opt/helmx data';
   const cliEntry = '/opt/hélm node/dist/cli.js';
 
@@ -663,7 +662,7 @@ test('service template rendering: darwin/linux/win32 (spaces, Unicode paths, spe
   assert.throws(() => renderServiceSpec({ platform: 'freebsd', cliEntryPath: cliEntry, dataDir }), /unsupported platform/);
 });
 
-test('runNodeCli service status (mocked execCommand without side effects)', { timeout: 60_000 }, async () => {
+test('runNodeCli service status (mocked execCommand without side effects)', async () => {
   const dir = await tempDir('helmx-node-cli-service-');
   try {
     // Not installed (failed exec truthfully reports unknown running state)
@@ -679,7 +678,7 @@ test('runNodeCli service status (mocked execCommand without side effects)', { ti
   }
 });
 
-test('runNodeCli connect --once --json registers once with real Hub and exits', { timeout: 60_000 }, async () => {
+test('runNodeCli connect --once --json registers once with real Hub and exits', async () => {
   const dir = await tempDir('helmx-node-cli-connect-');
   const execOutputs: EnvExecOutputEvent[] = [];
   const hub = await startHubFixture({ expectedToken: 'cli-1:sec', heartbeatMs: 15_000, execOutputs });
@@ -704,7 +703,7 @@ test('runNodeCli connect --once --json registers once with real Hub and exits', 
   }
 });
 
-test('runNodeCli start errors without identity and reports state=registered when Hub is reachable', { timeout: 60_000 }, async () => {
+test('runNodeCli start errors without identity and reports state=registered when Hub is reachable', async () => {
   const dir = await tempDir('helmx-node-cli-start-');
   let hub: Awaited<ReturnType<typeof startHubFixture>> | undefined;
   try {

@@ -1,6 +1,6 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, beforeEach, afterEach, test } from 'node:test'
+import { describe, beforeEach, afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
@@ -270,7 +270,7 @@ describe("timeline-scroll", () => {
     return innerRo!
   }
 
-  test('已结算静止会话（idle）：用户上滚后 ResizeObserver 触发时绝不强行将 scrollTop 置底', { timeout: 60_000 }, async () => {
+  test('已结算静止会话（idle）：用户上滚后 ResizeObserver 触发时绝不强行将 scrollTop 置底', async () => {
     const scroller = await renderTimeline(makeConv(10), [humanEntry('1', '问'), assistantEntry('2', '答')])
     const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 1200 })
 
@@ -287,7 +287,7 @@ describe("timeline-scroll", () => {
     assert.equal(mock.top(), 600, 'scrollTop 应保持在 600，不被弹回底部')
   })
 
-  test('主动上滚微小位移（即使在离底 80px 死区内）：物理输入即刻脱离贴底，不被下一次 Resize 弹回到底端', { timeout: 60_000 }, async () => {
+  test('主动上滚微小位移（即使在离底 80px 死区内）：物理输入即刻脱离贴底，不被下一次 Resize 弹回到底端', async () => {
     const scroller = await renderTimeline(makeConv(10, { status: 'working' }), [humanEntry('1', '问'), assistantEntry('2', '答')])
     const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 1200 })
 
@@ -309,7 +309,7 @@ describe("timeline-scroll", () => {
     assert.equal(mock.top(), 1185, '主动上滚微调后已脱离贴底，不应被弹回底部')
   })
 
-  test('活跃生成态（working）在底端贴底时：随高度变动自动跟随到底端（浏览器一致截断）', { timeout: 60_000 }, async () => {
+  test('活跃生成态（working）在底端贴底时：随高度变动自动跟随到底端（浏览器一致截断）', async () => {
     const scroller = await renderTimeline(makeConv(10, { status: 'working' }), [humanEntry('1', '问'), assistantEntry('2', '答')])
     const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 1200 })
 
@@ -323,7 +323,7 @@ describe("timeline-scroll", () => {
     assert.equal(mock.top(), 1300, '贴底态且会话处于 working 时，随高度变动自动跟底（截断到最大可滚位置）')
   })
 
-  test('working 竞态回归：wheel 上滚后 RO 先于 scroll 事件到达时不得把位置贴回底部', { timeout: 60_000 }, async () => {
+  test('working 竞态回归：wheel 上滚后 RO 先于 scroll 事件到达时不得把位置贴回底部', async () => {
     const scroller = await renderTimeline(makeConv(10, { status: 'working' }), [humanEntry('1', '问'), assistantEntry('2', '答')])
     const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 1200 })
     const ro = innerResizeObserver()
@@ -362,7 +362,7 @@ describe("timeline-scroll", () => {
     raf.flush(60)
   }
 
-  test('初始窗口结束后：无用户输入的内容收缩被 clamp 到新底部不释放贴底，回涨后 working 继续跟底', { timeout: 60_000 }, async () => {
+  test('初始窗口结束后：无用户输入的内容收缩被 clamp 到新底部不释放贴底，回涨后 working 继续跟底', async () => {
     const raf = installManualRaf()
     const conv = makeConv(10, { status: 'working' })
     const scroller = await renderTimeline(conv, [humanEntry('1', '问'), assistantEntry('2', '答')])
@@ -394,7 +394,7 @@ describe("timeline-scroll", () => {
     assert.equal(mock.top(), 1500, 'live 流式段继续跟底（2300-800）')
   })
 
-  test('用户 wheel 上滚脱离后：布局收缩 clamp 到新底部不得自动恢复贴底，随后增长不跟随；idle 保护持续', { timeout: 60_000 }, async () => {
+  test('用户 wheel 上滚脱离后：布局收缩 clamp 到新底部不得自动恢复贴底，随后增长不跟随；idle 保护持续', async () => {
     const raf = installManualRaf()
     const scroller = await renderTimeline(makeConv(10, { status: 'working' }), [humanEntry('1', '问'), assistantEntry('2', '答')])
     const mock = setupClampedScroll(scroller, { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 })
@@ -429,7 +429,7 @@ describe("timeline-scroll", () => {
     assert.equal(mock.top(), 1100, '历史阅读位置保持，gap=700')
   })
 
-  test('跟底 RO 观察滚动容器自身：working 贴底时视口缩小维持贴底，idle/用户脱离时同样 resize 不吸回', { timeout: 60_000 }, async () => {
+  test('跟底 RO 观察滚动容器自身：working 贴底时视口缩小维持贴底，idle/用户脱离时同样 resize 不吸回', async () => {
     const raf = installManualRaf()
     const conv = makeConv(10, { status: 'working' })
     const scroller = await renderTimeline(conv, [humanEntry('1', '问'), assistantEntry('2', '答')])
@@ -472,7 +472,7 @@ describe("timeline-scroll", () => {
   // 回到底部浮动 ↓ 按钮（L206）
   // ---------------------------------------------------------------------------
 
-  test('回到底部按钮：距底 <=240px 隐藏、>240px 浮现，带生成/未读活动点，点击平滑置底并恢复跟底吸附', { timeout: 60_000 }, async () => {
+  test('回到底部按钮：距底 <=240px 隐藏、>240px 浮现，带生成/未读活动点，点击平滑置底并恢复跟底吸附', async () => {
     const raf = installManualRaf()
     const convIdle = makeConv(10, { status: 'idle' })
     const baseEntries = [humanEntry('1', '问'), assistantEntry('2', '答')]
@@ -548,7 +548,7 @@ describe("timeline-scroll", () => {
   // SWR 静默替换：贴底保持贴底、上滑维持稳定 scrollAnchor
   // ---------------------------------------------------------------------------
 
-  test('SWR 静默替换：贴底用户保持贴底，已上滑用户维持 scrollAnchor 不跳回底部且后台 trigger/agent 不抢滚动', { timeout: 60_000 }, async () => {
+  test('SWR 静默替换：贴底用户保持贴底，已上滑用户维持 scrollAnchor 不跳回底部且后台 trigger/agent 不抢滚动', async () => {
     const raf = installManualRaf()
     const baseEntries: ConversationEntry[] = [
       humanEntry('1', '问 1'),
@@ -615,7 +615,7 @@ describe("timeline-scroll", () => {
     }
   })
 
-  test('加载巨型回合更早步骤引起 turn:root -> turn:human:... 重挂载时，经 data-turn-tail-id 与 bottom 补偿保持阅读锚点', { timeout: 60_000 }, async () => {
+  test('加载巨型回合更早步骤引起 turn:root -> turn:human:... 重挂载时，经 data-turn-tail-id 与 bottom 补偿保持阅读锚点', async () => {
     const raf = installManualRaf()
     const tailOnlyEntries: ConversationEntry[] = [
       assistantEntry('20', '尾段开始'),
@@ -708,7 +708,7 @@ describe("timeline-scroll", () => {
     }
   })
 
-  test('已连接助手回合因 SSE 尾部生长时保持 top 稳定不向下推；无边界巨型回合上翻同 key 头部插入时按 bottom 补偿', { timeout: 60_000 }, async () => {
+  test('已连接助手回合因 SSE 尾部生长时保持 top 稳定不向下推；无边界巨型回合上翻同 key 头部插入时按 bottom 补偿', async () => {
     const raf = installManualRaf()
 
     // 1. Connected assistant turn receives new SSE entry at its tail while scrolled up -> scrollTop stays stable

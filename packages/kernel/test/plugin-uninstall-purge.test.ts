@@ -11,7 +11,7 @@
  * - other plugins' data and kernel metadata keys (without colons) remain untouched;
  * - disable does not delete data; re-enabling reads back original values (clean semantic boundary).
  */
-import { test } from 'node:test'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -83,7 +83,7 @@ function makeHost(handle: StoreHandle, dataDir: string): PluginHost {
   })
 }
 
-test('purgePluginPersistentData: clears all global and session docs from SQLite without collateral deletion or restart resurrection', { timeout: 60_000 }, async () => {
+test('purgePluginPersistentData: clears all global and session docs from SQLite without collateral deletion or restart resurrection', async () => {
   const base = await makeTempDir('helmx-purge-e2e-')
   try {
     const handle = await openStore(base)
@@ -173,7 +173,7 @@ async function seedManagedInstall(
   return { managed, pkgStore }
 }
 
-test('PluginPackageManager.remove: removes directory and install record only after purge succeeds (no resurrection on reopen)', { timeout: 60_000 }, async () => {
+test('PluginPackageManager.remove: removes directory and install record only after purge succeeds (no resurrection on reopen)', async () => {
   const base = await makeTempDir('helmx-purge-rm-')
   try {
     const handle = await openStore(base)
@@ -213,7 +213,7 @@ test('PluginPackageManager.remove: removes directory and install record only aft
   }
 })
 
-test('purge DELETE failure: remove rejects explicitly keeping directory/record intact and retries cleanly after recovery', { timeout: 60_000 }, async () => {
+test('purge DELETE failure: remove rejects explicitly keeping directory/record intact and retries cleanly after recovery', async () => {
   const base = await makeTempDir('helmx-purge-fail-')
   try {
     const handle = await openStore(base)
@@ -280,7 +280,7 @@ test('purge DELETE failure: remove rejects explicitly keeping directory/record i
   }
 })
 
-test('disable leaves durable data intact: doc/sessionDoc survive disable and read back after re-enable', { timeout: 60_000 }, async () => {
+test('disable leaves durable data intact: doc/sessionDoc survive disable and read back after re-enable', async () => {
   const base = await makeTempDir('helmx-purge-disable-')
   try {
     const handle = await openStore(base)

@@ -32,7 +32,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_MENU_SLOT,
@@ -97,7 +97,6 @@ import {
   type Deferred,
 } from './helpers/plugin-test-env.js'
 
-const TIMEOUT = { timeout: 60_000 } as const
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
 const HAN_RE = /[\u4e00-\u9fff]/
 
@@ -503,7 +502,7 @@ async function openPlanHarness(options: {
 // 1. Pure contracts & schemas
 // ---------------------------------------------------------------------------
 
-test('contracts: eligibility, slash parser, deleted event guard, and PLAN_TOOL_META_SCHEMA', TIMEOUT, () => {
+test('contracts: eligibility, slash parser, deleted event guard, and PLAN_TOOL_META_SCHEMA', () => {
   assert.equal(isPlanConversationEligible({ parentConversationId: undefined, ownedBy: undefined }), true)
   assert.equal(isPlanConversationEligible({ parentConversationId: undefined, ownedBy: 'human' }), true)
   assert.equal(isPlanConversationEligible({ parentConversationId: 1, ownedBy: 'human' }), false)
@@ -552,7 +551,7 @@ test('contracts: eligibility, slash parser, deleted event guard, and PLAN_TOOL_M
 // 2. UI declarations, config schema, bilingual display metadata, zero Emoji
 // ---------------------------------------------------------------------------
 
-test('registration: registers valid UI specs, model configSchema, bilingual labels, English execution copy, and zero Emoji', TIMEOUT, async () => {
+test('registration: registers valid UI specs, model configSchema, bilingual labels, English execution copy, and zero Emoji', async () => {
   const harness = await openPlanHarness()
   try {
     const summary = harness.host.list().find((p) => p.id === PLAN_PLUGIN_ID)
@@ -653,7 +652,7 @@ test('registration: registers valid UI specs, model configSchema, bilingual labe
 // 3. Actions & scope guard
 // ---------------------------------------------------------------------------
 
-test('actions: toggle, set_mode, get enforce scope guard, flush KV, update projections, and cancel pendingAskId', TIMEOUT, async () => {
+test('actions: toggle, set_mode, get enforce scope guard, flush KV, update projections, and cancel pendingAskId', async () => {
   const harness = await openPlanHarness({
     seedConversations: [
       makeConversationSummary({ id: 1, stateChangeSeq: 2 }),
@@ -768,7 +767,7 @@ test('actions: toggle, set_mode, get enforce scope guard, flush KV, update proje
 // 4. onInput & onBeforeTurn hooks
 // ---------------------------------------------------------------------------
 
-test('hooks: onInput handles bare /plan and transforms /plan <task>, while ignoring non-human/non-eligible inputs', TIMEOUT, async () => {
+test('hooks: onInput handles bare /plan and transforms /plan <task>, while ignoring non-human/non-eligible inputs', async () => {
   const harness = await openPlanHarness({
     seedConversations: [
       makeConversationSummary({ id: 1 }),
@@ -902,7 +901,7 @@ test('hooks: onInput handles bare /plan and transforms /plan <task>, while ignor
   }
 })
 
-test('hooks: onInput recognizes input.meta["builtin:plan"] planning intent on eligible human conversations and ignores ineligible targets', TIMEOUT, async () => {
+test('hooks: onInput recognizes input.meta["builtin:plan"] planning intent on eligible human conversations and ignores ineligible targets', async () => {
   assert.equal(hasPlanModeInputMeta({ [PLAN_INPUT_META_KEY]: { mode: 'planning' } }), true)
   assert.equal(hasPlanModeInputMeta({ [PLAN_INPUT_META_KEY]: { mode: 'normal' } }), false)
   assert.equal(hasPlanModeInputMeta(undefined), false)
@@ -966,7 +965,7 @@ test('hooks: onInput recognizes input.meta["builtin:plan"] planning intent on el
   }
 })
 
-test('hooks: onBeforeTurn strips plan tools in normal/ineligible mode and enforces strict tool whitelist + plan.mode section in planning mode', TIMEOUT, async () => {
+test('hooks: onBeforeTurn strips plan tools in normal/ineligible mode and enforces strict tool whitelist + plan.mode section in planning mode', async () => {
   const harness = await openPlanHarness({
     seedConversations: [
       makeConversationSummary({ id: 1 }),
@@ -1085,7 +1084,7 @@ test('hooks: onBeforeTurn strips plan tools in normal/ineligible mode and enforc
 // 5. plan_save validation, redaction, versioning, projections
 // ---------------------------------------------------------------------------
 
-test('plan_save: enforces planning mode, bounds, redaction, version bump, flush, and presentationMeta', TIMEOUT, async () => {
+test('plan_save: enforces planning mode, bounds, redaction, version bump, flush, and presentationMeta', async () => {
   const harness = await openPlanHarness({
     seedConversations: [
       makeConversationSummary({ id: 1 }),
@@ -1199,7 +1198,7 @@ test('plan_save: enforces planning mode, bounds, redaction, version bump, flush,
   }
 })
 
-test('previousDraft & lastProposedVersion: anchored baseline across proposals, idempotent update_draft, and schema safety', TIMEOUT, async () => {
+test('previousDraft & lastProposedVersion: anchored baseline across proposals, idempotent update_draft, and schema safety', async () => {
   // Pure helper unit assertions
   assert.equal(resolveNextPreviousDraft(undefined), undefined)
   assert.equal(resolveNextPreviousDraft({ conversationId: 1, mode: 'planning' }), undefined)
@@ -1316,7 +1315,7 @@ test('previousDraft & lastProposedVersion: anchored baseline across proposals, i
 // 6. plan_propose flows (validation, abort, outcomes, handoff, model switch)
 // ---------------------------------------------------------------------------
 
-test('plan_propose: validates summary, prevents code fences/duplicates, handles AbortSignal, superseded, cancelled, and revise', TIMEOUT, async () => {
+test('plan_propose: validates summary, prevents code fences/duplicates, handles AbortSignal, superseded, cancelled, and revise', async () => {
   const harness = await openPlanHarness({
     seedConversations: [makeConversationSummary({ id: 1, stateChangeSeq: 11 })],
   })
@@ -1452,7 +1451,7 @@ test('plan_propose: validates summary, prevents code fences/duplicates, handles 
   }
 })
 
-test('plan_propose: approve and approve_handoff with executionModel selection (success & error stay planning)', TIMEOUT, async () => {
+test('plan_propose: approve and approve_handoff with executionModel selection (success & error stay planning)', async () => {
   const harness = await openPlanHarness({
     initialConfig: { executionModel: 'tier/strong' },
     seedConversations: [makeConversationSummary({ id: 1, model: 'faux/fast', stateChangeSeq: 7 })],
@@ -1648,7 +1647,7 @@ test('plan_propose: approve and approve_handoff with executionModel selection (s
 // 7. Lifecycle: start hydration, reconcile, inUse, conversation.deleted, stop
 // ---------------------------------------------------------------------------
 
-test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUse guards disable, conversation.deleted cleans up, stop awaits waiters', TIMEOUT, async () => {
+test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUse guards disable, conversation.deleted cleans up, stop awaits waiters', async () => {
   // Pre-seed KV before host start to simulate hub restart with an orphaned pendingAskId and a normal approved record
   const preseededKv = new MemoryKvStore()
   preseededKv.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1', {
@@ -1752,7 +1751,7 @@ test('lifecycle: start hydrates badges, reconcile supersedes orphaned asks, inUs
   }
 })
 
-test('lifecycle: reconcile ignores 404/409 cancelAsk errors and force disable clears active planning inUse gate', TIMEOUT, async () => {
+test('lifecycle: reconcile ignores 404/409 cancelAsk errors and force disable clears active planning inUse gate', async () => {
   const preseededKv = new MemoryKvStore()
   preseededKv.setParsed<PlanConversationRecord>(PLAN_PLUGIN_ID, PLAN_KV_NAMESPACE, '1', {
     conversationId: 1,
@@ -1791,7 +1790,7 @@ test('lifecycle: reconcile ignores 404/409 cancelAsk errors and force disable cl
 // 8. update_draft action, CAS conflict, & pending approval draft refinement
 // ---------------------------------------------------------------------------
 
-test('update_draft: updates draft with redaction, enforces expectedVersion CAS 409, and reflects in pending plan_propose', TIMEOUT, async () => {
+test('update_draft: updates draft with redaction, enforces expectedVersion CAS 409, and reflects in pending plan_propose', async () => {
   const harness = await openPlanHarness({
     seedConversations: [
       makeConversationSummary({ id: 1, stateChangeSeq: 4 }),
@@ -1862,7 +1861,7 @@ test('update_draft: updates draft with redaction, enforces expectedVersion CAS 4
 // 11. conversation.entry (pi.reset / helmx.rewind) & turn_settled cleanup
 // ---------------------------------------------------------------------------
 
-test('conversation.entry handles manual pi.reset, handoff pi.reset exemption, turn_settled cleanup, and helmx.rewind', TIMEOUT, async () => {
+test('conversation.entry handles manual pi.reset, handoff pi.reset exemption, turn_settled cleanup, and helmx.rewind', async () => {
   const harness = await openPlanHarness({
     seedConversations: [makeConversationSummary({ id: 1, stateChangeSeq: 6 })],
   })
@@ -1947,7 +1946,7 @@ test('conversation.entry handles manual pi.reset, handoff pi.reset exemption, tu
 // 10. State/KV safety guards
 // ---------------------------------------------------------------------------
 
-test('listAllRecords guards against stuck/cyclic cursors and bounds plan-badges while preserving active entries', TIMEOUT, () => {
+test('listAllRecords guards against stuck/cyclic cursors and bounds plan-badges while preserving active entries', () => {
   const kvMap = new Map<string, PlanConversationRecord>()
   kvMap.set('1', {
     conversationId: 1,
@@ -2024,7 +2023,7 @@ test('listAllRecords guards against stuck/cyclic cursors and bounds plan-badges 
   assert.equal(badgeState.byConversation[String(MAX_PLAN_BADGE_ENTRIES + 15)]?.tone, 'neutral')
 })
 
-test('plan_propose rolls back in-memory KV record if flushKv() throws during approval persistence', TIMEOUT, async () => {
+test('plan_propose rolls back in-memory KV record if flushKv() throws during approval persistence', async () => {
   const kvStore = new MemoryKvStore()
   const harness = await openPlanHarness({
     kvStore,
@@ -2065,7 +2064,7 @@ test('plan_propose rolls back in-memory KV record if flushKv() throws during app
   }
 })
 
-test('CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocks non-idempotent run_action in planning mode while preserving idempotent actions and non-run_action toggling', TIMEOUT, async () => {
+test('CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocks non-idempotent run_action in planning mode while preserving idempotent actions and non-run_action toggling', async () => {
   const harness = await openPlanHarness({
     seedConversations: [makeConversationSummary({ id: 1 }), makeConversationSummary({ id: 2 })],
   })

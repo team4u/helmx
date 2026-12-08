@@ -7,7 +7,7 @@
  * - missing conversation still rejects immediately with 404 without triggering refresh.
  */
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { ConversationDetailService, MAX_PAGE_TURNS } from '../src/runtime/conversation-detail.js'
@@ -89,7 +89,7 @@ function makeService(
   })
 }
 
-test('async decoupling: suspended background contextUsage never blocks getConversationDetail', { timeout: 60_000 }, async () => {
+test('async decoupling: suspended background contextUsage never blocks getConversationDetail', async () => {
   const gate = deferred<void>()
   const state: HostState = {
     summary: summaryOf(5, false),
@@ -118,7 +118,7 @@ test('async decoupling: suspended background contextUsage never blocks getConver
   assert.deepEqual(next.contextUsage, { tokens: 1234 })
 })
 
-test('scheduleContextUsage host port is called fire-and-forget when provided', { timeout: 60_000 }, async () => {
+test('scheduleContextUsage host port is called fire-and-forget when provided', async () => {
   const state: HostState = {
     summary: summaryOf(7, true),
     entries: [{ id: 1, kind: 'helmx.input', data: { id: 'i1', text: 'q' } }],
@@ -132,7 +132,7 @@ test('scheduleContextUsage host port is called fire-and-forget when provided', {
   assert.deepEqual(detail.contextUsage, { tokens: 1234 })
 })
 
-test('background ensureContextUsage failure does not reject getConversationDetail or leak unhandledRejection', { timeout: 60_000 }, async () => {
+test('background ensureContextUsage failure does not reject getConversationDetail or leak unhandledRejection', async () => {
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown): void => {
     unhandled.push(reason)
@@ -157,7 +157,7 @@ test('background ensureContextUsage failure does not reject getConversationDetai
   }
 })
 
-test('detail read failure: rejects overall (404 conversation missing) without triggering usage refresh', { timeout: 60_000 }, async () => {
+test('detail read failure: rejects overall (404 conversation missing) without triggering usage refresh', async () => {
   const state: HostState = {
     summary: summaryOf(5, false),
     entries: [],
@@ -172,7 +172,7 @@ test('detail read failure: rejects overall (404 conversation missing) without tr
   assert.equal(state.ensureCalls, 0)
 })
 
-test('Page 1 collects helmx.rewind inline without pre-scan; rewind cache serves Page 2 & getConversationEntry and invalidates on stateChangeSeq/lastEntryId', { timeout: 60_000 }, async () => {
+test('Page 1 collects helmx.rewind inline without pre-scan; rewind cache serves Page 2 & getConversationEntry and invalidates on stateChangeSeq/lastEntryId', async () => {
   // Descending entries: 6 (new answer), 5 (rewind [2, 4]), 4..2 (rewound), 1 (original question)
   const allDesc: Array<{ id: number; kind: string; model?: unknown[]; data?: unknown }> = [
     { id: 6, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'v2' }] }] },
@@ -321,7 +321,7 @@ function makeTurnService(
   return { service, scanLog }
 }
 
-test('pageVisibleTurns: validation rejects out-of-range turns and limit+turns conflict', { timeout: 60_000 }, async () => {
+test('pageVisibleTurns: validation rejects out-of-range turns and limit+turns conflict', async () => {
   const { service } = makeTurnService([{ id: 1, kind: 'helmx.input', data: { id: 'i1', text: 'hi' } }])
   await assert.rejects(
     service.getConversationDetail(15, { limit: 10, turns: 1 }),
@@ -335,7 +335,7 @@ test('pageVisibleTurns: validation rejects out-of-range turns and limit+turns co
   }
 })
 
-test('pageVisibleTurns: coalesces helmx.input + pi.system + pi.user, handles dividers and trailing compaction', { timeout: 60_000 }, async () => {
+test('pageVisibleTurns: coalesces helmx.input + pi.system + pi.user, handles dividers and trailing compaction', async () => {
   const entries = [
     // Turn 1
     { id: 1, kind: 'helmx.input', data: { id: 'i1', text: 'q1' } },
@@ -365,7 +365,7 @@ test('pageVisibleTurns: coalesces helmx.input + pi.system + pi.user, handles div
   assert.equal(page2.nextCursor, undefined)
 })
 
-test('pageVisibleTurns: preserves helmx.rewind markers across turn boundary without breaking inTurnHead', { timeout: 60_000 }, async () => {
+test('pageVisibleTurns: preserves helmx.rewind markers across turn boundary without breaking inTurnHead', async () => {
   const entries = [
     { id: 1, kind: 'helmx.input', data: { id: 'i1', text: 't1' } },
     { id: 2, kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 't1-ans' }] }] },
@@ -388,7 +388,7 @@ test('pageVisibleTurns: preserves helmx.rewind markers across turn boundary with
   assert.equal(page2.nextCursor, undefined)
 })
 
-test('pageVisibleTurns: TURN_SOFT_ENTRY_BUDGET stops cleanly after >=1 complete turn without splitting turns', { timeout: 60_000 }, async () => {
+test('pageVisibleTurns: TURN_SOFT_ENTRY_BUDGET stops cleanly after >=1 complete turn without splitting turns', async () => {
   const entries: Array<{ id: number; kind: string; model?: unknown[]; data?: unknown }> = []
   let seq = 1
   // Turn 1: 30 entries
@@ -421,7 +421,7 @@ test('pageVisibleTurns: TURN_SOFT_ENTRY_BUDGET stops cleanly after >=1 complete 
   assert.equal(page2.nextCursor, undefined)
 })
 
-test('pageVisibleTurns: TURN_HARD_ENTRY_CAP performs bounded 1-displayable-entry lookahead across pi.system/helmx.rewind/rewound spans', { timeout: 60_000 }, async () => {
+test('pageVisibleTurns: TURN_HARD_ENTRY_CAP performs bounded 1-displayable-entry lookahead across pi.system/helmx.rewind/rewound spans', async () => {
   // Case A: mega-turn with 500 visible body entries + 25 hidden/rewind entries at the very beginning -> nextCursor must be undefined
   const noOlderEntries: Array<{ id: number; kind: string; model?: unknown[]; data?: unknown }> = []
   let idA = 1
@@ -476,7 +476,7 @@ test('pageVisibleTurns: TURN_HARD_ENTRY_CAP performs bounded 1-displayable-entry
   assert.equal(page2B.nextCursor, undefined)
 })
 
-test('classifyDescendingEntry: classifies rewind markers, pi.system, rewound spans, and inline collection', { timeout: 60_000 }, () => {
+test('classifyDescendingEntry: classifies rewind markers, pi.system, rewound spans, and inline collection', () => {
   const inlineCuts: Array<{ from: number; through: number; marker: number }> = []
   const marker = { id: 10, kind: 'helmx.rewind', data: { fromEntryId: 5, throughEntryId: 8 } }
 
@@ -495,7 +495,7 @@ test('classifyDescendingEntry: classifies rewind markers, pi.system, rewound spa
   assert.equal(classifyDescendingEntry({ id: 4, kind: 'helmx.input' }, inlineCuts, true), 'displayable')
 })
 
-test('TurnBoundaryTracker: enforces 3-state transitions, coalesced heads, trailing dividers, and soft entry budget', { timeout: 60_000 }, () => {
+test('TurnBoundaryTracker: enforces 3-state transitions, coalesced heads, trailing dividers, and soft entry budget', () => {
   // 1. Trailing pi.compaction/pi.reset stay in 'trailing' with 0 completed turns; unanswered turn stops before older body.
   const t1 = new TurnBoundaryTracker(1, 200)
   assert.equal(t1.currentPhase, 'trailing')
