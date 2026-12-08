@@ -5,17 +5,19 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
 import {
-  DEFAULT_TREE_SCAN_MAX_ENTRIES,
-  MAX_TREE_SCAN_ENTRIES,
   matchesExtension,
   normalizeExtensionSet,
   scanLocalDirectoryTree,
+  validateScanTreeOptions,
   type DirScanFailure,
 } from '@helmx/env-io'
 import {
   HelmxError,
+  compileValidator,
+  formatValidationIssues,
   normalizeTargetPath,
   pathRulesForShape,
+  s,
   targetPathShape,
   targetPlatformOf,
   type EnvScanTreeEntry,
@@ -88,6 +90,25 @@ function mapFileErrorToHelmxError(error: FileError, nodeId: string, rootPath: st
   )
 }
 
+const RPC_SCAN_TREE_ENTRY_SCHEMA = s.object(
+  {
+    relPath: s.string({ minLength: 1, pattern: '^[^\\x00]+$' }),
+    size: s.number({ minimum: 0 }),
+    mtimeMs: s.number(),
+  },
+  { additionalProperties: true },
+)
+
+const RPC_SCAN_TREE_RESULT_VALIDATOR = compileValidator(
+  s.object(
+    {
+      entries: s.array(RPC_SCAN_TREE_ENTRY_SCHEMA),
+      truncated: s.boolean(),
+    },
+    { additionalProperties: true },
+  ),
+)
+
 function validateScanTreeInputs(
   nodeId: string,
   rootPath: string,
@@ -98,53 +119,11 @@ function validateScanTreeInputs(
   extensions?: string[]
   maxEntries: number
 } {
-  if (typeof rootPath !== 'string' || rootPath.trim() === '' || rootPath.length > 4096 || rootPath.includes('\u0000')) {
-    throw new HelmxError('validation_error', 'rootPath must be a non-empty string without NUL bytes (at most 4096 chars)', 400, {
-      nodeId,
-    })
+  const res = validateScanTreeOptions(rootPath, opts, { rootFieldName: 'rootPath' })
+  if (!res.ok) {
+    throw new HelmxError('validation_error', res.message, 400, { nodeId })
   }
-  const ignoreHidden = opts?.ignoreHidden !== false
-  let ignoreDirs: string[] | undefined
-  if (opts?.ignoreDirs !== undefined) {
-    if (
-      !Array.isArray(opts.ignoreDirs) ||
-      opts.ignoreDirs.length > 256 ||
-      opts.ignoreDirs.some((d) => typeof d !== 'string' || d.length === 0 || d.length > 256)
-    ) {
-      throw new HelmxError('validation_error', 'ignoreDirs must be an array of at most 256 non-empty strings', 400, {
-        nodeId,
-      })
-    }
-    ignoreDirs = [...opts.ignoreDirs]
-  }
-  let extensions: string[] | undefined
-  if (opts?.extensions !== undefined) {
-    if (
-      !Array.isArray(opts.extensions) ||
-      opts.extensions.length > 256 ||
-      opts.extensions.some((e) => typeof e !== 'string' || e.length === 0 || e.length > 64)
-    ) {
-      throw new HelmxError('validation_error', 'extensions must be an array of at most 256 non-empty strings', 400, {
-        nodeId,
-      })
-    }
-    extensions = [...opts.extensions]
-  }
-  const rawMax = opts?.maxEntries ?? DEFAULT_TREE_SCAN_MAX_ENTRIES
-  if (typeof rawMax !== 'number' || !Number.isSafeInteger(rawMax) || rawMax < 1 || rawMax > MAX_TREE_SCAN_ENTRIES) {
-    throw new HelmxError(
-      'validation_error',
-      `maxEntries must be a safe integer between 1 and ${MAX_TREE_SCAN_ENTRIES}`,
-      400,
-      { nodeId },
-    )
-  }
-  return {
-    ...(ignoreDirs === undefined ? {} : { ignoreDirs }),
-    ignoreHidden,
-    ...(extensions === undefined ? {} : { extensions }),
-    maxEntries: rawMax,
-  }
+  return res.value
 }
 
 function validateRpcScanTreeResult(nodeId: string, value: unknown): EnvScanTreeResult {
@@ -152,30 +131,20 @@ function validateRpcScanTreeResult(nodeId: string, value: unknown): EnvScanTreeR
     new HelmxError('node_scan_tree_failed', `node ${nodeId} returned an invalid scanTree snapshot (${reason})`, 502, {
       nodeId,
     })
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw fail('not an object')
-  const v = value as Record<string, unknown>
-  if (!Array.isArray(v['entries'])) throw fail('entries is not an array')
-  if (typeof v['truncated'] !== 'boolean') throw fail('truncated is not a boolean')
+  if (!RPC_SCAN_TREE_RESULT_VALIDATOR.check(value)) {
+    throw fail(formatValidationIssues(RPC_SCAN_TREE_RESULT_VALIDATOR.errors(value)) || 'invalid schema')
+  }
   const entries: EnvScanTreeEntry[] = []
-  for (const item of v['entries']) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) throw fail('entry is not an object')
-    const e = item as Record<string, unknown>
-    if (typeof e['relPath'] !== 'string' || e['relPath'] === '' || e['relPath'].includes('\u0000')) {
-      throw fail('entry.relPath must be a non-empty string')
-    }
-    if (typeof e['size'] !== 'number' || !Number.isFinite(e['size']) || e['size'] < 0) {
-      throw fail('entry.size must be a non-negative finite number')
-    }
-    if (typeof e['mtimeMs'] !== 'number' || !Number.isFinite(e['mtimeMs'])) {
-      throw fail('entry.mtimeMs must be a finite number')
-    }
+  for (const e of value.entries) {
+    if (!Number.isFinite(e.size)) throw fail('entry.size must be a non-negative finite number')
+    if (!Number.isFinite(e.mtimeMs)) throw fail('entry.mtimeMs must be a finite number')
     entries.push({
-      relPath: (e['relPath'] as string).replace(/\\/g, '/'),
-      size: e['size'] as number,
-      mtimeMs: e['mtimeMs'] as number,
+      relPath: e.relPath.replace(/\\/g, '/'),
+      size: e.size,
+      mtimeMs: e.mtimeMs,
     })
   }
-  return { entries, truncated: v['truncated'] as boolean }
+  return { entries, truncated: value.truncated }
 }
 
 /** Race a remote RPC promise against an optional AbortSignal and hard timeout. */

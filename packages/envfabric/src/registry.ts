@@ -572,6 +572,169 @@ export class NodeRegistry {
     return this.#tunnels.counts()
   }
 
+  async #openRemoteStream<TResult>(params: {
+    streamId: string
+    nodeId: string
+    label: 'tunnel' | 'pipe'
+    timeoutMs: number
+    signal?: AbortSignal
+    idDetails: Record<string, unknown>
+    rpcDetails: Record<string, unknown>
+    timeoutCode: string
+    failureCode: string
+    abortMessage: string
+    rpcFailurePrefix: string
+    mapRpcFailure: (rawCode: string) => { code: string; status: number }
+    mapRpcRejection?: (msg: string) => HelmxError | undefined
+    invokeOpen: () => Promise<unknown>
+    abortNode: () => void
+    dropPending: () => void
+    activateAndBuild: (duplex: Duplex) => TResult
+    registerPending: (callbacks: {
+      timer: NodeJS.Timeout
+      grant: (duplex: Duplex) => void
+      reject: (error: HelmxError) => void
+    }) => { settled: boolean }
+  }): Promise<TResult> {
+    let resolvePromise!: (result: TResult) => void
+    let rejectPromise!: (error: HelmxError) => void
+    const pendingPromise = new Promise<TResult>((resolve, reject) => {
+      resolvePromise = resolve
+      rejectPromise = reject
+    })
+    // Prevent unhandledRejection when a synchronous rejection fires before caller awaits.
+    pendingPromise.catch(() => undefined)
+
+    let pending!: { settled: boolean }
+    const rejectPending = (error: HelmxError): void => {
+      if (pending.settled) return
+      pending.settled = true
+      clearTimeout(timer)
+      params.dropPending()
+      rejectPromise(error)
+    }
+
+    const timer = setTimeout(() => {
+      params.abortNode()
+      rejectPending(
+        new HelmxError(
+          params.timeoutCode,
+          `node ${params.nodeId} ${params.label} ${params.streamId} did not connect back within ${params.timeoutMs}ms`,
+          504,
+          params.idDetails,
+        ),
+      )
+    }, params.timeoutMs)
+    timer.unref?.()
+
+    pending = params.registerPending({
+      timer,
+      grant: (duplex) => {
+        if (pending.settled) {
+          duplex.destroy()
+          return
+        }
+        pending.settled = true
+        clearTimeout(timer)
+        resolvePromise(params.activateAndBuild(duplex))
+      },
+      reject: rejectPending,
+    })
+
+    const onAbort = (): void => {
+      params.abortNode()
+      rejectPending(new HelmxError('aborted', params.abortMessage, 499, params.idDetails))
+    }
+    params.signal?.addEventListener('abort', onAbort, { once: true })
+
+    // Reconcile RPC result in the background without blocking (`slow`/`closed` RPCs won't stall timeout/abort);
+    // only failures prior to settlement reject early, with rejections observed to prevent unhandled errors.
+    void params
+      .invokeOpen()
+      .then(
+        (result: unknown) => {
+          try {
+            if (pending.settled) return
+            if (
+              typeof result !== 'object' ||
+              result === null ||
+              typeof (result as { ok?: unknown }).ok !== 'boolean'
+            ) {
+              params.abortNode()
+              rejectPending(
+                new HelmxError(
+                  params.failureCode,
+                  `node ${params.nodeId} returned malformed ${params.label} RPC response`,
+                  502,
+                  params.rpcDetails,
+                ),
+              )
+              return
+            }
+            const typed = result as { ok: boolean; error?: { code?: unknown; message?: unknown } }
+            if (typed.ok) return
+            const rawCode = typeof typed.error?.code === 'string' ? typed.error.code : ''
+            const rawMsg =
+              typeof typed.error?.message === 'string' && typed.error.message !== ''
+                ? typed.error.message
+                : `unknown ${params.label} error`
+            const { code, status } = params.mapRpcFailure(rawCode)
+            params.abortNode()
+            rejectPending(
+              new HelmxError(code, `${params.rpcFailurePrefix}: ${rawMsg}`, status, params.rpcDetails),
+            )
+          } catch (err) {
+            if (pending.settled) return
+            params.abortNode()
+            rejectPending(
+              new HelmxError(
+                params.failureCode,
+                `node ${params.nodeId} returned invalid ${params.label} RPC response: ${err instanceof Error ? err.message : String(err)}`,
+                502,
+                params.rpcDetails,
+              ),
+            )
+          }
+        },
+        (error: unknown) => {
+          if (pending.settled) return
+          const msg = error instanceof Error ? error.message : String(error)
+          const mapped = params.mapRpcRejection?.(msg)
+          if (mapped !== undefined) {
+            rejectPending(mapped)
+            return
+          }
+          params.abortNode()
+          rejectPending(
+            new HelmxError(
+              params.failureCode,
+              `node ${params.nodeId} ${params.label} RPC failed: ${msg}`,
+              502,
+              params.rpcDetails,
+            ),
+          )
+        },
+      )
+      .catch((error: unknown) => {
+        if (pending.settled) return
+        params.abortNode()
+        rejectPending(
+          new HelmxError(
+            params.failureCode,
+            `node ${params.nodeId} ${params.label} RPC handler failed: ${error instanceof Error ? error.message : String(error)}`,
+            502,
+            params.rpcDetails,
+          ),
+        )
+      })
+
+    try {
+      return await pendingPromise
+    } finally {
+      params.signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
   /**
    * Open a byte-stream pipe to `host:port` on a remote node (arbitrary TCP; `host` defaults to `127.0.0.1`,
    * resolved and connected on the node): calls `nodeTunnelOpen` on the current connection and **immediately**
@@ -610,138 +773,43 @@ export class NodeRegistry {
       ...(normalized.host === undefined ? {} : { host: normalized.host }),
       port: normalized.port,
     }
-    const targetDetails = { nodeId, tunnelId, port: normalized.port }
-
-    /** Best-effort notification to node to cancel pending connect (fault-tolerant so broken sockets/unsupported daemons don't block local cleanup). */
-    const abortNode = (): void => {
-      conn.rpc.nodeTunnelAbort?.(tunnelId).catch(() => undefined)
-    }
-
-    let resolvePromise!: (duplex: Duplex) => void
-    let rejectPromise!: (error: HelmxError) => void
-    const pendingPromise = new Promise<Duplex>((resolve, reject) => {
-      resolvePromise = resolve
-      rejectPromise = reject
-    })
-    // Prevent unhandledRejection when a synchronous rejection fires before caller awaits.
-    pendingPromise.catch(() => undefined)
-
-    const rejectPending = (error: HelmxError): void => {
-      if (pending.settled) return
-      pending.settled = true
-      clearTimeout(timer)
-      this.#tunnels.dropPending(tunnelId)
-      rejectPromise(error)
-    }
-
-    const timer = setTimeout(() => {
-      abortNode()
-      rejectPending(new HelmxError(
-        'node_tunnel_timeout',
-        `node ${nodeId} tunnel ${tunnelId} did not connect back within ${timeoutMs}ms`,
-        504,
-        { nodeId, tunnelId },
-      ))
-    }, timeoutMs)
-    timer.unref?.()
-
-    const pending: PendingTunnel = {
-      tunnelId,
+    return this.#openRemoteStream<Duplex>({
+      streamId: tunnelId,
       nodeId,
-      epoch,
+      label: 'tunnel',
       timeoutMs,
-      timer,
-      grant: (duplex) => {
-        if (pending.settled) { duplex.destroy(); return }
-        pending.settled = true
-        clearTimeout(timer)
-        // Remove pending, register active, and hook close cleanup (see `tunnel-table.ts`).
+      ...(signal === undefined ? {} : { signal }),
+      idDetails: { nodeId, tunnelId },
+      rpcDetails: { nodeId, tunnelId, port: normalized.port },
+      timeoutCode: 'node_tunnel_timeout',
+      failureCode: 'node_tunnel_connect_failed',
+      abortMessage: 'tunnel establishment cancelled',
+      rpcFailurePrefix: `node ${nodeId} failed to establish tunnel`,
+      mapRpcFailure: tunnelRpcFailureOf,
+      invokeOpen: () => open(openInput),
+      abortNode: () => {
+        conn.rpc.nodeTunnelAbort?.(tunnelId).catch(() => undefined)
+      },
+      dropPending: () => this.#tunnels.dropPending(tunnelId),
+      activateAndBuild: (duplex) => {
         this.#tunnels.activate(tunnelId, nodeId, duplex)
-        resolvePromise(duplex)
+        return duplex
       },
-      reject: rejectPending,
-      settled: false,
-    }
-    this.#tunnels.addPending(pending)
-
-    const onAbort = (): void => {
-      abortNode()
-      pending.reject(new HelmxError('aborted', 'tunnel establishment cancelled', 499, { nodeId, tunnelId }))
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-
-    // Reconcile RPC result in the background without blocking (`slow`/`closed` RPCs won't stall timeout/abort);
-    // only failures prior to settlement reject early, with rejections observed to prevent unhandled errors.
-    void open(openInput).then(
-      (result: unknown) => {
-        try {
-          if (pending.settled) return
-          if (
-            typeof result !== 'object' ||
-            result === null ||
-            typeof (result as { ok?: unknown }).ok !== 'boolean'
-          ) {
-            abortNode()
-            pending.reject(new HelmxError(
-              'node_tunnel_connect_failed',
-              `node ${nodeId} returned malformed tunnel RPC response`,
-              502,
-              targetDetails,
-            ))
-            return
-          }
-          const typed = result as { ok: boolean; error?: { code?: unknown; message?: unknown } }
-          if (typed.ok) return
-          const rawCode = typeof typed.error?.code === 'string' ? typed.error.code : ''
-          const rawMsg =
-            typeof typed.error?.message === 'string' && typed.error.message !== ''
-              ? typed.error.message
-              : 'unknown tunnel error'
-          const { code, status } = tunnelRpcFailureOf(rawCode)
-          abortNode()
-          pending.reject(new HelmxError(
-            code,
-            `node ${nodeId} failed to establish tunnel: ${rawMsg}`,
-            status,
-            targetDetails,
-          ))
-        } catch (err) {
-          if (pending.settled) return
-          abortNode()
-          pending.reject(new HelmxError(
-            'node_tunnel_connect_failed',
-            `node ${nodeId} returned invalid tunnel RPC response: ${err instanceof Error ? err.message : String(err)}`,
-            502,
-            targetDetails,
-          ))
+      registerPending: ({ timer, grant, reject }) => {
+        const pending: PendingTunnel = {
+          tunnelId,
+          nodeId,
+          epoch,
+          timeoutMs,
+          timer,
+          grant,
+          reject,
+          settled: false,
         }
+        this.#tunnels.addPending(pending)
+        return pending
       },
-      (error: unknown) => {
-        if (pending.settled) return
-        abortNode()
-        pending.reject(new HelmxError(
-          'node_tunnel_connect_failed',
-          `node ${nodeId} tunnel RPC failed: ${error instanceof Error ? error.message : String(error)}`,
-          502,
-          targetDetails,
-        ))
-      },
-    ).catch((error: unknown) => {
-      if (pending.settled) return
-      abortNode()
-      pending.reject(new HelmxError(
-        'node_tunnel_connect_failed',
-        `node ${nodeId} tunnel RPC handler failed: ${error instanceof Error ? error.message : String(error)}`,
-        502,
-        targetDetails,
-      ))
     })
-
-    try {
-      return await pendingPromise
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
-    }
   }
 
   /**
@@ -836,164 +904,54 @@ export class NodeRegistry {
       timeoutMs,
     }
     const pipeDetails = { nodeId, pipeId }
-
-    const abortNode = (): void => {
-      conn.rpc.nodePipeAbort?.(pipeId).catch(() => undefined)
-    }
-
-    let resolvePromise!: (handle: PipeProcessHandle) => void
-    let rejectPromise!: (error: HelmxError) => void
-    const pendingPromise = new Promise<PipeProcessHandle>((resolve, reject) => {
-      resolvePromise = resolve
-      rejectPromise = reject
-    })
-    pendingPromise.catch(() => undefined)
-
-    const rejectPending = (error: HelmxError): void => {
-      if (pending.settled) return
-      pending.settled = true
-      clearTimeout(timer)
-      this.#pipes.dropPending(pipeId)
-      rejectPromise(error)
-    }
-
-    const timer = setTimeout(() => {
-      abortNode()
-      rejectPending(
-        new HelmxError(
-          'node_pipe_timeout',
-          `node ${nodeId} pipe ${pipeId} did not connect back within ${timeoutMs}ms`,
-          504,
-          pipeDetails,
-        ),
-      )
-    }, timeoutMs)
-    timer.unref?.()
-
-    const pending: PendingPipe = {
-      pipeId,
+    return this.#openRemoteStream<PipeProcessHandle>({
+      streamId: pipeId,
       nodeId,
-      epoch,
-      detachable: normalized.detachable,
+      label: 'pipe',
       timeoutMs,
-      timer,
-      grant: (duplex) => {
-        if (pending.settled) {
-          duplex.destroy()
-          return
-        }
-        pending.settled = true
-        clearTimeout(timer)
+      ...(signal === undefined ? {} : { signal }),
+      idDetails: pipeDetails,
+      rpcDetails: pipeDetails,
+      timeoutCode: 'node_pipe_timeout',
+      failureCode: 'node_pipe_open_failed',
+      abortMessage: 'pipe process establishment cancelled',
+      rpcFailurePrefix: `node ${nodeId} failed to open pipe process`,
+      mapRpcFailure: pipeRpcFailureOf,
+      mapRpcRejection: (msg) =>
+        /^\[birpc\] function "[^"]+" not found$/.test(msg)
+          ? new HelmxError(
+              'node_capability_unsupported',
+              `node ${nodeId} daemon does not implement nodePipeOpen`,
+              501,
+              { ...pipeDetails, capability: 'pipeProcess' },
+            )
+          : undefined,
+      invokeOpen: () => open(openInput),
+      abortNode: () => {
+        conn.rpc.nodePipeAbort?.(pipeId).catch(() => undefined)
+      },
+      dropPending: () => this.#pipes.dropPending(pipeId),
+      activateAndBuild: (duplex) => {
         this.#pipes.activate(pipeId, nodeId, normalized.detachable, duplex)
         // Construct handle synchronously during grant so binary frame listeners attach before any data arrives.
-        const handle = createRemotePipeHandle({ pipeId, nodeId, duplex })
-        resolvePromise(handle)
+        return createRemotePipeHandle({ pipeId, nodeId, duplex })
       },
-      reject: rejectPending,
-      settled: false,
-    }
-    this.#pipes.addPending(pending)
-
-    const onAbort = (): void => {
-      abortNode()
-      pending.reject(new HelmxError('aborted', 'pipe process establishment cancelled', 499, pipeDetails))
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-
-    void open(openInput)
-      .then(
-        (result: unknown) => {
-          try {
-            if (pending.settled) return
-            if (
-              typeof result !== 'object' ||
-              result === null ||
-              typeof (result as { ok?: unknown }).ok !== 'boolean'
-            ) {
-              abortNode()
-              pending.reject(
-                new HelmxError(
-                  'node_pipe_open_failed',
-                  `node ${nodeId} returned malformed pipe RPC response`,
-                  502,
-                  pipeDetails,
-                ),
-              )
-              return
-            }
-            const typed = result as { ok: boolean; error?: { code?: unknown; message?: unknown } }
-            if (typed.ok) return
-            const rawCode = typeof typed.error?.code === 'string' ? typed.error.code : ''
-            const rawMsg =
-              typeof typed.error?.message === 'string' && typed.error.message !== ''
-                ? typed.error.message
-                : 'unknown pipe error'
-            const { code, status } = pipeRpcFailureOf(rawCode)
-            abortNode()
-            pending.reject(
-              new HelmxError(
-                code,
-                `node ${nodeId} failed to open pipe process: ${rawMsg}`,
-                status,
-                pipeDetails,
-              ),
-            )
-          } catch (err) {
-            if (pending.settled) return
-            abortNode()
-            pending.reject(
-              new HelmxError(
-                'node_pipe_open_failed',
-                `node ${nodeId} returned invalid pipe RPC response: ${err instanceof Error ? err.message : String(err)}`,
-                502,
-                pipeDetails,
-              ),
-            )
-          }
-        },
-        (error: unknown) => {
-          if (pending.settled) return
-          const msg = error instanceof Error ? error.message : String(error)
-          if (/^\[birpc\] function "[^"]+" not found$/.test(msg)) {
-            pending.reject(
-              new HelmxError(
-                'node_capability_unsupported',
-                `node ${nodeId} daemon does not implement nodePipeOpen`,
-                501,
-                { ...pipeDetails, capability: 'pipeProcess' },
-              ),
-            )
-            return
-          }
-          abortNode()
-          pending.reject(
-            new HelmxError(
-              'node_pipe_open_failed',
-              `node ${nodeId} pipe RPC failed: ${msg}`,
-              502,
-              pipeDetails,
-            ),
-          )
-        },
-      )
-      .catch((error: unknown) => {
-        if (pending.settled) return
-        abortNode()
-        pending.reject(
-          new HelmxError(
-            'node_pipe_open_failed',
-            `node ${nodeId} pipe RPC handler failed: ${error instanceof Error ? error.message : String(error)}`,
-            502,
-            pipeDetails,
-          ),
-        )
-      })
-
-    try {
-      return await pendingPromise
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
-    }
+      registerPending: ({ timer, grant, reject }) => {
+        const pending: PendingPipe = {
+          pipeId,
+          nodeId,
+          epoch,
+          detachable: normalized.detachable,
+          timeoutMs,
+          timer,
+          grant,
+          reject,
+          settled: false,
+        }
+        this.#pipes.addPending(pending)
+        return pending
+      },
+    })
   }
 
   /**
@@ -1108,6 +1066,24 @@ export class NodeRegistry {
     }
   }
 
+  #finalizeNodeStreams(match: (nodeId: string) => boolean, scope: 'disconnect' | 'close'): void {
+    const prefix = (owner: string): string => (scope === 'disconnect' ? `node ${owner} disconnected` : 'registry closed')
+    const details = (owner: string, key: 'tunnelId' | 'pipeId', id: string): Record<string, string> =>
+      scope === 'disconnect' ? { nodeId: owner, [key]: id } : { [key]: id }
+    this.#tunnels.finalize(match, {
+      pending: (owner, tunnelId) =>
+        new HelmxError('node_offline', `${prefix(owner)}; tunnel ${tunnelId} establishment aborted`, 409, details(owner, 'tunnelId', tunnelId)),
+      active: (owner, tunnelId) =>
+        new HelmxError('node_offline', `${prefix(owner)}; tunnel ${tunnelId} closed`, 409, details(owner, 'tunnelId', tunnelId)),
+    })
+    this.#pipes.finalize(match, {
+      pending: (owner, pipeId) =>
+        new HelmxError('node_offline', `${prefix(owner)}; pipe ${pipeId} establishment aborted`, 409, details(owner, 'pipeId', pipeId)),
+      active: (owner, pipeId) =>
+        new HelmxError('node_pipe_closed', `${prefix(owner)}; pipe ${pipeId} closed`, 409, details(owner, 'pipeId', pipeId)),
+    })
+  }
+
   #evict(nodeId: string, conn: NodeConnection, reason: string): void {
     if (this.#connections.get(nodeId) !== conn) return
     this.#connections.delete(nodeId)
@@ -1128,36 +1104,9 @@ export class NodeRegistry {
         // ignore.
       }
     }
-    // Reject all pending tunnels and destroy all active tunnel duplexes for this node on disconnect:
-    // tunnel lifetime is tied to this connection's generation (epoch), so replacement invalidates it without leaks.
-    this.#tunnels.finalize((owner) => owner === nodeId, {
-      pending: (owner, tunnelId) => new HelmxError(
-        'node_offline',
-        `node ${owner} disconnected; tunnel ${tunnelId} establishment aborted`,
-        409,
-        { nodeId: owner, tunnelId },
-      ),
-      active: (owner, tunnelId) => new HelmxError(
-        'node_offline',
-        `node ${owner} disconnected; tunnel ${tunnelId} closed`,
-        409,
-        { nodeId: owner, tunnelId },
-      ),
-    })
-    this.#pipes.finalize((owner) => owner === nodeId, {
-      pending: (owner, pipeId) => new HelmxError(
-        'node_offline',
-        `node ${owner} disconnected; pipe ${pipeId} establishment aborted`,
-        409,
-        { nodeId: owner, pipeId },
-      ),
-      active: (owner, pipeId) => new HelmxError(
-        'node_pipe_closed',
-        `node ${owner} disconnected; pipe ${pipeId} closed`,
-        409,
-        { nodeId: owner, pipeId },
-      ),
-    })
+    // Reject all pending streams and destroy all active duplexes for this node on disconnect:
+    // stream lifetime is tied to this connection's generation (epoch), so replacement invalidates it without leaks.
+    this.#finalizeNodeStreams((owner) => owner === nodeId, 'disconnect')
     this.#notifyNodeChanged(nodeId, false)
     this.#wakeWaiters(nodeId)
     // No connection left to sweep: stop the interval instead of ticking on an empty map (registration restarts it).
@@ -1237,35 +1186,8 @@ export class NodeRegistry {
       clearInterval(this.#sweeper)
       this.#sweeper = undefined
     }
-    // Settle all tunnels (reject pending; unregister active and destroy duplexes so consumers see disconnect).
-    this.#tunnels.finalize(() => true, {
-      pending: (_nodeId, tunnelId) => new HelmxError(
-        'node_offline',
-        `registry closed; tunnel ${tunnelId} establishment aborted`,
-        409,
-        { tunnelId },
-      ),
-      active: (_nodeId, tunnelId) => new HelmxError(
-        'node_offline',
-        `registry closed; tunnel ${tunnelId} closed`,
-        409,
-        { tunnelId },
-      ),
-    })
-    this.#pipes.finalize(() => true, {
-      pending: (_nodeId, pipeId) => new HelmxError(
-        'node_offline',
-        `registry closed; pipe ${pipeId} establishment aborted`,
-        409,
-        { pipeId },
-      ),
-      active: (_nodeId, pipeId) => new HelmxError(
-        'node_pipe_closed',
-        `registry closed; pipe ${pipeId} closed`,
-        409,
-        { pipeId },
-      ),
-    })
+    // Settle all streams (reject pending; unregister active and destroy duplexes so consumers see disconnect).
+    this.#finalizeNodeStreams(() => true, 'close')
     this.#upgrades.rejectAll(new HelmxUpgradeCancelledError('registry closed'))
     for (const [nodeId, conn] of [...this.#connections]) {
       this.#evict(nodeId, conn, 'registry closed')

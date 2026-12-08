@@ -1,15 +1,9 @@
 /**
- * tunnel-table.ts: node passthrough tunnel registration table (split out of `registry.ts`).
- *
- * Responsibilities: stores and settles two maps—in-flight tunnels (`pending`, opened by `openTunnel`
- * awaiting auth hello on the dedicated gateway) and established tunnels (`active`, syncing Duplex
- * lifetime with entry cleanup); settles matching tunnels in bulk on node eviction/replacement or
- * `registry.close` (rejecting pending, unregistering and destroying active duplexes). Waiting,
- * auth, and epoch re-checks remain in `NodeRegistry` (`openTunnel` / `acceptTunnel` / `grantTunnel`),
- * while this table manages registration and destruction with identical character-by-character behavior.
+ * tunnel-table.ts: node passthrough tunnel registration table backed by `StreamTable`.
  */
 import type { Duplex } from 'node:stream'
-import { HelmxError } from '@helmx/protocol'
+import type { HelmxError } from '@helmx/protocol'
+import { StreamTable, type StreamFinalizeErrors } from './stream-table.js'
 
 /** In-flight tunnel registration (created by `openTunnel`, awaiting dedicated gateway first-frame auth). */
 export interface PendingTunnel {
@@ -49,86 +43,49 @@ export function tunnelRpcFailureOf(errorCode: string): { code: string; status: n
   }
 }
 
-/** Factory for bulk-settlement errors (pending and active differ in wording/context, supplied by caller). */
-interface TunnelFinalizeErrors {
-  pending: (nodeId: string, tunnelId: string) => HelmxError
-  active: (nodeId: string, tunnelId: string) => HelmxError
-}
-
 export class TunnelTable {
-  readonly #pending = new Map<string, PendingTunnel>()
-  readonly #active = new Map<string, ActiveTunnel>()
+  readonly #table = new StreamTable<PendingTunnel, ActiveTunnel>()
 
   addPending(pending: PendingTunnel): void {
-    this.#pending.set(pending.tunnelId, pending)
+    this.#table.addPending(pending.tunnelId, pending)
   }
 
   getPending(tunnelId: string): PendingTunnel | undefined {
-    return this.#pending.get(tunnelId)
+    return this.#table.getPending(tunnelId)
   }
 
-  /** Remove an in-flight entry (pending settlement failure path; unconditional delete matching pre-split semantics). */
+  /** Remove an in-flight entry (pending settlement failure path; unconditional delete). */
   dropPending(tunnelId: string): void {
-    this.#pending.delete(tunnelId)
+    this.#table.dropPending(tunnelId)
   }
 
   /** Reject an in-flight entry explicitly (gateway lost its socket after auth); no-op when absent or already settled. */
   rejectPending(tunnelId: string, error: HelmxError): void {
-    this.#pending.get(tunnelId)?.reject(error)
+    this.#table.rejectPending(tunnelId, error)
   }
 
   /** Success settlement path: remove from pending, register active, and unregister on duplex close. */
   activate(tunnelId: string, nodeId: string, duplex: Duplex): void {
-    this.#pending.delete(tunnelId)
-    this.#active.set(tunnelId, { tunnelId, nodeId, duplex })
-    duplex.once('close', () => {
-      if (this.#active.get(tunnelId)?.duplex === duplex) {
-        this.#active.delete(tunnelId)
-      }
-    })
+    this.#table.activate(tunnelId, { tunnelId, nodeId, duplex })
   }
 
-  /** Gateway Duplex handoff: auth already succeeded (`acceptTunnel` returned true); if pending already failed to settle, `grant` destroys the incoming stream without leaking. */
+  /** Gateway Duplex handoff after `acceptTunnel` returned true; destroys orphan duplex if already settled. */
   grant(tunnelId: string, duplex: Duplex): void {
-    const pending = this.#pending.get(tunnelId)
-    if (pending === undefined) {
-      duplex.destroy()
-      return
-    }
-    pending.grant(duplex)
+    this.#table.grant(tunnelId, duplex)
   }
 
-  /**
-   * Bulk settle matching entries: reject all matching pending first, then destroy all matching active duplexes.
-   * Calling `duplex.destroy(error)` on active tunnels prevents disconnect from masquerading as clean EOF
-   * (consumers detect disconnect in error/close handlers and wrap with `node_tunnel_closed`).
-   */
-  finalize(match: (nodeId: string) => boolean, errors: TunnelFinalizeErrors): void {
-    for (const [tunnelId, pending] of [...this.#pending]) {
-      if (!match(pending.nodeId)) continue
-      this.#pending.delete(tunnelId)
-      pending.reject(errors.pending(pending.nodeId, tunnelId))
-    }
-    for (const [tunnelId, active] of [...this.#active]) {
-      if (!match(active.nodeId)) continue
-      this.#active.delete(tunnelId)
-      active.duplex.destroy(errors.active(active.nodeId, tunnelId))
-    }
+  /** Bulk settle matching entries: reject pending first, then destroy active duplexes with an explicit error. */
+  finalize(match: (nodeId: string) => boolean, errors: StreamFinalizeErrors): void {
+    this.#table.finalize(match, errors)
   }
 
   /** Whether the node currently owns any pending or active passthrough tunnels. */
   hasForNode(nodeId: string): boolean {
-    for (const pending of this.#pending.values()) {
-      if (pending.nodeId === nodeId) return true
-    }
-    for (const active of this.#active.values()) {
-      if (active.nodeId === nodeId) return true
-    }
-    return false
+    return this.#table.some((entry) => entry.nodeId === nodeId)
   }
 
   /** Test-only helper: in-flight and active tunnel counts. */
   counts(): { pending: number; active: number } {
-    return { pending: this.#pending.size, active: this.#active.size }
+    return this.#table.size()
   }
 }

@@ -28,6 +28,7 @@ import {
   createEnvFabric,
   createScopedNodeFs,
   createTargetLock,
+  scanNodeTree,
   type HubConnectionLocal,
 } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
@@ -582,4 +583,46 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
     () => git.commitPaths('local', repoDir, ['escape.md'], 'escape'),
     (e: unknown) => e instanceof HelmxError && e.code === 'path_escape' && e.status === 403,
   )
+})
+
+test('scanNodeTree: RPC snapshot tolerates extra fields, normalizes backslashes, and rejects malformed snapshots with 502 node_scan_tree_failed', async () => {
+  const makeDeps = (rawValue: unknown) => ({
+    isOnline: () => true,
+    nodePlatformOf: () => 'linux',
+    envFor: () => {
+      throw new Error('envFor should not be called')
+    },
+    getNodeEnvRpc: () =>
+      ({
+        envScanTree: async () => ({ ok: true, value: rawValue }),
+      }) as never,
+  })
+
+  const okSnap = await scanNodeTree(
+    makeDeps({
+      entries: [{ relPath: 'sub\\note.md', size: 12, mtimeMs: 1000, extraEntryField: 'future-daemon' }],
+      truncated: false,
+      extraOuterField: 42,
+    }),
+    'node-a',
+    '/repo',
+  )
+  assert.deepEqual(okSnap, {
+    entries: [{ relPath: 'sub/note.md', size: 12, mtimeMs: 1000 }],
+    truncated: false,
+  })
+
+  for (const invalid of [
+    { entries: [{ relPath: 'bad\u0000path.md', size: 1, mtimeMs: 1 }], truncated: false },
+    { entries: [{ relPath: '', size: 1, mtimeMs: 1 }], truncated: false },
+    { entries: [{ relPath: 'a.md', size: -1, mtimeMs: 1 }], truncated: false },
+    { entries: [{ relPath: 'a.md', size: Number.NaN, mtimeMs: 1 }], truncated: false },
+    { entries: [{ relPath: 'a.md', size: 1, mtimeMs: Number.POSITIVE_INFINITY }], truncated: false },
+    { entries: 'not-an-array', truncated: false },
+  ]) {
+    await assert.rejects(
+      () => scanNodeTree(makeDeps(invalid), 'node-a', '/repo'),
+      (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+    )
+  }
 })

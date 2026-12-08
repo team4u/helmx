@@ -8,7 +8,7 @@
  */
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { prependEnvPath, setEnvEntry } from '@helmx/env-io'
+import { normalizePipeProcessInput, prependEnvPath, setEnvEntry } from '@helmx/env-io'
 import {
   HelmxError,
   type OpenPipeProcessInput,
@@ -16,18 +16,6 @@ import {
   type PipeProcessHandle,
 } from '@helmx/protocol'
 import { MANAGED_EXEC_ENV_VARS } from './scoped-env.js'
-
-const DEFAULT_PIPE_TIMEOUT_MS = 15_000
-const MAX_STRING_ARG_BYTES = 4096
-const ALLOWED_INPUT_KEYS = new Set([
-  'command',
-  'args',
-  'cwd',
-  'env',
-  'detached',
-  'detachable',
-  'timeoutMs',
-])
 
 const STRIPPED_LOCAL_ENV_KEYS = new Set(
   [...MANAGED_EXEC_ENV_VARS, 'HELMX_TOKEN'].map((k) => k.toUpperCase()),
@@ -45,119 +33,12 @@ export interface NormalizedOpenPipeProcessInput {
 
 /** Strict boundary validation for `OpenPipeProcessInput` (shared by local and remote Hub paths). */
 export function normalizeOpenPipeProcessInput(input: OpenPipeProcessInput): NormalizedOpenPipeProcessInput {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new HelmxError('validation_error', 'openPipeProcess input must be a plain object', 400)
+  const res = normalizePipeProcessInput(input, { label: 'openPipeProcess' })
+  if (!res.ok) {
+    throw new HelmxError('validation_error', res.message, 400, res.details)
   }
-  const raw = input as unknown as Record<string, unknown>
-  for (const key of Object.keys(raw)) {
-    if (!ALLOWED_INPUT_KEYS.has(key)) {
-      throw new HelmxError(
-        'validation_error',
-        `openPipeProcess input contains unknown field '${key}'`,
-        400,
-        { key },
-      )
-    }
-  }
-  const command = raw['command']
-  if (
-    typeof command !== 'string' ||
-    command.length === 0 ||
-    command.length > MAX_STRING_ARG_BYTES ||
-    command.includes('\u0000')
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      'openPipeProcess command must be a non-empty string without NUL bytes (<= 4096 chars)',
-      400,
-    )
-  }
-  const rawArgs = raw['args']
-  let args: string[] = []
-  if (rawArgs !== undefined) {
-    if (!Array.isArray(rawArgs)) {
-      throw new HelmxError('validation_error', 'openPipeProcess args must be an array of strings', 400)
-    }
-    args = []
-    for (let i = 0; i < rawArgs.length; i++) {
-      const item = rawArgs[i]
-      if (typeof item !== 'string' || item.includes('\u0000')) {
-        throw new HelmxError(
-          'validation_error',
-          `openPipeProcess args[${i}] must be a string without NUL bytes`,
-          400,
-          { index: i },
-        )
-      }
-      args.push(item)
-    }
-  }
-  const cwd = raw['cwd']
-  if (
-    typeof cwd !== 'string' ||
-    cwd.length === 0 ||
-    cwd.length > MAX_STRING_ARG_BYTES ||
-    cwd.includes('\u0000')
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      'openPipeProcess cwd must be a non-empty string without NUL bytes (<= 4096 chars)',
-      400,
-    )
-  }
-  const rawEnv = raw['env']
-  let env: Record<string, string> | undefined
-  if (rawEnv !== undefined) {
-    if (rawEnv === null || typeof rawEnv !== 'object' || Array.isArray(rawEnv)) {
-      throw new HelmxError('validation_error', 'openPipeProcess env must be a string map', 400)
-    }
-    env = {}
-    for (const [k, v] of Object.entries(rawEnv as Record<string, unknown>)) {
-      if (k.length === 0 || k.includes('=') || k.includes('\u0000')) {
-        throw new HelmxError(
-          'validation_error',
-          `openPipeProcess env contains invalid key ${JSON.stringify(k)}`,
-          400,
-        )
-      }
-      if (typeof v !== 'string' || v.includes('\u0000')) {
-        throw new HelmxError(
-          'validation_error',
-          `openPipeProcess env[${JSON.stringify(k)}] must be a string without NUL bytes`,
-          400,
-        )
-      }
-      env[k] = v
-    }
-  }
-  const detached = raw['detached']
-  if (detached !== undefined && typeof detached !== 'boolean') {
-    throw new HelmxError('validation_error', 'openPipeProcess detached must be a boolean', 400)
-  }
-  const detachable = raw['detachable']
-  if (detachable !== undefined && typeof detachable !== 'boolean') {
-    throw new HelmxError('validation_error', 'openPipeProcess detachable must be a boolean', 400)
-  }
-  const timeoutMs = raw['timeoutMs']
-  if (
-    timeoutMs !== undefined &&
-    (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      'openPipeProcess timeoutMs must be a positive finite number',
-      400,
-    )
-  }
-  return {
-    command,
-    args,
-    cwd,
-    env,
-    detached: detached === true,
-    detachable: detachable === true,
-    timeoutMs: timeoutMs !== undefined ? Math.floor(timeoutMs) : DEFAULT_PIPE_TIMEOUT_MS,
-  }
+  const { command, args, cwd, env, detached, detachable, timeoutMs } = res.value
+  return { command, args, cwd, env, detached, detachable, timeoutMs }
 }
 
 function buildLocalPipeEnv(
@@ -233,10 +114,7 @@ export async function openLocalPipeProcess(
         ),
       )
     }
-    const onAbort = (): void => {
-      if (settled) return
-      settled = true
-      cleanup()
+    const teardownUnspawnedChild = (): void => {
       try {
         child.kill('SIGTERM')
       } catch {
@@ -245,20 +123,19 @@ export async function openLocalPipeProcess(
       child.stdin.destroy()
       child.stdout.destroy()
       child.stderr.destroy()
+    }
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      teardownUnspawnedChild()
       reject(new HelmxError('aborted', 'local pipe process cancelled', 499, { nodeId: 'local', pipeId }))
     }
     const timer = setTimeout(() => {
       if (settled) return
       settled = true
       cleanup()
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // Ignore.
-      }
-      child.stdin.destroy()
-      child.stdout.destroy()
-      child.stderr.destroy()
+      teardownUnspawnedChild()
       reject(
         new HelmxError(
           'node_pipe_timeout',
