@@ -232,6 +232,7 @@ export interface TerminalPreset {
   probeBinary?: string
   statusStrategy?: TerminalStatusStrategy
   blockedPatterns?: string[]
+  workingPatterns?: string[]
   modelFlag?: string
   defaultModel?: string
   models?: TerminalPresetModelOption[]
@@ -766,6 +767,11 @@ export const TERMINAL_PRESET_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description: 'Additional prompt substrings indicating blocked waiting for approval',
+    },
+    workingPatterns: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Additional bottom-pane substrings indicating active work (3..120 printable chars)',
     },
     modelFlag: {
       type: 'string',
@@ -1311,6 +1317,11 @@ export const PRESET_SAVE_INPUT_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
       description: 'Additional prompt substrings indicating blocked waiting for approval',
+    },
+    workingPatterns: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Additional bottom-pane substrings indicating active work (3..120 printable chars)',
     },
     modelFlag: {
       type: 'string',

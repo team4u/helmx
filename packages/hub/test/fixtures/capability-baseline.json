@@ -1953,7 +1953,8 @@
         "models",
         "name",
         "probeBinary",
-        "statusStrategy"
+        "statusStrategy",
+        "workingPatterns"
       ]
     },
     {

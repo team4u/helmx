@@ -2308,6 +2308,67 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
+  test('PresetManagerDrawer back-fills and submits workingPatterns alongside blockedPatterns', async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const presets = parsePresetsDoc({
+      items: [
+        {
+          id: 'opencode',
+          name: 'OpenCode',
+          statusStrategy: 'agent-heuristic',
+          blockedPatterns: ['Permission required'],
+          workingPatterns: ['ctrl+c to interrupt'],
+        },
+      ],
+    })
+    const openCodePreset = presets.find((p) => p.id === 'opencode')
+    assert.deepEqual(openCodePreset?.workingPatterns, ['ctrl+c to interrupt'])
+
+    const mounted = await mountInHost(
+      <PresetManagerDrawer open inline presets={presets} onClose={() => undefined} />,
+      harness,
+    )
+    try {
+      const row = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('OpenCode'),
+      )
+      assert.ok(row !== undefined)
+      await act(async () => {
+        row.click()
+      })
+      const workingTextarea = mounted.container.querySelector(
+        'textarea[placeholder="esc to interrupt"]',
+      ) as HTMLTextAreaElement | null
+      assert.ok(workingTextarea !== null)
+      assert.equal(workingTextarea.value, 'ctrl+c to interrupt')
+
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        'value',
+      )?.set
+      await act(async () => {
+        setter?.call(workingTextarea, 'ctrl+c to interrupt\nagents active')
+        workingTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      const saveBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === '保存',
+      )
+      assert.ok(saveBtn !== undefined)
+      await act(async () => {
+        saveBtn.click()
+      })
+
+      const saveCall = harness.actionCalls.find((c) => c.actionId === 'preset_save')
+      assert.ok(saveCall !== undefined)
+      assert.deepEqual((saveCall.input as { workingPatterns?: unknown }).workingPatterns, [
+        'ctrl+c to interrupt',
+        'agents active',
+      ])
+    } finally {
+      await mounted.unmount()
+    }
+  })
+
   test('PresetManagerDrawer back-fills static models as `id | label` lines after Default Model, submits parsed models in typed order, and blocks saving on an empty-id line with a line-numbered error', async () => {
     const harness = createHarness({ locale: 'zh-CN' })
     const presets = parsePresetsDoc({

@@ -94,14 +94,17 @@ const SIGNAL_SOURCE_PRIORITY: Record<TerminalAgentSignalSource, number> = {
   hook: 4,
 }
 
-// Compiled agent-specific detection regexes (grounded in herdr manifests)
-const AGY_SPINNER_WORKING_RE = /^\s*[\u2800-\u28FF]+\s+\S/
-const AGY_TASKS_WORKING_RE = /·\s*[1-9]\d*\s+task/i
+// Compiled generic & agent-specific detection regexes (grounded in herdr manifests)
+const GENERIC_SPINNER_WORKING_RE = /^\s*[\u2800-\u28FF]+\s+\S/
+const GENERIC_BG_TASKS_WORKING_RE = /·\s*[1-9]\d*\s+(?:task|subagent)/i
+const AGY_AGENT_DOCK_RE = /^\s*[●○◐◑◒◓]\s+Agent\(/
+const GENERIC_TITLE_WORKING_RE = /^[\u2800-\u28FF\u25D0-\u25D3] /
 
 const PENDING_IDLE_CONFIRMATIONS = 3
 const PENDING_IDLE_CAP_MS = 1_800
+const DEFAULT_OSC_PROGRESS_TTL_MS = 60_000
 
-const CLAUDE_TITLE_WORKING_RE = /^[\u2800-\u28FF\u25D0-\u25D3] /
+const CLAUDE_TITLE_WORKING_RE = GENERIC_TITLE_WORKING_RE
 const CLAUDE_TITLE_IDLE_RE = /^\u2733 /
 const CLAUDE_LIVE_TURN_SPINNER_RE =
   /^\s*[\u002A\u00B7\u2722\u2736\u273B\u273D\u2800-\u28FF]\s+\S.*(?:…|\.\.\.)(?:\s+\(\d+[smh](?:\s|·)|\s*$)/
@@ -343,7 +346,10 @@ export function parseHookStatePayload(raw: string | undefined): ParsedHookSignal
 }
 
 export interface OscBellNotification {
-  protocol: 'osc9' | 'osc777' | 'osc99' | 'bel'
+  protocol: 'osc9' | 'osc9_4' | 'osc777' | 'osc99' | 'bel'
+  /** Present for `osc9_4` progress frames: 0=clear, 1=normal, 2=error, 3=indeterminate, 4=paused. */
+  progressState?: 0 | 1 | 2 | 3 | 4
+  progressPercent?: number
   summary?: string
 }
 
@@ -425,10 +431,36 @@ export class OscBellParser {
   }
 
   #emitOsc(payload: string, out: OscBellNotification[]): void {
-    // OSC 9: `9;<message>` (iTerm2 / ConEmu notification; ignore ConEmu progress `9;4;...`)
+    // OSC 9: `9;4;<state>[;<progress>]` (ConEmu / Windows Terminal / Ghostty progress)
+    // or `9;<message>` (iTerm2 / ConEmu notification)
     if (payload.startsWith('9;')) {
       const body = payload.slice(2)
-      if (body.startsWith('4;')) return
+      if (body.startsWith('4;')) {
+        const parts = body.slice(2).split(';')
+        const stateNum = Number(parts[0])
+        if (Number.isInteger(stateNum) && stateNum >= 0 && stateNum <= 4) {
+          const progressState = stateNum as 0 | 1 | 2 | 3 | 4
+          const rawPct =
+            parts[1] !== undefined && parts[1].trim().length > 0 ? Number(parts[1]) : undefined
+          const progressPercent =
+            rawPct !== undefined && Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+              ? Math.round(rawPct)
+              : undefined
+          const summary =
+            progressState === 1 && progressPercent !== undefined
+              ? `Working (${progressPercent}%)`
+              : progressState === 2
+                ? 'Error'
+                : undefined
+          out.push({
+            protocol: 'osc9_4',
+            progressState,
+            ...(progressPercent !== undefined ? { progressPercent } : {}),
+            ...(summary !== undefined ? { summary } : {}),
+          })
+        }
+        return
+      }
       const summary = sanitizeSignalSummary(body)
       out.push({ protocol: 'osc9', ...(summary !== undefined ? { summary } : {}) })
       return
@@ -483,12 +515,43 @@ export function matchBlockedTailHeuristic(
   return undefined
 }
 
+/**
+ * Inspect the bottom 6 non-blank lines of a terminal screen for preset-configured
+ * working substrings (plain case-insensitive substring matching, zero Regex/ReDoS).
+ */
+export function matchWorkingTailHeuristic(
+  tailLines: readonly string[],
+  patterns?: readonly string[],
+): string | undefined {
+  if (!patterns || patterns.length === 0) return undefined
+  const bottom = tailLines.slice(-6)
+  for (let i = bottom.length - 1; i >= 0; i -= 1) {
+    const line = bottom[i]!
+    const lower = line.toLowerCase()
+    for (const pattern of patterns) {
+      if (pattern.trim().length < 3) continue
+      if (lower.includes(pattern.toLowerCase())) {
+        return sanitizeSignalSummary(line)
+      }
+    }
+  }
+  return undefined
+}
+
 export interface AgentScreenClassification {
   kind: 'needs_attention' | 'working' | 'idle_hint'
   source: 'tmux_meta' | 'output_heuristic'
   confidence: 'medium' | 'low'
   summary?: string
   skipUpdate?: boolean
+}
+
+function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
 }
 
 function findMatchingLineSummary(lines: readonly string[], needle: string): string | undefined {
@@ -501,6 +564,96 @@ function findMatchingLineSummary(lines: readonly string[], needle: string): stri
   return undefined
 }
 
+function findBackgroundTasksWorkingSummary(bottom5: readonly string[]): string | undefined {
+  const tasksLine = bottom5.find((line) => GENERIC_BG_TASKS_WORKING_RE.test(line))
+  if (tasksLine === undefined) return undefined
+  const agentDockLine = [...bottom5].reverse().find((line) => AGY_AGENT_DOCK_RE.test(line))
+  return sanitizeSignalSummary(agentDockLine ?? tasksLine) ?? ''
+}
+
+/**
+ * Generic evidence-based screen + OSC `paneTitle` classifier for custom
+ * `statusStrategy: 'agent-heuristic'` presets without hardcoded agent branches.
+ */
+export function classifyGenericAgentScreen(input: {
+  screenLines: readonly string[]
+  paneTitle?: string
+  extraBlockedPatterns?: readonly string[]
+  extraWorkingPatterns?: readonly string[]
+}): AgentScreenClassification {
+  const nonEmpty = input.screenLines
+    .map((line) => stripAnsiAndControl(line, false))
+    .filter((line) => line.trim().length > 0)
+  const recent = nonEmpty.slice(-60)
+  const bottom8 = nonEmpty.slice(-8)
+  const bottom6 = nonEmpty.slice(-6)
+  const bottom5 = nonEmpty.slice(-5)
+  const paneTitle = input.paneTitle ?? ''
+
+  const blockedTail = matchBlockedTailHeuristic(bottom8, input.extraBlockedPatterns)
+  if (blockedTail !== undefined) {
+    return {
+      kind: 'needs_attention',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      summary: blockedTail,
+    }
+  }
+
+  if (GENERIC_TITLE_WORKING_RE.test(paneTitle)) {
+    const summary = sanitizeSignalSummary(paneTitle)
+    return {
+      kind: 'working',
+      source: 'tmux_meta',
+      confidence: 'medium',
+      ...(summary !== undefined ? { summary } : {}),
+    }
+  }
+
+  const spinnerLine = recent.find((line) => GENERIC_SPINNER_WORKING_RE.test(line))
+  if (spinnerLine !== undefined) {
+    const summary = sanitizeSignalSummary(spinnerLine)
+    return {
+      kind: 'working',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      ...(summary !== undefined ? { summary } : {}),
+    }
+  }
+
+  const bgSummary = findBackgroundTasksWorkingSummary(bottom5)
+  if (bgSummary !== undefined) {
+    return {
+      kind: 'working',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      ...(bgSummary.length > 0 ? { summary: bgSummary } : {}),
+    }
+  }
+
+  const presetWorking = matchWorkingTailHeuristic(bottom6, input.extraWorkingPatterns)
+  if (presetWorking !== undefined) {
+    return {
+      kind: 'working',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      summary: presetWorking,
+    }
+  }
+
+  const escInterruptLine = findMatchingLineSummary(bottom6, 'esc to interrupt')
+  if (escInterruptLine !== undefined) {
+    return {
+      kind: 'working',
+      source: 'output_heuristic',
+      confidence: 'medium',
+      summary: escInterruptLine,
+    }
+  }
+
+  return { kind: 'idle_hint', source: 'output_heuristic', confidence: 'medium' }
+}
+
 /**
  * Evidence-based rendered-screen + OSC `paneTitle` classifier for `agy`,
  * `claude`, and `codex` grounded in `herdr` manifests.
@@ -511,6 +664,7 @@ export function classifyAgentScreen(
     screenLines: readonly string[]
     paneTitle?: string
     extraBlockedPatterns?: readonly string[]
+    extraWorkingPatterns?: readonly string[]
   },
 ): AgentScreenClassification {
   const nonEmpty = input.screenLines
@@ -521,6 +675,7 @@ export function classifyAgentScreen(
   const recentLower = recent.join('\n').toLowerCase()
   const bottom12 = nonEmpty.slice(-12)
   const bottom8 = nonEmpty.slice(-8)
+  const bottom6 = nonEmpty.slice(-6)
   const bottom5 = nonEmpty.slice(-5)
   const bottom3 = nonEmpty.slice(-3)
   const paneTitle = input.paneTitle ?? ''
@@ -567,7 +722,7 @@ export function classifyAgentScreen(
     }
 
     // 2. Active working indicators
-    const spinnerLine = recent.find((line) => AGY_SPINNER_WORKING_RE.test(line))
+    const spinnerLine = recent.find((line) => GENERIC_SPINNER_WORKING_RE.test(line))
     if (spinnerLine !== undefined) {
       return {
         kind: 'working',
@@ -579,15 +734,23 @@ export function classifyAgentScreen(
       }
     }
 
-    const tasksLine = bottom5.find((line) => AGY_TASKS_WORKING_RE.test(line))
-    if (tasksLine !== undefined) {
+    const bgSummary = findBackgroundTasksWorkingSummary(bottom5)
+    if (bgSummary !== undefined) {
       return {
         kind: 'working',
         source: 'output_heuristic',
         confidence: 'medium',
-        ...(sanitizeSignalSummary(tasksLine) !== undefined
-          ? { summary: sanitizeSignalSummary(tasksLine) }
-          : {}),
+        ...(bgSummary.length > 0 ? { summary: bgSummary } : {}),
+      }
+    }
+
+    const presetWorking = matchWorkingTailHeuristic(bottom6, input.extraWorkingPatterns)
+    if (presetWorking !== undefined) {
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: presetWorking,
       }
     }
 
@@ -692,6 +855,16 @@ export function classifyAgentScreen(
       }
     }
 
+    const claudePresetWorking = matchWorkingTailHeuristic(bottom6, input.extraWorkingPatterns)
+    if (claudePresetWorking !== undefined) {
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: claudePresetWorking,
+      }
+    }
+
     return {
       kind: 'idle_hint',
       source: CLAUDE_TITLE_IDLE_RE.test(paneTitle) ? 'tmux_meta' : 'output_heuristic',
@@ -771,6 +944,16 @@ export function classifyAgentScreen(
         ...(summary !== undefined ? { summary } : {}),
       }
     }
+
+    const codexPresetWorking = matchWorkingTailHeuristic(bottom6, input.extraWorkingPatterns)
+    if (codexPresetWorking !== undefined) {
+      return {
+        kind: 'working',
+        source: 'output_heuristic',
+        confidence: 'medium',
+        summary: codexPresetWorking,
+      }
+    }
   }
 
   return {
@@ -809,16 +992,24 @@ export interface TerminalStateSnapshot {
   lastActivityAt?: number
 }
 
+export interface TerminalPresetPolicy {
+  statusStrategy?: TerminalStatusStrategy
+  blockedPatterns?: readonly string[]
+  workingPatterns?: readonly string[]
+}
+
 export interface TerminalStateMachineOptions {
   presetId?: string
   presetCommand?: string
   statusStrategy?: TerminalStatusStrategy
   blockedPatterns?: readonly string[]
+  workingPatterns?: readonly string[]
   debounceMs?: number
   pendingIdleMs?: number
   pendingIdleConfirmations?: number
   pendingIdleCapMs?: number
   sendGraceMs?: number
+  oscProgressTtlMs?: number
   silenceMs?: number
   timers?: Partial<StateMachineTimers>
   getTailLines: (count: number) => string[]
@@ -837,12 +1028,16 @@ const RESUMABLE_PROCESS_STATES: ReadonlySet<TerminalProcessState> = new Set([
 
 export class TerminalStateMachine {
   readonly #presetAgentKind: DetectedAgentKind | null
-  readonly #blockedPatterns: readonly string[]
+  #statusStrategy: TerminalStatusStrategy
+  #blockedPatterns: readonly string[]
+  #workingPatterns: readonly string[]
+  #runtimePresetPolicy: TerminalPresetPolicy | null = null
   readonly #debounceMs: number
   readonly #pendingIdleMs: number
   readonly #pendingIdleConfirmationsRequired: number
   readonly #pendingIdleCapMs: number
   readonly #sendGraceMs: number
+  readonly #oscProgressTtlMs: number
   readonly #timers: StateMachineTimers
   readonly #onChange?: (snapshot: TerminalStateSnapshot, discreteChanged: boolean) => void
   readonly #onPendingIdleChange?: (active: boolean) => void
@@ -861,6 +1056,8 @@ export class TerminalStateMachine {
 
   #hasHookState = false
   #hasOscAttention = false
+  #oscProgressActive = false
+  #oscProgressTimer: unknown
   #hadActiveWork = false
   #backgroundWorkActive = false
   #idleVerifyPending = false
@@ -878,7 +1075,9 @@ export class TerminalStateMachine {
 
   constructor(options: TerminalStateMachineOptions) {
     this.#presetAgentKind = detectAgentKindFromPreset(options.presetId, options.presetCommand)
-    this.#blockedPatterns = options.blockedPatterns ?? []
+    this.#statusStrategy = options.statusStrategy ?? 'shell'
+    this.#blockedPatterns = options.blockedPatterns ? [...options.blockedPatterns] : []
+    this.#workingPatterns = options.workingPatterns ? [...options.workingPatterns] : []
     this.#debounceMs = options.debounceMs ?? STATE_DEBOUNCE_MS
     this.#pendingIdleMs = options.pendingIdleMs ?? PENDING_IDLE_CONFIRM_MS
     this.#pendingIdleConfirmationsRequired =
@@ -886,6 +1085,7 @@ export class TerminalStateMachine {
     this.#pendingIdleCapMs =
       options.pendingIdleCapMs ?? Math.max(PENDING_IDLE_CAP_MS, this.#pendingIdleMs)
     this.#sendGraceMs = options.sendGraceMs ?? SEND_STARTUP_GRACE_MS
+    this.#oscProgressTtlMs = options.oscProgressTtlMs ?? DEFAULT_OSC_PROGRESS_TTL_MS
     this.#timers = {
       now: options.timers?.now ?? DEFAULT_TIMERS.now,
       setTimer: options.timers?.setTimer ?? DEFAULT_TIMERS.setTimer,
@@ -907,6 +1107,72 @@ export class TerminalStateMachine {
       detectAgentKindFromCommand(this.#foregroundCommand) ??
       this.#detectedRuntimeAgent
     )
+  }
+
+  get effectiveStatusStrategy(): TerminalStatusStrategy {
+    return this.#runtimePresetPolicy?.statusStrategy ?? this.#statusStrategy
+  }
+
+  /**
+   * True when rendered-screen classification should run for this terminal
+   * (either a built-in detected agent or a preset using `agent-heuristic`
+   * whose foreground has not returned to an interactive shell).
+   */
+  isHeuristicAgentActive(): boolean {
+    if (this.activeAgentKind !== null) return true
+    if (this.effectiveStatusStrategy !== 'agent-heuristic') return false
+    return !isInteractiveShellCommand(this.#foregroundCommand)
+  }
+
+  /** Hot-update the base preset policy (called on `preset_save` / `preset_delete`). */
+  updatePresetPolicy(policy: TerminalPresetPolicy): boolean {
+    const nextStrategy = policy.statusStrategy ?? 'shell'
+    const nextBlocked = policy.blockedPatterns ? [...policy.blockedPatterns] : []
+    const nextWorking = policy.workingPatterns ? [...policy.workingPatterns] : []
+    const changed =
+      this.#statusStrategy !== nextStrategy ||
+      !arraysEqual(this.#blockedPatterns, nextBlocked) ||
+      !arraysEqual(this.#workingPatterns, nextWorking)
+    this.#statusStrategy = nextStrategy
+    this.#blockedPatterns = nextBlocked
+    this.#workingPatterns = nextWorking
+    return changed
+  }
+
+  /**
+   * Attach or clear a temporary foreground preset policy (for example when a
+   * `shell` terminal runs a registered custom agent command interactively).
+   */
+  setRuntimePresetPolicy(policy: TerminalPresetPolicy | null): boolean {
+    const prev = this.#runtimePresetPolicy
+    const next =
+      policy === null
+        ? null
+        : {
+            ...(policy.statusStrategy !== undefined
+              ? { statusStrategy: policy.statusStrategy }
+              : {}),
+            ...(policy.blockedPatterns !== undefined
+              ? { blockedPatterns: [...policy.blockedPatterns] }
+              : {}),
+            ...(policy.workingPatterns !== undefined
+              ? { workingPatterns: [...policy.workingPatterns] }
+              : {}),
+          }
+    const changed =
+      (prev === null) !== (next === null) ||
+      (prev !== null &&
+        next !== null &&
+        (prev.statusStrategy !== next.statusStrategy ||
+          !arraysEqual(prev.blockedPatterns ?? [], next.blockedPatterns ?? []) ||
+          !arraysEqual(prev.workingPatterns ?? [], next.workingPatterns ?? [])))
+    this.#runtimePresetPolicy = next
+    return changed
+  }
+
+  /** True while an active OSC 9;4 progress frame is holding `working`. */
+  isOscProgressActive(): boolean {
+    return this.#oscProgressActive
   }
 
   /** True while `PendingIdle` active screen re-confirmation is waiting for consecutive non-working captures. */
@@ -1026,7 +1292,7 @@ export class TerminalStateMachine {
       confidence: 'medium',
       updatedAt: now,
     }
-    if (this.activeAgentKind !== null) {
+    if (this.isHeuristicAgentActive()) {
       // Agent mode: run a full PendingIdle handoff window (`>= pendingIdleMs`) so
       // an agent waking up on background task completion stays seamlessly `working`.
       this.#clearDebounceTimer()
@@ -1062,6 +1328,7 @@ export class TerminalStateMachine {
       this.#clearDebounceTimer()
       this.#clearPendingIdleTimer()
       this.#clearSendGraceTimer()
+      this.#clearOscProgress()
       this.#backgroundWorkActive = false
       this.#idleVerifyPending = false
       this.#deferredIdleCandidate = undefined
@@ -1100,16 +1367,74 @@ export class TerminalStateMachine {
 
     const notifications = this.#oscParser.feed(rawBytes)
     if (notifications.length > 0 && !this.#hasHookState) {
-      const latest = notifications[notifications.length - 1]!
-      this.#hasOscAttention = true
-      this.#clearPendingIdleTimer()
-      this.#scheduleSignalCandidate({
-        kind: 'needs_attention',
-        source: 'osc_bell',
-        confidence: 'medium',
-        ...(latest.summary !== undefined ? { summary: latest.summary } : {}),
-        updatedAt: now,
-      })
+      for (const ev of notifications) {
+        if (ev.protocol === 'osc9_4') {
+          if (ev.progressState === 1 || ev.progressState === 3) {
+            this.#armOscProgress()
+            this.#hasOscAttention = false
+            this.#clearPendingIdleTimer()
+            this.#deferredIdleCandidate = undefined
+            this.#scheduleSignalCandidate({
+              kind: 'working',
+              source: 'osc_bell',
+              confidence: 'medium',
+              ...(ev.summary !== undefined ? { summary: ev.summary } : {}),
+              updatedAt: now,
+            })
+          } else if (ev.progressState === 2) {
+            this.#clearOscProgress()
+            this.#hasOscAttention = true
+            this.#clearPendingIdleTimer()
+            this.#deferredIdleCandidate = undefined
+            this.#scheduleSignalCandidate({
+              kind: 'needs_attention',
+              source: 'osc_bell',
+              confidence: 'medium',
+              ...(ev.summary !== undefined ? { summary: ev.summary } : {}),
+              updatedAt: now,
+            })
+          } else if (ev.progressState === 0) {
+            const wasProgressActive = this.#oscProgressActive
+            this.#clearOscProgress()
+            if (
+              wasProgressActive &&
+              !this.#backgroundWorkActive &&
+              this.#agentSignal.kind === 'working' &&
+              this.#agentSignal.source === 'osc_bell'
+            ) {
+              const idleCandidate: TerminalAgentSignal = {
+                kind: 'idle_hint',
+                source: 'osc_bell',
+                confidence: 'medium',
+                updatedAt: now,
+              }
+              if (this.isHeuristicAgentActive()) {
+                this.#clearDebounceTimer()
+                this.#confirmPendingIdleCapture(idleCandidate, now)
+              } else {
+                const fg = this.#foregroundCommand?.trim() ?? ''
+                if (fg.length === 0 || isInteractiveShellCommand(fg)) {
+                  this.#scheduleSignalCandidate(idleCandidate)
+                }
+              }
+            }
+          }
+          // `progressState === 4` (paused) neither claims `working` nor raises attention.
+          continue
+        }
+
+        this.#clearOscProgress()
+        this.#hasOscAttention = true
+        this.#clearPendingIdleTimer()
+        this.#deferredIdleCandidate = undefined
+        this.#scheduleSignalCandidate({
+          kind: 'needs_attention',
+          source: 'osc_bell',
+          confidence: 'medium',
+          ...(ev.summary !== undefined ? { summary: ev.summary } : {}),
+          updatedAt: now,
+        })
+      }
     }
   }
 
@@ -1119,6 +1444,7 @@ export class TerminalStateMachine {
     const now = this.#timers.now()
     this.#lastActivityAt = now
     this.#hasOscAttention = false
+    this.#clearOscProgress()
 
     let discreteChanged = false
     if (this.#unreadAttention) {
@@ -1169,6 +1495,8 @@ export class TerminalStateMachine {
       metaChanged = true
       if (isInteractiveShellCommand(meta.foregroundCommand)) {
         this.#detectedRuntimeAgent = null
+        this.#runtimePresetPolicy = null
+        this.#clearOscProgress()
       }
     }
     if (meta.paneTitle !== undefined && meta.paneTitle !== this.#paneTitle) {
@@ -1225,7 +1553,8 @@ export class TerminalStateMachine {
     }
 
     const agent = this.activeAgentKind
-    if (agent === null) {
+    const heuristicGeneric = agent === null && this.isHeuristicAgentActive()
+    if (agent === null && !heuristicGeneric) {
       // Shell mode (no active CLI agent).
       if (this.#hasOscAttention) {
         if (metaChanged) this.#emit(false)
@@ -1245,6 +1574,10 @@ export class TerminalStateMachine {
           updatedAt: now,
         })
       } else {
+        if (this.#oscProgressActive) {
+          if (metaChanged) this.#emit(false)
+          return
+        }
         this.#hadActiveWork = true
         this.#clearSendGraceTimer()
         this.#clearPendingIdleTimer()
@@ -1275,7 +1608,7 @@ export class TerminalStateMachine {
       return
     }
     if (
-      (agent === 'claude' && CLAUDE_TITLE_WORKING_RE.test(title)) ||
+      GENERIC_TITLE_WORKING_RE.test(title) ||
       (agent === 'codex' && CODEX_TITLE_SPINNER_RE.test(title))
     ) {
       this.#hasOscAttention = false
@@ -1318,13 +1651,26 @@ export class TerminalStateMachine {
       }
     }
 
-    if (agent === null) return
+    const useGenericHeuristic = agent === null && this.isHeuristicAgentActive()
+    if (agent === null && !useGenericHeuristic) return
 
-    const classification = classifyAgentScreen(agent, {
-      screenLines,
-      paneTitle: this.#paneTitle,
-      extraBlockedPatterns: this.#blockedPatterns,
-    })
+    const extraBlockedPatterns = this.#runtimePresetPolicy?.blockedPatterns ?? this.#blockedPatterns
+    const extraWorkingPatterns = this.#runtimePresetPolicy?.workingPatterns ?? this.#workingPatterns
+
+    const classification =
+      agent !== null
+        ? classifyAgentScreen(agent, {
+            screenLines,
+            paneTitle: this.#paneTitle,
+            extraBlockedPatterns,
+            extraWorkingPatterns,
+          })
+        : classifyGenericAgentScreen({
+            screenLines,
+            paneTitle: this.#paneTitle,
+            extraBlockedPatterns,
+            extraWorkingPatterns,
+          })
     if (classification.skipUpdate) return
 
     // Priority 2: OSC/BEL `needs_attention` holds over screen `idle_hint` until user responds or agent resumes working.
@@ -1354,15 +1700,17 @@ export class TerminalStateMachine {
     }
 
     if (candidate.kind === 'needs_attention') {
+      this.#clearOscProgress()
       this.#clearPendingIdleTimer()
       this.#deferredIdleCandidate = undefined
       this.#scheduleSignalCandidate(candidate)
       return
     }
 
-    // While ephemeral background child processes are still alive, hold `working`
-    // instead of letting a quiet foreground screen drop prematurely to `idle_hint`.
-    if (this.#backgroundWorkActive) {
+    // While ephemeral background child processes or an active OSC 9;4 progress
+    // frame are still alive, hold `working` instead of letting a quiet foreground
+    // screen drop prematurely to `idle_hint`.
+    if (this.#backgroundWorkActive || this.#oscProgressActive) {
       return
     }
 
@@ -1397,10 +1745,48 @@ export class TerminalStateMachine {
     this.#backgroundWorkActive = false
     this.#idleVerifyPending = false
     this.#deferredIdleCandidate = undefined
+    this.#clearOscProgress()
     this.#clearDebounceTimer()
     this.#clearPendingIdleTimer()
     this.#clearSendGraceTimer()
     this.#oscParser.reset()
+  }
+
+  #armOscProgress(): void {
+    this.#clearOscProgress()
+    this.#oscProgressActive = true
+    if (this.#oscProgressTtlMs <= 0) return
+    this.#oscProgressTimer = this.#timers.setTimer(() => {
+      this.#oscProgressTimer = undefined
+      this.#oscProgressActive = false
+      if (this.#disposed || this.#hasHookState || this.#backgroundWorkActive) return
+      if (this.#agentSignal.kind === 'working' && this.#agentSignal.source === 'osc_bell') {
+        const now = this.#timers.now()
+        const idleCandidate: TerminalAgentSignal = {
+          kind: 'idle_hint',
+          source: 'osc_bell',
+          confidence: 'low',
+          updatedAt: now,
+        }
+        if (this.isHeuristicAgentActive()) {
+          this.#clearDebounceTimer()
+          this.#confirmPendingIdleCapture(idleCandidate, now)
+        } else {
+          const fg = this.#foregroundCommand?.trim() ?? ''
+          if (fg.length === 0 || isInteractiveShellCommand(fg)) {
+            this.#scheduleSignalCandidate(idleCandidate)
+          }
+        }
+      }
+    }, this.#oscProgressTtlMs)
+  }
+
+  #clearOscProgress(): void {
+    this.#oscProgressActive = false
+    if (this.#oscProgressTimer !== undefined) {
+      this.#timers.clearTimer(this.#oscProgressTimer)
+      this.#oscProgressTimer = undefined
+    }
   }
 
   #armSendGrace(now: number): void {
