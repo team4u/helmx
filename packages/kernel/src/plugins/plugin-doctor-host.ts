@@ -135,6 +135,7 @@ function doctorBackend(): PluginHostBackend {
     listActiveSpawnExecutions: () => [],
     onEvent: () => () => {},
     emitEvent: () => {},
+    issueScopedProcessToken: () => unavailable('host.issueScopedProcessToken'),
     withFileLock: <T,>(_path: string, fn: () => Promise<T>): Promise<T> => fn(),
     nodeIpc: undefined,
     openTunnel: undefined,

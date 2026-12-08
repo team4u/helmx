@@ -7,6 +7,8 @@ import {
   HelmxError,
   compileValidator,
   formatValidationIssues,
+  isBuiltinNamespace,
+  isValidNodeId,
   redactJsonValue,
   s,
   type ActionManifest,
@@ -21,10 +23,18 @@ import {
   type PluginActionContext,
   type PluginSummary,
   type PluginUiContribution,
+  type ProcessTokenScope,
   type ScopedNodeFs,
+  type ScopedProcessTokenHandle,
   type TargetPathRef,
 } from '@helmx/protocol';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import {
+  MAX_SCOPED_ALLOW_ACTIONS,
+  SCOPED_PRINCIPAL_RE,
+  isPermanentlyForbiddenScopedAction,
+} from '../shared/process-token-authority.js';
+import { parseQualifiedActionId } from './capability-registry/action-registry.js';
 import { idempotentRelease } from './shared.js';
 import type { PluginTaskTracker } from './tracking.js';
 import {
@@ -164,6 +174,162 @@ export function normalizeAgentReportOptions(
     requestId: opts.requestId,
     whenBusy: opts.whenBusy ?? 'followUp',
     meta: { ...opts.meta, renderer: opts.meta.renderer },
+  };
+}
+
+/**
+ * Validates and normalizes a plugin's `issueScopedProcessToken(scope)` request:
+ * - Stamps/verifies unforgeable `principal` (`plugin:<pluginId>:<subject>` for non-builtin plugins;
+ *   builtin plugins may delegate cross-plugin principals such as `plugin:builtin:swarm:<groupId>:<member>`);
+ * - Enforces exact `<pluginId>.<actionId>` whitelist (no wildcards), permanent exclusion of credentials/auth/asks
+ *   decisions and non-`public` actions, and self-plugin-only action scope for non-builtin plugins.
+ */
+function normalizeScopedTokenRequest(
+  callingPluginId: string,
+  scope: ProcessTokenScope,
+  registeredActions: readonly ActionManifest[],
+): ProcessTokenScope {
+  if (typeof scope?.nodeId !== 'string' || !isValidNodeId(scope.nodeId)) {
+    throw new HelmxError(
+      'validation_error',
+      `issueScopedProcessToken nodeId must be a valid node ID, got ${String(scope?.nodeId)}`,
+      400,
+    );
+  }
+  if (
+    scope.conversationId !== undefined &&
+    (typeof scope.conversationId !== 'number' ||
+      !Number.isSafeInteger(scope.conversationId) ||
+      scope.conversationId <= 0)
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `issueScopedProcessToken conversationId must be a positive safe integer, got ${String(scope.conversationId)}`,
+      400,
+    );
+  }
+  if (typeof scope.principal !== 'string' || !SCOPED_PRINCIPAL_RE.test(scope.principal)) {
+    throw new HelmxError(
+      'validation_error',
+      `issueScopedProcessToken principal must match ${SCOPED_PRINCIPAL_RE.source} (no '~' or whitespace)`,
+      400,
+    );
+  }
+
+  const isBuiltinCaller = isBuiltinNamespace(callingPluginId);
+  let resolvedPrincipal: string;
+  if (scope.principal.startsWith('plugin:')) {
+    const ownPrefix = `plugin:${callingPluginId}:`;
+    if (!isBuiltinCaller) {
+      if (!scope.principal.startsWith(ownPrefix) || scope.principal.length <= ownPrefix.length) {
+        throw new HelmxError(
+          'forbidden',
+          `Plugin ${callingPluginId} cannot issue scoped tokens for principal '${scope.principal}'`,
+          403,
+          { pluginId: callingPluginId, principal: scope.principal },
+        );
+      }
+    } else {
+      const rest = scope.principal.slice('plugin:'.length);
+      const sep = rest.indexOf(':');
+      if (sep <= 0 || sep >= rest.length - 1) {
+        throw new HelmxError(
+          'validation_error',
+          `Scoped process token principal '${scope.principal}' must have format plugin:<pluginId>:<subject>`,
+          400,
+        );
+      }
+    }
+    resolvedPrincipal = scope.principal;
+  } else {
+    resolvedPrincipal = `plugin:${callingPluginId}:${scope.principal}`;
+    if (!SCOPED_PRINCIPAL_RE.test(resolvedPrincipal)) {
+      throw new HelmxError(
+        'validation_error',
+        `Resolved scoped process token principal '${resolvedPrincipal}' exceeds allowed format`,
+        400,
+      );
+    }
+  }
+
+  if (!Array.isArray(scope.allowActions) || scope.allowActions.length === 0) {
+    throw new HelmxError(
+      'validation_error',
+      'issueScopedProcessToken allowActions must be a non-empty array of <pluginId>.<actionId>',
+      400,
+    );
+  }
+  if (scope.allowActions.length > MAX_SCOPED_ALLOW_ACTIONS) {
+    throw new HelmxError(
+      'validation_error',
+      `issueScopedProcessToken allowActions exceeds maximum of ${MAX_SCOPED_ALLOW_ACTIONS} entries`,
+      400,
+    );
+  }
+
+  const manifestByQualified = new Map<string, ActionManifest>();
+  for (const manifest of registeredActions) {
+    manifestByQualified.set(`${manifest.pluginId}.${manifest.id}`, manifest);
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of scope.allowActions) {
+    if (typeof raw !== 'string' || raw.length === 0 || /\s/.test(raw) || raw.includes('*') || raw.includes('~')) {
+      throw new HelmxError(
+        'validation_error',
+        `allowActions entry must be an exact <pluginId>.<actionId> without wildcards, got ${String(raw)}`,
+        400,
+      );
+    }
+    const { pluginId: targetPluginId, actionId: targetActionId } = parseQualifiedActionId(raw);
+    const qualified = `${targetPluginId}.${targetActionId}`;
+    if (isPermanentlyForbiddenScopedAction(targetPluginId, targetActionId)) {
+      throw new HelmxError(
+        'forbidden',
+        `Action ${qualified} is permanently forbidden in scoped process tokens`,
+        403,
+        { pluginId: callingPluginId, targetPluginId, actionId: targetActionId },
+      );
+    }
+    const manifest = manifestByQualified.get(qualified);
+    if (manifest !== undefined && manifest.visibility !== 'public') {
+      throw new HelmxError(
+        'forbidden',
+        `Action ${qualified} has visibility '${manifest.visibility}' and cannot be granted to a scoped process token`,
+        403,
+        { pluginId: callingPluginId, targetPluginId, actionId: targetActionId, visibility: manifest.visibility },
+      );
+    }
+    if (!isBuiltinCaller) {
+      if (targetPluginId !== callingPluginId) {
+        throw new HelmxError(
+          'forbidden',
+          `Plugin ${callingPluginId} cannot grant scoped process token access to foreign action ${qualified}`,
+          403,
+          { pluginId: callingPluginId, targetPluginId, actionId: targetActionId },
+        );
+      }
+      if (manifest === undefined) {
+        throw new HelmxError(
+          'forbidden',
+          `Action ${qualified} is not a registered public action of plugin ${callingPluginId}`,
+          403,
+          { pluginId: callingPluginId, targetPluginId, actionId: targetActionId },
+        );
+      }
+    }
+    if (!seen.has(qualified)) {
+      seen.add(qualified);
+      deduped.push(qualified);
+    }
+  }
+
+  return {
+    nodeId: scope.nodeId,
+    ...(scope.conversationId !== undefined ? { conversationId: scope.conversationId } : {}),
+    principal: resolvedPrincipal,
+    allowActions: deduped,
   };
 }
 
@@ -376,6 +542,31 @@ export function wrapHostApi(
     emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void> {
       guard('host.emitEvent');
       return backend.emitEvent(type, payload, options);
+    },
+    issueScopedProcessToken(scope: ProcessTokenScope): ScopedProcessTokenHandle {
+      guard('host.issueScopedProcessToken');
+      const port = backend.issueScopedProcessToken;
+      if (port === undefined) {
+        throw new HelmxError(
+          'not_supported',
+          'Current host has not wired scoped process token issuance (host.issueScopedProcessToken)',
+          501,
+        );
+      }
+      const normalizedScope = normalizeScopedTokenRequest(pluginId, scope, deps.listActions());
+      const rawHandle = port(normalizedScope);
+      const release = idempotentRelease(() => {
+        rawHandle.dispose();
+      });
+      state.hostReleases.add(release);
+      return {
+        token: rawHandle.token,
+        principal: rawHandle.principal,
+        dispose: () => {
+          state.hostReleases.delete(release);
+          release();
+        },
+      };
     },
 
     // Trigger

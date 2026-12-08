@@ -1,0 +1,659 @@
+/**
+ * Streamable HTTP `/api/mcp` & scoped `hxr~` process-token HTTP enforcement tests:
+ * - `GET /api/mcp` -> `405 Method Not Allowed` (`Allow: POST`);
+ * - `Origin` guard: absent `Origin` allowed, strict same-origin allowed, cross-origin browser `403` without CORS reflection;
+ * - Bearer auth required (user token, standard `hxp~`, scoped `hxr~`; disposed `hxr~` -> `401` without fallback);
+ * - Scoped `hxr~` global route gate (`403 process_token_action_forbidden` outside `/api/actions` and `/api/mcp`),
+ *   filtered `GET /api/actions`, whitelisted `POST /api/actions`, ignored body `conversationId`, host-stamped `callerPrincipal`;
+ * - JSON-RPC 2.0 methods (`initialize`, `notifications/initialized` -> 202, `ping`, `tools/list`, `tools/call`,
+ *   `server/discover` -> `-32601`, malformed JSON -> `-32700`, > 1 MiB body -> `413`);
+ * - Permanent MCP exclusions (`visibility: 'ui' | 'internal'`, `credentials.*`, `core:asks.answer`, `core:asks.cancel`);
+ * - Two-tier projection: `<= 12` direct named tools (`exposeAsTool.name` or `<plugin>_<action>`, `readOnlyHint`)
+ *   vs `> 12` folded `helmx_action` meta-tool (`discover` / `describe` / `actionId + input`);
+ * - Outbound `SecretStash` redaction across direct and meta-tool results and error payloads.
+ */
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import {
+  HelmxError,
+  type PluginActionContext,
+  type PluginDefinition,
+} from '@helmx/protocol'
+import {
+  PluginHost,
+  ProcessTokenAuthority,
+  SecretStash,
+} from '@helmx/kernel'
+import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import {
+  createHubHandler,
+  MCP_DIRECT_TOOL_LIMIT,
+  MCP_META_TOOL_NAME,
+  type KernelHttpTarget,
+} from '../src/index.js'
+
+const ANY_OBJ = { type: 'object', additionalProperties: true } as const
+const EMPTY_OBJ = { type: 'object', properties: {}, additionalProperties: false } as const
+
+interface McpTestHarness {
+  readonly dataDir: string
+  readonly host: PluginHost
+  readonly processTokens: ProcessTokenAuthority
+  readonly stash: SecretStash
+  readonly handle: (req: Request) => Promise<Response>
+  postMcp(body: unknown, opts?: { token?: string; origin?: string; host?: string; rawBody?: string }): Promise<Response>
+  close(): Promise<void>
+}
+
+async function makeMcpHarness(plugins: PluginDefinition[], extraCoreActions?: (host: PluginHost) => void): Promise<McpTestHarness> {
+  const dataDir = await makeTempDir('helmx-mcp-route-')
+  const processTokens = new ProcessTokenAuthority(dataDir)
+  const stash = new SecretStash()
+  const host = new PluginHost({
+    dataDir,
+    docs: new MemoryDocStore(),
+    host: {
+      ...createPluginHostBackendFixture(),
+      emitEvent: () => {},
+      redact: (text) => stash.redact(text),
+      issueScopedProcessToken: (scope) => processTokens.createScopedProcessToken(scope),
+    },
+  })
+
+  for (const def of plugins) {
+    await host.register(def, { enabled: true })
+  }
+  extraCoreActions?.(host)
+
+  const kernelStub = {
+    dataDir,
+    auth: {
+      verifyToken: async (token: string) => token === 'user-token',
+    },
+    processTokens,
+    plugins: host,
+    stash,
+  } as unknown as KernelHttpTarget
+
+  const handle = createHubHandler({
+    kernel: kernelStub,
+    productRoutes: async (req) => {
+      if (new URL(req.url).pathname === '/api/product-secret') {
+        return Response.json({ product: true })
+      }
+      return undefined
+    },
+  })
+
+  return {
+    dataDir,
+    host,
+    processTokens,
+    stash,
+    handle,
+    postMcp(body, opts = {}) {
+      const headers = new Headers({ 'content-type': 'application/json' })
+      if (opts.token !== '') {
+        headers.set('authorization', `Bearer ${opts.token ?? 'user-token'}`)
+      }
+      if (opts.origin !== undefined) headers.set('origin', opts.origin)
+      if (opts.host !== undefined) headers.set('host', opts.host)
+      return handle(
+        new Request('http://127.0.0.1:3202/api/mcp', {
+          method: 'POST',
+          headers,
+          body: opts.rawBody ?? JSON.stringify(body),
+        }),
+      )
+    },
+    async close() {
+      await host.dispose().catch(() => {})
+      await cleanupDir(dataDir)
+    },
+  }
+}
+
+test('/api/mcp: GET returns 405, auth required, Origin guard allows absent/same-origin and rejects cross-origin 403', async () => {
+  const env = await makeMcpHarness([])
+  try {
+    // Unauthenticated POST -> 401
+    const unauth = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' }, { token: '' })
+    assert.equal(unauth.status, 401)
+
+    // Authenticated GET -> 405 Method Not Allowed + Allow: POST
+    const getRes = await env.handle(
+      new Request('http://127.0.0.1:3202/api/mcp', {
+        method: 'GET',
+        headers: { authorization: 'Bearer user-token' },
+      }),
+    )
+    assert.equal(getRes.status, 405)
+    assert.equal(getRes.headers.get('allow'), 'POST')
+
+    // Absent Origin -> allowed
+    const noOrigin = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'ping' })
+    assert.equal(noOrigin.status, 200)
+    assert.deepEqual(await noOrigin.json(), { jsonrpc: '2.0', id: 1, result: {} })
+
+    // Strict same-origin -> allowed
+    const sameOrigin = await env.postMcp(
+      { jsonrpc: '2.0', id: 2, method: 'ping' },
+      { origin: 'http://127.0.0.1:3202', host: '127.0.0.1:3202' },
+    )
+    assert.equal(sameOrigin.status, 200)
+
+    // Cross-origin host -> 403 without CORS reflection
+    const crossHost = await env.postMcp(
+      { jsonrpc: '2.0', id: 3, method: 'ping' },
+      { origin: 'https://evil.example.com', host: '127.0.0.1:3202' },
+    )
+    assert.equal(crossHost.status, 403)
+    assert.equal(crossHost.headers.get('access-control-allow-origin'), null)
+
+    // Cross-origin port on localhost -> 403 without CORS reflection
+    const crossPort = await env.postMcp(
+      { jsonrpc: '2.0', id: 4, method: 'ping' },
+      { origin: 'http://127.0.0.1:9999', host: '127.0.0.1:3202' },
+    )
+    assert.equal(crossPort.status, 403)
+    assert.equal(crossPort.headers.get('access-control-allow-origin'), null)
+
+    // Origin: null -> 403
+    const nullOrigin = await env.postMcp(
+      { jsonrpc: '2.0', id: 5, method: 'ping' },
+      { origin: 'null', host: '127.0.0.1:3202' },
+    )
+    assert.equal(nullOrigin.status, 403)
+  } finally {
+    await env.close()
+  }
+})
+
+test('/api/mcp: JSON-RPC 2.0 handshake, notifications/initialized, unknown method -32601, parse error, and body size limit', async () => {
+  const env = await makeMcpHarness([])
+  try {
+    // initialize
+    const initRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test-client', version: '1.0' } },
+    })
+    assert.equal(initRes.status, 200)
+    const initJson = (await initRes.json()) as {
+      jsonrpc: string
+      id: number
+      result: { protocolVersion: string; capabilities: { tools: { listChanged: boolean } }; serverInfo: { name: string; version: string } }
+    }
+    assert.equal(initJson.jsonrpc, '2.0')
+    assert.equal(initJson.id, 1)
+    assert.equal(initJson.result.protocolVersion, '2025-03-26')
+    assert.deepEqual(initJson.result.capabilities, { tools: { listChanged: false } })
+    assert.equal(initJson.result.serverInfo.name, 'helmx')
+    assert.ok(initJson.result.serverInfo.version.length > 0)
+
+    // notifications/initialized (no id) -> 202 Accepted
+    const notifRes = await env.postMcp({
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    })
+    assert.equal(notifRes.status, 202)
+
+    // server/discover -> -32601 Method not found
+    const unknownRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 'req-9',
+      method: 'server/discover',
+    })
+    assert.equal(unknownRes.status, 200)
+    const unknownJson = (await unknownRes.json()) as { id: string; error: { code: number; message: string } }
+    assert.equal(unknownJson.id, 'req-9')
+    assert.equal(unknownJson.error.code, -32601)
+
+    // Malformed JSON -> 400 with -32700
+    const badJson = await env.postMcp(null, { rawBody: '{not valid json' })
+    assert.equal(badJson.status, 400)
+    const badJsonBody = (await badJson.json()) as { error: { code: number } }
+    assert.equal(badJsonBody.error.code, -32700)
+
+    // Oversized body (> 1 MiB) -> 413
+    const huge = await env.postMcp(null, { rawBody: `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"${'a'.repeat(1024 * 1024 + 128)}"}` })
+    assert.equal(huge.status, 413)
+  } finally {
+    await env.close()
+  }
+})
+
+test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct named tools (<=12), permanent exclusions, callerPrincipal, and SecretStash redaction', async () => {
+  const capturedContexts: PluginActionContext[] = []
+  const secretValue = 'sk-super-secret-token-value-9999'
+
+  const env = await makeMcpHarness(
+    [
+      {
+        id: 'builtin:swarm',
+        definePlugin(ctx) {
+          ctx.action({
+            id: 'board_read',
+            description: 'Read swarm board',
+            idempotent: true,
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: (_input, actionCtx) => {
+              capturedContexts.push({ ...actionCtx })
+              return { messages: [`secret=${secretValue}`], who: actionCtx.callerPrincipal ?? null }
+            },
+          })
+          ctx.action({
+            id: 'board_post',
+            description: 'Post to swarm board',
+            idempotent: false,
+            inputSchema: {
+              type: 'object',
+              properties: { text: { type: 'string' } },
+              required: ['text'],
+              additionalProperties: false,
+            },
+            outputSchema: ANY_OBJ,
+            handler: (input: { text: string }, actionCtx) => {
+              capturedContexts.push({ ...actionCtx })
+              if (input.text === 'fail-with-secret') {
+                throw new HelmxError('boom', `leaked ${secretValue}`, 400)
+              }
+              return {
+                posted: input.text,
+                principal: actionCtx.callerPrincipal ?? null,
+                conversationId: actionCtx.conversationId ?? null,
+              }
+            },
+          })
+          ctx.action({
+            id: 'admin_ui',
+            description: 'UI only action',
+            visibility: 'ui',
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ ok: true }),
+          })
+          ctx.action({
+            id: 'secret_internal',
+            description: 'Internal only action',
+            visibility: 'internal',
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ ok: true }),
+          })
+          ctx.action({
+            id: 'custom_named',
+            description: 'Action with explicit exposeAsTool name',
+            idempotent: true,
+            exposeAsTool: { name: 'swarm_explicit_tool' },
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ ok: true }),
+          })
+        },
+      },
+      {
+        id: 'ext:notes',
+        definePlugin(ctx) {
+          ctx.action({
+            id: 'search',
+            description: 'Search notes',
+            idempotent: true,
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ hits: [] }),
+          })
+        },
+      },
+    ],
+    (host) => {
+      // Register core:asks.answer, core:asks.cancel, and core:credentials.list to prove permanent MCP exclusion
+      host.registerCoreAction('core:asks', {
+        id: 'answer',
+        description: 'Answer ask',
+        cli: { hidden: true },
+        inputSchema: EMPTY_OBJ,
+        outputSchema: ANY_OBJ,
+        handler: () => ({ ok: true }),
+      })
+      host.registerCoreAction('core:asks', {
+        id: 'cancel',
+        description: 'Cancel ask',
+        cli: { hidden: true },
+        inputSchema: EMPTY_OBJ,
+        outputSchema: ANY_OBJ,
+        handler: () => ({ ok: true }),
+      })
+      host.registerCoreAction('core:credentials', {
+        id: 'list',
+        description: 'List credentials',
+        cli: { hidden: true },
+        inputSchema: EMPTY_OBJ,
+        outputSchema: ANY_OBJ,
+        handler: () => ({ ok: true }),
+      })
+    },
+  )
+
+  env.stash.addRedaction(secretValue)
+
+  try {
+    // 1. User token tools/list sees all public non-excluded actions (<=12 -> direct mode)
+    //    and NEVER sees ui, internal, core:credentials.*, core:asks.answer, or core:asks.cancel.
+    const userToolsRes = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    assert.equal(userToolsRes.status, 200)
+    const userToolsJson = (await userToolsRes.json()) as {
+      result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> }
+    }
+    const userToolNames = userToolsJson.result.tools.map((t) => t.name)
+    assert.deepEqual(userToolNames, [
+      'swarm_board_post',
+      'swarm_board_read',
+      'swarm_explicit_tool',
+      'ext_notes_search',
+    ])
+    const byName = new Map(userToolsJson.result.tools.map((t) => [t.name, t]))
+    assert.equal(byName.get('swarm_board_read')?.annotations.readOnlyHint, true)
+    assert.equal(byName.get('swarm_board_post')?.annotations.readOnlyHint, false)
+    assert.equal(byName.get('swarm_explicit_tool')?.annotations.readOnlyHint, true)
+
+    // 2. Issue scoped hxr~ token limited to 2 Swarm actions
+    const scoped = env.processTokens.createScopedProcessToken({
+      nodeId: 'local',
+      principal: 'plugin:builtin:swarm:grp-7:worker-1',
+      allowActions: ['builtin:swarm.board_read', 'builtin:swarm.board_post'],
+    })
+
+    // 2a. Scoped token on /api/mcp tools/list sees ONLY the 2 whitelisted tools
+    const scopedToolsRes = await env.postMcp(
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      { token: scoped.token },
+    )
+    const scopedToolsJson = (await scopedToolsRes.json()) as {
+      result: { tools: Array<{ name: string }> }
+    }
+    assert.deepEqual(
+      scopedToolsJson.result.tools.map((t) => t.name),
+      ['swarm_board_post', 'swarm_board_read'],
+    )
+
+    // 2b. Scoped token tools/call stamps callerPrincipal and redacts SecretStash secrets
+    const callRes = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'swarm_board_read', arguments: {} },
+      },
+      { token: scoped.token },
+    )
+    assert.equal(callRes.status, 200)
+    const callJson = (await callRes.json()) as {
+      result: { content: Array<{ type: string; text: string }>; isError?: boolean }
+    }
+    assert.equal(callJson.result.isError, undefined)
+    const callText = callJson.result.content[0]!.text
+    assert.ok(!callText.includes(secretValue), 'secret must be redacted in MCP tool output')
+    assert.ok(callText.includes('[REDACTED]'))
+    assert.ok(callText.includes('plugin:builtin:swarm:grp-7:worker-1'))
+
+    // 2c. Tool error message is also redacted
+    const errCallRes = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'swarm_board_post', arguments: { text: 'fail-with-secret' } },
+      },
+      { token: scoped.token },
+    )
+    const errCallJson = (await errCallRes.json()) as {
+      result: { content: Array<{ type: string; text: string }>; isError?: boolean }
+    }
+    assert.equal(errCallJson.result.isError, true)
+    assert.ok(!errCallJson.result.content[0]!.text.includes(secretValue))
+    assert.ok(errCallJson.result.content[0]!.text.includes('[REDACTED]'))
+
+    // 2d. Calling a non-whitelisted tool over MCP fails with -32602
+    const blockedMcpCall = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'ext_notes_search', arguments: {} },
+      },
+      { token: scoped.token },
+    )
+    const blockedMcpJson = (await blockedMcpCall.json()) as { error: { code: number } }
+    assert.equal(blockedMcpJson.error.code, -32602)
+
+    // 3. Scoped token HTTP routes enforcement:
+    //    - GET /api/actions returns only whitelisted public actions
+    const listActionsRes = await env.handle(
+      new Request('http://127.0.0.1:3202/api/actions', {
+        method: 'GET',
+        headers: { authorization: `Bearer ${scoped.token}` },
+      }),
+    )
+    assert.equal(listActionsRes.status, 200)
+    const listed = (await listActionsRes.json()) as Array<{ pluginId: string; id: string }>
+    assert.deepEqual(
+      listed.map((a) => `${a.pluginId}.${a.id}`).sort(),
+      ['builtin:swarm.board_post', 'builtin:swarm.board_read'],
+    )
+
+    //    - POST /api/actions/:pluginId/:actionId whitelisted succeeds, ignores forged body conversationId, stamps callerPrincipal
+    const postAllowed = await env.handle(
+      new Request('http://127.0.0.1:3202/api/actions/builtin%3Aswarm/board_post', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${scoped.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ input: { text: 'hello' }, conversationId: 999 }),
+      }),
+    )
+    assert.equal(postAllowed.status, 200)
+    assert.deepEqual(await postAllowed.json(), {
+      posted: 'hello',
+      principal: 'plugin:builtin:swarm:grp-7:worker-1',
+      conversationId: null,
+    })
+
+    //    - POST /api/actions for non-whitelisted action -> 403 process_token_action_forbidden
+    const postDenied = await env.handle(
+      new Request('http://127.0.0.1:3202/api/actions/ext%3Anotes/search', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${scoped.token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ input: {} }),
+      }),
+    )
+    assert.equal(postDenied.status, 403)
+    const deniedJson = (await postDenied.json()) as { error: { code: string } }
+    assert.equal(deniedJson.error.code, 'process_token_action_forbidden')
+
+    //    - Non-action/non-mcp routes (including core routes and productRoutes) -> 403 process_token_action_forbidden
+    for (const path of ['/api/conversations', '/api/plugins', '/api/product-secret']) {
+      const res = await env.handle(
+        new Request(`http://127.0.0.1:3202${path}`, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${scoped.token}` },
+        }),
+      )
+      assert.equal(res.status, 403, `expected 403 on ${path}`)
+      const json = (await res.json()) as { error: { code: string } }
+      assert.equal(json.error.code, 'process_token_action_forbidden')
+    }
+
+    //    - After dispose(), token returns 401 unauthorized without fallback
+    scoped.dispose()
+    const revokedRes = await env.postMcp(
+      { jsonrpc: '2.0', id: 6, method: 'ping' },
+      { token: scoped.token },
+    )
+    assert.equal(revokedRes.status, 401)
+  } finally {
+    await env.close()
+  }
+})
+
+test('/api/mcp: > 12 permitted actions fold into single helmx_action meta-tool (discover / describe / invoke)', async () => {
+  const totalActions = MCP_DIRECT_TOOL_LIMIT + 2 // 14 public actions -> triggers meta-tool folding
+  const env = await makeMcpHarness(
+    [
+      {
+        id: 'ext:many',
+        definePlugin(ctx) {
+          for (let i = 1; i <= totalActions; i += 1) {
+            ctx.action({
+              id: `op_${String(i).padStart(2, '0')}`,
+              description: `Operation number ${i}`,
+              idempotent: i % 2 === 0,
+              inputSchema: {
+                type: 'object',
+                properties: { value: { type: 'string' } },
+                additionalProperties: false,
+              },
+              outputSchema: ANY_OBJ,
+              handler: (input: { value?: string }, actionCtx) => ({
+                op: i,
+                value: input.value ?? null,
+                principal: actionCtx.callerPrincipal ?? null,
+              }),
+            })
+          }
+        },
+      },
+    ],
+    (host) => {
+      host.registerCoreAction('core:asks', {
+        id: 'answer',
+        description: 'Excluded ask answer',
+        cli: { hidden: true },
+        inputSchema: EMPTY_OBJ,
+        outputSchema: ANY_OBJ,
+        handler: () => ({ ok: true }),
+      })
+    },
+  )
+
+  try {
+    // 1. tools/list returns single helmx_action meta-tool
+    const listRes = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ name: string }> }
+    }
+    assert.deepEqual(listJson.result.tools.map((t) => t.name), [MCP_META_TOOL_NAME])
+
+    // 2. discover: true with query filter
+    const discoverRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: MCP_META_TOOL_NAME,
+        arguments: { discover: true, pluginId: 'ext:many', query: 'number 14' },
+      },
+    })
+    const discoverJson = (await discoverRes.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean }
+    }
+    assert.equal(discoverJson.result.isError, undefined)
+    const discovered = JSON.parse(discoverJson.result.content[0]!.text) as Array<{ actionId: string; idempotent?: true }>
+    assert.equal(discovered.length, 1)
+    assert.equal(discovered[0]?.actionId, 'ext:many.op_14')
+    assert.equal(discovered[0]?.idempotent, true)
+
+    // 3. describe: true returns full manifest for permitted action, refuses excluded core:asks.answer
+    const describeOk = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: MCP_META_TOOL_NAME,
+        arguments: { actionId: 'ext:many.op_01', describe: true },
+      },
+    })
+    const describeOkJson = (await describeOk.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean }
+    }
+    assert.equal(describeOkJson.result.isError, undefined)
+    const manifest = JSON.parse(describeOkJson.result.content[0]!.text) as { pluginId: string; id: string }
+    assert.equal(manifest.pluginId, 'ext:many')
+    assert.equal(manifest.id, 'op_01')
+
+    const describeExcluded = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: MCP_META_TOOL_NAME,
+        arguments: { actionId: 'core:asks.answer', describe: true },
+      },
+    })
+    const describeExcludedJson = (await describeExcluded.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean }
+    }
+    assert.equal(describeExcludedJson.result.isError, true)
+
+    // 4. Execute permitted action via helmx_action with a wide (>12) scoped hxr~ token
+    const allManyActions = Array.from(
+      { length: totalActions },
+      (_, i) => `ext:many.op_${String(i + 1).padStart(2, '0')}`,
+    )
+    const wideScoped = env.processTokens.createScopedProcessToken({
+      nodeId: 'local',
+      principal: 'plugin:builtin:swarm:grp-9:wide-worker',
+      allowActions: allManyActions,
+    })
+    const execRes = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: MCP_META_TOOL_NAME,
+          arguments: { actionId: 'ext:many.op_03', input: { value: 'hello-meta' } },
+        },
+      },
+      { token: wideScoped.token },
+    )
+    const execJson = (await execRes.json()) as {
+      result: { content: Array<{ text: string }>; isError?: boolean }
+    }
+    assert.equal(execJson.result.isError, undefined)
+    assert.deepEqual(JSON.parse(execJson.result.content[0]!.text), {
+      op: 3,
+      value: 'hello-meta',
+      principal: 'plugin:builtin:swarm:grp-9:wide-worker',
+    })
+
+    // 5. Executing permanently excluded action via helmx_action fails with isError: true
+    const execExcluded = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: {
+          name: MCP_META_TOOL_NAME,
+          arguments: { actionId: 'core:asks.answer', input: {} },
+        },
+      },
+      { token: wideScoped.token },
+    )
+    const execExcludedJson = (await execExcluded.json()) as {
+      result: { isError?: boolean }
+    }
+    assert.equal(execExcludedJson.result.isError, true)
+
+    wideScoped.dispose()
+  } finally {
+    await env.close()
+  }
+})

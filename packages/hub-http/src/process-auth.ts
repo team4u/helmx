@@ -13,7 +13,9 @@
 import {
   HelmxError,
   type CoreOperationProcessAuth,
+  type ProcessTokenScope,
 } from '@helmx/protocol'
+import { isPermanentlyForbiddenScopedAction } from '@helmx/kernel'
 import type { RouteContext } from './route-context.js'
 
 export interface ProcessAuthActionMeta {
@@ -34,6 +36,46 @@ export interface ProcessAuthKernelPort {
   }
 }
 
+/** Whether a verified process token carries a restricted `allowActions` whitelist (`hxr~` token). */
+export function isScopedProcessToken(
+  scope: ProcessTokenScope | undefined,
+): scope is ProcessTokenScope & { readonly allowActions: readonly string[] } {
+  return scope?.allowActions !== undefined
+}
+
+/** Whether `(pluginId, actionId)` is permitted by a process token's `allowActions` whitelist (always true for unscoped tokens). */
+export function isActionAllowedByProcessScope(
+  scope: ProcessTokenScope | undefined,
+  pluginId: string,
+  actionId: string,
+): boolean {
+  if (!isScopedProcessToken(scope)) return true
+  if (isPermanentlyForbiddenScopedAction(pluginId, actionId)) return false
+  return scope.allowActions.includes(`${pluginId}.${actionId}`)
+}
+
+/** Throw `403 process_token_action_forbidden` when a scoped (`hxr~`) process token lacks permission for `(pluginId, actionId)`. */
+export function assertScopedProcessActionAllowed(
+  ctx: Pick<RouteContext, 'authKind' | 'processScope'>,
+  pluginId: string,
+  actionId: string,
+): void {
+  if ((ctx.authKind ?? 'user') !== 'process') return
+  if (!isScopedProcessToken(ctx.processScope)) return
+  if (!isActionAllowedByProcessScope(ctx.processScope, pluginId, actionId)) {
+    throw new HelmxError(
+      'process_token_action_forbidden',
+      `Scoped process token is not permitted to invoke ${pluginId}.${actionId}`,
+      403,
+      {
+        pluginId,
+        actionId,
+        ...(ctx.processScope.principal !== undefined ? { principal: ctx.processScope.principal } : {}),
+      },
+    )
+  }
+}
+
 export async function assertProcessAuth(
   ctx: Pick<RouteContext, 'authKind' | 'processScope'>,
   kernel: ProcessAuthKernelPort,
@@ -41,6 +83,8 @@ export async function assertProcessAuth(
   action: ProcessAuthActionMeta,
 ): Promise<void> {
   if ((ctx.authKind ?? 'user') !== 'process') return
+
+  assertScopedProcessActionAllowed(ctx, action.pluginId, action.actionId)
 
   const actionLabel = `${action.pluginId}.${action.actionId}`
   if (policy === 'forbid') {
@@ -64,7 +108,7 @@ export async function assertProcessAuth(
   }
 }
 
-/** Route-level convenience wrapper: uses host-wired `ctx.assertProcessAuth`, failing closed on `'forbid'`. */
+/** Route-level convenience wrapper: uses host-wired `ctx.assertProcessAuth`, failing closed on `'forbid'` and scoped whitelists. */
 export async function assertProcessRequestAuth(
   ctx: Pick<RouteContext, 'authKind' | 'processScope' | 'assertProcessAuth'>,
   policy: CoreOperationProcessAuth,
@@ -75,6 +119,7 @@ export async function assertProcessRequestAuth(
     await ctx.assertProcessAuth(policy, action)
     return
   }
+  assertScopedProcessActionAllowed(ctx, action.pluginId, action.actionId)
   if (policy === 'forbid') {
     throw new HelmxError(
       'forbidden',

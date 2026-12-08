@@ -622,8 +622,9 @@ export class RuntimeAgentSpawn {
       })
     }
     const { profileId, forkSameProfile } = resolveForkMode(input.profileId, input.fork, parent.profileId)
-    const profile = await this.deps.conversations.readProfile(profileId)
-    if (profile === undefined) {
+    const isExternalRuntime = profileId.includes(':')
+    const profile = isExternalRuntime ? undefined : await this.deps.conversations.readProfile(profileId)
+    if (!isExternalRuntime && profile === undefined) {
       throw new HelmxError('not_found', `agentType '${profileId}' is not a registered Profile (profiles/${profileId} not found)`, 404)
     }
     if (
@@ -634,7 +635,7 @@ export class RuntimeAgentSpawn {
         parentConversationId: input.parentConversationId,
         parentNodeId: parent.nodeId,
         parentCwd: parent.cwd,
-        profileNodeId: profile.nodeId,
+        profileNodeId: profile?.nodeId,
         forkSameProfile,
         requestNodeId: input.requestNodeId,
         requestCwd: input.requestCwd,
@@ -647,10 +648,10 @@ export class RuntimeAgentSpawn {
     // unknown remote platforms pass through verbatim. `parentCwd` preserves the parent snapshot verbatim.
     const { nodeId, sourceCwd } = resolveSpawnTargetChain({
       requestNodeId: input.requestNodeId,
-      profileNodeId: profile.nodeId,
+      profileNodeId: profile?.nodeId,
       parentNodeId: parent.nodeId,
       requestCwd: input.requestCwd,
-      profileCwd: profile.cwd,
+      profileCwd: profile?.cwd,
       parentCwd: parent.cwd,
       defaultCwd: this.deps.toolDeps.defaultCwd,
       forkSameProfile,

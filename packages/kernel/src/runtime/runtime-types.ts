@@ -25,6 +25,7 @@ import type { ConversationService } from './conversation-service.js'
 import type { HubListenInfo } from './hub-access.js'
 import type { ModelRegistry } from './model-registry.js'
 import type { NodeManager } from './node-manager.js'
+import type { ProcessTokenAuthority } from '../shared/process-token-authority.js'
 import type { RuntimeAgentSpawn } from './runtime-agent-spawn.js'
 import type { RuntimeOwnershipManager } from './runtime-ownership.js'
 import type { RuntimeTriggerDispatcher } from './runtime-triggers.js'
@@ -49,6 +50,8 @@ export interface RuntimeServicesHost {
 export interface CoreActionsRuntimeHost {
   readonly artifacts: Pick<SvcArtifactService, 'list'>
   readonly asks: AskService
+  /** Kernel-owned in-memory process token authority (backing `ctx.host.issueScopedProcessToken`). */
+  readonly processTokens: Pick<ProcessTokenAuthority, 'createScopedProcessToken'>
   readonly conversations: ConversationService
   readonly models: ModelRegistry
   readonly nodeForward: NodeForwardService
@@ -83,6 +86,8 @@ export interface RuntimeHostBackendSource {
   readonly models: ModelRegistry
   readonly agentSpawn: RuntimeAgentSpawn
   readonly asks: AskService
+  /** Kernel-owned in-memory process token authority (backing `ctx.host.issueScopedProcessToken`). */
+  readonly processTokens: Pick<ProcessTokenAuthority, 'createScopedProcessToken'>
   /** Plugin host (build provider lookup for companion kit bundle export). */
   readonly plugins: PluginHost
   /** External plugin management port (`undefined` when the composition root wired none). */

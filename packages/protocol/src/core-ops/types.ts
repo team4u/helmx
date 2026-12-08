@@ -29,6 +29,24 @@ export type CoreOperationProcessAuth = 'allow' | 'forbid'
 export interface ProcessTokenScope {
   readonly nodeId: string
   readonly conversationId?: number
+  /**
+   * Host-stamped unforgeable caller principal (e.g. `plugin:<pluginId>:<subjectId>`).
+   * Present on scoped/restricted `hxr~` process tokens.
+   */
+  readonly principal?: string
+  /**
+   * Exact action whitelist (`<pluginId>.<actionId>`, no wildcards).
+   * When present, restricts the token to whitelisted actions on `/api/actions` and `/api/mcp`;
+   * when omitted, the token is a standard full-privilege `hxp~` managed process token.
+   */
+  readonly allowActions?: readonly string[]
+}
+
+/** Disposable handle returned by `ctx.host.issueScopedProcessToken` for an in-memory `hxr~` scoped process token. */
+export interface ScopedProcessTokenHandle {
+  readonly token: string
+  readonly principal: string
+  dispose(): void
 }
 
 /** Built-in boundary validator names enforced on URL `:param` segments before JSON Schema check. */

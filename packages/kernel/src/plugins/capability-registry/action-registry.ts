@@ -50,6 +50,8 @@ export interface ActionCallerIdentity {
   readonly callerPluginId?: string;
   /** Host-stamped HTTP credential kind; ONLY honored when forwarded by HTTP router. */
   readonly authKind?: 'user' | 'process';
+  /** Host-stamped unforgeable caller principal verified from a scoped (`hxr~`) process token. */
+  readonly callerPrincipal?: string;
 }
 
 /** Execution delegate of a kernel-declared core action identity (the plugin action is the sole implementation). */

@@ -87,10 +87,10 @@ export interface PluginProviderPort {
  *    (`listPlugins` / `listUi` / `listActions` / `invokeAction` / `prepareAction`).
  */
 
-/** Core domain: the public slice, with `isClosing` normalized to a function and the model catalog read optional. */
+/** Core domain: the public slice, with `isClosing` normalized to a function and optional catalog/token ports. */
 export interface PluginHostCoreBackend
-  extends Omit<HelmxHostCoreApi, 'isClosing' | 'listModels'>,
-    Partial<Pick<HelmxHostCoreApi, 'listModels'>> {
+  extends Omit<HelmxHostCoreApi, 'isClosing' | 'listModels' | 'issueScopedProcessToken'>,
+    Partial<Pick<HelmxHostCoreApi, 'listModels' | 'issueScopedProcessToken'>> {
   /** Host closing status (backing `ctx.host.isClosing` getter). */
   isClosing(): boolean
 }
@@ -259,7 +259,7 @@ export interface PluginHostBackend
 type PluginHostOptionalFunctionPorts = {
   [K in keyof PluginHostBackend as undefined extends PluginHostBackend[K]
     ? NonNullable<PluginHostBackend[K]> extends (...args: never[]) => unknown
-      ? Exclude<K, 'openTunnel' | 'openPipeProcess' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs'>
+      ? Exclude<K, 'openTunnel' | 'openPipeProcess' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'issueScopedProcessToken'>
       : never
     : never]: NonNullable<PluginHostBackend[K]>
 }

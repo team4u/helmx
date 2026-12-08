@@ -35,6 +35,7 @@ import {
   errorResponse,
   errorToResponse,
   isSetupOriginAllowed,
+  isStrictSameOriginAllowed,
   makeJsonRedactor,
   preflightResponse,
   withCors,
@@ -42,7 +43,7 @@ import {
 } from './http-utils.js'
 import { verifyBearerToken } from './auth-routes.js'
 import { handleApi, type CoreRoutesTarget } from './routes.js'
-import { assertProcessAuth } from './process-auth.js'
+import { assertProcessAuth, isScopedProcessToken } from './process-auth.js'
 import { decodeSegments, findPluginRoute, PathDecodeError } from './route-match.js'
 import type { SseTransportOptions } from './sse.js'
 import { acceptsGzip, gzipJsonResponse } from './gzip.js'
@@ -130,6 +131,15 @@ export function createHubHandler(
         )
       }
 
+      // Strict same-origin gate on /api/mcp: allow CLI/agent direct requests without Origin,
+      // reject any cross-origin browser Origin with 403 without reflecting CORS headers.
+      if (normalized === '/api/mcp' && !isStrictSameOriginAllowed(request, origin)) {
+        return gzipJsonResponse(
+          request,
+          errorResponse(redactor, 403, 'origin_not_allowed', 'cross-origin Origin is not allowed on /api/mcp'),
+        )
+      }
+
       if (request.method === 'OPTIONS') {
         return preflightResponse(origin)
       }
@@ -199,6 +209,26 @@ export function createHubHandler(
       }
       const authKind: 'user' | 'process' = verified.kind
       const processScope: ProcessTokenScope | undefined = verified.scope
+
+      // Global route gate for scoped/restricted (`hxr~`) process tokens:
+      // only `/api/actions` (list + whitelisted invoke) and `/api/mcp` are reachable.
+      if (authKind === 'process' && isScopedProcessToken(processScope)) {
+        if (!isScopedProcessRouteAllowed(request.method, segments)) {
+          return gzipJsonResponse(
+            request,
+            withCors(
+              errorResponse(
+                redactor,
+                403,
+                'process_token_action_forbidden',
+                'Scoped process token is only permitted on /api/actions and /api/mcp',
+                processScope.principal !== undefined ? { principal: processScope.principal } : undefined,
+              ),
+              origin,
+            ),
+          )
+        }
+      }
 
       // Composition-root product routes: authenticated, ahead of core dispatch, never shadowed by it.
       if (productRoutes !== undefined) {
@@ -276,6 +306,17 @@ function jsonContentTypeOk(request: Request): boolean {
   const raw = request.headers.get('content-type')
   if (raw === null) return !requestHasBody(request)
   return raw.split(';')[0]!.trim().toLowerCase() === 'application/json'
+}
+
+/** Scoped (`hxr~`) process tokens are restricted globally to `/api/actions` and `/api/mcp`. */
+function isScopedProcessRouteAllowed(method: string, segments: string[]): boolean {
+  if (segments[0] !== 'api') return false
+  if (segments[1] === 'mcp' && segments.length === 2) return true
+  if (segments[1] === 'actions') {
+    if (segments.length === 2 && method === 'GET') return true
+    if (segments.length === 4 && method === 'POST') return true
+  }
+  return false
 }
 
 /** Check whether the decoded segments match a plugin route declared as public. */

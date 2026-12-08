@@ -58,6 +58,21 @@ function coreBackend(runtime: RuntimeHostBackendSource): PluginHostCoreBackend {
     emitEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void> {
       return runtime.emitHostEvent(type, payload, options)
     },
+    issueScopedProcessToken: (scope) => {
+      const handle = runtime.processTokens.createScopedProcessToken(scope)
+      const releaseRedaction = runtime.stash.addRedaction(handle.token)
+      let disposed = false
+      return {
+        token: handle.token,
+        principal: handle.principal,
+        dispose: () => {
+          if (disposed) return
+          disposed = true
+          handle.dispose()
+          releaseRedaction()
+        },
+      }
+    },
   }
 }
 

@@ -40,6 +40,7 @@ import {
 import { handleNodeDomain, handleEnvExecDomain, type NodeRoutesTarget } from './node-routes.js'
 import { handleOmniboxDomain, type OmniboxRoutesTarget } from './omnibox-routes.js'
 import { handlePluginsDomain, handleActionsDomain, type PluginRoutesTarget } from './plugin-routes.js'
+import { handleMcpDomain } from './mcp.js'
 import { handleArtifactsDomain, handleSkillsDomain, type AssetRoutesTarget } from './asset-routes.js'
 import { handleSessionDocsDomain, type SessionDocRoutesTarget } from './session-doc-routes.js'
 
@@ -125,6 +126,7 @@ const DOMAIN_HANDLERS: Readonly<
   artifacts: handleArtifactsDomain,
   plugins: handlePluginsDomain,
   actions: handleActionsDomain,
+  mcp: handleMcpDomain,
   'session-docs': handleSessionDocsDomain,
   nodes: handleNodeDomain,
   env: handleEnvExecDomain,
