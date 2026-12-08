@@ -108,6 +108,10 @@ export function createWorkerHandlers(
     if (input.forkEntryId !== undefined && input.forkFrom === undefined) {
       throw new HelmxError('validation_error', '指定 forkEntryId 时必须同时指定 forkFrom', 400, {})
     }
+    if (input.wake !== undefined && typeof input.wake !== 'boolean') {
+      throw new HelmxError('validation_error', `wake 必须是布尔值（收到：${String(input.wake)}）`, 400, {})
+    }
+    const wake = input.wake ?? true
 
     let sourceConvId: number | undefined
     if (input.forkFrom !== undefined) {
@@ -148,13 +152,18 @@ export function createWorkerHandlers(
       const existing = fresh.members.find((m) => m.name === memberName)
       if (existing) {
         if (idempotencyKey && existing.dispatchKey === idempotencyKey) {
-          const postSeq = existing.briefPostSeq ?? groups.getPosts(fresh.id).find((p) => p.kind === 'brief' && p.to.includes(existing.name))?.seq ?? existing.lastWakeTaskSeq ?? fresh.headSeq
+          const allPosts = groups.getPosts(fresh.id)
+          const briefPost =
+            (existing.briefPostSeq !== undefined ? allPosts.find((p) => p.seq === existing.briefPostSeq) : undefined) ??
+            allPosts.find((p) => p.kind === 'brief' && p.to.includes(existing.name))
+          const postSeq = existing.briefPostSeq ?? briefPost?.seq ?? existing.lastWakeTaskSeq ?? fresh.headSeq
           return {
             kind: 'cached',
             result: {
               workerConversationId: existing.conversationId, groupId: fresh.id, name: existing.name,
               ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
-              postSeq, ...buildWorkerCapacity(fresh.members, getConfig().maxWorkersPerGroup),
+              postSeq, wake: briefPost?.wake ?? true,
+              ...buildWorkerCapacity(fresh.members, getConfig().maxWorkersPerGroup),
             },
           }
         }
@@ -290,12 +299,13 @@ export function createWorkerHandlers(
             lifecycle: 'active', ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}), createdAt: now,
           },
           input.prompt,
+          { wake },
         )
 
         const result: DispatchWorkerResult = {
           workerConversationId: created.id, groupId: admission.groupId, name: memberName,
           ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
-          postSeq: post.seq,
+          postSeq: post.seq, wake: post.wake,
           ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(admission.groupId))?.members, getConfig().maxWorkersPerGroup),
         }
         admission.resolveGate(result)

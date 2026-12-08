@@ -7,6 +7,7 @@ import {
   COORDINATOR_SCOPE,
   HISTORY_PARTICIPANT_SCOPE,
   PARTICIPANT_SCOPE,
+  isMemberStandby,
   type BoardPost,
   type BoardViewDoc,
   type SwarmCoordinator,
@@ -67,7 +68,8 @@ function formatBoardStatusSummary(view: BoardViewDoc): string {
       `Members (${capacityText}): ${view.members
         .map((m) => {
           const paused = m.lifecycle === 'active' && m.liveState === 'idle' ? countPausedUnreadWakeups(m, view.posts, view.group.headSeq) : 0
-          return `@${m.name} (#${m.conversationId}, ${m.lifecycle}, ${m.liveState}${m.model !== undefined ? `, model=${m.model}${m.thinkingLevel !== undefined ? `(${m.thinkingLevel})` : ''}` : ''}, cursor=${m.readCursorSeq}/${m.pendingWakeupSeq}${paused > 0 ? `, pausedWakeups=${paused}` : ''}${m.worktreeId !== undefined ? `, worktree=${m.worktreeId}` : ''})`
+          const stateText = isMemberStandby(m) ? 'standby' : m.liveState
+          return `@${m.name} (#${m.conversationId}, ${m.lifecycle}, ${stateText}${m.model !== undefined ? `, model=${m.model}${m.thinkingLevel !== undefined ? `(${m.thinkingLevel})` : ''}` : ''}, cursor=${m.readCursorSeq}/${m.pendingWakeupSeq}${paused > 0 ? `, pausedWakeups=${paused}` : ''}${m.worktreeId !== undefined ? `, worktree=${m.worktreeId}` : ''})`
         })
         .join('; ')}`,
     )
@@ -159,12 +161,12 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'dispatch_worker', cli: ['dispatch-worker', 'Recruit a named swarm peer worker'],
     description: 'Recruit a named peer worker role into an active swarm collaboration group (bounded by maxWorkersPerGroup, default 12 concurrent active workers; archive finished idle workers to free slots).',
     toolDescription:
-      'Recruit a named peer role into the active swarm collaboration group with optional worktree isolation and clean-anchor conversation forking (bounded by maxWorkersPerGroup, default 12 active workers—archive finished idle workers via swarm_archive_worker to free slots). Starts the worker asynchronously in the background and returns immediately.',
+      'Recruit a named peer role into the active swarm collaboration group with optional worktree isolation, clean-anchor conversation forking, and optional wake: false standby recruitment (bounded by maxWorkersPerGroup, default 12 active workers—archive finished idle workers via swarm_archive_worker to free slots). By default starts the worker asynchronously in the background and returns immediately; with wake: false, records the brief on the board without starting a turn so its first peer handoff or coordinator wakeup delivers both together.',
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c)),
     formatOutput: (_i, r) =>
-      `Dispatched @${r.name} (#${r.workerConversationId}) in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
-    projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, memberName: r.name, workerConversationId: r.workerConversationId, seq: r.postSeq }),
+      `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
+    projectPresentationMeta: (_i, r) => ({ groupId: r.groupId, memberName: r.name, workerConversationId: r.workerConversationId, seq: r.postSeq, wake: r.wake }),
   })
 
   registerTool({
@@ -174,7 +176,16 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       'Publish a structured message on the swarm collaboration board with deterministic target resolution and orthogonal wake control (handoff and done posts from worktree members automatically attach a worktree snapshot).',
     scope: PARTICIPANT_SCOPE, inputSchema: Schemas.boardPostInputSchema, outputSchema: Schemas.boardPostOutputSchema,
     handler: (input, c) => boardPost(input, c.conversationId, c.signal, callKeyOf(c)),
-    formatOutput: (_i, r) => `Posted #${r.post.seq} [${r.post.kind}] -> ${(r.post.resolvedTargets.length > 0 ? r.post.resolvedTargets : r.post.to).join(', ')} (wake=${r.post.wake}).`,
+    formatOutput: (_i, r) => {
+      const base = `Posted #${r.post.seq} [${r.post.kind}] -> ${(r.post.resolvedTargets.length > 0 ? r.post.resolvedTargets : r.post.to).join(', ')} (wake=${r.post.wake}).`
+      if (!r.post.wake) {
+        const peerTargets = r.post.resolvedTargets.filter((t) => t !== 'coordinator')
+        if (peerTargets.length > 0) {
+          return `${base} Note: wake=false recorded passively without waking ${peerTargets.map((t) => `@${t}`).join(', ')} (use brief/handoff/review or wake=true if action is required).`
+        }
+      }
+      return base
+    },
     projectPresentationMeta: (_i, r) => ({ groupId: r.post.groupId, postKind: r.post.kind, seq: r.post.seq }),
   })
 

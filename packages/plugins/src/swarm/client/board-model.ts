@@ -123,6 +123,7 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     !isNonEmptyStr(m.nodeId) || typeof m.cwd !== 'string' || (m.worktreeId !== undefined && typeof m.worktreeId !== 'string') ||
     (m.lifecycle !== 'active' && m.lifecycle !== 'archived') || !isNonNegInt(m.readCursorSeq) || !isNonNegInt(m.pendingWakeupSeq) ||
     (m.lastPostSeq !== undefined && !isPosInt(m.lastPostSeq)) || (m.lastWakeTaskSeq !== undefined && !isPosInt(m.lastWakeTaskSeq)) ||
+    (m.briefPostSeq !== undefined && !isPosInt(m.briefPostSeq)) ||
     (m.silentExitNudgeSeq !== undefined && !isPosInt(m.silentExitNudgeSeq)) || !isFinNum(m.createdAt) ||
     (m.archivedAt !== undefined && !isFinNum(m.archivedAt)) ||
     (m.model !== undefined && typeof m.model !== 'string') || (m.thinkingLevel !== undefined && typeof m.thinkingLevel !== 'string')
@@ -145,6 +146,7 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
     ...(isNonEmptyStr(m.worktreeId) ? { worktreeId: m.worktreeId } : {}),
     ...(m.lastPostSeq !== undefined ? { lastPostSeq: m.lastPostSeq } : {}),
     ...(m.lastWakeTaskSeq !== undefined ? { lastWakeTaskSeq: m.lastWakeTaskSeq } : {}),
+    ...(m.briefPostSeq !== undefined ? { briefPostSeq: m.briefPostSeq } : {}),
     ...(m.silentExitNudgeSeq !== undefined ? { silentExitNudgeSeq: m.silentExitNudgeSeq } : {}),
     ...(lastOutboundEdge ? { lastOutboundEdge } : {}),
     ...(runDurationMs !== undefined ? { runDurationMs } : {}),
@@ -462,6 +464,20 @@ export function resolveConversationBoardLink(conversationId: number | undefined,
 }
 
 export const isMemberInFlight = (m: BoardMemberView): boolean => m.lifecycle === 'active' && (m.liveState === 'working' || m.liveState === 'blocked')
+
+export function isMemberStandby(
+  m: Pick<BoardMemberView, 'lifecycle' | 'liveState' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'>,
+): boolean {
+  return (
+    m.lifecycle === 'active' &&
+    m.liveState === 'idle' &&
+    m.briefPostSeq !== undefined &&
+    m.readCursorSeq < m.briefPostSeq &&
+    m.lastWakeTaskSeq === undefined &&
+    m.pendingWakeupSeq <= m.readCursorSeq &&
+    (m.turnCount ?? 0) === 0
+  )
+}
 
 export function sortBoardMembersForDisplay<T extends BoardMemberView>(members: readonly T[]): T[] {
   const rank = (m: T): number =>

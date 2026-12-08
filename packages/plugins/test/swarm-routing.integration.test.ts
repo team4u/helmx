@@ -1979,4 +1979,169 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       assert.ok(swarmPlanCap!.impl.toolNames.includes(toolName), `planning orchestration whitelist must include ${toolName}`)
     }
   })
+
+  test('swarm-int17: standby worker (wake=false) stays zero-turn without stall, bundles brief with first peer handoff, shows peer roster, and survives reload', async (t) => {
+    const root = useTempDir(t, 'helmx-swarm-standby-it-')
+    const dataDir = join(root, 'data')
+    const repoDir = join(root, 'repo')
+    gitTemplate.cloneTo(repoDir)
+
+    const faux = makeFauxProvider()
+    const app = await openSwarmRuntime({
+      dataDir,
+      cwd: repoDir,
+      faux,
+    })
+    t.onTestFinished(() => app.close())
+
+    const { kernel } = app
+    const coord = await kernel.conversations.createConversation({
+      title: 'Standby Loop Coord',
+      profileId: 'assistant',
+      cwd: repoDir,
+    })
+    const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
+      title: 'Author + Standby Verifier',
+      objective: 'Verify zero-bounce standby handoff loop',
+      conversationId: coord.id,
+    })) as { groupId: string }
+
+    const authorPrompts: string[] = []
+    const verifierPrompts: string[] = []
+    const coordReports: string[] = []
+
+    setSwarmRoleResponses(faux, {
+      author: [
+        (ctx) => {
+          authorPrompts.push(JSON.stringify(ctx.messages))
+          return fauxAssistantMessage(
+            [
+              fauxToolCall('swarm_board_post', {
+                to: ['verifier'],
+                kind: 'handoff',
+                body: 'Implemented patch; ready for @verifier review.',
+              }),
+            ],
+            { stopReason: 'toolUse' },
+          )
+        },
+        fauxAssistantMessage('Handed off to @verifier.'),
+      ],
+      verifier: [
+        (ctx) => {
+          verifierPrompts.push(JSON.stringify(ctx.messages))
+          return fauxAssistantMessage(
+            [
+              fauxToolCall('swarm_board_post', {
+                to: ['coordinator'],
+                kind: 'done',
+                refs: [3],
+                body: 'Verified @author patch from #3; LGTM.',
+              }),
+            ],
+            { stopReason: 'toolUse' },
+          )
+        },
+        fauxAssistantMessage('Delivered final verification to coordinator.'),
+      ],
+      coordinator: [
+        (ctx) => {
+          coordReports.push(JSON.stringify(ctx.messages))
+          return fauxAssistantMessage('Coordinator received final verification.')
+        },
+      ],
+    })
+
+    // 1) Dispatch verifier in standby mode (wake: false) -> zero turns, no wakeup, idempotent tool replay preserves wake=false
+    const verifier = (await kernel.plugins.executeTool(
+      'swarm_dispatch_worker',
+      {
+        groupId,
+        name: 'verifier',
+        access: 'readonly',
+        isolation: 'inherit',
+        wake: false,
+        prompt: 'STANDBY_CONTRACT: inspect @author handoff and post done to coordinator.',
+      },
+      { conversationId: coord.id, callId: 'standby-call-1' },
+    )) as { workerConversationId: number; postSeq: number; wake: boolean }
+    assert.equal(verifier.wake, false)
+    assert.equal(verifier.postSeq, 1)
+
+    const replayedVerifier = (await kernel.plugins.executeTool(
+      'swarm_dispatch_worker',
+      {
+        groupId,
+        name: 'verifier',
+        access: 'readonly',
+        isolation: 'inherit',
+        wake: false,
+        prompt: 'STANDBY_CONTRACT: inspect @author handoff and post done to coordinator.',
+      },
+      { conversationId: coord.id, callId: 'standby-call-1' },
+    )) as { workerConversationId: number; postSeq: number; wake: boolean }
+    assert.equal(replayedVerifier.workerConversationId, verifier.workerConversationId)
+    assert.equal(replayedVerifier.postSeq, 1)
+    assert.equal(replayedVerifier.wake, false)
+
+    await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
+    assert.equal(verifierPrompts.length, 0, 'standby worker must not be woken on dispatch')
+    assert.equal(kernel.conversations.getConversation(verifier.workerConversationId).completionSeq, 0)
+
+    // Reload plugin while verifier is standby -> still zero turns and NO spurious [stall]
+    await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
+    await kernel.plugins.enable(SWARM_PLUGIN_ID)
+    await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
+    assert.equal(verifierPrompts.length, 0, 'reload must not wake standby worker')
+    const boardAfterReload = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
+    assert.equal(boardAfterReload.posts.some((p) => p.kind === 'stall'), false, 'standby-only group must not stall on reload')
+
+    const statusWhileStandby = (await kernel.plugins.invokeAction(
+      SWARM_PLUGIN_ID,
+      'board_status',
+      { groupId },
+      { conversationId: coord.id },
+    )) as BoardViewDoc
+    assert.equal(statusWhileStandby.headline.text, '1 standby member(s) ready')
+    assert.equal(statusWhileStandby.members[0]?.briefPostSeq, 1)
+
+    // 2) Dispatch active author -> author sees @verifier in Active peers, hands off to @verifier,
+    //    verifier wakes ONCE with BOTH standby brief #1 and handoff #3 bundled, then delivers done #4 to coordinator!
+    const author = (await kernel.plugins.invokeAction(
+      SWARM_PLUGIN_ID,
+      'dispatch_worker',
+      {
+        groupId,
+        name: 'author',
+        access: 'readwrite',
+        isolation: 'inherit',
+        prompt: 'Implement patch and handoff to @verifier.',
+      },
+      { conversationId: coord.id },
+    )) as { workerConversationId: number; postSeq: number; wake: boolean }
+    assert.equal(author.wake, true)
+
+    await waitFor(() => coordReports.length >= 1 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, {
+      timeoutMs: CHAIN_WAIT_MS,
+    })
+    await kernel.conversations.waitForIdle(author.workerConversationId)
+    await kernel.conversations.waitForIdle(verifier.workerConversationId)
+    await kernel.conversations.waitForIdle(coord.id)
+
+    assert.equal(authorPrompts.length, 1)
+    assert.match(authorPrompts[0]!, /Active peers: @verifier \(readonly, inherit\)/)
+
+    assert.equal(verifierPrompts.length, 1, 'verifier must wake once on peer handoff')
+    assert.match(verifierPrompts[0]!, /Active peers: @author \(readwrite, inherit\)/)
+    assert.match(verifierPrompts[0]!, /#1 \[brief\] @coordinator -> verifier \(wake=false\)/)
+    assert.match(verifierPrompts[0]!, /STANDBY_CONTRACT: inspect @author handoff/)
+    assert.match(verifierPrompts[0]!, /#3 \[handoff\] @author -> verifier/)
+
+    assert.equal(coordReports.length, 1, 'coordinator woken once only on final verifier done')
+    assert.match(coordReports[0]!, /idleMembers: .*@verifier/)
+    assert.match(coordReports[0]!, /idleMembers: .*@author/)
+    assert.doesNotMatch(coordReports[0]!, /@verifier \(standby\)/, 'woken verifier is no longer standby')
+
+    await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
+  })
 })

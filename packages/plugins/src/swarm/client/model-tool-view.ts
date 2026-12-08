@@ -44,6 +44,7 @@ export interface SwarmToolFacts {
   retainedCount?: number
   postCount?: number
   seq?: number
+  wake?: boolean
   archived?: boolean
   aborted?: boolean
 }
@@ -82,6 +83,8 @@ export function resolveSwarmToolFacts(
       facts.taskExcerpt = asTrimmed(inp['prompt'], 96)
       facts.model = asTrimmed(meta?.['model'], 200) ?? asTrimmed(inp['model'], 200)
       facts.thinkingLevel = asTrimmed(meta?.['effort'], 32) ?? asTrimmed(inp['effort'], 32)
+      if (typeof meta?.['wake'] === 'boolean') facts.wake = meta['wake']
+      else if (typeof inp['wake'] === 'boolean') facts.wake = inp['wake']
       if (isPosInt(meta?.['seq'])) facts.seq = meta['seq']
       break
     case 'swarm_board_post': {

@@ -21,13 +21,13 @@
 # 1. 在会话 42 上建组并记录返回的 groupId
 group_id=$(helmx swarm create-group --conversation-id 42 --title "重构导出模块" --json | jq -r '.groupId')
 
-# 2. 派工一名隔离工作树写手和一名只读审阅者
+# 2. 派工一名隔离工作树写手和一名空闲待命的只读审阅者（写手完工 handoff 时自动合包唤醒）
 helmx swarm dispatch-worker --group-id "$group_id" --name author \
   --isolation worktree --access readwrite \
   --prompt "修改 src/export.ts 并补全单测；提交后用 swarm_board_post 发 handoff 给 @verifier。"
 
 helmx swarm dispatch-worker --group-id "$group_id" --name verifier \
-  --access readonly --isolation inherit \
+  --access readonly --isolation inherit --wake=false \
   --prompt "检视 @author 的 worktree 分支与测试结果；有问题发 review 给 @author，通过后发 done 给 coordinator。"
 
 # 3. 合入代码后结单（如分支尚未合入，传 --keep-worktree 保留待合入分支）
@@ -39,7 +39,7 @@ helmx swarm close-group --group-id "$group_id" --abort-running --keep-worktree
 ### 1. 建组、成员派生与单轨隔离
 
 - **按需建组与严格归属**：仅顶层人类直连会话可创建活跃协作组（插件启动不会创建常驻后台会话）。派工成员在 `createConversation` / `forkConversation` 边界原子写入 `ownedBy: 'helmx'`。
-- **异构成员配置**：每个成员可独立指定 `profileId`、计算节点 `nodeId`（显式 `'local'` 切回 Hub 本机；远端节点须提供 `cwd` 或兼容 Profile `cwd`，节点离线在建会话前即报 `409 node_offline`）、工作目录 `cwd`、`model`（`provider/model` 或 `tier/<id>`）、`effort`、`access`（`readwrite` / `readonly`，`readonly` 为任务约定而非硬工具沙箱）与 `isolation`（`inherit` / `worktree`）。
+- **异构成员配置与空闲待命（`wake: false`）**：每个成员可独立指定 `profileId`、计算节点 `nodeId`（显式 `'local'` 切回 Hub 本机；远端节点须提供 `cwd` 或兼容 Profile `cwd`，节点离线在建会话前即报 `409 node_offline`）、工作目录 `cwd`、`model`（`provider/model` 或 `tier/<id>`）、`effort`、`access`（`readwrite` / `readonly`，`readonly` 为任务约定而非硬工具沙箱）、`isolation`（`inherit` / `worktree`）与 `wake`（默认 `true` 立即唤醒；传 `false` 则仅记录初始 `brief` 并在零回合待命态挂入花名册，待首次被同伴 `handoff` 或主控唤醒时自动将初始 `brief` 与该唤醒帖合并送达，优先搭配 `readonly` + `inherit` 审阅角色使用）。
 - **并发写隔离与分支合入**：需要改代码或集成验证的成员应传 `isolation: 'worktree'`，由 [`builtin:worktree`](worktree.md) 分配受管工作树、挂载持久持有锁（`ManagedWorktreeHold`），并在 `before_turn` 单轨注入 `<worktree_context>`。注意主控本机的 `git merge` 仅适用于同节点工作树，跨节点工作树需在各自节点合入。
 - **隔离不是建组或派工的理由**：`swarm_create_group` 的指引与 `subagent` / `SubagentWorkflow` 共用同一套「默认自己做」门槛（且不点名可能已停用的其他插件工具）；改动只是需要落在隔离工作树时，当前会话自己 `worktree_attach_current` 即可，不要为了拿工作树招募成员。
 - **热分叉上下文边界（`forkFrom` / `forkEntryId`）**：支持从 `'coordinator'` 或既有成员名分叉（并可指定 `core:conversations.get` 返回的整数 `forkEntryId`）。分叉成员持久记录 `forked: true`，每回合注入 `<active_swarm_group>` 上下文边界规则（将分叉前历史视为只读背景，不再重放旧委托），且始终保持叶子收口。
@@ -59,7 +59,7 @@ flowchart LR
 ```
 
 - **消息类型与 `#seq` 引用**：支持 `brief`、`handoff`、`review`、`comment`、`blocker`、`done`（`stall` 为系统保留类型，手动发帖报 `400 validation_error`）。正文上限 `32,768` 字符；`refs: [seq]` 与正文 `#seq` 引用历史记录。带 worktree 的成员发 `handoff` 或 `done` 时自动附带 `worktreeSnapshot`（`worktreeId`、`branch`、`commitsAhead`、`dirtyCount`、`additions`、`deletions`、`changedFilesPreview`）。
-- **对等寻址与无抄送纪律**：`to` 填 `'coordinator'`、活跃成员名（可选前导 `@`）或 `'all'`（仅主控和人工可用，成员用 `'all'` 报 `403 swarm_broadcast_forbidden`）；未知或已归档目标报 `404 swarm_unknown_target`。当 `wake: true` 时，剔除发帖者自身后若无活跃可唤醒目标，直接返回 `409 swarm_no_active_targets` 防止静默掉棒。因为 `wake` 作用于整个 `to` 列表（`comment` 默认 `false`，其余默认 `true`），**对等交接只点名下一跳责任人，严禁把 `coordinator` 或旁观者写进 `to` 做 CC**。
+- **对等寻址、花名册可见性与无抄送纪律**：`to` 填 `'coordinator'`、活跃成员名（可选前导 `@`）或 `'all'`（仅主控和人工可用，成员用 `'all'` 报 `403 swarm_broadcast_forbidden`）；未知或已归档目标报 `404 swarm_unknown_target`。当 `wake: true` 时，剔除发帖者自身后若无活跃可唤醒目标，直接返回 `409 swarm_no_active_targets` 防止静默掉棒；当 `wake: false` 且指向活跃同伴时，工具回执会显式提醒本次未唤醒目标以防误发被动消息。成员唤醒信封 `<swarm_board_wakeup>` 自动附带当前活跃同伴花名册（`Active peers`），主控汇报 `<swarm_board_report>` 与 `board_status` 同步展示空闲/待命成员（`standby`）。因为 `wake` 作用于整个 `to` 列表（`comment` 默认 `false`，其余默认 `true`），**对等交接只点名下一跳责任人，严禁把 `coordinator` 或旁观者写进 `to` 做 CC**。
 - **成员唤醒 CAS 水位重试（v0.8.0）**：唤醒成员（及静默退出补发提醒）统一经 `ctx.host.submitInputGuarded` 投递，并携带 `{ expectedOwnership: 'helmx', expectedStateSeq: summary.stateChangeSeq }`；遇到并发状态推进触发 `state_seq_conflict` 时，自动重新读取状态并最多重试 `2` 次（`MAX_STATE_SEQ_CONFLICT_RETRIES = 2`），不轻易丢单或误判失败。
 - **主控汇报投递（`deliverAgentReport`）**：主控 `<swarm_board_report>` 汇总经 50ms 微批窗口合并，通过 `ctx.host.deliverAgentReport(..., { whenBusy: 'followUp' })` 投递：
   - `blocker` 与 `stall` 无论 `to` 或 `wake` 如何，均强制立即上报主控；
@@ -87,7 +87,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `create_group` | `swarm_create_group` | `helmx swarm create-group` | 顶层人类会话建立活跃协作组（支持可选 `objective`） |
 | `update_group` | `swarm_update_group` | `helmx swarm update-group` | 修改当前活跃组的 `title` 或 `objective`（主控） |
-| `dispatch_worker` | `swarm_dispatch_worker` | `helmx swarm dispatch-worker` | 派工并唤醒成员（可选 `profileId`/`nodeId`/`cwd`/`isolation`/`forkFrom`/`forkEntryId`/`model`/`effort`/`access`）（主控） |
+| `dispatch_worker` | `swarm_dispatch_worker` | `helmx swarm dispatch-worker` | 派工并唤醒成员，或传 `wake: false` 预建零回合待命成员（可选 `profileId`/`nodeId`/`cwd`/`isolation`/`forkFrom`/`forkEntryId`/`model`/`effort`/`access`/`wake`）（主控） |
 | `board_post` | `swarm_board_post` | `helmx swarm board-post` | 发黑板消息（`to`/`kind`/`body`/`wake`/`refs`）（全组成员） |
 | `board_read` | `swarm_board_read` | `helmx swarm board-read` | 分页读黑板（`sinceSeq`/`seqs`/`limit` 1..200，`idempotent: true`）（全组成员及历史成员） |
 | `board_status` | `swarm_board_status` | `helmx swarm board-status` | 查编组态势、成员游标、实时状态与保留工作树（`idempotent: true`）（全组成员及历史成员） |

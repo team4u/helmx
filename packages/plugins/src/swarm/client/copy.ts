@@ -7,7 +7,7 @@ import {
   type HelmxLocale,
   type LocalizedText,
 } from '@helmx/ui'
-import type { BoardPostKind, BoardViewDoc, MemberLiveState } from './board-model.ts'
+import { isMemberStandby, type BoardPostKind, type BoardViewDoc, type MemberLiveState } from './board-model.ts'
 
 const L = (en: string, zh: string): LocalizedText => ({ en, 'zh-CN': zh })
 const T = (locale: HelmxLocale, en: string, zh: string): string => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
@@ -55,6 +55,7 @@ export const memberAccessLabel = (access: 'readwrite' | 'readonly', locale: Helm
 export const TRACE_CREATE_GROUP = L('Start swarm group', '创建协同编组')
 export const TRACE_UPDATE_GROUP = L('Update swarm group', '更新协同编组')
 export const TRACE_DISPATCH = L('Dispatch member', '派工成员')
+export const TRACE_DISPATCH_STANDBY = L('Standby', '待命')
 export const TRACE_BOARD_POST = L('Board post', '黑板发布')
 export const TRACE_BOARD_READ = L('Read board', '读取协同记录')
 export const TRACE_BOARD_STATUS = L('Check status', '查看协同态势')
@@ -145,6 +146,7 @@ export const SW_BODY_COLLAPSE = L('Collapse', '收起长文')
 export const PANEL_MEMBERS_EMPTY = L('No members dispatched yet.', '尚未派工成员。')
 export const PANEL_POSTS_EMPTY = L('No board posts yet.', '暂无协同记录。')
 export const PANEL_MEMBER_ARCHIVED = L('Archived', '已归档')
+export const PANEL_MEMBER_STANDBY = L('Standby', '待命')
 export const PANEL_CLOSE_GROUP = L('Close group', '结单')
 export const PANEL_CLOSE_DIALOG_TITLE = L('Close swarm group', '结单协同编组')
 export const PANEL_CLOSE_DIALOG_DESC = L('Archive active members and end this collaboration group.', '归档活跃成员并结束当前协同编组。')
@@ -202,10 +204,14 @@ export function resolvePanelHeadlineText(view: BoardViewDoc, locale: HelmxLocale
       const list = activeWorkingMembers.map((m) => `@${m}`).join(', ')
       return T(locale, `Active: ${list}`, `执行中：${list}`)
     }
-    const activeCount = members.filter((m) => m.lifecycle === 'active').length
-    return activeCount === 0
-      ? T(locale, 'Group ready — dispatch peer roles to start collaboration', '编组已就绪 — 请派工对等成员开始协同')
-      : T(locale, `${activeCount} active member${activeCount === 1 ? '' : 's'} idle`, `${activeCount} 名活跃成员空闲待命`)
+    const activeMembers = members.filter((m) => m.lifecycle === 'active')
+    if (activeMembers.length === 0) {
+      return T(locale, 'Group ready — dispatch peer roles to start collaboration', '编组已就绪 — 请派工对等成员开始协同')
+    }
+    if (activeMembers.every((m) => isMemberStandby(m))) {
+      return T(locale, `${activeMembers.length} standby member${activeMembers.length === 1 ? '' : 's'} ready`, `${activeMembers.length} 名待命成员已就绪`)
+    }
+    return T(locale, `${activeMembers.length} active member${activeMembers.length === 1 ? '' : 's'} idle`, `${activeMembers.length} 名活跃成员空闲待命`)
   }
   return headline.text
 }

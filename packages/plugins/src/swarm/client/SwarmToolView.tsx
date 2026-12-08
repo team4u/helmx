@@ -103,6 +103,10 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   const title = resolveLocalizedText(TOOL_TITLES[props.toolName] ?? C.TRACE_UNKNOWN_TOOL, locale)
   const displaySummary = isError && errorLine ? errorLine : buildTraceSummary(facts, locale)
   const seqBadge = facts.seq !== undefined ? `#${facts.seq}` : undefined
+  const dispatchStandbyBadge =
+    facts.toolName === 'swarm_dispatch_worker' && facts.wake === false
+      ? <Badge tone="neutral">{resolveLocalizedText(C.TRACE_DISPATCH_STANDBY, locale)}</Badge>
+      : undefined
 
   const navigation = clickTarget !== undefined ? {
     label: [title, displaySummary, seqBadge, clickTarget.kind === 'member' && facts.memberName
@@ -121,7 +125,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   return (
     <TimelineRow
       title={title} icon={facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'}
-      error={isError} summary={displaySummary}
+      error={isError} badges={dispatchStandbyBadge} summary={displaySummary}
       secondary={facts.model !== undefined ? <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} /> : undefined}
       disclosure={props.disclosure} navigation={navigation}
       status={(

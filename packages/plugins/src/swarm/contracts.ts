@@ -136,6 +136,7 @@ export interface CollabGroupRuntime {
     groupId: string,
     member: Omit<GroupMemberState, 'readCursorSeq' | 'pendingWakeupSeq' | 'lastWakeTaskSeq'>,
     briefPrompt: string,
+    options?: { wake?: boolean },
   ): Promise<{ group: CollabGroupRecord; member: GroupMemberState; post: BoardPost }>
   appendPost(groupId: string, draft: AppendPostDraft): Promise<BoardPost>
   mutateGroup<T>(
@@ -358,6 +359,23 @@ export const isPosIntId = (v: unknown): v is number => typeof v === 'number' && 
 export const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 export const isFiniteTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 export const isBoardPostKind = (v: unknown): v is BoardPostKind => typeof v === 'string' && (BOARD_POST_KINDS as readonly string[]).includes(v)
+export const isStandbyBriefPost = (post: Pick<BoardPost, 'from' | 'kind' | 'wake'>): boolean =>
+  post.from === 'coordinator' && post.kind === 'brief' && !post.wake
+export function isMemberStandby(
+  member: Pick<GroupMemberState, 'lifecycle' | 'briefPostSeq' | 'lastWakeTaskSeq' | 'pendingWakeupSeq' | 'readCursorSeq' | 'turnCount'> & {
+    liveState?: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing'
+  },
+): boolean {
+  if (member.lifecycle !== 'active') return false
+  if (member.liveState !== undefined && member.liveState !== 'idle') return false
+  return (
+    member.briefPostSeq !== undefined &&
+    member.readCursorSeq < member.briefPostSeq &&
+    member.lastWakeTaskSeq === undefined &&
+    member.pendingWakeupSeq <= member.readCursorSeq &&
+    (member.turnCount ?? 0) === 0
+  )
+}
 export const isEnoent = (err: unknown): boolean => typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT'
 export const isLifecycleTeardownError = (err: unknown): boolean =>
   err instanceof HelmxError && (err.code === 'plugin_disabled' || err.code === 'plugin_context_expired' || err.code === 'plugin_host_disposed')

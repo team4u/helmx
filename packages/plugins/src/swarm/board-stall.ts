@@ -4,7 +4,7 @@
  * - 6-condition group quiescence guard with 3-way root-cause attribution.
  */
 import { escapeXml } from '@helmx/protocol'
-import type { BoardPost, CollabGroupRecord, GroupMemberState, MemberLiveState } from './contracts.js'
+import { isStandbyBriefPost, type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveState } from './contracts.js'
 
 export type SilentExitAction =
   | { kind: 'none' }
@@ -61,7 +61,7 @@ export function diagnoseStallRootCause(group: CollabGroupRecord, posts: readonly
   const lastWakeSeq = posts.reduce((max, p) => (p.wake && p.kind !== 'stall' ? Math.max(max, p.seq) : max), 0)
   for (let i = posts.length - 1; i >= 0; i -= 1) {
     const post = posts[i]!
-    if (post.wake || post.from === 'system') continue
+    if (post.wake || post.from === 'system' || isStandbyBriefPost(post)) continue
     const unreadTarget = post.resolvedTargets.find((t) => {
       const m = activeByName.get(t)
       return m !== undefined && m.readCursorSeq < post.seq
@@ -175,7 +175,17 @@ export function evaluateGroupQuiescence(
     return { shouldEmitStall: false }
   }
 
-  const latestPost = posts[posts.length - 1]
+  if (!posts.some((p) => p.wake && p.kind !== 'stall')) {
+    return { shouldEmitStall: false }
+  }
+
+  let latestPost: BoardPost | undefined
+  for (let i = posts.length - 1; i >= 0; i -= 1) {
+    if (!isStandbyBriefPost(posts[i]!)) {
+      latestPost = posts[i]
+      break
+    }
+  }
   if (
     latestPost === undefined ||
     latestPost.kind === 'blocker' ||

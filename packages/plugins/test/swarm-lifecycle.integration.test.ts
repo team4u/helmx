@@ -680,6 +680,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         memberName: 'alpha',
         workerConversationId: workerId,
         seq: dispatched.structuredOutput.postSeq,
+        wake: true,
       })
 
       await kernel.conversations.waitForIdle(workerId)

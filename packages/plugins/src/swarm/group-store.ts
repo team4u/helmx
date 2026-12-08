@@ -621,8 +621,9 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
         return { group: draft, result: draft }
       }),
 
-    async addMemberWithBrief(groupId, memberInit, briefPrompt) {
+    async addMemberWithBrief(groupId, memberInit, briefPrompt, options) {
       const validId = assertGroupId(groupId)
+      const wake = options?.wake !== false
       const added = await runGroupLocked(validId, async () => {
         const current = groupsById.get(validId)
         if (!current) throw groupNotFoundError(validId)
@@ -641,11 +642,15 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
         const next = structuredClone(current)
         const now = Date.now()
         const seq = next.headSeq + 1
-        const memberState: GroupMemberState = { ...memberInit, briefPostSeq: seq, readCursorSeq: current.headSeq, pendingWakeupSeq: seq, lastWakeTaskSeq: seq }
+        // Standby members (`wake: false`) leave `readCursorSeq = pendingWakeupSeq = current.headSeq` so the
+        // initial brief is preserved unread and automatically bundled into their very first wakeup envelope.
+        const memberState: GroupMemberState = wake
+          ? { ...memberInit, briefPostSeq: seq, readCursorSeq: current.headSeq, pendingWakeupSeq: seq, lastWakeTaskSeq: seq }
+          : { ...memberInit, briefPostSeq: seq, readCursorSeq: current.headSeq, pendingWakeupSeq: current.headSeq }
         next.members.push(memberState)
         const post = assertBoardPost(redactObject<BoardPost>({
           seq, groupId: validId, from: 'coordinator', to: [memberState.name], resolvedTargets: [memberState.name],
-          wake: true, kind: 'brief', refs: [], body: briefPrompt, createdAt: now,
+          wake, kind: 'brief', refs: [], body: briefPrompt, createdAt: now,
         }))
         delete next.peerHopsSinceCoordinator
         next.headSeq = seq
@@ -658,7 +663,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       })
 
       syncCoordinatorProjectionSafely(added.group.coordinatorConversationId, { syncIndex: true })
-      if (!added.replayed || (added.member.pendingWakeupSeq > added.member.readCursorSeq && !added.member.inflightWakeup)) {
+      if (added.post.wake && (!added.replayed || (added.member.pendingWakeupSeq > added.member.readCursorSeq && !added.member.inflightWakeup))) {
         await dispatcher.deliverWorkerWakeup(validId, added.member.name)
       }
       return { group: added.group, member: added.member, post: added.post }

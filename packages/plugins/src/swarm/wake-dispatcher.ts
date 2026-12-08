@@ -4,7 +4,7 @@
 import type { HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
-  hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError,
+  hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isMemberStandby,
   isPendingReportExhausted, isStateSeqConflictError, withRetryAttemptSuffix,
   type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveSnapshot, type SwarmCoordinator,
 } from './contracts.js'
@@ -223,7 +223,13 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const cfg = coord.getConfig()
     const { view } = synthesizeBoardView({ group, posts: allPosts, previewLimit: cfg.boardPreviewLimit, maxWorkersPerGroup: cfg.maxWorkersPerGroup, resolveMemberLive: ports.resolveMemberLive })
     const receipt = buildReceiptPostSnapshots(selected)
-    const envelope = formatCoordinatorReportEnvelope({ group, posts: selected, fromSeq, toSeq, activeWorkingMembers: view.activeWorkingMembers, maxWorkersPerGroup: cfg.maxWorkersPerGroup })
+    const idleMembers = view.members
+      .filter((m) => m.lifecycle === 'active' && (m.liveState === 'idle' || m.liveState === 'done'))
+      .map((m) => (isMemberStandby(m) ? `@${m.name} (standby)` : `@${m.name}`))
+    const envelope = formatCoordinatorReportEnvelope({
+      group, posts: selected, fromSeq, toSeq,
+      activeWorkingMembers: view.activeWorkingMembers, idleMembers, maxWorkersPerGroup: cfg.maxWorkersPerGroup,
+    })
     const baseCompletionSeq = coordSummary.completionSeq
     const hadActiveWorkers = view.activeWorkingMembers.length > 0
 

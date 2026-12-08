@@ -53,12 +53,18 @@ export function SwarmMembersSection({ locale, effectiveBoard, model, nowMs, onOp
                 key={row.name}
                 className="sw-panel-member-item"
                 tone={cardTone}
-                status={<StatusLight tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'} label={C.memberLiveStateLabel(row.liveState, locale)} />}
+                status={
+                  <StatusLight
+                    tone={LIVE_STATE_LIGHT[row.liveState] ?? 'pending'}
+                    label={row.standby ? t(C.PANEL_MEMBER_STANDBY) : C.memberLiveStateLabel(row.liveState, locale)}
+                  />
+                }
                 title={`@${row.name}`}
                 idTag={`#${row.conversationId}`}
                 badges={(
                   <>
                     {row.lifecycle === 'archived' ? <Badge tone="neutral">{t(C.PANEL_MEMBER_ARCHIVED)}</Badge> : null}
+                    {row.standby ? <Badge tone="neutral">{t(C.PANEL_MEMBER_STANDBY)}</Badge> : null}
                     <Badge tone="neutral">{C.memberAccessLabel(row.access, locale)}</Badge>
                   </>
                 )}

@@ -777,4 +777,80 @@ describe('swarm-client-model', () => {
     assert.equal(parsed.attempt, 1)
     assert.match(parsed.rawText, /swarm_silent_exit_nudge/)
   })
+
+  test('standby member: parseBoardView 保留 briefPostSeq、panel 模型与工具事实识别待命态', async () => {
+    const { isMemberStandby, parseBoardView } = await import(
+      new URL('../../plugins/src/swarm/client/board-model.ts', import.meta.url).href
+    )
+    const { buildSwarmPanelModel } = await import(
+      new URL('../../plugins/src/swarm/client/model-panel.ts', import.meta.url).href
+    )
+    const { resolveSwarmToolFacts } = await import(
+      new URL('../../plugins/src/swarm/client/model-tool-view.ts', import.meta.url).href
+    )
+    const { resolvePanelHeadlineText } = await import(
+      new URL('../../plugins/src/swarm/client/copy.ts', import.meta.url).href
+    )
+
+    const standbyRaw = boardViewFixture({
+      headline: { text: '1 standby member(s) ready', tone: 'info', kind: 'normal' },
+      activeWorkingMembers: [],
+      members: [
+        {
+          name: 'verifier',
+          conversationId: 201,
+          profileId: 'assistant',
+          access: 'readonly',
+          isolation: 'inherit',
+          nodeId: 'local',
+          cwd: '/repo',
+          lifecycle: 'active',
+          liveState: 'idle',
+          briefPostSeq: 1,
+          readCursorSeq: 0,
+          pendingWakeupSeq: 0,
+          turnCount: 0,
+          createdAt: 1_700_000_000_000,
+        },
+      ],
+      posts: [
+        {
+          seq: 1,
+          groupId: 'grp-1',
+          from: 'coordinator',
+          to: ['verifier'],
+          resolvedTargets: ['verifier'],
+          wake: false,
+          kind: 'brief',
+          refs: [],
+          body: 'Standby verifier brief',
+          createdAt: 1_700_000_000_000,
+        },
+      ],
+    })
+
+    const parsed = parseBoardView(standbyRaw)!
+    assert.ok(parsed !== undefined)
+    assert.equal(parsed.members[0]!.briefPostSeq, 1)
+    assert.equal(isMemberStandby(parsed.members[0]!), true)
+
+    const panel = buildSwarmPanelModel(parsed, [])
+    assert.equal(panel.rows[0]!.standby, true)
+    assert.equal(resolvePanelHeadlineText(parsed, 'en'), '1 standby member ready')
+    assert.equal(resolvePanelHeadlineText(parsed, 'zh-CN'), '1 名待命成员已就绪')
+
+    const toolFactsFromMeta = resolveSwarmToolFacts(
+      'swarm_dispatch_worker',
+      { name: 'verifier', prompt: 'Wait for author', wake: false },
+      { groupId: 'grp-1', memberName: 'verifier', workerConversationId: 201, seq: 1, wake: false },
+    )
+    assert.equal(toolFactsFromMeta.wake, false)
+
+    const toolFactsFromInput = resolveSwarmToolFacts(
+      'swarm_dispatch_worker',
+      { name: 'verifier', prompt: 'Wait for author', wake: false },
+      undefined,
+    )
+    assert.equal(toolFactsFromInput.wake, false)
+  })
 })

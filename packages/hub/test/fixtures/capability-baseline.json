@@ -1808,7 +1808,8 @@
         "nodeId",
         "profileId",
         "prompt",
-        "title"
+        "title",
+        "wake"
       ]
     },
     {

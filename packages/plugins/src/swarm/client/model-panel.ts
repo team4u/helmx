@@ -4,6 +4,7 @@
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   boardProgressOf,
+  isMemberStandby,
   resolveMemberActivity,
   resolveMemberWorktree,
   sortBoardMembersForDisplay,
@@ -25,6 +26,7 @@ export interface SwarmPanelMemberRow {
   access: BoardMemberView['access']
   liveState: BoardMemberView['liveState']
   lifecycle: BoardMemberView['lifecycle']
+  standby: boolean
   model?: string
   thinkingLevel?: string
   worktreeId?: string
@@ -89,6 +91,7 @@ export function buildSwarmPanelModel(
       access: member.access,
       liveState: member.liveState,
       lifecycle: member.lifecycle,
+      standby: isMemberStandby(member),
       ...(model !== undefined ? { model } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(member.worktreeId !== undefined ? { worktreeId: member.worktreeId } : {}),

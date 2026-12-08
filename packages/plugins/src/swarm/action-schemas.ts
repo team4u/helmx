@@ -105,6 +105,12 @@ export const dispatchInputSchema = s.object({
         'Optional source repository or working directory override (e.g. target repo path on a remote node); do not pass a manually created git worktree path to bypass isolation: "worktree"',
     }),
   ),
+  wake: s.optional(
+    s.boolean({
+      description:
+        "Whether to wake the worker immediately on dispatch (defaults to true). Set wake: false to recruit a standby member whose brief is recorded on the board and automatically bundled with its first peer handoff or coordinator wakeup—prefer wake: false with access: 'readonly', isolation: 'inherit' for pre-positioned reviewers/verifiers; avoid pre-allocating isolation: 'worktree' for later-stage writers that depend on prior branch merges",
+    }),
+  ),
 })
 
 export const createGroupInputSchema = s.object({
@@ -268,6 +274,7 @@ export const dispatchWorkerOutputSchema = s.object({
   name: s.string(),
   worktreeId: s.optional(s.string()),
   postSeq: s.number(),
+  wake: s.boolean(),
   activeWorkerCount: s.integer({ minimum: 0 }),
   maxWorkersPerGroup: s.integer({ minimum: 1 }),
   remainingWorkerSlots: s.integer({ minimum: 0 }),
@@ -377,6 +384,7 @@ export const swarmToolPresentationMetaSchema = s.object({
   memberName: s.optional(s.string({ minLength: 1, maxLength: 32 })),
   workerConversationId: s.optional(s.integer({ minimum: 1 })),
   postKind: s.optional(s.enum(BOARD_POST_KINDS)),
+  wake: s.optional(s.boolean()),
   seq: s.optional(s.integer({ minimum: 0 })),
   postCount: s.optional(s.integer({ minimum: 0 })),
   aborted: s.optional(s.boolean()),

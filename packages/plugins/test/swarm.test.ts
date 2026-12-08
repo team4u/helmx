@@ -39,6 +39,7 @@ import {
   evaluateGroupQuiescence,
   evaluateSilentExit,
   findIdleCatchupAnchorPost,
+  isMemberStandby,
   resolveBoardTargets,
   resolveDefaultWake,
   resolveSwarmConfig,
@@ -3837,4 +3838,260 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
   assert.equal(postedBriefs.length, 1)
   assert.equal(postedBriefs[0]!.wake, true)
   assert.deepEqual(postedBriefs[0]!.to, ['w1'])
+})
+
+test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes peer roster & standby status, and warns on passive peer board_post', async () => {
+  const now = Date.now()
+  const standbyMember: GroupMemberState = {
+    name: 'verifier',
+    conversationId: 301,
+    profileId: 'assistant',
+    access: 'readonly',
+    isolation: 'inherit',
+    nodeId: 'local',
+    cwd: '/repo',
+    lifecycle: 'active',
+    briefPostSeq: 1,
+    readCursorSeq: 0,
+    pendingWakeupSeq: 0,
+    createdAt: now,
+  }
+  const activeAuthor: GroupMemberState = {
+    name: 'author',
+    conversationId: 302,
+    profileId: 'assistant',
+    access: 'readwrite',
+    isolation: 'worktree',
+    nodeId: 'local',
+    cwd: '/repo/wt-author',
+    worktreeId: 'local:/repo/wt-author',
+    lifecycle: 'active',
+    briefPostSeq: 2,
+    readCursorSeq: 2,
+    pendingWakeupSeq: 2,
+    lastWakeTaskSeq: 2,
+    lastPostSeq: 3,
+    createdAt: now,
+  }
+  const archivedMember: GroupMemberState = {
+    name: 'old',
+    conversationId: 303,
+    profileId: 'assistant',
+    access: 'readonly',
+    isolation: 'inherit',
+    nodeId: 'local',
+    cwd: '/repo',
+    lifecycle: 'archived',
+    briefPostSeq: 1,
+    readCursorSeq: 0,
+    pendingWakeupSeq: 0,
+    createdAt: now,
+    archivedAt: now,
+  }
+
+  // 1) isMemberStandby invariants
+  assert.equal(isMemberStandby({ ...standbyMember, liveState: 'idle', turnCount: 0 }), true)
+  assert.equal(isMemberStandby({ ...standbyMember, liveState: 'working', turnCount: 0 }), false)
+  assert.equal(isMemberStandby({ ...standbyMember, liveState: 'idle', turnCount: 1 }), false)
+  assert.equal(isMemberStandby({ ...standbyMember, readCursorSeq: 1, pendingWakeupSeq: 1, liveState: 'idle', turnCount: 0 }), false)
+  assert.equal(isMemberStandby({ ...standbyMember, pendingWakeupSeq: 2, liveState: 'idle', turnCount: 0 }), false)
+  assert.equal(isMemberStandby({ ...archivedMember, liveState: 'idle', turnCount: 0 }), false)
+
+  const standbyBrief: BoardPost = {
+    seq: 1,
+    groupId: 'grp_standby_u26',
+    from: 'coordinator',
+    to: ['verifier'],
+    resolvedTargets: ['verifier'],
+    wake: false,
+    kind: 'brief',
+    refs: [],
+    body: 'Wait for @author handoff and review diff.',
+    createdAt: now,
+  }
+
+  // 2) Standby-only group must NOT trigger [stall]
+  const standbyOnlyGroup: CollabGroupRecord = {
+    id: 'grp_standby_u26',
+    title: 'Standby Squad',
+    coordinatorConversationId: 1,
+    status: 'active',
+    members: [standbyMember],
+    headSeq: 1,
+    coordinatorNotifiedSeq: 0,
+    coordinatorPendingSeq: 0,
+    createdAt: now,
+    updatedAt: now,
+  }
+  const standbyOnlyVerdict = evaluateGroupQuiescence({
+    group: standbyOnlyGroup,
+    posts: [standbyBrief],
+    hasInflightDeliveries: false,
+    coordinatorState: { exists: true, liveState: 'idle' },
+    memberSnapshots: [{ name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false }],
+  })
+  assert.equal(standbyOnlyVerdict.shouldEmitStall, false)
+
+  // 3) Trailing standby brief after a completed [done] post must NOT break done guard or idleCatchup anchor
+  const authorBrief: BoardPost = {
+    seq: 2,
+    groupId: 'grp_standby_u26',
+    from: 'coordinator',
+    to: ['author'],
+    resolvedTargets: ['author'],
+    wake: true,
+    kind: 'brief',
+    refs: [],
+    body: 'Implement export fix.',
+    createdAt: now,
+  }
+  const authorDone: BoardPost = {
+    seq: 3,
+    groupId: 'grp_standby_u26',
+    from: 'author',
+    to: ['coordinator'],
+    resolvedTargets: ['coordinator'],
+    wake: true,
+    kind: 'done',
+    refs: [2],
+    body: 'Implemented export fix.',
+    createdAt: now,
+  }
+  const trailingStandbyBrief: BoardPost = {
+    seq: 4,
+    groupId: 'grp_standby_u26',
+    from: 'coordinator',
+    to: ['verifier'],
+    resolvedTargets: ['verifier'],
+    wake: false,
+    kind: 'brief',
+    refs: [],
+    body: 'Standby for phase 2.',
+    createdAt: now,
+  }
+  const mixedGroup: CollabGroupRecord = {
+    ...standbyOnlyGroup,
+    members: [standbyMember, activeAuthor, archivedMember],
+    headSeq: 4,
+    coordinatorPendingSeq: 3,
+    coordinatorNotifiedSeq: 3,
+  }
+  const mixedPosts = [standbyBrief, authorBrief, authorDone, trailingStandbyBrief]
+  const mixedVerdict = evaluateGroupQuiescence({
+    group: mixedGroup,
+    posts: mixedPosts,
+    hasInflightDeliveries: false,
+    coordinatorState: { exists: true, liveState: 'idle' },
+    memberSnapshots: [
+      { name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false },
+      { name: 'author', liveState: 'idle', completionSeq: 1, isSettling: false },
+    ],
+  })
+  assert.equal(mixedVerdict.shouldEmitStall, false)
+  assert.equal(findIdleCatchupAnchorPost(mixedGroup, mixedPosts)?.seq, 3)
+
+  // 4) Non-standby passive post from a worker still diagnoses unwoken_output (not masked by standby skipping)
+  const workerPassive: BoardPost = {
+    seq: 3,
+    groupId: 'grp_standby_u26',
+    from: 'author',
+    to: ['verifier'],
+    resolvedTargets: ['verifier'],
+    wake: false,
+    kind: 'comment',
+    refs: [2],
+    body: 'Forgot to wake verifier.',
+    createdAt: now,
+  }
+  const passiveDiag = diagnoseStallRootCause({ ...mixedGroup, headSeq: 3 }, [standbyBrief, authorBrief, workerPassive])
+  assert.equal(passiveDiag.cause, 'unwoken_output')
+  assert.equal(passiveDiag.refSeq, 3)
+
+  // 5) Worker wakeup envelope includes stable Active peers roster (excluding self and archived)
+  const authorWakeup = formatWorkerWakeupEnvelope({
+    group: mixedGroup,
+    member: activeAuthor,
+    posts: [authorBrief],
+    fromSeq: 2,
+    toSeq: 2,
+  })
+  assert.match(authorWakeup, /Active peers: @verifier \(readonly, inherit\)/)
+  assert.doesNotMatch(authorWakeup, /@old/)
+  assert.doesNotMatch(authorWakeup, /@author \(readwrite/)
+
+  const soloWakeup = formatWorkerWakeupEnvelope({
+    group: standbyOnlyGroup,
+    member: standbyMember,
+    posts: [standbyBrief],
+    fromSeq: 1,
+    toSeq: 1,
+  })
+  assert.match(soloWakeup, /Active peers: \(none\)/)
+
+  // 6) Coordinator report envelope includes idleMembers with standby marker when non-empty
+  const reportWithIdle = formatCoordinatorReportEnvelope({
+    group: mixedGroup,
+    posts: [authorDone],
+    fromSeq: 3,
+    toSeq: 3,
+    activeWorkingMembers: [],
+    idleMembers: ['@verifier (standby)', '@author'],
+    maxWorkersPerGroup: 12,
+  })
+  assert.match(reportWithIdle, /idleMembers: @verifier \(standby\), @author/)
+
+  // 7) Synthesized headline & tool output formatting
+  const standbyView = synthesizeBoardView({
+    group: standbyOnlyGroup,
+    posts: [standbyBrief],
+    previewLimit: 80,
+    resolveMemberLive: () => ({ liveState: 'idle', turnCount: 0 }),
+  })
+  assert.equal(standbyView.view.headline.text, '1 standby member(s) ready')
+
+  const capturedActions = new Map<string, { exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }>()
+  const { registerSwarmActions } = await import('../src/swarm/actions.js')
+  registerSwarmActions(
+    {
+      action(spec: { id: string; exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }) {
+        capturedActions.set(spec.id, spec)
+      },
+    } as never,
+    {
+      isActive: () => true,
+      isShutdown: () => false,
+      getConfig: () => resolveSwarmConfig({}),
+      getDocs: () => ({} as never),
+      readIndex: () => ({ workers: [], groups: [] }),
+      writeIndex: (x: unknown) => x as never,
+      readConversationOrUndefined: () => undefined,
+      reportError() {},
+      enqueueDispatch: <T>(_k: string, fn: () => Promise<T>): Promise<T> => fn(),
+      track: async <T>(_l: string, fn: () => T | Promise<T>): Promise<T> => await fn(),
+      groups: {} as never,
+      settlingWorkers: new Map(),
+    },
+  )
+
+  const dispatchFmt = capturedActions.get('dispatch_worker')!.exposeAsTool!.formatOutput!
+  assert.match(
+    dispatchFmt(
+      {},
+      { workerConversationId: 301, groupId: 'grp_standby_u26', name: 'verifier', postSeq: 1, wake: false, activeWorkerCount: 1, maxWorkersPerGroup: 12, remainingWorkerSlots: 11 },
+    ),
+    /@verifier \(#301\) \[standby, wake=false\]/,
+  )
+
+  const statusFmt = capturedActions.get('board_status')!.exposeAsTool!.formatOutput!
+  assert.match(statusFmt({}, standbyView.view), /@verifier \(#301, active, standby, cursor=0\/0\)/)
+
+  const postFmt = capturedActions.get('board_post')!.exposeAsTool!.formatOutput!
+  assert.match(
+    postFmt({}, { post: { ...workerPassive, resolvedTargets: ['verifier'] } }),
+    /Note: wake=false recorded passively without waking @verifier/,
+  )
+  assert.doesNotMatch(
+    postFmt({}, { post: { ...authorDone, wake: false, resolvedTargets: ['coordinator'] } }),
+    /Note: wake=false/,
+  )
 })

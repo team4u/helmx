@@ -4,7 +4,7 @@
 import { HelmxError, escapeXml, type LocalizedText } from '@helmx/protocol'
 import { truncate } from '../entry-text.js'
 import {
-  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, swarmError, toGroupSummary,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
   type BoardBadgeEntry, type BoardPost, type BoardPostKind, type BoardReceiptPost, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
   type WorktreeHandoffSnapshot,
@@ -102,19 +102,25 @@ const groupHeaderLines = (group: CollabGroupRecord): string[] => [
   ...(group.objective?.trim() ? [`Objective: ${escapeXml(group.objective)}`] : []),
 ]
 
-export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; member: GroupMemberState; posts: readonly BoardPost[]; fromSeq: number; toSeq: number }): string =>
-  [
+export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; member: GroupMemberState; posts: readonly BoardPost[]; fromSeq: number; toSeq: number }): string => {
+  const activePeers = input.group.members
+    .filter((m) => m.lifecycle === 'active' && m.name !== input.member.name)
+    .map((m) => `@${escapeXml(m.name)} (${m.access}, ${m.isolation})`)
+  return [
     `<swarm_board_wakeup group="${escapeXml(input.group.id)}" worker="${escapeXml(input.member.name)}" seq="${input.fromSeq}..${input.toSeq}">`,
     ...groupHeaderLines(input.group),
     `Your role: @${escapeXml(input.member.name)} (access=${input.member.access}, isolation=${input.member.isolation})`,
+    `Active peers: ${activePeers.length > 0 ? activePeers.join(', ') : '(none)'}`,
     '', ...input.posts.map(formatSinglePostBlock), '',
     `Action rule: Complete the work requested of @${escapeXml(input.member.name)}, then publish your result via swarm_board_post (handoff / review / done / blocker, citing #seq in refs).`,
     ANTI_ECHO_RULE_FOOTER,
     '</swarm_board_wakeup>',
   ].join('\n')
+}
 
 export const formatCoordinatorReportEnvelope = (input: {
-  group: CollabGroupRecord; posts: readonly BoardPost[]; fromSeq: number; toSeq: number; activeWorkingMembers: readonly string[]; maxWorkersPerGroup?: number
+  group: CollabGroupRecord; posts: readonly BoardPost[]; fromSeq: number; toSeq: number
+  activeWorkingMembers: readonly string[]; idleMembers?: readonly string[]; maxWorkersPerGroup?: number
 }): string => {
   const activeCount = input.group.members.filter((m) => m.lifecycle === 'active').length
   const slotsAttr = input.maxWorkersPerGroup !== undefined ? ` activeWorkers="${activeCount}/${input.maxWorkersPerGroup}"` : ''
@@ -122,6 +128,7 @@ export const formatCoordinatorReportEnvelope = (input: {
     `<swarm_board_report group="${escapeXml(input.group.id)}" seq="${input.fromSeq}..${input.toSeq}"${slotsAttr}>`,
     ...groupHeaderLines(input.group),
     `activeWorkingMembers: ${input.activeWorkingMembers.length > 0 ? input.activeWorkingMembers.map((m) => `@${escapeXml(m)}`).join(', ') : '(none)'}`,
+    ...(input.idleMembers && input.idleMembers.length > 0 ? [`idleMembers: ${input.idleMembers.map(escapeXml).join(', ')}`] : []),
     '', ...input.posts.map(formatSinglePostBlock), '',
     ANTI_ECHO_RULE_FOOTER,
     '</swarm_board_report>',
@@ -143,6 +150,7 @@ export function findIdleCatchupAnchorPost(group: CollabGroupRecord, posts: reado
   const activeByName = new Map(group.members.filter((m) => m.lifecycle === 'active').map((m) => [m.name, m]))
   for (let i = posts.length - 1; i >= 0; i -= 1) {
     const post = posts[i]!
+    if (isStandbyBriefPost(post)) continue
     if (post.kind === 'comment') {
       if (!post.wake) {
         if (post.resolvedTargets.some((t) => { const m = activeByName.get(t); return m !== undefined && m.readCursorSeq < post.seq })) return undefined
@@ -208,6 +216,12 @@ function buildHeadlinePair(
   if (active.length === 0) {
     const en = 'Group ready — dispatch peer roles to start collaboration'
     return { headline: { kind: 'normal', tone: 'info', text: en }, localized: { en, 'zh-CN': '编组已就绪 — 请派工对等成员开始协同' } }
+  }
+  if (active.every((m) => isMemberStandby(m))) {
+    return {
+      headline: { kind: 'normal', tone: 'info', text: `${active.length} standby member(s) ready` },
+      localized: { en: `${active.length} standby member${active.length === 1 ? '' : 's'} ready`, 'zh-CN': `${active.length} 名待命成员已就绪` },
+    }
   }
   return {
     headline: { kind: 'normal', tone: 'info', text: `${active.length} active member(s) idle` },
