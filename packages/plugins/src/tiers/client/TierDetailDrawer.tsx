@@ -82,18 +82,12 @@ export function TierDetailDrawer({
   onClose,
 }: TierDetailDrawerProps): ReactNode {
   const missingEditingTarget = mode === 'edit' && editingItem === undefined
-  const availablePresets =
-    mode === 'create' ? starterPresets.filter((preset) => !existingIds.has(preset.id)) : []
-
+  const availablePresets = mode === 'create' ? starterPresets.filter((preset) => !existingIds.has(preset.id)) : []
   const displayThinkingLevel = resolveDefaultChainThinkingLevel(hostModels, draft.model, draft.thinkingLevel, 'tier')
-  const placeholder =
-    !draft.model && draft.suggestedThinkingLevel
-      ? tiersPickModelWithHint(draft.suggestedThinkingLevel, locale)
-      : t(C.pickModel)
+  const placeholder = !draft.model && draft.suggestedThinkingLevel ? tiersPickModelWithHint(draft.suggestedThinkingLevel, locale) : t(C.pickModel)
   const buttonTitle = draft.model
     ? (displayThinkingLevel && displayThinkingLevel !== 'off' ? `${draft.model} · ${displayThinkingLevel}` : draft.model)
     : placeholder
-
   const statusBadge = editingItem !== undefined ? STATUS_BADGE[editingItem.status] : undefined
   const canSave = !busy && (mode === 'create' || dirty)
 
@@ -112,52 +106,24 @@ export function TierDetailDrawer({
       className="tiers-drawer-shell"
       bodyClassName="tiers-drawer"
       title={
-        mode === 'create' ? (
-          t(C.drawerCreateTitle)
-        ) : editingItem !== undefined ? (
-          <span className="mono">
-            <span className="tiers-prefix">tier/</span>
-            {editingItem.id}
-          </span>
-        ) : (
-          t(C.drawerNotFoundTitle)
-        )
+        mode === 'create' ? t(C.drawerCreateTitle) : editingItem !== undefined ? (
+          <span className="mono"><span className="tiers-prefix">tier/</span>{editingItem.id}</span>
+        ) : t(C.drawerNotFoundTitle)
       }
-      titleExtra={
-        mode === 'edit' && statusBadge !== undefined ? (
-          <Badge tone={statusBadge.tone}>{t(statusBadge.copy)}</Badge>
-        ) : undefined
-      }
+      titleExtra={mode === 'edit' && statusBadge !== undefined ? <Badge tone={statusBadge.tone}>{t(statusBadge.copy)}</Badge> : undefined}
       footer={
         missingEditingTarget ? (
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            {t(C.close)}
-          </Button>
+          <Button variant="ghost" size="sm" onClick={onClose}>{t(C.close)}</Button>
         ) : (
           <>
             {mode === 'edit' && editingItem !== undefined && (
-              <Button
-                variant="danger"
-                size="sm"
-                icon="trash-2"
-                disabled={busy}
-                onClick={() => onRequestDelete(editingItem)}
-              >
+              <Button variant="danger" size="sm" icon="trash-2" disabled={busy} onClick={() => onRequestDelete(editingItem)}>
                 {t(C.deleteTier)}
               </Button>
             )}
             <div className="flex-1" />
-            <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>
-              {t(C.cancel)}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon="check"
-              pending={saving}
-              disabled={!canSave}
-              onClick={onSave}
-            >
+            <Button variant="ghost" size="sm" disabled={busy} onClick={onClose}>{t(C.cancel)}</Button>
+            <Button variant="primary" size="sm" icon="check" pending={saving} disabled={!canSave} onClick={onSave}>
               {saving ? t(C.saving) : mode === 'create' ? t(C.createTier) : t(C.saveTier)}
             </Button>
           </>
@@ -169,46 +135,24 @@ export function TierDetailDrawer({
       ) : (
         <div className="tiers-drawer-form" onKeyDown={handleFormKeyDown}>
           <Stack gap="md">
-            {error !== null && (
-              <Callout tone="err">
-                <span>{error}</span>
-              </Callout>
-            )}
-
+            {error !== null && <Callout tone="err"><span>{error}</span></Callout>}
             {availablePresets.length > 0 && (
-              <div className="tiers-starter-chips">
-                <span className="tiers-starter-chips-label">{t(C.starterPresetsLabel)}</span>
+              <div className="tiers-starter-chips flex-row gap-2 flex-wrap">
+                <span className="tiers-starter-chips-label text-muted nowrap">{t(C.starterPresetsLabel)}</span>
                 <ToggleChipGroup label={t(C.starterPresetsLabel)}>
                   {availablePresets.map((preset) => (
-                    <ToggleChip
-                      key={preset.id}
-                      size="xs"
-                      mono
-                      selected={draft.id.trim() === preset.id}
-                      disabled={busy}
-                      onClick={() => onApplyPreset(preset)}
-                    >
+                    <ToggleChip key={preset.id} size="xs" mono selected={draft.id.trim() === preset.id} disabled={busy} onClick={() => onApplyPreset(preset)}>
                       {preset.id}
                     </ToggleChip>
                   ))}
                 </ToggleChipGroup>
               </div>
             )}
-
             {mode === 'create' && (
               <Field label={t(C.fieldId)} required hint={t(C.fieldIdHint)}>
-                <Input
-                  type="text"
-                  prefix="tier/"
-                  mono
-                  value={draft.id}
-                  disabled={busy}
-                  placeholder={t(C.fieldIdPlaceholder)}
-                  onChange={(e) => onChange({ id: e.target.value })}
-                />
+                <Input type="text" prefix="tier/" mono value={draft.id} disabled={busy} placeholder={t(C.fieldIdPlaceholder)} onChange={(e) => onChange({ id: e.target.value })} />
               </Field>
             )}
-
             <Field label={t(C.fieldModel)} required>
               <ModelPickerControl
                 variant="field"
@@ -229,27 +173,16 @@ export function TierDetailDrawer({
                 onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
               />
             </Field>
-
             <Field
               className="tiers-desc-field"
               label={
-                <span className="tiers-desc-label-row">
+                <span className="tiers-desc-label-row flex-between gap-2 w-full">
                   <span>{t(C.fieldDescription)}</span>
-                  {draft.description.length > 0 && (
-                    <span className="tiers-char-count tabular-nums">{draft.description.length}/240</span>
-                  )}
+                  {draft.description.length > 0 && <span className="tiers-char-count tabular-nums">{draft.description.length}/240</span>}
                 </span>
               }
             >
-              <Textarea
-                rows={2}
-                maxLength={240}
-                className="tiers-desc-textarea"
-                value={draft.description}
-                disabled={busy}
-                placeholder={t(C.fieldDescriptionPlaceholder)}
-                onChange={(e) => onChange({ description: e.target.value })}
-              />
+              <Textarea rows={2} maxLength={240} className="tiers-desc-textarea" value={draft.description} disabled={busy} placeholder={t(C.fieldDescriptionPlaceholder)} onChange={(e) => onChange({ description: e.target.value })} />
             </Field>
           </Stack>
         </div>

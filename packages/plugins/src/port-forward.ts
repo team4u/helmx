@@ -16,12 +16,7 @@ import {
   type PluginSearchProvider,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import {
-  compactOneLine,
-  descendingSuggestScore,
-  normalizeSearchLimit,
-  rankSearchCandidates,
-} from './search-utils.js'
+import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
 import {
   DELETE_OUTPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
@@ -76,26 +71,10 @@ const CREATE_INPUT_SCHEMA = s.object({
   name: s.optional(s.string({ description: 'Optional human-readable label for the rule' })),
   nodeId: s.string({ minLength: 1, description: 'Target compute node ID (e.g. local or remote nodeId)' }),
   listenHost: s.optional(s.string({ description: 'Hub listen IP/host address (defaults to 127.0.0.1)' })),
-  listenPort: s.integer({
-    minimum: 1,
-    maximum: 65535,
-    description: 'Hub TCP listen port (1-65535, excluding reserved Hub ports)',
-  }),
-  targetHost: s.optional(
-    s.string({
-      description: 'Target host resolved from the destination node perspective (defaults to 127.0.0.1)',
-    }),
-  ),
-  targetPort: s.integer({
-    minimum: 1,
-    maximum: 65535,
-    description: 'Target TCP port on the destination node (1-65535)',
-  }),
-  enabled: s.optional(
-    s.boolean({
-      description: 'Whether to start listening immediately and auto-start on Hub boot (defaults to true)',
-    }),
-  ),
+  listenPort: s.integer({ minimum: 1, maximum: 65535, description: 'Hub TCP listen port (1-65535, excluding reserved Hub ports)' }),
+  targetHost: s.optional(s.string({ description: 'Target host resolved from the destination node perspective (defaults to 127.0.0.1)' })),
+  targetPort: s.integer({ minimum: 1, maximum: 65535, description: 'Target TCP port on the destination node (1-65535)' }),
+  enabled: s.optional(s.boolean({ description: 'Whether to start listening immediately and auto-start on Hub boot (defaults to true)' })),
 })
 
 const UPDATE_INPUT_SCHEMA = s.object({
@@ -103,53 +82,28 @@ const UPDATE_INPUT_SCHEMA = s.object({
   name: s.optional(s.string({ description: 'Updated rule label' })),
   nodeId: s.optional(s.string({ minLength: 1, description: 'Updated target compute node ID' })),
   listenHost: s.optional(s.string({ description: 'Updated Hub listen IP/host address' })),
-  listenPort: s.optional(
-    s.integer({
-      minimum: 1,
-      maximum: 65535,
-      description: 'Updated Hub TCP listen port (1-65535)',
-    }),
-  ),
+  listenPort: s.optional(s.integer({ minimum: 1, maximum: 65535, description: 'Updated Hub TCP listen port (1-65535)' })),
   targetHost: s.optional(s.string({ description: 'Updated target host on destination node' })),
-  targetPort: s.optional(
-    s.integer({
-      minimum: 1,
-      maximum: 65535,
-      description: 'Updated target TCP port on destination node (1-65535)',
-    }),
-  ),
+  targetPort: s.optional(s.integer({ minimum: 1, maximum: 65535, description: 'Updated target TCP port on destination node (1-65535)' })),
   enabled: s.optional(s.boolean({ description: 'Updated persisted desired enabled state' })),
 })
 
-const DELETE_INPUT_SCHEMA = s.object({
-  id: s.string({ minLength: 1, description: 'Rule ID to delete' }),
-})
+const idSchema = (desc: string) => s.object({ id: s.string({ minLength: 1, description: desc }) })
+const DELETE_INPUT_SCHEMA = idSchema('Rule ID to delete')
+const START_INPUT_SCHEMA = idSchema('Rule ID to start')
+const STOP_INPUT_SCHEMA = idSchema('Rule ID to stop')
 
-const START_INPUT_SCHEMA = s.object({
-  id: s.string({ minLength: 1, description: 'Rule ID to start' }),
-})
+const SEARCH_KEYWORDS = ['port', 'forward', 'forwarding', 'tunnel', 'tcp', 'proxy', 'mapping', '端口转发', '端口映射', '隧道']
+const STATE_PRIORITY: Record<PortForwardListenerState, number> = { error: 0, listening: 1, stopped: 2 }
 
-const STOP_INPUT_SCHEMA = s.object({
-  id: s.string({ minLength: 1, description: 'Rule ID to stop' }),
-})
-
-/** Locate a persisted rule by trimmed id or fail with the shared 404. */
 function requireRuleIndex(items: PortForwardRule[], id: string): number {
   const index = items.findIndex((r) => r.id === id)
-  if (index === -1) {
-    throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
-  }
+  if (index === -1) throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
   return index
 }
 
-function readPortForwardSkillAsset() {
-  return loadManagedSkillAsset({
-    pluginId: PORT_FORWARD_PLUGIN_ID,
-    skillId: PORT_FORWARD_SKILL_ID,
-    relativeDir: 'port-forward/skill',
-    missingErrorCode: 'port_forward_skill_missing',
-  })
-}
+const formatEndpoint = (host: string, port: number): string =>
+  host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
 
 export function createPortForwardPlugin(): PluginDefinition {
   return {
@@ -161,20 +115,13 @@ export function createPortForwardPlugin(): PluginDefinition {
     },
     icon: 'network',
     version: '0.1.0',
-    ...resolvePluginClientAssets(
-      PORT_FORWARD_PLUGIN_ID,
-      'port-forward',
-      'port_forward_plugin_client_missing',
-    ),
+    ...resolvePluginClientAssets(PORT_FORWARD_PLUGIN_ID, 'port-forward', 'port_forward_plugin_client_missing'),
     definePlugin(ctx) {
       ctx.configSchema({
         allowPublicBind: {
           type: 'boolean',
           default: false,
-          label: {
-            en: 'Allow non-loopback bind addresses',
-            'zh-CN': '允许绑定非回环地址',
-          },
+          label: { en: 'Allow non-loopback bind addresses', 'zh-CN': '允许绑定非回环地址' },
           description: {
             en: 'Allow port-forward rules to listen on non-loopback addresses such as 0.0.0.0 or ::. Disabled by default to prevent exposing node services to external networks.',
             'zh-CN': '允许端口映射规则监听 0.0.0.0 或 :: 等非回环地址。默认关闭，以防将节点内网服务暴露到外部网络。',
@@ -182,36 +129,18 @@ export function createPortForwardPlugin(): PluginDefinition {
         },
       })
 
-      const rulesDoc = ctx.doc<PortForwardRulesDoc>(
-        PORT_FORWARD_RULES_DOC,
-        { items: [] },
-        { public: true },
-      )
-      const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(
-        PORT_FORWARD_RUNTIME_DOC,
-        { byId: {} },
-        { public: true, durable: false },
-      )
+      const rulesDoc = ctx.doc<PortForwardRulesDoc>(PORT_FORWARD_RULES_DOC, { items: [] }, { public: true })
+      const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(PORT_FORWARD_RUNTIME_DOC, { byId: {} }, { public: true, durable: false })
 
       let writeChain: Promise<unknown> = Promise.resolve()
       let cachedRules: PortForwardRule[] | undefined
 
       const enqueueWrite = <T>(op: () => Promise<T>): Promise<T> => {
         const run = writeChain.then(op, op)
-        writeChain = run.then(
-          () => undefined,
-          () => undefined,
-        )
+        writeChain = run.then(() => undefined, () => undefined)
         return run
       }
-
-      const readRules = (): PortForwardRule[] => {
-        if (cachedRules === undefined) {
-          cachedRules = sanitizeRulesDoc(rulesDoc.get()).items
-        }
-        return cachedRules
-      }
-
+      const readRules = (): PortForwardRule[] => (cachedRules ??= sanitizeRulesDoc(rulesDoc.get()).items)
       const persistRules = async (items: PortForwardRule[]): Promise<void> => {
         const sanitized = sanitizeRulesDoc({ items })
         rulesDoc.set(sanitized)
@@ -223,36 +152,18 @@ export function createPortForwardPlugin(): PluginDefinition {
           throw err
         }
       }
+      const getAllowPublicBind = (): boolean => (ctx.getConfig() as PortForwardPluginConfig).allowPublicBind === true
 
-      const getAllowPublicBind = (): boolean =>
-        (ctx.getConfig() as PortForwardPluginConfig).allowPublicBind === true
-
-      const manager = new PortForwardManager({
-        host: ctx.host,
-        runtimeDoc,
-        getRules: readRules,
-        getAllowPublicBind,
-      })
-
-      const isNodeOnlineSafe = (nodeId: string): boolean | undefined => {
-        try {
-          return ctx.host.nodeIpc.isOnline(nodeId)
-        } catch (err) {
-          if (err instanceof HelmxError && err.code === 'node_ipc_unavailable') {
-            return undefined
-          }
-          throw err
-        }
-      }
+      const manager = new PortForwardManager({ host: ctx.host, runtimeDoc, getRules: readRules, getAllowPublicBind })
 
       const toViewItem = (rule: PortForwardRule): PortForwardViewItem => {
-        const runtime = manager.getRuntimeEntry(rule.id)
-        const nodeOnline = isNodeOnlineSafe(rule.nodeId)
-        return {
-          ...rule,
-          ...runtime,
-          ...(nodeOnline !== undefined ? { nodeOnline } : {}),
+        let nodeOnline: boolean | undefined
+        try {
+          nodeOnline = ctx.host.nodeIpc.isOnline(rule.nodeId)
+        } catch (err) {
+          if (!(err instanceof HelmxError && err.code === 'node_ipc_unavailable')) throw err
         }
+        return { ...rule, ...manager.getRuntimeEntry(rule.id), ...(nodeOnline !== undefined ? { nodeOnline } : {}) }
       }
 
       ctx.service({
@@ -262,19 +173,22 @@ export function createPortForwardPlugin(): PluginDefinition {
           cachedRules = sanitizeRulesDoc(rulesDoc.get()).items
         },
         async start() {
-          await ctx.host.skills.ensureSkill(readPortForwardSkillAsset())
+          await ctx.host.skills.ensureSkill(
+            loadManagedSkillAsset({
+              pluginId: PORT_FORWARD_PLUGIN_ID,
+              skillId: PORT_FORWARD_SKILL_ID,
+              relativeDir: 'port-forward/skill',
+              missingErrorCode: 'port_forward_skill_missing',
+            }),
+          )
         },
-        async reconcile() {
-          await manager.reconcile()
-        },
+        reconcile: () => manager.reconcile(),
         async stop() {
           await manager.stop()
           await writeChain
           cachedRules = undefined
         },
-        inUse() {
-          return manager.inUseItems()
-        },
+        inUse: () => manager.inUseItems(),
       })
 
       ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, Infer<typeof LIST_OUTPUT_SCHEMA>>({
@@ -284,12 +198,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         idempotent: true,
         inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: LIST_OUTPUT_SCHEMA,
-        handler() {
-          return {
-            items: readRules().map(toViewItem),
-            allowPublicBind: getAllowPublicBind(),
-          }
-        },
+        handler: () => ({ items: readRules().map(toViewItem), allowPublicBind: getAllowPublicBind() }),
       })
 
       ctx.action<Infer<typeof CREATE_INPUT_SCHEMA>, Infer<typeof MUTATION_OUTPUT_SCHEMA>>({
@@ -306,21 +215,14 @@ export function createPortForwardPlugin(): PluginDefinition {
             const targetHost = normalizeHost(input.targetHost, 'targetHost', '127.0.0.1')
             const targetPort = normalizePort(input.targetPort, 'targetPort')
             const enabled = input.enabled !== false
-            const name = normalizeRuleName(
-              input.name,
-              defaultRuleName(nodeId, listenPort, targetHost, targetPort),
-            )
+            const name = normalizeRuleName(input.name, defaultRuleName(nodeId, listenPort, targetHost, targetPort))
 
             assertListenHostAllowed(listenHost, getAllowPublicBind())
-
             const prevItems = readRules()
             if (prevItems.length >= MAX_PORT_FORWARD_RULES) {
-              throw new HelmxError(
-                'validation_error',
-                `At most ${MAX_PORT_FORWARD_RULES} port-forward rules are allowed`,
-                400,
-                { maxRules: MAX_PORT_FORWARD_RULES },
-              )
+              throw new HelmxError('validation_error', `At most ${MAX_PORT_FORWARD_RULES} port-forward rules are allowed`, 400, {
+                maxRules: MAX_PORT_FORWARD_RULES,
+              })
             }
             assertNoListenConflict({ listenHost, listenPort }, prevItems)
 
@@ -338,12 +240,10 @@ export function createPortForwardPlugin(): PluginDefinition {
               updatedAt: now,
             }
             await persistRules([...prevItems, rule])
-
             if (rule.enabled) {
               try {
                 await manager.startRule(rule)
               } catch (err) {
-                // Honesty rollback: remove unstartable newly-created rule instead of leaving a broken ghost rule.
                 await persistRules(prevItems)
                 manager.clearEntry(rule.id)
                 throw err
@@ -364,78 +264,42 @@ export function createPortForwardPlugin(): PluginDefinition {
             const id = input.id.trim()
             const items = readRules()
             const index = requireRuleIndex(items, id)
-            const prevRule = items[index]!
+            const prev = items[index]!
 
-            const nodeId = input.nodeId !== undefined ? normalizeNodeId(input.nodeId) : prevRule.nodeId
-            const listenHost =
-              input.listenHost !== undefined
-                ? normalizeHost(input.listenHost, 'listenHost', '127.0.0.1')
-                : prevRule.listenHost
-            const listenPort =
-              input.listenPort !== undefined
-                ? normalizePort(input.listenPort, 'listenPort')
-                : prevRule.listenPort
-            const targetHost =
-              input.targetHost !== undefined
-                ? normalizeHost(input.targetHost, 'targetHost', '127.0.0.1')
-                : prevRule.targetHost
-            const targetPort =
-              input.targetPort !== undefined
-                ? normalizePort(input.targetPort, 'targetPort')
-                : prevRule.targetPort
-            const enabled = input.enabled !== undefined ? input.enabled : prevRule.enabled
-            const name =
-              input.name !== undefined
-                ? normalizeRuleName(
-                    input.name,
-                    defaultRuleName(nodeId, listenPort, targetHost, targetPort),
-                  )
-                : prevRule.name
+            const nodeId = input.nodeId !== undefined ? normalizeNodeId(input.nodeId) : prev.nodeId
+            const listenHost = input.listenHost !== undefined ? normalizeHost(input.listenHost, 'listenHost', '127.0.0.1') : prev.listenHost
+            const listenPort = input.listenPort !== undefined ? normalizePort(input.listenPort, 'listenPort') : prev.listenPort
+            const targetHost = input.targetHost !== undefined ? normalizeHost(input.targetHost, 'targetHost', '127.0.0.1') : prev.targetHost
+            const targetPort = input.targetPort !== undefined ? normalizePort(input.targetPort, 'targetPort') : prev.targetPort
+            const enabled = input.enabled ?? prev.enabled
+            const name = input.name !== undefined ? normalizeRuleName(input.name, defaultRuleName(nodeId, listenPort, targetHost, targetPort)) : prev.name
 
-            if (enabled || input.listenHost !== undefined) {
-              assertListenHostAllowed(listenHost, getAllowPublicBind())
-            }
-            assertNoListenConflict({ listenHost, listenPort }, items, prevRule.id)
+            if (enabled || input.listenHost !== undefined) assertListenHostAllowed(listenHost, getAllowPublicBind())
+            assertNoListenConflict({ listenHost, listenPort }, items, prev.id)
 
-            const nextRule: PortForwardRule = {
-              ...prevRule,
-              name,
-              nodeId,
-              listenHost,
-              listenPort,
-              targetHost,
-              targetPort,
-              enabled,
-              updatedAt: Date.now(),
-            }
-
+            const nextRule: PortForwardRule = { ...prev, name, nodeId, listenHost, listenPort, targetHost, targetPort, enabled, updatedAt: Date.now() }
             const endpointChanged =
-              prevRule.nodeId !== nextRule.nodeId ||
-              prevRule.listenHost !== nextRule.listenHost ||
-              prevRule.listenPort !== nextRule.listenPort ||
-              prevRule.targetHost !== nextRule.targetHost ||
-              prevRule.targetPort !== nextRule.targetPort
+              prev.nodeId !== nextRule.nodeId ||
+              prev.listenHost !== nextRule.listenHost ||
+              prev.listenPort !== nextRule.listenPort ||
+              prev.targetHost !== nextRule.targetHost ||
+              prev.targetPort !== nextRule.targetPort
 
             if (!nextRule.enabled) {
               await manager.stopRule(id)
-            } else if (endpointChanged || !prevRule.enabled) {
-              if (endpointChanged) {
-                await manager.stopRule(id)
-              }
+            } else if (endpointChanged || !prev.enabled) {
+              if (endpointChanged) await manager.stopRule(id)
               try {
                 await manager.startRule(nextRule)
               } catch (err) {
-                if (prevRule.enabled && endpointChanged) {
-                  await manager.startRule(prevRule, { suppressErrorThrow: true })
-                }
+                if (prev.enabled && endpointChanged) await manager.startRule(prev, { suppressErrorThrow: true })
                 throw err
               }
             } else {
               await manager.startRule(nextRule)
             }
 
-            const nextItems = items.map((r, idx) => (idx === index ? nextRule : r))
-            await persistRules(nextItems)
+            await persistRules(items.map((r, idx) => (idx === index ? nextRule : r)))
             return { item: toViewItem(nextRule) }
           }),
       })
@@ -450,9 +314,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           enqueueWrite(async () => {
             const id = input.id.trim()
             const items = readRules()
-            if (!items.some((r) => r.id === id)) {
-              throw new HelmxError('not_found', `Port-forward rule '${id}' not found`, 404, { id })
-            }
+            requireRuleIndex(items, id)
             await manager.stopRule(id, { removeEntry: true })
             await persistRules(items.filter((r) => r.id !== id))
             return { deleted: id }
@@ -467,19 +329,14 @@ export function createPortForwardPlugin(): PluginDefinition {
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
           enqueueWrite(async () => {
-            const id = input.id.trim()
             const items = readRules()
-            const index = requireRuleIndex(items, id)
+            const index = requireRuleIndex(items, input.id.trim())
             const rule = items[index]!
             assertListenHostAllowed(rule.listenHost, getAllowPublicBind())
             assertNoListenConflict(rule, items, rule.id)
-            const nextRule: PortForwardRule = rule.enabled
-              ? rule
-              : { ...rule, enabled: true, updatedAt: Date.now() }
+            const nextRule: PortForwardRule = rule.enabled ? rule : { ...rule, enabled: true, updatedAt: Date.now() }
             await manager.startRule(nextRule)
-            if (!rule.enabled) {
-              await persistRules(items.map((r, idx) => (idx === index ? nextRule : r)))
-            }
+            if (!rule.enabled) await persistRules(items.map((r, idx) => (idx === index ? nextRule : r)))
             return { item: toViewItem(nextRule) }
           }),
       })
@@ -497,12 +354,8 @@ export function createPortForwardPlugin(): PluginDefinition {
             const index = requireRuleIndex(items, id)
             const rule = items[index]!
             await manager.stopRule(id)
-            const nextRule: PortForwardRule = rule.enabled
-              ? { ...rule, enabled: false, updatedAt: Date.now() }
-              : rule
-            if (rule.enabled) {
-              await persistRules(items.map((r, idx) => (idx === index ? nextRule : r)))
-            }
+            const nextRule: PortForwardRule = rule.enabled ? { ...rule, enabled: false, updatedAt: Date.now() } : rule
+            if (rule.enabled) await persistRules(items.map((r, idx) => (idx === index ? nextRule : r)))
             return { item: toViewItem(nextRule) }
           }),
       })
@@ -520,16 +373,11 @@ export function createPortForwardPlugin(): PluginDefinition {
             const now = Date.now()
             let stopped = 0
             const nextItems = items.map((r) => {
-              const runtime = manager.getRuntimeEntry(r.id)
-              if (r.enabled || runtime.listenerState === 'listening') {
-                stopped += 1
-              }
+              if (r.enabled || manager.getRuntimeEntry(r.id).listenerState === 'listening') stopped += 1
               return r.enabled ? { ...r, enabled: false, updatedAt: now } : r
             })
             await Promise.all(items.map((r) => manager.stopRule(r.id)))
-            if (nextItems.some((r, idx) => r !== items[idx])) {
-              await persistRules(nextItems)
-            }
+            if (nextItems.some((r, idx) => r !== items[idx])) await persistRules(nextItems)
             return { stopped }
           }),
       })
@@ -544,73 +392,52 @@ export function createPortForwardPlugin(): PluginDefinition {
         handler: () => manager.pauseAllRuntime(),
       })
 
-      const formatEndpoint = (host: string, port: number): string =>
-        host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
-
-      const listenerStatePriority = (state: PortForwardListenerState): number => {
-        if (state === 'error') return 0
-        if (state === 'listening') return 1
-        return 2
-      }
-
+      const label = { en: 'Port Forwarding', 'zh-CN': '端口映射' }
       const toPortForwardSearchItem = (rule: PortForwardRule, score: number): PluginSearchItem => {
         const listenAddr = formatEndpoint(rule.listenHost, rule.listenPort)
         const targetAddr = formatEndpoint(rule.targetHost, rule.targetPort)
-        const runtime = manager.getRuntimeEntry(rule.id)
-        const badge =
-          runtime.listenerState === 'listening'
-            ? { en: 'Listening', 'zh-CN': '监听中' }
-            : runtime.listenerState === 'error'
-              ? { en: 'Error', 'zh-CN': '异常' }
-              : { en: 'Stopped', 'zh-CN': '已停止' }
-        const title = compactOneLine(ctx.host.redact(rule.name)) ?? listenAddr
-        const subtitle = ctx.host.redact(`${listenAddr} -> ${rule.nodeId} (${targetAddr})`)
+        const state = manager.getRuntimeEntry(rule.id).listenerState
         return {
           id: `rule:${rule.id}`,
           kind: 'resource',
-          title,
-          subtitle,
-          breadcrumb: [{ en: 'Port Forwarding', 'zh-CN': '端口映射' }],
+          title: compactOneLine(ctx.host.redact(rule.name)) ?? listenAddr,
+          subtitle: ctx.host.redact(`${listenAddr} -> ${rule.nodeId} (${targetAddr})`),
+          breadcrumb: [label],
           icon: 'network',
-          badge,
+          badge:
+            state === 'listening'
+              ? { en: 'Listening', 'zh-CN': '监听中' }
+              : state === 'error'
+                ? { en: 'Error', 'zh-CN': '异常' }
+                : { en: 'Stopped', 'zh-CN': '已停止' },
           target: `screen:${PORT_FORWARD_PLUGIN_ID}/${PORT_FORWARD_SCREEN_ID}?edit=${encodeURIComponent(rule.id)}`,
           score,
         }
       }
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
-        meta: {
-          label: { en: 'Port Forwarding', 'zh-CN': '端口映射' },
-          icon: 'network',
-          surfaces: ['nodes'],
-        },
+        meta: { label, icon: 'network', surfaces: ['nodes'] },
         search(input, signal) {
           if (signal.aborted) return []
-          const rules = readRules()
           const activeNodeId = input.surface?.kind === 'nodes' ? input.surface.entityId : undefined
           return rankSearchCandidates<PortForwardRule, PluginSearchItem>({
             query: input.query,
             limit: input.limit,
             signal,
-            items: rules,
-            fields: (rule) => {
-              const listenAddr = formatEndpoint(rule.listenHost, rule.listenPort)
-              const targetAddr = formatEndpoint(rule.targetHost, rule.targetPort)
-              const redactedName = compactOneLine(ctx.host.redact(rule.name))
-              return {
-                primary: [redactedName, rule.id],
-                secondary: [
-                  rule.nodeId,
-                  String(rule.listenPort),
-                  String(rule.targetPort),
-                  rule.listenHost,
-                  rule.targetHost,
-                  listenAddr,
-                  targetAddr,
-                ],
-                keywords: ['port', 'forward', 'forwarding', 'tunnel', 'tcp', 'proxy', 'mapping', '端口转发', '端口映射', '隧道'],
-              }
-            },
+            items: readRules(),
+            fields: (rule) => ({
+              primary: [compactOneLine(ctx.host.redact(rule.name)), rule.id],
+              secondary: [
+                rule.nodeId,
+                String(rule.listenPort),
+                String(rule.targetPort),
+                rule.listenHost,
+                rule.targetHost,
+                formatEndpoint(rule.listenHost, rule.listenPort),
+                formatEndpoint(rule.targetHost, rule.targetPort),
+              ],
+              keywords: SEARCH_KEYWORDS,
+            }),
             tieBreaker: (rule) => `${rule.name}:${rule.id}`,
             scoreBoost: (rule) => (activeNodeId !== undefined && rule.nodeId === activeNodeId ? 6 : 0),
             toResult: toPortForwardSearchItem,
@@ -622,19 +449,17 @@ export function createPortForwardPlugin(): PluginDefinition {
           if (maxResults === 0) return []
           const activeNodeId = input.surface.kind === 'nodes' ? input.surface.entityId : undefined
           const ordered = readRules()
-            .map((rule) => ({
-              rule,
-              state: manager.getRuntimeEntry(rule.id).listenerState,
-            }))
+            .map((rule) => ({ rule, state: manager.getRuntimeEntry(rule.id).listenerState }))
             .sort((a, b) => {
               if (activeNodeId !== undefined) {
-                const aMatch = a.rule.nodeId === activeNodeId ? 0 : 1
-                const bMatch = b.rule.nodeId === activeNodeId ? 0 : 1
-                if (aMatch !== bMatch) return aMatch - bMatch
+                const diff = (a.rule.nodeId === activeNodeId ? 0 : 1) - (b.rule.nodeId === activeNodeId ? 0 : 1)
+                if (diff !== 0) return diff
               }
-              const stateDiff = listenerStatePriority(a.state) - listenerStatePriority(b.state)
-              if (stateDiff !== 0) return stateDiff
-              return a.rule.name.localeCompare(b.rule.name) || a.rule.id.localeCompare(b.rule.id)
+              return (
+                STATE_PRIORITY[a.state] - STATE_PRIORITY[b.state] ||
+                a.rule.name.localeCompare(b.rule.name) ||
+                a.rule.id.localeCompare(b.rule.id)
+              )
             })
           const results: PluginSearchItem[] = []
           for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
@@ -645,7 +470,6 @@ export function createPortForwardPlugin(): PluginDefinition {
         },
       })
 
-      const label = { en: 'Port Forwarding', 'zh-CN': '端口映射' }
       ctx.ui.sidebarItem({
         id: 'port-forward-manager',
         label,
@@ -660,7 +484,7 @@ export function createPortForwardPlugin(): PluginDefinition {
           en: 'Manage persistent Hub-to-node TCP port-forward rules, live listeners, and active tunnels.',
           'zh-CN': '管理持久化 Hub 到计算节点的 TCP 端口映射规则、监听状态与活跃隧道。',
         },
-        keywords: ['port', 'forward', 'forwarding', 'tunnel', 'tcp', 'proxy', 'mapping', '端口转发', '端口映射', '隧道'],
+        keywords: SEARCH_KEYWORDS,
         icon: 'network',
         client: { module: 'manager.tsx', export: 'PortForwardManagerScreen' },
       })

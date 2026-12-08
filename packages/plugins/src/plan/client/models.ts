@@ -13,29 +13,15 @@ import {
   type PlanToolPresentationMeta,
 } from './types.ts'
 
-export function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
+export const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
 
-function isNonNegativeSafeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-}
+const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
+const isPosInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
+const isTs = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined)
 
-function isPositiveSafeInt(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-}
-
-function isFiniteTimestamp(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-}
-
-function nonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : undefined
-}
-
-const VALID_PROPOSE_OUTCOMES: ReadonlySet<string> = new Set<PlanProposeOutcome>([
+const VALID_OUTCOMES = new Set<PlanProposeOutcome>([
   'approved',
   'approved_handoff',
   'revised',
@@ -44,19 +30,29 @@ const VALID_PROPOSE_OUTCOMES: ReadonlySet<string> = new Set<PlanProposeOutcome>(
   'error',
 ])
 
-/**
- * Top-level conversations only (both `human` and `helmx`): standby drafts (`undefined`)
- * and subagents (`parentConversationId !== undefined`) are excluded from Plan controls.
- */
-export function isPlanEligibleConversation(
-  conversation: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
-): conversation is Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> {
-  if (conversation === undefined) return false
-  if (conversation.parentConversationId !== undefined) return false
-  return true
+const OUTCOME_LIGHT: Record<PlanProposeOutcome, StatusLightTone> = {
+  approved: 'done',
+  approved_handoff: 'done',
+  revised: 'pending',
+  cancelled: 'aborted',
+  superseded: 'aborted',
+  error: 'failed',
 }
 
-/** Whether a standby draft's `inputMeta` has armed `builtin:plan` for the first send. */
+const OUTCOME_BADGE: Record<PlanProposeOutcome, BadgeTone> = {
+  approved: 'ok',
+  approved_handoff: 'accent',
+  revised: 'warn',
+  cancelled: 'neutral',
+  superseded: 'neutral',
+  error: 'err',
+}
+
+export const isPlanEligibleConversation = (
+  conversation: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> | undefined,
+): conversation is Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'> =>
+  conversation !== undefined && conversation.parentConversationId === undefined
+
 export function isStandbyPlanArmed(draftMeta: Readonly<Record<string, unknown>> | undefined): boolean {
   if (!isPlainObject(draftMeta) || !Object.hasOwn(draftMeta, PLAN_PLUGIN_ID)) return false
   const entry = draftMeta[PLAN_PLUGIN_ID]
@@ -65,33 +61,29 @@ export function isStandbyPlanArmed(draftMeta: Readonly<Record<string, unknown>> 
 
 function parsePlanDraftSummary(raw: unknown): PlanDraftSummary | undefined {
   if (!isPlainObject(raw)) return undefined
-  const title = nonEmptyString(raw['title'])
-  if (title === undefined || typeof raw['markdown'] !== 'string') return undefined
-  if (!isPositiveSafeInt(raw['version']) || !isFiniteTimestamp(raw['updatedAt'])) return undefined
-  return {
-    title,
-    markdown: raw['markdown'],
-    version: raw['version'],
-    updatedAt: raw['updatedAt'],
+  const title = nonEmpty(raw['title'])
+  if (!title || typeof raw['markdown'] !== 'string' || !isPosInt(raw['version']) || !isTs(raw['updatedAt'])) {
+    return undefined
   }
+  return { title, markdown: raw['markdown'], version: raw['version'], updatedAt: raw['updatedAt'] }
 }
 
 function parsePlanApprovedInfo(raw: unknown): PlanApprovedInfo | undefined {
   if (!isPlainObject(raw)) return undefined
-  const title = nonEmptyString(raw['title'])
-  const artifactId = nonEmptyString(raw['artifactId'])
-  const artifactName = nonEmptyString(raw['artifactName'])
+  const title = nonEmpty(raw['title'])
+  const artifactId = nonEmpty(raw['artifactId'])
+  const artifactName = nonEmpty(raw['artifactName'])
   if (
-    title === undefined ||
-    artifactId === undefined ||
-    artifactName === undefined ||
-    !isPositiveSafeInt(raw['version']) ||
-    !isFiniteTimestamp(raw['approvedAt']) ||
+    !title ||
+    !artifactId ||
+    !artifactName ||
+    !isPosInt(raw['version']) ||
+    !isTs(raw['approvedAt']) ||
     typeof raw['handoffUsed'] !== 'boolean'
   ) {
     return undefined
   }
-  const executionModel = nonEmptyString(raw['executionModel'])
+  const executionModel = nonEmpty(raw['executionModel'])
   return {
     title,
     version: raw['version'],
@@ -99,7 +91,7 @@ function parsePlanApprovedInfo(raw: unknown): PlanApprovedInfo | undefined {
     artifactName,
     approvedAt: raw['approvedAt'],
     handoffUsed: raw['handoffUsed'],
-    ...(executionModel !== undefined ? { executionModel } : {}),
+    ...(executionModel ? { executionModel } : {}),
   }
 }
 
@@ -107,116 +99,69 @@ export function parsePlanSessionView(raw: unknown): PlanSessionView | undefined 
   if (!isPlainObject(raw)) return undefined
   const mode = raw['mode']
   if (mode !== 'normal' && mode !== 'planning') return undefined
-  const awaitingApproval = typeof raw['awaitingApproval'] === 'boolean' ? raw['awaitingApproval'] : false
   const draft = parsePlanDraftSummary(raw['draft'])
-  const rawPreviousDraft = parsePlanDraftSummary(raw['previousDraft'])
-  const previousDraft =
-    draft !== undefined && rawPreviousDraft !== undefined && rawPreviousDraft.version !== draft.version
-      ? rawPreviousDraft
-      : undefined
+  const rawPrev = parsePlanDraftSummary(raw['previousDraft'])
+  const previousDraft = draft && rawPrev && rawPrev.version !== draft.version ? rawPrev : undefined
   const approved = parsePlanApprovedInfo(raw['approved'])
   return {
     mode,
-    awaitingApproval,
-    ...(draft !== undefined ? { draft } : {}),
-    ...(previousDraft !== undefined ? { previousDraft } : {}),
-    ...(approved !== undefined ? { approved } : {}),
+    awaitingApproval: typeof raw['awaitingApproval'] === 'boolean' ? raw['awaitingApproval'] : false,
+    ...(draft ? { draft } : {}),
+    ...(previousDraft ? { previousDraft } : {}),
+    ...(approved ? { approved } : {}),
   }
 }
 
 export function parsePlanToolPresentationMeta(raw: unknown): PlanToolPresentationMeta | undefined {
   if (!isPlainObject(raw)) return undefined
-  const kind = raw['kind']
-  const title = nonEmptyString(raw['title'])
-
+  const title = nonEmpty(raw['title'])
   const version = raw['version']
-  if (title === undefined || !isPositiveSafeInt(version)) return undefined
+  if (!title || !isPosInt(version)) return undefined
 
-  if (kind === 'save') {
+  if (raw['kind'] === 'save') {
     const lineCount = raw['lineCount']
     const charCount = raw['charCount']
-    if (!isNonNegativeSafeInt(lineCount) || !isNonNegativeSafeInt(charCount)) return undefined
-    return {
-      kind: 'save',
-      title,
-      version,
-      lineCount,
-      charCount,
-    }
+    return isNonNegInt(lineCount) && isNonNegInt(charCount)
+      ? { kind: 'save', title, version, lineCount, charCount }
+      : undefined
   }
 
-  if (kind === 'propose') {
+  if (raw['kind'] === 'propose') {
     const outcome = raw['outcome']
-    if (typeof outcome !== 'string' || !VALID_PROPOSE_OUTCOMES.has(outcome)) return undefined
-    const artifactId = nonEmptyString(raw['artifactId'])
-    const artifactName = nonEmptyString(raw['artifactName'])
-    const executionModel = nonEmptyString(raw['executionModel'])
+    if (typeof outcome !== 'string' || !VALID_OUTCOMES.has(outcome as PlanProposeOutcome)) return undefined
+    const artifactId = nonEmpty(raw['artifactId'])
+    const artifactName = nonEmpty(raw['artifactName'])
+    const executionModel = nonEmpty(raw['executionModel'])
     return {
       kind: 'propose',
       title,
       version,
       outcome: outcome as PlanProposeOutcome,
-      ...(artifactId !== undefined ? { artifactId } : {}),
-      ...(artifactName !== undefined ? { artifactName } : {}),
-      ...(executionModel !== undefined ? { executionModel } : {}),
+      ...(artifactId ? { artifactId } : {}),
+      ...(artifactName ? { artifactName } : {}),
+      ...(executionModel ? { executionModel } : {}),
     }
   }
-
   return undefined
 }
 
-export function extractFallbackToolTitle(input: unknown): string | undefined {
-  if (!isPlainObject(input)) return undefined
-  return nonEmptyString(input['title'])
-}
+export const extractFallbackToolTitle = (input: unknown): string | undefined =>
+  isPlainObject(input) ? nonEmpty(input['title']) : undefined
 
 export function extractFirstErrorLine(result: unknown): string | undefined {
   if (typeof result !== 'string') return undefined
   for (const line of result.split(/\r?\n/)) {
     const trimmed = line.trim()
-    if (trimmed !== '') {
-      return trimmed.length > 200 ? `${trimmed.slice(0, 199)}…` : trimmed
-    }
+    if (trimmed !== '') return trimmed.length > 200 ? `${trimmed.slice(0, 199)}…` : trimmed
   }
   return undefined
 }
 
 export type PlanVisualState = 'normal' | 'planning' | 'awaiting'
 
-export function resolvePlanVisualState(
+export const resolvePlanVisualState = (
   view: Pick<PlanSessionView, 'mode' | 'awaitingApproval'>,
-): PlanVisualState {
-  if (view.awaitingApproval) return 'awaiting'
-  return view.mode === 'planning' ? 'planning' : 'normal'
-}
+): PlanVisualState => (view.awaitingApproval ? 'awaiting' : view.mode === 'planning' ? 'planning' : 'normal')
 
-export function resolveProposeOutcomeLightTone(outcome: PlanProposeOutcome): StatusLightTone {
-  switch (outcome) {
-    case 'approved':
-    case 'approved_handoff':
-      return 'done'
-    case 'revised':
-      return 'pending'
-    case 'cancelled':
-    case 'superseded':
-      return 'aborted'
-    case 'error':
-      return 'failed'
-  }
-}
-
-export function resolveProposeOutcomeBadgeTone(outcome: PlanProposeOutcome): BadgeTone {
-  switch (outcome) {
-    case 'approved':
-      return 'ok'
-    case 'approved_handoff':
-      return 'accent'
-    case 'revised':
-      return 'warn'
-    case 'cancelled':
-    case 'superseded':
-      return 'neutral'
-    case 'error':
-      return 'err'
-  }
-}
+export const resolveProposeOutcomeLightTone = (outcome: PlanProposeOutcome): StatusLightTone => OUTCOME_LIGHT[outcome]
+export const resolveProposeOutcomeBadgeTone = (outcome: PlanProposeOutcome): BadgeTone => OUTCOME_BADGE[outcome]

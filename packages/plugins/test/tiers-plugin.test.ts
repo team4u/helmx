@@ -19,18 +19,8 @@ import { HelmxError, type ModelCatalog, type Profile } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../hub/src/app.js'
 import { wrapModelsForCompaction } from '@helmx/kernel/testing'
-import {
-  MODEL_TIERS_SKILL_ID,
-  TIERS_PLUGIN_ID,
-  TIERS_STATE_DOC,
-  createTiersPlugin,
-} from '../src/tiers.js'
-import {
-  assertConcreteModelRef,
-  assertTierId,
-  normalizeTierSpec,
-  renderModelTiersCatalogSection,
-} from '../src/tiers/validation.js'
+import { MODEL_TIERS_SKILL_ID, TIERS_PLUGIN_ID, TIERS_STATE_DOC, createTiersPlugin } from '../src/tiers.js'
+import { assertConcreteModelRef, assertTierId, normalizeTierSpec, renderModelTiersCatalogSection } from '../src/tiers/validation.js'
 import {
   MemoryDocStore,
   MemoryKvStore,
@@ -45,15 +35,36 @@ import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'
 
-function makeMultiModelFaux(): FauxProviderHandle {
-  return makeFauxProvider({
+const makeMultiModelFaux = (): FauxProviderHandle =>
+  makeFauxProvider({
     models: [
       { id: 'fast', name: 'Fast', reasoning: true },
       { id: 'workhorse', name: 'Workhorse', reasoning: true },
       { id: 'flagship', name: 'Flagship', reasoning: true },
     ],
   })
+
+async function waitTurnSettle(kernel: KernelRuntime, cid: number, prevSeq: number): Promise<void> {
+  const deadline = Date.now() + 10_000
+  while (Date.now() < deadline) {
+    const snap = kernel.conversations.getConversation(cid)
+    if (snap.completionSeq > prevSeq && snap.status !== 'working') return
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  throw new Error(`timed out waiting for conv ${cid}`)
 }
+
+const invokeTier = <T = unknown>(kernel: KernelRuntime, action: string, input: Record<string, unknown> = {}) =>
+  kernel.plugins.invokeAction(TIERS_PLUGIN_ID, action, input) as Promise<T>
+
+const runBeforeTurn = (kernel: KernelRuntime, convId: number) =>
+  kernel.plugins.runHook('before_turn', {
+    conversation: kernel.conversations.getConversation(convId),
+    inputs: [],
+    sections: [],
+    tools: [],
+    messages: [],
+  })
 
 async function openHelmxEnv(options: { defaultModel?: string } = {}) {
   const dataDir = await makeTempDir('helmx-tiers-it-')
@@ -77,14 +88,8 @@ async function openHelmxEnv(options: { defaultModel?: string } = {}) {
 }
 
 let sharedEnv!: Awaited<ReturnType<typeof openHelmxEnv>>
-
-beforeAll(async () => {
-  sharedEnv = await openHelmxEnv()
-})
-
-afterAll(async () => {
-  await sharedEnv?.close()
-})
+beforeAll(async () => { sharedEnv = await openHelmxEnv() })
+afterAll(async () => { await sharedEnv?.close() })
 
 async function openColdRestartTiersKernel(
   dataDir: string,
@@ -102,9 +107,7 @@ async function openColdRestartTiersKernel(
   })
   try {
     await kernel.plugins.register(createTiersPlugin())
-    if (options.autoStart !== false) {
-      await kernel.start()
-    }
+    if (options.autoStart !== false) await kernel.start()
     return kernel
   } catch (err) {
     await kernel.close().catch(() => {})
@@ -112,22 +115,24 @@ async function openColdRestartTiersKernel(
   }
 }
 
-test('validation: rejects malformed IDs, recursive tier targets, invalid thinking levels, and overlong descriptions', () => {
+const isValidationError = (e: unknown): boolean => e instanceof HelmxError && e.code === 'validation_error'
+
+test.each<[string, () => unknown]>([
+  ['uppercase ID', () => assertTierId('BadUpper')],
+  ['prefixed ID', () => assertTierId('tier/coder')],
+  ['recursive tier target', () => assertConcreteModelRef('tier/scout')],
+  ['model without slash', () => assertConcreteModelRef('no-slash')],
+  ['invalid thinkingLevel', () => normalizeTierSpec({ model: 'faux/fast', thinkingLevel: 'bogus' })],
+  ['overlong description', () => normalizeTierSpec({ model: 'faux/fast', description: 'x'.repeat(241) })],
+  ['unsupported extraField', () => normalizeTierSpec({ model: 'faux/flagship', extraField: 'unsupported' })],
+  ['unsupported thinkingLevels', () => normalizeTierSpec({ model: 'faux/flagship', thinkingLevels: ['high'] })],
+])('validation: rejects %s', (_label, fn) => {
+  assert.throws(fn, isValidationError)
+})
+
+test('validation: valid IDs and <available_model_tiers> catalog rendering', () => {
   assert.equal(assertTierId('coder'), 'coder')
   assert.equal(assertTierId('senior_2-a'), 'senior_2-a')
-  assert.throws(() => assertTierId('BadUpper'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
-  assert.throws(() => assertTierId('tier/coder'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
-  assert.throws(() => assertConcreteModelRef('tier/scout'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
-  assert.throws(() => assertConcreteModelRef('no-slash'), (e: unknown) => e instanceof HelmxError && e.code === 'validation_error')
-  assert.throws(
-    () => normalizeTierSpec({ model: 'faux/fast', thinkingLevel: 'bogus' }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
-  )
-  assert.throws(
-    () => normalizeTierSpec({ model: 'faux/fast', description: 'x'.repeat(241) }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
-  )
-
   const xml = renderModelTiersCatalogSection([
     { id: 'scout', model: 'faux/fast', thinkingLevel: 'low', description: 'Fast search', available: true },
     { id: 'broken', model: 'faux/missing', description: 'Should be hidden', available: false },
@@ -142,420 +147,254 @@ test('validation: rejects malformed IDs, recursive tier targets, invalid thinkin
 })
 
 test('integration: default enabled, managed skill, reserved namespace, CRUD actions, templates, and before_turn catalog', async () => {
-  const env = sharedEnv
-  const { kernel } = env.app
-    // 1. Default enabled & managed skill bootstrapped
-    const summary = kernel.plugins.list().find((p) => p.id === TIERS_PLUGIN_ID)
-    assert.ok(summary && summary.enabled, 'builtin:tiers must be registered and enabled by default')
-    const skills = await kernel.skills.list()
-    assert.ok(
-      skills.some((s) => s.id === MODEL_TIERS_SKILL_ID && s.managedByPlugin === TIERS_PLUGIN_ID),
-      'managed skill model-tiers must be bootstrapped at startup',
-    )
-    const managerMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'manager.tsx')
-    assert.match(managerMod.code, /TiersManagerScreen/)
-    assert.doesNotMatch(managerMod.code, /TiersSettingsPanel/)
-    const settingsMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'settings.tsx')
-    assert.match(settingsMod.code, /TiersSettingsPanel/)
-    assert.doesNotMatch(settingsMod.code, /TiersManagerScreen/)
+  const { app: { kernel }, faux } = sharedEnv
+  const summary = kernel.plugins.list().find((p) => p.id === TIERS_PLUGIN_ID)
+  assert.ok(summary && summary.enabled, 'builtin:tiers must be registered and enabled by default')
+  const skills = await kernel.skills.list()
+  assert.ok(skills.some((s) => s.id === MODEL_TIERS_SKILL_ID && s.managedByPlugin === TIERS_PLUGIN_ID))
+  const managerMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'manager.tsx')
+  assert.match(managerMod.code, /TiersManagerScreen/)
+  assert.doesNotMatch(managerMod.code, /TiersSettingsPanel/)
+  const settingsMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'settings.tsx')
+  assert.match(settingsMod.code, /TiersSettingsPanel/)
+  assert.doesNotMatch(settingsMod.code, /TiersManagerScreen/)
 
-    // Public doc `state` must be readable immediately (for Web UI usePluginDoc & SSE initial snapshot)
-    const initialDoc = kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC)
-    assert.deepEqual(initialDoc.value, { tiers: {}, templates: {} })
-    assert.ok(
-      kernel.plugins.listPublicDocs().some((d) => d.pluginId === TIERS_PLUGIN_ID && d.name === TIERS_STATE_DOC),
-      'builtin:tiers/state must appear in listPublicDocs for SSE initial snapshots',
-    )
+  assert.deepEqual(kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value, { tiers: {}, templates: {} })
+  assert.ok(kernel.plugins.listPublicDocs().some((d) => d.pluginId === TIERS_PLUGIN_ID && d.name === TIERS_STATE_DOC))
+  assert.equal((await kernel.models.listModels()).modelTiers, undefined)
 
-    // 2. Empty roster -> catalog omits modelTiers and before_turn injects nothing
-    const emptyCatalog = await kernel.models.listModels()
-    assert.equal(emptyCatalog.modelTiers, undefined)
+  const replaceManifest = kernel.plugins.listActions().find((a) => a.pluginId === TIERS_PLUGIN_ID && a.id === 'replace')
+  assert.equal(replaceManifest?.visibility, 'ui')
+  await assertRejectsCode(
+    () => kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', { tiers: {} }, {}, { surface: 'run_action' }),
+    'action_visibility_forbidden',
+  )
 
-    // 2b. Internal UI bulk-replace action carries visibility: 'ui' (allowed via HTTP, blocked via run_action)
-    const replaceManifest = kernel.plugins
-      .listActions()
-      .find((a) => a.pluginId === TIERS_PLUGIN_ID && a.id === 'replace')
-    assert.equal(replaceManifest?.visibility, 'ui')
-    await assertRejectsCode(
-      () => kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', { tiers: {} }, {}, { surface: 'run_action' }),
-      'action_visibility_forbidden',
-    )
+  await assertRejectsCode(() => kernel.models.setDisabledModels('tier', ['scout']), 'validation_error')
+  await assertRejectsCode(() => kernel.models.setModelThinkingDefault('tier/scout', 'high'), 'validation_error')
+  await assert.rejects(
+    () => kernel.providers.save([{ id: 'tier', protocol: 'openai', baseUrl: 'http://127.0.0.1:9999', models: ['x'], enabled: true }]),
+    /reserved/,
+  )
 
-    // 3. Reserved namespace 'tier' cannot be disabled, given per-model thinking, or registered as a provider
-    await assertRejectsCode(() => kernel.models.setDisabledModels('tier', ['scout']), 'validation_error')
-    await assertRejectsCode(() => kernel.models.setModelThinkingDefault('tier/scout', 'high'), 'validation_error')
-    await assert.rejects(
-      () =>
-        kernel.providers.save([
-          { id: 'tier', protocol: 'openai', baseUrl: 'http://127.0.0.1:9999', models: ['x'], enabled: true },
-        ]),
-      /reserved/,
-    )
+  for (const tier of [
+    { id: 'scout', model: 'faux/fast', thinkingLevel: 'low', description: 'Fast read-only scouting' },
+    { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', description: 'Mainline coding' },
+    { id: 'architect', model: 'faux/flagship', thinkingLevel: 'xhigh', description: 'Architecture decisions only' },
+  ]) {
+    await invokeTier(kernel, 'set', tier)
+  }
 
-    // 4. Configure tiers via actions and verify GET /api/models projection
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'scout',
-      model: 'faux/fast',
-      thinkingLevel: 'low',
-      description: 'Fast read-only scouting',
-    })
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'coder',
-      model: 'faux/workhorse',
-      thinkingLevel: 'high',
-      description: 'Mainline coding',
-    })
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'architect',
-      model: 'faux/flagship',
-      thinkingLevel: 'xhigh',
-      description: 'Architecture decisions only',
-    })
+  const cat = await kernel.models.listModels()
+  assert.deepEqual(
+    cat.modelTiers?.map((t) => ({ id: t.id, model: t.model, thinkingLevel: t.thinkingLevel, available: t.available })),
+    [
+      { id: 'scout', model: 'faux/fast', thinkingLevel: 'low', available: true },
+      { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', available: true },
+      { id: 'architect', model: 'faux/flagship', thinkingLevel: 'xhigh', available: true },
+    ],
+  )
 
-    const cat = await kernel.models.listModels()
-    assert.equal(cat.modelTiers?.length, 3)
-    assert.deepEqual(
-      cat.modelTiers?.map((t) => ({ id: t.id, model: t.model, thinkingLevel: t.thinkingLevel, available: t.available })),
-      [
-        { id: 'scout', model: 'faux/fast', thinkingLevel: 'low', available: true },
-        { id: 'coder', model: 'faux/workhorse', thinkingLevel: 'high', available: true },
-        { id: 'architect', model: 'faux/flagship', thinkingLevel: 'xhigh', available: true },
-      ],
-    )
+  await invokeTier(kernel, 'save_template', { id: 'flagship-3', name: 'Flagship 3-tier', description: 'Full power roster' })
+  await invokeTier(kernel, 'save_template', {
+    id: 'budget-2',
+    name: 'Budget 2-tier',
+    tiers: {
+      scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast scout' },
+      coder: { model: 'faux/fast', thinkingLevel: 'high', description: 'Budget coder' },
+    },
+  })
+  const applied = await invokeTier<{ tiers: Array<{ id: string; model: string }>; activeTemplate?: string }>(kernel, 'apply_template', { id: 'budget-2' })
+  assert.equal(applied.activeTemplate, 'budget-2')
+  assert.deepEqual(applied.tiers.map((t) => ({ id: t.id, model: t.model })), [
+    { id: 'scout', model: 'faux/fast' },
+    { id: 'coder', model: 'faux/fast' },
+  ])
+  const afterApplyDoc = kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value as {
+    activeTemplate?: string
+    tiers: Record<string, { model: string }>
+    templates: Record<string, unknown>
+  }
+  assert.equal(afterApplyDoc.activeTemplate, 'budget-2')
+  assert.equal(afterApplyDoc.tiers['coder']?.model, 'faux/fast')
+  assert.ok('flagship-3' in afterApplyDoc.templates && 'budget-2' in afterApplyDoc.templates)
 
-    // 5. Save preset template & create an alternate budget template, then apply_template switches roster cleanly
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'save_template', {
-      id: 'flagship-3',
-      name: 'Flagship 3-tier',
-      description: 'Full power roster',
-    })
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'save_template', {
-      id: 'budget-2',
-      name: 'Budget 2-tier',
-      tiers: {
-        scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast scout' },
-        coder: { model: 'faux/fast', thinkingLevel: 'high', description: 'Budget coder' },
-      },
-    })
-    const applied = (await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'apply_template', {
-      id: 'budget-2',
-    })) as { tiers: Array<{ id: string; model: string }>; activeTemplate?: string }
-    assert.equal(applied.activeTemplate, 'budget-2')
-    assert.deepEqual(
-      applied.tiers.map((t) => ({ id: t.id, model: t.model })),
-      [
-        { id: 'scout', model: 'faux/fast' },
-        { id: 'coder', model: 'faux/fast' },
-      ],
-    )
-    const afterApplyDoc = kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC).value as {
-      activeTemplate?: string
-      tiers: Record<string, { model: string }>
-      templates: Record<string, unknown>
-    }
-    assert.equal(afterApplyDoc.activeTemplate, 'budget-2')
-    assert.equal(afterApplyDoc.tiers['coder']?.model, 'faux/fast')
-    assert.ok('flagship-3' in afterApplyDoc.templates && 'budget-2' in afterApplyDoc.templates)
+  await invokeTier(kernel, 'apply_template', { id: 'flagship-3' })
+  const conv = await kernel.conversations.createConversation({ title: 'prompt-check' })
+  const seqBefore = kernel.conversations.getConversation(conv.id).completionSeq
+  faux.setResponses([fauxAssistantMessage('ok')])
+  await kernel.conversations.submitInput(conv.id, 'hello')
+  await waitTurnSettle(kernel, conv.id, seqBefore)
 
-    // 6. Switch back to flagship-3 and verify before_turn injects <available_model_tiers>
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'apply_template', { id: 'flagship-3' })
-    const conv = await kernel.conversations.createConversation({ title: 'prompt-check' })
-    const seqBefore = kernel.conversations.getConversation(conv.id).completionSeq
-    env.faux.setResponses([fauxAssistantMessage('ok')])
-    await kernel.conversations.submitInput(conv.id, 'hello')
-    const waitTurnDone = async () => {
-      const deadline = Date.now() + 10_000
-      while (Date.now() < deadline) {
-        const snap = kernel.conversations.getConversation(conv.id)
-        if (snap.completionSeq > seqBefore && snap.status !== 'working') return
-        await new Promise((r) => setTimeout(r, 20))
-      }
-      throw new Error('timed out waiting for turn')
-    }
-    await waitTurnDone()
-    // Verify before_turn hook directly produces tiers.catalog when enabled, and skips when autoInjectCatalog: false
-    const hookRes = await kernel.plugins.runHook('before_turn', {
-      conversation: kernel.conversations.getConversation(conv.id),
-      inputs: [],
-      sections: [],
-      tools: [],
-      messages: [],
-    })
-    assert.equal(hookRes.action, 'transform')
-    const tierSection = hookRes.value.sections.find((s) => s.id === 'tiers.catalog')
-    assert.ok(tierSection, 'before_turn must inject tiers.catalog when autoInjectCatalog is true')
-    assert.match(tierSection.text, /tier\/architect/)
-    assert.match(tierSection.text, /effort="xhigh"/)
+  const hookRes = await runBeforeTurn(kernel, conv.id)
+  assert.equal(hookRes.action, 'transform')
+  const tierSection = hookRes.value.sections.find((s) => s.id === 'tiers.catalog')
+  assert.ok(tierSection)
+  assert.match(tierSection.text, /tier\/architect/)
+  assert.match(tierSection.text, /effort="xhigh"/)
 
-    await kernel.plugins.setConfig(TIERS_PLUGIN_ID, { autoInjectCatalog: false })
-    const hookOff = await kernel.plugins.runHook('before_turn', {
-      conversation: kernel.conversations.getConversation(conv.id),
-      inputs: [],
-      sections: [],
-      tools: [],
-      messages: [],
-    })
-    const offSections = hookOff.action === 'transform' ? hookOff.value.sections : []
-    assert.equal(
-      offSections.some((s) => s.id === 'tiers.catalog'),
-      false,
-      'autoInjectCatalog: false suppresses tiers.catalog injection',
-    )
+  await kernel.plugins.setConfig(TIERS_PLUGIN_ID, { autoInjectCatalog: false })
+  const hookOff = await runBeforeTurn(kernel, conv.id)
+  assert.equal((hookOff.action === 'transform' ? hookOff.value.sections : []).some((s) => s.id === 'tiers.catalog'), false)
 
-    // 7. Delete template cleanly
-    const delRes = (await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'delete_template', {
-      id: 'budget-2',
-    })) as { deleted: string; templates: Array<{ id: string }> }
-    assert.equal(delRes.deleted, 'budget-2')
-    assert.equal(delRes.templates.some((t) => t.id === 'budget-2'), false)
-    await kernel.plugins.setConfig(TIERS_PLUGIN_ID, { autoInjectCatalog: true })
+  const delRes = await invokeTier<{ deleted: string; templates: Array<{ id: string }> }>(kernel, 'delete_template', { id: 'budget-2' })
+  assert.equal(delRes.deleted, 'budget-2')
+  assert.equal(delRes.templates.some((t) => t.id === 'budget-2'), false)
+  await kernel.plugins.setConfig(TIERS_PLUGIN_ID, { autoInjectCatalog: true })
 })
 
 test('integration: freeze-on-create, thinking precedence, symbolic inheritance, spawnAgent/fork, completeText, compaction, and inUse disable guard', async () => {
-  const env = sharedEnv
-  const { kernel } = env.app
-    // Set per-model thinking default on faux/workhorse to 'low' so we prove tier.thinkingLevel ('medium') outranks it,
-    // and tier/clamped ('xhigh') clamps cleanly to faux/flagship's max supported level ('high').
-    await kernel.models.setModelThinkingDefault('faux/workhorse', 'low')
+  const { app: { kernel }, faux } = sharedEnv
+  await kernel.models.setModelThinkingDefault('faux/workhorse', 'low')
+  await invokeTier(kernel, 'replace', {
+    tiers: {
+      scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast' },
+      coder: { model: 'faux/workhorse', thinkingLevel: 'medium', description: 'Workhorse at medium' },
+      architect: { model: 'faux/flagship', thinkingLevel: 'high', description: 'Architect' },
+      clamped: { model: 'faux/flagship', thinkingLevel: 'xhigh', description: 'Exceeds faux max -> clamps to high' },
+    },
+  })
 
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', {
-      tiers: {
-        scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast' },
-        coder: { model: 'faux/workhorse', thinkingLevel: 'medium', description: 'Workhorse at medium' },
-        architect: { model: 'faux/flagship', thinkingLevel: 'high', description: 'Architect' },
-        clamped: { model: 'faux/flagship', thinkingLevel: 'xhigh', description: 'Exceeds faux max -> clamps to high' },
-      },
-    })
+  const worker = await kernel.conversations.createConversation({ title: 'worker-1', model: 'tier/coder' })
+  assert.equal(worker.model, 'faux/workhorse')
+  assert.equal(worker.thinkingLevel, 'medium')
+  assert.equal(worker.thinkingLevelOverride, 'medium')
 
-    // 1. createConversation with explicit tier -> resolves and freezes concrete model + tier thinkingLevel (beating per-model 'low')
-    const worker = await kernel.conversations.createConversation({ title: 'worker-1', model: 'tier/coder' })
-    assert.equal(worker.model, 'faux/workhorse')
-    assert.equal(worker.thinkingLevel, 'medium', 'tier.thinkingLevel must outrank per-model default (low)')
-    assert.equal(worker.thinkingLevelOverride, 'medium')
+  const clampedConv = await kernel.conversations.createConversation({ title: 'clamped-1', model: 'tier/clamped' })
+  assert.equal(clampedConv.model, 'faux/flagship')
+  assert.equal(clampedConv.thinkingLevel, 'high')
+  assert.equal(clampedConv.thinkingLevelOverride, 'high')
 
-    // Unsupported tier thinkingLevel ('xhigh' on faux ['off'..'high']) clamps cleanly to 'high'
-    const clampedConv = await kernel.conversations.createConversation({ title: 'clamped-1', model: 'tier/clamped' })
-    assert.equal(clampedConv.model, 'faux/flagship')
-    assert.equal(clampedConv.thinkingLevel, 'high')
-    assert.equal(clampedConv.thinkingLevelOverride, 'high')
+  const upgraded = await kernel.conversations.updateConversation(worker.id, { model: 'tier/architect' })
+  assert.equal(upgraded.model, 'faux/flagship')
+  assert.equal(upgraded.thinkingLevel, 'high')
+  assert.equal(upgraded.thinkingLevelOverride, 'high')
 
-    // 2. updateConversation switches worker to tier/architect (freezes concrete model + tier effort)
-    const upgraded = await kernel.conversations.updateConversation(worker.id, { model: 'tier/architect' })
-    assert.equal(upgraded.model, 'faux/flagship')
-    assert.equal(upgraded.thinkingLevel, 'high')
-    assert.equal(upgraded.thinkingLevelOverride, 'high')
+  const explicitEffort = await kernel.conversations.updateConversation(worker.id, { model: 'tier/architect', thinkingLevel: 'minimal' })
+  assert.equal(explicitEffort.thinkingLevel, 'minimal')
 
-    // Explicit thinkingLevel in same patch overrides tier preset
-    const explicitEffort = await kernel.conversations.updateConversation(worker.id, {
-      model: 'tier/architect',
-      thinkingLevel: 'minimal',
-    })
-    assert.equal(explicitEffort.thinkingLevel, 'minimal')
+  const existingProfile = await kernel.profiles.get('assistant')
+  assert.ok(existingProfile)
+  await kernel.profiles.save({ ...existingProfile, model: 'tier/coder' })
+  const inheritedConv = await kernel.conversations.createConversation({ title: 'inherited' })
+  assert.equal(inheritedConv.model, 'faux/workhorse')
+  assert.equal(inheritedConv.thinkingLevel, 'medium')
 
-    // 3. Symbolic inheritance on Profile.model -> dynamically follows tier rebinding, while frozen `worker` stays untouched!
-    const existingProfile = await kernel.profiles.get('assistant')
-    assert.ok(existingProfile)
-    await kernel.profiles.save({ ...existingProfile, model: 'tier/coder' })
-    const inheritedConv = await kernel.conversations.createConversation({ title: 'inherited' })
-    assert.equal(inheritedConv.model, 'faux/workhorse')
-    assert.equal(inheritedConv.thinkingLevel, 'medium')
+  await invokeTier(kernel, 'set', { id: 'coder', model: 'faux/fast', thinkingLevel: 'low' })
+  assert.equal(kernel.conversations.getConversation(inheritedConv.id).model, 'faux/fast')
+  assert.equal(kernel.conversations.getConversation(inheritedConv.id).thinkingLevel, 'low')
+  assert.equal(kernel.conversations.getConversation(worker.id).model, 'faux/flagship')
 
-    // Rebind tier/coder -> faux/fast (low): inheritedConv realigns automatically; frozen `worker` stays on faux/flagship!
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'coder',
-      model: 'faux/fast',
-      thinkingLevel: 'low',
-    })
-    assert.equal(kernel.conversations.getConversation(inheritedConv.id).model, 'faux/fast')
-    assert.equal(kernel.conversations.getConversation(inheritedConv.id).thinkingLevel, 'low')
-    assert.equal(kernel.conversations.getConversation(worker.id).model, 'faux/flagship', 'frozen conversation must not mutate on tier rebind')
+  const seedSeq = kernel.conversations.getConversation(worker.id).completionSeq
+  faux.setResponses([fauxAssistantMessage('parent-ready'), fauxAssistantMessage('spawn-done'), fauxAssistantMessage('fork-done')])
+  await kernel.conversations.submitInput(worker.id, 'seed parent history')
+  await waitTurnSettle(kernel, worker.id, seedSeq)
 
-    // 4. Native spawnAgent with tier/architect + fork consultation + missing tier 404 + disabled target 409
-    const waitTurnSettle = async (cid: number, prevSeq: number) => {
-      const deadline = Date.now() + 10_000
-      while (Date.now() < deadline) {
-        const snap = kernel.conversations.getConversation(cid)
-        if (snap.completionSeq > prevSeq && snap.status !== 'working') return
-        await new Promise((r) => setTimeout(r, 20))
-      }
-      throw new Error(`timed out waiting for conv ${cid}`)
-    }
-    const seedSeq = kernel.conversations.getConversation(worker.id).completionSeq
-    env.faux.setResponses([fauxAssistantMessage('parent-ready'), fauxAssistantMessage('spawn-done'), fauxAssistantMessage('fork-done')])
-    await kernel.conversations.submitInput(worker.id, 'seed parent history')
-    await waitTurnSettle(worker.id, seedSeq)
+  let spawnedChildId: number | undefined
+  await kernel.agentSpawn.spawnAgent({
+    parentConversationId: worker.id,
+    prompt: 'do architecture',
+    model: 'tier/architect',
+    onResolved: (info) => { spawnedChildId = info.conversationId },
+  })
+  assert.ok(spawnedChildId !== undefined)
+  const childSnap = kernel.conversations.getConversation(spawnedChildId!)
+  assert.equal(childSnap.model, 'faux/flagship')
+  assert.equal(childSnap.thinkingLevel, 'high')
+  assert.equal(childSnap.thinkingLevelOverride, 'high')
+  await invokeTier(kernel, 'set', { id: 'architect', model: 'faux/workhorse', thinkingLevel: 'low' })
+  assert.equal(kernel.conversations.getConversation(spawnedChildId!).model, 'faux/flagship')
+  await invokeTier(kernel, 'set', { id: 'architect', model: 'faux/flagship', thinkingLevel: 'high' })
 
-    let spawnedChildId: number | undefined
-    await kernel.agentSpawn.spawnAgent({
-      parentConversationId: worker.id,
-      prompt: 'do architecture',
-      model: 'tier/architect',
-      onResolved: (info) => {
-        spawnedChildId = info.conversationId
-      },
-    })
-    assert.ok(spawnedChildId !== undefined)
-    const childSnap = kernel.conversations.getConversation(spawnedChildId!)
-    assert.equal(childSnap.model, 'faux/flagship')
-    assert.equal(childSnap.thinkingLevel, 'high')
-    assert.equal(childSnap.thinkingLevelOverride, 'high')
-    // Rebinding tier/architect afterwards must NOT mutate the spawned child (proving freeze-on-create)
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'architect',
-      model: 'faux/workhorse',
-      thinkingLevel: 'low',
-    })
-    assert.equal(kernel.conversations.getConversation(spawnedChildId!).model, 'faux/flagship', 'spawned child stays frozen on tier rebind')
-    // Restore tier/architect -> faux/flagship for subsequent assertions
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'architect',
-      model: 'faux/flagship',
-      thinkingLevel: 'high',
-    })
+  let forkedChildId: number | undefined
+  await kernel.agentSpawn.spawnAgent({
+    parentConversationId: worker.id,
+    fork: true,
+    prompt: 'consult scout',
+    model: 'tier/scout',
+    effort: 'high',
+    onResolved: (info) => { forkedChildId = info.conversationId },
+  })
+  assert.ok(forkedChildId !== undefined)
+  const forkSnap = kernel.conversations.getConversation(forkedChildId!)
+  assert.equal(forkSnap.model, 'faux/fast')
+  assert.equal(forkSnap.thinkingLevel, 'high')
 
-    let forkedChildId: number | undefined
-    await kernel.agentSpawn.spawnAgent({
-      parentConversationId: worker.id,
-      fork: true,
-      prompt: 'consult scout',
-      model: 'tier/scout',
-      effort: 'high', // explicit effort beats tier/scout's 'low'
-      onResolved: (info) => {
-        forkedChildId = info.conversationId
-      },
-    })
-    assert.ok(forkedChildId !== undefined)
-    const forkSnap = kernel.conversations.getConversation(forkedChildId!)
-    assert.equal(forkSnap.model, 'faux/fast')
-    assert.equal(forkSnap.thinkingLevel, 'high', 'explicit request.effort must override tier.thinkingLevel')
+  await assertRejectsCode(
+    () => kernel.agentSpawn.spawnAgent({ parentConversationId: worker.id, prompt: 'should fail', model: 'tier/nonexistent' }),
+    'model_tier_not_found',
+  )
 
-    // Missing tier fails loudly with 404 model_tier_not_found (never falls back to defaultModel!)
-    await assertRejectsCode(
-      () =>
-        kernel.agentSpawn.spawnAgent({
-          parentConversationId: worker.id,
-          prompt: 'should fail',
-          model: 'tier/nonexistent',
-        }),
-      'model_tier_not_found',
-    )
+  await kernel.models.setDisabledModels('faux', ['flagship'])
+  const archEntry = (await kernel.models.listModels()).modelTiers?.find((t) => t.id === 'architect')
+  assert.equal(archEntry?.disabled, true)
+  assert.equal(archEntry?.available, false)
+  await assertRejectsCode(
+    () => kernel.agentSpawn.spawnAgent({ parentConversationId: worker.id, prompt: 'disabled target', model: 'tier/architect' }),
+    'model_disabled',
+  )
+  await kernel.models.setDisabledModels('faux', [])
 
-    // Disabling target model causes tier usage to fail loudly with 409 model_disabled
-    await kernel.models.setDisabledModels('faux', ['flagship'])
-    const catWithDisabled = await kernel.models.listModels()
-    const archEntry = catWithDisabled.modelTiers?.find((t) => t.id === 'architect')
-    assert.equal(archEntry?.disabled, true)
-    assert.equal(archEntry?.available, false)
-    await assertRejectsCode(
-      () =>
-        kernel.agentSpawn.spawnAgent({
-          parentConversationId: worker.id,
-          prompt: 'disabled target',
-          model: 'tier/architect',
-        }),
-      'model_disabled',
-    )
-    await kernel.models.setDisabledModels('faux', [])
+  faux.setResponses([fauxAssistantMessage('completed-via-tier')])
+  assert.equal(
+    await kernel.conversations.completeConversationText({ conversationId: worker.id, model: 'tier/scout', systemPrompt: 'test', text: 'ping' }),
+    'completed-via-tier',
+  )
 
-    // 5. completeConversationText with explicit `tier/scout`
-    env.faux.setResponses([fauxAssistantMessage('completed-via-tier')])
-    const completion = await kernel.conversations.completeConversationText({
-      conversationId: worker.id,
-      model: 'tier/scout',
-      systemPrompt: 'test',
-      text: 'ping',
-    })
-    assert.equal(completion, 'completed-via-tier')
-
-    // 6. Compaction wrapper dereferences `tier/scout` and applies tier thinkingLevel
-    const seenModels: Array<{ id: string; reasoning: unknown }> = []
-    const baseModels = kernel.models.models
-    const spyModels = new Proxy(baseModels, {
-      get(target, prop) {
-        if (prop === 'completeSimple') {
-          return async (
-            model: Parameters<typeof baseModels.completeSimple>[0],
-            _ctx: Parameters<typeof baseModels.completeSimple>[1],
-            opts?: Parameters<typeof baseModels.completeSimple>[2],
-          ) => {
-            seenModels.push({ id: `${model.provider}/${model.id}`, reasoning: opts?.reasoning })
-            return fauxAssistantMessage('summary')
-          }
+  const seenModels: Array<{ id: string; reasoning: unknown }> = []
+  const baseModels = kernel.models.models
+  const spyModels = new Proxy(baseModels, {
+    get(target, prop) {
+      if (prop === 'completeSimple') {
+        return async (
+          model: Parameters<typeof baseModels.completeSimple>[0],
+          _ctx: Parameters<typeof baseModels.completeSimple>[1],
+          opts?: Parameters<typeof baseModels.completeSimple>[2],
+        ) => {
+          seenModels.push({ id: `${model.provider}/${model.id}`, reasoning: opts?.reasoning })
+          return fauxAssistantMessage('summary')
         }
-        return Reflect.get(target, prop, target)
-      },
-    })
-    const wrapped = wrapModelsForCompaction(spyModels, () => ({
-      model: 'tier/scout',
-      resolveModelRef: (ref) => kernel.models.resolveModelRef(ref),
-      isDisabled: (p, m) => kernel.models.isModelDisabled(p, m),
-    }))
-    const flagshipModel = baseModels.getModel('faux', 'flagship')!
-    await wrapped.completeSimple(
-      flagshipModel,
-      {
-        messages: [
-          { role: 'system', content: 'You are a context summarization assistant.' },
-          { role: 'user', content: 'summarize' },
-        ],
-      } as never,
-      { cacheRetention: 'none', reasoning: 'xhigh' } as never,
-    )
-    assert.deepEqual(seenModels, [{ id: 'faux/fast', reasoning: 'low' }])
+      }
+      return Reflect.get(target, prop, target)
+    },
+  })
+  const wrapped = wrapModelsForCompaction(spyModels, () => ({
+    model: 'tier/scout',
+    resolveModelRef: (ref) => kernel.models.resolveModelRef(ref),
+    isDisabled: (p, m) => kernel.models.isModelDisabled(p, m),
+  }))
+  await wrapped.completeSimple(
+    baseModels.getModel('faux', 'flagship')!,
+    { messages: [{ role: 'system', content: 'You are a context summarization assistant.' }, { role: 'user', content: 'summarize' }] } as never,
+    { cacheRetention: 'none', reasoning: 'xhigh' } as never,
+  )
+  assert.deepEqual(seenModels, [{ id: 'faux/fast', reasoning: 'low' }])
 
-    // 7. Reference protection: cannot remove `coder` or disable plugin while Profile `assistant` references `tier/coder`
-    await assertRejectsCode(
-      () => kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'remove', { id: 'coder' }),
-      'model_tier_in_use',
-    )
-    await assertRejectsCode(() => kernel.plugins.disable(TIERS_PLUGIN_ID), 'plugin_in_use')
+  await assertRejectsCode(() => invokeTier(kernel, 'remove', { id: 'coder' }), 'model_tier_in_use')
+  await assertRejectsCode(() => kernel.plugins.disable(TIERS_PLUGIN_ID), 'plugin_in_use')
 
-    // Clear Profile reference -> disable succeeds cleanly; tiers unmount from catalog; frozen `worker` keeps working!
-    await kernel.profiles.save({ ...existingProfile, model: undefined })
-    await kernel.plugins.disable(TIERS_PLUGIN_ID)
-    const afterDisableCatalog = await kernel.models.listModels()
-    assert.equal(afterDisableCatalog.modelTiers, undefined, 'disabled plugin must unmount tiers from ModelCatalog')
-    assert.throws(
-      () => kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC),
-      (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found' && e.status === 404,
-      'disabled plugin must stop exposing public doc state',
-    )
+  await kernel.profiles.save({ ...existingProfile, model: undefined })
+  await kernel.plugins.disable(TIERS_PLUGIN_ID)
+  assert.equal((await kernel.models.listModels()).modelTiers, undefined)
+  assert.throws(
+    () => kernel.plugins.getPublicDoc(TIERS_PLUGIN_ID, TIERS_STATE_DOC),
+    (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found' && e.status === 404,
+  )
 
-    // Frozen worker conversation still runs without error after plugin disable!
-    const afterSeq = kernel.conversations.getConversation(worker.id).completionSeq
-    env.faux.setResponses([fauxAssistantMessage('still-alive')])
-    await kernel.conversations.submitInput(worker.id, 'after disable')
-    await waitTurnSettle(worker.id, afterSeq)
-    assert.equal(kernel.conversations.getConversation(worker.id).model, 'faux/flagship')
-    await kernel.plugins.enable(TIERS_PLUGIN_ID)
+  const afterSeq = kernel.conversations.getConversation(worker.id).completionSeq
+  faux.setResponses([fauxAssistantMessage('still-alive')])
+  await kernel.conversations.submitInput(worker.id, 'after disable')
+  await waitTurnSettle(kernel, worker.id, afterSeq)
+  assert.equal(kernel.conversations.getConversation(worker.id).model, 'faux/flagship')
+  await kernel.plugins.enable(TIERS_PLUGIN_ID)
 })
 
 test('integration: two-phase cold restart with defaultModel/compactionModel/Profile.model targeting tier/* recovers cleanly (live #1, tombstoned #1, and force-disabled builtin:tiers)', async () => {
   const dataDir = await makeTempDir('helmx-tiers-cold-boot-')
-  const waitTurnSettle = async (
-    kernel: KernelRuntime,
-    cid: number,
-    prevSeq: number,
-  ) => {
-    const deadline = Date.now() + 10_000
-    while (Date.now() < deadline) {
-      const snap = kernel.conversations.getConversation(cid)
-      if (snap.completionSeq > prevSeq && snap.status !== 'working') return
-      await new Promise((r) => setTimeout(r, 20))
-    }
-    throw new Error(`timed out waiting for conv ${cid}`)
-  }
-
-  let inheritedGlobalId = 0
-  let inheritedProfileId = 0
-  let frozenExplicitId = 0
   let kernel: KernelRuntime | undefined
-
   try {
-    // Phase 1: Configure tiers, set global default/compaction & Profile.model to `tier/*`, create conversations.
-    const faux1 = makeMultiModelFaux()
-    kernel = await openColdRestartTiersKernel(dataDir, faux1)
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', {
+    kernel = await openColdRestartTiersKernel(dataDir, makeMultiModelFaux())
+    await invokeTier(kernel, 'replace', {
       tiers: {
         scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast scouting' },
         coder: { model: 'faux/workhorse', thinkingLevel: 'medium', description: 'Mainline coding' },
@@ -563,23 +402,10 @@ test('integration: two-phase cold restart with defaultModel/compactionModel/Prof
       },
     })
     await kernel.models.setDefaultModel('tier/scout', undefined, 'tier/scout')
-    await kernel.profiles.save({
-      id: 'specialist',
-      name: 'Specialist',
-      model: 'tier/coder',
-    })
+    await kernel.profiles.save({ id: 'specialist', name: 'Specialist', model: 'tier/coder' })
     const inheritedGlobal = await kernel.conversations.createConversation({ title: 'inherits-global-tier' })
-    const inheritedProfile = await kernel.conversations.createConversation({
-      title: 'inherits-profile-tier',
-      profileId: 'specialist',
-    })
-    const frozenExplicit = await kernel.conversations.createConversation({
-      title: 'frozen-explicit-tier',
-      model: 'tier/architect',
-    })
-    inheritedGlobalId = inheritedGlobal.id
-    inheritedProfileId = inheritedProfile.id
-    frozenExplicitId = frozenExplicit.id
+    const inheritedProfile = await kernel.conversations.createConversation({ title: 'inherits-profile-tier', profileId: 'specialist' })
+    const frozenExplicit = await kernel.conversations.createConversation({ title: 'frozen-explicit-tier', model: 'tier/architect' })
     assert.equal(kernel.conversations.getConversation(1).model, 'faux/fast')
     assert.equal(kernel.conversations.getConversation(1).thinkingLevel, 'low')
     assert.equal(inheritedGlobal.model, 'faux/fast')
@@ -588,69 +414,51 @@ test('integration: two-phase cold restart with defaultModel/compactionModel/Prof
     await kernel.close()
     kernel = undefined
 
-    // Phase 2: Two-phase cold restart (`autoStart: false` -> `kernel.start()`, matching `hub/src/main.ts` / Docker).
-    // Deliberately omit `model` option so `config.json.model = "tier/scout"` is loaded from disk before plugins register.
     const faux2 = makeMultiModelFaux()
     kernel = await openColdRestartTiersKernel(dataDir, faux2, { autoStart: false })
     await kernel.start()
-    assert.equal(kernel.conversations.getConversation(1).model, 'faux/fast')
-    assert.equal(kernel.conversations.getConversation(1).thinkingLevel, 'low')
-    assert.equal(kernel.conversations.getConversation(inheritedGlobalId).model, 'faux/fast')
-    assert.equal(kernel.conversations.getConversation(inheritedGlobalId).thinkingLevel, 'low')
-    assert.equal(kernel.conversations.getConversation(inheritedProfileId).model, 'faux/workhorse')
-    assert.equal(kernel.conversations.getConversation(inheritedProfileId).thinkingLevel, 'medium')
-    assert.equal(kernel.conversations.getConversation(frozenExplicitId).model, 'faux/flagship')
-    assert.equal(kernel.conversations.getConversation(frozenExplicitId).thinkingLevel, 'high')
-
-    const seq2 = kernel.conversations.getConversation(inheritedGlobalId).completionSeq
+    for (const [cid, model, level] of [
+      [1, 'faux/fast', 'low'],
+      [inheritedGlobal.id, 'faux/fast', 'low'],
+      [inheritedProfile.id, 'faux/workhorse', 'medium'],
+      [frozenExplicit.id, 'faux/flagship', 'high'],
+    ] as const) {
+      assert.equal(kernel.conversations.getConversation(cid).model, model)
+      assert.equal(kernel.conversations.getConversation(cid).thinkingLevel, level)
+    }
+    const seq2 = kernel.conversations.getConversation(inheritedGlobal.id).completionSeq
     faux2.setResponses([fauxAssistantMessage('recovered-via-tier')])
-    await kernel.conversations.submitInput(inheritedGlobalId, 'ping after cold restart')
-    await waitTurnSettle(kernel, inheritedGlobalId, seq2)
+    await kernel.conversations.submitInput(inheritedGlobal.id, 'ping after cold restart')
+    await waitTurnSettle(kernel, inheritedGlobal.id, seq2)
 
-    // Delete #1 (tombstone) before next cold restart, matching production Docker state.
     await kernel.conversations.deleteConversation(1)
     await kernel.close()
     kernel = undefined
 
-    // Phase 3: Cold restart with tombstoned #1 and `config.json.model = "tier/scout"`.
-    const faux3 = makeMultiModelFaux()
-    kernel = await openColdRestartTiersKernel(dataDir, faux3, { autoStart: false })
+    kernel = await openColdRestartTiersKernel(dataDir, makeMultiModelFaux(), { autoStart: false })
     await kernel.start()
-    assert.equal(
-      kernel.conversations.listConversations().some((c) => c.id === 1),
-      false,
-      'tombstoned #1 must not resurrect after cold restart',
-    )
-    assert.equal(kernel.conversations.getConversation(inheritedGlobalId).model, 'faux/fast')
-    assert.equal(kernel.conversations.getConversation(inheritedProfileId).model, 'faux/workhorse')
+    assert.equal(kernel.conversations.listConversations().some((c) => c.id === 1), false)
+    assert.equal(kernel.conversations.getConversation(inheritedGlobal.id).model, 'faux/fast')
+    assert.equal(kernel.conversations.getConversation(inheritedProfile.id).model, 'faux/workhorse')
 
-    // Force-disable builtin:tiers while global defaultModel and Profile.model still reference `tier/*`.
     await kernel.plugins.disable(TIERS_PLUGIN_ID, { force: true })
     await kernel.close()
     kernel = undefined
 
-    // Phase 4: Cold restart with `builtin:tiers` disabled & dangling `tier/*` references must NOT crash-loop Hub.
     const faux4 = makeMultiModelFaux()
     kernel = await openColdRestartTiersKernel(dataDir, faux4, { autoStart: false })
     await kernel.start()
-
-    // Editing unrelated metadata on a Profile inheriting dangling `tier/scout` must not fail alignment.
     const assistantProfile = await kernel.profiles.get('assistant')
     assert.ok(assistantProfile)
     await kernel.profiles.save({ ...assistantProfile, name: 'updated while tiers disabled' })
     await kernel.conversations.alignProfileConversations('assistant')
 
-    // Frozen conversation still executes cleanly without builtin:tiers.
-    const frozenSeq = kernel.conversations.getConversation(frozenExplicitId).completionSeq
+    const frozenSeq = kernel.conversations.getConversation(frozenExplicit.id).completionSeq
     faux4.setResponses([fauxAssistantMessage('frozen-still-works')])
-    await kernel.conversations.submitInput(frozenExplicitId, 'still works')
-    await waitTurnSettle(kernel, frozenExplicitId, frozenSeq)
+    await kernel.conversations.submitInput(frozenExplicit.id, 'still works')
+    await waitTurnSettle(kernel, frozenExplicit.id, frozenSeq)
 
-    // Active submission on a conversation inheriting unmounted `tier/scout` still fails honestly with 404.
-    await assertRejectsCode(
-      () => kernel!.conversations.submitInput(inheritedGlobalId, 'should fail honestly'),
-      'model_tier_not_found',
-    )
+    await assertRejectsCode(() => kernel!.conversations.submitInput(inheritedGlobal.id, 'should fail honestly'), 'model_tier_not_found')
   } finally {
     await kernel?.close().catch(() => {})
     await cleanupDir(dataDir)
@@ -659,7 +467,6 @@ test('integration: two-phase cold restart with defaultModel/compactionModel/Prof
 
 test('integration: KernelRuntime.start() aligns initial & recovered tier conversations even when a custom tier plugin mounts in prepare() without notifyChanged()', async () => {
   const dataDir = await makeTempDir('helmx-tiers-custom-prepare-')
-  const faux = makeMultiModelFaux()
   let kernel: KernelRuntime | undefined
   try {
     kernel = await KernelRuntime.open({
@@ -668,7 +475,7 @@ test('integration: KernelRuntime.start() aligns initial & recovered tier convers
       dataDir,
       cwd: dataDir,
       model: 'tier/custom',
-      providers: [faux.provider],
+      providers: [makeMultiModelFaux().provider],
       autoResume: false,
     })
     await kernel.plugins.register({
@@ -676,16 +483,8 @@ test('integration: KernelRuntime.start() aligns initial & recovered tier convers
       definePlugin(ctx) {
         ctx.service({
           id: 'mount-only',
-          prepare() {
-            ctx.provide('helmx.model-tiers', {
-              getTiers: () => ({
-                custom: { model: 'faux/fast', thinkingLevel: 'low' },
-              }),
-            })
-          },
-          start() {
-            // Deliberately omits onChanged(); kernel.start() must converge deferred boot alignment itself.
-          },
+          prepare() { ctx.provide('helmx.model-tiers', { getTiers: () => ({ custom: { model: 'faux/fast', thinkingLevel: 'low' } }) }) },
+          start() {},
           stop() {},
         })
       },
@@ -700,18 +499,25 @@ test('integration: KernelRuntime.start() aligns initial & recovered tier convers
   }
 })
 
-test('plugin factory sanity: metadata and icons contain no emoji', () => {
+test('plugin factory sanity & client bundle purification', async () => {
   const def = createTiersPlugin()
   assert.equal(def.id, TIERS_PLUGIN_ID)
   assert.equal(def.icon, 'layers')
   const catalogCheck: ModelCatalog = { models: [], thinkingLevels: {} }
   const profilesCheck: Profile[] = []
   assert.ok(catalogCheck && profilesCheck)
+
+  const manifest = sharedEnv.app.kernel.plugins.getManifest(TIERS_PLUGIN_ID)
+  assert.equal(manifest.tools.length, 0)
+  assert.equal(manifest.ui.some((u) => u.surface === 'tool.view'), false)
+  assert.equal(manifest.ui.some((u) => u.surface === 'plugin.slot'), false)
+  const indexMod = await sharedEnv.app.kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'index.tsx')
+  assert.match(indexMod.code, /TiersManagerScreen/)
+  assert.match(indexMod.code, /TiersSettingsPanel/)
 })
 
 test('performance: tiers write actions reuse a single ModelCatalog fetch per set/replace/remove', async () => {
-  const env = sharedEnv
-  const { kernel } = env.app
+  const { kernel } = sharedEnv.app
   let listModelsCalls = 0
   const origListModels = kernel.models.listModels.bind(kernel.models)
   kernel.models.listModels = async () => {
@@ -719,26 +525,15 @@ test('performance: tiers write actions reuse a single ModelCatalog fetch per set
     return origListModels()
   }
   try {
-    listModelsCalls = 0
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'scout',
-      model: 'faux/fast',
-      thinkingLevel: 'low',
-    })
-    assert.equal(listModelsCalls, 1, 'tiers set must reuse one ModelCatalog fetch')
-
-    listModelsCalls = 0
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'replace', {
-      tiers: {
-        scout: { model: 'faux/fast', thinkingLevel: 'low' },
-        coder: { model: 'faux/workhorse', thinkingLevel: 'medium' },
-      },
-    })
-    assert.equal(listModelsCalls, 1, 'tiers replace must reuse one ModelCatalog fetch')
-
-    listModelsCalls = 0
-    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'remove', { id: 'coder' })
-    assert.equal(listModelsCalls, 1, 'tiers remove must reuse one ModelCatalog fetch')
+    for (const [action, input] of [
+      ['set', { id: 'scout', model: 'faux/fast', thinkingLevel: 'low' }],
+      ['replace', { tiers: { scout: { model: 'faux/fast', thinkingLevel: 'low' }, coder: { model: 'faux/workhorse', thinkingLevel: 'medium' } } }],
+      ['remove', { id: 'coder' }],
+    ] as const) {
+      listModelsCalls = 0
+      await invokeTier(kernel, action, input)
+      assert.equal(listModelsCalls, 1, `tiers ${action} must reuse one ModelCatalog fetch`)
+    }
   } finally {
     kernel.models.listModels = origListModels
   }
@@ -765,24 +560,9 @@ test('performance: tiers readState caches sanitized TiersStateDoc across getTier
       ...baseFixture,
       emitEvent: () => {},
       onEvent: () => () => {},
-      skills: {
-        ...baseFixture.skills,
-        ensureSkill: async () => {},
-      },
+      skills: { ...baseFixture.skills, ensureSkill: async () => {} },
       listModels: async () => ({
-        models: [
-          {
-            modelId: 'faux/fast',
-            provider: 'faux',
-            id: 'fast',
-            name: 'Fast',
-            available: true,
-            reasoning: true,
-            input: ['text'],
-            contextWindow: 8000,
-            maxTokens: 1000,
-          },
-        ],
+        models: [{ modelId: 'faux/fast', provider: 'faux', id: 'fast', name: 'Fast', available: true, reasoning: true, input: ['text'], contextWindow: 8000, maxTokens: 1000 }],
         thinkingLevels: { 'faux/fast': ['low', 'medium'] },
       }),
     },
@@ -799,37 +579,13 @@ test('performance: tiers readState caches sanitized TiersStateDoc across getTier
         tools: [{ name: 'subagent', description: 's', inputSchema: {} }],
       } as never)
     }
-    assert.equal(docGetCalls, writesAfterInit, 'repeated before_turn calls reuse cached sanitized TiersStateDoc without re-reading/cloning doc')
-
-    await host.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'scout',
-      model: 'faux/fast',
-      thinkingLevel: 'low',
-    })
+    assert.equal(docGetCalls, writesAfterInit)
+    await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'scout', model: 'faux/fast', thinkingLevel: 'low' })
     const state = (await host.invokeAction(TIERS_PLUGIN_ID, 'list', {})) as { tiers: Array<{ id: string }> }
-    assert.equal(state.tiers.some((t) => t.id === 'scout'), true, 'mutation updates cached state immediately')
+    assert.equal(state.tiers.some((t) => t.id === 'scout'), true)
   } finally {
     await host.dispose().catch(() => {})
     await cleanupDir(dataDir)
   }
-})
-
-test('purification: tiers rejects unsupported fields and client bundle exposes only TiersManagerScreen & TiersSettingsPanel', async () => {
-  assert.throws(
-    () => normalizeTierSpec({ model: 'faux/flagship', extraField: 'unsupported' }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
-  )
-  assert.throws(
-    () => normalizeTierSpec({ model: 'faux/flagship', thinkingLevels: ['high'] }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error',
-  )
-  const env = sharedEnv
-  const manifest = env.app.kernel.plugins.getManifest(TIERS_PLUGIN_ID)
-  assert.equal(manifest.tools.length, 0)
-  assert.equal(manifest.ui.some((u) => u.surface === 'tool.view'), false)
-  assert.equal(manifest.ui.some((u) => u.surface === 'plugin.slot'), false)
-  const indexMod = await env.app.kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'index.tsx')
-  assert.match(indexMod.code, /TiersManagerScreen/)
-  assert.match(indexMod.code, /TiersSettingsPanel/)
 })
 

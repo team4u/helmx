@@ -117,16 +117,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
               </DropdownMenuContent>
             </DropdownMenu>
           )}
-          {/* 页头主动作：窄屏经 .pane-action-label 收敛为纯图标，与各管理中心页头一致 */}
-          <Button
-            variant="primary"
-            size="sm"
-            icon="plus"
-            aria-label={t(PF_NEW_MAPPING)}
-            title={t(PF_NEW_MAPPING)}
-            disabled={actions.pending}
-            onClick={model.openCreateDrawer}
-          >
+          <Button variant="primary" size="sm" icon="plus" aria-label={t(PF_NEW_MAPPING)} title={t(PF_NEW_MAPPING)} disabled={actions.pending} onClick={model.openCreateDrawer}>
             <span className="pane-action-label">{t(PF_NEW_MAPPING)}</span>
           </Button>
         </>
@@ -135,22 +126,10 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
         <ScreenToolbar
           label={t(PF_SEARCH_PLACEHOLDER)}
           actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={model.query}
-              onChange={model.setQuery}
-              placeholder={t(PF_SEARCH_PLACEHOLDER)}
-              ariaLabel={t(PF_SEARCH_PLACEHOLDER)}
-            />
+            <SearchBox variant="toolbar" size="sm" value={model.query} onChange={model.setQuery} placeholder={t(PF_SEARCH_PLACEHOLDER)} ariaLabel={t(PF_SEARCH_PLACEHOLDER)} />
           }
         >
-          <Tabs
-            value={model.statusFilter}
-            onValueChange={(nextValue) => model.setStatusFilter(nextValue as StatusFilter)}
-            variant="pills"
-            size="sm"
-          >
+          <Tabs value={model.statusFilter} onValueChange={(nextValue) => model.setStatusFilter(nextValue as StatusFilter)} variant="pills" size="sm">
             <TabsList aria-label={t(PF_COL_STATUS)}>
               {statusTabs.map((pill) => (
                 <TabsTrigger key={pill.value} value={pill.value}>
@@ -163,13 +142,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
           {model.nodeFilter !== '' && (
             <Badge tone="accent" icon="server">
               <span>{pfNodeFilterLabel(model.nodeFilter, locale)}</span>
-              <IconButton
-                icon="x"
-                size="xs"
-                variant="ghost"
-                label={t(PF_CLEAR_NODE_FILTER)}
-                onClick={model.clearNodeFilter}
-              />
+              <IconButton icon="x" size="xs" variant="ghost" label={t(PF_CLEAR_NODE_FILTER)} onClick={model.clearNodeFilter} />
             </Badge>
           )}
           {counts.activeConnections > 0 && (
@@ -180,11 +153,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
         </ScreenToolbar>
       }
     >
-      {actions.error !== undefined && !model.drawerOpen && (
-        <Callout tone="err">
-          <span>{actions.error}</span>
-        </Callout>
-      )}
+      {actions.error !== undefined && !model.drawerOpen && <Callout tone="err"><span>{actions.error}</span></Callout>}
 
       <PortForwardRuleList
         rows={model.filteredRows}
@@ -224,15 +193,9 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
 
       <ConfirmDialog
         open={pendingDelete !== null}
-        onOpenChange={(open) => {
-          if (!open) model.requestDelete(null)
-        }}
+        onOpenChange={(open) => { if (!open) model.requestDelete(null) }}
         title={t(PF_CONFIRM_DELETE_TITLE)}
-        description={
-          pendingDelete !== null
-            ? pfConfirmDeleteBody(pendingDelete.name, pendingDelete.listenAddr, locale)
-            : ''
-        }
+        description={pendingDelete !== null ? pfConfirmDeleteBody(pendingDelete.name, pendingDelete.listenAddr, locale) : ''}
         confirmText={t(PF_DELETE)}
         cancelText={t(PF_CANCEL)}
         danger
@@ -243,22 +206,10 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
 
       <ConfirmDialog
         open={pendingBulkConfirm !== null}
-        onOpenChange={(open) => {
-          if (!open) model.requestBulkConfirm(null)
-        }}
-        title={
-          pendingBulkConfirm === 'pause'
-            ? t(PF_CONFIRM_PAUSE_TITLE)
-            : t(PF_CONFIRM_STOP_ALL_TITLE)
-        }
-        description={
-          pendingBulkConfirm === 'pause'
-            ? t(PF_CONFIRM_PAUSE_BODY)
-            : t(PF_CONFIRM_STOP_ALL_BODY)
-        }
-        confirmText={
-          pendingBulkConfirm === 'pause' ? t(PF_DISCONNECT_ALL) : t(PF_STOP_ALL)
-        }
+        onOpenChange={(open) => { if (!open) model.requestBulkConfirm(null) }}
+        title={t(pendingBulkConfirm === 'pause' ? PF_CONFIRM_PAUSE_TITLE : PF_CONFIRM_STOP_ALL_TITLE)}
+        description={t(pendingBulkConfirm === 'pause' ? PF_CONFIRM_PAUSE_BODY : PF_CONFIRM_STOP_ALL_BODY)}
+        confirmText={t(pendingBulkConfirm === 'pause' ? PF_DISCONNECT_ALL : PF_STOP_ALL)}
         cancelText={t(PF_CANCEL)}
         danger={pendingBulkConfirm === 'stop_all'}
         inline={props.inlineDrawer}

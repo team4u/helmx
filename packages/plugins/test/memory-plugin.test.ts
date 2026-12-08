@@ -57,31 +57,26 @@ function makeBackend(): PluginHostBackend & {
   notifications: Array<{ title: string; body: string; level: string }>
   dispatchEvent(type: string, payload: unknown): Promise<void>
 } {
-  const conversations = new Map<number, ConversationSummary>()
-  conversations.set(1, makeConversation(1))
-  conversations.set(2, makeConversation(2, 'coder'))
+  const conversations = new Map<number, ConversationSummary>([
+    [1, makeConversation(1)],
+    [2, makeConversation(2, 'coder')],
+  ])
   const notifications: Array<{ title: string; body: string; level: string }> = []
   const listeners = new Map<string, Set<(payload: unknown) => unknown>>()
-  const backend = {
+  return {
     ...createPluginHostBackendFixture(),
     conversations,
     notifications,
     async dispatchEvent(type: string, payload: unknown) {
-      for (const listener of listeners.get(type) ?? []) {
-        await listener(payload)
-      }
+      for (const listener of listeners.get(type) ?? []) await listener(payload)
     },
-    async dispatchTrigger() {},
-    async deliverAgentReport() {},
     async createConversation(init: { profileId?: string }) {
       const id = Math.max(...conversations.keys()) + 1
       const summary = makeConversation(id, init.profileId ?? 'assistant')
       conversations.set(id, summary)
       return summary
     },
-    listConversations() {
-      return [...conversations.values()]
-    },
+    listConversations: () => [...conversations.values()],
     getConversation(id: number) {
       const found = conversations.get(id)
       if (!found) throw new HelmxError('not_found', `会话不存在: ${id}`, 404, { conversationId: id })
@@ -94,80 +89,49 @@ function makeBackend(): PluginHostBackend & {
       conversations.set(id, next)
       return next
     },
-    manageConversation() {
-      return () => {}
-    },
-    markConversationOwnership() {},
-    async createAsk() {
-      throw new HelmxError('unsupported', 'test', 400)
-    },
-    async cancelAsk() {},
     onEvent(type: string, listener: (payload: unknown) => unknown) {
-      let set = listeners.get(type)
-      if (!set) {
-        set = new Set()
-        listeners.set(type, set)
-      }
+      const set = listeners.get(type) ?? new Set()
+      listeners.set(type, set)
       set.add(listener)
-      return () => {
-        set.delete(listener)
-      }
-    },
-    async abortConversation() {},
-    getConversationOwnership() {
-      return 'human' as const
-    },
-    async spawnAgent() {
-      return {}
-    },
-    async runGate() {
-      return { ok: true, output: '' }
-    },
-    async cleanupWorktree() {
-      return { removed: false, worktreeId: '', path: '', branch: '', nodeId: '', branchDeleted: false }
-    },
-    async invokeAction() {
-      return {}
-    },
-    async execEnv() {
-      throw new HelmxError('unsupported', 'fixture', 501)
+      return () => { set.delete(listener) }
     },
     emitEvent(type: string, payload: unknown) {
       if (type === 'notification') notifications.push(payload as { title: string; body: string; level: string })
     },
   }
-  return backend
 }
 
-function makeTurn(profileId: string, withMemoryTool = true) {
-  const base = {
-    name: 'load_skill',
-    description: 'probe',
-    inputSchema: { type: 'object' as const },
-    execute: async () => ({}),
-  }
+const makeTurn = (profileId: string, withMemoryTool = true, conv?: ConversationSummary) => {
+  const base = { name: 'load_skill', description: 'probe', inputSchema: { type: 'object' as const }, execute: async () => ({}) }
   return {
-    conversation: makeConversation(1, profileId),
+    conversation: conv ?? makeConversation(1, profileId),
     sections: [],
-    tools: [
-      ...(withMemoryTool
-        ? [{ ...base, name: 'update_memory' }]
-        : []),
-      base,
-    ],
+    tools: [...(withMemoryTool ? [{ ...base, name: 'update_memory' }] : []), base],
     inputs: [],
     messages: [],
   }
 }
 
-async function setup(
-  dataDir: string,
-  extraPlugins: PluginDefinition[] = [],
-  docs: PluginDocStore = new MemoryDocStore(),
-) {
+const invokeMem = <T = unknown>(host: PluginHost, action: string, input: Record<string, unknown>, ctx?: { conversationId?: number }) =>
+  host.invokeAction('builtin:memory', action, input, ctx) as Promise<T>
+
+const expectErr = (fn: () => Promise<unknown>, code: string, status?: number, msg?: string) =>
+  assert.rejects(
+    fn,
+    (err: unknown) => err instanceof HelmxError && err.code === code && (status === undefined || err.status === status),
+    msg,
+  )
+
+const runBeforeTurnSections = async (host: PluginHost, profileId: string, conv?: ConversationSummary) => {
+  const res = await host.runHook('before_turn', makeTurn(profileId, true, conv) as never)
+  assert.equal(res.action, 'transform')
+  return res.value as { sections: Array<{ id: string; text: string }>; tools: Array<{ name: string }> }
+}
+
+async function setup(dataDir: string, extraPlugins: PluginDefinition[] = [], docs: PluginDocStore = new MemoryDocStore()) {
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
-  await profiles.save({ id: 'coder', name: ' coder '.trim(), tags: [] })
+  await profiles.save({ id: 'coder', name: 'coder', tags: [] })
   const backend = Object.assign(makeBackend(), createProfileFileHost(dataDir, profiles))
   const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: backend, docs })
   await host.register(createMemoryPlugin(), { enabled: true })
@@ -177,145 +141,70 @@ async function setup(
 
 let scratchRoot: string
 describe('memory 插件行为', () => {
-  beforeAll(() => {
-    scratchRoot = mkdtempSync(join(tmpdir(), 'helmx-memory-plugin-'))
-  })
-
-  afterAll(() => {
-    rmSync(scratchRoot, { recursive: true, force: true })
-  })
+  beforeAll(() => { scratchRoot = mkdtempSync(join(tmpdir(), 'helmx-memory-plugin-')) })
+  afterAll(() => { rmSync(scratchRoot, { recursive: true, force: true }) })
 
   test('get 动作：未初始化 Profile 返回空内容与开关状态', async () => {
-    const dir = join(scratchRoot, 't1')
-    const { host } = await setup(dir)
-    const result = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as {
-      enabled: boolean; content: string; initialized: boolean
-    }
-    assert.equal(result.enabled, true)
-    assert.equal(result.content, '', '未初始化返回空串（不伪造内容）')
-    assert.equal(result.initialized, false)
-    // Profile 不存在显式 404
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: 'no-such' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'profile_not_found' && err.status === 404,
-    )
-    // 非法 profileId（目录注入）显式拒绝
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: '../etc' }),
-      (err: unknown) => err instanceof Error && /only allows a-z 0-9 and hyphen/.test(err.message),
-    )
+    const { host } = await setup(join(scratchRoot, 't1'))
+    const result = await invokeMem<{ enabled: boolean; content: string; initialized: boolean }>(host, 'get', { profileId: 'coder' })
+    assert.deepEqual({ enabled: result.enabled, content: result.content, initialized: result.initialized }, { enabled: true, content: '', initialized: false })
+    await expectErr(() => invokeMem(host, 'get', { profileId: 'no-such' }), 'profile_not_found', 404)
+    await assert.rejects(() => invokeMem(host, 'get', { profileId: '../etc' }), (err: unknown) => err instanceof Error && /only allows a-z 0-9 and hyphen/.test(err.message))
   })
 
   test('动作目标：显式 profileId 优先；省略时取 conversationId Profile；无目标显式 400', async () => {
-    const dir = join(scratchRoot, 'action-target')
-    const { host, store } = await setup(dir)
-    const coder = await host.invokeAction('builtin:memory', 'get', {}, { conversationId: 2 }) as { profileId: string }
-    assert.equal(coder.profileId, 'coder')
-
-    const written = await host.invokeAction('builtin:memory', 'set', { text: '# 当前会话' }, { conversationId: 2 }) as { profileId: string }
-    assert.equal(written.profileId, 'coder')
+    const { host, store } = await setup(join(scratchRoot, 'action-target'))
+    assert.equal((await invokeMem<{ profileId: string }>(host, 'get', {}, { conversationId: 2 })).profileId, 'coder')
+    assert.equal((await invokeMem<{ profileId: string }>(host, 'set', { text: '# 当前会话' }, { conversationId: 2 })).profileId, 'coder')
     assert.equal(await store.getMemory('coder'), '# 当前会话')
 
-    await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# 显式优先' }, { conversationId: 2 })
+    await invokeMem(host, 'set', { profileId: 'assistant', text: '# 显式优先' }, { conversationId: 2 })
     assert.equal(await store.getMemory('assistant'), '# 显式优先')
-    await host.invokeAction('builtin:memory', 'configure', { enabled: false }, { conversationId: 2 })
-    const status = await host.invokeAction('builtin:memory', 'get', {}, { conversationId: 2 }) as { profileId: string; enabled: boolean }
-    assert.deepEqual(status, { profileId: 'coder', enabled: false, content: '# 当前会话', initialized: true, topics: [] })
+    await invokeMem(host, 'configure', { enabled: false }, { conversationId: 2 })
+    assert.deepEqual(await invokeMem(host, 'get', {}, { conversationId: 2 }), {
+      profileId: 'coder',
+      enabled: false,
+      content: '# 当前会话',
+      initialized: true,
+      topics: [],
+    })
 
-    for (const [actionId, input] of [
-      ['get', {}],
-      ['set', { text: 'no target' }],
-      ['configure', { enabled: true }],
-    ] as const) {
-      await assert.rejects(
-        () => host.invokeAction('builtin:memory', actionId, input),
-        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-        `${actionId} 缺少显式 Profile 与会话上下文时应返回 validation_error`,
-      )
+    for (const [actionId, input] of [['get', {}], ['set', { text: 'no target' }], ['configure', { enabled: true }]] as const) {
+      await expectErr(() => invokeMem(host, actionId, input), 'validation_error', 400)
     }
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: 'missing' }, { conversationId: 2 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'profile_not_found' && err.status === 404,
-      '失效显式目标不得回退到当前会话 Profile',
-    )
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', {}, { conversationId: 999 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-      '失效会话上下文不得回退到 assistant Profile',
-    )
+    await expectErr(() => invokeMem(host, 'get', { profileId: 'missing' }, { conversationId: 2 }), 'profile_not_found', 404)
+    await expectErr(() => invokeMem(host, 'get', {}, { conversationId: 999 }), 'not_found', 404)
     await host.dispose()
   })
 
-  test('set 动作：写全文、惰性标记初始化、关闭后拒绝写入', async () => {
-    const dir = join(scratchRoot, 't2')
-    const { host, store } = await setup(dir)
-    const r = (await host.invokeAction('builtin:memory', 'set', {
-      profileId: 'coder',
-      text: '# 记忆\n用户喜欢简洁。',
-    })) as { updated: boolean; length: number }
+  test('set / configure 动作：写全文、单 Profile 开关隔离、携带 text 与关闭后拒绝写入', async () => {
+    const { host, store } = await setup(join(scratchRoot, 't2'))
+    const r = await invokeMem<{ updated: boolean }>(host, 'set', { profileId: 'coder', text: '# 记忆\n用户喜欢简洁。' })
     assert.equal(r.updated, true)
     assert.equal(await store.getMemory('coder'), '# 记忆\n用户喜欢简洁。')
-    // set 后 initialized 标记生效
-    const got = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as { initialized: boolean }
-    assert.equal(got.initialized, true)
-    // 关闭记忆后 set 被拒（403 memory_disabled_for_profile）
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'set', { profileId: 'coder', text: 'x' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_disabled_for_profile' && err.status === 403,
-    )
-  })
+    assert.equal((await invokeMem<{ initialized: boolean }>(host, 'get', { profileId: 'coder' })).initialized, true)
 
-  test('configure 动作：单 Profile 开关隔离、跨 Profile 不影响', async () => {
-    const dir = join(scratchRoot, 't3')
-    const { host, store } = await setup(dir)
-    await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# 助理记忆' })
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
-    // coder 关闭：get 如实返回 enabled=false，磁盘文件保留（不删除）
-    const coder = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as { enabled: boolean }
-    assert.equal(coder.enabled, false)
-    // assistant 不受影响
-    const assistant = (await host.invokeAction('builtin:memory', 'get', { profileId: 'assistant' })) as { enabled: boolean; content: string }
-    assert.equal(assistant.enabled, true)
-    assert.equal(assistant.content, '# 助理记忆')
-    // 重新开启后可写（文件未删）
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: true })
-    const reopened = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as { enabled: boolean }
-    assert.equal(reopened.enabled, true)
-    void store
-  })
+    await invokeMem(host, 'set', { profileId: 'assistant', text: '# 助理记忆' })
+    await invokeMem(host, 'configure', { profileId: 'coder', enabled: false })
+    await expectErr(() => invokeMem(host, 'set', { profileId: 'coder', text: 'x' }), 'memory_disabled_for_profile', 403)
+    assert.equal((await invokeMem<{ enabled: boolean }>(host, 'get', { profileId: 'coder' })).enabled, false)
+    const assistant = await invokeMem<{ enabled: boolean; content: string }>(host, 'get', { profileId: 'assistant' })
+    assert.deepEqual({ enabled: assistant.enabled, content: assistant.content }, { enabled: true, content: '# 助理记忆' })
 
-  test('configure 携带 text：先写成功再提交开关（不留半配置）', async () => {
-    const dir = join(scratchRoot, 't4')
-    const { host, store } = await setup(dir)
-    // 关闭状态 + 携带 text + enabled:true：写入成功后开启
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
-    await host.invokeAction('builtin:memory', 'configure', {
-      profileId: 'coder',
-      enabled: true,
-      text: '# 重启后的记忆',
-    })
+    await invokeMem(host, 'configure', { profileId: 'coder', enabled: true, text: '# 重启后的记忆' })
     assert.equal(await store.getMemory('coder'), '# 重启后的记忆')
-    const got = (await host.invokeAction('builtin:memory', 'get', { profileId: 'coder' })) as { enabled: boolean }
-    assert.equal(got.enabled, true)
+    assert.equal((await invokeMem<{ enabled: boolean }>(host, 'get', { profileId: 'coder' })).enabled, true)
   })
 
   test('before_turn：单 Profile 关闭时不读文件、不注入段落并剥离工具', async () => {
     const dir = join(scratchRoot, 't5')
     const { host, store } = await setup(dir)
     await store.updateMemory('coder', '# C', 'replace')
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
-    const turn = makeTurn('coder')
-    // 删除文件验证「不读文件」：关闭状态下即使文件消失也不告警
+    await invokeMem(host, 'configure', { profileId: 'coder', enabled: false })
     rmSync(join(dir, 'profiles', 'coder', 'MEMORY.md'))
-    const result = await host.runHook('before_turn', turn as never)
-    if (result.action === 'transform') {
-      assert.equal(result.value.tools.some((t: { name: string }) => t.name === 'update_memory'), false, '关闭时剥离 update_memory')
-      assert.equal(result.value.sections.some((s: { id: string }) => s.id.startsWith('memory.')), false, '关闭时不注入 memory 段落')
-    } else {
-      // continue 时 tools 原样返回也意味着未剥离——但我们的实现对带工具的 turn 必 transform
-      assert.fail('关闭记忆且工具存在时应返回 transform 剥离工具')
-    }
+    const val = await runBeforeTurnSections(host, 'coder')
+    assert.equal(val.tools.some((t) => t.name === 'update_memory'), false)
+    assert.equal(val.sections.some((s) => s.id.startsWith('memory.')), false)
   })
 
   test('before_turn 与 update_memory：子会话（subagent/workflow/swarm/worker）不注入记忆且禁用工具，顶层会话保留', async () => {
@@ -325,9 +214,7 @@ describe('memory 插件行为', () => {
     const childConv = makeConversationSummary({ id: 30, profileId: 'assistant', parentConversationId: 1, ownedBy: 'helmx', model: 'faux/model' })
     const humanChildConv = makeConversationSummary({ id: 31, profileId: 'assistant', parentConversationId: 1, ownedBy: 'human', model: 'faux/model' })
     const topLevelHelmx = makeConversationSummary({ id: 33, profileId: 'assistant', ownedBy: 'helmx', model: 'faux/model' })
-    backend.conversations.set(childConv.id, childConv)
-    backend.conversations.set(humanChildConv.id, humanChildConv)
-    backend.conversations.set(topLevelHelmx.id, topLevelHelmx)
+    for (const c of [childConv, humanChildConv, topLevelHelmx]) backend.conversations.set(c.id, c)
 
     assert.equal(isMemorySessionEligible(makeConversation(1)), true)
     assert.equal(isMemorySessionEligible(topLevelHelmx), true)
@@ -335,55 +222,38 @@ describe('memory 插件行为', () => {
     assert.equal(isMemorySessionEligible(humanChildConv), false)
 
     for (const conv of [childConv, humanChildConv]) {
-      const turn = { ...makeTurn('assistant'), conversation: conv }
-      const result = await host.runHook('before_turn', turn as never)
-      assert.equal(result.action, 'transform', '带 update_memory 工具时应 transform 剥离工具')
-      assert.equal(result.value.tools.some((tool: { name: string }) => tool.name === 'update_memory'), false, '子会话必须剥离 update_memory')
-      assert.equal(result.value.sections.some((s: { id: string }) => s.id.startsWith('memory.')), false, '子会话不得注入任何 memory 段落')
-
-      // 执行期双防线：即使绕过 before_turn 直接调用 update_memory 也 403 拒绝
-      await assert.rejects(
-        () => host.executeTool('update_memory', { text: 'leak', mode: 'append' }, { conversationId: conv.id }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'memory_session_not_eligible' && err.status === 403,
-      )
+      const val = await runBeforeTurnSections(host, 'assistant', conv)
+      assert.equal(val.tools.some((tool) => tool.name === 'update_memory'), false)
+      assert.equal(val.sections.some((s) => s.id.startsWith('memory.')), false)
+      await expectErr(() => host.executeTool('update_memory', { text: 'leak', mode: 'append' }, { conversationId: conv.id }), 'memory_session_not_eligible', 403)
     }
 
-    // 顶层会话正常获得记忆段落
-    const topResult = await host.runHook('before_turn', { ...makeTurn('assistant'), conversation: topLevelHelmx } as never)
-    assert.equal(topResult.action, 'transform')
-    assert.ok(topResult.value.sections.some((s: { id: string }) => s.id === 'memory.content'))
+    const topVal = await runBeforeTurnSections(host, 'assistant', topLevelHelmx)
+    assert.ok(topVal.sections.some((s) => s.id === 'memory.content'))
 
-    // 未初始化 Profile 在子会话跑 before_turn 不得触发惰性创建 MEMORY.md
     const coderChild = makeConversationSummary({ id: 32, profileId: 'coder', parentConversationId: 2, ownedBy: 'helmx', model: 'faux/model' })
-    await host.runHook('before_turn', { ...makeTurn('coder', false), conversation: coderChild } as never)
-    assert.equal(existsSync(join(dir, 'profiles', 'coder', 'MEMORY.md')), false, '子会话不触发 MEMORY.md 惰性创建')
+    await host.runHook('before_turn', makeTurn('coder', false, coderChild) as never)
+    assert.equal(existsSync(join(dir, 'profiles', 'coder', 'MEMORY.md')), false)
   })
 
-  test('update_memory 执行期守卫：关闭的 Profile 403、开启的正常写入', async () => {
+  test('update_memory 执行期守卫与开关判定：关闭 Profile 403、开启正常写入', async () => {
     const dir = join(scratchRoot, 't6')
     const { host, store } = await setup(dir)
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'coder', enabled: false })
-    await assert.rejects(
-      () => host.executeTool('update_memory', { text: 'x', mode: 'append' }, { conversationId: 2 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_disabled_for_profile' && err.status === 403,
-    )
-    assert.equal(existsSync(join(dir, 'profiles', 'coder', 'MEMORY.md')), false, '拒绝时不写盘')
-    // 开启的 Profile 正常写入
-    const ok = (await host.executeTool('update_memory', { text: '偏好深色主题', mode: 'append' }, { conversationId: 1 })) as { updated: boolean }
-    assert.equal(ok.updated, true)
-    assert.ok((await store.getMemory('assistant')).includes('偏好深色主题'))
-  })
-
-  test('开关判定：列表内禁用，未出现的 Profile 与缺省状态均开启', () => {
     const doc: MemoryPluginDoc = { disabledProfiles: ['coder'], initializedProfiles: ['coder', 'assistant'] }
     assert.equal(isProfileMemoryEnabled(doc, 'coder'), false)
     assert.equal(isProfileMemoryEnabled(doc, 'assistant'), true)
     assert.equal(isProfileMemoryEnabled(undefined, 'assistant'), true)
+
+    await invokeMem(host, 'configure', { profileId: 'coder', enabled: false })
+    await expectErr(() => host.executeTool('update_memory', { text: 'x', mode: 'append' }, { conversationId: 2 }), 'memory_disabled_for_profile', 403)
+    assert.equal(existsSync(join(dir, 'profiles', 'coder', 'MEMORY.md')), false)
+    assert.equal(((await host.executeTool('update_memory', { text: '偏好深色主题', mode: 'append' }, { conversationId: 1 })) as { updated: boolean }).updated, true)
+    assert.ok((await store.getMemory('assistant')).includes('偏好深色主题'))
   })
 
-  test('全局停用：update_memory 卸载、动作卸载；SYSTEM 注入不受影响', async () => {
-    const dir = join(scratchRoot, 't8')
-    const { host, profiles } = await setup(dir, [
+  test('全局停用：update_memory 与动作卸载；SYSTEM 注入与 mentions 正交不受影响', async () => {
+    const { host } = await setup(join(scratchRoot, 't8'), [
+      createMentionsPlugin(),
       {
         id: 'test:sys',
         name: '系统注入探针',
@@ -396,306 +266,166 @@ describe('memory 插件行为', () => {
       },
     ])
     await host.disable('builtin:memory')
-    // 动作与工具卸载
-    await assert.rejects(
-      () => host.executeTool('update_memory', { text: 'x', mode: 'append' }, { conversationId: 1 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'unknown_tool',
-    )
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant' }),
-      (err: unknown) => err instanceof HelmxError,
-    )
-    // 其他插件的 SYSTEM 注入不受影响
-    const turn = makeTurn('assistant')
-    const result = await host.runHook('before_turn', turn as never)
-    assert.ok(result.action === 'transform')
-    assert.ok(result.value.sections.some((s: { id: string }) => s.id === 'probe.system'))
+    assert.equal(host.list().find((p) => p.id === 'builtin:memory')?.enabled, false)
+    assert.equal(host.list().find((p) => p.id === 'builtin:mentions')?.enabled, true)
+    await expectErr(() => host.executeTool('update_memory', { text: 'x', mode: 'append' }, { conversationId: 1 }), 'unknown_tool')
+    await assert.rejects(() => invokeMem(host, 'get', { profileId: 'assistant' }), (err: unknown) => err instanceof HelmxError)
+    assert.ok((await runBeforeTurnSections(host, 'assistant')).sections.some((s) => s.id === 'probe.system'))
     await host.enable('builtin:memory')
-    // 重新启用后动作恢复
-    const got = (await host.invokeAction('builtin:memory', 'get', { profileId: 'assistant' })) as { enabled: boolean }
-    assert.equal(got.enabled, true)
-    void profiles
+    assert.equal((await invokeMem<{ enabled: boolean }>(host, 'get', { profileId: 'assistant' })).enabled, true)
   })
 
-  test('MEMORY.md 与主题上限常量与客户端镜像一致', () => {
-    assert.equal(MAX_MEMORY_CHARS, 4_000)
-    assert.equal(CLIENT_MAX_MEMORY_CHARS, MAX_MEMORY_CHARS)
-    assert.equal(MAX_TOPIC_CHARS, 8_000)
-    assert.equal(CLIENT_MAX_TOPIC_CHARS, MAX_TOPIC_CHARS)
-    assert.equal(MAX_TOPIC_DESCRIPTION_CHARS, 120)
-    assert.equal(CLIENT_MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPIC_DESCRIPTION_CHARS)
-    assert.equal(MAX_TOPICS_PER_PROFILE, 32)
-    assert.equal(CLIENT_MAX_TOPICS_PER_PROFILE, MAX_TOPICS_PER_PROFILE)
-  })
-
-  test('4k 上限：replace/append 超限显式拒绝且不写半截（跨实例并发）', async () => {
-    const dir = join(scratchRoot, 't9')
-    const { host, store } = await setup(dir)
-    await store.updateMemory('assistant', 'x'.repeat(MAX_MEMORY_CHARS - 100), 'replace')
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: 'y'.repeat(200), mode: 'append' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
+  test('上限常量镜像、4k 上限双路径拒绝与存量超限截断说明', async () => {
+    assert.deepEqual(
+      [MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPICS_PER_PROFILE],
+      [4_000, 8_000, 120, 32],
     )
-    assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS - 100, '拒绝后文件保持旧值')
-  })
+    assert.deepEqual(
+      [CLIENT_MAX_MEMORY_CHARS, CLIENT_MAX_TOPIC_CHARS, CLIENT_MAX_TOPIC_DESCRIPTION_CHARS, CLIENT_MAX_TOPICS_PER_PROFILE],
+      [MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPIC_DESCRIPTION_CHARS, MAX_TOPICS_PER_PROFILE],
+    )
 
-  test('update_memory 超限显式拒绝（append 累计与 replace 直写双路径）', async () => {
-    const dir = join(scratchRoot, 't-limit-tool')
-    const { host, store } = await setup(dir)
-    const runUpdate = (input: { text: string; mode: string }) =>
-      host.executeTool('update_memory', input, { conversationId: 1 })
+    const { host, store } = await setup(join(scratchRoot, 't9'))
+    await store.updateMemory('assistant', 'x'.repeat(MAX_MEMORY_CHARS - 100), 'replace')
+    await expectErr(() => invokeMem(host, 'set', { profileId: 'assistant', text: 'y'.repeat(200), mode: 'append' }), 'memory_limit_exceeded', 400)
+    assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS - 100)
 
-    // 1) append 超限：先写接近上限，再追加使总和超限。
+    const runUpdate = (input: { text: string; mode: string }) => host.executeTool('update_memory', input, { conversationId: 1 })
     await store.updateMemory('assistant', 'x'.repeat(MAX_MEMORY_CHARS - 10), 'replace')
     await assert.rejects(
       () => runUpdate({ text: 'y'.repeat(20), mode: 'append' }),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'memory_limit_exceeded')
-        assert.equal(err.status, 400)
-        assert.ok(/replace/.test(err.message), '错误信息应提示用 replace 整理')
-        return true
-      },
+      (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400 && /replace/.test(err.message),
     )
-    // 拒绝后文件保持旧值（不写半截）。
-    const afterReject = await store.getMemory('assistant')
-    assert.equal(afterReject.length, MAX_MEMORY_CHARS - 10)
-
-    // 2) replace 直写超限：单次 text 即超。
-    await assert.rejects(
-      () => runUpdate({ text: 'z'.repeat(MAX_MEMORY_CHARS + 1), mode: 'replace' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded',
-    )
-
-    // 3) 合法 replace（恰在上限内）成功。
+    assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS - 10)
+    await expectErr(() => runUpdate({ text: 'z'.repeat(MAX_MEMORY_CHARS + 1), mode: 'replace' }), 'memory_limit_exceeded')
     await runUpdate({ text: 'a'.repeat(MAX_MEMORY_CHARS), mode: 'replace' })
     assert.equal((await store.getMemory('assistant')).length, MAX_MEMORY_CHARS)
+
+    const truncDir = join(scratchRoot, 't-truncation')
+    mkdirSync(join(truncDir, 'profiles', 'assistant'), { recursive: true })
+    writeFileSync(join(truncDir, 'profiles', 'assistant', 'MEMORY.md'), 'M'.repeat(MAX_MEMORY_CHARS + 5_000))
+    const { host: truncHost } = await setup(truncDir)
+    const memory = (await runBeforeTurnSections(truncHost, 'assistant')).sections.find((s) => s.id === 'memory.content')
+    assert.ok(memory !== undefined && memory.text.includes('helmx note: MEMORY.md exceeds') && memory.text.length <= MAX_MEMORY_CHARS + 500)
   })
 
-  test('存量 MEMORY.md 超限注入时截断并附显式说明', async () => {
-    const dir = join(scratchRoot, 't-truncation')
-    const memoryDir = join(dir, 'profiles', 'assistant')
-    mkdirSync(memoryDir, { recursive: true })
-    writeFileSync(join(memoryDir, 'MEMORY.md'), 'M'.repeat(MAX_MEMORY_CHARS + 5_000))
-    const { host } = await setup(dir)
-    const turn = makeTurn('assistant')
-    const result = await host.runHook('before_turn', turn as never)
-    assert.ok(result.action === 'transform')
-    const sections = (result as { value: { sections: Array<{ id: string; text: string }> } }).value.sections
-    const memory = sections.find((s) => s.id === 'memory.content')
-    assert.ok(memory !== undefined, '超限仍应注入 memory.content section')
-    assert.ok(memory.text.includes('helmx note: MEMORY.md exceeds'), '截断应附显式说明')
-    assert.ok(memory.text.length <= MAX_MEMORY_CHARS + 500, '注入内容应截断到上限附近（含说明）')
-  })
-
-  test('mentions 插件与 memory 插件正交：停用 memory 不影响内核与点名协作', async () => {
-    const dir = join(scratchRoot, 't10')
-    const profiles = new ProfileService(dir)
-    await profiles.ensureDefault()
-    const host = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir: dir, host: Object.assign(makeBackend(), createProfileFileHost(dir, profiles)), docs: new MemoryDocStore() })
-    await host.register(createMentionsPlugin(), { enabled: true })
-    await host.register(createMemoryPlugin(), { enabled: true })
-    await host.disable('builtin:memory')
-    const summary = host.list().find((p) => p.id === 'builtin:memory')
-    assert.equal(summary?.enabled, false)
-    assert.equal(host.list().find((p) => p.id === 'builtin:mentions')?.enabled, true)
-  })
-
-  test('已初始化文件跨重启被删后告警不重建；写入或外部恢复自愈后再次删除可再告警', async () => {
+  test('已初始化文件跨重启被删后告警不重建；写入或外部恢复自愈后再次删除可再告警；空白文件注入 memory.guide', async () => {
     const dir = join(scratchRoot, 'missing-after-restart')
     const docs = new MemoryDocStore()
     const memoryPath = join(dir, 'profiles', 'assistant', 'MEMORY.md')
     const first = await setup(dir, [], docs)
     await first.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.equal(existsSync(memoryPath), true, '首次需要记忆时惰性初始化')
+    assert.equal(existsSync(memoryPath), true)
     await first.host.dispose()
     rmSync(memoryPath)
 
     const restarted = await setup(dir, [], docs)
-    const missing = await restarted.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.ok(missing.action === 'transform')
-    assert.ok(missing.value.sections.some((section: { id: string }) => section.id === 'memory.assets-missing'))
-    assert.equal(existsSync(memoryPath), false, '跨重启缺失告警不得补建')
+    const missing = await runBeforeTurnSections(restarted.host, 'assistant')
+    assert.ok(missing.sections.some((s) => s.id === 'memory.assets-missing'))
+    assert.equal(existsSync(memoryPath), false)
     assert.equal(restarted.backend.notifications.length, 1)
     await restarted.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.equal(restarted.backend.notifications.length, 1, '同一次连续缺失只通知一次')
+    assert.equal(restarted.backend.notifications.length, 1)
 
     await restarted.host.executeTool('update_memory', { text: '经工具恢复', mode: 'replace' }, { conversationId: 1 })
-    assert.equal(existsSync(memoryPath), true, 'update_memory 明确写入后恢复文件')
-    const recovered = await restarted.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.ok(recovered.action === 'transform')
-    assert.ok(!recovered.value.sections.some((section: { id: string }) => section.id === 'memory.assets-missing'))
+    assert.equal(existsSync(memoryPath), true)
+    assert.equal((await runBeforeTurnSections(restarted.host, 'assistant')).sections.some((s) => s.id === 'memory.assets-missing'), false)
 
     rmSync(memoryPath)
-    const missingAgain = await restarted.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.ok(missingAgain.action === 'transform')
-    assert.ok(missingAgain.value.sections.some((section: { id: string }) => section.id === 'memory.assets-missing'))
-    assert.equal(restarted.backend.notifications.length, 2, '文件恢复后再次缺失应重新告警')
+    assert.ok((await runBeforeTurnSections(restarted.host, 'assistant')).sections.some((s) => s.id === 'memory.assets-missing'))
+    assert.equal(restarted.backend.notifications.length, 2)
     assert.equal(existsSync(memoryPath), false)
 
     writeFileSync(memoryPath, '')
-    const externallyRestored = await restarted.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.ok(externallyRestored.action === 'transform')
-    assert.ok(externallyRestored.value.sections.some((section: { id: string }) => section.id === 'memory.guide'))
-    assert.ok(!externallyRestored.value.sections.some((section: { id: string }) => section.id === 'memory.assets-missing'))
+    const extRestored = await runBeforeTurnSections(restarted.host, 'assistant')
+    assert.ok(extRestored.sections.some((s) => s.id === 'memory.guide'))
+    assert.equal(extRestored.sections.some((s) => s.id === 'memory.assets-missing'), false)
     rmSync(memoryPath)
     await restarted.host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.equal(restarted.backend.notifications.length, 3, '外部恢复的空白文件同样自愈并重置告警去重')
+    assert.equal(restarted.backend.notifications.length, 3)
     await restarted.host.dispose()
   })
-
-  test('空白文件注入 memory.guide（合法态无告警）；文件恢复自愈', async () => {
-    const dir = join(scratchRoot, 't11')
-    const { host, store } = await setup(dir)
-    const memoryPath = join(dir, 'profiles', 'assistant', 'MEMORY.md')
-    writeFileSync(memoryPath, '')
-    const turn = makeTurn('assistant')
-    const result = await host.runHook('before_turn', turn as never)
-    assert.ok(result.action === 'transform')
-    assert.ok(result.value.sections.some((s: { id: string }) => s.id === 'memory.guide'))
-    assert.ok(!result.value.sections.some((s: { id: string }) => s.id === 'memory.assets-missing'))
-    void store
-  })
 })
-
-// ---------------------------------------------------------------------------
-// 真实组合层：单 Profile 开关跨重启持久（ctx.doc 经真实 SQLite）
-// ---------------------------------------------------------------------------
 
 test('memory 单 Profile 开关跨重启持久（真实 createHelmx）', async (t) => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const dir = useTempDir(t, 'helmx-memory-persist-')
-  const build = async () => {
-    const faux = makeFauxProvider()
-    return createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
-  }
-  const first = await build()
-    try {
-      await first.kernel.plugins!.invokeAction('builtin:memory', 'set', {
-        profileId: 'assistant',
-        text: '# 助理记忆\n偏好中文回复。',
-      })
-      await first.kernel.plugins!.invokeAction('builtin:memory', 'configure', {
-        profileId: 'assistant',
-        enabled: false,
-      })
-    } finally {
-      await first.close()
-    }
+  const build = () => createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [makeFauxProvider().provider] })
 
-    const second = await build()
-    try {
-      const got = (await second.kernel.plugins!.invokeAction('builtin:memory', 'get', {
-        profileId: 'assistant',
-      })) as { enabled: boolean; content: string }
-      assert.equal(got.enabled, false, '开关跨重启保持（关闭）')
-      assert.equal(got.content, '# 助理记忆\n偏好中文回复。', '磁盘全文跨重启保持')
-      // 重新开启后持久
-      await second.kernel.plugins!.invokeAction('builtin:memory', 'configure', {
-        profileId: 'assistant',
-        enabled: true,
-      })
-    } finally {
-      await second.close()
-    }
+  const first = await build()
+  try {
+    await invokeMem(first.kernel.plugins, 'set', { profileId: 'assistant', text: '# 助理记忆\n偏好中文回复。' })
+    await invokeMem(first.kernel.plugins, 'configure', { profileId: 'assistant', enabled: false })
+  } finally {
+    await first.close()
+  }
+
+  const second = await build()
+  try {
+    const got = await invokeMem<{ enabled: boolean; content: string }>(second.kernel.plugins, 'get', { profileId: 'assistant' })
+    assert.deepEqual({ enabled: got.enabled, content: got.content }, { enabled: false, content: '# 助理记忆\n偏好中文回复。' })
+    await invokeMem(second.kernel.plugins, 'configure', { profileId: 'assistant', enabled: true })
+  } finally {
+    await second.close()
+  }
 
   const third = await build()
   try {
-    const got = (await third.kernel.plugins!.invokeAction('builtin:memory', 'get', {
-      profileId: 'assistant',
-    })) as { enabled: boolean }
-    assert.equal(got.enabled, true, '重新开启后跨重启保持')
+    assert.equal((await invokeMem<{ enabled: boolean }>(third.kernel.plugins, 'get', { profileId: 'assistant' })).enabled, true)
   } finally {
     await third.close()
   }
 })
 
-// ---------------------------------------------------------------------------
-// 动作清单（自动映射 helmx memory get/set/configure 与 HTTP 端点）
-// ---------------------------------------------------------------------------
-
-test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure 注册且默认 CLI 命令路径为 memory <action>', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'helmx-memory-manifest-'))
+test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure 注册且默认 CLI 命令路径为 memory <action>', async (t) => {
+  const { host } = await setup(useTempDir(t, 'helmx-memory-manifest-'))
   try {
-    const { host } = await setup(dir)
     const manifests = host.listActions().filter((a) => a.pluginId === 'builtin:memory')
-    assert.deepEqual(
-      manifests.map((a) => a.id).sort(),
-      ['configure', 'delete', 'dream', 'dream_configure', 'dream_status', 'get', 'search', 'set'],
-    )
-    // 缺省自动挂载：无 cli.command 覆写时按 [stripBuiltin(pluginId), actionId] = memory <action>
+    assert.deepEqual(manifests.map((a) => a.id).sort(), ['configure', 'delete', 'dream', 'dream_configure', 'dream_status', 'get', 'search', 'set'])
     for (const m of manifests) {
-      if (m.id === 'dream') {
-        // dream 显式声明 cli.timeoutMs: 0（模型自身有 deadline，CLI 不加 30s 上限）；无 command 覆写
-        assert.deepEqual(m.cli, { timeoutMs: 0 }, 'dream 仅覆写 timeoutMs（默认路径 memory dream）')
-      } else {
-        assert.equal(m.cli, undefined, '其余 memory 动作未覆写 cli（默认路径 memory <action>）')
-      }
-      assert.equal(m.exposeToPrompt, false, `memory.${m.id} 不常驻模型 <available_actions>`)
-      assert.ok(m.inputSchema.type === 'object')
-      assert.ok(m.outputSchema.type === 'object')
-      assert.ok(!(m.inputSchema as { required?: string[] }).required?.includes('profileId'), 'profileId 是可选的目标 selector')
+      assert.deepEqual(m.cli, m.id === 'dream' ? { timeoutMs: 0 } : undefined)
+      assert.equal(m.exposeToPrompt, false)
+      assert.ok(m.inputSchema.type === 'object' && m.outputSchema.type === 'object')
+      assert.ok(!(m.inputSchema as { required?: string[] }).required?.includes('profileId'))
     }
-    // set 的 mode 可选枚举（append/replace）
     const setManifest = manifests.find((m) => m.id === 'set')!
-    const modeEnum = (setManifest.inputSchema as { properties: { mode?: { enum?: string[] } } }).properties.mode?.enum
-    assert.deepEqual(modeEnum, ['replace', 'append'])
-    // dream_status outputSchema 的 profiles[] 包含必填 enabled: boolean
+    assert.deepEqual((setManifest.inputSchema as { properties: { mode?: { enum?: string[] } } }).properties.mode?.enum, ['replace', 'append'])
     const dreamStatusManifest = manifests.find((m) => m.id === 'dream_status')!
     assert.equal(dreamStatusManifest.idempotent, true)
     const profileItemsSchema = (
-      dreamStatusManifest.outputSchema as {
-        properties: { profiles: { items: { properties: Record<string, { type?: unknown }>; required: string[] } } }
-      }
+      dreamStatusManifest.outputSchema as { properties: { profiles: { items: { properties: Record<string, { type?: unknown }>; required: string[] } } } }
     ).properties.profiles.items
     assert.equal(profileItemsSchema.properties['enabled']?.type, 'boolean')
     assert.ok(profileItemsSchema.required.includes('enabled'))
-    await host.dispose().catch(() => {})
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    await host.dispose().catch(() => {})
   }
 })
 
 test('memory 受管技能：启动自举、停用即时消失（零幻影提示词）与重新启用恢复', async (t) => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const dir = useTempDir(t, 'helmx-memory-skill-')
-  const faux = makeFauxProvider()
-  const app = await createHelmx({
-    buildProvider: createPluginBuildProvider(),
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-  })
+  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [makeFauxProvider().provider] })
   try {
     const { kernel } = app
-    const skills = await kernel.skills.list()
-    const memSkill = skills.find((s) => s.id === MEMORY_SKILL_ID)
-    assert.ok(memSkill, 'builtin:memory 启动应自举受管技能 memory')
-    assert.equal(memSkill.managedByPlugin, 'builtin:memory')
-
+    const memSkill = (await kernel.skills.list()).find((s) => s.id === MEMORY_SKILL_ID)
+    assert.equal(memSkill?.managedByPlugin, 'builtin:memory')
     const skillMd = await kernel.skills.readFile(MEMORY_SKILL_ID)
     assert.ok(skillMd.includes('managedByPlugin: builtin:memory'))
     for (const actionId of ['get', 'set', 'delete', 'search', 'configure', 'dream', 'dream_status', 'dream_configure']) {
-      assert.ok(skillMd.includes(`builtin:memory.${actionId}`), `memory SKILL.md 应涵盖 builtin:memory.${actionId}`)
+      assert.ok(skillMd.includes(`builtin:memory.${actionId}`))
     }
-
     const listAvailableIds = async () =>
       (await kernel.scopedSkills.listAvailableForConversation('assistant', kernel.conversations.getConversation(1))).available.map((s) => s.id)
-
-    assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID), '启用时可用技能应包含 memory')
-    const loaded = await kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID })
-    assert.ok(loaded.text.includes('# Long-Term Memory'))
+    assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID))
+    assert.ok((await kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID })).text.includes('# Long-Term Memory'))
 
     await kernel.plugins.disable('builtin:memory')
-    assert.equal((await listAvailableIds()).includes(MEMORY_SKILL_ID), false, '停用后不得残留 memory 技能')
-    await assert.rejects(
-      () => kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'skill_not_available' && err.status === 403,
-    )
+    assert.equal((await listAvailableIds()).includes(MEMORY_SKILL_ID), false)
+    await expectErr(() => kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID }), 'skill_not_available', 403)
 
     await kernel.plugins.enable('builtin:memory')
-    assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID), '重新启用后 memory 技能应恢复')
+    assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID))
   } finally {
     await app.close().catch(() => {})
   }
@@ -706,44 +436,26 @@ test('memory 删除 Profile 时清理 disabledProfiles 与 initializedProfiles�
   const docs = new MemoryDocStore()
   const stateKey = `${MEMORY_PLUGIN_ID}:state`
   const emptyDoc: MemoryPluginDoc = { disabledProfiles: [], initializedProfiles: [] }
-  // 1) 预先写入一个离线时已删除的 Profile 状态；assistant 仍存在应被保留。
-  docs.set(stateKey, {
-    disabledProfiles: ['stale-gone', 'coder'],
-    initializedProfiles: ['stale-gone', 'assistant'],
-  })
+  docs.set(stateKey, { disabledProfiles: ['stale-gone', 'coder'], initializedProfiles: ['stale-gone', 'assistant'] })
   const { host, profiles, backend } = await setup(dir, [], docs)
   try {
     const afterStart = docs.get<MemoryPluginDoc>(stateKey, emptyDoc)
-    assert.deepEqual(afterStart.disabledProfiles, ['coder'], '启动对账应清理已删 Profile stale-gone（禁用列表）')
-    assert.deepEqual(afterStart.initializedProfiles, ['assistant'], '启动对账应清理已删 Profile stale-gone（初始化列表）')
+    assert.deepEqual(afterStart, { disabledProfiles: ['coder'], initializedProfiles: ['assistant'] })
 
-    // 2) 运行时初始化并禁用临时 Profile temp-role，随后模拟 profile.changed(removed: true)。
     await profiles.save({ id: 'temp-role', name: 'Temp', tags: [] })
-    await host.invokeAction('builtin:memory', 'set', { profileId: 'temp-role', text: '# Temp' })
-    await host.invokeAction('builtin:memory', 'configure', { profileId: 'temp-role', enabled: false })
-    const beforeDelete = docs.get<MemoryPluginDoc>(stateKey, emptyDoc)
-    assert.ok(beforeDelete.initializedProfiles.includes('temp-role'))
-    assert.ok(beforeDelete.disabledProfiles.includes('temp-role'))
+    await invokeMem(host, 'set', { profileId: 'temp-role', text: '# Temp' })
+    await invokeMem(host, 'configure', { profileId: 'temp-role', enabled: false })
+    assert.ok(docs.get<MemoryPluginDoc>(stateKey, emptyDoc).initializedProfiles.includes('temp-role'))
+    assert.ok(docs.get<MemoryPluginDoc>(stateKey, emptyDoc).disabledProfiles.includes('temp-role'))
 
     await profiles.delete('temp-role')
-    await backend.dispatchEvent('profile.changed', {
-      type: 'profile.changed',
-      profile: { id: 'temp-role', name: 'Temp', tags: [] },
-      removed: true,
-    })
+    await backend.dispatchEvent('profile.changed', { type: 'profile.changed', profile: { id: 'temp-role', name: 'Temp', tags: [] }, removed: true })
+    assert.equal(docs.get<MemoryPluginDoc>(stateKey, emptyDoc).initializedProfiles.includes('temp-role'), false)
+    assert.equal(docs.get<MemoryPluginDoc>(stateKey, emptyDoc).disabledProfiles.includes('temp-role'), false)
 
-    const afterDelete = docs.get<MemoryPluginDoc>(stateKey, emptyDoc)
-    assert.equal(afterDelete.initializedProfiles.includes('temp-role'), false, '删除事件应立即移出 initializedProfiles')
-    assert.equal(afterDelete.disabledProfiles.includes('temp-role'), false, '删除事件应立即移出 disabledProfiles')
-
-    // 3) 以同名重建 Profile：状态干净（默认开启且未初始化，不会误发缺失告警）。
     await profiles.save({ id: 'temp-role', name: 'Temp Reborn', tags: [] })
-    const status = (await host.invokeAction('builtin:memory', 'get', { profileId: 'temp-role' })) as {
-      enabled: boolean
-      initialized: boolean
-    }
-    assert.equal(status.enabled, true)
-    assert.equal(status.initialized, false)
+    const status = await invokeMem<{ enabled: boolean; initialized: boolean }>(host, 'get', { profileId: 'temp-role' })
+    assert.deepEqual({ enabled: status.enabled, initialized: status.initialized }, { enabled: true, initialized: false })
   } finally {
     await host.dispose().catch(() => {})
   }
@@ -753,26 +465,15 @@ test('A6 脱敏：MemoryStore.updateMemory 在 replace/append 写入前经 host.
   const dir = useTempDir(t, 'helmx-memory-redact-')
   const profiles = new ProfileService(dir)
   await profiles.ensureDefault()
-  const baseHost = createProfileFileHost(dir, profiles)
   const store = new MemoryStore({
-    ...baseHost,
+    ...createProfileFileHost(dir, profiles),
     redact: (text) => text.replace(/sk-mem-secret/g, '[REDACTED]').replace(/!expand!/g, 'E'.repeat(100)),
   })
-
-  const replaced = await store.updateMemory('assistant', '# Prefs\ntoken=sk-mem-secret', 'replace')
-  assert.equal(replaced, '# Prefs\ntoken=[REDACTED]')
+  assert.equal(await store.updateMemory('assistant', '# Prefs\ntoken=sk-mem-secret', 'replace'), '# Prefs\ntoken=[REDACTED]')
   assert.equal(await store.getMemory('assistant'), '# Prefs\ntoken=[REDACTED]')
-
-  const appended = await store.updateMemory('assistant', 'second=sk-mem-secret', 'append')
-  assert.equal(appended, '# Prefs\ntoken=[REDACTED]\nsecond=[REDACTED]')
-  assert.equal(await store.getMemory('assistant'), '# Prefs\ntoken=[REDACTED]\nsecond=[REDACTED]')
-
-  // 脱敏膨胀超过 MAX_MEMORY_CHARS 时拒绝且保持原文件不变
+  assert.equal(await store.updateMemory('assistant', 'second=sk-mem-secret', 'append'), '# Prefs\ntoken=[REDACTED]\nsecond=[REDACTED]')
   const beforeOverflow = await store.getMemory('assistant')
-  await assert.rejects(
-    () => store.updateMemory('assistant', `${'a'.repeat(MAX_MEMORY_CHARS - 20)}!expand!`, 'replace'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
-  )
+  await expectErr(() => store.updateMemory('assistant', `${'a'.repeat(MAX_MEMORY_CHARS - 20)}!expand!`, 'replace'), 'memory_limit_exceeded', 400)
   assert.equal(await store.getMemory('assistant'), beforeOverflow)
 })
 
@@ -781,178 +482,75 @@ test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / �
   assert.equal(isValidTopicId('../escape'), false)
   assert.equal(isValidTopicId('UpperCase'), false)
 
-  const serialized = serializeTopicMarkdown('line1\n  line2', '# Topic\nBody')
-  const parsed = parseTopicMarkdown(serialized)
-  assert.equal(parsed.hasFrontmatter, true)
-  assert.equal(parsed.description, 'line1 line2')
-  assert.equal(parsed.body, '# Topic\nBody')
-
+  const parsed = parseTopicMarkdown(serializeTopicMarkdown('line1\n  line2', '# Topic\nBody'))
+  assert.deepEqual({ hasFrontmatter: parsed.hasFrontmatter, description: parsed.description, body: parsed.body }, { hasFrontmatter: true, description: 'line1 line2', body: '# Topic\nBody' })
   const plainParsed = parseTopicMarkdown('# Fallback Heading\nSome details')
-  assert.equal(plainParsed.hasFrontmatter, false)
-  assert.equal(plainParsed.description, 'Fallback Heading')
+  assert.deepEqual({ hasFrontmatter: plainParsed.hasFrontmatter, description: plainParsed.description }, { hasFrontmatter: false, description: 'Fallback Heading' })
 
   const dir = useTempDir(t, 'helmx-memory-topics-')
   const { host, backend } = await setup(dir)
   try {
-    // 1. 通过动作 set / get / search / delete 管理 L1 主题
-    const saved = (await host.invokeAction('builtin:memory', 'set', {
+    const saved = await invokeMem<{ updated: boolean; topic: string; description: string; length: number }>(host, 'set', {
       profileId: 'assistant',
       topic: 'deploy-topology',
       description: 'Hub 3202\n与 GPU 节点',
       text: '# Deploy\n- Hub port 3202',
-    })) as { updated: boolean; topic: string; description: string; length: number }
-    assert.equal(saved.updated, true)
-    assert.equal(saved.topic, 'deploy-topology')
-    assert.equal(saved.description, 'Hub 3202 与 GPU 节点')
-    assert.equal(saved.length, '# Deploy\n- Hub port 3202'.length)
-
-    // 8,000 字符按纯正文口径计算（不含 frontmatter）
-    const exactMaxBody = 'b'.repeat(MAX_TOPIC_CHARS)
-    await host.invokeAction('builtin:memory', 'set', {
-      profileId: 'assistant',
-      topic: 'exact-max',
-      description: 'Full body cap',
-      text: exactMaxBody,
     })
-    const gotMax = (await host.invokeAction('builtin:memory', 'get', {
-      profileId: 'assistant',
-      topic: 'exact-max',
-    })) as { content: string; description: string; topics: Array<{ topic: string; chars: number }> }
+    assert.deepEqual(
+      { updated: saved.updated, topic: saved.topic, description: saved.description, length: saved.length },
+      { updated: true, topic: 'deploy-topology', description: 'Hub 3202 与 GPU 节点', length: '# Deploy\n- Hub port 3202'.length },
+    )
+
+    await invokeMem(host, 'set', { profileId: 'assistant', topic: 'exact-max', description: 'Full body cap', text: 'b'.repeat(MAX_TOPIC_CHARS) })
+    const gotMax = await invokeMem<{ content: string; description: string; topics: Array<{ topic: string }> }>(host, 'get', { profileId: 'assistant', topic: 'exact-max' })
     assert.equal(gotMax.content.length, MAX_TOPIC_CHARS)
     assert.equal(gotMax.description, 'Full body cap')
     assert.equal(gotMax.topics.length, 2)
 
-    await assert.rejects(
-      () =>
-        host.invokeAction('builtin:memory', 'set', {
-          profileId: 'assistant',
-          topic: 'exact-max',
-          text: 'b'.repeat(MAX_TOPIC_CHARS + 1),
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_limit_exceeded' && err.status === 400,
-    )
+    await expectErr(() => invokeMem(host, 'set', { profileId: 'assistant', topic: 'exact-max', text: 'b'.repeat(MAX_TOPIC_CHARS + 1) }), 'memory_limit_exceeded', 400)
+    await expectErr(() => invokeMem(host, 'set', { profileId: 'assistant', topic: 'deploy-topology', description: 'd'.repeat(MAX_TOPIC_DESCRIPTION_CHARS + 1), text: 'ok' }), 'validation_error', 400)
+    await expectErr(() => invokeMem(host, 'get', { profileId: 'assistant', topic: 'missing-topic' }), 'not_found', 404)
+    await expectErr(() => invokeMem(host, 'get', { profileId: 'assistant', topic: '../etc' }), 'validation_error', 400)
 
-    // 120 字符摘要上限校验 & 非法 slug 拒绝 & missing 404
-    await assert.rejects(
-      () =>
-        host.invokeAction('builtin:memory', 'set', {
-          profileId: 'assistant',
-          topic: 'deploy-topology',
-          description: 'd'.repeat(MAX_TOPIC_DESCRIPTION_CHARS + 1),
-          text: 'ok',
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: 'missing-topic' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-    )
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: '../etc' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
-    )
-
-    // 2. 工具 update_memory 写/删主题（含 1 个工具单注册校验）
-    const memoryPluginSummary = host.list().find((p) => p.id === MEMORY_PLUGIN_ID)
+    assert.deepEqual(host.list().find((p) => p.id === MEMORY_PLUGIN_ID)?.tools, ['update_memory'])
     assert.deepEqual(
-      memoryPluginSummary?.tools,
-      ['update_memory'],
-      '仅注册 update_memory 单个工具，不增加 read_memory 工具税',
+      await host.executeTool('update_memory', { target: 'ci-notes', description: 'CI conventions', text: '- Run pnpm verify', mode: 'replace' }, { conversationId: 1 }).then((r) => ({ updated: (r as { updated: boolean }).updated, target: (r as { target: string }).target })),
+      { updated: true, target: 'ci-notes' },
     )
-    const toolUpsert = (await host.executeTool(
-      'update_memory',
-      { target: 'ci-notes', description: 'CI conventions', text: '- Run pnpm verify', mode: 'replace' },
-      { conversationId: 1 },
-    )) as { updated: boolean; target: string }
-    assert.equal(toolUpsert.updated, true)
-    assert.equal(toolUpsert.target, 'ci-notes')
-
-    await host.executeTool(
-      'update_memory',
-      { target: 'ci-notes', text: '- Windows needs CRLF clean', mode: 'append' },
-      { conversationId: 1 },
-    )
-    const ciTopic = (await host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: 'ci-notes' })) as {
-      content: string
-      description: string
-    }
+    await host.executeTool('update_memory', { target: 'ci-notes', text: '- Windows needs CRLF clean', mode: 'append' }, { conversationId: 1 })
+    const ciTopic = await invokeMem<{ content: string; description: string }>(host, 'get', { profileId: 'assistant', topic: 'ci-notes' })
     assert.equal(ciTopic.description, 'CI conventions')
     assert.ok(ciTopic.content.includes('- Run pnpm verify\n- Windows needs CRLF clean'))
 
-    // search 动作跨 MEMORY.md 与主题检索
-    await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '# Memory\nPort 3202 in core too.' })
-    const searchRes = (await host.invokeAction('builtin:memory', 'search', {
-      profileId: 'assistant',
-      query: '3202',
-    })) as { results: Array<{ target: string; matches: Array<{ preview: string }> }> }
-    assert.deepEqual(
-      searchRes.results.map((r) => r.target),
-      ['MEMORY.md', 'deploy-topology'],
-    )
+    await invokeMem(host, 'set', { profileId: 'assistant', text: '# Memory\nPort 3202 in core too.' })
+    const searchRes = await invokeMem<{ results: Array<{ target: string }> }>(host, 'search', { profileId: 'assistant', query: '3202' })
+    assert.deepEqual(searchRes.results.map((r) => r.target), ['MEMORY.md', 'deploy-topology'])
 
-    // 3. before_turn 注入 <memory_topics>（无字数抖动），且在空白/缺失 MEMORY.md 时同样注入
-    const turnWithCore = await host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.equal(turnWithCore.action, 'transform')
-    if (turnWithCore.action === 'transform') {
-      const topicsSec = turnWithCore.value.sections.find((s: { id: string }) => s.id === 'memory.topics')
-      assert.ok(topicsSec !== undefined)
-      assert.ok(topicsSec.text.includes('- `deploy-topology`: Hub 3202 与 GPU 节点'))
-      assert.ok(!topicsSec.text.includes('chars'), '目录行不含动态字数，保护 Prompt Cache')
-    }
+    const topicsSec = (await runBeforeTurnSections(host, 'assistant')).sections.find((s) => s.id === 'memory.topics')
+    assert.ok(topicsSec && topicsSec.text.includes('- `deploy-topology`: Hub 3202 与 GPU 节点') && !topicsSec.text.includes('chars'))
 
-    // 空白 MEMORY.md 仍注入 <memory_topics>
-    await host.invokeAction('builtin:memory', 'set', { profileId: 'assistant', text: '' })
-    const turnBlankCore = await host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.equal(turnBlankCore.action, 'transform')
-    if (turnBlankCore.action === 'transform') {
-      assert.ok(turnBlankCore.value.sections.some((s: { id: string }) => s.id === 'memory.guide'))
-      assert.ok(turnBlankCore.value.sections.some((s: { id: string }) => s.id === 'memory.topics'))
-    }
+    await invokeMem(host, 'set', { profileId: 'assistant', text: '' })
+    const blankSec = (await runBeforeTurnSections(host, 'assistant')).sections
+    assert.ok(blankSec.some((s) => s.id === 'memory.guide') && blankSec.some((s) => s.id === 'memory.topics'))
 
-    // 外部删除 MEMORY.md 时触发 memory.assets-missing 但仍保留 <memory_topics>
     rmSync(join(dir, 'profiles', 'assistant', 'MEMORY.md'))
-    const turnMissingCore = await host.runHook('before_turn', makeTurn('assistant') as never)
-    assert.equal(turnMissingCore.action, 'transform')
-    if (turnMissingCore.action === 'transform') {
-      assert.ok(turnMissingCore.value.sections.some((s: { id: string }) => s.id === 'memory.assets-missing'))
-      assert.ok(turnMissingCore.value.sections.some((s: { id: string }) => s.id === 'memory.topics'))
-      assert.ok(backend.notifications.some((n) => n.title.includes('MEMORY.md')))
-    }
+    const missingSec = (await runBeforeTurnSections(host, 'assistant')).sections
+    assert.ok(missingSec.some((s) => s.id === 'memory.assets-missing') && missingSec.some((s) => s.id === 'memory.topics'))
+    assert.ok(backend.notifications.some((n) => n.title.includes('MEMORY.md')))
 
-    // 删除主题（via tool & action）
     await host.executeTool('update_memory', { target: 'exact-max', mode: 'delete' }, { conversationId: 1 })
-    await host.invokeAction('builtin:memory', 'delete', { profileId: 'assistant', topic: 'ci-notes' })
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'delete', { profileId: 'assistant', topic: 'ci-notes' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
-    )
+    await invokeMem(host, 'delete', { profileId: 'assistant', topic: 'ci-notes' })
+    await expectErr(() => invokeMem(host, 'delete', { profileId: 'assistant', topic: 'ci-notes' }), 'not_found', 404)
 
-    // 4. 32 篇主题上限硬拒绝
     for (let i = 1; i <= MAX_TOPICS_PER_PROFILE - 1; i += 1) {
-      await host.invokeAction('builtin:memory', 'set', {
-        profileId: 'assistant',
-        topic: `topic-${String(i).padStart(2, '0')}`,
-        text: `Body ${i}`,
-      })
+      await invokeMem(host, 'set', { profileId: 'assistant', topic: `topic-${String(i).padStart(2, '0')}`, text: `Body ${i}` })
     }
-    await assert.rejects(
-      () =>
-        host.invokeAction('builtin:memory', 'set', {
-          profileId: 'assistant',
-          topic: 'overflow-topic',
-          text: 'overflow',
-        }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_topic_limit_exceeded' && err.status === 400,
-    )
+    await expectErr(() => invokeMem(host, 'set', { profileId: 'assistant', topic: 'overflow-topic', text: 'overflow' }), 'memory_topic_limit_exceeded', 400)
 
-    // 5. 符号链接逃逸拒绝（403 memory_path_escape）
     const outsideFile = join(dir, 'outside.md')
     writeFileSync(outsideFile, 'secret')
     symlinkSync(outsideFile, join(dir, 'profiles', 'assistant', 'memory', 'evil-link.md'))
-    await assert.rejects(
-      () => host.invokeAction('builtin:memory', 'get', { profileId: 'assistant', topic: 'evil-link' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'memory_path_escape' && err.status === 403,
-    )
+    await expectErr(() => invokeMem(host, 'get', { profileId: 'assistant', topic: 'evil-link' }), 'memory_path_escape', 403)
   } finally {
     await host.dispose().catch(() => {})
   }

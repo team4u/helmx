@@ -52,6 +52,7 @@ export interface ParsedTiersDoc {
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const nonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
 
 export function parseTiersStateDoc(raw: unknown): ParsedTiersDoc {
   if (!isRecord(raw)) return { tiers: {}, templates: [] }
@@ -59,32 +60,28 @@ export function parseTiersStateDoc(raw: unknown): ParsedTiersDoc {
   if (isRecord(raw.tiers)) {
     for (const [id, rawSpec] of Object.entries(raw.tiers)) {
       if (!isRecord(rawSpec) || typeof rawSpec.model !== 'string') continue
-      tiers[id] = {
-        model: rawSpec.model,
-        ...(typeof rawSpec.thinkingLevel === 'string' && rawSpec.thinkingLevel ? { thinkingLevel: rawSpec.thinkingLevel } : {}),
-        ...(typeof rawSpec.description === 'string' && rawSpec.description ? { description: rawSpec.description } : {}),
-      }
+      const thinkingLevel = nonEmpty(rawSpec.thinkingLevel)
+      const description = nonEmpty(rawSpec.description)
+      tiers[id] = { model: rawSpec.model, ...(thinkingLevel ? { thinkingLevel } : {}), ...(description ? { description } : {}) }
     }
   }
   const templates: TierTemplateView[] = []
   if (isRecord(raw.templates)) {
     for (const rawTpl of Object.values(raw.templates)) {
       if (!isRecord(rawTpl) || typeof rawTpl.id !== 'string' || typeof rawTpl.name !== 'string') continue
+      const description = nonEmpty(rawTpl.description)
       templates.push({
         id: rawTpl.id,
         name: rawTpl.name,
-        ...(typeof rawTpl.description === 'string' && rawTpl.description ? { description: rawTpl.description } : {}),
+        ...(description ? { description } : {}),
         tiers: isRecord(rawTpl.tiers) ? (rawTpl.tiers as Record<string, ModelTierSpec>) : {},
         updatedAt: typeof rawTpl.updatedAt === 'number' && Number.isFinite(rawTpl.updatedAt) ? rawTpl.updatedAt : 0,
       })
     }
   }
   templates.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
-  return {
-    tiers,
-    templates,
-    ...(typeof raw.activeTemplate === 'string' && raw.activeTemplate ? { activeTemplate: raw.activeTemplate } : {}),
-  }
+  const activeTemplate = nonEmpty(raw.activeTemplate)
+  return { tiers, templates, ...(activeTemplate ? { activeTemplate } : {}) }
 }
 
 const STARTER_TIERS: ReadonlyArray<readonly [string, string, string, string]> = [
@@ -95,53 +92,42 @@ const STARTER_TIERS: ReadonlyArray<readonly [string, string, string, string]> = 
   ['reviewer', 'xhigh', '高标准独立 Code Review、并发与边界漏洞挑刺、合入前验收把关；成本高但审查极强，仅在验收节点调用', 'Independent high-bar code review, concurrency/edge-case hunting, and pre-merge verification; use selectively at review gates'],
 ]
 
-export function getStarterTierPresets(locale: HelmxLocale): StarterTierPreset[] {
-  const zh = locale === 'zh-CN'
-  return STARTER_TIERS.map(([id, suggestedThinkingLevel, zhDesc, enDesc]) => ({
+export const getStarterTierPresets = (locale: HelmxLocale): StarterTierPreset[] =>
+  STARTER_TIERS.map(([id, suggestedThinkingLevel, zhDesc, enDesc]) => ({
     id,
     suggestedThinkingLevel,
-    description: zh ? zhDesc : enDesc,
+    description: locale === 'zh-CN' ? zhDesc : enDesc,
   }))
-}
 
-export function createEmptyTierDraft(preset?: StarterTierPreset): TierFormDraft {
-  return {
-    id: preset?.id ?? '',
-    model: '',
-    thinkingLevel: '',
-    suggestedThinkingLevel: preset?.suggestedThinkingLevel ?? '',
-    description: preset?.description ?? '',
-  }
-}
+export const createEmptyTierDraft = (preset?: StarterTierPreset): TierFormDraft => ({
+  id: preset?.id ?? '',
+  model: '',
+  thinkingLevel: '',
+  suggestedThinkingLevel: preset?.suggestedThinkingLevel ?? '',
+  description: preset?.description ?? '',
+})
 
-export function tierSpecToDraft(id: string, spec: ModelTierSpec): TierFormDraft {
-  return {
-    id,
-    model: spec.model,
-    thinkingLevel: spec.thinkingLevel ?? '',
-    suggestedThinkingLevel: '',
-    description: spec.description ?? '',
-  }
-}
+export const tierSpecToDraft = (id: string, spec: ModelTierSpec): TierFormDraft => ({
+  id,
+  model: spec.model,
+  thinkingLevel: spec.thinkingLevel ?? '',
+  suggestedThinkingLevel: '',
+  description: spec.description ?? '',
+})
 
-export function isTierDraftDirty(
+export const isTierDraftDirty = (
   draft: TierFormDraft,
   savedId: string | undefined,
   savedSpec: ModelTierSpec | undefined,
-): boolean {
-  if (savedId === undefined || savedSpec === undefined) return true
-  return (
-    draft.id.trim() !== savedId ||
-    draft.model.trim() !== savedSpec.model ||
-    draft.thinkingLevel.trim() !== (savedSpec.thinkingLevel ?? '') ||
-    draft.description.trim() !== (savedSpec.description ?? '')
-  )
-}
+): boolean =>
+  savedId === undefined ||
+  savedSpec === undefined ||
+  draft.id.trim() !== savedId ||
+  draft.model.trim() !== savedSpec.model ||
+  draft.thinkingLevel.trim() !== (savedSpec.thinkingLevel ?? '') ||
+  draft.description.trim() !== (savedSpec.description ?? '')
 
-export type TierDraftValidationError =
-  | 'id_required'
-  | 'duplicate_id'
-  | 'model_required'
+export type TierDraftValidationError = 'id_required' | 'duplicate_id' | 'model_required'
 
 export function validateTierDraft(
   draft: TierFormDraft,
@@ -149,21 +135,14 @@ export function validateTierDraft(
 ): { ok: true; payload: SetTierActionInput } | { ok: false; code: TierDraftValidationError } {
   const id = draft.id.trim()
   if (!TIER_ID_PATTERN.test(id)) return { ok: false, code: 'id_required' }
-  if (options.mode === 'create' && options.existingIds.has(id)) {
-    return { ok: false, code: 'duplicate_id' }
-  }
+  if (options.mode === 'create' && options.existingIds.has(id)) return { ok: false, code: 'duplicate_id' }
   const model = draft.model.trim()
   if (!model.includes('/')) return { ok: false, code: 'model_required' }
   const thinkingLevel = draft.thinkingLevel.trim()
   const description = draft.description.trim()
   return {
     ok: true,
-    payload: {
-      id,
-      model,
-      ...(thinkingLevel ? { thinkingLevel } : {}),
-      ...(description ? { description } : {}),
-    },
+    payload: { id, model, ...(thinkingLevel ? { thinkingLevel } : {}), ...(description ? { description } : {}) },
   }
 }
 
@@ -180,10 +159,7 @@ export function validateTemplateForm(input: {
   return { ok: true, payload: { id, name, ...(description ? { description } : {}) } }
 }
 
-export function resolveTierRowStatus(
-  modelRef: string,
-  models: ReadonlyArray<HostModelEntry>,
-): 'draft' | TierAvailabilityStatus {
+export function resolveTierRowStatus(modelRef: string, models: ReadonlyArray<HostModelEntry>): 'draft' | TierAvailabilityStatus {
   const trimmed = modelRef.trim()
   if (!trimmed) return 'draft'
   const entry = models.find((m) => m.id === trimmed)
@@ -192,31 +168,19 @@ export function resolveTierRowStatus(
   return entry.available ? 'available' : 'unavailable'
 }
 
-export function synthesizeTierItems(
-  tiers: Readonly<Record<string, ModelTierSpec>>,
-  models: ReadonlyArray<HostModelEntry>,
-): TierItemView[] {
-  return Object.entries(tiers).map(([id, spec]) => {
+export const synthesizeTierItems = (tiers: Readonly<Record<string, ModelTierSpec>>, models: ReadonlyArray<HostModelEntry>): TierItemView[] =>
+  Object.entries(tiers).map(([id, spec]) => {
     const rawStatus = resolveTierRowStatus(spec.model, models)
-    return {
-      id,
-      spec,
-      status: rawStatus === 'draft' ? 'unavailable' : rawStatus,
-    }
+    return { id, spec, status: rawStatus === 'draft' ? 'unavailable' : rawStatus }
   })
-}
 
-export function filterTierItems(
-  items: ReadonlyArray<TierItemView>,
-  opts: { query: string },
-): TierItemView[] {
-  const queryLower = opts.query.trim().toLowerCase()
-  if (queryLower === '') return [...items]
+export function filterTierItems(items: ReadonlyArray<TierItemView>, opts: { query: string }): TierItemView[] {
+  const q = opts.query.trim().toLowerCase()
+  if (q === '') return [...items]
   return items.filter(
     (item) =>
-      `tier/${item.id}`.toLowerCase().includes(queryLower) ||
-      item.id.toLowerCase().includes(queryLower) ||
-      item.spec.model.toLowerCase().includes(queryLower) ||
-      (item.spec.description?.toLowerCase().includes(queryLower) ?? false),
+      `tier/${item.id}`.toLowerCase().includes(q) ||
+      item.spec.model.toLowerCase().includes(q) ||
+      (item.spec.description?.toLowerCase().includes(q) ?? false),
   )
 }

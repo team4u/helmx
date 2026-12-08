@@ -72,6 +72,11 @@ export function SaveTemplateDialog({
     }
   }
 
+  const patchForm = (patch: Partial<typeof form>): void => {
+    setLocalError(null)
+    setForm((prev) => ({ ...prev, ...patch }))
+  }
+
   return (
     <ModalDialog
       open={open}
@@ -84,9 +89,7 @@ export function SaveTemplateDialog({
       closeLabel={t(C.close)}
       footer={
         <>
-          <Button variant="ghost" size="sm" disabled={pending} onClick={onClose}>
-            {t(C.cancel)}
-          </Button>
+          <Button variant="ghost" size="sm" disabled={pending} onClick={onClose}>{t(C.cancel)}</Button>
           <Button variant="primary" size="sm" icon="layers" pending={pending} disabled={pending} onClick={handleSubmit}>
             {pending ? t(C.saving) : t(C.templateSaveBtn)}
           </Button>
@@ -95,51 +98,17 @@ export function SaveTemplateDialog({
     >
       <div onKeyDown={handleBodyKeyDown}>
         <Stack gap="md">
-          {displayError !== null && (
-            <Callout tone="err">
-              <span>{displayError}</span>
-            </Callout>
-          )}
+          {displayError !== null && <Callout tone="err"><span>{displayError}</span></Callout>}
           <div className="tiers-form-pair">
             <Field label={t(C.templateIdLabel)} required>
-              <Input
-                type="text"
-                mono
-                value={form.id}
-                disabled={pending}
-                placeholder={t(C.templateIdPlaceholder)}
-                onKeyDown={handleInputKeyDown}
-                onChange={(e) => {
-                  setLocalError(null)
-                  setForm((prev) => ({ ...prev, id: e.target.value }))
-                }}
-              />
+              <Input type="text" mono value={form.id} disabled={pending} placeholder={t(C.templateIdPlaceholder)} onKeyDown={handleInputKeyDown} onChange={(e) => patchForm({ id: e.target.value })} />
             </Field>
             <Field label={t(C.templateNameLabel)} required>
-              <Input
-                type="text"
-                value={form.name}
-                disabled={pending}
-                placeholder={t(C.templateNamePlaceholder)}
-                onKeyDown={handleInputKeyDown}
-                onChange={(e) => {
-                  setLocalError(null)
-                  setForm((prev) => ({ ...prev, name: e.target.value }))
-                }}
-              />
+              <Input type="text" value={form.name} disabled={pending} placeholder={t(C.templateNamePlaceholder)} onKeyDown={handleInputKeyDown} onChange={(e) => patchForm({ name: e.target.value })} />
             </Field>
           </div>
           <Field label={t(C.templateDescLabel)}>
-            <Textarea
-              rows={2}
-              value={form.description}
-              disabled={pending}
-              placeholder={t(C.templateDescPlaceholder)}
-              onChange={(e) => {
-                setLocalError(null)
-                setForm((prev) => ({ ...prev, description: e.target.value }))
-              }}
-            />
+            <Textarea rows={2} value={form.description} disabled={pending} placeholder={t(C.templateDescPlaceholder)} onChange={(e) => patchForm({ description: e.target.value })} />
           </Field>
         </Stack>
       </div>

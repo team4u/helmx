@@ -1,8 +1,6 @@
 /**
- * Cron / webhook rosters for `builtin:triggers` (`TriggerCronList`, `TriggerWebhookList`): per-tab
- * loading / empty / filter-empty states and the hairline `<List>` rows with live run-health lights,
- * row actions (trigger now / delete) and manager note. Fast Refresh compliant: exports only React
- * components and TypeScript types.
+ * Cron / webhook rosters for `builtin:triggers` (`TriggerCronList`, `TriggerWebhookList`).
+ * Fast Refresh compliant: exports only React components and TypeScript types.
  */
 import type { ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
@@ -47,9 +45,7 @@ import {
   TRIGGERS_WEBHOOK_SECTION,
 } from './copy.ts'
 
-function triggerHealthTone(status: AlertingRunStatus): StatusLightTone {
-  return status === 'error' ? 'failed' : status
-}
+const triggerHealthTone = (status: AlertingRunStatus): StatusLightTone => (status === 'error' ? 'failed' : status)
 
 function FilterEmptyState({ onReset }: { onReset: () => void }): ReactNode {
   const t = usePluginTranslator()
@@ -73,14 +69,10 @@ function ManagerNote(): ReactNode {
 
 export interface TriggerCronListProps {
   loading: boolean
-  /** All parsed cron jobs (drives the empty state). */
   jobs: ReadonlyArray<CronJobRow>
-  /** Jobs left after search filtering (drives the filter-empty state and the rendered rows). */
   filteredJobs: ReadonlyArray<CronJobRow>
   conversations: ReadonlyArray<ConversationSummary>
-  /** Id of the cron job currently open in the detail drawer. */
   selectedId: string | undefined
-  /** Any action in flight (disables every row control). */
   busy: boolean
   pendingKey: string | undefined
   onTrigger: (jobId: string) => void
@@ -106,53 +98,34 @@ export function TriggerCronList({
   const t = usePluginTranslator()
 
   if (loading) return <LoadingState label={t(TRIGGERS_CRON_LOADING)} />
-  if (jobs.length === 0) {
-    return <EmptyState icon="clock" title={t(TRIGGERS_CRON_EMPTY)} hint={t(TRIGGERS_MANAGER_NOTE)} hintSubtle />
-  }
+  if (jobs.length === 0) return <EmptyState icon="clock" title={t(TRIGGERS_CRON_EMPTY)} hint={t(TRIGGERS_MANAGER_NOTE)} hintSubtle />
   if (filteredJobs.length === 0) return <FilterEmptyState onReset={onResetQuery} />
 
   return (
     <>
       <List label={t(TRIGGERS_CRON_SECTION)}>
         {filteredJobs.map((job) => {
-          const runs = selectTriggerRuns(conversations, 'cron', job.id)
-          const health = summarizeTriggerRunHealth(runs)
-          const alerting = asAlertingRunStatus(health.status)
+          const alerting = asAlertingRunStatus(summarizeTriggerRunHealth(selectTriggerRuns(conversations, 'cron', job.id)).status)
           const nextOrLastTime = formatTime(job.nextRunAt) || formatTime(job.lastRunAt)
-
           return (
             <ListRow
               key={job.id}
               data-trigger-kind="cron"
               data-trigger-id={job.id}
               selected={selectedId === job.id}
-              tone={
-                job.lastError || alerting === 'error'
-                  ? 'danger'
-                  : alerting === 'blocked' || !job.enabled
-                    ? 'warn'
-                    : 'default'
-              }
+              tone={job.lastError || alerting === 'error' ? 'danger' : alerting === 'blocked' || !job.enabled ? 'warn' : 'default'}
               title={<span className="mono">{job.id}</span>}
               meta={
                 <>
                   <code className="mono">{job.schedule}</code>
-                  <Badge tone={job.enabled ? 'ok' : 'neutral'}>
-                    {job.enabled ? t(TRIGGERS_ENABLED) : t(TRIGGERS_DISABLED)}
-                  </Badge>
-                  {job.lastError ? (
-                    <span className="tg-row-err" title={job.lastError}>
-                      {job.lastError}
-                    </span>
-                  ) : null}
+                  <Badge tone={job.enabled ? 'ok' : 'neutral'}>{t(job.enabled ? TRIGGERS_ENABLED : TRIGGERS_DISABLED)}</Badge>
+                  {job.lastError ? <span className="tg-row-err truncate" title={job.lastError}>{job.lastError}</span> : null}
                 </>
               }
               description={job.text}
               trailing={
                 <Stack direction="horizontal" align="center" gap="sm">
-                  {nextOrLastTime ? (
-                    <span className="mono text-muted tabular-nums tg-row-time">{nextOrLastTime}</span>
-                  ) : null}
+                  {nextOrLastTime ? <span className="mono text-muted tabular-nums nowrap tg-row-time">{nextOrLastTime}</span> : null}
                   <Button
                     size="xs"
                     variant="secondary"
@@ -166,16 +139,10 @@ export function TriggerCronList({
                 </Stack>
               }
               status={
-                alerting !== undefined ? (
-                  <StatusLight
-                    tone={triggerHealthTone(alerting)}
-                    label={triggerRunStatusLabel(alerting, locale)}
-                  />
+                alerting ? (
+                  <StatusLight tone={triggerHealthTone(alerting)} label={triggerRunStatusLabel(alerting, locale)} />
                 ) : (
-                  <StatusLight
-                    tone={job.enabled ? 'done' : 'pending'}
-                    label={job.enabled ? t(TRIGGERS_ENABLED) : t(TRIGGERS_DISABLED)}
-                  />
+                  <StatusLight tone={job.enabled ? 'done' : 'pending'} label={t(job.enabled ? TRIGGERS_ENABLED : TRIGGERS_DISABLED)} />
                 )
               }
               actions={
@@ -202,14 +169,10 @@ export function TriggerCronList({
 
 export interface TriggerWebhookListProps {
   loading: boolean
-  /** All parsed webhooks (drives the empty state). */
   hooks: ReadonlyArray<WebhookRow>
-  /** Webhooks left after search filtering (drives the filter-empty state and the rendered rows). */
   filteredHooks: ReadonlyArray<WebhookRow>
   conversations: ReadonlyArray<ConversationSummary>
-  /** Id of the webhook currently open in the detail drawer. */
   selectedId: string | undefined
-  /** Any action in flight (disables every row control). */
   busy: boolean
   pendingKey: string | undefined
   onRequestDelete: (hook: WebhookRow) => void
@@ -233,19 +196,14 @@ export function TriggerWebhookList({
   const t = usePluginTranslator()
 
   if (loading) return <LoadingState label={t(TRIGGERS_WEBHOOK_LOADING)} />
-  if (hooks.length === 0) {
-    return <EmptyState icon="webhook" title={t(TRIGGERS_WEBHOOK_EMPTY)} hint={t(TRIGGERS_MANAGER_NOTE)} hintSubtle />
-  }
+  if (hooks.length === 0) return <EmptyState icon="webhook" title={t(TRIGGERS_WEBHOOK_EMPTY)} hint={t(TRIGGERS_MANAGER_NOTE)} hintSubtle />
   if (filteredHooks.length === 0) return <FilterEmptyState onReset={onResetQuery} />
 
   return (
     <>
       <List label={t(TRIGGERS_WEBHOOK_SECTION)}>
         {filteredHooks.map((hook) => {
-          const runs = selectTriggerRuns(conversations, 'webhook', hook.id)
-          const health = summarizeTriggerRunHealth(runs)
-          const alerting = asAlertingRunStatus(health.status)
-
+          const alerting = asAlertingRunStatus(summarizeTriggerRunHealth(selectTriggerRuns(conversations, 'webhook', hook.id)).status)
           return (
             <ListRow
               key={hook.id}
@@ -257,19 +215,8 @@ export function TriggerWebhookList({
               title={<span className="mono">{hook.id}</span>}
               meta={<Badge tone="neutral">{formatTriggerTargetSummary(hook, locale)}</Badge>}
               description={hook.description || undefined}
-              trailing={
-                <span className="mono text-muted tabular-nums tg-row-time">
-                  {formatTime(hook.createdAt) || '—'}
-                </span>
-              }
-              status={
-                alerting !== undefined ? (
-                  <StatusLight
-                    tone={triggerHealthTone(alerting)}
-                    label={triggerRunStatusLabel(alerting, locale)}
-                  />
-                ) : undefined
-              }
+              trailing={<span className="mono text-muted tabular-nums nowrap tg-row-time">{formatTime(hook.createdAt) || '—'}</span>}
+              status={alerting ? <StatusLight tone={triggerHealthTone(alerting)} label={triggerRunStatusLabel(alerting, locale)} /> : undefined}
               actions={
                 <IconButton
                   icon="trash-2"
