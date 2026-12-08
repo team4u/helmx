@@ -1,0 +1,105 @@
+/** Local defensive JSON readers confined strictly inside `terminal/client/` (zero containment escape). */
+
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+export function readStr(rec: Record<string, unknown>, key: string): string | undefined {
+  const v = rec[key]
+  return typeof v === 'string' ? v : undefined
+}
+
+export function readTrimmed(rec: Record<string, unknown>, key: string): string | undefined {
+  const v = rec[key]
+  if (typeof v !== 'string') return undefined
+  const t = v.trim()
+  return t !== '' ? t : undefined
+}
+
+export function readFiniteNum(rec: Record<string, unknown>, key: string, fallback: number): number {
+  const v = rec[key]
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback
+}
+
+export function readOptFiniteNum(rec: Record<string, unknown>, key: string): number | undefined {
+  const v = rec[key]
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined
+}
+
+export function readNonNegInt(rec: Record<string, unknown>, key: string, fallback = 0): number {
+  const v = rec[key]
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : fallback
+}
+
+export function readSafeInt(rec: Record<string, unknown>, key: string): number | undefined {
+  const v = rec[key]
+  return typeof v === 'number' && Number.isSafeInteger(v) ? v : undefined
+}
+
+export function readBool(rec: Record<string, unknown>, key: string, fallback = false): boolean {
+  const v = rec[key]
+  return typeof v === 'boolean' ? v : fallback
+}
+
+export function readOptBool(rec: Record<string, unknown>, key: string): boolean | undefined {
+  const v = rec[key]
+  return typeof v === 'boolean' ? v : undefined
+}
+
+export function readEnum<T extends string>(
+  rec: Record<string, unknown>,
+  key: string,
+  allowed: ReadonlySet<T>,
+  fallback: T,
+): T {
+  const v = rec[key]
+  return typeof v === 'string' && allowed.has(v as T) ? (v as T) : fallback
+}
+
+export function readOptEnum<T extends string>(
+  rec: Record<string, unknown>,
+  key: string,
+  allowed: ReadonlySet<T>,
+): T | undefined {
+  const v = rec[key]
+  return typeof v === 'string' && allowed.has(v as T) ? (v as T) : undefined
+}
+
+export function readStringList(rec: Record<string, unknown>, key: string, maxItems?: number): string[] {
+  const v = rec[key]
+  if (!Array.isArray(v)) return []
+  const out: string[] = []
+  for (const item of v) {
+    if (typeof item === 'string') {
+      const t = item.trim()
+      if (t !== '') {
+        out.push(t)
+        if (maxItems !== undefined && out.length >= maxItems) break
+      }
+    }
+  }
+  return out
+}
+
+export function readUniqueStringList(rec: Record<string, unknown>, key: string, maxItems?: number): string[] {
+  const v = rec[key]
+  if (!Array.isArray(v)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of v) {
+    if (typeof item !== 'string') continue
+    const t = item.trim()
+    if (t === '' || seen.has(t)) continue
+    seen.add(t)
+    out.push(t)
+    if (maxItems !== undefined && out.length >= maxItems) break
+  }
+  return out
+}
+
+/** Return `[key]: value` object fragment only when `value !== undefined`. */
+export function opt<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
+  return value !== undefined ? ({ [key]: value } as Record<K, V>) : {}
+}

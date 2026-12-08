@@ -1,12 +1,5 @@
 /**
- * Conversation right-stage Workbench Terminal panel (`workbenchPanel` id `'terminal'`,
- * `layout: 'full-bleed'`, `preferredWidth: 'wide'`):
- * - Single compact `.term-workbench-bar` header (terminal `<Select>` switcher + `[SendBox]` +
- *   `[...]` `<TerminalMoreMenu>` + quick launch presets — ZERO duplicate `.term-viewport-bar`);
- * - Automatically filters terminals bound to the active conversation `(nodeId, cwd)` or `conversationId`;
- * - Offers one-click quick launch for available presets right in the conversation's `(nodeId, cwd)`;
- * - Uses `@helmx/ui` Radix `<Select>` to switch between workspace terminals and persists selection
- *   per conversation via `usePersistedState(..., { scopeKey: 'conv:<id>', tier: 'session' })`.
+ * Conversation right-stage Workbench Terminal panel (`workbenchPanel` id `'terminal'`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './xterm.css'
@@ -106,20 +99,19 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
   const rawPreferences = usePluginDoc(TERMINAL_PREFERENCES_DOC)
 
-  const [selectedId, setSelectedId] = usePersistedState<string>(
-    'workbench-selected-terminal',
-    '',
-    {
-      scopeKey,
-      tier: 'session',
-      enabled: conversationId !== undefined,
-      parse: parseSelectedTerminalId,
-    },
+  const [selectedId, setSelectedId] = usePersistedState<string>('workbench-selected-terminal', '', {
+    scopeKey,
+    tier: 'session',
+    enabled: conversationId !== undefined,
+    parse: parseSelectedTerminalId,
+  })
+  const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>(
+    'desktop-shortcuts-pinned',
+    false,
+    { tier: 'local', parse: parseDesktopShortcutPinned },
   )
 
-  const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(
-    () => new Map(),
-  )
+  const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(() => new Map())
   const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null)
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
@@ -127,17 +119,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const [renameDraft, setRenameDraft] = useState('')
   const [renaming, setRenaming] = useState(false)
   const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
-  const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>(
-    'desktop-shortcuts-pinned',
-    false,
-    {
-      tier: 'local',
-      parse: parseDesktopShortcutPinned,
-    },
-  )
-  const [viewportState, setViewportState] = useState<TerminalViewportUiState>(
-    DEFAULT_VIEWPORT_UI_STATE,
-  )
+  const [viewportState, setViewportState] = useState<TerminalViewportUiState>(DEFAULT_VIEWPORT_UI_STATE)
   const [explicitFocusSeq, setExplicitFocusSeq] = useState(0)
   const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
@@ -151,13 +133,15 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     [sessions, summaryById, runtimeById, nodes],
   )
 
-  const scopedTerminals = useMemo(() => {
-    return allTerminals.filter((item) => {
-      if (conversationId !== undefined && item.conversationId === conversationId) return true
-      if (targetCwd !== '' && item.nodeId === targetNodeId && item.cwd === targetCwd) return true
-      return false
-    })
-  }, [allTerminals, conversationId, targetNodeId, targetCwd])
+  const scopedTerminals = useMemo(
+    () =>
+      allTerminals.filter(
+        (item) =>
+          (conversationId !== undefined && item.conversationId === conversationId) ||
+          (targetCwd !== '' && item.nodeId === targetNodeId && item.cwd === targetCwd),
+      ),
+    [allTerminals, conversationId, targetNodeId, targetCwd],
+  )
 
   const otherNodeTerminals = useMemo(() => {
     const scopedIds = new Set(scopedTerminals.map((item) => item.id))
@@ -190,14 +174,11 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
 
   const activeTerminalId = activeTerminal?.id
 
-  // Focus xterm only after an explicit terminal switch or quick launch inside the workbench
-  // (never on passive conversation restore, so Conversation Composer keeps focus on PC).
   useEffect(() => {
     if (explicitFocusSeq === 0 || !activeTerminalId || isMobileViewport()) return
     let cancelled = false
     const run = (): void => {
-      if (cancelled || isMobileViewport()) return
-      viewportControllerRef.current?.focusTerminal()
+      if (!cancelled && !isMobileViewport()) viewportControllerRef.current?.focusTerminal()
     }
     if (typeof requestAnimationFrame === 'function') {
       const rafId = requestAnimationFrame(run)
@@ -213,24 +194,24 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     }
   }, [explicitFocusSeq, activeTerminalId])
 
-  const selectOptions = useMemo<SelectOption<string>[]>(() => {
-    const opts: SelectOption<string>[] = scopedTerminals.map((item) => ({
-      value: item.id,
-      label: item.title,
-      icon: resolvePresetIcon(item.presetId, presets),
-      meta: item.presetId,
-    }))
-    for (const item of otherNodeTerminals) {
-      opts.push({
+  const selectOptions = useMemo<SelectOption<string>[]>(
+    () => [
+      ...scopedTerminals.map((item) => ({
+        value: item.id,
+        label: item.title,
+        icon: resolvePresetIcon(item.presetId, presets),
+        meta: item.presetId,
+      })),
+      ...otherNodeTerminals.map((item) => ({
         value: item.id,
         label: item.title,
         description: `${t(TERMINAL_COPY.workbenchOtherOnNode)} · ${item.cwd}`,
         icon: resolvePresetIcon(item.presetId, presets),
         meta: item.presetId,
-      })
-    }
-    return opts
-  }, [scopedTerminals, otherNodeTerminals, presets, t])
+      })),
+    ],
+    [scopedTerminals, otherNodeTerminals, presets, t],
+  )
 
   const handleQuickLaunch = useCallback(
     async (presetId: string): Promise<void> => {
@@ -264,10 +245,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const handleRestartActive = useCallback((): void => {
     if (!activeTerminal) return
     void ctx
-      .callAction('restart', {
-        id: activeTerminal.id,
-        expectedGeneration: activeTerminal.generation,
-      })
+      .callAction('restart', { id: activeTerminal.id, expectedGeneration: activeTerminal.generation })
       .catch((err) => ctx.notify(formatErrorMessage(err), 'error'))
   }, [activeTerminal, ctx])
 
@@ -291,15 +269,10 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     if (!activeTerminal) return
     if (activeTerminal.processState === 'exited' && activeTerminal.exitCode === 0) {
       void closeTerminalById(activeTerminal.id)
-      return
+    } else {
+      setConfirmCloseId(activeTerminal.id)
     }
-    setConfirmCloseId(activeTerminal.id)
   }, [activeTerminal, closeTerminalById])
-
-  const handleConfirmClose = useCallback(async (): Promise<void> => {
-    if (!confirmCloseId) return
-    await closeTerminalById(confirmCloseId)
-  }, [confirmCloseId, closeTerminalById])
 
   const handleConfirmRename = useCallback(async (): Promise<void> => {
     if (!activeTerminal) return
@@ -315,6 +288,12 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
       setRenaming(false)
     }
   }, [activeTerminal, renameDraft, ctx])
+
+  const openDrawerInScreen = (drawerName: 'shortcuts' | 'toolbar'): void => {
+    if (activeTerminal) {
+      ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: drawerName }))
+    }
+  }
 
   return (
     <div className="term-workbench" data-testid="terminal-workbench">
@@ -333,13 +312,13 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             />
           </div>
         ) : (
-          <span className="term-workbench-scope mono" title={targetCwd}>
+          <span className="term-workbench-scope mono truncate" title={targetCwd}>
             {targetNodeId}
             {targetCwd ? ` · ${targetCwd}` : ''}
           </span>
         )}
 
-        <div className="term-workbench-actions">
+        <div className="flex-row-sm shrink-0">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -369,7 +348,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
           </DropdownMenu>
 
           {activeTerminal ? (
-            <div className="term-workbench-controls">
+            <div className="flex-row-sm">
               <DesktopShortcutPopover
                 className="term-topbar-desktop-only"
                 open={shortcutsPopoverOpen}
@@ -378,9 +357,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
                 onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
                 onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
-                onOpenManager={() =>
-                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'shortcuts' }))
-                }
+                onOpenManager={() => openDrawerInScreen('shortcuts')}
                 preferencesOverride={preferences}
                 pinned={shortcutsPinned}
                 onPinnedChange={setShortcutsPinned}
@@ -401,12 +378,8 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 viewportState={viewportState}
                 controllerRef={viewportControllerRef}
                 inline={props.inlineDrawer}
-                onOpenShortcutsManager={() =>
-                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'shortcuts' }))
-                }
-                onOpenToolbarManager={() =>
-                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'toolbar' }))
-                }
+                onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
+                onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
                 onOpenFullScreen={() =>
                   ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
                 }
@@ -435,12 +408,8 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             shortcutsPinned={shortcutsPinned}
             onUnpinShortcuts={() => setShortcutsPinned(false)}
             onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
-            onOpenShortcutsManager={() =>
-              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'shortcuts' }))
-            }
-            onOpenToolbarManager={() =>
-              ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: 'toolbar' }))
-            }
+            onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
+            onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
             onViewportStateChange={setViewportState}
             onRuntimeUpdate={(detail) => {
               setRuntimeById((prev) => {
@@ -478,9 +447,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
 
       <ConfirmDialog
         open={confirmCloseId !== null}
-        onOpenChange={(open) => {
-          if (!open) setConfirmCloseId(null)
-        }}
+        onOpenChange={(open) => !open && setConfirmCloseId(null)}
         title={t(TERMINAL_COPY.confirmCloseTitle)}
         description={t(TERMINAL_COPY.confirmCloseDesc)}
         confirmText={t(TERMINAL_COPY.closeTerminal)}
@@ -488,7 +455,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         danger
         pending={closing}
         inline={props.inlineDrawer}
-        onConfirm={() => void handleConfirmClose()}
+        onConfirm={() => confirmCloseId && void closeTerminalById(confirmCloseId)}
         onCancel={() => setConfirmCloseId(null)}
       />
 
@@ -501,12 +468,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         footer={
           <>
             <div className="flex-1" />
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={renaming}
-              onClick={() => setRenamingOpen(false)}
-            >
+            <Button variant="ghost" size="sm" disabled={renaming} onClick={() => setRenamingOpen(false)}>
               {t(TERMINAL_COPY.cancel)}
             </Button>
             <Button

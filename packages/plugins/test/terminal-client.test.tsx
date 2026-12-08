@@ -8787,3 +8787,19 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 })
+
+describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
+  test('parse-helpers normalizes primitive fields defensively without throwing on malformed payloads', async () => {
+    const p = await import('../src/terminal/client/parse-helpers.ts')
+    assert.equal(p.asRecord(null), undefined)
+    assert.equal(p.asRecord([]), undefined)
+    assert.deepEqual(p.asRecord({ a: 1 }), { a: 1 })
+    assert.equal(p.readTrimmed({ x: '  ok  ' }, 'x'), 'ok')
+    assert.equal(p.readTrimmed({ x: '   ' }, 'x'), undefined)
+    assert.equal(p.readFiniteNum({ n: Number.NaN }, 'n', 7), 7)
+    assert.equal(p.readSafeInt({ n: 3.5 }, 'n'), undefined)
+    assert.equal(p.readEnum({ s: 'working' }, 's', new Set(['working', 'idle'] as const), 'idle'), 'working')
+    assert.equal(p.readEnum({ s: 'bogus' }, 's', new Set(['working', 'idle'] as const), 'idle'), 'idle')
+    assert.deepEqual(p.readStringList({ xs: [' a ', '', 42, 'b'] }, 'xs'), ['a', 'b'])
+  })
+})

@@ -1,9 +1,7 @@
 /**
  * Host slot & settings entrypoints for `builtin:terminal`:
- * - `NodeTerminalsSection` (`NODE_DETAIL_SECTION_SLOT`): displays node tmux capability probe,
- *   active terminals on this node, and one-click "New Terminal Here";
- * - `TerminalSettingsPanel` (`settingsPanel`): compact summary `KvGrid`, persisted font-size
- *   preference, and quick links to Workspace & Preset Manager.
+ * - `NodeTerminalsSection` (`NODE_DETAIL_SECTION_SLOT`)
+ * - `TerminalSettingsPanel` (`settingsPanel`)
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal.css'
@@ -98,16 +96,14 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
           nodeId: props.nodeId,
           ...(refresh ? { refresh: true } : {}),
         })
-        if (seq !== probeReqSeqRef.current) return
-        setProbe(parseProbeNodeResult(props.nodeId, raw))
+        if (seq === probeReqSeqRef.current) setProbe(parseProbeNodeResult(props.nodeId, raw))
       } catch (err) {
-        if (seq !== probeReqSeqRef.current) return
-        setProbe(null)
-        setProbeError(formatErrorMessage(err))
-      } finally {
         if (seq === probeReqSeqRef.current) {
-          setProbing(false)
+          setProbe(null)
+          setProbeError(formatErrorMessage(err))
         }
+      } finally {
+        if (seq === probeReqSeqRef.current) setProbing(false)
       }
     },
     [ctx, props.nodeId, props.isOnline],
@@ -124,14 +120,9 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
   const nodeTerminals = useMemo(() => {
     const sessions = parseSessionsDoc(rawSessions).filter((s) => s.nodeId === props.nodeId)
     const { byId: summaryById } = parseSummaryDoc(rawSummary)
-    const stubNodes = [
-      {
-        id: props.nodeId,
-        kind: props.isLocal ? ('local' as const) : ('byom' as const),
-        online: props.isOnline,
-      },
-    ]
-    return synthesizeTerminalList(sessions, summaryById, new Map(), stubNodes)
+    return synthesizeTerminalList(sessions, summaryById, new Map(), [
+      { id: props.nodeId, kind: props.isLocal ? 'local' : 'byom', online: props.isOnline },
+    ])
   }, [rawSessions, rawSummary, props.nodeId, props.isLocal, props.isOnline])
 
   if (props.isNew) return null
@@ -140,13 +131,13 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
     <Card
       variant="subtle"
       title={
-        <span className="term-slot-title">
+        <span className="flex-row-sm">
           <HelmxIcon name="terminal" size={13} />
           <span>{t(TERMINAL_COPY.nodeSlotTitle)}</span>
         </span>
       }
       actions={
-        <div className="term-slot-actions">
+        <div className="flex-row-sm flex-wrap">
           <IconButton
             variant="ghost"
             size="xs"
@@ -185,7 +176,7 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
             <span>{probeError}</span>
           </Callout>
         ) : probe !== null ? (
-          <div className="term-probe-summary">
+          <div className="flex-row-sm flex-wrap">
             <Badge
               tone={probe.supported && probe.tmuxAvailable ? 'ok' : 'warn'}
               icon={probe.supported && probe.tmuxAvailable ? 'check-circle' : 'alert-triangle'}
@@ -230,9 +221,7 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
                       />
                     ) : undefined
                   }
-                  onSelect={() =>
-                    ctx.openScreen(buildTerminalScreenTarget({ id: item.id }))
-                  }
+                  onSelect={() => ctx.openScreen(buildTerminalScreenTarget({ id: item.id }))}
                 />
               )
             })}
@@ -273,31 +262,24 @@ export function TerminalSettingsPanel(): ReactNode {
     }
     return () => {
       window.removeEventListener('resize', update)
-      for (const mq of mqs) {
-        mq.removeEventListener('change', update)
-      }
+      for (const mq of mqs) mq.removeEventListener('change', update)
     }
   }, [])
 
   const [desktopFontSize, setDesktopFontSize] = usePersistedState<number>(
     TERMINAL_DESKTOP_FONT_SIZE_KEY,
     TERMINAL_DESKTOP_DEFAULT_FONT_SIZE,
-    {
-      tier: 'local',
-      parse: parsePersistedFontSize,
-    },
+    { tier: 'local', parse: parsePersistedFontSize },
   )
   const [mobileFontSize, setMobileFontSize] = usePersistedState<number>(
     TERMINAL_MOBILE_FONT_SIZE_KEY,
     TERMINAL_MOBILE_DEFAULT_FONT_SIZE,
-    {
-      tier: 'local',
-      parse: parsePersistedFontSize,
-    },
+    { tier: 'local', parse: parsePersistedFontSize },
   )
   const defaultFontSize = resolveDefaultTerminalFontSize(isMobileLayout)
   const fontSize = isMobileLayout ? mobileFontSize : desktopFontSize
   const setFontSize = isMobileLayout ? setMobileFontSize : setDesktopFontSize
+
   const [copyOnSelect, setCopyOnSelect] = usePersistedState<boolean>('copy-on-select', true, {
     tier: 'local',
     parse: parsePersistedBoolean,
@@ -305,26 +287,17 @@ export function TerminalSettingsPanel(): ReactNode {
   const [desktopNotifications, setDesktopNotifications] = usePersistedState<boolean>(
     'desktop-notifications',
     false,
-    {
-      tier: 'local',
-      parse: parsePersistedBoolean,
-    },
+    { tier: 'local', parse: parsePersistedBoolean },
   )
   const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>(
     'terminal-keybar-visibility',
     'auto',
-    {
-      tier: 'local',
-      parse: parsePersistedKeybarVisibility,
-    },
+    { tier: 'local', parse: parsePersistedKeybarVisibility },
   )
   const [themeMode, setThemeMode] = usePersistedState<TerminalThemeMode>(
     'terminal-theme-mode',
     'follow',
-    {
-      tier: 'local',
-      parse: parsePersistedTerminalThemeMode,
-    },
+    { tier: 'local', parse: parsePersistedTerminalThemeMode },
   )
 
   const handleToggleDesktopNotifications = useCallback(
@@ -347,11 +320,8 @@ export function TerminalSettingsPanel(): ReactNode {
       }
       try {
         const perm = await Notification.requestPermission()
-        if (perm === 'granted') {
-          setDesktopNotifications(true)
-        } else {
-          ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
-        }
+        if (perm === 'granted') setDesktopNotifications(true)
+        else ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
       } catch {
         ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
       }
@@ -360,22 +330,18 @@ export function TerminalSettingsPanel(): ReactNode {
   )
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
-  const { doc: summaryDoc, byId: summaryById } = useMemo(
-    () => parseSummaryDoc(rawSummary),
-    [rawSummary],
-  )
+  const { doc: summaryDoc, byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
   const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
   const terminals = useMemo(
     () => synthesizeTerminalList(sessions, summaryById, new Map(), nodes),
     [sessions, summaryById, nodes],
   )
-
   const workingCount = terminals.filter((item) => item.agentSignal.kind === 'working').length
 
   return (
     <ScreenSection
       title={
-        <span className="term-slot-title">
+        <span className="flex-row-sm">
           <HelmxIcon name="terminal" size={13} />
           <span>{t(TERMINAL_COPY.settingsTitle)}</span>
         </span>
@@ -395,9 +361,9 @@ export function TerminalSettingsPanel(): ReactNode {
           />
         )}
 
-        <div className="term-settings-font-row">
+        <div className="flex-between gap-3">
           <span>{t(TERMINAL_COPY.fontSize)}</span>
-          <div className="term-settings-font-controls">
+          <div className="flex-row-sm">
             <IconButton
               variant="secondary"
               size="sm"
@@ -427,8 +393,8 @@ export function TerminalSettingsPanel(): ReactNode {
           </div>
         </div>
 
-        <div className="term-settings-switch-row">
-          <div className="term-settings-switch-text">
+        <div className="flex-between gap-3">
+          <div className="flex-col-xs min-w-0">
             <span>{t(TERMINAL_COPY.copyOnSelect)}</span>
             <HelperText>{t(TERMINAL_COPY.copyOnSelectHint)}</HelperText>
           </div>
@@ -439,8 +405,8 @@ export function TerminalSettingsPanel(): ReactNode {
           />
         </div>
 
-        <div className="term-settings-switch-row">
-          <div className="term-settings-switch-text">
+        <div className="flex-between gap-3">
+          <div className="flex-col-xs min-w-0">
             <span>{t(TERMINAL_COPY.desktopNotifications)}</span>
             <HelperText>{t(TERMINAL_COPY.desktopNotificationsHint)}</HelperText>
           </div>
@@ -451,8 +417,8 @@ export function TerminalSettingsPanel(): ReactNode {
           />
         </div>
 
-        <div className="term-settings-switch-row">
-          <div className="term-settings-switch-text">
+        <div className="flex-between gap-3 flex-wrap">
+          <div className="flex-col-xs min-w-0">
             <span>{t(TERMINAL_COPY.keybarPolicyLabel)}</span>
             <HelperText>{t(TERMINAL_COPY.keybarPolicyHint)}</HelperText>
           </div>
@@ -468,8 +434,8 @@ export function TerminalSettingsPanel(): ReactNode {
           />
         </div>
 
-        <div className="term-settings-switch-row">
-          <div className="term-settings-switch-text">
+        <div className="flex-between gap-3 flex-wrap">
+          <div className="flex-col-xs min-w-0">
             <span>{t(TERMINAL_COPY.themeModeLabel)}</span>
             <HelperText>{t(TERMINAL_COPY.themeModeHint)}</HelperText>
           </div>
@@ -487,7 +453,7 @@ export function TerminalSettingsPanel(): ReactNode {
 
         <HelperText>{t(TERMINAL_COPY.settingsNote)}</HelperText>
 
-        <div className="term-slot-actions">
+        <div className="flex-row-sm flex-wrap">
           <Button
             size="sm"
             variant="secondary"
