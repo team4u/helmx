@@ -13,8 +13,8 @@ import {
   type SessionDocSubscription,
 } from '@helmx/protocol'
 import { type PluginHost, type SessionDocEventHub, ValidationError } from '@helmx/kernel'
-import { errorResponse, type JsonRedactor } from './http-utils.js'
-import type { RouteContext } from './route-context.js'
+import type { JsonRedactor } from './http-utils.js'
+import { assertPort, routeNotFound, type RouteContext } from './route-context.js'
 import { eventStreamResponse } from './sse.js'
 
 export interface SessionDocRoutesTarget {
@@ -32,7 +32,7 @@ export async function handleSessionDocsDomain(
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   if (ctx.method !== 'GET' || ctx.segments[1] !== 'events' || ctx.segments[2] !== undefined) {
-    return errorResponse(redactor, 404, 'not_found', 'route not found')
+    return routeNotFound(redactor)
   }
 
   const rawSubs = ctx.url.searchParams.getAll('sub')
@@ -60,23 +60,13 @@ export async function handleSessionDocsDomain(
   }
 
   const plugins = kernel.plugins
-  if (plugins === undefined || typeof plugins.getPublicSessionDoc !== 'function') {
-    throw new HelmxError(
-      'not_implemented',
-      'current runtime does not provide plugin session document service',
-      501,
-    )
-  }
+  assertPort(plugins, 'current runtime does not provide plugin session document service')
+  assertPort(typeof plugins.getPublicSessionDoc === 'function' ? plugins.getPublicSessionDoc : undefined, 'current runtime does not provide plugin session document service')
   const port = kernel.sessionDocEvents
+  assertPort(port, 'current runtime does not provide multiplexed conversation document event stream')
   // Structural port access: keep the hub as `this` (the method reads hub state).
-  const openMultiplexStream = port?.openMultiplexStream?.bind(port)
-  if (port === undefined || typeof openMultiplexStream !== 'function') {
-    throw new HelmxError(
-      'not_implemented',
-      'current runtime does not provide multiplexed conversation document event stream',
-      501,
-    )
-  }
+  const openMultiplexStream = typeof port.openMultiplexStream === 'function' ? port.openMultiplexStream.bind(port) : undefined
+  assertPort(openMultiplexStream, 'current runtime does not provide multiplexed conversation document event stream')
   if (ctx.request.signal.aborted) {
     throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
   }

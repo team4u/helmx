@@ -18,6 +18,7 @@ import {
 } from '@helmx/protocol'
 import type { AskService } from '../asks.js'
 import { throwIfToolAborted } from '../tool-deps.js'
+import { toolTextError } from './tool-target.js'
 
 export const ASK_USER_TOOL_NAME = 'ask_user' as const
 export const ASK_USER_OWNER_ID = 'core:ask_user' as const
@@ -106,16 +107,17 @@ const askUserParameters = obj({
   ),
 })
 
-function toolError(message: string, details?: JsonValue): ToolExecutionResult {
-  return {
-    output: [{ type: 'text', text: message }],
-    isError: true,
-    ...(details !== undefined ? { details } : {}),
-  }
-}
-
 function truncateChars(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1))}…`
+}
+
+function formatOptionMatch(
+  options: readonly NormalizedOption[] | undefined,
+  rawVal: string,
+  cleanVal: string,
+): string {
+  const optMatch = options?.find((o) => o.value === rawVal)
+  return optMatch !== undefined ? `${cleanVal} (${optMatch.label})` : `${cleanVal} (custom)`
 }
 
 function formatQuestionAnswer(
@@ -126,13 +128,7 @@ function formatQuestionAnswer(
   if (q.type === 'multi_select') {
     const selected = Array.isArray(rawAnswer) ? rawAnswer : []
     if (selected.length === 0) return '(skipped)'
-    return selected
-      .map((val) => {
-        const cleanVal = redact(val)
-        const optMatch = q.options?.find((o) => o.value === val)
-        return optMatch !== undefined ? `${cleanVal} (${optMatch.label})` : `${cleanVal} (custom)`
-      })
-      .join(', ')
+    return selected.map((val) => formatOptionMatch(q.options, val, redact(val))).join(', ')
   }
 
   const val = typeof rawAnswer === 'string' ? rawAnswer : ''
@@ -140,8 +136,7 @@ function formatQuestionAnswer(
   const cleanVal = redact(val.trim())
 
   if (q.type === 'single_select') {
-    const optMatch = q.options?.find((o) => o.value === val)
-    return optMatch !== undefined ? `${cleanVal} (${optMatch.label})` : `${cleanVal} (custom)`
+    return formatOptionMatch(q.options, val, cleanVal)
   }
   if (q.type === 'confirm') {
     if (val === 'true') return q.confirmLabel ?? 'Yes (true)'
@@ -164,11 +159,11 @@ function resolveAskConversation(deps: AskUserToolDeps, conversationId: number): 
   } catch (err) {
     return {
       ok: false,
-      error: toolError(`ask_user_failed: ${deps.redact(err instanceof Error ? err.message : String(err))}`),
+      error: toolTextError(`ask_user_failed: ${deps.redact(err instanceof Error ? err.message : String(err))}`),
     }
   }
   if (!matchesConversationScope(ASK_USER_SCOPE, conv)) {
-    return { ok: false, error: toolError('ask_user is only available in top-level human conversations.') }
+    return { ok: false, error: toolTextError('ask_user is only available in top-level human conversations.') }
   }
   return { ok: true, value: conv }
 }
@@ -177,18 +172,18 @@ function resolveAskConversation(deps: AskUserToolDeps, conversationId: number): 
 function resolveAskTitle(deps: AskUserToolDeps, rawTitleArg: string | undefined): Accepted<string | undefined> {
   const rawTitle = typeof rawTitleArg === 'string' ? rawTitleArg.trim() : ''
   if (rawTitleArg !== undefined && (rawTitle.length === 0 || rawTitle.length > ASK_TITLE_MAX_CHARS)) {
-    return { ok: false, error: toolError(`ask_user title must be 1-${ASK_TITLE_MAX_CHARS} characters when provided.`) }
+    return { ok: false, error: toolTextError(`ask_user title must be 1-${ASK_TITLE_MAX_CHARS} characters when provided.`) }
   }
   const explicitTitle = rawTitle !== '' ? deps.redact(rawTitle).trim() : undefined
   if (rawTitle !== '' && (explicitTitle === undefined || explicitTitle.length === 0 || explicitTitle.length > ASK_TITLE_MAX_CHARS)) {
-    return { ok: false, error: toolError(`ask_user title after redaction must be 1-${ASK_TITLE_MAX_CHARS} characters.`) }
+    return { ok: false, error: toolTextError(`ask_user title after redaction must be 1-${ASK_TITLE_MAX_CHARS} characters.`) }
   }
   return { ok: true, value: explicitTitle }
 }
 
 function normalizeQuestions(deps: AskUserToolDeps, rawQuestions: RawAskQuestion[] | undefined): Accepted<NormalizedQuestion[]> {
   if (!Array.isArray(rawQuestions) || rawQuestions.length < 1 || rawQuestions.length > ASK_MAX_QUESTIONS) {
-    return { ok: false, error: toolError(`ask_user requires 1-${ASK_MAX_QUESTIONS} questions.`) }
+    return { ok: false, error: toolTextError(`ask_user requires 1-${ASK_MAX_QUESTIONS} questions.`) }
   }
   const questionIds = new Set<string>()
   const normalized: NormalizedQuestion[] = []
@@ -224,19 +219,19 @@ function normalizeQuestionBase(
   const id = typeof rawQ?.id === 'string' ? rawQ.id.trim() : ''
   // Reject secret-bearing question IDs explicitly without echoing the raw value.
   if (deps.redact(id) !== id) {
-    return { ok: false, error: toolError('Invalid ask_user question id: contains sensitive secret.') }
+    return { ok: false, error: toolTextError('Invalid ask_user question id: contains sensitive secret.') }
   }
   if (!QUESTION_ID_RE.test(id)) {
-    return { ok: false, error: toolError(`Invalid ask_user question id "${id}": must match /^[A-Za-z0-9_-]{1,40}$/.`) }
+    return { ok: false, error: toolTextError(`Invalid ask_user question id "${id}": must match /^[A-Za-z0-9_-]{1,40}$/.`) }
   }
   if (questionIds.has(id)) {
-    return { ok: false, error: toolError(`Duplicate ask_user question id: "${id}".`) }
+    return { ok: false, error: toolTextError(`Duplicate ask_user question id: "${id}".`) }
   }
   questionIds.add(id)
   const rawPrompt = typeof rawQ?.question === 'string' ? rawQ.question.trim() : ''
   const safePrompt = deps.redact(rawPrompt).trim()
   if (safePrompt.length === 0 || safePrompt.length > ASK_QUESTION_MAX_CHARS) {
-    return { ok: false, error: toolError(`Question "${id}" prompt must be 1-${ASK_QUESTION_MAX_CHARS} characters.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" prompt must be 1-${ASK_QUESTION_MAX_CHARS} characters.`) }
   }
   return {
     ok: true,
@@ -255,7 +250,7 @@ function normalizePlaceholder(deps: AskUserToolDeps, rawPlaceholder: string | un
   if (rawPlaceholder === undefined) return { ok: true, value: undefined }
   const trimmed = deps.redact(rawPlaceholder.trim()).trim()
   if (trimmed.length > ASK_PLACEHOLDER_MAX_CHARS) {
-    return { ok: false, error: toolError(`Question "${id}" placeholder exceeds ${ASK_PLACEHOLDER_MAX_CHARS} characters.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" placeholder exceeds ${ASK_PLACEHOLDER_MAX_CHARS} characters.`) }
   }
   return { ok: true, value: trimmed !== '' ? trimmed : undefined }
 }
@@ -268,17 +263,17 @@ function normalizeSelectionQuestion(
 ): Accepted<NormalizedQuestion> {
   const { id } = base
   if (rawQ?.multiline !== undefined) {
-    return { ok: false, error: toolError(`Question "${id}" (${type}) cannot set multiline.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (${type}) cannot set multiline.`) }
   }
   if (rawQ?.confirmLabel !== undefined || rawQ?.rejectLabel !== undefined) {
-    return { ok: false, error: toolError(`Question "${id}" (${type}) cannot set confirmLabel or rejectLabel.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (${type}) cannot set confirmLabel or rejectLabel.`) }
   }
   if (!Array.isArray(rawQ?.options) || rawQ.options.length < ASK_MIN_OPTIONS || rawQ.options.length > ASK_MAX_OPTIONS) {
-    return { ok: false, error: toolError(`Question "${id}" (${type}) must provide ${ASK_MIN_OPTIONS}-${ASK_MAX_OPTIONS} options.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (${type}) must provide ${ASK_MIN_OPTIONS}-${ASK_MAX_OPTIONS} options.`) }
   }
   const allowCustom = rawQ?.allowCustom ?? true
   if (rawQ?.placeholder !== undefined && !allowCustom) {
-    return { ok: false, error: toolError(`Question "${id}" placeholder is only allowed when allowCustom is true.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" placeholder is only allowed when allowCustom is true.`) }
   }
   const placeholder = normalizePlaceholder(deps, rawQ?.placeholder, id)
   if (!placeholder.ok) return placeholder
@@ -322,22 +317,22 @@ function normalizeOption(
   const rawVal = typeof rawOpt?.value === 'string' ? rawOpt.value.trim() : ''
   const val = deps.redact(rawVal).trim()
   if (val === '' || val.length > ASK_OPTION_VALUE_MAX_CHARS) {
-    return { ok: false, error: toolError(`Question "${questionId}" option value must be 1-${ASK_OPTION_VALUE_MAX_CHARS} characters.`) }
+    return { ok: false, error: toolTextError(`Question "${questionId}" option value must be 1-${ASK_OPTION_VALUE_MAX_CHARS} characters.`) }
   }
   if (optValues.has(val)) {
-    return { ok: false, error: toolError(`Question "${questionId}" has duplicate option value "${val}".`) }
+    return { ok: false, error: toolTextError(`Question "${questionId}" has duplicate option value "${val}".`) }
   }
   optValues.add(val)
   const safeLabel = deps.redact(typeof rawOpt?.label === 'string' ? rawOpt.label.trim() : '').trim()
   if (safeLabel.length === 0 || safeLabel.length > ASK_OPTION_LABEL_MAX_CHARS) {
-    return { ok: false, error: toolError(`Question "${questionId}" option "${val}" label must be 1-${ASK_OPTION_LABEL_MAX_CHARS} characters.`) }
+    return { ok: false, error: toolTextError(`Question "${questionId}" option "${val}" label must be 1-${ASK_OPTION_LABEL_MAX_CHARS} characters.`) }
   }
   const rawDesc = rawOpt?.description
   let safeDesc: string | undefined
   if (rawDesc !== undefined) {
     const trimmedDesc = deps.redact(rawDesc.trim()).trim()
     if (trimmedDesc.length > ASK_OPTION_DESC_MAX_CHARS) {
-      return { ok: false, error: toolError(`Question "${questionId}" option "${val}" description exceeds ${ASK_OPTION_DESC_MAX_CHARS} characters.`) }
+      return { ok: false, error: toolTextError(`Question "${questionId}" option "${val}" description exceeds ${ASK_OPTION_DESC_MAX_CHARS} characters.`) }
     }
     if (trimmedDesc !== '') safeDesc = trimmedDesc
   }
@@ -355,13 +350,13 @@ function normalizeOption(
 function normalizeTextQuestion(deps: AskUserToolDeps, rawQ: RawAskQuestion, base: QuestionBase): Accepted<NormalizedQuestion> {
   const { id } = base
   if (rawQ?.options !== undefined) {
-    return { ok: false, error: toolError(`Question "${id}" (text) cannot specify options.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (text) cannot specify options.`) }
   }
   if (rawQ?.allowCustom !== undefined) {
-    return { ok: false, error: toolError(`Question "${id}" (text) cannot specify allowCustom.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (text) cannot specify allowCustom.`) }
   }
   if (rawQ?.confirmLabel !== undefined || rawQ?.rejectLabel !== undefined) {
-    return { ok: false, error: toolError(`Question "${id}" (text) cannot specify confirmLabel or rejectLabel.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (text) cannot specify confirmLabel or rejectLabel.`) }
   }
   const placeholder = normalizePlaceholder(deps, rawQ?.placeholder, id)
   if (!placeholder.ok) return placeholder
@@ -388,7 +383,7 @@ function normalizeButtonLabel(
   if (rawLabel === undefined) return { ok: true, value: undefined }
   const trimmed = deps.redact(rawLabel.trim()).trim()
   if (trimmed.length === 0 || trimmed.length > ASK_CONFIRM_LABEL_MAX_CHARS) {
-    return { ok: false, error: toolError(`Question "${id}" ${attr} must be 1-${ASK_CONFIRM_LABEL_MAX_CHARS} characters.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" ${attr} must be 1-${ASK_CONFIRM_LABEL_MAX_CHARS} characters.`) }
   }
   return { ok: true, value: trimmed }
 }
@@ -396,7 +391,7 @@ function normalizeButtonLabel(
 function normalizeConfirmQuestion(deps: AskUserToolDeps, rawQ: RawAskQuestion, base: QuestionBase): Accepted<NormalizedQuestion> {
   const { id } = base
   if (rawQ?.options !== undefined || rawQ?.allowCustom !== undefined || rawQ?.multiline !== undefined || rawQ?.placeholder !== undefined) {
-    return { ok: false, error: toolError(`Question "${id}" (confirm) cannot specify options, allowCustom, multiline, or placeholder.`) }
+    return { ok: false, error: toolTextError(`Question "${id}" (confirm) cannot specify options, allowCustom, multiline, or placeholder.`) }
   }
   const confirmLabel = normalizeButtonLabel(deps, rawQ?.confirmLabel, id, 'confirmLabel')
   if (!confirmLabel.ok) return confirmLabel
@@ -555,7 +550,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
     parameters: askUserParameters,
     async execute(args, api: ToolExecutionApi, context: Context) {
       if (deps.asks === undefined) {
-        return toolError('ask_user_failed: AskService is not configured.')
+        return toolTextError('ask_user_failed: AskService is not configured.')
       }
       const conversation = resolveAskConversation(deps, api.conversationId)
       if (!conversation.ok) return conversation.error
@@ -579,7 +574,7 @@ export function createAskUserTool(deps: AskUserToolDeps): ToolRegistration<typeo
       }
       const submitted = await submitAsk(deps.asks, context, askSpec)
       if (!submitted.ok) {
-        return toolError(`Failed to ask user: ${deps.redact(submitted.error instanceof Error ? submitted.error.message : String(submitted.error))}`, {
+        return toolTextError(`Failed to ask user: ${deps.redact(submitted.error instanceof Error ? submitted.error.message : String(submitted.error))}`, {
           ...meta,
           outcome: 'error',
         } as JsonValue)

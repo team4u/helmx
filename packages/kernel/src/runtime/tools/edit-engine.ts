@@ -14,6 +14,7 @@
  * - Emits high-signal redacted diagnostics on failure: approximate `(line, col)` + invisible/lookalike character
  *   hints when missing, and matched line ranges with surrounding context when ambiguous (`count > 1`).
  */
+import { compileValidator, formatValidationIssues, s } from '@helmx/protocol'
 import type { EditReplacedSpan } from '../tool-edit-diff.js'
 
 type LineEnding = '\r\n' | '\n' | '\r'
@@ -84,36 +85,36 @@ export function prepareEditArguments(input: unknown): unknown {
   return copy
 }
 
+const SINGLE_EDIT_OP_VALIDATOR = compileValidator(
+  s.object(
+    {
+      oldText: s.string({ minLength: 1 }),
+      newText: s.string(),
+      replaceAll: s.optional(s.boolean()),
+      allowEmbeddedMatch: s.optional(s.boolean()),
+    },
+    { additionalProperties: true },
+  ),
+)
+
+function invalidEditArgs(detail: string): { ok: false; error: string } {
+  return { ok: false, error: `edit_failed: invalid_edit_args: ${detail}` }
+}
+
 function parseSingleOp(
   record: Record<string, unknown>,
   label: string,
 ): { ok: true; op: EditOperation } | { ok: false; error: string } {
-  const oldText = record['oldText']
-  const newText = record['newText']
-  if (typeof oldText !== 'string' || typeof newText !== 'string') {
-    return { ok: false, error: `edit_failed: invalid_edit_args: ${label} requires string oldText and newText` }
-  }
-  if (oldText.length === 0) {
-    return { ok: false, error: `edit_failed: invalid_edit_args: ${label}.oldText must not be empty` }
-  }
-  const replaceAll = record['replaceAll']
-  if (replaceAll !== undefined && typeof replaceAll !== 'boolean') {
-    return { ok: false, error: `edit_failed: invalid_edit_args: ${label}.replaceAll must be a boolean` }
-  }
-  const allowEmbeddedMatch = record['allowEmbeddedMatch']
-  if (allowEmbeddedMatch !== undefined && typeof allowEmbeddedMatch !== 'boolean') {
-    return {
-      ok: false,
-      error: `edit_failed: invalid_edit_args: ${label}.allowEmbeddedMatch must be a boolean`,
-    }
+  if (!SINGLE_EDIT_OP_VALIDATOR.check(record)) {
+    return invalidEditArgs(`${label}: ${formatValidationIssues(SINGLE_EDIT_OP_VALIDATOR.errors(record))}`)
   }
   return {
     ok: true,
     op: {
-      oldText,
-      newText,
-      replaceAll: replaceAll === true,
-      allowEmbeddedMatch: allowEmbeddedMatch === true,
+      oldText: record.oldText,
+      newText: record.newText,
+      replaceAll: record.replaceAll === true,
+      allowEmbeddedMatch: record.allowEmbeddedMatch === true,
     },
   }
 }
@@ -122,7 +123,7 @@ function parseSingleOp(
 export function extractEditOperations(rawInput: unknown): ExtractEditOperationsResult {
   const prepared = prepareEditArguments(rawInput)
   if (!isPlainRecord(prepared)) {
-    return { ok: false, error: 'edit_failed: invalid_edit_args: input must be an object' }
+    return invalidEditArgs('input must be an object')
   }
   const hasTopPair =
     prepared['oldText'] !== undefined ||
@@ -131,27 +132,18 @@ export function extractEditOperations(rawInput: unknown): ExtractEditOperationsR
     prepared['allowEmbeddedMatch'] !== undefined
   const hasEdits = prepared['edits'] !== undefined
   if (hasTopPair && hasEdits) {
-    return {
-      ok: false,
-      error: 'edit_failed: invalid_edit_args: provide either top-level oldText/newText or edits[], not both',
-    }
+    return invalidEditArgs('provide either top-level oldText/newText or edits[], not both')
   }
   if (hasEdits) {
     const rawEdits = prepared['edits']
     if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
-      return {
-        ok: false,
-        error: 'edit_failed: invalid_edit_args: edits must be a non-empty array of replacements',
-      }
+      return invalidEditArgs('edits must be a non-empty array of replacements')
     }
     const operations: EditOperation[] = []
     for (let i = 0; i < rawEdits.length; i += 1) {
       const item = rawEdits[i]
       if (!isPlainRecord(item)) {
-        return {
-          ok: false,
-          error: `edit_failed: invalid_edit_args: edits[${i}] must be an object`,
-        }
+        return invalidEditArgs(`edits[${i}] must be an object`)
       }
       const parsed = parseSingleOp(item, `edits[${i}]`)
       if (!parsed.ok) return parsed

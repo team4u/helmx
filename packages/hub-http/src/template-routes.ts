@@ -2,11 +2,11 @@
  * Global prompt template domain routes: `/api/templates*` driven by `TEMPLATE_CORE_OPERATIONS`
  * via `createCoreOperationRouter`.
  */
-import { HelmxError, TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
+import { TEMPLATE_CORE_OPERATIONS } from '@helmx/protocol'
 import { type TemplateStorePort, type ModelRegistry } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { errorResponse, type JsonRedactor } from './http-utils.js'
-import type { RouteContext } from './route-context.js'
+import type { JsonRedactor } from './http-utils.js'
+import { assertPort, dispatchOrNotFound, type RouteContext } from './route-context.js'
 
 export interface TemplateRoutesTarget {
   readonly templates?: Pick<TemplateStorePort, 'list' | 'save' | 'delete'>
@@ -16,9 +16,7 @@ export interface TemplateRoutesTarget {
 function requireTemplatesService(
   kernel: TemplateRoutesTarget,
 ): Pick<TemplateStorePort, 'list' | 'save' | 'delete'> {
-  if (kernel.templates === undefined) {
-    throw new HelmxError('not_supported', 'template service is not configured on this host', 501)
-  }
+  assertPort(kernel.templates, 'template service is not configured on this host', 'not_supported')
   return kernel.templates
 }
 
@@ -43,7 +41,5 @@ export async function handleTemplatesDomain(
   kernel: TemplateRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchTemplateRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchTemplateRoutes, kernel, ctx, redactor)
 }

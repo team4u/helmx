@@ -1,17 +1,12 @@
 /**
- * pipe-table.ts: cross-node bidirectional pipe process registration table (isomorphic to `tunnel-table.ts`).
+ * pipe-table.ts: cross-node bidirectional pipe process registration table backed by `StreamTable`.
  *
- * Responsibilities:
- * - Tracks `pending` pipes awaiting `/ws/node-pipe` first-frame hello authentication and `active`
- *   pipes backed by established WS `Duplex` streams;
- * - Tracks per-pipe `epoch` (revocation generation) and `detachable` flag so `hasBlockingForNode`
- *   excludes reconnectable observation/control pipes (`detachable === true`) from blocking upgrades;
- * - Settles matching entries in bulk via `finalize` on node disconnect/replacement or registry shutdown,
- *   calling `duplex.destroy(HelmxError('node_pipe_closed'))` on active streams so disconnects never
- *   masquerade as clean EOF.
+ * Tracks `detachable` alongside pending/active entries so `hasBlockingForNode` excludes
+ * reconnectable observation/control pipes from blocking node upgrades.
  */
 import type { Duplex } from 'node:stream'
-import { HelmxError } from '@helmx/protocol'
+import type { HelmxError } from '@helmx/protocol'
+import { StreamTable, type StreamFinalizeErrors } from './stream-table.js'
 
 export interface PendingPipe {
   pipeId: string
@@ -34,9 +29,7 @@ interface ActivePipe {
   duplex: Duplex
 }
 
-/**
- * Normalize explicit failure from node-side `nodePipeOpen` RPC into a Hub `HelmxError` code/status.
- */
+/** Normalize explicit failure from node-side `nodePipeOpen` RPC into a Hub `HelmxError` code/status. */
 export function pipeRpcFailureOf(errorCode: string): { code: string; status: number } {
   switch (errorCode) {
     case 'timeout':
@@ -56,100 +49,58 @@ export function pipeRpcFailureOf(errorCode: string): { code: string; status: num
   }
 }
 
-interface PipeFinalizeErrors {
-  pending: (nodeId: string, pipeId: string) => HelmxError
-  active: (nodeId: string, pipeId: string) => HelmxError
-}
-
 export class PipeTable {
-  readonly #pending = new Map<string, PendingPipe>()
-  readonly #active = new Map<string, ActivePipe>()
+  readonly #table = new StreamTable<PendingPipe, ActivePipe>()
 
   addPending(pending: PendingPipe): void {
-    this.#pending.set(pending.pipeId, pending)
+    this.#table.addPending(pending.pipeId, pending)
   }
 
   getPending(pipeId: string): PendingPipe | undefined {
-    return this.#pending.get(pipeId)
+    return this.#table.getPending(pipeId)
   }
 
   dropPending(pipeId: string): void {
-    this.#pending.delete(pipeId)
+    this.#table.dropPending(pipeId)
   }
 
   rejectPending(pipeId: string, error: HelmxError): void {
-    this.#pending.get(pipeId)?.reject(error)
+    this.#table.rejectPending(pipeId, error)
   }
 
   /** Transition a pending pipe to active and unregister automatically on duplex close. */
   activate(pipeId: string, nodeId: string, detachable: boolean, duplex: Duplex): void {
-    this.#pending.delete(pipeId)
-    this.#active.set(pipeId, { pipeId, nodeId, detachable, duplex })
-    duplex.once('close', () => {
-      if (this.#active.get(pipeId)?.duplex === duplex) {
-        this.#active.delete(pipeId)
-      }
-    })
+    this.#table.activate(pipeId, { pipeId, nodeId, detachable, duplex })
   }
 
   /** Gateway Duplex handoff after `acceptPipe` passed; destroys stream if pending already settled. */
   grant(pipeId: string, duplex: Duplex): void {
-    const pending = this.#pending.get(pipeId)
-    if (pending === undefined) {
-      duplex.destroy()
-      return
-    }
-    pending.grant(duplex)
+    this.#table.grant(pipeId, duplex)
   }
 
   /**
    * Bulk settle matching entries: reject pending entries first, then destroy active duplexes with an
    * explicit error (`node_pipe_closed`) so consumers never mistake transport loss for clean EOF.
    */
-  finalize(match: (nodeId: string) => boolean, errors: PipeFinalizeErrors): void {
-    for (const [pipeId, pending] of [...this.#pending]) {
-      if (!match(pending.nodeId)) continue
-      this.#pending.delete(pipeId)
-      pending.reject(errors.pending(pending.nodeId, pipeId))
-    }
-    for (const [pipeId, active] of [...this.#active]) {
-      if (!match(active.nodeId)) continue
-      this.#active.delete(pipeId)
-      active.duplex.destroy(errors.active(active.nodeId, pipeId))
-    }
+  finalize(match: (nodeId: string) => boolean, errors: StreamFinalizeErrors): void {
+    this.#table.finalize(match, errors)
   }
 
   /** Whether the node currently owns any non-detachable (blocking) pending or active pipes. */
   hasBlockingForNode(nodeId: string): boolean {
-    for (const pending of this.#pending.values()) {
-      if (pending.nodeId === nodeId && !pending.detachable) return true
-    }
-    for (const active of this.#active.values()) {
-      if (active.nodeId === nodeId && !active.detachable) return true
-    }
-    return false
+    return this.#table.some((entry) => entry.nodeId === nodeId && !entry.detachable)
   }
 
   /** Whether the node currently owns any pending or active pipes (including detachable). */
   hasAnyForNode(nodeId: string): boolean {
-    for (const pending of this.#pending.values()) {
-      if (pending.nodeId === nodeId) return true
-    }
-    for (const active of this.#active.values()) {
-      if (active.nodeId === nodeId) return true
-    }
-    return false
+    return this.#table.some((entry) => entry.nodeId === nodeId)
   }
 
   /** Diagnostic / test-only helper: pending, active, and blocking counts. */
   counts(): { pending: number; active: number; blocking: number } {
-    let blocking = 0
-    for (const pending of this.#pending.values()) {
-      if (!pending.detachable) blocking += 1
+    return {
+      ...this.#table.size(),
+      blocking: this.#table.countMatching((entry) => !entry.detachable),
     }
-    for (const active of this.#active.values()) {
-      if (!active.detachable) blocking += 1
-    }
-    return { pending: this.#pending.size, active: this.#active.size, blocking }
   }
 }

@@ -6,7 +6,7 @@
  * domain handler matches only segments at or below its own prefix: exact method + path segment matching,
  * exact segment count required, and extra segments always return domain-level 404 (never fall through).
  */
-import type { CoreOperationProcessAuth, ProcessTokenScope } from '@helmx/protocol'
+import { HelmxError, type CoreOperationProcessAuth, type ProcessTokenScope } from '@helmx/protocol'
 import { DEFAULT_MAX_BODY_BYTES, errorResponse, readBinaryBodyWithLimit, type JsonRedactor } from './http-utils.js'
 import { ValidationError } from '@helmx/kernel'
 import type { SseTransportOptions } from './sse.js'
@@ -63,4 +63,67 @@ export async function parseOptionalJsonObjectBody<T>(
     throw new ValidationError('request body must be a JSON object')
   }
   return parse(parsed as Record<string, unknown>)
+}
+
+export function routeNotFound(redactor: JsonRedactor | undefined): Response {
+  return errorResponse(redactor, 404, 'not_found', 'route not found')
+}
+
+/** Return a 501 Response directly without throwing (required at sites called directly via `handleApi`). */
+export function routeNotSupported(
+  redactor: JsonRedactor | undefined,
+  message: string,
+  code = 'not_supported',
+): Response {
+  return errorResponse(redactor, 501, code, message)
+}
+
+/** Execute a compiled `createCoreOperationRouter` dispatcher and fall back to standard 404 `not_found`. */
+export async function dispatchOrNotFound<TTarget>(
+  dispatch: (kernel: TTarget) => (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined>,
+  kernel: TTarget,
+  ctx: RouteContext,
+  redactor: JsonRedactor | undefined,
+): Promise<Response> {
+  const matched = await dispatch(kernel)(ctx, redactor)
+  return matched ?? routeNotFound(redactor)
+}
+
+/** Fail closed with 501 when an optional service port is not wired on the current host (throwing sites only). */
+export function assertPort<T>(
+  port: T | undefined,
+  message: string,
+  code = 'not_implemented',
+  details?: unknown,
+): asserts port is T {
+  if (port === undefined) {
+    throw new HelmxError(code, message, 501, details)
+  }
+}
+
+export interface StreamingTextRedactor {
+  push(text: string): string
+  flush(): string
+}
+
+/** Wrap optional `SecretStash.createStreamingRedactor` with a safe buffering fallback when only sync `redact` is wired. */
+export function createStreamingTextRedactor(
+  stash: { redact(text: string): string; createStreamingRedactor?(): StreamingTextRedactor } | undefined,
+): StreamingTextRedactor {
+  if (stash?.createStreamingRedactor !== undefined) {
+    return stash.createStreamingRedactor()
+  }
+  const redact = stash !== undefined ? (text: string) => stash.redact(text) : (text: string) => text
+  let buffered = ''
+  return {
+    push(text: string) {
+      buffered += text
+      return ''
+    },
+    flush() {
+      const safe = redact(buffered)
+      buffered = ''
+      return safe
+    },
+  }
 }

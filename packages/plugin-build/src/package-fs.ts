@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { cp, lstat, mkdir, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   compareCodeUnit,
   HelmxError,
@@ -14,6 +14,7 @@ import {
   isReservedPluginNamespace,
   type PluginPackageSource,
 } from '@helmx/protocol';
+import { isOutsideBase, normalizeContainmentPath } from './client-paths.js';
 import { verifyDeclaredPrebuiltDir } from './external-loader.js';
 import { readHelmxClientDependencies } from './plugin-manifest.js';
 import { commandError, tailLines, type RunResult } from './package-runner.js';
@@ -29,8 +30,9 @@ export function safeDirName(pluginId: string): string {
 }
 
 export function assertInsideDataDir(dataDir: string, target: string): void {
-  const rel = relative(resolve(dataDir), resolve(target));
-  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+  const base = resolve(dataDir);
+  const resolved = resolve(target);
+  if (normalizeContainmentPath(base) === normalizeContainmentPath(resolved) || isOutsideBase(base, resolved)) {
     throw new HelmxError('validation_error', `install target escapes managed plugins directory: ${target}`, 400, { target });
   }
 }
@@ -227,9 +229,7 @@ export async function fetchIntoStaging(
       { path: source.path, raw: source.raw },
     );
   }
-  const rel = relative(resolve(pluginsDir), resolve(source.path));
-  const inside = rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-  if (inside) {
+  if (!isOutsideBase(resolve(pluginsDir), resolve(source.path))) {
     throw new HelmxError(
       'validation_error',
       `local plugin directory lies inside the managed plugins tree (${pluginsDir}); self-installation is disallowed: ${source.path}`,

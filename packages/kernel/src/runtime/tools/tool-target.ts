@@ -10,6 +10,8 @@
  *   to release here — readers / locks / queues opened against it clean up at their own call sites).
  */
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
+import type { JsonValue } from '@earendil-works/chord/json'
+import type { ToolExecutionResult } from '@earendil-works/pi-durable'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { isAbsoluteTargetPath, type TargetPlatform } from '@helmx/protocol'
 import { targetPlatformForNode } from '../target-platform.js'
@@ -92,4 +94,13 @@ export function acquireNodeFileEnv(
   }
   if (api.env !== undefined) return { env: api.env }
   return { env: deps.envFabric.envFor('local', base) }
+}
+
+/** Uniform error `ToolExecutionResult` envelope shared across kernel built-in tools. */
+export function toolTextError(text: string, details?: JsonValue): ToolExecutionResult {
+  return {
+    output: [{ type: 'text', text }],
+    isError: true,
+    ...(details !== undefined ? { details } : {}),
+  }
 }

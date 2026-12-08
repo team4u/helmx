@@ -34,6 +34,11 @@ export interface CreateRemotePipeHandleOptions {
   duplex: Duplex
 }
 
+function toBuffer(raw: Buffer | Uint8Array | string, encoding: BufferEncoding = 'utf8'): Buffer {
+  if (typeof raw === 'string') return Buffer.from(raw, encoding)
+  return Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+}
+
 function destroyStreamSafely(stream: { destroyed: boolean; listenerCount(event: string): number; destroy(err?: Error): unknown }, error?: Error): void {
   if (stream.destroyed) return
   if (error !== undefined && stream.listenerCount('error') > 0) {
@@ -105,6 +110,24 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
     }
   }
 
+  const writeOutputStream = (
+    stream: PassThrough,
+    payload: Buffer,
+    isBackpressured: () => boolean,
+    setBackpressured: (value: boolean) => void,
+  ): void => {
+    if (payload.length === 0 || stream.destroyed) return
+    const ok = stream.write(payload)
+    if (!ok && !isBackpressured()) {
+      setBackpressured(true)
+      updateDuplexPause()
+      stream.once('drain', () => {
+        setBackpressured(false)
+        updateDuplexPause()
+      })
+    }
+  }
+
   const writeFramesToDuplex = (frames: Buffer[], callback: (error?: Error | null) => void): void => {
     let idx = 0
     const step = (): void => {
@@ -172,13 +195,7 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
         )
         return
       }
-      const buf =
-        typeof chunk === 'string'
-          ? Buffer.from(chunk, encoding)
-          : Buffer.isBuffer(chunk)
-            ? chunk
-            : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-      const frames = encodePipeFramesChunked(NODE_PIPE_FRAME.STDIN, buf)
+      const frames = encodePipeFramesChunked(NODE_PIPE_FRAME.STDIN, toBuffer(chunk, encoding))
       if (frames.length === 0) {
         callback()
         return
@@ -212,15 +229,9 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
 
   const onDuplexData = (raw: Buffer | Uint8Array | string): void => {
     if (exitSettled) return
-    const buf =
-      typeof raw === 'string'
-        ? Buffer.from(raw, 'utf8')
-        : Buffer.isBuffer(raw)
-          ? raw
-          : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
     let frames
     try {
-      frames = decoder.push(buf)
+      frames = decoder.push(toBuffer(raw))
     } catch (err) {
       const protocolErr =
         err instanceof HelmxError
@@ -238,31 +249,15 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
       if (exitSettled) return
       switch (frame.type) {
         case NODE_PIPE_FRAME.STDOUT: {
-          if (frame.payload.length > 0 && !stdout.destroyed) {
-            const ok = stdout.write(frame.payload)
-            if (!ok && !stdoutBackpressured) {
-              stdoutBackpressured = true
-              updateDuplexPause()
-              stdout.once('drain', () => {
-                stdoutBackpressured = false
-                updateDuplexPause()
-              })
-            }
-          }
+          writeOutputStream(stdout, frame.payload, () => stdoutBackpressured, (v) => {
+            stdoutBackpressured = v
+          })
           break
         }
         case NODE_PIPE_FRAME.STDERR: {
-          if (frame.payload.length > 0 && !stderr.destroyed) {
-            const ok = stderr.write(frame.payload)
-            if (!ok && !stderrBackpressured) {
-              stderrBackpressured = true
-              updateDuplexPause()
-              stderr.once('drain', () => {
-                stderrBackpressured = false
-                updateDuplexPause()
-              })
-            }
-          }
+          writeOutputStream(stderr, frame.payload, () => stderrBackpressured, (v) => {
+            stderrBackpressured = v
+          })
           break
         }
         case NODE_PIPE_FRAME.EXIT: {

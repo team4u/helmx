@@ -34,11 +34,23 @@ interface HelmxManifest {
 /** Allowed characters for plugin IDs (`[A-Za-z0-9:_-]+`). */
 export const MANIFEST_PLUGIN_ID_PATTERN = /^[A-Za-z0-9:_-]+$/;
 
+/** Deduplicates strings while preserving first-seen order. */
+export function dedupePreserveOrder(items: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+  }
+  return out;
+}
+
 /**
  * Validates managed frontend npm specifiers: non-empty, no leading `.` or `/`, no backslashes,
  * no `..` segments, and no whitespace (`@scope/name` and explicit subpaths are allowed).
  */
-function isValidClientDependencySpec(spec: string): boolean {
+export function isValidClientDependencySpec(spec: string): boolean {
   if (spec.length === 0 || spec.length > 214) return false;
   if (spec.startsWith('.') || spec.startsWith('/') || spec.includes('\\')) return false;
   if (/\s/.test(spec)) return false;
@@ -47,7 +59,7 @@ function isValidClientDependencySpec(spec: string): boolean {
 }
 
 /** Validates and deduplicates frontend npm dependency specifiers (`plugin_manifest_invalid` on bad entries). */
-function normalizeClientDependencySpecs(dirPath: string, source: string, values: unknown): string[] | undefined {
+export function normalizeClientDependencySpecs(dirPath: string, source: string, values: unknown): string[] | undefined {
   if (values === undefined) return undefined;
   if (!Array.isArray(values) || values.some((v) => typeof v !== 'string' || !isValidClientDependencySpec(v))) {
     throw new HelmxError(
@@ -57,18 +69,12 @@ function normalizeClientDependencySpecs(dirPath: string, source: string, values:
       { dirPath, source, values: Array.isArray(values) ? values.map((v) => String(v)) : String(values) },
     );
   }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const spec of values as string[]) {
-    if (seen.has(spec)) continue;
-    seen.add(spec);
-    out.push(spec);
-  }
+  const out = dedupePreserveOrder(values as string[]);
   return out.length > 0 ? out : undefined;
 }
 
 /** Validates and deduplicates inter-plugin dependency IDs (`plugin_manifest_invalid` on bad entries). */
-function normalizeManifestDependencies(dirPath: string, source: string, values: unknown): string[] | undefined {
+export function normalizeManifestDependencies(dirPath: string, source: string, values: unknown): string[] | undefined {
   if (values === undefined) return undefined;
   if (!Array.isArray(values) || values.some((v) => typeof v !== 'string' || !MANIFEST_PLUGIN_ID_PATTERN.test(v))) {
     throw new HelmxError(
@@ -78,13 +84,7 @@ function normalizeManifestDependencies(dirPath: string, source: string, values: 
       { dirPath, source, values: Array.isArray(values) ? values.map((v) => String(v)) : String(values) },
     );
   }
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const dep of values as string[]) {
-    if (seen.has(dep)) continue;
-    seen.add(dep);
-    out.push(dep);
-  }
+  const out = dedupePreserveOrder(values as string[]);
   return out.length > 0 ? out : undefined;
 }
 
@@ -104,18 +104,10 @@ export function readHelmxClientDist(dirPath: string): string | undefined {
 
 /** Reads frontend managed npm dependencies from `plugin.json` and `package.json#helmx` (merged & deduplicated). */
 export function readHelmxClientDependencies(dirPath: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (specs: string[] | undefined): void => {
-    for (const spec of specs ?? []) {
-      if (seen.has(spec)) continue;
-      seen.add(spec);
-      out.push(spec);
-    }
-  };
-  add(readManifestOptional(dirPath)?.clientDependencies);
-  add(readHelmxField(dirPath)?.clientDependencies);
-  return out;
+  return dedupePreserveOrder([
+    ...(readManifestOptional(dirPath)?.clientDependencies ?? []),
+    ...(readHelmxField(dirPath)?.clientDependencies ?? []),
+  ]);
 }
 
 /** Reads optional metadata (`id/name/description/version`) from `plugin.json` for failed placeholders (returns `{}` if missing/corrupt). */

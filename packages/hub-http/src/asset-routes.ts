@@ -12,7 +12,10 @@
  * disabled plugin rejects explicitly with `409 plugin_disabled`; this adapter knows nothing about the plugin.
  */
 import {
+  compileValidator,
+  formatValidationIssues,
   HelmxError,
+  s,
   SKILL_CORE_OPERATIONS,
   type SkillKitExportInput,
   type SkillKitRecordInput,
@@ -30,11 +33,11 @@ import {
   type ScopedSkillService,
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { buildContentDisposition, errorResponse, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
+import { buildContentDisposition, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { PluginRoutesHost } from './plugin-routes.js'
-import type { RouteContext } from './route-context.js'
+import { assertPort, dispatchOrNotFound, routeNotFound, type RouteContext } from './route-context.js'
 
 export interface AssetRoutesTarget {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
@@ -77,12 +80,20 @@ export async function handleArtifactsDomain(
     // Raw bytes passthrough (binary is not converted to string; no JSON redaction buffering).
     return new Response(buffer as unknown as BodyInit, { headers })
   }
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return routeNotFound(redactor)
 }
 
 // ---------------------------------------------------------------------------
 // Conversation artifact upload (POST /api/conversations/:id/artifacts, mounted under conversation domain)
 // ---------------------------------------------------------------------------
+
+const ARTIFACT_JSON_UPLOAD_VALIDATOR = compileValidator(
+  s.object({
+    name: s.string({ minLength: 1 }),
+    contentBase64: s.string(),
+    mimeType: s.optional(s.string()),
+  }),
+)
 
 /** Strict base64 decoder (both standard and URL-safe reject malformed trailing bits; empty string yields 0 bytes). */
 function decodeBase64Strict(value: string): Uint8Array {
@@ -138,23 +149,13 @@ export async function postConversationArtifact(
       }
       throw error
     }
-    const rawName = body.name
-    if (typeof rawName !== 'string' || rawName.length === 0) {
-      throw new ValidationError('name must be a non-empty string')
+    if (!ARTIFACT_JSON_UPLOAD_VALIDATOR.check(body)) {
+      const detail = formatValidationIssues(ARTIFACT_JSON_UPLOAD_VALIDATOR.errors(body))
+      throw new ValidationError(`invalid artifact upload body: ${detail}`)
     }
-    name = rawName
-    const rawContent = body.contentBase64
-    if (typeof rawContent !== 'string') {
-      throw new ValidationError('contentBase64 must be a string')
-    }
-    bytes = decodeBase64Strict(rawContent)
-    const rawMime = body.mimeType
-    if (rawMime !== undefined && typeof rawMime !== 'string') {
-      throw new ValidationError('mimeType must be a string')
-    }
-    mimeType = rawMime
-    const unknown = Object.keys(body).filter((k) => !['name', 'contentBase64', 'mimeType'].includes(k))
-    if (unknown.length > 0) throw new ValidationError(`unsupported field(s): ${unknown.join(', ')}`)
+    name = body.name
+    bytes = decodeBase64Strict(body.contentBase64)
+    mimeType = body.mimeType
   } else {
     const headerName = ctx.request.headers.get('x-artifact-filename')
     const rawName =
@@ -216,14 +217,12 @@ function invokeCoreOperation(
   input: unknown,
 ): Promise<unknown> {
   const invoker = kernel.plugins
-  if (invoker === undefined) {
-    throw new HelmxError(
-      'not_supported',
-      `current runtime has no plugin action invoker; core action ${domain}.${actionId} is unavailable`,
-      501,
-      { pluginId: `core:${domain}`, actionId },
-    )
-  }
+  assertPort(
+    invoker,
+    `current runtime has no plugin action invoker; core action ${domain}.${actionId} is unavailable`,
+    'not_supported',
+    { pluginId: `core:${domain}`, actionId },
+  )
   return invoker.invokeAction(`core:${domain}`, actionId, input, undefined, { surface: 'http' })
 }
 
@@ -231,9 +230,7 @@ const dispatchSkillJsonRoutes = createCoreOperationRouter(SKILL_CORE_OPERATIONS,
     'skills.list': () => kernel.skills.list(),
 
     'skills.catalog': (input) => {
-      if (kernel.scopedSkills === undefined) {
-        throw new HelmxError('unsupported', 'scoped skill catalog service is not available', 501)
-      }
+      assertPort(kernel.scopedSkills, 'scoped skill catalog service is not available', 'unsupported')
       return kernel.scopedSkills.listCatalog({
         nodeId: input.nodeId as string,
         ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
@@ -249,17 +246,13 @@ const dispatchSkillJsonRoutes = createCoreOperationRouter(SKILL_CORE_OPERATIONS,
       }),
 
     'skills.save': (input, ctx) => {
-      if (kernel.skills.saveCustomSkill === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support saving custom skills', 501)
-      }
+      assertPort(kernel.skills.saveCustomSkill, 'current runtime does not support saving custom skills')
       const parsed = parseSkillSaveBody(ctx.body)
       return kernel.skills.saveCustomSkill(input.id as string, parsed)
     },
 
     'skills.delete': async (input) => {
-      if (kernel.skills.deleteCustomSkill === undefined) {
-        throw new HelmxError('not_implemented', 'current runtime does not support deleting custom skills', 501)
-      }
+      assertPort(kernel.skills.deleteCustomSkill, 'current runtime does not support deleting custom skills')
       await kernel.skills.deleteCustomSkill(input.id as string)
       return { ok: true }
     },
@@ -288,7 +281,5 @@ export async function handleSkillsDomain(
   if (ctx.segments[1] === undefined && ctx.method !== 'GET') {
     requireIdParam('', 'skillId')
   }
-  const matched = await dispatchSkillJsonRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchSkillJsonRoutes, kernel, ctx, redactor)
 }

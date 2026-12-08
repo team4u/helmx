@@ -6,12 +6,27 @@ import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HelmxError } from '@helmx/protocol';
+import {
+  isLexicallyOutsideDir,
+  isOutsideBase,
+  nativeRealpathSync,
+  normalizeContainmentPath,
+  resolveNearestRealpathSync,
+} from '@helmx/env-io';
+
+export {
+  isLexicallyOutsideDir,
+  isOutsideBase,
+  nativeRealpathSync,
+  normalizeContainmentPath,
+  resolveNearestRealpathSync,
+};
 
 export function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
-function isMissingErrno(err: unknown): boolean {
+export function isMissingErrno(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
@@ -142,4 +157,125 @@ export function safeFileName(moduleRef: string): string {
   const safe = moduleRef.replace(/[^A-Za-z0-9._-]+/g, '_');
   const suffix = createHash('sha1').update(moduleRef).digest('hex').slice(0, 6);
   return `${safe}-${suffix}`;
+}
+
+export interface PluginContainmentErrorOptions {
+  readonly errorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition';
+  readonly dirDetailKey?: 'dirPath' | 'pluginDir';
+  readonly pathDetailKey?: string;
+  readonly caseAware?: boolean;
+}
+
+/** Assert `resolvedPath` stays lexically AND canonically (nearest existing ancestor realpath) inside `dirReal`. */
+export function assertContainedInPluginDir(
+  dirLabel: string,
+  dirAbs: string,
+  dirReal: string,
+  rawPath: string,
+  resolvedPath: string,
+  fieldLabel: string,
+  options: PluginContainmentErrorOptions = {},
+): void {
+  const code = options.errorCode ?? 'invalid_plugin_definition';
+  const dirKey = options.dirDetailKey ?? 'dirPath';
+  const pathKey = options.pathDetailKey ?? fieldLabel;
+  const caseAware = options.caseAware ?? true;
+  if (isLexicallyOutsideDir(dirAbs, dirReal, rawPath, resolvedPath, { caseAware })) {
+    throw new HelmxError(
+      code,
+      `External plugin ${dirLabel} ${fieldLabel} escapes plugin directory: ${rawPath}`,
+      400,
+      { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath },
+    );
+  }
+  let resolved: ReturnType<typeof resolveNearestRealpathSync>;
+  try {
+    resolved = resolveNearestRealpathSync(resolvedPath);
+  } catch (err) {
+    throw new HelmxError(
+      code,
+      `External plugin ${dirLabel} ${fieldLabel} cannot be accessed: ${err instanceof Error ? err.message : String(err)}`,
+      400,
+      { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath },
+    );
+  }
+  if (
+    resolved.kind === 'dangling-symlink' ||
+    resolved.kind === 'symlink-loop' ||
+    isOutsideBase(dirReal, resolved.real, { caseAware })
+  ) {
+    throw new HelmxError(
+      code,
+      `External plugin ${dirLabel} ${fieldLabel} symlink escapes plugin directory: ${rawPath}`,
+      400,
+      { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath },
+    );
+  }
+}
+
+/** Verify a manifest-declared plugin entrypoint is a contained regular file inside `dirReal`. */
+export function assertPluginEntryRegularFile(
+  dirLabel: string,
+  dirAbs: string,
+  dirReal: string,
+  rawMain: string,
+  fieldLabel: string,
+  options: {
+    readonly missingStatus?: number;
+    readonly readFailureCode?: 'plugin_scan_failed' | 'plugin_manifest_invalid';
+    readonly readFailureStatus?: number;
+    readonly dirDetailKey?: 'dirPath' | 'pluginDir';
+    readonly caseAware?: boolean;
+  } = {},
+): string {
+  const dirKey = options.dirDetailKey ?? 'dirPath';
+  const caseAware = options.caseAware ?? true;
+  const entryAbs = resolve(dirAbs, rawMain);
+  if (isLexicallyOutsideDir(dirAbs, dirReal, rawMain, entryAbs, { caseAware })) {
+    throw new HelmxError(
+      'plugin_manifest_invalid',
+      `External plugin ${dirLabel} ${fieldLabel} escapes plugin directory: ${rawMain}`,
+      400,
+      { [dirKey]: dirLabel, main: rawMain },
+    );
+  }
+  let real: string;
+  let isFile: boolean;
+  try {
+    real = nativeRealpathSync(entryAbs);
+    isFile = statSync(real).isFile();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (isMissingErrno(err)) {
+      throw new HelmxError(
+        'plugin_entry_missing',
+        `External plugin ${dirLabel} entry file is missing: ${rawMain}`,
+        options.missingStatus ?? 500,
+        { [dirKey]: dirLabel, main: rawMain },
+      );
+    }
+    throw new HelmxError(
+      options.readFailureCode ?? 'plugin_scan_failed',
+      `External plugin ${dirLabel} entry cannot be read (${rawMain}): ${err instanceof Error ? err.message : String(err)}`,
+      options.readFailureStatus ?? 500,
+      { [dirKey]: dirLabel, main: rawMain, ...(code !== undefined ? { code } : {}) },
+    );
+  }
+  if (!isFile) {
+    throw new HelmxError(
+      'plugin_entry_missing',
+      `External plugin ${dirLabel} entry is not a regular file: ${rawMain}`,
+      options.missingStatus ?? 500,
+      { [dirKey]: dirLabel, main: rawMain },
+    );
+  }
+  if (isOutsideBase(dirReal, real, { caseAware })) {
+    throw new HelmxError(
+      'plugin_manifest_invalid',
+      `External plugin ${dirLabel} ${fieldLabel} (resolved symlink) escapes plugin directory: ${rawMain}`,
+      400,
+      { [dirKey]: dirLabel, main: rawMain },
+    );
+  }
+  return real;
 }

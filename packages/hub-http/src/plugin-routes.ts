@@ -22,6 +22,7 @@ import {
   resolvePluginDoctorTarget,
   parseActionInvokeBody,
   parseDocNameParam,
+  parseIdParam,
   requireIdParam,
   ValidationError,
   type PluginHost,
@@ -36,7 +37,14 @@ import { decodeSegment, findPluginRoute } from './route-match.js'
 import { snapshotDocOf } from './session-doc-routes.js'
 import { eventStreamResponse } from './sse.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
-import { parseOptionalJsonObjectBody, type RouteContext } from './route-context.js'
+import {
+  assertPort,
+  dispatchOrNotFound,
+  parseOptionalJsonObjectBody,
+  routeNotFound,
+  routeNotSupported,
+  type RouteContext,
+} from './route-context.js'
 
 export type PluginRoutesHost = Pick<
   PluginHost,
@@ -83,13 +91,11 @@ export interface PluginRoutesTarget {
 
 /** Management operations reject explicitly with `501 unsupported_plugin_management` when unwired (no phantom routes). */
 function requireManagement(kernel: Pick<PluginRoutesTarget, 'pluginManagement'>): PluginManagementPort {
-  if (kernel.pluginManagement === undefined) {
-    throw new HelmxError(
-      'unsupported_plugin_management',
-      'Current kernel has not wired external plugin management (doctor / reload / rescan / package install, update, remove unavailable)',
-      501,
-    )
-  }
+  assertPort(
+    kernel.pluginManagement,
+    'Current kernel has not wired external plugin management (doctor / reload / rescan / package install, update, remove unavailable)',
+    'unsupported_plugin_management',
+  )
   return kernel.pluginManagement
 }
 
@@ -98,14 +104,14 @@ const dispatchPluginJsonRoutes = createCoreOperationRouter(PLUGIN_CORE_OPERATION
 
     'plugins.config_catalog': (_input, { redactor }) => {
       if (kernel.plugins.listConfigCatalog === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin config catalog')
+        return routeNotSupported(redactor, 'Current kernel does not support plugin config catalog')
       }
       return kernel.plugins.listConfigCatalog()
     },
 
     'plugins.manifest': (input, { redactor }) => {
       if (kernel.plugins.getManifest === undefined) {
-        return errorResponse(redactor, 501, 'not_supported', 'Current kernel does not support plugin manifest projection')
+        return routeNotSupported(redactor, 'Current kernel does not support plugin manifest projection')
       }
       return kernel.plugins.getManifest(input.id as string)
     },
@@ -221,10 +227,7 @@ export async function handlePluginsDomain(
     return dispatchPluginRoute(kernel, redactor, ctx.request, method, segments)
   }
 
-  const matched = await dispatchPluginJsonRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchPluginJsonRoutes, kernel, ctx, redactor)
 }
 
 // ---------------------------------------------------------------------------
@@ -282,7 +285,7 @@ export async function handleActionsDomain(
     // Null is a valid action output; undefined violates the output contract so reject it explicitly.
     return jsonOk(redactor, result)
   }
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return routeNotFound(redactor)
 }
 
 // ---------------------------------------------------------------------------
@@ -309,12 +312,7 @@ async function issueChannelTicketResponse(
     )
   }
   if (kernel.plugins.issueChannelTicket === undefined) {
-    return errorResponse(
-      redactor,
-      501,
-      'not_supported',
-      'Current kernel does not support plugin channels',
-    )
+    return routeNotSupported(redactor, 'Current kernel does not support plugin channels')
   }
   const rawScope = await parseOptionalJsonObjectBody(ctx.request, (body) => body)
   const result = await kernel.plugins.issueChannelTicket(pluginId, channelId, rawScope, {
@@ -326,15 +324,7 @@ async function issueChannelTicketResponse(
 /** Parses `?conversationId=N` query param as a positive safe integer (400 otherwise). */
 function parseConversationIdQuery(url: URL): number | undefined {
   const raw = url.searchParams.get('conversationId')
-  if (raw === null) return undefined
-  if (!/^\d+$/.test(raw)) {
-    throw new ValidationError('conversationId must be a positive integer')
-  }
-  const value = Number(raw)
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new ValidationError('conversationId must be a positive integer')
-  }
-  return value
+  return raw === null ? undefined : parseIdParam(raw, 'conversationId')
 }
 
 /**
@@ -358,13 +348,10 @@ async function sessionDocEventsResponse(
     throw new ValidationError('sessionDoc subscription requires ?conversationId=<positive integer>')
   }
   const port = kernel.sessionDocEvents
-  if (port === undefined) {
-    throw new HelmxError(
-      'not_implemented',
-      'Current runtime does not support sessionDoc event streams (sessionDocEvents port missing)',
-      501,
-    )
-  }
+  assertPort(
+    port,
+    'Current runtime does not support sessionDoc event streams (sessionDocEvents port missing)',
+  )
   const target = { pluginId, name, conversationId }
   const snapshot = () => {
     const doc = snapshotDocOf(kernel.plugins, pluginId, name, conversationId)

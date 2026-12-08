@@ -11,8 +11,8 @@ import {
   type ModelRegistry,
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
-import { errorResponse, type JsonRedactor } from './http-utils.js'
-import type { RouteContext } from './route-context.js'
+import type { JsonRedactor } from './http-utils.js'
+import { dispatchOrNotFound, type RouteContext } from './route-context.js'
 
 export interface ProfileRoutesTarget {
   readonly profiles: ProfileCatalogPort
@@ -69,7 +69,5 @@ export async function handleProfilesDomain(
   kernel: ProfileRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
-  const matched = await dispatchProfileRoutes(kernel)(ctx, redactor)
-  if (matched !== undefined) return matched
-  return errorResponse(redactor, 404, 'not_found', 'route not found')
+  return dispatchOrNotFound(dispatchProfileRoutes, kernel, ctx, redactor)
 }

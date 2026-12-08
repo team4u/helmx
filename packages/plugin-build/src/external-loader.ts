@@ -26,8 +26,8 @@
  * - `.ts` / `.tsx` / `.mts` / `.cts` entrypoints are transpiled in-process by the shared `@helmx/env-io` TS loader.
  * - IO errors: only ENOENT / ENOTDIR count as missing files; EACCES and other IO errors throw explicitly.
  */
-import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   HelmxError,
@@ -41,11 +41,23 @@ import {
   type PluginRegisterFailedSpec,
   type PluginSummary,
 } from '@helmx/protocol';
-import { registerPluginTsRoot, nextPluginGeneration, type BackendTsTransformFn } from '@helmx/env-io';
-import { readPrebuiltClientManifest, verifyPrebuiltClientDir } from '@helmx/env-io';
+import {
+  nextPluginGeneration,
+  readPrebuiltClientManifest,
+  registerPluginTsRoot,
+  verifyPrebuiltClientDir,
+  type BackendTsTransformFn,
+} from '@helmx/env-io';
+import {
+  assertContainedInPluginDir,
+  assertPluginEntryRegularFile,
+  isLexicallyOutsideDir,
+  nativeRealpathSync,
+} from './client-paths.js';
 import { externalPluginsDir } from './installed-plugins-dir.js';
 import {
   MANIFEST_PLUGIN_ID_PATTERN,
+  dedupePreserveOrder,
   readHelmxClientDependencies,
   readHelmxClientDist,
   readHelmxClientRoot,
@@ -130,8 +142,8 @@ export async function resolvePluginEntry(dirPath: string): Promise<string> {
     }
     // Check lexical containment before probing matching TS sources for compiled `.js`/`.mjs`/`.cjs` declarations.
     const dirAbs = resolve(dirPath);
-    const dirReal = realpathSync(dirAbs);
-    if (isLexicallyOutsidePluginDir(dirAbs, dirReal, mainSpec, resolve(dirAbs, mainSpec))) {
+    const dirReal = nativeRealpathSync(dirAbs);
+    if (isLexicallyOutsideDir(dirAbs, dirReal, mainSpec, resolve(dirAbs, mainSpec))) {
       throw new HelmxError(
         'plugin_manifest_invalid',
         `External plugin ${dirPath} package.json helmx.main escapes plugin directory: ${mainSpec}`,
@@ -142,12 +154,20 @@ export async function resolvePluginEntry(dirPath: string): Promise<string> {
     const tsCandidate = mainSpec.replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts').replace(/\.cjs$/, '.cts');
     if (tsCandidate !== mainSpec) {
       try {
-        return resolveManifestEntryFile(dirPath, tsCandidate, 'package.json helmx.main');
+        return assertPluginEntryRegularFile(dirPath, dirAbs, dirReal, tsCandidate, 'package.json helmx.main', {
+          missingStatus: 500,
+          readFailureCode: 'plugin_scan_failed',
+          dirDetailKey: 'dirPath',
+        });
       } catch (err) {
         if (!(err instanceof HelmxError) || err.code !== 'plugin_entry_missing') throw err;
       }
     }
-    return resolveManifestEntryFile(dirPath, mainSpec, 'package.json helmx.main');
+    return assertPluginEntryRegularFile(dirPath, dirAbs, dirReal, mainSpec, 'package.json helmx.main', {
+      missingStatus: 500,
+      readFailureCode: 'plugin_scan_failed',
+      dirDetailKey: 'dirPath',
+    });
   }
   const manifest = readManifest(manifestPath);
   const main = manifest['main'];
@@ -159,62 +179,15 @@ export async function resolvePluginEntry(dirPath: string): Promise<string> {
       { dirPath, ...(main !== undefined ? { main: String(main) } : {}) },
     );
   }
-  return resolveManifestEntryFile(dirPath, main, 'plugin.json main');
-}
-
-function resolveManifestEntryFile(dirPath: string, rawMain: string, fieldLabel: string): string {
   const dirAbs = resolve(dirPath);
-  const dirReal = realpathSync(dirAbs);
-  const entry = resolve(dirAbs, rawMain);
-  if (isLexicallyOutsidePluginDir(dirAbs, dirReal, rawMain, entry)) {
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${dirPath} ${fieldLabel} escapes plugin directory: ${rawMain}`,
-      400,
-      { dirPath, main: rawMain },
-    );
-  }
-  return assertEntryFile(dirPath, rawMain, entry, dirReal);
+  const dirReal = nativeRealpathSync(dirAbs);
+  return assertPluginEntryRegularFile(dirPath, dirAbs, dirReal, main, 'plugin.json main', {
+    missingStatus: 500,
+    readFailureCode: 'plugin_scan_failed',
+    dirDetailKey: 'dirPath',
+  });
 }
 
-/** Confirms entrypoint is a regular file inside `dirPath` (symlink escapes fail loudly). */
-function assertEntryFile(dirPath: string, main: string, entry: string, dirReal = realpathSync(dirPath)): string {
-  let real: string;
-  let isFile: boolean;
-  try {
-    real = realpathSync(entry);
-    isFile = statSync(real).isFile();
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      throw new HelmxError('plugin_entry_missing', `External plugin ${dirPath} entry file is missing: ${main}`, 500, {
-        dirPath,
-        main,
-      });
-    }
-    throw new HelmxError(
-      'plugin_scan_failed',
-      `External plugin entry cannot be read: ${entry} (${err instanceof Error ? err.message : String(err)})`,
-      500,
-      { dirPath, main, code },
-    );
-  }
-  if (!isFile) {
-    throw new HelmxError('plugin_entry_missing', `External plugin ${dirPath} entry is not a regular file: ${main}`, 500, {
-      dirPath,
-      main,
-    });
-  }
-  if (isOutsideBase(dirReal, real)) {
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${dirPath} plugin.json main (resolved symlink) escapes plugin directory: ${main}`,
-      400,
-      { dirPath, main },
-    );
-  }
-  return real;
-}
 /** Validates plugin dependencies declared in JS definition (invalid shapes fail explicitly). */
 function normalizeCodeDependencies(
   dirPath: string,
@@ -316,87 +289,9 @@ export function assertExternalDefinition(candidate: unknown, dirPath: string): P
  *   relative paths inside the plugin directory (escapes reject explicitly); preserve absolute paths.
  *   Path bounds enforce a convention only and do not constitute a security sandbox.
  */
-function isOutsideBase(base: string, target: string): boolean {
-  const rel = relative(base, target);
-  return rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel);
-}
-
-/**
- * Checks lexical containment against `resolve(dirPath)` (and `dirReal` when `rawPath` is absolute) so
- * Windows 8.3 short paths (`RUNNER~1`) or symlinked parent dirs (`/var` -> `/private/var`) do not fail spuriously.
- */
-function isLexicallyOutsidePluginDir(
-  dirAbs: string,
-  dirReal: string | undefined,
-  rawPath: string,
-  resolvedPath: string,
-): boolean {
-  if (!isAbsolute(rawPath)) {
-    return isOutsideBase(dirAbs, resolvedPath);
-  }
-  return isOutsideBase(dirAbs, resolvedPath) && (dirReal === undefined || isOutsideBase(dirReal, resolvedPath));
-}
-
-function resolveNearestRealpathSync(target: string): { kind: 'ok'; real: string } | { kind: 'dangling-symlink' } {
-  let cur = target;
-  for (;;) {
-    try {
-      return { kind: 'ok', real: realpathSync(cur) };
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
-      // A dangling symlink fails realpathSync with ENOENT; surface it as a symlink escape rather than skipping to parent.
-      try {
-        if (lstatSync(cur).isSymbolicLink()) return { kind: 'dangling-symlink' };
-      } catch {
-        // Missing component: walk up to nearest existing ancestor.
-      }
-      const parent = dirname(cur);
-      if (parent === cur) throw err;
-      cur = parent;
-    }
-  }
-}
-
-function assertContainedInPluginDir(
-  dirPath: string,
-  dirReal: string,
-  rawPath: string,
-  resolvedPath: string,
-  fieldLabel: string,
-): void {
-  const dirAbs = resolve(dirPath);
-  if (isLexicallyOutsidePluginDir(dirAbs, dirReal, rawPath, resolvedPath)) {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirPath} ${fieldLabel} escapes plugin directory: ${rawPath}`,
-      400,
-      { dirPath, [fieldLabel]: rawPath },
-    );
-  }
-  try {
-    const resolved = resolveNearestRealpathSync(resolvedPath);
-    if (resolved.kind === 'dangling-symlink' || isOutsideBase(dirReal, resolved.real)) {
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `External plugin ${dirPath} ${fieldLabel} symlink escapes plugin directory: ${rawPath}`,
-        400,
-        { dirPath, [fieldLabel]: rawPath },
-      );
-    }
-  } catch (err) {
-    if (err instanceof HelmxError) throw err;
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `External plugin ${dirPath} ${fieldLabel} cannot be accessed: ${err instanceof Error ? err.message : String(err)}`,
-      400,
-      { dirPath, [fieldLabel]: rawPath },
-    );
-  }
-}
-
 function resolveExternalPrebuiltClientDir(
   dirPath: string,
+  dirAbs: string,
   dirReal: string,
   pluginId: string,
   codePrebuiltDir: unknown,
@@ -411,14 +306,14 @@ function resolveExternalPrebuiltClientDir(
       );
     }
     const resolvedPrebuilt = resolve(dirPath, codePrebuiltDir);
-    assertContainedInPluginDir(dirPath, dirReal, codePrebuiltDir, resolvedPrebuilt, 'prebuiltClientDir');
+    assertContainedInPluginDir(dirPath, dirAbs, dirReal, codePrebuiltDir, resolvedPrebuilt, 'prebuiltClientDir');
     const { rootReal } = readPrebuiltClientManifest(resolvedPrebuilt, pluginId);
     return rootReal;
   }
   const helmxClientDist = readHelmxClientDist(dirPath);
   if (helmxClientDist !== undefined) {
     const resolvedDist = resolve(dirPath, helmxClientDist);
-    assertContainedInPluginDir(dirPath, dirReal, helmxClientDist, resolvedDist, 'clientDist');
+    assertContainedInPluginDir(dirPath, dirAbs, dirReal, helmxClientDist, resolvedDist, 'clientDist');
     const { rootReal } = readPrebuiltClientManifest(resolvedDist, pluginId);
     return rootReal;
   }
@@ -434,7 +329,7 @@ function resolveExternalPrebuiltClientDir(
       { dirPath, prebuiltClientDir: defaultDist },
     );
   }
-  assertContainedInPluginDir(dirPath, dirReal, PREBUILT_CLIENT_DIR_NAME, defaultDist, PREBUILT_CLIENT_DIR_NAME);
+  assertContainedInPluginDir(dirPath, dirAbs, dirReal, PREBUILT_CLIENT_DIR_NAME, defaultDist, PREBUILT_CLIENT_DIR_NAME);
   const { rootReal } = readPrebuiltClientManifest(defaultDist, pluginId);
   return rootReal;
 }
@@ -445,8 +340,9 @@ function resolveExternalPrebuiltClientDir(
  * `undefined` only when no prebuilt client directory is declared or present on disk.
  */
 export function verifyDeclaredPrebuiltDir(dirPath: string): string | undefined {
-  const dirReal = realpathSync(dirPath);
-  const prebuiltRoot = resolveExternalPrebuiltClientDir(dirPath, dirReal, dirPath, undefined);
+  const dirAbs = resolve(dirPath);
+  const dirReal = nativeRealpathSync(dirAbs);
+  const prebuiltRoot = resolveExternalPrebuiltClientDir(dirPath, dirAbs, dirReal, dirPath, undefined);
   if (prebuiltRoot === undefined) return undefined;
   return verifyPrebuiltClientDir(prebuiltRoot, dirPath).rootReal;
 }
@@ -466,21 +362,17 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
     ...(readManifestOptional(dirPath)?.dependencies ?? []),
     ...(readHelmxField(dirPath)?.dependencies ?? []),
   ];
-  const seenDeps = new Set<string>();
-  const mergedDeps: string[] = [];
-  for (const dep of [...codeDeps, ...manifestDeps]) {
-    if (seenDeps.has(dep)) continue;
-    seenDeps.add(dep);
-    mergedDeps.push(dep);
-  }
+  const mergedDeps = dedupePreserveOrder([...codeDeps, ...manifestDeps]);
   if (mergedDeps.length > 0) {
     normalized.dependencies = mergedDeps;
   } else {
     delete normalized.dependencies;
   }
-  const dirReal = realpathSync(dirPath);
+  const dirAbs = resolve(dirPath);
+  const dirReal = nativeRealpathSync(dirAbs);
   const resolvedPrebuilt = resolveExternalPrebuiltClientDir(
     dirPath,
+    dirAbs,
     dirReal,
     definition.id,
     normalized.prebuiltClientDir,
@@ -497,7 +389,7 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
     const helmxClientRoot = readHelmxClientRoot(dirPath);
     if (helmxClientRoot !== undefined) {
       const resolvedRoot = resolve(dirPath, helmxClientRoot);
-      assertContainedInPluginDir(dirPath, dirReal, helmxClientRoot, resolvedRoot, 'clientRoot');
+      assertContainedInPluginDir(dirPath, dirAbs, dirReal, helmxClientRoot, resolvedRoot, 'clientRoot');
       normalized.clientRoot = resolvedRoot;
       return normalized;
     }
@@ -518,7 +410,7 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   }
   if (!isAbsolute(clientRoot)) {
     const resolvedRoot = resolve(dirPath, clientRoot);
-    assertContainedInPluginDir(dirPath, dirReal, clientRoot, resolvedRoot, 'clientRoot');
+    assertContainedInPluginDir(dirPath, dirAbs, dirReal, clientRoot, resolvedRoot, 'clientRoot');
     normalized.clientRoot = resolvedRoot;
   }
   return normalized;
