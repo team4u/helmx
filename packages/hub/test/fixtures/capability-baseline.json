@@ -1,0 +1,3060 @@
+{
+  "coreCliCommandPaths": [
+    "abort",
+    "actions list",
+    "api",
+    "artifacts get",
+    "artifacts list",
+    "artifacts put",
+    "ask",
+    "asks answer",
+    "asks cancel",
+    "asks list",
+    "conversations compact",
+    "conversations continue",
+    "conversations create",
+    "conversations delete",
+    "conversations entry",
+    "conversations file",
+    "conversations fork",
+    "conversations get",
+    "conversations list",
+    "conversations promote",
+    "conversations reset",
+    "conversations runtime-model",
+    "conversations update",
+    "conversations watch",
+    "conversations withdraw",
+    "credentials delete",
+    "credentials list",
+    "credentials set",
+    "doctor",
+    "env exec",
+    "events watch",
+    "login",
+    "models default",
+    "models filter",
+    "models list",
+    "models providers",
+    "models refresh",
+    "nodes dirs",
+    "nodes endpoints",
+    "nodes forward",
+    "nodes forward-inspect",
+    "nodes forward-stop",
+    "nodes forwards",
+    "nodes issue",
+    "nodes list",
+    "nodes remove",
+    "nodes retry-upgrade",
+    "nodes upgrade",
+    "omnibox search",
+    "omnibox suggest",
+    "plugins build",
+    "plugins client",
+    "plugins config",
+    "plugins config-catalog",
+    "plugins disable",
+    "plugins doc",
+    "plugins doctor",
+    "plugins enable",
+    "plugins init",
+    "plugins install",
+    "plugins list",
+    "plugins manifest",
+    "plugins reload",
+    "plugins remove",
+    "plugins rescan",
+    "plugins types",
+    "plugins update",
+    "profiles create",
+    "profiles delete",
+    "profiles get",
+    "profiles list",
+    "profiles update",
+    "providers list",
+    "providers set",
+    "restart",
+    "search",
+    "send",
+    "service",
+    "setup",
+    "skills delete",
+    "skills export-kit",
+    "skills kits",
+    "skills kits-record",
+    "skills list",
+    "skills read",
+    "skills save",
+    "start",
+    "status",
+    "stop",
+    "templates delete",
+    "templates list",
+    "templates save",
+    "update"
+  ],
+  "coreOperations": [
+    {
+      "key": "asks.answer",
+      "http": "POST /api/asks/:askId/answer",
+      "queryParams": [],
+      "cliCommand": "asks answer",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "answers",
+        "expectedStateSeq",
+        "id"
+      ]
+    },
+    {
+      "key": "asks.cancel",
+      "http": "POST /api/asks/:askId/cancel",
+      "queryParams": [],
+      "cliCommand": "asks cancel",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "asks.list",
+      "http": "GET /api/asks",
+      "queryParams": [
+        "conversationId",
+        "status"
+      ],
+      "cliCommand": "asks list",
+      "cliPositionals": [],
+      "inputFields": [
+        "conversationId",
+        "status"
+      ]
+    },
+    {
+      "key": "auth.login",
+      "http": "POST /api/auth/login",
+      "queryParams": [],
+      "cliCommand": "login",
+      "cliPositionals": [],
+      "inputFields": [
+        "password"
+      ]
+    },
+    {
+      "key": "auth.setup",
+      "http": "POST /api/auth/setup",
+      "queryParams": [],
+      "cliCommand": "setup",
+      "cliPositionals": [],
+      "inputFields": [
+        "password"
+      ]
+    },
+    {
+      "key": "auth.status",
+      "http": "GET /api/auth/status",
+      "queryParams": [],
+      "cliCommand": "status",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "conversations.abort",
+      "http": "POST /api/conversations/:id/abort",
+      "queryParams": [],
+      "cliCommand": "abort",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "key": "conversations.artifacts_list",
+      "http": "GET /api/conversations/:id/artifacts",
+      "queryParams": [],
+      "cliCommand": "artifacts list",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "key": "conversations.bulk_delete",
+      "http": "POST /api/conversations/bulk-delete",
+      "queryParams": [],
+      "cliCommand": "conversations delete",
+      "cliPositionals": [
+        "ids:opt"
+      ],
+      "inputFields": [
+        "ids"
+      ]
+    },
+    {
+      "key": "conversations.compact",
+      "http": "POST /api/conversations/:id/compact",
+      "queryParams": [],
+      "cliCommand": "conversations compact",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "instructions"
+      ]
+    },
+    {
+      "key": "conversations.continue",
+      "http": "POST /api/conversations/:id/continue",
+      "queryParams": [
+        "wait"
+      ],
+      "cliCommand": "conversations continue",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "wait"
+      ]
+    },
+    {
+      "key": "conversations.create",
+      "http": "POST /api/conversations",
+      "queryParams": [],
+      "cliCommand": "conversations create",
+      "cliPositionals": [],
+      "inputFields": [
+        "cwd",
+        "model",
+        "nodeId",
+        "parentConversationId",
+        "profileId",
+        "tags",
+        "title"
+      ]
+    },
+    {
+      "key": "conversations.delete",
+      "http": "DELETE /api/conversations/:id",
+      "queryParams": [],
+      "cliCommand": "conversations delete",
+      "cliPositionals": [],
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "key": "conversations.entry",
+      "http": "GET /api/conversations/:id/entries/:entryId",
+      "queryParams": [],
+      "cliCommand": "conversations entry",
+      "cliPositionals": [
+        "conversationId:opt",
+        "entryId:req"
+      ],
+      "inputFields": [
+        "conversationId",
+        "entryId"
+      ]
+    },
+    {
+      "key": "conversations.fork",
+      "http": "POST /api/conversations/:id/fork",
+      "queryParams": [],
+      "cliCommand": "conversations fork",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "entryId",
+        "title"
+      ]
+    },
+    {
+      "key": "conversations.get",
+      "http": "GET /api/conversations/:id",
+      "queryParams": [
+        "cursor",
+        "limit",
+        "turns",
+        "view"
+      ],
+      "cliCommand": "conversations get",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "cursor",
+        "limit",
+        "turns",
+        "view"
+      ]
+    },
+    {
+      "key": "conversations.list",
+      "http": "GET /api/conversations",
+      "queryParams": [
+        "all",
+        "ownedBy",
+        "parent",
+        "profileId",
+        "status",
+        "tag",
+        "topLevelOnly"
+      ],
+      "cliCommand": "conversations list",
+      "cliPositionals": [],
+      "inputFields": [
+        "all",
+        "ownedBy",
+        "parentConversationId",
+        "profileId",
+        "status",
+        "tag",
+        "topLevelOnly"
+      ]
+    },
+    {
+      "key": "conversations.promote",
+      "http": "POST /api/conversations/:id/promote",
+      "queryParams": [],
+      "cliCommand": "conversations promote",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "submissionId"
+      ]
+    },
+    {
+      "key": "conversations.reset",
+      "http": "POST /api/conversations/:id/reset",
+      "queryParams": [],
+      "cliCommand": "conversations reset",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "handoff"
+      ]
+    },
+    {
+      "key": "conversations.runtime_model",
+      "http": "PUT /api/conversations/:id/runtime-model",
+      "queryParams": [],
+      "cliCommand": "conversations runtime-model",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "clear",
+        "conversationId",
+        "model",
+        "resetOnRunEnd",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "key": "conversations.search",
+      "http": "GET /api/search",
+      "queryParams": [
+        "limit",
+        "maxPerConversation",
+        "ownedBy",
+        "profileId",
+        "q",
+        "topLevelOnly"
+      ],
+      "cliCommand": "search",
+      "cliPositionals": [
+        "q:req"
+      ],
+      "inputFields": [
+        "limit",
+        "maxPerConversation",
+        "ownedBy",
+        "profileId",
+        "q",
+        "topLevelOnly"
+      ]
+    },
+    {
+      "key": "conversations.send",
+      "http": "POST /api/conversations/:id/input",
+      "queryParams": [
+        "wait"
+      ],
+      "cliCommand": "send",
+      "cliPositionals": [
+        "conversationId:opt",
+        "text:opt"
+      ],
+      "inputFields": [
+        "attachments",
+        "conversationId",
+        "meta",
+        "model",
+        "modelScope",
+        "origin",
+        "references",
+        "replaceFromEntryId",
+        "text",
+        "thinkingLevel",
+        "wait",
+        "whenBusy",
+        "whenPendingAsk"
+      ]
+    },
+    {
+      "key": "conversations.update",
+      "http": "PATCH /api/conversations/:id",
+      "queryParams": [],
+      "cliCommand": "conversations update",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "clearError",
+        "conversationId",
+        "cwd",
+        "model",
+        "nodeId",
+        "pinned",
+        "profileId",
+        "tags",
+        "thinkingLevel",
+        "title",
+        "unread"
+      ]
+    },
+    {
+      "key": "conversations.withdraw",
+      "http": "POST /api/conversations/:id/withdraw",
+      "queryParams": [],
+      "cliCommand": "conversations withdraw",
+      "cliPositionals": [
+        "conversationId:opt"
+      ],
+      "inputFields": [
+        "conversationId",
+        "submissionId"
+      ]
+    },
+    {
+      "key": "credentials.delete",
+      "http": "DELETE /api/credentials/:id",
+      "queryParams": [],
+      "cliCommand": "credentials delete",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "credentials.list",
+      "http": "GET /api/credentials",
+      "queryParams": [],
+      "cliCommand": "credentials list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "credentials.set",
+      "http": "PUT /api/credentials/:id",
+      "queryParams": [],
+      "cliCommand": "credentials set",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id",
+        "value"
+      ]
+    },
+    {
+      "key": "models.default",
+      "http": "PUT /api/models/default",
+      "queryParams": [],
+      "cliCommand": "models default",
+      "cliPositionals": [],
+      "inputFields": [
+        "compactionModel",
+        "compactionThinkingLevel",
+        "model",
+        "modelThinking",
+        "modelThinkingLevel",
+        "modelThinkingLevels",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "key": "models.default_get",
+      "http": "GET /api/models/default",
+      "queryParams": [],
+      "cliCommand": "models default",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "models.filter",
+      "http": "PUT /api/models/filter",
+      "queryParams": [],
+      "cliCommand": "models filter",
+      "cliPositionals": [],
+      "inputFields": [
+        "disabledModels",
+        "provider"
+      ]
+    },
+    {
+      "key": "models.list",
+      "http": "GET /api/models",
+      "queryParams": [],
+      "cliCommand": "models list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "models.providers",
+      "http": "GET /api/models/providers",
+      "queryParams": [],
+      "cliCommand": "models providers",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "models.refresh",
+      "http": "POST /api/models/refresh",
+      "queryParams": [],
+      "cliCommand": "models refresh",
+      "cliPositionals": [],
+      "inputFields": [
+        "force",
+        "provider",
+        "providers"
+      ]
+    },
+    {
+      "key": "nodes.auto_upgrade_retry",
+      "http": "POST /api/nodes/:id/auto-upgrade/retry",
+      "queryParams": [],
+      "cliCommand": "nodes retry-upgrade",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "nodes.dirs",
+      "http": "GET /api/nodes/:id/dirs",
+      "queryParams": [
+        "includeFiles",
+        "path"
+      ],
+      "cliCommand": "nodes dirs",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id",
+        "includeFiles",
+        "path"
+      ]
+    },
+    {
+      "key": "nodes.endpoints",
+      "http": "GET /api/nodes/endpoints",
+      "queryParams": [],
+      "cliCommand": "nodes endpoints",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "nodes.forward_inspect",
+      "http": "GET /api/nodes/forward/:id",
+      "queryParams": [],
+      "cliCommand": "nodes forward-inspect",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "nodes.forward_stop",
+      "http": "DELETE /api/nodes/forward/:id",
+      "queryParams": [],
+      "cliCommand": "nodes forward-stop",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "nodes.forwards",
+      "http": "GET /api/nodes/forward",
+      "queryParams": [],
+      "cliCommand": "nodes forwards",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "nodes.issue",
+      "http": "POST /api/nodes/issue",
+      "queryParams": [],
+      "cliCommand": "nodes issue",
+      "cliPositionals": [
+        "nodeId:req"
+      ],
+      "inputFields": [
+        "hubUrl",
+        "nodeId"
+      ]
+    },
+    {
+      "key": "nodes.list",
+      "http": "GET /api/nodes",
+      "queryParams": [],
+      "cliCommand": "nodes list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "nodes.remove",
+      "http": "DELETE /api/nodes/:id",
+      "queryParams": [],
+      "cliCommand": "nodes remove",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "nodes.upgrade",
+      "http": "POST /api/nodes/:id/upgrade",
+      "queryParams": [],
+      "cliCommand": "nodes upgrade",
+      "cliPositionals": [],
+      "inputFields": [
+        "force",
+        "id",
+        "registryUrl",
+        "targetVersion"
+      ]
+    },
+    {
+      "key": "nodes.upgrade_check",
+      "http": "GET /api/nodes/:id/upgrade/check",
+      "queryParams": [
+        "registryUrl"
+      ],
+      "cliCommand": "nodes upgrade",
+      "cliPositionals": [],
+      "inputFields": [
+        "id",
+        "registryUrl"
+      ]
+    },
+    {
+      "key": "omnibox.search",
+      "http": "GET /api/omnibox/search",
+      "queryParams": [
+        "contextOnly",
+        "conversationId",
+        "entityId",
+        "limit",
+        "locale",
+        "pluginId",
+        "profileId",
+        "q",
+        "screenId",
+        "surface",
+        "surfaceParams"
+      ],
+      "cliCommand": "omnibox search",
+      "cliPositionals": [
+        "q:req"
+      ],
+      "inputFields": [
+        "contextOnly",
+        "conversationId",
+        "entityId",
+        "limit",
+        "locale",
+        "pluginId",
+        "profileId",
+        "q",
+        "screenId",
+        "surface",
+        "surfaceParams"
+      ]
+    },
+    {
+      "key": "omnibox.suggest",
+      "http": "GET /api/omnibox/suggest",
+      "queryParams": [
+        "conversationId",
+        "entityId",
+        "limit",
+        "locale",
+        "pluginId",
+        "profileId",
+        "screenId",
+        "surface",
+        "surfaceParams"
+      ],
+      "cliCommand": "omnibox suggest",
+      "cliPositionals": [],
+      "inputFields": [
+        "conversationId",
+        "entityId",
+        "limit",
+        "locale",
+        "pluginId",
+        "profileId",
+        "screenId",
+        "surface",
+        "surfaceParams"
+      ]
+    },
+    {
+      "key": "plugins.config_catalog",
+      "http": "GET /api/plugins/config-catalog",
+      "queryParams": [],
+      "cliCommand": "plugins config-catalog",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "plugins.config_get",
+      "http": "GET /api/plugins/:id/config",
+      "queryParams": [],
+      "cliCommand": "plugins config",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "plugins.config_set",
+      "http": "PUT /api/plugins/:id/config",
+      "queryParams": [],
+      "cliCommand": "plugins config",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id",
+        "values"
+      ]
+    },
+    {
+      "key": "plugins.disable",
+      "http": "POST /api/plugins/:id/disable",
+      "queryParams": [
+        "force"
+      ],
+      "cliCommand": "plugins disable",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "force",
+        "id"
+      ]
+    },
+    {
+      "key": "plugins.doc",
+      "http": "GET /api/plugins/:id/docs/:name",
+      "queryParams": [
+        "conversationId"
+      ],
+      "cliCommand": "plugins doc",
+      "cliPositionals": [
+        "pluginId:req",
+        "name:req"
+      ],
+      "inputFields": [
+        "conversationId",
+        "name",
+        "pluginId"
+      ]
+    },
+    {
+      "key": "plugins.doctor",
+      "http": "POST /api/plugins/doctor",
+      "queryParams": [],
+      "cliCommand": "plugins doctor",
+      "cliPositionals": [],
+      "inputFields": [
+        "id",
+        "path"
+      ]
+    },
+    {
+      "key": "plugins.enable",
+      "http": "POST /api/plugins/:id/enable",
+      "queryParams": [],
+      "cliCommand": "plugins enable",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "plugins.install",
+      "http": "POST /api/plugins/install",
+      "queryParams": [],
+      "cliCommand": "plugins install",
+      "cliPositionals": [
+        "source:req"
+      ],
+      "inputFields": [
+        "enable",
+        "source"
+      ]
+    },
+    {
+      "key": "plugins.list",
+      "http": "GET /api/plugins",
+      "queryParams": [],
+      "cliCommand": "plugins list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "plugins.manifest",
+      "http": "GET /api/plugins/:id/manifest",
+      "queryParams": [],
+      "cliCommand": "plugins manifest",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "plugins.reload",
+      "http": "POST /api/plugins/:id/reload",
+      "queryParams": [],
+      "cliCommand": "plugins reload",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "plugins.remove",
+      "http": "POST /api/plugins/:id/remove",
+      "queryParams": [],
+      "cliCommand": "plugins remove",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "plugins.rescan",
+      "http": "POST /api/plugins/rescan",
+      "queryParams": [],
+      "cliCommand": "plugins rescan",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "plugins.update",
+      "http": "POST /api/plugins/:id/update",
+      "queryParams": [],
+      "cliCommand": "plugins update",
+      "cliPositionals": [
+        "id:opt"
+      ],
+      "inputFields": [
+        "id",
+        "source"
+      ]
+    },
+    {
+      "key": "profiles.create",
+      "http": "POST /api/profiles",
+      "queryParams": [],
+      "cliCommand": "profiles create",
+      "cliPositionals": [
+        "id:opt"
+      ],
+      "inputFields": [
+        "cwd",
+        "id",
+        "managedByPlugin",
+        "model",
+        "name",
+        "nodeId",
+        "restrictToCwd",
+        "skills",
+        "starters",
+        "system",
+        "tags",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "key": "profiles.delete",
+      "http": "DELETE /api/profiles/:id",
+      "queryParams": [],
+      "cliCommand": "profiles delete",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "profiles.get",
+      "http": "GET /api/profiles/:id",
+      "queryParams": [],
+      "cliCommand": "profiles get",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "profiles.list",
+      "http": "GET /api/profiles",
+      "queryParams": [],
+      "cliCommand": "profiles list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "profiles.update",
+      "http": "PUT /api/profiles/:id",
+      "queryParams": [],
+      "cliCommand": "profiles update",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "cwd",
+        "id",
+        "managedByPlugin",
+        "model",
+        "name",
+        "nodeId",
+        "profileId",
+        "restrictToCwd",
+        "skills",
+        "starters",
+        "system",
+        "tags",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "key": "providers.list",
+      "http": "GET /api/providers",
+      "queryParams": [],
+      "cliCommand": "providers list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "providers.set",
+      "http": "PUT /api/providers",
+      "queryParams": [],
+      "cliCommand": "providers set",
+      "cliPositionals": [],
+      "inputFields": [
+        "providers"
+      ]
+    },
+    {
+      "key": "skills.catalog",
+      "http": "GET /api/skills/scoped/catalog",
+      "queryParams": [
+        "cwd",
+        "nodeId"
+      ],
+      "cliCommand": "skills list",
+      "cliPositionals": [],
+      "inputFields": [
+        "cwd",
+        "nodeId"
+      ]
+    },
+    {
+      "key": "skills.delete",
+      "http": "DELETE /api/skills/:id",
+      "queryParams": [],
+      "cliCommand": "skills delete",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "skills.kits_export",
+      "http": "POST /api/skills/kits/export",
+      "queryParams": [],
+      "cliCommand": "skills export-kit",
+      "cliPositionals": [],
+      "inputFields": [
+        "allowSuspectedSecrets",
+        "description",
+        "includeReferencedSkills",
+        "name",
+        "plugins",
+        "profiles",
+        "skillId",
+        "templates",
+        "version"
+      ]
+    },
+    {
+      "key": "skills.kits_record",
+      "http": "POST /api/skills/kits/:id/record",
+      "queryParams": [],
+      "cliCommand": "skills kits-record",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "cwd",
+        "id",
+        "nodeId",
+        "plugins",
+        "profiles",
+        "remove",
+        "templates"
+      ]
+    },
+    {
+      "key": "skills.kits_status",
+      "http": "GET /api/skills/kits",
+      "queryParams": [
+        "cwd",
+        "nodeId"
+      ],
+      "cliCommand": "skills kits",
+      "cliPositionals": [],
+      "inputFields": [
+        "cwd",
+        "nodeId"
+      ]
+    },
+    {
+      "key": "skills.list",
+      "http": "GET /api/skills",
+      "queryParams": [],
+      "cliCommand": "skills list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "skills.read",
+      "http": "GET /api/skills/:id",
+      "queryParams": [
+        "cwd",
+        "nodeId",
+        "path"
+      ],
+      "cliCommand": "skills read",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "cwd",
+        "id",
+        "nodeId",
+        "path"
+      ]
+    },
+    {
+      "key": "skills.save",
+      "http": "PUT /api/skills/:id",
+      "queryParams": [],
+      "cliCommand": "skills save",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id",
+        "references",
+        "skillMd"
+      ]
+    },
+    {
+      "key": "templates.delete",
+      "http": "DELETE /api/templates/:id",
+      "queryParams": [],
+      "cliCommand": "templates delete",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "key": "templates.list",
+      "http": "GET /api/templates",
+      "queryParams": [],
+      "cliCommand": "templates list",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "templates.save",
+      "http": "PUT /api/templates/:id",
+      "queryParams": [],
+      "cliCommand": "templates save",
+      "cliPositionals": [
+        "id:req"
+      ],
+      "inputFields": [
+        "id",
+        "label",
+        "model",
+        "modelScope",
+        "prompt",
+        "thinkingLevel"
+      ]
+    }
+  ],
+  "enabledPluginIds": [
+    "builtin:btw",
+    "builtin:changes",
+    "builtin:context-receipt",
+    "builtin:json-render",
+    "builtin:magpie",
+    "builtin:memory",
+    "builtin:mentions",
+    "builtin:mermaid",
+    "builtin:notes",
+    "builtin:plan",
+    "builtin:port-forward",
+    "builtin:skill-kits",
+    "builtin:steps",
+    "builtin:swarm",
+    "builtin:terminal",
+    "builtin:tiers",
+    "builtin:title",
+    "builtin:token-speed",
+    "builtin:triggers",
+    "builtin:workflow",
+    "builtin:worktree"
+  ],
+  "actions": [
+    {
+      "qualifiedId": "builtin:btw:ask",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "keepOpen",
+        "model",
+        "question",
+        "timeoutMs",
+        "wait"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:btw:dismiss",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:btw:keep",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:btw:stop",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:changes:inspect_workspace",
+      "visibility": "public",
+      "inputFields": [
+        "baseCommit",
+        "commit",
+        "conversationId",
+        "scope",
+        "terminalId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:changes:inspect_workspace_file",
+      "visibility": "public",
+      "inputFields": [
+        "baseCommit",
+        "commit",
+        "contextLines",
+        "conversationId",
+        "filePath",
+        "oldPath",
+        "scope",
+        "terminalId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:context-receipt:get",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:context-receipt:history",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "limit"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:magpie:quota",
+      "visibility": "public",
+      "inputFields": [
+        "model"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:magpie:refresh",
+      "visibility": "public",
+      "inputFields": [
+        "onlyIfChanged"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:magpie:status",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:memory:configure",
+      "visibility": "public",
+      "inputFields": [
+        "enabled",
+        "profileId",
+        "text"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:delete",
+      "visibility": "public",
+      "inputFields": [
+        "profileId",
+        "topic"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:dream",
+      "visibility": "public",
+      "inputFields": [
+        "profileId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:dream_configure",
+      "visibility": "public",
+      "inputFields": [
+        "enabled",
+        "hour",
+        "timezone"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:dream_status",
+      "visibility": "public",
+      "inputFields": [
+        "profileId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:get",
+      "visibility": "public",
+      "inputFields": [
+        "profileId",
+        "topic"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:search",
+      "visibility": "public",
+      "inputFields": [
+        "profileId",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:memory:set",
+      "visibility": "public",
+      "inputFields": [
+        "description",
+        "mode",
+        "profileId",
+        "text",
+        "topic"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:mentions:list_mentionable",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "profileId",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:mentions:list_workspace_files",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "profileId",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:add_vault",
+      "visibility": "public",
+      "inputFields": [
+        "autoCommit",
+        "id",
+        "label",
+        "nodeId",
+        "path"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:capture_conversation",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "hint",
+        "model",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:complete_notes",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "limit",
+        "profileId",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:create",
+      "visibility": "public",
+      "inputFields": [
+        "content",
+        "folder",
+        "tags",
+        "title",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:delete",
+      "visibility": "public",
+      "inputFields": [
+        "deleteOrphanAssets",
+        "excludeAssets",
+        "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:delete_asset",
+      "visibility": "public",
+      "inputFields": [
+        "force",
+        "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:edit",
+      "visibility": "public",
+      "inputFields": [
+        "append",
+        "edits",
+        "expectedSha256",
+        "newText",
+        "oldText",
+        "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:grep",
+      "visibility": "public",
+      "inputFields": [
+        "contextLines",
+        "ignoreCase",
+        "maxMatches",
+        "path",
+        "queries",
+        "query",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:history",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:import_asset",
+      "visibility": "public",
+      "inputFields": [
+        "filename",
+        "notePath",
+        "sourcePath",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:index",
+      "visibility": "public",
+      "inputFields": [
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:init_git",
+      "visibility": "public",
+      "inputFields": [
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:list_assets",
+      "visibility": "public",
+      "inputFields": [
+        "includeReferences",
+        "notePath",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:read",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "offset",
+        "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:remove_vault",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:revision",
+      "visibility": "public",
+      "inputFields": [
+        "path",
+        "rev",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:rewrite_selection",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "instruction",
+        "model",
+        "notePath",
+        "preset",
+        "text",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:save",
+      "visibility": "public",
+      "inputFields": [
+        "content",
+        "expectedSha256",
+        "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:search",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "query",
+        "tag",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:update_vault",
+      "visibility": "public",
+      "inputFields": [
+        "autoCommit",
+        "id",
+        "label"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:vaults",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:plan:get",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:plan:set_mode",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "mode"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:plan:toggle",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:plan:update_draft",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedVersion",
+        "markdown",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:port-forward:create",
+      "visibility": "public",
+      "inputFields": [
+        "enabled",
+        "listenHost",
+        "listenPort",
+        "name",
+        "nodeId",
+        "targetHost",
+        "targetPort"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:port-forward:delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:port-forward:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:port-forward:pause_runtime",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:port-forward:start",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:port-forward:stop",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:port-forward:stop_all",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:port-forward:update",
+      "visibility": "public",
+      "inputFields": [
+        "enabled",
+        "id",
+        "listenHost",
+        "listenPort",
+        "name",
+        "nodeId",
+        "targetHost",
+        "targetPort"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:skill-kits:export",
+      "visibility": "internal",
+      "inputFields": [
+        "allowSuspectedSecrets",
+        "description",
+        "includeReferencedSkills",
+        "name",
+        "plugins",
+        "profiles",
+        "skillId",
+        "templates",
+        "version"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:skill-kits:record",
+      "visibility": "internal",
+      "inputFields": [
+        "cwd",
+        "id",
+        "nodeId",
+        "plugins",
+        "profiles",
+        "remove",
+        "templates"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:skill-kits:status",
+      "visibility": "internal",
+      "inputFields": [
+        "cwd",
+        "nodeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:steps:clear",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:steps:dismiss",
+      "visibility": "ui",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:steps:get",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:abort_worker",
+      "visibility": "public",
+      "inputFields": [
+        "groupId",
+        "name",
+        "workerConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:archive_worker",
+      "visibility": "public",
+      "inputFields": [
+        "allowUnverifiedUsage",
+        "force",
+        "groupId",
+        "keepWorktree",
+        "name",
+        "workerConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:board_post",
+      "visibility": "public",
+      "inputFields": [
+        "body",
+        "groupId",
+        "kind",
+        "refs",
+        "to",
+        "wake"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:board_read",
+      "visibility": "public",
+      "inputFields": [
+        "groupId",
+        "limit",
+        "seqs",
+        "sinceSeq"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:board_status",
+      "visibility": "public",
+      "inputFields": [
+        "groupId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:close_group",
+      "visibility": "public",
+      "inputFields": [
+        "abortRunning",
+        "allowUnverifiedUsage",
+        "force",
+        "groupId",
+        "keepWorktree",
+        "summary"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:complete_board_members",
+      "visibility": "ui",
+      "inputFields": [
+        "conversationId",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:create_group",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "objective",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:dispatch_worker",
+      "visibility": "public",
+      "inputFields": [
+        "access",
+        "cwd",
+        "effort",
+        "forkEntryId",
+        "forkFrom",
+        "groupId",
+        "isolation",
+        "model",
+        "name",
+        "nodeId",
+        "profileId",
+        "prompt",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:inspect_worker",
+      "visibility": "public",
+      "inputFields": [
+        "groupId",
+        "name",
+        "workerConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:list_groups",
+      "visibility": "public",
+      "inputFields": [
+        "coordinatorConversationId",
+        "status"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:switch_worker_model",
+      "visibility": "public",
+      "inputFields": [
+        "effort",
+        "groupId",
+        "model",
+        "name",
+        "prompt",
+        "restart",
+        "workerConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:swarm:update_group",
+      "visibility": "public",
+      "inputFields": [
+        "groupId",
+        "objective",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:clear",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:close",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:complete_terminals",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "limit",
+        "nodeId",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:create",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "cols",
+        "command",
+        "conversationId",
+        "cwd",
+        "env",
+        "model",
+        "nodeId",
+        "presetId",
+        "requestId",
+        "rows",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:list",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "nodeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:list_workspace_files",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "limit",
+        "query"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:preferences_get",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:terminal:preferences_save",
+      "visibility": "public",
+      "inputFields": [
+        "keybindings",
+        "mobileToolbarIds"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:preset_delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:preset_models",
+      "visibility": "public",
+      "inputFields": [
+        "nodeId",
+        "presetId",
+        "refresh"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:preset_save",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "blockedPatterns",
+        "command",
+        "defaultModel",
+        "env",
+        "icon",
+        "id",
+        "modelFlag",
+        "models",
+        "name",
+        "probeBinary",
+        "statusStrategy"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:presets_list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:terminal:probe_node",
+      "visibility": "public",
+      "inputFields": [
+        "nodeId",
+        "refresh"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:prune_exited",
+      "visibility": "public",
+      "inputFields": [
+        "nodeId",
+        "onlyClean"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:read",
+      "visibility": "public",
+      "inputFields": [
+        "ansi",
+        "caseSensitive",
+        "contextLines",
+        "grep",
+        "id",
+        "lines",
+        "offset"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:rename",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:restart",
+      "visibility": "public",
+      "inputFields": [
+        "expectedGeneration",
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:send",
+      "visibility": "public",
+      "inputFields": [
+        "bracketedPaste",
+        "enter",
+        "enterDelayMs",
+        "expectedGeneration",
+        "id",
+        "keys",
+        "requestId",
+        "steps",
+        "text"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:wait",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "includeTailLines",
+        "matchCaseSensitive",
+        "matchText",
+        "targets",
+        "timeoutMs"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:tiers:apply_template",
+      "visibility": "public",
+      "inputFields": [
+        "force",
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:tiers:delete_template",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:tiers:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:tiers:remove",
+      "visibility": "public",
+      "inputFields": [
+        "force",
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:tiers:replace",
+      "visibility": "ui",
+      "inputFields": [
+        "force",
+        "tiers"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:tiers:save_template",
+      "visibility": "public",
+      "inputFields": [
+        "description",
+        "id",
+        "name",
+        "tiers"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:tiers:set",
+      "visibility": "public",
+      "inputFields": [
+        "description",
+        "id",
+        "model",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:title:generate",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:cron_create",
+      "visibility": "public",
+      "inputFields": [
+        "catchUp",
+        "description",
+        "enabled",
+        "id",
+        "keepLast",
+        "mode",
+        "profileId",
+        "schedule",
+        "targetConversationId",
+        "text",
+        "timezone"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:cron_delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:cron_list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:triggers:cron_trigger",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:cron_update",
+      "visibility": "public",
+      "inputFields": [
+        "catchUp",
+        "description",
+        "enabled",
+        "id",
+        "keepLast",
+        "mode",
+        "profileId",
+        "schedule",
+        "targetConversationId",
+        "text",
+        "timezone"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:webhook_create",
+      "visibility": "public",
+      "inputFields": [
+        "description",
+        "id",
+        "keepLast",
+        "mode",
+        "profileId",
+        "secret",
+        "targetConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:webhook_delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:triggers:webhook_list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:triggers:webhook_update",
+      "visibility": "public",
+      "inputFields": [
+        "description",
+        "id",
+        "keepLast",
+        "mode",
+        "profileId",
+        "targetConversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:abort",
+      "visibility": "public",
+      "inputFields": [
+        "runId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:delete",
+      "visibility": "public",
+      "inputFields": [
+        "name"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:get",
+      "visibility": "public",
+      "inputFields": [
+        "name"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:inspect",
+      "visibility": "public",
+      "inputFields": [
+        "runId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:workflow:preset_delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:preset_list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:workflow:preset_save",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "confirmBeforeRun",
+        "cwd",
+        "description",
+        "fromRunId",
+        "id",
+        "name",
+        "nodeId",
+        "overwrite",
+        "profileId",
+        "workflowName"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:resume_failed",
+      "visibility": "public",
+      "inputFields": [
+        "all",
+        "conversationId",
+        "standalone"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:run",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "conversationId",
+        "cwd",
+        "label",
+        "name",
+        "nodeId",
+        "preset",
+        "profileId",
+        "rerunFromRunId",
+        "resumeFromRunId",
+        "script",
+        "scriptPath",
+        "skill",
+        "wait"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:runs",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "limit",
+        "presetId",
+        "savedName",
+        "standalone",
+        "status"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:save",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "name",
+        "nodeId",
+        "overwrite",
+        "script",
+        "scriptPath",
+        "skill"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:steer",
+      "visibility": "public",
+      "inputFields": [
+        "runId",
+        "text"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:switch_model",
+      "visibility": "public",
+      "inputFields": [
+        "effort",
+        "model",
+        "nodeId",
+        "prompt",
+        "restart",
+        "runId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:worktree:acquire_worktree",
+      "visibility": "internal",
+      "inputFields": [
+        "conversationId",
+        "fork",
+        "hold",
+        "parentConversationId",
+        "profileId",
+        "requestCwd",
+        "requestNodeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:worktree:cleanup_worktree",
+      "visibility": "public",
+      "inputFields": [
+        "allowUnverifiedUsage",
+        "conversationId",
+        "deleteBranch",
+        "force",
+        "mergedInto",
+        "nodeId",
+        "path",
+        "worktreeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:worktree:inspect_worktree",
+      "visibility": "public",
+      "inputFields": [
+        "commit",
+        "conversationId",
+        "nodeId",
+        "path",
+        "scope",
+        "worktreeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:worktree:inspect_worktree_file",
+      "visibility": "public",
+      "inputFields": [
+        "commit",
+        "contextLines",
+        "conversationId",
+        "filePath",
+        "nodeId",
+        "oldPath",
+        "path",
+        "scope",
+        "worktreeId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:worktree:list_worktrees",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "builtin:worktree:release_worktree_hold",
+      "visibility": "internal",
+      "inputFields": [
+        "holdId",
+        "worktreeId"
+      ]
+    },
+    {
+      "qualifiedId": "core:asks:answer",
+      "visibility": "public",
+      "inputFields": [
+        "answers",
+        "expectedStateSeq",
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:asks:cancel",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:asks:list",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "status"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:abort",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:artifacts_list",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:bulk_delete",
+      "visibility": "public",
+      "inputFields": [
+        "ids"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:compact",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "instructions"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:continue",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "wait"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:create",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "model",
+        "nodeId",
+        "ownedBy",
+        "parentConversationId",
+        "profileId",
+        "tags",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:delete",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:entry",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "entryId"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:fork",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "entryId",
+        "ownedBy",
+        "title"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:get",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "cursor",
+        "limit",
+        "turns",
+        "view"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:list",
+      "visibility": "public",
+      "inputFields": [
+        "all",
+        "ownedBy",
+        "parentConversationId",
+        "profileId",
+        "status",
+        "tag",
+        "topLevelOnly"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:promote",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "submissionId"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:reset",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "handoff"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:runtime_model",
+      "visibility": "public",
+      "inputFields": [
+        "clear",
+        "conversationId",
+        "expectedStateSeq",
+        "model",
+        "resetOnRunEnd",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:search",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "maxPerConversation",
+        "ownedBy",
+        "profileId",
+        "q",
+        "topLevelOnly"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:send",
+      "visibility": "public",
+      "inputFields": [
+        "attachments",
+        "conversationId",
+        "expectedStateSeq",
+        "meta",
+        "model",
+        "modelScope",
+        "origin",
+        "references",
+        "replaceFromEntryId",
+        "text",
+        "thinkingLevel",
+        "wait",
+        "whenBusy",
+        "whenPendingAsk"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:update",
+      "visibility": "public",
+      "inputFields": [
+        "clearError",
+        "conversationId",
+        "cwd",
+        "expectedStateSeq",
+        "model",
+        "nodeId",
+        "pinned",
+        "profileId",
+        "tags",
+        "thinkingLevel",
+        "title",
+        "unread"
+      ]
+    },
+    {
+      "qualifiedId": "core:conversations:withdraw",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "expectedStateSeq",
+        "submissionId"
+      ]
+    },
+    {
+      "qualifiedId": "core:models:default",
+      "visibility": "public",
+      "inputFields": [
+        "compactionModel",
+        "compactionThinkingLevel",
+        "model",
+        "modelThinking",
+        "modelThinkingLevel",
+        "modelThinkingLevels",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "qualifiedId": "core:models:default_get",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:models:filter",
+      "visibility": "public",
+      "inputFields": [
+        "disabledModels",
+        "provider"
+      ]
+    },
+    {
+      "qualifiedId": "core:models:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:models:providers",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:models:refresh",
+      "visibility": "public",
+      "inputFields": [
+        "force",
+        "provider",
+        "providers"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:auto_upgrade_retry",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:dirs",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "includeFiles",
+        "path"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:endpoints",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:nodes:forward_inspect",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:forward_stop",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:forwards",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:nodes:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:nodes:remove",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:upgrade",
+      "visibility": "public",
+      "inputFields": [
+        "force",
+        "id",
+        "registryUrl",
+        "targetVersion"
+      ]
+    },
+    {
+      "qualifiedId": "core:nodes:upgrade_check",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "registryUrl"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:config_catalog",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:plugins:config_get",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:config_set",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "values"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:disable",
+      "visibility": "public",
+      "inputFields": [
+        "force",
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:doc",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "name",
+        "pluginId"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:doctor",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "path",
+        "target"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:enable",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:plugins:manifest",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:reload",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:plugins:rescan",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:profiles:create",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "id",
+        "managedByPlugin",
+        "model",
+        "name",
+        "nodeId",
+        "restrictToCwd",
+        "skills",
+        "starters",
+        "system",
+        "tags",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "qualifiedId": "core:profiles:delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:profiles:get",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:profiles:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:profiles:update",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "id",
+        "managedByPlugin",
+        "model",
+        "name",
+        "nodeId",
+        "restrictToCwd",
+        "skills",
+        "starters",
+        "system",
+        "tags",
+        "thinkingLevel"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:catalog",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "nodeId"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:kits_export",
+      "visibility": "public",
+      "inputFields": [
+        "allowSuspectedSecrets",
+        "description",
+        "includeReferencedSkills",
+        "name",
+        "plugins",
+        "profiles",
+        "skillId",
+        "templates",
+        "version"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:kits_record",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "id",
+        "nodeId",
+        "plugins",
+        "profiles",
+        "remove",
+        "templates"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:kits_status",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "nodeId"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:skills:read",
+      "visibility": "public",
+      "inputFields": [
+        "cwd",
+        "id",
+        "nodeId",
+        "path"
+      ]
+    },
+    {
+      "qualifiedId": "core:skills:save",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "references",
+        "skillMd"
+      ]
+    },
+    {
+      "qualifiedId": "core:templates:delete",
+      "visibility": "public",
+      "inputFields": [
+        "id"
+      ]
+    },
+    {
+      "qualifiedId": "core:templates:list",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:templates:save",
+      "visibility": "public",
+      "inputFields": [
+        "id",
+        "label",
+        "model",
+        "modelScope",
+        "prompt",
+        "thinkingLevel"
+      ]
+    }
+  ],
+  "pluginRoutes": [
+    "builtin:notes:GET /api/plugins/builtin%3Anotes/routes/assets",
+    "builtin:notes:POST /api/plugins/builtin%3Anotes/routes/assets",
+    "builtin:terminal:POST /api/plugins/builtin%3Aterminal/routes/terminals/:id/paste-image",
+    "builtin:triggers:POST /api/plugins/builtin%3Atriggers/routes/webhook/:id [public]"
+  ],
+  "activeToolNames": [
+    "SubagentWorkflow",
+    "ask_user",
+    "bash",
+    "cleanup_worktree",
+    "edit",
+    "load_skill",
+    "read",
+    "read_artifact",
+    "register_artifact",
+    "run_action",
+    "subagent",
+    "swarm_create_group",
+    "update_memory",
+    "update_steps",
+    "workflow_steer",
+    "workflow_switch_model",
+    "write"
+  ],
+  "uiContributions": [
+    "builtin:btw:commandPalette:btw",
+    "builtin:btw:plugin.slot:btw-dock",
+    "builtin:changes:plugin.slot:swarm-worktree-actions",
+    "builtin:changes:plugin.slot:workflow-trace-inspect",
+    "builtin:changes:plugin.slot:workflow-worktree-inspect",
+    "builtin:changes:screen:inspector",
+    "builtin:changes:workbench.panel:changes",
+    "builtin:context-receipt:plugin.slot:context-receipt-pill",
+    "builtin:json-render:markdown.codeBlock:json-cards",
+    "builtin:magpie:commandPalette:magpie-refresh",
+    "builtin:magpie:plugin.slot:magpie-composer-quota",
+    "builtin:magpie:plugin.slot:magpie-provider-detail",
+    "builtin:magpie:settings.panel:magpie-panel",
+    "builtin:memory:plugin.slot:profile-memory-section",
+    "builtin:mentions:composer.completer:role-mentions",
+    "builtin:mentions:composer.completer:workspace-files",
+    "builtin:mermaid:markdown.codeBlock:mermaid-diagram",
+    "builtin:notes:commandPalette:capture-conversation",
+    "builtin:notes:commandPalette:create-note",
+    "builtin:notes:commandPalette:open-assistant",
+    "builtin:notes:commandPalette:open-library",
+    "builtin:notes:commandPalette:view-all-notes",
+    "builtin:notes:commandPalette:view-inbox",
+    "builtin:notes:composer.completer:note-references",
+    "builtin:notes:plugin.slot:notes-capture-menu-item",
+    "builtin:notes:screen:library",
+    "builtin:notes:sidebar.item:notes-assistant",
+    "builtin:notes:sidebar.item:notes-library",
+    "builtin:plan:commandPalette:toggle-plan",
+    "builtin:plan:plugin.slot:plan-active-tray",
+    "builtin:plan:plugin.slot:plan-menu-item",
+    "builtin:plan:plugin.slot:plan-toolbar",
+    "builtin:plan:tool.view:plan-tool-row",
+    "builtin:plan:workbench.panel:plan",
+    "builtin:port-forward:commandPalette:port-forward-create",
+    "builtin:port-forward:plugin.slot:node-port-forwards",
+    "builtin:port-forward:screen:main",
+    "builtin:port-forward:settings.panel:port-forward-settings",
+    "builtin:port-forward:sidebar.item:port-forward-manager",
+    "builtin:steps:plugin.slot:steps-active-tray",
+    "builtin:steps:tool.view:steps-tool-row",
+    "builtin:swarm:composer.completer:swarm-board-members",
+    "builtin:swarm:plugin.slot:swarm-active-tray",
+    "builtin:swarm:timeline.renderer:swarm-board-report",
+    "builtin:swarm:timeline.renderer:swarm-board-wakeup",
+    "builtin:swarm:timeline.renderer:swarm-silent-exit-nudge",
+    "builtin:swarm:tool.view:swarm-tool-trace",
+    "builtin:swarm:workbench.panel:groups",
+    "builtin:terminal:commandPalette:new-terminal",
+    "builtin:terminal:commandPalette:next-attention-terminal",
+    "builtin:terminal:composer.completer:terminal-references",
+    "builtin:terminal:plugin.slot:node-detail-terminals",
+    "builtin:terminal:screen:workspace",
+    "builtin:terminal:settings.panel:terminal-settings",
+    "builtin:terminal:sidebar.item:terminal",
+    "builtin:terminal:workbench.panel:terminal",
+    "builtin:tiers:commandPalette:tiers-create",
+    "builtin:tiers:screen:main",
+    "builtin:tiers:settings.panel:tiers-settings",
+    "builtin:tiers:sidebar.item:tiers-manager",
+    "builtin:title:commandPalette:generate-title",
+    "builtin:token-speed:plugin.slot:token-speed-status",
+    "builtin:triggers:commandPalette:triggers-open-webhooks",
+    "builtin:triggers:screen:manager",
+    "builtin:triggers:settings.panel:triggers-settings",
+    "builtin:triggers:sidebar.item:triggers-manager",
+    "builtin:workflow:commandPalette:view-definitions",
+    "builtin:workflow:commandPalette:view-runs",
+    "builtin:workflow:plugin.slot:active-tray",
+    "builtin:workflow:screen:library",
+    "builtin:workflow:sidebar.item:workflow-library",
+    "builtin:workflow:timeline.renderer:background-report",
+    "builtin:workflow:timeline.renderer:subagent-steer",
+    "builtin:workflow:tool.view:subagent-card",
+    "builtin:workflow:tool.view:switch-model-card",
+    "builtin:workflow:tool.view:workflow-card",
+    "builtin:workflow:workbench.panel:tasks"
+  ]
+}
