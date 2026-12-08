@@ -2,8 +2,8 @@
  * Declarative Core Operation Contract driving Hub HTTP API + `core:*` Actions + Static Core CLI
  * from one source of truth (server/CLI-only; never exported from `@helmx/protocol/browser`).
  */
-import { NODE_ID_PATTERN } from '../agent-exec.js'
 import type { ConversationScope } from '../conversation.js'
+import { FORWARD_ID_PATTERN } from '../core-input-rules.js'
 import type { ExecutionText } from '../locale.js'
 import type {
   JsonSchema,
@@ -11,6 +11,7 @@ import type {
   PluginActionVisibility,
 } from '../plugin-contract-types.js'
 import { REQUEST_SCHEMA_PATTERNS } from '../request-schemas.js'
+import { s, SCHEMA_PRIMITIVES, type Schema } from '../schema-builder.js'
 
 export type CoreOperationHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -171,28 +172,20 @@ export type CoreActionOperationKey<TOps extends readonly CoreOperationSpec[]> =
 // Shared JSON Schema primitives for Core Operation declarations
 // ---------------------------------------------------------------------------
 
-export const CORE_EMPTY_INPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {},
-  additionalProperties: false,
-}
+export const CORE_EMPTY_INPUT_SCHEMA: Schema<Record<string, never>> = SCHEMA_PRIMITIVES.emptyObject
 
-export const CORE_OK_OUTPUT_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: { ok: { type: 'boolean' } },
-  required: ['ok'],
-}
+export const CORE_OK_OUTPUT_SCHEMA: Schema<{ ok: boolean }> = s.object(
+  { ok: s.boolean() },
+  { additionalProperties: true },
+)
 
-export const CORE_OBJECT_OUTPUT_SCHEMA: JsonSchema = { type: 'object' }
-export const CORE_ARRAY_OUTPUT_SCHEMA: JsonSchema = { type: 'array', items: { type: 'object' } }
+export const CORE_OBJECT_OUTPUT_SCHEMA: Schema<Record<string, unknown>> = s.anyObject()
+export const CORE_ARRAY_OUTPUT_SCHEMA: Schema<Record<string, unknown>[]> = s.array(s.anyObject())
 
-export const CORE_ID_SCHEMA: JsonSchema = { type: 'string', pattern: REQUEST_SCHEMA_PATTERNS.id.source }
-export const CORE_SKILL_ID_SCHEMA: JsonSchema = { type: 'string', pattern: REQUEST_SCHEMA_PATTERNS.skillId.source }
-export const CORE_NODE_ID_SCHEMA: JsonSchema = { type: 'string', pattern: NODE_ID_PATTERN }
-export const CORE_FORWARD_ID_SCHEMA: JsonSchema = {
-  type: 'string',
-  pattern: '^fwd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-}
+export const CORE_ID_SCHEMA: Schema<string> = s.string({ pattern: REQUEST_SCHEMA_PATTERNS.id })
+export const CORE_SKILL_ID_SCHEMA: Schema<string> = s.string({ pattern: REQUEST_SCHEMA_PATTERNS.skillId })
+export const CORE_NODE_ID_SCHEMA: Schema<string> = SCHEMA_PRIMITIVES.nodeIdString
+export const CORE_FORWARD_ID_SCHEMA: Schema<string> = s.string({ pattern: FORWARD_ID_PATTERN })
 
 /** Deep-clone a TypeBox / protocol schema into a plain symbol-free JSON Schema object. */
 export function cloneProtocolJsonSchema(schema: unknown): JsonSchema {

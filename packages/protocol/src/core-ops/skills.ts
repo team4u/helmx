@@ -8,8 +8,9 @@
  * handler; the action catalog gates them on the delegate plugin's lifecycle (disabled -> gone from every catalog
  * and `409 plugin_disabled` on invocation), so no kernel code special-cases the plugin.
  */
-import type { JsonSchema } from '../plugin-contract-types.js'
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
+import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import { SKILL_KITS_ACTION_EXPORT, SKILL_KITS_ACTION_RECORD, SKILL_KITS_ACTION_STATUS, SKILL_KITS_PLUGIN_ID } from '../skill-kits.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
@@ -23,19 +24,16 @@ import {
   type CoreOperationSpec,
 } from './types.js'
 
-const SKILL_SUMMARY_JSON_SCHEMA: JsonSchema = {
-  type: 'object',
-  properties: {
-    id: { type: 'string' },
-    name: { type: 'string' },
-    description: { type: 'string' },
-    references: { type: 'array', items: { type: 'string' } },
-    managedByPlugin: { type: 'string' },
-    source: { type: 'string', enum: ['data', 'agents', 'node'] },
-  },
-  required: ['id', 'name', 'references'],
-  additionalProperties: false,
-}
+const NON_EMPTY = SCHEMA_PRIMITIVES.nonEmptyString
+
+const SKILL_SUMMARY_JSON_SCHEMA = s.object({
+  id: s.string(),
+  name: s.string(),
+  description: s.optional(s.string()),
+  references: s.array(s.string()),
+  managedByPlugin: s.optional(s.string()),
+  source: s.optional(s.enum(['data', 'agents', 'node'] as const)),
+})
 
 const SKILL_KITS_STATUS_OPERATION = {
   key: 'skills.kits_status',
@@ -43,27 +41,15 @@ const SKILL_KITS_STATUS_OPERATION = {
   id: 'kits_status',
   description:
     'Scan visible skills for helmx/kit.json companion kits and return baseline reconciliation diffs, plugin status, and 3-way conflict payloads',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      nodeId: CORE_NODE_ID_SCHEMA,
-      cwd: { type: 'string', minLength: 1 },
-    },
-    additionalProperties: false,
-  },
-  outputSchema: {
-    type: 'object',
-    properties: {
-      kits: { type: 'array', items: { type: 'object' } },
-    },
-    required: ['kits'],
-    additionalProperties: false,
-  },
+  inputSchema: s.object({
+    nodeId: s.optional(CORE_NODE_ID_SCHEMA),
+    cwd: s.optional(NON_EMPTY),
+  }),
+  outputSchema: s.object({
+    kits: s.array(s.anyObject()),
+  }),
   http: {
-    method: 'GET',
-    path: '/api/skills/kits',
-    queryParams: ['nodeId', 'cwd'],
-    bodyMode: 'none',
+    ...CORE_HTTP_ROUTES['skills.kits_status'],
     methodNotAllowed: true,
   },
   cli: {
@@ -89,23 +75,15 @@ const SKILL_KITS_RECORD_OPERATION = {
     { id: CORE_SKILL_ID_SCHEMA },
     ['id'],
   ),
-  outputSchema: {
-    type: 'object',
-    properties: {
-      ok: { type: 'boolean' },
-      skillId: { type: 'string' },
-      removed: { type: 'boolean' },
-      state: { type: 'object' },
-    },
-    required: ['ok', 'skillId'],
-    additionalProperties: false,
-  },
+  outputSchema: s.object({
+    ok: s.boolean(),
+    skillId: s.string(),
+    removed: s.optional(s.boolean()),
+    state: s.optional(s.anyObject()),
+  }),
   http: {
-    method: 'POST',
-    path: '/api/skills/kits/:id/record',
-    pathParams: { id: 'id' },
+    ...CORE_HTTP_ROUTES['skills.kits_record'],
     pathValidators: { id: 'id' },
-    bodyMode: 'optional',
     bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitRecord),
     methodNotAllowed: true,
   },
@@ -128,23 +106,13 @@ const SKILL_KITS_EXPORT_OPERATION = {
   description:
     'Sanitize local profiles, global templates, and plugins (bundle/source/reference) with two-tier secret scanning and return UTF-8 skill kit files',
   inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitExport),
-  outputSchema: {
-    type: 'object',
-    properties: {
-      files: {
-        type: 'object',
-        additionalProperties: { type: 'string' },
-      },
-      totalBytes: { type: 'integer' },
-      warnings: { type: 'array', items: { type: 'string' } },
-    },
-    required: ['files', 'totalBytes', 'warnings'],
-    additionalProperties: false,
-  },
+  outputSchema: s.object({
+    files: s.record(s.string()),
+    totalBytes: s.integer(),
+    warnings: s.array(s.string()),
+  }),
   http: {
-    method: 'POST',
-    path: '/api/skills/kits/export',
-    bodyMode: 'required',
+    ...CORE_HTTP_ROUTES['skills.kits_export'],
     bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillKitExport),
     methodNotAllowed: true,
   },
@@ -160,7 +128,6 @@ const SKILL_KITS_EXPORT_OPERATION = {
   delegate: { pluginId: SKILL_KITS_PLUGIN_ID, actionId: SKILL_KITS_ACTION_EXPORT },
 } as const satisfies CoreOperationSpec
 
-
 export const SKILL_CORE_OPERATIONS = [
   {
     key: 'skills.list',
@@ -170,9 +137,7 @@ export const SKILL_CORE_OPERATIONS = [
     inputSchema: CORE_EMPTY_INPUT_SCHEMA,
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/skills',
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['skills.list'],
     },
     cli: {
       command: ['skills', 'list'],
@@ -189,32 +154,19 @@ export const SKILL_CORE_OPERATIONS = [
     id: 'catalog',
     description:
       'List merged skill catalog for an explicit target node and optional workspace cwd (Hub > Hub agents > node machine > workspace)',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        nodeId: { type: 'string', minLength: 1 },
-        cwd: { type: 'string', minLength: 1 },
-      },
-      required: ['nodeId'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        nodeId: { type: 'string' },
-        cwd: { type: 'string' },
-        skills: { type: 'array', items: SKILL_SUMMARY_JSON_SCHEMA },
-        shadowedNodeSkillIds: { type: 'array', items: { type: 'string' } },
-        nodeUnavailable: { type: 'string' },
-      },
-      required: ['nodeId', 'skills', 'shadowedNodeSkillIds'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({
+      nodeId: NON_EMPTY,
+      cwd: s.optional(NON_EMPTY),
+    }),
+    outputSchema: s.object({
+      nodeId: s.string(),
+      cwd: s.optional(s.string()),
+      skills: s.array(SKILL_SUMMARY_JSON_SCHEMA),
+      shadowedNodeSkillIds: s.array(s.string()),
+      nodeUnavailable: s.optional(s.string()),
+    }),
     http: {
-      method: 'GET',
-      path: '/api/skills/scoped/catalog',
-      queryParams: ['nodeId', 'cwd'],
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['skills.catalog'],
     },
     cli: {
       command: ['skills', 'list'],
@@ -231,29 +183,16 @@ export const SKILL_CORE_OPERATIONS = [
     id: 'read',
     description:
       'Read a skill SKILL.md or relative reference file, optionally scoped to an explicit node and workspace cwd (in-session agents can also use load_skill)',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        id: CORE_ID_SCHEMA,
-        path: { type: 'string', minLength: 1 },
-        nodeId: { type: 'string', minLength: 1 },
-        cwd: { type: 'string', minLength: 1 },
-      },
-      required: ['id'],
-      additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: { text: { type: 'string' } },
-      required: ['text'],
-    },
+    inputSchema: s.object({
+      id: CORE_ID_SCHEMA,
+      path: s.optional(NON_EMPTY),
+      nodeId: s.optional(NON_EMPTY),
+      cwd: s.optional(NON_EMPTY),
+    }),
+    outputSchema: s.object({ text: s.string() }, { additionalProperties: true }),
     http: {
-      method: 'GET',
-      path: '/api/skills/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['skills.read'],
       pathValidators: { id: 'id' },
-      queryParams: ['path', 'nodeId', 'cwd'],
-      bodyMode: 'none',
     },
     cli: {
       command: ['skills', 'read'],
@@ -277,11 +216,8 @@ export const SKILL_CORE_OPERATIONS = [
     ),
     outputSchema: SKILL_SUMMARY_JSON_SCHEMA,
     http: {
-      method: 'PUT',
-      path: '/api/skills/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['skills.save'],
       pathValidators: { id: 'id' },
-      bodyMode: 'required',
       bodySchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.skillSave),
       methodNotAllowed: true,
     },
@@ -301,19 +237,11 @@ export const SKILL_CORE_OPERATIONS = [
     id: 'delete',
     description:
       'Delete a Hub custom skill (<dataDir>/skills/<id>; rejects managed skills and read-only external/node skills)',
-    inputSchema: {
-      type: 'object',
-      properties: { id: CORE_SKILL_ID_SCHEMA },
-      required: ['id'],
-      additionalProperties: false,
-    },
+    inputSchema: s.object({ id: CORE_SKILL_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: {
-      method: 'DELETE',
-      path: '/api/skills/:id',
-      pathParams: { id: 'id' },
+      ...CORE_HTTP_ROUTES['skills.delete'],
       pathValidators: { id: 'id' },
-      bodyMode: 'none',
       methodNotAllowed: true,
     },
     cli: {

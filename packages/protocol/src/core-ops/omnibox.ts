@@ -3,24 +3,13 @@
  * Drives HTTP (`GET /api/omnibox/search`, `GET /api/omnibox/suggest`) and static
  * `helmx omnibox search` / `helmx omnibox suggest` CLI commands.
  */
+import { CORE_HTTP_ROUTES } from '../core-rpc-routes.js'
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import {
   CORE_OBJECT_OUTPUT_SCHEMA,
   cloneProtocolJsonSchema,
   type CoreOperationSpec,
 } from './types.js'
-
-const OMNIBOX_CONTEXT_QUERY_PARAMS = [
-  'limit',
-  'locale',
-  'conversationId',
-  'surface',
-  'pluginId',
-  'screenId',
-  'profileId',
-  'entityId',
-  'surfaceParams',
-] as const
 
 const OMNIBOX_CONTEXT_FLAG_ALIASES = {
   conversationId: 'conversation',
@@ -41,10 +30,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.omniboxSearchQuery),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/omnibox/search',
-      queryParams: ['q', ...OMNIBOX_CONTEXT_QUERY_PARAMS, 'contextOnly'],
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['omnibox.search'],
       methodNotAllowed: true,
     },
     cli: {
@@ -66,10 +52,7 @@ export const OMNIBOX_CORE_OPERATIONS = [
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.omniboxSuggestQuery),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
-      method: 'GET',
-      path: '/api/omnibox/suggest',
-      queryParams: [...OMNIBOX_CONTEXT_QUERY_PARAMS],
-      bodyMode: 'none',
+      ...CORE_HTTP_ROUTES['omnibox.suggest'],
       methodNotAllowed: true,
     },
     cli: {
