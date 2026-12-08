@@ -21,7 +21,7 @@ import {
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import type { HubClient } from '../hub-client.js'
-import { printTableColumns } from '../output.js'
+import { formatTableHuman } from '../output.js'
 import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
@@ -228,19 +228,13 @@ async function runProfilesUpdate(ctx: CommandContext): Promise<void> {
 export function profilesCommands(): CommandSpec[] {
   return commandsFromOperations(PROFILE_CORE_OPERATIONS, {
     formatHuman: {
-      'profiles.list': (ctx, result) => {
-        if (!Array.isArray(result)) {
-          printResult(ctx, result)
-          return
-        }
-        printTableColumns(ctx.io, result as Profile[], [
-          { label: 'id', value: (p) => p.id },
-          { label: 'name', value: (p) => p.name ?? '' },
-          { label: 'model', value: (p) => p.model ?? '' },
-          { label: 'node', value: (p) => p.nodeId ?? 'local' },
-          { label: 'cwd', value: (p) => p.cwd ?? '' },
-        ])
-      },
+      'profiles.list': formatTableHuman<Profile>([
+        { label: 'id', value: (p) => p.id },
+        { label: 'name', value: (p) => p.name ?? '' },
+        { label: 'model', value: (p) => p.model ?? '' },
+        { label: 'node', value: (p) => p.nodeId ?? 'local' },
+        { label: 'cwd', value: (p) => p.cwd ?? '' },
+      ]),
     },
     customHandlers: {
       'profiles create': {
