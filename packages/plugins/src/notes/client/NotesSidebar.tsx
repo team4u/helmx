@@ -77,14 +77,14 @@ function renderTreeNodes(
         }
       }
       return (
-        <div key={node.path} className="notes-tree-branch">
+        <div key={node.path} className="notes-tree-branch flex-col">
           <div
-            className={`notes-tree-dir-row${dirSelected ? ' is-selected' : ''}`}
+            className={`notes-tree-dir-row flex-row min-w-0${dirSelected ? ' is-selected' : ''}`}
             style={{ paddingLeft: `${indentPx}px` }}
           >
             <button
               type="button"
-              className="notes-tree-chevron"
+              className="notes-tree-chevron shrink-0"
               aria-expanded={expanded}
               aria-label={notesToggleFolderLabel(node.name, expanded, locale)}
               onClick={() => onToggleDir(node.path)}
@@ -93,7 +93,7 @@ function renderTreeNodes(
             </button>
             <button
               type="button"
-              className="notes-tree-row notes-nav-item notes-tree-dir-btn"
+              className="notes-tree-row notes-nav-item notes-tree-dir-btn flex-row flex-1 min-w-0"
               data-sidebar-nav-close="true"
               aria-current={dirSelected ? 'page' : undefined}
               title={node.path}
@@ -104,14 +104,14 @@ function renderTreeNodes(
               onKeyDown={handleDirKeyDown}
             >
               <HelmxIcon name={expanded ? 'folder-open' : 'folder'} size={13} />
-              <span className="notes-tree-label">{node.name}</span>
+              <span className="notes-tree-label flex-1 truncate">{node.name}</span>
               {node.count !== undefined ? (
-                <span className="notes-tree-count tabular-nums">{node.count}</span>
+                <span className="notes-tree-count shrink-0 text-muted tabular-nums">{node.count}</span>
               ) : null}
             </button>
           </div>
           {expanded && node.children !== undefined ? (
-            <div className="notes-tree-children">
+            <div className="notes-tree-children flex-col">
               {renderTreeNodes(
                 node.children,
                 depth + 1,
@@ -136,7 +136,7 @@ function renderTreeNodes(
       <button
         key={node.path}
         type="button"
-        className={`notes-tree-row notes-nav-item notes-tree-file${fileSelected ? ' is-selected' : ''}`}
+        className={`notes-tree-row notes-nav-item notes-tree-file flex-row w-full min-w-0${fileSelected ? ' is-selected' : ''}`}
         data-sidebar-nav-close="true"
         aria-current={fileSelected ? 'page' : undefined}
         style={{ paddingLeft: `${indentPx + 24}px` }}
@@ -154,7 +154,7 @@ function renderTreeNodes(
           onNavigate?.()
         }}
       >
-        <span className="notes-tree-label">{node.title ?? node.name}</span>
+        <span className="notes-tree-label flex-1 truncate">{node.title ?? node.name}</span>
       </button>
     )
   })
@@ -191,8 +191,8 @@ export function NotesSidebar({
   })
 
   return (
-    <div className="notes-sidebar-inner">
-      <div className="notes-sidebar-vault">
+    <div className="notes-sidebar-inner flex-col flex-1 min-w-0">
+      <div className="notes-sidebar-vault shrink-0">
         <VaultSwitcher
           vaults={vaults}
           activeVaultId={activeVaultId}
@@ -208,7 +208,7 @@ export function NotesSidebar({
         />
       </div>
 
-      <div className="notes-sidebar-search">
+      <div className="notes-sidebar-search shrink-0">
         <SearchBox
           surface="subtle"
           size="sm"
@@ -221,16 +221,16 @@ export function NotesSidebar({
 
       <div
         ref={nav.containerRef}
-        className="notes-sidebar-scroll"
+        className="notes-sidebar-scroll flex-col flex-1"
         role="navigation"
         aria-label={t(NOTES_COPY.masterLabel)}
         onKeyDown={nav.onKeyDown}
         onFocusCapture={nav.onFocusCapture}
       >
-        <div className="notes-sidebar-top">
+        <div className="notes-sidebar-top flex-col">
           <button
             type="button"
-            className={`notes-tree-row notes-nav-item notes-all-notes-btn${allNotesSelected ? ' is-selected' : ''}`}
+            className={`notes-tree-row notes-nav-item notes-all-notes-btn flex-row w-full min-w-0${allNotesSelected ? ' is-selected' : ''}`}
             data-sidebar-nav-close="true"
             aria-current={allNotesSelected ? 'page' : undefined}
             onClick={() => {
@@ -239,8 +239,8 @@ export function NotesSidebar({
             }}
           >
             <HelmxIcon name="book-open" size={13} />
-            <span className="notes-tree-label">{t(NOTES_COPY.allNotes)}</span>
-            <span className="notes-tree-count tabular-nums">{totalNoteCount}</span>
+            <span className="notes-tree-label flex-1 truncate">{t(NOTES_COPY.allNotes)}</span>
+            <span className="notes-tree-count shrink-0 text-muted tabular-nums">{totalNoteCount}</span>
           </button>
         </div>
 
@@ -265,8 +265,8 @@ export function NotesSidebar({
             }
           />
         ) : (
-          <div className="notes-sidebar-group">
-            <div className="notes-sidebar-heading">{t(NOTES_COPY.sectionFolders)}</div>
+          <div className="notes-sidebar-group flex-col">
+            <div className="notes-sidebar-heading text-muted">{t(NOTES_COPY.sectionFolders)}</div>
             {renderTreeNodes(
               tree,
               0,

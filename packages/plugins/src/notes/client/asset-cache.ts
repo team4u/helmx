@@ -1,17 +1,7 @@
 /**
  * Client-side authenticated Vault attachment cache, relative `assets/` path
- * resolution, Markdown attachment-link extraction, and authenticated download
- * helper for `builtin:notes`.
- *
- * Security & lifecycle invariants:
- * - Strict `assets/`-only boundary: paths outside `assets/`, hidden segments,
- *   traversals, backslashes, NUL/control characters, URI schemes, and `.md`
- *   files always resolve to `null`.
- * - Ref-counted `blob:` URL cache (`retain` / `release`) with bounded idle LRU
- *   eviction (default max 32 idle entries) + `disposeAll()` on screen unmount:
- *   prevents broken images across Read -> Edit switches while guaranteeing zero
- *   unrevoked Blob URL leaks.
- * - Pure TypeScript module (zero React/JSX, SSR-safe, Fast Refresh friendly).
+ * resolution, Markdown attachment-link extraction, and authenticated download/upload
+ * helpers for `builtin:notes`. Pure TypeScript module (SSR-safe, Fast Refresh friendly).
  */
 
 export interface UploadedVaultAsset {
@@ -54,6 +44,15 @@ export interface VaultAssetBlobCacheOptions {
 const DEFAULT_MAX_IDLE_ENTRIES = 32
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 const MARKDOWN_EXT_RE = /\.md$/i
+const INLINE_LINK_RE =
+  /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
+const REF_DEF_FULL_LINE_RE =
+  /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/
+const REF_DEF_SCAN_RE = /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)/gm
+const HTML_TAG_ATTR_RE =
+  /<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi
+const HTML_CONTAINER_RE =
+  /<(a|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>[\s\S]*?<\/\1>/gi
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -74,9 +73,9 @@ export function resolveRelativeAssetPath(
   options: { allowAnyVaultFolder?: boolean } = {},
 ): string | null {
   const trimmed = rawHref.trim()
-  if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('/')) return null
-  if (URI_SCHEME_RE.test(trimmed)) return null
-
+  if (trimmed === '' || trimmed.startsWith('#') || trimmed.startsWith('/') || URI_SCHEME_RE.test(trimmed)) {
+    return null
+  }
   const cleanHref = trimmed.split('#')[0]!.split('?')[0]!
   if (cleanHref === '') return null
 
@@ -86,21 +85,12 @@ export function resolveRelativeAssetPath(
   } catch {
     return null
   }
-
-  if (
-    decoded === '' ||
-    decoded.startsWith('/') ||
-    decoded.includes('\\') ||
-    hasControlChar(decoded)
-  ) {
+  if (decoded === '' || decoded.startsWith('/') || decoded.includes('\\') || hasControlChar(decoded)) {
     return null
   }
 
-  const baseSegments = currentNotePath.split('/').slice(0, -1)
-  const relSegments = decoded.split('/')
-  const resolved: string[] = [...baseSegments]
-
-  for (const seg of relSegments) {
+  const resolved: string[] = currentNotePath.split('/').slice(0, -1)
+  for (const seg of decoded.split('/')) {
     if (seg === '' || seg === '.') continue
     if (seg === '..') {
       if (resolved.length === 0) return null
@@ -115,10 +105,8 @@ export function resolveRelativeAssetPath(
   if (options.allowAnyVaultFolder !== true && (resolved.length < 2 || resolved[0] !== 'assets')) {
     return null
   }
-
   const finalPath = resolved.join('/')
-  if (MARKDOWN_EXT_RE.test(finalPath)) return null
-  return finalPath
+  return MARKDOWN_EXT_RE.test(finalPath) ? null : finalPath
 }
 
 function stripMarkdownDestinationTitle(rawTarget: string): string {
@@ -132,57 +120,41 @@ function stripMarkdownDestinationTitle(rawTarget: string): string {
   return spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)
 }
 
-/**
- * Strip fenced code blocks and inline code spans before scanning Markdown links
- * so code examples never trigger spurious entries in the reader Attachments strip.
- */
-function stripCodeRegions(markdown: string): string {
-  const lines = markdown.split('\n')
-  const kept: string[] = []
-  let activeFenceChar: '`' | '~' | null = null
-  let activeFenceLen = 0
-
-  for (const line of lines) {
-    const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
-    if (activeFenceChar !== null) {
-      const closeRe =
-        activeFenceChar === '`'
-          ? new RegExp(`^[ \\t]{0,3}\`{${activeFenceLen},}[ \\t]*$`)
-          : new RegExp(`^[ \\t]{0,3}~{${activeFenceLen},}[ \\t]*$`)
-      if (closeRe.test(trimmed)) {
-        activeFenceChar = null
-        activeFenceLen = 0
-      }
-      kept.push('')
-      continue
-    }
-    const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
-    if (openMatch !== null) {
-      const marker = openMatch[1]!
-      const rest = openMatch[2] ?? ''
-      const char = marker[0] as '`' | '~'
-      if (char === '~' || !rest.includes('`')) {
-        activeFenceChar = char
-        activeFenceLen = marker.length
-        kept.push('')
-        continue
-      }
-    }
-    // Remove balanced inline code spans on non-fenced lines without swallowing unclosed backticks.
-    kept.push(line.replace(/(`+)([^\n]*?)\1/g, ''))
-  }
-  return kept.join('\n')
+interface FenceState {
+  char: '`' | '~' | null
+  len: number
 }
 
-const INLINE_LINK_RE =
-  /(!)?\[(?:\\.|[^\]\\])*\]\((<[^>\n]+>|(?:[^()\n\\]|\\.|(?:\([^()\n]*\)))+)\)/g
-const REF_DEF_FULL_LINE_RE =
-  /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$/
-const REF_DEF_SCAN_RE = /^[ \t]{0,3}\[(?:\\.|[^\]\\\n])+\]:[ \t]*(<[^>\n]+>|[^\s]+)/gm
-const HTML_TAG_ATTR_RE =
-  /<(?:img|a|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>/gi
-const HTML_CONTAINER_RE =
-  /<(a|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))[^>]*>[\s\S]*?<\/\1>/gi
+function stepCodeFence(line: string, fence: FenceState): boolean {
+  const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
+  if (fence.char !== null) {
+    const closeRe = new RegExp(`^[ \\t]{0,3}${fence.char}{${fence.len},}[ \\t]*$`)
+    if (closeRe.test(trimmed)) {
+      fence.char = null
+      fence.len = 0
+    }
+    return true
+  }
+  const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
+  if (openMatch !== null) {
+    const marker = openMatch[1]!
+    const char = marker[0] as '`' | '~'
+    if (char === '~' || !(openMatch[2] ?? '').includes('`')) {
+      fence.char = char
+      fence.len = marker.length
+      return true
+    }
+  }
+  return false
+}
+
+function stripCodeRegions(markdown: string): string {
+  const fence: FenceState = { char: null, len: 0 }
+  return markdown
+    .split('\n')
+    .map((line) => (stepCodeFence(line, fence) ? '' : line.replace(/(`+)([^\n]*?)\1/g, '')))
+    .join('\n')
+}
 
 /**
  * Extract unique Vault `assets/...` references from a Markdown note body,
@@ -192,58 +164,28 @@ export function extractNoteAssetLinks(currentNotePath: string, markdown: string)
   if (currentNotePath === '' || markdown === '') return []
   const cleaned = stripCodeRegions(markdown)
   const hits: Array<{ index: number; link: NoteAssetLink }> = []
-
-  INLINE_LINK_RE.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = INLINE_LINK_RE.exec(cleaned)) !== null) {
-    const isImage = match[1] === '!'
-    const rawTarget = stripMarkdownDestinationTitle(match[2] ?? '')
-    if (rawTarget === '') continue
+  const pushHit = (index: number, rawTarget: string, isImage: boolean): void => {
+    if (rawTarget === '') return
     const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
-    if (assetPath === null) continue
+    if (assetPath === null) return
     hits.push({
-      index: match.index,
-      link: {
-        assetPath,
-        name: assetPath.split('/').at(-1) ?? assetPath,
-        rawHref: rawTarget,
-        isImage,
-      },
+      index,
+      link: { assetPath, name: assetPath.split('/').at(-1) ?? assetPath, rawHref: rawTarget, isImage },
     })
   }
 
+  let match: RegExpExecArray | null
+  INLINE_LINK_RE.lastIndex = 0
+  while ((match = INLINE_LINK_RE.exec(cleaned)) !== null) {
+    pushHit(match.index, stripMarkdownDestinationTitle(match[2] ?? ''), match[1] === '!')
+  }
   REF_DEF_SCAN_RE.lastIndex = 0
   while ((match = REF_DEF_SCAN_RE.exec(cleaned)) !== null) {
-    const rawTarget = stripMarkdownDestinationTitle(match[1] ?? '')
-    if (rawTarget === '') continue
-    const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
-    if (assetPath === null) continue
-    hits.push({
-      index: match.index,
-      link: {
-        assetPath,
-        name: assetPath.split('/').at(-1) ?? assetPath,
-        rawHref: rawTarget,
-        isImage: false,
-      },
-    })
+    pushHit(match.index, stripMarkdownDestinationTitle(match[1] ?? ''), false)
   }
-
   HTML_TAG_ATTR_RE.lastIndex = 0
   while ((match = HTML_TAG_ATTR_RE.exec(cleaned)) !== null) {
-    const rawTarget = (match[1] ?? match[2] ?? match[3] ?? '').trim()
-    if (rawTarget === '') continue
-    const assetPath = resolveRelativeAssetPath(currentNotePath, rawTarget)
-    if (assetPath === null) continue
-    hits.push({
-      index: match.index,
-      link: {
-        assetPath,
-        name: assetPath.split('/').at(-1) ?? assetPath,
-        rawHref: rawTarget,
-        isImage: match[0].toLowerCase().startsWith('<img'),
-      },
-    })
+    pushHit(match.index, (match[1] ?? match[2] ?? match[3] ?? '').trim(), match[0].toLowerCase().startsWith('<img'))
   }
 
   hits.sort((a, b) => a.index - b.index)
@@ -267,57 +209,44 @@ function stripTargetAssetFromPlainSegment(
   targetAssetPath: string,
 ): { text: string; removedCount: number } {
   const ranges: Array<{ start: number; end: number }> = []
+  const addRange = (start: number, end: number, checkCover = false): void => {
+    if (checkCover && ranges.some((r) => start >= r.start && end <= r.end)) return
+    ranges.push({ start, end })
+  }
   let match: RegExpExecArray | null
 
   INLINE_LINK_RE.lastIndex = 0
   while ((match = INLINE_LINK_RE.exec(segment)) !== null) {
-    const rawTarget = stripMarkdownDestinationTitle(match[2] ?? '')
-    if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
-      ranges.push({ start: match.index, end: match.index + match[0].length })
+    if (resolveRelativeAssetPath(currentNotePath, stripMarkdownDestinationTitle(match[2] ?? '')) === targetAssetPath) {
+      addRange(match.index, match.index + match[0].length)
     }
   }
-
   HTML_CONTAINER_RE.lastIndex = 0
   while ((match = HTML_CONTAINER_RE.exec(segment)) !== null) {
-    const rawTarget = (match[2] ?? match[3] ?? match[4] ?? '').trim()
-    if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
-      ranges.push({ start: match.index, end: match.index + match[0].length })
+    if (resolveRelativeAssetPath(currentNotePath, (match[2] ?? match[3] ?? match[4] ?? '').trim()) === targetAssetPath) {
+      addRange(match.index, match.index + match[0].length)
     }
   }
-
   HTML_TAG_ATTR_RE.lastIndex = 0
   while ((match = HTML_TAG_ATTR_RE.exec(segment)) !== null) {
-    const rawTarget = (match[1] ?? match[2] ?? match[3] ?? '').trim()
-    if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
-      const start = match.index
-      const end = match.index + match[0].length
-      const covered = ranges.some((r) => start >= r.start && end <= r.end)
-      if (!covered) {
-        ranges.push({ start, end })
-      }
+    if (resolveRelativeAssetPath(currentNotePath, (match[1] ?? match[2] ?? match[3] ?? '').trim()) === targetAssetPath) {
+      addRange(match.index, match.index + match[0].length, true)
     }
   }
 
   if (ranges.length === 0) return { text: segment, removedCount: 0 }
-
   ranges.sort((a, b) => a.start - b.start)
   let out = ''
   let cursor = 0
   let removedCount = 0
-
   for (const r of ranges) {
     if (r.start < cursor) continue
-    const before = segment.slice(cursor, r.start)
-    out += before
+    out += segment.slice(cursor, r.start)
     cursor = r.end
     removedCount += 1
-    // Collapse one horizontal space when removal sits cleanly between two words.
-    if (out.endsWith(' ') && segment[cursor] === ' ') {
-      out = out.slice(0, -1)
-    }
+    if (out.endsWith(' ') && segment[cursor] === ' ') out = out.slice(0, -1)
   }
-  out += segment.slice(cursor)
-  return { text: out, removedCount }
+  return { text: out + segment.slice(cursor), removedCount }
 }
 
 function stripTargetAssetFromNonCodeLine(
@@ -330,31 +259,20 @@ function stripTargetAssetFromNonCodeLine(
   let removedCount = 0
   const codeRe = /(`+)([^\n]*?)\1/g
   let match: RegExpExecArray | null
-
   while ((match = codeRe.exec(line)) !== null) {
     if (match.index > cursor) {
-      const plain = stripTargetAssetFromPlainSegment(
-        line.slice(cursor, match.index),
-        currentNotePath,
-        targetAssetPath,
-      )
+      const plain = stripTargetAssetFromPlainSegment(line.slice(cursor, match.index), currentNotePath, targetAssetPath)
       out += plain.text
       removedCount += plain.removedCount
     }
     out += match[0]
     cursor = match.index + match[0].length
   }
-
   if (cursor < line.length) {
-    const plain = stripTargetAssetFromPlainSegment(
-      line.slice(cursor),
-      currentNotePath,
-      targetAssetPath,
-    )
+    const plain = stripTargetAssetFromPlainSegment(line.slice(cursor), currentNotePath, targetAssetPath)
     out += plain.text
     removedCount += plain.removedCount
   }
-
   return { line: out, removedCount }
 }
 
@@ -371,70 +289,40 @@ export function removeAssetReferencesFromMarkdown(
   if (currentNotePath === '' || markdown === '' || targetAssetPath === '') {
     return { markdown, removedCount: 0 }
   }
-
   const eol = markdown.includes('\r\n') ? '\r\n' : '\n'
   const hasTrailingNewline = markdown.endsWith('\n')
-  const rawLines = markdown.replace(/\r\n/g, '\n').split('\n')
   const outputLines: Array<{ text: string; removedHere: boolean }> = []
-
-  let activeFenceChar: '`' | '~' | null = null
-  let activeFenceLen = 0
+  const fence: FenceState = { char: null, len: 0 }
   let totalRemoved = 0
 
-  for (const line of rawLines) {
-    const trimmed = line.replace(/^[ \t]*(?:>[ \t]?)*/, '')
-    if (activeFenceChar !== null) {
-      const closeRe =
-        activeFenceChar === '`'
-          ? new RegExp(`^[ \\t]{0,3}\`{${activeFenceLen},}[ \\t]*$`)
-          : new RegExp(`^[ \\t]{0,3}~{${activeFenceLen},}[ \\t]*$`)
-      if (closeRe.test(trimmed)) {
-        activeFenceChar = null
-        activeFenceLen = 0
-      }
+  for (const line of markdown.replace(/\r\n/g, '\n').split('\n')) {
+    if (stepCodeFence(line, fence)) {
       outputLines.push({ text: line, removedHere: false })
       continue
     }
-
-    const openMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/.exec(trimmed)
-    if (openMatch !== null) {
-      const marker = openMatch[1]!
-      const rest = openMatch[2] ?? ''
-      const char = marker[0] as '`' | '~'
-      if (char === '~' || !rest.includes('`')) {
-        activeFenceChar = char
-        activeFenceLen = marker.length
-        outputLines.push({ text: line, removedHere: false })
-        continue
-      }
-    }
-
     const refMatch = REF_DEF_FULL_LINE_RE.exec(line)
-    if (refMatch !== null) {
-      const rawTarget = stripMarkdownDestinationTitle(refMatch[1] ?? '')
-      if (resolveRelativeAssetPath(currentNotePath, rawTarget) === targetAssetPath) {
-        totalRemoved += 1
-        outputLines.push({ text: '', removedHere: true })
-        continue
-      }
+    if (
+      refMatch !== null &&
+      resolveRelativeAssetPath(currentNotePath, stripMarkdownDestinationTitle(refMatch[1] ?? '')) === targetAssetPath
+    ) {
+      totalRemoved += 1
+      outputLines.push({ text: '', removedHere: true })
+      continue
     }
-
     const stripped = stripTargetAssetFromNonCodeLine(line, currentNotePath, targetAssetPath)
     if (stripped.removedCount > 0) {
       totalRemoved += stripped.removedCount
-      if (stripped.line.trim() === '') {
-        outputLines.push({ text: '', removedHere: true })
-      } else {
-        outputLines.push({ text: stripped.line.trimEnd(), removedHere: false })
-      }
+      outputLines.push(
+        stripped.line.trim() === ''
+          ? { text: '', removedHere: true }
+          : { text: stripped.line.trimEnd(), removedHere: false },
+      )
     } else {
       outputLines.push({ text: line, removedHere: false })
     }
   }
 
-  if (totalRemoved === 0) {
-    return { markdown, removedCount: 0 }
-  }
+  if (totalRemoved === 0) return { markdown, removedCount: 0 }
 
   const kept: string[] = []
   let justDroppedRemovedLine = false
@@ -443,25 +331,16 @@ export function removeAssetReferencesFromMarkdown(
       justDroppedRemovedLine = true
       continue
     }
-    if (
-      justDroppedRemovedLine &&
-      entry.text.trim() === '' &&
-      (kept.length === 0 || kept.at(-1)?.trim() === '')
-    ) {
+    if (justDroppedRemovedLine && entry.text.trim() === '' && (kept.length === 0 || kept.at(-1)?.trim() === '')) {
       continue
     }
     justDroppedRemovedLine = false
     kept.push(entry.text)
   }
-
-  while (kept.length > 0 && kept.at(-1)?.trim() === '' && outputLines.at(-1)?.removedHere) {
-    kept.pop()
-  }
+  while (kept.length > 0 && kept.at(-1)?.trim() === '' && outputLines.at(-1)?.removedHere) kept.pop()
 
   let next = kept.join(eol)
-  if (hasTrailingNewline && next !== '' && !next.endsWith(eol)) {
-    next += eol
-  }
+  if (hasTrailingNewline && next !== '' && !next.endsWith(eol)) next += eol
   return { markdown: next, removedCount: totalRemoved }
 }
 
@@ -481,23 +360,18 @@ interface CacheEntry {
   generation: number
 }
 
-function buildAssetCacheKey(assetPath: string, vaultId?: string): string {
-  return vaultId === undefined || vaultId === '' || vaultId === 'default'
-    ? assetPath
-    : `${vaultId}\u0000${assetPath}`
+function isNonDefaultVault(vaultId: string | undefined): vaultId is string {
+  return vaultId !== undefined && vaultId !== '' && vaultId !== 'default'
 }
 
-function buildAssetRouteUrl(
-  assetPath: string,
-  options: { vaultId?: string; download?: boolean } = {},
-): string {
+function buildAssetCacheKey(assetPath: string, vaultId?: string): string {
+  return isNonDefaultVault(vaultId) ? `${vaultId}\u0000${assetPath}` : assetPath
+}
+
+function buildAssetRouteUrl(assetPath: string, options: { vaultId?: string; download?: boolean } = {}): string {
   const parts = [`path=${encodeURIComponent(assetPath)}`]
-  if (options.vaultId !== undefined && options.vaultId !== '' && options.vaultId !== 'default') {
-    parts.push(`vault=${encodeURIComponent(options.vaultId)}`)
-  }
-  if (options.download === true) {
-    parts.push('download=1')
-  }
+  if (isNonDefaultVault(options.vaultId)) parts.push(`vault=${encodeURIComponent(options.vaultId)}`)
+  if (options.download === true) parts.push('download=1')
   return `/assets?${parts.join('&')}`
 }
 
@@ -524,7 +398,6 @@ export class VaultAssetBlobCache {
     this.revokeUrl = options.revokeObjectURL ?? ((url) => URL.revokeObjectURL(url))
   }
 
-  /** Increment ref-count on an already cached entry (returns false if absent). */
   retain(assetPath: string, vaultId?: string): boolean {
     const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
     if (entry === undefined) return false
@@ -532,50 +405,26 @@ export class VaultAssetBlobCache {
     return true
   }
 
-  /** Decrement ref-count on a cached entry and run bounded idle LRU eviction. */
   release(assetPath: string, vaultId?: string): void {
-    const entry = this.entries.get(buildAssetCacheKey(assetPath, vaultId))
-    if (entry === undefined) return
-    if (entry.refCount > 0) {
-      entry.refCount -= 1
-    }
-    if (entry.refCount === 0) {
-      this.releaseSeq += 1
-      entry.lastReleasedSeq = this.releaseSeq
-      this.evictIdleIfNeeded()
-    }
+    this.releaseByCacheKey(buildAssetCacheKey(assetPath, vaultId))
   }
 
-  /**
-   * Acquire an authenticated preview `blob:` URL for a Vault image asset.
-   * Deduplicates concurrent fetches, tracks per-caller ref-count via an
-   * idempotent `release()` handle, and rejects non-inline-safe responses.
-   */
-  async acquire(
-    assetPath: string,
-    signal?: AbortSignal,
-    vaultId?: string,
-  ): Promise<AcquiredAssetBlob | null> {
+  async acquire(assetPath: string, signal?: AbortSignal, vaultId?: string): Promise<AcquiredAssetBlob | null> {
     if (signal?.aborted) return null
     const epoch = this.generation
     const cacheKey = buildAssetCacheKey(assetPath, vaultId)
-
     const existing = this.entries.get(cacheKey)
-    if (existing !== undefined) {
-      return this.checkoutEntry(existing)
-    }
+    if (existing !== undefined) return this.checkoutEntry(existing)
 
     let flight = this.inflight.get(cacheKey)
     if (flight === undefined || flight.controller.signal.aborted) {
       const controller = new AbortController()
       let createdFlight: InflightFetch | undefined
-      const promise = this.loadEntry(cacheKey, assetPath, vaultId, controller.signal, epoch).finally(
-        () => {
-          if (createdFlight !== undefined && this.inflight.get(cacheKey) === createdFlight) {
-            this.inflight.delete(cacheKey)
-          }
-        },
-      )
+      const promise = this.loadEntry(cacheKey, assetPath, vaultId, controller.signal, epoch).finally(() => {
+        if (createdFlight !== undefined && this.inflight.get(cacheKey) === createdFlight) {
+          this.inflight.delete(cacheKey)
+        }
+      })
       createdFlight = { controller, waiters: 0, promise }
       flight = createdFlight
       this.inflight.set(cacheKey, flight)
@@ -583,16 +432,13 @@ export class VaultAssetBlobCache {
 
     flight.waiters += 1
     const activeFlight = flight
-
     let waiterDetached = false
     const detachWaiter = (): void => {
       if (waiterDetached) return
       waiterDetached = true
       activeFlight.waiters -= 1
       if (activeFlight.waiters <= 0) {
-        if (this.inflight.get(cacheKey) === activeFlight) {
-          this.inflight.delete(cacheKey)
-        }
+        if (this.inflight.get(cacheKey) === activeFlight) this.inflight.delete(cacheKey)
         activeFlight.controller.abort()
       }
     }
@@ -625,32 +471,15 @@ export class VaultAssetBlobCache {
     }
   }
 
-  /**
-   * Revoke all currently cached `blob:` URLs and abort any in-flight fetches.
-   * Advances `generation` rather than permanently disabling future `acquire()` calls so a
-   * `useMemo`-backed cache stays healthy across React `<StrictMode>` effect replay and
-   * `<Activity>` hide -> show transitions.
-   */
+  /** Advance `generation` and revoke cached `blob:` URLs while remaining reusable after StrictMode replay. */
   disposeAll(): void {
     this.generation += 1
-    for (const flight of this.inflight.values()) {
-      flight.controller.abort()
-    }
+    for (const flight of this.inflight.values()) flight.controller.abort()
     this.inflight.clear()
-    for (const entry of this.entries.values()) {
-      try {
-        this.revokeUrl(entry.url)
-      } catch {
-        // Ignore revoke errors during teardown.
-      }
-    }
+    for (const entry of this.entries.values()) this.safeRevoke(entry.url)
     this.entries.clear()
   }
 
-  /**
-   * Immediately evict a deleted or invalidated `assetPath` from cache and abort
-   * any in-flight fetch, revoking its `blob:` URL cleanly.
-   */
   evict(assetPath: string, vaultId?: string): void {
     const cacheKey = buildAssetCacheKey(assetPath, vaultId)
     const flight = this.inflight.get(cacheKey)
@@ -661,17 +490,20 @@ export class VaultAssetBlobCache {
     const existing = this.entries.get(cacheKey)
     if (existing !== undefined) {
       this.entries.delete(cacheKey)
-      try {
-        this.revokeUrl(existing.url)
-      } catch {
-        // Ignore revoke errors during eviction.
-      }
+      this.safeRevoke(existing.url)
     }
   }
 
-  /** Snapshot count of cached entries (for diagnostics & unit tests). */
   get size(): number {
     return this.entries.size
+  }
+
+  private safeRevoke(url: string): void {
+    try {
+      this.revokeUrl(url)
+    } catch {
+      // Ignore revoke errors during teardown/eviction.
+    }
   }
 
   private checkoutEntry(entry: CacheEntry): AcquiredAssetBlob {
@@ -684,8 +516,7 @@ export class VaultAssetBlobCache {
       release: () => {
         if (released) return
         released = true
-        if (this.generation !== entryGeneration) return
-        this.releaseByCacheKey(entry.cacheKey)
+        if (this.generation === entryGeneration) this.releaseByCacheKey(entry.cacheKey)
       },
     }
   }
@@ -693,12 +524,9 @@ export class VaultAssetBlobCache {
   private releaseByCacheKey(cacheKey: string): void {
     const entry = this.entries.get(cacheKey)
     if (entry === undefined) return
-    if (entry.refCount > 0) {
-      entry.refCount -= 1
-    }
+    if (entry.refCount > 0) entry.refCount -= 1
     if (entry.refCount === 0) {
-      this.releaseSeq += 1
-      entry.lastReleasedSeq = this.releaseSeq
+      entry.lastReleasedSeq = ++this.releaseSeq
       this.evictIdleIfNeeded()
     }
   }
@@ -711,10 +539,7 @@ export class VaultAssetBlobCache {
     epoch: number,
   ): Promise<CacheEntry | null> {
     if (this.generation !== epoch || signal.aborted) return null
-    const res = await this.fetchRoute(buildAssetRouteUrl(assetPath, { vaultId }), {
-      method: 'GET',
-      signal,
-    })
+    const res = await this.fetchRoute(buildAssetRouteUrl(assetPath, { vaultId }), { method: 'GET', signal })
     if (!res.ok || this.generation !== epoch || signal.aborted) return null
     const rawContentType = res.headers.get('content-type')
     const disposition = res.headers.get('content-disposition') ?? ''
@@ -726,11 +551,7 @@ export class VaultAssetBlobCache {
     const mime = rawContentType?.split(';')[0]?.trim().toLowerCase() || blob.type || 'image/png'
     const url = this.createUrl(blob)
     if (this.generation !== epoch || signal.aborted) {
-      try {
-        this.revokeUrl(url)
-      } catch {
-        // Ignore revoke errors during teardown.
-      }
+      this.safeRevoke(url)
       return null
     }
     const entry: CacheEntry = {
@@ -748,30 +569,16 @@ export class VaultAssetBlobCache {
 
   private evictIdleIfNeeded(): void {
     if (this.entries.size <= this.maxIdleEntries) return
-    const idle: CacheEntry[] = []
-    for (const entry of this.entries.values()) {
-      if (entry.refCount <= 0) idle.push(entry)
-    }
+    const idle = [...this.entries.values()].filter((entry) => entry.refCount <= 0)
     if (idle.length <= this.maxIdleEntries) return
     idle.sort((a, b) => a.lastReleasedSeq - b.lastReleasedSeq)
-    const toEvict = idle.length - this.maxIdleEntries
-    for (let i = 0; i < toEvict; i += 1) {
-      const victim = idle[i]!
+    for (const victim of idle.slice(0, idle.length - this.maxIdleEntries)) {
       this.entries.delete(victim.cacheKey)
-      try {
-        this.revokeUrl(victim.url)
-      } catch {
-        // Ignore revoke errors during LRU eviction.
-      }
+      this.safeRevoke(victim.url)
     }
   }
 }
 
-/**
- * Reject a failed plugin route response, preferring the JSON `error.message` and falling back to
- * the HTTP status for non-JSON bodies. Callers guard with `if (!res.ok)` so successful bodies are
- * still read immediately after the fetch.
- */
 async function throwRouteError(res: Response): Promise<never> {
   let detail = `HTTP ${res.status}`
   try {
@@ -785,22 +592,14 @@ async function throwRouteError(res: Response): Promise<never> {
   throw new Error(detail)
 }
 
-/**
- * Trigger an authenticated browser download for a Vault attachment via
- * `GET /assets?path=...&download=1`, creating a temporary `<a download>` element
- * and revoking the temporary object URL after click dispatch.
- */
 export async function downloadVaultAsset(
   fetchRoute: PluginRouteFetcher,
   assetPath: string,
   fallbackFilename?: string,
   vaultId?: string,
 ): Promise<void> {
-  const res = await fetchRoute(buildAssetRouteUrl(assetPath, { vaultId, download: true }), {
-    method: 'GET',
-  })
+  const res = await fetchRoute(buildAssetRouteUrl(assetPath, { vaultId, download: true }), { method: 'GET' })
   if (!res.ok) await throwRouteError(res)
-
   const blob = await res.blob()
   const filename = fallbackFilename || assetPath.split('/').at(-1) || 'attachment'
   const url = URL.createObjectURL(blob)
@@ -809,7 +608,6 @@ export async function downloadVaultAsset(
     URL.revokeObjectURL(url)
     return
   }
-
   const anchor = doc.createElement('a')
   anchor.href = url
   anchor.download = filename
@@ -830,10 +628,6 @@ export async function downloadVaultAsset(
   }
 }
 
-/**
- * Upload a raw binary `File` to `POST /assets?name=...&notePath=...` as
- * `application/octet-stream` and return the parsed metadata JSON.
- */
 export async function uploadVaultAssetFile(
   fetchRoute: PluginRouteFetcher,
   file: File,
@@ -842,12 +636,8 @@ export async function uploadVaultAssetFile(
 ): Promise<UploadedVaultAsset> {
   const filename = file.name && file.name.trim() !== '' ? file.name : 'pasted-image.png'
   const params = new URLSearchParams({ name: filename })
-  if (notePath !== undefined && notePath.trim() !== '') {
-    params.set('notePath', notePath)
-  }
-  if (vaultId !== undefined && vaultId !== '' && vaultId !== 'default') {
-    params.set('vault', vaultId)
-  }
+  if (notePath !== undefined && notePath.trim() !== '') params.set('notePath', notePath)
+  if (isNonDefaultVault(vaultId)) params.set('vault', vaultId)
   const res = await fetchRoute(`/assets?${params.toString()}`, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },

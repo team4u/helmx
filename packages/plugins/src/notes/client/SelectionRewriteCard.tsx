@@ -108,7 +108,7 @@ export function SelectionRewriteCard({
     }
   }
 
-  const cardClass = className ? `notes-rewrite-card ${className}` : 'notes-rewrite-card'
+  const cardClass = className ? `notes-rewrite-card flex-col ${className}` : 'notes-rewrite-card flex-col'
 
   return (
     <Card
@@ -118,7 +118,7 @@ export function SelectionRewriteCard({
       aria-label={t(REWRITE_COPY.title)}
       data-notes-rewrite-card="true"
     >
-      <div className="notes-rewrite-head">
+      <div className="notes-rewrite-head flex-between gap-2">
         <span className="notes-rewrite-title">
           <HelmxIcon name="sparkles" size={14} />
           <span>{t(REWRITE_COPY.title)}</span>
@@ -132,7 +132,7 @@ export function SelectionRewriteCard({
         />
       </div>
 
-      <div className="notes-rewrite-presets">
+      <div className="notes-rewrite-presets flex-row flex-wrap">
         {PRESET_DEFS.map((preset) => (
           <Button
             key={preset.id}
@@ -146,10 +146,10 @@ export function SelectionRewriteCard({
         ))}
       </div>
 
-      <div className="notes-rewrite-input-row">
+      <div className="notes-rewrite-input-row flex-row">
         <Input
           size="sm"
-          className="notes-rewrite-input-field"
+          className="notes-rewrite-input-field flex-1 min-w-0"
           value={instruction}
           onChange={(event) => onInstructionChange(event.target.value)}
           onKeyDown={handleInstructionKeyDown}
@@ -193,11 +193,15 @@ export function SelectionRewriteCard({
                     ? 'notes-diff-line notes-diff-line--remove'
                     : 'notes-diff-line'
               return (
-                <div key={`${idx}:${line.kind}`} className={lineClass} data-diff-kind={line.kind}>
-                  <span className="notes-diff-gutter" aria-hidden="true">
+                <div
+                  key={`${idx}:${line.kind}`}
+                  className={`${lineClass} items-start gap-2 break-word`}
+                  data-diff-kind={line.kind}
+                >
+                  <span className="notes-diff-gutter shrink-0" aria-hidden="true">
                     {marker}
                   </span>
-                  <span className="notes-diff-text">{line.text === '' ? ' ' : line.text}</span>
+                  <span className="notes-diff-text flex-1 min-w-0">{line.text === '' ? ' ' : line.text}</span>
                 </div>
               )
             })}

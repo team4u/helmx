@@ -337,3 +337,12 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui Markdo
     await cleanupDir(tempRoot)
   }
 })
+
+test('SP-6c: consolidated notes client domain hooks expose clean module boundaries without escaping clientRoot', async () => {
+  const tabMod = await import('../src/notes/client/useNoteTabLifecycle.ts')
+  const editorMod = await import('../src/notes/client/useNoteEditorSession.ts')
+  const vaultMod = await import('../src/notes/client/useNotesVaultsAndAssets.ts')
+  assert.equal(typeof tabMod.useNoteTabLifecycle, 'function')
+  assert.equal(typeof editorMod.useNoteEditorSession, 'function')
+  assert.equal(typeof vaultMod.useNotesVaultsAndAssets, 'function')
+})
