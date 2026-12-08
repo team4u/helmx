@@ -1,6 +1,7 @@
 import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
 import {
-  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, swarmError,
+  MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId,
+  parseSwarmMemberPrincipal, swarmError,
   type BoardPost, type BoardPostKind, type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type SwarmCoordinator, type WorktreeHandoffSnapshot,
 } from './contracts.js'
 import { resolveBoardTargets, resolveDefaultWake, type BoardCallerIdentity } from './board-router.js'
@@ -15,6 +16,7 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     conversationId: number | undefined,
     signal?: AbortSignal,
     idempotencyKey?: string,
+    callerPrincipal?: string,
   ): Promise<{ post: BoardPost }> => {
     if (typeof input.body !== 'string' || !input.body.trim()) throw new HelmxError('validation_error', 'board_post.body 必须是非空文本', 400, {})
     if (input.body.length > MAX_BOARD_POST_BODY_CHARS) {
@@ -27,7 +29,23 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     let caller: BoardCallerIdentity
     let senderMember: GroupMemberState | undefined
 
-    if (conversationId !== undefined) {
+    if (callerPrincipal !== undefined) {
+      const parsed = parseSwarmMemberPrincipal(callerPrincipal)
+      if (!parsed) {
+        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 无权作为 Swarm 成员写入黑板`, 403, { callerPrincipal })
+      }
+      if (input.groupId !== undefined && assertGroupId(input.groupId) !== parsed.groupId) {
+        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 属于协作组 '${parsed.groupId}'，无权写入 '${input.groupId}'`, 403, { callerPrincipal, groupId: input.groupId })
+      }
+      group = groups.getGroup(parsed.groupId)
+      if (!group) throw groupNotFoundError(parsed.groupId)
+      if (group.status !== 'active') throw groupClosedError(group.id, '已结单，无法追加黑板消息')
+      senderMember = group.members.find((m) => m.name === parsed.memberName && m.lifecycle === 'active')
+      if (!senderMember) {
+        throw swarmError('conversation_scope_violation', `协作组 '${group.id}' 中不存在活跃成员 '@${parsed.memberName}'`, 403, { groupId: group.id, name: parsed.memberName })
+      }
+      caller = { role: 'worker', from: senderMember.name }
+    } else if (conversationId !== undefined) {
       const participant = groups.findGroupByParticipant(conversationId)
       if (!participant) throw swarmError('conversation_scope_violation', `当前会话 #${conversationId} 未关联任何活跃协作组`, 403, { conversationId })
       if (input.groupId !== undefined && assertGroupId(input.groupId) !== participant.group.id) {
@@ -84,7 +102,26 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return { post }
   }
 
-  const resolveReadableGroup = (explicitGroupId: string | undefined, conversationId: number | undefined): CollabGroupRecord => {
+  const resolveReadableGroup = (
+    explicitGroupId: string | undefined,
+    conversationId: number | undefined,
+    callerPrincipal?: string,
+  ): CollabGroupRecord => {
+    if (callerPrincipal !== undefined) {
+      const parsed = parseSwarmMemberPrincipal(callerPrincipal)
+      if (!parsed) {
+        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 无权读取 Swarm 黑板`, 403, { callerPrincipal })
+      }
+      if (explicitGroupId?.trim() && assertGroupId(explicitGroupId) !== parsed.groupId) {
+        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 不属于协作组 '${explicitGroupId}'`, 403, { callerPrincipal, groupId: explicitGroupId })
+      }
+      const group = groups.getGroup(parsed.groupId)
+      if (!group) throw groupNotFoundError(parsed.groupId)
+      if (!group.members.some((m) => m.name === parsed.memberName)) {
+        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 不属于协作组 '${group.id}'`, 403, { callerPrincipal, groupId: group.id })
+      }
+      return group
+    }
     if (explicitGroupId?.trim()) {
       const validId = assertGroupId(explicitGroupId)
       const group = groups.getGroup(validId)
@@ -99,8 +136,12 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     throw swarmError('swarm_group_not_found', '未找到关联协作组；请显式传入 groupId', 404)
   }
 
-  const boardRead = async (input: BoardReadInput, conversationId: number | undefined): Promise<{ groupId: string; headSeq: number; posts: BoardPost[] }> => {
-    const group = resolveReadableGroup(input.groupId, conversationId)
+  const boardRead = async (
+    input: BoardReadInput,
+    conversationId: number | undefined,
+    callerPrincipal?: string,
+  ): Promise<{ groupId: string; headSeq: number; posts: BoardPost[] }> => {
+    const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
     const allPosts = await groups.ensurePostsLoaded(group.id)
     if (input.seqs !== undefined) {
       if (!Array.isArray(input.seqs) || !input.seqs.every(isPosIntId)) throw new HelmxError('validation_error', 'seqs 必须是正整数数组', 400, {})
@@ -120,8 +161,12 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     return { groupId: group.id, headSeq: group.headSeq, posts: allPosts.slice(-limit) }
   }
 
-  const boardStatus = async (input: BoardStatusInput, conversationId: number | undefined): Promise<BoardViewDoc> => {
-    const group = resolveReadableGroup(input.groupId, conversationId)
+  const boardStatus = async (
+    input: BoardStatusInput,
+    conversationId: number | undefined,
+    callerPrincipal?: string,
+  ): Promise<BoardViewDoc> => {
+    const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
     return groups.buildBoardView(group.id, await groups.ensurePostsLoaded(group.id))
   }
 

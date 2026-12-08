@@ -239,7 +239,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       ) as CollabGroupRecord
       assert.equal(metaA.members.length, 1, 'replaying swarm_dispatch_worker must not duplicate members')
       const coderA = metaA.members[0]!
-      await app.kernel.conversations.waitForIdle(coderA.conversationId)
+      await app.kernel.conversations.waitForIdle(coderA.conversationId!)
       await waitFor(() => app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
       await app.kernel.conversations.waitForIdle(infoA.coordId)
 
@@ -259,7 +259,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
           (e.data as { isError?: boolean } | undefined)?.isError === true,
       )
       assert.equal(dispatchErrors.length, 0, 'replay of swarm_dispatch_worker must not raise 409 conflict')
-      const workerDetailA = await app.kernel.conversations.getConversationDetail(coderA.conversationId, { limit: 50 })
+      const workerDetailA = await app.kernel.conversations.getConversationDetail(coderA.conversationId!, { limit: 50 })
       assert.equal(workerDetailA.entries.filter((e) => e.kind === 'helmx.input').length, 1)
 
       const readB = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: infoB.groupId })) as {

@@ -4,10 +4,13 @@
 import type { HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
-  hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isMemberStandby,
-  isPendingReportExhausted, isStateSeqConflictError, withRetryAttemptSuffix,
-  type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveSnapshot, type SwarmCoordinator,
+  formatSwarmMemberPrincipal, hasPendingDeliverableWakeup, isExternalMember, isIdleCatchupExhausted,
+  isLifecycleTeardownError, isMemberStandby, isPendingReportExhausted, isStateSeqConflictError, memberRuntimeKeyOf,
+  withRetryAttemptSuffix,
+  type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
+  type SwarmCoordinator,
 } from './contracts.js'
+import { synthesizeExternalAllowActionsByProfileId } from './driver-bridge.js'
 import {
   buildReceiptPostSnapshots, findIdleCatchupAnchorPost, formatCoordinatorReportEnvelope,
   formatWorkerWakeupEnvelope, maxActionablePostSeq, selectPostsForCoordinatorReport,
@@ -24,8 +27,8 @@ export interface WakeDispatcherPorts {
   readonly updateMember: (groupId: string, memberName: string, fn: (member: GroupMemberState) => void) => Promise<void>
   readonly reportLockPath: (groupId: string) => string
   readonly wakeupLockPath: (groupId: string, memberName: string) => string
-  readonly resolveMemberLive: (conversationId: number) => MemberLiveSnapshot
-  readonly getBusyActiveMemberNames: (group: CollabGroupRecord, excludeConvId?: number) => Set<string>
+  readonly resolveMemberLive: (member: GroupMemberState) => MemberLiveSnapshot
+  readonly getBusyActiveMemberNames: (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey) => Set<string>
   readonly onWakeupRecoveryFailed?: (groupId: string, memberName: string, fromSeq: number, toSeq: number, err: unknown) => Promise<void>
 }
 
@@ -38,7 +41,7 @@ const recoveryAttemptFor = (
 
 export function createWakeDispatcher(ports: WakeDispatcherPorts) {
   const inflightWakeups = new Map<string, { promise: Promise<void>; requestRetry: (fromTurnSettled?: boolean) => void }>()
-  const scheduledReports = new Map<string, { promise: Promise<void>; trigger: (delayMs: number, excludeConvId?: number) => void; cancel: () => void }>()
+  const scheduledReports = new Map<string, { promise: Promise<void>; trigger: (delayMs: number, excludeMemberKey?: MemberRuntimeKey) => void; cancel: () => void }>()
   const lastCoordReportCompletionSeq = new Map<string, number>()
 
   const hasInflightWakeupsForGroup = (groupId: string): boolean => {
@@ -47,19 +50,19 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     return false
   }
 
-  const shouldSendCoordinatorIdleCatchup = (group: CollabGroupRecord, excludeConvId?: number): boolean =>
+  const shouldSendCoordinatorIdleCatchup = (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey): boolean =>
     group.lastReportHadActiveWorkers === true &&
     !isIdleCatchupExhausted(group) &&
-    ports.getBusyActiveMemberNames(group, excludeConvId).size === 0 &&
+    ports.getBusyActiveMemberNames(group, excludeMemberKey).size === 0 &&
     !hasInflightWakeupsForGroup(group.id) &&
     findIdleCatchupAnchorPost(group, ports.getPosts(group.id)) !== undefined
 
-  const canFlushCoordinator = (group: CollabGroupRecord, excludeConvId?: number): boolean =>
+  const canFlushCoordinator = (group: CollabGroupRecord, excludeMemberKey?: MemberRuntimeKey): boolean =>
     (!isPendingReportExhausted(group) &&
       shouldFlushCoordinatorReport({
-        group, posts: ports.getPosts(group.id), busyMemberNames: ports.getBusyActiveMemberNames(group, excludeConvId),
+        group, posts: ports.getPosts(group.id), busyMemberNames: ports.getBusyActiveMemberNames(group, excludeMemberKey),
       })) ||
-    shouldSendCoordinatorIdleCatchup(group, excludeConvId)
+    shouldSendCoordinatorIdleCatchup(group, excludeMemberKey)
 
   const executeSingleMemberWakeup = async (
     groupId: string, memberName: string, fromTurnSettled: boolean, casConflictCount = 0,
@@ -70,10 +73,11 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const member = group?.status === 'active' ? group.members.find((m) => m.name === memberName && m.lifecycle === 'active') : undefined
     if (!group || !member || !hasPendingDeliverableWakeup(member)) return
 
-    const summary = coord.readConversationOrUndefined(member.conversationId)
+    const summary = coord.readMemberRuntime(member)
+    const memberKey = memberRuntimeKeyOf(member)
     if (
       !summary || summary.status === 'working' || summary.status === 'blocked' ||
-      (!fromTurnSettled && coord.settlingWorkers.has(member.conversationId)) ||
+      (!fromTurnSettled && coord.settlingWorkers.has(memberKey)) ||
       (member.lastWakeCompletionSeq !== undefined && summary.completionSeq <= member.lastWakeCompletionSeq)
     ) return
 
@@ -96,18 +100,31 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     })
 
     try {
-      await ports.ctx.host.submitInputGuarded(
-        member.conversationId, envelope,
-        {
-          origin: 'agent', whenBusy: 'followUp', requestId,
-          meta: {
-            renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq,
-            postCount: selected.length, posts: receipt.posts,
-            ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
+      if (isExternalMember(member) && member.executionId !== undefined) {
+        const driver = coord.drivers.requireDriver(member.agentType!)
+        const principal = formatSwarmMemberPrincipal(groupId, memberName)
+        const allowActions = await synthesizeExternalAllowActionsByProfileId(ports.ctx, member.profileId)
+        await driver.deliverInput(member.executionId, envelope, {
+          requestId,
+          ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
+          parentConversationId: group.coordinatorConversationId,
+          principal,
+          allowActions,
+        })
+      } else {
+        await ports.ctx.host.submitInputGuarded(
+          member.conversationId!, envelope,
+          {
+            origin: 'agent', whenBusy: 'followUp', requestId,
+            meta: {
+              renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq,
+              postCount: selected.length, posts: receipt.posts,
+              ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
+            },
           },
-        },
-        { expectedOwnership: 'helmx', ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
-      )
+          { expectedOwnership: 'helmx', ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
+        )
+      }
       const maxActionableSeq = maxActionablePostSeq(selected)
       await ports.updateMember(groupId, memberName, (t) => {
         t.readCursorSeq = Math.max(t.readCursorSeq, toSeq)
@@ -176,7 +193,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     return promise
   }
 
-  const executeCoordinatorReportFlush = async (groupId: string, excludeConvId?: number): Promise<void> => {
+  const executeCoordinatorReportFlush = async (groupId: string, excludeMemberKey?: MemberRuntimeKey): Promise<void> => {
     if (!ports.isAlive()) return
     const coord = ports.getCoordinator()
     const group = ports.getGroup(groupId)
@@ -186,8 +203,8 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const hasPending = group.coordinatorPendingSeq > group.coordinatorNotifiedSeq
     const canFlushPending =
       hasPending && !isPendingReportExhausted(group) &&
-      shouldFlushCoordinatorReport({ group, posts: allPosts, busyMemberNames: ports.getBusyActiveMemberNames(group, excludeConvId) })
-    const isIdleCatchup = !hasPending && shouldSendCoordinatorIdleCatchup(group, excludeConvId)
+      shouldFlushCoordinatorReport({ group, posts: allPosts, busyMemberNames: ports.getBusyActiveMemberNames(group, excludeMemberKey) })
+    const isIdleCatchup = !hasPending && shouldSendCoordinatorIdleCatchup(group, excludeMemberKey)
     if (!canFlushPending && !isIdleCatchup) return
 
     const coordSummary = coord.readConversationOrUndefined(group.coordinatorConversationId)
@@ -266,18 +283,18 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     }
   }
 
-  const scheduleCoordinatorReport = (groupId: string, delayMs: number, excludeConvId?: number): Promise<void> => {
+  const scheduleCoordinatorReport = (groupId: string, delayMs: number, excludeMemberKey?: MemberRuntimeKey): Promise<void> => {
     if (!ports.isAlive()) return Promise.resolve()
     const coord = ports.getCoordinator()
     const existing = scheduledReports.get(groupId)
-    if (existing) { existing.trigger(delayMs, excludeConvId); return existing.promise }
+    if (existing) { existing.trigger(delayMs, excludeMemberKey); return existing.promise }
 
     let state: 'waiting' | 'flushing' | 'cancelled' = delayMs > 0 ? 'waiting' : 'flushing'
     let timer: NodeJS.Timeout | undefined
     let resolveWait: ((mode: 'flush' | 'cancel') => void) | undefined
-    let activeExclude = excludeConvId
+    let activeExclude = excludeMemberKey
     let pendingDelay: number | undefined
-    let pendingExclude: number | undefined
+    let pendingExclude: MemberRuntimeKey | undefined
 
     const readState = () => state
     const isStopped = () => readState() === 'cancelled' || !ports.isAlive()
@@ -295,7 +312,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
             timer.unref?.()
           })
 
-    let entryRef!: { promise: Promise<void>; trigger: (d: number, e?: number) => void; cancel: () => void }
+    let entryRef!: { promise: Promise<void>; trigger: (d: number, e?: MemberRuntimeKey) => void; cancel: () => void }
     const promise = coord
       .track(`board-report:${groupId}`, () =>
         ports.ctx.host.withFileLock(ports.reportLockPath(groupId), async () => {
@@ -346,7 +363,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
 
   return {
     deliverWorkerWakeup, scheduleCoordinatorReport,
-    flushCoordinatorReport: (groupId: string, excludeConvId?: number) => scheduleCoordinatorReport(groupId, 0, excludeConvId),
+    flushCoordinatorReport: (groupId: string, excludeMemberKey?: MemberRuntimeKey) => scheduleCoordinatorReport(groupId, 0, excludeMemberKey),
     shouldSendCoordinatorIdleCatchup, canFlushCoordinator,
     hasInflightWakeup: (groupId: string, memberName: string) => inflightWakeups.has(`${groupId}:${memberName}`),
     awaitInflightWakeup: (groupId: string, memberName: string): Promise<void> => inflightWakeups.get(`${groupId}:${memberName}`)?.promise ?? Promise.resolve(),

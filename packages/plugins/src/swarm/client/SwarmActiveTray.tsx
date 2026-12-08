@@ -28,15 +28,19 @@ function SwarmTrayLiveLine(props: {
         ...(conv.loadError ? { detailError: conv.loadError } : {}),
         ...(props.fallback ? { fallbackDoing: props.fallback } : {}),
       }, locale)
-    : undefined
+    : resolveSwarmTrayLiveSnippet({
+        isBlocked: props.isBlocked,
+        ...(props.fallback ? { fallbackDoing: props.fallback } : {}),
+      }, locale)
   const text = snippet ?? props.emptyFallback
   if (!text?.trim()) return null
   return <span className={props.inline ? 'dock-tray-frontline sw-tray-frontline' : 'dock-tray-row-live sw-tray-row-live'} title={text}>{text}</span>
 }
 
-function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | undefined }): ReactNode {
+function SwarmTrayRow({ item, groupId, nowMs }: { item: SwarmTrayItem; groupId: string; nowMs: number | undefined }): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const rowTiming = resolveTrayMemberTimingView(item, nowMs, locale)
+  const isExternal = item.driver === 'external' || item.conversationId === undefined
   return (
     <DockTrayRow
       classPrefix="sw-tray" status={item.isBlocked ? 'blocked' : 'running'}
@@ -50,8 +54,11 @@ function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | un
         ) : undefined
       }
       live={<SwarmTrayLiveLine conversationId={item.conversationId} isBlocked={item.isBlocked} fallback={item.doing} />}
-      onOpen={() => ctx.openConversationDrawer(item.conversationId)}
-      openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
+      onOpen={() => {
+        if (isExternal) ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, { groupId, inspectMember: item.name })
+        else ctx.openConversationDrawer(item.conversationId!)
+      }}
+      openAriaLabel={`@${item.name} — ${isExternal ? C.panelExternalOpenLabel(item.name, locale) : C.trayRowOpenLabel(item.name, locale)}`}
     />
   )
 }
@@ -104,7 +111,7 @@ function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: num
         </Button>
       }
     >
-      {summary.items.map((item) => <SwarmTrayRow key={item.key} item={item} nowMs={nowMs} />)}
+      {summary.items.map((item) => <SwarmTrayRow key={item.key} item={item} groupId={board.group.id} nowMs={nowMs} />)}
     </DockTray>
   )
 }

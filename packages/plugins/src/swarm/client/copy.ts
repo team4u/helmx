@@ -184,6 +184,36 @@ export const jumpBackLabel = peekBackLabel
 export const panelStatusInvalid = (locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
   T(locale, 'Swarm status payload is structurally invalid', '协同状态返回结构无效')
 export const panelRowOpenLabel = traceOpenMemberLabel
+export const panelExternalOpenLabel = (name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string =>
+  T(locale, `Inspect @${name} execution trajectory`, `检视 @${name} 执行轨迹`)
+
+// External member trajectory detail drawer
+export const EXTERNAL_DRAWER_LOADING = L('Loading execution trajectory…', '正在加载执行轨迹…')
+export const EXTERNAL_DRAWER_ERROR = L('Failed to load external member trajectory', '外部成员执行轨迹读取失败')
+export const EXTERNAL_DRAWER_REFRESH = L('Refresh', '刷新')
+export const EXTERNAL_DRAWER_KV_RUNTIME = L('Runtime', '运行时')
+export const EXTERNAL_DRAWER_KV_EXECUTION = L('Execution ID', '执行 ID')
+export const EXTERNAL_DRAWER_KV_NODE = L('Node', '计算节点')
+export const EXTERNAL_DRAWER_KV_CWD = L('Working directory', '工作目录')
+export const EXTERNAL_DRAWER_KV_MODEL = L('Model', '模型')
+export const EXTERNAL_DRAWER_KV_WORKTREE = L('Worktree', '工作树')
+export const EXTERNAL_DRAWER_KV_TURNS = L('Completed turns', '已完成轮次')
+export const EXTERNAL_DRAWER_KV_USAGE = L('Token usage', 'Token 用量')
+export const EXTERNAL_DRAWER_TOOLS_TITLE = L('Tool calls', '工具调用轨迹')
+export const EXTERNAL_DRAWER_TOOLS_EMPTY = L('No tool calls recorded yet.', '暂无工具调用记录。')
+export const EXTERNAL_DRAWER_THOUGHT_TITLE = L('Thought summary', '思考摘要')
+export const EXTERNAL_DRAWER_OUTPUT_TITLE = L('Output preview', '输出预览')
+export const EXTERNAL_DRAWER_OUTPUT_EMPTY = L('No output recorded yet.', '暂无输出内容。')
+export const EXTERNAL_DRAWER_ERROR_TITLE = L('Last error', '最近错误')
+export const EXTERNAL_DRAWER_TOOL_STATUS = {
+  running: L('Running', '执行中'),
+  completed: L('Done', '完成'),
+  failed: L('Failed', '失败'),
+} as const
+export const externalToolStatusLabel = (
+  status: keyof typeof EXTERNAL_DRAWER_TOOL_STATUS,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string => resolveLocalizedText(EXTERNAL_DRAWER_TOOL_STATUS[status], locale)
 
 export function resolvePanelHeadlineText(view: BoardViewDoc, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   const { group, headline, activeWorkingMembers, members } = view

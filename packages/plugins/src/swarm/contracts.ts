@@ -4,14 +4,17 @@ import {
   s,
   validateOrThrow,
   type ConversationScope,
+  type ConversationStatus,
   type ConversationSummary,
   type HelmxPluginContext,
   type MaybePromise,
+  type PluginActionContext,
   type PluginDocHandle,
   type PluginSessionDocHandle,
   type TurnOutcome,
 } from '@helmx/protocol'
 import { SWARM_PLUGIN_ID } from '../contracts.js'
+import type { SwarmDriverBridge } from './driver-bridge.js'
 import {
   BOARD_POST_KINDS,
   type BoardBadgesDoc,
@@ -102,8 +105,68 @@ export interface AppendPostDraft {
   idempotencyKey?: string; worktreeSnapshot?: WorktreeHandoffSnapshot; lastStallWatermarkAfterPost?: string
   deferDelivery?: boolean
 }
+export type MemberRuntimeKey = string
+
+export interface MemberRuntimeSummary {
+  status: ConversationStatus
+  stateChangeSeq?: number
+  completionSeq: number
+  model?: string
+  thinkingLevel?: string
+  doing?: string | null
+  lastError?: string
+  runDurationMs?: number
+  runStartedAt?: number
+  pendingAskSince?: number
+  pendingAskCount?: number
+}
+
+export const isExternalMember = (m: Pick<GroupMemberState, 'driver' | 'executionId'>): boolean =>
+  m.driver === 'external' || (m.driver === undefined && m.executionId !== undefined)
+
+export const nativeRuntimeKey = (conversationId: number): MemberRuntimeKey => `conv:${conversationId}`
+export const externalRuntimeKey = (executionId: string): MemberRuntimeKey => `ext:${executionId}`
+
+export const memberRuntimeKeyOf = (
+  member: Pick<GroupMemberState, 'driver' | 'conversationId' | 'executionId'>,
+): MemberRuntimeKey =>
+  isExternalMember(member) && member.executionId !== undefined
+    ? externalRuntimeKey(member.executionId)
+    : nativeRuntimeKey(member.conversationId ?? 0)
+
+export const memberDisplayRef = (
+  member: Pick<GroupMemberState, 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+): string =>
+  isExternalMember(member)
+    ? `${member.agentType ?? 'external'}:${member.executionId ?? '?'}`
+    : `#${member.conversationId ?? '?'}`
+
+const SWARM_PRINCIPAL_PREFIX = `plugin:${SWARM_PLUGIN_ID}:`
+
+export const formatSwarmMemberPrincipal = (groupId: string, memberName: string): string =>
+  `${SWARM_PRINCIPAL_PREFIX}${groupId}:${memberName}`
+
+export function parseSwarmMemberPrincipal(
+  principal: string | undefined,
+): { groupId: string; memberName: string } | undefined {
+  if (!principal || !principal.startsWith(SWARM_PRINCIPAL_PREFIX)) return undefined
+  const rest = principal.slice(SWARM_PRINCIPAL_PREFIX.length)
+  const sep = rest.indexOf(':')
+  if (sep <= 0 || sep === rest.length - 1) return undefined
+  const groupId = rest.slice(0, sep)
+  const memberName = rest.slice(sep + 1)
+  if (memberName.includes(':')) return undefined
+  return { groupId, memberName }
+}
+
+export function readCallerPrincipal(context: PluginActionContext): string | undefined {
+  const principal = (context as PluginActionContext & { readonly callerPrincipal?: string }).callerPrincipal
+  return typeof principal === 'string' && principal.trim() !== '' ? principal.trim() : undefined
+}
+
 export interface MemberTurnSettledInput {
-  groupId: string; memberName: string; conversationId: number; completionSeq: number
+  groupId: string; memberName: string; memberKey: MemberRuntimeKey
+  conversationId?: number; executionId?: string; completionSeq: number
   outcome: TurnOutcome; error?: string; lastReplySummary: string
 }
 
@@ -129,6 +192,7 @@ export interface CollabGroupRuntime {
   syncProjections(): void
   syncCoordinatorProjection(coordinatorConversationId: number): void
   onConversationUpsert(conversationId: number): void
+  onExternalSnapshotChange(executionId: string): void
   onConversationDeleted(conversationId: number): Promise<void>
   createGroup(input: { coordinatorConversationId: number; title: string; objective?: string; createKey?: string }): Promise<CollabGroupRecord>
   updateGroup(groupId: string, patch: { title?: string; objective?: string }): Promise<CollabGroupRecord>
@@ -153,7 +217,9 @@ export interface CollabGroupRuntime {
 export interface WaitForWorkerSettledInput {
   groupId: string
   memberName: string
-  conversationId: number
+  memberKey: MemberRuntimeKey
+  conversationId?: number
+  executionId?: string
   minCompletionSeq?: number
   timeoutMs?: number
   signal?: AbortSignal
@@ -167,13 +233,15 @@ export interface SwarmCoordinator {
   readIndex(): SwarmIndexDoc
   writeIndex(next: SwarmIndexDoc): SwarmIndexDoc
   readConversationOrUndefined(id: number | undefined): ConversationSummary | undefined
+  readMemberRuntime(member: Pick<GroupMemberState, 'driver' | 'conversationId' | 'agentType' | 'executionId'>): MemberRuntimeSummary | undefined
+  drivers: SwarmDriverBridge
   reportError(title: string, detail: unknown): void
   enqueueDispatch<T>(key: string, task: () => Promise<T>): Promise<T>
   track<T>(label: string, task: () => MaybePromise<T>): Promise<T>
-  noteTurnSettled?: (conversationId: number, completionSeq: number) => void
+  noteTurnSettled?: (memberKey: MemberRuntimeKey, completionSeq: number) => void
   waitForWorkerSettled?: (input: WaitForWorkerSettledInput) => Promise<boolean>
   groups: CollabGroupRuntime
-  settlingWorkers: Map<number, number>
+  settlingWorkers: Map<MemberRuntimeKey, number>
 }
 
 // ---------------------------------------------------------------------------
@@ -264,7 +332,10 @@ export function normalizeThinkingLevel(value: string | undefined): string | unde
 
 export const memberStateSchema = s.object({
   name: nonEmptyStr(),
-  conversationId: s.integer({ minimum: 1 }),
+  driver: s.optional(s.enum(['native', 'external'] as const)),
+  conversationId: s.optional(s.integer({ minimum: 1 })),
+  agentType: s.optional(nonEmptyStr()),
+  executionId: s.optional(nonEmptyStr()),
   profileId: nonEmptyStr(),
   access: s.enum(['readwrite', 'readonly'] as const),
   isolation: s.enum(['inherit', 'worktree'] as const),
@@ -430,7 +501,7 @@ export async function setConversationTags(
 }
 
 export function snapshotMemberTiming(
-  summary: Pick<ConversationSummary, 'status' | 'runDurationMs' | 'runStartedAt' | 'completionSeq'> | undefined,
+  summary: Pick<MemberRuntimeSummary, 'status' | 'runDurationMs' | 'runStartedAt' | 'completionSeq'> | undefined,
   now: number,
 ): { runDurationMs?: number; turnCount?: number } {
   if (summary === undefined) return {}
@@ -531,6 +602,16 @@ export function assertCollabGroupRecord(value: unknown): CollabGroupRecord {
   }
   assertUnique(rec.members, (m) => m.name, (name) => `协作组 meta.json 损坏：重复成员名 '${name}'`)
   for (const m of rec.members) {
+    if (isExternalMember(m)) {
+      if (!m.agentType || !m.executionId) {
+        throw swarmError('swarm_doc_corrupt', `协作组 meta.json 损坏：外部成员 '${m.name}' 缺少 agentType 或 executionId`, 500)
+      }
+      if (m.conversationId !== undefined) {
+        throw swarmError('swarm_doc_corrupt', `协作组 meta.json 损坏：外部成员 '${m.name}' 不得携带 conversationId`, 500)
+      }
+    } else if (!isPosIntId(m.conversationId)) {
+      throw swarmError('swarm_doc_corrupt', `协作组 meta.json 损坏：原生成员 '${m.name}' 缺少合法 conversationId`, 500)
+    }
     if (m.inflightWakeup && m.inflightWakeup.fromSeq > m.inflightWakeup.toSeq) {
       throw swarmError('swarm_doc_corrupt', `协作组 meta.json 损坏：成员 '${m.name}' inflightWakeup seq 范围非法`, 500)
     }

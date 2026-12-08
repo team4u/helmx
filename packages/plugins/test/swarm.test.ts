@@ -186,7 +186,9 @@ function makeFakeGroupCoordinator(
     isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
     readConversationOrUndefined: (id: number) => convs.get(id),
-    settlingWorkers: new Set<number>(),
+    readMemberRuntime: (member: GroupMemberState) => (member.conversationId !== undefined ? convs.get(member.conversationId) : undefined),
+    drivers: { disposeExternalMember: async () => {} },
+    settlingWorkers: new Set<string>(),
     reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
     track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
@@ -218,7 +220,7 @@ function makeFakeHealingPair(
   group: CollabGroupRecord,
   posts: BoardPost[],
   opts: {
-    resolveMemberLive?: (id: number) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
+    resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
     onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
     updateHeadSeqOnAppend?: boolean
   } = {},
@@ -316,11 +318,17 @@ function makeMockCollabRuntime(
       boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
       boardView: boardViewDoc,
     }),
-    settlingWorkers: new Map<number, number>(),
+    settlingWorkers: new Map<string, number>(),
     reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
     track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir)),
+    readMemberRuntime: (member: GroupMemberState) => {
+      if (member.conversationId === undefined) return undefined
+      const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
+      return reader(member.conversationId)
+    },
+    drivers: { disposeExternalMember: async () => {} },
   } as never
   return { runtime: createCollabGroupRuntime(fakeCtx as never, () => fakeCoordinator), fakeCtx }
 }
@@ -504,13 +512,13 @@ test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-cons
     group,
     posts,
     previewLimit: 80,
-    resolveMemberLive: (id) => (id === 12 ? { liveState: 'working', model: 'faux/faux-1' } : { liveState: 'idle', model: 'faux/faux-1' }),
+    resolveMemberLive: (m) => (m.conversationId === 12 ? { liveState: 'working', model: 'faux/faux-1' } : { liveState: 'idle', model: 'faux/faux-1' }),
   })
   const second = synthesizeBoardView({
     group,
     posts,
     previewLimit: 80,
-    resolveMemberLive: (id) => (id === 12 ? { liveState: 'working', model: 'faux/faux-1' } : { liveState: 'idle', model: 'faux/faux-1' }),
+    resolveMemberLive: (m) => (m.conversationId === 12 ? { liveState: 'working', model: 'faux/faux-1' } : { liveState: 'idle', model: 'faux/faux-1' }),
   })
 
   // Identical (headSeq, memberStateDigest) during streaming token frames
@@ -527,7 +535,7 @@ test('swarm-unit3: synthesizeBoardView, fingerprint deduplication, and byte-cons
     group,
     posts,
     previewLimit: 80,
-    resolveMemberLive: (id) => (id === 12 ? { liveState: 'error', model: 'faux/faux-2' } : { liveState: 'idle', model: 'faux/faux-1' }),
+    resolveMemberLive: (m) => (m.conversationId === 12 ? { liveState: 'error', model: 'faux/faux-2' } : { liveState: 'idle', model: 'faux/faux-1' }),
   })
   assert.notEqual(errored.digest, first.digest)
   assert.equal(errored.badge.tone, 'warn')
@@ -1565,7 +1573,7 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
     group,
     posts,
     previewLimit: 80,
-    resolveMemberLive: (id) => liveMap.get(id) ?? { liveState: 'missing' },
+    resolveMemberLive: (m) => (m.conversationId !== undefined ? liveMap.get(m.conversationId) : undefined) ?? { liveState: 'missing' },
   })
   assert.doesNotThrow(() => validateOrThrow(boardStatusOutputSchema, syn1.view, 'board_status output schema'))
 
@@ -1603,7 +1611,7 @@ test('swarm-unit11: member timing validation, snapshotMemberTiming solidificatio
     isStopping: () => false,
     getAllGroups: () => [group],
     getPosts: () => posts,
-    resolveMemberLive: (id) => liveMap.get(id) ?? { liveState: 'missing' },
+    resolveMemberLive: (m) => (m.conversationId !== undefined ? liveMap.get(m.conversationId) : undefined) ?? { liveState: 'missing' },
   })
 
   projections.syncCoordinatorProjection(1)
@@ -2723,9 +2731,14 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
     [16, 'working'],
   ])
   const fakeCoordinator = {
-    settlingWorkers: new Map<number, number>([[13, 1]]),
+    settlingWorkers: new Map<string, number>([['conv:13', 1]]),
     readConversationOrUndefined: (id: number | undefined) =>
       id !== undefined && statusByConv.has(id) ? { id, status: statusByConv.get(id)! } : undefined,
+    readMemberRuntime: (member: GroupMemberState) =>
+      member.conversationId !== undefined && statusByConv.has(member.conversationId)
+        ? { status: statusByConv.get(member.conversationId)!, completionSeq: 0 }
+        : undefined,
+    drivers: { disposeExternalMember: async () => {} },
     groups: {
       listGroups: () => [activeGroup, closedGroup],
       hasInflightWakeup: (groupId: string, memberName: string) => groupId === 'grp_active_newest' && memberName === 'waking_peer',
@@ -3264,8 +3277,8 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
     group: parsedGroup,
     posts: [makePost(1)],
     previewLimit: 80,
-    resolveMemberLive: (id) =>
-      id === 11
+    resolveMemberLive: (m) =>
+      m.conversationId === 11
         ? { liveState: 'working', model: 'openai/gpt-5.1' }
         : { liveState: 'missing' },
   })
@@ -3315,8 +3328,9 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
   assert.equal(group.members[0]!.model, 'anthropic/claude-sonnet-4-5')
 
   // Simulate out-of-band model change on worker conversation before archiving
-  conversations.set(group.members[0]!.conversationId, {
-    ...conversations.get(group.members[0]!.conversationId),
+  const w1ConvId = group.members[0]!.conversationId!
+  conversations.set(w1ConvId, {
+    ...conversations.get(w1ConvId),
     model: 'google/gemini-2.5-pro',
   })
   await handlers.archiveWorker({ groupId: 'grp_m_persist', name: 'worker1' }, 1)
@@ -3458,6 +3472,7 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   await healing.onMemberTurnSettled({
     groupId: 'grp_cas_23',
     memberName: 'w2',
+    memberKey: 'conv:12',
     conversationId: 12,
     completionSeq: 1,
     outcome: 'completed',
@@ -3484,6 +3499,7 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
   await healing.onMemberTurnSettled({
     groupId: 'grp_cas_23',
     memberName: 'w2',
+    memberKey: 'conv:12',
     conversationId: 12,
     completionSeq: 1,
     outcome: 'completed',
@@ -3571,7 +3587,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
     waitForWorkerSettled: async () => waitSettledResult,
   })
   const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
-    resolveMemberLive: (id) => ({ liveState: (convs.get(id)?.['status'] as 'idle' | 'working') ?? 'idle' }),
+    resolveMemberLive: (m) => ({ liveState: (m.conversationId !== undefined ? convs.get(m.conversationId)?.['status'] as 'idle' | 'working' : undefined) ?? 'idle' }),
     updateHeadSeqOnAppend: true,
   })
 
@@ -3580,6 +3596,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
   await healing.onMemberTurnSettled({
     groupId: group.id,
     memberName: 'w1',
+    memberKey: 'conv:11',
     conversationId: 11,
     completionSeq: 1,
     outcome: 'aborted',
@@ -3596,6 +3613,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
   await healing.onMemberTurnSettled({
     groupId: group.id,
     memberName: 'w2',
+    memberKey: 'conv:12',
     conversationId: 12,
     completionSeq: 1,
     outcome: 'failed',
@@ -3615,6 +3633,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
   await healing.onMemberTurnSettled({
     groupId: group.id,
     memberName: 'w3',
+    memberKey: 'conv:13',
     conversationId: 13,
     completionSeq: 2,
     outcome: 'aborted',
@@ -3662,7 +3681,7 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
     group,
     posts,
     previewLimit: 50,
-    resolveMemberLive: (id) => ({ liveState: (convs.get(id)?.['status'] as 'idle' | 'working') ?? 'idle' }),
+    resolveMemberLive: (m) => ({ liveState: (m.conversationId !== undefined ? convs.get(m.conversationId)?.['status'] as 'idle' | 'working' : undefined) ?? 'idle' }),
   }).view
   const formattedStatus = boardStatusSpec.exposeAsTool!.formatOutput!({}, boardView)
   assert.match(formattedStatus, /@w2 \([^)]*pausedWakeups=1/)

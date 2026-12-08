@@ -47,6 +47,14 @@ export const dispatchInputSchema = s.object({
       description: 'Profile ID from <available_profiles> (lowercase a-z, 0-9, hyphen; never a model tier like tier/<id>)',
     }),
   ),
+  agentType: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: 128,
+      description:
+        'Optional external runtime identifier in "<namespace>:<kind>" format; omit for native Helmx worker conversations',
+    }),
+  ),
   access: s.optional(
     s.enum(['readwrite', 'readonly'] as const, {
       description:
@@ -258,6 +266,7 @@ const boardMemberViewSchema = s.extend(memberStateSchema, {
   liveState: s.enum(MEMBER_LIVE_STATES),
   model: s.optional(s.string()),
   thinkingLevel: s.optional(s.string()),
+  doing: s.optional(s.nullable(s.string())),
   runStartedAt: s.optional(s.number({ minimum: 0 })),
   pendingAskSince: s.optional(s.number({ minimum: 0 })),
 })
@@ -269,7 +278,10 @@ export const createGroupOutputSchema = s.object({
 })
 
 export const dispatchWorkerOutputSchema = s.object({
-  workerConversationId: s.number(),
+  workerConversationId: s.optional(s.number()),
+  driver: s.optional(s.enum(['native', 'external'] as const)),
+  agentType: s.optional(s.string()),
+  executionId: s.optional(s.string()),
   groupId: s.string(),
   name: s.string(),
   worktreeId: s.optional(s.string()),
@@ -305,13 +317,15 @@ export const boardStatusOutputSchema = s.object({
 export const abortWorkerOutputSchema = s.object({
   aborted: s.boolean(),
   settled: s.boolean(),
-  workerConversationId: s.number(),
+  workerConversationId: s.optional(s.number()),
+  executionId: s.optional(s.string()),
   name: s.string(),
   pausedWakeupCount: s.optional(s.integer({ minimum: 1 })),
 })
 
 export const switchModelOutputSchema = s.object({
-  workerConversationId: s.number(),
+  workerConversationId: s.optional(s.number()),
+  executionId: s.optional(s.string()),
   model: s.string(),
   effort: s.optional(s.string()),
   name: s.string(),
@@ -319,23 +333,54 @@ export const switchModelOutputSchema = s.object({
   postSeq: s.optional(s.number()),
 })
 
+const externalToolCallSchema = s.object({
+  id: s.string(),
+  name: s.string(),
+  status: s.enum(['running', 'completed', 'failed'] as const),
+  title: s.optional(s.string()),
+  detail: s.optional(s.string()),
+})
+
+const externalUsageSchema = s.object({
+  inputTokens: s.optional(s.number()),
+  outputTokens: s.optional(s.number()),
+  cacheReadTokens: s.optional(s.number()),
+  cacheWriteTokens: s.optional(s.number()),
+  totalTokens: s.optional(s.number()),
+})
+
 export const inspectWorkerOutputSchema = s.object({
-  conversationId: s.number(),
+  conversationId: s.optional(s.number()),
+  driver: s.optional(s.enum(['native', 'external'] as const)),
+  agentType: s.optional(s.string()),
+  executionId: s.optional(s.string()),
   groupId: s.string(),
   name: s.string(),
   worktreeId: s.optional(s.string()),
   title: s.string(),
   profileId: s.string(),
+  nodeId: s.optional(s.string()),
+  cwd: s.optional(s.string()),
+  model: s.optional(s.string()),
+  thinkingLevel: s.optional(s.string()),
   status: s.string(),
   doing: s.nullable(s.string()),
   completionSeq: s.number(),
   artifacts: s.array(s.object({ id: s.string(), name: s.string(), size: s.number() })),
   recentEntries: s.array(s.object({ id: s.string(), kind: s.string(), text: s.string() })),
+  toolCalls: s.optional(s.array(externalToolCallSchema)),
+  thoughtSummary: s.optional(s.string()),
+  outputPreview: s.optional(s.string()),
+  usage: s.optional(externalUsageSchema),
+  lastError: s.optional(s.string()),
+  updatedAt: s.optional(s.number()),
 })
 
 export const archiveWorkerOutputSchema = s.object({
   archived: s.boolean(),
-  workerConversationId: s.number(),
+  workerConversationId: s.optional(s.number()),
+  executionId: s.optional(s.string()),
+  name: s.optional(s.string()),
   activeWorkerCount: s.integer({ minimum: 0 }),
   maxWorkersPerGroup: s.integer({ minimum: 1 }),
   remainingWorkerSlots: s.integer({ minimum: 0 }),
@@ -383,6 +428,8 @@ export const swarmToolPresentationMetaSchema = s.object({
   groupTitle: s.optional(s.string({ minLength: 1, maxLength: 120 })),
   memberName: s.optional(s.string({ minLength: 1, maxLength: 32 })),
   workerConversationId: s.optional(s.integer({ minimum: 1 })),
+  agentType: s.optional(s.string({ minLength: 1, maxLength: 128 })),
+  executionId: s.optional(s.string({ minLength: 1, maxLength: 128 })),
   postKind: s.optional(s.enum(BOARD_POST_KINDS)),
   wake: s.optional(s.boolean()),
   seq: s.optional(s.integer({ minimum: 0 })),

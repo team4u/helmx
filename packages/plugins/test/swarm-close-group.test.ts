@@ -14,6 +14,7 @@ import {
   ARCHIVED_WORKER_TAG,
   COORDINATOR_TAG,
   WORKER_TAG,
+  nativeRuntimeKey,
   type CollabGroupRecord,
   type GroupMemberState,
 } from '../src/swarm/contracts.js'
@@ -124,15 +125,17 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const fakeCoordinator = {
     getConfig: () => ({ maxWorkersPerGroup: 8, boardPreviewLimit: 60, maxPeerHopsWithoutCoordinator: 4 }),
     readConversationOrUndefined: (id: number) => convs.get(id),
-    settlingWorkers: new Set(options.settlingWorkers ?? []),
+    readMemberRuntime: (m: GroupMemberState) => (m.conversationId !== undefined ? convs.get(m.conversationId) : undefined),
+    drivers: { disposeExternalMember: async () => {} },
+    settlingWorkers: new Set((options.settlingWorkers ?? []).map((id) => nativeRuntimeKey(id))),
     reportError: () => {},
     enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
     track: async <T>(_label: string, fn: () => Promise<T>) => fn(),
     ...(options.onWaitForWorkerSettled
       ? {
-          waitForWorkerSettled: async (input: { conversationId: number; memberName: string }) => {
+          waitForWorkerSettled: async (input: { conversationId?: number; memberName: string }) => {
             calls.push(`wait:${input.conversationId}`)
-            return options.onWaitForWorkerSettled!(input)
+            return options.onWaitForWorkerSettled!({ conversationId: input.conversationId!, memberName: input.memberName })
           },
         }
       : {}),

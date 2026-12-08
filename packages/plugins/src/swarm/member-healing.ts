@@ -5,10 +5,12 @@ import type { HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, MAX_STATE_SEQ_CONFLICT_RETRIES, MAX_UNANSWERED_RECOVERY_RETRIES, SILENT_EXIT_NUDGE_RENDERER,
-  hasPendingDeliverableWakeup, isIdleCatchupExhausted, isLifecycleTeardownError, isStateSeqConflictError, withRetryAttemptSuffix,
+  formatSwarmMemberPrincipal, hasPendingDeliverableWakeup, isExternalMember, isIdleCatchupExhausted,
+  isLifecycleTeardownError, isStateSeqConflictError, memberDisplayRef, memberRuntimeKeyOf, withRetryAttemptSuffix,
   type AppendPostDraft, type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveState,
-  type MemberTurnSettledInput, type SwarmCoordinator,
+  type MemberRuntimeKey, type MemberTurnSettledInput, type SwarmCoordinator,
 } from './contracts.js'
+import { synthesizeExternalAllowActionsByProfileId } from './driver-bridge.js'
 import { computeStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
 import { countPausedUnreadWakeups, maxActionablePostSeq, selectPostsForMemberWakeup } from './board-router.js'
 import {
@@ -168,14 +170,14 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       ...(opts?.deferDelivery ? { deferDelivery: true } : {}),
     })
 
-  const flushCoordinatorIfReady = async (groupId: string, settlingConvId?: number): Promise<void> => {
+  const flushCoordinatorIfReady = async (groupId: string, settlingMemberKey?: MemberRuntimeKey): Promise<void> => {
     const latest = store.getGroup(groupId)
-    if (latest?.status === 'active' && !latest.coordinatorDetached && dispatcher.canFlushCoordinator(latest, settlingConvId)) {
-      await dispatcher.flushCoordinatorReport(groupId, settlingConvId)
+    if (latest?.status === 'active' && !latest.coordinatorDetached && dispatcher.canFlushCoordinator(latest, settlingMemberKey)) {
+      await dispatcher.flushCoordinatorReport(groupId, settlingMemberKey)
     }
   }
 
-  const checkAndEmitQuiescenceStall = async (groupId: string, settlingConvId?: number): Promise<void> => {
+  const checkAndEmitQuiescenceStall = async (groupId: string, settlingMemberKey?: MemberRuntimeKey): Promise<void> => {
     if (!ports.isAlive()) return
     const coord = ports.getCoordinator()
     const group = store.getGroup(groupId)
@@ -191,10 +193,11 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const memberSnapshots: MemberRuntimeSnapshot[] = group.members
       .filter((m) => m.lifecycle === 'active')
       .map((m) => {
-        const s = coord.readConversationOrUndefined(m.conversationId)
+        const s = coord.readMemberRuntime(m)
+        const key = memberRuntimeKeyOf(m)
         return {
           name: m.name, liveState: s?.status ?? 'missing', completionSeq: s?.completionSeq ?? 0,
-          isSettling: m.conversationId !== settlingConvId && coord.settlingWorkers.has(m.conversationId),
+          isSettling: key !== settlingMemberKey && coord.settlingWorkers.has(key),
           ...(m.lastWakeCompletionSeq !== undefined ? { lastWakeCompletionSeq: m.lastWakeCompletionSeq } : {}),
         }
       })
@@ -251,11 +254,30 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     }
   }
 
+  const classifyExternalInflightIntent = (
+    summary: ReturnType<SwarmCoordinator['readMemberRuntime']>,
+    intent: { baseCompletionSeq: number },
+  ): InflightIntentStatus | undefined => {
+    if (summary === undefined) return undefined
+    if (isActiveStatus(summary.status)) return 'active'
+    if (summary.completionSeq > intent.baseCompletionSeq) return 'settled'
+    return 'uncommitted'
+  }
+
   const reconcileMemberRecoveryState = async (groupId: string, m: GroupMemberState): Promise<void> => {
     const coord = ports.getCoordinator()
-    const summary = coord.readConversationOrUndefined(m.conversationId)
-    const wakeStatus = m.inflightWakeup ? await classifyInflightIntent(ports.ctx.host, m.conversationId, summary, m.inflightWakeup) : undefined
-    const nudgeStatus = m.inflightNudge ? await classifyInflightIntent(ports.ctx.host, m.conversationId, summary, m.inflightNudge) : undefined
+    const external = isExternalMember(m)
+    const summary = external ? coord.readMemberRuntime(m) : coord.readConversationOrUndefined(m.conversationId)
+    const wakeStatus = m.inflightWakeup
+      ? (external
+          ? classifyExternalInflightIntent(summary, m.inflightWakeup)
+          : await classifyInflightIntent(ports.ctx.host, m.conversationId!, coord.readConversationOrUndefined(m.conversationId), m.inflightWakeup))
+      : undefined
+    const nudgeStatus = m.inflightNudge
+      ? (external
+          ? classifyExternalInflightIntent(summary, m.inflightNudge)
+          : await classifyInflightIntent(ports.ctx.host, m.conversationId!, coord.readConversationOrUndefined(m.conversationId), m.inflightNudge))
+      : undefined
     const clearStale =
       !wakeStatus && !nudgeStatus && summary !== undefined && !isActiveStatus(summary.status) &&
       m.pendingWakeupSeq <= m.readCursorSeq && m.lastWakeCompletionSeq !== undefined &&
@@ -306,8 +328,9 @@ export function createMemberHealing(ports: MemberHealingPorts) {
           activeMembers.length > 0 &&
           activeMembers.every((m) => {
             if (m.pendingWakeupSeq > m.readCursorSeq || m.inflightWakeup !== undefined || dispatcher.hasInflightWakeup(draft.id, m.name)) return false
-            if (m.conversationId !== input.conversationId && coord.settlingWorkers.has(m.conversationId)) return false
-            const s = coord.readConversationOrUndefined(m.conversationId)
+            const key = memberRuntimeKeyOf(m)
+            if (key !== input.memberKey && coord.settlingWorkers.has(key)) return false
+            const s = coord.readMemberRuntime(m)
             return s !== undefined && !isActiveStatus(s.status) && (m.lastWakeCompletionSeq === undefined || s.completionSeq > m.lastWakeCompletionSeq)
           })
         if (allIdle) {
@@ -315,7 +338,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
             draft.headSeq,
             activeMembers.map((m) => ({
               name: m.name,
-              completionSeq: m.conversationId === input.conversationId ? input.completionSeq : (coord.readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0),
+              completionSeq: memberRuntimeKeyOf(m) === input.memberKey ? input.completionSeq : (coord.readMemberRuntime(m)?.completionSeq ?? 0),
             })),
           )
         }
@@ -323,7 +346,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     })
 
     if (input.outcome === 'failed') {
-      const summary = coord.readConversationOrUndefined(input.conversationId)
+      const summary = coord.readMemberRuntime(prevMember)
       const safeErr = ports.ctx.host.redact(input.error ?? summary?.lastError ?? 'unknown turn failure')
       const freshGroup = store.getGroup(input.groupId)
       const freshMember = findActiveMember(freshGroup, input.memberName)
@@ -331,9 +354,9 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       const pausedSuffix = pausedCount > 0
         ? ` (${pausedCount} pending wakeup post${pausedCount === 1 ? '' : 's'} paused; send a new brief or use swarm_switch_worker_model with prompt to resume)`
         : ''
-      await postSystemBlocker(input.groupId, `Member @${input.memberName} (#${input.conversationId}, model: ${summary?.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
+      await postSystemBlocker(input.groupId, `Member @${input.memberName} (${memberDisplayRef(prevMember)}, model: ${summary?.model ?? prevMember.model ?? 'unknown'}) turn failed: ${safeErr}${pausedSuffix}`, deliveredTaskSeq)
     }
-    await flushCoordinatorIfReady(input.groupId, input.conversationId)
+    await flushCoordinatorIfReady(input.groupId, input.memberKey)
   }
 
   const handleSilentExitNudge = async (
@@ -349,10 +372,11 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
     for (let casAttempt = 0; casAttempt <= MAX_STATE_SEQ_CONFLICT_RETRIES; casAttempt += 1) {
       if (!ports.isAlive()) return
-      const currentMember = findActiveMember(store.getGroup(input.groupId), input.memberName)
-      if (!currentMember || hasPendingDeliverableWakeup(currentMember)) return
+      const currentGroup = store.getGroup(input.groupId)
+      const currentMember = findActiveMember(currentGroup, input.memberName)
+      if (!currentGroup || !currentMember || hasPendingDeliverableWakeup(currentMember)) return
       if (currentMember.lastWakeTaskSeq === undefined || (currentMember.lastPostSeq ?? 0) >= taskSeq) return
-      const summary = coord.readConversationOrUndefined(input.conversationId)
+      const summary = coord.readMemberRuntime(currentMember)
       if (casAttempt > 0 && (summary === undefined || isActiveStatus(summary.status))) return
       const baseCompletionSeq = summary?.completionSeq ?? input.completionSeq
 
@@ -361,14 +385,27 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         t.inflightNudge = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
       })
       try {
-        await ports.ctx.host.submitInputGuarded(
-          input.conversationId, prompt,
-          {
-            origin: 'agent', whenBusy: 'followUp', requestId,
-            meta: { renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}) },
-          },
-          { expectedOwnership: 'helmx', ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
-        )
+        if (isExternalMember(currentMember) && currentMember.executionId !== undefined) {
+          const driver = coord.drivers.requireDriver(currentMember.agentType!)
+          const principal = formatSwarmMemberPrincipal(input.groupId, input.memberName)
+          const allowActions = await synthesizeExternalAllowActionsByProfileId(ports.ctx, currentMember.profileId)
+          await driver.deliverInput(currentMember.executionId, prompt, {
+            requestId,
+            ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
+            parentConversationId: currentGroup.coordinatorConversationId,
+            principal,
+            allowActions,
+          })
+        } else {
+          await ports.ctx.host.submitInputGuarded(
+            currentMember.conversationId!, prompt,
+            {
+              origin: 'agent', whenBusy: 'followUp', requestId,
+              meta: { renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}) },
+            },
+            { expectedOwnership: 'helmx', ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
+          )
+        }
         await store.updateMember(input.groupId, input.memberName, (t) => {
           if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
           delete t.nudgeRecovery
@@ -398,7 +435,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         coord.reportError(`协作组 ${input.groupId} 成员 @${input.memberName} 哑巴退场续催失败`, err)
         if (attempt > 0) {
           await postSystemBlocker(input.groupId, `Member @${input.memberName} silent-exit nudge recovery retry failed for task #${taskSeq}: ${ports.ctx.host.redact(errorMessageOf(err))}`, taskSeq)
-          await flushCoordinatorIfReady(input.groupId, input.conversationId)
+          await flushCoordinatorIfReady(input.groupId, input.memberKey)
         }
         return
       }
@@ -412,13 +449,23 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   const settleCompletedInflightWakeup = async (input: MemberTurnSettledInput, member: GroupMemberState): Promise<GroupMemberState> => {
     const inf = member.inflightWakeup
     if (!inf) return member
-    const summary = ports.getCoordinator().readConversationOrUndefined(input.conversationId)
-    const status = await classifyInflightIntent(ports.ctx.host, input.conversationId, summary, inf)
+    const coord = ports.getCoordinator()
+    let status: InflightIntentStatus | undefined
+    let liveCompletionSeq: number | undefined
+    if (isExternalMember(member)) {
+      const summary = coord.readMemberRuntime(member)
+      status = classifyExternalInflightIntent(summary, inf)
+      liveCompletionSeq = summary?.completionSeq
+    } else {
+      const summary = coord.readConversationOrUndefined(member.conversationId)
+      status = await classifyInflightIntent(ports.ctx.host, member.conversationId!, summary, inf)
+      liveCompletionSeq = summary?.completionSeq
+    }
     if (status !== 'settled') return member
     const groupPosts = store.getPosts(input.groupId)
     await store.updateMember(input.groupId, input.memberName, (t) => {
       if (t.inflightWakeup?.requestId !== inf.requestId) return
-      applyRecoveredWakeup(t, status, summary?.completionSeq, input.groupId, ports.logDiagnostic, groupPosts)
+      applyRecoveredWakeup(t, status, liveCompletionSeq, input.groupId, ports.logDiagnostic, groupPosts)
     })
     if (dispatcher.hasInflightWakeup(input.groupId, input.memberName)) await dispatcher.deliverWorkerWakeup(input.groupId, input.memberName)
     return findActiveMember(store.getGroup(input.groupId), input.memberName) ?? member
@@ -448,12 +495,12 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     if (silentAction.kind === 'fallback_blocker') {
       await store.updateMember(input.groupId, input.memberName, (t) => clearMemberTaskFields(t))
       await postSystemBlocker(input.groupId, silentAction.body, silentAction.taskSeq)
-      await flushCoordinatorIfReady(input.groupId, input.conversationId)
+      await flushCoordinatorIfReady(input.groupId, input.memberKey)
       return
     }
 
-    await flushCoordinatorIfReady(input.groupId, input.conversationId)
-    await checkAndEmitQuiescenceStall(input.groupId, input.conversationId)
+    await flushCoordinatorIfReady(input.groupId, input.memberKey)
+    await checkAndEmitQuiescenceStall(input.groupId, input.memberKey)
   }
 
   const reconcileInflightReportState = async (group: CollabGroupRecord): Promise<void> => {
@@ -497,7 +544,16 @@ export function createMemberHealing(ports: MemberHealingPorts) {
   }
 
   const resumePendingRecoveredMember = async (groupId: string, member: GroupMemberState): Promise<void> => {
-    const summary = ports.getCoordinator().readConversationOrUndefined(member.conversationId)
+    const coord = ports.getCoordinator()
+    if (isExternalMember(member)) {
+      const summary = coord.readMemberRuntime(member)
+      if (summary && !isActiveStatus(summary.status) && hasPendingDeliverableWakeup(member)) {
+        void dispatcher.deliverWorkerWakeup(groupId, member.name)
+      }
+      return
+    }
+    const convId = member.conversationId!
+    const summary = coord.readConversationOrUndefined(convId)
     const hasUnsettledRun =
       summary !== undefined && !isActiveStatus(summary.status) &&
       (summary.status === 'error' || (member.lastWakeCompletionSeq !== undefined && summary.completionSeq > member.lastWakeCompletionSeq))
@@ -516,15 +572,18 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       resolveDeliveredTaskSeq(member, store.getPosts(groupId) ?? []) ?? member.lastWakeTaskSeq ?? (member.readCursorSeq > 0 ? member.readCursorSeq : undefined)
 
     if (member.nudgeRecovery !== undefined && !member.nudgeRecovery.exhausted && member.nudgeRecovery.toSeq === member.lastWakeTaskSeq) {
-      const lastReplySummary = await collectMemberLastReplySummary(ports.ctx.host, member.conversationId)
-      await onMemberTurnSettled({ groupId, memberName: member.name, conversationId: member.conversationId, completionSeq: summary.completionSeq, outcome: 'completed', lastReplySummary })
+      const lastReplySummary = await collectMemberLastReplySummary(ports.ctx.host, convId)
+      await onMemberTurnSettled({
+        groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member),
+        conversationId: convId, completionSeq: summary.completionSeq, outcome: 'completed', lastReplySummary,
+      })
       return
     }
 
     let entries = [] as Awaited<ReturnType<typeof ports.ctx.host.getConversationDetail>>['entries']
     if (summary.status !== 'error') {
       try {
-        entries = (await ports.ctx.host.getConversationDetail(member.conversationId, { limit: 30 })).entries
+        entries = (await ports.ctx.host.getConversationDetail(convId, { limit: 30 })).entries
       } catch (err) {
         if (isConversationNotFoundError(err)) return
         throw err
@@ -536,9 +595,10 @@ export function createMemberHealing(ports: MemberHealingPorts) {
       if (hasPendingDeliverableWakeup(member)) void dispatcher.deliverWorkerWakeup(groupId, member.name)
       return
     }
-    const lastReplySummary = classified.kind === 'completed' ? await collectMemberLastReplySummary(ports.ctx.host, member.conversationId) : ''
+    const lastReplySummary = classified.kind === 'completed' ? await collectMemberLastReplySummary(ports.ctx.host, convId) : ''
     await onMemberTurnSettled({
-      groupId, memberName: member.name, conversationId: member.conversationId, completionSeq: summary.completionSeq,
+      groupId, memberName: member.name, memberKey: memberRuntimeKeyOf(member),
+      conversationId: convId, completionSeq: summary.completionSeq,
       outcome: classified.kind, ...(classified.kind === 'failed' && classified.error !== undefined ? { error: classified.error } : {}), lastReplySummary,
     })
   }
@@ -560,7 +620,9 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     await reconcileInflightReportState(initialGroup)
     const coord = ports.getCoordinator()
     await forEachActiveMember(groupId, async (m) => {
-      if (!coord.readConversationOrUndefined(m.conversationId)) await reconcileDeletedWorker(groupId, m.conversationId, { deferDelivery: true })
+      if (!isExternalMember(m) && m.conversationId !== undefined && !coord.readConversationOrUndefined(m.conversationId)) {
+        await reconcileDeletedWorker(groupId, m.conversationId, { deferDelivery: true })
+      }
     })
   }
 

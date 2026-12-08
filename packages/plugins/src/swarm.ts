@@ -11,10 +11,12 @@ import {
 } from './contracts.js'
 import {
   BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
-  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, resolveSwarmConfig,
-  type BoardBadgesDoc, type BoardViewDoc, type SwarmConfig, type SwarmCoordinator, type SwarmDocs,
-  type SwarmIndexDoc, type WaitForWorkerSettledInput,
+  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, externalRuntimeKey, isExternalMember,
+  memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
+  type BoardBadgesDoc, type BoardViewDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
+  type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
+import { createSwarmDriverBridge } from './swarm/driver-bridge.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
 import { isWorkerBusy } from './swarm/actions-group.js'
@@ -39,29 +41,29 @@ export function createSwarmPlugin(): PluginDefinition {
       let shutdown = false
       const dispatchQueue = createKeyedQueue()
       const liveTasks = new Map<string, number>()
-      const settlingWorkers = new Map<number, number>()
-      const settledCompletionSeq = new Map<number, number>()
-      const settleWaiters = new Map<number, Set<() => void>>()
+      const settlingWorkers = new Map<MemberRuntimeKey, number>()
+      const settledCompletionSeq = new Map<MemberRuntimeKey, number>()
+      const settleWaiters = new Map<MemberRuntimeKey, Set<() => void>>()
       let upsertUnsub: (() => void) | undefined
       let deletedUnsub: (() => void) | undefined
       let reconcilePromise: Promise<void> | undefined
 
-      const notifySettleWaiters = (conversationId?: number): void => {
-        if (conversationId === undefined) {
+      const notifySettleWaiters = (memberKey?: MemberRuntimeKey): void => {
+        if (memberKey === undefined) {
           for (const waiters of settleWaiters.values()) for (const wake of waiters) wake()
           settleWaiters.clear()
           return
         }
-        const waiters = settleWaiters.get(conversationId)
+        const waiters = settleWaiters.get(memberKey)
         if (!waiters) return
-        settleWaiters.delete(conversationId)
+        settleWaiters.delete(memberKey)
         for (const wake of waiters) wake()
       }
 
-      const noteTurnSettled = (conversationId: number, completionSeq: number): void => {
-        const prev = settledCompletionSeq.get(conversationId)
-        if (prev === undefined || completionSeq > prev) settledCompletionSeq.set(conversationId, completionSeq)
-        notifySettleWaiters(conversationId)
+      const noteTurnSettled = (memberKey: MemberRuntimeKey, completionSeq: number): void => {
+        const prev = settledCompletionSeq.get(memberKey)
+        if (prev === undefined || completionSeq > prev) settledCompletionSeq.set(memberKey, completionSeq)
+        notifySettleWaiters(memberKey)
       }
 
       async function track<T>(label: string, task: () => MaybePromise<T>): Promise<T> {
@@ -91,12 +93,78 @@ export function createSwarmPlugin(): PluginDefinition {
       let coordinatorRef!: SwarmCoordinator
       const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinatorRef)
 
+      const drivers = createSwarmDriverBridge(ctx, {
+        onSettled(event) {
+          if (!active || shutdown) return
+          const group = groupsRuntime.getGroup(event.groupId)
+          const member = group?.status === 'active'
+            ? group.members.find((m) => m.name === event.memberName && m.executionId === event.executionId && m.lifecycle === 'active')
+            : undefined
+          const memberKey = externalRuntimeKey(event.executionId)
+          if (!group || !member) {
+            noteTurnSettled(memberKey, event.completionSeq)
+            return
+          }
+          settlingWorkers.set(memberKey, (settlingWorkers.get(memberKey) ?? 0) + 1)
+          void track(`external-settle:${group.id}:${member.name}`, async () => {
+            try {
+              await groupsRuntime.onMemberTurnSettled({
+                groupId: group.id,
+                memberName: member.name,
+                memberKey,
+                executionId: event.executionId,
+                completionSeq: event.completionSeq,
+                outcome: event.outcome,
+                ...(event.error !== undefined ? { error: event.error } : {}),
+                lastReplySummary: event.lastReplySummary,
+              })
+            } finally {
+              const remaining = (settlingWorkers.get(memberKey) ?? 1) - 1
+              if (remaining === 0) settlingWorkers.delete(memberKey)
+              else settlingWorkers.set(memberKey, remaining)
+              noteTurnSettled(memberKey, event.completionSeq)
+              groupsRuntime.syncCoordinatorProjection(group.coordinatorConversationId)
+            }
+          }).catch((err) => {
+            if (!shutdown) reportError(`协作组 ${event.groupId} 外部成员 @${event.memberName} 回合结算异常`, err)
+          })
+        },
+        onSnapshotChange(snapshot) {
+          if (!active || shutdown) return
+          groupsRuntime.onExternalSnapshotChange(snapshot.executionId)
+          notifySettleWaiters(externalRuntimeKey(snapshot.executionId))
+        },
+      })
+
+      const readMemberRuntime = (
+        member: Pick<GroupMemberState, 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+      ): MemberRuntimeSummary | undefined => {
+        if (isExternalMember(member)) return drivers.readExternalRuntime(member)
+        const s = readConversationOrUndefined(member.conversationId)
+        if (!s) return undefined
+        return {
+          status: s.status,
+          ...(s.stateChangeSeq !== undefined ? { stateChangeSeq: s.stateChangeSeq } : {}),
+          completionSeq: s.completionSeq,
+          model: s.model,
+          ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
+          doing: s.doing ?? null,
+          ...(s.lastError !== undefined ? { lastError: s.lastError } : {}),
+          ...(s.runDurationMs !== undefined ? { runDurationMs: s.runDurationMs } : {}),
+          ...(s.runStartedAt !== undefined ? { runStartedAt: s.runStartedAt } : {}),
+          ...(s.pendingAskSince !== undefined ? { pendingAskSince: s.pendingAskSince } : {}),
+          ...(s.pendingAskCount !== undefined ? { pendingAskCount: s.pendingAskCount } : {}),
+        }
+      }
+
       const isWorkerSettledFor = (input: WaitForWorkerSettledInput, requireActive: boolean): boolean => {
         if (requireActive && (!active || shutdown)) return true
-        const summary = readConversationOrUndefined(input.conversationId)
+        const member = groupsRuntime.getGroup(input.groupId)?.members.find((m) => m.name === input.memberName)
+        if (!member) return true
+        const summary = readMemberRuntime(member)
         if (!summary) return true
-        if (isWorkerBusy(coordinatorRef, input.conversationId, summary.status, input.groupId, input.memberName)) return false
-        return input.minCompletionSeq === undefined || (settledCompletionSeq.get(input.conversationId) ?? -1) >= input.minCompletionSeq
+        if (isWorkerBusy(coordinatorRef, member, summary.status, input.groupId)) return false
+        return input.minCompletionSeq === undefined || (settledCompletionSeq.get(input.memberKey) ?? -1) >= input.minCompletionSeq
       }
 
       const waitForWorkerSettled = async (input: WaitForWorkerSettledInput): Promise<boolean> => {
@@ -113,18 +181,18 @@ export function createSwarmPlugin(): PluginDefinition {
               done = true
               clearTimeout(timer)
               input.signal?.removeEventListener('abort', finish)
-              const set = settleWaiters.get(input.conversationId)
+              const set = settleWaiters.get(input.memberKey)
               if (set !== undefined) {
                 set.delete(finish)
-                if (set.size === 0) settleWaiters.delete(input.conversationId)
+                if (set.size === 0) settleWaiters.delete(input.memberKey)
               }
               resolve()
             }
             const timer = setTimeout(finish, remaining)
             timer.unref?.()
             input.signal?.addEventListener('abort', finish, { once: true })
-            let set = settleWaiters.get(input.conversationId)
-            if (!set) settleWaiters.set(input.conversationId, (set = new Set()))
+            let set = settleWaiters.get(input.memberKey)
+            if (!set) settleWaiters.set(input.memberKey, (set = new Set()))
             set.add(finish)
             if (inflightPromise) void inflightPromise.then(finish, finish)
           })
@@ -134,7 +202,7 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const coordinator: SwarmCoordinator = {
         isActive: () => active, isShutdown: () => shutdown, getConfig, getDocs: () => docs,
-        readIndex, writeIndex, readConversationOrUndefined, reportError,
+        readIndex, writeIndex, readConversationOrUndefined, readMemberRuntime, drivers, reportError,
         enqueueDispatch: dispatchQueue.enqueue, track, noteTurnSettled, waitForWorkerSettled,
         groups: groupsRuntime, settlingWorkers,
       }
@@ -187,11 +255,19 @@ export function createSwarmPlugin(): PluginDefinition {
         liveTasks() {
           const labels = [...liveTasks.keys(), ...groupsRuntime.liveTaskLabels()]
           if (!active) return labels
-          for (const id of new Set(readIndex().workers.map((w) => w.conversationId))) {
-            const s = readConversationOrUndefined(id)
-            if (s?.status === 'working' || s?.status === 'blocked') labels.push(`worker-run:${id}`)
+          const seenKeys = new Set<string>()
+          for (const g of groupsRuntime.listGroups()) {
+            if (g.status !== 'active') continue
+            for (const m of g.members) {
+              if (m.lifecycle !== 'active') continue
+              const key = memberRuntimeKeyOf(m)
+              if (seenKeys.has(key)) continue
+              seenKeys.add(key)
+              const s = readMemberRuntime(m)
+              if (s?.status === 'working' || s?.status === 'blocked') labels.push(`worker-run:${key}`)
+            }
           }
-          for (const [id, count] of settlingWorkers) if (count > 0) labels.push(`worker-settle:${id}`)
+          for (const [key, count] of settlingWorkers) if (count > 0) labels.push(`worker-settle:${key}`)
           return labels
         },
         inUse: () => (active ? groupsRuntime.inUseItems() : []),
@@ -205,14 +281,20 @@ export function createSwarmPlugin(): PluginDefinition {
           upsertUnsub = ctx.host.onEvent('conversation.upsert', (p) => {
             if (!active || shutdown) return
             const ev = asConversationUpsertEvent(p)
-            if (ev) { groupsRuntime.onConversationUpsert(ev.id); notifySettleWaiters(ev.id) }
+            if (ev) { groupsRuntime.onConversationUpsert(ev.id); notifySettleWaiters(nativeRuntimeKey(ev.id)) }
           })
           deletedUnsub = ctx.host.onEvent('conversation.deleted', async (p) => {
             if (!active || shutdown) return
             const id = asDeletedConversationId(p)
-            if (id !== undefined) { settledCompletionSeq.delete(id); notifySettleWaiters(id); await groupsRuntime.onConversationDeleted(id) }
+            if (id !== undefined) {
+              const key = nativeRuntimeKey(id)
+              settledCompletionSeq.delete(key)
+              notifySettleWaiters(key)
+              await groupsRuntime.onConversationDeleted(id)
+            }
           })
           active = true
+          drivers.syncSubscriptions()
           await groupsRuntime.loadAllFromDisk()
           await groupsRuntime.reconcileOrphansOnBoot()
         },
@@ -227,6 +309,7 @@ export function createSwarmPlugin(): PluginDefinition {
         async stop() {
           shutdown = true
           active = false
+          drivers.stop()
           upsertUnsub?.(); upsertUnsub = undefined
           deletedUnsub?.(); deletedUnsub = undefined
           await groupsRuntime.stopAndClear()
@@ -246,7 +329,7 @@ export {
   INDEX_DOC_NAME, BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME,
   resolveSwarmConfig, assertIndexDoc, assertCollabGroupRecord, assertBoardPost, assertMemberName, assertGroupId,
   isMemberStandby, isStandbyBriefPost,
-  type SwarmConfig, type WorkerAccess, type WorkerIsolation, type CollabGroupStatus, type BoardPostKind,
+  type SwarmConfig, type WorkerAccess, type WorkerIsolation, type MemberDriverKind, type CollabGroupStatus, type BoardPostKind,
   type SwarmWorkerPointer, type SwarmIndexDoc, type CollabGroupSummary, type GroupMemberState,
   type RetainedWorktreeInfo, type CollabGroupRecord, type WorktreeHandoffSnapshot, type BoardPost, type BoardReceiptPost,
   type BoardBadgeEntry, type BoardBadgesDoc, type BoardViewHeadline, type MemberLiveState, type BoardViewMember, type BoardViewDoc,

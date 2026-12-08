@@ -124,7 +124,7 @@ export function resolveGroupTimingView(
   for (const m of view.members) {
     const isSettled = group.status === 'closed' || m.lifecycle === 'archived'
     const timing = resolveMemberTimingSnapshot(
-      { ...extractMemberTimingFields(m, byId.get(m.conversationId), group.status), liveState: m.liveState, lifecycle: m.lifecycle, createdAt: m.createdAt },
+      { ...extractMemberTimingFields(m, m.conversationId !== undefined ? byId.get(m.conversationId) : undefined, group.status), liveState: m.liveState, lifecycle: m.lifecycle, createdAt: m.createdAt },
       { isSettled, nowMs },
     )
     if (timing.totalRunMs !== undefined) { membersTotalRunMs += timing.totalRunMs; hasMemberRun = true }
