@@ -103,13 +103,11 @@ export function TiersRoster({
                 key={preset.id}
                 data-starter-tier={preset.id}
                 selected={selectedStarterId === preset.id}
-                leading={<HelmxIcon name="sparkles" size={12} className="tiers-starter-icon" />}
+                leading={<HelmxIcon name="sparkles" size={12} className="tiers-starter-icon shrink-0" />}
                 title={<TierIdTitle id={preset.id} />}
                 meta={
                   preset.suggestedThinkingLevel !== '' ? (
-                    <Badge tone="neutral">
-                      {tiersSuggestedLevelBadge(preset.suggestedThinkingLevel, locale)}
-                    </Badge>
+                    <Badge tone="neutral">{tiersSuggestedLevelBadge(preset.suggestedThinkingLevel, locale)}</Badge>
                   ) : undefined
                 }
                 description={preset.description}
@@ -117,7 +115,7 @@ export function TiersRoster({
                   <Button
                     variant="inline"
                     size="xs"
-                    className="tiers-starter-cta"
+                    className="tiers-starter-cta font-medium"
                     onClick={() => onCreate(preset)}
                   >
                     <span>{t(C.starterCardCta)}</span>
@@ -153,14 +151,7 @@ export function TiersRoster({
       {items.map((item) => {
         const statusMeta = STATUS_META[item.status]
         const statusLabel = t(statusMeta.copy)
-        const primaryDisplayLevel = resolveDefaultChainThinkingLevel(
-          hostModels,
-          item.spec.model,
-          item.spec.thinkingLevel,
-          'tier',
-        )
-        const showPrimaryLevel = primaryDisplayLevel !== '' && primaryDisplayLevel !== 'off'
-
+        const primaryLevel = resolveDefaultChainThinkingLevel(hostModels, item.spec.model, item.spec.thinkingLevel, 'tier')
         return (
           <ListRow
             key={item.id}
@@ -170,13 +161,13 @@ export function TiersRoster({
             title={<TierIdTitle id={item.id} />}
             meta={
               <>
-                <span className="tiers-model-endpoint" title={item.spec.model}>
-                  <code className="tiers-model-name">{formatModelShortName(item.spec.model)}</code>
-                  {showPrimaryLevel && <span className="tiers-model-level">· {primaryDisplayLevel}</span>}
+                <span className="tiers-model-endpoint min-w-0" title={item.spec.model}>
+                  <code className="tiers-model-name truncate">{formatModelShortName(item.spec.model)}</code>
+                  {primaryLevel !== '' && primaryLevel !== 'off' && (
+                    <span className="tiers-model-level nowrap shrink-0">· {primaryLevel}</span>
+                  )}
                 </span>
-                {item.status !== 'available' && (
-                  <Badge tone="warn">{statusLabel}</Badge>
-                )}
+                {item.status !== 'available' && <Badge tone="warn">{statusLabel}</Badge>}
               </>
             }
             description={item.spec.description || undefined}
@@ -255,10 +246,8 @@ export function TierTemplatesRoster({
           title={tpl.name}
           meta={
             <>
-              <span className="mono tiers-template-id">{tpl.id}</span>
-              {activeTemplate === tpl.id && (
-                <Badge tone="ok">{t(C.templateActiveBadge)}</Badge>
-              )}
+              <span className="mono text-muted tiers-template-id">{tpl.id}</span>
+              {activeTemplate === tpl.id && <Badge tone="ok">{t(C.templateActiveBadge)}</Badge>}
             </>
           }
           description={tpl.description || undefined}
@@ -267,34 +256,18 @@ export function TierTemplatesRoster({
               <span className="mono text-muted tiers-template-updated">
                 {tpl.updatedAt > 0 ? formatTime(tpl.updatedAt) : '—'}
               </span>
-              <Button
-                variant="secondary"
-                size="xs"
-                disabled={busy}
-                pending={pendingKey === `apply-tpl:${tpl.id}`}
-                onClick={() => onApply(tpl)}
-              >
+              <Button variant="secondary" size="xs" disabled={busy} pending={pendingKey === `apply-tpl:${tpl.id}`} onClick={() => onApply(tpl)}>
                 {t(C.templateApply)}
               </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                pending={pendingKey === `delete-tpl:${tpl.id}`}
-                onClick={() => onRequestDelete(tpl)}
-              >
+              <Button variant="ghost" size="xs" disabled={busy} pending={pendingKey === `delete-tpl:${tpl.id}`} onClick={() => onRequestDelete(tpl)}>
                 {t(C.templateDelete)}
               </Button>
             </Stack>
           }
         >
-          <div className="tiers-template-tiers">
+          <div className="tiers-template-tiers flex-row flex-wrap min-w-0">
             {Object.entries(tpl.tiers).map(([tid, spec]) => (
-              <span
-                key={tid}
-                className="tiers-template-chip mono"
-                title={spec.model}
-              >
+              <span key={tid} className="tiers-template-chip mono truncate" title={spec.model}>
                 tier/{tid} → {formatModelShortName(spec.model)}
                 {spec.thinkingLevel ? ` · ${spec.thinkingLevel}` : ''}
               </span>

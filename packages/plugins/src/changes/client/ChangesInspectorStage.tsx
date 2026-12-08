@@ -61,58 +61,35 @@ export interface ChangesInspectorStageProps {
 function ChangesSummaryBadges({ model }: { model: ChangesInspectorModel }): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const { currentWorktree, currentWorkspace } = model
+  const { currentWorktree: wt, currentWorkspace: ws } = model
 
   return (
     <>
-      {currentWorktree !== undefined && currentWorktree.exists ? (
+      {wt?.exists ? (
         <>
-          <Badge tone="neutral" icon="git-branch" className="mono">
-            {currentWorktree.currentBranch ?? currentWorktree.record.branch}
-          </Badge>
-          {currentWorktree.branchChanged === true ? (
-            <Badge tone="warn">{t(CHG_COPY.branchMismatch)}</Badge>
-          ) : null}
-          {currentWorktree.commitsAhead !== undefined && currentWorktree.commitsAhead > 0 ? (
-            <Badge tone="accent">{chgCommitsAheadBadge(currentWorktree.commitsAhead, locale)}</Badge>
-          ) : null}
-          {currentWorktree.unmergedCommits !== undefined && currentWorktree.unmergedCommits > 0 ? (
-            <Badge tone="warn">{chgUnmergedBadge(currentWorktree.unmergedCommits, locale)}</Badge>
-          ) : null}
-          {currentWorktree.record.hold !== undefined ? (
-            <Badge tone="neutral" icon="lock" title={currentWorktree.record.hold.label}>
-              {t(CHG_COPY.heldBadge)}
-            </Badge>
+          <Badge tone="neutral" icon="git-branch" className="mono">{wt.currentBranch ?? wt.record.branch}</Badge>
+          {wt.branchChanged === true ? <Badge tone="warn">{t(CHG_COPY.branchMismatch)}</Badge> : null}
+          {wt.commitsAhead ? <Badge tone="accent">{chgCommitsAheadBadge(wt.commitsAhead, locale)}</Badge> : null}
+          {wt.unmergedCommits ? <Badge tone="warn">{chgUnmergedBadge(wt.unmergedCommits, locale)}</Badge> : null}
+          {wt.record.hold ? (
+            <Badge tone="neutral" icon="lock" title={wt.record.hold.label}>{t(CHG_COPY.heldBadge)}</Badge>
           ) : null}
           <Badge tone="neutral" className="mono tabular-nums">
-            {chgSummaryText(
-              currentWorktree.summary.totalFiles,
-              currentWorktree.summary.additions,
-              currentWorktree.summary.deletions,
-              locale,
-            )}
+            {chgSummaryText(wt.summary.totalFiles, wt.summary.additions, wt.summary.deletions, locale)}
           </Badge>
         </>
       ) : null}
-
-      {currentWorkspace !== undefined && currentWorkspace.isGitRepo ? (
+      {ws?.isGitRepo ? (
         <>
-          <Badge tone="neutral" icon="git-branch" className="mono">
-            {currentWorkspace.currentBranch}
-          </Badge>
-          {currentWorkspace.commitsAheadOfUpstream !== undefined && currentWorkspace.commitsAheadOfUpstream > 0 ? (
-            <Badge tone="accent">{chgUnpushedBadge(currentWorkspace.commitsAheadOfUpstream, locale)}</Badge>
+          <Badge tone="neutral" icon="git-branch" className="mono">{ws.currentBranch}</Badge>
+          {ws.commitsAheadOfUpstream ? (
+            <Badge tone="accent">{chgUnpushedBadge(ws.commitsAheadOfUpstream, locale)}</Badge>
           ) : null}
           <Badge tone="neutral" className="mono tabular-nums">
-            {chgSummaryText(
-              currentWorkspace.summary.totalFiles,
-              currentWorkspace.summary.additions,
-              currentWorkspace.summary.deletions,
-              locale,
-            )}
+            {chgSummaryText(ws.summary.totalFiles, ws.summary.additions, ws.summary.deletions, locale)}
           </Badge>
-          {currentWorkspace.summary.untrackedCount > 0 ? (
-            <Badge tone="neutral">{chgUntrackedBadge(currentWorkspace.summary.untrackedCount, locale)}</Badge>
+          {ws.summary.untrackedCount > 0 ? (
+            <Badge tone="neutral">{chgUntrackedBadge(ws.summary.untrackedCount, locale)}</Badge>
           ) : null}
         </>
       ) : null}
@@ -178,29 +155,25 @@ export function ChangesInspectorStage({
   const isNarrowDiff = !isSingleFile && explicitFile !== undefined
   const showNarrowDiffPane = isSingleFile || isNarrowDiff
 
-  const navFiles = useMemo(() => {
-    if (selectedFileEntry !== undefined && filteredFiles.some((f) => f.path === selectedFileEntry.path)) {
-      return filteredFiles
-    }
-    return activeFiles
-  }, [activeFiles, filteredFiles, selectedFileEntry])
-
+  const navFiles = useMemo(
+    () =>
+      selectedFileEntry && filteredFiles.some((f) => f.path === selectedFileEntry.path)
+        ? filteredFiles
+        : activeFiles,
+    [activeFiles, filteredFiles, selectedFileEntry],
+  )
   const selectedIndex = useMemo(
-    () => (selectedFileEntry !== undefined ? navFiles.findIndex((f) => f.path === selectedFileEntry.path) : -1),
+    () => (selectedFileEntry ? navFiles.findIndex((f) => f.path === selectedFileEntry.path) : -1),
     [navFiles, selectedFileEntry],
   )
 
   const stepFile = (delta: -1 | 1): void => {
-    if (selectedIndex < 0) return
-    const nextFile = navFiles[selectedIndex + delta]
-    if (nextFile !== undefined) {
-      onStepFile(nextFile.path)
-    }
+    const nextFile = selectedIndex >= 0 ? navFiles[selectedIndex + delta] : undefined
+    if (nextFile) onStepFile(nextFile.path)
   }
 
   const handleFileListKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (filteredFiles.length === 0) return
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    if (filteredFiles.length === 0 || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
     e.preventDefault()
     const idx = selectedFileEntry ? filteredFiles.findIndex((f) => f.path === selectedFileEntry.path) : -1
     const nextIdx =
@@ -208,9 +181,7 @@ export function ChangesInspectorStage({
         ? Math.min(filteredFiles.length - 1, idx < 0 ? 0 : idx + 1)
         : Math.max(0, idx <= 0 ? 0 : idx - 1)
     const nextFile = filteredFiles[nextIdx]
-    if (nextFile !== undefined) {
-      onSelectFile(nextFile.path)
-    }
+    if (nextFile) onSelectFile(nextFile.path)
   }
 
   const hasStageContent =
@@ -259,85 +230,65 @@ export function ChangesInspectorStage({
             value={commitSelectValue}
             options={commitOptions}
             popoverClassName="helmx-select-popover-wide"
-            onChange={(ev) => {
-              const next = ev.target.value
-              onSelectCommit(next === ALL_COMMITTED_VALUE ? '' : next)
-            }}
+            onChange={(ev) => onSelectCommit(ev.target.value === ALL_COMMITTED_VALUE ? '' : ev.target.value)}
           />
         </div>
       ) : null}
     </>
   )
 
+  const statePanel = (child: ReactNode): ReactNode => <div className="chg-stage-state">{child}</div>
+
   const stageBody =
     activeSelection === undefined ? (
-      <div className="chg-stage-state">
+      statePanel(
         <EmptyState
           compact={mode === 'workbench'}
           icon={mode === 'screen' ? 'file-diff' : undefined}
           title={t(CHG_COPY.noTargetTitle)}
           hint={mode === 'screen' ? t(CHG_COPY.noTargetHint) : undefined}
-        />
-      </div>
+        />,
+      )
     ) : isSummaryInitialLoading ? (
-      <div className="chg-stage-state">
-        <LoadingState label={t(CHG_COPY.loadingSummary)} />
-      </div>
+      statePanel(<LoadingState label={t(CHG_COPY.loadingSummary)} />)
     ) : summaryError !== undefined ? (
-      <div className="chg-stage-state">
+      statePanel(
         <Callout tone="err">
           <Stack gap="xs" align="start">
             <div className="break-word">{summaryError}</div>
-            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={refresh}>
-              {t(CHG_COPY.retry)}
-            </Button>
+            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={refresh}>{t(CHG_COPY.retry)}</Button>
           </Stack>
-        </Callout>
-      </div>
-    ) : isNonGitWorkspace && currentWorkspace !== undefined && !currentWorkspace.isGitRepo ? (
-      <div className="chg-stage-state">
+        </Callout>,
+      )
+    ) : isNonGitWorkspace && currentWorkspace && !currentWorkspace.isGitRepo ? (
+      statePanel(
         <Callout tone="warn" title={t(CHG_COPY.notGitTitle)}>
-          <div>
-            {currentWorkspace.nonGitReason === 'bare_repository' ? t(CHG_COPY.bareRepoBody) : t(CHG_COPY.notGitBody)}
-          </div>
+          <div>{currentWorkspace.nonGitReason === 'bare_repository' ? t(CHG_COPY.bareRepoBody) : t(CHG_COPY.notGitBody)}</div>
           <div className="mono text-muted">{`${currentWorkspace.nodeId}:${currentWorkspace.cwd}`}</div>
-        </Callout>
-      </div>
-    ) : isUnavailableWorktree && currentWorktree !== undefined ? (
-      <div className="chg-stage-state">
+        </Callout>,
+      )
+    ) : isUnavailableWorktree && currentWorktree ? (
+      statePanel(
         <Callout
           tone="warn"
-          title={
-            currentWorktree.unavailableReason === 'removed'
-              ? t(CHG_COPY.wtRemovedTitle)
-              : t(CHG_COPY.wtMissingTitle)
-          }
+          title={currentWorktree.unavailableReason === 'removed' ? t(CHG_COPY.wtRemovedTitle) : t(CHG_COPY.wtMissingTitle)}
         >
-          <div>
-            {currentWorktree.unavailableReason === 'removed'
-              ? t(CHG_COPY.wtRemovedBody)
-              : t(CHG_COPY.wtMissingBody)}
-          </div>
+          <div>{currentWorktree.unavailableReason === 'removed' ? t(CHG_COPY.wtRemovedBody) : t(CHG_COPY.wtMissingBody)}</div>
           <div className="mono text-muted">{`${currentWorktree.record.branch} @ ${currentWorktree.record.path}`}</div>
-        </Callout>
-      </div>
+        </Callout>,
+      )
     ) : hasReadySummary && activeFiles.length === 0 && canInspectCommitsFallback ? (
-      <div className="chg-stage-state">
+      statePanel(
         <EmptyState
           compact
           title={t(CHG_COPY.workbenchNoChanges)}
           action={
-            <Button
-              variant="secondary"
-              size="xs"
-              icon="git-commit"
-              onClick={onInspectRecentCommits}
-            >
+            <Button variant="secondary" size="xs" icon="git-commit" onClick={onInspectRecentCommits}>
               {t(CHG_COPY.workbenchViewCommits)}
             </Button>
           }
-        />
-      </div>
+        />,
+      )
     ) : (
       <MasterDetail
         className="chg-split-stage"
@@ -346,11 +297,11 @@ export function ChangesInspectorStage({
         detailLabel="Diff viewer"
         mobilePane={showNarrowDiffPane ? 'detail' : 'master'}
         masterClassName="chg-sidebar"
-        detailClassName="chg-main-diff"
+        detailClassName="chg-main-diff flex-col"
         master={
           <>
             {showSearch ? (
-              <div className="chg-sidebar-search">
+              <div className="chg-sidebar-search p-2">
                 <SearchBox
                   size="sm"
                   value={searchQuery}
@@ -360,9 +311,8 @@ export function ChangesInspectorStage({
                 />
               </div>
             ) : null}
-
             <div
-              className="chg-files-list"
+              className="chg-files-list flex-col"
               role="listbox"
               aria-label="Changed files"
               tabIndex={0}
@@ -382,15 +332,15 @@ export function ChangesInspectorStage({
                       type="button"
                       role="option"
                       aria-selected={selected}
-                      className={`chg-file-row${selected ? ' is-selected' : ''}`}
+                      className={`chg-file-row flex-row w-full min-w-0${selected ? ' is-selected' : ''}`}
                       onClick={() => onSelectFile(file.path)}
                     >
-                      <span className={`chg-status-glyph chg-status-${file.status}`}>{file.status}</span>
-                      <span className="chg-file-name-wrap" title={file.oldPath ? `${file.oldPath} -> ${file.path}` : file.path}>
-                        <span className="chg-file-name">{name}</span>
-                        {dir !== '' ? <span className="chg-file-dir mono">{dir}</span> : null}
+                      <span className={`chg-status-glyph shrink-0 mono chg-status-${file.status}`}>{file.status}</span>
+                      <span className="flex-col flex-1" title={file.oldPath ? `${file.oldPath} -> ${file.path}` : file.path}>
+                        <span className="font-medium truncate">{name}</span>
+                        {dir !== '' ? <span className="chg-file-dir mono truncate">{dir}</span> : null}
                       </span>
-                      <span className="chg-file-stats mono tabular-nums">
+                      <span className="flex-row-sm shrink-0 text-xs mono tabular-nums">
                         {file.binary ? (
                           <span className="text-muted">BIN</span>
                         ) : file.untracked ? (
@@ -406,9 +356,7 @@ export function ChangesInspectorStage({
                   )
                 })
               )}
-              {isFilesTruncated ? (
-                <div className="chg-files-truncated-note">{t(CHG_COPY.filesTruncatedNote)}</div>
-              ) : null}
+              {isFilesTruncated ? <div className="chg-files-truncated-note text-xs">{t(CHG_COPY.filesTruncatedNote)}</div> : null}
             </div>
           </>
         }
@@ -434,12 +382,13 @@ export function ChangesInspectorStage({
       />
     )
 
+  const narrowMod = hasStageContent && isNarrowDiff
+
   if (mode === 'screen') {
-    const screenClass = hasStageContent && isNarrowDiff ? 'chg-screen chg-is-narrow-diff' : 'chg-screen'
     return (
       <Screen
         layout="full-bleed"
-        className={screenClass}
+        className={`chg-screen flex-col${narrowMod ? ' chg-is-narrow-diff' : ''}`}
         title={t(CHG_COPY.screenTitle)}
         actions={
           <Button
@@ -456,7 +405,7 @@ export function ChangesInspectorStage({
         }
         toolbar={
           <ScreenToolbar
-            className={hasStageContent && isNarrowDiff ? 'chg-toolbar chg-toolbar-narrow-diff' : 'chg-toolbar'}
+            className={narrowMod ? 'chg-toolbar chg-toolbar-narrow-diff' : 'chg-toolbar'}
             label={t(CHG_COPY.screenTitle)}
             actions={hasReadySummary ? <ChangesSummaryBadges model={model} /> : undefined}
           >
@@ -470,11 +419,11 @@ export function ChangesInspectorStage({
   }
 
   return (
-    <div className={`chg-wb-stage${hasStageContent && isNarrowDiff ? ' chg-is-narrow-diff' : ''}`}>
+    <div className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
       {activeSelection !== undefined ? (
-        <div className="chg-wb-toolbar">
-          <div className="chg-wb-toolbar-top">
-            <div className="chg-wb-toolbar-controls">{stageControls}</div>
+        <div className="chg-wb-toolbar flex-col shrink-0">
+          <div className="flex-between">
+            <div className="flex-row-md flex-wrap flex-1">{stageControls}</div>
             <IconButton
               size="sm"
               variant="ghost"
@@ -485,7 +434,7 @@ export function ChangesInspectorStage({
             />
           </div>
           {hasReadySummary ? (
-            <div className="chg-wb-meta-row">
+            <div className="flex-row flex-wrap text-xs">
               <ChangesSummaryBadges model={model} />
             </div>
           ) : null}

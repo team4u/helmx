@@ -27,7 +27,7 @@ export function TriggersSettingsPanel(): ReactNode {
 
   return (
     <ScreenSection
-      className="tg-settings"
+      className="tg-settings flex-col"
       title={
         <>
           <HelmxIcon name="clock" size={13} />

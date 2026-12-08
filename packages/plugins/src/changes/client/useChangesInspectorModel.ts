@@ -11,12 +11,7 @@ import {
   type LocalizedText,
   type SelectOption,
 } from '@helmx/ui'
-import {
-  useConversation,
-  usePluginContext,
-  usePluginLocale,
-  usePlugins,
-} from '@helmx/plugin-client'
+import { useConversation, usePluginContext, usePluginLocale, usePlugins } from '@helmx/plugin-client'
 import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
@@ -56,34 +51,15 @@ import {
 } from './inspector-helpers.ts'
 
 export interface UseChangesInspectorModelOptions {
-  /** Active inspection target (`worktree` or `workspace`), or `undefined` when nothing is selected. */
   selection: ChangesTargetSelection | undefined
-  /** Normalized scope for managed worktree inspection. */
   worktreeScope: WorktreeDiffScope
-  /** Normalized scope for conversation workspace inspection (`since` without `base` degrades to `working`). */
   workspaceScope: WorkspaceDiffScope
-  /** Selected commit SHA (used by worktree `committed` and workspace `commit` scopes). */
   commit?: string
-  /** Baseline commit SHA (used by workspace `since` scope). */
   base?: string
-  /** Explicitly selected or expanded file path. */
   filePath?: string
-  /**
-   * When `true` (Screen), automatically selects the first filtered/active file if `filePath`
-   * is unset or no longer present. When `false` (Workbench accordion), only loads an explicit match.
-   */
   autoSelectFirstFile: boolean
-  /** Current file filter query. */
   searchQuery: string
-  /**
-   * Fallback conversation ID used to derive `scopedConversationId` and `watchedConversationId`
-   * when inspecting a worktree without an attached worker conversation.
-   */
   fallbackConversationId?: number
-  /**
-   * Optional context reset key (e.g. Workbench's active `conversationId`): changing it clears
-   * cached file diffs, resets loaded summary/file/worktree state, and refreshes for the new context.
-   */
   resetKey?: string | number
 }
 
@@ -135,6 +111,15 @@ export interface ChangesInspectorModel {
 
 type ChangesErrorValue = string | LocalizedText
 
+function resolveScopedError(
+  state: { key: string; error: ChangesErrorValue } | undefined,
+  expectedKey: string,
+  locale: 'en' | 'zh-CN',
+): string | undefined {
+  if (state?.key !== expectedKey) return undefined
+  return typeof state.error === 'string' ? state.error : resolveLocalizedText(state.error, locale)
+}
+
 export function useChangesInspectorModel(options: UseChangesInspectorModelOptions): ChangesInspectorModel {
   const {
     selection,
@@ -161,36 +146,27 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     [plugins],
   )
 
-  // Stabilize selection identity by primitives so un-memoized caller objects cannot cause reload loops.
-  const selectionKind = selection?.kind
-  const selectionWorktreeId = selection?.kind === 'worktree' ? selection.worktreeId : undefined
-  const selectionConversationId = selection?.kind === 'workspace' ? selection.conversationId : undefined
-  const selectionTerminalId = selection?.kind === 'workspace' ? selection.terminalId : undefined
+  const selKind = selection?.kind
+  const selWtId = selection?.kind === 'worktree' ? selection.worktreeId : undefined
+  const selConvId = selection?.kind === 'workspace' ? selection.conversationId : undefined
+  const selTermId = selection?.kind === 'workspace' ? selection.terminalId : undefined
 
   const stableSelection = useMemo<ChangesTargetSelection | undefined>(() => {
-    if (selectionKind === 'worktree' && selectionWorktreeId !== undefined) {
-      return { kind: 'worktree', worktreeId: selectionWorktreeId }
-    }
-    if (selectionKind === 'workspace' && selectionTerminalId !== undefined) {
-      return { kind: 'workspace', terminalId: selectionTerminalId }
-    }
-    if (selectionKind === 'workspace' && selectionConversationId !== undefined) {
-      return { kind: 'workspace', conversationId: selectionConversationId }
-    }
+    if (selKind === 'worktree' && selWtId !== undefined) return { kind: 'worktree', worktreeId: selWtId }
+    if (selKind === 'workspace' && selTermId !== undefined) return { kind: 'workspace', terminalId: selTermId }
+    if (selKind === 'workspace' && selConvId !== undefined) return { kind: 'workspace', conversationId: selConvId }
     return undefined
-  }, [selectionKind, selectionWorktreeId, selectionConversationId, selectionTerminalId])
+  }, [selKind, selWtId, selConvId, selTermId])
 
   const targetKey = formatTargetKey(stableSelection)
   const effectiveWorkspaceScope = resolveEffectiveWorkspaceScope(workspaceScope, base)
   const activeScope: WorktreeDiffScope | WorkspaceDiffScope =
     stableSelection?.kind === 'worktree' ? worktreeScope : effectiveWorkspaceScope
-
   const effectiveCommit =
     stableSelection?.kind === 'worktree'
       ? (worktreeScope === 'committed' ? commit : undefined)
       : (effectiveWorkspaceScope === 'commit' ? commit : undefined)
-  const effectiveBase =
-    stableSelection?.kind === 'workspace' && effectiveWorkspaceScope === 'since' ? base : undefined
+  const effectiveBase = stableSelection?.kind === 'workspace' && effectiveWorkspaceScope === 'since' ? base : undefined
 
   const summaryScopeKey = buildSummaryScopeKey({
     targetKey,
@@ -202,17 +178,11 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const [refreshSeq, setRefreshSeq] = useState(0)
   const [worktrees, setWorktrees] = useState<ManagedWorktreeSummaryView[]>([])
   const [summaryLoading, setSummaryLoading] = useState(false)
-  const [summaryErrorState, setSummaryErrorState] = useState<{ key: string; error: ChangesErrorValue } | undefined>(
-    undefined,
-  )
+  const [summaryErrorState, setSummaryErrorState] = useState<{ key: string; error: ChangesErrorValue } | undefined>(undefined)
   const [worktreeData, setWorktreeData] = useState<{ key: string; data: WorktreeInspectView } | undefined>(undefined)
-  const [workspaceData, setWorkspaceData] = useState<{ key: string; data: WorkspaceInspectResult } | undefined>(
-    undefined,
-  )
+  const [workspaceData, setWorkspaceData] = useState<{ key: string; data: WorkspaceInspectResult } | undefined>(undefined)
   const [fileLoading, setFileLoading] = useState(false)
-  const [fileErrorState, setFileErrorState] = useState<{ cacheKey: string; error: ChangesErrorValue } | undefined>(
-    undefined,
-  )
+  const [fileErrorState, setFileErrorState] = useState<{ key: string; error: ChangesErrorValue } | undefined>(undefined)
   const [fileState, setFileState] = useState<{ cacheKey: string; result: GitDiffFileResult } | undefined>(undefined)
 
   const ctxRef = useRef(ctx)
@@ -224,7 +194,6 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const prevResetKeyRef = useRef<string | number | undefined>(resetKey)
   const prevWatchedRef = useRef<WatchedConversationSnapshot>({})
 
-  // Reset cached state cleanly whenever the enclosing conversation/context key changes.
   useEffect(() => {
     if (Object.is(prevResetKeyRef.current, resetKey)) return
     prevResetKeyRef.current = resetKey
@@ -250,12 +219,10 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     void ctxRef.current
       .callAction('list_worktrees', {}, { pluginId: WORKTREE_PLUGIN_ID })
       .then((raw) => {
-        if (listGen.current !== gen) return
-        setWorktrees(parseWorktreeListResult(raw))
+        if (listGen.current === gen) setWorktrees(parseWorktreeListResult(raw))
       })
       .catch(() => {
-        if (listGen.current !== gen) return
-        setWorktrees([])
+        if (listGen.current === gen) setWorktrees([])
       })
     return () => {
       listGen.current += 1
@@ -263,7 +230,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   }, [worktreeEnabled, hasSelection, refreshSeq, resetKey])
 
   const loadSummary = useCallback(async (): Promise<void> => {
-    if (stableSelection === undefined) {
+    if (!stableSelection) {
       summaryGen.current += 1
       setSummaryLoading(false)
       setSummaryErrorState(undefined)
@@ -275,44 +242,36 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     setSummaryLoading(true)
     setSummaryErrorState(undefined)
     try {
-      const request = buildInspectSummaryRequest({
+      const req = buildInspectSummaryRequest({
         selection: stableSelection,
         worktreeScope,
         workspaceScope: effectiveWorkspaceScope,
         ...(effectiveCommit !== undefined ? { commit: effectiveCommit } : {}),
         ...(effectiveBase !== undefined ? { base: effectiveBase } : {}),
       })
-      const raw = await ctxRef.current.callAction(
-        request.actionId,
-        request.input,
-        request.pluginId !== undefined ? { pluginId: request.pluginId } : undefined,
-      )
+      const raw = await ctxRef.current.callAction(req.actionId, req.input, req.pluginId ? { pluginId: req.pluginId } : undefined)
       if (summaryGen.current !== gen) return
-
       if (stableSelection.kind === 'worktree') {
         const parsed = parseWorktreeInspectResult(raw)
-        if (parsed === undefined) {
-          setSummaryErrorState({ key: summaryScopeKey, error: CHG_COPY.invalidWorktreeResponse })
-        } else {
+        if (!parsed) setSummaryErrorState({ key: summaryScopeKey, error: CHG_COPY.invalidWorktreeResponse })
+        else {
           setWorktreeData({ key: summaryScopeKey, data: parsed })
           setWorkspaceData(undefined)
         }
       } else {
         const parsed = parseWorkspaceInspectResult(raw)
-        if (parsed === undefined) {
-          setSummaryErrorState({ key: summaryScopeKey, error: CHG_COPY.invalidWorkspaceResponse })
-        } else {
+        if (!parsed) setSummaryErrorState({ key: summaryScopeKey, error: CHG_COPY.invalidWorkspaceResponse })
+        else {
           setWorkspaceData({ key: summaryScopeKey, data: parsed })
           setWorktreeData(undefined)
         }
       }
     } catch (err) {
-      if (summaryGen.current !== gen) return
-      setSummaryErrorState({ key: summaryScopeKey, error: formatChangesActionError(err) })
-    } finally {
       if (summaryGen.current === gen) {
-        setSummaryLoading(false)
+        setSummaryErrorState({ key: summaryScopeKey, error: formatChangesActionError(err) })
       }
+    } finally {
+      if (summaryGen.current === gen) setSummaryLoading(false)
     }
   }, [stableSelection, worktreeScope, effectiveWorkspaceScope, effectiveCommit, effectiveBase, summaryScopeKey])
 
@@ -325,6 +284,9 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const currentWorktree = worktreeData?.key === summaryScopeKey ? worktreeData.data : undefined
   const currentWorkspace = workspaceData?.key === summaryScopeKey ? workspaceData.data : undefined
+  const readyWorktree = currentWorktree?.exists ? currentWorktree : undefined
+  const readyWorkspace = currentWorkspace?.isGitRepo ? currentWorkspace : undefined
+  const readySummary = readyWorktree ?? readyWorkspace
 
   const matchedWorktreeRecord = useMemo(
     () =>
@@ -336,7 +298,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const scopedConversationId = useMemo(() => {
     if (stableSelection?.kind === 'workspace') return stableSelection.conversationId
-    if (matchedWorktreeRecord !== undefined) {
+    if (matchedWorktreeRecord) {
       if (matchedWorktreeRecord.parentConversationId > 0) return matchedWorktreeRecord.parentConversationId
       if (matchedWorktreeRecord.conversationId !== undefined && matchedWorktreeRecord.conversationId > 0) {
         return matchedWorktreeRecord.conversationId
@@ -367,12 +329,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       return
     }
     const summary = watchedConv.summary
-    if (summary === undefined) return
-    const nextSnapshot = {
-      id: watchedConvId,
-      status: summary.status,
-      completionSeq: summary.completionSeq,
-    }
+    if (!summary) return
+    const nextSnapshot = { id: watchedConvId, status: summary.status, completionSeq: summary.completionSeq }
     if (hasConversationSettled(prevWatchedRef.current, nextSnapshot)) {
       fileCacheRef.current.clear()
       setRefreshSeq((n) => n + 1)
@@ -382,55 +340,30 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const isUnavailableWorktree = currentWorktree !== undefined && !currentWorktree.exists
   const isNonGitWorkspace = currentWorkspace !== undefined && !currentWorkspace.isGitRepo
-  const hasReadySummary =
-    (currentWorktree !== undefined && currentWorktree.exists) ||
-    (currentWorkspace !== undefined && currentWorkspace.isGitRepo)
-  const isSummaryInitialLoading =
-    summaryLoading && currentWorktree === undefined && currentWorkspace === undefined
-  const isFilesTruncated = Boolean(
-    currentWorktree?.filesTruncated || (currentWorkspace?.isGitRepo && currentWorkspace.filesTruncated),
-  )
+  const hasReadySummary = readySummary !== undefined
+  const isSummaryInitialLoading = summaryLoading && currentWorktree === undefined && currentWorkspace === undefined
+  const isFilesTruncated = Boolean(readySummary?.filesTruncated)
 
-  const activeFiles = useMemo(() => {
-    if (currentWorktree !== undefined && currentWorktree.exists) return currentWorktree.files
-    if (currentWorkspace !== undefined && currentWorkspace.isGitRepo) return currentWorkspace.files
-    return []
-  }, [currentWorktree, currentWorkspace])
-
+  const activeFiles = useMemo(() => readySummary?.files ?? [], [readySummary])
   const filteredFiles = useMemo(() => filterFiles(activeFiles, searchQuery), [activeFiles, searchQuery])
-
-  const activeCommits = useMemo(() => {
-    if (currentWorktree !== undefined && currentWorktree.exists) return currentWorktree.commits
-    if (currentWorkspace !== undefined && currentWorkspace.isGitRepo) return currentWorkspace.commits
-    return []
-  }, [currentWorktree, currentWorkspace])
-
+  const activeCommits = useMemo(() => readySummary?.commits ?? [], [readySummary])
   const showSearch = activeFiles.length >= SEARCH_VISIBILITY_THRESHOLD || searchQuery !== ''
 
   const explicitFile = useMemo(
     () => (filePath !== undefined ? activeFiles.find((f) => f.path === filePath) : undefined),
     [activeFiles, filePath],
   )
-
   const selectedFileEntry = useMemo(() => {
     if (!autoSelectFirstFile) return explicitFile
-    if (activeFiles.length === 0) return undefined
-    if (explicitFile !== undefined) return explicitFile
-    return filteredFiles[0] ?? activeFiles[0]
+    return activeFiles.length === 0 ? undefined : (explicitFile ?? filteredFiles[0] ?? activeFiles[0])
   }, [autoSelectFirstFile, activeFiles, explicitFile, filteredFiles])
 
-  const activeSummaryHead =
-    currentWorktree?.currentHead ?? (currentWorkspace?.isGitRepo ? currentWorkspace.currentHead : undefined)
-  const activeDirtyCount =
-    currentWorktree?.summary.dirtyFileCount ??
-    (currentWorkspace?.isGitRepo ? currentWorkspace.summary.dirtyFileCount : 0)
-
   const activeFileCacheKey =
-    stableSelection !== undefined && selectedFileEntry !== undefined
+    stableSelection && selectedFileEntry
       ? buildFileCacheKey({
           targetKey,
-          ...(activeSummaryHead !== undefined ? { head: activeSummaryHead } : {}),
-          dirtyCount: activeDirtyCount,
+          ...(readySummary?.currentHead !== undefined ? { head: readySummary.currentHead } : {}),
+          dirtyCount: readySummary?.summary.dirtyFileCount ?? 0,
           scope: activeScope,
           ...(effectiveCommit !== undefined ? { commit: effectiveCommit } : {}),
           ...(effectiveBase !== undefined ? { base: effectiveBase } : {}),
@@ -444,21 +377,15 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const reloadSelectedFile = useCallback(
     async (bypassCache = false): Promise<void> => {
-      if (
-        stableSelection === undefined ||
-        selectedFilePath === undefined ||
-        activeFileCacheKey === '' ||
-        !hasReadySummary
-      ) {
+      if (!stableSelection || !selectedFilePath || activeFileCacheKey === '' || !hasReadySummary) {
         fileGen.current += 1
         setFileLoading(false)
         setFileErrorState(undefined)
         return
       }
-
       if (!bypassCache) {
         const cached = getBoundedCacheEntry(fileCacheRef.current, activeFileCacheKey)
-        if (cached !== undefined) {
+        if (cached) {
           fileGen.current += 1
           setFileState({ cacheKey: activeFileCacheKey, result: cached })
           setFileErrorState(undefined)
@@ -466,12 +393,11 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
           return
         }
       }
-
       const gen = ++fileGen.current
       setFileLoading(true)
       setFileErrorState(undefined)
       try {
-        const request = buildInspectFileRequest({
+        const req = buildInspectFileRequest({
           selection: stableSelection,
           filePath: selectedFilePath,
           ...(selectedFileOldPath !== undefined ? { oldPath: selectedFileOldPath } : {}),
@@ -480,26 +406,21 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
           ...(effectiveCommit !== undefined ? { commit: effectiveCommit } : {}),
           ...(effectiveBase !== undefined ? { base: effectiveBase } : {}),
         })
-        const raw = await ctxRef.current.callAction(
-          request.actionId,
-          request.input,
-          request.pluginId !== undefined ? { pluginId: request.pluginId } : undefined,
-        )
+        const raw = await ctxRef.current.callAction(req.actionId, req.input, req.pluginId ? { pluginId: req.pluginId } : undefined)
         if (fileGen.current !== gen) return
         const parsed = parseGitDiffFileResult(raw)
-        if (parsed === undefined) {
-          setFileErrorState({ cacheKey: activeFileCacheKey, error: CHG_COPY.invalidFileResponse })
+        if (!parsed) {
+          setFileErrorState({ key: activeFileCacheKey, error: CHG_COPY.invalidFileResponse })
         } else {
           putBoundedCacheEntry(fileCacheRef.current, activeFileCacheKey, parsed, MAX_FILE_CACHE_ENTRIES)
           setFileState({ cacheKey: activeFileCacheKey, result: parsed })
         }
       } catch (err) {
-        if (fileGen.current !== gen) return
-        setFileErrorState({ cacheKey: activeFileCacheKey, error: formatChangesActionError(err) })
-      } finally {
         if (fileGen.current === gen) {
-          setFileLoading(false)
+          setFileErrorState({ key: activeFileCacheKey, error: formatChangesActionError(err) })
         }
+      } finally {
+        if (fileGen.current === gen) setFileLoading(false)
       }
     },
     [
@@ -523,29 +444,23 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   }, [reloadSelectedFile])
 
   const activeFileResult = fileState?.cacheKey === activeFileCacheKey ? fileState.result : undefined
-  const activeDiffBase =
-    currentWorktree?.diffBase ?? (currentWorkspace?.isGitRepo ? currentWorkspace.diffBase : 'HEAD')
-  const activeBaseCommit =
-    currentWorktree?.record.baseCommit ?? (currentWorkspace?.isGitRepo ? currentWorkspace.baseCommit : undefined)
-  const activeSelectedCommit =
-    currentWorktree?.selectedCommit ?? (currentWorkspace?.isGitRepo ? currentWorkspace.selectedCommit : undefined)
+  const activeDiffBase = currentWorktree?.diffBase ?? readyWorkspace?.diffBase ?? 'HEAD'
+  const activeBaseCommit = currentWorktree?.record.baseCommit ?? readyWorkspace?.baseCommit
+  const activeSelectedCommit = currentWorktree?.selectedCommit ?? readyWorkspace?.selectedCommit
 
-  const summaryError = useMemo(() => {
-    if (summaryErrorState?.key !== summaryScopeKey) return undefined
-    const err = summaryErrorState.error
-    return typeof err === 'string' ? err : resolveLocalizedText(err, locale)
-  }, [summaryErrorState, summaryScopeKey, locale])
-
-  const fileError = useMemo(() => {
-    if (fileErrorState?.cacheKey !== activeFileCacheKey) return undefined
-    const err = fileErrorState.error
-    return typeof err === 'string' ? err : resolveLocalizedText(err, locale)
-  }, [fileErrorState, activeFileCacheKey, locale])
+  const summaryError = useMemo(
+    () => resolveScopedError(summaryErrorState, summaryScopeKey, locale),
+    [summaryErrorState, summaryScopeKey, locale],
+  )
+  const fileError = useMemo(
+    () => resolveScopedError(fileErrorState, activeFileCacheKey, locale),
+    [fileErrorState, activeFileCacheKey, locale],
+  )
 
   const workspaceHasUnpushed =
-    currentWorkspace?.isGitRepo === true &&
-    currentWorkspace.upstream !== undefined &&
-    (currentWorkspace.commitsAheadOfUpstream ?? 0) > 0
+    readyWorkspace !== undefined &&
+    readyWorkspace.upstream !== undefined &&
+    (readyWorkspace.commitsAheadOfUpstream ?? 0) > 0
 
   const scopeSegmentItems = useMemo(() => {
     const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
@@ -556,9 +471,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
         { value: 'uncommitted', label: t(CHG_COPY.scopeUncommitted) },
       ]
     }
-    const items: Array<{ value: string; label: string }> = [
-      { value: 'working', label: t(CHG_COPY.scopeWorking) },
-    ]
+    const items: Array<{ value: string; label: string }> = [{ value: 'working', label: t(CHG_COPY.scopeWorking) }]
     if (workspaceHasUnpushed || effectiveWorkspaceScope === 'unpushed') {
       items.push({ value: 'unpushed', label: t(CHG_COPY.scopeUnpushed) })
     }
@@ -582,17 +495,16 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       icon: 'git-commit',
       meta: c.committedAt > 0 ? formatCompactTimestamp(c.committedAt) : undefined,
     }))
-    if (stableSelection?.kind === 'worktree') {
-      return [
-        {
-          value: ALL_COMMITTED_VALUE,
-          label: resolveLocalizedText(CHG_COPY.allCommittedFilter, locale),
-          icon: 'git-branch',
-        },
-        ...entries,
-      ]
-    }
-    return entries
+    return stableSelection?.kind === 'worktree'
+      ? [
+          {
+            value: ALL_COMMITTED_VALUE,
+            label: resolveLocalizedText(CHG_COPY.allCommittedFilter, locale),
+            icon: 'git-branch',
+          },
+          ...entries,
+        ]
+      : entries
   }, [showCommitSelector, activeCommits, stableSelection?.kind, locale])
 
   const commitSelectValue =

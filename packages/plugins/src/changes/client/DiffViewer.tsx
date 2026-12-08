@@ -44,7 +44,6 @@ export interface DiffContentProps {
   selectedCommit?: string
   wrapLines: boolean
   onRetry?: () => void
-  /** Wrapper class for loading/error/special state callouts (defaults to `chg-viewer-state`). */
   stateClassName?: string
 }
 
@@ -68,57 +67,35 @@ export interface DiffViewerProps {
 
 const FOLD_THRESHOLD_ROWS = 350
 
-function statusBadgeTone(status: GitDiffFileStatus): BadgeTone {
-  switch (status) {
-    case 'A':
-    case 'U':
-      return 'ok'
-    case 'D':
-      return 'err'
-    case 'R':
-    case 'C':
-      return 'accent'
-    case 'M':
-      return 'warn'
-  }
+const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = {
+  A: 'ok',
+  U: 'ok',
+  D: 'err',
+  R: 'accent',
+  C: 'accent',
+  M: 'warn',
 }
 
 function DiffLineRow({ row }: { row: DecoratedHunkRow }): ReactNode {
   const sign = row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' '
-  const rowClass =
-    row.kind === 'add'
-      ? 'chg-diff-row-add'
-      : row.kind === 'remove'
-        ? 'chg-diff-row-remove'
-        : 'chg-diff-row-context'
+  const rowClass = `chg-diff-row-${row.kind}`
   const wordClass = row.kind === 'add' ? 'chg-diff-word-add' : 'chg-diff-word-remove'
   const oldNum = row.kind !== 'add' && row.oldLine !== undefined ? String(row.oldLine) : ''
   const newNum = row.kind !== 'remove' && row.newLine !== undefined ? String(row.newLine) : ''
-  const singleNum =
-    row.kind === 'remove'
-      ? oldNum
-      : newNum !== ''
-        ? newNum
-        : oldNum
+  const singleNum = row.kind === 'remove' ? oldNum : newNum !== '' ? newNum : oldNum
 
   return (
     <div className={`chg-diff-row ${rowClass}`}>
       <span className="chg-diff-num chg-diff-num-old">{oldNum}</span>
       <span className="chg-diff-num chg-diff-num-new">{newNum}</span>
       <span className="chg-diff-num chg-diff-num-single">{singleNum}</span>
-      <span className="chg-diff-content">
+      <span className="chg-diff-content min-w-0">
         <span className="chg-diff-sign">{sign}</span>
-        {row.word !== undefined
+        {row.word
           ? row.word.map((seg: WordSegment, idx: number) =>
-              seg.changed ? (
-                <span key={idx} className={wordClass}>{seg.text}</span>
-              ) : (
-                <span key={idx}>{seg.text}</span>
-              ),
+              seg.changed ? <span key={idx} className={wordClass}>{seg.text}</span> : <span key={idx}>{seg.text}</span>,
             )
-          : row.text === ''
-            ? ' '
-            : row.text}
+          : row.text === '' ? ' ' : row.text}
       </span>
     </div>
   )
@@ -145,114 +122,78 @@ export function DiffContent(props: DiffContentProps): ReactNode {
   const currentKey = `${filePath}\u0000${diffBase}\u0000${baseCommit ?? ''}\u0000${selectedCommit ?? ''}`
   const expanded = expandedFileKey === currentKey
 
-  const decoratedHunks = useMemo(() => {
-    if (result === undefined || (result.kind !== 'diff' && result.kind !== 'untracked')) return []
-    return decorateHunksWithWordDiff(result.hunks)
-  }, [result])
-
-  const totalRows = useMemo(
-    () => decoratedHunks.reduce((sum, h) => sum + h.rows.length, 0),
-    [decoratedHunks],
+  const decoratedHunks = useMemo(
+    () => (result && (result.kind === 'diff' || result.kind === 'untracked') ? decorateHunksWithWordDiff(result.hunks) : []),
+    [result],
   )
+  const totalRows = useMemo(() => decoratedHunks.reduce((sum, h) => sum + h.rows.length, 0), [decoratedHunks])
 
-  const effectiveStatus = (result !== undefined && 'status' in result ? result.status : undefined) ?? status ?? 'M'
+  const effectiveStatus = (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
   const gitCommand =
     effectiveStatus === 'U' ? undefined : formatInspectGitCommand({ filePath, diffBase, baseCommit, selectedCommit })
+  const wrapState = (node: ReactNode): ReactNode => <div className={stateClassName}>{node}</div>
 
-  if (loading && result === undefined) {
-    return (
-      <div className={stateClassName}>
-        <LoadingState label={t(CHG_COPY.loadingFile)} />
-      </div>
-    )
-  }
+  if (loading && !result) return wrapState(<LoadingState label={t(CHG_COPY.loadingFile)} />)
 
   if (error !== undefined) {
-    return (
-      <div className={stateClassName}>
-        <Callout tone="err">
-          <div className="chg-state-stack">
-            <div className="break-word">{error}</div>
-            {onRetry !== undefined ? (
-              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetry}>
-                {t(CHG_COPY.retry)}
-              </Button>
-            ) : null}
-          </div>
-        </Callout>
-      </div>
+    return wrapState(
+      <Callout tone="err">
+        <div className="flex-col gap-2 items-start">
+          <div className="break-word">{error}</div>
+          {onRetry ? (
+            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetry}>{t(CHG_COPY.retry)}</Button>
+          ) : null}
+        </div>
+      </Callout>,
     )
   }
 
-  if (result === undefined) return null
+  if (!result) return null
 
   if (result.kind === 'binary') {
-    return (
-      <div className={stateClassName}>
-        <Callout tone="warn" title={t(CHG_COPY.binaryFileTitle)}>
-          <div className="chg-state-stack">
-            <div>{t(CHG_COPY.binaryFileDesc)}</div>
-            {result.size !== undefined ? (
-              <div className="mono text-muted">{chgBytesLabel(result.size)}</div>
-            ) : null}
-            {gitCommand !== undefined ? <CopyButton text={gitCommand} label={t(CHG_COPY.copyCommand)} /> : null}
-          </div>
-        </Callout>
-      </div>
+    return wrapState(
+      <Callout tone="warn" title={t(CHG_COPY.binaryFileTitle)}>
+        <div className="flex-col gap-2 items-start">
+          <div>{t(CHG_COPY.binaryFileDesc)}</div>
+          {result.size !== undefined ? <div className="mono text-muted">{chgBytesLabel(result.size)}</div> : null}
+          {gitCommand ? <CopyButton text={gitCommand} label={t(CHG_COPY.copyCommand)} /> : null}
+        </div>
+      </Callout>,
     )
   }
 
   if (result.kind === 'too_large') {
-    return (
-      <div className={stateClassName}>
-        <Callout tone="warn" title={t(CHG_COPY.tooLargeTitle)}>
-          <div className="chg-state-stack">
-            <div>
-              {result.reason === 'line_budget_exceeded'
-                ? t(CHG_COPY.tooLargeLineReason)
-                : t(CHG_COPY.tooLargeByteReason)}
-            </div>
-            <div className="chg-too-large-stats mono tabular-nums">
-              <span className="chg-stat-add">{`+${result.additions}`}</span>
-              <span className="chg-stat-del">{`−${result.deletions}`}</span>
-              {result.size !== undefined ? <span className="text-muted">{chgBytesLabel(result.size)}</span> : null}
-            </div>
-            {gitCommand !== undefined ? (
-              <div className="chg-command-row">
-                <code className="mono chg-command-code">{gitCommand}</code>
-                <CopyButton text={gitCommand} label={t(CHG_COPY.copyCommand)} />
-              </div>
-            ) : null}
+    return wrapState(
+      <Callout tone="warn" title={t(CHG_COPY.tooLargeTitle)}>
+        <div className="flex-col gap-2 items-start">
+          <div>{t(result.reason === 'line_budget_exceeded' ? CHG_COPY.tooLargeLineReason : CHG_COPY.tooLargeByteReason)}</div>
+          <div className="flex-row-md text-sm mono tabular-nums">
+            <span className="chg-stat-add">{`+${result.additions}`}</span>
+            <span className="chg-stat-del">{`−${result.deletions}`}</span>
+            {result.size !== undefined ? <span className="text-muted">{chgBytesLabel(result.size)}</span> : null}
           </div>
-        </Callout>
-      </div>
+          {gitCommand ? (
+            <div className="flex-row-md flex-wrap">
+              <code className="mono chg-command-code">{gitCommand}</code>
+              <CopyButton text={gitCommand} label={t(CHG_COPY.copyCommand)} />
+            </div>
+          ) : null}
+        </div>
+      </Callout>,
     )
   }
 
   if (result.kind === 'special_file') {
-    return (
-      <div className={stateClassName}>
-        <Callout tone="warn" title={t(CHG_COPY.specialFileTitle)}>
-          <div>{chgSpecialFileDetail(result.fileKind, locale)}</div>
-        </Callout>
-      </div>
+    return wrapState(
+      <Callout tone="warn" title={t(CHG_COPY.specialFileTitle)}>
+        <div>{chgSpecialFileDetail(result.fileKind, locale)}</div>
+      </Callout>,
     )
   }
 
-  if (result.kind === 'absent') {
-    return (
-      <div className={stateClassName}>
-        <EmptyState compact title={t(CHG_COPY.absentFileTitle)} />
-      </div>
-    )
-  }
-
+  if (result.kind === 'absent') return wrapState(<EmptyState compact title={t(CHG_COPY.absentFileTitle)} />)
   if (result.kind === 'unchanged' || decoratedHunks.length === 0) {
-    return (
-      <div className={stateClassName}>
-        <EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />
-      </div>
-    )
+    return wrapState(<EmptyState compact title={t(CHG_COPY.unchangedFileTitle)} />)
   }
 
   let remainingBudget = expanded ? Number.MAX_SAFE_INTEGER : FOLD_THRESHOLD_ROWS
@@ -260,10 +201,8 @@ export function DiffContent(props: DiffContentProps): ReactNode {
 
   return (
     <div className={`chg-diff-surface selectable${wrapLines ? ' is-wrap' : ''}`}>
-      {result.kind === 'untracked' ? (
-        <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div>
-      ) : null}
-      <div className="chg-diff-table">
+      {result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : null}
+      <div className="chg-diff-table flex-col mono">
         {decoratedHunks.map((hunk, hIdx) => {
           if (remainingBudget <= 0) return null
           const slice = hunk.rows.slice(0, remainingBudget)
@@ -324,18 +263,18 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
     )
   }
 
-  const effectiveStatus = (result !== undefined && 'status' in result ? result.status : undefined) ?? status ?? 'M'
-  const effectiveOldPath = (result !== undefined && 'oldPath' in result ? result.oldPath : undefined) ?? oldPath
+  const effectiveStatus = (result && 'status' in result ? result.status : undefined) ?? status ?? 'M'
+  const effectiveOldPath = (result && 'oldPath' in result ? result.oldPath : undefined) ?? oldPath
   const { dir, name } = splitFilePath(filePath)
-  const additions = result !== undefined && 'additions' in result ? result.additions : undefined
-  const deletions = result !== undefined && 'deletions' in result ? result.deletions : undefined
+  const additions = result && 'additions' in result ? result.additions : undefined
+  const deletions = result && 'deletions' in result ? result.deletions : undefined
   const showPager = totalFiles !== undefined && totalFiles > 1 && fileIndex !== undefined && fileIndex >= 0
 
   return (
-    <div className="chg-viewer">
-      <div className="chg-viewer-head">
-        <div className="chg-viewer-head-main">
-          {onBack !== undefined ? (
+    <div className="chg-viewer flex-col">
+      <div className="chg-viewer-head flex-between flex-wrap">
+        <div className="flex-row flex-wrap flex-1">
+          {onBack ? (
             <Button
               variant="ghost"
               size="xs"
@@ -347,9 +286,9 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
               {t(CHG_COPY.backToFiles)}
             </Button>
           ) : null}
-          <Badge tone={statusBadgeTone(effectiveStatus)}>{statusLabelText(effectiveStatus, locale)}</Badge>
-          <div className="chg-viewer-path mono" title={effectiveOldPath ? `${effectiveOldPath} -> ${filePath}` : filePath}>
-            {effectiveOldPath !== undefined ? (
+          <Badge tone={STATUS_TONE[effectiveStatus]}>{statusLabelText(effectiveStatus, locale)}</Badge>
+          <div className="chg-viewer-path truncate mono" title={effectiveOldPath ? `${effectiveOldPath} -> ${filePath}` : filePath}>
+            {effectiveOldPath ? (
               <>
                 <span className="text-muted">{`${effectiveOldPath} -> `}</span>
                 <span className="chg-viewer-filename">{filePath}</span>
@@ -362,29 +301,29 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
             )}
           </div>
           {additions !== undefined && deletions !== undefined ? (
-            <span className="chg-viewer-stats mono tabular-nums">
+            <span className="flex-row shrink-0 text-sm mono tabular-nums">
               <span className="chg-stat-add">{`+${additions}`}</span>
               <span className="chg-stat-del">{`−${deletions}`}</span>
             </span>
           ) : null}
         </div>
-        <div className="chg-viewer-head-actions">
+        <div className="flex-row flex-wrap shrink-0">
           {showPager ? (
-            <div className="chg-file-pager">
+            <div className="flex-row-sm">
               <IconButton
                 variant="ghost"
                 size="xs"
                 icon="chevron-left"
-                disabled={onPrevFile === undefined}
+                disabled={!onPrevFile}
                 label={t(CHG_COPY.prevFile)}
                 onClick={onPrevFile}
               />
-              <span className="chg-file-pager-count mono tabular-nums">{`${fileIndex + 1}/${totalFiles}`}</span>
+              <span className="chg-file-pager-count text-xs mono tabular-nums">{`${fileIndex + 1}/${totalFiles}`}</span>
               <IconButton
                 variant="ghost"
                 size="xs"
                 icon="chevron-right"
-                disabled={onNextFile === undefined}
+                disabled={!onNextFile}
                 label={t(CHG_COPY.nextFile)}
                 onClick={onNextFile}
               />

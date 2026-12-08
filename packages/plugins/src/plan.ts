@@ -122,37 +122,23 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       })
 
       const kv = ctx.kv<PlanConversationRecord>(PLAN_KV_NAMESPACE)
-      const planDoc = ctx.sessionDoc<PlanSessionView>(
-        PLAN_SESSION_DOC,
-        createEmptyPlanSessionView(),
-        { public: true, durable: false },
-      )
-      const badgesDoc = ctx.doc<PlanBadgesDoc>(
-        PLAN_BADGES_DOC,
-        { byConversation: {} },
-        { public: true, durable: false },
-      )
-
+      const planDoc = ctx.sessionDoc<PlanSessionView>(PLAN_SESSION_DOC, createEmptyPlanSessionView(), { public: true, durable: false })
+      const badgesDoc = ctx.doc<PlanBadgesDoc>(PLAN_BADGES_DOC, { byConversation: {} }, { public: true, durable: false })
       const getExecutionModel = (): string | undefined => {
         const raw = (ctx.getConfig() as PlanPluginConfig).executionModel
         return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
       }
-
       const state = createPlanStateManager({ ctx, kv, planDoc, badgesDoc })
 
       ctx.service({
         id: 'plan-runtime',
-        prepare() {
-          state.setStopping(false)
-        },
+        prepare() { state.setStopping(false) },
         async start() {
           state.setStopping(false)
           await ctx.host.skills.ensureSkill(readPlanSkillAsset())
           state.hydrateProjections()
         },
-        async reconcile() {
-          await state.reconcileOrphanedAsks()
-        },
+        reconcile: () => state.reconcileOrphanedAsks(),
         liveTasks: () => state.liveTaskLabels(),
         inUse: () => state.inUseItems(),
         stop: () => state.stopAll(),
@@ -162,9 +148,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       registerPlanTools(ctx, state, getExecutionModel)
       ctx.provide<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
         assertActionAllowed({ conversationId, pluginId, actionId, idempotent, surface }) {
-          if ((surface !== 'run_action' && surface !== 'plugin') || idempotent === true) {
-            return
-          }
+          if ((surface !== 'run_action' && surface !== 'plugin') || idempotent === true) return
           if (state.getRecord(conversationId)?.mode === 'planning') {
             throw new HelmxError(
               'action_read_only_violation',
@@ -176,12 +160,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         },
       })
 
-      const conversationIdProp = s.optional(
-        s.integer({
-          minimum: 1,
-          description: 'Target conversation ID (defaults to current conversation context)',
-        }),
-      )
+      const conversationIdProp = s.optional(s.integer({ minimum: 1, description: 'Target conversation ID (defaults to current conversation context)' }))
       const conversationSelectorInputSchema = s.object({ conversationId: conversationIdProp })
       const setModeInputSchema = s.object({
         conversationId: conversationIdProp,
@@ -189,21 +168,9 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       })
       const updateDraftInputSchema = s.object({
         conversationId: conversationIdProp,
-        title: s.string({
-          minLength: 1,
-          maxLength: PLAN_TITLE_MAX_CHARS,
-          description: `Plan draft title (1-${PLAN_TITLE_MAX_CHARS} characters)`,
-        }),
-        markdown: s.string({
-          minLength: 1,
-          description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)`,
-        }),
-        expectedVersion: s.optional(
-          s.integer({
-            minimum: 0,
-            description: 'Optional optimistic concurrency draft version check',
-          }),
-        ),
+        title: s.string({ minLength: 1, maxLength: PLAN_TITLE_MAX_CHARS, description: `Plan draft title (1-${PLAN_TITLE_MAX_CHARS} characters)` }),
+        markdown: s.string({ minLength: 1, description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)` }),
+        expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Optional optimistic concurrency draft version check' })),
       })
 
       ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
@@ -213,12 +180,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         exposeToPrompt: false,
         inputSchema: conversationSelectorInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          return state.toggleMode(targetId)
-        },
+        handler: (input, context) => state.toggleMode(resolveTargetConversationId(input.conversationId, context)),
       })
-
       ctx.action<Infer<typeof setModeInputSchema>, PlanSessionView>({
         id: 'set_mode',
         description: 'Set planning mode (normal or planning) for a top-level conversation (--conversation-id or --current)',
@@ -226,12 +189,8 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         exposeToPrompt: false,
         inputSchema: setModeInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          return state.setMode(targetId, input.mode)
-        },
+        handler: (input, context) => state.setMode(resolveTargetConversationId(input.conversationId, context), input.mode),
       })
-
       ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
         id: 'get',
         description: 'Read current plan mode state, draft, and latest approved plan info for a conversation (--conversation-id or --current)',
@@ -240,37 +199,27 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         idempotent: true,
         inputSchema: conversationSelectorInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          return state.getView(targetId)
-        },
+        handler: (input, context) => state.getView(resolveTargetConversationId(input.conversationId, context)),
       })
-
       ctx.action<Infer<typeof updateDraftInputSchema>, PlanSessionView>({
         id: 'update_draft',
-        description:
-          'Update the plan draft title and markdown for a top-level conversation (--conversation-id or --current)',
+        description: 'Update the plan draft title and markdown for a top-level conversation (--conversation-id or --current)',
         visibility: 'public',
         exposeToPrompt: false,
         inputSchema: updateDraftInputSchema,
         outputSchema: PLAN_SESSION_VIEW_SCHEMA,
-        handler(input, context) {
-          const targetId = resolveTargetConversationId(input.conversationId, context)
-          return state.updateDraft(targetId, {
+        handler: (input, context) =>
+          state.updateDraft(resolveTargetConversationId(input.conversationId, context), {
             title: input.title,
             markdown: input.markdown,
             ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
-          })
-        },
+          }),
       })
 
       ctx.ui.command({
         id: PLAN_COMMAND_ID,
         title: { en: 'Toggle Plan mode', 'zh-CN': '切换计划模式' },
-        description: {
-          en: 'Toggle read-only plan mode for the current conversation',
-          'zh-CN': '为当前会话开启或退出只读计划模式',
-        },
+        description: { en: 'Toggle read-only plan mode for the current conversation', 'zh-CN': '为当前会话开启或退出只读计划模式' },
         icon: 'list-tree',
         slash: PLAN_COMMAND_SLASH,
         shortcut: 'Ctrl+.',
@@ -281,24 +230,9 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
       })
 
       if (hasClientAssets) {
-        ctx.ui.slot({
-          id: 'plan-menu-item',
-          target: COMPOSER_MENU_SLOT,
-          order: 20,
-          client: { module: 'index.tsx', export: 'PlanMenuItem' },
-        })
-        ctx.ui.slot({
-          id: 'plan-toolbar',
-          target: COMPOSER_TOOLBAR_SLOT,
-          order: 20,
-          client: { module: 'index.tsx', export: 'PlanToolbarButton' },
-        })
-        ctx.ui.slot({
-          id: 'plan-active-tray',
-          target: COMPOSER_DOCK_SLOT,
-          order: 20,
-          client: { module: 'index.tsx', export: 'PlanActiveTray' },
-        })
+        ctx.ui.slot({ id: 'plan-menu-item', target: COMPOSER_MENU_SLOT, order: 20, client: { module: 'index.tsx', export: 'PlanMenuItem' } })
+        ctx.ui.slot({ id: 'plan-toolbar', target: COMPOSER_TOOLBAR_SLOT, order: 20, client: { module: 'index.tsx', export: 'PlanToolbarButton' } })
+        ctx.ui.slot({ id: 'plan-active-tray', target: COMPOSER_DOCK_SLOT, order: 20, client: { module: 'index.tsx', export: 'PlanActiveTray' } })
         ctx.ui.workbenchPanel({
           id: PLAN_PANEL_ID,
           label: { en: 'Plan', 'zh-CN': '计划' },
@@ -308,12 +242,7 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
           badge: { doc: PLAN_BADGES_DOC, byConversationField: 'byConversation' },
           client: { module: 'index.tsx', export: 'PlanWorkbenchPanel' },
         })
-        ctx.ui.toolView({
-          id: 'plan-tool-row',
-          toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE],
-          replaceRow: true,
-          client: { module: 'index.tsx', export: 'PlanToolRow' },
-        })
+        ctx.ui.toolView({ id: 'plan-tool-row', toolNames: [PLAN_TOOL_SAVE, PLAN_TOOL_PROPOSE], replaceRow: true, client: { module: 'index.tsx', export: 'PlanToolRow' } })
       }
     },
   }

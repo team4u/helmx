@@ -60,7 +60,7 @@ export function NodePortForwardsSection(props: NodeDetailSlotProps): ReactNode {
     <Card
       variant="subtle"
       title={
-        <span className="pf-status-cell">
+        <span className="flex-row">
           <HelmxIcon name="network" size={13} />
           <span>{t(PF_NODE_SLOT_TITLE)}</span>
         </span>

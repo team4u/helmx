@@ -1,7 +1,6 @@
 /**
  * Pure data models, boundary parsers, URL target builders, and bounded word-diff
- * highlighter for `builtin:changes`.
- * Zero React/DOM dependencies (Fast Refresh compliant).
+ * highlighter for `builtin:changes`. Zero React/DOM dependencies (Fast Refresh compliant).
  */
 import type {
   GitDiffCommitEntry,
@@ -71,36 +70,45 @@ export interface DecoratedHunk extends Omit<GitDiffHunk, 'rows'> {
   rows: DecoratedHunkRow[]
 }
 
-const VALID_FILE_STATUSES = new Set<GitDiffFileStatus>(['M', 'A', 'D', 'R', 'C', 'U'])
-const VALID_WORKTREE_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
-const VALID_WORKSPACE_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
-const VALID_DIFF_BASES = new Set(['baseCommit', 'HEAD', 'upstream', 'commit'])
+const FILE_STATUSES = new Set<GitDiffFileStatus>(['M', 'A', 'D', 'R', 'C', 'U'])
+const WORKTREE_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
+const WORKSPACE_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
+const DIFF_BASES = new Set<'baseCommit' | 'HEAD' | 'upstream' | 'commit'>(['baseCommit', 'HEAD', 'upstream', 'commit'])
 
 const WORD_DIFF_MAX_LINE_CHARS = 2_048
 const WORD_DIFF_MAX_CELLS = 12_000
 
-function asObj(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
-}
+const asObj = (v: unknown): Record<string, unknown> | undefined =>
+  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+const asNonEmpty = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
+const asNonEmptyRaw = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined)
+const asInt = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+const asBool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined)
+const asIn = <T extends string>(v: unknown, set: ReadonlySet<T>): T | undefined =>
+  typeof v === 'string' && set.has(v as T) ? (v as T) : undefined
 
-function asNonEmptyStr(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined
-}
-
-function asNonNegInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+function parseStrictList<T>(raw: unknown, parseItem: (o: Record<string, unknown>) => T | undefined): T[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: T[] = []
+  for (const item of raw) {
+    const o = asObj(item)
+    const parsed = o !== undefined ? parseItem(o) : undefined
+    if (parsed === undefined) return undefined
+    out.push(parsed)
+  }
+  return out
 }
 
 function parseSummary(raw: unknown): GitDiffSummary | undefined {
   const o = asObj(raw)
-  if (o === undefined) return undefined
-  const totalFiles = asNonNegInt(o['totalFiles'])
-  const additions = asNonNegInt(o['additions'])
-  const deletions = asNonNegInt(o['deletions'])
-  const untrackedCount = asNonNegInt(o['untrackedCount'])
-  const dirtyFileCount = asNonNegInt(o['dirtyFileCount'])
+  if (!o) return undefined
+  const totalFiles = asInt(o['totalFiles'])
+  const additions = asInt(o['additions'])
+  const deletions = asInt(o['deletions'])
+  const untrackedCount = asInt(o['untrackedCount'])
+  const dirtyFileCount = asInt(o['dirtyFileCount'])
   if (
     totalFiles === undefined ||
     additions === undefined ||
@@ -113,208 +121,195 @@ function parseSummary(raw: unknown): GitDiffSummary | undefined {
   return { totalFiles, additions, deletions, untrackedCount, dirtyFileCount }
 }
 
-function parseFileEntries(raw: unknown): GitDiffFileEntry[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: GitDiffFileEntry[] = []
-  for (const item of raw) {
-    const o = asObj(item)
-    if (o === undefined) return undefined
-    const path = typeof o['path'] === 'string' && o['path'] !== '' ? o['path'] : undefined
-    const status = typeof o['status'] === 'string' && VALID_FILE_STATUSES.has(o['status'] as GitDiffFileStatus)
-      ? (o['status'] as GitDiffFileStatus)
-      : undefined
-    const additions = asNonNegInt(o['additions'])
-    const deletions = asNonNegInt(o['deletions'])
+const parseFileEntries = (raw: unknown): GitDiffFileEntry[] | undefined =>
+  parseStrictList(raw, (o) => {
+    const path = asNonEmptyRaw(o['path'])
+    const status = asIn(o['status'], FILE_STATUSES)
+    const additions = asInt(o['additions'])
+    const deletions = asInt(o['deletions'])
+    const binary = asBool(o['binary'])
+    const untracked = asBool(o['untracked'])
     if (
       path === undefined ||
       status === undefined ||
       additions === undefined ||
       deletions === undefined ||
-      typeof o['binary'] !== 'boolean' ||
-      typeof o['untracked'] !== 'boolean'
+      binary === undefined ||
+      untracked === undefined
     ) {
       return undefined
     }
-    const oldPath = typeof o['oldPath'] === 'string' && o['oldPath'] !== '' ? o['oldPath'] : undefined
-    out.push({
-      path,
-      ...(oldPath !== undefined ? { oldPath } : {}),
-      status,
-      additions,
-      deletions,
-      binary: o['binary'],
-      untracked: o['untracked'],
-    })
-  }
-  return out
-}
+    const oldPath = asNonEmptyRaw(o['oldPath'])
+    return { path, ...(oldPath ? { oldPath } : {}), status, additions, deletions, binary, untracked }
+  })
 
-function parseCommitEntries(raw: unknown): GitDiffCommitEntry[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const out: GitDiffCommitEntry[] = []
-  for (const item of raw) {
-    const o = asObj(item)
-    if (o === undefined) return undefined
-    const oid = asNonEmptyStr(o['oid'])
-    const shortOid = asNonEmptyStr(o['shortOid'])
-    const committedAt = asNonNegInt(o['committedAt'])
+const parseCommitEntries = (raw: unknown): GitDiffCommitEntry[] | undefined =>
+  parseStrictList(raw, (o) => {
+    const oid = asNonEmpty(o['oid'])
+    const shortOid = asNonEmpty(o['shortOid'])
+    const subject = asStr(o['subject'])
+    const author = asStr(o['author'])
+    const committedAt = asInt(o['committedAt'])
     if (
       oid === undefined ||
       shortOid === undefined ||
-      typeof o['subject'] !== 'string' ||
-      typeof o['author'] !== 'string' ||
+      subject === undefined ||
+      author === undefined ||
       committedAt === undefined
     ) {
       return undefined
     }
-    out.push({
-      oid,
-      shortOid,
-      subject: o['subject'],
-      author: o['author'],
-      committedAt,
-      ...(o['unpushed'] === true ? { unpushed: true } : {}),
-    })
-  }
-  return out
-}
+    return { oid, shortOid, subject, author, committedAt, ...(o['unpushed'] === true ? { unpushed: true } : {}) }
+  })
 
 export function parseWorktreeRecord(raw: unknown): ManagedWorktreeSummaryView | undefined {
   const rec = asObj(raw)
-  if (rec === undefined) return undefined
-  const id = asNonEmptyStr(rec['id'])
-  const nodeId = asNonEmptyStr(rec['nodeId'])
-  const path = asNonEmptyStr(rec['path'])
-  const branch = asNonEmptyStr(rec['branch'])
+  if (!rec) return undefined
+  const id = asNonEmpty(rec['id'])
+  const nodeId = asNonEmpty(rec['nodeId'])
+  const path = asNonEmpty(rec['path'])
+  const branch = asNonEmpty(rec['branch'])
   const status = rec['status'] ?? 'active'
-  if (id === undefined || nodeId === undefined || path === undefined || branch === undefined) return undefined
-  if (status !== 'active' && status !== 'removed') return undefined
-  const baseCommit = typeof rec['baseCommit'] === 'string' ? rec['baseCommit'] : ''
-  const repoRoot = typeof rec['repoRoot'] === 'string' ? rec['repoRoot'] : ''
-  const parentConversationId = typeof rec['parentConversationId'] === 'number' ? rec['parentConversationId'] : 0
+  if (!id || !nodeId || !path || !branch || (status !== 'active' && status !== 'removed')) return undefined
+
+  const baseBranch = asNonEmpty(rec['baseBranch'])
   const conversationId = typeof rec['conversationId'] === 'number' ? rec['conversationId'] : undefined
-  const createdAt = typeof rec['createdAt'] === 'number' ? rec['createdAt'] : 0
-  const baseBranch = asNonEmptyStr(rec['baseBranch'])
-  const holdObj = asObj(rec['hold'])
+  const h = asObj(rec['hold'])
+  const holdPlugin = h ? asNonEmpty(h['pluginId']) : undefined
+  const holdId = h ? asNonEmpty(h['holdId']) : undefined
+  const holdLabel = h ? asNonEmpty(h['label']) : undefined
   const hold =
-    holdObj !== undefined &&
-    asNonEmptyStr(holdObj['pluginId']) !== undefined &&
-    asNonEmptyStr(holdObj['holdId']) !== undefined &&
-    asNonEmptyStr(holdObj['label']) !== undefined &&
-    typeof holdObj['acquiredAt'] === 'number'
-      ? {
-          pluginId: holdObj['pluginId'] as string,
-          holdId: holdObj['holdId'] as string,
-          label: holdObj['label'] as string,
-          acquiredAt: holdObj['acquiredAt'],
-        }
+    h && holdPlugin && holdId && holdLabel && typeof h['acquiredAt'] === 'number'
+      ? { pluginId: holdPlugin, holdId, label: holdLabel, acquiredAt: h['acquiredAt'] }
       : undefined
 
   return {
     id,
     nodeId,
-    repoRoot,
+    repoRoot: asStr(rec['repoRoot']) ?? '',
     path,
     branch,
-    baseCommit,
-    ...(baseBranch !== undefined ? { baseBranch } : {}),
-    parentConversationId,
+    baseCommit: asStr(rec['baseCommit']) ?? '',
+    ...(baseBranch ? { baseBranch } : {}),
+    parentConversationId: typeof rec['parentConversationId'] === 'number' ? rec['parentConversationId'] : 0,
     ...(conversationId !== undefined ? { conversationId } : {}),
     status,
-    createdAt,
-    ...(hold !== undefined ? { hold } : {}),
+    createdAt: typeof rec['createdAt'] === 'number' ? rec['createdAt'] : 0,
+    ...(hold ? { hold } : {}),
   }
 }
 
 export function parseWorktreeListResult(raw: unknown): ManagedWorktreeSummaryView[] {
-  const obj = asObj(raw)
-  if (obj === undefined || !Array.isArray(obj['worktrees'])) return []
-  const items: ManagedWorktreeSummaryView[] = []
-  for (const item of obj['worktrees']) {
-    const parsed = parseWorktreeRecord(item)
-    if (parsed !== undefined) items.push(parsed)
-  }
-  return items
+  const list = asObj(raw)?.['worktrees']
+  if (!Array.isArray(list)) return []
+  return list.map(parseWorktreeRecord).filter((item): item is ManagedWorktreeSummaryView => item !== undefined)
 }
 
 export function parseWorktreeInspectResult(raw: unknown): WorktreeInspectView | undefined {
   const o = asObj(raw)
-  if (o === undefined) return undefined
+  if (!o) return undefined
   const record = parseWorktreeRecord(o['record'])
-  if (record === undefined) return undefined
-  if (typeof o['exists'] !== 'boolean') return undefined
-  if (typeof o['commitsTruncated'] !== 'boolean' || typeof o['filesTruncated'] !== 'boolean') return undefined
-  const scope = o['scope']
-  if (typeof scope !== 'string' || !VALID_WORKTREE_SCOPES.has(scope as WorktreeDiffScope)) return undefined
-  const diffBase = o['diffBase']
-  if (typeof diffBase !== 'string' || !VALID_DIFF_BASES.has(diffBase)) return undefined
+  const exists = asBool(o['exists'])
+  const commitsTruncated = asBool(o['commitsTruncated'])
+  const filesTruncated = asBool(o['filesTruncated'])
+  const scope = asIn(o['scope'], WORKTREE_SCOPES)
+  const diffBase = asIn(o['diffBase'], DIFF_BASES)
   const summary = parseSummary(o['summary'])
   const files = parseFileEntries(o['files'])
   const commits = parseCommitEntries(o['commits'])
-  if (summary === undefined || files === undefined || commits === undefined) return undefined
-  const unavailableReason = asNonEmptyStr(o['unavailableReason'])
-  if (unavailableReason !== undefined && unavailableReason !== 'removed' && unavailableReason !== 'directory_missing') {
+  if (
+    !record ||
+    exists === undefined ||
+    commitsTruncated === undefined ||
+    filesTruncated === undefined ||
+    !scope ||
+    !diffBase ||
+    !summary ||
+    !files ||
+    !commits
+  ) {
     return undefined
   }
-  const commitsAhead = o['commitsAhead'] !== undefined ? asNonNegInt(o['commitsAhead']) : undefined
-  if (o['commitsAhead'] !== undefined && commitsAhead === undefined) return undefined
-  const unmergedCommits = o['unmergedCommits'] !== undefined ? asNonNegInt(o['unmergedCommits']) : undefined
-  if (o['unmergedCommits'] !== undefined && unmergedCommits === undefined) return undefined
+  const rawUnavailable = asNonEmpty(o['unavailableReason'])
+  if (rawUnavailable !== undefined && rawUnavailable !== 'removed' && rawUnavailable !== 'directory_missing') {
+    return undefined
+  }
+  const unavailableReason: 'removed' | 'directory_missing' | undefined = rawUnavailable
+  const commitsAhead = o['commitsAhead'] !== undefined ? asInt(o['commitsAhead']) : undefined
+  const unmergedCommits = o['unmergedCommits'] !== undefined ? asInt(o['unmergedCommits']) : undefined
+  if (
+    (o['commitsAhead'] !== undefined && commitsAhead === undefined) ||
+    (o['unmergedCommits'] !== undefined && unmergedCommits === undefined)
+  ) {
+    return undefined
+  }
+  const currentBranch = asNonEmpty(o['currentBranch'])
+  const currentHead = asNonEmpty(o['currentHead'])
+  const selectedCommit = asNonEmpty(o['selectedCommit'])
 
   return {
     record,
-    exists: o['exists'],
-    ...(unavailableReason !== undefined ? { unavailableReason } : {}),
-    ...(asNonEmptyStr(o['currentBranch']) !== undefined ? { currentBranch: asNonEmptyStr(o['currentBranch']) } : {}),
-    ...(asNonEmptyStr(o['currentHead']) !== undefined ? { currentHead: asNonEmptyStr(o['currentHead']) } : {}),
+    exists,
+    ...(unavailableReason ? { unavailableReason } : {}),
+    ...(currentBranch ? { currentBranch } : {}),
+    ...(currentHead ? { currentHead } : {}),
     ...(o['branchChanged'] === true ? { branchChanged: true } : {}),
     ...(commitsAhead !== undefined ? { commitsAhead } : {}),
     ...(unmergedCommits !== undefined ? { unmergedCommits } : {}),
-    diffBase: diffBase as WorktreeInspectView['diffBase'],
-    scope: scope as WorktreeDiffScope,
-    ...(asNonEmptyStr(o['selectedCommit']) !== undefined ? { selectedCommit: asNonEmptyStr(o['selectedCommit']) } : {}),
+    diffBase,
+    scope,
+    ...(selectedCommit ? { selectedCommit } : {}),
     commits,
-    commitsTruncated: o['commitsTruncated'],
+    commitsTruncated,
     summary,
     files,
-    filesTruncated: o['filesTruncated'],
+    filesTruncated,
   }
 }
 
 export function parseWorkspaceInspectResult(raw: unknown): WorkspaceInspectResult | undefined {
   const o = asObj(raw)
-  if (o === undefined) return undefined
-  if (typeof o['isGitRepo'] !== 'boolean') return undefined
-  const nodeId = asNonEmptyStr(o['nodeId'])
-  const cwd = typeof o['cwd'] === 'string' ? o['cwd'] : undefined
-  if (nodeId === undefined || cwd === undefined) return undefined
+  if (!o) return undefined
+  const isGitRepo = asBool(o['isGitRepo'])
+  const nodeId = asNonEmpty(o['nodeId'])
+  const cwd = asStr(o['cwd'])
+  if (isGitRepo === undefined || !nodeId || cwd === undefined) return undefined
 
-  if (!o['isGitRepo']) {
+  if (!isGitRepo) {
     const reason = o['nonGitReason']
-    if (reason !== 'not_a_git_repo' && reason !== 'bare_repository') return undefined
-    return { isGitRepo: false, nodeId, cwd, nonGitReason: reason }
+    return reason === 'not_a_git_repo' || reason === 'bare_repository'
+      ? { isGitRepo: false, nodeId, cwd, nonGitReason: reason }
+      : undefined
   }
 
-  const repoRoot = asNonEmptyStr(o['repoRoot'])
-  const currentBranch = asNonEmptyStr(o['currentBranch'])
-  const scope = o['scope']
-  const diffBase = o['diffBase']
-  if (
-    repoRoot === undefined ||
-    currentBranch === undefined ||
-    typeof scope !== 'string' ||
-    !VALID_WORKSPACE_SCOPES.has(scope as WorkspaceDiffScope) ||
-    typeof diffBase !== 'string' ||
-    !VALID_DIFF_BASES.has(diffBase) ||
-    typeof o['commitsTruncated'] !== 'boolean' ||
-    typeof o['filesTruncated'] !== 'boolean'
-  ) {
-    return undefined
-  }
+  const repoRoot = asNonEmpty(o['repoRoot'])
+  const currentBranch = asNonEmpty(o['currentBranch'])
+  const scope = asIn(o['scope'], WORKSPACE_SCOPES)
+  const diffBase = asIn(o['diffBase'], DIFF_BASES)
+  const commitsTruncated = asBool(o['commitsTruncated'])
+  const filesTruncated = asBool(o['filesTruncated'])
   const summary = parseSummary(o['summary'])
   const files = parseFileEntries(o['files'])
   const commits = parseCommitEntries(o['commits'])
-  if (summary === undefined || files === undefined || commits === undefined) return undefined
+  if (
+    !repoRoot ||
+    !currentBranch ||
+    !scope ||
+    !diffBase ||
+    commitsTruncated === undefined ||
+    filesTruncated === undefined ||
+    !summary ||
+    !files ||
+    !commits
+  ) {
+    return undefined
+  }
+  const currentHead = asNonEmpty(o['currentHead'])
+  const upstream = asNonEmpty(o['upstream'])
+  const ahead = asInt(o['commitsAheadOfUpstream'])
+  const behind = asInt(o['commitsBehindUpstream'])
+  const selectedCommit = asNonEmpty(o['selectedCommit'])
+  const baseCommit = asNonEmpty(o['baseCommit'])
 
   return {
     isGitRepo: true,
@@ -322,65 +317,55 @@ export function parseWorkspaceInspectResult(raw: unknown): WorkspaceInspectResul
     cwd,
     repoRoot,
     currentBranch,
-    ...(asNonEmptyStr(o['currentHead']) !== undefined ? { currentHead: asNonEmptyStr(o['currentHead']) } : {}),
-    ...(asNonEmptyStr(o['upstream']) !== undefined ? { upstream: asNonEmptyStr(o['upstream']) } : {}),
-    ...(asNonNegInt(o['commitsAheadOfUpstream']) !== undefined
-      ? { commitsAheadOfUpstream: asNonNegInt(o['commitsAheadOfUpstream']) }
-      : {}),
-    ...(asNonNegInt(o['commitsBehindUpstream']) !== undefined
-      ? { commitsBehindUpstream: asNonNegInt(o['commitsBehindUpstream']) }
-      : {}),
-    scope: scope as WorkspaceDiffScope,
-    diffBase: diffBase as Extract<WorkspaceInspectResult, { isGitRepo: true }>['diffBase'],
-    ...(asNonEmptyStr(o['selectedCommit']) !== undefined ? { selectedCommit: asNonEmptyStr(o['selectedCommit']) } : {}),
-    ...(asNonEmptyStr(o['baseCommit']) !== undefined ? { baseCommit: asNonEmptyStr(o['baseCommit']) } : {}),
+    ...(currentHead ? { currentHead } : {}),
+    ...(upstream ? { upstream } : {}),
+    ...(ahead !== undefined ? { commitsAheadOfUpstream: ahead } : {}),
+    ...(behind !== undefined ? { commitsBehindUpstream: behind } : {}),
+    scope,
+    diffBase,
+    ...(selectedCommit ? { selectedCommit } : {}),
+    ...(baseCommit ? { baseCommit } : {}),
     commits,
-    commitsTruncated: o['commitsTruncated'],
+    commitsTruncated,
     summary,
     files,
-    filesTruncated: o['filesTruncated'],
+    filesTruncated,
   }
 }
 
 export function parseGitDiffFileResult(raw: unknown): GitDiffFileResult | undefined {
   const o = asObj(raw)
-  if (o === undefined) return undefined
+  if (!o) return undefined
   const kind = o['kind']
-  const filePath = typeof o['filePath'] === 'string' && o['filePath'] !== '' ? o['filePath'] : undefined
-  if (filePath === undefined) return undefined
-  const oldPath = typeof o['oldPath'] === 'string' && o['oldPath'] !== '' ? o['oldPath'] : undefined
+  const filePath = asNonEmptyRaw(o['filePath'])
+  if (!filePath) return undefined
+  const oldPath = asNonEmptyRaw(o['oldPath'])
 
-  if (kind === 'unchanged' || kind === 'absent') {
-    return { kind, filePath }
-  }
+  if (kind === 'unchanged' || kind === 'absent') return { kind, filePath }
   if (kind === 'special_file') {
-    const fileKind = asNonEmptyStr(o['fileKind'])
-    if (fileKind === undefined) return undefined
-    return { kind: 'special_file', filePath, fileKind }
+    const fileKind = asNonEmpty(o['fileKind'])
+    return fileKind ? { kind: 'special_file', filePath, fileKind } : undefined
   }
 
-  const status = typeof o['status'] === 'string' && VALID_FILE_STATUSES.has(o['status'] as GitDiffFileStatus)
-    ? (o['status'] as GitDiffFileStatus)
-    : undefined
-  if (status === undefined) return undefined
+  const status = asIn(o['status'], FILE_STATUSES)
+  if (!status) return undefined
+  const size = o['size'] !== undefined ? asInt(o['size']) : undefined
 
   if (kind === 'binary') {
-    const size = o['size'] !== undefined ? asNonNegInt(o['size']) : undefined
-    return { kind: 'binary', filePath, ...(oldPath !== undefined ? { oldPath } : {}), status, ...(size !== undefined ? { size } : {}) }
+    return { kind: 'binary', filePath, ...(oldPath ? { oldPath } : {}), status, ...(size !== undefined ? { size } : {}) }
   }
 
-  const additions = asNonNegInt(o['additions'])
-  const deletions = asNonNegInt(o['deletions'])
+  const additions = asInt(o['additions'])
+  const deletions = asInt(o['deletions'])
   if (additions === undefined || deletions === undefined) return undefined
 
   if (kind === 'too_large') {
     const reason = o['reason']
     if (reason !== 'line_budget_exceeded' && reason !== 'byte_limit_exceeded') return undefined
-    const size = o['size'] !== undefined ? asNonNegInt(o['size']) : undefined
     return {
       kind: 'too_large',
       filePath,
-      ...(oldPath !== undefined ? { oldPath } : {}),
+      ...(oldPath ? { oldPath } : {}),
       status,
       reason,
       additions,
@@ -389,55 +374,33 @@ export function parseGitDiffFileResult(raw: unknown): GitDiffFileResult | undefi
     }
   }
 
-  if (kind === 'diff' || kind === 'untracked') {
-    if (!Array.isArray(o['hunks'])) return undefined
-    const hunks: GitDiffHunk[] = []
-    for (const h of o['hunks']) {
-      const ho = asObj(h)
-      if (ho === undefined || !Array.isArray(ho['rows'])) return undefined
-      const oldStart = asNonNegInt(ho['oldStart'])
-      const oldLines = asNonNegInt(ho['oldLines'])
-      const newStart = asNonNegInt(ho['newStart'])
-      const newLines = asNonNegInt(ho['newLines'])
-      if (
-        oldStart === undefined ||
-        oldLines === undefined ||
-        newStart === undefined ||
-        newLines === undefined ||
-        typeof ho['header'] !== 'string'
-      ) {
-        return undefined
-      }
-      const rows: GitDiffHunkRow[] = []
-      for (const r of ho['rows']) {
-        const ro = asObj(r)
-        if (ro === undefined) return undefined
-        const rowKind = ro['kind']
-        if ((rowKind !== 'add' && rowKind !== 'remove' && rowKind !== 'context') || typeof ro['text'] !== 'string') {
-          return undefined
-        }
-        const oldLine = ro['oldLine'] !== undefined ? asNonNegInt(ro['oldLine']) : undefined
-        const newLine = ro['newLine'] !== undefined ? asNonNegInt(ro['newLine']) : undefined
-        rows.push({
-          kind: rowKind,
-          ...(oldLine !== undefined ? { oldLine } : {}),
-          ...(newLine !== undefined ? { newLine } : {}),
-          text: ro['text'],
-        })
-      }
-      hunks.push({ oldStart, oldLines, newStart, newLines, header: ho['header'], rows })
+  if (kind !== 'diff' && kind !== 'untracked') return undefined
+  const hunks = parseStrictList<GitDiffHunk>(o['hunks'], (ho) => {
+    const oldStart = asInt(ho['oldStart'])
+    const oldLines = asInt(ho['oldLines'])
+    const newStart = asInt(ho['newStart'])
+    const newLines = asInt(ho['newLines'])
+    const header = asStr(ho['header'])
+    if (
+      oldStart === undefined ||
+      oldLines === undefined ||
+      newStart === undefined ||
+      newLines === undefined ||
+      header === undefined
+    ) {
+      return undefined
     }
-    return {
-      kind,
-      filePath,
-      ...(oldPath !== undefined ? { oldPath } : {}),
-      status,
-      additions,
-      deletions,
-      hunks,
-    }
-  }
-  return undefined
+    const rows = parseStrictList<GitDiffHunkRow>(ho['rows'], (ro) => {
+      const rowKind = ro['kind']
+      const text = asStr(ro['text'])
+      if ((rowKind !== 'add' && rowKind !== 'remove' && rowKind !== 'context') || text === undefined) return undefined
+      const oldLine = ro['oldLine'] !== undefined ? asInt(ro['oldLine']) : undefined
+      const newLine = ro['newLine'] !== undefined ? asInt(ro['newLine']) : undefined
+      return { kind: rowKind, ...(oldLine !== undefined ? { oldLine } : {}), ...(newLine !== undefined ? { newLine } : {}), text }
+    })
+    return rows ? { oldStart, oldLines, newStart, newLines, header, rows } : undefined
+  })
+  return hunks ? { kind, filePath, ...(oldPath ? { oldPath } : {}), status, additions, deletions, hunks } : undefined
 }
 
 /** Build declarative `screen:builtin:changes/inspector?...` target string (omitting empty params). */
@@ -451,28 +414,22 @@ export function buildChangesScreenTarget(params: {
   file?: string
 }): string {
   const pairs: Array<[string, string]> = []
-  if (params.wt !== undefined && params.wt.trim() !== '') pairs.push(['wt', params.wt.trim()])
-  if (params.conv !== undefined && Number.isSafeInteger(params.conv) && params.conv > 0) {
-    pairs.push(['conv', String(params.conv)])
+  for (const key of ['wt', 'term', 'scope', 'commit', 'base', 'file'] as const) {
+    const val = params[key]?.trim()
+    if (val) pairs.push([key, val])
   }
-  if (params.term !== undefined && params.term.trim() !== '') pairs.push(['term', params.term.trim()])
-  if (params.scope !== undefined && params.scope.trim() !== '') pairs.push(['scope', params.scope.trim()])
-  if (params.commit !== undefined && params.commit.trim() !== '') pairs.push(['commit', params.commit.trim()])
-  if (params.base !== undefined && params.base.trim() !== '') pairs.push(['base', params.base.trim()])
-  if (params.file !== undefined && params.file.trim() !== '') pairs.push(['file', params.file.trim()])
+  if (params.conv !== undefined && Number.isSafeInteger(params.conv) && params.conv > 0) {
+    pairs.splice(pairs.some(([k]) => k === 'wt') ? 1 : 0, 0, ['conv', String(params.conv)])
+  }
   const base = `screen:${CHANGES_PLUGIN_ID}/${CHANGES_SCREEN_ID}`
-  if (pairs.length === 0) return base
-  return `${base}?${new URLSearchParams(pairs).toString()}`
+  return pairs.length === 0 ? base : `${base}?${new URLSearchParams(pairs).toString()}`
 }
 
-export function normalizeWorktreeScopeParam(raw: string | undefined): WorktreeDiffScope {
-  return raw === 'committed' || raw === 'uncommitted' ? raw : 'all'
-}
+export const normalizeWorktreeScopeParam = (raw: string | undefined): WorktreeDiffScope =>
+  raw === 'committed' || raw === 'uncommitted' ? raw : 'all'
 
-export function normalizeWorkspaceScopeParam(raw: string | undefined): WorkspaceDiffScope {
-  if (raw === 'unpushed' || raw === 'commit' || raw === 'since') return raw
-  return 'working'
-}
+export const normalizeWorkspaceScopeParam = (raw: string | undefined): WorkspaceDiffScope =>
+  raw === 'unpushed' || raw === 'commit' || raw === 'since' ? raw : 'working'
 
 export function buildFileCacheKey(parts: {
   targetKey: string
@@ -498,20 +455,14 @@ export function buildFileCacheKey(parts: {
 
 export function splitFilePath(path: string): { dir: string; name: string } {
   const idx = path.lastIndexOf('/')
-  if (idx < 0) return { dir: '', name: path }
-  return { dir: path.slice(0, idx + 1), name: path.slice(idx + 1) }
+  return idx < 0 ? { dir: '', name: path } : { dir: path.slice(0, idx + 1), name: path.slice(idx + 1) }
 }
 
 export function filterFiles(files: readonly GitDiffFileEntry[], query: string): GitDiffFileEntry[] {
   const q = query.trim().toLowerCase()
-  if (q === '') return [...files]
-  return files.filter(
-    (f) => f.path.toLowerCase().includes(q) || (f.oldPath !== undefined && f.oldPath.toLowerCase().includes(q)),
-  )
-}
-
-function tokenizeLine(line: string): string[] {
-  return line.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]/g) ?? []
+  return q === ''
+    ? [...files]
+    : files.filter((f) => f.path.toLowerCase().includes(q) || (f.oldPath?.toLowerCase().includes(q) ?? false))
 }
 
 function mergeSegments(segments: WordSegment[]): WordSegment[] {
@@ -519,11 +470,8 @@ function mergeSegments(segments: WordSegment[]): WordSegment[] {
   for (const seg of segments) {
     if (seg.text === '') continue
     const last = merged.at(-1)
-    if (last !== undefined && last.changed === seg.changed) {
-      last.text += seg.text
-    } else {
-      merged.push({ ...seg })
-    }
+    if (last && last.changed === seg.changed) last.text += seg.text
+    else merged.push({ ...seg })
   }
   return merged
 }
@@ -536,29 +484,21 @@ export function computeWordDiffSegments(
   oldLine: string,
   newLine: string,
 ): { oldSegments: WordSegment[]; newSegments: WordSegment[] } | undefined {
-  if (oldLine.length > WORD_DIFF_MAX_LINE_CHARS || newLine.length > WORD_DIFF_MAX_LINE_CHARS) {
-    return undefined
-  }
-  const a = tokenizeLine(oldLine)
-  const b = tokenizeLine(newLine)
+  if (oldLine.length > WORD_DIFF_MAX_LINE_CHARS || newLine.length > WORD_DIFF_MAX_LINE_CHARS) return undefined
+  const a = oldLine.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]/g) ?? []
+  const b = newLine.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]/g) ?? []
   const m = a.length
   const n = b.length
   if (m === 0 || n === 0 || m * n > WORD_DIFF_MAX_CELLS) return undefined
 
-  const dp = new Uint16Array((m + 1) * (n + 1))
   const width = n + 1
+  const dp = new Uint16Array((m + 1) * width)
   for (let i = m - 1; i >= 0; i -= 1) {
-    const rowOffset = i * width
-    const nextRowOffset = (i + 1) * width
+    const row = i * width
+    const next = row + width
     const ai = a[i]!
     for (let j = n - 1; j >= 0; j -= 1) {
-      if (ai === b[j]!) {
-        dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1
-      } else {
-        const down = dp[nextRowOffset + j]!
-        const right = dp[rowOffset + j + 1]!
-        dp[rowOffset + j] = down >= right ? down : right
-      }
+      dp[row + j] = ai === b[j]! ? dp[next + j + 1]! + 1 : Math.max(dp[next + j]!, dp[row + j + 1]!)
     }
   }
 
@@ -573,26 +513,14 @@ export function computeWordDiffSegments(
       i += 1
       j += 1
     } else if (dp[(i + 1) * width + j]! >= dp[i * width + j + 1]!) {
-      oldSegs.push({ text: a[i]!, changed: true })
-      i += 1
+      oldSegs.push({ text: a[i++]!, changed: true })
     } else {
-      newSegs.push({ text: b[j]!, changed: true })
-      j += 1
+      newSegs.push({ text: b[j++]!, changed: true })
     }
   }
-  while (i < m) {
-    oldSegs.push({ text: a[i]!, changed: true })
-    i += 1
-  }
-  while (j < n) {
-    newSegs.push({ text: b[j]!, changed: true })
-    j += 1
-  }
-
-  return {
-    oldSegments: mergeSegments(oldSegs),
-    newSegments: mergeSegments(newSegs),
-  }
+  while (i < m) oldSegs.push({ text: a[i++]!, changed: true })
+  while (j < n) newSegs.push({ text: b[j++]!, changed: true })
+  return { oldSegments: mergeSegments(oldSegs), newSegments: mergeSegments(newSegs) }
 }
 
 export function decorateHunksWithWordDiff(hunks: readonly GitDiffHunk[]): DecoratedHunk[] {
@@ -604,7 +532,7 @@ export function decorateHunksWithWordDiff(hunks: readonly GitDiffHunk[]): Decora
       if (cur.kind !== 'remove' || nxt.kind !== 'add') continue
       if (rows[i - 1]?.kind === 'remove' || rows[i + 2]?.kind === 'add') continue
       const word = computeWordDiffSegments(cur.text, nxt.text)
-      if (word !== undefined) {
+      if (word) {
         cur.word = word.oldSegments
         nxt.word = word.newSegments
       }
@@ -620,13 +548,11 @@ export function formatInspectGitCommand(params: {
   selectedCommit?: string
 }): string {
   const quoted = JSON.stringify(params.filePath)
-  if (params.diffBase === 'commit' && params.selectedCommit !== undefined) {
+  if (params.diffBase === 'commit' && params.selectedCommit) {
     return `git show ${params.selectedCommit.slice(0, 12)} -- ${quoted}`
   }
-  if (params.diffBase === 'upstream') {
-    return `git diff @{upstream}..HEAD -- ${quoted}`
-  }
-  if (params.diffBase === 'baseCommit' && params.baseCommit !== undefined && params.baseCommit !== '') {
+  if (params.diffBase === 'upstream') return `git diff @{upstream}..HEAD -- ${quoted}`
+  if (params.diffBase === 'baseCommit' && params.baseCommit) {
     return `git diff ${params.baseCommit.slice(0, 12)} -- ${quoted}`
   }
   return `git diff HEAD -- ${quoted}`

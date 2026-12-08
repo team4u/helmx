@@ -15,14 +15,20 @@ import {
   normalizeWorktreeScopeParam,
   type ChangesTargetSelection,
 } from './diff-model.ts'
-import {
-  formatWorktreeBranchLabel,
-  parsePositiveIntParam,
-  readNonEmptyString,
-} from './inspector-helpers.ts'
+import { formatWorktreeBranchLabel, parsePositiveIntParam, readNonEmptyString } from './inspector-helpers.ts'
 import { useChangesInspectorModel } from './useChangesInspectorModel.ts'
 
 export interface ChangesInspectorScreenProps extends Partial<ScreenProps> {}
+
+const TARGET_CLEAR_PATCH = {
+  wt: undefined,
+  conv: undefined,
+  term: undefined,
+  scope: undefined,
+  commit: undefined,
+  base: undefined,
+  file: undefined,
+} as const
 
 export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): ReactNode {
   const ctx = usePluginContext()
@@ -37,7 +43,7 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
 
   const updateParams = useCallback(
     (patch: Record<string, string | undefined>, options?: { push?: boolean }): void => {
-      if (setParamsFn !== undefined) {
+      if (setParamsFn) {
         setParamsFn(patch, options)
         return
       }
@@ -61,45 +67,37 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
   const paramBase = readNonEmptyString(params['base'])
 
   const activeSelection = useMemo<ChangesTargetSelection | undefined>(() => {
-    if (paramWt !== undefined) return { kind: 'worktree', worktreeId: paramWt }
+    if (paramWt) return { kind: 'worktree', worktreeId: paramWt }
     if (paramConv !== undefined) return { kind: 'workspace', conversationId: paramConv }
-    if (paramTerm !== undefined) return { kind: 'workspace', terminalId: paramTerm }
-    if (ctx.conversationId !== undefined) return { kind: 'workspace', conversationId: ctx.conversationId }
-    return undefined
+    if (paramTerm) return { kind: 'workspace', terminalId: paramTerm }
+    return ctx.conversationId !== undefined ? { kind: 'workspace', conversationId: ctx.conversationId } : undefined
   }, [paramWt, paramConv, paramTerm, ctx.conversationId])
-
-  const worktreeScope = normalizeWorktreeScopeParam(params['scope'])
-  const workspaceScope = normalizeWorkspaceScopeParam(params['scope'])
 
   const model = useChangesInspectorModel({
     selection: activeSelection,
-    worktreeScope,
-    workspaceScope,
-    ...(paramCommit !== undefined ? { commit: paramCommit } : {}),
-    ...(paramBase !== undefined ? { base: paramBase } : {}),
-    ...(paramFile !== undefined ? { filePath: paramFile } : {}),
+    worktreeScope: normalizeWorktreeScopeParam(params['scope']),
+    workspaceScope: normalizeWorkspaceScopeParam(params['scope']),
+    ...(paramCommit ? { commit: paramCommit } : {}),
+    ...(paramBase ? { base: paramBase } : {}),
+    ...(paramFile ? { filePath: paramFile } : {}),
     autoSelectFirstFile: true,
     searchQuery,
     ...(ctx.conversationId !== undefined ? { fallbackConversationId: ctx.conversationId } : {}),
   })
 
-  const {
-    worktreeEnabled,
-    worktrees,
-    scopedWorktrees,
-    scopedConversationId,
-    targetKey,
-    activeCommits,
-  } = model
+  const { worktreeEnabled, worktrees, scopedWorktrees, scopedConversationId, targetKey, activeCommits } = model
 
   const targetOptions = useMemo<SelectOption<string>[]>(() => {
     const opts: SelectOption<string>[] = []
     const seen = new Set<string>()
+    const push = (opt: SelectOption<string>): void => {
+      if (seen.has(opt.value)) return
+      seen.add(opt.value)
+      opts.push(opt)
+    }
     if (scopedConversationId !== undefined) {
-      const value = `conv:${scopedConversationId}`
-      seen.add(value)
-      opts.push({
-        value,
+      push({
+        value: `conv:${scopedConversationId}`,
         label: t(CHG_COPY.workbenchCurrentWorkspace),
         icon: 'folder',
         meta: `#${scopedConversationId}`,
@@ -107,22 +105,13 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
     }
     if (worktreeEnabled) {
       for (const wt of scopedWorktrees) {
-        const value = `wt:${wt.id}`
-        seen.add(value)
-        opts.push({
-          value,
-          label: formatWorktreeBranchLabel(wt),
-          icon: 'git-branch',
-          meta: 'worktree',
-        })
+        push({ value: `wt:${wt.id}`, label: formatWorktreeBranchLabel(wt), icon: 'git-branch', meta: 'worktree' })
       }
-      if (paramWt !== undefined && !seen.has(`wt:${paramWt}`)) {
+      if (paramWt) {
         const matched = worktrees.find((wt) => wt.id === paramWt)
-        if (matched !== undefined) {
-          const value = `wt:${matched.id}`
-          seen.add(value)
-          opts.push({
-            value,
+        if (matched) {
+          push({
+            value: `wt:${matched.id}`,
             label: formatWorktreeBranchLabel(matched),
             icon: 'git-branch',
             meta: matched.status === 'removed' ? 'removed' : 'worktree',
@@ -131,20 +120,12 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
       }
     }
     if (targetKey !== '' && !seen.has(targetKey)) {
+      const isWt = activeSelection?.kind === 'worktree'
+      const isTerm = !isWt && activeSelection?.terminalId !== undefined
       opts.unshift({
         value: targetKey,
-        label:
-          activeSelection?.kind === 'worktree'
-            ? activeSelection.worktreeId
-            : activeSelection?.terminalId !== undefined
-              ? activeSelection.terminalId
-              : `#${activeSelection?.conversationId}`,
-        icon:
-          activeSelection?.kind === 'worktree'
-            ? 'git-branch'
-            : activeSelection?.terminalId !== undefined
-              ? 'terminal'
-              : 'folder',
+        label: isWt ? activeSelection.worktreeId : isTerm ? activeSelection.terminalId! : `#${activeSelection?.conversationId}`,
+        icon: isWt ? 'git-branch' : isTerm ? 'terminal' : 'folder',
       })
     }
     return opts
@@ -163,36 +144,17 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
       onSearchQueryChange={setSearchQuery}
       onSelectTarget={(next) => {
         setSearchQuery('')
-        if (next.startsWith('wt:')) {
-          updateParams(
-            { wt: next.slice(3), conv: undefined, term: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
-            { push: true },
-          )
-        } else if (next.startsWith('conv:')) {
-          updateParams(
-            { conv: next.slice(5), wt: undefined, term: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
-            { push: true },
-          )
-        } else if (next.startsWith('term:')) {
-          updateParams(
-            { term: next.slice(5), wt: undefined, conv: undefined, scope: undefined, commit: undefined, base: undefined, file: undefined },
-            { push: true },
-          )
-        }
+        const prefix = next.startsWith('wt:') ? 'wt' : next.startsWith('conv:') ? 'conv' : next.startsWith('term:') ? 'term' : undefined
+        if (prefix) updateParams({ ...TARGET_CLEAR_PATCH, [prefix]: next.slice(prefix.length + 1) }, { push: true })
       }}
       onChangeScope={(nextScope) => {
         setSearchQuery('')
         if (activeSelection?.kind === 'worktree') {
-          updateParams({
-            scope: nextScope,
-            commit: nextScope === 'committed' ? paramCommit : undefined,
-            file: undefined,
-          })
+          updateParams({ scope: nextScope, commit: nextScope === 'committed' ? paramCommit : undefined, file: undefined })
         } else {
-          const defaultCommit = nextScope === 'commit' ? (paramCommit ?? activeCommits[0]?.oid) : undefined
           updateParams({
             scope: nextScope,
-            commit: defaultCommit,
+            commit: nextScope === 'commit' ? (paramCommit ?? activeCommits[0]?.oid) : undefined,
             base: nextScope === 'since' ? paramBase : undefined,
             file: undefined,
           })
@@ -200,30 +162,16 @@ export function ChangesInspectorScreen(props: ChangesInspectorScreenProps): Reac
       }}
       onSelectCommit={(nextCommit) => {
         setSearchQuery('')
-        if (activeSelection?.kind === 'worktree') {
-          updateParams({
-            scope: 'committed',
-            commit: nextCommit === '' ? undefined : nextCommit,
-            file: undefined,
-          })
-        } else {
-          updateParams({
-            scope: 'commit',
-            commit: nextCommit === '' ? undefined : nextCommit,
-            base: undefined,
-            file: undefined,
-          })
-        }
+        const commit = nextCommit === '' ? undefined : nextCommit
+        updateParams(
+          activeSelection?.kind === 'worktree'
+            ? { scope: 'committed', commit, file: undefined }
+            : { scope: 'commit', commit, base: undefined, file: undefined },
+        )
       }}
-      onSelectFile={(filePath) => {
-        updateParams({ file: filePath }, paramFile === undefined ? { push: true } : undefined)
-      }}
-      onStepFile={(filePath) => {
-        updateParams({ file: filePath })
-      }}
-      onBackToFiles={() => {
-        updateParams({ file: undefined })
-      }}
+      onSelectFile={(filePath) => updateParams({ file: filePath }, paramFile === undefined ? { push: true } : undefined)}
+      onStepFile={(filePath) => updateParams({ file: filePath })}
+      onBackToFiles={() => updateParams({ file: undefined })}
     />
   )
 }

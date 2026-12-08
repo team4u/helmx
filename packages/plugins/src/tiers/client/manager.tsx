@@ -56,27 +56,11 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
       actions={
         <>
           {savedCount > 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon="layers"
-              aria-label={t(C.saveAsTemplate)}
-              title={t(C.saveAsTemplate)}
-              disabled={actions.pending}
-              onClick={model.openSaveTemplate}
-            >
+            <Button variant="secondary" size="sm" icon="layers" aria-label={t(C.saveAsTemplate)} title={t(C.saveAsTemplate)} disabled={actions.pending} onClick={model.openSaveTemplate}>
               <span className="pane-action-label">{t(C.saveAsTemplate)}</span>
             </Button>
           )}
-          <Button
-            variant="primary"
-            size="sm"
-            icon="plus"
-            aria-label={t(C.addRow)}
-            title={t(C.addRow)}
-            disabled={actions.pending}
-            onClick={() => model.openCreateDrawer()}
-          >
+          <Button variant="primary" size="sm" icon="plus" aria-label={t(C.addRow)} title={t(C.addRow)} disabled={actions.pending} onClick={() => model.openCreateDrawer()}>
             <span className="pane-action-label">{t(C.addRow)}</span>
           </Button>
         </>
@@ -86,25 +70,11 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
           label={t(C.screenTitle)}
           actions={
             model.activeTab === 'tiers' && savedCount > 0 ? (
-              <SearchBox
-                variant="toolbar"
-                size="sm"
-                value={model.query}
-                onChange={model.setQuery}
-                placeholder={t(C.searchPlaceholder)}
-                ariaLabel={t(C.searchPlaceholder)}
-              />
+              <SearchBox variant="toolbar" size="sm" value={model.query} onChange={model.setQuery} placeholder={t(C.searchPlaceholder)} ariaLabel={t(C.searchPlaceholder)} />
             ) : undefined
           }
         >
-          <Tabs
-            value={model.activeTab}
-            onValueChange={(nextValue) =>
-              model.setActiveTab(nextValue === 'templates' ? 'templates' : 'tiers')
-            }
-            variant="segmented"
-            size="sm"
-          >
+          <Tabs value={model.activeTab} onValueChange={(nextValue) => model.setActiveTab(nextValue === 'templates' ? 'templates' : 'tiers')} variant="segmented" size="sm">
             <TabsList aria-label={t(C.screenTitle)}>
               <TabsTrigger value="tiers">
                 <span>{t(C.tabTiers)}</span>
@@ -120,9 +90,7 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
       }
     >
       {actions.error !== undefined && !model.drawerOpen && !model.saveTemplateOpen && (
-        <Callout tone="err">
-          <span>{actions.error}</span>
-        </Callout>
+        <Callout tone="err"><span>{actions.error}</span></Callout>
       )}
 
       {model.activeTab === 'tiers' ? (
@@ -191,15 +159,9 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
 
       <ConfirmDialog
         open={pendingDeleteTier !== null}
-        onOpenChange={(open) => {
-          if (!open) model.requestDeleteTier(null)
-        }}
+        onOpenChange={(open) => { if (!open) model.requestDeleteTier(null) }}
         title={t(C.tierDeleteConfirmTitle)}
-        description={
-          pendingDeleteTier !== null
-            ? tiersTierDeleteConfirmBody(pendingDeleteTier.id, pendingDeleteTier.spec.model, locale)
-            : ''
-        }
+        description={pendingDeleteTier !== null ? tiersTierDeleteConfirmBody(pendingDeleteTier.id, pendingDeleteTier.spec.model, locale) : ''}
         confirmText={t(C.deleteTier)}
         cancelText={t(C.cancel)}
         danger
@@ -210,15 +172,9 @@ export function TiersManagerScreen(props: TiersManagerScreenProps): ReactNode {
 
       <ConfirmDialog
         open={pendingDeleteTemplate !== null}
-        onOpenChange={(open) => {
-          if (!open) model.requestDeleteTemplate(null)
-        }}
+        onOpenChange={(open) => { if (!open) model.requestDeleteTemplate(null) }}
         title={t(C.templateDeleteConfirmTitle)}
-        description={
-          pendingDeleteTemplate !== null
-            ? tiersTemplateDeleteConfirmBody(pendingDeleteTemplate.name, pendingDeleteTemplate.id, locale)
-            : ''
-        }
+        description={pendingDeleteTemplate !== null ? tiersTemplateDeleteConfirmBody(pendingDeleteTemplate.name, pendingDeleteTemplate.id, locale) : ''}
         confirmText={t(C.templateDelete)}
         cancelText={t(C.cancel)}
         danger

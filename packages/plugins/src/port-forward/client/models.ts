@@ -41,12 +41,7 @@ export interface PortForwardRuntimeEntry {
   startedAt?: number
 }
 
-export type PortForwardViewStatusKind =
-  | 'active_traffic'
-  | 'listening'
-  | 'waiting_node'
-  | 'error'
-  | 'stopped'
+export type PortForwardViewStatusKind = 'active_traffic' | 'listening' | 'waiting_node' | 'error' | 'stopped'
 
 export interface SynthesizedPortForwardRow extends PortForwardRule, PortForwardRuntimeEntry {
   statusKind: PortForwardViewStatusKind
@@ -101,41 +96,48 @@ export type ValidatedDraftResult =
     }
   | { ok: false; errorCode: DraftValidationErrorCode }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+const asStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+const asNum = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
+const asFinite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
-export function formatEndpoint(host: string, port: number): string {
-  return host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
-}
+export const formatEndpoint = (host: string, port: number): string =>
+  host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
 
 export function parseRulesDoc(raw: unknown): PortForwardRule[] {
   if (!isRecord(raw) || !Array.isArray(raw['items'])) return []
   const out: PortForwardRule[] = []
   for (const item of raw['items']) {
     if (!isRecord(item)) continue
+    const id = asStr(item['id'])
+    const name = asStr(item['name'])
+    const nodeId = asStr(item['nodeId'])
+    const listenHost = asStr(item['listenHost'])
+    const listenPort = asNum(item['listenPort'])
+    const targetHost = asStr(item['targetHost'])
+    const targetPort = asNum(item['targetPort'])
     if (
-      typeof item['id'] !== 'string' ||
-      typeof item['name'] !== 'string' ||
-      typeof item['nodeId'] !== 'string' ||
-      typeof item['listenHost'] !== 'string' ||
-      typeof item['listenPort'] !== 'number' ||
-      typeof item['targetHost'] !== 'string' ||
-      typeof item['targetPort'] !== 'number'
+      !id ||
+      name === undefined ||
+      nodeId === undefined ||
+      listenHost === undefined ||
+      listenPort === undefined ||
+      targetHost === undefined ||
+      targetPort === undefined
     ) {
       continue
     }
     out.push({
-      id: item['id'],
-      name: item['name'],
-      nodeId: item['nodeId'],
-      listenHost: item['listenHost'],
-      listenPort: item['listenPort'],
-      targetHost: item['targetHost'],
-      targetPort: item['targetPort'],
+      id,
+      name,
+      nodeId,
+      listenHost,
+      listenPort,
+      targetHost,
+      targetPort,
       enabled: item['enabled'] === true,
-      createdAt: typeof item['createdAt'] === 'number' ? item['createdAt'] : 0,
-      updatedAt: typeof item['updatedAt'] === 'number' ? item['updatedAt'] : 0,
+      createdAt: asNum(item['createdAt']) ?? 0,
+      updatedAt: asNum(item['updatedAt']) ?? 0,
     })
   }
   return out
@@ -147,25 +149,15 @@ export function parseRuntimeDoc(raw: unknown): Record<string, PortForwardRuntime
   for (const [id, entry] of Object.entries(raw['byId'])) {
     if (!isRecord(entry)) continue
     const listenerState: PortForwardListenerState =
-      entry['listenerState'] === 'listening' || entry['listenerState'] === 'error'
-        ? entry['listenerState']
-        : 'stopped'
+      entry['listenerState'] === 'listening' || entry['listenerState'] === 'error' ? entry['listenerState'] : 'stopped'
+    const lastError = asStr(entry['lastError'])
+    const startedAt = asFinite(entry['startedAt'])
     out[id] = {
       listenerState,
-      activeConnections:
-        typeof entry['activeConnections'] === 'number' && Number.isFinite(entry['activeConnections'])
-          ? entry['activeConnections']
-          : 0,
-      totalConnections:
-        typeof entry['totalConnections'] === 'number' && Number.isFinite(entry['totalConnections'])
-          ? entry['totalConnections']
-          : 0,
-      ...(typeof entry['lastError'] === 'string' && entry['lastError'] !== ''
-        ? { lastError: entry['lastError'] }
-        : {}),
-      ...(typeof entry['startedAt'] === 'number' && Number.isFinite(entry['startedAt'])
-        ? { startedAt: entry['startedAt'] }
-        : {}),
+      activeConnections: asFinite(entry['activeConnections']) ?? 0,
+      totalConnections: asFinite(entry['totalConnections']) ?? 0,
+      ...(lastError ? { lastError } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
     }
   }
   return out
@@ -176,18 +168,13 @@ export function synthesizeMappingRow(
   runtimeById: Readonly<Record<string, PortForwardRuntimeEntry>>,
   nodes: ReadonlyArray<NodeInfo> | undefined,
 ): SynthesizedPortForwardRow {
-  const rt = runtimeById[rule.id] ?? {
-    listenerState: 'stopped' as const,
-    activeConnections: 0,
-    totalConnections: 0,
-  }
+  const rt = runtimeById[rule.id] ?? { listenerState: 'stopped' as const, activeConnections: 0, totalConnections: 0 }
   const matchedNode = nodes?.find((n) => n.id === rule.nodeId)
   const nodeKnown = nodes === undefined ? undefined : matchedNode !== undefined
-  const nodeOnline =
-    nodes === undefined ? undefined : matchedNode !== undefined ? matchedNode.online : false
+  const nodeOnline = nodes === undefined ? undefined : matchedNode ? matchedNode.online : false
 
-  let statusKind: PortForwardViewStatusKind
-  let displayTone: StatusLightTone
+  let statusKind: PortForwardViewStatusKind = 'stopped'
+  let displayTone: StatusLightTone = 'idle'
   if (rt.listenerState === 'error') {
     statusKind = 'error'
     displayTone = 'failed'
@@ -202,9 +189,6 @@ export function synthesizeMappingRow(
       statusKind = 'listening'
       displayTone = 'done'
     }
-  } else {
-    statusKind = 'stopped'
-    displayTone = 'idle'
   }
 
   return {
@@ -219,53 +203,32 @@ export function synthesizeMappingRow(
   }
 }
 
-export function countRulesByStatus(
-  rows: ReadonlyArray<SynthesizedPortForwardRow>,
-): PortForwardStatusCounts {
-  let active = 0
-  let stopped = 0
-  let error = 0
-  let activeConnections = 0
-  let enabled = 0
+export function countRulesByStatus(rows: ReadonlyArray<SynthesizedPortForwardRow>): PortForwardStatusCounts {
+  const counts: PortForwardStatusCounts = { all: rows.length, active: 0, stopped: 0, error: 0, activeConnections: 0, enabled: 0 }
   for (const row of rows) {
-    if (row.listenerState === 'listening') active += 1
-    else if (row.listenerState === 'error') error += 1
-    else stopped += 1
-    activeConnections += row.activeConnections
-    if (row.enabled) enabled += 1
+    if (row.listenerState === 'listening') counts.active += 1
+    else if (row.listenerState === 'error') counts.error += 1
+    else counts.stopped += 1
+    counts.activeConnections += row.activeConnections
+    if (row.enabled) counts.enabled += 1
   }
-  return {
-    all: rows.length,
-    active,
-    stopped,
-    error,
-    activeConnections,
-    enabled,
-  }
+  return counts
 }
 
 export function filterMappingRows(
   rows: ReadonlyArray<SynthesizedPortForwardRow>,
-  filters: {
-    query: string
-    statusFilter: StatusFilter
-    nodeFilter: string
-  },
+  filters: { query: string; statusFilter: StatusFilter; nodeFilter: string },
 ): SynthesizedPortForwardRow[] {
   const q = filters.query.trim().toLowerCase()
   const nodeFilter = filters.nodeFilter.trim()
   return rows.filter((row) => {
-    if (nodeFilter !== '' && row.nodeId !== nodeFilter) return false
+    if (nodeFilter && row.nodeId !== nodeFilter) return false
     if (filters.statusFilter === 'active' && row.listenerState !== 'listening') return false
     if (filters.statusFilter === 'stopped' && row.listenerState !== 'stopped') return false
     if (filters.statusFilter === 'error' && row.listenerState !== 'error') return false
-    if (q === '') return true
-    return (
-      row.name.toLowerCase().includes(q) ||
-      row.nodeId.toLowerCase().includes(q) ||
-      row.listenAddr.toLowerCase().includes(q) ||
-      row.targetAddr.toLowerCase().includes(q) ||
-      (row.lastError?.toLowerCase().includes(q) ?? false)
+    if (!q) return true
+    return [row.name, row.nodeId, row.listenAddr, row.targetAddr, row.lastError ?? ''].some((s) =>
+      s.toLowerCase().includes(q),
     )
   })
 }
@@ -279,9 +242,8 @@ export function isLoopbackHostInput(rawHost: string): boolean {
 
 function normalizeDraftHost(raw: string, fallback: string): string | null {
   const trimmed = raw.trim()
-  if (trimmed === '') return fallback
-  if (trimmed.length > 255 || /\s|[\u0000-\u001f\u007f]/.test(trimmed)) return null
-  if (trimmed === '*' || trimmed.includes('/') || trimmed.includes('?') || trimmed.includes('#') || trimmed.includes('@')) {
+  if (!trimmed) return fallback
+  if (trimmed.length > 255 || /\s|[\u0000-\u001f\u007f]/.test(trimmed) || trimmed === '*' || /[/?#@]/.test(trimmed)) {
     return null
   }
   let host = trimmed
@@ -304,75 +266,47 @@ function parseDraftPort(raw: string, checkReserved: boolean): number | null {
   if (!/^\d+$/.test(trimmed)) return null
   const num = Number(trimmed)
   if (!Number.isSafeInteger(num) || num < 1 || num > 65535) return null
-  if (checkReserved && RESERVED_HUB_PORTS.has(num)) return null
-  return num
+  return checkReserved && RESERVED_HUB_PORTS.has(num) ? null : num
 }
 
-export function validateDraftForm(
-  draft: PortForwardDraftForm,
-  allowPublicBind: boolean,
-): ValidatedDraftResult {
+export function validateDraftForm(draft: PortForwardDraftForm, allowPublicBind: boolean): ValidatedDraftResult {
   const nodeId = draft.nodeId.trim()
-  if (nodeId === '' || /\s|[\u0000-\u001f\u007f]/.test(nodeId)) {
-    return { ok: false, errorCode: 'node_required' }
-  }
+  if (!nodeId || /\s|[\u0000-\u001f\u007f]/.test(nodeId)) return { ok: false, errorCode: 'node_required' }
   const listenHost = normalizeDraftHost(draft.listenHost, '127.0.0.1')
-  if (listenHost === null) {
-    return { ok: false, errorCode: 'listen_host_invalid' }
-  }
-  if (!allowPublicBind && !isLoopbackHostInput(listenHost)) {
-    return { ok: false, errorCode: 'public_bind_disabled' }
-  }
+  if (listenHost === null) return { ok: false, errorCode: 'listen_host_invalid' }
+  if (!allowPublicBind && !isLoopbackHostInput(listenHost)) return { ok: false, errorCode: 'public_bind_disabled' }
   const listenPort = parseDraftPort(draft.listenPort, true)
-  if (listenPort === null) {
-    return { ok: false, errorCode: 'listen_port_invalid' }
-  }
+  if (listenPort === null) return { ok: false, errorCode: 'listen_port_invalid' }
   const targetHost = normalizeDraftHost(draft.targetHost, '127.0.0.1')
-  if (targetHost === null) {
-    return { ok: false, errorCode: 'target_host_invalid' }
-  }
+  if (targetHost === null) return { ok: false, errorCode: 'target_host_invalid' }
   const targetPort = parseDraftPort(draft.targetPort, false)
-  if (targetPort === null) {
-    return { ok: false, errorCode: 'target_port_invalid' }
-  }
+  if (targetPort === null) return { ok: false, errorCode: 'target_port_invalid' }
   const name = draft.name.trim()
   return {
     ok: true,
-    payload: {
-      ...(name !== '' ? { name } : {}),
-      nodeId,
-      listenHost,
-      listenPort,
-      targetHost,
-      targetPort,
-      enabled: draft.enabled,
-    },
+    payload: { ...(name ? { name } : {}), nodeId, listenHost, listenPort, targetHost, targetPort, enabled: draft.enabled },
   }
 }
 
-export function createEmptyDraft(defaultNodeId = 'local'): PortForwardDraftForm {
-  return {
-    name: '',
-    nodeId: defaultNodeId.trim() !== '' ? defaultNodeId.trim() : 'local',
-    listenHost: '127.0.0.1',
-    listenPort: '',
-    targetHost: '127.0.0.1',
-    targetPort: '',
-    enabled: true,
-  }
-}
+export const createEmptyDraft = (defaultNodeId = 'local'): PortForwardDraftForm => ({
+  name: '',
+  nodeId: defaultNodeId.trim() || 'local',
+  listenHost: '127.0.0.1',
+  listenPort: '',
+  targetHost: '127.0.0.1',
+  targetPort: '',
+  enabled: true,
+})
 
-export function ruleToDraft(rule: PortForwardRule): PortForwardDraftForm {
-  return {
-    name: rule.name,
-    nodeId: rule.nodeId,
-    listenHost: rule.listenHost,
-    listenPort: String(rule.listenPort),
-    targetHost: rule.targetHost,
-    targetPort: String(rule.targetPort),
-    enabled: rule.enabled,
-  }
-}
+export const ruleToDraft = (rule: PortForwardRule): PortForwardDraftForm => ({
+  name: rule.name,
+  nodeId: rule.nodeId,
+  listenHost: rule.listenHost,
+  listenPort: String(rule.listenPort),
+  targetHost: rule.targetHost,
+  targetPort: String(rule.targetPort),
+  enabled: rule.enabled,
+})
 
 export function buildNodeSelectOptions(
   nodes: ReadonlyArray<NodeInfo> | undefined,
@@ -383,45 +317,23 @@ export function buildNodeSelectOptions(
   const offlineText = resolveLocalizedText({ en: 'Offline', 'zh-CN': '离线' }, locale)
   const unknownText = resolveLocalizedText({ en: 'Unknown', 'zh-CN': '未知' }, locale)
   const trimmedCurrent = currentNodeId.trim()
-
-  if (nodes === undefined) {
-    return trimmedCurrent !== '' ? [{ value: trimmedCurrent, label: trimmedCurrent }] : []
-  }
-
-  const options: SelectOption<string>[] = nodes.map((node) => {
-    const hostSuffix = node.hostname ? ` · ${node.hostname}` : ''
-    const stateLabel = node.online ? onlineText : offlineText
-    return {
-      value: node.id,
-      label: `${node.id}${hostSuffix} (${stateLabel})`,
-    }
-  })
-
-  if (trimmedCurrent !== '' && !nodes.some((n) => n.id === trimmedCurrent)) {
-    options.push({
-      value: trimmedCurrent,
-      label: `${trimmedCurrent} (${unknownText})`,
-    })
+  if (nodes === undefined) return trimmedCurrent ? [{ value: trimmedCurrent, label: trimmedCurrent }] : []
+  const options: SelectOption<string>[] = nodes.map((node) => ({
+    value: node.id,
+    label: `${node.id}${node.hostname ? ` · ${node.hostname}` : ''} (${node.online ? onlineText : offlineText})`,
+  }))
+  if (trimmedCurrent && !nodes.some((n) => n.id === trimmedCurrent)) {
+    options.push({ value: trimmedCurrent, label: `${trimmedCurrent} (${unknownText})` })
   }
   return options
 }
 
-export function buildScreenTarget(params: {
-  node?: string
-  edit?: string
-  create?: boolean
-}): string {
+export function buildScreenTarget(params: { node?: string; edit?: string; create?: boolean }): string {
   const search = new URLSearchParams()
-  if (params.node !== undefined && params.node.trim() !== '') {
-    search.set('node', params.node.trim())
-  }
-  if (params.edit !== undefined && params.edit.trim() !== '') {
-    search.set('edit', params.edit.trim())
-  }
-  if (params.create === true) {
-    search.set('create', '1')
-  }
+  if (params.node?.trim()) search.set('node', params.node.trim())
+  if (params.edit?.trim()) search.set('edit', params.edit.trim())
+  if (params.create === true) search.set('create', '1')
   const qs = search.toString()
   const base = `screen:${PF_PLUGIN_ID}/${PF_SCREEN_ID}`
-  return qs === '' ? base : `${base}?${qs}`
+  return qs ? `${base}?${qs}` : base
 }

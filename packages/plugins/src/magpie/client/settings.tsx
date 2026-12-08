@@ -57,14 +57,6 @@ import {
   magpieRefreshIntervalLabel,
 } from './copy.ts'
 
-function ActionError({ message }: { message: string }): ReactNode {
-  return (
-    <Callout tone="err">
-      <span>{message}</span>
-    </Callout>
-  )
-}
-
 function StatusSummary({ status, refreshIntervalSec }: { status: MagpieStatusView; refreshIntervalSec: number }): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
@@ -73,22 +65,10 @@ function StatusSummary({ status, refreshIntervalSec }: { status: MagpieStatusVie
       items={[
         { key: t(MAGPIE_KV_GATEWAY_URL), value: <span className="mono">{status.gatewayUrl || '—'}</span> },
         { key: t(MAGPIE_KV_LOCAL_LOOPBACK), value: boolLabel(status.local, locale) },
-        {
-          key: t(MAGPIE_KV_REACHABLE),
-          value: <Badge tone={status.reachable ? 'ok' : 'warn'}>{boolLabel(status.reachable, locale)}</Badge>,
-        },
-        {
-          key: status.reachable ? t(MAGPIE_KV_MODELS) : t(MAGPIE_KV_MODELS_CACHED),
-          value: <span className="tabular-nums">{status.modelCount}</span>,
-        },
-        {
-          key: t(MAGPIE_KV_AUTO_REFRESH),
-          value: <span className="mono tabular-nums">{magpieRefreshIntervalLabel(refreshIntervalSec, locale)}</span>,
-        },
-        {
-          key: t(MAGPIE_KV_LAST_REFRESHED),
-          value: <span className="tabular-nums">{formatTime(status.lastRefreshedAt) || '—'}</span>,
-        },
+        { key: t(MAGPIE_KV_REACHABLE), value: <Badge tone={status.reachable ? 'ok' : 'warn'}>{boolLabel(status.reachable, locale)}</Badge> },
+        { key: status.reachable ? t(MAGPIE_KV_MODELS) : t(MAGPIE_KV_MODELS_CACHED), value: <span className="tabular-nums">{status.modelCount}</span> },
+        { key: t(MAGPIE_KV_AUTO_REFRESH), value: <span className="mono tabular-nums">{magpieRefreshIntervalLabel(refreshIntervalSec, locale)}</span> },
+        { key: t(MAGPIE_KV_LAST_REFRESHED), value: <span className="tabular-nums">{formatTime(status.lastRefreshedAt) || '—'}</span> },
         ...(status.lastError !== undefined ? [{ key: t(MAGPIE_KV_LAST_ERROR), value: status.lastError }] : []),
       ]}
     />
@@ -97,20 +77,11 @@ function StatusSummary({ status, refreshIntervalSec }: { status: MagpieStatusVie
 
 function DiagnosticsList({ diagnostics }: { diagnostics: string[] }): ReactNode {
   const t = usePluginTranslator()
-  if (diagnostics.length === 0) {
-    return <EmptyState compact icon="activity" title={t(MAGPIE_DIAGNOSTICS_EMPTY)} />
-  }
+  if (diagnostics.length === 0) return <EmptyState compact icon="activity" title={t(MAGPIE_DIAGNOSTICS_EMPTY)} />
   return (
     <List density="compact" label={t(MAGPIE_DIAGNOSTICS_SECTION)}>
       {diagnostics.map((message, i) => (
-        <ListRow
-          key={i}
-          interactive={false}
-          tone="warn"
-          className="magpie-diag-row"
-          leading={<HelmxIcon name="alert-triangle" size={12} />}
-          title={message}
-        />
+        <ListRow key={i} interactive={false} tone="warn" className="magpie-diag-row" leading={<HelmxIcon name="alert-triangle" size={12} />} title={message} />
       ))}
     </List>
   )
@@ -118,27 +89,22 @@ function DiagnosticsList({ diagnostics }: { diagnostics: string[] }): ReactNode 
 
 function QuotaList({ quotas }: { quotas: MagpieStatusView['quotas'] }): ReactNode {
   const t = usePluginTranslator()
-  if (quotas.length === 0) {
-    return <EmptyState compact icon="gauge" title={t(MAGPIE_QUOTA_EMPTY)} />
-  }
+  if (quotas.length === 0) return <EmptyState compact icon="gauge" title={t(MAGPIE_QUOTA_EMPTY)} />
   return (
     <List density="compact" label={t(MAGPIE_QUOTA_SECTION)}>
       {quotas.map((q, i) => {
         const rowTone = quotaRowTone(q)
-        const listTone = rowTone === 'err' ? 'danger' : rowTone === 'warn' ? 'warn' : 'default'
         const metaParts = [q.account, q.windowLabel].filter((v): v is string => Boolean(v && v.trim() !== ''))
         return (
           <ListRow
             key={`${q.provider}:${i}`}
             interactive={false}
-            tone={listTone}
+            tone={rowTone === 'err' ? 'danger' : rowTone === 'warn' ? 'warn' : 'default'}
             title={<span className="mono">{q.provider}</span>}
             meta={metaParts.length > 0 ? <span>{metaParts.join(' · ')}</span> : undefined}
             trailing={
               <Stack direction="horizontal" align="center" gap="sm">
-                <Badge tone={rowTone} mono className="tabular-nums">
-                  {quotaRowRemainingText(q)}
-                </Badge>
+                <Badge tone={rowTone} mono className="tabular-nums">{quotaRowRemainingText(q)}</Badge>
                 {q.resetText ? <span className="text-muted mono tabular-nums">{q.resetText}</span> : null}
               </Stack>
             }
@@ -168,66 +134,33 @@ export function MagpieSettingsPanel(): ReactNode {
   return (
     <Stack gap="md">
       <ScreenSection
-        title={
-          <>
-            <HelmxIcon name="server" size={13} />
-            <span>{t(MAGPIE_TITLE)}</span>
-          </>
-        }
-        titleExtra={status.summaryText !== '' ? status.summaryText : undefined}
+        title={<><HelmxIcon name="server" size={13} /><span>{t(MAGPIE_TITLE)}</span></>}
+        titleExtra={status.summaryText || undefined}
       >
-        {refreshAction.error !== undefined ? <ActionError message={refreshAction.error} /> : null}
-        {doc === undefined ? (
-          <LoadingState label={t(MAGPIE_LOADING)} />
-        ) : (
-          <StatusSummary status={status} refreshIntervalSec={refreshIntervalSec} />
-        )}
+        {refreshAction.error !== undefined && <Callout tone="err"><span>{refreshAction.error}</span></Callout>}
+        {doc === undefined ? <LoadingState label={t(MAGPIE_LOADING)} /> : <StatusSummary status={status} refreshIntervalSec={refreshIntervalSec} />}
         <div>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="refresh-cw"
-            pending={refreshAction.pending}
-            onClick={() => void refreshAction.run('refresh', {})}
-          >
+          <Button variant="secondary" size="sm" icon="refresh-cw" pending={refreshAction.pending} onClick={() => void refreshAction.run('refresh', {})}>
             {refreshAction.pending ? t(MAGPIE_REFRESHING) : t(MAGPIE_REFRESH)}
           </Button>
         </div>
       </ScreenSection>
-      {doc !== undefined ? (
+      {doc !== undefined && (
         <>
-          <ScreenSection
-            title={
-              <>
-                <HelmxIcon name="activity" size={12} />
-                <span>{t(MAGPIE_DIAGNOSTICS_SECTION)}</span>
-              </>
-            }
-          >
+          <ScreenSection title={<><HelmxIcon name="activity" size={12} /><span>{t(MAGPIE_DIAGNOSTICS_SECTION)}</span></>}>
             <DiagnosticsList diagnostics={status.diagnostics} />
           </ScreenSection>
-          {showQuotaStatus ? (
-            <ScreenSection
-              title={
-                <>
-                  <HelmxIcon name="gauge" size={12} />
-                  <span>{t(MAGPIE_QUOTA_SECTION)}</span>
-                </>
-              }
-            >
+          {showQuotaStatus && (
+            <ScreenSection title={<><HelmxIcon name="gauge" size={12} /><span>{t(MAGPIE_QUOTA_SECTION)}</span></>}>
               <QuotaList quotas={status.quotas} />
             </ScreenSection>
-          ) : null}
+          )}
         </>
-      ) : null}
+      )}
     </Stack>
   )
 }
 
-/** Provider detail drawer extension section for builtin:magpie (mounted on ModelDetailDrawer for the magpie provider). */
 export function MagpieProviderDetailSection(props: ModelProviderDetailSlotProps): ReactNode {
-  if (props.isNew || (props.providerId !== 'magpie' && props.pluginId !== 'builtin:magpie')) {
-    return null
-  }
-  return <MagpieSettingsPanel />
+  return props.isNew || (props.providerId !== 'magpie' && props.pluginId !== 'builtin:magpie') ? null : <MagpieSettingsPanel />
 }

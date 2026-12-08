@@ -529,3 +529,11 @@ test('managed skill: builtin:port-forward bootstraps port-forward SKILL.md cover
     await env.close()
   }
 })
+
+test('SP-6d: port-forward preserves RESERVED_HUB_PORTS guard and client models reject malformed rows', async () => {
+  const { RESERVED_HUB_PORTS } = await import('../src/port-forward.js')
+  const { parseRulesDoc } = await import('../src/port-forward/client/models.ts')
+  assert.ok(RESERVED_HUB_PORTS.has(3201))
+  assert.ok(RESERVED_HUB_PORTS.has(3202))
+  assert.deepEqual(parseRulesDoc({ items: [null, { id: '' }] }), [])
+})

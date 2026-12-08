@@ -1,9 +1,6 @@
 /**
- * Data / action / routing state for the `builtin:triggers` manager screen: `crons` / `webhooks` doc
- * parsing, URL-backed tab (`params.tab`) and search filtering, `useScreenDrawer` selection
- * (`trigger=<kind>:<id>`), live run projection from conversations, and the trigger / delete actions
- * behind the pending-confirm dialog. Pure `.ts` hook module (Fast Refresh friendly); rendering lives
- * in `manager.tsx` (shell), `list.tsx` (rosters) and `drawer.tsx` (detail drawer).
+ * Data / action / routing state for the `builtin:triggers` manager screen.
+ * Pure `.ts` hook module (Fast Refresh friendly).
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ConversationSummary, HelmxLocale, ScreenProps } from '@helmx/protocol/browser'
@@ -28,22 +25,24 @@ import {
   type TriggersManagerTab,
   type WebhookRow,
 } from './models.ts'
-import { triggersActionFailed, triggersCronDeletedNotice, triggersCronTriggeredNotice, triggersWebhookDeletedNotice } from './copy.ts'
+import {
+  triggersActionFailed,
+  triggersCronDeletedNotice,
+  triggersCronTriggeredNotice,
+  triggersWebhookDeletedNotice,
+} from './copy.ts'
 
 export type TriggersManagerScreenProps = ScreenProps & { inlineDrawer?: boolean }
 
 export interface TriggersManagerModel {
   actions: UsePluginActionResult
   locale: HelmxLocale
-  /** Crons doc has not arrived yet (roster renders its loading state). */
   cronsLoading: boolean
-  /** Webhooks doc has not arrived yet (roster renders its loading state). */
   webhooksLoading: boolean
   jobs: CronJobRow[]
   hooks: WebhookRow[]
   conversations: ReadonlyArray<ConversationSummary>
   activeTab: TriggersManagerTab
-  /** Switches tab and mirrors it into `params.tab` (`cron` clears the param). */
   setActiveTab: (tab: TriggersManagerTab) => void
   query: string
   setQuery: (query: string) => void
@@ -57,7 +56,6 @@ export interface TriggersManagerModel {
   closeDrawer: () => void
   triggerNow: (jobId: string) => void
   pendingDelete: TriggerDetailSelection | null
-  /** Stage a selection for the delete `ConfirmDialog` (`null` dismisses it). */
   requestDelete: (target: TriggerDetailSelection | null) => void
   confirmDelete: () => void
 }
@@ -81,8 +79,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps): Trig
   )
   const urlTab = props.params?.['tab']
   useEffect(() => {
-    if (urlTab === 'webhook') setActiveTabState('webhook')
-    else if (urlTab === 'cron') setActiveTabState('cron')
+    if (urlTab === 'webhook' || urlTab === 'cron') setActiveTabState(urlTab)
   }, [urlTab])
 
   const setActiveTab = (next: TriggersManagerTab): void => {
@@ -99,7 +96,7 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps): Trig
     hasItem: (raw) => {
       if (docsLoading) return true
       const parsed = parseTriggerSelection(raw)
-      if (parsed === null) return false
+      if (!parsed) return false
       return parsed.kind === 'cron'
         ? jobs.some((job) => job.id === parsed.id)
         : hooks.some((hook) => hook.id === parsed.id)
@@ -111,65 +108,39 @@ export function useTriggersManagerModel(props: TriggersManagerScreenProps): Trig
   selectionRef.current = selection
   const [pendingDelete, setPendingDelete] = useState<TriggerDetailSelection | null>(null)
 
-  const selectedCron =
-    selection?.kind === 'cron' ? jobs.find((job) => job.id === selection.id) : undefined
-  const selectedWebhook =
-    selection?.kind === 'webhook' ? hooks.find((hook) => hook.id === selection.id) : undefined
+  const selectedCron = selection?.kind === 'cron' ? jobs.find((job) => job.id === selection.id) : undefined
+  const selectedWebhook = selection?.kind === 'webhook' ? hooks.find((hook) => hook.id === selection.id) : undefined
   const drawerVisible = selectedCron !== undefined || selectedWebhook !== undefined
 
-  // Drawer closed (item deleted / param cleared): dismiss a stale delete confirmation.
   const wasDrawerVisibleRef = useRef(false)
   useEffect(() => {
-    if (wasDrawerVisibleRef.current && !drawerVisible) {
-      setPendingDelete(null)
-    }
+    if (wasDrawerVisibleRef.current && !drawerVisible) setPendingDelete(null)
     wasDrawerVisibleRef.current = drawerVisible
   }, [drawerVisible])
 
   const triggerNow = (jobId: string): void => {
-    void actions.run(
-      'cron_trigger',
-      { id: jobId },
-      {
-        key: `trigger:${jobId}`,
-        onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale)),
-      },
-    )
+    void actions.run('cron_trigger', { id: jobId }, {
+      key: `trigger:${jobId}`,
+      onSuccess: () => ctx.notify(triggersCronTriggeredNotice(jobId, locale)),
+    })
   }
 
   const confirmDelete = (): void => {
     const target = pendingDelete
-    if (target === null) return
+    if (!target) return
     setPendingDelete(null)
-    if (target.kind === 'cron') {
-      void actions.run(
-        'cron_delete',
-        { id: target.id },
-        {
-          key: `delete:${target.id}`,
-          onSuccess: () => {
-            ctx.notify(triggersCronDeletedNotice(target.id, locale))
-            if (selectionRef.current?.kind === 'cron' && selectionRef.current.id === target.id) {
-              drawer.close()
-            }
-          },
+    const isCron = target.kind === 'cron'
+    void actions.run(
+      isCron ? 'cron_delete' : 'webhook_delete',
+      { id: target.id },
+      {
+        key: `${isCron ? 'delete' : 'webhook-delete'}:${target.id}`,
+        onSuccess: () => {
+          ctx.notify((isCron ? triggersCronDeletedNotice : triggersWebhookDeletedNotice)(target.id, locale))
+          if (selectionRef.current?.kind === target.kind && selectionRef.current.id === target.id) drawer.close()
         },
-      )
-    } else {
-      void actions.run(
-        'webhook_delete',
-        { id: target.id },
-        {
-          key: `webhook-delete:${target.id}`,
-          onSuccess: () => {
-            ctx.notify(triggersWebhookDeletedNotice(target.id, locale))
-            if (selectionRef.current?.kind === 'webhook' && selectionRef.current.id === target.id) {
-              drawer.close()
-            }
-          },
-        },
-      )
-    }
+      },
+    )
   }
 
   return {
