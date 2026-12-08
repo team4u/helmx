@@ -1,29 +1,12 @@
 /* ==========================================================================
  * 会话大纲快速导航浮层与 Artifact 预览
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
- * ========================================================================== */
-/* ==========================================================================
- * 会话大纲快速导航浮层（ConversationOutlinePopover）
  * ========================================================================== */
 
-.artifact-markdown-preview {
-  min-width: 0;
-}
+.artifact-markdown-preview { min-width: 0; }
+.artifact-markdown-preview [data-heading-index] { scroll-margin-top: 12px; }
 
-.artifact-markdown-preview [data-heading-index] {
-  scroll-margin-top: 12px;
-}
-
-.conversation-outline-trigger.is-open {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-  color: var(--fg);
-}
-
-.conversation-outline-popover[data-state='closed'] {
-  display: none;
-}
-
+.conversation-outline-trigger.is-open { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
+.conversation-outline-popover[data-state='closed'] { display: none; }
 .conversation-outline-popover {
   width: min(410px, calc(100vw - 20px));
   max-height: min(460px, 72dvh);
@@ -33,45 +16,25 @@
   gap: 6px;
 }
 
-.conversation-outline-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
+.conversation-outline-header { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.conversation-outline-search { flex: 1; min-width: 0; }
+.conversation-outline-mode,
+.conversation-outline-origin-icon,
+.conversation-outline-duration,
+.conversation-outline-time,
+.conversation-outline-heading-marker { flex-shrink: 0; }
+.conversation-outline-earlier-bar { display: flex; align-items: center; flex-shrink: 0; padding: 0 2px; }
+.conversation-outline-earlier-btn { width: 100%; justify-content: center; color: var(--fg-secondary); }
 
-.conversation-outline-search {
-  flex: 1;
-  min-width: 0;
-}
-
-.conversation-outline-mode {
-  flex-shrink: 0;
-}
-
-.conversation-outline-earlier-bar {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  padding: 0 2px;
-}
-
-.conversation-outline-summary {
-  padding: 0 8px 2px;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--fg-muted);
-  flex-shrink: 0;
+.conversation-outline-summary,
+.conversation-outline-item-label,
+.conversation-outline-divider-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.conversation-outline-earlier-btn {
-  width: 100%;
-  justify-content: center;
-  color: var(--fg-secondary);
-}
+.conversation-outline-summary { padding: 0 8px 2px; font-size: 11px; line-height: 1.35; color: var(--fg-muted); flex-shrink: 0; }
+.conversation-outline-item-label { flex: 1; min-width: 0; }
 
 .conversation-outline-list {
   flex: 1;
@@ -101,88 +64,27 @@
   min-width: 0;
   transition: background 80ms ease, color 80ms ease;
 }
-
 .conversation-outline-item:focus-visible,
-.conversation-outline-item.is-selected {
-  background: var(--bg-hover);
-  outline: none;
-  box-shadow: none;
-}
+.conversation-outline-item.is-selected { background: var(--bg-hover); outline: none; box-shadow: none; }
 @media (hover: hover) {
-  .conversation-outline-item:hover {
-    background: var(--bg-hover);
-    outline: none;
-    box-shadow: none;
-  }
+  .conversation-outline-item:hover { background: var(--bg-hover); outline: none; box-shadow: none; }
 }
+.conversation-outline-item.is-current { background: var(--nav-active-bg); color: var(--nav-active-fg); }
+.conversation-outline-item.is-current .conversation-outline-turn-badge { color: var(--accent, var(--fg)); font-weight: 600; }
 
-.conversation-outline-item.is-current {
-  background: var(--nav-active-bg);
-  color: var(--nav-active-fg);
-}
+.conversation-outline-turn-badge { font-size: 11px; color: var(--fg-muted); flex-shrink: 0; min-width: 20px; }
+.conversation-outline-origin-icon { color: var(--fg-muted); }
+.conversation-outline-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.conversation-outline-duration { font-size: 11px; color: var(--fg-muted); }
+.conversation-outline-time { font-size: 11px; color: var(--fg-subtle); }
 
-.conversation-outline-item.is-current .conversation-outline-turn-badge {
-  color: var(--accent, var(--fg));
-  font-weight: 600;
-}
-
-.conversation-outline-turn-badge {
-  font-size: 11px;
-  color: var(--fg-muted);
-  flex-shrink: 0;
-  min-width: 20px;
-}
-
-.conversation-outline-origin-icon {
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
-.conversation-outline-item-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.conversation-outline-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.conversation-outline-duration {
-  font-size: 11px;
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
-.conversation-outline-time {
-  font-size: 11px;
-  color: var(--fg-subtle);
-  flex-shrink: 0;
-}
-
-.conversation-outline-heading {
-  min-height: 25px;
-  font-size: 12px;
-  color: var(--fg-secondary);
-}
-
+.conversation-outline-heading,
 .conversation-outline-assistant,
-.conversation-outline-card {
-  min-height: 25px;
-  font-size: 12px;
-  color: var(--fg-secondary);
-  padding-left: 18px;
-}
-
+.conversation-outline-card { min-height: 25px; font-size: 12px; color: var(--fg-secondary); }
+.conversation-outline-assistant,
+.conversation-outline-card { padding-left: 18px; }
 .conversation-outline-assistant .conversation-outline-item-label,
-.conversation-outline-card .conversation-outline-item-label {
-  color: inherit;
-}
+.conversation-outline-card .conversation-outline-item-label { color: inherit; }
 
 .conversation-outline-status-badge {
   flex-shrink: 0;
@@ -193,28 +95,11 @@
   color: var(--err);
   border: 1px solid currentColor;
 }
-
-.conversation-outline-card[data-status='error'] {
-  color: var(--err);
-}
-
-.conversation-outline-heading-h1 {
-  padding-left: 18px;
-}
-
-.conversation-outline-heading-h2 {
-  padding-left: 26px;
-}
-
-.conversation-outline-heading-h3 {
-  padding-left: 34px;
-}
-
-.conversation-outline-heading-marker {
-  font-size: 10px;
-  color: var(--fg-subtle);
-  flex-shrink: 0;
-}
+.conversation-outline-card[data-status='error'] { color: var(--err); }
+.conversation-outline-heading-h1 { padding-left: 18px; }
+.conversation-outline-heading-h2 { padding-left: 26px; }
+.conversation-outline-heading-h3 { padding-left: 34px; }
+.conversation-outline-heading-marker { font-size: 10px; color: var(--fg-subtle); }
 
 .conversation-outline-divider {
   min-height: 24px;
@@ -227,10 +112,3 @@
   border-radius: 0;
   margin: 2px 0;
 }
-
-.conversation-outline-divider-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
