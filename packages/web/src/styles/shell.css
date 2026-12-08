@@ -1,18 +1,8 @@
 /* ==========================================================================
- * 全视口主控台骨架与右侧抽屉（Workbench / Conversation Drawer）
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
- * ========================================================================== */
-/* ==========================================================================
- * 2. 全视口多栏主控台骨架（Sidebar + Primary Pane + Split Pane + Workbench）
+ * 全视口主控台骨架、Activity Rail、统一右舞台与状态横幅/骨架屏
  * ========================================================================== */
 
-.helmx-shell {
-  display: flex;
-  width: 100vw;
-  height: 100dvh;
-  overflow: hidden;
-  background: var(--bg);
-}
+.helmx-shell { display: flex; width: 100vw; height: 100dvh; overflow: hidden; background: var(--bg); }
 
 .helmx-sidebar {
   width: 296px;
@@ -25,7 +15,6 @@
   overflow: hidden;
 }
 
-/* Activity Rail：48px 空间切换 + 系统中心 + 主题 */
 .activity-rail {
   width: 48px;
   min-width: 48px;
@@ -41,18 +30,8 @@
   box-sizing: border-box;
 }
 
-.activity-rail-spaces {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
-
-/* 设置空间导航列表：行结构同智能体站位行（nav-item-main 图标文本），
- * 由 .nav-item 统一接管高度/内边距/高亮，这里只保留分组间距。 */
-.settings-nav {
-  gap: 2px;
-}
+.activity-rail-spaces { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.settings-nav { gap: 2px; }
 
 .rail-btn {
   width: 34px;
@@ -69,22 +48,7 @@
   flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
-
-.rail-btn:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  color: var(--fg);
-  box-shadow: none;
-}
-@media (hover: hover) {
-  .rail-btn:hover {
-    outline: none;
-    background: var(--bg-hover);
-    color: var(--fg);
-    box-shadow: none;
-  }
-}
-
+.rail-btn:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
 .rail-btn-active,
 .rail-btn-active:focus-visible {
   outline: none;
@@ -92,19 +56,12 @@
   color: var(--nav-active-fg);
   box-shadow: var(--seg-edge);
 }
+
 @media (hover: hover) {
-  .rail-btn-active:hover {
-    outline: none;
-    background: var(--nav-active-bg);
-    color: var(--nav-active-fg);
-    box-shadow: var(--seg-edge);
-  }
+  .rail-btn:hover { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
+  .rail-btn-active:hover { outline: none; background: var(--nav-active-bg); color: var(--nav-active-fg); box-shadow: var(--seg-edge); }
 }
 
-/* 快捷入口计数徽标（sidebar.item 通用 badge 声明驱动）：紧凑计数 + 灯色，
- * 只呈现插件公开 doc 的真实聚合事实，无信号时不渲染；专用类与对话空间
- * 按钮解耦（全局态势感知统一走 StatusLight 无数字状态圆点 .rail-space-dot）。
- * tone 词汇 = SidebarBadgeTone 五值。 */
 .rail-quick-badge {
   position: absolute;
   top: 0;
@@ -124,15 +81,12 @@
   box-sizing: border-box;
   pointer-events: none;
 }
-
 .rail-quick-badge[data-tone='error'] { background: var(--err); }
 .rail-quick-badge[data-tone='warn'] { background: var(--warn); }
 .rail-quick-badge[data-tone='accent'] { background: var(--accent); }
 .rail-quick-badge[data-tone='ok'] { background: var(--ok); }
 .rail-quick-badge[data-tone='neutral'] { background: var(--fg-muted); }
 
-/* 插件全局快捷入口（sidebar.item quickEntry）：紧随空间按钮，细分隔线隔离；
- * 按钮复用 rail-btn 形态（含激活态），插件停用后贡献消失即零残留。 */
 .activity-rail-quick {
   display: flex;
   flex-direction: column;
@@ -145,31 +99,11 @@
   box-sizing: border-box;
 }
 
-/* 快捷入口按钮与空间按钮锚定计数徽标 / 状态圆点（绝对定位于右上角）。 */
 .rail-quick-btn,
-.rail-space-btn {
-  position: relative;
-}
-
-/* 对话空间按钮上的全局态势灯（@helmx/ui StatusLight，尺寸由组件 sm 档控制）。 */
-.rail-space-dot {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  pointer-events: none;
-}
-
-.rail-space-dot-collapsed-only {
-  display: none;
-}
-
-/* 快捷入口静默灯点（@helmx/ui StatusLight，尺寸由组件 sm 档控制，与 .rail-space-dot 同构）。 */
-.rail-quick-dot {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  pointer-events: none;
-}
+.rail-space-btn { position: relative; }
+.rail-space-dot,
+.rail-quick-dot { position: absolute; top: 3px; right: 3px; pointer-events: none; }
+.rail-space-dot-collapsed-only { display: none; }
 
 .activity-rail-footer {
   display: flex;
@@ -180,7 +114,6 @@
   padding-bottom: max(8px, env(safe-area-inset-bottom));
 }
 
-/* Context Sidebar：随空间切换内容（约 248px） */
 .sidebar-context {
   flex: 1;
   min-width: 0;
@@ -191,7 +124,6 @@
   overflow: hidden;
 }
 
-/* 跳转链接：仅键盘聚焦时露出（首个 Tab 停靠点），让纯键盘用户绕过整条侧栏。 */
 .helmx-skip-link {
   position: absolute;
   top: 8px;
@@ -209,24 +141,10 @@
   opacity: 0;
   pointer-events: none;
 }
+.helmx-skip-link:focus-visible { transform: none; opacity: 1; pointer-events: auto; }
 
-.helmx-skip-link:focus-visible {
-  transform: none;
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.helmx-main-stage {
-  flex: 1 1 0%;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  overflow: hidden;
-}
-
-.helmx-main-stage:focus {
-  outline: none;
-}
+.helmx-main-stage { flex: 1 1 0%; min-width: 0; height: 100%; display: flex; overflow: hidden; }
+.helmx-main-stage:focus { outline: none; }
 
 .helmx-primary-pane {
   flex: 1;
@@ -238,46 +156,23 @@
   position: relative;
 }
 
-/* 会话窗口保活舞台：Activity 不产生宿主节点，.helmx-pane 是舞台直接子节点；
- * 隐藏窗口由 react-dom 写 display:none!important 折叠，可见窗口按原 .helmx-pane 布局填充。
- * 主屏为非会话目标时舞台整体折叠，让位给待命页/视图/中心页。 */
-.conversation-window-stage {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.conversation-window-stage.is-idle {
-  display: none;
-}
-
-/* 插件屏窗口保活舞台：与会话保活舞台同构，隐藏帧经 hidden + <Activity mode="hidden"> 折叠。 */
-.screen-window-stage {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.screen-window-stage.is-idle {
-  display: none;
-}
-
+.conversation-window-stage,
+.screen-window-stage,
 .screen-window-frame {
   flex: 1;
   min-height: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
+.screen-window-frame { overflow: hidden; }
 
-.screen-window-frame[hidden] {
-  display: none;
-}
+.conversation-window-stage.is-idle,
+.screen-window-stage.is-idle,
+.screen-window-frame[hidden],
+.helmx-right-pane[hidden],
+.right-stage-shell[hidden],
+.right-stage-frame[hidden] { display: none; }
 
 .helmx-right-pane {
   flex: 1;
@@ -292,35 +187,11 @@
   container-type: inline-size;
 }
 
-.helmx-right-pane[hidden],
-.right-stage-shell[hidden] {
-  display: none;
-}
-
-/* 桌面端双栏拖拽分隔条：视觉 1px 发丝线，9px 热区，悬停/拖拽/聚焦浮现 3px 强调竖条 */
-.helmx-panes.has-right > .helmx-primary-pane {
-  flex: var(--helmx-split-ratio, 0.5) 1 0%;
-}
-
-.helmx-panes.has-right > .helmx-right-pane {
-  flex: calc(1 - var(--helmx-split-ratio, 0.5)) 1 0%;
-  border-left: none;
-}
-
-.helmx-panes.has-right.is-right-maximized > .helmx-primary-pane {
-  display: none;
-}
-
-.helmx-panes.has-right.is-right-maximized > .helmx-right-pane {
-  flex: 1 1 auto;
-  width: 100%;
-  border-left: none;
-}
-
-.helmx-panes.is-resizing {
-  user-select: none;
-  cursor: col-resize;
-}
+.helmx-panes.has-right > .helmx-primary-pane { flex: var(--helmx-split-ratio, 0.5) 1 0%; }
+.helmx-panes.has-right > .helmx-right-pane { flex: calc(1 - var(--helmx-split-ratio, 0.5)) 1 0%; border-left: none; }
+.helmx-panes.has-right.is-right-maximized > .helmx-primary-pane { display: none; }
+.helmx-panes.has-right.is-right-maximized > .helmx-right-pane { flex: 1 1 auto; width: 100%; border-left: none; }
+.helmx-panes.is-resizing { user-select: none; cursor: col-resize; }
 
 .helmx-split-resizer {
   position: relative;
@@ -335,16 +206,7 @@
   touch-action: none;
   transition: background var(--dur-fast) ease;
 }
-
-.helmx-split-resizer::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -4px;
-  right: -4px;
-}
-
+.helmx-split-resizer::before { content: ''; position: absolute; top: 0; bottom: 0; left: -4px; right: -4px; }
 .helmx-split-resizer::after {
   content: '';
   position: absolute;
@@ -357,21 +219,12 @@
   pointer-events: none;
   transition: opacity var(--dur-fast) ease;
 }
-
 .helmx-split-resizer:focus-visible::after,
-.helmx-split-resizer[data-dragging='true']::after {
-  opacity: 1;
-}
+.helmx-split-resizer[data-dragging='true']::after { opacity: 1; }
 @media (hover: hover) {
-  .helmx-split-resizer:hover::after {
-    opacity: 1;
-  }
+  .helmx-split-resizer:hover::after { opacity: 1; }
 }
-
-.helmx-split-resizer:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
+.helmx-split-resizer:focus-visible { outline: none; box-shadow: none; }
 
 .helmx-primary-pane[data-helmx-panel-focused='true']::after,
 .helmx-right-pane[data-helmx-panel-focused='true']::after {
@@ -386,101 +239,37 @@
   z-index: var(--z-pane-indicator);
 }
 
-/* 桌面端侧栏折叠（Mod+B 切换）：仅保留 48px Activity Rail；移动端抽屉不受影响 */
-.desktop-sidebar-expand-btn {
-  display: none;
-}
+.desktop-sidebar-expand-btn { display: none; }
 
 @media (min-width: 861px) {
-  .helmx-shell.sidebar-collapsed .helmx-sidebar {
-    width: 48px;
-    min-width: 48px;
-  }
-  .helmx-shell.sidebar-collapsed .sidebar-context {
-    display: none;
-  }
-  .helmx-shell.sidebar-collapsed .desktop-sidebar-expand-btn {
-    display: inline-flex;
-  }
-  .helmx-shell.sidebar-collapsed .rail-space-dot-collapsed-only {
-    display: block;
-  }
-  /* 独立 quickEntry 视图未声明 <Screen sidebar> 时桌面端仅保留 48px Rail */
-  .helmx-sidebar.helmx-sidebar-rail-only {
-    width: 48px;
-    min-width: 48px;
-  }
-  .helmx-sidebar.helmx-sidebar-rail-only .sidebar-context {
-    display: none;
-  }
-  .helmx-sidebar.helmx-sidebar-rail-only .desktop-sidebar-expand-btn {
-    display: none;
-  }
+  .helmx-shell.sidebar-collapsed .helmx-sidebar,
+  .helmx-sidebar.helmx-sidebar-rail-only { width: 48px; min-width: 48px; }
+  .helmx-shell.sidebar-collapsed .sidebar-context,
+  .helmx-sidebar.helmx-sidebar-rail-only .sidebar-context { display: none; }
+  .helmx-shell.sidebar-collapsed .desktop-sidebar-expand-btn { display: inline-flex; }
+  .helmx-shell.sidebar-collapsed .rail-space-dot-collapsed-only { display: block; }
+  .helmx-sidebar.helmx-sidebar-rail-only .desktop-sidebar-expand-btn { display: none; }
 }
 
-/* 内核连接过渡与认证解锁门禁 */
-.app-loading-screen {
-  width: 100vw;
-  height: 100dvh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--fg-muted);
-  font-size: 13px;
-}
-
-.app-loading-screen .loading-state {
-  padding: 0;
-  font-size: inherit;
-}
-
+.app-loading-screen,
 .auth-gate {
   width: 100vw;
   height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg);
-  padding: 24px;
 }
+.app-loading-screen { color: var(--fg-muted); font-size: 13px; }
+.app-loading-screen .loading-state,
+.screen-loading .loading-state { padding: 0; font-size: inherit; }
+.auth-gate { background: var(--bg); padding: 24px; }
+.helmx-card.auth-gate-card { width: 100%; max-width: 380px; padding: 24px 24px 20px; box-shadow: var(--shadow-md); }
+.auth-gate-header { display: flex; align-items: center; justify-content: space-between; }
+.auth-gate-brand { display: flex; align-items: center; gap: 8px; }
+.auth-gate-title { font-size: 16px; font-weight: 600; }
+.auth-gate-desc { font-size: 12.5px; color: var(--fg-muted); line-height: 1.5; }
 
-.helmx-card.auth-gate-card {
-  width: 100%;
-  max-width: 380px;
-  padding: 24px 24px 20px;
-  box-shadow: var(--shadow-md);
-}
-
-.auth-gate-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.auth-gate-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.auth-gate-title {
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.auth-gate-desc {
-  font-size: 12.5px;
-  color: var(--fg-muted);
-  line-height: 1.5;
-}
-
-/* 统一检视抽屉栈（工作台 + 子会话共用单容器，按栈层级切换与 <Activity> 保活） */
-/* ==========================================================================
- * Unified Right Stage (.right-stage-*):
- * >= 1024px inline side-by-side inside `.helmx-right-pane`;
- * <  1024px modal overlay slide-over Radix Dialog.
- * ========================================================================== */
-
+/* Unified Right Stage (.right-stage-*) */
 .right-stage-overlay-backdrop {
   position: fixed;
   inset: 0;
@@ -507,51 +296,16 @@
   overflow: hidden;
   animation: drawerSlideIn var(--dur-normal) var(--ease-out);
 }
-
 .right-stage-overlay-dialog:focus,
-.right-stage-overlay-dialog:focus-visible {
-  outline: none;
-}
+.right-stage-overlay-dialog:focus-visible { outline: none; }
 
-.right-stage-shell.is-inline {
-  flex: 1 1 auto;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.right-stage-body {
-  position: relative;
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.right-stage-frame {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.right-stage-frame[hidden] {
-  display: none;
-}
-
+.right-stage-shell.is-inline,
+.right-stage-body,
+.right-stage-frame,
 .right-stage-conv-frame,
 .right-stage-wb-frame,
-.right-stage-target-frame {
+.right-stage-target-frame,
+.helmx-workbench-view {
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
@@ -560,58 +314,25 @@
   flex-direction: column;
   overflow: hidden;
 }
+.right-stage-shell.is-inline { height: 100%; }
+.right-stage-body { position: relative; }
+.helmx-workbench-view { background: var(--bg-elevated); container-type: inline-size; }
 
-/* 右侧舞台所有内嵌视图（会话、待命页、总览、系统中心、插件屏）的次级上下文条：
-   容器级统一收敛为 36px --bg-subtle，与上方 46px --bg 右侧标签栏拉开层级（对齐 .preview-surface-toolbar）。 */
 .right-stage-body .pane-topbar {
   min-height: 36px;
   height: auto;
   padding: 4px 10px 4px 12px;
   background: var(--bg-subtle);
 }
+.right-stage-body .pane-topbar .pane-title { font-size: 12.5px; font-weight: 500; line-height: 1.4; color: var(--fg-secondary); }
+.right-stage-body .pane-topbar > .pane-title-group > svg { display: none; }
 
-.right-stage-body .pane-topbar .pane-title {
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--fg-secondary);
-}
-
-.right-stage-body .pane-topbar > .pane-title-group > svg {
-  display: none;
-}
-
-.helmx-tab-strip.right-stage-tab-bar {
-  --tab-strip-h: 46px;
-  --tab-strip-bg: var(--bg);
-  padding: 0 8px 0 6px;
-}
-
-.right-stage-tab-bar .helmx-tab-strip-trigger {
-  padding: 0 12px;
-}
-
-.right-stage-tab-bar .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger {
-  padding-right: 4px;
-}
-
-.right-stage-exit-maximize-btn {
-  align-self: center;
-  flex-shrink: 0;
-}
-
-.right-stage-tab-trailing {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.right-stage-wb-picker-btn {
-  position: relative;
-  flex-shrink: 0;
-}
-
+.helmx-tab-strip.right-stage-tab-bar { --tab-strip-h: 46px; --tab-strip-bg: var(--bg); padding: 0 8px 0 6px; }
+.right-stage-tab-bar .helmx-tab-strip-trigger { padding: 0 12px; }
+.right-stage-tab-bar .helmx-tab-strip-item.is-closable .helmx-tab-strip-trigger { padding-right: 4px; }
+.right-stage-exit-maximize-btn { align-self: center; flex-shrink: 0; }
+.right-stage-tab-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.right-stage-wb-picker-btn { position: relative; flex-shrink: 0; }
 .right-stage-wb-picker-btn[data-badge-tone]::after {
   content: '';
   position: absolute;
@@ -625,47 +346,19 @@
   box-sizing: content-box;
   pointer-events: none;
 }
+.right-stage-wb-picker-btn[data-badge-tone='warn']::after { background: var(--warn); }
 
-.right-stage-wb-picker-btn[data-badge-tone='warn']::after {
-  background: var(--warn);
-}
-
-/* 与 TabStrip compact 折叠断点对齐：移动端与极窄分屏下隐藏右侧面板选择器，
-   未打开的工作台面板统一收敛进左侧切换器（TabSwitcherDialog）次级分段。 */
 @container (max-width: 420px) {
-  .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn {
-    display: none;
-  }
+  .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn { display: none; }
 }
-
 @media (max-width: 680px) {
-  .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn {
-    display: none;
-  }
+  .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn { display: none; }
 }
 
 .right-stage-maximize-btn,
-.right-stage-collapse-btn {
-  flex-shrink: 0;
-}
+.right-stage-collapse-btn { flex-shrink: 0; }
 
-.helmx-workbench-view {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-elevated);
-  overflow: hidden;
-  container-type: inline-size;
-}
-
-/* ==========================================================================
- * SSE 浮动重连胶囊、Suspense 懒加载占位与首页落地中性骨架屏
- * ========================================================================== */
-
-/* 浮动重连胶囊：不进 .helmx-main-stage 文档流，避免挤压 .helmx-panes 触发时间线跳动 */
+/* SSE 浮动重连胶囊、Suspense 懒加载占位与首页落地骨架屏 */
 .connection-banner {
   position: fixed;
   top: max(10px, env(safe-area-inset-top));
@@ -686,26 +379,18 @@
   font-size: 12px;
   line-height: 1.4;
 }
+.connection-banner-hint { color: var(--fg-secondary); }
 
-.connection-banner-hint {
-  color: var(--fg-secondary);
-}
-
-.screen-loading {
+.screen-loading,
+.lazy-load-error {
   flex: 1;
   min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  color: var(--fg-muted);
-  font-size: 12.5px;
 }
-
-.screen-loading .loading-state {
-  padding: 0;
-  font-size: inherit;
-}
+.screen-loading { color: var(--fg-muted); font-size: 12.5px; }
 
 .screen-loading-overlay {
   position: fixed;
@@ -721,15 +406,6 @@
   box-shadow: var(--shadow-md);
 }
 
-.lazy-load-error {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
 .lazy-load-error-overlay {
   position: fixed;
   inset: 0;
@@ -738,47 +414,13 @@
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
+.lazy-load-error .callout { max-width: 420px; align-items: flex-start; background: var(--bg-elevated); box-shadow: var(--shadow-lg); }
+.lazy-load-error-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.lazy-load-error-body p { margin: 0; font-size: 12px; color: var(--fg-secondary); overflow-wrap: anywhere; }
+.lazy-load-error-actions { margin-top: 2px; }
 
-.lazy-load-error .callout {
-  max-width: 420px;
-  align-items: flex-start;
-  background: var(--bg-elevated);
-  box-shadow: var(--shadow-lg);
-}
-
-.lazy-load-error-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.lazy-load-error-body p {
-  margin: 0;
-  font-size: 12px;
-  color: var(--fg-secondary);
-  overflow-wrap: anywhere;
-}
-
-.lazy-load-error-actions {
-  margin-top: 2px;
-}
-
-.home-landing-skeleton {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-}
-
-.home-landing-skeleton-bar {
-  height: 46px;
-  min-height: 46px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-}
-
+.home-landing-skeleton { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.home-landing-skeleton-bar { height: 46px; min-height: 46px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .home-landing-skeleton-body {
   flex: 1;
   min-height: 0;
@@ -789,41 +431,23 @@
   gap: 12px;
   padding: 24px;
 }
-
 .home-landing-skeleton-line {
   height: 12px;
   border-radius: var(--radius-xs);
   background: var(--bg-muted);
   animation: homeSkeletonPulse 1.6s ease-in-out infinite;
 }
-
-.home-landing-skeleton-line-title {
-  width: min(200px, 50%);
-  height: 16px;
-}
-
-.home-landing-skeleton-line-wide {
-  width: min(340px, 75%);
-}
-
-.home-landing-skeleton-line-short {
-  width: min(240px, 60%);
-}
+.home-landing-skeleton-line-title { width: min(200px, 50%); height: 16px; }
+.home-landing-skeleton-line-wide { width: min(340px, 75%); }
+.home-landing-skeleton-line-short { width: min(240px, 60%); }
 
 @keyframes homeSkeletonPulse {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 0.9; }
 }
 
-
-/* Hub 更新卡片与升级提示条（主舞台壳层顶部；仅存在就绪更新或未读升级时渲染） */
-.helmx-card.hub-update-card {
-  margin: 8px 16px 0;
-  padding: 8px 12px;
-  font-size: 13px;
-  line-height: 1.45;
-  flex-shrink: 0;
-}
+/* Hub 更新卡片与升级提示条 */
+.helmx-card.hub-update-card { margin: 8px 16px 0; padding: 8px 12px; font-size: 13px; line-height: 1.45; flex-shrink: 0; }
 .hub-update-card-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .hub-update-card-error, .hub-update-card-busy { color: var(--fg-muted); flex: 0 1 auto; overflow-wrap: anywhere; }
 .hub-update-card-action { flex-shrink: 0; }

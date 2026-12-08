@@ -1,15 +1,8 @@
 /* ==========================================================================
- * 宿主耦合表单控件：ModelPickerControl 表单态（通用 Select / Switch / Checkbox 已归位 @helmx/ui）
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
+ * 宿主耦合表单控件：ModelPickerControl 表单态 & DirectoryInput 组合行
  * ========================================================================== */
 
-/* 表单态 ModelPickerControl (variant="field")：与 Select 共享 32px/28px 几何尺码与交互反馈 */
-.helmx-model-picker-field {
-  display: flex;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-}
+.helmx-model-picker-field { display: flex; width: 100%; max-width: 100%; min-width: 0; }
 
 .helmx-model-picker-trigger {
   display: inline-flex;
@@ -50,27 +43,19 @@
   }
 }
 
-.helmx-model-picker-trigger:focus:not(:focus-visible) {
-  outline: none;
-}
-
+.helmx-model-picker-trigger:focus:not(:focus-visible) { outline: none; }
 .helmx-model-picker-trigger:focus-visible {
   outline: none;
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
-
-.helmx-model-picker-trigger:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
+.helmx-model-picker-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .helmx-model-picker-trigger[aria-invalid='true'],
 .helmx-model-picker-trigger[data-invalid='true'] {
   border-color: var(--err);
   background: color-mix(in srgb, var(--err-bg) 35%, var(--bg-elevated));
 }
-
 .helmx-model-picker-trigger[aria-invalid='true']:focus-visible,
 .helmx-model-picker-trigger[data-invalid='true']:focus-visible {
   outline: none;
@@ -78,26 +63,11 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
 }
 
-.helmx-model-picker-trigger .composer-model-label {
-  margin-right: auto;
-  text-align: left;
-}
+.helmx-model-picker-trigger .composer-model-label { margin-right: auto; text-align: left; }
+.helmx-model-picker-placeholder { color: var(--fg-muted); }
+.helmx-model-picker-chevron { flex-shrink: 0; color: var(--fg-muted); transition: transform 120ms ease; }
+.helmx-model-picker-trigger[aria-expanded='true'] .helmx-model-picker-chevron { transform: rotate(180deg); }
 
-.helmx-model-picker-placeholder {
-  color: var(--fg-muted);
-}
-
-.helmx-model-picker-chevron {
-  flex-shrink: 0;
-  color: var(--fg-muted);
-  transition: transform 120ms ease;
-}
-
-.helmx-model-picker-trigger[aria-expanded='true'] .helmx-model-picker-chevron {
-  transform: rotate(180deg);
-}
-
-/* 共享 DirectoryInput 工作目录输入框 + 浏览按钮组合行（与 md 32px / sm 28px Input/Button 严格等高） */
 .cwd-picker-row {
   display: flex;
   align-items: center;
@@ -105,12 +75,5 @@
   width: 100%;
   min-width: 0;
 }
-
-.cwd-picker-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.cwd-picker-trigger {
-  flex-shrink: 0;
-}
+.cwd-picker-input { flex: 1 1 auto; min-width: 0; }
+.cwd-picker-trigger { flex-shrink: 0; }

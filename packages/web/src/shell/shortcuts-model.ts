@@ -1,8 +1,7 @@
 /**
  * Pure functions for global single-key shortcuts, split-focus routing, desktop
  * sidebar-collapse persistence, new-topic resolution, shortcuts catalog, and
- * command-palette ordering. Zero React / DOM mount side effects; shared by
- * HelmxStoreProvider / CommandPaletteModal / ShortcutsModal / Sidebar.
+ * command-palette ordering. Zero React / DOM mount side effects.
  */
 import {
   formatShortcutDisplay,
@@ -16,8 +15,8 @@ import {
   type Profile,
   type SidebarItemSpec,
 } from '@helmx/protocol/browser'
-import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
+import { createWebTranslator, type WebMessageKey, type WebMessageTranslator } from '../i18n/catalog.js'
 import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
@@ -91,6 +90,10 @@ export interface BuildShortcutCatalogInput {
   t?: WebMessageTranslator
 }
 
+export interface SymbolShortcutMatchOptions {
+  blockProcessKeyCode?: boolean
+}
+
 const OVERLAY_SELECTOR = [
   '[role="dialog"]',
   '[role="alertdialog"]',
@@ -105,14 +108,8 @@ const OVERLAY_SELECTOR = [
   'details.composer-extras[open]',
 ].join(', ')
 
-const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"]'
-// 窄屏统一右舞台覆盖弹窗在全屏下仅作为会话/工作台宿主容器，
-// 不计入「其他对话框打开」的阻断判定。
-const NON_WORKBENCH_DIALOG_SELECTOR =
-  '[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)'
-const NON_MODEL_PICKER_DIALOG_SELECTOR = '[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)'
-const NON_PROFILE_PICKER_DIALOG_SELECTOR = '[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)'
-const NON_PLUS_MENU_OVERLAY_SELECTOR = '[role="menu"]:not(.composer-plus-menu), [role="listbox"]'
+const hasVisibleOverlay = (selector: string): boolean =>
+  typeof document !== 'undefined' && hasVisibleOverlayElement(document, selector)
 
 export function getStoredSidebarCollapsed(): boolean {
   const saved = readStorageItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
@@ -126,48 +123,25 @@ export function persistSidebarCollapsed(collapsed: boolean): void {
 export function isConversationAbortable(
   conversation: Pick<ConversationSummary, 'status' | 'contextUsage'> | undefined,
 ): boolean {
-  if (conversation === undefined) return false
   return (
-    conversation.status === 'working' ||
-    conversation.status === 'blocked' ||
-    conversation.contextUsage?.compacting === true
+    conversation !== undefined &&
+    (conversation.status === 'working' ||
+      conversation.status === 'blocked' ||
+      conversation.contextUsage?.compacting === true)
   )
 }
 
-export function hasBlockingAlertDialog(): boolean {
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, '[role="alertdialog"]')
-}
+export const hasBlockingAlertDialog = (): boolean => hasVisibleOverlay('[role="alertdialog"]')
+export const hasDialogOpen = (): boolean => hasVisibleOverlay('[role="dialog"], [role="alertdialog"]')
+export const hasNonWorkbenchDialogOpen = (): boolean =>
+  hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.right-stage-overlay-dialog)')
+export const hasNonModelPickerDialogOpen = (): boolean =>
+  hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)')
+export const hasNonProfilePickerDialogOpen = (): boolean =>
+  hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
+export const hasNonPlusMenuOverlayOpen = (): boolean =>
+  hasVisibleOverlay('[role="menu"]:not(.composer-plus-menu), [role="listbox"]')
 
-export function hasDialogOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, DIALOG_SELECTOR)
-}
-
-export function hasNonWorkbenchDialogOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, NON_WORKBENCH_DIALOG_SELECTOR)
-}
-
-/** Detect blocking dialogs other than the ModelPicker popover (so a second Ctrl+L can toggle the open picker closed). */
-export function hasNonModelPickerDialogOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, NON_MODEL_PICKER_DIALOG_SELECTOR)
-}
-
-/** Detect blocking dialogs other than the StandbyProfilePicker popover (so a second Mod+Shift+O can toggle the open picker closed). */
-export function hasNonProfilePickerDialogOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, NON_PROFILE_PICKER_DIALOG_SELECTOR)
-}
-
-/** Detect non-plus-menu menu/listbox overlays (keeps `.composer-plus-menu` toggleable by Ctrl+;). */
-export function hasNonPlusMenuOverlayOpen(): boolean {
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, NON_PLUS_MENU_OVERLAY_SELECTOR)
-}
-
-/** Whether at least two human-selectable profiles are available for switching on the standby page. */
 export function hasMultipleNewTopicProfiles(
   profiles: ReadonlyArray<Profile>,
   plugins: ReadonlyArray<PluginSummary> = [],
@@ -175,76 +149,51 @@ export function hasMultipleNewTopicProfiles(
   const enabledPluginIds = collectEnabledPluginIds(plugins)
   let count = 0
   for (const profile of profiles) {
-    if (isHumanSelectableProfile(profile, enabledPluginIds)) {
-      count += 1
-      if (count >= 2) return true
-    }
+    if (isHumanSelectableProfile(profile, enabledPluginIds) && ++count >= 2) return true
   }
   return false
 }
 
 export function hasAnyOpenOverlay(activeModal: ActiveModal, drawerOpen: boolean): boolean {
-  if (activeModal !== null || drawerOpen) return true
-  if (typeof document === 'undefined') return false
-  return hasVisibleOverlayElement(document, OVERLAY_SELECTOR)
+  return activeModal !== null || drawerOpen || hasVisibleOverlay(OVERLAY_SELECTOR)
 }
 
 export function isInlineInputEscapeTarget(target: EventTarget | null): boolean {
-  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false
-  return target.closest('.pane-topbar input') !== null
+  return (
+    typeof HTMLElement !== 'undefined' &&
+    target instanceof HTMLElement &&
+    target.closest('.pane-topbar input') !== null
+  )
+}
+
+function isEnabledContentEditable(el: Element | null): boolean {
+  const attr = el?.getAttribute('contenteditable')
+  return attr !== null && attr !== undefined && attr.trim().toLowerCase() !== 'false'
 }
 
 /**
- * Whether a keyboard event target is a visible, active editable control
- * (input, textarea, select, or contenteditable region) where plain single-key
- * shortcuts (such as AskDock choice keys) must not hijack typing. Hidden
- * `<Activity mode="hidden">` or `inert`/`aria-hidden` inputs are ignored.
+ * Whether a keyboard event target is a visible, active editable control where
+ * plain single-key shortcuts must not hijack typing.
  */
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false
   if (!isElementVisibleInDocument(target)) return false
   if (target.closest('[inert], [aria-hidden="true"]') !== null) return false
-  const tag = target.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  if (target.isContentEditable === true) return true
-  const attr = target.getAttribute('contenteditable')
-  if (attr !== null && attr.trim().toLowerCase() !== 'false') return true
-  const editableHost = target.closest('[contenteditable]')
-  if (editableHost !== null) {
-    const hostAttr = editableHost.getAttribute('contenteditable')
-    if (hostAttr !== null && hostAttr.trim().toLowerCase() !== 'false') return true
+  if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
+    return true
   }
-  return false
+  return (
+    target.isContentEditable === true ||
+    isEnabledContentEditable(target) ||
+    isEnabledContentEditable(target.closest('[contenteditable]'))
+  )
 }
 
-export function isApplePlatform(): boolean {
-  return isProtocolApplePlatform()
-}
+export const isApplePlatform = (): boolean => isProtocolApplePlatform()
+export const formatModShortcut = (key: string): string => formatShortcutDisplay(`Mod+${key}`)
+export const formatModShiftShortcut = (key: string): string => formatShortcutDisplay(`Mod+Shift+${key}`)
+export const formatAltShortcut = (key: string): string => formatShortcutDisplay(`Alt+${key}`)
 
-/** The single Mod-shortcut display label (strictly one key; no multi-key aliases). */
-export function formatModShortcut(key: string): string {
-  return formatShortcutDisplay(`Mod+${key}`)
-}
-
-/** The single Mod+Shift-shortcut display label (strictly one key; no multi-key aliases). */
-export function formatModShiftShortcut(key: string): string {
-  return formatShortcutDisplay(`Mod+Shift+${key}`)
-}
-
-/** The single Alt-shortcut display label (macOS `⌥<key>`, non-macOS `Alt+<key>`). */
-export function formatAltShortcut(key: string): string {
-  return formatShortcutDisplay(`Alt+${key}`)
-}
-
-export interface SymbolShortcutMatchOptions {
-  blockProcessKeyCode?: boolean
-}
-
-/**
- * Resolve lowercase letter for letter-based global shortcuts, falling back to
- * physical `Key[A-Z]` when an active IME reports `key === 'Process'` or a
- * non-ASCII character while modifiers are held.
- */
 export function resolveShortcutKeyLower(event: ShortcutKeyEventShape): string {
   const code = event.code ?? ''
   if (
@@ -256,94 +205,68 @@ export function resolveShortcutKeyLower(event: ShortcutKeyEventShape): string {
   return event.key.toLowerCase()
 }
 
-/** IME-safe matcher for '/' (supports Chinese IME producing '、' or 'Process' with physical code 'Slash'). */
 export function isSlashShortcutKey(
   event: ShortcutKeyEventShape,
   options?: SymbolShortcutMatchOptions,
 ): boolean {
-  if (isImeComposing(event, options?.blockProcessKeyCode ?? false)) return false
-  return event.key === '/' || event.code === 'Slash'
+  return !isImeComposing(event, options?.blockProcessKeyCode ?? false) && (event.key === '/' || event.code === 'Slash')
 }
 
-/** IME-safe matcher for ';' (supports Chinese IME producing '；' or 'Process' with physical code 'Semicolon'). */
 export function isSemicolonShortcutKey(
   event: ShortcutKeyEventShape,
   options?: SymbolShortcutMatchOptions,
 ): boolean {
-  if (isImeComposing(event, options?.blockProcessKeyCode ?? false)) return false
-  return event.key === ';' || event.key === '；' || event.code === 'Semicolon'
+  return (
+    !isImeComposing(event, options?.blockProcessKeyCode ?? false) &&
+    (event.key === ';' || event.key === '；' || event.code === 'Semicolon')
+  )
 }
 
-/**
- * Resolve the standby target for "New topic" (shared by Mod+Shift+O and CommandPalette):
- * - Human-owned conversation with a human-selectable profile -> inherits (nodeId, cwd);
- * - Standby page of a human-selectable profile -> stays on activeTarget (preserving draft env);
- * - Overview / Settings / Screen / automated or non-selectable conversation -> first candidate
- *   from buildNewTopicCandidates, falling back to Profile Center when no selectable profile exists.
- */
 export function resolveNewTopicTarget(input: ResolveNewTopicTargetInput): ResolvedTarget {
-  const {
-    activeTarget,
-    conversations,
-    profiles,
-    plugins = [],
-    sidebarItems = [],
-    locale,
-  } = input
+  const { activeTarget, conversations, profiles, plugins = [], sidebarItems = [], locale } = input
   const enabledPluginIds = collectEnabledPluginIds(plugins)
+  const isSelectable = (profileId: string) => {
+    const profile = profiles.find((p) => p.id === profileId)
+    return profile !== undefined && isHumanSelectableProfile(profile, enabledPluginIds)
+  }
 
   if (activeTarget.kind === 'conversation') {
     const conv = conversations.find((c) => c.id === activeTarget.conversationId)
-    if (conv !== undefined && (conv.ownedBy ?? 'human') === 'human') {
-      const profile = profiles.find((p) => p.id === conv.profileId)
-      if (profile !== undefined && isHumanSelectableProfile(profile, enabledPluginIds)) {
-        const nodeId = conv.nodeId || 'local'
-        return {
-          kind: 'agent',
-          profileId: conv.profileId,
-          ...(nodeId !== 'local' ? { nodeId } : {}),
-          ...(conv.cwd !== '' ? { cwd: conv.cwd } : {}),
-        }
+    if (conv !== undefined && (conv.ownedBy ?? 'human') === 'human' && isSelectable(conv.profileId)) {
+      const nodeId = conv.nodeId || 'local'
+      return {
+        kind: 'agent',
+        profileId: conv.profileId,
+        ...(nodeId !== 'local' ? { nodeId } : {}),
+        ...(conv.cwd !== '' ? { cwd: conv.cwd } : {}),
       }
     }
-  } else if (activeTarget.kind === 'agent') {
-    const profile = profiles.find((p) => p.id === activeTarget.profileId)
-    if (profile !== undefined && isHumanSelectableProfile(profile, enabledPluginIds)) {
-      return activeTarget
-    }
+  } else if (activeTarget.kind === 'agent' && isSelectable(activeTarget.profileId)) {
+    return activeTarget
   }
 
-  const candidates = buildNewTopicCandidates({
+  const first = buildNewTopicCandidates({
     profiles: [...profiles],
     conversations: [...conversations],
     plugins,
     sidebarItems: [...sidebarItems],
     locale,
-  })
-  const first = candidates[0]
+  })[0]
   return first !== undefined ? { kind: 'agent', profileId: first.profileId } : { kind: 'profiles' }
 }
 
-/** Whether the event is the bare Alt+ArrowUp / Alt+ArrowDown prev-next conversation chord (IME-safe, no other modifiers). */
+const isBareAltChord = (event: ShortcutKeyEventShape): boolean =>
+  !isImeComposing(event, false) && Boolean(event.altKey) && !event.ctrlKey && !event.metaKey && !event.shiftKey
+
 export function isAltArrowConversationKey(event: ShortcutKeyEventShape): 'ArrowUp' | 'ArrowDown' | null {
-  if (isImeComposing(event, false)) return null
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null
+  if (!isBareAltChord(event)) return null
   return event.key === 'ArrowDown' || event.key === 'ArrowUp' ? event.key : null
 }
 
-/** Whether the event is the bare Alt+W close-active-tab chord (IME-safe, macOS Option+W `KeyW` safe). */
 export function isAltCloseTabKey(event: ShortcutKeyEventShape): boolean {
-  if (isImeComposing(event, false)) return false
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
-  return event.code === 'KeyW' || event.key.toLowerCase() === 'w'
+  return isBareAltChord(event) && (event.code === 'KeyW' || event.key.toLowerCase() === 'w')
 }
 
-/**
- * Resolve the neighbour of `activeConversationId` inside the sidebar working-set
- * display order. When the active conversation is not part of the visible set
- * (settings screen, filtered-out or child conversation), ArrowDown enters at the
- * first item and ArrowUp at the last. No wrap-around at the boundaries.
- */
 export function resolveAdjacentConversationId(
   sequence: ReadonlyArray<number>,
   activeConversationId: number | undefined,
@@ -355,95 +278,58 @@ export function resolveAdjacentConversationId(
   return sequence[index + direction] ?? null
 }
 
-/**
- * Single-source grouped shortcut catalog for ShortcutsModal.
- * Plugin-declared shortcuts are pulled generically from enabled `groupedUi.commands`
- * without conversation-scope filtering or plugin-ID hardcoding.
- */
+type CatalogEntrySpec = readonly [id: string, keys: string, labelKey: WebMessageKey, descKey?: WebMessageKey]
+
+function buildCatalogItems(
+  specs: ReadonlyArray<CatalogEntrySpec>,
+  t: WebMessageTranslator,
+): ShortcutCatalogItem[] {
+  return specs.map(([id, keys, labelKey, descKey]) => ({
+    id,
+    keys,
+    label: t(labelKey),
+    ...(descKey !== undefined ? { description: t(descKey) } : {}),
+  }))
+}
+
 export function buildShortcutCatalog(input: BuildShortcutCatalogInput): ShortcutCatalogSection[] {
   const { pluginCommands, locale } = input
   const t = input.t ?? createWebTranslator(locale)
 
-  const navigationItems: ShortcutCatalogItem[] = [
-    {
-      id: 'nav:command-palette',
-      keys: formatModShortcut('K'),
-      label: t('modals.shortcuts.item.commandPalette'),
-    },
-    {
-      id: 'nav:adjacent-conversation',
-      keys: `${formatAltShortcut('↑')} / ${formatAltShortcut('↓')}`,
-      label: t('modals.shortcuts.item.adjacentConversation'),
-      description: t('modals.shortcuts.item.adjacentConversationDesc'),
-    },
-    {
-      id: 'nav:new-topic',
-      keys: formatModShiftShortcut('O'),
-      label: t('modals.shortcuts.item.newTopic'),
-      description: t('modals.shortcuts.item.newTopicDesc'),
-    },
-    {
-      id: 'nav:close-tab',
-      keys: formatAltShortcut('W'),
-      label: t('modals.shortcuts.item.closeTab'),
-      description: t('modals.shortcuts.item.closeTabDesc'),
-    },
-    {
-      id: 'nav:exit-right-panel',
-      keys: 'Esc',
-      label: t('modals.shortcuts.item.exitRightPanel'),
-      description: t('modals.shortcuts.item.exitRightPanelDesc'),
-    },
-    {
-      id: 'nav:toggle-sidebar',
-      keys: formatModShortcut('B'),
-      label: t('modals.shortcuts.item.toggleSidebar'),
-    },
-    {
-      id: 'nav:open-shortcuts',
-      keys: formatModShortcut('/'),
-      label: t('modals.shortcuts.item.openShortcuts'),
-    },
-  ]
+  const navigationItems = buildCatalogItems(
+    [
+      ['nav:command-palette', formatModShortcut('K'), 'modals.shortcuts.item.commandPalette'],
+      [
+        'nav:adjacent-conversation',
+        `${formatAltShortcut('↑')} / ${formatAltShortcut('↓')}`,
+        'modals.shortcuts.item.adjacentConversation',
+        'modals.shortcuts.item.adjacentConversationDesc',
+      ],
+      ['nav:new-topic', formatModShiftShortcut('O'), 'modals.shortcuts.item.newTopic', 'modals.shortcuts.item.newTopicDesc'],
+      ['nav:close-tab', formatAltShortcut('W'), 'modals.shortcuts.item.closeTab', 'modals.shortcuts.item.closeTabDesc'],
+      ['nav:exit-right-panel', 'Esc', 'modals.shortcuts.item.exitRightPanel', 'modals.shortcuts.item.exitRightPanelDesc'],
+      ['nav:toggle-sidebar', formatModShortcut('B'), 'modals.shortcuts.item.toggleSidebar'],
+      ['nav:open-shortcuts', formatModShortcut('/'), 'modals.shortcuts.item.openShortcuts'],
+    ],
+    t,
+  )
 
-  const conversationItems: ShortcutCatalogItem[] = [
-    {
-      id: 'conv:focus-composer',
-      keys: formatModShortcut('I'),
-      label: t('modals.shortcuts.item.focusComposer'),
-    },
-    {
-      id: 'conv:toggle-workbench',
-      keys: formatModShortcut('J'),
-      label: t('modals.shortcuts.item.toggleWorkbench'),
-    },
-    {
-      id: 'conv:switch-model',
-      keys: 'Ctrl+L',
-      label: t('modals.shortcuts.item.switchModel'),
-    },
-    {
-      id: 'conv:toggle-plus-menu',
-      keys: 'Ctrl+;',
-      label: t('modals.shortcuts.item.togglePlusMenu'),
-    },
-    {
-      id: 'conv:toggle-process-steps',
-      keys: 'Ctrl+O',
-      label: t('modals.shortcuts.item.toggleProcessSteps'),
-    },
-    {
-      id: 'conv:abort-turn',
-      keys: 'Esc × 2',
-      label: t('modals.shortcuts.item.abortTurn'),
-    },
-  ]
+  const conversationItems = buildCatalogItems(
+    [
+      ['conv:focus-composer', formatModShortcut('I'), 'modals.shortcuts.item.focusComposer'],
+      ['conv:toggle-workbench', formatModShortcut('J'), 'modals.shortcuts.item.toggleWorkbench'],
+      ['conv:switch-model', 'Ctrl+L', 'modals.shortcuts.item.switchModel'],
+      ['conv:toggle-plus-menu', 'Ctrl+;', 'modals.shortcuts.item.togglePlusMenu'],
+      ['conv:toggle-process-steps', 'Ctrl+O', 'modals.shortcuts.item.toggleProcessSteps'],
+      ['conv:abort-turn', 'Esc × 2', 'modals.shortcuts.item.abortTurn'],
+    ],
+    t,
+  )
 
   for (const cmd of pluginCommands) {
     const shortcut = typeof cmd.spec.shortcut === 'string' ? cmd.spec.shortcut.trim() : ''
-    if (shortcut === '') continue
-    const label = resolveLocalizedText(cmd.spec.title, locale).trim()
-    if (label === '') continue
+    const label = shortcut !== '' ? resolveLocalizedText(cmd.spec.title, locale).trim() : ''
+    if (shortcut === '' || label === '') continue
     const description =
       cmd.spec.description !== undefined
         ? resolveLocalizedText(cmd.spec.description, locale).trim() || undefined
@@ -457,123 +343,46 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
   }
 
   const hasMentionCompleter = (input.composerCompleters ?? []).some((c) => c.spec.trigger === '@')
-
-  const composerItems: ShortcutCatalogItem[] = [
-    {
-      id: 'composer:send-or-steer',
-      keys: 'Enter',
-      label: t('modals.shortcuts.item.sendOrSteer'),
-    },
-    {
-      id: 'composer:queue-send',
-      keys: formatModShortcut('Enter'),
-      label: t('modals.shortcuts.item.queueSend'),
-    },
-    {
-      id: 'composer:newline',
-      keys: 'Shift+Enter',
-      label: t('modals.shortcuts.item.newline'),
-    },
-    {
-      id: 'composer:recall-or-edit',
-      keys: '↑',
-      label: t('modals.shortcuts.item.recallOrEdit'),
-    },
-    {
-      id: 'composer:slash-commands',
-      keys: '/',
-      label: t('modals.shortcuts.item.slashCommands'),
-    },
-    ...(hasMentionCompleter
-      ? [
-          {
-            id: 'composer:mentions',
-            keys: '@',
-            label: t('modals.shortcuts.item.mentions'),
-          },
-        ]
-      : []),
-    {
-      id: 'composer:dismiss-or-cancel',
-      keys: 'Esc',
-      label: t('modals.shortcuts.item.dismissOrCancel'),
-    },
+  const composerSpecs: CatalogEntrySpec[] = [
+    ['composer:send-or-steer', 'Enter', 'modals.shortcuts.item.sendOrSteer'],
+    ['composer:queue-send', formatModShortcut('Enter'), 'modals.shortcuts.item.queueSend'],
+    ['composer:newline', 'Shift+Enter', 'modals.shortcuts.item.newline'],
+    ['composer:recall-or-edit', '↑', 'modals.shortcuts.item.recallOrEdit'],
+    ['composer:slash-commands', '/', 'modals.shortcuts.item.slashCommands'],
+    ...(hasMentionCompleter ? ([['composer:mentions', '@', 'modals.shortcuts.item.mentions']] as const) : []),
+    ['composer:dismiss-or-cancel', 'Esc', 'modals.shortcuts.item.dismissOrCancel'],
   ]
 
+  const listItems = buildCatalogItems(
+    [
+      ['lists:skip-to-main', 'Tab', 'modals.shortcuts.item.skipToMain'],
+      ['lists:arrow-roving', '↑ ↓ ← →', 'modals.shortcuts.item.arrowRoving'],
+      ['lists:row-actions', '→', 'modals.shortcuts.item.rowActions'],
+      ['lists:open-split', formatModShortcut('Enter'), 'modals.shortcuts.item.openInSplit'],
+      ['lists:timeline-scroll', 'PageUp / PageDown', 'modals.shortcuts.item.timelineScroll'],
+    ],
+    t,
+  )
+
   return [
-    {
-      key: 'navigation',
-      title: t('modals.shortcuts.section.navigation'),
-      items: navigationItems,
-    },
-    {
-      key: 'conversation',
-      title: t('modals.shortcuts.section.conversation'),
-      items: conversationItems,
-    },
-    {
-      key: 'composer',
-      title: t('modals.shortcuts.section.composer'),
-      items: composerItems,
-    },
-    {
-      key: 'lists',
-      title: t('modals.shortcuts.section.lists'),
-      items: [
-        {
-          id: 'lists:skip-to-main',
-          keys: 'Tab',
-          label: t('modals.shortcuts.item.skipToMain'),
-        },
-        {
-          id: 'lists:arrow-roving',
-          keys: '↑ ↓ ← →',
-          label: t('modals.shortcuts.item.arrowRoving'),
-        },
-        {
-          id: 'lists:row-actions',
-          keys: '→',
-          label: t('modals.shortcuts.item.rowActions'),
-        },
-        {
-          id: 'lists:open-split',
-          keys: formatModShortcut('Enter'),
-          label: t('modals.shortcuts.item.openInSplit'),
-        },
-        {
-          id: 'lists:timeline-scroll',
-          keys: 'PageUp / PageDown',
-          label: t('modals.shortcuts.item.timelineScroll'),
-        },
-      ],
-    },
+    { key: 'navigation', title: t('modals.shortcuts.section.navigation'), items: navigationItems },
+    { key: 'conversation', title: t('modals.shortcuts.section.conversation'), items: conversationItems },
+    { key: 'composer', title: t('modals.shortcuts.section.composer'), items: buildCatalogItems(composerSpecs, t) },
+    { key: 'lists', title: t('modals.shortcuts.section.lists'), items: listItems },
   ]
 }
 
-/**
- * Pick the first N non-archived conversations for an empty search term
- * (excluding the currently viewed one).
- *
- * Attention-first ordering (shares the global attention verdict, zero
- * re-implementation): conversations that need attention (error / blocked)
- * outrank unread completions (done && unread without background in flight),
- * which outrank running ones (working or background in flight, when the
- * background index is provided); the rest keep the updatedAt-descending
- * recency order. Existing callers without a background index keep working —
- * background in-flight simply cannot be detected there and falls through to
- * the base five-state verdicts.
- */
 export function selectRecentConversationsForPalette(
   conversations: ReadonlyArray<ConversationSummary>,
   activeConversationId: number | undefined,
   limit = 5,
   background?: ConversationBackgroundIndex,
 ): ConversationSummary[] {
-  const attentionTier = (conversation: ConversationSummary): number => {
-    if (conversation.status === 'error' || conversation.status === 'blocked') return 0
-    const bgActive = background?.get(conversation.id)?.active === true
-    if (conversation.status === 'done' && conversation.unread === true && !bgActive) return 1
-    if (conversation.status === 'working' || bgActive) return 2
+  const attentionTier = (c: ConversationSummary): number => {
+    if (c.status === 'error' || c.status === 'blocked') return 0
+    const bgActive = background?.get(c.id)?.active === true
+    if (c.status === 'done' && c.unread === true && !bgActive) return 1
+    if (c.status === 'working' || bgActive) return 2
     return 3
   }
   return conversations

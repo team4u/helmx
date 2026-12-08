@@ -5,8 +5,6 @@
  *   render-time prefix-carry gating (zero 1-frame stale async flash on non-prefix edits)
  * - 0ms-debounced `GET /api/omnibox/suggest` on eligible empty-query surfaces
  *   (`screen`, `models`, `nodes`, `plugins`) with a bounded in-memory SWR cache
- *   (TTL 30s, max 16 entries, stale-while-revalidate refresh, enabled-plugin invalidation,
- *   partial-failure immediate revalidation, and synchronous surface-key gating)
  * - Honest degraded-state flags (`requestFailed`, `messagesUnavailable`, `failedPlugins`,
  *   `suggestFailed`, `suggestFailedPlugins`)
  */
@@ -20,10 +18,7 @@ import type { OmniboxMessageHit } from '../conversation/omnibox-contributor.js'
 import { omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
 import { parseOmniboxQuery } from './matcher.js'
-import {
-  isSurfaceSuggestEligible,
-  serializeSurfaceCacheKey,
-} from './surface-protocol.js'
+import { isSurfaceSuggestEligible, serializeSurfaceCacheKey } from './surface-protocol.js'
 
 export const OMNIBOX_SUGGEST_CACHE_TTL_MS = 30_000
 export const OMNIBOX_SUGGEST_CACHE_MAX_ENTRIES = 16
@@ -42,12 +37,51 @@ interface SuggestCacheEntry {
   fetchedAt: number
 }
 
+interface SearchSnapshot {
+  messages: OmniboxMessageHit[]
+  pluginItems: OmniboxPluginHit[]
+  messagesUnavailable: boolean
+  failedPlugins: string[]
+  requestFailed: boolean
+  searching: boolean
+  settledQuery: string
+  settledContextOnly: boolean
+  settledModeKey: string
+}
+
+interface SuggestSnapshot {
+  items: OmniboxPluginHit[]
+  loading: boolean
+  failed: boolean
+  failedPlugins: string[]
+  settledKey: string
+}
+
+const INITIAL_SEARCH: SearchSnapshot = {
+  messages: EMPTY_MESSAGES,
+  pluginItems: EMPTY_PLUGIN_HITS,
+  messagesUnavailable: false,
+  failedPlugins: EMPTY_STRINGS,
+  requestFailed: false,
+  searching: false,
+  settledQuery: '',
+  settledContextOnly: false,
+  settledModeKey: '',
+}
+
+const INITIAL_SUGGEST: SuggestSnapshot = {
+  items: EMPTY_PLUGIN_HITS,
+  loading: false,
+  failed: false,
+  failedPlugins: EMPTY_STRINGS,
+  settledKey: '',
+}
+
 const suggestCache = new Map<string, SuggestCacheEntry>()
 
 function readSuggestCache(key: string): SuggestCacheEntry | undefined {
   const entry = suggestCache.get(key)
   if (entry === undefined) return undefined
-  // Touch LRU position
   suggestCache.delete(key)
   suggestCache.set(key, entry)
   return entry
@@ -61,6 +95,12 @@ function writeSuggestCache(key: string, entry: SuggestCacheEntry): void {
     if (oldestKey === undefined) break
     suggestCache.delete(oldestKey)
   }
+}
+
+function normalizeFailedPlugins(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+    : []
 }
 
 /** Clears the bounded in-memory SWR suggest cache (primarily for deterministic tests). */
@@ -115,21 +155,8 @@ export function useOmniboxSearch({
 }: UseOmniboxSearchOptions): OmniboxSearchState {
   const [query, setQuery] = useState('')
   const [isComposing, setIsComposing] = useState(false)
-  const [messages, setMessages] = useState<OmniboxMessageHit[]>([])
-  const [pluginItems, setPluginItems] = useState<OmniboxPluginHit[]>([])
-  const [messagesUnavailable, setMessagesUnavailable] = useState(false)
-  const [failedPlugins, setFailedPlugins] = useState<string[]>([])
-  const [requestFailed, setRequestFailed] = useState(false)
-  const [searching, setSearching] = useState(false)
-  const [settledQuery, setSettledQuery] = useState('')
-  const [settledContextOnly, setSettledContextOnly] = useState(false)
-  const [settledModeKey, setSettledModeKey] = useState('')
-
-  const [suggestItems, setSuggestItems] = useState<OmniboxPluginHit[]>([])
-  const [suggestLoading, setSuggestLoading] = useState(false)
-  const [suggestFailed, setSuggestFailed] = useState(false)
-  const [suggestFailedPlugins, setSuggestFailedPlugins] = useState<string[]>([])
-  const [settledSuggestKey, setSettledSuggestKey] = useState('')
+  const [searchSnap, setSearchSnap] = useState<SearchSnapshot>(INITIAL_SEARCH)
+  const [suggestSnap, setSuggestSnap] = useState<SuggestSnapshot>(INITIAL_SUGGEST)
 
   const composingRef = useRef(false)
   const searchGenRef = useRef(0)
@@ -158,19 +185,19 @@ export function useOmniboxSearch({
 
   useEffect(() => {
     if (!inputEl) return
-    const onCompositionStart = () => {
+    const onStart = () => {
       composingRef.current = true
       setIsComposing(true)
     }
-    const onCompositionEnd = () => {
+    const onEnd = () => {
       composingRef.current = false
       setIsComposing(false)
     }
-    inputEl.addEventListener('compositionstart', onCompositionStart)
-    inputEl.addEventListener('compositionend', onCompositionEnd)
+    inputEl.addEventListener('compositionstart', onStart)
+    inputEl.addEventListener('compositionend', onEnd)
     return () => {
-      inputEl.removeEventListener('compositionstart', onCompositionStart)
-      inputEl.removeEventListener('compositionend', onCompositionEnd)
+      inputEl.removeEventListener('compositionstart', onStart)
+      inputEl.removeEventListener('compositionend', onEnd)
     }
   }, [inputEl])
 
@@ -182,44 +209,35 @@ export function useOmniboxSearch({
     const currentSurface = surfaceRef.current
     if (!isEmptyQuery || !isSurfaceSuggestEligible(currentSurface)) {
       suggestGenRef.current += 1
-      setSuggestLoading(false)
-      if (!isSurfaceSuggestEligible(currentSurface)) {
-        setSettledSuggestKey('')
-        setSuggestItems([])
-        setSuggestFailed(false)
-        setSuggestFailedPlugins([])
-      }
+      setSuggestSnap((prev) =>
+        isSurfaceSuggestEligible(currentSurface) ? { ...prev, loading: false } : INITIAL_SUGGEST,
+      )
       return
     }
 
     const gen = ++suggestGenRef.current
     const cached = readSuggestCache(suggestCacheKey)
-    const now = suggestNowRef.current()
     // Never freeze partial failures for the full TTL: serve cached partial items via SWR while revalidating!
     const hasFreshCache =
       cached !== undefined &&
       cached.failedPlugins.length === 0 &&
-      now - cached.fetchedAt < OMNIBOX_SUGGEST_CACHE_TTL_MS
+      suggestNowRef.current() - cached.fetchedAt < OMNIBOX_SUGGEST_CACHE_TTL_MS
 
     if (cached !== undefined) {
-      setSettledSuggestKey(suggestCacheKey)
-      setSuggestItems(cached.items)
-      setSuggestFailedPlugins(cached.failedPlugins)
-      setSuggestFailed(false)
-      if (hasFreshCache) {
-        setSuggestLoading(false)
-        return
-      }
+      setSuggestSnap({
+        items: cached.items,
+        failedPlugins: cached.failedPlugins,
+        failed: false,
+        settledKey: suggestCacheKey,
+        loading: !hasFreshCache,
+      })
+      if (hasFreshCache) return
     } else {
-      setSettledSuggestKey('')
-      setSuggestItems([])
-      setSuggestFailedPlugins([])
-      setSuggestFailed(false)
+      setSuggestSnap({ ...INITIAL_SUGGEST, loading: true })
     }
 
     const controller = new AbortController()
     suggestAbortRef.current = controller
-    setSuggestLoading(true)
 
     omniboxApi
       .suggest(currentSurface, {
@@ -231,29 +249,29 @@ export function useOmniboxSearch({
       .then((res) => {
         if (gen !== suggestGenRef.current || controller.signal.aborted) return
         const nextItems = Array.isArray(res?.items) ? res.items : []
-        const nextFailedPlugins = Array.isArray(res?.failedPlugins)
-          ? res.failedPlugins.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-          : []
+        const nextFailedPlugins = normalizeFailedPlugins(res?.failedPlugins)
         writeSuggestCache(suggestCacheKey, {
           items: nextItems,
           failedPlugins: nextFailedPlugins,
           fetchedAt: suggestNowRef.current(),
         })
-        setSettledSuggestKey(suggestCacheKey)
-        setSuggestItems(nextItems)
-        setSuggestFailedPlugins(nextFailedPlugins)
-        setSuggestFailed(false)
-        setSuggestLoading(false)
+        setSuggestSnap({
+          items: nextItems,
+          failedPlugins: nextFailedPlugins,
+          failed: false,
+          settledKey: suggestCacheKey,
+          loading: false,
+        })
       })
       .catch((err: unknown) => {
         if (gen !== suggestGenRef.current || controller.signal.aborted || isAbortError(err)) return
-        setSettledSuggestKey(suggestCacheKey)
-        if (cached === undefined) {
-          setSuggestItems([])
-          setSuggestFailedPlugins([])
-        }
-        setSuggestFailed(true)
-        setSuggestLoading(false)
+        setSuggestSnap((prev) => ({
+          items: cached !== undefined ? prev.items : [],
+          failedPlugins: cached !== undefined ? prev.failedPlugins : [],
+          failed: true,
+          settledKey: suggestCacheKey,
+          loading: false,
+        }))
       })
 
     return () => {
@@ -271,38 +289,34 @@ export function useOmniboxSearch({
       searchGenRef.current += 1
       settledQueryRef.current = ''
       settledModeRef.current = ''
-      setSettledQuery('')
-      setSettledContextOnly(false)
-      setSettledModeKey('')
-      setMessages([])
-      setPluginItems([])
-      setMessagesUnavailable(false)
-      setFailedPlugins([])
-      setRequestFailed(false)
-      setSearching(false)
+      setSearchSnap(INITIAL_SEARCH)
       return
     }
-
     if (isComposing) {
-      setSearching(false)
+      setSearchSnap((prev) => (prev.searching ? { ...prev, searching: false } : prev))
       return
     }
 
     const gen = ++searchGenRef.current
     const currentSurface = surfaceRef.current
-
-    setSearching(true)
-    setRequestFailed(false)
     const canCarryPrefix =
       settledModeRef.current === currentModeKey &&
       settledQueryRef.current !== '' &&
       remoteQuery.startsWith(settledQueryRef.current)
-    if (!canCarryPrefix) {
-      setMessages([])
-      setPluginItems([])
-      setMessagesUnavailable(false)
-      setFailedPlugins([])
-    }
+
+    setSearchSnap((prev) =>
+      canCarryPrefix
+        ? { ...prev, searching: true, requestFailed: false }
+        : {
+            ...prev,
+            messages: EMPTY_MESSAGES,
+            pluginItems: EMPTY_PLUGIN_HITS,
+            messagesUnavailable: false,
+            failedPlugins: EMPTY_STRINGS,
+            requestFailed: false,
+            searching: true,
+          },
+    )
 
     const timer = setTimeout(() => {
       const controller = new AbortController()
@@ -318,36 +332,31 @@ export function useOmniboxSearch({
         })
         .then((res) => {
           if (gen !== searchGenRef.current || controller.signal.aborted) return
-          const nextMessages = Array.isArray(res?.messages) ? (res.messages as OmniboxMessageHit[]) : []
-          const nextPlugins = Array.isArray(res?.pluginItems) ? res.pluginItems : []
-          const nextFailedPlugins = Array.isArray(res?.failedPlugins)
-            ? res.failedPlugins.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
-            : []
           settledQueryRef.current = remoteQuery
           settledModeRef.current = currentModeKey
-          setSettledQuery(remoteQuery)
-          setSettledContextOnly(effectiveContextOnly)
-          setSettledModeKey(currentModeKey)
-          setMessages(nextMessages)
-          setPluginItems(nextPlugins)
-          setMessagesUnavailable(res?.messagesUnavailable === true)
-          setFailedPlugins(nextFailedPlugins)
-          setRequestFailed(false)
-          setSearching(false)
+          setSearchSnap({
+            messages: Array.isArray(res?.messages) ? (res.messages as OmniboxMessageHit[]) : [],
+            pluginItems: Array.isArray(res?.pluginItems) ? res.pluginItems : [],
+            messagesUnavailable: res?.messagesUnavailable === true,
+            failedPlugins: normalizeFailedPlugins(res?.failedPlugins),
+            requestFailed: false,
+            searching: false,
+            settledQuery: remoteQuery,
+            settledContextOnly: effectiveContextOnly,
+            settledModeKey: currentModeKey,
+          })
         })
         .catch((err: unknown) => {
           if (gen !== searchGenRef.current || controller.signal.aborted || isAbortError(err)) return
           settledQueryRef.current = remoteQuery
           settledModeRef.current = currentModeKey
-          setSettledQuery(remoteQuery)
-          setSettledContextOnly(effectiveContextOnly)
-          setSettledModeKey(currentModeKey)
-          setMessages([])
-          setPluginItems([])
-          setMessagesUnavailable(false)
-          setFailedPlugins([])
-          setRequestFailed(true)
-          setSearching(false)
+          setSearchSnap({
+            ...INITIAL_SEARCH,
+            requestFailed: true,
+            settledQuery: remoteQuery,
+            settledContextOnly: effectiveContextOnly,
+            settledModeKey: currentModeKey,
+          })
         })
     }, searchDebounceMs)
 
@@ -358,38 +367,36 @@ export function useOmniboxSearch({
     }
   }, [remoteQuery, isComposing, searchDebounceMs, locale, conversationId, currentModeKey, effectiveContextOnly])
 
-  // Synchronously gate returned async search results on prefix-carry & mode key so non-prefix edits /
-  // Backspace / surface switches NEVER expose a 1-frame stale async row to First-Paint Anchor!
+  // Synchronously gate returned async search & SWR suggest results so edits/surface switches never flash stale rows.
   const canShowSettledSearch =
     remoteQuery !== '' &&
-    settledModeKey === currentModeKey &&
-    settledQuery !== '' &&
-    remoteQuery.startsWith(settledQuery)
+    searchSnap.settledModeKey === currentModeKey &&
+    searchSnap.settledQuery !== '' &&
+    remoteQuery.startsWith(searchSnap.settledQuery)
   const settledForCurrentSearch =
-    remoteQuery !== '' && settledModeKey === currentModeKey && settledQuery === remoteQuery
-
-  // Synchronously gate returned SWR suggest results on active `(surface, locale, enabledPlugins)` key
-  // so switching surfaces NEVER flashes the previous surface's suggestions!
-  const canShowSuggest =
-    isEmptyQuery && isSurfaceSuggestEligible(surface) && settledSuggestKey === suggestCacheKey
+    remoteQuery !== '' &&
+    searchSnap.settledModeKey === currentModeKey &&
+    searchSnap.settledQuery === remoteQuery
+  const eligibleSuggest = isEmptyQuery && isSurfaceSuggestEligible(surface)
+  const canShowSuggest = eligibleSuggest && suggestSnap.settledKey === suggestCacheKey
 
   return {
     query,
     setQuery,
     isComposing,
     composingRef,
-    messages: canShowSettledSearch ? messages : EMPTY_MESSAGES,
-    pluginItems: canShowSettledSearch ? pluginItems : EMPTY_PLUGIN_HITS,
-    messagesUnavailable: canShowSettledSearch ? messagesUnavailable : false,
-    failedPlugins: canShowSettledSearch ? failedPlugins : EMPTY_STRINGS,
-    requestFailed: settledForCurrentSearch ? requestFailed : false,
-    searching,
-    settledQuery,
-    settledContextOnly,
+    messages: canShowSettledSearch ? searchSnap.messages : EMPTY_MESSAGES,
+    pluginItems: canShowSettledSearch ? searchSnap.pluginItems : EMPTY_PLUGIN_HITS,
+    messagesUnavailable: canShowSettledSearch ? searchSnap.messagesUnavailable : false,
+    failedPlugins: canShowSettledSearch ? searchSnap.failedPlugins : EMPTY_STRINGS,
+    requestFailed: settledForCurrentSearch ? searchSnap.requestFailed : false,
+    searching: searchSnap.searching,
+    settledQuery: searchSnap.settledQuery,
+    settledContextOnly: searchSnap.settledContextOnly,
     settledForCurrentSearch,
-    suggestItems: canShowSuggest ? suggestItems : EMPTY_PLUGIN_HITS,
-    suggestLoading: isEmptyQuery && isSurfaceSuggestEligible(surface) ? suggestLoading : false,
-    suggestFailed: canShowSuggest ? suggestFailed : false,
-    suggestFailedPlugins: canShowSuggest ? suggestFailedPlugins : EMPTY_STRINGS,
+    suggestItems: canShowSuggest ? suggestSnap.items : EMPTY_PLUGIN_HITS,
+    suggestLoading: eligibleSuggest ? suggestSnap.loading : false,
+    suggestFailed: canShowSuggest ? suggestSnap.failed : false,
+    suggestFailedPlugins: canShowSuggest ? suggestSnap.failedPlugins : EMPTY_STRINGS,
   }
 }

@@ -1,61 +1,20 @@
-/* 会话总览（只读宿主视图 #/overview）：全屏一级主舞台分层态势分组视图。
- * 卡片 = 一棵根会话树的真实事实聚合（复用态势模型口径）；按状态/角色/节点
- * 纵向分节可折叠，活跃卡饱满展示态势与后代芯片，安静卡降权收拢后代以消除
- * 网格参差；移动端筛选折行、网格单列化。 */
+/* 会话总览（只读宿主视图 #/overview）：分层态势分组视图。 */
 
-/* 工具栏统一走 <ScreenToolbar> + 28px (sm) 尺码原语：左侧分段器与筛选下拉，
- * 右侧 .screen-toolbar-actions 承接 SearchBox(variant="toolbar", size="sm") 与批量开关。 */
-.overview-toolbar {
-  gap: 8px 10px;
-}
+.overview-toolbar { gap: 8px 10px; }
+.overview-filter-selects { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.overview-filter-select { min-width: 104px; }
 
-.overview-filter-selects {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.overview-filter-select {
-  min-width: 104px;
-}
-
-.overview-sections {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  box-sizing: border-box;
-}
-
-.overview-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
-.overview-section .overview-grid {
-  padding: 0;
-}
-
-.overview-section-icon {
-  flex-shrink: 0;
-  color: var(--fg-muted);
-}
-
-.overview-section-quiet .screen-section-title-text {
-  color: var(--fg-secondary);
-}
+.overview-sections { flex: 1 0 auto; display: flex; flex-direction: column; gap: 18px; box-sizing: border-box; }
+.overview-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.overview-section .overview-grid { padding: 0; }
+.overview-section-icon { flex-shrink: 0; color: var(--fg-muted); }
+.overview-section-quiet .screen-section-title-text { color: var(--fg-secondary); }
 
 .overview-grid {
   flex: 1 0 auto;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
   gap: 12px;
-  /* 同行卡片各自按内容自然高度顶部对齐（不被最高者拉齐）；
-   * 行内参差是内容量的真实表达，底部空隙交给网格行距统一。 */
   align-items: start;
   align-content: start;
   box-sizing: border-box;
@@ -75,57 +34,30 @@
   transition: border-color 120ms ease, background 120ms ease;
 }
 
-/* 动静密度分层：安静卡与已归档卡底色退回 subtle、线框降权、标题降半档字重，突出上方活跃态势。 */
 .overview-card-quiet,
 .overview-card-archived {
   --overview-card-bg: var(--bg-subtle);
   border-color: var(--line-2);
 }
-
 .overview-card-quiet .overview-card-title,
-.overview-card-archived .overview-card-title {
-  font-weight: 500;
-}
+.overview-card-archived .overview-card-title { font-weight: 500; }
 
 .overview-card:has(.overview-card-open:focus-visible),
 .overview-card:has(.overview-card-actions [aria-expanded='true']) {
   --overview-card-bg: var(--bg-hover);
   border-color: var(--border-strong);
 }
-@media (hover: hover) {
-  .overview-card:hover {
-    --overview-card-bg: var(--bg-hover);
-    border-color: var(--border-strong);
-  }
-}
 
-/* 保留通用灯位，需处理原因单独占一行，避免在窄卡上与角色和节点争宽度。 */
-.overview-card-needs_attention {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-}
-
+.overview-card-needs_attention { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 .overview-card-needs_attention:has(.overview-card-open:focus-visible),
 .overview-card-needs_attention:has(.overview-card-actions [aria-expanded='true']) {
   border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong));
 }
-@media (hover: hover) {
-  .overview-card-needs_attention:hover {
-    border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong));
-  }
-}
 
-.overview-card-running {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
-}
-
+.overview-card-running { border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
 .overview-card-running:has(.overview-card-open:focus-visible),
 .overview-card-running:has(.overview-card-actions [aria-expanded='true']) {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-}
-@media (hover: hover) {
-  .overview-card-running:hover {
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong));
-  }
 }
 
 .overview-card-attention {
@@ -139,8 +71,6 @@
   font-size: 12px;
 }
 
-/* 语义主入口：标题簇真按钮（#id + 标题），承载键盘/读屏语义；
- * 视觉延续原 span 排版（透明底、无描边、左对齐、flex 布局）。 */
 .overview-card-open {
   display: flex;
   align-items: center;
@@ -154,35 +84,18 @@
   text-align: left;
   cursor: pointer;
 }
+.overview-card-open:focus-visible { outline: none; box-shadow: none; }
 
-.overview-card-open:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-/* 批量模式勾选态：accent 边框 + 淡染底色，与筛选控件同一 accent 词汇。 */
 .overview-card.is-selected {
   --overview-card-bg: color-mix(in srgb, var(--accent) 7%, var(--bg-subtle));
   border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
-
 .overview-card.is-selected:has(.overview-card-open:focus-visible) {
   --overview-card-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
   border-color: color-mix(in srgb, var(--accent) 65%, transparent);
 }
-@media (hover: hover) {
-  .overview-card.is-selected:hover {
-    --overview-card-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
-    border-color: color-mix(in srgb, var(--accent) 65%, transparent);
-  }
-}
 
-.overview-card-batch-check {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  cursor: pointer;
-}
+.overview-card-batch-check { display: inline-flex; align-items: center; flex-shrink: 0; cursor: pointer; }
 
 .overview-card-head {
   position: relative;
@@ -193,14 +106,7 @@
   min-width: 0;
   min-height: 22px;
 }
-
-.overview-card-id {
-  font-size: 11.5px;
-  line-height: 1.3;
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
+.overview-card-id { font-size: 11.5px; line-height: 1.3; color: var(--fg-muted); flex-shrink: 0; }
 .overview-card-title {
   flex: 1;
   min-width: 0;
@@ -213,16 +119,10 @@
   color: var(--fg);
 }
 
-/* 卡面标题行右侧状态指示槽与「更多操作」菜单（同构侧栏工作集）：
- * 桌面端悬停设备下仅在悬停、键盘焦点或菜单展开时绝对定位浮出并淡出同位状态灯；
- * 触控设备保持常显并排。 */
-.overview-card-head-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
+.overview-card-head-meta,
+.overview-card-actions { display: inline-flex; align-items: center; flex-shrink: 0; }
+.overview-card-head-meta { gap: 4px; }
+.overview-card-actions { gap: 2px; }
 .overview-card-status-slot {
   width: 22px;
   height: 20px;
@@ -232,18 +132,15 @@
   flex-shrink: 0;
 }
 
-.overview-card-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
 @media (hover: hover) {
-  .overview-card-head-meta-actions-only {
-    display: contents;
+  .overview-card:hover { --overview-card-bg: var(--bg-hover); border-color: var(--border-strong); }
+  .overview-card-needs_attention:hover { border-color: color-mix(in srgb, var(--warn) 60%, var(--border-strong)); }
+  .overview-card-running:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border-strong)); }
+  .overview-card.is-selected:hover {
+    --overview-card-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
+    border-color: color-mix(in srgb, var(--accent) 65%, transparent);
   }
-
+  .overview-card-head-meta-actions-only { display: contents; }
   .overview-card-head .overview-card-actions {
     position: absolute;
     right: 0;
@@ -259,39 +156,21 @@
     background: linear-gradient(90deg, transparent 0%, var(--overview-card-bg) 38%);
     transition: opacity 100ms ease;
   }
-
   .overview-card:hover .overview-card-actions,
   .overview-card-head:has(:focus-visible) .overview-card-actions,
-  .overview-card:has(.overview-card-actions [aria-expanded='true']) .overview-card-actions {
-    opacity: 1;
-  }
-
+  .overview-card:has(.overview-card-actions [aria-expanded='true']) .overview-card-actions { opacity: 1; }
   .overview-card:hover .overview-card-actions > *,
   .overview-card-head:has(:focus-visible) .overview-card-actions > *,
-  .overview-card:has(.overview-card-actions [aria-expanded='true']) .overview-card-actions > * {
-    pointer-events: auto;
-  }
-
-  .overview-card-actions:empty {
-    display: none;
-  }
-
-  .overview-card:has(.overview-card-actions:not(:empty)) .overview-card-status-slot {
-    transition: opacity 100ms ease;
-  }
-
+  .overview-card:has(.overview-card-actions [aria-expanded='true']) .overview-card-actions > * { pointer-events: auto; }
+  .overview-card-actions:empty { display: none; }
+  .overview-card:has(.overview-card-actions:not(:empty)) .overview-card-status-slot { transition: opacity 100ms ease; }
   .overview-card:has(.overview-card-actions:not(:empty)):hover .overview-card-status-slot,
   .overview-card:has(.overview-card-actions:not(:empty)):has(.overview-card-head :focus-visible) .overview-card-status-slot,
-  .overview-card:has(.overview-card-actions:not(:empty)):has(.overview-card-actions [aria-expanded='true']) .overview-card-status-slot {
-    opacity: 0;
-  }
+  .overview-card:has(.overview-card-actions:not(:empty)):has(.overview-card-actions [aria-expanded='true']) .overview-card-status-slot { opacity: 0; }
 }
 
 @media (hover: none) {
-  .overview-card-status-slot {
-    width: 14px;
-  }
-
+  .overview-card-status-slot { width: 14px; }
   .overview-card-actions {
     position: static;
     transform: none;
@@ -301,14 +180,9 @@
     background: transparent;
     padding-left: 0;
   }
-
-  .overview-card-actions:empty {
-    display: none;
-  }
+  .overview-card-actions:empty { display: none; }
 }
 
-/* 紧凑元信息行：角色 · @节点 · 摘要 同一行；角色/节点固定可见，摘要
- * 尾随弹性单行截断（长摘要挂 title 全文），远端节点不再独占一行。 */
 .overview-card-sub {
   display: flex;
   align-items: center;
@@ -318,54 +192,17 @@
   color: var(--fg-muted);
   white-space: nowrap;
 }
-
 .overview-card-sub-profile,
-.overview-card-sub-node {
-  flex-shrink: 0;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.overview-card-sub-node { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.overview-card-sub-time { flex-shrink: 0; color: var(--fg-secondary); }
+.overview-card-sub-time-warn { color: var(--warn); }
+.overview-card-sub-summary { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.overview-card-sub-sep { flex-shrink: 0; color: var(--fg-subtle); }
 
-.overview-card-sub-time {
-  flex-shrink: 0;
-  color: var(--fg-secondary);
-}
-
-.overview-card-sub-time-warn {
-  color: var(--warn);
-}
-
-.overview-card-sub-summary {
-  flex: 1 1 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.overview-card-sub-sep {
-  flex-shrink: 0;
-  color: var(--fg-subtle);
-}
-
-/* 卡片元信息只读插槽（OVERVIEW_CARD_META_SLOT）：胶囊行布局；
- * 无贡献时组件渲染 null 零占位，空容器也归零（防多余 gap）。 */
-.overview-card-meta-slot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
+.overview-card-meta-slot,
+.overview-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .overview-card-meta-slot:empty,
-.overview-card-meta-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) {
-  display: none;
-}
-
-.overview-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
+.overview-card-meta-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
 
 .overview-chip {
   display: inline-flex;
@@ -382,37 +219,9 @@
   line-height: 1.5;
   cursor: pointer;
 }
-
-@media (hover: hover) {
-  .overview-chip:hover {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
-  }
-}
-
-.overview-chip:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  color: var(--fg);
-  box-shadow: none;
-}
-
-.overview-chip-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.overview-chip-elapsed {
-  flex-shrink: 0;
-  font-size: 10.5px;
-  color: var(--fg-muted);
-}
-
-.overview-chip-elapsed-warn {
-  color: var(--warn);
-}
+.overview-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overview-chip-elapsed { flex-shrink: 0; font-size: 10.5px; color: var(--fg-muted); }
+.overview-chip-elapsed-warn { color: var(--warn); }
 
 .overview-chip-more {
   padding: 2px 7px;
@@ -425,24 +234,14 @@
   align-self: center;
   cursor: pointer;
 }
+.overview-chip-quiet-summary { border-style: solid; background: var(--bg); }
+
+.overview-chip:focus-visible,
+.overview-chip-more:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
 
 @media (hover: hover) {
-  .overview-chip-more:hover {
-    color: var(--fg);
-    border-color: var(--border-strong);
-  }
-}
-
-.overview-chip-more:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  color: var(--fg);
-  box-shadow: none;
-}
-
-.overview-chip-quiet-summary {
-  border-style: solid;
-  background: var(--bg);
+  .overview-chip:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .overview-chip-more:hover { color: var(--fg); border-color: var(--border-strong); }
 }
 
 .overview-empty {
@@ -456,14 +255,8 @@
   align-items: center;
   gap: 12px;
 }
+.overview-empty.overview-loading .loading-state { padding: 0; font-size: inherit; }
 
-.overview-empty.overview-loading .loading-state {
-  padding: 0;
-  font-size: inherit;
-}
-
-/* 批量操作条：置入 .screen-host-body > .screen-container 同域吸顶容器，与下方
- * .overview-sections / .overview-grid 共享滚动宽度与页面留白，壳结构复用公共 .batch-bar 原语。 */
 .overview-batch-bar-wrap {
   position: sticky;
   top: 0;
@@ -473,93 +266,27 @@
   background: var(--bg);
   flex-shrink: 0;
 }
-
-.overview-batch-bar {
-  /* 壳结构/中性底色复用公共 .batch-bar 原语；吸顶留白由 .overview-batch-bar-wrap 统一承载 */
-}
-
-/* 工具栏右缘的批量管理开关（激活态走 SDK IconButton active/.btn-icon-sm.is-active）。 */
-.overview-batch-toggle {
-  flex-shrink: 0;
-}
-
-.overview-automated-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.overview-automated-banner-btn {
-  margin-left: auto;
-  flex-shrink: 0;
-}
+.overview-batch-bar { /* 壳结构复用公共 .batch-bar 原语 */ }
+.overview-batch-toggle { flex-shrink: 0; }
+.overview-automated-banner { display: flex; align-items: center; gap: 8px; }
+.overview-automated-banner-btn { margin-left: auto; flex-shrink: 0; }
 
 @container (max-width: 680px) {
-  .overview-toolbar {
-    gap: 8px;
-  }
-
-  .overview-filter-selects {
-    flex: 1 1 100%;
-  }
-
-  .overview-filter-select {
-    flex: 1 1 104px;
-    min-width: 104px;
-  }
-
-  .overview-toolbar .screen-toolbar-actions {
-    flex-wrap: nowrap;
-  }
-
-  .overview-toolbar .overview-search-box {
-    flex: 1 1 0;
-    width: auto;
-    min-width: 0;
-    max-width: none;
-  }
-
-  .overview-sections {
-    gap: 14px;
-  }
-
-  .overview-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
+  .overview-toolbar { gap: 8px; }
+  .overview-filter-selects { flex: 1 1 100%; }
+  .overview-filter-select { flex: 1 1 104px; min-width: 104px; }
+  .overview-toolbar .screen-toolbar-actions { flex-wrap: nowrap; }
+  .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+  .overview-sections { gap: 14px; }
+  .overview-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
 
 @media (max-width: 680px) {
-  .overview-toolbar {
-    gap: 8px;
-  }
-
-  .overview-filter-selects {
-    flex: 1 1 100%;
-  }
-
-  .overview-filter-select {
-    flex: 1 1 104px;
-    min-width: 104px;
-  }
-
-  .overview-toolbar .screen-toolbar-actions {
-    flex-wrap: nowrap;
-  }
-
-  .overview-toolbar .overview-search-box {
-    flex: 1 1 0;
-    width: auto;
-    min-width: 0;
-    max-width: none;
-  }
-
-  .overview-sections {
-    gap: 14px;
-  }
-
-  .overview-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
+  .overview-toolbar { gap: 8px; }
+  .overview-filter-selects { flex: 1 1 100%; }
+  .overview-filter-select { flex: 1 1 104px; min-width: 104px; }
+  .overview-toolbar .screen-toolbar-actions { flex-wrap: nowrap; }
+  .overview-toolbar .overview-search-box { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+  .overview-sections { gap: 14px; }
+  .overview-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }

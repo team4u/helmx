@@ -57,6 +57,9 @@ export interface OmniboxMatchResult {
   matchedModelName?: string
 }
 
+const sameDefined = <T>(a: T | undefined, b: T | undefined): boolean =>
+  a !== undefined && b !== undefined && a === b
+
 /**
  * Pure, zero-plugin-ID-hardcoded affinity evaluator against the active surface.
  * Uses only backend-stamped `item.contextMatch` and declarative `item.affinity`.
@@ -66,17 +69,18 @@ export function computeItemSurfaceAffinity(
   activeSurface: OmniboxSurfaceContext | undefined,
 ): OmniboxAffinityLevel {
   if (item.contextMatch !== undefined) return item.contextMatch
-  if (activeSurface === undefined) return 'none'
-  const aff = item.affinity
-  if (aff === undefined) return 'none'
+  const aff = activeSurface !== undefined ? item.affinity : undefined
+  if (activeSurface === undefined || aff === undefined) return 'none'
 
-  switch (activeSurface.kind) {
+  const kind = activeSurface.kind
+  const declaresKind = aff.surfaces?.includes(kind) === true
+  const rejectsKind = aff.surfaces !== undefined && !declaresKind
+
+  switch (kind) {
     case 'screen': {
-      if (aff.surfaces !== undefined && !aff.surfaces.includes('screen')) {
-        return 'none'
-      }
+      if (rejectsKind) return 'none'
       if (aff.pluginId !== undefined) {
-        if (activeSurface.pluginId !== undefined && aff.pluginId === activeSurface.pluginId) {
+        if (sameDefined(aff.pluginId, activeSurface.pluginId)) {
           if (aff.screenIds !== undefined && aff.screenIds.length > 0) {
             return activeSurface.screenId !== undefined && aff.screenIds.includes(activeSurface.screenId)
               ? 'primary'
@@ -87,121 +91,69 @@ export function computeItemSurfaceAffinity(
           }
           return 'primary'
         }
-        // Cross-plugin command explicitly declaring `surfaces: ['screen']` without screenIds
-        if (
-          item.kind === 'command' &&
-          aff.surfaces?.includes('screen') &&
-          aff.screenId === undefined &&
-          aff.screenIds === undefined
-        ) {
+        if (item.kind === 'command' && declaresKind && aff.screenId === undefined && aff.screenIds === undefined) {
           return 'domain'
         }
         return 'none'
       }
-      if (aff.surfaces?.includes('screen')) {
-        if (aff.screenIds !== undefined && aff.screenIds.length > 0) {
-          return activeSurface.screenId !== undefined && aff.screenIds.includes(activeSurface.screenId)
-            ? 'domain'
-            : 'none'
-        }
-        return 'domain'
+      if (!declaresKind) return 'none'
+      if (aff.screenIds !== undefined && aff.screenIds.length > 0) {
+        return activeSurface.screenId !== undefined && aff.screenIds.includes(activeSurface.screenId)
+          ? 'domain'
+          : 'none'
       }
-      return 'none'
+      return 'domain'
     }
     case 'plugins': {
-      if (aff.surfaces !== undefined && !aff.surfaces.includes('plugins')) {
-        return 'none'
-      }
-      if (
-        activeSurface.pluginId !== undefined &&
-        aff.pluginId !== undefined &&
-        aff.pluginId === activeSurface.pluginId
-      ) {
+      if (rejectsKind) return 'none'
+      if (sameDefined(activeSurface.pluginId, aff.pluginId) || sameDefined(activeSurface.entityId, aff.entityId)) {
         return 'primary'
       }
-      if (
-        activeSurface.entityId !== undefined &&
-        aff.entityId !== undefined &&
-        aff.entityId === activeSurface.entityId
-      ) {
-        return 'primary'
-      }
-      return aff.surfaces?.includes('plugins') ? 'domain' : 'none'
+      return declaresKind ? 'domain' : 'none'
     }
     case 'conversation': {
       if (aff.conversationId !== undefined) {
-        return activeSurface.conversationId !== undefined &&
-          aff.conversationId === activeSurface.conversationId
-          ? 'primary'
-          : 'none'
+        return sameDefined(aff.conversationId, activeSurface.conversationId) ? 'primary' : 'none'
       }
-      if (aff.surfaces?.includes('conversation')) {
-        if (aff.profileId !== undefined && activeSurface.profileId !== undefined) {
-          return aff.profileId === activeSurface.profileId ? 'domain' : 'none'
-        }
-        return 'domain'
+      if (!declaresKind) return 'none'
+      if (aff.profileId !== undefined && activeSurface.profileId !== undefined) {
+        return aff.profileId === activeSurface.profileId ? 'domain' : 'none'
       }
-      return 'none'
+      return 'domain'
     }
     case 'agent': {
-      if (
-        activeSurface.profileId !== undefined &&
-        aff.profileId !== undefined &&
-        aff.profileId === activeSurface.profileId
-      ) {
-        return aff.surfaces?.includes('agent') ? 'primary' : 'domain'
+      if (sameDefined(activeSurface.profileId, aff.profileId)) {
+        return declaresKind ? 'primary' : 'domain'
       }
-      if (aff.surfaces?.includes('agent') && aff.profileId === undefined) {
-        return 'domain'
-      }
-      return 'none'
+      return declaresKind && aff.profileId === undefined ? 'domain' : 'none'
     }
     case 'overview':
     case 'profiles':
     case 'models':
     case 'skills':
     case 'nodes': {
-      if (aff.surfaces !== undefined && !aff.surfaces.includes(activeSurface.kind)) {
-        return 'none'
-      }
-      if (
-        activeSurface.entityId !== undefined &&
-        aff.entityId !== undefined &&
-        aff.entityId === activeSurface.entityId
-      ) {
-        return 'primary'
-      }
-      if (
-        activeSurface.kind === 'profiles' &&
-        activeSurface.profileId !== undefined &&
-        aff.profileId !== undefined &&
-        aff.profileId === activeSurface.profileId
-      ) {
-        return 'primary'
-      }
-      return aff.surfaces?.includes(activeSurface.kind) ? 'domain' : 'none'
+      if (rejectsKind) return 'none'
+      if (sameDefined(activeSurface.entityId, aff.entityId)) return 'primary'
+      if (kind === 'profiles' && sameDefined(activeSurface.profileId, aff.profileId)) return 'primary'
+      return declaresKind ? 'domain' : 'none'
     }
   }
 }
 
 export function computeAffinityBonus(affinity: OmniboxAffinityLevel): number {
-  if (affinity === 'primary') return OMNIBOX_PRIMARY_AFFINITY_BONUS
-  if (affinity === 'domain') return OMNIBOX_DOMAIN_AFFINITY_BONUS
-  return 0
+  return affinity === 'primary'
+    ? OMNIBOX_PRIMARY_AFFINITY_BONUS
+    : affinity === 'domain'
+      ? OMNIBOX_DOMAIN_AFFINITY_BONUS
+      : 0
 }
 
 export function affinityRank(affinity: OmniboxAffinityLevel): 0 | 1 | 2 {
-  if (affinity === 'primary') return 2
-  if (affinity === 'domain') return 1
-  return 0
+  return affinity === 'primary' ? 2 : affinity === 'domain' ? 1 : 0
 }
 
 export function tokenizeOmniboxQuery(query: string): string[] {
-  return query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean)
+  return query.trim().toLowerCase().split(/\s+/).filter(Boolean)
 }
 
 export function parsePositiveIntStrict(raw: string): number | null {
@@ -236,7 +188,6 @@ export function parseOmniboxQuery(raw: string, selectedScope: OmniboxScope): Par
   const numericId = prefixMode === null ? parsePositiveIntStrict(trimmed) : null
   const searchLower = searchText.toLowerCase()
   const tokens = tokenizeOmniboxQuery(searchText)
-  const hasSettingIntent = tokens.some((tok) => SETTING_INTENT_TOKENS.has(tok))
 
   return {
     raw,
@@ -248,15 +199,13 @@ export function parseOmniboxQuery(raw: string, selectedScope: OmniboxScope): Par
     tokens,
     exactConversationId,
     numericId,
-    hasSettingIntent,
+    hasSettingIntent: tokens.some((tok) => SETTING_INTENT_TOKENS.has(tok)),
   }
 }
 
 export function resolveNextOmniboxScope(current: OmniboxScope, delta: 1 | -1): OmniboxScope {
   const idx = OMNIBOX_SCOPES.indexOf(current)
-  const safeIdx = idx === -1 ? 0 : idx
-  const nextIdx = (safeIdx + delta + OMNIBOX_SCOPES.length) % OMNIBOX_SCOPES.length
-  return OMNIBOX_SCOPES[nextIdx]!
+  return OMNIBOX_SCOPES[((idx === -1 ? 0 : idx) + delta + OMNIBOX_SCOPES.length) % OMNIBOX_SCOPES.length]!
 }
 
 export function resolveOmniboxEscapeAction(state: {
@@ -328,8 +277,7 @@ export function findQueryTokenRanges(text: string, query: string): SearchHighlig
     for (let match = re.exec(text); match !== null; match = re.exec(text)) {
       if (match[0].length === 0) break
       spans.push({ start: match.index, end: match.index + match[0].length })
-      count += 1
-      if (count >= MAX_FALLBACK_HIGHLIGHT_MATCHES_PER_TOKEN) break
+      if (++count >= MAX_FALLBACK_HIGHLIGHT_MATCHES_PER_TOKEN) break
     }
   }
   return normalizeHighlightSpans(text.length, spans)
@@ -351,16 +299,24 @@ export function splitTextByHighlightRanges(
     segments.push({ text: text.slice(span.start, span.end), highlighted: true })
     cursor = span.end
   }
-  if (cursor < text.length) {
-    segments.push({ text: text.slice(cursor), highlighted: false })
-  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), highlighted: false })
   return segments
+}
+
+function resolveHighlightSegments(
+  text: string,
+  highlights: ReadonlyArray<SearchHighlightSpan> | undefined,
+  query: string,
+): HighlightSegment[] {
+  return splitTextByHighlightRanges(
+    text,
+    highlights !== undefined ? highlights : findQueryTokenRanges(text, query),
+  )
 }
 
 /**
  * Resolves snippet highlight segments honestly:
- * - When `highlights` is provided (including `[]`), trusts backend UTF-16 ranges verbatim
- *   and never fabricates token matches (e.g. title-only FTS hits keep `[]`).
+ * - When `highlights` is provided (including `[]`), trusts backend UTF-16 ranges verbatim.
  * - When `highlights` is `undefined`, falls back to case-insensitive literal token matching.
  */
 export function resolveSnippetHighlightSegments(
@@ -368,8 +324,7 @@ export function resolveSnippetHighlightSegments(
   highlights: ReadonlyArray<SearchHighlightSpan> | undefined,
   query: string,
 ): HighlightSegment[] {
-  const spans = highlights !== undefined ? highlights : findQueryTokenRanges(snippet, query)
-  return splitTextByHighlightRanges(snippet, spans)
+  return resolveHighlightSegments(snippet, highlights, query)
 }
 
 export function resolveTitleHighlightSegments(
@@ -377,8 +332,7 @@ export function resolveTitleHighlightSegments(
   titleHighlights: ReadonlyArray<SearchHighlightSpan> | undefined,
   query: string,
 ): HighlightSegment[] {
-  const spans = titleHighlights !== undefined ? titleHighlights : findQueryTokenRanges(title, query)
-  return splitTextByHighlightRanges(title, spans)
+  return resolveHighlightSegments(title, titleHighlights, query)
 }
 
 interface WordInitial {
@@ -422,13 +376,12 @@ export function matchWordInitialAcronym(
   if (initials.length < queryLower.length) return null
   const initialStr = initials.map((item) => item.char).join('')
   if (!initialStr.startsWith(queryLower)) return null
-  const spans = initials.slice(0, queryLower.length).map((item) => ({
-    start: item.index,
-    end: item.index + 1,
-  }))
   return {
     exact: initialStr.length === queryLower.length,
-    spans: normalizeHighlightSpans(text.length, spans),
+    spans: normalizeHighlightSpans(
+      text.length,
+      initials.slice(0, queryLower.length).map((item) => ({ start: item.index, end: item.index + 1 })),
+    ),
   }
 }
 
@@ -453,7 +406,8 @@ export function matchFuzzySubsequence(
     let firstInterior = -1
     for (let i = cursor; i < lower.length; i += 1) {
       if (lower[i] !== target) continue
-      const isBoundary = i === 0 || WORD_SEPARATOR_RE.test(text[i - 1]!) || (text[i]! >= 'A' && text[i]! <= 'Z')
+      const isBoundary =
+        i === 0 || WORD_SEPARATOR_RE.test(text[i - 1]!) || (text[i]! >= 'A' && text[i]! <= 'Z')
       if (isBoundary) {
         found = i
         boundaryHits += 1
@@ -471,64 +425,64 @@ export function matchFuzzySubsequence(
   }
 
   const spanLen = positions[positions.length - 1]! - positions[0]! + 1
-  const maxAllowedSpan = queryLower.length * 3 + 4
-  if (spanLen > maxAllowedSpan) return null
+  if (spanLen > queryLower.length * 3 + 4) return null
   if (boundaryHits === 0 && consecutiveBonus < queryLower.length - 1) return null
 
-  const spans = normalizeHighlightSpans(
-    text.length,
-    positions.map((pos) => ({ start: pos, end: pos + 1 })),
-  )
   const compactness = Math.max(0, 40 - (spanLen - queryLower.length) * 4)
-  const score = Math.min(520, 400 + compactness + boundaryHits * 18 + consecutiveBonus * 10)
-  return { spans, score }
+  return {
+    spans: normalizeHighlightSpans(
+      text.length,
+      positions.map((pos) => ({ start: pos, end: pos + 1 })),
+    ),
+    score: Math.min(520, 400 + compactness + boundaryHits * 18 + consecutiveBonus * 10),
+  }
 }
 
 function findMatchedProviderModel(item: OmniboxItem, tokens: ReadonlyArray<string>): string | undefined {
-  if (!item.providerModels || item.providerModels.length === 0 || tokens.length === 0) return undefined
-  const firstDirect = item.providerModels.find((m) => {
-    const idLower = m.id.toLowerCase()
-    const nameLower = m.name.toLowerCase()
-    return tokens.every((tok) => idLower.includes(tok) || nameLower.includes(tok))
-  })
-  if (firstDirect) return firstDirect.name || firstDirect.id
-  const partial = item.providerModels.find((m) => {
-    const idLower = m.id.toLowerCase()
-    const nameLower = m.name.toLowerCase()
-    return tokens.some((tok) => tok.length >= 2 && (idLower.includes(tok) || nameLower.includes(tok)))
-  })
-  return partial ? partial.name || partial.id : undefined
+  const models = item.providerModels
+  if (!models || models.length === 0 || tokens.length === 0) return undefined
+  const match =
+    models.find((m) => {
+      const id = m.id.toLowerCase()
+      const name = m.name.toLowerCase()
+      return tokens.every((tok) => id.includes(tok) || name.includes(tok))
+    }) ??
+    models.find((m) => {
+      const id = m.id.toLowerCase()
+      const name = m.name.toLowerCase()
+      return tokens.some((tok) => tok.length >= 2 && (id.includes(tok) || name.includes(tok)))
+    })
+  return match ? match.name || match.id : undefined
+}
+
+function makeMatch(
+  score: number,
+  tier: 0 | 1 | 2 | 3,
+  titleHighlights: SearchHighlightSpan[],
+  matchedModelName?: string,
+): OmniboxMatchResult {
+  return {
+    score,
+    tier,
+    isExactTopHit: tier === 0,
+    titleHighlights,
+    ...(matchedModelName !== undefined ? { matchedModelName } : {}),
+  }
 }
 
 function scoreConversationItem(
   item: OmniboxItem,
   parsed: ParsedOmniboxQuery,
-  frecencyBonus: number,
-  affinityBonus: number,
-  openTabBonus: number,
+  totalBonus: number,
 ): OmniboxMatchResult | null {
   const conv = item.conv
   if (!conv) return null
 
   // Strict `#123` pin: match ONLY the exact conversation ID, never `#4` -> `#40`
   if (parsed.exactConversationId !== null) {
-    if (conv.id !== parsed.exactConversationId) return null
-    return {
-      score: 1000,
-      tier: 0,
-      isExactTopHit: true,
-      titleHighlights: [],
-    }
+    return conv.id === parsed.exactConversationId ? makeMatch(1000, 0, []) : null
   }
-
-  if (parsed.tokens.length === 0) {
-    return {
-      score: 500 + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 2,
-      isExactTopHit: false,
-      titleHighlights: [],
-    }
-  }
+  if (parsed.tokens.length === 0) return makeMatch(500 + totalBonus, 2, [])
 
   const titleLower = conv.title.toLowerCase()
   const profileLower = conv.profileId.toLowerCase()
@@ -550,49 +504,12 @@ function scoreConversationItem(
     }
   }
 
-  if (parsed.numericId !== null && conv.id === parsed.numericId) {
-    return {
-      score: 990,
-      tier: 0,
-      isExactTopHit: true,
-      titleHighlights: [],
-    }
-  }
-
-  if (titleLower === parsed.searchLower) {
-    return {
-      score: 980,
-      tier: 0,
-      isExactTopHit: true,
-      titleHighlights: findQueryTokenRanges(item.title, parsed.searchText),
-    }
-  }
-
+  if (parsed.numericId !== null && conv.id === parsed.numericId) return makeMatch(990, 0, [])
   const titleSpans = findQueryTokenRanges(item.title, parsed.searchText)
-  if (titleLower.startsWith(parsed.searchLower)) {
-    return {
-      score: 900 + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 1,
-      isExactTopHit: false,
-      titleHighlights: titleSpans,
-    }
-  }
-
-  if (parsed.tokens.every((tok) => titleLower.includes(tok))) {
-    return {
-      score: 760 + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 2,
-      isExactTopHit: false,
-      titleHighlights: titleSpans,
-    }
-  }
-
-  return {
-    score: 620 + frecencyBonus + affinityBonus + openTabBonus,
-    tier: 2,
-    isExactTopHit: false,
-    titleHighlights: titleSpans,
-  }
+  if (titleLower === parsed.searchLower) return makeMatch(980, 0, titleSpans)
+  if (titleLower.startsWith(parsed.searchLower)) return makeMatch(900 + totalBonus, 1, titleSpans)
+  const base = parsed.tokens.every((tok) => titleLower.includes(tok)) ? 760 : 620
+  return makeMatch(base + totalBonus, 2, titleSpans)
 }
 
 export function scoreOmniboxItem(
@@ -602,165 +519,103 @@ export function scoreOmniboxItem(
   affinityBonus = 0,
   openTabBonus = 0,
 ): OmniboxMatchResult | null {
+  const totalBonus = frecencyBonus + affinityBonus + openTabBonus
   if (item.kind === 'conversation' && item.conv !== undefined) {
-    return scoreConversationItem(item, parsed, frecencyBonus, affinityBonus, openTabBonus)
+    return scoreConversationItem(item, parsed, totalBonus)
   }
 
   if (parsed.exactConversationId !== null) {
-    if (item.kind === 'tab' && item.conv?.id === parsed.exactConversationId) {
-      return {
-        score: 1000,
-        tier: 0,
-        isExactTopHit: true,
-        titleHighlights: [],
-      }
-    }
-    return null
+    return item.kind === 'tab' && item.conv?.id === parsed.exactConversationId
+      ? makeMatch(1000, 0, [])
+      : null
   }
 
   const { searchText, searchLower, tokens } = parsed
-  if (tokens.length === 0) {
-    return {
-      score: 500 + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 2,
-      isExactTopHit: false,
-      titleHighlights: [],
-    }
-  }
+  if (tokens.length === 0) return makeMatch(500 + totalBonus, 2, [])
 
   const primaryRaw = item.searchTerms.primary.filter((s) => s.trim() !== '')
   const primaryLower = primaryRaw.map((s) => s.toLowerCase())
   const breadcrumbLower = (item.searchTerms.breadcrumb ?? []).map((s) => s.toLowerCase()).filter(Boolean)
   const aliasesLower = (item.searchTerms.aliases ?? []).map((s) => s.toLowerCase()).filter(Boolean)
   const exactTokensLower = (item.searchTerms.exactTokens ?? []).map((s) => s.toLowerCase()).filter(Boolean)
-  const matchedModelName = findMatchedProviderModel(item, tokens)
+  const matchedModel = findMatchedProviderModel(item, tokens)
+  const titleSpans = () => findQueryTokenRanges(item.title, searchText)
 
-  // Tier 0: Exact canonical token (e.g. '/plan', 'anthropic', 'coder', 'builtin:triggers') or exact primary title
-  // Intentionally omits bonuses so non-exact items can NEVER overpower a Tier 0 Top Hit.
-  if (exactTokensLower.includes(searchLower)) {
-    return {
-      score: 1000,
-      tier: 0,
-      isExactTopHit: true,
-      titleHighlights: findQueryTokenRanges(item.title, searchText),
-      ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-    }
-  }
-  if (primaryLower.includes(searchLower)) {
-    return {
-      score: 980,
-      tier: 0,
-      isExactTopHit: true,
-      titleHighlights: findQueryTokenRanges(item.title, searchText),
-      ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-    }
-  }
+  // Tier 0: Exact canonical token or exact primary title (intentionally omits bonuses)
+  if (exactTokensLower.includes(searchLower)) return makeMatch(1000, 0, titleSpans(), matchedModel)
+  if (primaryLower.includes(searchLower)) return makeMatch(980, 0, titleSpans(), matchedModel)
 
   // Tier 1a: Prefix match on primary title / any locale primary / exactToken
   const displayLower = item.title.toLowerCase()
   if (displayLower.startsWith(searchLower)) {
-    return {
-      score: 920 + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 1,
-      isExactTopHit: false,
-      titleHighlights: [{ start: 0, end: Math.min(item.title.length, searchText.length) }],
-      ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-    }
+    return makeMatch(
+      920 + totalBonus,
+      1,
+      [{ start: 0, end: Math.min(item.title.length, searchText.length) }],
+      matchedModel,
+    )
   }
-  if (primaryLower.some((p) => p.startsWith(searchLower)) || exactTokensLower.some((e) => e.startsWith(searchLower))) {
-    return {
-      score: 890 + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 1,
-      isExactTopHit: false,
-      titleHighlights: findQueryTokenRanges(item.title, searchText),
-      ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-    }
+  if (
+    primaryLower.some((p) => p.startsWith(searchLower)) ||
+    exactTokensLower.some((e) => e.startsWith(searchLower))
+  ) {
+    return makeMatch(890 + totalBonus, 1, titleSpans(), matchedModel)
   }
 
   // Tier 1b: Word-initial acronym match (`pf` -> `port-forward`, `md` -> `models/defaults`)
   if (tokens.length === 1) {
     const displayAcronym = matchWordInitialAcronym(item.title, searchLower)
     if (displayAcronym !== null) {
-      return {
-        score: (displayAcronym.exact ? 875 : 845) + frecencyBonus + affinityBonus + openTabBonus,
-        tier: 1,
-        isExactTopHit: false,
-        titleHighlights: displayAcronym.spans,
-        ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-      }
+      return makeMatch(
+        (displayAcronym.exact ? 875 : 845) + totalBonus,
+        1,
+        displayAcronym.spans,
+        matchedModel,
+      )
     }
-    for (const candidate of [...primaryRaw, ...(item.searchTerms.exactTokens ?? []), ...(item.searchTerms.aliases ?? [])]) {
+    for (const candidate of [
+      ...primaryRaw,
+      ...(item.searchTerms.exactTokens ?? []),
+      ...(item.searchTerms.aliases ?? []),
+    ]) {
       const acronym = matchWordInitialAcronym(candidate, searchLower)
       if (acronym !== null) {
-        return {
-          score: (acronym.exact ? 855 : 825) + frecencyBonus + affinityBonus + openTabBonus,
-          tier: 1,
-          isExactTopHit: false,
-          titleHighlights: findQueryTokenRanges(item.title, searchText),
-          ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-        }
+        return makeMatch((acronym.exact ? 855 : 825) + totalBonus, 1, titleSpans(), matchedModel)
       }
     }
   }
 
   // Tier 2: Multi-token AND substring matching across weighted fields
   const allFields = [...primaryLower, ...exactTokensLower, ...breadcrumbLower, ...aliasesLower]
-  const allTokensMatch = tokens.every((tok) => allFields.some((field) => field.includes(tok)))
-  if (allTokensMatch) {
-    const titleHitsAll = tokens.every((tok) => displayLower.includes(tok))
-    const primaryHitsAll = tokens.every((tok) => primaryLower.some((p) => p.includes(tok)))
-    const primaryOrCrumbHitsAll = tokens.every(
-      (tok) =>
-        primaryLower.some((p) => p.includes(tok)) ||
-        exactTokensLower.some((e) => e.includes(tok)) ||
-        breadcrumbLower.some((b) => b.includes(tok)),
-    )
-    const primaryHitsSome = tokens.some(
-      (tok) => primaryLower.some((p) => p.includes(tok)) || exactTokensLower.some((e) => e.includes(tok)),
-    )
-
+  if (tokens.every((tok) => allFields.some((field) => field.includes(tok)))) {
+    const anyIn = (list: ReadonlyArray<string>, tok: string) => list.some((s) => s.includes(tok))
     let baseScore = 620
-    if (titleHitsAll) {
+    if (tokens.every((tok) => displayLower.includes(tok))) {
       baseScore = displayLower.startsWith(tokens[0]!) ? 780 : 760
-    } else if (primaryHitsAll) {
+    } else if (tokens.every((tok) => anyIn(primaryLower, tok))) {
       baseScore = 740
-    } else if (primaryOrCrumbHitsAll) {
+    } else if (
+      tokens.every(
+        (tok) => anyIn(primaryLower, tok) || anyIn(exactTokensLower, tok) || anyIn(breadcrumbLower, tok),
+      )
+    ) {
       baseScore = 690
-    } else if (primaryHitsSome) {
+    } else if (tokens.some((tok) => anyIn(primaryLower, tok) || anyIn(exactTokensLower, tok))) {
       baseScore = 650
     }
-
-    return {
-      score: baseScore + frecencyBonus + affinityBonus + openTabBonus,
-      tier: 2,
-      isExactTopHit: false,
-      titleHighlights: findQueryTokenRanges(item.title, searchText),
-      ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-    }
+    return makeMatch(baseScore + totalBonus, 2, titleSpans(), matchedModel)
   }
 
-  // Tier 3: Compact ordered fuzzy subsequence on primary titles / exactTokens (single-token queries only)
+  // Tier 3: Compact ordered fuzzy subsequence on primary titles / exactTokens (single-token only)
   if (tokens.length === 1) {
     const displayFuzzy = matchFuzzySubsequence(item.title, searchLower)
     if (displayFuzzy !== null) {
-      return {
-        score: displayFuzzy.score + frecencyBonus + affinityBonus + openTabBonus,
-        tier: 3,
-        isExactTopHit: false,
-        titleHighlights: displayFuzzy.spans,
-        ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-      }
+      return makeMatch(displayFuzzy.score + totalBonus, 3, displayFuzzy.spans, matchedModel)
     }
     for (const candidate of [...primaryRaw, ...(item.searchTerms.exactTokens ?? [])]) {
       const fuzzy = matchFuzzySubsequence(candidate, searchLower)
       if (fuzzy !== null) {
-        return {
-          score: Math.max(400, fuzzy.score - 20) + frecencyBonus + affinityBonus + openTabBonus,
-          tier: 3,
-          isExactTopHit: false,
-          titleHighlights: [],
-          ...(matchedModelName !== undefined ? { matchedModelName } : {}),
-        }
+        return makeMatch(Math.max(400, fuzzy.score - 20) + totalBonus, 3, [], matchedModel)
       }
     }
   }

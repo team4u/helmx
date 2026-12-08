@@ -24,9 +24,6 @@ import {
   type QualifiedCommand,
 } from '../lib/commands-model.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
-import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
-
-const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 import {
   useAuthConnection,
   useCatalogActions,
@@ -49,8 +46,9 @@ import {
   useWorkbenchState,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
-import type { LocalePreference, ResolvedTarget } from '../lib/types.js'
+import type { ResolvedTarget } from '../lib/types.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
+import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
@@ -66,6 +64,8 @@ import {
   type OmniboxSection,
   type ParsedOmniboxQuery,
 } from './types.js'
+
+const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
 export interface UseOmniboxCatalogOptions {
   onClose: () => void
@@ -141,7 +141,7 @@ export function useOmniboxCatalog({
   const [frecencyEntries, setFrecencyEntries] = useState<FrecencyEntry[]>(() => loadFrecencyEntries())
   const skipCloseAutoFocusRef = useRef(false)
   const pendingCloseTabKeyRef = useRef<string | null>(null)
-  const prevTabsSnapRef = useRef<{ activeKey: string; count: number }>({
+  const prevTabsSnapRef = useRef({
     activeKey: workspaceTabs.strip.activeKey,
     count: workspaceTabs.strip.tabs.length,
   })
@@ -161,12 +161,13 @@ export function useOmniboxCatalog({
   const activePanel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
   const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, activePanel, rightOpen)
   const enabledPluginIds = useMemo(() => collectEnabledPluginIds(plugins), [plugins])
-
-  const activeConversation = useMemo(() => {
-    if (activeTarget.kind !== 'conversation') return undefined
-    return conversations.find((c) => c.id === activeTarget.conversationId)
-  }, [activeTarget, conversations])
-
+  const activeConversation = useMemo(
+    () =>
+      activeTarget.kind === 'conversation'
+        ? conversations.find((c) => c.id === activeTarget.conversationId)
+        : undefined,
+    [activeTarget, conversations],
+  )
   const activeSurface = useMemo(
     () => resolveOmniboxSurfaceContext(activeTarget, activeConversation),
     [activeTarget, activeConversation],
@@ -191,10 +192,9 @@ export function useOmniboxCatalog({
         window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>(HELMX_SHORTCUT_EVENT, { detail }))
         return
       }
-      const actionId = cmd.spec.actionId
-      if (!actionId) return
+      if (!cmd.spec.actionId) return
       void actions
-        .invokePluginAction(commandActionPluginId(cmd), actionId, cmd.spec.input, activeConversation?.id)
+        .invokePluginAction(commandActionPluginId(cmd), cmd.spec.actionId, cmd.spec.input, activeConversation?.id)
         .then(() =>
           actions.pushNotice({
             type: 'notification',
@@ -219,16 +219,8 @@ export function useOmniboxCatalog({
     () => commandsForConversation(groupedUi.commands, activeConversation),
     [groupedUi.commands, activeConversation],
   )
-
-  const localePref: LocalePreference = storeLocalePref ?? 'auto'
-
-  const openTargetRaw = useCallback(
-    (target: string) => {
-      actions.openTarget(target)
-    },
-    [actions.openTarget],
-  )
-
+  const localePref = storeLocalePref ?? 'auto'
+  const openTargetRaw = useCallback((target: string) => actions.openTarget(target), [actions.openTarget])
   const openWorkspaceTabKeys = useMemo(
     () => new Set(workspaceTabs.strip.tabs.map((tab) => tab.key)),
     [workspaceTabs.strip.tabs],
@@ -316,17 +308,10 @@ export function useOmniboxCatalog({
       primaryTarget,
       locale,
       t,
-      actions.setWorkbenchOpen,
-      actions.closeRightStage,
-      actions.reopenLastClosedWorkspaceTab,
+      actions,
       invokePluginCommand,
       openTargetRaw,
       openShortcutsModal,
-      actions.toggleSidebarCollapsed,
-      actions.toggleTheme,
-      actions.setLocalePreference,
-      actions.setLocale,
-      actions.setQuietNotify,
     ],
   )
 
@@ -334,33 +319,13 @@ export function useOmniboxCatalog({
     () => buildAsyncMessageItems(asyncMessages, conversations, t, activeConversation?.id),
     [asyncMessages, conversations, t, activeConversation?.id],
   )
-
   const asyncPluginItems = useMemo(
     () => buildAsyncPluginResourceItems(asyncPluginHits, conversations, plugins, locale, groupedUi.screens),
     [asyncPluginHits, conversations, plugins, locale, groupedUi.screens],
   )
-
   const asyncSuggestItems = useMemo(
     () => buildAsyncPluginResourceItems(asyncSuggestHits, conversations, plugins, locale, groupedUi.screens),
     [asyncSuggestHits, conversations, plugins, locale, groupedUi.screens],
-  )
-
-  const formatMatchedModelSubtitle = useCallback(
-    (modelName: string, currentSubtitle?: string) => {
-      const note = t('modals.omnibox.matchedModel', { model: modelName })
-      return currentSubtitle !== undefined && currentSubtitle !== '' ? `${note} · ${currentSubtitle}` : note
-    },
-    [t],
-  )
-
-  const formatSurfaceSectionTitle = useCallback(
-    (label: string) => t('modals.omnibox.surfaceSectionTitle', { label }),
-    [t],
-  )
-
-  const formatFilterToSurfaceLabel = useCallback(
-    (label: string) => t('modals.omnibox.filterToSurface', { label }),
-    [t],
   )
 
   const view = useMemo(
@@ -383,9 +348,12 @@ export function useOmniboxCatalog({
         asyncMessageItems,
         asyncSuggestItems,
         frecencyEntries,
-        formatMatchedModelSubtitle,
-        formatSurfaceSectionTitle,
-        formatFilterToSurfaceLabel,
+        formatMatchedModelSubtitle: (modelName, currentSubtitle) => {
+          const note = t('modals.omnibox.matchedModel', { model: modelName })
+          return currentSubtitle !== undefined && currentSubtitle !== '' ? `${note} · ${currentSubtitle}` : note
+        },
+        formatSurfaceSectionTitle: (label) => t('modals.omnibox.surfaceSectionTitle', { label }),
+        formatFilterToSurfaceLabel: (label) => t('modals.omnibox.filterToSurface', { label }),
       }),
     [
       query,
@@ -397,9 +365,7 @@ export function useOmniboxCatalog({
       asyncMessageItems,
       asyncSuggestItems,
       frecencyEntries,
-      formatMatchedModelSubtitle,
-      formatSurfaceSectionTitle,
-      formatFilterToSurfaceLabel,
+      t,
     ],
   )
 
@@ -410,16 +376,13 @@ export function useOmniboxCatalog({
           ? item.secondaryAction.intent
           : item.intent
 
-      // Only record explicitly eligible local pages/settings so transient async plugin hits never evict the 32-entry LRU.
       if (item.recentEligible === true) {
         setFrecencyEntries((prev) => recordFrecencyUse(prev, item.id))
       }
-
       if (intent.type === 'preview') {
         setPreviewCmd({ pluginId: intent.pluginId, spec: intent.spec })
         return
       }
-
       if (intent.type === 'workbench') {
         skipCloseAutoFocusRef.current = true
         close()
@@ -441,11 +404,9 @@ export function useOmniboxCatalog({
                 ...(nav.highlightEntryId !== undefined ? { highlightEntryId: nav.highlightEntryId } : {}),
               }
             : undefined
-
         if (nav.target.kind === 'agent') {
-          const agentProfileId = nav.target.profileId
           openStandbyWithFocus(
-            { panel: nav.split ? 'split' : 'primary', profileId: agentProfileId },
+            { panel: nav.split ? 'split' : 'primary', profileId: nav.target.profileId },
             () => {
               close()
               actions.openTarget(nav.target, opts)
@@ -453,12 +414,9 @@ export function useOmniboxCatalog({
           )
           return
         }
-
         close()
         actions.openTarget(nav.target, opts)
-        if (nav.focusAnchor !== undefined) {
-          actions.focusSearchAnchor(nav.focusAnchor)
-        }
+        if (nav.focusAnchor !== undefined) actions.focusSearchAnchor(nav.focusAnchor)
         return
       }
 
@@ -466,20 +424,12 @@ export function useOmniboxCatalog({
         skipCloseAutoFocusRef.current = true
         close()
         actions.activateWorkspaceTab(intent.tabKey)
-        return
-      }
-
-      if (intent.type === 'reopen-closed-tab') {
+      } else if (intent.type === 'reopen-closed-tab') {
         skipCloseAutoFocusRef.current = true
         close()
         actions.reopenClosedWorkspaceTab(intent.tabKey)
-        return
-      }
-
-      if (intent.type === 'run') {
-        if (intent.skipCloseAutoFocus) {
-          skipCloseAutoFocusRef.current = true
-        }
+      } else if (intent.type === 'run') {
+        if (intent.skipCloseAutoFocus) skipCloseAutoFocusRef.current = true
         close()
         intent.run()
       }
@@ -487,8 +437,7 @@ export function useOmniboxCatalog({
     [actions, activePanel, close],
   )
 
-  // Dismiss Omnibox cleanly when a dirty-tab close guard vetoes and activates that tab
-  // so its `<ConfirmDialog>` renders unobstructed without two Radix Dialogs colliding.
+  // Dismiss Omnibox cleanly when a dirty-tab close guard vetoes and activates that tab.
   useEffect(() => {
     const activeKey = workspaceTabs.strip.activeKey
     const tabCount = workspaceTabs.strip.tabs.length
@@ -496,18 +445,14 @@ export function useOmniboxCatalog({
     prevTabsSnapRef.current = { activeKey, count: tabCount }
     const pendingKey = pendingCloseTabKeyRef.current
     if (pendingKey === null) return
-    if (pendingKey === activeKey) {
-      pendingCloseTabKeyRef.current = null
-      close()
-      return
-    }
     const activeTab = workspaceTabs.strip.tabs.find((tab) => tab.key === activeKey)
-    if (prev.activeKey !== activeKey && prev.count === tabCount && activeTab?.dirty === true) {
+    if (
+      pendingKey === activeKey ||
+      (prev.activeKey !== activeKey && prev.count === tabCount && activeTab?.dirty === true)
+    ) {
       pendingCloseTabKeyRef.current = null
       close()
-      return
-    }
-    if (!workspaceTabs.strip.tabs.some((tab) => tab.key === pendingKey)) {
+    } else if (!workspaceTabs.strip.tabs.some((tab) => tab.key === pendingKey)) {
       pendingCloseTabKeyRef.current = null
     }
   }, [workspaceTabs.strip.activeKey, workspaceTabs.strip.tabs, close])

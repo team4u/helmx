@@ -16,11 +16,13 @@ import { useConversations, useLocationTargets, usePlugins } from '../lib/store-c
 import { formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
-import { OmniboxFooter } from './OmniboxFooter.js'
-import { OmniboxHeader } from './OmniboxHeader.js'
+import {
+  OmniboxFooter,
+  OmniboxHeader,
+  OmniboxPreview,
+  OmniboxScopeBar,
+} from './OmniboxChrome.js'
 import { OmniboxList } from './OmniboxList.js'
-import { OmniboxPreview } from './OmniboxPreview.js'
-import { OmniboxScopeBar } from './OmniboxScopeBar.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import type { OmniboxScope } from './types.js'
 import { useOmniboxCatalog } from './use-omnibox-catalog.js'
