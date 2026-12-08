@@ -462,7 +462,7 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, an
       ['dist-client/index.mjs', 'ignored\n'],
       ['.git/HEAD', 'ref: refs/heads/main\n'],
       ['.env', 'SHOULD_BE_EXCLUDED=1\n'],
-    ]) await writeText(join(srcPluginDir, rel), content)
+    ] as const) await writeText(join(srcPluginDir, rel), content)
 
     const bundlePluginDir = join(dataDir, 'installed-plugins', 'bundle-plug')
     await writeText(join(bundlePluginDir, 'plugin.json'), j({ id: 'bundle-plug', main: 'index.ts' }))

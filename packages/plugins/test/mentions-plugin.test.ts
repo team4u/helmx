@@ -623,7 +623,7 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
       ['.git', 'HEAD'], ['node_modules/pkg', 'index.js'], ['dist', 'bundle.js'], ['build', 'out.js'],
       ['target', 'app'], ['vendor', 'lib.go'], ['__pycache__', 'mod.pyc'], ['.next', 'cache.json'],
       ['coverage', 'lcov.info'], ['.turbo', 'state.json'], ['.helmx-worktrees/wt1', 'ignored.ts'], ['.hidden-dir', 'secret.txt'],
-    ]) {
+    ] as const) {
       mkdirSync(join(workspaceA, dir), { recursive: true })
       writeFileSync(join(workspaceA, dir, file), '')
     }

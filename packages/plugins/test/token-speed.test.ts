@@ -250,13 +250,13 @@ class EventBackend {
   constructor() {
     this.base = {
       ...createPluginHostBackendFixture(),
-      onEvent: (type, listener) => {
+      onEvent: (type: string, listener: (payload: unknown) => Promise<void> | void) => {
         const set = this.listeners.get(type) ?? new Set()
         this.listeners.set(type, set)
         set.add(listener)
         return () => set.delete(listener)
       },
-      emitEvent: (type, payload) => {
+      emitEvent: (type: string, payload: unknown) => {
         if (type === 'plugin.session_doc.updated' && payload && typeof payload === 'object') {
           const ev = (payload as { doc?: { pluginId?: unknown; name?: unknown; conversationId?: unknown; deleted?: unknown } }).doc
           if (ev && ev.deleted !== true && typeof ev.pluginId === 'string' && typeof ev.name === 'string' && typeof ev.conversationId === 'number') {

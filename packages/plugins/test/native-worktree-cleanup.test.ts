@@ -402,7 +402,9 @@ describe('cleanup_worktree 安全与清理全链路', { concurrent: true }, () =
         const c1 = await spawnChild(10, 'task-1', 'ag-c1')
         const c2 = await spawnChild(10, 'task-2', 'ag-c2')
         const c3 = await spawnChild(20, 'task-3', 'ag-c3')
-        const [rec1, rec2, rec3] = [c1, c2, c3].map((id) => th.isolation.getForConversation(id)!)
+        const rec1 = th.isolation.getForConversation(c1)!
+        const rec2 = th.isolation.getForConversation(c2)!
+        const rec3 = th.isolation.getForConversation(c3)!
 
         th.kvStore.setParsed('builtin:worktree', WORKTREES_KV_NAMESPACE, rec1.id, { ...rec1, status: 'removed', removedAt: Date.now() })
         const leasedRemovedId = 'local:/tmp/leased-removed-wt'

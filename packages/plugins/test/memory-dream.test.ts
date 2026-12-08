@@ -912,7 +912,7 @@ test('dream 取消（引擎级）：port 无视 signal 时 stop/deadline 有界�
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
   process.on('unhandledRejection', onUnhandled)
-  t.onTestFinished(() => process.off('unhandledRejection', onUnhandled))
+  t.onTestFinished(() => { process.off('unhandledRejection', onUnhandled) })
 
   const h = makeEngineHarness(t, { startMs: T0 })
   await h.store.updateMemory('assistant', '# Memory\n旧偏好。', 'replace')

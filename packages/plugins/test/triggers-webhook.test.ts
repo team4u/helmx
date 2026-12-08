@@ -105,14 +105,12 @@ function makeFakeBackend(credentials: CredentialService, stash: SecretStash, clo
       return found
     },
     updateConversation: (id) => Promise.resolve(backend.getConversation(id)),
-    emitEvent: (type, payload) => { events.push({ type, payload }) },
+    emitEvent: (type: string, payload: unknown) => { events.push({ type, payload }) },
     isClosing: () => backend.closing,
-    redact: (text) => stash.redact(text),
-    redactText: (text) => stash.redact(text),
+    redact: (text: string) => stash.redact(text),
     skills: {
       list: async () => [],
       readFile: async () => { throw new HelmxError('unsupported', '本 fixture 无技能', 501) },
-      directory: async (id) => `/tmp/triggers-fixture-skills/${id}`,
       ensureSkill: async (asset) => { ensuredSkills.push(asset) },
     },
     secrets: {

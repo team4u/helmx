@@ -313,8 +313,10 @@ describe('client pure helpers and zero Emoji copy', () => {
         if (typeof entry === 'string') {
           assert.equal(EMOJI_RE.test(entry), false)
         } else {
-          assert.ok(entry['en'].length > 0 && entry['zh-CN'].length > 0)
-          assert.equal(EMOJI_RE.test(entry['en']) || EMOJI_RE.test(entry['zh-CN']), false)
+          const en = entry['en'] ?? ''
+          const zh = entry['zh-CN'] ?? ''
+          assert.ok(en.length > 0 && zh.length > 0)
+          assert.equal(EMOJI_RE.test(en) || EMOJI_RE.test(zh), false)
         }
       }
     }

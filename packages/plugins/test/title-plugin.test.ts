@@ -228,7 +228,7 @@ async function openTitleHarness(options: { pluginOptions?: TitlePluginOptions; i
       set.add(listener)
       return () => set.delete(listener)
     },
-    emitEvent: (type, payload) => { notifications.push({ type, payload }) },
+    emitEvent: (type: string, payload: unknown) => { notifications.push({ type, payload }) },
   }
 
   const host = new PluginHost({

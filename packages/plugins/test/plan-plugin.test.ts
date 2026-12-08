@@ -247,13 +247,13 @@ async function openPlanHarness(
       entry.status = reason
       entry.waiter.resolve({ id: askId, status: reason, answers: {} })
     },
-    onEvent(type, listener) {
+    onEvent(type: string, listener: (payload: unknown) => Promise<void> | void) {
       let set = listeners.get(type)
       if (!set) listeners.set(type, (set = new Set()))
       set.add(listener)
       return () => { set.delete(listener) }
     },
-    emitEvent(type, payload) {
+    emitEvent(type: string, payload: unknown) {
       emittedEvents.push({ type, payload: structuredClone(payload) })
     },
   }

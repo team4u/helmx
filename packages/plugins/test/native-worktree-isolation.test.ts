@@ -411,7 +411,7 @@ describe('ManagedWorktreeHold 与隐藏内部动作 acquire_worktree / release_w
       conversation: makeConversationSummary({ id: 31, cwd: repo, model: '', createdAt: 1, updatedAt: 1 }),
       inputs: [],
       tools: [{ name: 'cleanup_worktree', description: 'cleanup', inputSchema: {}, execute: async () => undefined }],
-      sections: [],
+      sections: [] as Array<{ id: string; text: string }>,
       messages: [],
     }
     const runTurn = async (over: Partial<typeof baseTurn> = {}) => {
