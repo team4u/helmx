@@ -33,6 +33,7 @@ import { createHubHandler, type HttpEventHub, type KernelHttpTarget, startHub } 
 import { AccountService } from '@helmx/platform'
 import { createHelmx } from '../../hub/src/app.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { deferred, makeFauxProvider, MemoryKvStore } from './helpers/plugin-test-env.js'
@@ -67,42 +68,15 @@ const memorySessionDocs: PluginSessionDocStore = {
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
-function conversationSummary(id: number) {
-  return {
-    id,
-    title: `conv-${id}`,
-    profileId: 'assistant',
-    tags: [] as string[],
-    cwd: '/tmp',
-    model: 'x/y',
-    thinkingLevel: '',
-    status: 'idle' as const,
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    createdAt: 0,
-    updatedAt: 0,
-  }
-}
-
-function makeServiceHost(): WorkflowServiceHost {
-  return {
+const makeServiceHost = (): WorkflowServiceHost =>
+  makeWorkflowServiceHost({
     async spawnAgent() {
       return 'text'
     },
     async invokeAction() {
       throw new Error('no actions in this host')
     },
-    listActions() {
-      return []
-    },
-    getConversation: (id: number) => conversationSummary(id),
-    async abortConversationGuarded() {},
-    emitEvent() {},
-  }
-}
+  })
 
 async function runTwoSettledRuns(dataDir: string, kv: WorkflowKvStore<RunHeader>): Promise<{ service: WorkflowService; ids: string[] }> {
   const service = new WorkflowService({ dataDir, host: makeServiceHost(), kv })

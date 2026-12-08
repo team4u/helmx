@@ -1,14 +1,5 @@
 /**
  * Silent Conversation -> Note distillation helpers for `builtin:notes`.
- *
- * Responsibilities:
- * - Parse and format canonical `helmx://conversation/<id>[#entry-<entryId>]`
- *   provenance URLs stored in note frontmatter `source` fields;
- * - Parse `/capture [hint]` slash command arguments (with optional vault prefix);
- * - Build clean, anti-AI-fluff Markdown notes with YAML frontmatter and optional
- *   trailing `### 原始记录` section;
- * - Prepare a redacted, budgeted conversation transcript for the AI-native
- *   `/capture` distillation and strictly parse the model's JSON output.
  */
 import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protocol'
 import { lastAssistantText } from '../entry-text.js'
@@ -36,11 +27,6 @@ export interface BuildCapturedNoteMarkdownInput {
   capturedAt?: string
 }
 
-const SOURCE_CONV_URL_RE = /^helmx:\/\/conversation\/([1-9]\d*)(?:#entry-([1-9]\d*))?$/
-const DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS = 48_000
-const MAX_TITLE_CODE_POINTS = 60
-const TRAILING_CAPTURE_COMMAND_RE = /^\/capture(?:\s+[\s\S]*)?$/i
-
 export interface PreparedCaptureTranscript {
   transcript: string
   turnCount: number
@@ -53,7 +39,12 @@ export interface ParsedCaptureModelOutput {
   summaryBody: string
 }
 
-/** Max completion tokens for the silent `/capture` distillation. */
+const SOURCE_CONV_URL_RE = /^helmx:\/\/conversation\/([1-9]\d*)(?:#entry-([1-9]\d*))?$/
+const VAULT_PREFIX_RE = /^(?:--vault=|--vault\s+|vault:)([^\s]+)(?:\s+([\s\S]*))?$/
+const DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS = 48_000
+const MAX_TITLE_CODE_POINTS = 60
+const TRAILING_CAPTURE_COMMAND_RE = /^\/capture(?:\s+[\s\S]*)?$/i
+
 export const CAPTURE_MAX_TOKENS = 4_096
 
 export const CAPTURE_DISTILL_SYSTEM_PROMPT = [
@@ -76,38 +67,21 @@ const AI_FLUFF_PREFIX_PATTERNS: readonly RegExp[] = [
 
 function assertPositiveSafeInt(value: number, name: string): void {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-    throw new HelmxError('validation_error', `${name} must be a positive safe integer`, 400, {
-      [name]: value,
-    })
+    throw new HelmxError('validation_error', `${name} must be a positive safe integer`, 400, { [name]: value })
   }
 }
 
-/**
- * Parse a canonical `helmx://conversation/<id>[#entry-<entryId>]` provenance URL
- * from a frontmatter `source` value. Returns `undefined` for non-matching values.
- */
 export function parseSourceConversationUrl(raw: unknown): NoteSourceConversation | undefined {
   if (typeof raw !== 'string') return undefined
-  const trimmed = raw.trim()
-  if (trimmed === '') return undefined
-  const match = SOURCE_CONV_URL_RE.exec(trimmed)
+  const match = SOURCE_CONV_URL_RE.exec(raw.trim())
   if (match === null) return undefined
-
   const conversationId = Number(match[1])
   if (!Number.isSafeInteger(conversationId) || conversationId < 1) return undefined
-
-  if (match[2] === undefined) {
-    return { conversationId }
-  }
+  if (match[2] === undefined) return { conversationId }
   const entryId = Number(match[2])
-  if (!Number.isSafeInteger(entryId) || entryId < 1) return undefined
-  return { conversationId, entryId }
+  return Number.isSafeInteger(entryId) && entryId >= 1 ? { conversationId, entryId } : undefined
 }
 
-/**
- * Extract `NoteSourceConversation` from parsed frontmatter `extraFields`
- * (`source: helmx://conversation/<id>`).
- */
 export function extractSourceConversationFromFields(
   extraFields?: ReadonlyArray<NoteMetadataField>,
 ): NoteSourceConversation | undefined {
@@ -121,9 +95,6 @@ export function extractSourceConversationFromFields(
   return undefined
 }
 
-/**
- * Format canonical `helmx://conversation/<id>` (or `#entry-<entryId>`) source URL.
- */
 export function formatSourceConversationUrl(conversationId: number, entryId?: number): string {
   assertPositiveSafeInt(conversationId, 'conversationId')
   if (entryId !== undefined) {
@@ -133,66 +104,24 @@ export function formatSourceConversationUrl(conversationId: number, entryId?: nu
   return `helmx://conversation/${conversationId}`
 }
 
-/**
- * Parse optional vault prefix (`--vault <id>`, `--vault=<id>`, or `vault:<id>`)
- * and remaining hint text from `/capture [hint]`.
- */
 export function parseCaptureArgs(rawArgs?: string): ParsedCaptureArgs {
   if (typeof rawArgs !== 'string') return {}
   const trimmed = rawArgs.trim()
   if (trimmed === '') return {}
-
-  const eqVaultMatch = /^--vault=([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed)
-  if (eqVaultMatch !== null) {
-    const vault = normalizeVaultIdParam(eqVaultMatch[1])
-    const hint = (eqVaultMatch[2] ?? '').trim()
-    return {
-      vault,
-      ...(hint !== '' ? { hint } : {}),
-    }
+  const vaultMatch = VAULT_PREFIX_RE.exec(trimmed)
+  if (vaultMatch !== null) {
+    const vault = normalizeVaultIdParam(vaultMatch[1])
+    const hint = (vaultMatch[2] ?? '').trim()
+    return { vault, ...(hint !== '' ? { hint } : {}) }
   }
-
-  const flagVaultMatch = /^--vault\s+([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed)
-  if (flagVaultMatch !== null) {
-    const vault = normalizeVaultIdParam(flagVaultMatch[1])
-    const hint = (flagVaultMatch[2] ?? '').trim()
-    return {
-      vault,
-      ...(hint !== '' ? { hint } : {}),
-    }
-  }
-
-  const colonVaultMatch = /^vault:([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed)
-  if (colonVaultMatch !== null) {
-    const vault = normalizeVaultIdParam(colonVaultMatch[1])
-    const hint = (colonVaultMatch[2] ?? '').trim()
-    return {
-      vault,
-      ...(hint !== '' ? { hint } : {}),
-    }
-  }
-
   return { hint: trimmed }
 }
 
-function dedupeCleanTags(tags?: readonly string[]): string[] {
-  if (!Array.isArray(tags)) return []
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const raw of tags) {
-    if (typeof raw !== 'string') continue
-    const trimmed = raw.trim()
-    if (trimmed === '' || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-  }
-  return out
-}
+const dedupeCleanTags = (tags?: readonly string[]): string[] =>
+  Array.isArray(tags)
+    ? [...new Set(tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean))]
+    : []
 
-/**
- * Strip common conversational filler openings so distilled notes remain concise
- * and immediately scannable.
- */
 function stripAiFluff(text: string): string {
   let out = text.trim()
   for (let pass = 0; pass < 2; pass += 1) {
@@ -209,18 +138,10 @@ function stripAiFluff(text: string): string {
   return out
 }
 
-/**
- * Build a clean, anti-AI-fluff Markdown note with YAML frontmatter (`title`,
- * `capturedAt`, `tags`, `source: helmx://conversation/<id>`), body, and optional
- * trailing `### 原始记录` section when a raw transcript excerpt is supplied.
- */
 export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput): string {
   const sourceUrl = formatSourceConversationUrl(input.conversationId, input.entryId)
   const cleanTitle = input.title.replace(/[\r\n]+/g, ' ').trim() || `对话摘录 #${input.conversationId}`
-  const capturedAt =
-    typeof input.capturedAt === 'string' && input.capturedAt.trim() !== ''
-      ? input.capturedAt.trim()
-      : formatLocalIsoTimestamp(new Date())
+  const capturedAt = input.capturedAt?.trim() || formatLocalIsoTimestamp(new Date())
   const tags = dedupeCleanTags(input.tags)
   const body = stripAiFluff(input.summaryBody.replace(/\r\n?/g, '\n'))
   const rawExcerpt =
@@ -236,27 +157,19 @@ export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput)
     `source: ${JSON.stringify(sourceUrl)}`,
     '---',
   ]
-
   const sections: string[] = [fmLines.join('\n')]
-  if (body !== '') {
-    sections.push(body)
-  }
-  if (rawExcerpt !== '') {
-    sections.push(`---\n\n### 原始记录\n\n${rawExcerpt}`)
-  }
-
+  if (body !== '') sections.push(body)
+  if (rawExcerpt !== '') sections.push(`---\n\n### 原始记录\n\n${rawExcerpt}`)
   return `${sections.join('\n\n')}\n`
 }
 
 function truncateCodePoints(text: string, maxCodePoints: number): string {
   const chars = Array.from(text)
-  if (chars.length <= maxCodePoints) return text
-  return `${chars.slice(0, Math.max(1, maxCodePoints - 1)).join('').trimEnd()}…`
+  return chars.length <= maxCodePoints ? text : `${chars.slice(0, Math.max(1, maxCodePoints - 1)).join('').trimEnd()}…`
 }
 
-function collapseWhitespace(text: string): string {
-  return text.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
-}
+const collapseWhitespace = (text: string): string =>
+  text.replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim()
 
 function parseOptionalNumericEntryId(rawId: unknown): number | undefined {
   if (typeof rawId === 'number' && Number.isSafeInteger(rawId) && rawId >= 1) return rawId
@@ -274,31 +187,19 @@ interface ExtractedTurn {
 }
 
 function formatTranscriptTurn(turn: ExtractedTurn, index: number, maxTurnChars?: number): string {
-  const speaker = turn.role === 'user' ? 'User' : 'Assistant'
   const body =
     maxTurnChars !== undefined && turn.text.length > maxTurnChars
       ? truncateCodePoints(turn.text, maxTurnChars)
       : turn.text
-  return `[Turn ${index + 1} - ${speaker}]\n${body}`
+  return `[Turn ${index + 1} - ${turn.role === 'user' ? 'User' : 'Assistant'}]\n${body}`
 }
 
-/**
- * Prepare a clean, redacted conversation transcript for AI-native `/capture`:
- * - Slices strictly after the latest `pi.reset` (`/clear`);
- * - Keeps human inputs + final assistant visible prose (strips tool noise & trailing `/capture` self-invocation);
- * - Redacts every turn via `redact`;
- * - Caps total budget (`maxChars`, default 48_000) preserving head + middle + tail turns
- *   so 20+ turn middle conclusions are never dropped.
- */
 export function prepareConversationTranscriptForCapture(
   entries: ReadonlyArray<Pick<ConversationEntry, 'id' | 'kind' | 'data' | 'model'>>,
   options: { redact?: (text: string) => string; maxChars?: number } = {},
 ): PreparedCaptureTranscript {
   const redact = options.redact ?? ((text: string) => text)
-  const maxChars = Math.max(
-    1_000,
-    Math.floor(options.maxChars ?? DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS),
-  )
+  const maxChars = Math.max(1_000, Math.floor(options.maxChars ?? DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS))
 
   let resetIdx = -1
   for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -312,23 +213,15 @@ export function prepareConversationTranscriptForCapture(
   const turns: ExtractedTurn[] = []
   for (const entry of activeEntries) {
     const entryId = parseOptionalNumericEntryId(entry.id)
-    if (entry.kind === 'helmx.input') {
-      if (!isPlainObject(entry.data)) continue
-      const rawText = typeof entry.data.text === 'string' ? entry.data.text : ''
-      const text = collapseWhitespace(redact(rawText))
-      if (text === '') continue
-      turns.push({ role: 'user', text, ...(entryId !== undefined ? { entryId } : {}) })
-      continue
-    }
-    if (entry.kind === 'pi.assistant') {
-      const assistantRaw = lastAssistantText([entry as ConversationEntry])
-      const text = collapseWhitespace(redact(assistantRaw))
-      if (text === '') continue
-      turns.push({ role: 'assistant', text, ...(entryId !== undefined ? { entryId } : {}) })
+    if (entry.kind === 'helmx.input' && isPlainObject(entry.data)) {
+      const text = collapseWhitespace(redact(typeof entry.data.text === 'string' ? entry.data.text : ''))
+      if (text !== '') turns.push({ role: 'user', text, ...(entryId !== undefined ? { entryId } : {}) })
+    } else if (entry.kind === 'pi.assistant') {
+      const text = collapseWhitespace(redact(lastAssistantText([entry as ConversationEntry])))
+      if (text !== '') turns.push({ role: 'assistant', text, ...(entryId !== undefined ? { entryId } : {}) })
     }
   }
 
-  // Strip trailing `/capture ...` self-invocation(s) so the captured note doesn't summarize the slash command itself.
   while (
     turns.length > 0 &&
     turns[turns.length - 1]!.role === 'user' &&
@@ -337,22 +230,14 @@ export function prepareConversationTranscriptForCapture(
     turns.pop()
   }
 
-  if (turns.length === 0) {
-    return { transcript: '', turnCount: 0 }
-  }
+  if (turns.length === 0) return { transcript: '', turnCount: 0 }
 
   const lastEntryId = [...turns].reverse().find((t) => t.entryId !== undefined)?.entryId
+  const meta = { turnCount: turns.length, ...(lastEntryId !== undefined ? { lastEntryId } : {}) }
   const fullBlocks = turns.map((turn, idx) => formatTranscriptTurn(turn, idx))
   const fullJoined = fullBlocks.join('\n\n')
-  if (fullJoined.length <= maxChars) {
-    return {
-      transcript: fullJoined,
-      turnCount: turns.length,
-      ...(lastEntryId !== undefined ? { lastEntryId } : {}),
-    }
-  }
+  if (fullJoined.length <= maxChars) return { transcript: fullJoined, ...meta }
 
-  // Budgeted head + middle + tail selection so early context, middle conclusions, and final state are all preserved.
   const perTurnCap = Math.max(400, Math.min(4_000, Math.floor(maxChars / 8)))
   const clippedBlocks = turns.map((turn, idx) => formatTranscriptTurn(turn, idx, perTurnCap))
   const selectedIndices = new Set<number>()
@@ -360,57 +245,36 @@ export function prepareConversationTranscriptForCapture(
 
   const tryAdd = (idx: number, budgetLimit: number): boolean => {
     if (idx < 0 || idx >= turns.length || selectedIndices.has(idx)) return false
-    const block = clippedBlocks[idx]!
-    const cost = block.length + (selectedIndices.size > 0 ? 2 : 0)
+    const cost = clippedBlocks[idx]!.length + (selectedIndices.size > 0 ? 2 : 0)
     if (usedChars + cost > budgetLimit) return false
     selectedIndices.add(idx)
     usedChars += cost
     return true
   }
 
-  const reserveGap = 120
-  const effectiveBudget = Math.max(400, maxChars - reserveGap)
+  const effectiveBudget = Math.max(400, maxChars - 120)
   const headBudget = Math.floor(effectiveBudget * 0.25)
-  const tailBudget = Math.floor(effectiveBudget * 0.40)
+  const tailBudget = Math.floor(effectiveBudget * 0.4)
 
-  // 1) Head turns (chronological from start)
   for (let i = 0; i < turns.length; i += 1) {
     if (!tryAdd(i, headBudget)) break
   }
-
-  // 2) Tail turns (from end backward)
   const tailLimit = usedChars + tailBudget
   for (let i = turns.length - 1; i >= 0; i -= 1) {
-    if (selectedIndices.has(i)) break
-    if (!tryAdd(i, tailLimit)) break
+    if (selectedIndices.has(i) || !tryAdd(i, tailLimit)) break
   }
 
-  // 3) Middle turns (spread symmetrically from center outward across remaining unselected span)
-  const unselected: number[] = []
-  for (let i = 0; i < turns.length; i += 1) {
-    if (!selectedIndices.has(i)) unselected.push(i)
-  }
+  const unselected = turns.map((_, i) => i).filter((i) => !selectedIndices.has(i))
   if (unselected.length > 0) {
     const midCenter = Math.floor(unselected.length / 2)
-    const middleOrder: number[] = []
     for (let offset = 0; offset <= unselected.length; offset += 1) {
-      const right = midCenter + offset
-      const left = midCenter - offset
-      if (right < unselected.length) middleOrder.push(unselected[right]!)
-      if (offset > 0 && left >= 0) middleOrder.push(unselected[left]!)
-    }
-    for (const idx of middleOrder) {
-      tryAdd(idx, effectiveBudget)
+      if (midCenter + offset < unselected.length) tryAdd(unselected[midCenter + offset]!, effectiveBudget)
+      if (offset > 0 && midCenter - offset >= 0) tryAdd(unselected[midCenter - offset]!, effectiveBudget)
     }
   }
 
-  // Guarantee at least the final turn is present even if a single turn is huge.
   if (selectedIndices.size === 0) {
-    return {
-      transcript: truncateCodePoints(fullBlocks[fullBlocks.length - 1]!, maxChars),
-      turnCount: turns.length,
-      ...(lastEntryId !== undefined ? { lastEntryId } : {}),
-    }
+    return { transcript: truncateCodePoints(fullBlocks[fullBlocks.length - 1]!, maxChars), ...meta }
   }
 
   const ordered = [...selectedIndices].sort((a, b) => a - b)
@@ -418,41 +282,21 @@ export function prepareConversationTranscriptForCapture(
   for (let i = 0; i < ordered.length; i += 1) {
     const idx = ordered[i]!
     if (i > 0 && idx > ordered[i - 1]! + 1) {
-      const skipped = idx - ordered[i - 1]! - 1
-      outParts.push(`[... ${skipped} turn(s) omitted ...]`)
+      outParts.push(`[... ${idx - ordered[i - 1]! - 1} turn(s) omitted ...]`)
     }
     outParts.push(clippedBlocks[idx]!)
   }
-
-  return {
-    transcript: outParts.join('\n\n'),
-    turnCount: turns.length,
-    ...(lastEntryId !== undefined ? { lastEntryId } : {}),
-  }
+  return { transcript: outParts.join('\n\n'), ...meta }
 }
 
-function stripOuterJsonFence(raw: string): string {
-  const trimmed = raw.trim()
-  const match = /^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/.exec(trimmed)
-  if (match !== null) {
-    return match[1]!.trim()
-  }
-  return trimmed
-}
-
-/**
- * Strictly parse AI-native `/capture` model JSON output (`{ title, tags, summaryBody }`).
- * Strips optional markdown JSON code fences and throws `502 invalid_model_output` on invalid JSON/shape.
- */
 export function parseCaptureModelOutput(rawText: string): ParsedCaptureModelOutput {
   if (typeof rawText !== 'string' || rawText.trim() === '') {
-    throw new HelmxError(
-      'invalid_model_output',
-      'Model returned empty output for conversation capture',
-      502,
-    )
+    throw new HelmxError('invalid_model_output', 'Model returned empty output for conversation capture', 502)
   }
-  const unwrapped = stripOuterJsonFence(rawText)
+  const trimmed = rawText.trim()
+  const fenceMatch = /^```(?:json|JSON)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/.exec(trimmed)
+  const unwrapped = fenceMatch !== null ? fenceMatch[1]!.trim() : trimmed
+
   let parsed: unknown
   try {
     parsed = JSON.parse(unwrapped)
@@ -463,13 +307,8 @@ export function parseCaptureModelOutput(rawText: string): ParsedCaptureModelOutp
       502,
     )
   }
-
   if (!isPlainObject(parsed)) {
-    throw new HelmxError(
-      'invalid_model_output',
-      'Model output for conversation capture must be a JSON object',
-      502,
-    )
+    throw new HelmxError('invalid_model_output', 'Model output for conversation capture must be a JSON object', 502)
   }
 
   const rawTitle = typeof parsed.title === 'string' ? parsed.title.replace(/[\r\n]+/g, ' ').trim() : ''
@@ -494,15 +333,9 @@ export function parseCaptureModelOutput(rawText: string): ParsedCaptureModelOutp
     tags = dedupeCleanTags(parsed.tags)
   }
 
-  return {
-    title: truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS),
-    tags,
-    summaryBody: rawBody,
-  }
+  return { title: truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS), tags, summaryBody: rawBody }
 }
 
-/** Folder for quick captures inside the default Vault: `inbox/<yyyy-mm>`. */
 export function formatDefaultInboxFolder(date: Date): string {
-  const pad = (n: number): string => String(n).padStart(2, '0')
-  return `inbox/${date.getFullYear()}-${pad(date.getMonth() + 1)}`
+  return `inbox/${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }

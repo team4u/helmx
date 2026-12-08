@@ -19,7 +19,7 @@ import {
   type ExecutionAggregate,
   type ExecutionNode,
   type ExecutionStatus,
-} from './status-model.js'
+} from './models.js'
 
 function finalizeNode(node: Omit<ExecutionNode, 'aggregated'>): ExecutionNode {
   const selfCounts = !(node.children.length > 0 && node.kind === 'workflow')

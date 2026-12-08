@@ -19,112 +19,14 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { HelmxError, type ConversationSummary, type EnvExecResponse, type PluginDefinition, type PluginDocHandle, type PublicPluginDoc } from '@helmx/protocol'
+import { HelmxError, type PluginDefinition, type PluginDocHandle, type PublicPluginDoc } from '@helmx/protocol'
 import { PluginHost, type PluginDocStore } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { makeConversationSummary } from '@helmx/test-kit'
 import { MemoryKvStore } from './helpers/plugin-test-env.js'
+import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 /** 初始会话 id（SDK 保留 #1 承载；普通会话语义，无产品级特权）。 */
 const ROOT_CONVERSATION_ID = 1 as const
-
-// ---------------------------------------------------------------------------
-// 测试基建
-// ---------------------------------------------------------------------------
-
-const makeConversation = (id: number): ConversationSummary => makeConversationSummary({ id })
-
-class FakeBackend extends PluginHostBackendFixtureBase {
-  conversations = new Map<number, ConversationSummary>()
-  emitted: Array<{ type: string; payload: unknown }> = []
-  private listeners = new Map<string, Set<(payload: unknown) => unknown>>()
-  cleanupWorktreeImpl: (() => Promise<{ removed: boolean; worktreeId: string; path: string; branch: string; nodeId: string; branchDeleted: boolean }>) | undefined
-
-  constructor() {
-    super()
-    this.conversations.set(1, makeConversation(1))
-  }
-  dispatchTrigger(): Promise<void> {
-    return Promise.resolve()
-  }
-  deliverAgentReport(): Promise<void> {
-    return Promise.resolve()
-  }
-  createConversation(): Promise<ConversationSummary> {
-    return Promise.resolve(makeConversation(99))
-  }
-  listConversations(): ConversationSummary[] {
-    return [...this.conversations.values()]
-  }
-  getConversation(id: number): ConversationSummary {
-    const found = this.conversations.get(id)
-    if (found === undefined) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
-    return found
-  }
-  updateConversation(id: number): Promise<ConversationSummary> {
-    return Promise.resolve(this.getConversation(id))
-  }
-  abortConversation(): Promise<void> {
-    return Promise.resolve()
-  }
-  getConversationOwnership(): 'helmx' | 'human' {
-    return 'human'
-  }
-  spawnAgent(): Promise<unknown> {
-    return Promise.resolve('spawned')
-  }
-  runGate(): Promise<{ ok: boolean; output: string }> {
-    return Promise.resolve({ ok: true, output: '' })
-  }
-  cleanupWorktree(): Promise<{ removed: boolean; worktreeId: string; path: string; branch: string; nodeId: string; branchDeleted: boolean }> {
-    if (this.cleanupWorktreeImpl) return this.cleanupWorktreeImpl()
-    return Promise.resolve({ removed: true, worktreeId: 'local:/x', path: '/x', branch: 'b', nodeId: 'local', branchDeleted: false })
-  }
-  invokeAction(): Promise<unknown> {
-    return Promise.resolve({})
-  }
-  prepareAction(): { idempotent: boolean } {
-    return { idempotent: false }
-  }
-  execEnv(): Promise<EnvExecResponse> {
-    return Promise.reject(new HelmxError('unsupported', '本 fixture 不执行节点命令', 501))
-  }
-  withFileMutationQueue(): Promise<never> { throw new Error('本 fixture 不承载文件互斥队列') }
-  listActions(): never[] {
-    return []
-  }
-  manageConversation(): () => void {
-    return () => {}
-  }
-  markConversationOwnership(): void {}
-  createAsk(): Promise<never> {
-    return Promise.reject(new HelmxError('unsupported', '测试后端不提供 ask', 501))
-  }
-  cancelAsk(): Promise<void> {
-    return Promise.resolve()
-  }
-  registerAskSeqResolver(): () => void {
-    return () => {}
-  }
-  onEvent(type: string, listener: (payload: unknown) => unknown): () => void {
-    let set = this.listeners.get(type)
-    if (set === undefined) {
-      set = new Set()
-      this.listeners.set(type, set)
-    }
-    set.add(listener)
-    return () => {
-      set!.delete(listener)
-    }
-  }
-  emitEvent(type: string, payload: unknown): void {
-    this.emitted.push({ type, payload })
-    const set = this.listeners.get(type)
-    if (set === undefined) return
-    for (const listener of [...set]) void listener(payload)
-  }
-}
 
 /**
  * 序列化文档测试替身：用内存 Map 存 JSON，验证句柄与底层存储的数据往返。
@@ -215,7 +117,7 @@ class ControlledKvStore extends MemoryKvStore {
 }
 
 let dataDir: string
-let backend: FakeBackend
+let backend: WorkflowPluginBackendStub
 let docs: JsonDocStore
 let sessionDocs: JsonSessionDocStore
 let kv: ControlledKvStore
@@ -233,7 +135,7 @@ function makeHost(options: { deferServices?: boolean } = {}): PluginHost {
 
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), 'helmx-stop-doc-'))
-  backend = new FakeBackend()
+  backend = new WorkflowPluginBackendStub({ initialConversations: [1] })
   docs = new JsonDocStore()
   sessionDocs = new JsonSessionDocStore()
   kv = new ControlledKvStore()

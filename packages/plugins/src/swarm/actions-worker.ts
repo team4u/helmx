@@ -4,26 +4,20 @@ import type { AcquireWorktreeResult } from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, COORDINATOR_TAG, SWARM_PLUGIN_ID, WORKER_TAG,
-  assertGroupId, assertMemberName, groupClosedError, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
+  assertGroupId, assertMemberName, groupClosedError, normalizeThinkingLevel, setConversationTags, swarmError,
   type CollabGroupRecord, type GroupMemberState, type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
 import {
-  abortWorkerTurnWithCasRetry, assertCoordinatorAuthority, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
+  abortAndWaitForWorkerSettled, archiveMemberDraft, assertCoordinatorAuthority, buildWorkerCapacity,
+  computeActiveStallWatermark, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
   type DispatchWorkerResult, type SwarmDispatchGuard,
 } from './actions-group.js'
 import { countPausedUnreadWakeups } from './board-router.js'
-import { computeStallWatermark } from './board-stall.js'
 import {
   WORKTREE_PLUGIN_ID, checkMemberWorktree, cleanupManagedWorktree, releaseWorktreeHold, settleMemberWorktree,
 } from './worktree-bridge.js'
 import type {
-  AbortWorkerResult,
-  ArchiveWorkerInput,
-  DispatchInput,
-  InspectWorkerResult,
-  SwitchModelInput,
-  SwitchModelResult,
-  WorkerIdInput,
+  AbortWorkerResult, ArchiveWorkerInput, DispatchInput, InspectWorkerResult, SwitchModelInput, SwitchModelResult, WorkerIdInput,
 } from './action-schemas.js'
 
 export type { DispatchInput, InspectWorkerResult }
@@ -155,19 +149,12 @@ export function createWorkerHandlers(
       if (existing) {
         if (idempotencyKey && existing.dispatchKey === idempotencyKey) {
           const postSeq = existing.briefPostSeq ?? groups.getPosts(fresh.id).find((p) => p.kind === 'brief' && p.to.includes(existing.name))?.seq ?? existing.lastWakeTaskSeq ?? fresh.headSeq
-          const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
-          const activeWorkerCount = fresh.members.filter((m) => m.lifecycle === 'active').length
           return {
             kind: 'cached',
             result: {
-              workerConversationId: existing.conversationId,
-              groupId: fresh.id,
-              name: existing.name,
+              workerConversationId: existing.conversationId, groupId: fresh.id, name: existing.name,
               ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
-              postSeq,
-              activeWorkerCount,
-              maxWorkersPerGroup,
-              remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
+              postSeq, ...buildWorkerCapacity(fresh.members, getConfig().maxWorkersPerGroup),
             },
           }
         }
@@ -244,16 +231,12 @@ export function createWorkerHandlers(
           throw swarmError('node_offline', `目标节点 '${finalNodeId}' 离线或未注册，无法派工`, 409, { nodeId: finalNodeId })
         }
         await assertDirectoryOnEnv(
-          ctx.host.executionEnv(finalNodeId, finalCwd),
-          finalNodeId,
-          finalCwd,
+          ctx.host.executionEnv(finalNodeId, finalCwd), finalNodeId, finalCwd,
           signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT),
           ...(typeof ctx.host.redact === 'function' ? [{ redact: (text: string) => ctx.host.redact(text) }] : []),
         )
 
         const workerTitle = (input.title?.trim() || `[${admission.groupTitle}] @${memberName}`).slice(0, 80)
-        const effectiveModel = model
-        const effectiveEffort = effort
         const created = sourceConvId !== undefined
           ? await ctx.host.forkConversation(sourceConvId, {
               ...(input.forkEntryId !== undefined ? { entryId: input.forkEntryId } : {}),
@@ -262,24 +245,21 @@ export function createWorkerHandlers(
           : await ctx.host.createConversation({
               title: workerTitle, profileId: targetProfile, tags: [WORKER_TAG],
               parentConversationId: admission.coordinatorConversationId, nodeId: finalNodeId, cwd: finalCwd,
-              ownedBy: 'helmx',
-              ...(effectiveModel ? { model: effectiveModel } : {}),
+              ownedBy: 'helmx', ...(model ? { model } : {}),
             })
         createdId = created.id
 
         const now = Date.now()
-        if (sourceConvId !== undefined || effectiveEffort !== undefined) {
+        if (sourceConvId !== undefined || effort !== undefined) {
           await ctx.host.updateConversation(created.id, {
             profileId: targetProfile, tags: [WORKER_TAG], nodeId: finalNodeId, cwd: finalCwd,
-            ...(effectiveModel ? { model: effectiveModel } : {}),
-            ...(effectiveEffort ? { thinkingLevel: effectiveEffort } : {}),
+            ...(model ? { model } : {}), ...(effort ? { thinkingLevel: effort } : {}),
           })
         }
 
         if (isolation === 'worktree') {
           const wt = (await ctx.host.invokeAction(
-            WORKTREE_PLUGIN_ID,
-            'acquire_worktree',
+            WORKTREE_PLUGIN_ID, 'acquire_worktree',
             {
               conversationId: created.id, parentConversationId: baseConvId, profileId: targetProfile,
               ...(requestedNodeId ? { requestNodeId: requestedNodeId } : {}),
@@ -312,16 +292,11 @@ export function createWorkerHandlers(
           input.prompt,
         )
 
-        const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
-        const activeMembersAfter = (updatedGroup ?? groups.getGroup(admission.groupId))?.members ?? []
-        const activeWorkerCount = activeMembersAfter.filter((m) => m.lifecycle === 'active').length
         const result: DispatchWorkerResult = {
           workerConversationId: created.id, groupId: admission.groupId, name: memberName,
           ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
           postSeq: post.seq,
-          activeWorkerCount,
-          maxWorkersPerGroup,
-          remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
+          ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(admission.groupId))?.members, getConfig().maxWorkersPerGroup),
         }
         admission.resolveGate(result)
         return result
@@ -350,40 +325,7 @@ export function createWorkerHandlers(
   ): Promise<AbortWorkerResult> => {
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     assertCoordinatorAuthority(conversationId, group)
-    const attempt = await abortWorkerTurnWithCasRetry(
-      ctx,
-      coordinator,
-      group.id,
-      member,
-      signal ? { signal } : undefined,
-    )
-
-    let settled: boolean
-    if (attempt.newerTurnStarted) {
-      settled = false
-    } else {
-      const afterSummary = readConversationOrUndefined(workerConversationId)
-      const minCompletionSeq =
-        afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq
-          ? afterSummary.completionSeq
-          : undefined
-      if (
-        coordinator.waitForWorkerSettled &&
-        (minCompletionSeq !== undefined ||
-          isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name))
-      ) {
-        settled = await coordinator.waitForWorkerSettled({
-          groupId: group.id,
-          memberName: member.name,
-          conversationId: workerConversationId,
-          ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
-          ...(signal ? { signal } : {}),
-        })
-      } else {
-        settled = !isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name)
-      }
-    }
-
+    const { attempt, settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
     const freshGroup = groups.getGroup(group.id)
     const freshMember = freshGroup?.members.find((m) => m.name === member.name)
     const pausedWakeupCount =
@@ -392,10 +334,7 @@ export function createWorkerHandlers(
         : 0
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
     return {
-      aborted: attempt.aborted,
-      settled,
-      workerConversationId,
-      name: member.name,
+      aborted: attempt.aborted, settled, workerConversationId, name: member.name,
       ...(pausedWakeupCount > 0 ? { pausedWakeupCount } : {}),
     }
   }
@@ -428,12 +367,9 @@ export function createWorkerHandlers(
     const makeRes = (c: ConversationSummary, appliedMode: 'live' | 'restarted' | 'idle', postSeq?: number) => {
       const effectiveEffort = normalizeThinkingLevel(c.thinkingLevel)
       return {
-        workerConversationId: c.id,
-        model: c.model,
-        name: member.name,
+        workerConversationId: c.id, model: c.model, name: member.name,
         ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-        appliedMode,
-        ...(postSeq !== undefined ? { postSeq } : {}),
+        appliedMode, ...(postSeq !== undefined ? { postSeq } : {}),
       }
     }
 
@@ -444,43 +380,11 @@ export function createWorkerHandlers(
 
     const busy =
       isWorkerBusy(coordinator, workerConversationId, summary.status, group.id, member.name) ||
-      summary.status === 'blocked' ||
-      (summary.pendingAskCount ?? 0) > 0
+      summary.status === 'blocked' || (summary.pendingAskCount ?? 0) > 0
 
     let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
     if (restart && busy) {
-      const attempt = await abortWorkerTurnWithCasRetry(
-        ctx,
-        coordinator,
-        group.id,
-        member,
-        signal ? { signal } : undefined,
-      )
-      let settled: boolean
-      if (attempt.newerTurnStarted) {
-        settled = false
-      } else {
-        const afterSummary = readConversationOrUndefined(workerConversationId)
-        const minCompletionSeq =
-          afterSummary !== undefined && afterSummary.completionSeq > attempt.beforeCompletionSeq
-            ? afterSummary.completionSeq
-            : undefined
-        if (
-          coordinator.waitForWorkerSettled &&
-          (minCompletionSeq !== undefined ||
-            isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name))
-        ) {
-          settled = await coordinator.waitForWorkerSettled({
-            groupId: group.id,
-            memberName: member.name,
-            conversationId: workerConversationId,
-            ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
-            ...(signal ? { signal } : {}),
-          })
-        } else {
-          settled = !isWorkerBusy(coordinator, workerConversationId, afterSummary?.status, group.id, member.name)
-        }
-      }
+      const { settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
       if (!settled) {
         throw swarmError(
           'swarm_worker_busy',
@@ -492,11 +396,11 @@ export function createWorkerHandlers(
       appliedMode = 'restarted'
     }
 
-    const patch = { model: input.model.trim(), ...(effort ? { thinkingLevel: effort } : {}) }
-    const updated = await ctx.host.updateConversationGuarded(workerConversationId, patch, {
-      expectedOwnership: 'helmx',
-      ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}),
-    })
+    const updated = await ctx.host.updateConversationGuarded(
+      workerConversationId,
+      { model: input.model.trim(), ...(effort ? { thinkingLevel: effort } : {}) },
+      { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
+    )
     const nextModel = updated.model?.trim()
     const nextThinkingLevel = normalizeThinkingLevel(updated.thinkingLevel)
     await groups.mutateGroup(group.id, (draft) => {
@@ -516,13 +420,8 @@ export function createWorkerHandlers(
         : undefined)
     if (effectiveBrief) {
       const post = await groups.appendPost(group.id, {
-        from: 'coordinator',
-        to: [member.name],
-        resolvedTargets: [member.name],
-        wake: true,
-        kind: 'brief',
-        refs: [],
-        body: effectiveBrief,
+        from: 'coordinator', to: [member.name], resolvedTargets: [member.name],
+        wake: true, kind: 'brief', refs: [], body: effectiveBrief,
         ...(idempotencyKey ? { idempotencyKey } : {}),
       })
       return makeRes(updated, appliedMode, post.seq)
@@ -531,10 +430,7 @@ export function createWorkerHandlers(
     return makeRes(updated, appliedMode)
   }
 
-  const inspectWorker = async (
-    input: WorkerIdInput,
-    conversationId: number | undefined,
-  ): Promise<InspectWorkerResult> => {
+  const inspectWorker = async (input: WorkerIdInput, conversationId: number | undefined): Promise<InspectWorkerResult> => {
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     if (
       conversationId !== undefined &&
@@ -562,27 +458,15 @@ export function createWorkerHandlers(
     conversationId: number | undefined,
     signal?: AbortSignal,
   ): Promise<{
-    archived: true
-    workerConversationId: number
-    activeWorkerCount: number
-    maxWorkersPerGroup: number
-    remainingWorkerSlots: number
-    uncleanedWorktree?: UncleanedWorktreeInfo
+    archived: true; workerConversationId: number; activeWorkerCount: number; maxWorkersPerGroup: number
+    remainingWorkerSlots: number; uncleanedWorktree?: UncleanedWorktreeInfo
   }> => {
-    const buildArchiveCapacity = (groupId: string): { activeWorkerCount: number; maxWorkersPerGroup: number; remainingWorkerSlots: number } => {
-      const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
-      const activeWorkerCount = (groups.getGroup(groupId)?.members ?? []).filter((m) => m.lifecycle === 'active').length
-      return {
-        activeWorkerCount,
-        maxWorkersPerGroup,
-        remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
-      }
-    }
+    const capacityOf = (groupId: string) => buildWorkerCapacity(groups.getGroup(groupId)?.members, getConfig().maxWorkersPerGroup)
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId)
     assertCoordinatorAuthority(conversationId, group)
     if (member.lifecycle === 'archived') {
       await ensureArchivedTag(workerConversationId)
-      return { archived: true, workerConversationId, ...buildArchiveCapacity(group.id) }
+      return { archived: true, workerConversationId, ...capacityOf(group.id) }
     }
     assertNotBusy(group.id, member, readConversationOrUndefined(workerConversationId), `成员 @${member.name} (#${workerConversationId}) 当前正在运行或结算，拒绝归档（请先 abort_worker 或等待结束）`)
 
@@ -590,7 +474,7 @@ export function createWorkerHandlers(
       const freshMember = groups.getGroup(group.id)?.members.find((m) => m.name === member.name)
       if (!freshMember || freshMember.lifecycle === 'archived') {
         await ensureArchivedTag(workerConversationId)
-        return { archived: true, workerConversationId, ...buildArchiveCapacity(group.id) }
+        return { archived: true, workerConversationId, ...capacityOf(group.id) }
       }
       const freshSummary = readConversationOrUndefined(workerConversationId)
       assertNotBusy(group.id, freshMember, freshSummary, `成员 @${freshMember.name} (#${workerConversationId}) 已进入运行，拒绝归档`)
@@ -609,10 +493,7 @@ export function createWorkerHandlers(
           )
         }
         const settled = await settleMemberWorktree(ctx, group.id, wt, {
-          keepWorktree: input.keepWorktree === true,
-          force: input.force === true,
-          allowUnverifiedUsage: input.allowUnverifiedUsage === true,
-          signal,
+          keepWorktree: input.keepWorktree === true, force: input.force === true, allowUnverifiedUsage: input.allowUnverifiedUsage === true, signal,
         })
         retainedEntry = settled.retained
         uncleanedWorktree = settled.uncleaned
@@ -620,52 +501,16 @@ export function createWorkerHandlers(
 
       await groups.mutateGroup(group.id, (draft) => {
         const preActive = draft.members.filter((m) => m.lifecycle === 'active')
-        const matchedPreArchiveWatermark =
+        const matchedWatermark =
           draft.lastStallWatermark !== undefined &&
-          draft.lastStallWatermark ===
-            computeStallWatermark(
-              draft.headSeq,
-              preActive.map((m) => ({
-                name: m.name,
-                completionSeq: readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0,
-              })),
-            )
+          draft.lastStallWatermark === computeActiveStallWatermark(draft.headSeq, preActive, readConversationOrUndefined)
         const target = draft.members.find((m) => m.name === freshMember.name)
         const now = Date.now()
-        if (target) {
-          const archivedSummary = readConversationOrUndefined(workerConversationId)
-          const timing = snapshotMemberTiming(archivedSummary, now)
-          const archivedModel = archivedSummary?.model?.trim()
-          const archivedThinkingLevel = normalizeThinkingLevel(archivedSummary?.thinkingLevel)
-          target.lifecycle = 'archived'
-          target.archivedAt = now
-          if (archivedModel) target.model = archivedModel
-          if (archivedThinkingLevel !== undefined) target.thinkingLevel = archivedThinkingLevel
-          else delete target.thinkingLevel
-          if (timing.runDurationMs !== undefined) target.runDurationMs = timing.runDurationMs
-          if (timing.turnCount !== undefined) target.turnCount = timing.turnCount
-          target.readCursorSeq = Math.max(target.readCursorSeq, target.pendingWakeupSeq)
-          delete target.lastWakeTaskSeq
-          delete target.silentExitNudgeSeq
-          delete target.lastWakeCompletionSeq
-          delete target.inflightWakeup
-          delete target.inflightNudge
-          delete target.wakeupRecovery
-          delete target.nudgeRecovery
-        }
-        if (matchedPreArchiveWatermark) {
+        if (target) archiveMemberDraft(target, now, readConversationOrUndefined, { clearTaskState: true })
+        if (matchedWatermark) {
           const remainingActive = draft.members.filter((m) => m.lifecycle === 'active')
-          if (remainingActive.length > 0) {
-            draft.lastStallWatermark = computeStallWatermark(
-              draft.headSeq,
-              remainingActive.map((m) => ({
-                name: m.name,
-                completionSeq: readConversationOrUndefined(m.conversationId)?.completionSeq ?? 0,
-              })),
-            )
-          } else {
-            delete draft.lastStallWatermark
-          }
+          if (remainingActive.length > 0) draft.lastStallWatermark = computeActiveStallWatermark(draft.headSeq, remainingActive, readConversationOrUndefined)
+          else delete draft.lastStallWatermark
         }
         if (retainedEntry) {
           draft.retainedWorktrees = [...(draft.retainedWorktrees ?? []).filter((i) => i.worktreeId !== retainedEntry.worktreeId), retainedEntry]
@@ -676,16 +521,7 @@ export function createWorkerHandlers(
 
       if (freshSummary) await setConversationTags(ctx, freshSummary, ARCHIVED_WORKER_TAG, [WORKER_TAG])
       await groups.afterMemberArchived(group.id)
-      const maxWorkersPerGroup = getConfig().maxWorkersPerGroup
-      const activeWorkerCount = (groups.getGroup(group.id)?.members ?? []).filter((m) => m.lifecycle === 'active').length
-      return {
-        archived: true,
-        workerConversationId,
-        activeWorkerCount,
-        maxWorkersPerGroup,
-        remainingWorkerSlots: Math.max(0, maxWorkersPerGroup - activeWorkerCount),
-        ...(uncleanedWorktree !== undefined ? { uncleanedWorktree } : {}),
-      }
+      return { archived: true, workerConversationId, ...capacityOf(group.id), ...(uncleanedWorktree !== undefined ? { uncleanedWorktree } : {}) }
     })
   }
 

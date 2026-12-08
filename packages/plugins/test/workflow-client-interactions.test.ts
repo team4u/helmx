@@ -16,6 +16,7 @@ import {
   React,
   act,
   createWorkflowHostHarness,
+  findButtonByText as buttonByText,
   importChangesClientModule,
   importWorkflowClientModule,
   importWorkflowSurfaces,
@@ -36,18 +37,6 @@ const changesSlotsMod = await importChangesClientModule('slots.tsx', undefined, 
 const worktreeSlots: WorktreeSlotComponents = {
   WorktreeInspectSlot: changesSlotsMod['WorkflowWorktreeInspectSlot'] as React.ComponentType<Record<string, unknown>>,
   WorktreeTraceInspectSlot: changesSlotsMod['WorktreeTraceInspectSlot'] as React.ComponentType<Record<string, unknown>>,
-}
-
-function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
-  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find(
-    (b) => (b.textContent ?? '').includes(text) || (b.getAttribute('aria-label') ?? '').includes(text),
-  )
-  assert.ok(
-    found !== undefined,
-    `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent || b.getAttribute('aria-label') || '').join(' | ')}）`,
-  )
-  return found
 }
 
 test('时间线行与工作台节点主按钮点击触发 openConversationDrawer，动作按钮为同级 sibling 不冒泡', async () => {

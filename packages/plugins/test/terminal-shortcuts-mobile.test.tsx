@@ -13,36 +13,17 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
-import { registerHooks } from 'node:module'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
-import type { PluginClientContext as PluginClientContextType } from '@helmx/protocol/browser'
 import {
-  UiLocaleProvider,
-  UiScope,
-  UiStateProvider,
-  UiStateScope,
-  UiStateStore,
-  resolveLocalizedText,
-  type HelmxLocale,
-} from '@helmx/ui'
-import {
-  PluginClientContext,
-  PluginClientHostContext,
-  type PluginClientHostPort,
-} from '@helmx/plugin-client'
+  createTerminalHostPort as createHarness,
+  mountTerminalTestUi as mountInHost,
+  registerTerminalCssStub,
+  setNativeControlValue,
+} from './helpers/terminal-test-harness.js'
 
-// Allow importing local `.css` stylesheets inside `src/terminal/client/*.tsx` directly under tsx/Node.
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url.endsWith('.css')) {
-      return { format: 'module', shortCircuit: true, source: 'export default ""' }
-    }
-    return nextLoad(url, context)
-  },
-})
+registerTerminalCssStub()
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
 const {
@@ -102,177 +83,6 @@ const {
 
 const EMOJI_RE =
   /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u
-
-// ---------------------------------------------------------------------------
-// Minimal React Host Harness
-// ---------------------------------------------------------------------------
-
-interface TestHarness {
-  ctx: PluginClientContextType
-  hostPort: PluginClientHostPort
-  uiStore: UiStateStore
-  actionCalls: Array<{ actionId: string; input: unknown }>
-}
-
-function createHarness(options?: {
-  locale?: HelmxLocale
-  docs?: Record<string, unknown>
-  onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
-}): TestHarness {
-  const locale = options?.locale ?? 'zh-CN'
-  const docs = new Map<string, unknown>(Object.entries(options?.docs ?? {}))
-  const actionCalls: TestHarness['actionCalls'] = []
-
-  const invokeAction = async (actionId: string, input: unknown): Promise<unknown> => {
-    actionCalls.push({ actionId, input })
-    if (options?.onAction) return await options.onAction(actionId, input)
-    return { ok: true }
-  }
-
-  const ctx: PluginClientContextType = {
-    pluginId: TERMINAL_PLUGIN_ID,
-    callAction: (actionId, input) => invokeAction(actionId, input),
-    fetchRoute: async () => new Response('{}', { status: 200 }),
-    submitInput: async () => {},
-    openScreen: () => {},
-    closeScreen: () => {},
-    openSplitScreen: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifact: () => {},
-    openWorkbench: () => {},
-    closeWorkbench: () => {},
-    notify: () => {},
-    getPluginDoc: async (docName) => docs.get(`${TERMINAL_PLUGIN_ID}/${docName}`),
-    getPluginSessionDoc: async () => undefined,
-    theme: 'dark',
-    locale,
-    translate: (text) => resolveLocalizedText(text, locale),
-  }
-
-  const hostPort = {
-    getAuthenticated: () => true,
-    subscribeAuthenticated: () => () => {},
-    getTheme: () => 'dark' as const,
-    getLocale: () => locale,
-    getTranslate: () => ctx.translate,
-    subscribePrefs: () => () => {},
-    getLoadError: () => undefined,
-    subscribeLoadError: () => () => {},
-    getConversations: () => [],
-    subscribeConversations: () => () => {},
-    getConversationSummary: () => undefined,
-    subscribeConversationSummary: () => () => {},
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: () => () => {},
-    getConversationLive: () => undefined,
-    subscribeConversationLive: () => () => {},
-    getConversationPendingAsks: () => [],
-    subscribeConversationPendingAsks: () => () => {},
-    loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => ({ plugins: [], screens: [] }),
-    subscribePlugins: () => () => {},
-    getNodes: () => [],
-    subscribeNodes: () => () => {},
-    listNodeDirs: async () => ({ path: '/workspace', entries: [] }),
-    getProfiles: () => [],
-    subscribeProfiles: () => () => {},
-    getPluginDocValue: (docKey: string) => docs.get(docKey),
-    hasPluginDoc: (docKey: string) => docs.has(docKey),
-    subscribePluginDoc: () => () => {},
-    ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
-    getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: () => () => {},
-    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
-    invokePluginAction: (_pid: string, actionId: string, input: unknown) =>
-      invokeAction(actionId, input),
-    submitConversationInput: async () => {},
-    openTarget: () => {},
-    closeTarget: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifactPreview: () => {},
-    setWorkbenchOpen: () => {},
-    setWorkbenchTab: () => {},
-    notify: () => {},
-    slots: { collectItems: () => [], renderItem: () => null },
-    markdown: { view: () => null, codeBlock: () => null },
-  } as unknown as PluginClientHostPort
-
-  const uiStore = new UiStateStore({
-    localStorage: null,
-    sessionStorage: null,
-  })
-
-  return { ctx, hostPort, uiStore, actionCalls }
-}
-
-async function mountInHost(
-  element: React.ReactElement,
-  harness: TestHarness,
-): Promise<{ container: HTMLDivElement; unmount: () => Promise<void> }> {
-  ensureHappyDom({ react: React })
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root: Root = createRoot(container)
-
-  const wrapped = React.createElement(
-    UiLocaleProvider,
-    { locale: harness.ctx.locale },
-    React.createElement(
-      UiStateProvider,
-      { store: harness.uiStore },
-      React.createElement(
-        UiStateScope,
-        { owner: `plugin:${TERMINAL_PLUGIN_ID}`, lockOwner: true },
-        React.createElement(
-          UiScope,
-          { id: TERMINAL_PLUGIN_ID },
-          React.createElement(
-            PluginClientHostContext.Provider,
-            { value: harness.hostPort },
-            React.createElement(PluginClientContext.Provider, { value: harness.ctx }, element),
-          ),
-        ),
-      ),
-    ),
-  )
-
-  await act(async () => {
-    root.render(wrapped)
-  })
-
-  return {
-    container,
-    unmount: async () => {
-      await act(async () => {
-        root.unmount()
-      })
-      container.remove()
-    },
-  }
-}
-
-function setNativeControlValue(
-  el: HTMLInputElement | HTMLTextAreaElement,
-  value: string,
-): void {
-  const proto =
-    el instanceof HTMLTextAreaElement
-      ? window.HTMLTextAreaElement.prototype
-      : window.HTMLInputElement.prototype
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-  if (setter) setter.call(el, value)
-  else el.value = value
-  if (typeof el.setSelectionRange === 'function') {
-    try {
-      el.setSelectionRange(value.length, value.length)
-    } catch {
-      // Ignore selection errors.
-    }
-  }
-  el.dispatchEvent(new Event('input', { bubbles: true }))
-}
 
 describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, ShortcutDrawers, virtual keyboard & Composer SendBox', () => {
   afterEach(() => {

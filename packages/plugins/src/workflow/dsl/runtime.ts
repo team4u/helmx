@@ -1,15 +1,15 @@
 /**
- * dsl/runtime.ts — Host-side entry of the deterministic workflow runner (`runWorkflow`): worker
- * lifecycle, abort/suspend settlement, the shared runtime context, and dispatch of worker calls to
- * the agent / action modules. Re-exports `Semaphore` for callers of the engine.
- *
- * The call pipeline lives in sibling modules: `agent-call-config.ts` (validation + identity),
- * `agent-replay.ts` (journal prefix replay), `agent-execute.ts` (live agent execution),
- * `action-execute.ts` (action execution + journaling); shared contract in `runtime-shared.ts`.
+ * dsl/runtime.ts — Host-side entry of the deterministic workflow runner (`runWorkflow`):
+ * `Semaphore`, `settleInflightNodes`, bounded progress timeline ring, worker lifecycle,
+ * abort/suspend settlement, action/sleep/nested-node-script execution, and dispatch to `agent-execute.ts`.
  */
 import { Worker } from 'node:worker_threads'
+import { errorMessageOf } from '@helmx/protocol'
+import type { WorkflowNodeState, WorkflowProgressEntry } from '../../contracts.js'
 import {
   assertBoundarySafe,
+  defaultWorkflowConcurrency,
+  MAX_SCRIPT_LENGTH,
   normalizeWorkflowArgs,
   readCallScope,
   redactPlainValue,
@@ -20,48 +20,30 @@ import {
   validateScript,
   validateSleepCallOptions,
   validateWorkflowInputArgs,
-  WorkflowRuntimeError,
-  MAX_SCRIPT_LENGTH,
   WORKFLOW_ACTION_CAP,
   WORKFLOW_AGENT_CAP,
   WORKFLOW_ITEM_CAP,
   WORKFLOW_NESTED_CAP,
   WORKFLOW_TIMELINE_CAP,
-  defaultWorkflowConcurrency,
+  WorkflowRuntimeError,
   type ValidatedActionCall,
   type ValidatedNodeWorkflowCallOptions,
   type ValidatedSleepCall,
 } from './boundary.js'
 import {
-  JournalReplay,
-  JournalWriteError,
   actionJournalKey,
   journalCoordKey,
+  JournalReplay,
+  JournalWriteError,
   nodeScriptJournalKey,
   sleepJournalKey,
 } from './journal.js'
-import { Semaphore } from './semaphore.js'
-import { createTimelineBuffer } from './timeline-buffer.js'
-import { executeAndJournalAction } from './action-execute.js'
-import { executeAndSettleAgent } from './agent-execute.js'
-import { resolveAgentCallConfig } from './agent-call-config.js'
-import { replayCachedSuccess, replayFailedAttempts } from './agent-replay.js'
-import {
-  errorMessageOf,
-  respondWorkflowAborted,
-  settleInflightNodes,
-  waitReadyGate,
-  type ActionJournalPayload,
-  type CompletedChild,
-  type RecordAgentAttempt,
-  type RuntimeSharedContext,
-} from './runtime-shared.js'
-import type { WorkflowNodeState } from '../../contracts.js'
+import { handleAgentCall } from './agent-execute.js'
 import type {
+  JournalScope,
   JournalWriteInput,
   RunWorkflowOptions,
   WorkerActionCallPayload,
-  WorkerAgentCallPayload,
   WorkerMessage,
   WorkerSleepCallPayload,
   WorkerWorkflowCallPayload,
@@ -70,7 +52,335 @@ import type {
 } from './types.js'
 import { WORKER_SOURCE } from './worker-source.js'
 
-export { Semaphore }
+/** Counting semaphore bounding concurrent host-side calls of one workflow run. */
+export class Semaphore {
+  private available: number
+  private readonly waiters: Array<() => void> = []
+
+  constructor(permits: number) {
+    this.available = Math.max(1, permits)
+  }
+
+  acquire(): Promise<void> {
+    if (this.available > 0) {
+      this.available--
+      return Promise.resolve()
+    }
+    return new Promise<void>((resolve) => {
+      this.waiters.push(resolve)
+    })
+  }
+
+  release(): void {
+    const next = this.waiters.shift()
+    if (next !== undefined) next()
+    else this.available++
+  }
+
+  drain(): void {
+    while (this.waiters.length > 0) {
+      const next = this.waiters.shift()
+      if (next !== undefined) next()
+    }
+  }
+}
+
+export interface CompletedChild {
+  agentId: string
+  label: string
+  agentType: string
+  workflowRootPath: string
+  model?: string
+  isolation?: 'worktree'
+  resumeRef?: string
+  replayed?: true
+}
+
+export type RecordAgentAttempt = (
+  entry: Omit<Extract<JournalWriteInput, { type: 'agent' }>, 'type' | 'seq' | 'scopePath' | 'scopeCallIndex'>,
+) => Promise<void>
+
+type ActionJournalPayload =
+  | Omit<Extract<JournalWriteInput, { type: 'action' }>, 'scopePath' | 'scopeCallIndex'>
+  | Omit<Extract<JournalWriteInput, { type: 'action_started' }>, 'scopePath' | 'scopeCallIndex'>
+
+export interface RuntimeSharedContext {
+  options: RunWorkflowOptions
+  host: RunWorkflowOptions['host']
+  redactText: (text: string) => string
+  semaphore: Semaphore
+  replay: JournalReplay
+  inheritedEntries?: ReadonlySet<WorkflowJournalEntry>
+  inPlaceResume: boolean
+  retryFailedCalls: boolean
+  appendJournal: NonNullable<RunWorkflowOptions['journal']>['append']
+  agentCap: number
+  actionCap: number
+  nodesByIndex: Map<number, WorkflowNodeState>
+  inflightAgents: Set<string>
+  inflightActions: Set<Promise<void>>
+  inflightActionWrites: Set<Promise<void>>
+  completedByLabel: Map<string, CompletedChild>
+  openLaunches: Map<number, string>
+  nodeIndexByCallId: Map<number, number>
+  pendingNativeReattaches: Set<string>
+  isAborted: () => boolean
+  isWorkerStopped: () => boolean
+  isSettled: () => boolean
+  isSuspended: () => boolean
+  nextCallIndex: () => number
+  agentCount: () => number
+  incrementAgentCount: () => void
+  actionCount: () => number
+  incrementActionCount: () => void
+  incrementReplayedCount: () => void
+  emitNode: (index: number, node: WorkflowNodeState) => void
+  recordAgentBestEffort: (entry: JournalWriteInput) => Promise<void>
+  respond: (callId: number, ok: boolean, value?: unknown, error?: string, fatal?: boolean) => void
+  enterReadyGate: () => void
+  leaveReadyGate: () => void
+  enterNativeReattachSetup: () => void
+  leaveNativeReattachSetup: () => void
+  fireReattachHorizon: () => void
+}
+
+export function respondWorkflowAborted(ctx: RuntimeSharedContext, callId: number): void {
+  ctx.respond(callId, false, undefined, 'Workflow aborted.', true)
+}
+
+/**
+ * Settles any remaining in-flight (`running` / `pending`) nodes when a workflow run terminates
+ * non-completed (aborted, fatal error, or unrecoverable crash recovery), preserving already-settled
+ * nodes and `startedAt`-based `durationMs` without synthesizing bogus durations for `pending` nodes.
+ */
+export function settleInflightNodes(
+  nodes: readonly WorkflowNodeState[],
+  settlement: { status: 'aborted' | 'failed'; settledAt: number; error?: string },
+): WorkflowNodeState[] {
+  const { status, settledAt, error } = settlement
+  return nodes.map((node) => {
+    if (node.status !== 'running' && node.status !== 'pending') return node
+    const durationMs = node.startedAt !== undefined ? Math.max(0, settledAt - node.startedAt) : undefined
+    return {
+      ...node,
+      status,
+      settledAt,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(error !== undefined ? { error } : {}),
+    }
+  })
+}
+
+export async function waitReadyGate(
+  gate: Promise<void> | undefined,
+  onEnter: () => void,
+  onLeave: () => void,
+): Promise<void> {
+  if (gate === undefined) return
+  onEnter()
+  try {
+    await gate
+  } finally {
+    onLeave()
+  }
+}
+
+function createTimelineBuffer(timelineCap: number, onEvent: RunWorkflowOptions['onEvent']) {
+  const ring: Array<WorkflowProgressEntry | undefined> = []
+  let head = 0
+  let size = 0
+  return {
+    emit(entry: WorkflowProgressEntry) {
+      if (size < timelineCap) {
+        ring.push(entry)
+        size++
+      } else {
+        ring[head] = entry
+        head = (head + 1) % timelineCap
+      }
+      if (entry.kind === 'phase') {
+        onEvent?.({ type: 'phase', index: entry.index, title: entry.title, at: entry.at })
+      } else {
+        onEvent?.({ type: 'log', message: entry.message, at: entry.at })
+      }
+    },
+    snapshot(): WorkflowProgressEntry[] {
+      if (size < timelineCap || head === 0) return ring.slice(0, size) as WorkflowProgressEntry[]
+      return [
+        ...(ring.slice(head) as WorkflowProgressEntry[]),
+        ...(ring.slice(0, head) as WorkflowProgressEntry[]),
+      ]
+    },
+  }
+}
+
+async function acquirePermitForCall(ctx: RuntimeSharedContext, callId: number): Promise<boolean> {
+  await waitReadyGate(ctx.options.runtimeReadyGate, ctx.enterReadyGate, ctx.leaveReadyGate)
+  if (ctx.isAborted() || ctx.isWorkerStopped()) {
+    respondWorkflowAborted(ctx, callId)
+    return false
+  }
+  await ctx.semaphore.acquire()
+  if (ctx.isAborted() || ctx.isWorkerStopped()) {
+    ctx.semaphore.release()
+    respondWorkflowAborted(ctx, callId)
+    return false
+  }
+  return true
+}
+
+function hostActionContext(ctx: RuntimeSharedContext, index: number): { index: number; signal?: AbortSignal } {
+  const signal = ctx.options.signal
+  return { index, ...(signal !== undefined ? { signal } : {}) }
+}
+
+interface ActionCallParams {
+  callId: number
+  index: number
+  scope: JournalScope
+  key: string
+  opts: ValidatedActionCall
+  withMeta?: boolean
+  node: WorkflowNodeState
+  recordAction: (entry: ActionJournalPayload) => Promise<void> | void
+}
+
+async function executeAndJournalAction(ctx: RuntimeSharedContext, params: ActionCallParams): Promise<void> {
+  if (!(await acquirePermitForCall(ctx, params.callId))) return
+  try {
+    const { callId, index, key, opts, node, recordAction } = params
+    let prepared: { pluginId: string; actionId: string; idempotent?: boolean } | undefined
+    if (ctx.host.prepareAction !== undefined) {
+      try {
+        prepared = await ctx.host.prepareAction(opts.actionId, opts.input, hostActionContext(ctx, index))
+      } catch (error) {
+        if (ctx.isAborted() || ctx.isWorkerStopped()) {
+          respondWorkflowAborted(ctx, callId)
+          return
+        }
+        const errMsg = ctx.redactText(errorMessageOf(error))
+        try {
+          await recordAction({ type: 'action', index, key, ok: false, idempotent: true, error: errMsg })
+        } catch (jErr) {
+          ctx.respond(callId, false, undefined, `workflow_action_uncertain: ${errorMessageOf(jErr)}`, true)
+          return
+        }
+        const at = Date.now()
+        Object.assign(node, { status: 'failed' as const, startedAt: at, settledAt: at, durationMs: 0, error: errMsg })
+        ctx.emitNode(index, node)
+        if (params.withMeta === true) ctx.respond(callId, true, { ok: false, output: null, error: errMsg })
+        else ctx.respond(callId, false, undefined, errMsg, false)
+        return
+      }
+    }
+    if (ctx.isAborted() || ctx.isWorkerStopped()) {
+      respondWorkflowAborted(ctx, callId)
+      return
+    }
+
+    const effectiveIdempotent = opts.idempotent ?? prepared?.idempotent === true
+    const startedAt = Date.now()
+    try {
+      await recordAction({
+        type: 'action_started',
+        index,
+        key,
+        ...(effectiveIdempotent ? { idempotent: true } : {}),
+      })
+    } catch (error) {
+      ctx.respond(callId, false, undefined, `workflow_action_uncertain: ${errorMessageOf(error)}`, true)
+      return
+    }
+    if (ctx.isAborted() || ctx.isWorkerStopped()) return
+
+    node.status = 'running'
+    node.startedAt = startedAt
+    ctx.emitNode(index, node)
+
+    const actionTask = (async () => {
+      let outcome: { ok: true; result: unknown } | { ok: false; error: string }
+      try {
+        const invoked = await ctx.host.invokeAction(opts.actionId, opts.input, hostActionContext(ctx, index))
+        assertBoundarySafe(invoked.result, `action('${opts.actionId}') result`, false)
+        outcome = { ok: true, result: invoked.result }
+      } catch (error) {
+        outcome = { ok: false, error: ctx.redactText(errorMessageOf(error)) }
+      } finally {
+        ctx.openLaunches.delete(callId)
+      }
+
+      if (ctx.isSettled() || ((ctx.isSuspended() || ctx.isAborted()) && !outcome.ok)) return
+
+      const finishedAt = Date.now()
+      const writeTerminal = (async () => {
+        await recordAction(
+          outcome.ok
+            ? {
+                type: 'action',
+                index,
+                key,
+                ok: true,
+                result: redactPlainValue(outcome.result, ctx.redactText),
+                ...(effectiveIdempotent ? { idempotent: true } : {}),
+              }
+            : {
+                type: 'action',
+                index,
+                key,
+                ok: false,
+                error: outcome.error,
+                ...(effectiveIdempotent ? { idempotent: true } : {}),
+              },
+        )
+      })()
+      ctx.inflightActionWrites.add(writeTerminal)
+      try {
+        await writeTerminal
+      } catch (error) {
+        const msg = errorMessageOf(error)
+        ctx.respond(
+          callId,
+          false,
+          undefined,
+          outcome.ok
+            ? `workflow_action_uncertain: action executed but its outcome could not be journaled (${msg}). The side effect may have happened; do not re-run blindly.`
+            : `workflow_action_uncertain: action failed and the failure could not be journaled (${msg}).`,
+          true,
+        )
+        return
+      } finally {
+        ctx.inflightActionWrites.delete(writeTerminal)
+      }
+
+      node.settledAt = finishedAt
+      node.durationMs = finishedAt - startedAt
+      node.status = outcome.ok ? 'done' : 'failed'
+      if (outcome.ok) node.output = outcome.result
+      else node.error = outcome.error
+      ctx.emitNode(index, node)
+      if (params.withMeta === true) {
+        ctx.respond(
+          callId,
+          true,
+          outcome.ok ? { ok: true, output: outcome.result ?? null } : { ok: false, output: null, error: outcome.error },
+        )
+      } else if (outcome.ok) {
+        ctx.respond(callId, true, outcome.result ?? null)
+      } else {
+        ctx.respond(callId, false, undefined, outcome.error, false)
+      }
+    })()
+
+    ctx.inflightActions.add(actionTask)
+    try {
+      await actionTask
+    } finally {
+      ctx.inflightActions.delete(actionTask)
+    }
+  } finally {
+    ctx.semaphore.release()
+  }
+}
 
 export async function runWorkflow(options: RunWorkflowOptions): Promise<WorkflowRunResult> {
   const { script, host } = options
@@ -220,15 +530,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       const finalizedResult =
         result.error !== undefined ? { ...result, error: redactText(result.error) } : result
 
-      const finalize = async (): Promise<void> => {
-        // Wait for any already-started actions during suspend() (or already-queued terminal writes)
-        // before resolving and closing the journal writer (fixes suspend() dangling action_started).
-        if (isSuspended() && inflightActions.size > 0) {
-          await Promise.allSettled([...inflightActions])
-        }
-        while (inflightActionWrites.size > 0) {
-          await Promise.allSettled([...inflightActionWrites])
-        }
+      void (async () => {
+        if (isSuspended() && inflightActions.size > 0) await Promise.allSettled([...inflightActions])
+        while (inflightActionWrites.size > 0) await Promise.allSettled([...inflightActionWrites])
         settled = true
         await worker.terminate().catch(() => {})
         const nodes =
@@ -250,8 +554,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
           replayedCount,
           ...(journalIoErrors.length > 0 ? { journalIoErrors: [...journalIoErrors] } : {}),
         })
-      }
-      void finalize()
+      })()
     }
 
     function onAbort(): void {
@@ -322,15 +625,62 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       fireReattachHorizon,
     }
 
-    const handleAgentCall = async (callId: number, payload: WorkerAgentCallPayload): Promise<void> => {
-      const cfg = resolveAgentCallConfig(runtimeCtx, callId, payload)
-      if (cfg === undefined) return
-      const recordAttempt: RecordAgentAttempt = (entry) => recordAgentBestEffort({ type: 'agent', ...cfg.scope, ...entry })
+    const respondCallOptionError = (callId: number, error: unknown): void => {
+      respond(
+        callId,
+        false,
+        undefined,
+        error instanceof ScriptCallOptionError ? error.message : errorMessageOf(error),
+        !(error instanceof ScriptCallOptionError),
+      )
+    }
 
-      const replayOutcome = await replayFailedAttempts(runtimeCtx, cfg, callId, payload, recordAttempt)
-      if (replayOutcome.handled) return
-      if (await replayCachedSuccess(runtimeCtx, cfg, replayOutcome, callId, payload, recordAttempt)) return
-      await executeAndSettleAgent(runtimeCtx, cfg, replayOutcome, callId, payload, recordAttempt)
+    const replayActionLikeEntry = async (params: {
+      callId: number
+      index: number
+      key: string
+      node: WorkflowNodeState
+      effectiveIdempotent: boolean
+      recordAction: (entry: ActionJournalPayload) => Promise<void> | void
+      replayedEntry: Extract<WorkflowJournalEntry, { type: 'action' }>
+      responseValue: unknown
+    }): Promise<void> => {
+      const { callId, index, key, node, effectiveIdempotent, recordAction, replayedEntry, responseValue } = params
+      if (!inPlaceResume || inheritedEntries?.has(replayedEntry) === true) {
+        try {
+          await recordAction({
+            type: 'action',
+            index,
+            key,
+            ok: true,
+            result: redactPlainValue(replayedEntry.result, redactText),
+            ...(effectiveIdempotent ? { idempotent: true } : {}),
+          })
+        } catch (error) {
+          const msg = error instanceof JournalWriteError ? error.message : String(error)
+          respond(
+            callId,
+            false,
+            undefined,
+            `workflow journal replay bookkeeping failed; aborting to keep the run resumable: ${msg}`,
+            true,
+          )
+          return
+        }
+      }
+      replayedCount++
+      const at = Date.now()
+      Object.assign(node, {
+        status: 'done' as const,
+        cached: true,
+        startedAt: at,
+        settledAt: at,
+        durationMs: 0,
+        ...(replayedEntry.result !== undefined ? { output: replayedEntry.result } : {}),
+      })
+      emitNode(index, node)
+      replay.consumeAction(replayedEntry)
+      respond(callId, true, responseValue)
     }
 
     const handleActionCall = async (callId: number, payload: WorkerActionCallPayload): Promise<void> => {
@@ -338,14 +688,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       try {
         opts = validateActionCallOptions(payload.actionId, payload.input, payload.opts)
       } catch (error) {
-        if (error instanceof ScriptCallOptionError) {
-          respond(callId, false, undefined, error.message, false)
-          return
-        }
-        respond(callId, false, undefined, errorMessageOf(error), true)
+        respondCallOptionError(callId, error)
         return
       }
-
       const scope = readCallScope(payload)
       if (actionCount >= actionCap) {
         respond(callId, false, undefined, `Workflow exceeded its cap of ${actionCap} actions.`, true)
@@ -373,45 +718,22 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         respond(callId, false, undefined, replayed.conflictError, true)
         return
       }
-
       if (replayed.hit && replayed.entry?.type === 'action') {
-        const effectiveIdempotent = opts.idempotent ?? replayed.entry.idempotent === true
-        if (!inPlaceResume || inheritedEntries?.has(replayed.entry) === true) {
-          try {
-            await recordAction({
-              type: 'action',
-              index,
-              key,
-              ok: true,
-              result: redactPlainValue(replayed.entry.result, redactText),
-              ...(effectiveIdempotent ? { idempotent: true } : {}),
-            })
-          } catch (error) {
-            const msg = error instanceof JournalWriteError ? error.message : String(error)
-            respond(callId, false, undefined, `workflow journal replay bookkeeping failed; aborting to keep the run resumable: ${msg}`, true)
-            return
-          }
-        }
-        replayedCount++
-        const at = Date.now()
-        node.status = 'done'
-        node.cached = true
-        node.startedAt = at
-        node.settledAt = at
-        node.durationMs = 0
-        if (replayed.entry.result !== undefined) node.output = replayed.entry.result
-        emitNode(index, node)
-        replay.consumeAction(replayed.entry)
-        respond(
+        await replayActionLikeEntry({
           callId,
-          true,
-          payload.withMeta === true
-            ? { ok: true, output: replayed.entry.result ?? null }
-            : (replayed.entry.result ?? null),
-        )
+          index,
+          key,
+          node,
+          effectiveIdempotent: opts.idempotent ?? replayed.entry.idempotent === true,
+          recordAction,
+          replayedEntry: replayed.entry,
+          responseValue:
+            payload.withMeta === true
+              ? { ok: true, output: replayed.entry.result ?? null }
+              : (replayed.entry.result ?? null),
+        })
         return
       }
-
       await executeAndJournalAction(runtimeCtx, {
         callId,
         index,
@@ -429,14 +751,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       try {
         opts = validateSleepCallOptions(payload.ms, payload.opts)
       } catch (error) {
-        if (error instanceof ScriptCallOptionError) {
-          respond(callId, false, undefined, error.message, false)
-          return
-        }
-        respond(callId, false, undefined, errorMessageOf(error), true)
+        respondCallOptionError(callId, error)
         return
       }
-
       const scope = readCallScope(payload)
       if (actionCount >= actionCap) {
         respond(callId, false, undefined, `Workflow exceeded its cap of ${actionCap} actions.`, true)
@@ -474,22 +791,11 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         }
         if (replayed.hit && replayed.entry?.type === 'sleep') {
           if (!inPlaceResume || inheritedEntries?.has(replayed.entry) === true) {
-            await recordAgentBestEffort({
-              type: 'sleep',
-              ...scope,
-              index,
-              key,
-              ok: true,
-              durationMs: opts.ms,
-            })
+            await recordAgentBestEffort({ type: 'sleep', ...scope, index, key, ok: true, durationMs: opts.ms })
           }
           replayedCount++
           const at = Date.now()
-          node.status = 'done'
-          node.cached = true
-          node.startedAt = at
-          node.settledAt = at
-          node.durationMs = 0
+          Object.assign(node, { status: 'done' as const, cached: true, startedAt: at, settledAt: at, durationMs: 0 })
           emitNode(index, node)
           respond(callId, true, undefined)
           return
@@ -505,16 +811,8 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       const startedAt = resumedStart?.startedAt ?? Date.now()
       const remainingMs =
         resumedStart !== undefined ? Math.max(0, resumedStart.startedAt + resumedStart.durationMs - Date.now()) : opts.ms
-
       if (resumedStart === undefined) {
-        await recordAgentBestEffort({
-          type: 'sleep_started',
-          ...scope,
-          index,
-          key,
-          startedAt,
-          durationMs: opts.ms,
-        })
+        await recordAgentBestEffort({ type: 'sleep_started', ...scope, index, key, startedAt, durationMs: opts.ms })
       }
       if (aborted || workerStopped) {
         respondWorkflowAborted(runtimeCtx, callId)
@@ -545,18 +843,9 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         return
       }
 
-      await recordAgentBestEffort({
-        type: 'sleep',
-        ...scope,
-        index,
-        key,
-        ok: true,
-        durationMs: opts.ms,
-      })
+      await recordAgentBestEffort({ type: 'sleep', ...scope, index, key, ok: true, durationMs: opts.ms })
       const finishedAt = Date.now()
-      node.status = 'done'
-      node.settledAt = finishedAt
-      node.durationMs = Math.max(0, finishedAt - startedAt)
+      Object.assign(node, { status: 'done' as const, settledAt: finishedAt, durationMs: Math.max(0, finishedAt - startedAt) })
       emitNode(index, node)
       respond(callId, true, undefined)
     }
@@ -572,20 +861,14 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       try {
         callOpts = validateNodeWorkflowCallOptions(payload.opts)
       } catch (error) {
-        if (error instanceof ScriptCallOptionError) {
-          respond(callId, false, undefined, error.message, false)
-          return
-        }
-        respond(callId, false, undefined, errorMessageOf(error), true)
+        respondCallOptionError(callId, error)
         return
       }
-
       const runNodeScript = host.runNodeScript?.bind(host)
       if (runNodeScript === undefined) {
         respond(callId, false, undefined, 'This workflow host cannot execute target-native node scripts.', false)
         return
       }
-
       const scope = readCallScope({
         scopePath: payload.scopePath ?? 'root',
         scopeCallIndex: payload.scopeCallIndex ?? 0,
@@ -627,53 +910,20 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
       }
       const effectiveIdempotent = callOpts.idempotent ?? childMeta.idempotent ?? false
       if (replayed.hit && replayed.entry?.type === 'action') {
-        if (!inPlaceResume || inheritedEntries?.has(replayed.entry) === true) {
-          try {
-            await recordAction({
-              type: 'action',
-              index,
-              key,
-              ok: true,
-              result: redactPlainValue(replayed.entry.result, redactText),
-              ...(effectiveIdempotent ? { idempotent: true } : {}),
-            })
-          } catch (error) {
-            const msg = error instanceof JournalWriteError ? error.message : String(error)
-            respond(
-              callId,
-              false,
-              undefined,
-              `workflow journal replay bookkeeping failed; aborting to keep the run resumable: ${msg}`,
-              true,
-            )
-            return
-          }
-        }
-        replayedCount++
-        const at = Date.now()
-        node.status = 'done'
-        node.cached = true
-        node.startedAt = at
-        node.settledAt = at
-        node.durationMs = 0
-        if (replayed.entry.result !== undefined) node.output = replayed.entry.result
-        emitNode(index, node)
-        replay.consumeAction(replayed.entry)
-        respond(callId, true, { kind: 'node', result: replayed.entry.result })
+        await replayActionLikeEntry({
+          callId,
+          index,
+          key,
+          node,
+          effectiveIdempotent,
+          recordAction,
+          replayedEntry: replayed.entry,
+          responseValue: { kind: 'node', result: replayed.entry.result },
+        })
         return
       }
 
-      await waitReadyGate(options.runtimeReadyGate, runtimeCtx.enterReadyGate, runtimeCtx.leaveReadyGate)
-      if (aborted || workerStopped) {
-        respondWorkflowAborted(runtimeCtx, callId)
-        return
-      }
-      await semaphore.acquire()
-      if (aborted || workerStopped) {
-        semaphore.release()
-        respondWorkflowAborted(runtimeCtx, callId)
-        return
-      }
+      if (!(await acquirePermitForCall(runtimeCtx, callId))) return
       try {
         const startedAt = Date.now()
         try {
@@ -817,13 +1067,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         (ref?.scriptPath !== undefined ? 1 : 0) +
         (ref?.skill !== undefined ? 1 : 0)
       if (sourceCount !== 1) {
-        respond(
-          callId,
-          false,
-          undefined,
-          'workflow() requires exactly one of name, script, scriptPath, or skill.',
-          false,
-        )
+        respond(callId, false, undefined, 'workflow() requires exactly one of name, script, scriptPath, or skill.', false)
         return
       }
       let source
@@ -833,13 +1077,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
           return
         }
         if (ref.script.length > MAX_SCRIPT_LENGTH) {
-          respond(
-            callId,
-            false,
-            undefined,
-            `workflow({ script }) is ${ref.script.length} chars, over the cap of ${MAX_SCRIPT_LENGTH}.`,
-            false,
-          )
+          respond(callId, false, undefined, `workflow({ script }) is ${ref.script.length} chars, over the cap of ${MAX_SCRIPT_LENGTH}.`, false)
           return
         }
         source = { ok: true as const, script: ref.script }
@@ -882,11 +1120,13 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
           )
           return
         }
-        if (hasArgs) {
-          respond(callId, true, { kind: 'workflow', name: child.meta.name, body: child.body, hasArgs: true, args: effectiveArgs })
-          return
-        }
-        respond(callId, true, { kind: 'workflow', name: child.meta.name, body: child.body, hasArgs: false })
+        respond(
+          callId,
+          true,
+          hasArgs
+            ? { kind: 'workflow', name: child.meta.name, body: child.body, hasArgs: true, args: effectiveArgs }
+            : { kind: 'workflow', name: child.meta.name, body: child.body, hasArgs: false },
+        )
       } catch (error) {
         respond(callId, false, undefined, errorMessageOf(error), false)
       }
@@ -898,11 +1138,11 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         case 'progress': {
           const now = Date.now()
           for (const entry of message.entries) {
-            if (entry.type === 'workflow_phase') {
-              timeline.emit({ at: now, kind: 'phase', index: entry.index, title: entry.title })
-            } else {
-              timeline.emit({ at: now, kind: 'log', message: entry.message })
-            }
+            timeline.emit(
+              entry.type === 'workflow_phase'
+                ? { at: now, kind: 'phase', index: entry.index, title: entry.title }
+                : { at: now, kind: 'log', message: entry.message },
+            )
           }
           break
         }
@@ -914,7 +1154,7 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
                 ? handleActionCall(message.callId, message.payload)
                 : message.method === 'sleep'
                   ? handleSleepCall(message.callId, message.payload)
-                  : handleAgentCall(message.callId, message.payload)
+                  : handleAgentCall(runtimeCtx, message.callId, message.payload)
           void run.catch((error: unknown) => {
             finish({ status: 'failed', error: errorMessageOf(error) })
           })
@@ -941,7 +1181,6 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
     worker.on('error', (error) => {
       finish({ status: 'failed', error: errorMessageOf(error) })
     })
-
     worker.on('exit', () => {
       finish({ status: 'failed', error: 'Workflow worker exited before completing.' })
     })

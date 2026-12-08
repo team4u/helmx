@@ -500,16 +500,23 @@ export class WorktreeStore {
     return undefined
   }
 
+  private executionKey(info: Pick<AgentExecutionInfo, 'executionId' | 'conversationId'>): string {
+    return `${info.executionId ?? ''}\u0000${info.conversationId ?? ''}`
+  }
+
+  private executionCoversPath(info: AgentExecutionInfo, targetPath: string): boolean {
+    if (info.effectiveCwd !== undefined && this.containsPath(targetPath, info.effectiveCwd)) return true
+    const wt = extractWorktreeExecutionMeta(info).worktree
+    return wt !== undefined && this.containsPath(targetPath, wt.path)
+  }
+
   isPathInUse(
     nodeId: string,
     path: string,
     options?: { ignoreRecordHold?: { recordId: string; pluginId: string } },
   ): boolean {
     for (const info of this.host?.listActiveSpawnExecutions() ?? []) {
-      if (info.nodeId !== nodeId) continue
-      if (info.effectiveCwd !== undefined && this.containsPath(path, info.effectiveCwd)) return true
-      const wt = extractWorktreeExecutionMeta(info).worktree
-      if (wt !== undefined && this.containsPath(path, wt.path)) return true
+      if (info.nodeId === nodeId && this.executionCoversPath(info, path)) return true
     }
     for (const lease of this.listLeases().values()) {
       const leasePath = this.leasePathOf(lease, nodeId)
@@ -527,14 +534,11 @@ export class WorktreeStore {
   }
 
   assertNoUnknownExecution(nodeId: string, path: string): void {
-    const active = new Set(
-      (this.host?.listActiveSpawnExecutions() ?? []).map((info) => `${info.executionId ?? ''}\u0000${info.conversationId ?? ''}`),
-    )
+    const active = new Set((this.host?.listActiveSpawnExecutions() ?? []).map((info) => this.executionKey(info)))
     for (const lease of this.listLeases().values()) {
       const leasePath = this.leasePathOf(lease, nodeId)
       if (leasePath === undefined || !this.containsPath(path, leasePath)) continue
-      const key = `${lease.info.executionId ?? ''}\u0000${lease.info.conversationId ?? ''}`
-      if (!active.has(key)) {
+      if (!active.has(this.executionKey(lease.info))) {
         throw new HelmxError(
           'worktree_execution_unknown',
           '工作树存在重启中断或未确认停止的执行，不能清理；请先检视并续接收尾，或确认停止后在目标节点手动清理 Git 工作树',
@@ -553,18 +557,11 @@ export class WorktreeStore {
     return new Map(listAllKv(this.kv.leases).map((entry) => [entry.key, entry.value]))
   }
 
-  async openPendingLease(target: { nodeId: string; path: string; worktreeId?: string }): Promise<string> {
+  private async persistNewLease(record: WorktreeLeaseRecord): Promise<string> {
     const token = randomUUID()
     this.liveLeaseTokens.add(token)
     try {
-      this.kv.leases.set(token, {
-        phase: 'pending',
-        nodeId: target.nodeId,
-        path: target.path,
-        info: { nodeId: target.nodeId },
-        worktreeId: target.worktreeId ?? `${target.nodeId}:${target.path}`,
-        createdAt: Date.now(),
-      })
+      this.kv.leases.set(token, record)
       await this.kv.leases.flush()
       return token
     } catch (error) {
@@ -572,6 +569,17 @@ export class WorktreeStore {
       this.liveLeaseTokens.delete(token)
       throw error
     }
+  }
+
+  async openPendingLease(target: { nodeId: string; path: string; worktreeId?: string }): Promise<string> {
+    return this.persistNewLease({
+      phase: 'pending',
+      nodeId: target.nodeId,
+      path: target.path,
+      info: { nodeId: target.nodeId },
+      worktreeId: target.worktreeId ?? `${target.nodeId}:${target.path}`,
+      createdAt: Date.now(),
+    })
   }
 
   updateLease(token: string, info: AgentExecutionInfo): void {
@@ -601,24 +609,14 @@ export class WorktreeStore {
         }
       }
     }
-    const token = randomUUID()
-    this.liveLeaseTokens.add(token)
-    try {
-      this.kv.leases.set(token, {
-        phase: 'running',
-        nodeId: target.nodeId,
-        path: target.path,
-        info,
-        worktreeId: target.worktreeId,
-        createdAt: Date.now(),
-      })
-      await this.kv.leases.flush()
-      return token
-    } catch (error) {
-      this.kv.leases.delete(token)
-      this.liveLeaseTokens.delete(token)
-      throw error
-    }
+    return this.persistNewLease({
+      phase: 'running',
+      nodeId: target.nodeId,
+      path: target.path,
+      info,
+      worktreeId: target.worktreeId,
+      createdAt: Date.now(),
+    })
   }
 
   async restoreLease(token: string, previous: WorktreeLeaseRecord): Promise<void> {
@@ -655,16 +653,13 @@ export class WorktreeStore {
   }
 
   private isLeaseActiveInHost(lease: WorktreeLeaseRecord, activeInfos: readonly AgentExecutionInfo[], activeKeys: ReadonlySet<string>): boolean {
-    if (lease.info.executionId !== undefined || lease.info.conversationId !== undefined) {
-      if (activeKeys.has(`${lease.info.executionId ?? ''}\u0000${lease.info.conversationId ?? ''}`)) return true
+    if ((lease.info.executionId !== undefined || lease.info.conversationId !== undefined) && activeKeys.has(this.executionKey(lease.info))) {
+      return true
     }
     for (const info of activeInfos) {
       if (info.nodeId === undefined) continue
       const leasePath = this.leasePathOf(lease, info.nodeId)
-      if (leasePath === undefined) continue
-      if (info.effectiveCwd !== undefined && this.containsPath(leasePath, info.effectiveCwd)) return true
-      const wt = extractWorktreeExecutionMeta(info).worktree
-      if (wt !== undefined && this.containsPath(leasePath, wt.path)) return true
+      if (leasePath !== undefined && this.executionCoversPath(info, leasePath)) return true
     }
     return false
   }
@@ -673,7 +668,7 @@ export class WorktreeStore {
     const entries = listAllKv(this.kv.leases)
     if (entries.length === 0) return 0
     const activeInfos = this.host?.listActiveSpawnExecutions() ?? []
-    const activeKeys = new Set(activeInfos.map((info) => `${info.executionId ?? ''}\u0000${info.conversationId ?? ''}`))
+    const activeKeys = new Set(activeInfos.map((info) => this.executionKey(info)))
     let removed = 0
     for (const { key: token, value: lease } of entries) {
       if (this.liveLeaseTokens.has(token)) continue

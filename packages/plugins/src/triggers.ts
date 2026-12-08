@@ -77,8 +77,6 @@ export function createTriggersPlugin(): PluginDefinition {
         profiles: ctx.host.profiles,
       })
 
-      // Post-turn retention hook: when a settled automated isolated run finishes cleanly,
-      // prune older settled runs beyond the trigger's keepLast cap via guarded deletion.
       ctx.hook.onTurnSettled(async (payload) => {
         if (payload.outcome !== 'completed' || ctx.host.isClosing) return
         const conv = payload.conversation
@@ -87,85 +85,57 @@ export function createTriggersPlugin(): PluginDefinition {
           (conv.ownedBy ?? 'human') !== 'helmx' ||
           !conv.tags.includes(TRIGGER_TAG) ||
           !conv.tags.includes(TRIGGER_ISOLATED_TAG)
-        ) {
-          return
-        }
+        ) return
         const parsed = parseTriggerSourceTag(conv.tags)
         if (parsed === undefined) return
         let keepLast: number | undefined
         try {
-          if (parsed.kind === 'cron') {
-            const job = crons.getJob(parsed.id)
-            if (job?.mode === 'isolated') keepLast = job.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST
-          } else {
-            const hook = webhooks.getWebhook(parsed.id)
-            if (hook?.mode === 'isolated') keepLast = hook.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST
-          }
+          const item = parsed.kind === 'cron' ? crons.getJob(parsed.id) : webhooks.getWebhook(parsed.id)
+          if (item?.mode === 'isolated') keepLast = item.keepLast ?? DEFAULT_TRIGGER_KEEP_LAST
         } catch {
           return
         }
-        if (keepLast === undefined) return
-        await pruneIsolatedRuns(ctx.host, parsed.kind, parsed.id, keepLast)
+        if (keepLast !== undefined) await pruneIsolatedRuns(ctx.host, parsed.kind, parsed.id, keepLast)
       })
 
-      // ---- Managed skill: triggers (cron/webhook usage & security boundaries) ----
       ctx.service({
         id: 'triggers-skill',
-        async start() {
-          await ctx.host.skills.ensureSkill(readTriggersSkillAsset())
-        },
+        async start() { await ctx.host.skills.ensureSkill(readTriggersSkillAsset()) },
         async stop() {},
       })
 
-      // ---- Dynamic Omnibox search (`helmx.search`; metadata only, zero secrets) ----
       type TriggerSearchCandidate =
         | { kind: 'cron'; job: CronJob; description?: string; text?: string }
         | { kind: 'webhook'; hook: WebhookMeta; description?: string; endpointPath: string }
 
+      const redactLine = (value: string | undefined): string | undefined =>
+        value !== undefined ? compactOneLine(ctx.host.redact(value)) : undefined
       const collectTriggerCandidates = (signal: AbortSignal): TriggerSearchCandidate[] => {
         if (signal.aborted) return []
         const candidates: TriggerSearchCandidate[] = []
         for (const job of crons.listJobs()) {
           if (signal.aborted) return []
-          const description =
-            job.description !== undefined ? compactOneLine(ctx.host.redact(job.description)) : undefined
-          const text = compactOneLine(ctx.host.redact(job.text))
-          candidates.push({ kind: 'cron', job, description, text })
+          candidates.push({ kind: 'cron', job, description: redactLine(job.description), text: redactLine(job.text) })
         }
         for (const hook of webhooks.listWebhooks().webhooks) {
           if (signal.aborted) return []
-          const description =
-            hook.description !== undefined ? compactOneLine(ctx.host.redact(hook.description)) : undefined
-          candidates.push({
-            kind: 'webhook',
-            hook,
-            description,
-            endpointPath: `/webhook/${hook.id}`,
-          })
+          candidates.push({ kind: 'webhook', hook, description: redactLine(hook.description), endpointPath: `/webhook/${hook.id}` })
         }
         return candidates
       }
-
       const triggerCandidateKey = (entry: TriggerSearchCandidate): string =>
         `${entry.kind}:${entry.kind === 'cron' ? entry.job.id : entry.hook.id}`
+      const hasCronError = (job: CronJob): boolean => typeof job.lastError === 'string' && job.lastError.trim().length > 0
+      const triggerSuggestPriority = (entry: TriggerSearchCandidate): number =>
+        entry.kind === 'webhook' ? 3 : hasCronError(entry.job) ? (entry.job.enabled ? 0 : 1) : entry.job.enabled ? 2 : 4
 
-      const triggerSuggestPriority = (entry: TriggerSearchCandidate): number => {
-        if (entry.kind === 'cron') {
-          const hasError = typeof entry.job.lastError === 'string' && entry.job.lastError.trim().length > 0
-          if (hasError) return entry.job.enabled ? 0 : 1
-          return entry.job.enabled ? 2 : 4
-        }
-        // Registered webhooks are always active inbound endpoints.
-        return 3
-      }
-
+      const MANAGER_LABEL = { en: 'Trigger Manager', 'zh-CN': '触发器管理' } as const
       const toTriggerSearchItem = (entry: TriggerSearchCandidate, score: number): PluginSearchItem => {
         if (entry.kind === 'cron') {
           const { job, description, text } = entry
           const summary = description ?? text
           const subtitle = summary !== undefined ? compactOneLine(`${job.schedule} · ${summary}`) : job.schedule
-          const hasError = typeof job.lastError === 'string' && job.lastError.trim().length > 0
-          const badge = hasError
+          const badge = hasCronError(job)
             ? { en: 'Error', 'zh-CN': '异常' }
             : job.enabled
               ? { en: 'Enabled', 'zh-CN': '启用' }
@@ -175,10 +145,7 @@ export function createTriggersPlugin(): PluginDefinition {
             kind: 'resource',
             title: job.id,
             ...(subtitle !== undefined ? { subtitle } : {}),
-            breadcrumb: [
-              { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
-              { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' },
-            ],
+            breadcrumb: [MANAGER_LABEL, { en: 'Cron jobs', 'zh-CN': 'Cron 定时任务' }],
             icon: 'clock',
             badge,
             target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=cron&trigger=${encodeURIComponent(`cron:${job.id}`)}`,
@@ -186,19 +153,13 @@ export function createTriggersPlugin(): PluginDefinition {
           }
         }
         const { hook, description, endpointPath } = entry
-        const subtitle =
-          description !== undefined
-            ? compactOneLine(`${description} · ${endpointPath}`)
-            : `POST ${endpointPath}`
+        const subtitle = description !== undefined ? compactOneLine(`${description} · ${endpointPath}`) : `POST ${endpointPath}`
         return {
           id: `webhook:${hook.id}`,
           kind: 'resource',
           title: hook.id,
           ...(subtitle !== undefined ? { subtitle } : {}),
-          breadcrumb: [
-            { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
-            { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' },
-          ],
+          breadcrumb: [MANAGER_LABEL, { en: 'Webhook endpoints', 'zh-CN': 'Webhook 端点' }],
           icon: 'webhook',
           badge: { en: 'Webhook', 'zh-CN': 'Webhook' },
           target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=webhook&trigger=${encodeURIComponent(`webhook:${hook.id}`)}`,
@@ -207,12 +168,8 @@ export function createTriggersPlugin(): PluginDefinition {
       }
 
       ctx.provide<PluginSearchProvider>(HELMX_SEARCH_CAPABILITY_ID, {
-        meta: {
-          label: { en: 'Triggers', 'zh-CN': '触发器' },
-          icon: 'clock',
-        },
+        meta: { label: { en: 'Triggers', 'zh-CN': '触发器' }, icon: 'clock' },
         search(input, signal) {
-          if (signal.aborted) return []
           const candidates = collectTriggerCandidates(signal)
           if (signal.aborted) return []
           return rankSearchCandidates<TriggerSearchCandidate, PluginSearchItem>({
@@ -224,23 +181,12 @@ export function createTriggersPlugin(): PluginDefinition {
               entry.kind === 'cron'
                 ? {
                     primary: [entry.job.id],
-                    secondary: [
-                      entry.description,
-                      entry.job.schedule,
-                      entry.job.timezone,
-                      entry.job.profileId,
-                      entry.text,
-                    ],
+                    secondary: [entry.description, entry.job.schedule, entry.job.timezone, entry.job.profileId, entry.text],
                     keywords: ['cron', 'schedule', 'timer', 'trigger', '定时', '触发器'],
                   }
                 : {
                     primary: [entry.hook.id],
-                    secondary: [
-                      entry.description,
-                      entry.endpointPath,
-                      entry.hook.profileId,
-                      entry.hook.mode,
-                    ],
+                    secondary: [entry.description, entry.endpointPath, entry.hook.profileId, entry.hook.mode],
                     keywords: ['webhook', 'webhooks', 'hook', 'trigger', 'inbound', '触发器', '端点'],
                   },
             tieBreaker: triggerCandidateKey,
@@ -248,36 +194,20 @@ export function createTriggersPlugin(): PluginDefinition {
           })
         },
         suggest(input, signal) {
-          if (signal.aborted) return []
-          const maxResults = normalizeSearchLimit(input.limit)
+          const maxResults = signal.aborted ? 0 : normalizeSearchLimit(input.limit)
           if (maxResults === 0) return []
-          const candidates = collectTriggerCandidates(signal)
-          if (signal.aborted) return []
-          const ordered = [...candidates].sort(
-            (a, b) =>
-              triggerSuggestPriority(a) - triggerSuggestPriority(b) ||
-              triggerCandidateKey(a).localeCompare(triggerCandidateKey(b)),
+          const ordered = collectTriggerCandidates(signal).sort(
+            (a, b) => triggerSuggestPriority(a) - triggerSuggestPriority(b) || triggerCandidateKey(a).localeCompare(triggerCandidateKey(b)),
           )
-          const results: PluginSearchItem[] = []
-          for (let i = 0; i < ordered.length && results.length < maxResults; i += 1) {
-            if (signal.aborted) return []
-            results.push(toTriggerSearchItem(ordered[i]!, descendingSuggestScore(results.length)))
-          }
-          return results
+          if (signal.aborted) return []
+          return ordered.slice(0, maxResults).map((item, idx) => toTriggerSearchItem(item, descendingSuggestScore(idx)))
         },
       })
 
-      // ---- Management UI (client.tsx React track; no Emoji) ----
-      ctx.ui.sidebarItem({
-        id: 'triggers-manager',
-        label: { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
-        icon: 'clock',
-        target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}`,
-        order: 15,
-      })
+      ctx.ui.sidebarItem({ id: 'triggers-manager', label: MANAGER_LABEL, icon: 'clock', target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}`, order: 15 })
       ctx.ui.screen({
         id: TRIGGERS_SCREEN_ID,
-        label: { en: 'Trigger Manager', 'zh-CN': '触发器管理' },
+        label: MANAGER_LABEL,
         description: {
           en: 'Inspect and manage cron schedules, inbound webhooks, and recent automated runs.',
           'zh-CN': '查看与管理 Cron 定时任务、入站 Webhook 端点与近期自动化运行记录。',

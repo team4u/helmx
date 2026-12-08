@@ -1,50 +1,15 @@
-/* builtin:btw composer dock styles (.btw-* over Helmx Quiet Surface tokens). */
+/* builtin:btw composer dock styles (.btw-* over Helmx Quiet Surface tokens + Utilities.css). */
 
 .btw-session-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   height: 28px;
   min-height: 28px;
-  width: 100%;
-  min-width: 0;
   padding: 0 6px 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
   box-sizing: border-box;
-  font-size: 12px;
   color: var(--fg-secondary);
 }
 
-.btw-session-strip-lead {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.btw-session-strip-icon {
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
-.btw-session-strip-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.btw-session-strip-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.btw-dock-error {
-  border-color: var(--err-border);
-}
+.btw-session-strip-icon { color: var(--fg-muted); }
+.btw-dock-error { border-color: var(--err-border); }

@@ -37,15 +37,6 @@ type MagpieProviderHandle = ReturnType<typeof createMagpieProvider>
 export const MAGPIE_SKILL_ID = 'magpie' as const
 export { MAGPIE_PLUGIN_ID }
 
-function readMagpieSkillAsset() {
-  return loadManagedSkillAsset({
-    pluginId: MAGPIE_PLUGIN_ID,
-    skillId: MAGPIE_SKILL_ID,
-    relativeDir: 'magpie/skill',
-    missingErrorCode: 'magpie_skill_missing',
-  })
-}
-
 const STATUS_OUTPUT_SCHEMA = s.object({
   gatewayUrl: s.string(),
   configuredRoot: s.boolean(),
@@ -66,23 +57,19 @@ const STATUS_OUTPUT_SCHEMA = s.object({
 const REFRESH_INPUT_SCHEMA = s.object({
   onlyIfChanged: s.optional(
     s.boolean({
-      description:
-        'Skip rewriting the persisted catalog and broadcasting models.changed when /v1/models is unchanged (used by periodic foreground polling)',
+      description: 'Skip rewriting the persisted catalog and broadcasting models.changed when /v1/models is unchanged (used by periodic foreground polling)',
     }),
   ),
 })
-
 const REFRESH_OUTPUT_SCHEMA = s.object({
   refreshed: s.boolean(),
   modelCount: s.number(),
   reachable: s.boolean(),
   lastError: s.optional(s.string()),
 })
-
 const QUOTA_INPUT_SCHEMA = s.object({
   model: s.optional(s.string({ description: 'Filter by the model-owning provider (optional)' })),
 })
-
 const QUOTA_OUTPUT_SCHEMA = s.object({
   quotas: s.array(s.anyObject({ additionalProperties: true })),
   local: s.boolean(),
@@ -101,8 +88,7 @@ const emptyStatus = (gatewayUrl: string): MagpieStatusDoc => ({
   diagnostics: [],
 })
 
-/** Error-text redaction: strip Bearer-header shapes and pass through SecretStash redactor. */
-function sanitizeErrorText(error: unknown, redact?: (text: string) => string): string {
+const sanitizeErrorText = (error: unknown, redact?: (text: string) => string): string => {
   const stripped = errorMessageOf(error).replace(/Bearer\s+\S+/g, 'Bearer ***')
   return (redact ? redact(stripped) : stripped).slice(0, 300)
 }
@@ -111,8 +97,7 @@ function directProviderOf(modelId: string): string | undefined {
   const slash = modelId.indexOf('/')
   if (slash <= 0) return undefined
   const prefix = modelId.slice(0, slash).trim()
-  if (!prefix || prefix === 'group' || prefix === 'auto') return undefined
-  return prefix
+  return !prefix || prefix === 'group' || prefix === 'auto' ? undefined : prefix
 }
 
 function modelOwnersOf(models: readonly PiMagpieModel[]): Record<string, string> {
@@ -124,28 +109,28 @@ function modelOwnersOf(models: readonly PiMagpieModel[]): Record<string, string>
   return owners
 }
 
-function catalogFingerprint(models: readonly PiMagpieModel[]): string {
-  const normalized = [...models]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map((model) => ({
-      id: model.id,
-      name: model.name,
-      api: model.api,
-      baseUrl: model.baseUrl,
-      reasoning: model.reasoning,
-      input: model.input,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      magpieOwnedBy: model.magpieOwnedBy,
-      helmxContextWindowKnown: model.helmxContextWindowKnown,
-      thinkingLevelMap: model.thinkingLevelMap,
-      compat: 'compat' in model ? model.compat : undefined,
-    }))
-  return JSON.stringify(normalized)
-}
+const catalogFingerprint = (models: readonly PiMagpieModel[]): string =>
+  JSON.stringify(
+    [...models]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((m) => ({
+        id: m.id,
+        name: m.name,
+        api: m.api,
+        baseUrl: m.baseUrl,
+        reasoning: m.reasoning,
+        input: m.input,
+        contextWindow: m.contextWindow,
+        maxTokens: m.maxTokens,
+        magpieOwnedBy: m.magpieOwnedBy,
+        helmxContextWindowKnown: m.helmxContextWindowKnown,
+        thinkingLevelMap: m.thinkingLevelMap,
+        compat: 'compat' in m ? m.compat : undefined,
+      })),
+  )
 
-function statusContentEqual(a: MagpieStatusDoc, b: MagpieStatusDoc): boolean {
-  const stripVolatile = (doc: MagpieStatusDoc) => ({
+const statusContentEqual = (a: MagpieStatusDoc, b: MagpieStatusDoc): boolean => {
+  const norm = (doc: MagpieStatusDoc) => ({
     gatewayUrl: doc.gatewayUrl,
     configuredRoot: doc.configuredRoot,
     local: doc.local,
@@ -158,7 +143,7 @@ function statusContentEqual(a: MagpieStatusDoc, b: MagpieStatusDoc): boolean {
     quotas: doc.quotas.map(({ resetText: _r, ...rest }) => rest),
     diagnostics: doc.diagnostics,
   })
-  return JSON.stringify(stripVolatile(a)) === JSON.stringify(stripVolatile(b))
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
 
 const gatewayChangedError = (): HelmxError =>
@@ -170,67 +155,30 @@ const gatewayUnreachableError = (
   message: string,
   includeConfiguredRoot = true,
 ): HelmxError =>
-  new HelmxError(
-    'magpie_gateway_unreachable',
-    `Magpie gateway ${snapshot.root} ${actionLabel} failed: ${message}`,
-    502,
-    {
-      gatewayUrl: snapshot.root,
-      ...(includeConfiguredRoot ? { configuredRoot: snapshot.configuredRoot } : {}),
-    },
-  )
+  new HelmxError('magpie_gateway_unreachable', `Magpie gateway ${snapshot.root} ${actionLabel} failed: ${message}`, 502, {
+    gatewayUrl: snapshot.root,
+    ...(includeConfiguredRoot ? { configuredRoot: snapshot.configuredRoot } : {}),
+  })
 
 const summaryTextOf = (reachable: boolean, modelCount: number): string =>
   reachable ? `Magpie · ${modelCount} models` : 'Magpie · not connected'
 
-interface MagpieRuntime {
-  setStopping(stopping: boolean): void
-  beginRequest(): { controller: AbortController; done: () => void }
-  abortActiveRequests(): void
-  readGateway(): MagpieGatewayRef
-  readDoc(): MagpieStatusDoc
-  setInitialStatus(snapshot: MagpieGatewayRef): void
-  modelsForSnapshot(snapshot: MagpieGatewayRef): PiMagpieModel[]
-  isCurrentGateway(snapshot: MagpieGatewayRef): boolean
-  publishCatalogStatus(
-    snapshot: MagpieGatewayRef,
-    reachable: boolean,
-    error?: unknown,
-    options?: { clearLastError?: boolean; skipIfUnchanged?: boolean },
-  ): void
-  runCatalogRefresh(snapshot: MagpieGatewayRef, handle: MagpieProviderHandle): Promise<void>
-  fetchAndPublishQuotas(
-    snapshot: MagpieGatewayRef,
-    options: { kept: boolean; throwOnError?: boolean; preserveQuotasOnError?: boolean; skipIfUnchanged?: boolean },
-  ): Promise<MagpieStatusDoc['quotas']>
-  sanitizeError(error: unknown): string
-  handle(): MagpieProviderHandle
-}
-
-function createMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch): MagpieRuntime {
-  const effectiveConfig = (): MagpiePluginConfig => {
+function createMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch) {
+  const gateway = (): MagpieGatewayRef => {
     const raw = ctx.getConfig() as Partial<MagpiePluginConfig>
-    return {
+    return resolveGateway({
       ...(typeof raw.gatewayUrl === 'string' && raw.gatewayUrl.trim() !== '' ? { gatewayUrl: raw.gatewayUrl } : {}),
       ...(typeof raw.apiKey === 'string' && raw.apiKey.trim() !== '' ? { apiKey: raw.apiKey } : {}),
       ...(typeof raw.showQuotaStatus === 'boolean' ? { showQuotaStatus: raw.showQuotaStatus } : {}),
-      ...(typeof raw.refreshIntervalSec === 'number' && Number.isFinite(raw.refreshIntervalSec)
-        ? { refreshIntervalSec: raw.refreshIntervalSec }
-        : {}),
-    }
+      ...(typeof raw.refreshIntervalSec === 'number' && Number.isFinite(raw.refreshIntervalSec) ? { refreshIntervalSec: raw.refreshIntervalSec } : {}),
+    })
   }
-
-  const gateway = (): MagpieGatewayRef => resolveGateway(effectiveConfig())
   const redactText = (text: string): string => ctx.host.redact(text)
   const sanitizeError = (error: unknown): string => sanitizeErrorText(error, redactText)
-  const status = ctx.doc<MagpieStatusDoc>(MAGPIE_STATUS_DOC, emptyStatus(DEFAULT_MAGPIE_ROOT), {
-    public: true,
-    durable: false,
-  })
+  const status = ctx.doc<MagpieStatusDoc>(MAGPIE_STATUS_DOC, emptyStatus(DEFAULT_MAGPIE_ROOT), { public: true, durable: false })
 
   let stopping = false
   const activeControllers = new Set<AbortController>()
-
   const isCurrentGateway = (snapshot: MagpieGatewayRef): boolean => {
     try {
       return sameGateway(snapshot, gateway())
@@ -255,31 +203,21 @@ function createMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch): 
     options?: { clearLastError?: boolean; clearQuotasError?: boolean; skipIfUnchanged?: boolean },
   ): void => {
     if (stopping) return
-    let currentGateway: MagpieGatewayRef
+    let cur: MagpieGatewayRef
     try {
-      currentGateway = gateway()
+      cur = gateway()
     } catch {
       return
     }
-    if (!sameGateway(snapshot, currentGateway)) return
+    if (!sameGateway(snapshot, cur)) return
     const prev = status.get()
     const sameRoot = prev.gatewayUrl === snapshot.root
     const base: MagpieStatusDoc = sameRoot
       ? { ...prev }
-      : {
-          ...emptyStatus(currentGateway.root),
-          configuredRoot: currentGateway.configuredRoot,
-          local: currentGateway.local,
-        }
+      : { ...emptyStatus(cur.root), configuredRoot: cur.configuredRoot, local: cur.local }
     if (options?.clearLastError) delete base.lastError
     if (options?.clearQuotasError) delete base.quotasError
-    const next: MagpieStatusDoc = {
-      ...base,
-      ...patch,
-      gatewayUrl: currentGateway.root,
-      configuredRoot: currentGateway.configuredRoot,
-      local: currentGateway.local,
-    }
+    const next: MagpieStatusDoc = { ...base, ...patch, gatewayUrl: cur.root, configuredRoot: cur.configuredRoot, local: cur.local }
     if (
       options?.skipIfUnchanged &&
       sameRoot &&
@@ -299,71 +237,47 @@ function createMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch): 
   ): void => {
     if (stopping) return
     const currentModels = modelsForSnapshot(snapshot)
-    const modelCount = currentModels.length
-    const modelOwners = modelOwnersOf(currentModels)
-    if (reachable) {
-      writeStatus(
-        snapshot,
-        {
-          reachable: true,
-          modelCount,
-          modelOwners,
-          summaryText: summaryTextOf(true, modelCount),
-          lastRefreshedAt: Date.now(),
-        },
-        { clearLastError: true, skipIfUnchanged: options?.skipIfUnchanged },
-      )
-      return
+    const common = {
+      reachable,
+      modelCount: currentModels.length,
+      modelOwners: modelOwnersOf(currentModels),
+      summaryText: summaryTextOf(reachable, currentModels.length),
     }
     writeStatus(
       snapshot,
-      {
-        reachable: false,
-        modelCount,
-        modelOwners,
-        summaryText: summaryTextOf(false, modelCount),
-        ...(error !== undefined ? { lastError: sanitizeError(error) } : {}),
-      },
-      { clearLastError: options?.clearLastError, skipIfUnchanged: options?.skipIfUnchanged },
+      reachable ? { ...common, lastRefreshedAt: Date.now() } : { ...common, ...(error !== undefined ? { lastError: sanitizeError(error) } : {}) },
+      { clearLastError: reachable || options?.clearLastError, skipIfUnchanged: options?.skipIfUnchanged },
     )
   }
 
   handle = createMagpieProvider({
     gateway,
     fetchImpl,
-    onCatalogChange(change) {
-      publishCatalogStatus(
-        change.gateway,
-        change.ok,
-        change.ok || change.idle ? undefined : change.error,
-        { clearLastError: change.idle === true },
-      )
-    },
+    onCatalogChange: (change) =>
+      publishCatalogStatus(change.gateway, change.ok, change.ok || change.idle ? undefined : change.error, {
+        clearLastError: change.idle === true,
+      }),
   })
   ctx.provider(handle.provider)
 
   return {
-    setStopping: (value) => {
-      stopping = value
-    },
+    setStopping: (value: boolean) => { stopping = value },
     beginRequest,
     abortActiveRequests: () => {
-      for (const controller of [...activeControllers]) {
-        controller.abort(new Error('magpie plugin stopping'))
-      }
+      for (const controller of [...activeControllers]) controller.abort(new Error('magpie plugin stopping'))
       activeControllers.clear()
     },
     readGateway: gateway,
     readDoc: () => status.get(),
-    setInitialStatus: (snapshot) => {
-      const cachedModels = modelsForSnapshot(snapshot)
+    setInitialStatus: (snapshot: MagpieGatewayRef) => {
+      const cached = modelsForSnapshot(snapshot)
       status.set({
         ...emptyStatus(snapshot.root),
         configuredRoot: snapshot.configuredRoot,
         local: snapshot.local,
-        modelCount: cachedModels.length,
-        modelOwners: modelOwnersOf(cachedModels),
-        summaryText: summaryTextOf(false, cachedModels.length),
+        modelCount: cached.length,
+        modelOwners: modelOwnersOf(cached),
+        summaryText: summaryTextOf(false, cached.length),
       })
     },
     modelsForSnapshot,
@@ -372,34 +286,31 @@ function createMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch): 
     sanitizeError,
     handle: () => handle,
 
-    async runCatalogRefresh(snapshot, targetHandle) {
+    async runCatalogRefresh(snapshot: MagpieGatewayRef, targetHandle: MagpieProviderHandle) {
       const result = await ctx.host.refreshModels({ providers: [MAGPIE_PROVIDER_ID], allowNetwork: true, force: true })
       if (!isCurrentGateway(snapshot)) throw gatewayChangedError()
       const idleError = targetHandle.lastIdleError()
       const error = result.errors['magpie'] ?? (idleError?.root === snapshot.root ? idleError.error : undefined)
       publishCatalogStatus(snapshot, error === undefined, error)
-      if (error !== undefined) {
-        throw gatewayUnreachableError('refresh', snapshot, sanitizeError(error))
-      }
+      if (error !== undefined) throw gatewayUnreachableError('refresh', snapshot, sanitizeError(error))
     },
 
-    async fetchAndPublishQuotas(snapshot, options) {
+    async fetchAndPublishQuotas(
+      snapshot: MagpieGatewayRef,
+      options: { kept: boolean; throwOnError?: boolean; preserveQuotasOnError?: boolean; skipIfUnchanged?: boolean },
+    ) {
       if (stopping || (!options.throwOnError && !isCurrentGateway(snapshot))) return []
       const { controller, done } = beginRequest()
       try {
         const prev = status.get()
         const sameRoot = prev.gatewayUrl === snapshot.root
         const diagnostics: string[] =
-          options.throwOnError && sameRoot
-            ? prev.diagnostics.filter((item) => !item.startsWith('quotas unavailable:'))
-            : []
+          options.throwOnError && sameRoot ? prev.diagnostics.filter((item) => !item.startsWith('quotas unavailable:')) : []
         let quotas: MagpieStatusDoc['quotas'] = []
         let quotaOk = false
         let quotaErr: string | undefined
         try {
-          const entries = await fetchQuotas(snapshot.root, snapshot.token, controller.signal, fetchImpl, {
-            kept: options.kept,
-          })
+          const entries = await fetchQuotas(snapshot.root, snapshot.token, controller.signal, fetchImpl, { kept: options.kept })
           quotas = quotaRows(entries, Date.now(), redactText).map((row) => ({ ...row }))
           quotaOk = true
         } catch (error) {
@@ -431,146 +342,6 @@ function createMagpieRuntime(ctx: HelmxPluginContext, fetchImpl: typeof fetch): 
       }
     },
   }
-}
-
-function registerMagpieActionsAndUi(ctx: HelmxPluginContext, runtime: MagpieRuntime, fetchImpl: typeof fetch): void {
-  ctx.action({
-    id: 'status',
-    description: 'Magpie gateway status snapshot (reachability, model count, quotas)',
-    exposeToPrompt: false,
-    idempotent: true,
-    inputSchema: SCHEMA_PRIMITIVES.emptyObject,
-    outputSchema: STATUS_OUTPUT_SCHEMA,
-    handler: () => {
-      const snapshot = runtime.readGateway()
-      const doc = runtime.readDoc()
-      const currentModels = runtime.modelsForSnapshot(snapshot)
-      if (doc.gatewayUrl !== snapshot.root) {
-        return {
-          ...doc,
-          gatewayUrl: snapshot.root,
-          configuredRoot: snapshot.configuredRoot,
-          local: snapshot.local,
-          reachable: false,
-          modelCount: 0,
-          modelOwners: {},
-        }
-      }
-      return {
-        ...doc,
-        configuredRoot: snapshot.configuredRoot,
-        local: snapshot.local,
-        modelCount: currentModels.length,
-        modelOwners: modelOwnersOf(currentModels),
-      }
-    },
-  })
-
-  ctx.action({
-    id: 'refresh',
-    description: 'Force-refresh the Magpie model catalog and quota state (failures error explicitly)',
-    exposeToPrompt: false,
-    inputSchema: REFRESH_INPUT_SCHEMA,
-    outputSchema: REFRESH_OUTPUT_SCHEMA,
-    handler: async (input?: Infer<typeof REFRESH_INPUT_SCHEMA>) => {
-      const snapshot = runtime.readGateway()
-      const onlyIfChanged = input?.onlyIfChanged === true
-      const handle = runtime.handle()
-      if (onlyIfChanged) {
-        const { controller, done } = runtime.beginRequest()
-        let entries
-        try {
-          entries = await fetchCatalog(snapshot.root, snapshot.token, controller.signal, fetchImpl)
-        } catch (error) {
-          if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
-          const message = runtime.sanitizeError(error)
-          runtime.publishCatalogStatus(snapshot, false, message, { skipIfUnchanged: true })
-          throw gatewayUnreachableError('refresh', snapshot, message)
-        } finally {
-          done()
-        }
-        if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
-        const candidate = toPiModels(entries, snapshot.root)
-        const currentModels = runtime.modelsForSnapshot(snapshot)
-        const changed = !handle.synced(snapshot) || catalogFingerprint(candidate) !== catalogFingerprint(currentModels)
-        if (changed) {
-          handle.primePrefetchedCatalog(snapshot, entries)
-          await runtime.runCatalogRefresh(snapshot, handle)
-        } else {
-          runtime.publishCatalogStatus(snapshot, true, undefined, { skipIfUnchanged: true })
-        }
-        if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
-        await runtime.fetchAndPublishQuotas(snapshot, {
-          kept: false,
-          preserveQuotasOnError: true,
-          skipIfUnchanged: true,
-        })
-      } else {
-        await runtime.runCatalogRefresh(snapshot, handle)
-        await runtime.fetchAndPublishQuotas(snapshot, { kept: false })
-      }
-      if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
-      return { refreshed: true, modelCount: runtime.readDoc().modelCount, reachable: true }
-    },
-  })
-
-  ctx.action({
-    id: 'quota',
-    description: 'Query Magpie quotas live (GET /v1/magpie/quotas)',
-    exposeToPrompt: false,
-    idempotent: true,
-    inputSchema: QUOTA_INPUT_SCHEMA,
-    outputSchema: QUOTA_OUTPUT_SCHEMA,
-    handler: async (input: Infer<typeof QUOTA_INPUT_SCHEMA>) => {
-      const snapshot = runtime.readGateway()
-      const allRows = await runtime.fetchAndPublishQuotas(snapshot, { kept: false, throwOnError: true })
-      let rows = allRows
-      if (input.model !== undefined && input.model !== '') {
-        const bareModel = input.model.startsWith(`${MAGPIE_PROVIDER_ID}/`)
-          ? input.model.slice(MAGPIE_PROVIDER_ID.length + 1)
-          : input.model
-        const owners = modelOwnersOf(runtime.modelsForSnapshot(snapshot))
-        const primaryOwner = owners[bareModel] ?? directProviderOf(bareModel)
-        if (primaryOwner) rows = rows.filter((row) => row.provider === primaryOwner)
-      }
-      return {
-        quotas: rows,
-        local: snapshot.local,
-        ...(snapshot.local ? {} : { note: 'non-local gateway: only quotas reported by that gateway itself are readable' }),
-      }
-    },
-  })
-
-  ctx.ui.slot({
-    id: 'magpie-composer-quota',
-    target: COMPOSER_STATUS_SLOT,
-    order: 20,
-    client: { module: 'composer-quota.tsx', export: 'MagpieComposerQuotaStatus' },
-  })
-  ctx.ui.slot({
-    id: 'magpie-provider-detail',
-    target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
-    order: 20,
-    client: { module: 'settings.tsx', export: 'MagpieProviderDetailSection' },
-  })
-  ctx.ui.settingsPanel({
-    id: 'magpie-panel',
-    label: { en: 'Magpie Gateway', 'zh-CN': 'Magpie 网关' },
-    description: {
-      en: 'Check Magpie gateway reachability, synced model catalog, and live provider quotas.',
-      'zh-CN': '查看 Magpie 网关连通状态、已同步模型目录与各提供方实时配额。',
-    },
-    keywords: ['magpie', 'gateway', 'quota', 'quotas', 'models', '网关', '额度', '配额'],
-    order: 25,
-    client: { module: 'settings.tsx', export: 'MagpieSettingsPanel' },
-  })
-  ctx.ui.command({
-    id: 'magpie-refresh',
-    title: { en: 'Refresh the Magpie model catalog', 'zh-CN': '刷新 Magpie 模型目录' },
-    actionId: 'refresh',
-    input: {},
-    keywords: ['magpie', 'gateway', 'quota', 'models', 'refresh', '网关', '额度', '刷新'],
-  })
 }
 
 export function createMagpiePlugin(): PluginDefinition {
@@ -636,36 +407,39 @@ export function createMagpiePlugin(): PluginDefinition {
         async start() {
           stopping = false
           runtime.setStopping(false)
-          await ctx.host.skills.ensureSkill(readMagpieSkillAsset())
+          await ctx.host.skills.ensureSkill(
+            loadManagedSkillAsset({
+              pluginId: MAGPIE_PLUGIN_ID,
+              skillId: MAGPIE_SKILL_ID,
+              relativeDir: 'magpie/skill',
+              missingErrorCode: 'magpie_skill_missing',
+            }),
+          )
           if (stopping) return
           const { controller, done } = runtime.beginRequest()
-          const snapshot = runtime.readGateway()
-          runtime.setInitialStatus(snapshot)
+          runtime.setInitialStatus(runtime.readGateway())
           void (async () => {
             try {
               if (stopping || controller.signal.aborted) return
-              const snapshotInner = runtime.readGateway()
+              const snap = runtime.readGateway()
               const result = await ctx.host.refreshModels({ providers: [MAGPIE_PROVIDER_ID], allowNetwork: true, force: true })
-              if (stopping || controller.signal.aborted || !runtime.isCurrentGateway(snapshotInner)) return
-              const error = result.errors['magpie']
-              if (error !== undefined) {
-                runtime.publishCatalogStatus(snapshotInner, false, error)
+              if (stopping || controller.signal.aborted || !runtime.isCurrentGateway(snap)) return
+              if (result.errors['magpie'] !== undefined) {
+                runtime.publishCatalogStatus(snap, false, result.errors['magpie'])
                 return
               }
               const idleError = runtime.handle().lastIdleError()
-              if (idleError !== undefined && idleError.root === snapshotInner.root) {
-                runtime.publishCatalogStatus(snapshotInner, false, undefined, { clearLastError: true })
+              if (idleError?.root === snap.root) {
+                runtime.publishCatalogStatus(snap, false, undefined, { clearLastError: true })
                 return
               }
-              runtime.publishCatalogStatus(snapshotInner, true)
-              if (stopping || controller.signal.aborted || !runtime.isCurrentGateway(snapshotInner)) return
-              await runtime.fetchAndPublishQuotas(snapshotInner, { kept: true })
+              runtime.publishCatalogStatus(snap, true)
+              if (!stopping && !controller.signal.aborted && runtime.isCurrentGateway(snap)) {
+                await runtime.fetchAndPublishQuotas(snap, { kept: true })
+              }
             } catch (error) {
-              if (stopping || controller.signal.aborted) return
-              try {
-                runtime.publishCatalogStatus(runtime.readGateway(), false, error)
-              } catch {
-                /* invalid gateway config surfaces on explicit actions */
+              if (!stopping && !controller.signal.aborted) {
+                try { runtime.publishCatalogStatus(runtime.readGateway(), false, error) } catch { /* surfaced on explicit actions */ }
               }
             } finally {
               done()
@@ -682,22 +456,126 @@ export function createMagpiePlugin(): PluginDefinition {
       ctx.hook.onTurnSettled((payload: TurnSettledPayload) => {
         if (stopping || !payload.conversation.model.startsWith(`${MAGPIE_PROVIDER_ID}/`)) return
         let snapshot: MagpieGatewayRef
-        try {
-          snapshot = runtime.readGateway()
-        } catch {
-          return
-        }
+        try { snapshot = runtime.readGateway() } catch { return }
         void runtime.fetchAndPublishQuotas(snapshot, { kept: true, skipIfUnchanged: true }).catch((error) => {
-          if (stopping) return
-          ctx.host.emitEvent('notification', {
-            level: 'warning',
-            title: 'Magpie status read failed',
-            body: runtime.sanitizeError(error),
-          })
+          if (!stopping) {
+            ctx.host.emitEvent('notification', { level: 'warning', title: 'Magpie status read failed', body: runtime.sanitizeError(error) })
+          }
         })
       })
 
-      registerMagpieActionsAndUi(ctx, runtime, fetchImpl)
+      ctx.action({
+        id: 'status',
+        description: 'Magpie gateway status snapshot (reachability, model count, quotas)',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: SCHEMA_PRIMITIVES.emptyObject,
+        outputSchema: STATUS_OUTPUT_SCHEMA,
+        handler: () => {
+          const snapshot = runtime.readGateway()
+          const doc = runtime.readDoc()
+          if (doc.gatewayUrl !== snapshot.root) {
+            return { ...doc, gatewayUrl: snapshot.root, configuredRoot: snapshot.configuredRoot, local: snapshot.local, reachable: false, modelCount: 0, modelOwners: {} }
+          }
+          const currentModels = runtime.modelsForSnapshot(snapshot)
+          return { ...doc, configuredRoot: snapshot.configuredRoot, local: snapshot.local, modelCount: currentModels.length, modelOwners: modelOwnersOf(currentModels) }
+        },
+      })
+
+      ctx.action({
+        id: 'refresh',
+        description: 'Force-refresh the Magpie model catalog and quota state (failures error explicitly)',
+        exposeToPrompt: false,
+        inputSchema: REFRESH_INPUT_SCHEMA,
+        outputSchema: REFRESH_OUTPUT_SCHEMA,
+        handler: async (input?: Infer<typeof REFRESH_INPUT_SCHEMA>) => {
+          const snapshot = runtime.readGateway()
+          const handle = runtime.handle()
+          if (input?.onlyIfChanged === true) {
+            const { controller, done } = runtime.beginRequest()
+            let entries
+            try {
+              entries = await fetchCatalog(snapshot.root, snapshot.token, controller.signal, fetchImpl)
+            } catch (error) {
+              if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
+              const message = runtime.sanitizeError(error)
+              runtime.publishCatalogStatus(snapshot, false, message, { skipIfUnchanged: true })
+              throw gatewayUnreachableError('refresh', snapshot, message)
+            } finally {
+              done()
+            }
+            if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
+            const changed = !handle.synced(snapshot) || catalogFingerprint(toPiModels(entries, snapshot.root)) !== catalogFingerprint(runtime.modelsForSnapshot(snapshot))
+            if (changed) {
+              handle.primePrefetchedCatalog(snapshot, entries)
+              await runtime.runCatalogRefresh(snapshot, handle)
+            } else {
+              runtime.publishCatalogStatus(snapshot, true, undefined, { skipIfUnchanged: true })
+            }
+            if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
+            await runtime.fetchAndPublishQuotas(snapshot, { kept: false, preserveQuotasOnError: true, skipIfUnchanged: true })
+          } else {
+            await runtime.runCatalogRefresh(snapshot, handle)
+            await runtime.fetchAndPublishQuotas(snapshot, { kept: false })
+          }
+          if (!runtime.isCurrentGateway(snapshot)) throw gatewayChangedError()
+          return { refreshed: true, modelCount: runtime.readDoc().modelCount, reachable: true }
+        },
+      })
+
+      ctx.action({
+        id: 'quota',
+        description: 'Query Magpie quotas live (GET /v1/magpie/quotas)',
+        exposeToPrompt: false,
+        idempotent: true,
+        inputSchema: QUOTA_INPUT_SCHEMA,
+        outputSchema: QUOTA_OUTPUT_SCHEMA,
+        handler: async (input: Infer<typeof QUOTA_INPUT_SCHEMA>) => {
+          const snapshot = runtime.readGateway()
+          let rows = await runtime.fetchAndPublishQuotas(snapshot, { kept: false, throwOnError: true })
+          if (input.model) {
+            const bareModel = input.model.startsWith(`${MAGPIE_PROVIDER_ID}/`) ? input.model.slice(MAGPIE_PROVIDER_ID.length + 1) : input.model
+            const primaryOwner = modelOwnersOf(runtime.modelsForSnapshot(snapshot))[bareModel] ?? directProviderOf(bareModel)
+            if (primaryOwner) rows = rows.filter((row) => row.provider === primaryOwner)
+          }
+          return {
+            quotas: rows,
+            local: snapshot.local,
+            ...(snapshot.local ? {} : { note: 'non-local gateway: only quotas reported by that gateway itself are readable' }),
+          }
+        },
+      })
+
+      ctx.ui.slot({
+        id: 'magpie-composer-quota',
+        target: COMPOSER_STATUS_SLOT,
+        order: 20,
+        client: { module: 'composer-quota.tsx', export: 'MagpieComposerQuotaStatus' },
+      })
+      ctx.ui.slot({
+        id: 'magpie-provider-detail',
+        target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+        order: 20,
+        client: { module: 'settings.tsx', export: 'MagpieProviderDetailSection' },
+      })
+      ctx.ui.settingsPanel({
+        id: 'magpie-panel',
+        label: { en: 'Magpie Gateway', 'zh-CN': 'Magpie 网关' },
+        description: {
+          en: 'Check Magpie gateway reachability, synced model catalog, and live provider quotas.',
+          'zh-CN': '查看 Magpie 网关连通状态、已同步模型目录与各提供方实时配额。',
+        },
+        keywords: ['magpie', 'gateway', 'quota', 'quotas', 'models', '网关', '额度', '配额'],
+        order: 25,
+        client: { module: 'settings.tsx', export: 'MagpieSettingsPanel' },
+      })
+      ctx.ui.command({
+        id: 'magpie-refresh',
+        title: { en: 'Refresh the Magpie model catalog', 'zh-CN': '刷新 Magpie 模型目录' },
+        actionId: 'refresh',
+        input: {},
+        keywords: ['magpie', 'gateway', 'quota', 'models', 'refresh', '网关', '额度', '刷新'],
+      })
     },
   }
 }

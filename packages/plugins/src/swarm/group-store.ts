@@ -10,91 +10,55 @@ import { join } from 'node:path'
 import { redactJsonValue, type HelmxPluginContext, type MaybePromise } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS,
-  COORDINATOR_BATCH_WINDOW_MS,
-  COORDINATOR_ESCALATION_KINDS,
-  assertBoardPost,
-  assertCollabGroupRecord,
-  assertGroupId,
-  groupClosedError,
-  groupNotFoundError,
-  hasPendingDeliverableWakeup,
-  isEnoent,
-  isLifecycleTeardownError,
-  isPendingReportExhausted,
-  normalizeThinkingLevel,
-  swarmError,
-  type AppendPostDraft,
-  type BoardPost,
-  type BoardViewDoc,
-  type CollabGroupRecord,
-  type CollabGroupRuntime,
-  type GroupMemberState,
-  type MemberLiveSnapshot,
-  type SwarmCoordinator,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_BATCH_WINDOW_MS, COORDINATOR_ESCALATION_KINDS,
+  assertBoardPost, assertCollabGroupRecord, assertGroupId, groupClosedError, groupNotFoundError,
+  hasPendingDeliverableWakeup, isEnoent, isLifecycleTeardownError, isPendingReportExhausted,
+  normalizeThinkingLevel, swarmError,
+  type AppendPostDraft, type BoardPost, type BoardViewDoc, type CollabGroupRecord,
+  type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type SwarmCoordinator,
 } from './contracts.js'
 import { shouldFlushCoordinatorReport, synthesizeBoardView } from './board-router.js'
 import { reconcileOrphanConversations, reconcileOrphanWorktreeHolds } from './recovery.js'
 import { createWakeDispatcher } from './wake-dispatcher.js'
 import { createBoardProjections } from './projections.js'
 import { createMemberHealing } from './member-healing.js'
-import {
-  appendPostAndPersistMetaLocked,
-  commitMetaAndRelease,
-  ensureGroupPostsLoaded,
-  loadGroupFromDisk,
-} from './group-disk.js'
+import { appendPostAndPersistMetaLocked, commitMetaAndRelease, ensureGroupPostsLoaded, loadGroupFromDisk } from './group-disk.js'
 
 const generateGroupId = (): string => `grp_${Date.now().toString(36)}_${randomUUID().replaceAll('-', '').slice(0, 8)}`
+const sortByUpdatedDesc = (groups: Iterable<CollabGroupRecord>): CollabGroupRecord[] =>
+  [...groups].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
 
 function resolveMemberLiveSnapshot(coord: SwarmCoordinator, conversationId: number): MemberLiveSnapshot {
   const s = coord.readConversationOrUndefined(conversationId)
   if (!s) return { liveState: 'missing' }
   const thinkingLevel = normalizeThinkingLevel(s.thinkingLevel)
   return {
-    liveState: s.status,
-    model: s.model,
+    liveState: s.status, model: s.model, turnCount: s.completionSeq,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     ...(s.runDurationMs !== undefined ? { runDurationMs: s.runDurationMs } : {}),
     ...(s.runStartedAt !== undefined ? { runStartedAt: s.runStartedAt } : {}),
     ...(s.pendingAskSince !== undefined ? { pendingAskSince: s.pendingAskSince } : {}),
-    turnCount: s.completionSeq,
   }
 }
 
-function collectBusyActiveMemberNames(
-  group: CollabGroupRecord,
-  coord: SwarmCoordinator,
-  excludeConvId?: number,
-): Set<string> {
+function collectBusyActiveMemberNames(group: CollabGroupRecord, coord: SwarmCoordinator, excludeConvId?: number): Set<string> {
   const busy = new Set<string>()
   for (const m of group.members) {
     if (m.lifecycle !== 'active' || m.conversationId === excludeConvId) continue
-    if (coord.settlingWorkers.has(m.conversationId)) {
-      busy.add(m.name)
-      continue
-    }
+    if (coord.settlingWorkers.has(m.conversationId)) { busy.add(m.name); continue }
     const s = coord.readConversationOrUndefined(m.conversationId)
-    if (s && (s.status === 'working' || s.status === 'blocked' || hasPendingDeliverableWakeup(m))) {
-      busy.add(m.name)
-    }
+    if (s && (s.status === 'working' || s.status === 'blocked' || hasPendingDeliverableWakeup(m))) busy.add(m.name)
   }
   return busy
 }
 
-/** 幂等重放已有帖子时需重新触发的投递副作用（与首次投递的唤醒/通知判定一致）。 */
-interface DeliverySideEffects {
-  membersToWake: string[]
-  shouldNotifyCoordinator: boolean
-}
-
-function replayDeliveryEffects(group: CollabGroupRecord, post: BoardPost): DeliverySideEffects {
+function replayDeliveryEffects(group: CollabGroupRecord, post: BoardPost): { membersToWake: string[]; shouldNotifyCoordinator: boolean } {
   if (group.status !== 'active') return { membersToWake: [], shouldNotifyCoordinator: false }
   const membersToWake: string[] = []
   if (post.wake) {
     for (const target of post.resolvedTargets) {
-      const member = target !== 'coordinator' ? group.members.find((i) => i.name === target && i.lifecycle === 'active') : undefined
-      if (member && hasPendingDeliverableWakeup(member)) membersToWake.push(member.name)
+      const m = target !== 'coordinator' ? group.members.find((i) => i.name === target && i.lifecycle === 'active') : undefined
+      if (m && hasPendingDeliverableWakeup(m)) membersToWake.push(m.name)
     }
   }
   const shouldNotifyCoordinator =
@@ -104,45 +68,32 @@ function replayDeliveryEffects(group: CollabGroupRecord, post: BoardPost): Deliv
   return { membersToWake, shouldNotifyCoordinator }
 }
 
-function createManagedWorkerRegistry(
-  ctx: HelmxPluginContext,
-  getCoordinator: () => SwarmCoordinator,
-  isStopping: () => boolean,
-) {
-  const managedWorkerReleases = new Map<number, () => void>()
+function createManagedWorkerRegistry(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator, isStopping: () => boolean) {
+  const releases = new Map<number, () => void>()
 
   const ensureWorkerManaged = (id: number): void => {
-    if (isStopping() || !getCoordinator().isActive() || managedWorkerReleases.has(id)) return
-    if (!getCoordinator().readConversationOrUndefined(id)) return
-    managedWorkerReleases.set(id, ctx.host.manageConversation(id))
+    if (isStopping() || !getCoordinator().isActive() || releases.has(id) || !getCoordinator().readConversationOrUndefined(id)) return
+    releases.set(id, ctx.host.manageConversation(id))
   }
 
   const releaseManagedWorker = (id: number): void => {
-    const release = managedWorkerReleases.get(id)
+    const release = releases.get(id)
     if (!release) return
-    managedWorkerReleases.delete(id)
-    try {
-      release()
-    } catch (err) {
+    releases.delete(id)
+    try { release() } catch (err) {
       if (!isLifecycleTeardownError(err)) getCoordinator().reportError(`释放受管 Worker 会话 #${id} 保护失败`, err)
     }
   }
 
-  /**
-   * Pre-commit phase: register protection for every active member of the record about to be committed.
-   * Runs before `meta.json` is written so a host refusal aborts the commit instead of leaving a
-   * committed active member unprotected; re-running on every commit also repairs holds that were
-   * skipped earlier (e.g. the conversation was not readable yet). Returns the holds it newly acquired
-   * so the caller can release them if the durable commit fails.
-   */
+  /** Pre-commit: protect active members before meta.json write; rollback newly acquired holds on failure. */
   const acquireRecordWorkerHolds = (record: CollabGroupRecord): number[] => {
     if (isStopping() || !getCoordinator().isActive() || record.status !== 'active') return []
     const acquired: number[] = []
     try {
       for (const m of record.members) {
-        if (m.lifecycle !== 'active' || managedWorkerReleases.has(m.conversationId)) continue
+        if (m.lifecycle !== 'active' || releases.has(m.conversationId)) continue
         ensureWorkerManaged(m.conversationId)
-        if (managedWorkerReleases.has(m.conversationId)) acquired.push(m.conversationId)
+        if (releases.has(m.conversationId)) acquired.push(m.conversationId)
       }
     } catch (err) {
       for (const id of acquired) releaseManagedWorker(id)
@@ -151,33 +102,20 @@ function createManagedWorkerRegistry(
     return acquired
   }
 
-  /**
-   * Post-commit phase: release protection for members that left (archived, or the whole group closed).
-   * Release-only so it cannot fail the commit; individual release errors are reported by `releaseManagedWorker`.
-   */
-  const releaseStaleRecordWorkerHolds = (
-    record: CollabGroupRecord,
-    onClosedGroup: (groupId: string) => void,
-  ): void => {
+  /** Post-commit: release holds for archived members or closed groups (never throws). */
+  const releaseStaleRecordWorkerHolds = (record: CollabGroupRecord, onClosedGroup: (groupId: string) => void): void => {
     if (isStopping() || !getCoordinator().isActive()) return
     if (record.status !== 'active') {
       onClosedGroup(record.id)
       for (const m of record.members) releaseManagedWorker(m.conversationId)
       return
     }
-    for (const m of record.members) {
-      if (m.lifecycle !== 'active') releaseManagedWorker(m.conversationId)
-    }
+    for (const m of record.members) if (m.lifecycle !== 'active') releaseManagedWorker(m.conversationId)
   }
 
   return {
-    ensureWorkerManaged,
-    releaseManagedWorker,
-    releaseAll: () => {
-      for (const id of [...managedWorkerReleases.keys()]) releaseManagedWorker(id)
-    },
-    acquireRecordWorkerHolds,
-    releaseStaleRecordWorkerHolds,
+    ensureWorkerManaged, releaseManagedWorker, acquireRecordWorkerHolds, releaseStaleRecordWorkerHolds,
+    releaseAll: () => { for (const id of [...releases.keys()]) releaseManagedWorker(id) },
   }
 }
 
@@ -198,22 +136,12 @@ function buildAppendPostTransition(
   const next = structuredClone(current)
   const now = Date.now()
   const seq = next.headSeq + 1
-  const post = assertBoardPost(
-    redactObject<BoardPost>({
-      seq,
-      groupId: current.id,
-      from: draft.from,
-      to: [...draft.to],
-      resolvedTargets: [...draft.resolvedTargets],
-      wake: draft.wake,
-      kind: draft.kind,
-      refs: [...draft.refs],
-      body: draft.body,
-      ...(draft.idempotencyKey !== undefined ? { idempotencyKey: draft.idempotencyKey } : {}),
-      ...(draft.worktreeSnapshot !== undefined ? { worktreeSnapshot: draft.worktreeSnapshot } : {}),
-      createdAt: now,
-    }),
-  )
+  const post = assertBoardPost(redactObject<BoardPost>({
+    seq, groupId: current.id, from: draft.from, to: [...draft.to], resolvedTargets: [...draft.resolvedTargets],
+    wake: draft.wake, kind: draft.kind, refs: [...draft.refs], body: draft.body, createdAt: now,
+    ...(draft.idempotencyKey !== undefined ? { idempotencyKey: draft.idempotencyKey } : {}),
+    ...(draft.worktreeSnapshot !== undefined ? { worktreeSnapshot: draft.worktreeSnapshot } : {}),
+  }))
 
   const sender = next.members.find((m) => m.name === post.from && m.lifecycle === 'active')
   if (sender) {
@@ -225,10 +153,9 @@ function buildAppendPostTransition(
   const activeNames = new Set(next.members.filter((m) => m.lifecycle === 'active').map((m) => m.name))
   const wakeablePeers =
     post.from !== 'coordinator' && post.from !== 'system' && post.wake && post.kind !== 'blocker'
-      ? post.resolvedTargets.filter((t) => t !== 'coordinator' && activeNames.has(t))
-      : []
+      ? post.resolvedTargets.filter((t) => t !== 'coordinator' && activeNames.has(t)) : []
 
-  let breakerTrip: { seq: number; from: string; to: string[]; maxPeerHops: number } | undefined
+  let breakerTrip: AppendPostTransition['breakerTrip']
   if (post.from === 'coordinator' || (post.from === 'system' && COORDINATOR_ESCALATION_KINDS.has(post.kind))) {
     delete next.peerHopsSinceCoordinator
   } else if (wakeablePeers.length > 0) {
@@ -255,10 +182,7 @@ function buildAppendPostTransition(
   }
 
   let shouldNotifyCoordinator = false
-  if (
-    post.from !== 'coordinator' &&
-    ((post.resolvedTargets.includes('coordinator') && post.wake) || COORDINATOR_ESCALATION_KINDS.has(post.kind))
-  ) {
+  if (post.from !== 'coordinator' && ((post.resolvedTargets.includes('coordinator') && post.wake) || COORDINATOR_ESCALATION_KINDS.has(post.kind))) {
     next.coordinatorPendingSeq = post.seq
     shouldNotifyCoordinator = true
   }
@@ -269,10 +193,7 @@ function buildAppendPostTransition(
   return { post, nextGroup: next, membersToWake, shouldNotifyCoordinator, breakerTrip }
 }
 
-export function createCollabGroupRuntime(
-  ctx: HelmxPluginContext,
-  getCoordinator: () => SwarmCoordinator,
-): CollabGroupRuntime {
+export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator: () => SwarmCoordinator): CollabGroupRuntime {
   const groupsRootDir = (): string => join(ctx.dataDir, 'groups')
   const groupsById = new Map<string, CollabGroupRecord>()
   const postsByGroup = new Map<string, BoardPost[]>()
@@ -280,10 +201,7 @@ export function createCollabGroupRuntime(
   const coordCreateQueue = createKeyedQueue<number>()
   let stopping = false
 
-  const isAlive = (): boolean => {
-    const coord = getCoordinator()
-    return !stopping && coord.isActive() && !coord.isShutdown() && !ctx.host.isClosing
-  }
+  const isAlive = (): boolean => { const c = getCoordinator(); return !stopping && c.isActive() && !c.isShutdown() && !ctx.host.isClosing }
   const logDiagnostic = (msg: string): void => console.error(`[swarm] ${ctx.host.redact(msg)}`)
   const groupDirOf = (id: string): string => join(groupsRootDir(), id)
   const metaPathOf = (id: string): string => join(groupDirOf(id), 'meta.json')
@@ -294,17 +212,10 @@ export function createCollabGroupRuntime(
   const runGroupLocked = <T>(groupId: string, fn: () => Promise<T>): Promise<T> =>
     groupQueue.enqueue(groupId, () => mkdir(groupDirOf(groupId), { recursive: true }).then(() => ctx.host.withFileLock(metaPathOf(groupId), fn)))
 
-  const resolveMemberLive = (conversationId: number): MemberLiveSnapshot =>
-    resolveMemberLiveSnapshot(getCoordinator(), conversationId)
-
+  const resolveMemberLive = (conversationId: number): MemberLiveSnapshot => resolveMemberLiveSnapshot(getCoordinator(), conversationId)
   const getBusyActiveMemberNames = (group: CollabGroupRecord, excludeConvId?: number): Set<string> =>
     collectBusyActiveMemberNames(group, getCoordinator(), excludeConvId)
 
-  /**
-   * Durable commit boundary: validate -> protect active workers -> atomic `meta.json` -> memory cache.
-   * Rejects only while nothing has been committed (protection refusal, write failure); newly acquired
-   * holds are released again so a failed commit leaves protection exactly as it was.
-   */
   const commitMetaLocked = async (record: CollabGroupRecord): Promise<CollabGroupRecord> => {
     const clean = assertCollabGroupRecord(redactObject(structuredClone(record)))
     const acquired = workerHolds.acquireRecordWorkerHolds(clean)
@@ -319,47 +230,23 @@ export function createCollabGroupRuntime(
     return clean
   }
 
-  /**
-   * Post-commit effects for a record that is already durable. Must never surface as a failure of the
-   * commit: callers (and the WAL rollback in group-disk) would otherwise treat a committed headSeq as
-   * uncommitted, so an unexpected throw is reported and the releases are retried by the next commit.
-   */
   const afterMetaCommit = (saved: CollabGroupRecord): void => {
     try {
       workerHolds.releaseStaleRecordWorkerHolds(saved, (id) => dispatcher.forgetGroupReportState(id))
     } catch (err) {
-      if (!isLifecycleTeardownError(err)) {
-        getCoordinator().reportError(`协作组 '${saved.id}'（headSeq=${saved.headSeq}）提交后释放会话保护失败`, err)
-      }
+      if (!isLifecycleTeardownError(err)) getCoordinator().reportError(`协作组 '${saved.id}'（headSeq=${saved.headSeq}）提交后释放会话保护失败`, err)
     }
   }
 
-  const diskPorts = {
-    ctx,
-    groupDirOf,
-    metaPathOf,
-    boardPathOf,
-    runGroupLocked,
-    commitMeta: commitMetaLocked,
-    afterMetaCommit,
-    logDiagnostic,
-  }
+  const diskPorts = { ctx, groupDirOf, metaPathOf, boardPathOf, runGroupLocked, commitMeta: commitMetaLocked, afterMetaCommit, logDiagnostic }
+  const persistMetaLocked = (record: CollabGroupRecord): Promise<CollabGroupRecord> => commitMetaAndRelease(diskPorts, record)
 
-  /** Full commit for store-level callers (no pending WAL rollback): durable meta + post-commit releases. */
-  const persistMetaLocked = (record: CollabGroupRecord): Promise<CollabGroupRecord> =>
-    commitMetaAndRelease(diskPorts, record)
-
-  const syncCoordinatorProjectionSafely = (
-    coordinatorConversationId: number,
-    options?: { syncIndex?: boolean },
-  ): void => {
+  const syncCoordinatorProjectionSafely = (coordinatorConversationId: number, options?: { syncIndex?: boolean }): void => {
     try {
       if (options?.syncIndex) projections.syncIndex()
       projections.syncCoordinatorProjection(coordinatorConversationId)
     } catch (err) {
-      if (!isLifecycleTeardownError(err)) {
-        getCoordinator().reportError(`同步协作组投影失败（主控会话 #${coordinatorConversationId}）`, err)
-      }
+      if (!isLifecycleTeardownError(err)) getCoordinator().reportError(`同步协作组投影失败（主控会话 #${coordinatorConversationId}）`, err)
     }
   }
 
@@ -383,22 +270,16 @@ export function createCollabGroupRuntime(
   }
 
   const updateGroupMeta = (groupId: string, fn: (draft: CollabGroupRecord) => void): Promise<void> =>
-    mutateGroup(groupId, (draft) => {
-      fn(draft)
-      return { group: draft, result: undefined }
-    })
+    mutateGroup(groupId, (draft) => { fn(draft); return { group: draft, result: undefined } })
 
   const updateMember = (groupId: string, memberName: string, fn: (member: GroupMemberState) => void): Promise<void> =>
-    updateGroupMeta(groupId, (draft) => {
-      const target = draft.members.find((m) => m.name === memberName)
-      if (target) fn(target)
-    })
+    updateGroupMeta(groupId, (draft) => { const t = draft.members.find((m) => m.name === memberName); if (t) fn(t) })
 
   const appendPost = async (groupId: string, draft: AppendPostDraft): Promise<BoardPost> => {
     const validId = assertGroupId(groupId)
     let membersToWake: string[] = []
     let shouldNotifyCoordinator = false
-    let breakerTrip: { seq: number; from: string; to: string[]; maxPeerHops: number } | undefined
+    let breakerTrip: AppendPostTransition['breakerTrip']
     let coordinatorConversationId = 0
 
     const createdPost = await runGroupLocked(validId, async () => {
@@ -409,24 +290,14 @@ export function createCollabGroupRuntime(
       if (draft.idempotencyKey !== undefined) {
         const replayed = (postsByGroup.get(validId) ?? []).find((p) => p.idempotencyKey === draft.idempotencyKey)
         if (replayed) {
-          const replayedEffects = replayDeliveryEffects(current, replayed)
-          membersToWake = replayedEffects.membersToWake
-          shouldNotifyCoordinator = replayedEffects.shouldNotifyCoordinator
+          ({ membersToWake, shouldNotifyCoordinator } = replayDeliveryEffects(current, replayed))
           return replayed
         }
       }
-
       if (current.status !== 'active') throw groupClosedError(validId, '已结单，无法追加黑板消息')
 
-      const transition = buildAppendPostTransition(
-        current,
-        draft,
-        getCoordinator().getConfig().maxPeerHopsWithoutCoordinator,
-        redactObject,
-      )
-      membersToWake = transition.membersToWake
-      shouldNotifyCoordinator = transition.shouldNotifyCoordinator
-      breakerTrip = transition.breakerTrip
+      const transition = buildAppendPostTransition(current, draft, getCoordinator().getConfig().maxPeerHopsWithoutCoordinator, redactObject)
+      ;({ membersToWake, shouldNotifyCoordinator, breakerTrip } = transition)
 
       await appendPostAndPersistMetaLocked(diskPorts, validId, transition.post, transition.nextGroup)
       const list = postsByGroup.get(validId) ?? []
@@ -439,12 +310,7 @@ export function createCollabGroupRuntime(
 
     if (breakerTrip) {
       await appendPost(validId, {
-        from: 'system',
-        to: ['coordinator'],
-        resolvedTargets: ['coordinator'],
-        wake: true,
-        kind: 'blocker',
-        refs: [breakerTrip.seq],
+        from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'blocker', refs: [breakerTrip.seq],
         body: `Peer handoff circuit breaker tripped after ${breakerTrip.maxPeerHops} consecutive peer-to-peer wakeups without coordinator intervention (latest #${breakerTrip.seq} from @${breakerTrip.from} -> ${breakerTrip.to.join(', ')}). Automated peer wakeups paused for coordinator decision.`,
       })
       return createdPost
@@ -455,13 +321,8 @@ export function createCollabGroupRuntime(
       if (shouldNotifyCoordinator) {
         const latest = groupsById.get(validId)
         if (
-          latest &&
-          !isPendingReportExhausted(latest) &&
-          shouldFlushCoordinatorReport({
-            group: latest,
-            posts: postsByGroup.get(validId) ?? [],
-            busyMemberNames: getBusyActiveMemberNames(latest),
-          })
+          latest && !isPendingReportExhausted(latest) &&
+          shouldFlushCoordinatorReport({ group: latest, posts: postsByGroup.get(validId) ?? [], busyMemberNames: getBusyActiveMemberNames(latest) })
         ) {
           void dispatcher.scheduleCoordinatorReport(validId, COORDINATOR_BATCH_WINDOW_MS)
         }
@@ -471,53 +332,31 @@ export function createCollabGroupRuntime(
   }
 
   const dispatcher = createWakeDispatcher({
-    ctx,
-    getCoordinator,
-    isAlive,
-    getGroup: (id) => groupsById.get(id),
-    getPosts: (id) => postsByGroup.get(id) ?? [],
-    updateGroupMeta,
-    updateMember,
+    ctx, getCoordinator, isAlive,
+    getGroup: (id) => groupsById.get(id), getPosts: (id) => postsByGroup.get(id) ?? [],
+    updateGroupMeta, updateMember,
     reportLockPath: (id) => join(groupDirOf(id), 'report.lock'),
     wakeupLockPath: (id, name) => join(groupDirOf(id), `wakeup-${name}.lock`),
-    resolveMemberLive,
-    getBusyActiveMemberNames,
+    resolveMemberLive, getBusyActiveMemberNames,
     onWakeupRecoveryFailed: async (groupId, memberName, fromSeq, toSeq, err) => {
-      const safeErr = ctx.host.redact(errorMessageOf(err))
       await appendPost(groupId, {
-        from: 'system',
-        to: ['coordinator'],
-        resolvedTargets: ['coordinator'],
-        wake: true,
-        kind: 'blocker',
-        refs: [toSeq],
-        body: `Member @${memberName} wakeup recovery retry (#${fromSeq}..#${toSeq}) failed: ${safeErr}`,
+        from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'blocker', refs: [toSeq],
+        body: `Member @${memberName} wakeup recovery retry (#${fromSeq}..#${toSeq}) failed: ${ctx.host.redact(errorMessageOf(err))}`,
       })
     },
   })
 
   const projections = createBoardProjections({
-    getCoordinator,
-    isStopping: () => stopping,
-    getAllGroups: () => [...groupsById.values()],
-    getPosts: (id) => postsByGroup.get(id),
-    resolveMemberLive,
+    getCoordinator, isStopping: () => stopping,
+    getAllGroups: () => [...groupsById.values()], getPosts: (id) => postsByGroup.get(id), resolveMemberLive,
   })
 
   const healing = createMemberHealing({
-    ctx,
-    getCoordinator,
-    isAlive,
+    ctx, getCoordinator, isAlive, logDiagnostic, dispatcher,
     store: {
-      getGroup: (id) => groupsById.get(id),
-      getPosts: (id) => postsByGroup.get(id),
-      updateGroupMeta,
-      updateMember,
-      appendPost,
-      releaseManagedWorker: workerHolds.releaseManagedWorker,
+      getGroup: (id) => groupsById.get(id), getPosts: (id) => postsByGroup.get(id),
+      updateGroupMeta, updateMember, appendPost, releaseManagedWorker: workerHolds.releaseManagedWorker,
     },
-    logDiagnostic,
-    dispatcher,
   })
 
   const findActiveGroupByCoordinator = (id: number): CollabGroupRecord | undefined => {
@@ -536,13 +375,9 @@ export function createCollabGroupRuntime(
   }
 
   const findWorkerMember = (id: number): { group: CollabGroupRecord; member: GroupMemberState } | undefined => {
-    for (const g of groupsById.values()) {
-      if (g.status !== 'active') continue
-      const member = g.members.find((m) => m.conversationId === id && m.lifecycle === 'active')
-      if (member) return { group: g, member }
-    }
-    const sorted = [...groupsById.values()].sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
-    for (const g of sorted) {
+    const active = findGroupByParticipant(id)
+    if (active?.role === 'worker') return { group: active.group, member: active.member }
+    for (const g of sortByUpdatedDesc(groupsById.values())) {
       const member = g.members.find((m) => m.conversationId === id)
       if (member) return { group: g, member }
     }
@@ -551,68 +386,52 @@ export function createCollabGroupRuntime(
 
   const findLatestGroupForConversation = (id: number): CollabGroupRecord | undefined =>
     findGroupByParticipant(id)?.group ??
-    [...groupsById.values()]
-      .filter((g) => g.coordinatorConversationId === id || g.members.some((m) => m.conversationId === id))
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)[0]
+    sortByUpdatedDesc(groupsById.values()).find((g) => g.coordinatorConversationId === id || g.members.some((m) => m.conversationId === id))
 
   const flushCoordinatorOrCheckStall = async (group: CollabGroupRecord): Promise<void> => {
-    if (!group.coordinatorDetached && dispatcher.canFlushCoordinator(group)) {
-      await dispatcher.flushCoordinatorReport(group.id)
-      return
-    }
-    await healing.checkAndEmitQuiescenceStall(group.id)
+    if (!group.coordinatorDetached && dispatcher.canFlushCoordinator(group)) await dispatcher.flushCoordinatorReport(group.id)
+    else await healing.checkAndEmitQuiescenceStall(group.id)
+  }
+
+  const resetRuntimeMaps = (): void => {
+    workerHolds.releaseAll()
+    groupQueue.clear()
+    coordCreateQueue.clear()
+    groupsById.clear()
+    postsByGroup.clear()
+    projections.reset()
   }
 
   return {
     async loadAllFromDisk() {
       stopping = false
-      workerHolds.releaseAll()
-      groupsById.clear()
-      postsByGroup.clear()
-      groupQueue.clear()
-      coordCreateQueue.clear()
-      projections.reset()
+      resetRuntimeMaps()
       dispatcher.resetWatermarks()
 
       let dirEntries: Array<{ name: string; isDirectory(): boolean }> = []
-      try {
-        dirEntries = await readdir(groupsRootDir(), { withFileTypes: true })
-      } catch (err) {
-        if (!isEnoent(err)) throw err
-      }
-      const groupIds = dirEntries.filter((entry) => entry.isDirectory()).map((entry) => assertGroupId(entry.name))
+      try { dirEntries = await readdir(groupsRootDir(), { withFileTypes: true }) } catch (err) { if (!isEnoent(err)) throw err }
+      const groupIds = dirEntries.filter((e) => e.isDirectory()).map((e) => assertGroupId(e.name))
       const loadedGroups = await Promise.all(
         groupIds.map(async (groupId) => ({
           groupId,
-          loaded: await loadGroupFromDisk(
-            {
-              ...diskPorts,
-              isCoordinatorMissing: (coordId) => !getCoordinator().readConversationOrUndefined(coordId),
-            },
-            groupId,
-          ),
+          loaded: await loadGroupFromDisk({ ...diskPorts, isCoordinatorMissing: (cid) => !getCoordinator().readConversationOrUndefined(cid) }, groupId),
         })),
       )
       for (const { groupId, loaded } of loadedGroups) {
         groupsById.set(groupId, loaded.record)
         if (loaded.posts !== undefined) postsByGroup.set(groupId, loaded.posts)
       }
-      for (const g of [...groupsById.values()]) {
+      for (const g of groupsById.values()) {
         if (g.status !== 'active') continue
-        for (const m of [...g.members]) {
-          if (m.lifecycle === 'active' && getCoordinator().readConversationOrUndefined(m.conversationId)) {
-            workerHolds.ensureWorkerManaged(m.conversationId)
-          }
+        for (const m of g.members) {
+          if (m.lifecycle === 'active' && getCoordinator().readConversationOrUndefined(m.conversationId)) workerHolds.ensureWorkerManaged(m.conversationId)
         }
       }
       projections.syncIndex()
       projections.syncProjections()
     },
 
-    async reconcileOrphansOnBoot() {
-      if (stopping) return
-      await reconcileOrphanConversations(ctx, groupsById.values())
-    },
+    async reconcileOrphansOnBoot() { if (!stopping) await reconcileOrphanConversations(ctx, groupsById.values()) },
 
     async reconcileRecoveredGroups() {
       if (!isAlive()) return
@@ -632,12 +451,7 @@ export function createCollabGroupRuntime(
     async stopAndClear() {
       stopping = true
       await dispatcher.drain()
-      workerHolds.releaseAll()
-      groupQueue.clear()
-      coordCreateQueue.clear()
-      groupsById.clear()
-      postsByGroup.clear()
-      projections.reset()
+      resetRuntimeMaps()
     },
 
     liveTaskLabels: () => dispatcher.liveTaskLabels(),
@@ -647,23 +461,14 @@ export function createCollabGroupRuntime(
         .map((g) => ({ kind: 'swarm_group', id: g.id, label: `Active swarm collaboration group "${g.title}" (${g.id})` })),
     listGroups: () => [...groupsById.values()].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id)),
     getGroup: (id) => groupsById.get(id),
-    findActiveGroupByCoordinator,
-    findGroupByParticipant,
-    findWorkerMember,
-    findLatestGroupForConversation,
+    findActiveGroupByCoordinator, findGroupByParticipant, findWorkerMember, findLatestGroupForConversation,
     getPosts: (id) => postsByGroup.get(id) ?? [],
     ensurePostsLoaded: (groupId) =>
       ensureGroupPostsLoaded(
         {
-          ctx,
-          boardPathOf,
-          runGroupLocked,
-          logDiagnostic,
-          getGroup: (id) => groupsById.get(id),
-          getPosts: (id) => postsByGroup.get(id),
-          setPostsCache: (id, posts) => {
-            postsByGroup.set(id, posts)
-          },
+          ctx, boardPathOf, runGroupLocked, logDiagnostic,
+          getGroup: (id) => groupsById.get(id), getPosts: (id) => postsByGroup.get(id),
+          setPostsCache: (id, posts) => { postsByGroup.set(id, posts) },
         },
         groupId,
       ),
@@ -672,14 +477,10 @@ export function createCollabGroupRuntime(
       const validId = assertGroupId(groupId)
       const group = groupsById.get(validId)
       if (!group) throw groupNotFoundError(validId)
-      const posts = postsOverride ?? postsByGroup.get(validId) ?? []
       const cfg = getCoordinator().getConfig()
       return synthesizeBoardView({
-        group,
-        posts,
-        previewLimit: cfg.boardPreviewLimit,
-        maxWorkersPerGroup: cfg.maxWorkersPerGroup,
-        resolveMemberLive,
+        group, posts: postsOverride ?? postsByGroup.get(validId) ?? [],
+        previewLimit: cfg.boardPreviewLimit, maxWorkersPerGroup: cfg.maxWorkersPerGroup, resolveMemberLive,
       }).view
     },
 
@@ -700,10 +501,7 @@ export function createCollabGroupRuntime(
       workerHolds.releaseManagedWorker(id)
       for (const g of [...groupsById.values()]) {
         if (g.coordinatorConversationId === id && !g.coordinatorDetached) {
-          await updateGroupMeta(g.id, (d) => {
-            d.coordinatorDetached = true
-            d.updatedAt = Date.now()
-          })
+          await updateGroupMeta(g.id, (d) => { d.coordinatorDetached = true; d.updatedAt = Date.now() })
         } else if (g.status === 'active' && g.members.some((m) => m.conversationId === id && m.lifecycle === 'active')) {
           await healing.reconcileDeletedWorker(g.id, id)
         } else if (g.members.some((m) => m.conversationId === id)) {
@@ -714,7 +512,6 @@ export function createCollabGroupRuntime(
     },
 
     async createGroup(input) {
-      // Serialize per-coordinator creation to eliminate TOCTOU duplicate active groups.
       return coordCreateQueue.enqueue(input.coordinatorConversationId, async () => {
         const existing = findActiveGroupByCoordinator(input.coordinatorConversationId)
         if (existing) {
@@ -729,23 +526,13 @@ export function createCollabGroupRuntime(
         const now = Date.now()
         const groupId = generateGroupId()
         const record: CollabGroupRecord = {
-          id: groupId,
-          title: input.title.trim(),
+          id: groupId, title: input.title.trim(), coordinatorConversationId: input.coordinatorConversationId,
+          status: 'active', members: [], headSeq: 0, coordinatorNotifiedSeq: 0, coordinatorPendingSeq: 0,
+          createdAt: now, updatedAt: now,
           ...(input.objective?.trim() ? { objective: input.objective.trim() } : {}),
-          coordinatorConversationId: input.coordinatorConversationId,
           ...(input.createKey !== undefined ? { createKey: input.createKey } : {}),
-          status: 'active',
-          members: [],
-          headSeq: 0,
-          coordinatorNotifiedSeq: 0,
-          coordinatorPendingSeq: 0,
-          createdAt: now,
-          updatedAt: now,
         }
-        const saved = await runGroupLocked(groupId, () => {
-          postsByGroup.set(groupId, [])
-          return persistMetaLocked(record)
-        })
+        const saved = await runGroupLocked(groupId, () => { postsByGroup.set(groupId, []); return persistMetaLocked(record) })
         syncCoordinatorProjectionSafely(saved.coordinatorConversationId, { syncIndex: true })
         return saved
       })
@@ -788,28 +575,12 @@ export function createCollabGroupRuntime(
         const next = structuredClone(current)
         const now = Date.now()
         const seq = next.headSeq + 1
-        const memberState: GroupMemberState = {
-          ...memberInit,
-          briefPostSeq: seq,
-          readCursorSeq: current.headSeq,
-          pendingWakeupSeq: seq,
-          lastWakeTaskSeq: seq,
-        }
+        const memberState: GroupMemberState = { ...memberInit, briefPostSeq: seq, readCursorSeq: current.headSeq, pendingWakeupSeq: seq, lastWakeTaskSeq: seq }
         next.members.push(memberState)
-        const post = assertBoardPost(
-          redactObject<BoardPost>({
-            seq,
-            groupId: validId,
-            from: 'coordinator',
-            to: [memberState.name],
-            resolvedTargets: [memberState.name],
-            wake: true,
-            kind: 'brief',
-            refs: [],
-            body: briefPrompt,
-            createdAt: now,
-          }),
-        )
+        const post = assertBoardPost(redactObject<BoardPost>({
+          seq, groupId: validId, from: 'coordinator', to: [memberState.name], resolvedTargets: [memberState.name],
+          wake: true, kind: 'brief', refs: [], body: briefPrompt, createdAt: now,
+        }))
         delete next.peerHopsSinceCoordinator
         next.headSeq = seq
         next.updatedAt = now
@@ -817,8 +588,7 @@ export function createCollabGroupRuntime(
         const list = postsByGroup.get(validId) ?? []
         list.push(post)
         postsByGroup.set(validId, list)
-        const savedMember = savedGroup.members.find((m) => m.name === memberState.name) ?? memberState
-        return { group: savedGroup, member: savedMember, post, replayed: false }
+        return { group: savedGroup, member: savedGroup.members.find((m) => m.name === memberState.name) ?? memberState, post, replayed: false }
       })
 
       syncCoordinatorProjectionSafely(added.group.coordinatorConversationId, { syncIndex: true })
@@ -828,8 +598,7 @@ export function createCollabGroupRuntime(
       return { group: added.group, member: added.member, post: added.post }
     },
 
-    appendPost,
-    mutateGroup,
+    appendPost, mutateGroup,
     onMemberTurnSettled: healing.onMemberTurnSettled,
 
     async onCoordinatorTurnSettled(id: number) {

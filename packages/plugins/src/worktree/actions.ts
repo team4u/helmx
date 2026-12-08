@@ -277,6 +277,15 @@ function requireCallerPluginId(context: PluginActionContext, actionId: string): 
   return caller
 }
 
+function pickSelectorFields(input: { worktreeId?: string; conversationId?: number; path?: string; nodeId?: string }) {
+  return {
+    ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
+    ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+    ...(input.path !== undefined ? { path: input.path } : {}),
+    ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+  }
+}
+
 export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeActionDeps): void {
   const { isolation } = deps
 
@@ -313,10 +322,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
         input.conversationId !== undefined ? input.conversationId : hasExplicit ? undefined : context.conversationId
       return isolation.cleanup(
         {
-          ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
-          ...(selectorConversationId !== undefined ? { conversationId: selectorConversationId } : {}),
-          ...(input.path !== undefined ? { path: input.path } : {}),
-          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+          ...pickSelectorFields({ ...input, conversationId: selectorConversationId }),
           ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
           ...(input.mergedInto !== undefined ? { mergedInto: input.mergedInto } : {}),
           ...(input.force !== undefined ? { force: input.force } : {}),
@@ -356,10 +362,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     async handler(input, context) {
       return isolation.allocator.inspect(
         {
-          ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
-          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
-          ...(input.path !== undefined ? { path: input.path } : {}),
-          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+          ...pickSelectorFields(input),
           ...(input.scope !== undefined ? { scope: input.scope } : {}),
           ...(input.commit !== undefined ? { commit: input.commit } : {}),
         },
@@ -386,10 +389,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     async handler(input, context) {
       return isolation.allocator.inspectFile(
         {
-          ...(input.worktreeId !== undefined ? { worktreeId: input.worktreeId } : {}),
-          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
-          ...(input.path !== undefined ? { path: input.path } : {}),
-          ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+          ...pickSelectorFields(input),
           filePath: input.filePath,
           ...(input.oldPath !== undefined ? { oldPath: input.oldPath } : {}),
           ...(input.scope !== undefined ? { scope: input.scope } : {}),

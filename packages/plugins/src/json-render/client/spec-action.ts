@@ -1,27 +1,5 @@
 /**
- * Declarative action directive resolution (pure logic).
- *
- * Three standard directives (mirroring the real-world spellings inside the
- * kernel's built-in plugins):
- * - helmx:action: { type: 'helmx:action', actionId, input?, pluginId? }
- * - helmx:open  : { type: 'helmx:open', target, split? }
- * - helmx:send  : { type: 'helmx:send', target?, text, whenBusy? }
- *   Falling back to the current conversation (defaultConversationId) is only
- *   allowed when the target field is entirely omitted (undefined/null) or
- *   explicitly written as 'current' / 'conversation:current'; when the
- *   declaration explicitly provides a target, an evaluated result of
- *   undefined/null/empty/invalid is always an explicit invalid (a
- *   whole-template expression with a missing path evaluates to undefined —
- *   silently falling back would send the message to the wrong conversation),
- *   never a default fallback.
- *
- * Evaluation rules: input / target / text are template values evaluated via
- * evaluateSpecValue in the current scope (including $row / $value / $data),
- * preserving raw JS types (numbers stay numbers).
- *
- * Invalid-kind messages are display copy surfaced to the user via host
- * notifications, so they resolve against the host locale (execution errors
- * from the host pass through unchanged).
+ * Declarative action directive resolution (pure logic): `helmx:action`, `helmx:open`, `helmx:send`.
  */
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { evaluateSpecValue, type EvalScope } from './evaluator.js'
@@ -37,62 +15,30 @@ import {
   jsonRenderUnknownActionType,
 } from './copy.ts'
 
-interface ResolvedSpecAction {
-  kind: 'action'
-  actionId: string
-  pluginId?: string
-  input: Record<string, unknown>
-}
+type WhenBusyMode = 'steer' | 'followUp' | 'reject'
+const WHEN_BUSY_MODES = new Set<string>(['steer', 'followUp', 'reject'])
 
-interface ResolvedSpecOpen {
-  kind: 'open'
-  target: string
-  split: boolean
-}
+type ResolvedSpecDirective =
+  | { kind: 'action'; actionId: string; pluginId?: string; input: Record<string, unknown> }
+  | { kind: 'open'; target: string; split: boolean }
+  | { kind: 'send'; conversationId: number; text: string; whenBusy?: WhenBusyMode }
 
-interface ResolvedSpecSend {
-  kind: 'send'
-  conversationId: number
-  text: string
-  whenBusy?: 'steer' | 'followUp' | 'reject'
-}
+const safeConversationId = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 
-type ResolvedSpecDirective = ResolvedSpecAction | ResolvedSpecOpen | ResolvedSpecSend
-
-/** Safe positive-integer conversation id check (with the 2^53 bound; rejects Infinity/fractions/0/negatives). */
-function safeConversationId(value: unknown): number | null {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
-}
-
-/**
- * helmx:send target resolution:
- * - undefined (field omitted) or explicit 'current' / 'conversation:current' -> the default conversation;
- * - a positive integer / 'conversation:<id>' / a pure digit string -> the targeted id;
- * - null / empty / blank strings (typical products of failed template
- *   evaluation) and any other invalid value -> null (explicitly invalid,
- *   never silently routed).
- */
+/** Resolve `helmx:send` target (omitted / explicit `'current'` -> defaultConversationId; invalid -> null). */
 export function parseSendTarget(target: unknown, defaultConversationId?: number): number | null {
-  const resolveDefault = (): number | null => safeConversationId(defaultConversationId)
-  if (target === undefined) return resolveDefault()
+  if (target === undefined) return safeConversationId(defaultConversationId)
   if (typeof target === 'number') return safeConversationId(target)
   if (typeof target !== 'string') return null
   const trimmed = target.trim()
   if (trimmed === '') return null
-  if (trimmed === 'current' || trimmed === 'conversation:current') return resolveDefault()
-  if (trimmed.startsWith('conversation:')) {
-    return safeConversationId(Number(trimmed.slice('conversation:'.length).trim()))
-  }
+  if (trimmed === 'current' || trimmed === 'conversation:current') return safeConversationId(defaultConversationId)
+  if (trimmed.startsWith('conversation:')) return safeConversationId(Number(trimmed.slice('conversation:'.length).trim()))
   if (/^\d+$/.test(trimmed)) return safeConversationId(Number(trimmed))
   return null
 }
 
-/**
- * Resolve one declarative action (unknown type / invalid payload returns a
- * kind: 'invalid' description). evaluateSpecValue recurses into input:
- * `{ workerConversationId: '{$row.conversationId}' }` keeps the number once
- * $row is injected; `{ enabled: '{$value}' }` keeps the boolean.
- */
 export function resolveSpecAction(
   raw: unknown,
   scope: EvalScope,
@@ -133,23 +79,11 @@ export function resolveSpecAction(
   }
 
   if (type === 'helmx:send') {
-    // Raw-field check: when the declaration explicitly provides a target (not
-    // undefined) that is not an explicit current, an evaluated result of
-    // undefined/null/empty must be invalid — a whole-template expression with
-    // a missing path evaluates to undefined, and treating that as "omitted"
-    // would fall back to the default conversation and send the message to the
-    // wrong conversation (a bug observed in the browser).
+    // Only an omitted field (undefined) or explicit 'current'/'conversation:current' falls back to defaultConversationId.
     const rawTarget = action['target']
     const explicitCurrent =
-      typeof rawTarget === 'string' &&
-      (rawTarget.trim() === 'current' || rawTarget.trim() === 'conversation:current')
+      typeof rawTarget === 'string' && (rawTarget.trim() === 'current' || rawTarget.trim() === 'conversation:current')
     const evaluatedTarget = evaluateSpecValue(rawTarget, scope)
-    // Only a fully omitted field (undefined) or an explicit current may fall
-    // back to the default conversation; null, empty strings and failed
-    // template evaluations all mean "the declaration explicitly provided a
-    // target" and are invalid (a whole-template expression with a missing
-    // path evaluates to undefined — silently falling back would send the
-    // message to the wrong conversation).
     const targetOmitted = rawTarget === undefined || explicitCurrent
     const conversationId = targetOmitted
       ? parseSendTarget(explicitCurrent ? 'current' : undefined, defaultConversationId)
@@ -169,18 +103,15 @@ export function resolveSpecAction(
     if (typeof text !== 'string' || text.trim() === '') {
       return { kind: 'invalid', message: jsonRenderSendTextEmpty(locale) }
     }
-    // whenBusy present but invalid -> explicit invalid (typos are not silently dropped)
     const whenBusyRaw = evaluateSpecValue(action['whenBusy'], scope)
-    if (whenBusyRaw !== undefined && whenBusyRaw !== null && whenBusyRaw !== 'steer' && whenBusyRaw !== 'followUp' && whenBusyRaw !== 'reject') {
+    if (whenBusyRaw !== undefined && whenBusyRaw !== null && (typeof whenBusyRaw !== 'string' || !WHEN_BUSY_MODES.has(whenBusyRaw))) {
       return { kind: 'invalid', message: jsonRenderSendWhenBusyInvalid(String(whenBusyRaw), locale) }
     }
     return {
       kind: 'send',
       conversationId,
       text,
-      ...(whenBusyRaw === 'steer' || whenBusyRaw === 'followUp' || whenBusyRaw === 'reject'
-        ? { whenBusy: whenBusyRaw }
-        : {}),
+      ...(typeof whenBusyRaw === 'string' && WHEN_BUSY_MODES.has(whenBusyRaw) ? { whenBusy: whenBusyRaw as WhenBusyMode } : {}),
     }
   }
 

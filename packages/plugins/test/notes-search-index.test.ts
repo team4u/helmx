@@ -488,3 +488,56 @@ test('search-index: preserves offline vault FTS5 rows & backlinks via preserveVa
     await cleanupDir(rootDir)
   }
 })
+
+test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserveVaultIds consistent across upserts', async () => {
+  const dir = await makeTempDir('helmx-notes-sp6c-')
+  try {
+    const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dir))
+    try {
+      const targetContent = '# Target Note\n\nCore architecture note about FTS5 indexing.'
+      idx.upsertSingleNote('default', {
+        path: 'docs/target.md',
+        title: 'Target Note',
+        tags: ['arch'],
+        content: targetContent,
+        modifiedAt: 1000,
+        size: Buffer.byteLength(targetContent, 'utf8'),
+      })
+      const sourceContent = '# Source Note\n\nReferences [Target](./target.md) directly.'
+      idx.upsertSingleNote('default', {
+        path: 'docs/source.md',
+        title: 'Source Note',
+        tags: [],
+        content: sourceContent,
+        modifiedAt: 1001,
+        size: Buffer.byteLength(sourceContent, 'utf8'),
+      })
+      const hits = idx.search({ vault: 'default', query: 'FTS5', limit: 10 })
+      assert.equal(hits.length, 1)
+      assert.equal(hits[0]?.path, 'docs/target.md')
+      const backlinks = idx.getBacklinks('default', 'docs/target.md')
+      assert.equal(backlinks.length, 1)
+      assert.equal(backlinks[0]?.path, 'docs/source.md')
+
+      // Temporarily offline remote vault rows MUST be preserved when listed in preserveVaultIds
+      idx.upsertSingleNote('remote-v1', {
+        path: 'offline.md',
+        title: 'Offline Cached Note',
+        tags: ['remote'],
+        content: '# Offline Cached Note\n\nCached before node disconnect.',
+        modifiedAt: 1002,
+        size: 54,
+      })
+      await idx.syncAllVaults([], { preserveVaultIds: ['remote-v1'] })
+      const preservedHits = idx.search({ vault: 'remote-v1', query: 'Disconnected', limit: 10 })
+      const preservedTitleHits = idx.search({ vault: 'remote-v1', query: 'Offline', limit: 10 })
+      assert.equal(preservedHits.length, 0)
+      assert.equal(preservedTitleHits.length, 1)
+      assert.equal(preservedTitleHits[0]?.path, 'offline.md')
+    } finally {
+      idx.close()
+    }
+  } finally {
+    await cleanupDir(dir)
+  }
+})

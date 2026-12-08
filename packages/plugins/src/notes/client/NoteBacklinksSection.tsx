@@ -80,16 +80,16 @@ export function NoteBacklinksSection({
               >
                 <button
                   type="button"
-                  className="notes-backlink-row"
+                  className="notes-backlink-row flex-col w-full"
                   onClick={() => onOpenNote(item.vault, item.path)}
                 >
-                  <span className="notes-backlink-row-head">
-                    <span className="notes-backlink-title">{item.title || item.path}</span>
+                  <span className="notes-backlink-row-head flex-row min-w-0">
+                    <span className="notes-backlink-title truncate">{item.title || item.path}</span>
                     {isCrossVault ? <Badge tone="neutral">{vaultLabel}</Badge> : null}
                   </span>
-                  <span className="notes-backlink-path mono">{item.path}</span>
+                  <span className="notes-backlink-path mono truncate text-muted">{item.path}</span>
                   {item.excerpt !== undefined && item.excerpt.trim() !== '' ? (
-                    <span className="notes-backlink-excerpt">{item.excerpt}</span>
+                    <span className="notes-backlink-excerpt line-clamp-2">{item.excerpt}</span>
                   ) : null}
                 </button>
               </div>

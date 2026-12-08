@@ -57,7 +57,7 @@ import {
   statusFromRunNode,
   type ExecutionNode,
   type ExecutionStatus,
-} from './execution-model.js'
+} from './models.js'
 import { asPlainRecord, isPlaceholderNodeLabel, stringifyPretty } from './parsers.js'
 
 export interface WorktreeSlotsProps {
@@ -375,12 +375,12 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
 
   const expandedBody =
     bodyOpen && hasExpandableBody ? (
-      <div id={bodyId} className="wf-node-expanded">
+      <div id={bodyId} className="wf-node-expanded flex-col gap-2">
         {hasDetailContent ? (
-          <div className="wf-node-details selectable">
+          <div className="wf-node-details flex-col gap-2 selectable">
             {kvItems.length > 0 ? <KvGrid items={kvItems} /> : null}
             {effectiveNode.gateCommand !== undefined || effectiveNode.gate !== undefined ? (
-              <div className="wf-detail-block">
+              <div className="wf-detail-block flex-col gap-1">
                 <div className="trace-section-label">{t(COPY.nodeSectionGate)}</div>
                 {effectiveNode.gateCommand ? (
                   <pre className="code-block-pre wf-pre">
@@ -395,7 +395,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               </div>
             ) : null}
             {effectiveNode.prompt ? (
-              <div className="wf-detail-block">
+              <div className="wf-detail-block flex-col gap-1">
                 <div className="trace-section-label">{t(COPY.nodeSectionPrompt)}</div>
                 <MarkdownView
                   text={effectiveNode.prompt}
@@ -406,7 +406,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               </div>
             ) : null}
             {effectiveNode.streamOutput !== undefined && effectiveNode.streamOutput !== '' ? (
-              <div className="wf-detail-block">
+              <div className="wf-detail-block flex-col gap-1">
                 <div className="trace-section-label">{t(COPY.runLiveOutputSection)}</div>
                 <pre className="code-block-pre wf-pre wf-live-output-pre">
                   <code>{effectiveNode.streamOutput}</code>
@@ -414,7 +414,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               </div>
             ) : null}
             {outputPretty !== undefined || (hasSlimmedOutput && (effectiveInspectLoading || effectiveInspectError !== undefined)) ? (
-              <div className="wf-detail-block">
+              <div className="wf-detail-block flex-col gap-1">
                 <div className="trace-section-label">{t(COPY.nodeSectionOutput)}</div>
                 {outputPretty !== undefined ? (
                   typeof resolvedOutput === 'string' ? (
@@ -446,7 +446,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
               <Callout tone={effectiveNode.status === 'aborted' ? 'warn' : 'err'}>{effectiveNode.error}</Callout>
             ) : null}
             {showFallbackAbort && run !== undefined ? (
-              <div className="wf-detail-danger-footer">
+              <div className="wf-detail-danger-footer divider-t">
                 <Button
                   variant="danger"
                   size="sm"
@@ -477,7 +477,7 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         ) : null}
 
         {childrenNodes.length > 0 ? (
-          <div className="wf-node-children">
+          <div className="wf-node-children flex-col gap-1">
             {childrenNodes.map((child) => {
               const syntheticNode: WorkflowNodeState = child.runNode ?? {
                 id: child.key,

@@ -1,22 +1,8 @@
 /**
- * builtin:triggers domain styles.
- *
- * Page shell, toolbar, roster lists, run history rows, badges, and drawers come
- * from `@helmx/ui`; this file keeps only domain micro-styles.
+ * builtin:triggers domain styles (page shell, toolbar, roster lists, badges, and drawers come from `@helmx/ui`).
  */
-.tg-note {
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  word-break: break-word;
-}
-
-.tg-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
+.tg-note { font-size: 12.5px; line-height: 1.5; color: var(--fg-muted); word-break: break-word; }
+.tg-settings { gap: 10px; }
 .tg-detail-text {
   margin: 0;
   padding: 10px 12px;
@@ -29,43 +15,10 @@
   word-break: break-word;
   overflow-x: auto;
 }
-
-.tg-row-err {
-  color: var(--err);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.tg-row-time {
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.tg-run-head {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.tg-run-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tg-run-id {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--fg-subtle);
-  flex-shrink: 0;
-}
-
+.tg-row-err { color: var(--err); max-width: 100%; }
+.tg-row-time { font-size: 11.5px; }
+.tg-run-head { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; }
+.tg-run-id { font-weight: 400; color: var(--fg-subtle); }
 @media (hover: hover) {
-  .tg-row-delete-btn:hover:not(:disabled) {
-    color: var(--err);
-  }
+  .tg-row-delete-btn:hover:not(:disabled) { color: var(--err); }
 }

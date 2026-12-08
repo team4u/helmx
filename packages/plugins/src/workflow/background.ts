@@ -19,7 +19,7 @@ import {
   type HelmxAgentReportOptions,
 } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
-import { executionOf } from './tool-result.js'
+import { executionOf } from './tools.js'
 
 /** 后台结算汇报的 timeline.renderer 标记（meta.renderer 精确匹配，宿主零业务特判）。 */
 export const BACKGROUND_REPORT_RENDERER = 'workflow:background-report'

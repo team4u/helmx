@@ -16,8 +16,7 @@
 
 .mermaid-source-pre { padding: 14px; height: 100%; overflow: auto; margin: 0; }
 .mermaid-source-dim { opacity: 0.5; }
-.mermaid-error-body { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; min-width: 0; }
-.mermaid-error-actions { display: flex; align-items: center; gap: 8px; }
+.mermaid-error-body { margin-top: 4px; }
 
 .mermaid-modal-stage {
   flex: 1; width: 100%; height: 100%; min-height: 0; overflow: hidden; position: relative;
@@ -39,7 +38,6 @@
 .mermaid-modal-status .callout { max-width: 560px; width: 100%; }
 
 .mermaid-preview-modal .helmx-modal-header { align-items: center; }
-.mermaid-modal-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
 @media (max-width: 680px) {
   .mermaid-preview-modal .helmx-modal-header { flex-wrap: wrap; padding-inline: 12px; gap: 8px; }

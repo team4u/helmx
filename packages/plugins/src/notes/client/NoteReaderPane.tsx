@@ -180,20 +180,20 @@ export function NoteReaderPane({
     (activeNote !== undefined && activeNote.tags.length > 0)
 
   return (
-    <div className="notes-reader-surface">
-      <div ref={assignReaderBodyRef} className="notes-reader-body">
-        <div className="notes-reader-paper">
+    <div className="notes-reader-surface flex-col flex-1">
+      <div ref={assignReaderBodyRef} className="notes-reader-body flex-1">
+        <div className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (
-            <header className="notes-doc-header">
-              <h1 className="notes-doc-title" title={activeNote?.title ?? notePath}>
+            <header className="notes-doc-header flex-col gap-2 min-w-0">
+              <h1 className="notes-doc-title w-full min-w-0 break-word" title={activeNote?.title ?? notePath}>
                 {activeNote?.title ?? notePath}
               </h1>
 
               {hasMetaRow ? (
-                <div className="notes-reader-meta">
+                <div className="notes-reader-meta flex-row flex-wrap min-w-0 text-muted">
                   {parentSegments.length > 0 ? (
                     <nav
-                      className="notes-reader-folder-crumb"
+                      className="notes-reader-folder-crumb min-w-0"
                       aria-label={t(NOTES_COPY.noteParentFolderLabel)}
                     >
                       <HelmxIcon name="folder" size={12} />
@@ -217,14 +217,14 @@ export function NoteReaderPane({
                   ) : null}
 
                   {shortModifiedTs !== '' ? (
-                    <span className="notes-reader-time tabular-nums" title={timeTitle || undefined}>
+                    <span className="notes-reader-time nowrap shrink-0 tabular-nums" title={timeTitle || undefined}>
                       {shortModifiedTs}
                     </span>
                   ) : null}
 
                   {shortCapturedTs !== '' ? (
                     <span
-                      className="notes-reader-time notes-reader-time--captured tabular-nums"
+                      className="notes-reader-time notes-reader-time--captured nowrap shrink-0 tabular-nums"
                       title={fullCapturedTs || undefined}
                     >
                       {`${t(NOTES_COPY.capturedAtLabel)} ${shortCapturedTs}`}
@@ -243,7 +243,7 @@ export function NoteReaderPane({
                   ) : null}
 
                   {activeNote !== undefined && activeNote.tags.length > 0 ? (
-                    <div className="notes-reader-tags">
+                    <div className="notes-reader-tags flex-wrap">
                       {activeNote.tags.map((tag) => (
                         <button
                           key={tag}

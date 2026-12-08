@@ -1,11 +1,8 @@
 /**
- * Dedicated composer status-row quota indicator surface for builtin:magpie
- * (`COMPOSER_STATUS_SLOT`). Decoupled from `MagpieSettingsPanel` so every
- * conversation only downloads the compact quota badge & popover.
+ * Dedicated composer status-row quota indicator surface for builtin:magpie (`COMPOSER_STATUS_SLOT`).
  */
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import './styles.css'
-import type { ReactNode } from 'react'
 import type { ComposerStatusSlotProps } from '@helmx/protocol/browser'
 import {
   Badge,
@@ -55,15 +52,15 @@ import {
 function InlineWindowItems({ account }: { account: ModelQuotaAccount }): ReactNode {
   const t = usePluginTranslator()
   if (account.windows.length === 0) {
-    return <span className="magpie-quota-trigger-item">{t(MAGPIE_COMPOSER_QUOTA_NA_SHORT)}</span>
+    return <span className="magpie-quota-trigger-item shrink-0">{t(MAGPIE_COMPOSER_QUOTA_NA_SHORT)}</span>
   }
   const { visible, hiddenCount } = inlineSummaryWindows(account)
   return (
-    <span className="magpie-quota-trigger-items mono tabular-nums">
+    <span className="magpie-quota-trigger-items min-w-0 mono tabular-nums">
       {visible.map((win, index) => (
         <Fragment key={`${win.label}:${index}`}>
           {index > 0 ? <span className="magpie-quota-trigger-sep" aria-hidden="true">·</span> : null}
-          <span className="magpie-quota-trigger-item">
+          <span className="magpie-quota-trigger-item shrink-0">
             {shouldShowInlineWindowLabel(win.label) ? <span>{win.label}</span> : null}
             <span>{win.valueText}</span>
             {win.resetText ? <span className="magpie-quota-trigger-reset">({win.resetText})</span> : null}
@@ -73,7 +70,7 @@ function InlineWindowItems({ account }: { account: ModelQuotaAccount }): ReactNo
       {hiddenCount > 0 ? (
         <>
           <span className="magpie-quota-trigger-sep" aria-hidden="true">·</span>
-          <span className="magpie-quota-trigger-item">+{hiddenCount}</span>
+          <span className="magpie-quota-trigger-item shrink-0">+{hiddenCount}</span>
         </>
       ) : null}
     </span>
@@ -81,21 +78,14 @@ function InlineWindowItems({ account }: { account: ModelQuotaAccount }): ReactNo
 }
 
 function PopoverWindowRow({ win }: { win: FormattedQuotaWindow }): ReactNode {
-  const toneClass =
-    win.tone === 'err'
-      ? ' magpie-quota-window-value--err'
-      : win.tone === 'warn'
-        ? ' magpie-quota-window-value--warn'
-        : win.tone === 'ok'
-          ? ' magpie-quota-window-value--ok'
-          : ''
+  const toneClass = win.tone === 'neutral' ? '' : ` magpie-quota-window-value--${win.tone}`
   return (
-    <div className="magpie-quota-window-row">
-      <span className="magpie-quota-window-label">{win.label}</span>
-      <span className="magpie-quota-window-metrics mono tabular-nums">
-        {win.detailText ? <span className="magpie-quota-window-detail">{win.detailText}</span> : null}
-        <span className={`magpie-quota-window-value${toneClass}`}>{win.valueText}</span>
-        {win.resetText ? <span className="magpie-quota-window-reset">{win.resetText}</span> : null}
+    <div className="magpie-quota-window-row flex-between text-sm">
+      <span className="magpie-quota-window-label truncate">{win.label}</span>
+      <span className="flex-row-md shrink-0 mono tabular-nums">
+        {win.detailText ? <span className="magpie-quota-window-detail text-xs">{win.detailText}</span> : null}
+        <span className={`magpie-quota-window-value font-medium${toneClass}`}>{win.valueText}</span>
+        {win.resetText ? <span className="magpie-quota-window-reset text-xs">{win.resetText}</span> : null}
       </span>
     </div>
   )
@@ -113,21 +103,15 @@ function PopoverAccountSection({
   const t = usePluginTranslator()
   const displayName = account.account ?? t(MAGPIE_COMPOSER_DEFAULT_ACCOUNT)
   return (
-    <div className="magpie-quota-account">
-      <div className="magpie-quota-account-header">
-        <span className="magpie-quota-account-name" title={displayName}>
-          {displayName}
-        </span>
-        {showActiveBadge && isPrimary ? (
-          <Badge tone="neutral">{t(MAGPIE_COMPOSER_ACTIVE_ACCOUNT)}</Badge>
-        ) : null}
+    <div className="magpie-quota-account flex-col gap-1">
+      <div className="flex-between">
+        <span className="magpie-quota-account-name text-sm font-medium truncate" title={displayName}>{displayName}</span>
+        {showActiveBadge && isPrimary ? <Badge tone="neutral">{t(MAGPIE_COMPOSER_ACTIVE_ACCOUNT)}</Badge> : null}
       </div>
       {account.windows.length > 0 ? (
         account.windows.map((win, idx) => <PopoverWindowRow key={`${win.label}:${idx}`} win={win} />)
       ) : (
-        <div className="magpie-quota-window-detail">
-          {account.error ?? t(MAGPIE_COMPOSER_NO_WINDOW_DATA)}
-        </div>
+        <div className="magpie-quota-window-detail text-xs">{account.error ?? t(MAGPIE_COMPOSER_NO_WINDOW_DATA)}</div>
       )}
     </div>
   )
@@ -174,9 +158,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
     if (!isMagpieActive || refreshIntervalSec <= 0) return
     return subscribeMagpieAutoRefresh({
       intervalMs: refreshIntervalSec * 1000,
-      run: async () => {
-        await callActionRef.current('refresh', { onlyIfChanged: true })
-      },
+      run: async () => { await callActionRef.current('refresh', { onlyIfChanged: true }) },
       onResult: (checkedAt, err) => {
         setLastCheckedAt(checkedAt)
         setPollError(err)
@@ -184,9 +166,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
     })
   }, [isMagpieActive, refreshIntervalSec])
 
-  const handleManualRefresh = useCallback(() => {
-    void refreshAction.run('refresh', {})
-  }, [refreshAction])
+  const handleManualRefresh = useCallback(() => void refreshAction.run('refresh', {}), [refreshAction])
 
   if (!activeModel) return null
 
@@ -194,10 +174,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
   const summary = selectModelQuotas(activeModel, status, nowMs)
   const activeError =
     refreshAction.error ?? status.quotasError ?? pollError ?? (status.reachable ? undefined : status.lastError)
-
-  if (summary.primary === null && activeError === undefined) {
-    return null
-  }
+  if (!summary.primary && activeError === undefined) return null
 
   const freshnessAt =
     lastCheckedAt !== undefined && (summary.updatedAt === undefined || lastCheckedAt > summary.updatedAt)
@@ -225,15 +202,15 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
           title={triggerTitle}
           data-magpie-model={activeModel.bareModelId}
         >
-          {summary.primary !== null ? (
+          {summary.primary ? (
             <InlineWindowItems account={summary.primary} />
           ) : (
-            <span className="magpie-quota-trigger-item">{t(MAGPIE_COMPOSER_QUOTA_NA_SHORT)}</span>
+            <span className="magpie-quota-trigger-item shrink-0">{t(MAGPIE_COMPOSER_QUOTA_NA_SHORT)}</span>
           )}
           {hasMultipleAccounts ? (
-            <span className="magpie-quota-trigger-more mono tabular-nums">
+            <span className="magpie-quota-trigger-more shrink-0 mono tabular-nums">
               <span>+{summary.extraAccountCount}</span>
-              <HelmxIcon name="chevron-up" size={11} className="magpie-quota-trigger-chevron" />
+              <HelmxIcon name="chevron-up" size={11} className="magpie-quota-trigger-chevron shrink-0" />
             </span>
           ) : null}
         </button>
@@ -246,7 +223,7 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
         align="start"
         sideOffset={8}
         collisionPadding={12}
-        className="magpie-quota-popover"
+        className="magpie-quota-popover flex-col gap-2"
         onOpenAutoFocus={(event) => {
           event.preventDefault()
           popoverRef.current?.focus({ preventScroll: true })
@@ -255,54 +232,35 @@ export function MagpieComposerQuotaStatus(props: ComposerStatusSlotProps): React
         <PopoverHeader
           divider
           className="magpie-quota-popover-header"
-          title={<span className="magpie-quota-popover-title">{activeModel.displayModelName}</span>}
+          title={<span className="magpie-quota-popover-title truncate">{activeModel.displayModelName}</span>}
           subtitle={
             activeModel.isRoutingGroup && summary.providers.length > 0 ? (
-              <span className="magpie-quota-popover-subtitle">
+              <span className="magpie-quota-popover-subtitle text-xs truncate">
                 {t(MAGPIE_COMPOSER_ROUTING_GROUP_PREFIX)} {summary.providers.join(', ')}
               </span>
             ) : undefined
           }
           trailing={
-            <div className="magpie-quota-popover-actions">
-              {ageLabel ? <span className="magpie-quota-popover-age">{ageLabel}</span> : null}
-              <IconButton
-                variant="ghost"
-                size="xs"
-                icon="refresh-cw"
-                pending={refreshAction.pending}
-                onClick={handleManualRefresh}
-                label={t(MAGPIE_COMPOSER_REFRESH_NOW)}
-              />
+            <div className="flex-row-sm shrink-0">
+              {ageLabel ? <span className="text-xs text-muted nowrap">{ageLabel}</span> : null}
+              <IconButton variant="ghost" size="xs" icon="refresh-cw" pending={refreshAction.pending} onClick={handleManualRefresh} label={t(MAGPIE_COMPOSER_REFRESH_NOW)} />
               <PopoverClose asChild>
-                <IconButton
-                  variant="ghost"
-                  size="xs"
-                  icon="x"
-                  label={t(MAGPIE_COMPOSER_CLOSE)}
-                />
+                <IconButton variant="ghost" size="xs" icon="x" label={t(MAGPIE_COMPOSER_CLOSE)} />
               </PopoverClose>
             </div>
           }
         />
         {activeError !== undefined ? (
-          <div className="magpie-quota-popover-error" role="alert">
-            {activeError}
-          </div>
+          <div className="magpie-quota-popover-error break-word" role="alert">{activeError}</div>
         ) : null}
         {summary.accounts.length > 0 ? (
-          <div className="magpie-quota-accounts">
+          <div className="flex-col gap-2">
             {summary.accounts.map((account, index) => (
-              <PopoverAccountSection
-                key={account.key}
-                account={account}
-                isPrimary={index === 0}
-                showActiveBadge={summary.accounts.length > 1}
-              />
+              <PopoverAccountSection key={account.key} account={account} isPrimary={index === 0} showActiveBadge={summary.accounts.length > 1} />
             ))}
           </div>
         ) : (
-          <div className="magpie-quota-empty">{t(MAGPIE_COMPOSER_NO_WINDOW_DATA)}</div>
+          <div className="magpie-quota-empty text-sm break-word">{t(MAGPIE_COMPOSER_NO_WINDOW_DATA)}</div>
         )}
       </PopoverContent>
     </Popover>

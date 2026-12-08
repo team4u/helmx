@@ -37,7 +37,7 @@ import {
   resolveLiveSnippet,
   type ActiveTrayItem,
   type ActiveTraySummary,
-} from './execution-model.js'
+} from './models.js'
 import { useWorkflowRunsDoc } from './hooks.js'
 
 function ActiveTrayLiveLine(props: {

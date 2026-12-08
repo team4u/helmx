@@ -1,74 +1,23 @@
 /* builtin:tiers domain-specific styles (.tiers-* prefix; shared layout & primitives come from @helmx/ui). */
-.tiers-empty {
-  padding: 28px 16px;
-  min-height: 120px;
-}
+.tiers-empty { padding: 28px 16px; min-height: 120px; }
+.tiers-prefix { color: var(--fg-muted); font-weight: 400; }
 
-/* ---- Tier row domain micro-visuals inside SDK <ListRow> ---- */
-.tiers-prefix {
-  color: var(--fg-muted);
-  font-weight: 400;
-}
-
-.tiers-model-endpoint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.tiers-model-name {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--fg);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tiers-model-level {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
+.tiers-model-endpoint { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.tiers-model-name { font-family: var(--font-mono); font-size: 12px; color: var(--fg); font-weight: 500; }
+.tiers-model-level { font-family: var(--font-mono); font-size: 11px; color: var(--fg-muted); }
 
 @media (hover: hover) {
-  .tiers-row-delete-btn:hover:not(:disabled) {
-    color: var(--err);
-  }
+  .tiers-row-delete-btn:hover:not(:disabled) { color: var(--err); }
 }
 
-.tiers-starter-icon {
-  color: var(--accent);
-  flex-shrink: 0;
-}
+.tiers-starter-icon,
+.tiers-starter-cta { color: var(--accent); }
 
-.tiers-starter-cta {
-  color: var(--accent);
-  font-weight: 500;
-}
-
-/* ---- Template chip strip inside SDK <ListRow> ---- */
-.tiers-template-id {
-  font-size: 11.5px;
-  color: var(--fg-muted);
-}
-
-.tiers-template-updated {
-  font-size: 11.5px;
-  margin-right: 2px;
-}
-
-.tiers-template-tiers {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-width: 0;
-}
+.tiers-template-id,
+.tiers-template-updated,
+.tiers-starter-chips-label { font-size: 11.5px; }
+.tiers-template-updated { margin-right: 2px; }
+.tiers-template-tiers { gap: 5px; }
 
 .tiers-template-chip {
   display: inline-flex;
@@ -80,60 +29,15 @@
   background: var(--bg-subtle);
   color: var(--fg-secondary);
   font-size: 11px;
-  white-space: nowrap;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-/* ---- Detail drawer domain layout (starter chips & description field) ---- */
-.tiers-drawer-form {
-  min-width: 0;
-}
-
-.tiers-starter-chips {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-}
-
-.tiers-starter-chips-label {
-  font-size: 11.5px;
-  color: var(--fg-muted);
-  white-space: nowrap;
-}
-
-.tiers-desc-field .helmx-field-label {
-  flex: 1;
-}
-
-.tiers-desc-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  width: 100%;
-}
-
-.tiers-char-count {
-  font-size: 11px;
-  font-weight: 400;
-  color: var(--fg-muted);
-}
-
-.tiers-desc-textarea {
-  min-height: 54px;
-}
-
-.tiers-form-pair {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--space-3);
-}
+.tiers-drawer-form { min-width: 0; }
+.tiers-desc-field .helmx-field-label { flex: 1; }
+.tiers-char-count { font-size: 11px; font-weight: 400; color: var(--fg-muted); }
+.tiers-desc-textarea { min-height: 54px; }
+.tiers-form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); }
 
 @media (max-width: 480px) {
-  .tiers-form-pair {
-    grid-template-columns: 1fr;
-  }
+  .tiers-form-pair { grid-template-columns: 1fr; }
 }

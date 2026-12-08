@@ -1,19 +1,6 @@
 /**
- * builtin:json-render client component: safe JSON card rendering for ```ui
- * chat code blocks.
- *
- * - JSON.parse safe parsing: invalid JSON / non-objects fall back to a plain
- *   code block (honest failure, never fakes success);
- * - streamed incomplete JSON (truncated tail) falls back to source display
- *   until the stream settles; the final content renders normally;
- * - action execution goes through the host-controlled usePluginContext
- *   (callAction / submitInput / openScreen / openArtifact / notify) — no
- *   direct host-store access, no eval / arbitrary JS / arbitrary URLs;
- * - primitive styling lives entirely in this plugin's CSS (styles.css,
- *   compiled into __helmxClientCss and injected by the host);
- * - display copy resolves from copy.ts against the active host locale
- *   (usePluginLocale / usePluginTranslator; no independent language state);
- *   spec-declared text and host error details pass through unchanged.
+ * builtin:json-render client component: safe JSON card rendering for ```ui chat code blocks.
+ * Invalid/incomplete streamed JSON falls back honestly to source code; actions run through host `usePluginContext`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import './styles.css'
@@ -38,14 +25,20 @@ import {
 import type { EvalScope } from './evaluator.ts'
 import { SpecNodeList, type SpecRenderContext } from './spec-primitives.tsx'
 
-/** How long the success confirmation state stays visible (button falls back from the check mark after 1.5s). */
 const SUCCEED_CONFIRM_MS = 1_500
+
+function deleteKey(prev: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  if (!prev.has(key)) return prev
+  const next = new Set(prev)
+  next.delete(key)
+  return next
+}
 
 function StandardCodeBlock({ language, code }: { language: string; code: string }): ReactNode {
   return (
     <div className="code-block-wrap jr-fallback-wrap">
       <div className="code-block-header">
-        <span>{language === '' ? 'text' : language}</span>
+        <span>{language || 'text'}</span>
         <CopyButton text={code} />
       </div>
       <pre className="code-block-pre code-block-pre-flush selectable">
@@ -66,36 +59,27 @@ export function JsonRenderCodeBlock({
   const parsed = useMemo<{ ok: true; spec: Record<string, unknown> } | { ok: false }>(() => {
     try {
       const value = JSON.parse(code) as unknown
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        return { ok: true, spec: value as Record<string, unknown> }
-      }
-      return { ok: false }
+      return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? { ok: true, spec: value as Record<string, unknown> }
+        : { ok: false }
     } catch {
       return { ok: false }
     }
   }, [code])
 
   if (!parsed.ok) {
-    // Streamed, still-incomplete JSON falls back to source display (no fake
-    // success); the final valid content renders once the stream settles.
-    if (chrome === 'embedded') {
-      return (
-        <pre className="code-block-pre code-block-pre-flush selectable jr-embedded-fallback-pre">
-          <code>{code}</code>
-        </pre>
-      )
-    }
-    return <StandardCodeBlock language={language} code={code} />
+    return chrome === 'embedded' ? (
+      <pre className="code-block-pre code-block-pre-flush selectable jr-embedded-fallback-pre">
+        <code>{code}</code>
+      </pre>
+    ) : (
+      <StandardCodeBlock language={language} code={code} />
+    )
   }
 
   return (
     <ViewBoundary label={t(JSON_RENDER_VIEW_LABEL)}>
-      <JsonCardView
-        spec={parsed.spec}
-        conversationId={conversationId}
-        chrome={chrome}
-        readOnlyPreview={readOnlyPreview}
-      />
+      <JsonCardView spec={parsed.spec} conversationId={conversationId} chrome={chrome} readOnlyPreview={readOnlyPreview} />
     </ViewBoundary>
   )
 }
@@ -133,7 +117,7 @@ function JsonCardView({
     const timers = succeedTimersRef.current
     return () => {
       mountedRef.current = false
-      for (const t of timers.values()) clearTimeout(t)
+      for (const timer of timers.values()) clearTimeout(timer)
       timers.clear()
     }
   }, [])
@@ -147,37 +131,18 @@ function JsonCardView({
       if (inflightRef.current.has(pendingKey)) return
       inflightRef.current.add(pendingKey)
       clearSucceedTimer(pendingKey)
-      setSucceededKeys((prev) => {
-        if (!prev.has(pendingKey)) return prev
-        const next = new Set(prev)
-        next.delete(pendingKey)
-        return next
-      })
-      const beginRequest = (): void => setPendingKeys((prev) => new Set(prev).add(pendingKey))
-      const finishRequest = (): void => {
-        inflightRef.current.delete(pendingKey)
-        if (!mountedRef.current) return
-        setPendingKeys((prev) => {
-          if (!prev.has(pendingKey)) return prev
-          const next = new Set(prev)
-          next.delete(pendingKey)
-          return next
-        })
-      }
+      setSucceededKeys((prev) => deleteKey(prev, pendingKey))
+
       const markSucceeded = (): void => {
         if (!mountedRef.current) return
         setSucceededKeys((prev) => new Set(prev).add(pendingKey))
-        const timer = setTimeout(() => {
-          succeedTimersRef.current.delete(pendingKey)
-          if (!mountedRef.current) return
-          setSucceededKeys((prev) => {
-            if (!prev.has(pendingKey)) return prev
-            const next = new Set(prev)
-            next.delete(pendingKey)
-            return next
-          })
-        }, SUCCEED_CONFIRM_MS)
-        succeedTimersRef.current.set(pendingKey, timer)
+        succeedTimersRef.current.set(
+          pendingKey,
+          setTimeout(() => {
+            succeedTimersRef.current.delete(pendingKey)
+            if (mountedRef.current) setSucceededKeys((prev) => deleteKey(prev, pendingKey))
+          }, SUCCEED_CONFIRM_MS),
+        )
       }
 
       let resolved: ReturnType<typeof resolveSpecAction>
@@ -194,10 +159,10 @@ function JsonCardView({
         return
       }
 
-      const run = async (): Promise<void> => {
+      void (async () => {
         try {
+          setPendingKeys((prev) => new Set(prev).add(pendingKey))
           if (resolved.kind === 'action') {
-            beginRequest()
             await ctx.callAction(resolved.actionId, resolved.input, {
               pluginId: resolved.pluginId,
               ...(conversationId !== undefined ? { conversationId } : {}),
@@ -206,49 +171,42 @@ function JsonCardView({
               markSucceeded()
               if (conversationId !== undefined) ctx.notify(jsonRenderActionSubmittedNotify(resolved.actionId, locale))
             }
-            return
-          }
-          if (resolved.kind === 'open') {
-            beginRequest()
-            if (resolved.target.startsWith('artifact:')) {
-              ctx.openArtifact(resolved.target.slice('artifact:'.length))
-            } else if (resolved.split) {
-              ctx.openSplitScreen(resolved.target)
-            } else {
-              ctx.openScreen(resolved.target)
+          } else if (resolved.kind === 'open') {
+            if (resolved.target.startsWith('artifact:')) ctx.openArtifact(resolved.target.slice('artifact:'.length))
+            else if (resolved.split) ctx.openSplitScreen(resolved.target)
+            else ctx.openScreen(resolved.target)
+            markSucceeded()
+          } else {
+            await ctx.submitInput(resolved.text, {
+              conversationId: resolved.conversationId,
+              ...(resolved.whenBusy !== undefined ? { whenBusy: resolved.whenBusy } : {}),
+            })
+            if (mountedRef.current) {
+              markSucceeded()
+              ctx.notify(
+                resolved.conversationId === conversationId
+                  ? jsonRenderSentCommandNotify(resolved.text, locale)
+                  : jsonRenderSentToNotify(resolved.conversationId, locale),
+              )
             }
-            markSucceeded()
-            return
-          }
-          beginRequest()
-          await ctx.submitInput(resolved.text, {
-            conversationId: resolved.conversationId,
-            ...(resolved.whenBusy !== undefined ? { whenBusy: resolved.whenBusy } : {}),
-          })
-          if (mountedRef.current) {
-            markSucceeded()
-            ctx.notify(
-              resolved.conversationId === conversationId
-                ? jsonRenderSentCommandNotify(resolved.text, locale)
-                : jsonRenderSentToNotify(resolved.conversationId, locale),
-            )
           }
         } catch (error) {
           if (mountedRef.current) {
+            const msg = error instanceof Error ? error.message : String(error)
             ctx.notify(
               resolved.kind === 'action'
-                ? jsonRenderActionFailedNotify(resolved.actionId, error instanceof Error ? error.message : String(error), locale)
+                ? jsonRenderActionFailedNotify(resolved.actionId, msg, locale)
                 : resolved.kind === 'send'
-                  ? jsonRenderSendFailedNotify(resolved.conversationId, error instanceof Error ? error.message : String(error), locale)
-                  : jsonRenderOpenFailedNotify(error instanceof Error ? error.message : String(error), locale),
+                  ? jsonRenderSendFailedNotify(resolved.conversationId, msg, locale)
+                  : jsonRenderOpenFailedNotify(msg, locale),
               'error',
             )
           }
         } finally {
-          finishRequest()
+          inflightRef.current.delete(pendingKey)
+          if (mountedRef.current) setPendingKeys((prev) => deleteKey(prev, pendingKey))
         }
-      }
-      void run()
+      })()
     },
     [ctx, conversationId, locale, clearSucceedTimer, readOnlyPreview, t],
   )

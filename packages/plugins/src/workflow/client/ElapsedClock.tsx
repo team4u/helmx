@@ -14,7 +14,7 @@ import {
   timingWallLine,
   trayAwaitingElapsed,
 } from './copy.js'
-import { summarizeWorkflowTiming } from './execution-model.js'
+import { summarizeWorkflowTiming } from './models.js'
 
 export interface ElapsedClockProps {
   /** Whether the clock ticks at 1Hz via `useSharedNowMs`. */
@@ -67,7 +67,7 @@ export function WorkflowTimingClock(props: WorkflowTimingClockProps): ReactNode 
       : undefined
 
   const tooltip = (
-    <div className="wf-timing-tooltip tabular-nums">
+    <div className="wf-timing-tooltip flex-col text-sm tabular-nums">
       <div>{timingWallLine(wallText, locale)}</div>
       {nodeTotalText ? <div>{timingNodeTotalLine(nodeTotalText, locale)}</div> : null}
       {timing.startedAt !== undefined ? <div>{timingStartedLine(formatCompactTimestamp(timing.startedAt), locale)}</div> : null}

@@ -76,41 +76,24 @@ interface GitCaptureLines {
 }
 export type GitCapture = GitCaptureChars | GitCaptureLines
 
-/** 单条 `git worktree list --porcelain` 记录行的解析规则。 */
-interface WorktreeTokenRule {
-  /** 记录关键字（首个空格之前）。 */
-  keyword: 'HEAD' | 'branch' | 'detached' | 'locked' | 'prunable'
-  /** 应用空格后的值；裸标志（如 `detached`）不带值。 */
-  apply: (entry: WorktreeEntry, value: string | undefined) => void
-}
-
-const WORKTREE_TOKEN_RULES: ReadonlyArray<WorktreeTokenRule> = [
-  { keyword: 'HEAD', apply: (entry, value) => { if (value !== undefined) entry.head = value } },
-  { keyword: 'branch', apply: (entry, value) => { if (value !== undefined) entry.branch = value } },
-  // git 只在 detached 时输出裸标志且不携带值；带值的 `detached` 不是合法记录，忽略。
-  { keyword: 'detached', apply: (entry, value) => { if (value === undefined) entry.detached = true } },
-  {
-    keyword: 'locked',
-    apply: (entry, value) => {
-      entry.locked = true
-      if (value !== undefined) entry.lockedReason = value
-    },
-  },
-  {
-    keyword: 'prunable',
-    apply: (entry, value) => {
-      entry.prunable = true
-      if (value !== undefined) entry.prunableReason = value
-    },
-  },
-]
-
 function applyWorktreeToken(entry: WorktreeEntry, token: string): void {
   const space = token.indexOf(' ')
   const keyword = space < 0 ? token : token.slice(0, space)
-  const rule = WORKTREE_TOKEN_RULES.find((candidate) => candidate.keyword === keyword)
-  if (rule === undefined) return
-  rule.apply(entry, space < 0 ? undefined : token.slice(space + 1))
+  const value = space < 0 ? undefined : token.slice(space + 1)
+  if (keyword === 'HEAD') {
+    if (value !== undefined) entry.head = value
+  } else if (keyword === 'branch') {
+    if (value !== undefined) entry.branch = value
+  } else if (keyword === 'detached') {
+    // git 只在 detached 时输出裸标志且不携带值；带值的 `detached` 不是合法记录，忽略。
+    if (value === undefined) entry.detached = true
+  } else if (keyword === 'locked') {
+    entry.locked = true
+    if (value !== undefined) entry.lockedReason = value
+  } else if (keyword === 'prunable') {
+    entry.prunable = true
+    if (value !== undefined) entry.prunableReason = value
+  }
 }
 
 /** 解析 `git worktree list --porcelain -z` 输出（NUL 分隔记录，空 token 分隔条目）。 */
@@ -365,19 +348,26 @@ export interface MergeReferenceQuery {
   signal?: AbortSignal
 }
 
+const COMMIT_HEX_RE = /^[0-9a-f]{7,64}$/i
+
+async function verifyCommitRef(
+  ports: WorktreeNodePorts,
+  nodeId: string,
+  repoRoot: string,
+  refExpr: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const verify = await gitExec(ports, nodeId, repoRoot, ['rev-parse', '--verify', '--quiet', refExpr], signal)
+  const commit = verify.output.trim()
+  return verify.ok && COMMIT_HEX_RE.test(commit) ? commit : undefined
+}
+
 export async function resolveMergeReferenceHead(ports: WorktreeNodePorts, query: MergeReferenceQuery): Promise<string> {
   const redact = ports.redact ?? ((t: string) => t)
   const { nodeId, repoRoot, mainHead, mergedInto, baseBranch, signal } = query
   if (mergedInto !== undefined) {
-    const verify = await gitExec(
-      ports,
-      nodeId,
-      repoRoot,
-      ['rev-parse', '--verify', '--quiet', `${mergedInto}^{commit}`],
-      signal,
-    )
-    const commit = verify.output.trim()
-    if (!verify.ok || !/^[0-9a-f]{7,64}$/i.test(commit)) {
+    const commit = await verifyCommitRef(ports, nodeId, repoRoot, `${mergedInto}^{commit}`, signal)
+    if (commit === undefined) {
       throw new HelmxError(
         'validation_error',
         `mergedInto 指向的分支或提交不存在：${redact(mergedInto)}（不回退主工作树，操作中止）`,
@@ -388,15 +378,8 @@ export async function resolveMergeReferenceHead(ports: WorktreeNodePorts, query:
     return commit
   }
   if (baseBranch !== undefined && baseBranch !== '') {
-    const verify = await gitExec(
-      ports,
-      nodeId,
-      repoRoot,
-      ['rev-parse', '--verify', '--quiet', `refs/heads/${baseBranch}^{commit}`],
-      signal,
-    )
-    const commit = verify.output.trim()
-    if (verify.ok && /^[0-9a-f]{7,64}$/i.test(commit)) return commit
+    const commit = await verifyCommitRef(ports, nodeId, repoRoot, `refs/heads/${baseBranch}^{commit}`, signal)
+    if (commit !== undefined) return commit
   }
   return mainHead
 }

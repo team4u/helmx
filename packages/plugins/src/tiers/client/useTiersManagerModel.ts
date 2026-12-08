@@ -115,27 +115,18 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
   const starterPresets = useMemo(() => getStarterTierPresets(locale), [locale])
   const models = hostModels?.models ?? []
 
-  const actions = usePluginAction({
-    formatError: (err) => tiersActionFailed(err, locale),
-  })
-
+  const actions = usePluginAction({ formatError: (err) => tiersActionFailed(err, locale) })
   const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
   const hasHostParams = typeof props.setParams === 'function'
   const [localTab, setLocalTab] = useState<TiersManagerTab>('tiers')
-
   const activeTab: TiersManagerTab = hasHostParams
     ? (props.params?.['tab'] === 'templates' ? 'templates' : 'tiers')
     : localTab
-  const editingId = drawer.itemId
-  const creating = drawer.creating
-  const drawerOpen = drawer.open
+  const { itemId: editingId, creating, open: drawerOpen } = drawer
 
   const setActiveTab = (tab: TiersManagerTab): void => {
-    if (hasHostParams) {
-      props.setParams?.({ tab: tab === 'tiers' ? undefined : tab })
-      return
-    }
-    setLocalTab(tab)
+    if (hasHostParams) props.setParams?.({ tab: tab === 'tiers' ? undefined : tab })
+    else setLocalTab(tab)
   }
 
   const [query, setQuery] = useState('')
@@ -143,32 +134,26 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
   const [templateSaveError, setTemplateSaveError] = useState<string | null>(null)
   const [pendingDeleteTier, setPendingDeleteTier] = useState<TierItemView | null>(null)
   const [pendingDeleteTemplate, setPendingDeleteTemplate] = useState<TierTemplateView | null>(null)
-
   const [pendingPreset, setPendingPreset] = useState<StarterTierPreset | undefined>(undefined)
   const [draft, setDraft] = useState<TierFormDraft>(() => createEmptyTierDraft())
   const [formError, setFormError] = useState<string | null>(null)
   const hydratedKeyRef = useRef<string | null>(null)
 
   const tierItems = useMemo(() => synthesizeTierItems(parsed.tiers, models), [parsed.tiers, models])
-  const filteredItems = useMemo(
-    () => filterTierItems(tierItems, { query }),
-    [tierItems, query],
-  )
+  const filteredItems = useMemo(() => filterTierItems(tierItems, { query }), [tierItems, query])
   const existingIds = useMemo(() => new Set(Object.keys(parsed.tiers)), [parsed.tiers])
   const editingItem = useMemo(
     () => (editingId !== undefined ? tierItems.find((item) => item.id === editingId) : undefined),
     [tierItems, editingId],
   )
 
-  const hasEditingItem = editingItem !== undefined
   const drawerTargetKey = creating
     ? `create:${pendingPreset?.id ?? ''}`
     : editingId !== undefined
-      ? `edit:${editingId}:${hasEditingItem ? 'ready' : 'missing'}`
+      ? `edit:${editingId}:${editingItem !== undefined ? 'ready' : 'missing'}`
       : 'closed'
 
-  // Drawer target changed (open / switch / preset while creating): re-hydrate the draft once per target;
-  // closing the drawer drops the preset, form error and any stale delete confirmation.
+  // Re-hydrate the draft once per drawer target; closing drops preset, error, and stale delete confirm.
   useEffect(() => {
     if (!drawerOpen) {
       if (hydratedKeyRef.current !== null) {
@@ -182,11 +167,8 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
     if (hydratedKeyRef.current === drawerTargetKey) return
     hydratedKeyRef.current = drawerTargetKey
     setFormError(null)
-    if (creating) {
-      setDraft(createEmptyTierDraft(pendingPreset))
-    } else if (editingItem !== undefined) {
-      setDraft(tierSpecToDraft(editingItem.id, editingItem.spec))
-    }
+    if (creating) setDraft(createEmptyTierDraft(pendingPreset))
+    else if (editingItem !== undefined) setDraft(tierSpecToDraft(editingItem.id, editingItem.spec))
   }, [drawerOpen, drawerTargetKey, creating, pendingPreset, editingItem])
 
   const openCreateDrawer = (preset?: StarterTierPreset): void => {
@@ -217,23 +199,15 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
 
   const applyPreset = (preset: StarterTierPreset): void => {
     setFormError(null)
-    setDraft((prev) => ({
-      ...prev,
-      id: preset.id,
-      suggestedThinkingLevel: preset.suggestedThinkingLevel,
-      description: preset.description,
-    }))
+    setDraft((prev) => ({ ...prev, id: preset.id, suggestedThinkingLevel: preset.suggestedThinkingLevel, description: preset.description }))
   }
 
-  const dirty = creating
-    ? true
-    : editingItem !== undefined && isTierDraftDirty(draft, editingItem.id, editingItem.spec)
+  const dirty = creating || (editingItem !== undefined && isTierDraftDirty(draft, editingItem.id, editingItem.spec))
 
   const saveTier = async (): Promise<void> => {
     setFormError(null)
     actions.clearError()
-    const mode: 'create' | 'edit' = creating ? 'create' : 'edit'
-    const checked = validateTierDraft(draft, { mode, existingIds })
+    const checked = validateTierDraft(draft, { mode: creating ? 'create' : 'edit', existingIds })
     if (!checked.ok) {
       setFormError(t(VALIDATION_ERROR_COPY[checked.code]))
       return
@@ -246,9 +220,7 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
         if (creating && !hasHostParams) setLocalTab('tiers')
         drawer.close(creating ? { tab: undefined } : undefined)
       },
-      onError: (msg) => {
-        setFormError(msg)
-      },
+      onError: setFormError,
     })
   }
 
@@ -257,20 +229,14 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
     if (target === null) return
     setPendingDeleteTier(null)
     actions.clearError()
-    void actions.run(
-      'remove',
-      { id: target.id },
-      {
-        key: `remove:${target.id}`,
-        onSuccess: () => {
-          ctx.notify(tiersTierDeletedNotice(target.id, locale))
-          if (editingId === target.id) closeDrawer()
-        },
-        onError: (msg) => {
-          if (drawerOpen) setFormError(msg)
-        },
+    void actions.run('remove', { id: target.id }, {
+      key: `remove:${target.id}`,
+      onSuccess: () => {
+        ctx.notify(tiersTierDeletedNotice(target.id, locale))
+        if (editingId === target.id) closeDrawer()
       },
-    )
+      onError: (msg) => { if (drawerOpen) setFormError(msg) },
+    })
   }
 
   const saveTemplate = (payload: { id: string; name: string; description?: string }): void => {
@@ -282,24 +248,16 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
         setSaveTemplateOpen(false)
         ctx.notify(tiersTemplateSavedNotice(payload.name, locale))
       },
-      onError: (msg) => {
-        setTemplateSaveError(msg)
-      },
+      onError: setTemplateSaveError,
     })
   }
 
   const applyTemplate = (tpl: TierTemplateView): void => {
     actions.clearError()
-    void actions.run(
-      'apply_template',
-      { id: tpl.id },
-      {
-        key: `apply-tpl:${tpl.id}`,
-        onSuccess: () => {
-          ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale))
-        },
-      },
-    )
+    void actions.run('apply_template', { id: tpl.id }, {
+      key: `apply-tpl:${tpl.id}`,
+      onSuccess: () => ctx.notify(tiersTemplateAppliedNotice(tpl.name, locale)),
+    })
   }
 
   const confirmDeleteTemplate = (): void => {
@@ -307,16 +265,10 @@ export function useTiersManagerModel(props: TiersManagerScreenProps): TiersManag
     if (target === null) return
     setPendingDeleteTemplate(null)
     actions.clearError()
-    void actions.run(
-      'delete_template',
-      { id: target.id },
-      {
-        key: `delete-tpl:${target.id}`,
-        onSuccess: () => {
-          ctx.notify(tiersTemplateDeletedNotice(target.name, locale))
-        },
-      },
-    )
+    void actions.run('delete_template', { id: target.id }, {
+      key: `delete-tpl:${target.id}`,
+      onSuccess: () => ctx.notify(tiersTemplateDeletedNotice(target.name, locale)),
+    })
   }
 
   return {

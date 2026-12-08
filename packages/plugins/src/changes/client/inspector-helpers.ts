@@ -3,10 +3,7 @@
  * shared by `useChangesInspectorModel`, `ChangesInspectorScreen`, and `ChangesWorkbenchPanel`.
  * Zero React/DOM dependencies (Fast Refresh compliant).
  */
-import type {
-  WorkspaceDiffScope,
-  WorktreeDiffScope,
-} from '../../contracts-types.js'
+import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
 import {
   normalizeWorkspaceScopeParam,
   normalizeWorktreeScopeParam,
@@ -40,81 +37,73 @@ export interface ParsedWorkbenchParams {
   file?: string
 }
 
-export interface PersistedWorkbenchSelection {
-  wt?: string
-  worktreeScope: WorktreeDiffScope
-  workspaceScope: WorkspaceDiffScope
-  commit?: string
-  base?: string
-  file?: string
-}
+export type PersistedWorkbenchSelection = ParsedWorkbenchParams
 
 export const DEFAULT_WORKBENCH_SELECTION: PersistedWorkbenchSelection = {
   worktreeScope: 'all',
   workspaceScope: 'working',
 }
 
-const VALID_PERSISTED_WORKTREE_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
-const VALID_PERSISTED_WORKSPACE_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
+const VALID_WT_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
+const VALID_WS_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
+const PARAM_KEYS = ['wt', 'scope', 'commit', 'base', 'file'] as const
+
+const makeSelection = (
+  worktreeScope: WorktreeDiffScope,
+  workspaceScope: WorkspaceDiffScope,
+  opt: { wt?: string; commit?: string; base?: string; file?: string },
+): PersistedWorkbenchSelection => ({
+  ...(opt.wt !== undefined ? { wt: opt.wt } : {}),
+  worktreeScope,
+  workspaceScope,
+  ...(opt.commit !== undefined ? { commit: opt.commit } : {}),
+  ...(opt.base !== undefined ? { base: opt.base } : {}),
+  ...(opt.file !== undefined ? { file: opt.file } : {}),
+})
 
 export function parsePersistedWorkbenchSelection(raw: unknown): PersistedWorkbenchSelection | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const rec = raw as Record<string, unknown>
-  const rawWtScope = rec['worktreeScope']
-  const rawWsScope = rec['workspaceScope']
+  const wtScope = rec['worktreeScope']
+  const wsScope = rec['workspaceScope']
   if (
-    typeof rawWtScope !== 'string' ||
-    !VALID_PERSISTED_WORKTREE_SCOPES.has(rawWtScope as WorktreeDiffScope) ||
-    typeof rawWsScope !== 'string' ||
-    !VALID_PERSISTED_WORKSPACE_SCOPES.has(rawWsScope as WorkspaceDiffScope)
+    typeof wtScope !== 'string' ||
+    !VALID_WT_SCOPES.has(wtScope as WorktreeDiffScope) ||
+    typeof wsScope !== 'string' ||
+    !VALID_WS_SCOPES.has(wsScope as WorkspaceDiffScope)
   ) {
     return undefined
   }
-  const wt = readNonEmptyString(rec['wt'])
-  const commit = readNonEmptyString(rec['commit'])
   const base = readNonEmptyString(rec['base'])
-  const file = readNonEmptyString(rec['file'])
-  const workspaceScope = resolveEffectiveWorkspaceScope(rawWsScope as WorkspaceDiffScope, base)
-  return {
-    ...(wt !== undefined ? { wt } : {}),
-    worktreeScope: rawWtScope as WorktreeDiffScope,
-    workspaceScope,
-    ...(commit !== undefined ? { commit } : {}),
-    ...(base !== undefined ? { base } : {}),
-    ...(file !== undefined ? { file } : {}),
-  }
-}
-
-export function parsePersistedWorkbenchSearch(raw: unknown): string | undefined {
-  return typeof raw === 'string' ? raw : undefined
-}
-
-export function hasExplicitWorkbenchParams(
-  params: Readonly<Record<string, unknown>> | undefined,
-): boolean {
-  if (params === undefined) return false
-  return (
-    typeof params['wt'] === 'string' ||
-    typeof params['scope'] === 'string' ||
-    typeof params['commit'] === 'string' ||
-    typeof params['base'] === 'string' ||
-    typeof params['file'] === 'string'
+  return makeSelection(
+    wtScope as WorktreeDiffScope,
+    resolveEffectiveWorkspaceScope(wsScope as WorkspaceDiffScope, base),
+    {
+      wt: readNonEmptyString(rec['wt']),
+      commit: readNonEmptyString(rec['commit']),
+      base,
+      file: readNonEmptyString(rec['file']),
+    },
   )
 }
 
-export function workbenchSelectionsEqual(
+export const parsePersistedWorkbenchSearch = (raw: unknown): string | undefined =>
+  typeof raw === 'string' ? raw : undefined
+
+export const hasExplicitWorkbenchParams = (
+  params: Readonly<Record<string, unknown>> | undefined,
+): boolean => params !== undefined && PARAM_KEYS.some((k) => typeof params[k] === 'string')
+
+export const workbenchSelectionsEqual = (
   a: PersistedWorkbenchSelection,
   b: PersistedWorkbenchSelection,
-): boolean {
-  return (
-    a.wt === b.wt &&
-    a.worktreeScope === b.worktreeScope &&
-    a.workspaceScope === b.workspaceScope &&
-    a.commit === b.commit &&
-    a.base === b.base &&
-    a.file === b.file
-  )
-}
+): boolean =>
+  a.wt === b.wt &&
+  a.worktreeScope === b.worktreeScope &&
+  a.workspaceScope === b.workspaceScope &&
+  a.commit === b.commit &&
+  a.base === b.base &&
+  a.file === b.file
 
 export function applyExplicitWorkbenchParams(
   base: PersistedWorkbenchSelection,
@@ -124,63 +113,45 @@ export function applyExplicitWorkbenchParams(
   const parsed = readWorkbenchChangesParams(params)
   if (typeof params['wt'] === 'string') {
     return {
-      selection: {
-        ...(parsed.wt !== undefined ? { wt: parsed.wt } : {}),
-        worktreeScope: parsed.worktreeScope,
-        workspaceScope: parsed.workspaceScope,
-        ...(parsed.commit !== undefined ? { commit: parsed.commit } : {}),
-        ...(parsed.base !== undefined ? { base: parsed.base } : {}),
-        ...(parsed.file !== undefined ? { file: parsed.file } : {}),
-      },
+      selection: makeSelection(parsed.worktreeScope, parsed.workspaceScope, parsed),
       clearSearch: true,
     }
   }
-
   if (options.resetTarget) {
     return {
-      selection: {
-        worktreeScope: 'all',
-        workspaceScope: parsed.workspaceScope,
-        ...(parsed.commit !== undefined ? { commit: parsed.commit } : {}),
-        ...(parsed.base !== undefined ? { base: parsed.base } : {}),
-        ...(parsed.file !== undefined ? { file: parsed.file } : {}),
-      },
+      selection: makeSelection('all', parsed.workspaceScope, {
+        commit: parsed.commit,
+        base: parsed.base,
+        file: parsed.file,
+      }),
       clearSearch: true,
     }
   }
 
   const hasScope = typeof params['scope'] === 'string'
   const hasBase = typeof params['base'] === 'string'
-  const hasCommit = typeof params['commit'] === 'string'
-  const hasFile = typeof params['file'] === 'string'
-
   let nextBase = hasBase ? parsed.base : base.base
   let nextWorkspaceScope = base.workspaceScope
   let nextWorktreeScope = base.worktreeScope
 
   if (hasScope) {
-    const rawWsScope = normalizeWorkspaceScopeParam(params['scope'] as string)
-    nextWorkspaceScope = resolveEffectiveWorkspaceScope(rawWsScope, nextBase)
+    nextWorkspaceScope = resolveEffectiveWorkspaceScope(
+      normalizeWorkspaceScopeParam(params['scope'] as string),
+      nextBase,
+    )
     nextWorktreeScope = parsed.worktreeScope
-    if (nextWorkspaceScope !== 'since' && !hasBase) {
-      nextBase = undefined
-    }
+    if (nextWorkspaceScope !== 'since' && !hasBase) nextBase = undefined
   } else if (hasBase && base.workspaceScope === 'since' && nextBase === undefined) {
     nextWorkspaceScope = 'working'
   }
 
-  const nextCommit = hasCommit ? parsed.commit : base.commit
-  const nextFile = hasFile ? parsed.file : base.file
-
   return {
-    selection: {
-      ...(base.wt !== undefined ? { wt: base.wt } : {}),
-      worktreeScope: nextWorktreeScope,
-      workspaceScope: nextWorkspaceScope,
-      ...(nextCommit !== undefined ? { commit: nextCommit } : {}),
-      ...(nextBase !== undefined ? { base: nextBase } : {}),
-      ...(nextFile !== undefined ? { file: nextFile } : {}),
-    },
+    selection: makeSelection(nextWorktreeScope, nextWorkspaceScope, {
+      wt: base.wt,
+      commit: typeof params['commit'] === 'string' ? parsed.commit : base.commit,
+      base: nextBase,
+      file: typeof params['file'] === 'string' ? parsed.file : base.file,
+    }),
     clearSearch: false,
   }
 }
@@ -198,45 +169,49 @@ export function parsePositiveIntParam(raw: string | undefined): number | undefin
 }
 
 export function formatTargetKey(selection: ChangesTargetSelection | undefined): string {
-  if (selection === undefined) return ''
+  if (!selection) return ''
   if (selection.kind === 'worktree') return `wt:${selection.worktreeId}`
-  if (selection.terminalId !== undefined) return `term:${selection.terminalId}`
-  return `conv:${selection.conversationId}`
+  return selection.terminalId !== undefined ? `term:${selection.terminalId}` : `conv:${selection.conversationId}`
 }
 
 /**
  * `since` scope requires a baseline commit SHA; without one, degrade cleanly to `working`
  * so neither Screen nor Workbench sends an invalid `scope: 'since'` request to the backend.
  */
-export function resolveEffectiveWorkspaceScope(
+export const resolveEffectiveWorkspaceScope = (
   scope: WorkspaceDiffScope,
   base: string | undefined,
-): WorkspaceDiffScope {
-  return scope === 'since' && base === undefined ? 'working' : scope
-}
+): WorkspaceDiffScope => (scope === 'since' && base === undefined ? 'working' : scope)
 
-export function buildSummaryScopeKey(parts: {
+export const buildSummaryScopeKey = (parts: {
   targetKey: string
   scope: string
   commit?: string
   base?: string
-}): string {
-  return [parts.targetKey, parts.scope, parts.commit ?? '', parts.base ?? ''].join('\u0000')
-}
+}): string => [parts.targetKey, parts.scope, parts.commit ?? '', parts.base ?? ''].join('\u0000')
 
-export function buildInspectSummaryRequest(params: {
-  selection: ChangesTargetSelection
-  worktreeScope: WorktreeDiffScope
-  workspaceScope: WorkspaceDiffScope
-  commit?: string
-  base?: string
-}): ChangesActionRequest {
+function buildInspectRequest(
+  params: {
+    selection: ChangesTargetSelection
+    worktreeScope: WorktreeDiffScope
+    workspaceScope: WorkspaceDiffScope
+    commit?: string
+    base?: string
+    filePath?: string
+    oldPath?: string
+  },
+  isFile: boolean,
+): ChangesActionRequest {
+  const fileFields = isFile
+    ? { filePath: params.filePath, ...(params.oldPath !== undefined ? { oldPath: params.oldPath } : {}) }
+    : {}
   if (params.selection.kind === 'worktree') {
     return {
-      actionId: 'inspect_worktree',
+      actionId: isFile ? 'inspect_worktree_file' : 'inspect_worktree',
       pluginId: WORKTREE_PLUGIN_ID,
       input: {
         worktreeId: params.selection.worktreeId,
+        ...fileFields,
         scope: params.worktreeScope,
         ...(params.worktreeScope === 'committed' && params.commit !== undefined ? { commit: params.commit } : {}),
       },
@@ -244,11 +219,12 @@ export function buildInspectSummaryRequest(params: {
   }
   const effectiveScope = resolveEffectiveWorkspaceScope(params.workspaceScope, params.base)
   return {
-    actionId: 'inspect_workspace',
+    actionId: isFile ? 'inspect_workspace_file' : 'inspect_workspace',
     input: {
       ...(params.selection.terminalId !== undefined
         ? { terminalId: params.selection.terminalId }
         : { conversationId: params.selection.conversationId }),
+      ...fileFields,
       scope: effectiveScope,
       ...(effectiveScope === 'commit' && params.commit !== undefined ? { commit: params.commit } : {}),
       ...(effectiveScope === 'since' && params.base !== undefined ? { baseCommit: params.base } : {}),
@@ -256,7 +232,15 @@ export function buildInspectSummaryRequest(params: {
   }
 }
 
-export function buildInspectFileRequest(params: {
+export const buildInspectSummaryRequest = (params: {
+  selection: ChangesTargetSelection
+  worktreeScope: WorktreeDiffScope
+  workspaceScope: WorkspaceDiffScope
+  commit?: string
+  base?: string
+}): ChangesActionRequest => buildInspectRequest(params, false)
+
+export const buildInspectFileRequest = (params: {
   selection: ChangesTargetSelection
   filePath: string
   oldPath?: string
@@ -264,39 +248,9 @@ export function buildInspectFileRequest(params: {
   workspaceScope: WorkspaceDiffScope
   commit?: string
   base?: string
-}): ChangesActionRequest {
-  if (params.selection.kind === 'worktree') {
-    return {
-      actionId: 'inspect_worktree_file',
-      pluginId: WORKTREE_PLUGIN_ID,
-      input: {
-        worktreeId: params.selection.worktreeId,
-        filePath: params.filePath,
-        ...(params.oldPath !== undefined ? { oldPath: params.oldPath } : {}),
-        scope: params.worktreeScope,
-        ...(params.worktreeScope === 'committed' && params.commit !== undefined ? { commit: params.commit } : {}),
-      },
-    }
-  }
-  const effectiveScope = resolveEffectiveWorkspaceScope(params.workspaceScope, params.base)
-  return {
-    actionId: 'inspect_workspace_file',
-    input: {
-      ...(params.selection.terminalId !== undefined
-        ? { terminalId: params.selection.terminalId }
-        : { conversationId: params.selection.conversationId }),
-      filePath: params.filePath,
-      ...(params.oldPath !== undefined ? { oldPath: params.oldPath } : {}),
-      scope: effectiveScope,
-      ...(effectiveScope === 'commit' && params.commit !== undefined ? { commit: params.commit } : {}),
-      ...(effectiveScope === 'since' && params.base !== undefined ? { baseCommit: params.base } : {}),
-    },
-  }
-}
+}): ChangesActionRequest => buildInspectRequest(params, true)
 
-export function formatChangesActionError(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
+export const formatChangesActionError = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
 export function hasConversationSettled(
   prev: WatchedConversationSnapshot,
@@ -306,29 +260,25 @@ export function hasConversationSettled(
   const statusSettled =
     (prev.status === 'working' || prev.status === 'blocked') &&
     (next.status === 'idle' || next.status === 'done' || next.status === 'error')
-  const completionAdvanced =
-    prev.completionSeq !== undefined && next.completionSeq > prev.completionSeq
-  return statusSettled || completionAdvanced
+  return statusSettled || (prev.completionSeq !== undefined && next.completionSeq > prev.completionSeq)
 }
 
-export function filterActiveWorktreesForConversation(
+export const filterActiveWorktreesForConversation = (
   worktrees: readonly ManagedWorktreeSummaryView[],
   conversationId: number | undefined,
-): ManagedWorktreeSummaryView[] {
-  if (conversationId === undefined) return []
-  return worktrees.filter(
-    (w) => w.status === 'active' && (w.parentConversationId === conversationId || w.conversationId === conversationId),
-  )
-}
+): ManagedWorktreeSummaryView[] =>
+  conversationId === undefined
+    ? []
+    : worktrees.filter(
+        (w) => w.status === 'active' && (w.parentConversationId === conversationId || w.conversationId === conversationId),
+      )
 
-export function formatWorktreeBranchLabel(wt: Pick<ManagedWorktreeSummaryView, 'branch' | 'nodeId'>): string {
-  return wt.nodeId && wt.nodeId !== 'local' ? `${wt.branch} (${wt.nodeId})` : wt.branch
-}
+export const formatWorktreeBranchLabel = (wt: Pick<ManagedWorktreeSummaryView, 'branch' | 'nodeId'>): string =>
+  wt.nodeId && wt.nodeId !== 'local' ? `${wt.branch} (${wt.nodeId})` : wt.branch
 
 export function getBoundedCacheEntry<K, V>(cache: Map<K, V>, key: K): V | undefined {
   const existing = cache.get(key)
   if (existing === undefined) return undefined
-  // Refresh LRU recency so hot files stay resident.
   cache.delete(key)
   cache.set(key, existing)
   return existing
@@ -341,9 +291,7 @@ export function putBoundedCacheEntry<K, V>(
   maxEntries: number = MAX_FILE_CACHE_ENTRIES,
 ): void {
   if (maxEntries <= 0) return
-  if (cache.has(key)) {
-    cache.delete(key)
-  }
+  if (cache.has(key)) cache.delete(key)
   cache.set(key, value)
   while (cache.size > maxEntries) {
     const oldestKey = cache.keys().next().value
@@ -355,19 +303,16 @@ export function putBoundedCacheEntry<K, V>(
 export function readWorkbenchChangesParams(
   params: Readonly<Record<string, unknown>> | undefined,
 ): ParsedWorkbenchParams {
-  const wt = readNonEmptyString(params?.['wt'])
   const rawScope = typeof params?.['scope'] === 'string' ? params['scope'] : undefined
   const base = readNonEmptyString(params?.['base'])
-  const workspaceScope = resolveEffectiveWorkspaceScope(normalizeWorkspaceScopeParam(rawScope), base)
-  const worktreeScope = normalizeWorktreeScopeParam(rawScope)
-  const commit = readNonEmptyString(params?.['commit'])
-  const file = readNonEmptyString(params?.['file'])
-  return {
-    ...(wt !== undefined ? { wt } : {}),
-    workspaceScope,
-    worktreeScope,
-    ...(commit !== undefined ? { commit } : {}),
-    ...(base !== undefined ? { base } : {}),
-    ...(file !== undefined ? { file } : {}),
-  }
+  return makeSelection(
+    normalizeWorktreeScopeParam(rawScope),
+    resolveEffectiveWorkspaceScope(normalizeWorkspaceScopeParam(rawScope), base),
+    {
+      wt: readNonEmptyString(params?.['wt']),
+      commit: readNonEmptyString(params?.['commit']),
+      base,
+      file: readNonEmptyString(params?.['file']),
+    },
+  )
 }

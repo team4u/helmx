@@ -1,10 +1,14 @@
 /**
- * runs/run-coordinator.ts — Unified WorkflowService facade delegating to cohesive collaborators:
- * `RunCoordinatorCore`, `StartupRecoveryCoordinator`, `DslRunDriver`, and `SubagentRunDriver`.
+ * runs/run-coordinator.ts — Unified workflow lifecycle layer:
+ * - `CancellationTracker` (subtree boundary cancellation without falsely marking parent conversations)
+ * - `RunCoordinatorCore` (ActiveRun registry, guarded redaction/stderr diagnostics, settlement pipeline, shutdown drain)
+ * - `WorkflowService` facade delegating to `DslRunDriver`, `SubagentRunDriver`, `StartupRecoveryCoordinator`,
+ *   `WorkflowLibrary`, `PresetStore`, and `RunRepository`.
  */
 import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import {
   HelmxError,
+  errorMessageOf,
   isAbsoluteTargetPath,
   isValidNodeId,
   redactJsonValue,
@@ -43,19 +47,11 @@ import {
   WORKFLOW_TIMELINE_CAP,
   type WorkflowJournalEntry,
 } from '../dsl/index.js'
-import {
-  assertResumeConversationMatch,
-  RunCoordinatorCore,
-  type RunRuntimeCaps,
-} from './active-runs.js'
-import { CancellationTracker } from './cancellation.js'
 import { DslRunDriver } from './dsl-driver.js'
-import { WorkflowLibrary } from './library-store.js'
-import { NodeScriptRunDriver } from './node-script-driver.js'
-import { PresetStore } from './preset-store.js'
-import { StartupRecoveryCoordinator } from './recovery.js'
-import { inspectRunResumability } from './resumability.js'
+import { PresetStore, WorkflowLibrary } from './library-store.js'
+import { inspectRunResumability, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
 import {
+  childIdsOfHeader,
   containsRedactedMarker,
   createMemoryKvStore,
   newRunId,
@@ -82,6 +78,455 @@ import type {
   WorkflowServiceHost,
 } from './types.js'
 
+/** Whether `HELMX_AUTO_RECOVER=0|false` emergency-disables restart auto-recovery. */
+export function isAutoRecoverEnvDisabled(): boolean {
+  const raw = process.env.HELMX_AUTO_RECOVER?.trim().toLowerCase()
+  return raw === '0' || raw === 'false'
+}
+
+export interface RunRuntimeCaps {
+  concurrency: number
+  agentCap: number
+  actionCap: number
+  timelineCap: number
+  itemCap: number
+  nestedCap: number
+}
+
+export interface RunSettlementSpec {
+  applyOutcome(hostClosing: boolean): Promise<{ suspending: boolean }> | { suspending: boolean }
+  getNotifyInfo(): { parentConversationId?: number; agentType?: string; execution?: AgentExecutionInfo }
+}
+
+/** Redact arbitrary error/diagnostic text safely without throwing. */
+export function safeRedactDiagnostic(
+  redact: (text: string) => string,
+  message: string,
+  fallback = 'internal error',
+): string {
+  try {
+    return redact(message)
+  } catch {
+    return fallback
+  }
+}
+
+export function writeRedactedStderr(
+  redact: (text: string) => string,
+  prefix: string,
+  error: unknown,
+  fallbackLabel = 'diagnostic error',
+): string {
+  const raw = errorMessageOf(error)
+  const fallback =
+    error instanceof HelmxError && error.code !== '' ? `${fallbackLabel} (${error.code})` : fallbackLabel
+  const safeMsg = safeRedactDiagnostic(redact, raw, fallback)
+  process.stderr.write(`${prefix}: ${safeMsg}\n`)
+  return safeMsg
+}
+
+export function assertResumeConversationMatch(
+  replayHeader: RunHeader,
+  requestedConversationId: number | undefined,
+): void {
+  if (requestedConversationId === undefined) return
+  if (replayHeader.conversationId === undefined) {
+    throw new HelmxError(
+      'validation_error',
+      `恢复目标不匹配：工作流 ${replayHeader.id} 为独立运行，不能改在会话 ${requestedConversationId} 下恢复`,
+      400,
+      { runId: replayHeader.id, requestedConversationId },
+    )
+  }
+  if (requestedConversationId === replayHeader.conversationId) return
+  const targetLabel = replayHeader.kind === 'subagent' ? '子代理' : '工作流'
+  throw new HelmxError(
+    'validation_error',
+    `恢复目标不匹配：${targetLabel} ${replayHeader.id} 属于会话 ${replayHeader.conversationId}，不能改在会话 ${requestedConversationId} 下恢复`,
+    400,
+    { runId: replayHeader.id, recordedConversationId: replayHeader.conversationId, requestedConversationId },
+  )
+}
+
+export function parseDslNodeIndex(nodeId: string, fallbackIndex: number): number {
+  const match = /^(?:agent|action|sleep|script)-(\d+)$/.exec(nodeId)
+  if (match?.[1] !== undefined) {
+    const parsed = Number(match[1])
+    if (Number.isSafeInteger(parsed)) return parsed
+  }
+  return fallbackIndex
+}
+
+export interface CancellationTrackerOptions {
+  active: Map<string, ActiveRun>
+  parentConversationOf(id: number): number | undefined
+}
+
+export type BoundaryMatch = (
+  run: ActiveRun,
+  isWithin: (candidate: number, seed: number) => boolean,
+  seeds: ReadonlySet<number>,
+) => boolean
+
+/** Subtree boundary cancellation tracker: separates `boundarySeeds` from `aborted` runs. */
+export class CancellationTracker {
+  private readonly cancellingCounts = new Map<number, number>()
+  private readonly boundaryCancels = new Map<string, Promise<void>>()
+  private readonly active: Map<string, ActiveRun>
+  private readonly parentConversationOf: (id: number) => number | undefined
+
+  constructor(options: CancellationTrackerOptions) {
+    this.active = options.active
+    this.parentConversationOf = options.parentConversationOf
+  }
+
+  isCancelling(conversationId: number): boolean {
+    return this.cancellingCounts.has(conversationId)
+  }
+
+  assertNotCancelling(conversationId: number): void {
+    if (this.cancellingCounts.has(conversationId)) {
+      throw new HelmxError('aborted', `会话 ${conversationId} 所在任务树正在取消，拒绝启动新运行`, 409, {
+        conversationId,
+      })
+    }
+  }
+
+  async cancelBoundary(key: string, initialBoundarySeeds: readonly number[], match: BoundaryMatch): Promise<void> {
+    const inflight = this.boundaryCancels.get(key)
+    if (inflight !== undefined) return inflight
+    const task = this.runBoundaryCancel(key, initialBoundarySeeds, match)
+    this.boundaryCancels.set(key, task)
+    try {
+      await task
+    } finally {
+      if (this.boundaryCancels.get(key) === task) this.boundaryCancels.delete(key)
+    }
+  }
+
+  private async runBoundaryCancel(
+    key: string,
+    initialBoundarySeeds: readonly number[],
+    match: BoundaryMatch,
+  ): Promise<void> {
+    const held: number[] = []
+    const seeds = new Set<number>()
+    const markSeed = (id: number): void => {
+      if (seeds.has(id)) return
+      seeds.add(id)
+      this.cancellingCounts.set(id, (this.cancellingCounts.get(id) ?? 0) + 1)
+      held.push(id)
+    }
+    for (const seed of initialBoundarySeeds) markSeed(seed)
+
+    const parentCache = new Map<number, number | undefined>()
+    const parentOf = (id: number): number | undefined => {
+      if (!parentCache.has(id)) {
+        try {
+          parentCache.set(id, this.parentConversationOf(id))
+        } catch {
+          parentCache.set(id, undefined)
+        }
+      }
+      return parentCache.get(id)
+    }
+
+    const isWithin = (candidate: number, seed: number): boolean => {
+      if (candidate === seed) return true
+      const visited = new Set<number>()
+      let current: number | undefined = candidate
+      while (current !== undefined && !visited.has(current)) {
+        visited.add(current)
+        if (current === seed) return true
+        current = parentOf(current)
+      }
+      return false
+    }
+
+    const aborted = new Set<ActiveRun>()
+    try {
+      for (let round = 0; round < 64; round++) {
+        let expanded = false
+        for (const run of aborted) {
+          for (const childId of run.childConversations) {
+            if (!seeds.has(childId)) {
+              markSeed(childId)
+              expanded = true
+            }
+          }
+        }
+        const next = [...this.active.values()].filter((r) => !aborted.has(r) && match(r, isWithin, seeds))
+        if (next.length === 0 && !expanded) break
+        for (const run of next) {
+          for (const childId of run.childConversations) markSeed(childId)
+          for (const convId of [run.conversationId, run.carrierConversationId]) {
+            if (convId === undefined) continue
+            for (const seed of seeds) {
+              if (isWithin(convId, seed)) {
+                markSeed(convId)
+                break
+              }
+            }
+          }
+          aborted.add(run)
+          run.userAborted = true
+          run.abort.abort()
+        }
+      }
+
+      if (aborted.size > 0 && [...this.active.values()].some((r) => !aborted.has(r) && match(r, isWithin, seeds))) {
+        process.stderr.write(`workflow: boundary cancel ${key} reached 64-round cap\n`)
+      }
+
+      await Promise.all([...aborted].map((r) => r.done))
+
+      for (const run of aborted) {
+        for (const childId of run.childConversations) markSeed(childId)
+      }
+      for (const run of [...this.active.values()].filter((r) => !aborted.has(r) && match(r, isWithin, seeds))) {
+        for (const childId of run.childConversations) markSeed(childId)
+        run.userAborted = true
+        run.abort.abort()
+        await run.done
+      }
+    } finally {
+      for (const id of held) {
+        const count = this.cancellingCounts.get(id) ?? 1
+        if (count <= 1) this.cancellingCounts.delete(id)
+        else this.cancellingCounts.set(id, count - 1)
+      }
+    }
+  }
+}
+
+export class RunCoordinatorCore {
+  readonly active: Map<string, ActiveRun>
+  readonly settling = new Map<string, ActiveRun>()
+  readonly pendingPurges = new Set<Promise<void>>()
+  readonly resumingLocks = new Set<string>()
+  private readonly doneResolvers = new Map<string, () => void>()
+  closed = false
+
+  constructor(
+    readonly deps: {
+      active: Map<string, ActiveRun>
+      host: WorkflowServiceHost
+      repo: RunRepository
+      library: WorkflowLibrary
+      cancellation: CancellationTracker
+      redact: (text: string) => string
+      caps: RunRuntimeCaps
+      autoRecoverOption: boolean | (() => boolean) | undefined
+      releaseRuntimeReady: () => void
+      writeStderr?: (chunk: string) => void
+    },
+  ) {
+    this.active = deps.active
+  }
+
+  isAutoRecoverOnRestart(): boolean {
+    const opt = this.deps.autoRecoverOption
+    if (opt === false) return false
+    if (typeof opt === 'function' && !opt()) return false
+    return !isAutoRecoverEnvDisabled()
+  }
+
+  isHostClosing(): boolean {
+    return this.deps.host.isHostClosing?.() === true
+  }
+
+  isRunSuspending(run: ActiveRun): boolean {
+    return (
+      run.suspended === true ||
+      (run.userAborted !== true && this.isHostClosing() && this.isAutoRecoverOnRestart())
+    )
+  }
+
+  assertNotClosed(): void {
+    if (this.closed) throw new HelmxError('service_closed', 'WorkflowService is closed', 409)
+  }
+
+  resumabilityContext(): ResumabilityContext {
+    return {
+      getTakenOverBy: (runId) => this.deps.repo.getTakenOverBy(runId),
+      readScriptFile: (scriptPath) => this.deps.library.readScriptFile(scriptPath),
+      getHeader: (runId) => this.deps.repo.tryGetHeader(runId),
+    }
+  }
+
+  createActiveRun(header: RunHeader, detail: RunDetail, writer?: JournalWriter): ActiveRun {
+    let resolveDone: () => void = () => {}
+    const done = new Promise<void>((r) => {
+      resolveDone = r
+    })
+    const now = Date.now()
+    const run: ActiveRun = {
+      runId: header.id,
+      ...(header.conversationId !== undefined ? { conversationId: header.conversationId } : {}),
+      ...(header.kind === 'workflow' && header.carrierConversationId !== undefined
+        ? { carrierConversationId: header.carrierConversationId }
+        : {}),
+      abort: new AbortController(),
+      header,
+      detail,
+      done,
+      ...(writer !== undefined ? { writer } : {}),
+      nodesByIndex: new Map(),
+      timeline: [],
+      pendingAborts: new Set(),
+      pendingExecs: new Set(),
+      childConversations: new Set(),
+      lastPersistAt: now,
+      lastEventAt: now,
+      summary: this.deps.repo.summaryOfHeader(header),
+    }
+    this.doneResolvers.set(header.id, resolveDone)
+    return run
+  }
+
+  resolveActiveDone(run: ActiveRun): void {
+    this.settling.delete(run.runId)
+    const resolver = this.doneResolvers.get(run.runId)
+    this.doneResolvers.delete(run.runId)
+    resolver?.()
+  }
+
+  orderedNodesOf(run: ActiveRun): WorkflowNodeState[] {
+    return [...run.nodesByIndex.entries()].sort(([a], [b]) => a - b).map(([, n]) => n)
+  }
+
+  liveSummaryOf(run: ActiveRun): WorkflowRunSummary {
+    const base = this.deps.repo.summaryOfHeader(run.header)
+    const nodes = run.nodesByIndex.size > 0 ? this.orderedNodesOf(run) : base.nodes
+    return {
+      ...base,
+      ...(run.detail.result !== undefined ? { result: run.detail.result } : {}),
+      ...(run.detail.liveOutput !== undefined ? { liveOutput: run.detail.liveOutput } : {}),
+      ...(nodes !== undefined ? { nodes } : {}),
+      ...(run.timeline.length > 0 ? { progress: run.timeline.slice(-this.deps.caps.timelineCap) } : {}),
+    }
+  }
+
+  emitEventSafe(type: string, payload: unknown): void {
+    try {
+      void Promise.resolve(this.deps.host.emitEvent(type, payload)).catch((error: unknown) => {
+        writeRedactedStderr(this.deps.redact, `workflow: emitEvent ${type} failed`, error)
+      })
+    } catch (error) {
+      writeRedactedStderr(this.deps.redact, `workflow: emitEvent ${type} failed`, error)
+    }
+  }
+
+  async drainActiveRuns(mode: 'suspend' | 'close'): Promise<void> {
+    this.closed = true
+    this.deps.releaseRuntimeReady()
+    while (this.active.size > 0 || this.settling.size > 0) {
+      const inFlight = [...this.active.values()]
+      for (const run of inFlight) {
+        if (mode === 'suspend') run.suspended = true
+        else run.userAborted = true
+        run.abort.abort()
+      }
+      const pending = [...inFlight, ...this.settling.values()].map((r) => r.done)
+      if (pending.length === 0) break
+      await Promise.all(pending)
+    }
+    if (this.pendingPurges.size > 0) await Promise.allSettled([...this.pendingPurges])
+    await this.deps.repo.flush()
+  }
+
+  async executeSettlement(run: ActiveRun, spec: RunSettlementSpec): Promise<void> {
+    const settlement = { suspending: false }
+    try {
+      if (run.pendingEventTimer !== undefined) {
+        clearTimeout(run.pendingEventTimer)
+        run.pendingEventTimer = undefined
+      }
+      const hostClosing = this.isHostClosing()
+      const suspending = (await spec.applyOutcome(hostClosing)).suspending
+      settlement.suspending = suspending
+      if (run.childConversations.size > 0) run.header.childConversationIds = [...run.childConversations]
+      if (!suspending && hostClosing && run.header.status !== 'completed' && childIdsOfHeader(run.header).length > 0) {
+        run.header.phase = 'cleanup_pending'
+      }
+      const now = Date.now()
+      run.header.updatedAt = now
+      if (!suspending && run.header.status !== 'running' && run.header.settledAt === undefined) {
+        run.header.settledAt = now
+      }
+      run.summary = this.deps.repo.fullSummaryOf(run.header, run.detail)
+      try {
+        await this.deps.repo.saveDetail(run.detail)
+        this.deps.repo.saveHeader(run.header)
+        await this.deps.repo.flush()
+      } catch (persistError) {
+        writeRedactedStderr(this.deps.redact, `workflow ${run.runId}: terminal persist failed`, persistError)
+        if (run.settleError === undefined) run.settleError = persistError
+      }
+    } catch (error) {
+      if (run.settleError === undefined) run.settleError = error
+    } finally {
+      if (run.writer !== undefined) await run.writer.close().catch(() => {})
+      run.abort.abort()
+      if (run.pendingExecs.size > 0) await Promise.allSettled([...run.pendingExecs])
+      this.settling.set(run.runId, run)
+      this.active.delete(run.runId)
+      try {
+        if (run.pendingAborts.size > 0) await Promise.allSettled([...run.pendingAborts])
+        if (!settlement.suspending) await this.notifyRunSettled(run, spec)
+        this.emitEventSafe('workflow.updated', { run: { ...run.summary } })
+      } finally {
+        this.resolveActiveDone(run)
+      }
+    }
+  }
+
+  private async notifyRunSettled(run: ActiveRun, spec: RunSettlementSpec): Promise<void> {
+    const { onRunSettled, onBackgroundAgentSettled } = this.deps.host
+    if (onRunSettled !== undefined) {
+      try {
+        await onRunSettled({ ...run.summary })
+      } catch (settledError) {
+        const rawMsg = `onRunSettled failed: ${errorMessageOf(settledError)}`
+        const fallbackCode = settledError instanceof HelmxError && settledError.code !== '' ? settledError.code : 'unknown'
+        const diag = safeRedactDiagnostic(this.deps.redact, rawMsg, `onRunSettled failed (${fallbackCode})`)
+        const writeStderr = this.deps.writeStderr ?? ((chunk: string) => { process.stderr.write(chunk) })
+        writeStderr(`workflow ${run.runId}: ${diag}\n`)
+        run.header.error = run.header.error ? `${run.header.error}\n${diag}` : diag
+        run.summary = this.deps.repo.fullSummaryOf(run.header, run.detail)
+        try {
+          this.deps.repo.saveHeader(run.header)
+          await this.deps.repo.flush()
+        } catch {
+          // Best-effort diagnostic persistence; original settledError takes precedence.
+        }
+        if (run.settleError === undefined) run.settleError = settledError
+      }
+    }
+    if (
+      !this.closed &&
+      !this.isHostClosing() &&
+      run.header.notifyParentOnSettle === true &&
+      run.header.notifiedAt === undefined &&
+      onBackgroundAgentSettled !== undefined
+    ) {
+      const info = spec.getNotifyInfo()
+      if (info.parentConversationId === undefined) return
+      try {
+        await onBackgroundAgentSettled(
+          { ...run.summary },
+          info as { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo },
+        )
+        run.header.notifiedAt = Date.now()
+        this.deps.repo.saveHeader(run.header)
+        await this.deps.repo.flush()
+      } catch (notifyError) {
+        writeRedactedStderr(this.deps.redact, `workflow ${run.runId}: onBackgroundAgentSettled failed`, notifyError)
+      }
+    }
+  }
+}
+
 export interface WorkflowServiceOptions {
   dataDir: string
   kv?: AnyWorkflowKvStore
@@ -95,11 +540,8 @@ export interface WorkflowServiceOptions {
   nestedCap?: number
   redact?: (text: string) => string
   autoRecoverOnRestart?: boolean | (() => boolean)
-  /** When true (plugin lifecycle), defers live DSL steps & outbox until `reconcile()` after `harness.resume()`. */
   deferReconcile?: boolean
-  /** Fires when a newly saved `replayedFrom` run takes over a prior run, carrying the updated prior summary. */
   onTakeoverUpdated?: (priorSummary: WorkflowRunSummary) => void
-  /** Optional stderr sink for diagnostics (defaults to `process.stderr.write`). */
   writeStderr?: (chunk: string) => void
 }
 
@@ -108,6 +550,20 @@ function validatePositiveCap(name: string, value: number): number {
     throw new HelmxError('validation_error', `WorkflowService ${name} 必须为正整数，实得 ${value}`, 400)
   }
   return value
+}
+
+function assertValidNodeIdOption(nodeId: string | undefined): void {
+  if (nodeId !== undefined && !isValidNodeId(nodeId)) {
+    throw new HelmxError('validation_error', `nodeId 格式非法：${String(nodeId)}`, 400, { nodeId })
+  }
+}
+
+function assertValidAbsoluteCwd(cwd: string | undefined): string | undefined {
+  if (cwd === undefined) return undefined
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteTargetPath(cwd)) {
+    throw new HelmxError('validation_error', `cwd 必须是非空绝对路径（收到 ${String(cwd)}）`, 400, { cwd })
+  }
+  return cwd
 }
 
 export class WorkflowService {
@@ -119,7 +575,6 @@ export class WorkflowService {
   private readonly cancellation: CancellationTracker
   private readonly core: RunCoordinatorCore
   private readonly dslDriver: DslRunDriver
-  private readonly nodeScriptDriver: NodeScriptRunDriver
   private readonly subagentDriver: SubagentRunDriver
   private readonly recovery: StartupRecoveryCoordinator
 
@@ -162,8 +617,8 @@ export class WorkflowService {
       active,
       parentConversationOf: (id) => this.host.getConversation(id).parentConversationId,
     })
-
     this.core = new RunCoordinatorCore({
+      active,
       host: this.host,
       repo: this.repo,
       library: this.library,
@@ -174,15 +629,26 @@ export class WorkflowService {
       releaseRuntimeReady,
       writeStderr: options.writeStderr,
     })
-    // Share the exact same `active` Map between CancellationTracker and RunCoordinatorCore.
-    Object.assign(this.core, { active })
     this.dslDriver = new DslRunDriver(this.core, runtimeReadyGate)
-    this.nodeScriptDriver = new NodeScriptRunDriver(this.core)
     this.subagentDriver = new SubagentRunDriver(this.core, runtimeReadyGate)
     this.recovery = new StartupRecoveryCoordinator(this.core, this.dslDriver, this.subagentDriver, {
       deferReconcile,
       releaseRuntimeReady,
     })
+  }
+
+  private async assertProfileExists(profileId: string, errorMessage: string, details: Record<string, unknown>): Promise<void> {
+    if (this.host.hasProfile !== undefined && !(await this.host.hasProfile(profileId))) {
+      throw new HelmxError('validation_error', errorMessage, 400, details)
+    }
+  }
+
+  private requireConversation(conversationId: number, notFoundMessage: string): ConversationSummary {
+    try {
+      return this.host.getConversation(conversationId)
+    } catch {
+      throw new HelmxError('not_found', notFoundMessage, 404, { conversationId })
+    }
   }
 
   isAutoRecoverOnRestart(): boolean {
@@ -194,7 +660,7 @@ export class WorkflowService {
   }
 
   // -------------------------------------------------------------------------
-  // Library facade
+  // Library & Preset facade
   // -------------------------------------------------------------------------
 
   list(): SavedWorkflowSummary[] {
@@ -205,24 +671,18 @@ export class WorkflowService {
     return this.library.get(name)
   }
 
-  async save(
-    request: WorkflowSaveRequest,
-    context?: { conversationId?: number },
-  ): Promise<WorkflowSaveResult> {
+  async save(request: WorkflowSaveRequest, context?: { conversationId?: number }): Promise<WorkflowSaveResult> {
     const convId = context?.conversationId
     if (convId !== undefined && (request.nodeId !== undefined || request.cwd !== undefined)) {
-      throw new HelmxError(
-        'validation_error',
-        '在会话上下文中不允许指定 nodeId/cwd（目标由会话决定）',
-        400,
-        { conversationId: convId, nodeId: request.nodeId, cwd: request.cwd },
-      )
+      throw new HelmxError('validation_error', '在会话上下文中不允许指定 nodeId/cwd（目标由会话决定）', 400, {
+        conversationId: convId,
+        nodeId: request.nodeId,
+        cwd: request.cwd,
+      })
     }
 
     const providedCount = [request.script, request.scriptPath, request.skill].filter((v) => v !== undefined).length
-    if (providedCount === 0) {
-      throw new HelmxError('validation_error', '必须提供 script、scriptPath 或 skill 之一', 400)
-    }
+    if (providedCount === 0) throw new HelmxError('validation_error', '必须提供 script、scriptPath 或 skill 之一', 400)
     if (providedCount > 1) {
       throw new HelmxError('validation_error', 'script、scriptPath 与 skill 三者互斥，请仅提供其一', 400, {
         provided: providedCount,
@@ -244,40 +704,18 @@ export class WorkflowService {
     let targetCwd: string | undefined
     let parentProfileId: string | undefined
     if (convId !== undefined) {
-      let parent: ConversationSummary
-      try {
-        parent = this.host.getConversation(convId)
-      } catch {
-        throw new HelmxError('not_found', `会话 ${convId} 不存在，无法读取工作流脚本`, 404, {
-          conversationId: convId,
-        })
-      }
+      const parent = this.requireConversation(convId, `会话 ${convId} 不存在，无法读取工作流脚本`)
       targetNodeId = parent.nodeId ?? 'local'
       targetCwd = parent.cwd
       parentProfileId = parent.profileId
     } else {
-      if (request.nodeId !== undefined) {
-        if (!isValidNodeId(request.nodeId)) {
-          throw new HelmxError('validation_error', `nodeId 格式非法：${String(request.nodeId)}`, 400, {
-            nodeId: request.nodeId,
-          })
-        }
-        targetNodeId = request.nodeId
-      }
-      if (request.cwd !== undefined) {
-        if (typeof request.cwd !== 'string' || request.cwd.trim() === '' || !isAbsoluteTargetPath(request.cwd)) {
-          throw new HelmxError('validation_error', `cwd 必须是非空绝对路径（收到 ${String(request.cwd)}）`, 400, {
-            cwd: request.cwd,
-          })
-        }
-        targetCwd = request.cwd
-      }
+      assertValidNodeIdOption(request.nodeId)
+      if (request.nodeId !== undefined) targetNodeId = request.nodeId
+      targetCwd = assertValidAbsoluteCwd(request.cwd)
     }
 
     const restrictToCwd =
-      request.scriptPath !== undefined
-        ? await isProfileRestrictedToCwd(this.host, parentProfileId)
-        : false
+      request.scriptPath !== undefined ? await isProfileRestrictedToCwd(this.host, parentProfileId) : false
 
     const resolved = await resolveWorkflowScriptSource({
       source: {
@@ -304,10 +742,6 @@ export class WorkflowService {
   delete(name: string): WorkflowDeleteResult {
     return this.library.delete(name)
   }
-
-  // -------------------------------------------------------------------------
-  // Preset facade (server-side persisted launch configurations)
-  // -------------------------------------------------------------------------
 
   private latestRunMapByPresetId(): Map<string, WorkflowPresetLastRun> {
     const latest = this.repo.latestRunByPresetId()
@@ -338,11 +772,7 @@ export class WorkflowService {
   }
 
   async savePreset(request: WorkflowPresetSaveRequest): Promise<WorkflowPresetSaveResult> {
-    let workflowName = request.workflowName
-    let nodeId = request.nodeId
-    let cwd = request.cwd
-    let profileId = request.profileId
-    let args = request.args
+    let { workflowName, nodeId, cwd, profileId, args } = request
 
     if (request.fromRunId !== undefined) {
       const { header, detail } = this.loadRunHeaderAndDetail(request.fromRunId)
@@ -368,9 +798,9 @@ export class WorkflowService {
         )
       }
       workflowName = workflowName ?? header.savedName
-      if (nodeId === undefined && header.nodeId !== undefined) nodeId = header.nodeId
-      if (cwd === undefined && header.cwd !== undefined) cwd = header.cwd
-      if (profileId === undefined && header.profileId !== undefined) profileId = header.profileId
+      nodeId = nodeId ?? header.nodeId
+      cwd = cwd ?? header.cwd
+      profileId = profileId ?? header.profileId
 
       if (args === undefined && detail.args !== undefined) {
         if (detail.argsRedacted === true || containsRedactedMarker(detail.args)) {
@@ -382,12 +812,9 @@ export class WorkflowService {
           )
         }
         if (detail.args === null || typeof detail.args !== 'object' || Array.isArray(detail.args)) {
-          throw new HelmxError(
-            'validation_error',
-            `运行 ${header.id} 的参数不是 JSON 对象，无法直接存为预设`,
-            400,
-            { runId: header.id },
-          )
+          throw new HelmxError('validation_error', `运行 ${header.id} 的参数不是 JSON 对象，无法直接存为预设`, 400, {
+            runId: header.id,
+          })
         }
         args = detail.args as Record<string, unknown>
       }
@@ -420,12 +847,9 @@ export class WorkflowService {
   // -------------------------------------------------------------------------
 
   listActiveRuns(): WorkflowRunSummary[] {
-    return [...this.core.active.values()]
-      .map((r) => this.core.liveSummaryOf(r))
-      .sort((a, b) => b.createdAt - a.createdAt)
+    return [...this.core.active.values()].map((r) => this.core.liveSummaryOf(r)).sort((a, b) => b.createdAt - a.createdAt)
   }
 
-  /** Zero-IO lookup of running background subagent specs & execution targets for a parent conversation. */
   listActiveSubagentRuns(
     parentConversationId: number,
   ): Array<{
@@ -459,25 +883,18 @@ export class WorkflowService {
     return out
   }
 
-  /** Zero-IO lookup of a single RunHeader (active -> settling -> KV repository). */
   findRunHeader(runId: string): RunHeader | undefined {
-    const active = this.core.active.get(runId)
-    if (active !== undefined) return active.header
-    const settling = this.core.settling.get(runId)
-    if (settling !== undefined) return settling.header
-    return this.repo.tryGetHeader(runId)
+    return this.core.active.get(runId)?.header ?? this.core.settling.get(runId)?.header ?? this.repo.tryGetHeader(runId)
   }
 
-  /** Zero-IO memory scan of all run headers (active runs overlaid with live node state). */
   listRuns(): WorkflowRunSummary[] {
-    const headers = this.repo.listHeaders()
     const out: WorkflowRunSummary[] = []
     const seen = new Set<string>()
     for (const active of this.core.active.values()) {
       seen.add(active.runId)
       out.push(this.core.liveSummaryOf(active))
     }
-    for (const header of headers) {
+    for (const header of this.repo.listHeaders()) {
       if (seen.has(header.id)) continue
       seen.add(header.id)
       out.push(this.repo.summaryOfHeader(header))
@@ -486,7 +903,6 @@ export class WorkflowService {
     return out
   }
 
-  /** Full inspect summary: active memory first, otherwise RunHeader + lazy RunDetail. */
   getRun(runId: string): WorkflowRunSummary {
     const active = this.core.active.get(runId)
     if (active !== undefined) {
@@ -498,8 +914,7 @@ export class WorkflowService {
         ...(argsRedacted ? { argsRedacted: true } : {}),
       }
     }
-    const header = this.repo.getHeader(runId)
-    return this.repo.fullSummaryOf(header)
+    return this.repo.fullSummaryOf(this.repo.getHeader(runId))
   }
 
   findRunByParentToolCall(conversationId: number, parentToolCallId: string): RunHeader | undefined {
@@ -542,11 +957,10 @@ export class WorkflowService {
     return this.cancellation.isCancelling(conversationId)
   }
 
-  /** Abort one run and its descendant subtree; NEVER marks the parent conversation as cancelling. */
   async abort(runId: string): Promise<void> {
     const activeRun = this.core.active.get(runId)
     if (activeRun === undefined) {
-      this.repo.getHeader(runId) // 404 if absent; idempotent no-op for historical terminal runs.
+      this.repo.getHeader(runId)
       return
     }
     await this.cancellation.cancelBoundary(`run:${runId}`, [...activeRun.childConversations], (run, isWithin, seeds) => {
@@ -568,32 +982,17 @@ export class WorkflowService {
     )
   }
 
-  /**
-   * Abort any active single-subagent run whose child conversation was directly aborted by a human
-   * (e.g. clicking Stop in the subagent conversation drawer), skipping runs currently performing a
-   * controlled same-runId in-place restart. Ensures any in-flight shell gate is also cancelled.
-   */
   async abortSubagentRunByChildConversation(childConversationId: number): Promise<void> {
     if (this.core.closed || (this.core.isHostClosing() && this.core.isAutoRecoverOnRestart())) return
     const matchingRunIds: string[] = []
     for (const [runId, activeRun] of this.core.active) {
-      if (activeRun.header.kind !== 'subagent') continue
-      if (activeRun.restartingInPlace === true) continue
-      if (activeRun.childConversations.has(childConversationId)) {
-        matchingRunIds.push(runId)
-      }
+      if (activeRun.header.kind !== 'subagent' || activeRun.restartingInPlace === true) continue
+      if (activeRun.childConversations.has(childConversationId)) matchingRunIds.push(runId)
     }
-    for (const runId of matchingRunIds) {
-      await this.abort(runId).catch(() => {})
-    }
+    for (const runId of matchingRunIds) await this.abort(runId).catch(() => {})
   }
 
-  /** Sync updated model/thinkingLevel onto a run's node snapshot (active in-memory or persisted terminal). */
-  async syncNodeModel(
-    runId: string,
-    nodeId: string,
-    spec: { model: string; thinkingLevel?: string },
-  ): Promise<void> {
+  async syncNodeModel(runId: string, nodeId: string, spec: { model: string; thinkingLevel?: string }): Promise<void> {
     const cleanModel = this.redact(spec.model.trim())
     const cleanThinking =
       spec.thinkingLevel !== undefined && spec.thinkingLevel.trim() !== '' && spec.thinkingLevel.trim() !== 'off'
@@ -603,6 +1002,18 @@ export class WorkflowService {
       if (cleanModel !== '') node.model = cleanModel
       if (cleanThinking !== undefined) node.thinkingLevel = cleanThinking
       else delete node.thinkingLevel
+    }
+    const patchNodes = (nodes: WorkflowNodeState[] | undefined, copy: boolean): { nodes?: WorkflowNodeState[]; touched: boolean } => {
+      if (nodes === undefined) return { touched: false }
+      let touched = false
+      const mapped = nodes.map((node) => {
+        if (node.id !== nodeId) return node
+        touched = true
+        const target = copy ? { ...node } : node
+        applyPatch(target)
+        return target
+      })
+      return { nodes: mapped, touched }
     }
 
     const active = this.core.active.get(runId)
@@ -614,22 +1025,8 @@ export class WorkflowService {
           touched = true
         }
       }
-      if (active.header.nodes !== undefined) {
-        for (const node of active.header.nodes) {
-          if (node.id === nodeId) {
-            applyPatch(node)
-            touched = true
-          }
-        }
-      }
-      if (active.detail.nodes !== undefined) {
-        for (const node of active.detail.nodes) {
-          if (node.id === nodeId) {
-            applyPatch(node)
-            touched = true
-          }
-        }
-      }
+      if (patchNodes(active.header.nodes, false).touched) touched = true
+      if (patchNodes(active.detail.nodes, false).touched) touched = true
       if (active.detail.subagentSpec !== undefined && active.header.kind === 'subagent') {
         if (cleanModel !== '') active.detail.subagentSpec.model = cleanModel
         if (cleanThinking !== undefined) active.detail.subagentSpec.effort = cleanThinking
@@ -646,73 +1043,47 @@ export class WorkflowService {
     }
 
     const header = this.repo.getHeader(runId)
-    if (header === undefined) return
+    const patchedHeaderNodes = patchNodes(header.nodes, true).nodes
     const nextHeader: RunHeader = {
       ...header,
       updatedAt: Date.now(),
-      ...(header.nodes !== undefined
-        ? {
-            nodes: header.nodes.map((node) => {
-              if (node.id !== nodeId) return node
-              const copy = { ...node }
-              applyPatch(copy)
-              return copy
-            }),
-          }
-        : {}),
+      ...(patchedHeaderNodes !== undefined ? { nodes: patchedHeaderNodes } : {}),
     }
     const detail = this.repo.loadDetail(header)
     if (detail !== undefined) {
-      const nextDetail: RunDetail = {
+      const patchedDetailNodes = patchNodes(detail.nodes, true).nodes
+      const nextSubagentSpec =
+        detail.subagentSpec !== undefined && header.kind === 'subagent'
+          ? { ...detail.subagentSpec, ...(cleanModel !== '' ? { model: cleanModel } : {}) }
+          : undefined
+      if (nextSubagentSpec !== undefined) {
+        if (cleanThinking !== undefined) nextSubagentSpec.effort = cleanThinking
+        else delete nextSubagentSpec.effort
+      }
+      await this.repo.saveDetail({
         ...detail,
-        ...(detail.nodes !== undefined
-          ? {
-              nodes: detail.nodes.map((node) => {
-                if (node.id !== nodeId) return node
-                const copy = { ...node }
-                applyPatch(copy)
-                return copy
-              }),
-            }
-          : {}),
-        ...(detail.subagentSpec !== undefined && header.kind === 'subagent'
-          ? {
-              subagentSpec: {
-                ...detail.subagentSpec,
-                ...(cleanModel !== '' ? { model: cleanModel } : {}),
-                ...(cleanThinking !== undefined ? { effort: cleanThinking } : { effort: undefined }),
-              },
-            }
-          : {}),
-      }
-      if (nextDetail.subagentSpec !== undefined && cleanThinking === undefined) {
-        delete nextDetail.subagentSpec.effort
-      }
-      await this.repo.saveDetail(nextDetail)
+        ...(patchedDetailNodes !== undefined ? { nodes: patchedDetailNodes } : {}),
+        ...(nextSubagentSpec !== undefined ? { subagentSpec: nextSubagentSpec } : {}),
+      })
     }
     this.repo.saveHeader(nextHeader)
     await this.repo.flush()
     this.core.emitEventSafe('workflow.updated', { run: this.getRun(runId) })
   }
 
-  /** Abort only the current in-flight turn of an active subagent run and restart in place under the same runId. */
   async restartActiveSubagent(
     runId: string,
     options: InPlaceSubagentRestartOptions,
   ): Promise<InPlaceSubagentRestartResult> {
     const active = this.core.active.get(runId)
     if (active === undefined || active.header.kind !== 'subagent' || active.restartSubagent === undefined) {
-      throw new HelmxError(
-        'switch_model_run_not_running',
-        `运行 ${runId} 当前不是可原地重启的运行中单子代理`,
-        409,
-        { runId },
-      )
+      throw new HelmxError('switch_model_run_not_running', `运行 ${runId} 当前不是可原地重启的运行中单子代理`, 409, {
+        runId,
+      })
     }
     return active.restartSubagent(options)
   }
 
-  /** Cascade-purge terminal runs owned by a deleted conversation (preserving live conversations' runs). */
   async purgeDeletedConversation(conversationId: number): Promise<string[]> {
     if (this.core.closed) return []
     let purgedIds: string[] = []
@@ -782,45 +1153,19 @@ export class WorkflowService {
     }
     const explicitLabel = request.label !== undefined ? this.redact(request.label.trim()) : undefined
 
-    if (request.nodeId !== undefined && !isValidNodeId(request.nodeId)) {
-      throw new HelmxError(
-        'validation_error',
-        `nodeId 格式非法：${String(request.nodeId)}`,
-        400,
-        { nodeId: request.nodeId },
-      )
-    }
-    let normalizedCwd: string | undefined
-    if (request.cwd !== undefined) {
-      if (typeof request.cwd !== 'string' || request.cwd.trim() === '' || !isAbsoluteTargetPath(request.cwd)) {
-        throw new HelmxError(
-          'validation_error',
-          `cwd 必须是非空绝对路径（收到 ${String(request.cwd)}）`,
-          400,
-          { cwd: request.cwd },
-        )
-      }
-      normalizedCwd = request.cwd
-    }
+    assertValidNodeIdOption(request.nodeId)
+    const normalizedCwd = assertValidAbsoluteCwd(request.cwd)
     let normalizedProfileId: string | undefined
     if (request.profileId !== undefined) {
       if (typeof request.profileId !== 'string' || request.profileId.trim() === '') {
-        throw new HelmxError(
-          'validation_error',
-          `profileId 必须为非空字符串（收到 ${String(request.profileId)}）`,
-          400,
-          { profileId: request.profileId },
-        )
+        throw new HelmxError('validation_error', `profileId 必须为非空字符串（收到 ${String(request.profileId)}）`, 400, {
+          profileId: request.profileId,
+        })
       }
       normalizedProfileId = request.profileId.trim()
-      if (this.host.hasProfile !== undefined && !(await this.host.hasProfile(normalizedProfileId))) {
-        throw new HelmxError(
-          'validation_error',
-          `profileId 不存在：${normalizedProfileId}`,
-          400,
-          { profileId: normalizedProfileId },
-        )
-      }
+      await this.assertProfileExists(normalizedProfileId, `profileId 不存在：${normalizedProfileId}`, {
+        profileId: normalizedProfileId,
+      })
     }
 
     const explicitSources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
@@ -831,12 +1176,9 @@ export class WorkflowService {
     ].filter((v): v is string => v !== undefined)
 
     if (specialModes.length > 1) {
-      throw new HelmxError(
-        'validation_error',
-        `preset、rerunFromRunId 与 resumeFromRunId 互斥（同时提供了 ${specialModes.join(' / ')}）`,
-        400,
-        { modes: specialModes },
-      )
+      throw new HelmxError('validation_error', `preset、rerunFromRunId 与 resumeFromRunId 互斥（同时提供了 ${specialModes.join(' / ')}）`, 400, {
+        modes: specialModes,
+      })
     }
     if (explicitSources.length > 1) {
       throw new HelmxError(
@@ -890,7 +1232,6 @@ export class WorkflowService {
       rerunDetail = loaded.detail
     }
 
-    const sources = explicitSources
     let replayHeader: RunHeader | undefined
     let replayDetail: RunDetail | undefined
     if (request.resumeFromRunId !== undefined) {
@@ -914,17 +1255,13 @@ export class WorkflowService {
 
       if (replayHeader.kind === 'subagent') {
         if (request.nodeId !== undefined || normalizedCwd !== undefined || normalizedProfileId !== undefined) {
-          throw new HelmxError(
-            'validation_error',
-            '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId',
-            400,
-          )
+          throw new HelmxError('validation_error', '单子代理 resumeFromRunId 不允许指定 nodeId/cwd/profileId', 400)
         }
         return this.subagentDriver.resumeSubagentByRunId(replayHeader, replayDetail, request, {
           parentToolCallId,
           explicitLabel,
           notifyParentOnSettle: context?.notifyParentOnSettle,
-          hasSources: sources.length > 0,
+          hasSources: explicitSources.length > 0,
         })
       }
     }
@@ -961,60 +1298,47 @@ export class WorkflowService {
       effectiveNodeId = effectiveNodeId ?? resolvedPreset.nodeId
       effectiveCwd = effectiveCwd ?? resolvedPreset.cwd
       effectiveProfileId = effectiveProfileId ?? resolvedPreset.profileId
-      if (effectiveProfileId !== undefined && this.host.hasProfile !== undefined && !(await this.host.hasProfile(effectiveProfileId))) {
-        throw new HelmxError('validation_error', `预设关联的 profileId 不存在：${effectiveProfileId}`, 400, {
+      if (effectiveProfileId !== undefined) {
+        await this.assertProfileExists(effectiveProfileId, `预设关联的 profileId 不存在：${effectiveProfileId}`, {
           presetId: resolvedPreset.id,
           profileId: effectiveProfileId,
         })
       }
-      if (
-        effectiveNodeId !== undefined &&
-        effectiveNodeId !== 'local' &&
-        this.host.isNodeOnline !== undefined &&
-        !this.host.isNodeOnline(effectiveNodeId)
-      ) {
-        throw new HelmxError(
-          'node_offline',
-          `目标节点 ${effectiveNodeId} 当前离线，无法运行预设 "${resolvedPreset.name}"`,
-          409,
-          { nodeId: effectiveNodeId, presetId: resolvedPreset.id },
-        )
+      if (effectiveNodeId !== undefined && effectiveNodeId !== 'local' && this.host.isNodeOnline?.(effectiveNodeId) === false) {
+        throw new HelmxError('node_offline', `目标节点 ${effectiveNodeId} 当前离线，无法运行预设 "${resolvedPreset.name}"`, 409, {
+          nodeId: effectiveNodeId,
+          presetId: resolvedPreset.id,
+        })
       }
     } else if (rerunHeader !== undefined && conversationId === undefined) {
       effectiveNodeId = effectiveNodeId ?? rerunHeader.nodeId
       effectiveCwd = effectiveCwd ?? rerunHeader.cwd
       effectiveProfileId = effectiveProfileId ?? rerunHeader.profileId
-      if (effectiveProfileId !== undefined && this.host.hasProfile !== undefined && !(await this.host.hasProfile(effectiveProfileId))) {
-        throw new HelmxError('validation_error', `源运行关联的 profileId 不存在：${effectiveProfileId}`, 400, {
+      if (effectiveProfileId !== undefined) {
+        await this.assertProfileExists(effectiveProfileId, `源运行关联的 profileId 不存在：${effectiveProfileId}`, {
           runId: rerunHeader.id,
           profileId: effectiveProfileId,
         })
       }
     } else if (replayHeader !== undefined && replayHeader.kind === 'workflow' && replayHeader.conversationId === undefined) {
-      if (effectiveNodeId !== undefined && effectiveNodeId !== replayHeader.nodeId) {
-        throw new HelmxError(
-          'validation_error',
-          `独立工作流 ${replayHeader.id} 的 nodeId（${replayHeader.nodeId ?? '默认'}）与请求的 ${effectiveNodeId} 不一致`,
-          400,
-          { runId: replayHeader.id, recordedNodeId: replayHeader.nodeId, requestedNodeId: effectiveNodeId },
-        )
+      const targetMismatch = (
+        field: 'nodeId' | 'cwd' | 'profileId',
+        requested: string | undefined,
+        recorded: string | undefined,
+      ): void => {
+        if (requested !== undefined && requested !== recorded) {
+          const cap = field[0]!.toUpperCase() + field.slice(1)
+          throw new HelmxError(
+            'validation_error',
+            `独立工作流 ${replayHeader.id} 的 ${field}（${recorded ?? '默认'}）与请求的 ${requested} 不一致`,
+            400,
+            { runId: replayHeader.id, [`recorded${cap}`]: recorded, [`requested${cap}`]: requested },
+          )
+        }
       }
-      if (effectiveCwd !== undefined && effectiveCwd !== replayHeader.cwd) {
-        throw new HelmxError(
-          'validation_error',
-          `独立工作流 ${replayHeader.id} 的 cwd（${replayHeader.cwd ?? '默认'}）与请求的 ${effectiveCwd} 不一致`,
-          400,
-          { runId: replayHeader.id, recordedCwd: replayHeader.cwd, requestedCwd: effectiveCwd },
-        )
-      }
-      if (effectiveProfileId !== undefined && effectiveProfileId !== replayHeader.profileId) {
-        throw new HelmxError(
-          'validation_error',
-          `独立工作流 ${replayHeader.id} 的 profileId（${replayHeader.profileId ?? '默认'}）与请求的 ${effectiveProfileId} 不一致`,
-          400,
-          { runId: replayHeader.id, recordedProfileId: replayHeader.profileId, requestedProfileId: effectiveProfileId },
-        )
-      }
+      targetMismatch('nodeId', effectiveNodeId, replayHeader.nodeId)
+      targetMismatch('cwd', effectiveCwd, replayHeader.cwd)
+      targetMismatch('profileId', effectiveProfileId, replayHeader.profileId)
       effectiveNodeId = replayHeader.nodeId
       effectiveCwd = replayHeader.cwd
       effectiveProfileId = replayHeader.profileId
@@ -1028,14 +1352,10 @@ export class WorkflowService {
       }
     }
 
-    let parent: ConversationSummary | undefined
-    if (conversationId !== undefined) {
-      try {
-        parent = this.host.getConversation(conversationId)
-      } catch {
-        throw new HelmxError('not_found', `会话 ${conversationId} 不存在，无法在其下运行工作流`, 404, { conversationId })
-      }
-    }
+    const parent =
+      conversationId !== undefined
+        ? this.requireConversation(conversationId, `会话 ${conversationId} 不存在，无法在其下运行工作流`)
+        : undefined
 
     let script = ''
     let scriptPath: string | undefined
@@ -1084,25 +1404,19 @@ export class WorkflowService {
         script = rerunDetail.script
         scriptPath = rerunHeader.scriptPath
       } else {
-        throw new HelmxError(
-          'workflow_script_missing',
-          `运行 ${rerunHeader.id} 缺少可重跑的脚本定义快照`,
-          409,
-          { runId: rerunHeader.id },
-        )
+        throw new HelmxError('workflow_script_missing', `运行 ${rerunHeader.id} 缺少可重跑的脚本定义快照`, 409, {
+          runId: rerunHeader.id,
+        })
       }
     } else if (request.script !== undefined) {
-      if (typeof request.script !== 'string') {
-        throw new HelmxError('validation_error', 'script 必须为字符串', 400)
-      }
+      if (typeof request.script !== 'string') throw new HelmxError('validation_error', 'script 必须为字符串', 400)
       script = request.script
     } else if (request.name !== undefined) {
       savedName = request.name
       scriptPath = this.library.resolveSavedName(request.name)
       script = this.library.readScriptFile(scriptPath)
     } else if (request.scriptPath !== undefined) {
-      const restrictProfileId = parent !== undefined ? parent.profileId : effectiveProfileId
-      const restrictToCwd = await isProfileRestrictedToCwd(this.host, restrictProfileId)
+      const restrictToCwd = await isProfileRestrictedToCwd(this.host, parent !== undefined ? parent.profileId : effectiveProfileId)
       const loaded = await readNodeScriptFile({
         rawPath: request.scriptPath,
         nodeId: sourceNodeId,
@@ -1132,17 +1446,16 @@ export class WorkflowService {
     if (replayHeader !== undefined && replayDetail !== undefined) {
       const verdict = inspectRunResumability(replayHeader, replayDetail, this.core.resumabilityContext(), {
         mode: 'explicit_resume',
-        hasExplicitScriptOverride: sources.length > 0,
+        hasExplicitScriptOverride: explicitSources.length > 0,
       })
       if (!verdict.resumable) {
-        const status = verdict.code === 'validation_error' ? 400 : 409
-        throw new HelmxError(verdict.code, verdict.reason, status, {
+        throw new HelmxError(verdict.code, verdict.reason, verdict.code === 'validation_error' ? 400 : 409, {
           priorRunId: replayHeader.id,
           ...(verdict.journal?.readFailed ?? {}),
         })
       }
       if (verdict.kind === 'workflow') {
-        if (sources.length === 0 && verdict.script !== undefined) {
+        if (explicitSources.length === 0 && verdict.script !== undefined) {
           script = verdict.script
           scriptPath = verdict.scriptPath
           savedName = verdict.savedName
@@ -1163,16 +1476,13 @@ export class WorkflowService {
     if (resolvedPreset !== undefined) {
       if (request.args !== undefined) {
         const overrideArgs = normalizeWorkflowArgs(request.args)
-        if (
+        args =
           resolvedPreset.args !== undefined &&
           overrideArgs !== null &&
           typeof overrideArgs === 'object' &&
           !Array.isArray(overrideArgs)
-        ) {
-          args = { ...resolvedPreset.args, ...(overrideArgs as Record<string, unknown>) }
-        } else {
-          args = overrideArgs
-        }
+            ? { ...resolvedPreset.args, ...(overrideArgs as Record<string, unknown>) }
+            : overrideArgs
       } else {
         args = resolvedPreset.args
       }
@@ -1204,24 +1514,15 @@ export class WorkflowService {
           400,
         )
       }
-      if (
-        sourceNodeId !== 'local' &&
-        this.host.isNodeOnline !== undefined &&
-        !this.host.isNodeOnline(sourceNodeId)
-      ) {
-        throw new HelmxError(
-          'node_offline',
-          `目标节点 ${sourceNodeId} 当前离线，无法执行节点脚本 "${meta.name}"`,
-          409,
-          { nodeId: sourceNodeId },
-        )
+      if (sourceNodeId !== 'local' && this.host.isNodeOnline?.(sourceNodeId) === false) {
+        throw new HelmxError('node_offline', `目标节点 ${sourceNodeId} 当前离线，无法执行节点脚本 "${meta.name}"`, 409, {
+          nodeId: sourceNodeId,
+        })
       }
     }
     if (meta?.inputSchema !== undefined) {
       const checked = validateWorkflowInputArgs(meta.inputSchema, args)
-      if (!checked.ok) {
-        throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name })
-      }
+      if (!checked.ok) throw new HelmxError('validation_error', checked.message, 400, { workflow: meta.name })
       args = checked.args
     }
 
@@ -1299,7 +1600,7 @@ export class WorkflowService {
           this.core.resolveActiveDone(run)
           throw error
         }
-        this.nodeScriptDriver.driveNodeScriptRun(run, parent, {
+        this.dslDriver.driveNodeScriptRun(run, parent, {
           script,
           args,
           nodeId: sourceNodeId,

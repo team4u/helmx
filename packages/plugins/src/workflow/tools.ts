@@ -9,6 +9,7 @@ import {
   NODE_ID_PATTERN,
   agentTypeSyntaxError,
   isValidNodeId,
+  redactJsonValue,
   s,
   safeResultText,
   type AgentExecutionInfo,
@@ -18,6 +19,7 @@ import {
 import {
   DEFAULT_MAX_SUBAGENT_DEPTH,
   HARD_MAX_SUBAGENT_DEPTH,
+  extractWorktreeExecutionMeta,
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
@@ -27,15 +29,88 @@ import {
   DIRECT_WORK_GUIDELINE,
 } from '../dispatch-guidelines.js'
 import type { BackgroundPolicy } from './background.js'
-import { EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
+import { canonicalJsonStringify, EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
 import {
   WORKFLOW_SKILL_SOURCE_SCHEMA,
   deriveSubagentNameFromPrompt,
   type RunHeader,
   type WorkflowService,
 } from './runs/index.js'
-import { InflightSubagentRegistry, subagentCallSignature } from './subagent-dedup.js'
-import { executionOf } from './tool-result.js'
+
+/** 插件结构化结果仅保留执行底座实际回传的字段（worktree 经业务 meta 提取）。 */
+export function executionOf(info: AgentExecutionInfo): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (info.nodeId !== undefined) out['nodeId'] = info.nodeId
+  if (info.conversationId !== undefined) out['conversationId'] = info.conversationId
+  if (info.executionId !== undefined) out['executionId'] = info.executionId
+  if (info.effectiveCwd !== undefined) out['effectiveCwd'] = info.effectiveCwd
+  const worktree = extractWorktreeExecutionMeta(info).worktree
+  if (worktree !== undefined) out['worktree'] = { ...worktree }
+  return out
+}
+
+interface SubagentSignatureInput {
+  prompt: string
+  label?: string
+  agentType?: string
+  nodeId?: string
+  cwd?: string
+  isolation?: string
+  fork?: boolean
+  resume?: string
+  model?: string
+  effort?: string
+  gate?: string
+  maxSubagentDepth?: number
+  schema?: Record<string, unknown>
+  attachments?: readonly string[]
+}
+
+function subagentCallSignature(input: SubagentSignatureInput, redact: (text: string) => string): string {
+  const nonEmpty = (v: string | undefined) => (v !== undefined && v !== '' ? v : undefined)
+  const nonEmptyRedacted = (v: string | undefined) => (v !== undefined && v !== '' ? redact(v) : undefined)
+  const trimmedLabel = input.label?.trim() ?? ''
+  const label = trimmedLabel !== '' ? redact(trimmedLabel) : undefined
+  const attachments =
+    input.attachments !== undefined && input.attachments.length > 0
+      ? input.attachments.map((item) => redact(item))
+      : undefined
+  return canonicalJsonStringify({
+    prompt: redact(input.prompt),
+    ...(label !== undefined ? { label } : {}),
+    ...(nonEmpty(input.agentType) !== undefined ? { agentType: input.agentType } : {}),
+    ...(nonEmpty(input.nodeId) !== undefined ? { nodeId: input.nodeId } : {}),
+    ...(nonEmptyRedacted(input.cwd) !== undefined ? { cwd: nonEmptyRedacted(input.cwd) } : {}),
+    ...(input.isolation === 'worktree' ? { isolation: 'worktree' } : {}),
+    ...(input.fork === true ? { fork: true } : {}),
+    ...(nonEmpty(input.resume) !== undefined ? { resume: input.resume } : {}),
+    ...(nonEmptyRedacted(input.model) !== undefined ? { model: nonEmptyRedacted(input.model) } : {}),
+    ...(nonEmpty(input.effort) !== undefined ? { effort: input.effort } : {}),
+    ...(nonEmptyRedacted(input.gate) !== undefined ? { gate: nonEmptyRedacted(input.gate) } : {}),
+    ...(input.maxSubagentDepth !== undefined ? { maxSubagentDepth: input.maxSubagentDepth } : {}),
+    ...(input.schema !== undefined ? { schema: redactJsonValue(input.schema, redact) } : {}),
+    ...(attachments !== undefined ? { attachments } : {}),
+  })
+}
+
+class InflightSubagentRegistry {
+  private readonly entries = new Map<string, { readonly token: symbol; readonly callId?: string }>()
+
+  findConflict(key: string, callId: string | undefined): { callId?: string } | undefined {
+    const existing = this.entries.get(key)
+    if (existing === undefined) return undefined
+    if (callId !== undefined && existing.callId === callId) return undefined
+    return existing.callId !== undefined ? { callId: existing.callId } : {}
+  }
+
+  claim(key: string, callId: string | undefined): () => void {
+    const token = Symbol('subagent-claim')
+    this.entries.set(key, { token, ...(callId !== undefined ? { callId } : {}) })
+    return () => {
+      if (this.entries.get(key)?.token === token) this.entries.delete(key)
+    }
+  }
+}
 
 /** 派工模型工具名：注册、派工能力声明与 UI 投影的唯一来源（消费者不得散落硬编码）。 */
 export const SUBAGENT_TOOL_NAME = 'subagent' as const

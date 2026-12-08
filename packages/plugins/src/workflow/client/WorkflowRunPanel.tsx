@@ -57,7 +57,7 @@ import {
   resolveRunModelSpecs,
   statusFromRun,
   type ExecutionNode,
-} from './execution-model.js'
+} from './models.js'
 import { useInspectedRun, useWorkflowRunsDoc } from './hooks.js'
 import { asPlainRecord, parseResumeFailedResult } from './parsers.js'
 
@@ -287,7 +287,7 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
       }
     >
       {open ? (
-        <div id={bodyId} className="wf-run-body">
+        <div id={bodyId} className="wf-run-body flex-col gap-2">
           <WorkflowRunDetail
             run={run}
             conversationsById={conversationsById}
@@ -498,8 +498,8 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
   }
 
   return (
-    <div className="wf-workbench">
-      <div className="wf-workbench-head">
+    <div className="wf-workbench flex-col gap-2">
+      <div className="wf-workbench-head flex-between flex-wrap">
         <span className="wf-workbench-title">
           <HelmxIcon name="workflow" size={14} />
           <span>{t(COPY.workbenchTitle)}</span>
@@ -541,7 +541,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       ) : tree.length === 0 ? (
         <EmptyState compact title={t(COPY.workbenchNoRuns)} />
       ) : (
-        <div className="wf-workbench-list">
+        <div className="wf-workbench-list flex-col gap-2">
           {tree.map((node) => {
             const run = node.run
             const itemKey = run?.id ?? node.key

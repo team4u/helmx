@@ -13,10 +13,20 @@ import {
   type StatusLightTone,
 } from '@helmx/ui'
 import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
-
-// ---------------------------------------------------------------------------
-// Plugin & doc constants
-// ---------------------------------------------------------------------------
+import {
+  asRecord,
+  opt,
+  readBool,
+  readEnum,
+  readFiniteNum,
+  readNonNegInt,
+  readOptBool,
+  readOptEnum,
+  readOptFiniteNum,
+  readSafeInt,
+  readStr,
+  readTrimmed,
+} from './parse-helpers.ts'
 
 export const TERMINAL_PLUGIN_ID = 'builtin:terminal' as const
 export const TERMINAL_SCREEN_ID = 'workspace' as const
@@ -42,25 +52,11 @@ export function resolveTerminalFontSizeStorageKey(isMobile: boolean): string {
   return isMobile ? TERMINAL_MOBILE_FONT_SIZE_KEY : TERMINAL_DESKTOP_FONT_SIZE_KEY
 }
 
-// ---------------------------------------------------------------------------
-// Core domain DTOs (mirrors design spec §3.1, §4.1, §4.2, §5.1)
-// ---------------------------------------------------------------------------
-
 export type TerminalDesiredState = 'open' | 'closing'
-
 export type TerminalProcessState = 'starting' | 'running' | 'exited' | 'offline' | 'error'
-
 export type TerminalAgentSignalKind = 'unknown' | 'working' | 'needs_attention' | 'idle_hint'
-
-export type TerminalAgentSignalSource =
-  | 'none'
-  | 'hook'
-  | 'osc_bell'
-  | 'tmux_meta'
-  | 'output_heuristic'
-
+export type TerminalAgentSignalSource = 'none' | 'hook' | 'osc_bell' | 'tmux_meta' | 'output_heuristic'
 export type TerminalAgentSignalConfidence = 'high' | 'medium' | 'low'
-
 export type TerminalPresetStatusStrategy = 'shell' | 'agent-hook' | 'agent-heuristic'
 
 export interface TerminalAgentSignal {
@@ -223,10 +219,6 @@ export interface TerminalCreateResult {
   id?: string
 }
 
-// ---------------------------------------------------------------------------
-// WS Channel Protocol (Client <-> Server)
-// ---------------------------------------------------------------------------
-
 export interface TerminalResetFrame {
   type: 'reset'
   seq: number
@@ -280,18 +272,8 @@ export type TerminalConnectionPhase =
   | 'closed'
   | 'error'
 
-// ---------------------------------------------------------------------------
-// Built-in default presets (fallback before server presets doc loads)
-// ---------------------------------------------------------------------------
-
 export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
-  {
-    id: 'shell',
-    name: 'Shell',
-    icon: 'terminal',
-    statusStrategy: 'shell',
-    builtin: true,
-  },
+  { id: 'shell', name: 'Shell', icon: 'terminal', statusStrategy: 'shell', builtin: true },
   {
     id: 'agy',
     name: 'Antigravity (agy)',
@@ -348,130 +330,82 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
 ]
 
 export const DEFAULT_FALLBACK_PRESETS: readonly TerminalPreset[] = BUILTIN_DEFAULT_PRESETS
-
 export type KeybarVisibilityOverride = 'auto' | 'show' | 'hide'
-
 export type TerminalThemeMode = 'follow' | 'light' | 'dark'
 
-export function resolveEffectiveTerminalTheme(
-  mode: TerminalThemeMode,
-  hostTheme: 'light' | 'dark',
-): 'light' | 'dark' {
+export function resolveEffectiveTerminalTheme(mode: TerminalThemeMode, hostTheme: 'light' | 'dark'): 'light' | 'dark' {
   return mode === 'follow' ? hostTheme : mode
 }
 
 export function nextTerminalThemeMode(prev: TerminalThemeMode): TerminalThemeMode {
-  if (prev === 'follow') return 'light'
-  if (prev === 'light') return 'dark'
-  return 'follow'
+  return prev === 'follow' ? 'light' : prev === 'light' ? 'dark' : 'follow'
 }
 
 // ---------------------------------------------------------------------------
 // Defensive doc & payload parsers
 // ---------------------------------------------------------------------------
 
-const VALID_PROCESS_STATES = new Set<TerminalProcessState>([
-  'starting',
-  'running',
-  'exited',
-  'offline',
-  'error',
-])
-
-const VALID_SIGNAL_KINDS = new Set<TerminalAgentSignalKind>([
-  'unknown',
-  'working',
-  'needs_attention',
-  'idle_hint',
-])
-
-const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>([
-  'none',
-  'hook',
-  'osc_bell',
-  'tmux_meta',
-  'output_heuristic',
-])
-
-const VALID_SIGNAL_CONFIDENCES = new Set<TerminalAgentSignalConfidence>([
-  'high',
-  'medium',
-  'low',
-])
+const VALID_PROCESS_STATES = new Set<TerminalProcessState>(['starting', 'running', 'exited', 'offline', 'error'])
+const VALID_SIGNAL_KINDS = new Set<TerminalAgentSignalKind>(['unknown', 'working', 'needs_attention', 'idle_hint'])
+const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>(['none', 'hook', 'osc_bell', 'tmux_meta', 'output_heuristic'])
+const VALID_SIGNAL_CONFIDENCES = new Set<TerminalAgentSignalConfidence>(['high', 'medium', 'low'])
+const VALID_ATTENTION_TONES = new Set<TerminalSummaryDoc['attentionTone']>(['error', 'warn', 'accent', 'ok', 'neutral'])
+const VALID_STRATEGIES = new Set<TerminalPresetStatusStrategy>(['shell', 'agent-hook', 'agent-heuristic'])
 
 export function defaultAgentSignal(kind: TerminalAgentSignalKind = 'unknown'): TerminalAgentSignal {
-  return {
-    kind,
-    source: 'none',
-    confidence: 'low',
-    updatedAt: 0,
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
+  return { kind, source: 'none', confidence: 'low', updatedAt: 0 }
 }
 
 export function normalizeProcessState(value: unknown): TerminalProcessState {
-  if (typeof value === 'string' && VALID_PROCESS_STATES.has(value as TerminalProcessState)) {
-    return value as TerminalProcessState
-  }
-  return 'offline'
+  return typeof value === 'string' && VALID_PROCESS_STATES.has(value as TerminalProcessState)
+    ? (value as TerminalProcessState)
+    : 'offline'
 }
 
 export function normalizeSignalKind(value: unknown): TerminalAgentSignalKind {
-  if (typeof value === 'string' && VALID_SIGNAL_KINDS.has(value as TerminalAgentSignalKind)) {
-    return value as TerminalAgentSignalKind
-  }
-  return 'unknown'
+  return typeof value === 'string' && VALID_SIGNAL_KINDS.has(value as TerminalAgentSignalKind)
+    ? (value as TerminalAgentSignalKind)
+    : 'unknown'
 }
 
 export function parseAgentSignal(raw: unknown): TerminalAgentSignal {
-  if (!isRecord(raw)) return defaultAgentSignal()
-  const kind = normalizeSignalKind(raw['kind'])
-  const source =
-    typeof raw['source'] === 'string' && VALID_SIGNAL_SOURCES.has(raw['source'] as TerminalAgentSignalSource)
-      ? (raw['source'] as TerminalAgentSignalSource)
-      : 'none'
-  const confidence =
-    typeof raw['confidence'] === 'string' &&
-    VALID_SIGNAL_CONFIDENCES.has(raw['confidence'] as TerminalAgentSignalConfidence)
-      ? (raw['confidence'] as TerminalAgentSignalConfidence)
-      : 'low'
-  const summary = typeof raw['summary'] === 'string' && raw['summary'].trim() !== '' ? raw['summary'] : undefined
-  const updatedAt = typeof raw['updatedAt'] === 'number' && Number.isFinite(raw['updatedAt']) ? raw['updatedAt'] : 0
+  const rec = asRecord(raw)
+  if (!rec) return defaultAgentSignal()
+  const rawSummary = readStr(rec, 'summary')
   return {
-    kind,
-    source,
-    confidence,
-    ...(summary !== undefined ? { summary } : {}),
-    updatedAt,
+    kind: normalizeSignalKind(rec['kind']),
+    source: readEnum(rec, 'source', VALID_SIGNAL_SOURCES, 'none'),
+    confidence: readEnum(rec, 'confidence', VALID_SIGNAL_CONFIDENCES, 'low'),
+    ...opt('summary', rawSummary !== undefined && rawSummary.trim() !== '' ? rawSummary : undefined),
+    updatedAt: readFiniteNum(rec, 'updatedAt', 0),
   }
 }
 
 export function parseSessionsDoc(raw: unknown): TerminalSessionRecord[] {
-  if (!isRecord(raw) || !Array.isArray(raw['items'])) return []
+  const rec = asRecord(raw)
+  if (!rec || !Array.isArray(rec['items'])) return []
   const out: TerminalSessionRecord[] = []
-  for (const item of raw['items']) {
-    if (!isRecord(item)) continue
-    const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
-    const nodeId = typeof item['nodeId'] === 'string' ? item['nodeId'].trim() : ''
-    if (id === '' || nodeId === '') continue
+  for (const entry of rec['items']) {
+    const item = asRecord(entry)
+    if (!item) continue
+    const id = readTrimmed(item, 'id')
+    const nodeId = readTrimmed(item, 'nodeId')
+    if (!id || !nodeId) continue
+    const rawTitle = readStr(item, 'title')
+    const rawPreset = readStr(item, 'presetId')
     out.push({
       id,
       nodeId,
-      cwd: typeof item['cwd'] === 'string' ? item['cwd'] : '',
-      title: typeof item['title'] === 'string' && item['title'].trim() !== '' ? item['title'] : id,
-      presetId: typeof item['presetId'] === 'string' && item['presetId'].trim() !== '' ? item['presetId'] : 'shell',
-      ...(typeof item['model'] === 'string' && item['model'].trim() !== '' ? { model: item['model'].trim() } : {}),
-      ...(typeof item['tmuxSessionName'] === 'string' ? { tmuxSessionName: item['tmuxSessionName'] } : {}),
-      ...(typeof item['ownerId'] === 'string' ? { ownerId: item['ownerId'] } : {}),
-      generation: typeof item['generation'] === 'number' && Number.isFinite(item['generation']) ? item['generation'] : 1,
-      ...(typeof item['requestId'] === 'string' ? { requestId: item['requestId'] } : {}),
-      ...(typeof item['conversationId'] === 'number' && Number.isSafeInteger(item['conversationId'])
-        ? { conversationId: item['conversationId'] }
-        : {}),
-      createdAt: typeof item['createdAt'] === 'number' && Number.isFinite(item['createdAt']) ? item['createdAt'] : 0,
+      cwd: readStr(item, 'cwd') ?? '',
+      title: rawTitle !== undefined && rawTitle.trim() !== '' ? rawTitle : id,
+      presetId: rawPreset !== undefined && rawPreset.trim() !== '' ? rawPreset : 'shell',
+      ...opt('model', readTrimmed(item, 'model')),
+      ...opt('tmuxSessionName', readStr(item, 'tmuxSessionName')),
+      ...opt('ownerId', readStr(item, 'ownerId')),
+      generation: readFiniteNum(item, 'generation', 1),
+      ...opt('requestId', readStr(item, 'requestId')),
+      ...opt('conversationId', readSafeInt(item, 'conversationId')),
+      createdAt: readFiniteNum(item, 'createdAt', 0),
       desiredState: item['desiredState'] === 'closing' ? 'closing' : 'open',
     })
   }
@@ -484,54 +418,38 @@ export function parseSummaryDoc(raw: unknown): {
 } {
   const byId = new Map<string, TerminalSummaryEntry>()
   const items: TerminalSummaryEntry[] = []
-  if (!isRecord(raw)) {
-    return {
-      doc: { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, items },
-      byId,
-    }
+  const rec = asRecord(raw)
+  if (!rec) {
+    return { doc: { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, items }, byId }
   }
-  const addEntry = (idHint: string, entry: unknown): void => {
-    if (!isRecord(entry)) return
-    const id = typeof entry['id'] === 'string' && entry['id'] !== '' ? entry['id'] : idHint
+  const addEntry = (idHint: string, entryRaw: unknown): void => {
+    const entry = asRecord(entryRaw)
+    if (!entry) return
+    const id = readStr(entry, 'id') || idHint
     if (id === '') return
     const parsed: TerminalSummaryEntry = {
       id,
       processState: normalizeProcessState(entry['processState']),
       signalKind: normalizeSignalKind(entry['signalKind']),
       unreadAttention: entry['unreadAttention'] === true,
-      attachedClients:
-        typeof entry['attachedClients'] === 'number' && Number.isFinite(entry['attachedClients'])
-          ? Math.max(0, Math.floor(entry['attachedClients']))
-          : 0,
+      attachedClients: readNonNegInt(entry, 'attachedClients', 0),
     }
     byId.set(id, parsed)
     items.push(parsed)
   }
 
-  if (Array.isArray(raw['terminals'])) {
-    for (const item of raw['terminals']) addEntry('', item)
-  } else if (Array.isArray(raw['items'])) {
-    for (const item of raw['items']) addEntry('', item)
-  } else if (isRecord(raw['byId'])) {
-    for (const [key, val] of Object.entries(raw['byId'])) addEntry(key, val)
-  } else if (isRecord(raw['terminals'])) {
-    for (const [key, val] of Object.entries(raw['terminals'])) addEntry(key, val)
+  if (Array.isArray(rec['terminals'])) for (const item of rec['terminals']) addEntry('', item)
+  else if (Array.isArray(rec['items'])) for (const item of rec['items']) addEntry('', item)
+  else {
+    const mapSource = asRecord(rec['byId']) ?? asRecord(rec['terminals'])
+    if (mapSource) for (const [key, val] of Object.entries(mapSource)) addEntry(key, val)
   }
-
-  const rawTone = raw['attentionTone']
-  const attentionTone =
-    rawTone === 'error' || rawTone === 'warn' || rawTone === 'accent' || rawTone === 'ok' || rawTone === 'neutral'
-      ? rawTone
-      : 'neutral'
 
   return {
     doc: {
-      attentionCount:
-        typeof raw['attentionCount'] === 'number' && Number.isFinite(raw['attentionCount'])
-          ? Math.max(0, Math.floor(raw['attentionCount']))
-          : 0,
-      attentionTone,
-      hasWorking: raw['hasWorking'] === true,
+      attentionCount: readNonNegInt(rec, 'attentionCount', 0),
+      attentionTone: readEnum(rec, 'attentionTone', VALID_ATTENTION_TONES, 'neutral'),
+      hasWorking: rec['hasWorking'] === true,
       items,
     },
     byId,
@@ -541,21 +459,19 @@ export function parseSummaryDoc(raw: unknown): {
 export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
   const customItems: TerminalPreset[] = []
   const hidden = new Set<string>()
+  const rec = asRecord(raw)
 
-  if (isRecord(raw)) {
-    if (Array.isArray(raw['hiddenBuiltinIds'])) {
-      for (const id of raw['hiddenBuiltinIds']) {
-        if (typeof id === 'string') hidden.add(id)
-      }
+  if (rec) {
+    if (Array.isArray(rec['hiddenBuiltinIds'])) {
+      for (const id of rec['hiddenBuiltinIds']) if (typeof id === 'string') hidden.add(id)
     }
-    const list = Array.isArray(raw['items']) ? raw['items'] : Array.isArray(raw['presets']) ? raw['presets'] : []
-    for (const item of list) {
-      if (!isRecord(item)) continue
-      const id = typeof item['id'] === 'string' ? item['id'].trim() : ''
-      const name = typeof item['name'] === 'string' ? item['name'].trim() : ''
-      if (id === '' || name === '') continue
-      // `command` / `args` / `env` are launch configuration stored in the plugin's PRIVATE doc and
-      // are intentionally never part of the public `presets` projection (they may carry secrets).
+    const list = Array.isArray(rec['items']) ? rec['items'] : Array.isArray(rec['presets']) ? rec['presets'] : []
+    for (const entry of list) {
+      const item = asRecord(entry)
+      if (!item) continue
+      const id = readTrimmed(item, 'id')
+      const name = readTrimmed(item, 'name')
+      if (!id || !name) continue
       const blockedPatterns = Array.isArray(item['blockedPatterns'])
         ? item['blockedPatterns'].filter((p): p is string => typeof p === 'string')
         : undefined
@@ -564,39 +480,28 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
         : undefined
       const models = Array.isArray(item['models'])
         ? item['models']
-            .map((m): TerminalPresetModelOption | null => {
-              if (!isRecord(m)) return null
-              const mId = typeof m['id'] === 'string' ? m['id'].trim() : ''
-              if (mId === '') return null
-              const mLabel = typeof m['label'] === 'string' && m['label'].trim() !== '' ? m['label'].trim() : mId
+            .map((mRaw): TerminalPresetModelOption | null => {
+              const m = asRecord(mRaw)
+              const mId = m ? readTrimmed(m, 'id') : undefined
+              if (!m || !mId) return null
               const mSource = m['source'] === 'cli' || m['source'] === 'static' ? m['source'] : undefined
-              return { id: mId, label: mLabel, ...(mSource ? { source: mSource } : {}) }
+              return { id: mId, label: readTrimmed(m, 'label') ?? mId, ...(mSource ? { source: mSource } : {}) }
             })
             .filter((m): m is TerminalPresetModelOption => m !== null)
         : undefined
-      const strategy =
-        item['statusStrategy'] === 'shell' ||
-        item['statusStrategy'] === 'agent-hook' ||
-        item['statusStrategy'] === 'agent-heuristic'
-          ? item['statusStrategy']
-          : undefined
+      const rawIcon = readStr(item, 'icon')
+      const rawProbe = readStr(item, 'probeBinary')
       customItems.push({
         id,
         name,
-        ...(typeof item['icon'] === 'string' && item['icon'].trim() !== '' ? { icon: item['icon'] } : {}),
-        ...(typeof item['probeBinary'] === 'string' && item['probeBinary'].trim() !== ''
-          ? { probeBinary: item['probeBinary'] }
-          : {}),
-        ...(strategy !== undefined ? { statusStrategy: strategy } : {}),
-        ...(blockedPatterns !== undefined && blockedPatterns.length > 0 ? { blockedPatterns } : {}),
-        ...(workingPatterns !== undefined && workingPatterns.length > 0 ? { workingPatterns } : {}),
-        ...(typeof item['modelFlag'] === 'string' && item['modelFlag'].trim() !== ''
-          ? { modelFlag: item['modelFlag'].trim() }
-          : {}),
-        ...(typeof item['defaultModel'] === 'string' && item['defaultModel'].trim() !== ''
-          ? { defaultModel: item['defaultModel'].trim() }
-          : {}),
-        ...(models !== undefined && models.length > 0 ? { models } : {}),
+        ...opt('icon', rawIcon !== undefined && rawIcon.trim() !== '' ? rawIcon : undefined),
+        ...opt('probeBinary', rawProbe !== undefined && rawProbe.trim() !== '' ? rawProbe : undefined),
+        ...opt('statusStrategy', readOptEnum(item, 'statusStrategy', VALID_STRATEGIES)),
+        ...opt('blockedPatterns', blockedPatterns && blockedPatterns.length > 0 ? blockedPatterns : undefined),
+        ...opt('workingPatterns', workingPatterns && workingPatterns.length > 0 ? workingPatterns : undefined),
+        ...opt('modelFlag', readTrimmed(item, 'modelFlag')),
+        ...opt('defaultModel', readTrimmed(item, 'defaultModel')),
+        ...opt('models', models && models.length > 0 ? models : undefined),
         builtin: item['builtin'] === true,
       })
     }
@@ -617,11 +522,8 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
 // Line-oriented text <-> structured helpers (shared by Create & Preset drawers)
 // ---------------------------------------------------------------------------
 
-/** A rejected line in a multi-line editor (`KEY=VALUE` env or `model-id | label` models). */
 export interface TerminalLineTextError {
-  /** 1-based line number of the offending entry. */
   line: number
-  /** Trimmed offending line for display. */
   raw: string
 }
 
@@ -629,13 +531,6 @@ export type TerminalEnvTextParseResult =
   | { ok: true; env: Record<string, string> }
   | { ok: false; error: TerminalLineTextError }
 
-/**
- * Parses user-entered `KEY=VALUE` lines (one per line) into an env map.
- * Blank lines are skipped; the value is everything after the FIRST `=` (may contain `=` or be
- * empty); duplicate keys keep the last occurrence. A line without `=` or with an empty key is
- * rejected instead of silently dropped so the user never loses a variable they meant to set.
- * Variable-name validity and reserved keys stay a server-side concern (`validateEnvMap`).
- */
 export function parseEnvText(text: string): TerminalEnvTextParseResult {
   const env: Record<string, string> = {}
   const lines = text.split('\n')
@@ -644,36 +539,20 @@ export function parseEnvText(text: string): TerminalEnvTextParseResult {
     if (raw === '') continue
     const eq = raw.indexOf('=')
     const key = eq === -1 ? raw : raw.slice(0, eq).trim()
-    if (eq === -1 || key === '') {
-      return { ok: false, error: { line: i + 1, raw } }
-    }
+    if (eq === -1 || key === '') return { ok: false, error: { line: i + 1, raw } }
     env[key] = raw.slice(eq + 1).trim()
   }
   return { ok: true, env }
 }
 
-/** Inverse of `parseEnvText`: key-sorted `KEY=VALUE` lines for back-filling editor text. */
 export function formatEnvText(env: Record<string, string> | undefined): string {
-  if (!env) return ''
-  return Object.keys(env)
-    .sort()
-    .map((key) => `${key}=${env[key] ?? ''}`)
-    .join('\n')
+  return env ? Object.keys(env).sort().map((key) => `${key}=${env[key] ?? ''}`).join('\n') : ''
 }
 
 export type TerminalPresetModelsTextParseResult =
   | { ok: true; models: Array<{ id: string; label: string }> }
   | { ok: false; error: TerminalLineTextError }
 
-/**
- * Parses preset model list lines (`model-id` or `model-id | Display name`) into static model
- * options. Splitting happens at the FIRST `|` so labels may contain `|`; a label that is blank
- * after trimming falls back to the id. Blank lines are skipped; order and duplicate ids are
- * passed through for the server, which keeps the first occurrence. A line whose id is empty is
- * rejected instead of silently dropped so the user never loses an entry they meant to keep.
- * `MODEL_ID_PATTERN`, the entry cap, and label validation stay server-side concerns
- * (`validatePresetSaveInput`).
- */
 export function parsePresetModelsText(text: string): TerminalPresetModelsTextParseResult {
   const models: Array<{ id: string; label: string }> = []
   const lines = text.split('\n')
@@ -682,145 +561,103 @@ export function parsePresetModelsText(text: string): TerminalPresetModelsTextPar
     if (raw === '') continue
     const bar = raw.indexOf('|')
     const id = (bar === -1 ? raw : raw.slice(0, bar)).trim()
-    if (id === '') {
-      return { ok: false, error: { line: i + 1, raw } }
-    }
+    if (id === '') return { ok: false, error: { line: i + 1, raw } }
     const label = bar === -1 ? id : raw.slice(bar + 1).trim()
     models.push({ id, label: label === '' ? id : label })
   }
   return { ok: true, models }
 }
 
-/** Inverse of `parsePresetModelsText`: server order kept; bare `id` when the label equals the id. */
-export function formatPresetModelsText(
-  models: readonly TerminalPresetModelOption[] | undefined,
-): string {
-  if (!models) return ''
-  return models
-    .map((m) => (m.label !== '' && m.label !== m.id ? `${m.id} | ${m.label}` : m.id))
-    .join('\n')
+export function formatPresetModelsText(models: readonly TerminalPresetModelOption[] | undefined): string {
+  return models ? models.map((m) => (m.label !== '' && m.label !== m.id ? `${m.id} | ${m.label}` : m.id)).join('\n') : ''
 }
 
 export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProbeNodeResult {
-  if (!isRecord(raw)) {
-    return { nodeId, supported: false, tmuxAvailable: false, presets: [] }
-  }
-  const capsRaw = isRecord(raw['capabilities']) ? raw['capabilities'] : raw
-  const supported = raw['supported'] === true || capsRaw['supported'] === true || capsRaw['tmuxAvailable'] === true
-  const tmuxAvailable = raw['tmuxAvailable'] === true || capsRaw['tmuxAvailable'] === true
+  const rec = asRecord(raw)
+  if (!rec) return { nodeId, supported: false, tmuxAvailable: false, presets: [] }
+  const capsRaw = asRecord(rec['capabilities']) ?? rec
+  const supported = rec['supported'] === true || capsRaw['supported'] === true || capsRaw['tmuxAvailable'] === true
+  const tmuxAvailable = rec['tmuxAvailable'] === true || capsRaw['tmuxAvailable'] === true
+
   const presets: TerminalProbePresetStatus[] = []
-  if (Array.isArray(raw['presets'])) {
-    for (const p of raw['presets']) {
-      if (!isRecord(p) || typeof p['id'] !== 'string') continue
+  if (Array.isArray(rec['presets'])) {
+    for (const pRaw of rec['presets']) {
+      const p = asRecord(pRaw)
+      const id = p ? readStr(p, 'id') : undefined
+      if (!p || id === undefined) continue
       presets.push({
-        id: p['id'],
-        ...(typeof p['name'] === 'string' ? { name: p['name'] } : {}),
+        id,
+        ...opt('name', readStr(p, 'name')),
         available: p['available'] === true || p['installed'] === true,
-        ...(typeof p['probeBinary'] === 'string' ? { probeBinary: p['probeBinary'] } : {}),
+        ...opt('probeBinary', readStr(p, 'probeBinary')),
       })
     }
-  } else if (isRecord(raw['installedPresets'])) {
-    for (const [id, available] of Object.entries(raw['installedPresets'])) {
-      presets.push({ id, available: available === true })
-    }
-  } else if (isRecord(capsRaw['availablePresets'])) {
-    for (const [id, available] of Object.entries(capsRaw['availablePresets'])) {
-      presets.push({ id, available: available === true })
+  } else {
+    const presetMap = asRecord(rec['installedPresets']) ?? asRecord(capsRaw['availablePresets'])
+    if (presetMap) {
+      for (const [id, available] of Object.entries(presetMap)) {
+        presets.push({ id, available: available === true })
+      }
     }
   }
 
+  const capsReason = readStr(capsRaw, 'reason') ?? readStr(capsRaw, 'errorMessage')
+  const platform = readStr(rec, 'platform') ?? readStr(capsRaw, 'platform')
+  const tmuxVersion = readStr(rec, 'tmuxVersion') ?? readStr(capsRaw, 'tmuxVersion')
+  const reason = readStr(rec, 'reason') ?? capsReason
+  const installHint = readStr(rec, 'installHint') ?? readStr(capsRaw, 'installHint')
+
   return {
-    nodeId: typeof raw['nodeId'] === 'string' && raw['nodeId'] !== '' ? raw['nodeId'] : nodeId,
-    ...(typeof raw['online'] === 'boolean' ? { online: raw['online'] } : {}),
-    ...(typeof raw['platform'] === 'string'
-      ? { platform: raw['platform'] }
-      : typeof capsRaw['platform'] === 'string'
-        ? { platform: capsRaw['platform'] }
-        : {}),
+    nodeId: readStr(rec, 'nodeId') || nodeId,
+    ...opt('online', readOptBool(rec, 'online')),
+    ...opt('platform', platform),
     supported,
     tmuxAvailable,
-    ...(typeof raw['tmuxVersion'] === 'string'
-      ? { tmuxVersion: raw['tmuxVersion'] }
-      : typeof capsRaw['tmuxVersion'] === 'string'
-        ? { tmuxVersion: capsRaw['tmuxVersion'] }
-        : {}),
-    ...(typeof raw['reason'] === 'string'
-      ? { reason: raw['reason'] }
-      : typeof capsRaw['reason'] === 'string'
-        ? { reason: capsRaw['reason'] }
-        : typeof capsRaw['errorMessage'] === 'string'
-          ? { reason: capsRaw['errorMessage'] }
-          : {}),
-    ...(typeof raw['installHint'] === 'string'
-      ? { installHint: raw['installHint'] }
-      : typeof capsRaw['installHint'] === 'string'
-        ? { installHint: capsRaw['installHint'] }
-        : {}),
+    ...opt('tmuxVersion', tmuxVersion),
+    ...opt('reason', reason),
+    ...opt('installHint', installHint),
     capabilities: {
       supported,
       tmuxAvailable,
-      ...(typeof capsRaw['platform'] === 'string' ? { platform: capsRaw['platform'] } : {}),
-      ...(typeof capsRaw['tmuxVersion'] === 'string' ? { tmuxVersion: capsRaw['tmuxVersion'] } : {}),
-      ...(typeof capsRaw['reason'] === 'string'
-        ? { reason: capsRaw['reason'] }
-        : typeof capsRaw['errorMessage'] === 'string'
-          ? { reason: capsRaw['errorMessage'] }
-          : {}),
-      ...(typeof capsRaw['installHint'] === 'string' ? { installHint: capsRaw['installHint'] } : {}),
-      ...(typeof capsRaw['supportsExtendedKeys'] === 'boolean'
-        ? { supportsExtendedKeys: capsRaw['supportsExtendedKeys'] }
-        : {}),
-      ...(typeof capsRaw['supportsAllowPassthrough'] === 'boolean'
-        ? { supportsAllowPassthrough: capsRaw['supportsAllowPassthrough'] }
-        : {}),
-      ...(typeof capsRaw['supportsSubscription'] === 'boolean'
-        ? { supportsSubscription: capsRaw['supportsSubscription'] }
-        : {}),
-      ...(typeof capsRaw['supportsPauseAfter'] === 'boolean'
-        ? { supportsPauseAfter: capsRaw['supportsPauseAfter'] }
-        : {}),
-      ...(typeof capsRaw['supportsSendKeysHexUtf8'] === 'boolean'
-        ? { supportsSendKeysHexUtf8: capsRaw['supportsSendKeysHexUtf8'] }
-        : {}),
+      ...opt('platform', readStr(capsRaw, 'platform')),
+      ...opt('tmuxVersion', readStr(capsRaw, 'tmuxVersion')),
+      ...opt('reason', capsReason),
+      ...opt('installHint', readStr(capsRaw, 'installHint')),
+      ...opt('supportsExtendedKeys', readOptBool(capsRaw, 'supportsExtendedKeys')),
+      ...opt('supportsAllowPassthrough', readOptBool(capsRaw, 'supportsAllowPassthrough')),
+      ...opt('supportsSubscription', readOptBool(capsRaw, 'supportsSubscription')),
+      ...opt('supportsPauseAfter', readOptBool(capsRaw, 'supportsPauseAfter')),
+      ...opt('supportsSendKeysHexUtf8', readOptBool(capsRaw, 'supportsSendKeysHexUtf8')),
     },
     presets,
   }
 }
 
-export function parsePresetModelsResult(
-  presetId: string,
-  raw: unknown,
-): TerminalPresetModelsResult {
-  if (!isRecord(raw)) {
-    return { presetId, supported: false, probed: false, items: [] }
-  }
+export function parsePresetModelsResult(presetId: string, raw: unknown): TerminalPresetModelsResult {
+  const rec = asRecord(raw)
+  if (!rec) return { presetId, supported: false, probed: false, items: [] }
   const items: Array<{ id: string; label: string; source: 'static' | 'cli' }> = []
   const seen = new Set<string>()
-  if (Array.isArray(raw['items'])) {
-    for (const entry of raw['items']) {
-      if (!isRecord(entry)) continue
-      const id = typeof entry['id'] === 'string' ? entry['id'].trim() : ''
-      if (id === '' || seen.has(id)) continue
+  if (Array.isArray(rec['items'])) {
+    for (const entryRaw of rec['items']) {
+      const entry = asRecord(entryRaw)
+      const id = entry ? readTrimmed(entry, 'id') : undefined
+      if (!entry || !id || seen.has(id)) continue
       seen.add(id)
-      const label =
-        typeof entry['label'] === 'string' && entry['label'].trim() !== '' ? entry['label'].trim() : id
-      const source: 'static' | 'cli' = entry['source'] === 'cli' ? 'cli' : 'static'
-      items.push({ id, label, source })
+      items.push({
+        id,
+        label: readTrimmed(entry, 'label') ?? id,
+        source: entry['source'] === 'cli' ? 'cli' : 'static',
+      })
     }
   }
   return {
-    presetId: typeof raw['presetId'] === 'string' && raw['presetId'].trim() !== '' ? raw['presetId'].trim() : presetId,
-    supported: raw['supported'] === true || items.length > 0,
-    ...(typeof raw['modelFlag'] === 'string' && raw['modelFlag'].trim() !== ''
-      ? { modelFlag: raw['modelFlag'].trim() }
-      : {}),
-    ...(typeof raw['defaultModel'] === 'string' && raw['defaultModel'].trim() !== ''
-      ? { defaultModel: raw['defaultModel'].trim() }
-      : {}),
-    probed: raw['probed'] === true,
-    ...(typeof raw['probeReason'] === 'string' && raw['probeReason'].trim() !== ''
-      ? { probeReason: raw['probeReason'].trim() }
-      : {}),
+    presetId: readTrimmed(rec, 'presetId') ?? presetId,
+    supported: rec['supported'] === true || items.length > 0,
+    ...opt('modelFlag', readTrimmed(rec, 'modelFlag')),
+    ...opt('defaultModel', readTrimmed(rec, 'defaultModel')),
+    probed: readBool(rec, 'probed', false),
+    ...opt('probeReason', readTrimmed(rec, 'probeReason')),
     items,
   }
 }
@@ -831,11 +668,7 @@ export function synthesizeTerminalList(
   runtimeById: ReadonlyMap<string, TerminalRuntimeDetail>,
   nodes: HostNodesSlice | undefined,
 ): TerminalListItem[] {
-  const nodeMap = new Map<string, NodeInfo>()
-  if (nodes !== undefined) {
-    for (const node of nodes) nodeMap.set(node.id, node)
-  }
-
+  const nodeMap = new Map<string, NodeInfo>((nodes ?? []).map((n) => [n.id, n]))
   return sessions
     .filter((s) => s.desiredState !== 'closing')
     .map((session) => {
@@ -846,39 +679,31 @@ export function synthesizeTerminalList(
       const processState: TerminalProcessState = !nodeOnline
         ? 'offline'
         : (summary?.processState ?? runtime?.processState ?? 'running')
-      const signalKind: TerminalAgentSignalKind =
-        summary?.signalKind ?? runtime?.agentSignal?.kind ?? 'unknown'
-      const agentSignal: TerminalAgentSignal =
+      const signalKind = summary?.signalKind ?? runtime?.agentSignal?.kind ?? 'unknown'
+      const agentSignal =
         runtime?.agentSignal !== undefined && runtime.agentSignal.kind === signalKind
           ? runtime.agentSignal
           : defaultAgentSignal(signalKind)
-      const unreadAttention = summary?.unreadAttention ?? runtime?.unreadAttention ?? false
-      const attachedClients = summary?.attachedClients ?? runtime?.attachedClients ?? 0
-
       return {
         ...session,
         processState,
         agentSignal,
-        unreadAttention,
-        attachedClients,
-        ...(runtime?.foregroundCommand !== undefined ? { foregroundCommand: runtime.foregroundCommand } : {}),
-        ...(runtime?.paneTitle !== undefined ? { paneTitle: runtime.paneTitle } : {}),
-        ...(runtime?.cols !== undefined ? { cols: runtime.cols } : {}),
-        ...(runtime?.rows !== undefined ? { rows: runtime.rows } : {}),
-        ...(runtime?.exitCode !== undefined ? { exitCode: runtime.exitCode } : {}),
-        ...(runtime?.lastActivityAt !== undefined ? { lastActivityAt: runtime.lastActivityAt } : {}),
-        ...(runtime?.error !== undefined
-          ? { error: runtime.error }
-          : runtime?.errorMessage !== undefined
-            ? { error: runtime.errorMessage }
-            : {}),
+        unreadAttention: summary?.unreadAttention ?? runtime?.unreadAttention ?? false,
+        attachedClients: summary?.attachedClients ?? runtime?.attachedClients ?? 0,
+        ...opt('foregroundCommand', runtime?.foregroundCommand),
+        ...opt('paneTitle', runtime?.paneTitle),
+        ...opt('cols', runtime?.cols),
+        ...opt('rows', runtime?.rows),
+        ...opt('exitCode', runtime?.exitCode),
+        ...opt('lastActivityAt', runtime?.lastActivityAt),
+        ...opt('error', runtime?.error ?? runtime?.errorMessage),
         nodeOnline,
       }
     })
 }
 
 // ---------------------------------------------------------------------------
-// Conversation-Aligned Status Presentation (single source of truth)
+// Conversation-Aligned Status Presentation
 // ---------------------------------------------------------------------------
 
 export interface TerminalStatusPresentation {
@@ -893,13 +718,6 @@ export type TerminalStatusInput = Pick<
   'processState' | 'agentSignal' | 'unreadAttention' | 'exitCode' | 'error' | 'foregroundCommand'
 >
 
-/**
- * Aligns terminal status lights and badges 100% with Helmx `ConversationStatusLight`:
- * - Idle / unknown / read-exited terminals stay completely calm (`tone: null`, `badgeLabel: undefined`)
- *   with ZERO green "running" pill and ZERO status dot;
- * - Active states (`working`, `needs_attention`, unread `done`, `starting`, `offline`, `error`,
- *   unread `exited`) light up with crisp semantics and full diagnostic tooltip text.
- */
 export function resolveTerminalStatusPresentation(
   item: TerminalStatusInput,
   locale: HelmxLocale,
@@ -908,117 +726,62 @@ export function resolveTerminalStatusPresentation(
 
   if (item.processState === 'starting') {
     const label = tr({ en: 'Starting', 'zh-CN': '启动中' })
-    return {
-      tone: 'working',
-      badgeTone: 'accent',
-      badgeLabel: label,
-      tooltip: label,
-    }
+    return { tone: 'working', badgeTone: 'accent', badgeLabel: label, tooltip: label }
   }
-
   if (item.processState === 'offline') {
-    const label = tr({ en: 'Offline', 'zh-CN': '离线' })
-    const tip = tr({ en: 'Node offline', 'zh-CN': '节点离线' })
     return {
       tone: 'idle',
       badgeTone: 'warn',
-      badgeLabel: label,
-      tooltip: tip,
+      badgeLabel: tr({ en: 'Offline', 'zh-CN': '离线' }),
+      tooltip: tr({ en: 'Node offline', 'zh-CN': '节点离线' }),
     }
   }
-
   if (item.processState === 'error') {
     const label = tr({ en: 'Error', 'zh-CN': '错误' })
-    return {
-      tone: 'failed',
-      badgeTone: 'err',
-      badgeLabel: label,
-      tooltip: item.error ? `${label}: ${item.error}` : label,
-    }
+    return { tone: 'failed', badgeTone: 'err', badgeLabel: label, tooltip: item.error ? `${label}: ${item.error}` : label }
   }
-
   if (item.processState === 'exited') {
     const label = tr({ en: 'Exited', 'zh-CN': '已退出' })
     const hasExitCode = item.exitCode !== undefined && item.exitCode !== null
     const isErrorExit = hasExitCode && item.exitCode !== 0
-    const exitSuffix = hasExitCode ? ` (exit ${item.exitCode})` : ''
-    const summaryPart = item.agentSignal.summary ? ` · ${item.agentSignal.summary}` : ''
-    const tooltip = `${label}${exitSuffix}${summaryPart}`
-    if (item.unreadAttention) {
-      return {
-        tone: isErrorExit ? 'failed' : 'done',
-        badgeTone: isErrorExit ? 'err' : 'ok',
-        badgeLabel: label,
-        tooltip,
-      }
-    }
-    return {
-      tone: null,
-      tooltip,
-    }
+    const tooltip = `${label}${hasExitCode ? ` (exit ${item.exitCode})` : ''}${item.agentSignal.summary ? ` · ${item.agentSignal.summary}` : ''}`
+    return item.unreadAttention
+      ? { tone: isErrorExit ? 'failed' : 'done', badgeTone: isErrorExit ? 'err' : 'ok', badgeLabel: label, tooltip }
+      : { tone: null, tooltip }
   }
 
-  // processState === 'running'
   const signal = item.agentSignal
-  const sourceDetail =
-    signal.source !== 'none'
-      ? `${agentSignalSourceLabel(signal.source, locale)} (${signal.confidence})`
-      : ''
+  const sourceDetail = signal.source !== 'none' ? `${agentSignalSourceLabel(signal.source, locale)} (${signal.confidence})` : ''
+  const joinDetails = (parts: ReadonlyArray<string | undefined>): string =>
+    parts.filter((p): p is string => Boolean(p && p.trim() !== '')).join(' · ')
 
   if (signal.kind === 'needs_attention') {
     const label = tr({ en: 'Needs Attention', 'zh-CN': '待确认' })
-    const details = [label, sourceDetail, signal.summary].filter((p) => Boolean(p && p.trim() !== ''))
-    return {
-      tone: 'blocked',
-      badgeTone: 'warn',
-      badgeLabel: label,
-      tooltip: details.join(' · '),
-    }
+    return { tone: 'blocked', badgeTone: 'warn', badgeLabel: label, tooltip: joinDetails([label, sourceDetail, signal.summary]) }
   }
-
   if (signal.kind === 'working') {
     const label = tr({ en: 'Working', 'zh-CN': '工作中' })
-    const details = [label, sourceDetail, signal.summary ?? item.foregroundCommand].filter(
-      (p) => Boolean(p && p.trim() !== ''),
-    )
     return {
       tone: 'working',
       badgeTone: 'accent',
       badgeLabel: label,
-      tooltip: details.join(' · '),
+      tooltip: joinDetails([label, sourceDetail, signal.summary ?? item.foregroundCommand]),
     }
   }
-
   if (item.unreadAttention) {
     const label = tr({ en: 'Done', 'zh-CN': '已完成' })
-    const details = [label, signal.summary].filter((p) => Boolean(p && p.trim() !== ''))
-    return {
-      tone: 'done',
-      badgeTone: 'ok',
-      badgeLabel: label,
-      tooltip: details.join(' · '),
-    }
+    return { tone: 'done', badgeTone: 'ok', badgeLabel: label, tooltip: joinDetails([label, signal.summary]) }
   }
-
-  // Calm idle state (idle_hint or unknown — idle shell, idle agy, vim, etc.)
   const idleLabel = tr({ en: 'Idle', 'zh-CN': '就绪' })
-  return {
-    tone: null,
-    tooltip: item.foregroundCommand ? `${idleLabel} · ${item.foregroundCommand}` : idleLabel,
-  }
+  return { tone: null, tooltip: item.foregroundCommand ? `${idleLabel} · ${item.foregroundCommand}` : idleLabel }
 }
 
-/**
- * Plugin-bundle-safe equivalent of `isPluginSummaryActive` from `@helmx/protocol`:
- * returns true iff the target plugin is enabled, active (or status omitted), and error-free.
- */
 export function isPluginActive(
   plugins: ReadonlyArray<Pick<PluginSummary, 'id' | 'enabled' | 'status' | 'error'>>,
   pluginId: string,
 ): boolean {
   const match = plugins.find((p) => p.id === pluginId)
-  if (!match) return false
-  return match.enabled && (match.status === undefined || match.status === 'active') && match.error === undefined
+  return Boolean(match && match.enabled && (match.status === undefined || match.status === 'active') && match.error === undefined)
 }
 
 export function resolvePresetIcon(presetId: string, presets: readonly TerminalPreset[]): HelmxIconName {
@@ -1031,11 +794,10 @@ export function resolvePresetIcon(presetId: string, presets: readonly TerminalPr
 }
 
 // ---------------------------------------------------------------------------
-// URL target builders
+// URL target builders & persisted state validators
 // ---------------------------------------------------------------------------
 
 export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'exited'
-
 export type TerminalScreenDrawerId = 'presets' | 'shortcuts' | 'toolbar'
 
 export function buildTerminalScreenTarget(params?: {
@@ -1076,9 +838,10 @@ export function buildChangesSplitTarget(conversationId?: number, terminalId?: st
 const MAX_RECENT_CWDS_PER_NODE = 8
 
 export function parsePersistedRecentCwds(raw: unknown): Record<string, string[]> | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = asRecord(raw)
+  if (!rec) return undefined
   const out: Record<string, string[]> = {}
-  for (const [nodeId, list] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [nodeId, list] of Object.entries(rec)) {
     if (!Array.isArray(list)) continue
     const clean: string[] = []
     for (const item of list) {
@@ -1100,26 +863,17 @@ export function recordRecentCwd(
   const cleanNode = nodeId.trim()
   const cleanCwd = cwd.trim()
   if (cleanNode === '' || cleanCwd === '') return { ...prev }
-  const existing = prev[cleanNode] ?? []
-  const nextList = [cleanCwd, ...existing.filter((item) => item !== cleanCwd)].slice(
+  const nextList = [cleanCwd, ...(prev[cleanNode] ?? []).filter((item) => item !== cleanCwd)].slice(
     0,
     MAX_RECENT_CWDS_PER_NODE,
   )
-  return {
-    ...prev,
-    [cleanNode]: nextList,
-  }
+  return { ...prev, [cleanNode]: nextList }
 }
-
-// ---------------------------------------------------------------------------
-// Persisted state validators (for @helmx/ui usePersistedState)
-// ---------------------------------------------------------------------------
 
 export function parsePersistedFontSize(raw: unknown): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined
   const rounded = Math.round(raw)
-  if (rounded < TERMINAL_MIN_FONT_SIZE || rounded > TERMINAL_MAX_FONT_SIZE) return undefined
-  return rounded
+  return rounded >= TERMINAL_MIN_FONT_SIZE && rounded <= TERMINAL_MAX_FONT_SIZE ? rounded : undefined
 }
 
 export function parsePersistedBoolean(raw: unknown): boolean | undefined {
@@ -1127,45 +881,37 @@ export function parsePersistedBoolean(raw: unknown): boolean | undefined {
 }
 
 export function parsePersistedKeybarVisibility(raw: unknown): KeybarVisibilityOverride | undefined {
-  if (raw === 'auto' || raw === 'show' || raw === 'hide') return raw
-  return undefined
+  return raw === 'auto' || raw === 'show' || raw === 'hide' ? raw : undefined
 }
 
 export function parsePersistedTerminalThemeMode(raw: unknown): TerminalThemeMode | undefined {
-  if (raw === 'follow' || raw === 'light' || raw === 'dark') return raw
-  return undefined
+  return raw === 'follow' || raw === 'light' || raw === 'dark' ? raw : undefined
 }
 
 export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boolean> | undefined {
-  if (!isRecord(raw)) return undefined
+  const rec = asRecord(raw)
+  if (!rec) return undefined
   const out: Record<string, boolean> = {}
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof v === 'boolean') out[k] = v
-  }
+  for (const [k, v] of Object.entries(rec)) if (typeof v === 'boolean') out[k] = v
   return out
 }
 
 export const RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES = 100
 
-function clampRecentOpenedAtMap(
-  entries: ReadonlyArray<readonly [string, number]>,
-): Record<string, number> {
-  const sorted = [...entries].sort((a, b) => b[1] - a[1])
-  const bounded = sorted.slice(0, RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES)
+function clampRecentOpenedAtMap(entries: ReadonlyArray<readonly [string, number]>): Record<string, number> {
   const out: Record<string, number> = {}
-  for (const [k, v] of bounded) {
+  for (const [k, v] of [...entries].sort((a, b) => b[1] - a[1]).slice(0, RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES)) {
     out[k] = v
   }
   return out
 }
 
 export function parsePersistedRecentOpenedAt(raw: unknown): Record<string, number> | undefined {
-  if (!isRecord(raw)) return undefined
+  const rec = asRecord(raw)
+  if (!rec) return undefined
   const valid: Array<[string, number]> = []
-  for (const [k, v] of Object.entries(raw)) {
-    if (k !== '' && typeof v === 'number' && Number.isFinite(v) && v > 0) {
-      valid.push([k, Math.floor(v)])
-    }
+  for (const [k, v] of Object.entries(rec)) {
+    if (k !== '' && typeof v === 'number' && Number.isFinite(v) && v > 0) valid.push([k, Math.floor(v)])
   }
   return clampRecentOpenedAtMap(valid)
 }
@@ -1178,18 +924,13 @@ export function recordRecentOpenedAt(
   if (!id || !Number.isFinite(now) || now <= 0) return { ...prev }
   const nextEntries: Array<[string, number]> = []
   for (const [k, v] of Object.entries(prev)) {
-    if (k !== id && typeof v === 'number' && Number.isFinite(v) && v > 0) {
-      nextEntries.push([k, v])
-    }
+    if (k !== id && typeof v === 'number' && Number.isFinite(v) && v > 0) nextEntries.push([k, v])
   }
   nextEntries.push([id, Math.floor(now)])
   return clampRecentOpenedAtMap(nextEntries)
 }
 
-export function pruneRecentOpenedAt(
-  prev: Readonly<Record<string, number>>,
-  id: string,
-): Record<string, number> {
+export function pruneRecentOpenedAt(prev: Readonly<Record<string, number>>, id: string): Record<string, number> {
   if (!(id in prev)) return prev as Record<string, number>
   const next = { ...prev }
   delete next[id]
@@ -1207,113 +948,72 @@ export function sortTerminalsByRecentActivity(
   items: readonly TerminalListItem[],
   recentOpenedAt: Readonly<Record<string, number>>,
 ): TerminalListItem[] {
-  return [...items].sort((a, b) => {
-    const recencyDiff =
-      resolveTerminalRecencyTimestamp(b, recentOpenedAt) -
-      resolveTerminalRecencyTimestamp(a, recentOpenedAt)
-    if (recencyDiff !== 0) return recencyDiff
-    const createdDiff = b.createdAt - a.createdAt
-    if (createdDiff !== 0) return createdDiff
-    return a.id.localeCompare(b.id)
-  })
+  return [...items].sort(
+    (a, b) =>
+      resolveTerminalRecencyTimestamp(b, recentOpenedAt) - resolveTerminalRecencyTimestamp(a, recentOpenedAt) ||
+      b.createdAt - a.createdAt ||
+      a.id.localeCompare(b.id),
+  )
 }
 
-/**
- * Parses `list` action payload (`{ items: TerminalViewItem[] }`) into runtime detail records
- * for hydrating the Recent Terminals overview with `lastActivityAt`, `foregroundCommand`,
- * `paneTitle`, `agentSignal`, `exitCode`, `errorMessage`, and `nodeOnline`.
- */
 export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDetail[] {
-  if (!isRecord(raw) || !Array.isArray(raw['items'])) return []
+  const rec = asRecord(raw)
+  if (!rec || !Array.isArray(rec['items'])) return []
   const out: TerminalRuntimeDetail[] = []
-  for (const entry of raw['items']) {
-    if (!isRecord(entry)) continue
-    const id = typeof entry['id'] === 'string' ? entry['id'].trim() : ''
-    if (id === '') continue
-    const detail: TerminalRuntimeDetail = {
+  for (const entryRaw of rec['items']) {
+    const entry = asRecord(entryRaw)
+    const id = entry ? readTrimmed(entry, 'id') : undefined
+    if (!entry || !id) continue
+    const rawFg = readStr(entry, 'foregroundCommand')
+    const rawTitle = readStr(entry, 'paneTitle')
+    const rawErrMsg = readStr(entry, 'errorMessage')
+    const rawErr = readStr(entry, 'error')
+    const rawClients = readOptFiniteNum(entry, 'attachedClients')
+    const exitCodeValid =
+      entry['exitCode'] === null || (typeof entry['exitCode'] === 'number' && Number.isFinite(entry['exitCode']))
+    out.push({
       id,
       processState: normalizeProcessState(entry['processState']),
-      ...(entry['agentSignal'] !== undefined
-        ? { agentSignal: parseAgentSignal(entry['agentSignal']) }
-        : {}),
-      ...(typeof entry['unreadAttention'] === 'boolean'
-        ? { unreadAttention: entry['unreadAttention'] }
-        : {}),
-      ...(typeof entry['attachedClients'] === 'number' && Number.isFinite(entry['attachedClients'])
-        ? { attachedClients: Math.max(0, Math.floor(entry['attachedClients'])) }
-        : {}),
-      ...(typeof entry['foregroundCommand'] === 'string' && entry['foregroundCommand'].trim() !== ''
-        ? { foregroundCommand: entry['foregroundCommand'] }
-        : {}),
-      ...(typeof entry['paneTitle'] === 'string' && entry['paneTitle'].trim() !== ''
-        ? { paneTitle: entry['paneTitle'] }
-        : {}),
-      ...(typeof entry['cols'] === 'number' && Number.isFinite(entry['cols'])
-        ? { cols: entry['cols'] }
-        : {}),
-      ...(typeof entry['rows'] === 'number' && Number.isFinite(entry['rows'])
-        ? { rows: entry['rows'] }
-        : {}),
-      ...(entry['exitCode'] === null ||
-      (typeof entry['exitCode'] === 'number' && Number.isFinite(entry['exitCode']))
-        ? { exitCode: entry['exitCode'] as number | null }
-        : {}),
-      ...(typeof entry['lastActivityAt'] === 'number' && Number.isFinite(entry['lastActivityAt'])
-        ? { lastActivityAt: entry['lastActivityAt'] }
-        : {}),
-      ...(typeof entry['errorMessage'] === 'string' && entry['errorMessage'].trim() !== ''
-        ? { errorMessage: entry['errorMessage'] }
-        : {}),
-      ...(typeof entry['error'] === 'string' && entry['error'].trim() !== ''
-        ? { error: entry['error'] }
-        : {}),
-      ...(typeof entry['nodeOnline'] === 'boolean' ? { nodeOnline: entry['nodeOnline'] } : {}),
-    }
-    out.push(detail)
+      ...(entry['agentSignal'] !== undefined ? { agentSignal: parseAgentSignal(entry['agentSignal']) } : {}),
+      ...opt('unreadAttention', readOptBool(entry, 'unreadAttention')),
+      ...opt('attachedClients', rawClients !== undefined ? Math.max(0, Math.floor(rawClients)) : undefined),
+      ...opt('foregroundCommand', rawFg !== undefined && rawFg.trim() !== '' ? rawFg : undefined),
+      ...opt('paneTitle', rawTitle !== undefined && rawTitle.trim() !== '' ? rawTitle : undefined),
+      ...opt('cols', readOptFiniteNum(entry, 'cols')),
+      ...opt('rows', readOptFiniteNum(entry, 'rows')),
+      ...(exitCodeValid ? { exitCode: entry['exitCode'] as number | null } : {}),
+      ...opt('lastActivityAt', readOptFiniteNum(entry, 'lastActivityAt')),
+      ...opt('errorMessage', rawErrMsg !== undefined && rawErrMsg.trim() !== '' ? rawErrMsg : undefined),
+      ...opt('error', rawErr !== undefined && rawErr.trim() !== '' ? rawErr : undefined),
+      ...opt('nodeOnline', readOptBool(entry, 'nodeOnline')),
+    })
   }
   return out
 }
 
-export function formatRelativeActivityTime(
-  ts: number | undefined,
-  locale: HelmxLocale,
-  now = Date.now(),
-): string {
+export function formatRelativeActivityTime(ts: number | undefined, locale: HelmxLocale, now = Date.now()): string {
   if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return ''
-  const diffMs = Math.max(0, now - ts)
-  const diffSec = Math.floor(diffMs / 1000)
-  if (diffSec < 60) {
-    return resolveLocalizedText({ en: 'Just now', 'zh-CN': '刚刚' }, locale)
-  }
+  const diffSec = Math.floor(Math.max(0, now - ts) / 1000)
+  if (diffSec < 60) return resolveLocalizedText({ en: 'Just now', 'zh-CN': '刚刚' }, locale)
   const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) {
-    return locale === 'zh-CN' ? `${diffMin} 分钟前` : `${diffMin}m ago`
-  }
+  if (diffMin < 60) return locale === 'zh-CN' ? `${diffMin} 分钟前` : `${diffMin}m ago`
   const diffHours = Math.floor(diffMin / 60)
-  if (diffHours < 24) {
-    return locale === 'zh-CN' ? `${diffHours} 小时前` : `${diffHours}h ago`
-  }
+  if (diffHours < 24) return locale === 'zh-CN' ? `${diffHours} 小时前` : `${diffHours}h ago`
   const diffDays = Math.floor(diffHours / 24)
-  if (diffDays < 7) {
-    return locale === 'zh-CN' ? `${diffDays} 天前` : `${diffDays}d ago`
-  }
+  if (diffDays < 7) return locale === 'zh-CN' ? `${diffDays} 天前` : `${diffDays}d ago`
   return formatTime(ts)
 }
 
 export function formatScrollToBottomWithCount(count: number, locale: HelmxLocale): string {
   const safeCount = Math.max(1, Math.floor(count))
-  return locale === 'zh-CN'
-    ? `回到底部 (${safeCount} 条新输出)`
-    : `Scroll to bottom (${safeCount} new)`
+  return locale === 'zh-CN' ? `回到底部 (${safeCount} 条新输出)` : `Scroll to bottom (${safeCount} new)`
 }
 
 export function formatAttachedClientsCount(count: number, locale: HelmxLocale): string {
   const safeCount = Math.max(0, Math.floor(count))
-  if (locale === 'zh-CN') return `${safeCount} 连接`
-  return safeCount === 1 ? '1 client' : `${safeCount} clients`
+  return locale === 'zh-CN' ? `${safeCount} 连接` : safeCount === 1 ? '1 client' : `${safeCount} clients`
 }
 
-/** Full timestamp `YYYY-MM-DD HH:mm:ss` for terminal detail popover; invalid or non-positive returns `''`. */
 export function formatTerminalFullTimestamp(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   const d = new Date(ms)
@@ -1327,10 +1027,6 @@ export interface TerminalPopoverStatusDetail {
   isWarn: boolean
 }
 
-/**
- * Formats the primary status text and warning highlight for the topbar title detail popover.
- * Applies `isWarn: true` strictly for `needs_attention`, `error`, and `offline`.
- */
 export function resolveTerminalPopoverStatus(
   item: TerminalStatusInput,
   locale: HelmxLocale,
@@ -1339,51 +1035,24 @@ export function resolveTerminalPopoverStatus(
   const summary = item.agentSignal.summary?.trim() ?? ''
   const summarySuffix = summary !== '' ? ` · ${summary}` : ''
 
-  if (item.processState === 'offline') {
-    return {
-      text: tr({ en: 'Node offline', 'zh-CN': '节点离线' }),
-      isWarn: true,
-    }
-  }
+  if (item.processState === 'offline') return { text: tr({ en: 'Node offline', 'zh-CN': '节点离线' }), isWarn: true }
   if (item.processState === 'error') {
     const base = processStateLabel('error', locale)
     const err = item.error?.trim() ?? ''
-    return {
-      text: err !== '' ? `${base}: ${err}` : base,
-      isWarn: true,
-    }
+    return { text: err !== '' ? `${base}: ${err}` : base, isWarn: true }
   }
-  if (item.processState === 'starting') {
-    return {
-      text: processStateLabel('starting', locale),
-      isWarn: false,
-    }
-  }
+  if (item.processState === 'starting') return { text: processStateLabel('starting', locale), isWarn: false }
   if (item.processState === 'exited') {
-    const base = processStateLabel('exited', locale)
-    const exitSuffix =
-      item.exitCode !== undefined && item.exitCode !== null ? ` (exit ${item.exitCode})` : ''
-    return {
-      text: `${base}${exitSuffix}${summarySuffix}`,
-      isWarn: false,
-    }
+    const exitSuffix = item.exitCode !== undefined && item.exitCode !== null ? ` (exit ${item.exitCode})` : ''
+    return { text: `${processStateLabel('exited', locale)}${exitSuffix}${summarySuffix}`, isWarn: false }
   }
   if (item.agentSignal.kind === 'needs_attention') {
-    return {
-      text: `${tr({ en: 'Needs Attention', 'zh-CN': '待确认' })}${summarySuffix}`,
-      isWarn: true,
-    }
+    return { text: `${tr({ en: 'Needs Attention', 'zh-CN': '待确认' })}${summarySuffix}`, isWarn: true }
   }
   if (item.agentSignal.kind === 'working') {
-    return {
-      text: `${tr({ en: 'Working', 'zh-CN': '工作中' })}${summarySuffix}`,
-      isWarn: false,
-    }
+    return { text: `${tr({ en: 'Working', 'zh-CN': '工作中' })}${summarySuffix}`, isWarn: false }
   }
-  return {
-    text: `${processStateLabel('running', locale)}${summarySuffix}`,
-    isWarn: false,
-  }
+  return { text: `${processStateLabel('running', locale)}${summarySuffix}`, isWarn: false }
 }
 
 // ---------------------------------------------------------------------------
@@ -1397,15 +1066,9 @@ export const TERMINAL_COPY = {
   managePresets: { en: 'Manage Presets', 'zh-CN': '管理预设' },
   searchTerminals: { en: 'Filter terminals...', 'zh-CN': '筛选终端...' },
   noTerminalsTitle: { en: 'No active terminals', 'zh-CN': '暂无活跃终端' },
-  noTerminalsDesc: {
-    en: 'Launch a persistent tmux terminal on any online Linux, macOS, or WSL2 node.',
-    'zh-CN': '在任意在线 Linux、macOS 或 WSL2 节点上启动持久化 tmux 终端。',
-  },
+  noTerminalsDesc: { en: 'Launch a persistent tmux terminal on any online Linux, macOS, or WSL2 node.', 'zh-CN': '在任意在线 Linux、macOS 或 WSL2 节点上启动持久化 tmux 终端。' },
   selectTerminalTitle: { en: 'Select a terminal', 'zh-CN': '选择一个终端' },
-  selectTerminalDesc: {
-    en: 'Choose a terminal from the sidebar or create a new one.',
-    'zh-CN': '从侧栏选择终端，或新建一个持久化终端会话。',
-  },
+  selectTerminalDesc: { en: 'Choose a terminal from the sidebar or create a new one.', 'zh-CN': '从侧栏选择终端，或新建一个持久化终端会话。' },
   loading: { en: 'Loading terminals...', 'zh-CN': '正在加载终端...' },
   localNode: { en: 'Local Node', 'zh-CN': '本机节点' },
   online: { en: 'Online', 'zh-CN': '在线' },
@@ -1421,52 +1084,22 @@ export const TERMINAL_COPY = {
   rename: { en: 'Rename', 'zh-CN': '重命名' },
   closeTerminal: { en: 'Close Terminal', 'zh-CN': '关闭终端' },
   confirmCloseTitle: { en: 'Close terminal?', 'zh-CN': '关闭终端？' },
-  confirmCloseDesc: {
-    en: 'This terminates the remote tmux session and its running process.',
-    'zh-CN': '此操作将终止节点上的 tmux 会话及其运行中的进程。',
-  },
+  confirmCloseDesc: { en: 'This terminates the remote tmux session and its running process.', 'zh-CN': '此操作将终止节点上的 tmux 会话及其运行中的进程。' },
   cancel: { en: 'Cancel', 'zh-CN': '取消' },
   create: { en: 'Create', 'zh-CN': '创建' },
   save: { en: 'Save', 'zh-CN': '保存' },
   delete: { en: 'Delete', 'zh-CN': '删除' },
   reconnectNow: { en: 'Retry', 'zh-CN': '重试' },
-  nodeRestartingBanner: {
-    en: 'Node restarting, process kept alive',
-    'zh-CN': '节点重启中，进程保持运行',
-  },
-  reconnectingBanner: {
-    en: 'Reconnecting…',
-    'zh-CN': '正在重连…',
-  },
-  reconnectStalledBanner: {
-    en: 'Connection interrupted',
-    'zh-CN': '连接中断',
-  },
-  connectingBanner: {
-    en: 'Connecting…',
-    'zh-CN': '正在连接…',
-  },
-  connectionErrorBanner: {
-    en: 'Terminal disconnected',
-    'zh-CN': '终端连接已断开',
-  },
-  exitedBanner: {
-    en: 'Process exited',
-    'zh-CN': '进程已退出',
-  },
-  offlineBanner: {
-    en: 'Node offline, will auto-reattach',
-    'zh-CN': '节点已离线，上线后自动恢复',
-  },
-  dismissStatusPill: {
-    en: 'Dismiss status notice',
-    'zh-CN': '收起状态提示',
-  },
+  nodeRestartingBanner: { en: 'Node restarting, process kept alive', 'zh-CN': '节点重启中，进程保持运行' },
+  reconnectingBanner: { en: 'Reconnecting…', 'zh-CN': '正在重连…' },
+  reconnectStalledBanner: { en: 'Connection interrupted', 'zh-CN': '连接中断' },
+  connectingBanner: { en: 'Connecting…', 'zh-CN': '正在连接…' },
+  connectionErrorBanner: { en: 'Terminal disconnected', 'zh-CN': '终端连接已断开' },
+  exitedBanner: { en: 'Process exited', 'zh-CN': '进程已退出' },
+  offlineBanner: { en: 'Node offline, will auto-reattach', 'zh-CN': '节点已离线，上线后自动恢复' },
+  dismissStatusPill: { en: 'Dismiss status notice', 'zh-CN': '收起状态提示' },
   selectOverlayTitle: { en: 'Text Selection Mode', 'zh-CN': '自由选区模式' },
-  selectOverlayHint: {
-    en: 'Select text natively, copy, or send directly to Helmx.',
-    'zh-CN': '支持原生划选、复制或一键发送到 Helmx 对话。',
-  },
+  selectOverlayHint: { en: 'Select text natively, copy, or send directly to Helmx.', 'zh-CN': '支持原生划选、复制或一键发送到 Helmx 对话。' },
   selectAll: { en: 'Select All', 'zh-CN': '全选' },
   copy: { en: 'Copy', 'zh-CN': '复制' },
   copied: { en: 'Copied', 'zh-CN': '已复制' },
@@ -1494,43 +1127,28 @@ export const TERMINAL_COPY = {
   fieldTitlePlaceholder: { en: 'Auto-generated from preset and folder', 'zh-CN': '留空则按预设与目录自动命名' },
   fieldEnv: { en: 'Startup Environment Variables (optional)', 'zh-CN': '启动环境变量（可选）' },
   fieldEnvPlaceholder: { en: 'KEY=VALUE, one per line', 'zh-CN': 'KEY=VALUE，每行一条' },
-  fieldEnvHint: {
-    en: 'Non-secret variables only. Never enter tokens, passwords, or keys: values are persisted in plain text with the preset or terminal record and appear in action results.',
-    'zh-CN': '仅填写非机密变量，不要放 Token、密码、Key 等机密信息：这些值会随预设或终端记录明文持久化，并出现在动作返回值中。',
-  },
+  fieldEnvHint: { en: 'Non-secret variables only. Never enter tokens, passwords, or keys: values are persisted in plain text with the preset or terminal record and appear in action results.', 'zh-CN': '仅填写非机密变量，不要放 Token、密码、Key 等机密信息：这些值会随预设或终端记录明文持久化，并出现在动作返回值中。' },
   fieldEnvInvalid: { en: 'Invalid environment variable line, expected KEY=VALUE', 'zh-CN': '环境变量格式错误，每行需为 KEY=VALUE' },
   probingNode: { en: 'Probing tmux & CLI availability...', 'zh-CN': '正在探测节点 tmux 与 CLI 可用性...' },
-  nodeUnsupported: {
-    en: 'This node does not support persistent tmux terminals (POSIX with tmux >= 3.0 required).',
-    'zh-CN': '该节点不支持持久 tmux 终端（需要装有 tmux >= 3.0 的 Linux / macOS / WSL2 节点）。',
-  },
+  nodeUnsupported: { en: 'This node does not support persistent tmux terminals (POSIX with tmux >= 3.0 required).', 'zh-CN': '该节点不支持持久 tmux 终端（需要装有 tmux >= 3.0 的 Linux / macOS / WSL2 节点）。' },
   presetInstalled: { en: 'Installed', 'zh-CN': '已安装' },
   presetNotFound: { en: 'Not found', 'zh-CN': '未安装' },
   presetId: { en: 'Preset ID', 'zh-CN': '预设 ID' },
   presetName: { en: 'Display Name', 'zh-CN': '显示名称' },
   presetCommand: { en: 'Command', 'zh-CN': '执行命令' },
   presetArgs: { en: 'Arguments (one per line)', 'zh-CN': '参数（每行一个，严格 argv）' },
-  presetLaunchKeep: {
-    en: 'Command / arguments are stored privately and not echoed back. Leave blank to keep the existing launch configuration; enter a value to replace it.',
-    'zh-CN': '执行命令与参数私有存储、不会回显。留空将保留现有启动配置；填写则替换。',
-  },
+  presetLaunchKeep: { en: 'Command / arguments are stored privately and not echoed back. Leave blank to keep the existing launch configuration; enter a value to replace it.', 'zh-CN': '执行命令与参数私有存储、不会回显。留空将保留现有启动配置；填写则替换。' },
   presetProbeBinary: { en: 'Probe Binary (PATH)', 'zh-CN': '探测二进制名（PATH）' },
   presetStrategy: { en: 'Status Strategy', 'zh-CN': '状态观测策略' },
   presetBlockedPatterns: { en: 'Blocked Patterns (one per line)', 'zh-CN': '阻塞特征词（每行一个）' },
   presetWorkingPatterns: { en: 'Working Patterns (one per line)', 'zh-CN': '工作特征词（每行一个）' },
-  presetWorkingPatternsHint: {
-    en: 'Bottom-pane substrings (3..120 chars) that mark this preset as working (hot-applied to running terminals).',
-    'zh-CN': '底部状态区命中即判定为工作中（3..120 字符纯子串，保存后对运行中终端立即生效）。',
-  },
+  presetWorkingPatternsHint: { en: 'Bottom-pane substrings (3..120 chars) that mark this preset as working (hot-applied to running terminals).', 'zh-CN': '底部状态区命中即判定为工作中（3..120 字符纯子串，保存后对运行中终端立即生效）。' },
   newPreset: { en: 'New Preset', 'zh-CN': '新增预设' },
   editPreset: { en: 'Edit Preset', 'zh-CN': '编辑预设' },
   builtinTag: { en: 'Built-in', 'zh-CN': '内置' },
   customTag: { en: 'Custom', 'zh-CN': '自定义' },
   unreadBadge: { en: 'Unread', 'zh-CN': '未读' },
-  workbenchEmpty: {
-    en: 'No terminals in this workspace yet.',
-    'zh-CN': '当前工作区暂无关联终端。',
-  },
+  workbenchEmpty: { en: 'No terminals in this workspace yet.', 'zh-CN': '当前工作区暂无关联终端。' },
   quickLaunch: { en: 'Quick Launch', 'zh-CN': '快速启动' },
   openFullScreen: { en: 'Open Full Screen', 'zh-CN': '全屏打开' },
   nodeSlotTitle: { en: 'Persistent Terminals', 'zh-CN': '持久终端' },
@@ -1538,10 +1156,7 @@ export const TERMINAL_COPY = {
   nodeSlotEmpty: { en: 'No terminals on this node.', 'zh-CN': '该节点暂无持久终端。' },
   nodeSlotManage: { en: 'Open Workspace', 'zh-CN': '打开终端工作区' },
   settingsTitle: { en: 'Terminal Settings', 'zh-CN': '持久终端设置' },
-  settingsNote: {
-    en: 'Persistent terminals run inside Hub-isolated tmux sockets on POSIX nodes and survive browser close and node restarts.',
-    'zh-CN': '持久终端运行在按 Hub 实例隔离的节点 tmux 会话中，关浏览器或节点重启升级均持续保活。',
-  },
+  settingsNote: { en: 'Persistent terminals run inside Hub-isolated tmux sockets on POSIX nodes and survive browser close and node restarts.', 'zh-CN': '持久终端运行在按 Hub 实例隔离的节点 tmux 会话中，关浏览器或节点重启升级均持续保活。' },
   kvActiveTerminals: { en: 'Open Terminals', 'zh-CN': '打开的终端' },
   kvAttentionCount: { en: 'Needs Attention', 'zh-CN': '待关注/确认' },
   kvWorkingCount: { en: 'Working', 'zh-CN': '运行中' },
@@ -1553,7 +1168,6 @@ export const TERMINAL_COPY = {
   scrollBottom: { en: 'Bottom', 'zh-CN': '回底' },
   moreActions: { en: 'More actions', 'zh-CN': '更多操作' },
   renamePlaceholder: { en: 'Enter terminal title', 'zh-CN': '输入终端标题' },
-  // Model picker
   fieldModel: { en: 'Model', 'zh-CN': '启动模型' },
   modelDefault: { en: 'CLI Default', 'zh-CN': '使用 CLI 默认模型' },
   modelCustom: { en: 'Custom model...', 'zh-CN': '自定义模型...' },
@@ -1561,10 +1175,7 @@ export const TERMINAL_COPY = {
   modelSearchPlaceholder: { en: 'Filter models...', 'zh-CN': '筛选模型...' },
   refreshModels: { en: 'Refresh model list', 'zh-CN': '刷新模型列表' },
   loadingModels: { en: 'Probing available CLI models...', 'zh-CN': '正在探测节点可用模型...' },
-  modelsStaticFallback: {
-    en: 'Showing curated defaults',
-    'zh-CN': '当前展示预设推荐列表',
-  },
+  modelsStaticFallback: { en: 'Showing curated defaults', 'zh-CN': '当前展示预设推荐列表' },
   modelsLiveSource: { en: 'CLI', 'zh-CN': '实时' },
   modelsStaticSource: { en: 'Preset', 'zh-CN': '预设' },
   presetModelFlag: { en: 'Model Flag', 'zh-CN': '模型参数名' },
@@ -1572,23 +1183,13 @@ export const TERMINAL_COPY = {
   presetEnv: { en: 'Environment Variables (one per line)', 'zh-CN': '环境变量（每行一条）' },
   presetModels: { en: 'Model List (one per line)', 'zh-CN': '模型列表（每行一条）' },
   presetModelsPlaceholder: { en: 'model-id | Display name', 'zh-CN': 'model-id | 显示名' },
-  presetModelsHint: {
-    en: 'Fallback recommendations used when CLI probing fails or the node is offline. Only effective when Model Flag is set.',
-    'zh-CN': 'CLI 探测失败或节点离线时使用的回退推荐列表；需填写「模型参数名」后才生效。',
-  },
-  presetModelsInvalid: {
-    en: 'Invalid model list line, expected model-id or model-id | Display name',
-    'zh-CN': '模型列表格式错误，每行需为 model-id 或 model-id | 显示名',
-  },
-  // Clipboard & URL Extractor
+  presetModelsHint: { en: 'Fallback recommendations used when CLI probing fails or the node is offline. Only effective when Model Flag is set.', 'zh-CN': 'CLI 探测失败或节点离线时使用的回退推荐列表；需填写「模型参数名」后才生效。' },
+  presetModelsInvalid: { en: 'Invalid model list line, expected model-id or model-id | Display name', 'zh-CN': '模型列表格式错误，每行需为 model-id 或 model-id | 显示名' },
   extractLinks: { en: 'Links', 'zh-CN': '提取链接' },
   extractedLinksTitle: { en: 'Extracted Links', 'zh-CN': '终端链接' },
   filterLinksPlaceholder: { en: 'Filter URLs or hosts...', 'zh-CN': '筛选域名或链接...' },
   noLinksTitle: { en: 'No links found', 'zh-CN': '未检测到链接' },
-  noLinksDesc: {
-    en: 'HTTP, HTTPS, WS, and WSS URLs printed in this terminal appear here, including soft-wrapped multi-line links.',
-    'zh-CN': '终端输出中的 HTTP/HTTPS/WS/WSS 链接会在此自动汇集，并支持跨行软折行拼接。',
-  },
+  noLinksDesc: { en: 'HTTP, HTTPS, WS, and WSS URLs printed in this terminal appear here, including soft-wrapped multi-line links.', 'zh-CN': '终端输出中的 HTTP/HTTPS/WS/WSS 链接会在此自动汇集，并支持跨行软折行拼接。' },
   noMatchingLinks: { en: 'No matching links', 'zh-CN': '没有匹配的链接' },
   copyAllLinks: { en: 'Copy All', 'zh-CN': '复制全部' },
   copiedAllLinks: { en: 'Copied All', 'zh-CN': '已复制全部' },
@@ -1596,79 +1197,36 @@ export const TERMINAL_COPY = {
   refreshLinks: { en: 'Rescan terminal output', 'zh-CN': '重新扫描终端输出' },
   portForward: { en: 'Port Forward', 'zh-CN': '一键端口转发' },
   portForwardCreated: { en: 'Port forward active on 127.0.0.1', 'zh-CN': '端口转发已就绪：127.0.0.1' },
-  portForwardConflict: {
-    en: 'Port forward could not be created directly; opened Port Forward manager.',
-    'zh-CN': '端口转发创建冲突或受限，已打开端口转发管理页。',
-  },
+  portForwardConflict: { en: 'Port forward could not be created directly; opened Port Forward manager.', 'zh-CN': '端口转发创建冲突或受限，已打开端口转发管理页。' },
   copyOnSelect: { en: 'Copy on Select', 'zh-CN': '划词自动复制' },
-  copyOnSelectHint: {
-    en: 'Automatically copy selected text when dragging in the terminal.',
-    'zh-CN': '在终端拖选文本松手后自动复制到剪贴板。',
-  },
-  pasteInsecureHint: {
-    en: 'Clipboard read requires HTTPS or localhost; use native paste.',
-    'zh-CN': '非安全上下文无法读取剪贴板，请使用系统粘贴。',
-  },
-  pasteDeniedHint: {
-    en: 'Clipboard read permission denied; use native paste.',
-    'zh-CN': '剪贴板读取权限被拒绝，请使用系统粘贴。',
-  },
-  pasteAgentCtrlVInsecureHint: {
-    en: 'On HTTP LAN, use Cmd+V or drag and drop to paste images.',
-    'zh-CN': '非 HTTPS 环境下请使用 Cmd+V 或拖放图片进行粘贴。',
-  },
-  imageUploading: {
-    en: 'Uploading image...',
-    'zh-CN': '正在上传图片...',
-  },
-  imageUploadTooLarge: {
-    en: 'Image exceeds the 15 MiB limit.',
-    'zh-CN': '图片大小超过 15 MiB 上限。',
-  },
-  imageUploadFailed: {
-    en: 'Failed to paste image',
-    'zh-CN': '图片粘贴上传失败',
-  },
-  imageDropHint: {
-    en: 'Drop image to insert path',
-    'zh-CN': '松开以上传并插入图片路径',
-  },
-  // Enhanced SearchBar
+  copyOnSelectHint: { en: 'Automatically copy selected text when dragging in the terminal.', 'zh-CN': '在终端拖选文本松手后自动复制到剪贴板。' },
+  pasteInsecureHint: { en: 'Clipboard read requires HTTPS or localhost; use native paste.', 'zh-CN': '非安全上下文无法读取剪贴板，请使用系统粘贴。' },
+  pasteDeniedHint: { en: 'Clipboard read permission denied; use native paste.', 'zh-CN': '剪贴板读取权限被拒绝，请使用系统粘贴。' },
+  pasteAgentCtrlVInsecureHint: { en: 'On HTTP LAN, use Cmd+V or drag and drop to paste images.', 'zh-CN': '非 HTTPS 环境下请使用 Cmd+V 或拖放图片进行粘贴。' },
+  imageUploading: { en: 'Uploading image...', 'zh-CN': '正在上传图片...' },
+  imageUploadTooLarge: { en: 'Image exceeds the 15 MiB limit.', 'zh-CN': '图片大小超过 15 MiB 上限。' },
+  imageUploadFailed: { en: 'Failed to paste image', 'zh-CN': '图片粘贴上传失败' },
+  imageDropHint: { en: 'Drop image to insert path', 'zh-CN': '松开以上传并插入图片路径' },
   caseSensitive: { en: 'Match Case', 'zh-CN': '区分大小写' },
   regexMode: { en: 'Regular Expression', 'zh-CN': '正则表达式' },
   noMatches: { en: 'No matches', 'zh-CN': '无匹配' },
   invalidRegex: { en: 'Invalid regex', 'zh-CN': '正则无效' },
-  // Desktop Notifications
   desktopNotifications: { en: 'Desktop Notifications', 'zh-CN': '桌面通知' },
-  desktopNotificationsHint: {
-    en: 'Notify when an unfocused terminal requests attention, finishes, or emits OSC/Bell alerts.',
-    'zh-CN': '当后台终端进入待确认、完成或触发 OSC/Bell 通知时发送桌面提醒。',
-  },
-  notificationsDenied: {
-    en: 'Browser notification permission is blocked.',
-    'zh-CN': '浏览器已阻止桌面通知权限。',
-  },
-  notificationsUnsupported: {
-    en: 'Desktop notifications require a secure context (HTTPS or localhost).',
-    'zh-CN': '桌面通知需要安全上下文（HTTPS 或 localhost）。',
-  },
+  desktopNotificationsHint: { en: 'Notify when an unfocused terminal requests attention, finishes, or emits OSC/Bell alerts.', 'zh-CN': '当后台终端进入待确认、完成或触发 OSC/Bell 通知时发送桌面提醒。' },
+  notificationsDenied: { en: 'Browser notification permission is blocked.', 'zh-CN': '浏览器已阻止桌面通知权限。' },
+  notificationsUnsupported: { en: 'Desktop notifications require a secure context (HTTPS or localhost).', 'zh-CN': '桌面通知需要安全上下文（HTTPS 或 localhost）。' },
   notificationBellTitle: { en: 'Terminal Bell', 'zh-CN': '终端提醒' },
   notificationBellBody: { en: 'Bell alert received', 'zh-CN': '终端触发了响铃提醒' },
   notificationNeedsAttention: { en: 'Waiting for your input', 'zh-CN': '终端正在等待你的确认' },
   notificationDone: { en: 'Task completed', 'zh-CN': '终端任务已完成' },
-  // Overview & Mobile Link Confirmation Pill
   allTerminals: { en: 'All Terminals', 'zh-CN': '全部终端' },
   recentTerminals: { en: 'Recent Terminals', 'zh-CN': '最近使用的终端' },
   allNodes: { en: 'All Nodes', 'zh-CN': '全部节点' },
   noMatchingTerminals: { en: 'No matching terminals', 'zh-CN': '没有匹配的终端' },
-  noMatchingTerminalsHint: {
-    en: 'Try adjusting the node filter or clearing the search query.',
-    'zh-CN': '可尝试切换节点筛选或清空搜索关键词。',
-  },
+  noMatchingTerminalsHint: { en: 'Try adjusting the node filter or clearing the search query.', 'zh-CN': '可尝试切换节点筛选或清空搜索关键词。' },
   resetFilters: { en: 'Reset Filters', 'zh-CN': '重置筛选' },
   portForwardShort: { en: 'Port Forward', 'zh-CN': '端口映射' },
   dismissLinkPrompt: { en: 'Dismiss link prompt', 'zh-CN': '关闭链接提示' },
-  // Topbar title detail popover
   metaStatus: { en: 'Status', 'zh-CN': '状态' },
   metaTerminalId: { en: 'Terminal ID', 'zh-CN': '终端 ID' },
   metaNode: { en: 'Node', 'zh-CN': '节点' },
@@ -1684,20 +1242,13 @@ export const TERMINAL_COPY = {
   metaConversation: { en: 'Conversation', 'zh-CN': '关联会话' },
   metaCreatedAt: { en: 'Created', 'zh-CN': '创建时间' },
   metaLastActivity: { en: 'Last activity', 'zh-CN': '最近活动' },
-  // Navigation, clearing, pruning, filters & ergonomics
   allTerminalsOverview: { en: 'All Terminals', 'zh-CN': '终端总览' },
   clearTerminal: { en: 'Clear Screen', 'zh-CN': '清空屏幕' },
   clearTerminalDone: { en: 'Screen and scrollback cleared', 'zh-CN': '已清空屏幕与历史回滚' },
-  clearTerminalAlternateHint: {
-    en: 'Alternate screen is active; redrawn display without clearing scrollback.',
-    'zh-CN': '当前处于全屏 TUI 模式，仅重绘画面未清空历史回滚。',
-  },
+  clearTerminalAlternateHint: { en: 'Alternate screen is active; redrawn display without clearing scrollback.', 'zh-CN': '当前处于全屏 TUI 模式，仅重绘画面未清空历史回滚。' },
   pruneExited: { en: 'Clean Exited', 'zh-CN': '清理已退出' },
   pruneExitedConfirmTitle: { en: 'Close all exited terminals?', 'zh-CN': '清理全部已退出终端？' },
-  pruneExitedConfirmDesc: {
-    en: 'This permanently destroys exited tmux sessions and their saved scrollback logs.',
-    'zh-CN': '此操作将永久销毁全部已退出终端的 tmux 会话及回滚日志。',
-  },
+  pruneExitedConfirmDesc: { en: 'This permanently destroys exited tmux sessions and their saved scrollback logs.', 'zh-CN': '此操作将永久销毁全部已退出终端的 tmux 会话及回滚日志。' },
   statusFilterAll: { en: 'All', 'zh-CN': '全部' },
   statusFilterAttention: { en: 'Attention', 'zh-CN': '待确认' },
   statusFilterRunning: { en: 'Running', 'zh-CN': '运行中' },
@@ -1714,53 +1265,50 @@ export const TERMINAL_COPY = {
   manageShortcuts: { en: 'Manage Shortcuts', 'zh-CN': '管理快捷键' },
   manageMobileToolbar: { en: 'Customize Mobile Toolbar', 'zh-CN': '自定义移动工具栏' },
   keybarPolicyLabel: { en: 'Bottom Keybar', 'zh-CN': '底部快捷按键栏' },
-  keybarPolicyHint: {
-    en: 'Auto shows on mobile/touch screens and hides on fine-pointer desktops.',
-    'zh-CN': '自动模式在移动端/触屏展示、桌面端隐藏；也可强制常显或隐藏。',
-  },
+  keybarPolicyHint: { en: 'Auto shows on mobile/touch screens and hides on fine-pointer desktops.', 'zh-CN': '自动模式在移动端/触屏展示、桌面端隐藏；也可强制常显或隐藏。' },
   keybarPolicyAuto: { en: 'Auto', 'zh-CN': '自动' },
   keybarPolicyShow: { en: 'Always Show', 'zh-CN': '始终显示' },
   keybarPolicyHide: { en: 'Hide', 'zh-CN': '隐藏' },
   themeModeLabel: { en: 'Terminal Theme', 'zh-CN': '终端配色' },
-  themeModeHint: {
-    en: 'Follows the app light/dark theme by default, or pins the terminal canvas to light or dark.',
-    'zh-CN': '默认跟随界面浅色/深色主题，也可单独固定为浅色或深色画布。',
-  },
+  themeModeHint: { en: 'Follows the app light/dark theme by default, or pins the terminal canvas to light or dark.', 'zh-CN': '默认跟随界面浅色/深色主题，也可单独固定为浅色或深色画布。' },
   themeModeFollow: { en: 'Follow', 'zh-CN': '跟随界面' },
   themeModeLight: { en: 'Light', 'zh-CN': '浅色' },
   themeModeDark: { en: 'Dark', 'zh-CN': '深色' },
 } as const satisfies Record<string, LocalizedText>
 
+const PROCESS_STATE_LABELS: Record<TerminalProcessState, LocalizedText> = {
+  starting: { en: 'Starting', 'zh-CN': '启动中' },
+  running: { en: 'Running', 'zh-CN': '运行中' },
+  exited: { en: 'Exited', 'zh-CN': '已退出' },
+  offline: { en: 'Offline', 'zh-CN': '离线' },
+  error: { en: 'Error', 'zh-CN': '异常' },
+}
+
+const AGENT_SIGNAL_LABELS: Record<TerminalAgentSignalKind, LocalizedText> = {
+  unknown: { en: 'Idle', 'zh-CN': '就绪' },
+  working: { en: 'Working', 'zh-CN': '执行中' },
+  needs_attention: { en: 'Needs Attention', 'zh-CN': '待确认' },
+  idle_hint: { en: 'Idle Hint', 'zh-CN': '静默提示' },
+}
+
+const AGENT_SOURCE_LABELS: Record<TerminalAgentSignalSource, LocalizedText> = {
+  none: { en: 'None', 'zh-CN': '无信号' },
+  hook: { en: 'CLI Hook', 'zh-CN': 'CLI Hook' },
+  osc_bell: { en: 'OSC / Bell', 'zh-CN': '终端通知' },
+  tmux_meta: { en: 'tmux Meta', 'zh-CN': 'tmux 元数据' },
+  output_heuristic: { en: 'Heuristic', 'zh-CN': '输出启发式' },
+}
+
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {
-  const map: Record<TerminalProcessState, LocalizedText> = {
-    starting: { en: 'Starting', 'zh-CN': '启动中' },
-    running: { en: 'Running', 'zh-CN': '运行中' },
-    exited: { en: 'Exited', 'zh-CN': '已退出' },
-    offline: { en: 'Offline', 'zh-CN': '离线' },
-    error: { en: 'Error', 'zh-CN': '异常' },
-  }
-  return resolveLocalizedText(map[state], locale)
+  return resolveLocalizedText(PROCESS_STATE_LABELS[state], locale)
 }
 
 export function agentSignalLabel(kind: TerminalAgentSignalKind, locale: HelmxLocale): string {
-  const map: Record<TerminalAgentSignalKind, LocalizedText> = {
-    unknown: { en: 'Idle', 'zh-CN': '就绪' },
-    working: { en: 'Working', 'zh-CN': '执行中' },
-    needs_attention: { en: 'Needs Attention', 'zh-CN': '待确认' },
-    idle_hint: { en: 'Idle Hint', 'zh-CN': '静默提示' },
-  }
-  return resolveLocalizedText(map[kind], locale)
+  return resolveLocalizedText(AGENT_SIGNAL_LABELS[kind], locale)
 }
 
 export function agentSignalSourceLabel(source: TerminalAgentSignalSource, locale: HelmxLocale): string {
-  const map: Record<TerminalAgentSignalSource, LocalizedText> = {
-    none: { en: 'None', 'zh-CN': '无信号' },
-    hook: { en: 'CLI Hook', 'zh-CN': 'CLI Hook' },
-    osc_bell: { en: 'OSC / Bell', 'zh-CN': '终端通知' },
-    tmux_meta: { en: 'tmux Meta', 'zh-CN': 'tmux 元数据' },
-    output_heuristic: { en: 'Heuristic', 'zh-CN': '输出启发式' },
-  }
-  return resolveLocalizedText(map[source], locale)
+  return resolveLocalizedText(AGENT_SOURCE_LABELS[source], locale)
 }
 
 export function formatErrorMessage(err: unknown): string {
@@ -1774,7 +1322,6 @@ export function formatTmuxVersionBadge(version: string): string {
   return /^tmux\b/i.test(trimmed) ? trimmed : `tmux ${trimmed}`
 }
 
-/** Localized `head (line N): raw` diagnostic for a rejected multi-line editor line. */
 export function formatLineTextError(
   error: TerminalLineTextError,
   locale: HelmxLocale,
@@ -1784,7 +1331,6 @@ export function formatLineTextError(
   return `${resolveLocalizedText(head, locale)} (${where}): ${error.raw}`
 }
 
-/** Localized diagnostic for a rejected `KEY=VALUE` line, e.g. `... (line 2): FOO BAR`. */
 export function formatEnvTextError(error: TerminalLineTextError, locale: HelmxLocale): string {
   return formatLineTextError(error, locale, TERMINAL_COPY.fieldEnvInvalid)
 }

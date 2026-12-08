@@ -25,11 +25,14 @@ import {
   assertSafeSkillRelativePath,
   assertSkillId,
   compareCodeUnit,
+  compileValidator,
+  formatValidationIssues,
   isJsonObject,
   isValidExternalPluginId,
   isValidModelTierId,
   isValidProfileId,
   parseModelTierRef,
+  s,
   type HelmxHostKitSyncApi,
   type KitsStateFile,
   type KitSyncScope,
@@ -88,16 +91,6 @@ export interface KitSyncEngineDeps {
   readonly now?: () => number
 }
 
-const ALLOWED_MANIFEST_KEYS: ReadonlySet<string> = new Set([
-  'schemaVersion',
-  'version',
-  'plugins',
-  'profiles',
-  'templates',
-])
-
-const ALLOWED_PLUGIN_ENTRY_KEYS: ReadonlySet<string> = new Set(['id', 'source', 'path'])
-const ALLOWED_PROFILE_ENTRY_KEYS: ReadonlySet<string> = new Set(['id', 'path'])
 const FORBIDDEN_PROFILE_FIELD_SET: ReadonlySet<string> = new Set(SKILL_KIT_FORBIDDEN_PROFILE_FIELDS)
 const PLUGIN_EXPORT_MODE_SET: ReadonlySet<string> = new Set(SKILL_KIT_PLUGIN_MODES)
 const SOURCE_EXCLUDED_DIRS: ReadonlySet<string> = new Set([
@@ -287,13 +280,18 @@ function safeRealpathOrUndefined(targetPath: string): string | undefined {
   }
 }
 
-function assertLocalDirInsideSkill(skillDir: string, relDir: string, skillId: string): string {
+function walkSafeSkillPath(
+  skillDir: string,
+  relPath: string,
+  skillId: string,
+  kind: 'dir' | 'file',
+): { readonly current: string; readonly lastStat: Stats; readonly targetReal: string } {
   let rootStat: Stats
   try {
     rootStat = lstatSync(skillDir)
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new KitFileNotFoundError(skillDir)
+      throw new KitFileNotFoundError(kind === 'file' ? join(skillDir, relPath) : skillDir)
     }
     throw err
   }
@@ -302,26 +300,27 @@ function assertLocalDirInsideSkill(skillDir: string, relDir: string, skillId: st
       'skill_path_escape',
       `skill directory '${skillId}' is a symlink; refusing to read companion kit`,
       403,
-      { skillId },
+      kind === 'file' ? { skillId, path: relPath } : { skillId },
     )
   }
-  if (!rootStat.isDirectory()) {
+  if (kind === 'dir' && !rootStat.isDirectory()) {
     throw new HelmxError('kit_manifest_invalid', `skill target '${skillId}' is not a directory`, 400, { skillId })
   }
   const skillDirReal = realpathSync(skillDir)
   let current = skillDir
   let lastStat: Stats | undefined
-  for (const seg of relDir.split('/')) {
+  for (const seg of relPath.split('/')) {
     current = join(current, seg)
     try {
       lastStat = lstatSync(current)
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (kind === 'file') throw new KitFileNotFoundError(current)
         throw new HelmxError(
           'kit_manifest_invalid',
-          `companion kit directory '${relDir}' does not exist in skill '${skillId}'`,
+          `companion kit directory '${relPath}' does not exist in skill '${skillId}'`,
           400,
-          { skillId, path: relDir },
+          { skillId, path: relPath },
         )
       }
       throw err
@@ -329,115 +328,70 @@ function assertLocalDirInsideSkill(skillDir: string, relDir: string, skillId: st
     if (lastStat.isSymbolicLink()) {
       throw new HelmxError(
         'skill_path_escape',
-        `companion kit path '${relDir}' traverses a symlink in skill '${skillId}'`,
+        `companion kit ${kind === 'file' ? 'file' : 'path'} '${relPath}' traverses a symlink in skill '${skillId}'`,
         403,
-        { skillId, path: relDir },
+        { skillId, path: relPath },
       )
     }
   }
-  if (lastStat === undefined || !lastStat.isDirectory()) {
+  const expectedOk = kind === 'dir' ? lastStat?.isDirectory() === true : lastStat?.isFile() === true
+  if (lastStat === undefined || !expectedOk) {
     throw new HelmxError(
       'kit_manifest_invalid',
-      `companion kit path '${relDir}' is not a directory in skill '${skillId}'`,
+      `companion kit path '${relPath}' is not a ${kind === 'dir' ? 'directory' : 'regular file'} in skill '${skillId}'`,
       400,
-      { skillId, path: relDir },
+      { skillId, path: relPath },
     )
   }
   const targetReal = realpathSync(current)
   if (!isWithin(targetReal, skillDirReal)) {
     throw new HelmxError(
       'skill_path_escape',
-      `companion kit directory '${relDir}' escapes skill directory '${skillId}'`,
+      `companion kit ${kind === 'dir' ? 'directory' : 'file'} '${relPath}' escapes skill directory '${skillId}'`,
       403,
-      { skillId, path: relDir },
+      { skillId, path: relPath },
     )
   }
-  return targetReal
+  return { current, lastStat, targetReal }
+}
+
+function assertLocalDirInsideSkill(skillDir: string, relDir: string, skillId: string): string {
+  return walkSafeSkillPath(skillDir, relDir, skillId, 'dir').targetReal
 }
 
 function readLocalFileInsideSkill(skillDir: string, relPath: string, skillId: string): string {
   const safeRel = assertSafeSkillRelativePath(relPath)
-  let rootStat: Stats
-  try {
-    rootStat = lstatSync(skillDir)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new KitFileNotFoundError(join(skillDir, safeRel))
-    }
-    throw err
-  }
-  if (rootStat.isSymbolicLink()) {
-    throw new HelmxError(
-      'skill_path_escape',
-      `skill directory '${skillId}' is a symlink; refusing to read companion kit`,
-      403,
-      { skillId, path: safeRel },
-    )
-  }
-  const skillDirReal = realpathSync(skillDir)
-  let current = skillDir
-  let lastStat: Stats | undefined
-  for (const seg of safeRel.split('/')) {
-    current = join(current, seg)
-    try {
-      lastStat = lstatSync(current)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new KitFileNotFoundError(current)
-      }
-      throw err
-    }
-    if (lastStat.isSymbolicLink()) {
+  const { current, lastStat } = walkSafeSkillPath(skillDir, safeRel, skillId, 'file')
+  const assertWithinCap = (size: number): void => {
+    if (size > KIT_FILE_MAX_BYTES) {
       throw new HelmxError(
-        'skill_path_escape',
-        `companion kit file '${safeRel}' traverses a symlink in skill '${skillId}'`,
-        403,
-        { skillId, path: safeRel },
+        'skill_file_too_large',
+        `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`,
+        413,
+        { skillId, path: safeRel, size, maxBytes: KIT_FILE_MAX_BYTES },
       )
     }
   }
-  if (lastStat === undefined || !lastStat.isFile()) {
-    throw new HelmxError(
-      'kit_manifest_invalid',
-      `companion kit path '${safeRel}' is not a regular file in skill '${skillId}'`,
-      400,
-      { skillId, path: safeRel },
-    )
-  }
-  const targetReal = realpathSync(current)
-  if (!isWithin(targetReal, skillDirReal)) {
-    throw new HelmxError(
-      'skill_path_escape',
-      `companion kit file '${safeRel}' escapes skill directory '${skillId}'`,
-      403,
-      { skillId, path: safeRel },
-    )
-  }
-  if (lastStat.size > KIT_FILE_MAX_BYTES) {
-    throw new HelmxError(
-      'skill_file_too_large',
-      `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`,
-      413,
-      { skillId, path: safeRel, size: lastStat.size, maxBytes: KIT_FILE_MAX_BYTES },
-    )
-  }
+  assertWithinCap(lastStat.size)
   const buf = readFileSync(current)
-  if (buf.byteLength > KIT_FILE_MAX_BYTES) {
-    throw new HelmxError(
-      'skill_file_too_large',
-      `companion kit file '${skillId}/${safeRel}' exceeds ${KIT_FILE_MAX_BYTES} bytes`,
-      413,
-      { skillId, path: safeRel, size: buf.byteLength, maxBytes: KIT_FILE_MAX_BYTES },
-    )
-  }
+  assertWithinCap(buf.byteLength)
   return buf.toString('utf8')
 }
 
-/**
- * Verify an embedded local plugin directory contains no symlinks and compute a deterministic SHA-256
- * digest over its relevant files so upstream code edits surface as `contentChanged: true`.
- */
-function hashAndVerifyEmbeddedPluginDir(pluginDirReal: string, skillId: string, relDir: string): string {
+const EMBEDDED_PLUGIN_EXCLUDED_DIRS: ReadonlySet<string> = new Set(['node_modules', '__pycache__'])
+const BUNDLE_PLUGIN_EXCLUDED_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git', '__pycache__'])
+
+function walkSafePluginFiles(
+  rootReal: string,
+  opts: {
+    excludeDirs: ReadonlySet<string>
+    rejectGzip?: boolean
+    pathPrefix: string
+    symlinkMessage: (rel: string) => string
+    escapeMessage: (rel: string) => string
+    errorMeta?: Record<string, unknown>
+  },
+): Array<{ readonly rel: string; readonly abs: string }> {
   const entriesList: Array<{ rel: string; abs: string }> = []
   const walk = (dir: string, prefix: string): void => {
     const entries = readdirSync(dir, { withFileTypes: true })
@@ -447,36 +401,50 @@ function hashAndVerifyEmbeddedPluginDir(pluginDirReal: string, skillId: string, 
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       const abs = join(dir, entry.name)
       const st = lstatSync(abs)
+      const fullPath = `${opts.pathPrefix}/${rel}`
       if (st.isSymbolicLink()) {
-        throw new HelmxError(
-          'skill_path_escape',
-          `embedded plugin directory '${relDir}' in skill '${skillId}' contains symlink '${rel}'`,
-          403,
-          { skillId, path: `${relDir}/${rel}` },
-        )
+        throw new HelmxError('skill_path_escape', opts.symlinkMessage(rel), 403, { ...opts.errorMeta, path: fullPath })
       }
       if (st.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name === '__pycache__') continue
-        walk(abs, rel)
+        if (!opts.excludeDirs.has(entry.name)) walk(abs, rel)
       } else if (st.isFile()) {
-        if (entry.name.endsWith('.gz')) continue
-        const fileReal = realpathSync(abs)
-        if (!isWithin(fileReal, pluginDirReal)) {
-          throw new HelmxError(
-            'skill_path_escape',
-            `embedded plugin file '${rel}' escapes '${relDir}' in skill '${skillId}'`,
-            403,
-            { skillId, path: `${relDir}/${rel}` },
-          )
+        if (entry.name.endsWith('.gz')) {
+          if (opts.rejectGzip) {
+            throw new HelmxError(
+              'kit_export_binary_file',
+              `Bundle output unexpectedly emitted binary .gz artifact '${rel}' (emitGzip must be false)`,
+              422,
+              { path: fullPath },
+            )
+          }
+          continue
+        }
+        if (!isWithin(realpathSync(abs), rootReal)) {
+          throw new HelmxError('skill_path_escape', opts.escapeMessage(rel), 403, { ...opts.errorMeta, path: fullPath })
         }
         entriesList.push({ rel, abs })
       }
     }
   }
-  walk(pluginDirReal, '')
+  walk(rootReal, '')
   entriesList.sort((a, b) => compareCodeUnit(a.rel, b.rel))
+  return entriesList
+}
+
+/**
+ * Verify an embedded local plugin directory contains no symlinks and compute a deterministic SHA-256
+ * digest over its relevant files so upstream code edits surface as `contentChanged: true`.
+ */
+function hashAndVerifyEmbeddedPluginDir(pluginDirReal: string, skillId: string, relDir: string): string {
+  const files = walkSafePluginFiles(pluginDirReal, {
+    excludeDirs: EMBEDDED_PLUGIN_EXCLUDED_DIRS,
+    pathPrefix: relDir,
+    symlinkMessage: (rel) => `embedded plugin directory '${relDir}' in skill '${skillId}' contains symlink '${rel}'`,
+    escapeMessage: (rel) => `embedded plugin file '${rel}' escapes '${relDir}' in skill '${skillId}'`,
+    errorMeta: { skillId },
+  })
   const hash = createHash('sha256')
-  for (const item of entriesList) {
+  for (const item of files) {
     hash.update(item.rel, 'utf8')
     hash.update('\0', 'utf8')
     hash.update(readFileSync(item.abs))
@@ -497,12 +465,9 @@ function decodeUtf8OrThrow(buf: Buffer, relPath: string): string {
   try {
     return UTF8_FATAL_DECODER.decode(buf)
   } catch {
-    throw new HelmxError(
-      'kit_export_binary_file',
-      `Exported kit file '${relPath}' is not valid UTF-8 text`,
-      422,
-      { path: relPath },
-    )
+    throw new HelmxError('kit_export_binary_file', `Exported kit file '${relPath}' is not valid UTF-8 text`, 422, {
+      path: relPath,
+    })
   }
 }
 
@@ -523,56 +488,18 @@ function collectExportablePluginFiles(
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new HelmxError('skill_path_escape', `Plugin directory is invalid or a symlink: ${rootDir}`, 403)
   }
-  const rootReal = realpathSync(rootDir)
+  const files = walkSafePluginFiles(realpathSync(rootDir), {
+    excludeDirs: options.excludeDirs,
+    rejectGzip: options.rejectGzip,
+    pathPrefix: targetPrefix,
+    symlinkMessage: (rel) => `Refusing to export symlink '${rel}' inside plugin directory`,
+    escapeMessage: (rel) => `Plugin file '${rel}' escapes plugin root directory`,
+  })
   const collected: Record<string, string> = {}
-
-  const walk = (dir: string, prefix: string): void => {
-    const entries = readdirSync(dir, { withFileTypes: true })
-    entries.sort((a, b) => compareCodeUnit(a.name, b.name))
-    for (const entry of entries) {
-      if (entry.name.startsWith('.')) continue
-      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      const abs = join(dir, entry.name)
-      const st = lstatSync(abs)
-      if (st.isSymbolicLink()) {
-        throw new HelmxError(
-          'skill_path_escape',
-          `Refusing to export symlink '${rel}' inside plugin directory`,
-          403,
-          { path: `${targetPrefix}/${rel}` },
-        )
-      }
-      if (st.isDirectory()) {
-        if (options.excludeDirs.has(entry.name)) continue
-        walk(abs, rel)
-      } else if (st.isFile()) {
-        if (entry.name.endsWith('.gz')) {
-          if (options.rejectGzip) {
-            throw new HelmxError(
-              'kit_export_binary_file',
-              `Bundle output unexpectedly emitted binary .gz artifact '${rel}' (emitGzip must be false)`,
-              422,
-              { path: `${targetPrefix}/${rel}` },
-            )
-          }
-          continue
-        }
-        const fileReal = realpathSync(abs)
-        if (!isWithin(fileReal, rootReal)) {
-          throw new HelmxError(
-            'skill_path_escape',
-            `Plugin file '${rel}' escapes plugin root directory`,
-            403,
-            { path: `${targetPrefix}/${rel}` },
-          )
-        }
-        const safeOutRel = assertSafeSkillRelativePath(`${targetPrefix}/${rel}`)
-        const buf = readFileSync(abs)
-        collected[safeOutRel] = decodeUtf8OrThrow(buf, safeOutRel)
-      }
-    }
+  for (const item of files) {
+    const safeOutRel = assertSafeSkillRelativePath(`${targetPrefix}/${item.rel}`)
+    collected[safeOutRel] = decodeUtf8OrThrow(readFileSync(item.abs), safeOutRel)
   }
-  walk(rootReal, '')
   return collected
 }
 
@@ -599,107 +526,136 @@ function isNotFound(err: unknown): boolean {
   )
 }
 
+const SYNCED_PROFILE_RECORD_SCHEMA = s.object(
+  {
+    baseDigest: s.string({ minLength: 1 }),
+    base: s.object({ id: s.string(), system: s.string() }, { additionalProperties: true }),
+    baseModelPreset: s.optional(s.anyObject({ additionalProperties: true })),
+  },
+  { additionalProperties: true },
+)
+
+const SYNCED_TEMPLATE_RECORD_SCHEMA = s.object(
+  {
+    baseDigest: s.string({ minLength: 1 }),
+    base: s.object({ id: s.string(), label: s.string(), prompt: s.string() }, { additionalProperties: true }),
+    baseModelPreset: s.optional(s.anyObject({ additionalProperties: true })),
+  },
+  { additionalProperties: true },
+)
+
+const SYNCED_PLUGIN_RECORD_SCHEMA = s.object(
+  {
+    approvedSourceKey: s.string({ minLength: 1 }),
+    embeddedDigest: s.optional(s.string()),
+  },
+  { additionalProperties: true },
+)
+
+const KITS_STATE_FILE_SCHEMA = s.object(
+  {
+    schemaVersion: s.literal(SKILL_KIT_SCHEMA_VERSION),
+    kits: s.record(
+      s.object(
+        {
+          skillId: s.string(),
+          syncedAt: s.number(),
+          profiles: s.record(SYNCED_PROFILE_RECORD_SCHEMA),
+          templates: s.record(SYNCED_TEMPLATE_RECORD_SCHEMA),
+          plugins: s.record(SYNCED_PLUGIN_RECORD_SCHEMA),
+        },
+        { additionalProperties: true },
+      ),
+    ),
+  },
+  { additionalProperties: true },
+)
+
+const SKILL_KIT_MANIFEST_SCHEMA = s.object({
+  schemaVersion: s.literal(SKILL_KIT_SCHEMA_VERSION),
+  version: s.optional(s.string({ minLength: 1 })),
+  plugins: s.optional(
+    s.array(
+      s.object({
+        id: s.string(),
+        source: s.optional(s.string()),
+        path: s.optional(s.string()),
+      }),
+    ),
+  ),
+  profiles: s.optional(
+    s.array(
+      s.object({
+        id: s.string(),
+        path: s.string(),
+      }),
+    ),
+  ),
+  templates: s.optional(s.string()),
+})
+
+const UPSTREAM_PROFILE_BUNDLE_SCHEMA = s.object(
+  {
+    modelHint: s.optional(s.string()),
+  },
+  { additionalProperties: true },
+)
+
+const UPSTREAM_TEMPLATES_BUNDLE_SCHEMA = s.object({
+  templates: s.array(
+    s.object({ modelHint: s.optional(s.string()) }, { additionalProperties: true }),
+    { maxItems: GLOBAL_TEMPLATES_MAX_ITEMS },
+  ),
+})
+
+const kitsStateValidator = compileValidator<KitsStateFile>(KITS_STATE_FILE_SCHEMA)
+const kitManifestValidator = compileValidator(SKILL_KIT_MANIFEST_SCHEMA)
+const upstreamProfileValidator = compileValidator(UPSTREAM_PROFILE_BUNDLE_SCHEMA)
+const upstreamTemplatesValidator = compileValidator(UPSTREAM_TEMPLATES_BUNDLE_SCHEMA)
+
 function parseKitsStateFile(raw: unknown): KitsStateFile {
-  if (raw === undefined) {
-    return { schemaVersion: SKILL_KIT_SCHEMA_VERSION, kits: {} }
-  }
-  if (!isJsonObject(raw)) {
-    corruptState('root must be a JSON object')
-  }
-  if (raw['schemaVersion'] !== SKILL_KIT_SCHEMA_VERSION) {
-    corruptState(`unsupported schemaVersion ${String(raw['schemaVersion'])} (expected ${SKILL_KIT_SCHEMA_VERSION})`)
-  }
-  const rawKits = raw['kits']
-  if (!isJsonObject(rawKits)) {
-    corruptState('kits must be an object')
+  if (raw === undefined) return { schemaVersion: SKILL_KIT_SCHEMA_VERSION, kits: {} }
+  if (!kitsStateValidator.check(raw)) {
+    corruptState(formatValidationIssues(kitsStateValidator.errors(raw)))
   }
   const kits: Record<string, SyncedKitState> = {}
-  for (const [skillId, rawKit] of Object.entries(rawKits)) {
-    if (!isJsonObject(rawKit)) corruptState(`kits['${skillId}'] must be an object`)
-    if (rawKit['skillId'] !== skillId) {
-      corruptState(`kits['${skillId}'].skillId mismatch (got ${String(rawKit['skillId'])})`)
+  for (const [skillId, rawKit] of Object.entries(raw.kits)) {
+    if (rawKit.skillId !== skillId) {
+      corruptState(`kits['${skillId}'].skillId mismatch (got ${String(rawKit.skillId)})`)
     }
-    if (typeof rawKit['syncedAt'] !== 'number' || !Number.isFinite(rawKit['syncedAt'])) {
+    if (!Number.isFinite(rawKit.syncedAt)) {
       corruptState(`kits['${skillId}'].syncedAt must be a finite number`)
     }
-    const rawProfiles = rawKit['profiles']
-    const rawTemplates = rawKit['templates']
-    const rawPlugins = rawKit['plugins']
-    if (!isJsonObject(rawProfiles)) corruptState(`kits['${skillId}'].profiles must be an object`)
-    if (!isJsonObject(rawTemplates)) corruptState(`kits['${skillId}'].templates must be an object`)
-    if (!isJsonObject(rawPlugins)) corruptState(`kits['${skillId}'].plugins must be an object`)
-
     const profiles: Record<string, SyncedKitProfileRecord> = {}
-    for (const [profileId, rec] of Object.entries(rawProfiles)) {
-      if (!isJsonObject(rec)) corruptState(`kits['${skillId}'].profiles['${profileId}'] must be an object`)
-      if (typeof rec['baseDigest'] !== 'string' || rec['baseDigest'].length === 0) {
-        corruptState(`kits['${skillId}'].profiles['${profileId}'].baseDigest must be a non-empty string`)
-      }
-      const base = rec['base']
-      if (!isJsonObject(base) || base['id'] !== profileId || typeof base['system'] !== 'string') {
+    for (const [profileId, rec] of Object.entries(rawKit.profiles)) {
+      if (rec.base.id !== profileId) {
         corruptState(`kits['${skillId}'].profiles['${profileId}'].base has invalid snapshot shape`)
       }
-      if (rec['baseModelPreset'] !== undefined && !isJsonObject(rec['baseModelPreset'])) {
-        corruptState(`kits['${skillId}'].profiles['${profileId}'].baseModelPreset must be an object`)
-      }
       profiles[profileId] = {
-        baseDigest: rec['baseDigest'],
-        base: base as unknown as PortableProfileSnapshot,
-        ...(rec['baseModelPreset'] !== undefined
-          ? { baseModelPreset: rec['baseModelPreset'] as unknown as PortableProfileModelPreset }
-          : {}),
+        baseDigest: rec.baseDigest,
+        base: rec.base,
+        ...(rec.baseModelPreset !== undefined ? { baseModelPreset: rec.baseModelPreset } : {}),
       }
     }
-
     const templates: Record<string, SyncedKitTemplateRecord> = {}
-    for (const [templateId, rec] of Object.entries(rawTemplates)) {
-      if (!isJsonObject(rec)) corruptState(`kits['${skillId}'].templates['${templateId}'] must be an object`)
-      if (typeof rec['baseDigest'] !== 'string' || rec['baseDigest'].length === 0) {
-        corruptState(`kits['${skillId}'].templates['${templateId}'].baseDigest must be a non-empty string`)
-      }
-      const base = rec['base']
-      if (
-        !isJsonObject(base) ||
-        base['id'] !== templateId ||
-        typeof base['label'] !== 'string' ||
-        typeof base['prompt'] !== 'string'
-      ) {
+    for (const [templateId, rec] of Object.entries(rawKit.templates)) {
+      if (rec.base.id !== templateId) {
         corruptState(`kits['${skillId}'].templates['${templateId}'].base has invalid snapshot shape`)
       }
-      if (rec['baseModelPreset'] !== undefined && !isJsonObject(rec['baseModelPreset'])) {
-        corruptState(`kits['${skillId}'].templates['${templateId}'].baseModelPreset must be an object`)
-      }
       templates[templateId] = {
-        baseDigest: rec['baseDigest'],
-        base: base as unknown as PortableTemplateSnapshot,
-        ...(rec['baseModelPreset'] !== undefined
-          ? { baseModelPreset: rec['baseModelPreset'] as unknown as PortableTemplateModelPreset }
-          : {}),
+        baseDigest: rec.baseDigest,
+        base: rec.base,
+        ...(rec.baseModelPreset !== undefined ? { baseModelPreset: rec.baseModelPreset } : {}),
       }
     }
-
     const plugins: Record<string, SyncedKitPluginRecord> = {}
-    for (const [pluginId, rec] of Object.entries(rawPlugins)) {
-      if (!isJsonObject(rec)) corruptState(`kits['${skillId}'].plugins['${pluginId}'] must be an object`)
-      if (typeof rec['approvedSourceKey'] !== 'string' || rec['approvedSourceKey'].length === 0) {
-        corruptState(`kits['${skillId}'].plugins['${pluginId}'].approvedSourceKey must be a non-empty string`)
-      }
-      if (rec['embeddedDigest'] !== undefined && typeof rec['embeddedDigest'] !== 'string') {
-        corruptState(`kits['${skillId}'].plugins['${pluginId}'].embeddedDigest must be a string`)
-      }
+    for (const [pluginId, rec] of Object.entries(rawKit.plugins)) {
       plugins[pluginId] = {
-        approvedSourceKey: rec['approvedSourceKey'],
-        ...(rec['embeddedDigest'] !== undefined ? { embeddedDigest: rec['embeddedDigest'] } : {}),
+        approvedSourceKey: rec.approvedSourceKey,
+        ...(rec.embeddedDigest !== undefined ? { embeddedDigest: rec.embeddedDigest } : {}),
       }
     }
-
-    kits[skillId] = {
-      skillId,
-      syncedAt: rawKit['syncedAt'],
-      profiles,
-      templates,
-      plugins,
-    }
+    kits[skillId] = { skillId, syncedAt: rawKit.syncedAt, profiles, templates, plugins }
   }
   return { schemaVersion: SKILL_KIT_SCHEMA_VERSION, kits }
 }
@@ -744,170 +700,154 @@ interface LoadedKitBundle {
   readonly plugins: LoadedUpstreamPlugin[]
 }
 
-function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifest {
-  let parsed: unknown
+function parseKitJsonText(rawText: string, label: string, details: Record<string, unknown>): unknown {
   try {
-    parsed = JSON.parse(rawText)
+    return JSON.parse(rawText)
   } catch (err) {
     throw new HelmxError(
       'kit_manifest_invalid',
-      `invalid JSON in ${SKILL_KIT_MANIFEST_PATH} of skill '${skillId}': ${err instanceof Error ? err.message : String(err)}`,
+      `invalid JSON in ${label}: ${err instanceof Error ? err.message : String(err)}`,
+      400,
+      details,
+    )
+  }
+}
+
+function resolveUpstreamPresetAndHint<P extends PortableProfileModelPreset>(input: {
+  skillId: string
+  kind: 'profile' | 'template'
+  assetId: string
+  model?: string
+  thinkingLevel?: string
+  modelScope?: PortableTemplateModelPreset['modelScope']
+  initialHint?: string
+}): { readonly preset: P; readonly modelHint?: string } {
+  const preset: Record<string, unknown> = {}
+  let modelHint = input.initialHint
+  if (input.model !== undefined && input.model !== '') {
+    const tierId = parseModelTierRef(input.model)
+    if (tierId !== undefined) {
+      if (!isValidModelTierId(tierId)) {
+        throw new HelmxError(
+          'kit_manifest_invalid',
+          `companion ${input.kind} '${input.assetId}' has invalid tier model reference '${input.model}'`,
+          400,
+          { skillId: input.skillId, [`${input.kind}Id`]: input.assetId, model: input.model },
+        )
+      }
+      preset['model'] = input.model
+    } else if (modelHint === undefined) {
+      // Concrete provider/model references are host-specific (L2); downgrade to read-only hint rather than auto-syncing.
+      modelHint = input.model
+    }
+  }
+  if (input.thinkingLevel !== undefined && input.thinkingLevel !== '') {
+    preset['thinkingLevel'] = input.thinkingLevel
+  }
+  if (input.modelScope !== undefined && (preset['model'] !== undefined || preset['thinkingLevel'] !== undefined)) {
+    preset['modelScope'] = input.modelScope
+  }
+  return { preset: preset as P, ...(modelHint !== undefined ? { modelHint } : {}) }
+}
+
+function parseKitManifestJson(rawText: string, skillId: string): SkillKitManifest {
+  const parsed = parseKitJsonText(rawText, `${SKILL_KIT_MANIFEST_PATH} of skill '${skillId}'`, { skillId })
+  if (!kitManifestValidator.check(parsed)) {
+    throw new HelmxError(
+      'kit_manifest_invalid',
+      `${SKILL_KIT_MANIFEST_PATH} validation failed: ${formatValidationIssues(kitManifestValidator.errors(parsed))}`,
       400,
       { skillId },
     )
   }
-  if (!isJsonObject(parsed)) {
-    throw new HelmxError('kit_manifest_invalid', `${SKILL_KIT_MANIFEST_PATH} must be a JSON object`, 400, { skillId })
-  }
-  for (const key of Object.keys(parsed)) {
-    if (!ALLOWED_MANIFEST_KEYS.has(key)) {
-      throw new HelmxError(
-        'kit_manifest_invalid',
-        `${SKILL_KIT_MANIFEST_PATH} contains unknown field '${key}'`,
-        400,
-        { skillId, field: key },
-      )
-    }
-  }
-  if (parsed['schemaVersion'] !== SKILL_KIT_SCHEMA_VERSION) {
-    throw new HelmxError(
-      'kit_manifest_invalid',
-      `${SKILL_KIT_MANIFEST_PATH} schemaVersion must be ${SKILL_KIT_SCHEMA_VERSION} (got ${String(parsed['schemaVersion'])})`,
-      400,
-      { skillId, schemaVersion: parsed['schemaVersion'] },
-    )
-  }
 
   let version: string | undefined
-  if (parsed['version'] !== undefined) {
-    if (typeof parsed['version'] !== 'string' || parsed['version'].trim() === '') {
+  if (parsed.version !== undefined) {
+    version = parsed.version.trim()
+    if (version === '') {
       throw new HelmxError('kit_manifest_invalid', `${SKILL_KIT_MANIFEST_PATH} version must be a non-empty string`, 400, {
         skillId,
       })
     }
-    version = parsed['version'].trim()
   }
 
   let plugins: SkillKitPluginEntry[] | undefined
-  if (parsed['plugins'] !== undefined) {
-    if (!Array.isArray(parsed['plugins'])) {
-      throw new HelmxError('kit_manifest_invalid', `${SKILL_KIT_MANIFEST_PATH} plugins must be an array`, 400, {
-        skillId,
-      })
-    }
+  if (parsed.plugins !== undefined) {
     const seenPlugins = new Set<string>()
     plugins = []
-    for (let i = 0; i < parsed['plugins'].length; i++) {
-      const item = parsed['plugins'][i]
-      if (!isJsonObject(item)) {
-        throw new HelmxError('kit_manifest_invalid', `plugins[${i}] must be a JSON object`, 400, { skillId, index: i })
-      }
-      for (const key of Object.keys(item)) {
-        if (!ALLOWED_PLUGIN_ENTRY_KEYS.has(key)) {
-          throw new HelmxError('kit_manifest_invalid', `plugins[${i}] contains unknown field '${key}'`, 400, {
-            skillId,
-            index: i,
-            field: key,
-          })
-        }
-      }
-      const id = item['id']
-      if (typeof id !== 'string' || !isValidExternalPluginId(id)) {
+    for (let i = 0; i < parsed.plugins.length; i++) {
+      const item = parsed.plugins[i]!
+      if (!isValidExternalPluginId(item.id)) {
         throw new HelmxError(
           'kit_manifest_invalid',
-          `plugins[${i}].id '${String(id)}' is invalid (must be an external plugin ID; builtin:/core: forbidden)`,
+          `plugins[${i}].id '${item.id}' is invalid (must be an external plugin ID; builtin:/core: forbidden)`,
           400,
-          { skillId, index: i, pluginId: String(id) },
+          { skillId, index: i, pluginId: item.id },
         )
       }
-      if (seenPlugins.has(id)) {
+      if (seenPlugins.has(item.id)) {
         throw new HelmxError(
           'kit_duplicate_asset_id',
-          `${SKILL_KIT_MANIFEST_PATH} declares duplicate plugin id '${id}'`,
+          `${SKILL_KIT_MANIFEST_PATH} declares duplicate plugin id '${item.id}'`,
           400,
-          { skillId, kind: 'plugin', id },
+          { skillId, kind: 'plugin', id: item.id },
         )
       }
-      seenPlugins.add(id)
-
-      const hasSource = item['source'] !== undefined
-      const hasPath = item['path'] !== undefined
+      seenPlugins.add(item.id)
+      const hasSource = item.source !== undefined
+      const hasPath = item.path !== undefined
       if (hasSource === hasPath) {
         throw new HelmxError(
           'kit_manifest_invalid',
-          `plugins[${i}] ('${id}') must declare exactly one of 'source' or 'path'`,
+          `plugins[${i}] ('${item.id}') must declare exactly one of 'source' or 'path'`,
           400,
-          { skillId, pluginId: id },
+          { skillId, pluginId: item.id },
         )
       }
-      if (hasSource) {
-        const source = assertRemotePluginSource(item['source'], 'kit_manifest_invalid')
-        plugins.push({ id, source })
-      } else {
-        const relPath = assertSafeKitRelativePath(item['path'], `plugins[${i}].path`)
-        plugins.push({ id, path: relPath })
-      }
+      plugins.push(
+        hasSource
+          ? { id: item.id, source: assertRemotePluginSource(item.source, 'kit_manifest_invalid') }
+          : { id: item.id, path: assertSafeKitRelativePath(item.path, `plugins[${i}].path`) },
+      )
     }
   }
 
   let profiles: SkillKitProfileEntry[] | undefined
-  if (parsed['profiles'] !== undefined) {
-    if (!Array.isArray(parsed['profiles'])) {
-      throw new HelmxError('kit_manifest_invalid', `${SKILL_KIT_MANIFEST_PATH} profiles must be an array`, 400, {
-        skillId,
-      })
-    }
+  if (parsed.profiles !== undefined) {
     const seenProfiles = new Set<string>()
     profiles = []
-    for (let i = 0; i < parsed['profiles'].length; i++) {
-      const item = parsed['profiles'][i]
-      if (!isJsonObject(item)) {
-        throw new HelmxError('kit_manifest_invalid', `profiles[${i}] must be a JSON object`, 400, { skillId, index: i })
+    for (let i = 0; i < parsed.profiles.length; i++) {
+      const item = parsed.profiles[i]!
+      if (!isValidProfileId(item.id)) {
+        throw new HelmxError('kit_manifest_invalid', `profiles[${i}].id '${item.id}' is not a valid profile ID`, 400, {
+          skillId,
+          index: i,
+          profileId: item.id,
+        })
       }
-      for (const key of Object.keys(item)) {
-        if (!ALLOWED_PROFILE_ENTRY_KEYS.has(key)) {
-          throw new HelmxError('kit_manifest_invalid', `profiles[${i}] contains unknown field '${key}'`, 400, {
-            skillId,
-            index: i,
-            field: key,
-          })
-        }
-      }
-      const id = item['id']
-      if (typeof id !== 'string' || !isValidProfileId(id)) {
-        throw new HelmxError(
-          'kit_manifest_invalid',
-          `profiles[${i}].id '${String(id)}' is not a valid profile ID`,
-          400,
-          { skillId, index: i, profileId: String(id) },
-        )
-      }
-      if (id === DEFAULT_PROFILE_ID) {
+      if (item.id === DEFAULT_PROFILE_ID) {
         throw new HelmxError(
           'kit_manifest_invalid',
           `companion kit cannot target reserved default profile '${DEFAULT_PROFILE_ID}'`,
           400,
-          { skillId, profileId: id },
+          { skillId, profileId: item.id },
         )
       }
-      if (seenProfiles.has(id)) {
+      if (seenProfiles.has(item.id)) {
         throw new HelmxError(
           'kit_duplicate_asset_id',
-          `${SKILL_KIT_MANIFEST_PATH} declares duplicate profile id '${id}'`,
+          `${SKILL_KIT_MANIFEST_PATH} declares duplicate profile id '${item.id}'`,
           400,
-          { skillId, kind: 'profile', id },
+          { skillId, kind: 'profile', id: item.id },
         )
       }
-      seenProfiles.add(id)
-      const relPath = assertSafeKitRelativePath(item['path'], `profiles[${i}].path`)
-      profiles.push({ id, path: relPath })
+      seenProfiles.add(item.id)
+      profiles.push({ id: item.id, path: assertSafeKitRelativePath(item.path, `profiles[${i}].path`) })
     }
   }
 
-  let templates: string | undefined
-  if (parsed['templates'] !== undefined) {
-    templates = assertSafeKitRelativePath(parsed['templates'], 'templates')
-  }
+  const templates =
+    parsed.templates !== undefined ? assertSafeKitRelativePath(parsed.templates, 'templates') : undefined
 
   return {
     schemaVersion: SKILL_KIT_SCHEMA_VERSION,
@@ -924,24 +864,18 @@ function parseUpstreamProfileBundle(
   profileJsonText: string,
   systemMdText: string,
 ): LoadedUpstreamProfile {
-  let raw: unknown
-  try {
-    raw = JSON.parse(profileJsonText)
-  } catch (err) {
+  const path = `${entry.path}/profile.json`
+  const raw = parseKitJsonText(profileJsonText, `'${path}'`, { skillId, profileId: entry.id, path })
+  if (!upstreamProfileValidator.check(raw)) {
     throw new HelmxError(
       'kit_manifest_invalid',
-      `invalid JSON in '${entry.path}/profile.json': ${err instanceof Error ? err.message : String(err)}`,
+      `'${path}' validation failed: ${formatValidationIssues(upstreamProfileValidator.errors(raw))}`,
       400,
-      { skillId, profileId: entry.id, path: `${entry.path}/profile.json` },
+      { skillId, profileId: entry.id },
     )
   }
-  if (!isJsonObject(raw)) {
-    throw new HelmxError('kit_manifest_invalid', `'${entry.path}/profile.json' must be a JSON object`, 400, {
-      skillId,
-      profileId: entry.id,
-    })
-  }
-  for (const key of Object.keys(raw)) {
+  const obj = raw as Record<string, unknown>
+  for (const key of Object.keys(obj)) {
     if (FORBIDDEN_PROFILE_FIELD_SET.has(key)) {
       throw new HelmxError(
         'kit_manifest_invalid',
@@ -951,27 +885,18 @@ function parseUpstreamProfileBundle(
       )
     }
   }
-  if (Object.hasOwn(raw, 'id') && raw['id'] !== entry.id) {
+  if (Object.hasOwn(obj, 'id') && obj['id'] !== entry.id) {
     throw new HelmxError(
       'kit_manifest_invalid',
-      `companion profile '${entry.id}' profile.json.id ('${String(raw['id'])}') does not match kit.json entry id`,
+      `companion profile '${entry.id}' profile.json.id ('${String(obj['id'])}') does not match kit.json entry id`,
       400,
       { skillId, profileId: entry.id },
     )
   }
 
-  let modelHint: string | undefined
-  const cleaned: Record<string, unknown> = { ...raw, id: entry.id }
-  if (Object.hasOwn(cleaned, 'modelHint')) {
-    if (typeof cleaned['modelHint'] !== 'string') {
-      throw new HelmxError('kit_manifest_invalid', `companion profile '${entry.id}' modelHint must be a string`, 400, {
-        skillId,
-        profileId: entry.id,
-      })
-    }
-    if (cleaned['modelHint'].trim() !== '') modelHint = cleaned['modelHint'].trim()
-    delete cleaned['modelHint']
-  }
+  const cleaned: Record<string, unknown> = { ...obj, id: entry.id }
+  const initialHint = raw.modelHint !== undefined && raw.modelHint.trim() !== '' ? raw.modelHint.trim() : undefined
+  delete cleaned['modelHint']
 
   let validated: Profile
   try {
@@ -985,28 +910,14 @@ function parseUpstreamProfileBundle(
     )
   }
 
-  const preset: PortableProfileModelPreset = {}
-  if (validated.model !== undefined && validated.model !== '') {
-    const tierId = parseModelTierRef(validated.model)
-    if (tierId !== undefined) {
-      if (!isValidModelTierId(tierId)) {
-        throw new HelmxError(
-          'kit_manifest_invalid',
-          `companion profile '${entry.id}' has invalid tier model reference '${validated.model}'`,
-          400,
-          { skillId, profileId: entry.id, model: validated.model },
-        )
-      }
-      preset.model = validated.model
-    } else if (modelHint === undefined) {
-      // Concrete provider/model references are host-specific (L2); downgrade to read-only hint rather than auto-syncing.
-      modelHint = validated.model
-    }
-  }
-  if (validated.thinkingLevel !== undefined && validated.thinkingLevel !== '') {
-    preset.thinkingLevel = validated.thinkingLevel
-  }
-
+  const { preset, modelHint } = resolveUpstreamPresetAndHint<PortableProfileModelPreset>({
+    skillId,
+    kind: 'profile',
+    assetId: entry.id,
+    model: validated.model,
+    thinkingLevel: validated.thinkingLevel,
+    initialHint,
+  })
   const snapshot = toPortableProfileSnapshot(validated, systemMdText)
   return {
     id: entry.id,
@@ -1023,74 +934,24 @@ function parseUpstreamTemplatesBundle(
   templatesPath: string,
   templatesJsonText: string,
 ): LoadedUpstreamTemplate[] {
-  let raw: unknown
-  try {
-    raw = JSON.parse(templatesJsonText)
-  } catch (err) {
+  const raw = parseKitJsonText(templatesJsonText, `'${templatesPath}'`, { skillId, path: templatesPath })
+  if (!upstreamTemplatesValidator.check(raw)) {
     throw new HelmxError(
       'kit_manifest_invalid',
-      `invalid JSON in '${templatesPath}': ${err instanceof Error ? err.message : String(err)}`,
+      `'${templatesPath}' validation failed: ${formatValidationIssues(upstreamTemplatesValidator.errors(raw))}`,
       400,
       { skillId, path: templatesPath },
-    )
-  }
-  if (!isJsonObject(raw)) {
-    throw new HelmxError('kit_manifest_invalid', `'${templatesPath}' must be a JSON object`, 400, {
-      skillId,
-      path: templatesPath,
-    })
-  }
-  for (const key of Object.keys(raw)) {
-    if (key !== 'templates') {
-      throw new HelmxError(
-        'kit_manifest_invalid',
-        `'${templatesPath}' contains unknown top-level field '${key}'`,
-        400,
-        { skillId, path: templatesPath, field: key },
-      )
-    }
-  }
-  const list = raw['templates']
-  if (!Array.isArray(list)) {
-    throw new HelmxError('kit_manifest_invalid', `'${templatesPath}' must declare a templates array`, 400, {
-      skillId,
-      path: templatesPath,
-    })
-  }
-  if (list.length > GLOBAL_TEMPLATES_MAX_ITEMS) {
-    throw new HelmxError(
-      'kit_manifest_invalid',
-      `'${templatesPath}' exceeds maximum of ${GLOBAL_TEMPLATES_MAX_ITEMS} templates`,
-      400,
-      { skillId, path: templatesPath, count: list.length },
     )
   }
 
   const seenIds = new Set<string>()
   const out: LoadedUpstreamTemplate[] = []
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i]
-    if (!isJsonObject(item)) {
-      throw new HelmxError('kit_manifest_invalid', `'${templatesPath}' templates[${i}] must be a JSON object`, 400, {
-        skillId,
-        path: templatesPath,
-        index: i,
-      })
-    }
-    let modelHint: string | undefined
-    const cleaned: Record<string, unknown> = { ...item }
-    if (Object.hasOwn(cleaned, 'modelHint')) {
-      if (typeof cleaned['modelHint'] !== 'string') {
-        throw new HelmxError(
-          'kit_manifest_invalid',
-          `'${templatesPath}' templates[${i}].modelHint must be a string`,
-          400,
-          { skillId, path: templatesPath, index: i },
-        )
-      }
-      if (cleaned['modelHint'].trim() !== '') modelHint = cleaned['modelHint'].trim()
-      delete cleaned['modelHint']
-    }
+  for (let i = 0; i < raw.templates.length; i++) {
+    const item = raw.templates[i]!
+    const cleaned: Record<string, unknown> = { ...(item as Record<string, unknown>) }
+    const initialHint = item.modelHint !== undefined && item.modelHint.trim() !== '' ? item.modelHint.trim() : undefined
+    delete cleaned['modelHint']
+
     const validated = validatePromptTemplate(cleaned, {
       fail: (msg) => {
         throw new HelmxError('kit_manifest_invalid', `'${templatesPath}' templates[${i}]: ${msg}`, 400, {
@@ -1110,30 +971,15 @@ function parseUpstreamTemplatesBundle(
     }
     seenIds.add(validated.id)
 
-    const preset: PortableTemplateModelPreset = {}
-    if (validated.model !== undefined && validated.model !== '') {
-      const tierId = parseModelTierRef(validated.model)
-      if (tierId !== undefined) {
-        if (!isValidModelTierId(tierId)) {
-          throw new HelmxError(
-            'kit_manifest_invalid',
-            `companion template '${validated.id}' has invalid tier model reference '${validated.model}'`,
-            400,
-            { skillId, templateId: validated.id, model: validated.model },
-          )
-        }
-        preset.model = validated.model
-      } else if (modelHint === undefined) {
-        modelHint = validated.model
-      }
-    }
-    if (validated.thinkingLevel !== undefined && validated.thinkingLevel !== '') {
-      preset.thinkingLevel = validated.thinkingLevel
-    }
-    if (validated.modelScope !== undefined && (preset.model !== undefined || preset.thinkingLevel !== undefined)) {
-      preset.modelScope = validated.modelScope
-    }
-
+    const { preset, modelHint } = resolveUpstreamPresetAndHint<PortableTemplateModelPreset>({
+      skillId,
+      kind: 'template',
+      assetId: validated.id,
+      model: validated.model,
+      thinkingLevel: validated.thinkingLevel,
+      modelScope: validated.modelScope,
+      initialHint,
+    })
     const snapshot = toPortableTemplateSnapshot(validated)
     out.push({
       id: validated.id,
@@ -1308,25 +1154,11 @@ export class KitSyncEngine {
   private async loadKitBundle(skill: SkillSummary, scope: KitSyncScope): Promise<LoadedKitBundle> {
     const localSkillDir = this.resolveLocalSkillDir(skill, scope)
     const readFile = async (relPath: string): Promise<string> => {
-      if (localSkillDir !== undefined) {
-        try {
-          return readLocalFileInsideSkill(localSkillDir, relPath, skill.id)
-        } catch (err) {
-          if (isNotFound(err)) {
-            throw new HelmxError(
-              'kit_manifest_invalid',
-              `companion kit file '${relPath}' not found in skill '${skill.id}'`,
-              400,
-              { skillId: skill.id, path: relPath },
-            )
-          }
-          throw err
-        }
-      }
-      if (scope.nodeId === undefined) {
-        throw new HelmxError('unsupported', 'scoped skill reader is not available for remote kit', 501)
-      }
       try {
+        if (localSkillDir !== undefined) return readLocalFileInsideSkill(localSkillDir, relPath, skill.id)
+        if (scope.nodeId === undefined) {
+          throw new HelmxError('unsupported', 'scoped skill reader is not available for remote kit', 501)
+        }
         return await this.deps.kitSync.readRemoteSkillFile(skill.id, relPath, scope)
       } catch (err) {
         if (isNotFound(err)) {
@@ -1465,27 +1297,67 @@ export class KitSyncEngine {
 
       const prevKitState = stateFile.kits[skill.id]
 
-      // ---- Reconcile profiles ----
+      // ---- Reconcile profiles & global prompt templates ----
+      const reconcileAsset = <
+        TSnapshot,
+        TPreset extends PortableProfileModelPreset | PortableTemplateModelPreset,
+      >(input: {
+        id: string
+        upstreamSnapshot: TSnapshot
+        upstreamDigest: string
+        upstreamPreset?: TPreset
+        modelHint?: string
+        otherOwner?: string
+        baseRec?: { baseDigest: string; base: TSnapshot; baseModelPreset?: TPreset }
+        localPresent: boolean
+        localSnapshot?: TSnapshot
+        localDigest?: string
+        localModelPreset?: TPreset
+        managedByPlugin?: string
+      }) => {
+        const missingTier = this.resolveMissingTier(input.upstreamPreset?.model, registeredTiers)
+        if (input.otherOwner !== undefined && input.otherOwner !== skill.id) {
+          return {
+            id: input.id,
+            status: 'owned_by_other_kit' as const,
+            ownerSkillId: input.otherOwner,
+            upstream: input.upstreamSnapshot,
+            ...(input.upstreamPreset !== undefined ? { upstreamModelPreset: input.upstreamPreset } : {}),
+            ...(input.modelHint !== undefined ? { modelHint: input.modelHint } : {}),
+            ...(missingTier !== undefined ? { missingTier } : {}),
+          }
+        }
+        const { status, modelPresetSyncable } = deriveKitAssetStatus({
+          baseRec: input.baseRec,
+          localPresent: input.localPresent,
+          localDigest: input.localDigest,
+          upstreamDigest: input.upstreamDigest,
+          upstreamPreset: input.upstreamPreset,
+          localPreset: input.localModelPreset,
+          missingTier,
+        })
+        return {
+          id: input.id,
+          status,
+          ...(input.managedByPlugin !== undefined ? { managedByPlugin: input.managedByPlugin } : {}),
+          upstream: input.upstreamSnapshot,
+          ...(status === 'conflict' && input.baseRec !== undefined ? { base: input.baseRec.base } : {}),
+          ...(input.localSnapshot !== undefined &&
+          (status === 'conflict' || status === 'unmanaged_collision' || status === 'local_ahead')
+            ? { local: input.localSnapshot }
+            : {}),
+          ...(input.upstreamPreset !== undefined ? { upstreamModelPreset: input.upstreamPreset } : {}),
+          ...(input.baseRec?.baseModelPreset !== undefined ? { baseModelPreset: input.baseRec.baseModelPreset } : {}),
+          ...(input.localModelPreset !== undefined ? { localModelPreset: input.localModelPreset } : {}),
+          ...(modelPresetSyncable ? { modelPresetSyncable: true } : {}),
+          ...(input.modelHint !== undefined ? { modelHint: input.modelHint } : {}),
+          ...(missingTier !== undefined ? { missingTier } : {}),
+        }
+      }
+
       const profileItems: SkillKitProfileStatusItem[] = []
       for (const upstream of bundle.profiles) {
-        const otherOwner = profileOwnerById.get(upstream.id)
-        const baseRec = prevKitState?.profiles[upstream.id]
         const localProfile = localProfileById.get(upstream.id)
-        const missingTier = this.resolveMissingTier(upstream.modelPreset?.model, registeredTiers)
-
-        if (otherOwner !== undefined && otherOwner !== skill.id) {
-          profileItems.push({
-            id: upstream.id,
-            status: 'owned_by_other_kit',
-            ownerSkillId: otherOwner,
-            upstream: upstream.snapshot,
-            ...(upstream.modelPreset !== undefined ? { upstreamModelPreset: upstream.modelPreset } : {}),
-            ...(upstream.modelHint !== undefined ? { modelHint: upstream.modelHint } : {}),
-            ...(missingTier !== undefined ? { missingTier } : {}),
-          })
-          continue
-        }
-
         let localSnapshot: PortableProfileSnapshot | undefined
         let localDigest: string | undefined
         let localModelPreset: PortableProfileModelPreset | undefined
@@ -1500,91 +1372,41 @@ export class KitSyncEngine {
           localDigest = computeKitDigest(localSnapshot)
           localModelPreset = extractLocalProfileModelPreset(localProfile)
         }
-
-        const { status, modelPresetSyncable } = deriveKitAssetStatus({
-          baseRec,
-          localPresent: localProfile !== undefined,
-          localDigest,
-          upstreamDigest: upstream.digest,
-          upstreamPreset: upstream.modelPreset,
-          localPreset: localModelPreset,
-          missingTier,
-        })
-
-        profileItems.push({
-          id: upstream.id,
-          status,
-          ...(localProfile?.managedByPlugin !== undefined ? { managedByPlugin: localProfile.managedByPlugin } : {}),
-          upstream: upstream.snapshot,
-          ...(status === 'conflict' && baseRec !== undefined ? { base: baseRec.base } : {}),
-          ...(localSnapshot !== undefined && (status === 'conflict' || status === 'unmanaged_collision' || status === 'local_ahead')
-            ? { local: localSnapshot }
-            : {}),
-          ...(upstream.modelPreset !== undefined ? { upstreamModelPreset: upstream.modelPreset } : {}),
-          ...(baseRec?.baseModelPreset !== undefined ? { baseModelPreset: baseRec.baseModelPreset } : {}),
-          ...(localModelPreset !== undefined ? { localModelPreset } : {}),
-          ...(modelPresetSyncable ? { modelPresetSyncable: true } : {}),
-          ...(upstream.modelHint !== undefined ? { modelHint: upstream.modelHint } : {}),
-          ...(missingTier !== undefined ? { missingTier } : {}),
-        })
-      }
-
-      // ---- Reconcile global prompt templates ----
-      const templateItems: SkillKitTemplateStatusItem[] = []
-      for (const upstream of bundle.templates) {
-        const otherOwner = templateOwnerById.get(upstream.id)
-        const baseRec = prevKitState?.templates[upstream.id]
-        const localTemplate = localTemplateById.get(upstream.id)
-        const missingTier = this.resolveMissingTier(upstream.modelPreset?.model, registeredTiers)
-
-        if (otherOwner !== undefined && otherOwner !== skill.id) {
-          templateItems.push({
+        profileItems.push(
+          reconcileAsset({
             id: upstream.id,
-            status: 'owned_by_other_kit',
-            ownerSkillId: otherOwner,
-            upstream: upstream.snapshot,
-            ...(upstream.modelPreset !== undefined ? { upstreamModelPreset: upstream.modelPreset } : {}),
-            ...(upstream.modelHint !== undefined ? { modelHint: upstream.modelHint } : {}),
-            ...(missingTier !== undefined ? { missingTier } : {}),
-          })
-          continue
-        }
+            upstreamSnapshot: upstream.snapshot,
+            upstreamDigest: upstream.digest,
+            upstreamPreset: upstream.modelPreset,
+            modelHint: upstream.modelHint,
+            otherOwner: profileOwnerById.get(upstream.id),
+            baseRec: prevKitState?.profiles[upstream.id],
+            localPresent: localProfile !== undefined,
+            localSnapshot,
+            localDigest,
+            localModelPreset,
+            managedByPlugin: localProfile?.managedByPlugin,
+          }),
+        )
+      }
 
-        let localSnapshot: PortableTemplateSnapshot | undefined
-        let localDigest: string | undefined
-        let localModelPreset: PortableTemplateModelPreset | undefined
-        if (localTemplate !== undefined) {
-          localSnapshot = toPortableTemplateSnapshot(localTemplate)
-          localDigest = computeKitDigest(localSnapshot)
-          localModelPreset = extractLocalTemplateModelPreset(localTemplate)
-        }
-
-        const { status, modelPresetSyncable } = deriveKitAssetStatus({
-          baseRec,
-          localPresent: localTemplate !== undefined,
-          localDigest,
+      const templateItems: SkillKitTemplateStatusItem[] = bundle.templates.map((upstream) => {
+        const localTemplate = localTemplateById.get(upstream.id)
+        const localSnapshot = localTemplate !== undefined ? toPortableTemplateSnapshot(localTemplate) : undefined
+        return reconcileAsset({
+          id: upstream.id,
+          upstreamSnapshot: upstream.snapshot,
           upstreamDigest: upstream.digest,
           upstreamPreset: upstream.modelPreset,
-          localPreset: localModelPreset,
-          missingTier,
+          modelHint: upstream.modelHint,
+          otherOwner: templateOwnerById.get(upstream.id),
+          baseRec: prevKitState?.templates[upstream.id],
+          localPresent: localTemplate !== undefined,
+          localSnapshot,
+          localDigest: localSnapshot !== undefined ? computeKitDigest(localSnapshot) : undefined,
+          localModelPreset: localTemplate !== undefined ? extractLocalTemplateModelPreset(localTemplate) : undefined,
         })
-
-        templateItems.push({
-          id: upstream.id,
-          status,
-          upstream: upstream.snapshot,
-          ...(status === 'conflict' && baseRec !== undefined ? { base: baseRec.base } : {}),
-          ...(localSnapshot !== undefined && (status === 'conflict' || status === 'unmanaged_collision' || status === 'local_ahead')
-            ? { local: localSnapshot }
-            : {}),
-          ...(upstream.modelPreset !== undefined ? { upstreamModelPreset: upstream.modelPreset } : {}),
-          ...(baseRec?.baseModelPreset !== undefined ? { baseModelPreset: baseRec.baseModelPreset } : {}),
-          ...(localModelPreset !== undefined ? { localModelPreset } : {}),
-          ...(modelPresetSyncable ? { modelPresetSyncable: true } : {}),
-          ...(upstream.modelHint !== undefined ? { modelHint: upstream.modelHint } : {}),
-          ...(missingTier !== undefined ? { missingTier } : {}),
-        })
-      }
+      })
 
       // ---- Reconcile plugins ----
       const pluginItems: SkillKitPluginStatusItem[] = []
@@ -1728,36 +1550,21 @@ export class KitSyncEngine {
     const upstreamPluginMap = new Map(bundle.plugins.map((p) => [p.id, p]))
 
     // Validate explicit asset filters before acquiring file lock.
-    for (const id of input.profiles ?? []) {
-      if (!upstreamProfileMap.has(id)) {
-        throw new HelmxError(
-          'validation_error',
-          `profile '${id}' is not declared in '${input.id}' ${SKILL_KIT_MANIFEST_PATH}`,
-          400,
-          { skillId: input.id, profileId: id },
-        )
+    const assertDeclared = (ids: readonly string[] | undefined, map: ReadonlyMap<string, unknown>, kind: 'profile' | 'template' | 'plugin'): void => {
+      for (const id of ids ?? []) {
+        if (!map.has(id)) {
+          throw new HelmxError(
+            'validation_error',
+            `${kind} '${id}' is not declared in '${input.id}' ${SKILL_KIT_MANIFEST_PATH}`,
+            400,
+            { skillId: input.id, [`${kind}Id`]: id },
+          )
+        }
       }
     }
-    for (const id of input.templates ?? []) {
-      if (!upstreamTemplateMap.has(id)) {
-        throw new HelmxError(
-          'validation_error',
-          `template '${id}' is not declared in '${input.id}' ${SKILL_KIT_MANIFEST_PATH}`,
-          400,
-          { skillId: input.id, templateId: id },
-        )
-      }
-    }
-    for (const id of input.plugins ?? []) {
-      if (!upstreamPluginMap.has(id)) {
-        throw new HelmxError(
-          'validation_error',
-          `plugin '${id}' is not declared in '${input.id}' ${SKILL_KIT_MANIFEST_PATH}`,
-          400,
-          { skillId: input.id, pluginId: id },
-        )
-      }
-    }
+    assertDeclared(input.profiles, upstreamProfileMap, 'profile')
+    assertDeclared(input.templates, upstreamTemplateMap, 'template')
+    assertDeclared(input.plugins, upstreamPluginMap, 'plugin')
 
     const localProfiles = await this.deps.profiles.list()
     const localProfileById = new Map(localProfiles.map((p) => [p.id, p]))
@@ -1781,106 +1588,109 @@ export class KitSyncEngine {
         for (const tid of Object.keys(kitState.templates)) templateOwnerById.set(tid, ownerSkillId)
       }
 
-      const nextProfiles: Record<string, SyncedKitProfileRecord> = {}
-      for (const upstream of bundle.profiles) {
-        const otherOwner = profileOwnerById.get(upstream.id)
-        const selected = explicitProfiles === undefined || explicitProfiles.has(upstream.id)
-        const localProfile = localProfileById.get(upstream.id)
-
-        if (!selected) {
-          if (prevKit?.profiles[upstream.id] !== undefined) {
-            nextProfiles[upstream.id] = prevKit.profiles[upstream.id]!
+      const reconcileRecordedAssets = <
+        TUpstream extends { id: string; digest: string; snapshot: TSnapshot; modelPreset?: TPreset },
+        TSnapshot,
+        TPreset,
+        TLocal,
+        TRecord extends { baseDigest: string; base: TSnapshot; baseModelPreset?: TPreset },
+      >(opts: {
+        kind: 'profile' | 'template'
+        createVerb: 'create' | 'save'
+        upstreams: readonly TUpstream[]
+        explicit: ReadonlySet<string> | undefined
+        owners: ReadonlyMap<string, string>
+        locals: ReadonlyMap<string, TLocal>
+        prev: Readonly<Record<string, TRecord>> | undefined
+        getManagedBy?: (local: TLocal) => string | undefined
+      }): Record<string, TRecord> => {
+        const out: Record<string, TRecord> = {}
+        const idField = `${opts.kind}Id`
+        for (const upstream of opts.upstreams) {
+          const prevRec = opts.prev?.[upstream.id]
+          if (opts.explicit !== undefined && !opts.explicit.has(upstream.id)) {
+            if (prevRec !== undefined) out[upstream.id] = prevRec
+            continue
           }
-          continue
-        }
-        if (otherOwner !== undefined) {
-          if (explicitProfiles !== undefined) {
-            throw new HelmxError(
-              'kit_asset_owned_by_other',
-              `profile '${upstream.id}' is already owned by companion kit '${otherOwner}'`,
-              409,
-              { skillId: input.id, profileId: upstream.id, ownerSkillId: otherOwner },
-            )
+          const otherOwner = opts.owners.get(upstream.id)
+          if (otherOwner !== undefined) {
+            if (opts.explicit !== undefined) {
+              throw new HelmxError(
+                'kit_asset_owned_by_other',
+                `${opts.kind} '${upstream.id}' is already owned by companion kit '${otherOwner}'`,
+                409,
+                { skillId: input.id, [idField]: upstream.id, ownerSkillId: otherOwner },
+              )
+            }
+            continue
           }
-          continue
-        }
-        if (localProfile === undefined) {
-          if (explicitProfiles !== undefined) {
-            throw new HelmxError(
-              'kit_asset_not_installed',
-              `profile '${upstream.id}' does not exist locally yet; create it before recording baseline`,
-              409,
-              { skillId: input.id, profileId: upstream.id },
-            )
+          const local = opts.locals.get(upstream.id)
+          if (local === undefined) {
+            if (opts.explicit !== undefined) {
+              throw new HelmxError(
+                'kit_asset_not_installed',
+                `${opts.kind} '${upstream.id}' does not exist locally yet; ${opts.createVerb} it before recording baseline`,
+                409,
+                { skillId: input.id, [idField]: upstream.id },
+              )
+            }
+            // Preserve deleted_locally baseline so future updates never resurrect a user-deleted asset.
+            if (prevRec !== undefined) out[upstream.id] = prevRec
+            continue
           }
-          // Preserve deleted_locally baseline so future updates never resurrect a user-deleted profile.
-          if (prevKit?.profiles[upstream.id] !== undefined) {
-            nextProfiles[upstream.id] = prevKit.profiles[upstream.id]!
+          const managedBy = opts.getManagedBy?.(local)
+          if (managedBy !== undefined) {
+            if (opts.explicit !== undefined) {
+              throw new HelmxError(
+                'profile_managed_by_plugin',
+                `profile '${upstream.id}' is managed by '${managedBy}' and cannot be claimed by a kit`,
+                403,
+                { skillId: input.id, profileId: upstream.id, managedByPlugin: managedBy },
+              )
+            }
+            continue
           }
-          continue
+          out[upstream.id] = {
+            baseDigest: upstream.digest,
+            base: upstream.snapshot,
+            ...(upstream.modelPreset !== undefined ? { baseModelPreset: upstream.modelPreset } : {}),
+          } as TRecord
         }
-        if (localProfile.managedByPlugin !== undefined) {
-          if (explicitProfiles !== undefined) {
-            throw new HelmxError(
-              'profile_managed_by_plugin',
-              `profile '${upstream.id}' is managed by '${localProfile.managedByPlugin}' and cannot be claimed by a kit`,
-              403,
-              { skillId: input.id, profileId: upstream.id, managedByPlugin: localProfile.managedByPlugin },
-            )
-          }
-          continue
-        }
-        nextProfiles[upstream.id] = {
-          baseDigest: upstream.digest,
-          base: upstream.snapshot,
-          ...(upstream.modelPreset !== undefined ? { baseModelPreset: upstream.modelPreset } : {}),
-        }
+        return out
       }
 
-      const nextTemplates: Record<string, SyncedKitTemplateRecord> = {}
-      for (const upstream of bundle.templates) {
-        const otherOwner = templateOwnerById.get(upstream.id)
-        const selected = explicitTemplates === undefined || explicitTemplates.has(upstream.id)
-        const localTemplate = localTemplateById.get(upstream.id)
+      const nextProfiles = reconcileRecordedAssets<
+        LoadedUpstreamProfile,
+        PortableProfileSnapshot,
+        PortableProfileModelPreset,
+        Profile,
+        SyncedKitProfileRecord
+      >({
+        kind: 'profile',
+        createVerb: 'create',
+        upstreams: bundle.profiles,
+        explicit: explicitProfiles,
+        owners: profileOwnerById,
+        locals: localProfileById,
+        prev: prevKit?.profiles,
+        getManagedBy: (p) => p.managedByPlugin,
+      })
 
-        if (!selected) {
-          if (prevKit?.templates[upstream.id] !== undefined) {
-            nextTemplates[upstream.id] = prevKit.templates[upstream.id]!
-          }
-          continue
-        }
-        if (otherOwner !== undefined) {
-          if (explicitTemplates !== undefined) {
-            throw new HelmxError(
-              'kit_asset_owned_by_other',
-              `template '${upstream.id}' is already owned by companion kit '${otherOwner}'`,
-              409,
-              { skillId: input.id, templateId: upstream.id, ownerSkillId: otherOwner },
-            )
-          }
-          continue
-        }
-        if (localTemplate === undefined) {
-          if (explicitTemplates !== undefined) {
-            throw new HelmxError(
-              'kit_asset_not_installed',
-              `template '${upstream.id}' does not exist locally yet; save it before recording baseline`,
-              409,
-              { skillId: input.id, templateId: upstream.id },
-            )
-          }
-          // Preserve deleted_locally baseline so future updates never resurrect a user-deleted template.
-          if (prevKit?.templates[upstream.id] !== undefined) {
-            nextTemplates[upstream.id] = prevKit.templates[upstream.id]!
-          }
-          continue
-        }
-        nextTemplates[upstream.id] = {
-          baseDigest: upstream.digest,
-          base: upstream.snapshot,
-          ...(upstream.modelPreset !== undefined ? { baseModelPreset: upstream.modelPreset } : {}),
-        }
-      }
+      const nextTemplates = reconcileRecordedAssets<
+        LoadedUpstreamTemplate,
+        PortableTemplateSnapshot,
+        PortableTemplateModelPreset,
+        PromptTemplate,
+        SyncedKitTemplateRecord
+      >({
+        kind: 'template',
+        createVerb: 'save',
+        upstreams: bundle.templates,
+        explicit: explicitTemplates,
+        owners: templateOwnerById,
+        locals: localTemplateById,
+        prev: prevKit?.templates,
+      })
 
       const nextPlugins: Record<string, SyncedKitPluginRecord> = {}
       for (const upstream of bundle.plugins) {
@@ -1961,6 +1771,28 @@ export class KitSyncEngine {
     const templateIds = assertUniqueIds(input.templates ?? [], 'template')
     const pluginInputs = assertUniquePluginInputs(input.plugins ?? [])
 
+    const applyExportedModelFields = (
+      out: Record<string, unknown>,
+      src: { model?: string; thinkingLevel?: string; modelScope?: string },
+      label: string,
+      concretePolicy: 'downgrade' | 'strip',
+    ): void => {
+      if (src.model !== undefined && src.model !== '') {
+        if (parseModelTierRef(src.model) !== undefined) {
+          out['model'] = src.model
+        } else if (concretePolicy === 'downgrade') {
+          out['modelHint'] = src.model
+          warnings.push(`${label}: downgraded concrete model '${src.model}' to read-only modelHint (use tier/<id> for portable presets)`)
+        } else {
+          warnings.push(`${label}: stripped concrete model '${src.model}' (use tier/<id> for portable presets)`)
+        }
+      }
+      if (src.thinkingLevel !== undefined && src.thinkingLevel !== '') out['thinkingLevel'] = src.thinkingLevel
+      if (src.modelScope !== undefined && (out['model'] !== undefined || out['thinkingLevel'] !== undefined)) {
+        out['modelScope'] = src.modelScope
+      }
+    }
+
     // ---- Export Profiles (L1 + L1.5 sanitized; L2/L3 strictly excluded) ----
     const manifestProfiles: SkillKitProfileEntry[] = []
     const referencedSkillIds = new Set<string>()
@@ -1969,12 +1801,7 @@ export class KitSyncEngine {
         throw new HelmxError('validation_error', `illegal profile id: ${profileId}`, 400, { profileId })
       }
       if (profileId === DEFAULT_PROFILE_ID) {
-        throw new HelmxError(
-          'validation_error',
-          `default profile '${DEFAULT_PROFILE_ID}' cannot be exported into a companion kit`,
-          400,
-          { profileId },
-        )
+        throw new HelmxError('validation_error', `default profile '${DEFAULT_PROFILE_ID}' cannot be exported into a companion kit`, 400, { profileId })
       }
       const profile = await this.deps.profiles.get(profileId)
       if (profile === undefined) {
@@ -2001,46 +1828,13 @@ export class KitSyncEngine {
       if (profile.restrictToCwd === true) exportedProfile['restrictToCwd'] = true
       if (profile.starters !== undefined && profile.starters.length > 0) {
         exportedProfile['starters'] = profile.starters.map((starter) => {
-          const out: Record<string, unknown> = {
-            label: starter.label.trim(),
-            prompt: normalizeKitText(starter.prompt),
-          }
+          const out: Record<string, unknown> = { label: starter.label.trim(), prompt: normalizeKitText(starter.prompt) }
           if (starter.pinToEmpty === false) out['pinToEmpty'] = false
-          if (starter.model !== undefined && starter.model !== '') {
-            if (parseModelTierRef(starter.model) !== undefined) {
-              out['model'] = starter.model
-            } else {
-              warnings.push(
-                `profile '${profileId}' starter '${starter.label}': stripped concrete model '${starter.model}' (use tier/<id> for portable presets)`,
-              )
-            }
-          }
-          if (starter.thinkingLevel !== undefined && starter.thinkingLevel !== '') {
-            out['thinkingLevel'] = starter.thinkingLevel
-          }
-          if (
-            starter.modelScope !== undefined &&
-            (out['model'] !== undefined || out['thinkingLevel'] !== undefined)
-          ) {
-            out['modelScope'] = starter.modelScope
-          }
+          applyExportedModelFields(out, starter, `profile '${profileId}' starter '${starter.label}'`, 'strip')
           return out
         })
       }
-
-      if (profile.model !== undefined && profile.model !== '') {
-        if (parseModelTierRef(profile.model) !== undefined) {
-          exportedProfile['model'] = profile.model
-        } else {
-          exportedProfile['modelHint'] = profile.model
-          warnings.push(
-            `profile '${profileId}': downgraded concrete model '${profile.model}' to read-only modelHint (use tier/<id> for portable presets)`,
-          )
-        }
-      }
-      if (profile.thinkingLevel !== undefined && profile.thinkingLevel !== '') {
-        exportedProfile['thinkingLevel'] = profile.thinkingLevel
-      }
+      applyExportedModelFields(exportedProfile, profile, `profile '${profileId}'`, 'downgrade')
 
       const relDir = `helmx/profiles/${profileId}`
       files[`${relDir}/profile.json`] = `${JSON.stringify(exportedProfile, null, 2)}\n`
@@ -2051,37 +1845,14 @@ export class KitSyncEngine {
     // ---- Export Global Prompt Templates (L1 + L1.5 sanitized) ----
     let manifestTemplatesPath: string | undefined
     if (templateIds.length > 0) {
-      const allTemplates = await this.deps.kitSync.listTemplates()
-      const templateById = new Map(allTemplates.map((t) => [t.id, t]))
-      const exportedTemplates: Array<Record<string, unknown>> = []
-      for (const templateId of templateIds) {
+      const templateById = new Map((await this.deps.kitSync.listTemplates()).map((t) => [t.id, t]))
+      const exportedTemplates: Array<Record<string, unknown>> = templateIds.map((templateId) => {
         const tpl = templateById.get(templateId)
-        if (tpl === undefined) {
-          throw new HelmxError('not_found', `template not found: ${templateId}`, 404, { templateId })
-        }
-        const out: Record<string, unknown> = {
-          id: tpl.id,
-          label: tpl.label.trim(),
-          prompt: normalizeKitText(tpl.prompt),
-        }
-        if (tpl.model !== undefined && tpl.model !== '') {
-          if (parseModelTierRef(tpl.model) !== undefined) {
-            out['model'] = tpl.model
-          } else {
-            out['modelHint'] = tpl.model
-            warnings.push(
-              `template '${templateId}': downgraded concrete model '${tpl.model}' to read-only modelHint (use tier/<id> for portable presets)`,
-            )
-          }
-        }
-        if (tpl.thinkingLevel !== undefined && tpl.thinkingLevel !== '') {
-          out['thinkingLevel'] = tpl.thinkingLevel
-        }
-        if (tpl.modelScope !== undefined && (out['model'] !== undefined || out['thinkingLevel'] !== undefined)) {
-          out['modelScope'] = tpl.modelScope
-        }
-        exportedTemplates.push(out)
-      }
+        if (tpl === undefined) throw new HelmxError('not_found', `template not found: ${templateId}`, 404, { templateId })
+        const out: Record<string, unknown> = { id: tpl.id, label: tpl.label.trim(), prompt: normalizeKitText(tpl.prompt) }
+        applyExportedModelFields(out, tpl, `template '${templateId}'`, 'downgrade')
+        return out
+      })
       manifestTemplatesPath = 'helmx/templates/templates.json'
       files[manifestTemplatesPath] = `${JSON.stringify({ templates: exportedTemplates }, null, 2)}\n`
     }
@@ -2201,7 +1972,7 @@ export class KitSyncEngine {
         }
 
         const bundleFiles = collectExportablePluginFiles(stagingPluginDir, relTarget, {
-          excludeDirs: new Set(['node_modules', '.git', '__pycache__']),
+          excludeDirs: BUNDLE_PLUGIN_EXCLUDED_DIRS,
           rejectGzip: true,
         })
         Object.assign(files, bundleFiles)

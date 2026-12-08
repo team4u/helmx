@@ -1,34 +1,48 @@
 /**
- * Shared client hooks for builtin:workflow:
- * - useWorkflowRunsDoc: wraps usePluginSessionDocState with frozen EMPTY_RUNS & status;
- * - useInspectedRun: lazy full-run `inspect` fetch with generation guard (gives expanded
- *   Workbench cards full `result` AND full `nodes` with `output`/`prompt`/`schema`);
- * - useWorkflowLibrary: fetches saved workflows once on mount + manual reload (locale-independent).
+ * Shared client hooks for `builtin:workflow`:
+ * - `useWorkflowRunsDoc` / `useWorkflowRunsSignal`: reactive plugin doc readers;
+ * - `useInspectedRun`: lazy full-run `inspect` fetch with generation guard;
+ * - `useWorkflowLibrary` / `useWorkflowPresets` / `useWorkflowRunsQuery`: unified action queries;
+ * - `useWorkflowArgsState` & `useWorkflowTargetOptions`: shared form/target state for Library & Preset drawers.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
 import {
+  useHostNodes,
+  useHostProfiles,
   usePluginContext,
   usePluginDoc,
   usePluginLocale,
   usePluginSessionDocState,
   type PluginDocLoadStatus,
 } from '@helmx/plugin-client'
-import {
-  type WorkflowNodeState,
-  type WorkflowPresetView,
-  type WorkflowRunStatus,
-  type WorkflowRunSummary,
-  type WorkflowRunsSignalDocState,
+import type {
+  WorkflowNodeState,
+  WorkflowPresetView,
+  WorkflowRunStatus,
+  WorkflowRunSummary,
+  WorkflowRunsSignalDocState,
 } from '../../contracts-types.js'
-import { COPY, libListInvalid } from './copy.js'
+import { COPY, formHydrateError, libListInvalid } from './copy.js'
+import {
+  buildInitialFormState,
+  compileFormValuesToArgs,
+  extractSchemaFormFields,
+  hydrateFormValuesFromJson,
+  serializeFormValuesToJson,
+  type ArgsFormFieldSpec,
+  type ArgsFormValue,
+} from './models.js'
 import {
   asPlainRecord,
   parseSavedWorkflowList,
+  parseWorkflowArgsInput,
   parseWorkflowPresetList,
   parseWorkflowRunList,
   type SavedWorkflowView,
 } from './parsers.js'
 
+export const PROFILE_DEFAULT_OPTION = '__default__'
 const RUNS_SIGNAL_DOC_NAME = 'runs-signal'
 const EMPTY_RUNS: ReadonlyArray<WorkflowRunSummary> = Object.freeze([])
 
@@ -43,12 +57,15 @@ export function useWorkflowRunsDoc(conversationId: number | undefined): Workflow
     'runs',
     conversationId !== undefined ? { conversationId } : undefined,
   )
-  const runs = Array.isArray(state.data?.runs) ? state.data.runs : EMPTY_RUNS
   return {
-    runs,
+    runs: Array.isArray(state.data?.runs) ? state.data.runs : EMPTY_RUNS,
     status: state.status,
     retry: state.retry,
   }
+}
+
+export function useWorkflowRunsSignal(): WorkflowRunsSignalDocState | undefined {
+  return usePluginDoc<WorkflowRunsSignalDocState>(RUNS_SIGNAL_DOC_NAME)
 }
 
 export interface InspectedRunState {
@@ -110,8 +127,7 @@ export function useInspectedRun(
       .callAction('inspect', { runId })
       .then((raw) => {
         if (generation.current !== current) return
-        const rec = asPlainRecord(raw)
-        const inspected = asPlainRecord(rec?.['run'])
+        const inspected = asPlainRecord(asPlainRecord(raw)?.['run'])
         if (inspected === undefined || inspected['id'] !== runId) {
           throw new Error(`Invalid inspect payload for ${runId}`)
         }
@@ -123,12 +139,7 @@ export function useInspectedRun(
         ) {
           throw new Error(`Invalid inspect payload for ${runId}`)
         }
-        setFetched({
-          key: fetchKey,
-          hasResult: hasPayloadResult,
-          result: hasPayloadResult ? inspected['result'] : undefined,
-          nodes,
-        })
+        setFetched({ key: fetchKey, hasResult: hasPayloadResult, result: hasPayloadResult ? inspected['result'] : undefined, nodes })
       })
       .catch((err: unknown) => {
         if (generation.current !== current) return
@@ -142,90 +153,44 @@ export function useInspectedRun(
     }
   }, [needsInspect, runId, fetchKey, nonce])
 
-  const hasResult = hasInlineResult || run?.hasResult === true
-  const hasResolvedResult = hasInlineResult || (cached?.hasResult === true)
-  const result = hasInlineResult ? run?.result : cached?.result
-  const error = errorState?.key === fetchKey ? errorState.message : undefined
   return {
     loading,
-    error,
-    hasResult,
-    hasResolvedResult,
-    result,
+    error: errorState?.key === fetchKey ? errorState.message : undefined,
+    hasResult: hasInlineResult || run?.hasResult === true,
+    hasResolvedResult: hasInlineResult || cached?.hasResult === true,
+    result: hasInlineResult ? run?.result : cached?.result,
     nodes: cached?.nodes,
     retry,
   }
 }
 
-export interface WorkflowLibraryState {
-  items: SavedWorkflowView[] | undefined
-  loading: boolean
-  error: string | undefined
-  reload: () => Promise<void>
-}
-
-export function useWorkflowLibrary(): WorkflowLibraryState {
+function useWorkflowActionQuery<T>(opts: {
+  action: string
+  input: Record<string, unknown>
+  inputKey: string
+  parse: (raw: unknown) => T | undefined
+  invalidError: (locale: HelmxLocale) => string
+  enabled?: boolean
+  refreshKey?: number | string
+  keepLoadingOnReload?: boolean
+}): { data: T | undefined; loading: boolean; refreshing: boolean; error: string | undefined; reload: () => Promise<void> } {
+  const { action, input, inputKey, parse, invalidError, enabled = true, refreshKey = 0, keepLoadingOnReload = false } = opts
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const ctxRef = useRef(ctx)
   ctxRef.current = ctx
   const localeRef = useRef(locale)
   localeRef.current = locale
+  const inputRef = useRef(input)
+  inputRef.current = input
+  const parseRef = useRef(parse)
+  parseRef.current = parse
+  const invalidErrorRef = useRef(invalidError)
+  invalidErrorRef.current = invalidError
 
-  const [items, setItems] = useState<SavedWorkflowView[] | undefined>(undefined)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const generation = useRef(0)
-
-  const reload = useCallback(async (): Promise<void> => {
-    const current = ++generation.current
-    setLoading(true)
-    setError(undefined)
-    try {
-      const raw = await ctxRef.current.callAction('list', {})
-      if (generation.current !== current) return
-      const parsed = parseSavedWorkflowList(raw)
-      if (parsed === undefined) {
-        setError(libListInvalid(localeRef.current))
-      } else {
-        setItems(parsed)
-      }
-    } catch (err) {
-      if (generation.current !== current) return
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      if (generation.current === current) setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void reload()
-  }, [reload])
-
-  return { items, loading, error, reload }
-}
-
-export function useWorkflowRunsSignal(): WorkflowRunsSignalDocState | undefined {
-  return usePluginDoc<WorkflowRunsSignalDocState>(RUNS_SIGNAL_DOC_NAME)
-}
-
-export interface WorkflowPresetsState {
-  presets: WorkflowPresetView[] | undefined
-  loading: boolean
-  error: string | undefined
-  reload: () => Promise<void>
-}
-
-export function useWorkflowPresets(refreshKey: number | string = 0): WorkflowPresetsState {
-  const ctx = usePluginContext()
-  const locale = usePluginLocale()
-  const ctxRef = useRef(ctx)
-  ctxRef.current = ctx
-  const localeRef = useRef(locale)
-  localeRef.current = locale
-
-  const [presets, setPresets] = useState<WorkflowPresetView[] | undefined>(undefined)
-  const [loading, setLoading] = useState(true)
+  const [data, setData] = useState<T | undefined>(undefined)
+  const [loading, setLoading] = useState(enabled)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const [nonce, setNonce] = useState(0)
   const generation = useRef(0)
@@ -236,19 +201,25 @@ export function useWorkflowPresets(refreshKey: number | string = 0): WorkflowPre
   }, [])
 
   useEffect(() => {
+    if (!enabled) {
+      setLoading(false)
+      setRefreshing(false)
+      return
+    }
     const current = ++generation.current
-    if (!hasLoadedOnce.current) setLoading(true)
+    if (keepLoadingOnReload || !hasLoadedOnce.current) setLoading(true)
+    else setRefreshing(true)
     setError(undefined)
     void ctxRef.current
-      .callAction('preset_list', {})
+      .callAction(action, inputRef.current)
       .then((raw) => {
         if (generation.current !== current) return
-        const parsed = parseWorkflowPresetList(raw)
+        const parsed = parseRef.current(raw)
         if (parsed === undefined) {
-          setError(localeRef.current === 'zh-CN' ? COPY.presetsListInvalid['zh-CN'] : COPY.presetsListInvalid.en)
+          setError(invalidErrorRef.current(localeRef.current))
         } else {
           hasLoadedOnce.current = true
-          setPresets(parsed)
+          setData(parsed)
         }
       })
       .catch((err: unknown) => {
@@ -256,14 +227,57 @@ export function useWorkflowPresets(refreshKey: number | string = 0): WorkflowPre
         setError(err instanceof Error ? err.message : String(err))
       })
       .finally(() => {
-        if (generation.current === current) setLoading(false)
+        if (generation.current === current) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       })
     return () => {
       generation.current += 1
     }
-  }, [refreshKey, nonce])
+  }, [action, enabled, inputKey, refreshKey, nonce, keepLoadingOnReload])
 
-  return { presets, loading, error, reload }
+  return { data, loading, refreshing, error, reload }
+}
+
+const EMPTY_INPUT = {}
+
+export interface WorkflowLibraryState {
+  items: SavedWorkflowView[] | undefined
+  loading: boolean
+  error: string | undefined
+  reload: () => Promise<void>
+}
+
+export function useWorkflowLibrary(): WorkflowLibraryState {
+  const q = useWorkflowActionQuery({
+    action: 'list',
+    input: EMPTY_INPUT,
+    inputKey: '',
+    parse: parseSavedWorkflowList,
+    invalidError: libListInvalid,
+    keepLoadingOnReload: true,
+  })
+  return { items: q.data, loading: q.loading, error: q.error, reload: q.reload }
+}
+
+export interface WorkflowPresetsState {
+  presets: WorkflowPresetView[] | undefined
+  loading: boolean
+  error: string | undefined
+  reload: () => Promise<void>
+}
+
+export function useWorkflowPresets(refreshKey: number | string = 0): WorkflowPresetsState {
+  const q = useWorkflowActionQuery({
+    action: 'preset_list',
+    input: EMPTY_INPUT,
+    inputKey: '',
+    parse: parseWorkflowPresetList,
+    invalidError: (l) => resolveLocalizedText(COPY.presetsListInvalid, l),
+    refreshKey,
+  })
+  return { presets: q.data, loading: q.loading, error: q.error, reload: q.reload }
 }
 
 export interface UseWorkflowRunsQueryOptions {
@@ -286,70 +300,231 @@ export interface WorkflowRunsQueryState {
 
 export function useWorkflowRunsQuery(options: UseWorkflowRunsQueryOptions = {}): WorkflowRunsQueryState {
   const { savedName, presetId, standalone, status, limit = 100, enabled = true, refreshKey = 0 } = options
-  const ctx = usePluginContext()
+  const input: Record<string, unknown> = { limit }
+  if (savedName !== undefined) input['savedName'] = savedName
+  if (presetId !== undefined) input['presetId'] = presetId
+  if (standalone !== undefined) input['standalone'] = standalone
+  if (status !== undefined) input['status'] = status
+  const inputKey = `${savedName ?? ''}|${presetId ?? ''}|${String(standalone ?? '')}|${status ?? ''}|${limit}`
+  const q = useWorkflowActionQuery({
+    action: 'runs',
+    input,
+    inputKey,
+    parse: parseWorkflowRunList,
+    invalidError: (l) => resolveLocalizedText(COPY.libRunsLoadError, l),
+    enabled,
+    refreshKey,
+  })
+  return { runs: q.data, loading: q.loading, refreshing: q.refreshing, error: q.error, reload: q.reload }
+}
+
+export function useWorkflowTargetOptions(selectedNodeId?: string): {
+  nodeOptions: Array<{ value: string; label: string }>
+  profileOptions: Array<{ value: string; label: string }>
+  nodesLoading: boolean
+} {
   const locale = usePluginLocale()
-  const ctxRef = useRef(ctx)
-  ctxRef.current = ctx
-  const localeRef = useRef(locale)
-  localeRef.current = locale
+  const nodes = useHostNodes()
+  const profiles = useHostProfiles()
 
-  const [runs, setRuns] = useState<WorkflowRunSummary[] | undefined>(undefined)
-  const [loading, setLoading] = useState(enabled)
-  const [refreshing, setRefreshing] = useState(false)
+  const nodeOptions = useMemo(() => {
+    const opts = [{ value: 'local', label: resolveLocalizedText(COPY.libNodeLocalDefault, locale) }]
+    for (const node of nodes ?? []) {
+      if (node.id === 'local') continue
+      const suffix = node.hostname ? ` (${node.hostname})` : ''
+      const offline = node.online ? '' : locale === 'zh-CN' ? ' [离线]' : ' [offline]'
+      opts.push({ value: node.id, label: `${node.id}${suffix}${offline}` })
+    }
+    if (selectedNodeId && selectedNodeId !== 'local' && !opts.some((o) => o.value === selectedNodeId)) {
+      opts.push({
+        value: selectedNodeId,
+        label: locale === 'zh-CN' ? `${selectedNodeId} [未知]` : `${selectedNodeId} [unknown]`,
+      })
+    }
+    return opts
+  }, [nodes, selectedNodeId, locale])
+
+  const profileOptions = useMemo(
+    () => [
+      { value: PROFILE_DEFAULT_OPTION, label: resolveLocalizedText(COPY.libProfileDefaultOption, locale) },
+      ...(profiles ?? []).map((p) => ({
+        value: p.id,
+        label: p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id,
+      })),
+    ],
+    [profiles, locale],
+  )
+
+  return { nodeOptions, profileOptions, nodesLoading: nodes === undefined }
+}
+
+export interface WorkflowArgsStateResult {
+  fields: ReadonlyArray<ArgsFormFieldSpec>
+  supported: boolean
+  mode: 'form' | 'json'
+  jsonDraft: string
+  formValues: Record<string, ArgsFormValue>
+  fieldErrors: Record<string, string>
+  error: string | undefined
+  setError: (error: string | undefined) => void
+  onModeChange: (next: 'form' | 'json') => void
+  onJsonDraftChange: (next: string) => void
+  onFieldChange: (key: string, value: ArgsFormValue) => void
+  reset: (schema: Record<string, unknown> | undefined, initialArgs?: Record<string, unknown>) => void
+  mergeDefaults: (schema: Record<string, unknown> | undefined) => void
+  resolveArgs: (opts?: { objectOnly?: boolean }) => { ok: true; args: unknown } | { ok: false }
+}
+
+function hydrateArgsInit(
+  schema: Record<string, unknown> | undefined,
+  initialArgs?: Record<string, unknown>,
+): { mode: 'form' | 'json'; jsonDraft: string; formValues: Record<string, ArgsFormValue>; touched: Record<string, boolean> } {
+  const extracted = extractSchemaFormFields(schema)
+  if (initialArgs !== undefined && Object.keys(initialArgs).length > 0) {
+    const json = JSON.stringify(initialArgs, null, 2)
+    if (extracted.supported) {
+      const hydrated = hydrateFormValuesFromJson(extracted.fields, json)
+      if (hydrated.ok) return { mode: 'form', jsonDraft: json, formValues: hydrated.values, touched: hydrated.touched }
+    }
+    const base = buildInitialFormState(extracted.fields)
+    return { mode: 'json', jsonDraft: json, formValues: base.values, touched: base.touched }
+  }
+  const base = buildInitialFormState(extracted.fields)
+  return { mode: extracted.supported ? 'form' : 'json', jsonDraft: '', formValues: base.values, touched: base.touched }
+}
+
+export function useWorkflowArgsState(
+  schema: Record<string, unknown> | undefined,
+  initialArgs?: Record<string, unknown>,
+): WorkflowArgsStateResult {
+  const locale = usePluginLocale()
+  const extracted = useMemo(() => extractSchemaFormFields(schema), [schema])
+  const [state, setState] = useState(() => hydrateArgsInit(schema, initialArgs))
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | undefined>(undefined)
-  const [nonce, setNonce] = useState(0)
-  const generation = useRef(0)
-  const hasLoadedOnce = useRef(false)
 
-  const reload = useCallback(async (): Promise<void> => {
-    setNonce((n) => n + 1)
+  const reset = useCallback((nextSchema: Record<string, unknown> | undefined, nextArgs?: Record<string, unknown>) => {
+    setState(hydrateArgsInit(nextSchema, nextArgs))
+    setFieldErrors({})
+    setError(undefined)
   }, [])
 
-  useEffect(() => {
-    if (!enabled) {
-      setLoading(false)
-      setRefreshing(false)
-      return
-    }
-    const current = ++generation.current
-    const initialLoad = !hasLoadedOnce.current
-    if (initialLoad) setLoading(true)
-    else setRefreshing(true)
+  const mergeDefaults = useCallback((nextSchema: Record<string, unknown> | undefined) => {
+    if (nextSchema === undefined) return
+    const nextExtracted = extractSchemaFormFields(nextSchema)
+    if (nextExtracted.fields.length === 0) return
+    setState((prev) => {
+      const defaults = buildInitialFormState(nextExtracted.fields).values
+      let changed = false
+      const merged = { ...prev.formValues }
+      for (const f of nextExtracted.fields) {
+        if (!Object.hasOwn(merged, f.key) && Object.hasOwn(defaults, f.key)) {
+          merged[f.key] = defaults[f.key]!
+          changed = true
+        }
+      }
+      const nextMode =
+        nextExtracted.supported && prev.mode === 'json' && prev.jsonDraft === '' ? 'form' : prev.mode
+      if (!changed && nextMode === prev.mode) return prev
+      return { ...prev, mode: nextMode, formValues: merged }
+    })
+  }, [])
+
+  const onModeChange = useCallback(
+    (next: 'form' | 'json') => {
+      setError(undefined)
+      setFieldErrors({})
+      if (next === 'json' && state.mode === 'form') {
+        setState((prev) => ({
+          ...prev,
+          mode: 'json',
+          jsonDraft: serializeFormValuesToJson(extracted.fields, prev.formValues, prev.touched),
+        }))
+        return
+      }
+      if (next === 'form' && state.mode === 'json') {
+        const hydrated = hydrateFormValuesFromJson(extracted.fields, state.jsonDraft)
+        if (!hydrated.ok) {
+          setError(formHydrateError(hydrated.reason, hydrated.detail, locale))
+          return
+        }
+        setState((prev) => ({ ...prev, mode: 'form', formValues: hydrated.values, touched: hydrated.touched }))
+        return
+      }
+      setState((prev) => ({ ...prev, mode: next }))
+    },
+    [extracted.fields, locale, state.jsonDraft, state.mode],
+  )
+
+  const onJsonDraftChange = useCallback((next: string) => {
+    setState((prev) => ({ ...prev, jsonDraft: next }))
     setError(undefined)
+  }, [])
 
-    const input: Record<string, unknown> = { limit }
-    if (savedName !== undefined) input['savedName'] = savedName
-    if (presetId !== undefined) input['presetId'] = presetId
-    if (standalone !== undefined) input['standalone'] = standalone
-    if (status !== undefined) input['status'] = status
+  const onFieldChange = useCallback((key: string, value: ArgsFormValue) => {
+    setState((prev) => ({
+      ...prev,
+      formValues: { ...prev.formValues, [key]: value },
+      touched: { ...prev.touched, [key]: true },
+    }))
+    setFieldErrors((prev) => {
+      if (!Object.hasOwn(prev, key)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+    setError(undefined)
+  }, [])
 
-    void ctxRef.current
-      .callAction('runs', input)
-      .then((raw) => {
-        if (generation.current !== current) return
-        const parsed = parseWorkflowRunList(raw)
-        if (parsed === undefined) {
-          setError(localeRef.current === 'zh-CN' ? COPY.libRunsLoadError['zh-CN'] : COPY.libRunsLoadError.en)
-        } else {
-          hasLoadedOnce.current = true
-          setRuns(parsed)
+  const resolveArgs = useCallback(
+    (opts?: { objectOnly?: boolean }): { ok: true; args: unknown } | { ok: false } => {
+      if (extracted.supported && state.mode === 'form') {
+        const compiled = compileFormValuesToArgs(extracted.fields, state.formValues, state.touched, locale)
+        if (!compiled.ok) {
+          setFieldErrors(compiled.fieldErrors)
+          setError(compiled.summary)
+          return { ok: false }
         }
-      })
-      .catch((err: unknown) => {
-        if (generation.current !== current) return
-        setError(err instanceof Error ? err.message : String(err))
-      })
-      .finally(() => {
-        if (generation.current === current) {
-          setLoading(false)
-          setRefreshing(false)
+        setFieldErrors({})
+        setError(undefined)
+        return { ok: true, args: Object.keys(compiled.args).length > 0 ? compiled.args : undefined }
+      }
+      const parsed = parseWorkflowArgsInput(state.jsonDraft, locale)
+      if (!parsed.ok) {
+        setError(parsed.error)
+        return { ok: false }
+      }
+      if (opts?.objectOnly && parsed.args !== undefined) {
+        const rec = asPlainRecord(parsed.args)
+        if (rec === undefined) {
+          setError(resolveLocalizedText(COPY.presetsArgsObjectOnly, locale))
+          return { ok: false }
         }
-      })
+        setFieldErrors({})
+        setError(undefined)
+        return { ok: true, args: Object.keys(rec).length > 0 ? rec : undefined }
+      }
+      setFieldErrors({})
+      setError(undefined)
+      return { ok: true, args: parsed.args }
+    },
+    [extracted.fields, extracted.supported, locale, state.formValues, state.jsonDraft, state.mode, state.touched],
+  )
 
-    return () => {
-      generation.current += 1
-    }
-  }, [enabled, savedName, presetId, standalone, status, limit, refreshKey, nonce])
-
-  return { runs, loading, refreshing, error, reload }
+  return {
+    fields: extracted.fields,
+    supported: extracted.supported,
+    mode: state.mode,
+    jsonDraft: state.jsonDraft,
+    formValues: state.formValues,
+    fieldErrors,
+    error,
+    setError,
+    onModeChange,
+    onJsonDraftChange,
+    onFieldChange,
+    reset,
+    mergeDefaults,
+    resolveArgs,
+  }
 }

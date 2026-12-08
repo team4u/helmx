@@ -844,59 +844,97 @@ export function createTerminalPlugin(): PluginDefinition {
       })
 
       // ---------------------------------------------------------------------
-      // 17 Public Actions (`visibility: 'public'`, `exposeToPrompt: false`)
+      // 19 Public Actions (`visibility: 'public'`, `exposeToPrompt: false`)
       // ---------------------------------------------------------------------
 
-      // 1. list
-      ctx.action<{ nodeId?: string; conversationId?: number }, { items: TerminalViewItem[] }>({
+      const assertNodeOnlineForSession = (session: { id: string; nodeId: string }, reason: string): void => {
+        const nodeInfo = provider.getNodeInfo(session.nodeId)
+        if (!nodeInfo?.online || (session.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(session.nodeId))) {
+          throw new HelmxError(
+            'node_offline',
+            `Compute node '${session.nodeId}' is offline; ${reason}`,
+            409,
+            { nodeId: session.nodeId, id: session.id },
+          )
+        }
+      }
+
+      const registerAction = <TIn, TOut>(spec: {
+        id: string
+        description: string
+        idempotent: boolean
+        inputSchema: Record<string, unknown>
+        outputSchema: Record<string, unknown>
+        cliCommand: readonly string[]
+        cliDescription: string
+        handler: (input: TIn, context: PluginActionContext) => Promise<TOut> | TOut
+      }): void => {
+        ctx.action<TIn, TOut>({
+          id: spec.id,
+          description: spec.description,
+          visibility: 'public',
+          exposeToPrompt: false,
+          idempotent: spec.idempotent,
+          inputSchema: spec.inputSchema,
+          outputSchema: spec.outputSchema,
+          cli: { command: [...spec.cliCommand], description: spec.cliDescription },
+          handler: spec.handler,
+        })
+      }
+
+      const registerScopedAction = <TIn, TOut>(spec: {
+        id: string
+        description: string
+        idempotent: boolean
+        inputSchema: Record<string, unknown>
+        outputSchema: Record<string, unknown>
+        cliCommand: readonly string[]
+        cliDescription: string
+        handler: (input: TIn, scope: TerminalScopeGuardContext | undefined, context: PluginActionContext) => Promise<TOut> | TOut
+      }): void => {
+        registerAction<TIn, TOut>({
+          ...spec,
+          async handler(input, context) {
+            const scope = await resolveScopeGuard(context)
+            return spec.handler(input, scope, context)
+          },
+        })
+      }
+
+      registerScopedAction<{ nodeId?: string; conversationId?: number }, { items: TerminalViewItem[] }>({
         id: 'list',
         description: 'List persistent terminals with live three-axis runtime status',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: LIST_INPUT_SCHEMA,
         outputSchema: LIST_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'list'],
-          description: 'List persistent terminals with live runtime status',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
+        cliCommand: ['terminal', 'list'],
+        cliDescription: 'List persistent terminals with live runtime status',
+        handler(input, scope) {
           const res = manager.list(input, scope)
           return {
             items: res.items.map((item) => ({
               ...item,
               title: ctx.host.redact(item.title),
               ...(item.paneTitle !== undefined ? { paneTitle: ctx.host.redact(item.paneTitle) } : {}),
-              ...(item.errorMessage !== undefined
-                ? { errorMessage: ctx.host.redact(item.errorMessage) }
-                : {}),
+              ...(item.errorMessage !== undefined ? { errorMessage: ctx.host.redact(item.errorMessage) } : {}),
               agentSignal: {
                 ...item.agentSignal,
-                ...(item.agentSignal.summary !== undefined
-                  ? { summary: ctx.host.redact(item.agentSignal.summary) }
-                  : {}),
+                ...(item.agentSignal.summary !== undefined ? { summary: ctx.host.redact(item.agentSignal.summary) } : {}),
               },
             })),
           }
         },
       })
 
-      // 2. probe_node
-      ctx.action<{ nodeId: string; refresh?: boolean }, TerminalProbeNodeResult>({
+      registerScopedAction<{ nodeId: string; refresh?: boolean }, TerminalProbeNodeResult>({
         id: 'probe_node',
         description: 'Probe a node for tmux capabilities and installed CLI presets',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: PROBE_NODE_INPUT_SCHEMA,
         outputSchema: PROBE_NODE_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'probe'],
-          description: 'Probe a compute node for tmux capabilities and installed CLI presets',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
+        cliCommand: ['terminal', 'probe'],
+        cliDescription: 'Probe a compute node for tmux capabilities and installed CLI presets',
+        handler(input, scope) {
           if (
             scope?.restricted === true &&
             scope.conversationNodeId !== undefined &&
@@ -913,21 +951,15 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
-      // 3. create
-      ctx.action<CreateTerminalInput, { item: TerminalViewItem; deduplicated: boolean }>({
+      registerScopedAction<CreateTerminalInput, { item: TerminalViewItem; deduplicated: boolean }>({
         id: 'create',
         description: 'Create a persistent tmux terminal on a POSIX node',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: CREATE_INPUT_SCHEMA,
         outputSchema: CREATE_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'create'],
-          description: 'Create a persistent terminal on a local or remote POSIX compute node',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
+        cliCommand: ['terminal', 'create'],
+        cliDescription: 'Create a persistent terminal on a local or remote POSIX compute node',
+        handler(input, scope, context) {
           return manager.create(
             {
               ...input,
@@ -940,69 +972,46 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
-      // 4. read
-      ctx.action<ReadTerminalInput, TerminalReadResult>({
+      registerScopedAction<ReadTerminalInput, TerminalReadResult>({
         id: 'read',
         description:
           'Read terminal scrollback with deterministic pagination, linear substring grep, and alternateScreen detection (live tmux when online, cached tail offline for plain tail reads)',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: READ_INPUT_SCHEMA,
         outputSchema: READ_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'read'],
-          description: 'Read or search scrollback output from a persistent terminal',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
+        cliCommand: ['terminal', 'read'],
+        cliDescription: 'Read or search scrollback output from a persistent terminal',
+        async handler(input, scope) {
           const res = await manager.read(input, scope)
-          return {
-            ...res,
-            content: ctx.host.redact(res.content),
-          }
+          return { ...res, content: ctx.host.redact(res.content) }
         },
       })
 
-      // 5. send
-      ctx.action<
+      registerScopedAction<
         SendTerminalInput,
         { id: string; accepted: boolean; deduplicated: boolean; generation: number }
       >({
         id: 'send',
         description:
           'Send literal text (with safe auto bracketed paste and submit delay), allowlisted named keys, or controlled multi-step sequences to a terminal',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: SEND_INPUT_SCHEMA,
         outputSchema: SEND_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'send'],
-          description: 'Send literal text, allowlisted named keys, or multi-step input sequences to a persistent terminal',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.send(input, scope, context.signal)
-        },
+        cliCommand: ['terminal', 'send'],
+        cliDescription: 'Send literal text, allowlisted named keys, or multi-step input sequences to a persistent terminal',
+        handler: (input, scope, context) => manager.send(input, scope, context.signal),
       })
 
-      // 6. wait
-      ctx.action<WaitTerminalInput, TerminalWaitResult>({
+      registerScopedAction<WaitTerminalInput, TerminalWaitResult>({
         id: 'wait',
         description:
           'Wait for a terminal to match linear substring matchText or reach needs_attention, idle_hint, exited, or offline',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: WAIT_INPUT_SCHEMA,
         outputSchema: WAIT_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'wait'],
-          description: 'Wait until a persistent terminal matches output text, reaches a target state, or times out',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
+        cliCommand: ['terminal', 'wait'],
+        cliDescription: 'Wait until a persistent terminal matches output text, reaches a target state, or times out',
+        async handler(input, scope, context) {
           const res = await manager.wait(input, scope, context.signal)
           return {
             ...res,
@@ -1010,143 +1019,95 @@ export function createTerminalPlugin(): PluginDefinition {
             ...(res.tail !== undefined ? { tail: ctx.host.redact(res.tail) } : {}),
             agentSignal: {
               ...res.agentSignal,
-              ...(res.agentSignal.summary !== undefined
-                ? { summary: ctx.host.redact(res.agentSignal.summary) }
-                : {}),
+              ...(res.agentSignal.summary !== undefined ? { summary: ctx.host.redact(res.agentSignal.summary) } : {}),
             },
           }
         },
       })
 
-      // 7. restart
-      ctx.action<{ id: string; expectedGeneration?: number }, { item: TerminalViewItem }>({
+      registerScopedAction<{ id: string; expectedGeneration?: number }, { item: TerminalViewItem }>({
         id: 'restart',
         description: 'Restart a terminal pane and increment generation',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: RESTART_INPUT_SCHEMA,
         outputSchema: RESTART_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'restart'],
-          description: 'Restart a persistent terminal and increment its generation counter',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.restart(input, scope)
-        },
+        cliCommand: ['terminal', 'restart'],
+        cliDescription: 'Restart a persistent terminal and increment its generation counter',
+        handler: (input, scope) => manager.restart(input, scope),
       })
 
-      // 8. rename
-      ctx.action<{ id: string; title: string }, { item: TerminalViewItem }>({
+      registerScopedAction<{ id: string; title: string }, { item: TerminalViewItem }>({
         id: 'rename',
         description: 'Rename a terminal title',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: RENAME_INPUT_SCHEMA,
         outputSchema: RENAME_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'rename'],
-          description: 'Update the display title of a persistent terminal',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.rename(input, scope)
-        },
+        cliCommand: ['terminal', 'rename'],
+        cliDescription: 'Update the display title of a persistent terminal',
+        handler: (input, scope) => manager.rename(input, scope),
       })
 
-      // 9. close
-      ctx.action<{ id: string }, { id: string; closed: boolean; tombstoned: boolean }>({
+      registerScopedAction<{ id: string }, { id: string; closed: boolean; tombstoned: boolean }>({
         id: 'close',
         description: 'Close a terminal and destroy its isolated tmux session',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: CLOSE_INPUT_SCHEMA,
         outputSchema: CLOSE_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'close'],
-          description: 'Close a persistent terminal and terminate its tmux session',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.close(input, scope)
-        },
+        cliCommand: ['terminal', 'close'],
+        cliDescription: 'Close a persistent terminal and terminate its tmux session',
+        handler: (input, scope) => manager.close(input, scope),
       })
 
-      // 10. presets_list
-      ctx.action<Record<string, never>, { items: TerminalPreset[] }>({
+      registerAction<Record<string, never>, { items: TerminalPreset[] }>({
         id: 'presets_list',
         description: 'List built-in and custom terminal presets',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: PRESETS_LIST_INPUT_SCHEMA,
         outputSchema: PRESETS_LIST_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'presets'],
-          description: 'List effective built-in and custom terminal presets',
-        },
-        handler() {
-          return manager.presetsList()
-        },
+        cliCommand: ['terminal', 'presets'],
+        cliDescription: 'List effective built-in and custom terminal presets',
+        handler: () => manager.presetsList(),
       })
 
-      // 11. preset_save
-      ctx.action<PresetSaveInput, { item: TerminalPreset }>({
+      registerAction<PresetSaveInput, { item: TerminalPreset }>({
         id: 'preset_save',
         description: 'Save or override a declarative CLI terminal preset',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: PRESET_SAVE_INPUT_SCHEMA,
         outputSchema: PRESET_SAVE_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preset-save'],
-          description: 'Save or override a declarative terminal preset',
-        },
-        async handler(input, context) {
+        cliCommand: ['terminal', 'preset-save'],
+        cliDescription: 'Save or override a declarative terminal preset',
+        handler(input, context) {
           assertGlobalPresetWriteAllowed(context)
           return manager.presetSave(input)
         },
       })
 
-      // 12. preset_delete
-      ctx.action<{ id: string }, { id: string; deleted: boolean; resetToBuiltin: boolean }>({
+      registerAction<{ id: string }, { id: string; deleted: boolean; resetToBuiltin: boolean }>({
         id: 'preset_delete',
         description: 'Delete a custom preset or reset a built-in override',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: PRESET_DELETE_INPUT_SCHEMA,
         outputSchema: PRESET_DELETE_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preset-delete'],
-          description: 'Delete a custom terminal preset or reset a built-in override',
-        },
-        async handler(input, context) {
+        cliCommand: ['terminal', 'preset-delete'],
+        cliDescription: 'Delete a custom terminal preset or reset a built-in override',
+        handler(input, context) {
           assertGlobalPresetWriteAllowed(context)
           return manager.presetDelete(input)
         },
       })
 
-      // 13. complete_terminals
-      ctx.action<
+      registerAction<
         { query?: string; limit?: number; nodeId?: string; conversationId?: number },
         { items: TerminalCompletionItem[] }
       >({
         id: 'complete_terminals',
         description: 'List terminals for @ composer context reference completion',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: COMPLETE_TERMINALS_INPUT_SCHEMA,
         outputSchema: COMPLETE_TERMINALS_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'complete'],
-          description: 'List structured @ reference completion candidates for active terminals',
-        },
+        cliCommand: ['terminal', 'complete'],
+        cliDescription: 'List structured @ reference completion candidates for active terminals',
         async handler(input, context) {
           const effectiveCtx: PluginActionContext =
             context.conversationId !== undefined
@@ -1171,60 +1132,28 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
-      // 14. preset_models
-      ctx.action<
-        { presetId: string; nodeId?: string; refresh?: boolean },
-        TerminalPresetModelsResult
-      >({
+      registerScopedAction<{ presetId: string; nodeId?: string; refresh?: boolean }, TerminalPresetModelsResult>({
         id: 'preset_models',
         description: 'List static and live-probed CLI model options for a terminal preset',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: PRESET_MODELS_INPUT_SCHEMA,
         outputSchema: PRESET_MODELS_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preset-models'],
-          description: 'List static and live-probed CLI models available for a terminal preset',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.presetModels(input, scope)
-        },
+        cliCommand: ['terminal', 'preset-models'],
+        cliDescription: 'List static and live-probed CLI models available for a terminal preset',
+        handler: (input, scope) => manager.presetModels(input, scope),
       })
 
-      // 15. list_workspace_files
-      ctx.action<
-        { id: string; query?: string; limit?: number },
-        { items: TerminalWorkspaceFileItem[] }
-      >({
+      registerScopedAction<{ id: string; query?: string; limit?: number }, { items: TerminalWorkspaceFileItem[] }>({
         id: 'list_workspace_files',
         description: 'List workspace files in a terminal working directory for SendBox @ autocomplete',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: LIST_WORKSPACE_FILES_INPUT_SCHEMA,
         outputSchema: LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'workspace-files'],
-          description: 'List workspace files in a persistent terminal working directory',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
+        cliCommand: ['terminal', 'workspace-files'],
+        cliDescription: 'List workspace files in a persistent terminal working directory',
+        async handler(input, scope, context) {
           const session = manager.getOpenSession(input.id, scope)
-          const nodeInfo = provider.getNodeInfo(session.nodeId)
-          if (
-            !nodeInfo?.online ||
-            (session.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(session.nodeId))
-          ) {
-            throw new HelmxError(
-              'node_offline',
-              `Compute node '${session.nodeId}' is offline; cannot list workspace files`,
-              409,
-              { nodeId: session.nodeId, id: session.id },
-            )
-          }
-
+          assertNodeOnlineForSession(session, 'cannot list workspace files')
           const rawLimit = input.limit ?? 20
           const limit = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawLimit) ? rawLimit : 20)))
 
@@ -1236,17 +1165,14 @@ export function createTerminalPlugin(): PluginDefinition {
               session.cwd,
               {
                 ...(context.signal !== undefined ? { signal: context.signal } : {}),
-                ...(typeof ctx.host.redact === 'function'
-                  ? { redact: (text: string) => ctx.host.redact(text) }
-                  : {}),
+                ...(typeof ctx.host.redact === 'function' ? { redact: (text: string) => ctx.host.redact(text) } : {}),
               },
             )
             workspaceFileCache.set(session.nodeId, session.cwd, files)
           }
 
-          const ranked = rankWorkspaceFiles(files, input.query ?? '', limit)
           return {
-            items: ranked.map((relPath) => {
+            items: rankWorkspaceFiles(files, input.query ?? '', limit).map((relPath) => {
               const slashIdx = relPath.lastIndexOf('/')
               return {
                 path: relPath,
@@ -1259,37 +1185,25 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
-      // 16. preferences_get
-      ctx.action<Record<string, never>, TerminalPreferencesDoc>({
+      registerAction<Record<string, never>, TerminalPreferencesDoc>({
         id: 'preferences_get',
         description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: true,
         inputSchema: PREFERENCES_GET_INPUT_SCHEMA,
         outputSchema: PREFERENCES_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preferences'],
-          description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
-        },
-        handler() {
-          return normalizePreferencesDoc(preferencesDoc.get())
-        },
+        cliCommand: ['terminal', 'preferences'],
+        cliDescription: 'Get server-synced terminal keybindings and mobile toolbar preferences',
+        handler: () => normalizePreferencesDoc(preferencesDoc.get()),
       })
 
-      // 17. preferences_save
-      ctx.action<TerminalPreferencesSaveInput, TerminalPreferencesDoc>({
+      registerAction<TerminalPreferencesSaveInput, TerminalPreferencesDoc>({
         id: 'preferences_save',
         description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: PREFERENCES_SAVE_INPUT_SCHEMA,
         outputSchema: PREFERENCES_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'preferences-save'],
-          description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
-        },
+        cliCommand: ['terminal', 'preferences-save'],
+        cliDescription: 'Save server-synced terminal keybindings and mobile toolbar preferences',
         handler(input) {
           const run = preferencesWriteTail.then(async () => {
             const next = applyPreferencesSave(preferencesDoc.get(), input, Date.now())
@@ -1302,42 +1216,26 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
-      // 18. clear
-      ctx.action<{ id: string }, TerminalClearResult>({
+      registerScopedAction<{ id: string }, TerminalClearResult>({
         id: 'clear',
         description: 'Clear terminal viewport and tmux scrollback history (redraws only when alternate screen is active)',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: CLEAR_INPUT_SCHEMA,
         outputSchema: CLEAR_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'clear'],
-          description: 'Clear screen and tmux scrollback history for a persistent terminal',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.clear(input, scope)
-        },
+        cliCommand: ['terminal', 'clear'],
+        cliDescription: 'Clear screen and tmux scrollback history for a persistent terminal',
+        handler: (input, scope) => manager.clear(input, scope),
       })
 
-      // 19. prune_exited
-      ctx.action<{ nodeId?: string; onlyClean?: boolean }, TerminalPruneExitedResult>({
+      registerScopedAction<{ nodeId?: string; onlyClean?: boolean }, TerminalPruneExitedResult>({
         id: 'prune_exited',
         description: 'Close all exited persistent terminals (optionally filtered by nodeId or clean exitCode === 0)',
-        visibility: 'public',
-        exposeToPrompt: false,
         idempotent: false,
         inputSchema: PRUNE_EXITED_INPUT_SCHEMA,
         outputSchema: PRUNE_EXITED_OUTPUT_SCHEMA,
-        cli: {
-          command: ['terminal', 'prune-exited'],
-          description: 'Close exited persistent terminals and destroy their isolated tmux sessions',
-        },
-        async handler(input, context) {
-          const scope = await resolveScopeGuard(context)
-          return manager.pruneExited(input, scope)
-        },
+        cliCommand: ['terminal', 'prune-exited'],
+        cliDescription: 'Close exited persistent terminals and destroy their isolated tmux sessions',
+        handler: (input, scope) => manager.pruneExited(input, scope),
       })
 
       // ---------------------------------------------------------------------
@@ -1347,14 +1245,11 @@ export function createTerminalPlugin(): PluginDefinition {
         method: 'POST',
         path: TERMINAL_PASTE_IMAGE_ROUTE_PATH,
         async handler(req, { params }) {
-          const rawId = params['id'] ?? ''
-          const id = rawId.trim()
+          const id = (params['id'] ?? '').trim()
           if (id.length === 0) {
             throw new HelmxError('validation_error', 'Terminal ID is required for image upload', 400)
           }
 
-          // Fail fast before reading the upload body: verify open terminal, Profile.restrictToCwd
-          // boundary, and target node online status.
           const session = manager.getOpenSession(id)
           let restricted = false
           if (session.conversationId !== undefined) {
@@ -1372,18 +1267,7 @@ export function createTerminalPlugin(): PluginDefinition {
             restricted = scope?.restricted === true
           }
 
-          const nodeInfo = provider.getNodeInfo(session.nodeId)
-          if (
-            !nodeInfo?.online ||
-            (session.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(session.nodeId))
-          ) {
-            throw new HelmxError(
-              'node_offline',
-              `Compute node '${session.nodeId}' is offline; cannot store pasted image`,
-              409,
-              { nodeId: session.nodeId, id: session.id },
-            )
-          }
+          assertNodeOnlineForSession(session, 'cannot store pasted image')
 
           const bytes = await readImageUploadStreamWithLimit(req, MAX_TERMINAL_PASTE_IMAGE_BYTES)
           const result = await pasteImageStore.writeImage({

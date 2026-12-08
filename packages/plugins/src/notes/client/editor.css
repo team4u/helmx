@@ -1,15 +1,8 @@
 /**
  * Notes-specific domain slot & frameless paper styles wrapping `@helmx/ui` `<MarkdownEditor variant="document" />`.
- *
- * Toolbar, ProseMirror, code-block, image, and source-textarea styles are owned centrally by
- * `@helmx/ui` (`MarkdownEditor.css`). Strictly uses Helmx semantic CSS tokens with every
- * `:hover` rule gated inside `@media (hover: hover)`.
+ * Toolbar, ProseMirror, code-block, image, and source-textarea styles are owned by `@helmx/ui` (`MarkdownEditor.css`).
  */
-.notes-wysiwyg-root {
-  flex: 1 1 auto;
-  min-height: 320px;
-  min-width: 0;
-}
+.notes-wysiwyg-root { flex: 1 1 auto; min-height: 320px; min-width: 0; }
 
 .notes-wysiwyg-root.is-drag-over .helmx-md-surface,
 .notes-wysiwyg-root.is-drag-over .helmx-md-source-textarea {
@@ -22,7 +15,7 @@
 
 .notes-wysiwyg-root .helmx-md-toolbar {
   min-height: 32px;
-  /* 向两侧撑满纸面留白（负外边距 + 等量内边距），吸附在顶栏下方时底部分隔线贯通整张纸面。 */
+  /* 向两侧撑满纸面留白，吸附在顶栏下方时底部分隔线贯通整张纸面。 */
   margin-inline: calc(-1 * var(--notes-paper-gutter, 0px));
   padding: 0 var(--notes-paper-gutter, 0px) 8px;
   border: none;
@@ -39,41 +32,14 @@
   box-shadow: none;
   transition: background-color var(--dur-fast) ease;
 }
+.notes-wysiwyg-root .helmx-md-surface:focus-within { border-color: transparent; box-shadow: none; }
+.notes-wysiwyg-root .helmx-md-loading { padding: 20px 0; }
+.notes-wysiwyg-root .helmx-md-host { min-height: 240px; padding: 4px 0 24px; }
+.notes-wysiwyg-root .helmx-md-prosemirror { font-size: 14.5px; line-height: 1.75; }
+.notes-wysiwyg-root .helmx-md-source-textarea { min-height: 300px; width: 100%; }
 
-.notes-wysiwyg-root .helmx-md-surface:focus-within {
-  border-color: transparent;
-  box-shadow: none;
-}
-
-.notes-wysiwyg-root .helmx-md-loading {
-  padding: 20px 0;
-}
-
-.notes-wysiwyg-root .helmx-md-host {
-  min-height: 240px;
-  padding: 4px 0 24px;
-}
-
-.notes-wysiwyg-root .helmx-md-prosemirror {
-  font-size: 14.5px;
-  line-height: 1.75;
-}
-
-.notes-wysiwyg-root .helmx-md-source-textarea {
-  min-height: 300px;
-  width: 100%;
-}
-
-.notes-wysiwyg-title-row {
-  display: flex;
-  align-items: center;
-  flex-shrink: 0;
-  padding-top: 4px;
-}
-
+.notes-wysiwyg-title-row { padding-top: 4px; }
 .notes-wysiwyg-title-input {
-  width: 100%;
-  min-width: 0;
   margin: 0;
   padding: 0;
   border: none;
@@ -86,39 +52,11 @@
   letter-spacing: -0.02em;
   outline: none;
 }
+.notes-wysiwyg-title-input::placeholder { color: var(--fg-muted); }
+.notes-wysiwyg-fallback-title { padding-top: 4px; font-size: 12.5px; font-weight: 500; }
 
-.notes-wysiwyg-title-input::placeholder {
-  color: var(--fg-muted);
-}
-
-.notes-wysiwyg-fallback-title {
-  padding-top: 4px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--fg-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-/* ---- Collapsible read-only trailing raw record preview ---- */
-.notes-wysiwyg-raw-record {
-  border-top: 1px solid var(--border);
-  padding-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.notes-wysiwyg-raw-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
+/* ---- Collapsible read-only trailing raw record preview & upload status ---- */
+.notes-wysiwyg-raw-record { padding-top: 10px; }
 .notes-wysiwyg-raw-toggle {
   display: inline-flex;
   align-items: center;
@@ -133,53 +71,26 @@
   font-weight: 500;
   cursor: pointer;
 }
-
 .notes-wysiwyg-raw-toggle:focus-visible {
   outline: none;
   color: var(--fg);
   box-shadow: inset 0 0 0 1.5px var(--border-focus);
 }
-
 @media (hover: hover) {
-  .notes-wysiwyg-raw-toggle:hover {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
+  .notes-wysiwyg-raw-toggle:hover { background: var(--bg-hover); color: var(--fg); }
 }
 
-.notes-wysiwyg-raw-note {
-  font-size: 11.5px;
-  color: var(--fg-muted);
-}
-
+.notes-wysiwyg-raw-note { font-size: 11.5px; }
 .notes-wysiwyg-raw-body {
   padding: 10px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
   background: var(--bg-subtle);
 }
-
-.notes-wysiwyg-raw-markdown {
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-/* ---- Transient upload status line ---- */
-.notes-wysiwyg-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  flex-shrink: 0;
-}
-
-.notes-wysiwyg-uploading {
-  color: var(--accent);
-  font-weight: 500;
-}
+.notes-wysiwyg-raw-markdown { font-size: 13px; line-height: 1.6; }
+.notes-wysiwyg-status { gap: 6px; font-size: 11.5px; }
+.notes-wysiwyg-uploading { color: var(--accent); font-weight: 500; }
 
 @container (max-width: 680px) {
-  .notes-wysiwyg-title-input {
-    font-size: 20px;
-  }
+  .notes-wysiwyg-title-input { font-size: 20px; }
 }

@@ -60,8 +60,7 @@ export {
   type StartedSleepEntry,
 } from './journal.js'
 export { DETERMINISM_PRELUDE, extractMeta, hasDefaultExport, hasMetaDeclaration, WorkflowMetaError } from './meta.js'
-export { runWorkflow, Semaphore } from './runtime.js'
-export { settleInflightNodes } from './runtime-shared.js'
+export { runWorkflow, Semaphore, settleInflightNodes } from './runtime.js'
 export { buildWorkerSource, MAX_WORKFLOW_NESTING_DEPTH, WORKER_SOURCE } from './worker-source.js'
 export type {
   AgentWithMetaExecution,

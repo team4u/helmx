@@ -36,33 +36,17 @@ import {
 } from '../git-diff/git-diff-probe.js'
 
 const WORKSPACE_DIFF_SCOPES = ['working', 'unpushed', 'commit', 'since'] as const
-
-const CONVERSATION_ID_PROP = s.optional(
-  s.integer({
-    minimum: 1,
-    description:
-      'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)',
-  }),
-)
-
-const TERMINAL_ID_PROP = s.optional(
-  s.string({
-    minLength: 1,
-    description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected',
-  }),
-)
+const CONVERSATION_ID_PROP = s.optional(s.integer({ minimum: 1, description: 'Conversation ID whose (nodeId, cwd) workspace will be inspected (defaults to current conversation context)' }))
+const TERMINAL_ID_PROP = s.optional(s.string({ minLength: 1, description: 'Registered persistent terminal ID whose (nodeId, cwd) workspace will be inspected' }))
+const COMMIT_PROP = s.optional(s.string({ description: '7-64 char commit SHA to inspect when scope is commit' }))
+const BASE_COMMIT_PROP = s.optional(s.string({ description: '7-64 char baseline commit SHA required when scope is since' }))
 
 const INSPECT_WORKSPACE_INPUT_SCHEMA = s.object({
   conversationId: CONVERSATION_ID_PROP,
   terminalId: TERMINAL_ID_PROP,
-  scope: s.optional(
-    s.enum(WORKSPACE_DIFF_SCOPES, {
-      description:
-        'Diff scope: working (uncommitted vs HEAD), unpushed (@{upstream}..HEAD), commit (single commit), or since (baseCommit vs working tree)',
-    }),
-  ),
-  commit: s.optional(s.string({ description: '7-64 char commit SHA to inspect when scope is commit' })),
-  baseCommit: s.optional(s.string({ description: '7-64 char baseline commit SHA required when scope is since' })),
+  scope: s.optional(s.enum(WORKSPACE_DIFF_SCOPES, { description: 'Diff scope: working (uncommitted vs HEAD), unpushed (@{upstream}..HEAD), commit (single commit), or since (baseCommit vs working tree)' })),
+  commit: COMMIT_PROP,
+  baseCommit: BASE_COMMIT_PROP,
 })
 
 const INSPECT_WORKSPACE_OUTPUT_SCHEMA = s.object({
@@ -90,27 +74,17 @@ const INSPECT_WORKSPACE_OUTPUT_SCHEMA = s.object({
 const INSPECT_WORKSPACE_FILE_INPUT_SCHEMA = s.object({
   conversationId: CONVERSATION_ID_PROP,
   terminalId: TERMINAL_ID_PROP,
-  filePath: s.string({
-    minLength: 1,
-    description: 'Repo-relative POSIX path of the changed or untracked file to inspect',
-  }),
+  filePath: s.string({ minLength: 1, description: 'Repo-relative POSIX path of the changed or untracked file to inspect' }),
   oldPath: s.optional(s.string({ description: 'Optional original repo-relative path for renamed or copied files' })),
   scope: s.optional(s.enum(WORKSPACE_DIFF_SCOPES, { description: 'Diff scope matching the summary query' })),
-  commit: s.optional(s.string({ description: '7-64 char commit SHA when scope is commit' })),
-  baseCommit: s.optional(s.string({ description: '7-64 char baseline commit SHA required when scope is since' })),
-  contextLines: s.optional(
-    s.integer({
-      minimum: 0,
-      maximum: 20,
-      description: 'Unified diff context lines (0-20; defaults to 3)',
-    }),
-  ),
+  commit: COMMIT_PROP,
+  baseCommit: BASE_COMMIT_PROP,
+  contextLines: s.optional(s.integer({ minimum: 0, maximum: 20, description: 'Unified diff context lines (0-20; defaults to 3)' })),
 })
 
 type InspectWorkspaceInput = Infer<typeof INSPECT_WORKSPACE_INPUT_SCHEMA>
 type InspectWorkspaceFileInput = Infer<typeof INSPECT_WORKSPACE_FILE_INPUT_SCHEMA>
 
-/** Parse the shared `scope` / `commit` / `baseCommit` request params (`since` requires `baseCommit`). */
 function parseWorkspaceScopeParams(input: Pick<InspectWorkspaceInput, 'scope' | 'commit' | 'baseCommit'>): {
   scope: WorkspaceDiffScope
   commit: string | undefined
@@ -119,28 +93,19 @@ function parseWorkspaceScopeParams(input: Pick<InspectWorkspaceInput, 'scope' | 
   const scope: WorkspaceDiffScope = input.scope ?? 'working'
   const commit = input.commit !== undefined ? validateGitCommitSha(input.commit, 'commit') : undefined
   const baseCommit = input.baseCommit !== undefined ? validateGitCommitSha(input.baseCommit, 'baseCommit') : undefined
-  if (scope === 'since' && baseCommit === undefined) {
-    throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
-  }
+  if (scope === 'since' && baseCommit === undefined) throw new HelmxError('validation_error', 'baseCommit is required when scope is "since"', 400)
   return { scope, commit, baseCommit }
 }
 
-function buildDiffPorts(ctx: HelmxPluginContext): GitDiffNodePorts {
-  return {
-    exec: (nodeId, cwd, args, options) =>
-      ctx.host.execEnv(
-        {
-          command: [...args],
-          nodeId,
-          cwd,
-          ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-        },
-        options?.signal !== undefined ? { signal: options.signal } : undefined,
-      ),
-    executionEnv: (nodeId, cwd) => ctx.host.executionEnv(nodeId, cwd),
-    redact: (text) => ctx.host.redact(text),
-  }
-}
+const buildDiffPorts = (ctx: HelmxPluginContext): GitDiffNodePorts => ({
+  exec: (nodeId, cwd, args, options) =>
+    ctx.host.execEnv(
+      { command: [...args], nodeId, cwd, ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) },
+      options?.signal !== undefined ? { signal: options.signal } : undefined,
+    ),
+  executionEnv: (nodeId, cwd) => ctx.host.executionEnv(nodeId, cwd),
+  redact: (text) => ctx.host.redact(text),
+})
 
 function resolveWorkspaceCoords(
   ctx: HelmxPluginContext,
@@ -149,46 +114,23 @@ function resolveWorkspaceCoords(
 ): { conversationId?: number; terminalId?: string; nodeId: string; cwd: string } {
   const rawTerminalId = input.terminalId?.trim() ?? ''
   if (rawTerminalId !== '') {
-    for (const provider of ctx.consume<TerminalWorkspaceResolverCapability>(
-      TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID,
-    )) {
+    for (const provider of ctx.consume<TerminalWorkspaceResolverCapability>(TERMINAL_WORKSPACE_RESOLVER_CAPABILITY_ID)) {
       const resolved = provider.impl?.resolveWorkspace?.(rawTerminalId)
       if (resolved !== undefined) {
-        return {
-          terminalId: resolved.id,
-          nodeId: resolved.nodeId && resolved.nodeId !== '' ? resolved.nodeId : 'local',
-          cwd: resolved.cwd,
-        }
+        return { terminalId: resolved.id, nodeId: resolved.nodeId || 'local', cwd: resolved.cwd }
       }
     }
-    throw new HelmxError(
-      'not_found',
-      `Terminal '${rawTerminalId}' was not found or has no working directory configured`,
-      404,
-      { terminalId: rawTerminalId },
-    )
+    throw new HelmxError('not_found', `Terminal '${rawTerminalId}' was not found or has no working directory configured`, 404, { terminalId: rawTerminalId })
   }
-
   const rawConvId = input.conversationId ?? context.conversationId
   if (rawConvId === undefined || !Number.isSafeInteger(rawConvId) || rawConvId <= 0) {
-    throw new HelmxError(
-      'validation_error',
-      'conversationId or terminalId is required (pass a positive conversationId, a terminalId, or invoke with --current / inside a conversation)',
-      400,
-    )
+    throw new HelmxError('validation_error', 'conversationId or terminalId is required (pass a positive conversationId, a terminalId, or invoke with --current / inside a conversation)', 400)
   }
   const conv = ctx.host.getConversation(rawConvId)
-  const nodeId = conv.nodeId && conv.nodeId !== '' ? conv.nodeId : 'local'
-  const cwd = conv.cwd
-  if (typeof cwd !== 'string' || cwd.trim() === '') {
-    throw new HelmxError(
-      'validation_error',
-      `Conversation ${rawConvId} has no working directory configured`,
-      400,
-      { conversationId: rawConvId },
-    )
+  if (typeof conv.cwd !== 'string' || conv.cwd.trim() === '') {
+    throw new HelmxError('validation_error', `Conversation ${rawConvId} has no working directory configured`, 400, { conversationId: rawConvId })
   }
-  return { conversationId: rawConvId, nodeId, cwd }
+  return { conversationId: rawConvId, nodeId: conv.nodeId || 'local', cwd: conv.cwd }
 }
 
 export function registerChangesActions(ctx: HelmxPluginContext): void {
@@ -196,30 +138,19 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
 
   ctx.action<InspectWorkspaceInput, WorkspaceInspectResult>({
     id: 'inspect_workspace',
-    description:
-      'Read-only structured Git change summary for a conversation workspace (uncommitted working tree, unpushed commits, commit history, or diff since a selected commit)',
+    description: 'Read-only structured Git change summary for a conversation workspace (uncommitted working tree, unpushed commits, commit history, or diff since a selected commit)',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: INSPECT_WORKSPACE_INPUT_SCHEMA,
     outputSchema: INSPECT_WORKSPACE_OUTPUT_SCHEMA,
-    cli: {
-      command: ['changes', 'inspect'],
-      description: 'Read-only Git change summary for a conversation workspace',
-    },
+    cli: { command: ['changes', 'inspect'], description: 'Read-only Git change summary for a conversation workspace' },
     async handler(input, context) {
       const { scope, commit, baseCommit } = parseWorkspaceScopeParams(input)
-
       const { nodeId, cwd } = resolveWorkspaceCoords(ctx, input, context)
       const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
       if (!repoProbe.isGitRepo) {
-        return {
-          isGitRepo: false,
-          nodeId,
-          cwd: ctx.host.redact(cwd),
-          nonGitReason: repoProbe.nonGitReason,
-        }
+        return { isGitRepo: false, nodeId, cwd: ctx.host.redact(cwd), nonGitReason: repoProbe.nonGitReason }
       }
-
       const res = await probeGitSummary(ports, {
         mode: 'workspace',
         nodeId,
@@ -229,7 +160,6 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
         ...(baseCommit !== undefined ? { baseCommit } : {}),
         signal: context.signal,
       })
-
       return {
         isGitRepo: true,
         nodeId,
@@ -255,19 +185,14 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
 
   ctx.action<InspectWorkspaceFileInput, GitDiffFileResult>({
     id: 'inspect_workspace_file',
-    description:
-      'Read-only single-file Git diff or bounded untracked file preview for a conversation workspace',
+    description: 'Read-only single-file Git diff or bounded untracked file preview for a conversation workspace',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: INSPECT_WORKSPACE_FILE_INPUT_SCHEMA,
     outputSchema: GIT_DIFF_FILE_RESULT_SCHEMA,
-    cli: {
-      command: ['changes', 'file'],
-      description: 'Read-only single-file Git diff or bounded untracked preview for a conversation workspace',
-    },
+    cli: { command: ['changes', 'file'], description: 'Read-only single-file Git diff or bounded untracked preview for a conversation workspace' },
     async handler(input, context) {
       const { scope, commit, baseCommit } = parseWorkspaceScopeParams(input)
-
       const { nodeId, cwd } = resolveWorkspaceCoords(ctx, input, context)
       const repoProbe = await probeRepoRoot(ports, nodeId, cwd, context.signal)
       if (!repoProbe.isGitRepo) {
@@ -278,7 +203,6 @@ export function registerChangesActions(ctx: HelmxPluginContext): void {
           { nodeId, cwd: ctx.host.redact(cwd), reason: repoProbe.nonGitReason },
         )
       }
-
       return probeGitFileDiff(ports, {
         mode: 'workspace',
         nodeId,

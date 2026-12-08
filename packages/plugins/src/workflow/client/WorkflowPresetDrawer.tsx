@@ -16,67 +16,43 @@ import {
   Field,
   Input,
   List,
-  ListRow,
   LoadingState,
   MonoId,
   Select,
   Stack,
-  StatusLight,
   Switch,
   TabCount,
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
-  formatCompactTimestamp,
-  formatDurationMs,
   resolveLocalizedText,
-  type HelmxLocale,
 } from '@helmx/ui'
 import {
-  DirectoryInput,
   useConversations,
-  useHostNodes,
-  useHostProfiles,
   usePluginAction,
   usePluginContext,
   usePluginLocale,
 } from '@helmx/plugin-client'
 import type { WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
-import {
-  buildInitialFormState,
-  compileFormValuesToArgs,
-  extractSchemaFormFields,
-  hydrateFormValuesFromJson,
-  serializeFormValuesToJson,
-  type ArgsFormValue,
-} from './args-form-model.js'
-import { WorkflowArgsForm, type ArgsInputMode } from './WorkflowArgsForm.js'
+import { WorkflowArgsForm, WorkflowTargetFields } from './WorkflowArgsForm.js'
+import { WorkflowRunListRow } from './WorkflowRunDetail.js'
 import {
   COPY,
   actionFailedNotice,
-  formHydrateError,
-  libRunsConvBadge,
   presetDeleteConfirmDesc,
   presetDeletedNotice,
   presetSavedNotice,
-  statusLabel,
 } from './copy.js'
 import {
-  executionLightStatus,
-  resolveRunDisplayName,
-  resolveRunDisplayStatus,
-  sortWorkflowRunsForDisplay,
-  statusFromRun,
-} from './execution-model.js'
-import { useWorkflowRunsQuery, useWorkflowRunsSignal } from './hooks.js'
-import {
-  asPlainRecord,
-  firstLineOf,
-  parseWorkflowArgsInput,
-  parseWorkflowPresetSaveResult,
-  type SavedWorkflowView,
-} from './parsers.js'
+  PROFILE_DEFAULT_OPTION,
+  useWorkflowArgsState,
+  useWorkflowRunsQuery,
+  useWorkflowRunsSignal,
+  useWorkflowTargetOptions,
+} from './hooks.js'
+import { resolveRunDisplayStatus, sortWorkflowRunsForDisplay } from './models.js'
+import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers.js'
 
 export interface PresetDraftSeed {
   name?: string
@@ -104,58 +80,6 @@ export interface WorkflowPresetDrawerProps {
 }
 
 type PresetDrawerTab = 'config' | 'runs'
-
-const PROFILE_DEFAULT_OPTION = '__default__'
-
-function presetRunRowTrailing(run: WorkflowRunSummary): string {
-  const parts: string[] = []
-  if (run.nodeId !== undefined && run.nodeId !== 'local') parts.push(run.nodeId)
-  if (run.status !== 'running') {
-    parts.push(formatDurationMs(Math.max(0, (run.settledAt ?? run.updatedAt) - run.createdAt)))
-  }
-  parts.push(formatCompactTimestamp(run.createdAt))
-  return parts.join(' · ')
-}
-
-function hydrateInitialArgsState(
-  workflow: SavedWorkflowView | undefined,
-  initialArgs: Record<string, unknown> | undefined,
-): {
-  mode: ArgsInputMode
-  jsonDraft: string
-  formValues: Record<string, ArgsFormValue>
-  touched: Record<string, boolean>
-} {
-  const extracted = extractSchemaFormFields(workflow?.inputSchema)
-  if (initialArgs !== undefined && Object.keys(initialArgs).length > 0) {
-    const json = JSON.stringify(initialArgs, null, 2)
-    if (extracted.supported) {
-      const hydrated = hydrateFormValuesFromJson(extracted.fields, json)
-      if (hydrated.ok) {
-        return {
-          mode: 'form',
-          jsonDraft: json,
-          formValues: hydrated.values,
-          touched: hydrated.touched,
-        }
-      }
-    }
-    const base = buildInitialFormState(extracted.fields)
-    return {
-      mode: 'json',
-      jsonDraft: json,
-      formValues: base.values,
-      touched: base.touched,
-    }
-  }
-  const base = buildInitialFormState(extracted.fields)
-  return {
-    mode: extracted.supported ? 'form' : 'json',
-    jsonDraft: '',
-    formValues: base.values,
-    touched: base.touched,
-  }
-}
 
 export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNode {
   const {
@@ -192,46 +116,14 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false,
   )
   const [pinned, setPinned] = useState(preset?.pinned ?? initialDraft?.pinned ?? false)
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
 
   const selectedWorkflow = useMemo(
     () => savedWorkflows.find((w) => w.name === workflowName),
     [savedWorkflows, workflowName],
   )
-  const extractedSchema = useMemo(
-    () => extractSchemaFormFields(selectedWorkflow?.inputSchema),
-    [selectedWorkflow?.inputSchema],
-  )
-
-  const [argsMode, setArgsMode] = useState<ArgsInputMode>(() =>
-    hydrateInitialArgsState(
-      savedWorkflows.find((w) => w.name === defaultWorkflowName),
-      preset?.args ?? initialDraft?.args,
-    ).mode,
-  )
-  const [argsJsonDraft, setArgsJsonDraft] = useState(() =>
-    hydrateInitialArgsState(
-      savedWorkflows.find((w) => w.name === defaultWorkflowName),
-      preset?.args ?? initialDraft?.args,
-    ).jsonDraft,
-  )
-  const [argsFormValues, setArgsFormValues] = useState<Record<string, ArgsFormValue>>(() =>
-    hydrateInitialArgsState(
-      savedWorkflows.find((w) => w.name === defaultWorkflowName),
-      preset?.args ?? initialDraft?.args,
-    ).formValues,
-  )
-  const [argsTouched, setArgsTouched] = useState<Record<string, boolean>>(() =>
-    hydrateInitialArgsState(
-      savedWorkflows.find((w) => w.name === defaultWorkflowName),
-      preset?.args ?? initialDraft?.args,
-    ).touched,
-  )
-  const [argsFieldErrors, setArgsFieldErrors] = useState<Record<string, string>>({})
-  const [formError, setFormError] = useState<string | undefined>(undefined)
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
-
-  const nodes = useHostNodes()
-  const profiles = useHostProfiles()
+  const argsState = useWorkflowArgsState(selectedWorkflow?.inputSchema, preset?.args ?? initialDraft?.args)
+  const { nodeOptions, profileOptions, nodesLoading } = useWorkflowTargetOptions(targetNodeId)
   const conversations = useConversations()
   const signal = useWorkflowRunsSignal()
 
@@ -244,7 +136,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
       savedWorkflows.find((w) => w.metadataError === undefined)?.name ??
       ''
     const wf = savedWorkflows.find((w) => w.name === nextWorkflowName)
-    const initArgs = hydrateInitialArgsState(wf, preset?.args ?? initialDraft?.args)
     setDrawerTab('config')
     setName(preset?.name ?? initialDraft?.name ?? '')
     setDescription(preset?.description ?? initialDraft?.description ?? '')
@@ -254,12 +145,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     setTargetProfileId(preset?.profileId ?? initialDraft?.profileId ?? PROFILE_DEFAULT_OPTION)
     setConfirmBeforeRun(preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false)
     setPinned(preset?.pinned ?? initialDraft?.pinned ?? false)
-    setArgsMode(initArgs.mode)
-    setArgsJsonDraft(initArgs.jsonDraft)
-    setArgsFormValues(initArgs.formValues)
-    setArgsTouched(initArgs.touched)
-    setArgsFieldErrors({})
-    setFormError(undefined)
+    argsState.reset(wf?.inputSchema, preset?.args ?? initialDraft?.args)
     setDeleteConfirmOpen(false)
   }, [resetIdentity])
 
@@ -304,118 +190,24 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     return opts
   }, [savedWorkflows, workflowName, locale])
 
-  const nodeOptions = useMemo(() => {
-    const opts = [{ value: 'local', label: t(COPY.libNodeLocalDefault) }]
-    for (const node of nodes ?? []) {
-      if (node.id === 'local') continue
-      const suffix = node.hostname ? ` (${node.hostname})` : ''
-      const offline = node.online ? '' : locale === 'zh-CN' ? ' [离线]' : ' [offline]'
-      opts.push({ value: node.id, label: `${node.id}${suffix}${offline}` })
-    }
-    if (targetNodeId !== '' && targetNodeId !== 'local' && !opts.some((o) => o.value === targetNodeId)) {
-      opts.push({
-        value: targetNodeId,
-        label: locale === 'zh-CN' ? `${targetNodeId} [未知]` : `${targetNodeId} [unknown]`,
-      })
-    }
-    return opts
-  }, [nodes, targetNodeId, locale])
-
-  const profileOptions = useMemo(
-    () => [
-      { value: PROFILE_DEFAULT_OPTION, label: t(COPY.libProfileDefaultOption) },
-      ...(profiles ?? []).map((p) => ({
-        value: p.id,
-        label: p.name && p.name !== p.id ? `${p.name} (${p.id})` : p.id,
-      })),
-    ],
-    [profiles, locale],
-  )
-
   const handleWorkflowChange = (nextWorkflowName: string): void => {
     setWorkflowName(nextWorkflowName)
     const wf = savedWorkflows.find((w) => w.name === nextWorkflowName)
-    const initArgs = hydrateInitialArgsState(wf, undefined)
-    setArgsMode(initArgs.mode)
-    setArgsJsonDraft(initArgs.jsonDraft)
-    setArgsFormValues(initArgs.formValues)
-    setArgsTouched(initArgs.touched)
-    setArgsFieldErrors({})
-    setFormError(undefined)
-  }
-
-  const handleArgsModeChange = (next: ArgsInputMode): void => {
-    setFormError(undefined)
-    setArgsFieldErrors({})
-    if (next === 'json' && argsMode === 'form') {
-      setArgsJsonDraft(serializeFormValuesToJson(extractedSchema.fields, argsFormValues, argsTouched))
-      setArgsMode('json')
-      return
-    }
-    if (next === 'form' && argsMode === 'json') {
-      const hydrated = hydrateFormValuesFromJson(extractedSchema.fields, argsJsonDraft)
-      if (!hydrated.ok) {
-        setFormError(formHydrateError(hydrated.reason, hydrated.detail, locale))
-        return
-      }
-      setArgsFormValues(hydrated.values)
-      setArgsTouched(hydrated.touched)
-      setArgsMode('form')
-      return
-    }
-    setArgsMode(next)
-  }
-
-  const handleFieldChange = (key: string, value: ArgsFormValue): void => {
-    setArgsFormValues((prev) => ({ ...prev, [key]: value }))
-    setArgsTouched((prev) => ({ ...prev, [key]: true }))
-    setArgsFieldErrors((prev) => {
-      if (!Object.hasOwn(prev, key)) return prev
-      const next = { ...prev }
-      delete next[key]
-      return next
-    })
-    setFormError(undefined)
+    argsState.reset(wf?.inputSchema, undefined)
   }
 
   const handleSave = useCallback((): void => {
     const trimmedName = name.trim()
     if (trimmedName === '') {
-      setFormError(t(COPY.presetsNameRequired))
+      argsState.setError(t(COPY.presetsNameRequired))
       return
     }
     if (workflowName.trim() === '') {
-      setFormError(t(COPY.presetsWorkflowRequired))
+      argsState.setError(t(COPY.presetsWorkflowRequired))
       return
     }
-
-    let resolvedArgs: Record<string, unknown> | undefined
-    if (extractedSchema.supported && argsMode === 'form') {
-      const compiled = compileFormValuesToArgs(extractedSchema.fields, argsFormValues, argsTouched, locale)
-      if (!compiled.ok) {
-        setArgsFieldErrors(compiled.fieldErrors)
-        setFormError(compiled.summary)
-        return
-      }
-      if (Object.keys(compiled.args).length > 0) resolvedArgs = compiled.args
-    } else {
-      const parsed = parseWorkflowArgsInput(argsJsonDraft, locale)
-      if (!parsed.ok) {
-        setFormError(parsed.error)
-        return
-      }
-      if (parsed.args !== undefined) {
-        const rec = asPlainRecord(parsed.args)
-        if (rec === undefined) {
-          setFormError(t(COPY.presetsArgsObjectOnly))
-          return
-        }
-        if (Object.keys(rec).length > 0) resolvedArgs = rec
-      }
-    }
-
-    setFormError(undefined)
-    setArgsFieldErrors({})
+    const resolved = argsState.resolveArgs({ objectOnly: true })
+    if (!resolved.ok) return
 
     const trimmedDesc = description.trim()
     const trimmedCwd = targetCwd.trim()
@@ -429,14 +221,14 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
       ...(targetNodeId !== '' && targetNodeId !== 'local' ? { nodeId: targetNodeId } : {}),
       ...(trimmedCwd !== '' ? { cwd: trimmedCwd } : {}),
       ...(targetProfileId !== '' && targetProfileId !== PROFILE_DEFAULT_OPTION ? { profileId: targetProfileId } : {}),
-      ...(resolvedArgs !== undefined ? { args: resolvedArgs } : {}),
+      ...(resolved.args !== undefined ? { args: resolved.args } : {}),
     }
 
     void saveCtl.run('preset_save', payload, {
       onSuccess: (raw) => {
         const parsed = parseWorkflowPresetSaveResult(raw)
         if (parsed === undefined) {
-          setFormError(t(COPY.presetsSaveInvalid))
+          argsState.setError(t(COPY.presetsSaveInvalid))
           return
         }
         ctx.notify(presetSavedNotice(parsed.preset.name, parsed.created, locale))
@@ -452,11 +244,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     targetProfileId,
     confirmBeforeRun,
     pinned,
-    extractedSchema,
-    argsMode,
-    argsFormValues,
-    argsTouched,
-    argsJsonDraft,
+    argsState,
     preset,
     saveCtl,
     ctx,
@@ -488,7 +276,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
 
   const unhealthy = preset !== undefined && preset.health.status !== 'ok'
 
-  const renderConfigForm = (currentLocale: HelmxLocale): ReactNode => (
+  const renderConfigForm = (): ReactNode => (
     <div onKeyDown={handleKeyDown}>
       {unhealthy && preset.health.message ? (
         <Callout tone="warn">{preset.health.message}</Callout>
@@ -502,7 +290,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             placeholder={t(COPY.presetsFieldNamePlaceholder)}
             onChange={(e) => {
               setName(e.target.value)
-              setFormError(undefined)
+              argsState.setError(undefined)
             }}
           />
         </Field>
@@ -528,62 +316,38 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
           />
         </Field>
 
-        <div className="wf-target-fields">
-          <div className="wf-target-grid">
-            <Field label={t(COPY.libTargetNodeLabel)}>
-              <Select
-                size="md"
-                inline={inline}
-                value={targetNodeId}
-                options={nodeOptions}
-                placeholder={nodes === undefined ? t(COPY.libNodeLoadingPlaceholder) : undefined}
-                onChange={(e) => setTargetNodeId(e.target.value)}
-              />
-            </Field>
-            <Field label={t(COPY.libTargetProfileLabel)}>
-              <Select
-                size="md"
-                inline={inline}
-                value={targetProfileId}
-                options={profileOptions}
-                placeholder={t(COPY.libProfileDefaultOption)}
-                onChange={(e) => setTargetProfileId(e.target.value)}
-              />
-            </Field>
-          </div>
-          <Field label={t(COPY.libTargetCwdLabel)}>
-            <DirectoryInput
-              size="md"
-              inline={inline}
-              nodeId={targetNodeId || 'local'}
-              resetKey={resetIdentity}
-              placeholder={t(COPY.libTargetCwdPlaceholder)}
-              value={targetCwd}
-              onChange={setTargetCwd}
-            />
-          </Field>
-        </div>
+        <WorkflowTargetFields
+          nodeId={targetNodeId}
+          onNodeIdChange={setTargetNodeId}
+          nodeOptions={nodeOptions}
+          nodesLoading={nodesLoading}
+          profileId={targetProfileId}
+          onProfileIdChange={setTargetProfileId}
+          profileOptions={profileOptions}
+          cwd={targetCwd}
+          onCwdChange={setTargetCwd}
+          resetKey={resetIdentity}
+          selectSize="md"
+          inline={inline}
+        />
 
         <WorkflowArgsForm
-          fields={extractedSchema.fields}
-          mode={argsMode}
-          onModeChange={handleArgsModeChange}
-          jsonDraft={argsJsonDraft}
-          onJsonDraftChange={(val) => {
-            setArgsJsonDraft(val)
-            setFormError(undefined)
-          }}
-          formValues={argsFormValues}
-          onFieldChange={handleFieldChange}
-          fieldErrors={argsFieldErrors}
-          error={formError}
+          fields={argsState.fields}
+          mode={argsState.mode}
+          onModeChange={argsState.onModeChange}
+          jsonDraft={argsState.jsonDraft}
+          onJsonDraftChange={argsState.onJsonDraftChange}
+          formValues={argsState.formValues}
+          onFieldChange={argsState.onFieldChange}
+          fieldErrors={argsState.fieldErrors}
+          error={argsState.error}
           inline={inline}
           browseNodeId={targetNodeId || 'local'}
           onNotice={(message, tone) => ctx.notify(message, tone)}
         />
 
         <Field htmlFor={false} hint={t(COPY.presetsFieldConfirmHint)}>
-          <div className="wf-preset-confirm-row">
+          <div className="wf-preset-confirm-row flex-between">
             <span>{t(COPY.presetsFieldConfirm)}</span>
             <Switch
               checked={confirmBeforeRun}
@@ -607,7 +371,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
 
       {saveCtl.error ? <Callout tone="err">{saveCtl.error}</Callout> : null}
       {deleteCtl.error ? <Callout tone="err">{deleteCtl.error}</Callout> : null}
-      {currentLocale ? null : null}
     </div>
   )
 
@@ -681,7 +444,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
       }
     >
       {isCreate ? (
-        renderConfigForm(locale)
+        renderConfigForm()
       ) : (
         <Tabs
           variant="underline"
@@ -697,11 +460,11 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="config" className="wf-lib-tab-panel">
-            {renderConfigForm(locale)}
+          <TabsContent value="config" className="wf-lib-tab-panel flex-col gap-3">
+            {renderConfigForm()}
           </TabsContent>
 
-          <TabsContent value="runs" className="wf-lib-tab-panel">
+          <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
             {presetRunsQuery.loading && presetRunsQuery.runs === undefined ? (
               <LoadingState label={t(COPY.loading)} />
             ) : null}
@@ -718,36 +481,16 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             ) : null}
             {sortedPresetRuns !== undefined && sortedPresetRuns.length > 0 ? (
               <List label={t(COPY.presetsTabRuns)}>
-                {sortedPresetRuns.map((run) => {
-                  const execStatus = resolveRunDisplayStatus(run, conversationsById) ?? statusFromRun(run)
-                  const descParts: string[] = [run.id]
-                  if (run.cwd !== undefined) descParts.push(run.cwd)
-                  if (run.error !== undefined && run.error.trim() !== '') descParts.push(firstLineOf(run.error, 80))
-                  return (
-                    <ListRow
-                      key={run.id}
-                      data-run-id={run.id}
-                      tone={run.status === 'failed' ? 'danger' : 'default'}
-                      title={resolveRunDisplayName(run)}
-                      meta={
-                        run.conversationId !== undefined ? (
-                          <Badge tone="neutral">{libRunsConvBadge(run.conversationId, locale)}</Badge>
-                        ) : (
-                          <Badge tone="neutral">{t(COPY.libRunsStandaloneBadge)}</Badge>
-                        )
-                      }
-                      description={<span className="mono">{descParts.join(' · ')}</span>}
-                      trailing={<span className="wf-lib-row-facts tabular-nums">{presetRunRowTrailing(run)}</span>}
-                      status={
-                        <StatusLight
-                          status={executionLightStatus(execStatus)}
-                          aria-label={statusLabel(execStatus, locale)}
-                        />
-                      }
-                      onSelect={() => onOpenRun(run)}
-                    />
-                  )
-                })}
+                {sortedPresetRuns.map((run) => (
+                  <WorkflowRunListRow
+                    key={run.id}
+                    run={run}
+                    effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
+                    locale={locale}
+                    showSavedName={false}
+                    onSelect={onOpenRun}
+                  />
+                ))}
               </List>
             ) : null}
           </TabsContent>

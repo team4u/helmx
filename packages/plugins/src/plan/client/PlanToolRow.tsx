@@ -1,6 +1,5 @@
 /**
- * Timeline renderer (`toolView` with `replaceRow: true`) for
- * `plan_save` and `plan_propose`.
+ * Timeline renderer (`toolView` with `replaceRow: true`) for `plan_save` and `plan_propose`.
  * Strictly consumes `props.presentationMeta` (never `JSON.parse(props.result)`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
@@ -12,16 +11,10 @@ import {
   TimelineRow,
   formatDurationMs,
   resolveLocalizedText,
-  type BadgeTone,
   type StatusLightTone,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, useToolActivity } from '@helmx/plugin-client'
-import {
-  PLAN_COPY,
-  planOutcomeLabel,
-  planSaveStatsLabel,
-  planVersionLabel,
-} from './copy.ts'
+import { PLAN_COPY, planOutcomeLabel, planSaveStatsLabel, planVersionLabel } from './copy.ts'
 import {
   extractFallbackToolTitle,
   extractFirstErrorLine,
@@ -40,8 +33,7 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
   useToolActivity(props.callId, isRunning)
 
   const meta = parsePlanToolPresentationMeta(props.presentationMeta)
-  const isMetaError = meta?.kind === 'propose' && meta.outcome === 'error'
-  const isError = props.status === 'error' || props.isError === true || isMetaError
+  const isError = props.status === 'error' || props.isError === true || (meta?.kind === 'propose' && meta.outcome === 'error')
   const errorLine = isError ? extractFirstErrorLine(props.result) : undefined
 
   const toolTitle =
@@ -51,39 +43,22 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
         ? t(PLAN_COPY.toolProposeTitle)
         : props.toolName
 
-  const iconName = isRunning
-    ? 'loader'
-    : props.toolName === PLAN_TOOL_SAVE
-      ? 'save'
-      : 'list-tree'
-
   let summary = ''
-  if (meta !== undefined) {
+  if (meta) {
     if (meta.kind === 'save') {
-      const stats = planSaveStatsLabel(meta.lineCount, meta.charCount, locale)
-      summary = errorLine ? `${meta.title} · ${errorLine}` : `${meta.title} · ${stats}`
+      summary = `${meta.title} · ${errorLine ?? planSaveStatsLabel(meta.lineCount, meta.charCount, locale)}`
     } else {
       const parts = [meta.title]
-      if (
-        (meta.outcome === 'approved_handoff' || meta.outcome === 'approved') &&
-        meta.executionModel
-      ) {
+      if ((meta.outcome === 'approved_handoff' || meta.outcome === 'approved') && meta.executionModel) {
         parts.push(meta.executionModel)
       }
-      if (errorLine && meta.outcome === 'error') {
-        parts.push(errorLine)
-      }
+      if (errorLine && meta.outcome === 'error') parts.push(errorLine)
       summary = parts.join(' · ')
     }
   } else {
     const inputTitle = extractFallbackToolTitle(props.input)
-    if (isError) {
-      summary = [inputTitle, errorLine ?? t(PLAN_COPY.toolStatusError)].filter(Boolean).join(' · ')
-    } else if (isRunning) {
-      summary = inputTitle ?? ''
-    } else {
-      summary = [inputTitle, t(PLAN_COPY.toolFallbackUnavailable)].filter(Boolean).join(' · ')
-    }
+    const fallback = isError ? (errorLine ?? t(PLAN_COPY.toolStatusError)) : isRunning ? undefined : t(PLAN_COPY.toolFallbackUnavailable)
+    summary = [inputTitle, fallback].filter(Boolean).join(' · ')
   }
 
   let lightTone: StatusLightTone
@@ -99,21 +74,15 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
     lightLabel = t(PLAN_COPY.toolStatusError)
   } else {
     lightTone = 'done'
-    lightLabel = meta?.kind === 'save' ? t(PLAN_COPY.toolStatusSaved) : t(PLAN_COPY.toolStatusDone)
+    lightLabel = t(meta?.kind === 'save' ? PLAN_COPY.toolStatusSaved : PLAN_COPY.toolStatusDone)
   }
 
-  let outcomeBadge: { tone: BadgeTone; text: string } | undefined
-  if (!isRunning && meta?.kind === 'propose') {
-    outcomeBadge = {
-      tone: resolveProposeOutcomeBadgeTone(meta.outcome),
-      text: planOutcomeLabel(meta.outcome, locale),
-    }
-  }
-
-  const versionText = meta !== undefined ? planVersionLabel(meta.version) : undefined
-  const durationText =
-    !isRunning && props.durationMs !== undefined ? formatDurationMs(props.durationMs) : ''
-
+  const outcomeBadge =
+    !isRunning && meta?.kind === 'propose'
+      ? { tone: resolveProposeOutcomeBadgeTone(meta.outcome), text: planOutcomeLabel(meta.outcome, locale) }
+      : undefined
+  const versionText = meta ? planVersionLabel(meta.version) : undefined
+  const durationText = !isRunning && props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined
   const ariaLabel = [toolTitle, summary, versionText, lightLabel, t(PLAN_COPY.toolOpenWorkbench)]
     .filter(Boolean)
     .join(' · ')
@@ -121,20 +90,20 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
   return (
     <TimelineRow
       title={toolTitle}
-      icon={iconName}
+      icon={isRunning ? 'loader' : props.toolName === PLAN_TOOL_SAVE ? 'save' : 'list-tree'}
       spinning={isRunning}
       error={isError}
       summary={summary}
       disclosure={props.disclosure}
       navigation={{ label: ariaLabel, onClick: () => ctx.openWorkbench(PLAN_PANEL_ID) }}
-      status={(
+      status={
         <>
-          {versionText !== undefined ? <Badge tone="neutral" mono>{versionText}</Badge> : null}
-          {outcomeBadge !== undefined ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.text}</Badge> : null}
+          {versionText ? <Badge tone="neutral" mono>{versionText}</Badge> : null}
+          {outcomeBadge ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.text}</Badge> : null}
           <StatusLight tone={lightTone} label={lightLabel} />
         </>
-      )}
-      trailing={durationText || undefined}
+      }
+      trailing={durationText}
     />
   )
 }

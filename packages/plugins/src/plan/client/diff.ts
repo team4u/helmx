@@ -38,9 +38,7 @@ export type PlanDraftDiffResult =
       nextLineCount: number
     }
 
-function splitNormalizedLines(markdown: string): string[] {
-  return markdown.replaceAll('\r\n', '\n').split('\n')
-}
+const splitNormalizedLines = (markdown: string): string[] => markdown.replaceAll('\r\n', '\n').split('\n')
 
 export function computePlanDraftDiff(
   prev: Pick<PlanDraftSummary, 'title' | 'markdown'>,
@@ -52,9 +50,7 @@ export function computePlanDraftDiff(
 
   const minLen = Math.min(prevLines.length, nextLines.length)
   let prefixLen = 0
-  while (prefixLen < minLen && prevLines[prefixLen] === nextLines[prefixLen]) {
-    prefixLen += 1
-  }
+  while (prefixLen < minLen && prevLines[prefixLen] === nextLines[prefixLen]) prefixLen += 1
 
   let suffixLen = 0
   while (
@@ -70,13 +66,8 @@ export function computePlanDraftDiff(
   const n = midNext.length
 
   if (m + n > MAX_PLAN_DIFF_LINES || m * n > MAX_PLAN_DIFF_DP_CELLS) {
-    return {
-      kind: 'too_large',
-      prevLineCount: prevLines.length,
-      nextLineCount: nextLines.length,
-    }
+    return { kind: 'too_large', prevLineCount: prevLines.length, nextLineCount: nextLines.length }
   }
-
   if (m === 0 && n === 0) {
     return {
       kind: 'diff',
@@ -94,28 +85,17 @@ export function computePlanDraftDiff(
   const cols = n + 1
   const dp = new Int32Array((m + 1) * cols)
   for (let i = m - 1; i >= 0; i -= 1) {
-    const rowOffset = i * cols
-    const nextRowOffset = (i + 1) * cols
+    const row = i * cols
+    const nextRow = row + cols
     const prevLine = midPrev[i]!
     for (let j = n - 1; j >= 0; j -= 1) {
-      if (prevLine === midNext[j]) {
-        dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1
-      } else {
-        const down = dp[nextRowOffset + j]!
-        const right = dp[rowOffset + j + 1]!
-        dp[rowOffset + j] = down >= right ? down : right
-      }
+      dp[row + j] = prevLine === midNext[j] ? dp[nextRow + j + 1]! + 1 : Math.max(dp[nextRow + j]!, dp[row + j + 1]!)
     }
   }
 
   const allRows: PlanDiffRow[] = []
   for (let k = 0; k < prefixLen; k += 1) {
-    allRows.push({
-      kind: 'context',
-      oldLine: k + 1,
-      newLine: k + 1,
-      text: prevLines[k]!,
-    })
+    allRows.push({ kind: 'context', oldLine: k + 1, newLine: k + 1, text: prevLines[k]! })
   }
 
   let addedLines = 0
@@ -124,49 +104,24 @@ export function computePlanDraftDiff(
   let j = 0
   while (i < m && j < n) {
     if (midPrev[i] === midNext[j]) {
-      allRows.push({
-        kind: 'context',
-        oldLine: prefixLen + i + 1,
-        newLine: prefixLen + j + 1,
-        text: midPrev[i]!,
-      })
+      allRows.push({ kind: 'context', oldLine: prefixLen + i + 1, newLine: prefixLen + j + 1, text: midPrev[i]! })
       i += 1
       j += 1
     } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
-      allRows.push({
-        kind: 'remove',
-        oldLine: prefixLen + i + 1,
-        text: midPrev[i]!,
-      })
+      allRows.push({ kind: 'remove', oldLine: prefixLen + i + 1, text: midPrev[i++]! })
       removedLines += 1
-      i += 1
     } else {
-      allRows.push({
-        kind: 'add',
-        newLine: prefixLen + j + 1,
-        text: midNext[j]!,
-      })
+      allRows.push({ kind: 'add', newLine: prefixLen + j + 1, text: midNext[j++]! })
       addedLines += 1
-      j += 1
     }
   }
   while (i < m) {
-    allRows.push({
-      kind: 'remove',
-      oldLine: prefixLen + i + 1,
-      text: midPrev[i]!,
-    })
+    allRows.push({ kind: 'remove', oldLine: prefixLen + i + 1, text: midPrev[i++]! })
     removedLines += 1
-    i += 1
   }
   while (j < n) {
-    allRows.push({
-      kind: 'add',
-      newLine: prefixLen + j + 1,
-      text: midNext[j]!,
-    })
+    allRows.push({ kind: 'add', newLine: prefixLen + j + 1, text: midNext[j++]! })
     addedLines += 1
-    j += 1
   }
 
   const prevSuffixStart = prevLines.length - suffixLen
@@ -184,6 +139,10 @@ export function computePlanDraftDiff(
   let activeStart = -1
   let activeEnd = -1
   let prevHunkEnd = -1
+  const flushHunk = (): void => {
+    hunks.push({ skippedBefore: activeStart - (prevHunkEnd + 1), rows: allRows.slice(activeStart, activeEnd + 1) })
+    prevHunkEnd = activeEnd
+  }
 
   for (let idx = 0; idx < allRows.length; idx += 1) {
     if (allRows[idx]!.kind === 'context') continue
@@ -195,26 +154,12 @@ export function computePlanDraftDiff(
     } else if (rangeStart <= activeEnd + 1) {
       activeEnd = Math.max(activeEnd, rangeEnd)
     } else {
-      hunks.push({
-        skippedBefore: activeStart - (prevHunkEnd + 1),
-        rows: allRows.slice(activeStart, activeEnd + 1),
-      })
-      prevHunkEnd = activeEnd
+      flushHunk()
       activeStart = rangeStart
       activeEnd = rangeEnd
     }
   }
-
-  if (activeStart !== -1) {
-    hunks.push({
-      skippedBefore: activeStart - (prevHunkEnd + 1),
-      rows: allRows.slice(activeStart, activeEnd + 1),
-    })
-    prevHunkEnd = activeEnd
-  }
-
-  const trailingSkipped = hunks.length === 0 ? 0 : allRows.length - 1 - prevHunkEnd
-  const hasChanges = titleChanged || addedLines > 0 || removedLines > 0
+  if (activeStart !== -1) flushHunk()
 
   return {
     kind: 'diff',
@@ -223,8 +168,8 @@ export function computePlanDraftDiff(
     nextTitle: next.title,
     addedLines,
     removedLines,
-    hasChanges,
+    hasChanges: titleChanged || addedLines > 0 || removedLines > 0,
     hunks,
-    trailingSkipped,
+    trailingSkipped: hunks.length === 0 ? 0 : allRows.length - 1 - prevHunkEnd,
   }
 }
