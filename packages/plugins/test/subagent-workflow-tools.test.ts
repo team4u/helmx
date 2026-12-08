@@ -30,6 +30,7 @@ import {
   fauxAssistantMessage,
   fauxToolCall,
 } from '@earendil-works/pi-ai/providers/faux'
+import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import type { AgentSpawnRequest, HelmxPluginContext, JsonSchema, PluginToolSpec } from '@helmx/protocol'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -44,6 +45,7 @@ import { createPlatform } from '@helmx/platform'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
+import { createSwarmPlugin } from '../src/swarm.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -68,6 +70,18 @@ function toolResultText(detail: { entries: Array<{ kind: string; model?: unknown
     .filter((b) => b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text as string)
     .join('\n')
+}
+
+/** 工具结果首个文本块（后台句柄为「JSON 信封 + model-facing 提示」两块时只取纯信封）。 */
+function toolResultFirstTextBlock(detail: { entries: Array<{ kind: string; model?: unknown[] }> }, toolName: string): string {
+  const entry = [...detail.entries]
+    .reverse()
+    .find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === toolName)
+  assert.ok(entry, `应存在 ${toolName} 的 pi.tool-result entry`)
+  const message = entry.model?.[0] as { content?: Array<{ type: string; text?: string }> } | undefined
+  const first = (message?.content ?? []).find((b) => b.type === 'text' && typeof b.text === 'string')
+  assert.ok(first, `${toolName} 工具结果应至少有一个文本块`)
+  return first.text as string
 }
 
 /** 工具结果 entry 结构化输出（pi.tool-result 的 model[0].details）。 */
@@ -1026,15 +1040,25 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     })
     assert.ok(JSON.stringify(settled.presentationMeta).length < 512)
 
-    // 2) 后台句柄
+    // 2) 后台句柄：model-facing 文本必须显式「已启动、未完成、等自动汇报、不要轮询」；structuredOutput/presentationMeta 保持纯数据
     const bg = (await subagentTool.execute(
       { prompt: '后台子代理', background: true },
       { conversationId: 1, callId: 'call_sa_bg' },
-    )) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    )) as {
+      output: Array<{ type: string; text?: string }>
+      structuredOutput: Record<string, unknown>
+      presentationMeta: Record<string, unknown>
+    }
     validateOrThrow(subagentTool.presentationMetaSchema!, bg.presentationMeta, 'subagent.bg.presentationMeta')
     assert.equal(bg.presentationMeta['background'], true)
     assert.equal(bg.presentationMeta['runId'], 'wf_sub_1')
     assert.equal('result' in bg.presentationMeta, false)
+    const bgText = bg.output.map((block) => block.text ?? '').join('\n')
+    assert.ok(bgText.includes('Started, not completed'), `后台句柄应明确未完成：${bgText}`)
+    assert.ok(bgText.includes('Do not poll'), `后台句柄应要求等待自动汇报而非轮询：${bgText}`)
+    assert.ok(bg.output[0]?.text !== undefined && JSON.parse(bg.output[0].text)['background'] === true, '首段 JSON 信封保持可解析')
+    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed'), false, 'structuredOutput 不得混入提示文案')
+    assert.equal(JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false, 'presentationMeta 不得混入提示文案')
 
     // 3) 失败终态 + 参数前置校验错误
     syncOutcome = { ok: false, error: largeResult }
@@ -1127,12 +1151,16 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     })
     assert.ok(JSON.stringify(settled.presentationMeta).length < 256)
 
-    // 2) 后台调度句柄
+    // 2) 后台调度句柄：model-facing 文本显式「已启动、未完成、等自动汇报、不要轮询」；structuredOutput/presentationMeta 保持纯数据
     currentRun = { ...hugeRun, status: 'running' as never }
     const bg = (await wfTool.execute(
       { script: 'return 1', background: true },
       { conversationId: 1, callId: 'call_wf_bg' },
-    )) as { structuredOutput: Record<string, unknown>; presentationMeta: Record<string, unknown> }
+    )) as {
+      output: Array<{ type: string; text?: string }>
+      structuredOutput: Record<string, unknown>
+      presentationMeta: Record<string, unknown>
+    }
     assert.equal(bg.structuredOutput['background'], true)
     assert.deepEqual(bg.structuredOutput['summary'], currentRun)
     validateOrThrow(wfTool.presentationMetaSchema!, bg.presentationMeta, 'workflow.bg.presentationMeta')
@@ -1143,6 +1171,28 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
       status: 'running',
       label: '全量验收编排',
     })
+    const bgText = bg.output.map((block) => block.text ?? '').join('\n')
+    assert.ok(bgText.includes('Started, not completed'), `后台句柄应明确未完成：${bgText}`)
+    assert.ok(bgText.includes('Do not poll'), `后台句柄应要求等待自动汇报而非轮询：${bgText}`)
+    assert.ok(bg.output[0]?.text !== undefined && JSON.parse(bg.output[0].text)['background'] === true, '首段 JSON 信封保持可解析')
+    assert.equal(JSON.stringify(bg.structuredOutput).includes('Started, not completed'), false, 'structuredOutput 不得混入提示文案')
+    assert.equal(JSON.stringify(bg.presentationMeta).includes('Started, not completed'), false, 'presentationMeta 不得混入提示文案')
+
+    // 2b) 已终态的后台重放句柄不得谎称「仍在执行」
+    const replayRun = { ...hugeRun, id: 'wf_done_1', status: 'completed' as const }
+    const replayTools = captureWorkflowTools({
+      findRunByParentToolCall: (_convId: number, callId: string) =>
+        callId === 'call_wf_replay' ? replayRun : undefined,
+      getRun: () => replayRun,
+      isHostClosing: () => false,
+      isAutoRecoverOnRestart: () => false,
+    })
+    const replay = (await replayTools.get('SubagentWorkflow')!.execute(
+      { script: 'return 1', background: true },
+      { conversationId: 1, callId: 'call_wf_replay' },
+    )) as { output: Array<{ type: string; text?: string }>; presentationMeta: Record<string, unknown> }
+    assert.equal(replay.output.length, 1, '终态重放句柄不得追加「仍在执行」提示')
+    assert.equal(replay.presentationMeta['status'], 'completed')
 
     // 3) 异常捕获失败路径
     const errTools = captureWorkflowTools({
@@ -1250,32 +1300,137 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     }
   })
 
-  it('派工指引：默认当前回合直接完成，仅在并行、独立上下文或不阻塞三类收益下才委派；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
+  it('派工指引：默认当前回合直接完成，用户要求/并行/独立上下文/隔离成立才委派；不阻塞仅限人类后台；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
     const tools = captureWorkflowTools({})
     const subagentGuidelines = tools.get('subagent')!.promptGuidelines ?? []
+    const joinedSubagent = subagentGuidelines.join(' | ')
     assert.ok(
       subagentGuidelines.some(
         (g) => g.startsWith('Work directly in the current turn') && g.includes('do not delegate just because a task is large, multi-step, or splittable'),
       ),
-      `subagent.promptGuidelines 应先声明「默认自己做」与委派门槛：${subagentGuidelines.join(' | ')}`,
+      `subagent.promptGuidelines 应先声明「默认自己做」与委派门槛：${joinedSubagent}`,
+    )
+    assert.ok(
+      joinedSubagent.includes('user explicitly asks for delegation or multi-agent collaboration'),
+      `用户明确要求协作应成为委派理由：${joinedSubagent}`,
+    )
+    assert.ok(
+      joinedSubagent.includes('isolated worktree or branch') && joinedSubagent.includes('isolation: "worktree"'),
+      `代码修改隔离要求应成为委派理由并指向 isolation:worktree：${joinedSubagent}`,
+    )
+    assert.ok(
+      joinedSubagent.includes('only in human conversations') &&
+        joinedSubagent.includes('ownedBy="human"') &&
+        joinedSubagent.includes('ownedBy="helmx"') &&
+        joinedSubagent.includes('run subagent calls synchronously'),
+      `不阻塞应只在人类后台成立，自动化会话应明确同步：${joinedSubagent}`,
     )
     assert.ok(
       subagentGuidelines.some((g) => g.includes('one self-contained subtask') && g.includes('SubagentWorkflow') && g.includes('peer collaboration board')),
       'subagent.promptGuidelines 应保留三种执行面的选择规则',
     )
     const wfGuidelines = tools.get('SubagentWorkflow')!.promptGuidelines ?? []
+    const joinedWf = wfGuidelines.join(' | ')
     assert.ok(
-      wfGuidelines.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('not for a single self-contained subtask')),
-      `SubagentWorkflow.promptGuidelines 应只声明自身适用条件与排除项：${wfGuidelines.join(' | ')}`,
+      wfGuidelines.some((g) => g.startsWith('Reserve SubagentWorkflow') && g.includes('fixed sequence of steps alone is not a reason')),
+      `SubagentWorkflow.promptGuidelines 应声明固定拓扑需实际需要并行/门禁/复用/断点：${joinedWf}`,
+    )
+    assert.ok(
+      wfGuidelines.some((g) => g.includes('not for a single self-contained subtask') || g.includes('Not for a single self-contained subtask')),
+      'SubagentWorkflow.promptGuidelines 应保留对 subagent 与 peer board 的排除项',
+    )
+    assert.ok(
+      wfGuidelines.some((g) => g.startsWith('Work directly in the current turn')),
+      `SubagentWorkflow.promptGuidelines 应与 subagent 共用「默认自己做」：${joinedWf}`,
     )
     for (const [name, guidelines] of [
       ['subagent', subagentGuidelines],
       ['SubagentWorkflow', wfGuidelines],
     ] as const) {
+      const joined = guidelines.join(' | ')
+      assert.equal(joined.includes('Never pass background: true'), false, `${name}.promptGuidelines 不重复 background 操作细则`)
+      assert.equal(joined.includes('Omit by default'), false, `${name}.promptGuidelines 不重复 background 操作细则`)
       assert.ok(
-        !guidelines.some((g) => g.toLowerCase().includes('background')),
-        `${name}.promptGuidelines 不重复 background 操作细则（由 background 参数描述与技能手册承载）`,
+        guidelines.some((g) => g.startsWith('Background non-blocking is a delegation reason only in human conversations')),
+        `${name}.promptGuidelines 应保留人类/自动化背景语义区分：${joined}`,
       )
+    }
+  })
+
+  it('真实请求投影：人类与自动化会话均含「默认自己做」，自动化会话明确同步且不含相反建议；swarm 与 workflow 共用同一套门槛', { timeout: 60_000 }, async (t) => {
+    const dataDir = useTempDir(t, 'helmx-dispatch-projection-')
+    const faux = makeFauxProvider()
+    const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
+      platform: createPlatform,
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux.provider],
+      autoResume: false,
+    })
+    try {
+      await kernel.plugins.register(createWorkflowPlugin())
+      await kernel.plugins.register(createWorktreePlugin())
+      await kernel.plugins.register(createSwarmPlugin())
+      await kernel.start()
+
+      const captures: Array<{ toolNames: string[]; sectionsById: Record<string, string> }> = []
+      const capture = (ctx: { messages: unknown[] }) => {
+        const messages = ctx.messages as unknown as Record<string, unknown>[]
+        const sectionsById: Record<string, string> = {}
+        for (const message of messages) {
+          if (message['role'] !== 'system' || typeof message['sections'] !== 'object' || message['sections'] === null) continue
+          for (const [key, value] of Object.entries(message['sections'] as Record<string, unknown>)) {
+            if (typeof value === 'string') sectionsById[key] = value
+          }
+        }
+        captures.push({ toolNames: getCurrentTools(messages as never).map((tool) => tool.name), sectionsById })
+        return fauxAssistantMessage('projection captured')
+      }
+      faux.setResponses([capture, capture, capture])
+
+      // 人类交互会话：workflow + swarm 工具均可见，两个插件的派工指引共用同一套「默认自己做」。
+      const human = await kernel.conversations.createConversation({ title: 'human projection' })
+      await kernel.conversations.submitInput(human.id, '请处理任务')
+      await kernel.conversations.waitForIdle(human.id)
+      const humanMeta = captures.at(-1)!
+      for (const expected of ['subagent', 'SubagentWorkflow', 'swarm_create_group']) {
+        assert.ok(humanMeta.toolNames.includes(expected), `人类会话应可见 ${expected}：${humanMeta.toolNames.join(',')}`)
+      }
+      const humanGuidelines = humanMeta.sectionsById['prompt.tools.guidelines'] ?? ''
+      assert.ok(humanGuidelines.includes('- subagent: Work directly in the current turn'), `subagent 指引应默认自己做：${humanGuidelines}`)
+      assert.ok(humanGuidelines.includes('- swarm_create_group: Work directly in the current turn'), `swarm 指引应共用默认自己做：${humanGuidelines}`)
+      assert.ok(humanGuidelines.includes('only in human conversations'), `人类会话应看到后台不阻塞仅限人类的说明：${humanGuidelines}`)
+      const swarmGuidelineLines = humanGuidelines
+        .split('\n')
+        .filter((line) => line.startsWith('- swarm_create_group:'))
+        .join('\n')
+      assert.equal(swarmGuidelineLines.includes('subagent'), false, `swarm 指引即使 workflow 启用也不静态点名 subagent：${swarmGuidelineLines}`)
+      assert.equal(swarmGuidelineLines.includes('SubagentWorkflow'), false, `swarm 指引即使 workflow 启用也不静态点名 SubagentWorkflow：${swarmGuidelineLines}`)
+
+      // 自动化会话：仍含默认自己做，但明确 subagent 调用同步执行，不得出现「长任务不阻塞」的反向建议。
+      const auto = await kernel.conversations.createConversation({ title: 'automation projection' })
+      kernel.ownership.markOwnership(auto.id, 'helmx')
+      await kernel.conversations.submitInput(auto.id, '自动任务')
+      await kernel.conversations.waitForIdle(auto.id)
+      const autoMeta = captures.at(-1)!
+      assert.ok(autoMeta.toolNames.includes('subagent'), `自动化会话应可见 subagent：${autoMeta.toolNames.join(',')}`)
+      assert.equal(autoMeta.toolNames.includes('swarm_create_group'), false, '自动化会话不得暴露仅限顶层人类会话的 swarm_create_group')
+      const autoGuidelines = autoMeta.sectionsById['prompt.tools.guidelines'] ?? ''
+      assert.ok(autoGuidelines.includes('- subagent: Work directly in the current turn'), `自动化会话也应默认自己做：${autoGuidelines}`)
+      assert.ok(
+        autoGuidelines.includes('ownedBy="helmx"') && autoGuidelines.includes('run subagent calls synchronously'),
+        `自动化会话应明确 subagent 同步执行：${autoGuidelines}`,
+      )
+      assert.equal(
+        autoGuidelines.includes('long-running task should not block the conversation'),
+        false,
+        `自动化会话不得出现「长任务不阻塞」的无条件建议：${autoGuidelines}`,
+      )
+    } finally {
+      await kernel.close()
     }
   })
 })
@@ -1691,7 +1846,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', {
       await childEntered
 
       const detail1 = await kernel.conversations.getConversationDetail(1, { limit: 50 })
-      const launchEnvelope = JSON.parse(toolResultText(detail1, 'subagent')) as {
+      const launchEnvelope = JSON.parse(toolResultFirstTextBlock(detail1, 'subagent')) as {
         runId: string
         execution: { conversationId: number }
       }

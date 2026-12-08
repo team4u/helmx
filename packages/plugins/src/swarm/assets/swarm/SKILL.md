@@ -1,6 +1,6 @@
 ---
 name: swarm
-description: Use in top-level human conversations for dynamic multi-agent division, live peer handoffs, or writer/verifier loops on a shared blackboard — not single subtasks or fixed pipelines.
+description: Use in top-level human conversations for open-ended multi-round peer collaboration (live peer handoffs, writer/verifier loops, or reshaping the squad mid-flight) on a shared blackboard — not single subtasks, fixed pipelines, or one-off concurrent role division.
 managedByPlugin: builtin:swarm
 ---
 
@@ -15,9 +15,10 @@ Use `builtin:swarm` for horizontal, adaptive peer collaboration on a single shar
   - Implementation slices need iterative **writer <-> read-only verifier** handoff/review/fix loops before coordinator merge.
   - The squad shape cannot be scripted up front—you may need to recruit extra specialists, steer/abort a stuck peer, or switch a worker's model mid-task while keeping the user conversation responsive.
 - **Do NOT open a swarm group when** *(pre-activation selection only — once you decide a task warrants a peer squad, create the group upfront and dispatch `readonly` scouts via `swarm_dispatch_worker` instead of scattering background `subagent` calls first; while a group is active, other dispatch tools are stripped from the coordinator and `agent_spawn` returns `409 swarm_coordinator_active`)*:
-  - **Small or tightly sequential work**: handle it directly in the current conversation.
+  - **Small, tightly sequential, or merely splittable work**: handle it directly in the current conversation; do not open a group just to parallelize a task or to avoid doing the work yourself.
   - **One isolated subtask** (single lookup, one blind review, one bounded fix): use `subagent` (when enabled) instead of creating a group.
   - **Fixed, repeatable pipelines** (fan-out batch audits without peer cross-talk, staged pipelines, strict `gate`/schema checkpoints, saved/scheduled runs, or orchestration inside a child/automated session): use `SubagentWorkflow` (`workflow` skill, when enabled).
+  - **A fixed sequence of steps**: that alone is not a reason for a workflow or a group—do the steps in the current turn.
 - **Activation & eligibility (top-level human conversations only)**:
   - **Explicit `/skill:swarm <task>` entry**: When the user sends `/skill:swarm <task>` (or `/skill:swarm`) in a top-level human conversation, `builtin:swarm` automatically activates (or reuses) a collaboration group on that conversation and unlocks the `swarm_*` tools in the same turn.
   - **Model-initiated or natural-language activation**: When in a normal top-level conversation you judge that the task matches the criteria above (or the user asks for multi-agent collaboration in natural language) and no active group exists yet, call `swarm_create_group` first to open the collaboration board on the current conversation, then recruit and schedule peer workers on the following step.

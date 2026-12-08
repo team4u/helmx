@@ -20,6 +20,11 @@ import {
   withWorkflowSpawnMeta,
   type WorkflowRunSummary,
 } from '../contracts.js'
+import {
+  BACKGROUND_DELEGATION_GUIDELINE,
+  BACKGROUND_STARTED_INSTRUCTION,
+  DIRECT_WORK_GUIDELINE,
+} from '../dispatch-guidelines.js'
 import type { BackgroundPolicy } from './background.js'
 import { EFFORT_LEVELS, normalizeWorkflowArgs } from './dsl/index.js'
 import {
@@ -292,6 +297,11 @@ function workflowPresentationMeta(
   }
 }
 
+/** 仅对仍在 running 的后台句柄追加「未完成、等自动汇报、不要轮询」提示；终态重放不得谎称仍在执行。 */
+function backgroundStartedBlocks(status: string): Array<{ type: 'text'; text: string }> {
+  return status === 'running' ? [{ type: 'text' as const, text: BACKGROUND_STARTED_INSTRUCTION }] : []
+}
+
 function workflowResultEnvelope(run: WorkflowRunSummary) {
   const failed = run.status === 'failed' || run.status === 'aborted'
   return {
@@ -305,7 +315,12 @@ function workflowResultEnvelope(run: WorkflowRunSummary) {
 function workflowBackgroundHandle(run: WorkflowRunSummary) {
   const payload = { ok: true, background: true, summary: run }
   return {
-    output: [{ type: 'text' as const, text: safeResultText(payload) }],
+    // 第二段只面向模型：明确「已启动、未完成、等自动汇报、不要轮询」；structuredOutput/presentationMeta 保持纯数据。
+    // 已终态的重放句柄不再谎称「仍在执行」。
+    output: [
+      { type: 'text' as const, text: safeResultText(payload) },
+      ...backgroundStartedBlocks(run.status),
+    ],
     structuredOutput: payload,
     presentationMeta: workflowPresentationMeta(run, true),
   }
@@ -320,13 +335,15 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: SUBAGENT_TOOL_NAME,
     replay: 'safe',
     // 默认「自己做」必须留在每回合可见的指引里：技能手册按需加载，抵不过三个派工工具各自的无条件推荐。
+    // 派工门槛与「人类后台 / 自动化同步」的区分由 dispatch-guidelines 单一来源提供，swarm 指引共用同一套规则。
     // background 操作细则由 background 参数描述与技能手册承载，不在此重复。
     promptGuidelines: [
-      'Work directly in the current turn by default. Delegate only when parallel execution clearly shortens the job, a fresh context clearly improves the result (blind review, or unrelated code that would bloat this conversation), or a long-running task should not block the conversation; do not delegate just because a task is large, multi-step, or splittable.',
-      'Use subagent for one self-contained subtask that returns a single result; use SubagentWorkflow for a fixed multi-step/parallel graph, or a peer collaboration board when available for open-ended multi-round peer collaboration.',
+      DIRECT_WORK_GUIDELINE,
+      BACKGROUND_DELEGATION_GUIDELINE,
+      'Use subagent for one self-contained subtask that returns a single result (for an isolated code change, pass isolation: "worktree" and give the child non-overlapping ownership); use SubagentWorkflow only when a fixed graph genuinely needs parallel branches, staged gates, reusable saved runs, or checkpoint replay; use a peer collaboration board when available for open-ended multi-round peer collaboration.',
     ],
     description:
-      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed multi-step/parallel graphs). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true. Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
+      'Spawn a subagent for one self-contained task (use SubagentWorkflow for fixed graphs that truly need parallelism, gates, reuse, or replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true. A background call returns a started handle, not a completed result — wait for the automatic report instead of polling. Concurrent identical calls are rejected (pass distinct label values for parallel probes). See load_skill({ skillId: "workflow", path: "references/subagents.md" }).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -502,7 +519,11 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
         }
         const execMeta = headerExec !== undefined ? presentationExecutionOf(headerExec) : undefined
         return {
-          output: [{ type: 'text' as const, text: safeResultText(payload) }],
+          // 第二段只面向模型：后台句柄是「已启动」而非「已完成」，等自动汇报，不要轮询或 resume。
+          output: [
+            { type: 'text' as const, text: safeResultText(payload) },
+            ...backgroundStartedBlocks(summary.status),
+          ],
           structuredOutput: payload,
           presentationMeta: {
             ok: true,
@@ -740,10 +761,12 @@ export function registerWorkflowTools(ctx: HelmxPluginContext, deps: WorkflowToo
     name: SUBAGENT_WORKFLOW_TOOL_NAME,
     replay: 'safe',
     promptGuidelines: [
-      'Reserve SubagentWorkflow for a fixed graph written up front: parallel branches, staged pipelines, shell gates, or replayable runs; not for a single self-contained subtask (subagent) or open-ended peer negotiation. Read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
+      DIRECT_WORK_GUIDELINE,
+      BACKGROUND_DELEGATION_GUIDELINE,
+      'Reserve SubagentWorkflow for a fixed graph that genuinely needs parallel branches, staged gates, reusable saved runs, or checkpoint replay; a fixed sequence of steps alone is not a reason — do the steps in the current turn. Not for a single self-contained subtask (subagent) or open-ended peer negotiation (peer collaboration board when available). Read load_skill({ skillId: "workflow", path: "references/dsl.md" }) before writing non-trivial scripts.',
     ],
     description:
-      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront. Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true.',
+      'Run a deterministic SubagentWorkflow JS script when the execution graph is fixed upfront and genuinely needs parallelism, gates, reuse, or checkpoint replay (not merely a fixed sequence of steps). Provide exactly one of script, scriptPath, name, or skill ({ skillId, path }) (or only resumeFromRunId to replay). Omit background by default: human conversations auto-run in background and auto-report; automated sessions run synchronously (and parallel calls in one turn run concurrently); never pass background: true. A background call returns a started handle, not a completed result — wait for the automatic report instead of polling.',
     inputSchema: {
       type: 'object',
       properties: {
