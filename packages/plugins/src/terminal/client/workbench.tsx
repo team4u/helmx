@@ -73,7 +73,6 @@ const DEFAULT_VIEWPORT_UI_STATE: TerminalViewportUiState = {
   searchOpen: false,
   fontSize: TERMINAL_DEFAULT_FONT_SIZE,
   defaultFontSize: TERMINAL_DEFAULT_FONT_SIZE,
-  desktopNotifications: false,
   keybarVisibility: 'auto',
   keybarChecked: false,
   themeMode: 'follow',

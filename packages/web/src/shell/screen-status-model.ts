@@ -43,6 +43,8 @@ export interface ResolvedScreenDocStatus {
   hasDoc: boolean
   statusTone?: StatusLightTone
   statusLabel?: string
+  /** 可选的离散条目展示标题（来自 `WorkspaceTabStatusItem.title`）。 */
+  itemTitle?: string
   /** 参与聚合的活跃/待处理条目数（仅聚合态产出）。 */
   activeCount?: number
 }
@@ -158,15 +160,24 @@ export function resolveScreenItemDocStatus(
     const idStr =
       typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
     if (idStr !== matchValue) continue
+    const rawTitle = record['title']
+    const itemTitle =
+      typeof rawTitle === 'string' && rawTitle.trim() !== '' ? rawTitle.trim() : undefined
     const rawTone = record['statusTone']
     if (typeof rawTone !== 'string' || !VALID_WORKSPACE_TAB_STATUS_TONES.has(rawTone)) {
-      return { hasDoc: true }
+      return {
+        hasDoc: true,
+        ...(itemTitle !== undefined ? { itemTitle } : {}),
+      }
     }
     const tone = rawTone as StatusLightTone
     // Align with Conversation tabs (`showDone: conv.unread && !isActive`):
     // suppress the green `done` dot while the user is actively viewing this tab.
     if (isActive && tone === 'done') {
-      return { hasDoc: true }
+      return {
+        hasDoc: true,
+        ...(itemTitle !== undefined ? { itemTitle } : {}),
+      }
     }
     const rawLabel = record['statusLabel']
     const resolvedLabel =
@@ -177,6 +188,7 @@ export function resolveScreenItemDocStatus(
       hasDoc: true,
       statusTone: tone,
       ...(resolvedLabel !== '' ? { statusLabel: resolvedLabel } : {}),
+      ...(itemTitle !== undefined ? { itemTitle } : {}),
     }
   }
   return { hasDoc: true }

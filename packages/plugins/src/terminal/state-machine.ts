@@ -1471,6 +1471,7 @@ export class TerminalStateMachine {
 
 export interface TerminalSummarySourceItem {
   id: string
+  title?: string
   processState: TerminalProcessState
   signalKind: TerminalAgentSignalKind
   unreadAttention: boolean
@@ -1520,8 +1521,10 @@ export function projectTerminalSummary(
     else if (statusTone === 'blocked') { hasNeedsAttention = true; attentionCount += 1 }
     else if (statusTone === 'done') { attentionCount += 1 }
     else if (statusTone === 'working') { hasWorking = true }
+    const trimmedTitle = item.title?.trim()
     return {
       id: item.id,
+      ...(trimmedTitle !== undefined && trimmedTitle !== '' ? { title: trimmedTitle } : {}),
       processState: item.processState,
       signalKind: item.signalKind,
       unreadAttention: item.unreadAttention,
@@ -1557,6 +1560,7 @@ export function areTerminalSummariesEqual(a: TerminalSummaryDoc, b: TerminalSumm
     const y = b.terminals[i]!
     return (
       x.id === y.id &&
+      x.title === y.title &&
       x.processState === y.processState &&
       x.signalKind === y.signalKind &&
       x.unreadAttention === y.unreadAttention &&

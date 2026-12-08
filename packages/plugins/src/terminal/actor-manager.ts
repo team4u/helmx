@@ -978,6 +978,7 @@ export class TerminalManager {
       const updated: TerminalSession = { ...session, title }
       await this.#mutateSessions((current) => current.map((s) => (s.id === session.id ? updated : s)))
       this.#actors.get(session.id)?.updateSession(updated)
+      this.#publishSummary()
       return { item: this.#toViewItem(updated) }
     })
   }
@@ -1677,6 +1678,7 @@ export class TerminalManager {
           const rt = actor.getDetailedRuntime()
           return {
             id: session.id,
+            title: session.title,
             processState: rt.processState,
             signalKind: rt.agentSignal.kind,
             unreadAttention: rt.unreadAttention,
@@ -1686,6 +1688,7 @@ export class TerminalManager {
         }
         return {
           id: session.id,
+          title: session.title,
           processState: this.#provider.getNodeInfo(session.nodeId)?.online ? 'starting' : 'offline',
           signalKind: 'unknown',
           unreadAttention: false,

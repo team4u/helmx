@@ -73,10 +73,8 @@ import {
 import {
   copyTextPreservingFocus,
   dataTransferHasImageDrag,
-  dispatchDesktopNotification,
   extractDroppedImageFiles,
   formatPastedImagePathsForTerminal,
-  isDesktopNotificationSupported,
   isLocalhostHostname,
   uploadTerminalPasteImage,
   type ExtractedTerminalUrl,
@@ -124,7 +122,6 @@ export interface TerminalViewportUiState {
   searchOpen: boolean
   fontSize: number
   defaultFontSize: number
-  desktopNotifications: boolean
   keybarVisibility: KeybarVisibilityOverride
   keybarChecked: boolean
   themeMode: TerminalThemeMode
@@ -142,7 +139,6 @@ export interface TerminalViewportController {
   resetFontSize: () => void
   redraw: () => void
   clearTerminal: () => Promise<void>
-  toggleNotifications: () => Promise<void>
   toggleKeybar: () => void
   cycleThemeMode: () => void
   scrollToBottom: () => void
@@ -230,11 +226,6 @@ export function TerminalViewport({
     tier: 'local',
     parse: parsePersistedBoolean,
   })
-  const [desktopNotifications, setDesktopNotifications] = usePersistedState<boolean>(
-    'desktop-notifications',
-    false,
-    { tier: 'local', parse: parsePersistedBoolean },
-  )
   const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>(
     'terminal-keybar-visibility',
     'auto',
@@ -331,7 +322,6 @@ export function TerminalViewport({
     xtermNativeKeyboardDisabled,
     isViewportVisible,
     copyOnSelect,
-    desktopNotifications,
     searchOpen,
     desktopSendBoxOpen,
     urlDrawerOpen,
@@ -351,7 +341,6 @@ export function TerminalViewport({
     xtermNativeKeyboardDisabled,
     isViewportVisible,
     copyOnSelect,
-    desktopNotifications,
     searchOpen,
     desktopSendBoxOpen,
     urlDrawerOpen,
@@ -494,21 +483,6 @@ export function TerminalViewport({
       keepAliveRegRef.current = { boundary, unregister: reg.unregister, touch: reg.touch }
     },
     [unregisterKeepAlive],
-  )
-
-  const fireDesktopAlert = useCallback(
-    (title: string, body: string): void => {
-      const docVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible'
-      dispatchDesktopNotification({
-        enabled: latestRef.current.desktopNotifications,
-        terminalTitle: latestRef.current.terminalTitle,
-        title,
-        body,
-        isForegroundFocused: docVisible && latestRef.current.active,
-        onSelect: () => ctx.openScreen(buildTerminalScreenTarget({ id: terminal.id })),
-      })
-    },
-    [ctx, terminal.id],
   )
 
   const handleAdjustFontSize = useCallback(
@@ -717,7 +691,6 @@ export function TerminalViewport({
       active: latestRef.current.active,
       isMobile: () => isMobileLayoutRef.current,
       copyOnSelectEnabled: latestRef.current.copyOnSelect,
-      defaultNotificationTitle: latestRef.current.t(TERMINAL_COPY.notificationBellTitle),
       ctors: xtermCtors,
       onData: (data) => {
         const isSynthetic = syntheticDispatchDepthRef.current > 0
@@ -770,12 +743,6 @@ export function TerminalViewport({
       onOpenShortcuts: () => latestRef.current.onOpenShortcutsPopover?.(),
       onClearTerminal: () => void actionsRef.current.handleClearTerminal(),
       onSearchResults: (res) => setSearchMatch(res),
-      onBell: () =>
-        fireDesktopAlert(
-          latestRef.current.t(TERMINAL_COPY.notificationBellTitle),
-          latestRef.current.t(TERMINAL_COPY.notificationBellBody),
-        ),
-      onOscNotification: (payload) => fireDesktopAlert(payload.title, payload.body),
       onWriteParsed: () => {
         if (latestRef.current.active && keepAliveBoundaryRef.current?.isHidden() !== true) {
           panControllerRef.current?.scheduleSync()
@@ -1097,19 +1064,6 @@ export function TerminalViewport({
     }
   }, [isMobileLayout, hasBottomPanelOpen, mobileKeyboardOpen, active, lockedStageHeight])
 
-  const prevSignalRef = useRef({ kind: terminal.agentSignal.kind, unread: terminal.unreadAttention })
-  useEffect(() => {
-    const prev = prevSignalRef.current
-    const currKind = terminal.agentSignal.kind
-    const currUnread = terminal.unreadAttention
-    prevSignalRef.current = { kind: currKind, unread: currUnread }
-    if (currKind === 'needs_attention' && prev.kind !== 'needs_attention') {
-      fireDesktopAlert(t(TERMINAL_COPY.notificationNeedsAttention), terminal.agentSignal.summary ?? terminal.title)
-    } else if (currUnread && !prev.unread && (terminal.processState === 'running' || terminal.processState === 'exited')) {
-      fireDesktopAlert(t(TERMINAL_COPY.notificationDone), terminal.agentSignal.summary ?? terminal.title)
-    }
-  }, [terminal.agentSignal.kind, terminal.agentSignal.summary, terminal.unreadAttention, terminal.processState, terminal.title, fireDesktopAlert, t])
-
   const runSearch = useCallback(
     (direction: 'next' | 'prev', query: string, incremental = false): void => {
       const mgr = managerRef.current
@@ -1150,19 +1104,6 @@ export function TerminalViewport({
     setExtractedUrls(managerRef.current?.extractUrls() ?? [])
     setUrlDrawerOpen(true)
   }, [])
-
-  const handleToggleNotifications = useCallback(async (): Promise<void> => {
-    if (desktopNotifications) { setDesktopNotifications(false); return }
-    if (!isDesktopNotificationSupported()) { ctx.notify(t(TERMINAL_COPY.notificationsUnsupported), 'warning'); return }
-    if (Notification.permission === 'granted') { setDesktopNotifications(true); return }
-    if (Notification.permission === 'denied') { ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning'); return }
-    try {
-      if ((await Notification.requestPermission()) === 'granted') setDesktopNotifications(true)
-      else ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
-    } catch {
-      ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
-    }
-  }, [desktopNotifications, setDesktopNotifications, ctx, t])
 
   const handleToggleKeybar = useCallback((): void => setKeybarVisibility(keybarChecked ? 'hide' : 'show'), [keybarChecked, setKeybarVisibility])
   const handleCycleThemeMode = useCallback((): void => setThemeMode((prev) => nextTerminalThemeMode(prev)), [setThemeMode])
@@ -1225,7 +1166,6 @@ export function TerminalViewport({
       resetFontSize: handleResetFontSize,
       redraw: handleRedraw,
       clearTerminal: handleClearTerminal,
-      toggleNotifications: handleToggleNotifications,
       toggleKeybar: handleToggleKeybar,
       cycleThemeMode: handleCycleThemeMode,
       scrollToBottom: handleScrollToBottom,
@@ -1235,7 +1175,7 @@ export function TerminalViewport({
   }, [
     controllerRef, handleToggleSendBox, handleInsertToSendBox, handleFocusTerminal, handleOpenSearch,
     handleCloseSearch, handleOpenUrlDrawer, handleOpenSelectMode, handleAdjustFontSize, handleResetFontSize,
-    handleRedraw, handleClearTerminal, handleToggleNotifications, handleToggleKeybar, handleCycleThemeMode,
+    handleRedraw, handleClearTerminal, handleToggleKeybar, handleCycleThemeMode,
     handleScrollToBottom, handleSendMobileSequence,
   ])
 
@@ -1245,12 +1185,11 @@ export function TerminalViewport({
       searchOpen,
       fontSize,
       defaultFontSize,
-      desktopNotifications,
       keybarVisibility,
       keybarChecked,
       themeMode,
     })
-  }, [onViewportStateChange, desktopSendBoxOpen, searchOpen, fontSize, defaultFontSize, desktopNotifications, keybarVisibility, keybarChecked, themeMode])
+  }, [onViewportStateChange, desktopSendBoxOpen, searchOpen, fontSize, defaultFontSize, keybarVisibility, keybarChecked, themeMode])
 
   const handleAskHelmx = useCallback(
     (selectedText: string): void => {

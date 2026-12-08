@@ -33,7 +33,6 @@ import {
   usePluginLocale,
   usePluginTranslator,
 } from '@helmx/plugin-client'
-import { isDesktopNotificationSupported } from './clipboard-links.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
 import {
   TERMINAL_COPY,
@@ -284,11 +283,6 @@ export function TerminalSettingsPanel(): ReactNode {
     tier: 'local',
     parse: parsePersistedBoolean,
   })
-  const [desktopNotifications, setDesktopNotifications] = usePersistedState<boolean>(
-    'desktop-notifications',
-    false,
-    { tier: 'local', parse: parsePersistedBoolean },
-  )
   const [keybarVisibility, setKeybarVisibility] = usePersistedState<KeybarVisibilityOverride>(
     'terminal-keybar-visibility',
     'auto',
@@ -298,35 +292,6 @@ export function TerminalSettingsPanel(): ReactNode {
     'terminal-theme-mode',
     'follow',
     { tier: 'local', parse: parsePersistedTerminalThemeMode },
-  )
-
-  const handleToggleDesktopNotifications = useCallback(
-    async (checked: boolean): Promise<void> => {
-      if (!checked) {
-        setDesktopNotifications(false)
-        return
-      }
-      if (!isDesktopNotificationSupported()) {
-        ctx.notify(t(TERMINAL_COPY.notificationsUnsupported), 'warning')
-        return
-      }
-      if (Notification.permission === 'granted') {
-        setDesktopNotifications(true)
-        return
-      }
-      if (Notification.permission === 'denied') {
-        ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
-        return
-      }
-      try {
-        const perm = await Notification.requestPermission()
-        if (perm === 'granted') setDesktopNotifications(true)
-        else ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
-      } catch {
-        ctx.notify(t(TERMINAL_COPY.notificationsDenied), 'warning')
-      }
-    },
-    [ctx, setDesktopNotifications, t],
   )
 
   const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
@@ -402,18 +367,6 @@ export function TerminalSettingsPanel(): ReactNode {
             checked={copyOnSelect}
             aria-label={t(TERMINAL_COPY.copyOnSelect)}
             onChange={setCopyOnSelect}
-          />
-        </div>
-
-        <div className="flex-between gap-3">
-          <div className="flex-col-xs min-w-0">
-            <span>{t(TERMINAL_COPY.desktopNotifications)}</span>
-            <HelperText>{t(TERMINAL_COPY.desktopNotificationsHint)}</HelperText>
-          </div>
-          <Switch
-            checked={desktopNotifications}
-            aria-label={t(TERMINAL_COPY.desktopNotifications)}
-            onChange={(next) => void handleToggleDesktopNotifications(next)}
           />
         </div>
 

@@ -2253,7 +2253,6 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(!menuText.includes('Decrease Font Size'))
       assert.ok(menuText.includes('Redraw'))
       assert.ok(menuText.includes('Manage Presets'))
-      assert.ok(menuText.includes('Desktop Notifications'))
       assert.ok(menuText.includes('Show Bottom Keybar'))
       assert.ok(menuText.includes('Restart'))
       assert.ok(menuText.includes('Close Terminal'))
@@ -3838,7 +3837,6 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(overviewMenuText.includes('选择文本'), false)
       assert.equal(overviewMenuText.includes('字体放大'), false)
       assert.equal(overviewMenuText.includes('重绘终端'), false)
-      assert.equal(overviewMenuText.includes('桌面通知'), false)
       assert.equal(overviewMenuText.includes('重启终端'), false)
       assert.equal(overviewMenuText.includes('关闭终端'), false)
     } finally {

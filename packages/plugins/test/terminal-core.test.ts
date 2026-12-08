@@ -1429,6 +1429,16 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
 
     assert.equal(areTerminalSummariesEqual(s1, structuredClone(s1)), true)
     assert.equal(areTerminalSummariesEqual(s1, s2), false)
+
+    // Discrete title projection & change detection for background notifications / unmounted tabs
+    const titledA = projectTerminalSummary([
+      { id: 't1', title: '  claude-main  ', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
+    ])
+    const titledB = projectTerminalSummary([
+      { id: 't1', title: 'claude-renamed', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 0 },
+    ])
+    assert.equal(titledA.terminals[0]!.title, 'claude-main')
+    assert.equal(areTerminalSummariesEqual(titledA, titledB), false)
   })
 })
 

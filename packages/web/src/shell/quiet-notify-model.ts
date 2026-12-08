@@ -35,9 +35,19 @@
  *   recently updated blocked conversation.
  */
 
-import type { ConversationSummary } from '@helmx/protocol/browser'
+import {
+  WORKSPACE_TAB_STATUS_TONES,
+  resolveLocalizedText,
+  type ConversationSummary,
+  type HelmxLocale,
+  type LocalizedText,
+  type ScreenSpec,
+  type WorkspaceTabStatusTone,
+} from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
+import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
+import { formatLocationHash } from '../lib/url-hash-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 
 /** Browser notification permission: the standard three states plus host-unsupported (happy-dom / old environments without Notification). */
@@ -291,4 +301,185 @@ export function shouldDeliverQuietNotification(input: {
 }): boolean {
   if (!input.authenticated || !input.preferenceEnabled || input.permission !== 'granted' || !input.connected) return false
   return !input.pageActive
+}
+
+// ---------------------------------------------------------------------------
+// Declarative multi-document plugin screen items (`workspaceTabs.itemStatus`)
+// ---------------------------------------------------------------------------
+
+const VALID_SCREEN_STATUS_TONES: ReadonlySet<string> = new Set<string>(WORKSPACE_TAB_STATUS_TONES)
+
+/** Notification-worthy live status tones on declarative screen items (symmetrical with conversation waiting/done/failed). */
+export type ScreenItemQuietTone = 'blocked' | 'done' | 'failed'
+
+export function isScreenItemQuietTone(
+  tone: WorkspaceTabStatusTone | null | undefined,
+): tone is ScreenItemQuietTone {
+  return tone === 'blocked' || tone === 'done' || tone === 'failed'
+}
+
+export interface ScreenItemQuietDocRef {
+  pluginId: string
+  doc: string
+}
+
+export interface ScreenItemQuietEntry {
+  /** Stable unique key across all enabled screens (`${pluginId}/${screenId}:${itemId}`). */
+  key: string
+  /** Backing public doc key (`${pluginId}/${docName}`). */
+  docKey: string
+  pluginId: string
+  screenId: string
+  screenLabel: LocalizedText
+  /** Query param key identifying this document item (e.g. `'id'`). */
+  keyParam: string
+  itemId: string
+  /** Optional discrete display title from `WorkspaceTabStatusItem.title`. */
+  itemTitle?: string
+  /** Validated live status tone (`null` = calm). */
+  statusTone: WorkspaceTabStatusTone | null
+  /** Optional localized status label from `WorkspaceTabStatusItem.statusLabel`. */
+  statusLabel?: LocalizedText
+}
+
+export interface ScreenItemActivitySnapshot {
+  /** Currently loaded declarative screen items indexed by `entry.key`. */
+  items: ReadonlyMap<string, ScreenItemQuietEntry>
+  /** Backing public doc keys (`${pluginId}/${doc}`) present in `pluginDocs`. */
+  loadedDocKeys: ReadonlySet<string>
+  /** All backing public doc keys declared by currently enabled screens. */
+  declaredDocKeys: ReadonlySet<string>
+}
+
+export interface ScreenItemNotificationDraft {
+  title: string
+  body: string
+  tag: string
+  target: Extract<ResolvedTarget, { kind: 'screen' }>
+  url: string
+}
+
+/** Collect unique public doc refs declared via `ScreenSpec.workspaceTabs.itemStatus` across enabled screens. */
+export function collectScreenItemStatusDocs(
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): ScreenItemQuietDocRef[] {
+  const refs: ScreenItemQuietDocRef[] = []
+  const seen = new Set<string>()
+  for (const entry of screens) {
+    const doc = entry.spec.workspaceTabs?.itemStatus?.doc
+    if (typeof doc !== 'string' || doc === '') continue
+    const key = `${entry.pluginId}/${doc}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    refs.push({ pluginId: entry.pluginId, doc })
+  }
+  return refs
+}
+
+/** Resolve all declarative multi-document screen item states from host `pluginDocs` (zero plugin ID special-casing). */
+export function resolveScreenItemActivitySnapshot(input: {
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
+  pluginDocs: Readonly<Record<string, unknown>>
+}): ScreenItemActivitySnapshot {
+  const items = new Map<string, ScreenItemQuietEntry>()
+  const loadedDocKeys = new Set<string>()
+  const declaredDocKeys = new Set<string>()
+
+  for (const screen of input.screens) {
+    const wsSpec = screen.spec.workspaceTabs
+    const itemStatus = wsSpec?.itemStatus
+    if (wsSpec === undefined || itemStatus === undefined || itemStatus.doc === '') continue
+    const keyParam = itemStatus.keyParam ?? wsSpec.keyParams[0]
+    if (typeof keyParam !== 'string' || keyParam === '') continue
+
+    const docKey = `${screen.pluginId}/${itemStatus.doc}`
+    declaredDocKeys.add(docKey)
+    if (!Object.hasOwn(input.pluginDocs, docKey)) continue
+    loadedDocKeys.add(docKey)
+
+    const rawDoc = input.pluginDocs[docKey]
+    if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
+    const itemsField = itemStatus.itemsField ?? 'items'
+    const rawItems = (rawDoc as Record<string, unknown>)[itemsField]
+    if (!Array.isArray(rawItems)) continue
+
+    for (const rawEntry of rawItems) {
+      if (rawEntry === null || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+      const record = rawEntry as Record<string, unknown>
+      const rawId = record['id']
+      const itemId =
+        typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
+      if (itemId === '') continue
+
+      const rawTone = record['statusTone']
+      const statusTone: WorkspaceTabStatusTone | null =
+        typeof rawTone === 'string' && VALID_SCREEN_STATUS_TONES.has(rawTone)
+          ? (rawTone as WorkspaceTabStatusTone)
+          : null
+      const rawTitle = record['title']
+      const itemTitle =
+        typeof rawTitle === 'string' && rawTitle.trim() !== '' ? rawTitle.trim() : undefined
+      const rawLabel = record['statusLabel']
+      const statusLabel =
+        rawLabel !== undefined && rawLabel !== null && (typeof rawLabel === 'string' || typeof rawLabel === 'object')
+          ? (rawLabel as LocalizedText)
+          : undefined
+
+      const key = `${screen.pluginId}/${screen.spec.id}:${itemId}`
+      items.set(key, {
+        key,
+        docKey,
+        pluginId: screen.pluginId,
+        screenId: screen.spec.id,
+        screenLabel: screen.spec.label,
+        keyParam,
+        itemId,
+        ...(itemTitle !== undefined ? { itemTitle } : {}),
+        statusTone,
+        ...(statusLabel !== undefined ? { statusLabel } : {}),
+      })
+    }
+  }
+
+  return { items, loadedDocKeys, declaredDocKeys }
+}
+
+/** Compose one declarative screen item's background browser notification and its direct hash route target. */
+export function composeScreenItemNotification(input: {
+  item: ScreenItemQuietEntry
+  tone: ScreenItemQuietTone
+  locale: HelmxLocale
+  t: WebMessageTranslator
+}): ScreenItemNotificationDraft {
+  const { item, tone, locale, t } = input
+  const screenName = resolveLocalizedText(item.screenLabel, locale).trim() || item.screenId
+  const title =
+    tone === 'blocked'
+      ? t('shell.quiet.screenBlockedTitle', { screen: screenName })
+      : tone === 'failed'
+        ? t('shell.quiet.screenFailedTitle', { screen: screenName })
+        : t('shell.quiet.screenDoneTitle', { screen: screenName })
+
+  const displayName = item.itemTitle ?? item.itemId
+  const resolvedStatusLabel =
+    item.statusLabel !== undefined ? resolveLocalizedText(item.statusLabel, locale).trim() : ''
+  const body =
+    resolvedStatusLabel !== '' && resolvedStatusLabel !== displayName
+      ? `${displayName} · ${resolvedStatusLabel}`
+      : displayName
+
+  const target: Extract<ResolvedTarget, { kind: 'screen' }> = {
+    kind: 'screen',
+    pluginId: item.pluginId,
+    screenId: item.screenId,
+    params: { [item.keyParam]: item.itemId },
+  }
+  const url = `/${formatLocationHash({ primaryTarget: target, rightFrame: null, activeModal: null })}`
+  return {
+    title,
+    body,
+    tag: `helmx-screen-${item.pluginId}-${item.screenId}-${item.itemId}`,
+    target,
+    url,
+  }
 }

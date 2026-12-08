@@ -33,19 +33,27 @@ import {
   useAuthConnection,
   useConversationBackgroundSlice,
   useConversations,
+  useGroupedUi,
+  usePluginDocsSubset,
   useStoreActions,
   useThemePreferencesState,
   type HelmxStoreActions,
 } from '../lib/store-context.js'
 import {
+  collectScreenItemStatusDocs,
+  composeScreenItemNotification,
   composeTreeBlockedNotification,
   composeTreeCompletionNotification,
   getBlockedWatermark,
+  isScreenItemQuietTone,
   resolveActivitySnapshot,
   resolveNotificationRootId,
+  resolveScreenItemActivitySnapshot,
   shouldDeliverQuietNotification,
   type QuietNotificationDraft,
   type RootTreeActivity,
+  type ScreenItemNotificationDraft,
+  type ScreenItemQuietTone,
 } from './quiet-notify-model.js'
 
 /** 时序参数（集中定义；对象引用共享，测试可临时改写后复原，与 sseClientTimings 同约定）。 */
@@ -168,8 +176,70 @@ function deliverTreeNotification(
   })
 }
 
+/** 单个声明式插件屏条目的防抖与断流挂起状态。 */
+interface ScreenItemCycle {
+  pendingTone: ScreenItemQuietTone | null
+  timer: ReturnType<typeof setTimeout> | null
+  holdForReconnect: boolean
+}
+
+/** 声明式插件屏条目的通知状态机可变状态。 */
+interface ScreenNotifierState {
+  /** 已登记初始基线的 public doc key（首载/重开/重载后不误报存量状态）。 */
+  seededDocKeys: Set<string>
+  /** 每个条目已确认或已处理的最新静默通知灯色（离开该灯色即释放，再次进入视为新事件）。 */
+  handledTones: Map<string, ScreenItemQuietTone>
+  /** 活跃的防抖计时器与断流挂起标记（按 item.key 索引）。 */
+  cycles: Map<string, ScreenItemCycle>
+}
+
+function ensureScreenItemCycle(
+  cycles: Map<string, ScreenItemCycle>,
+  key: string,
+): ScreenItemCycle {
+  let cycle = cycles.get(key)
+  if (cycle === undefined) {
+    cycle = { pendingTone: null, timer: null, holdForReconnect: false }
+    cycles.set(key, cycle)
+  }
+  return cycle
+}
+
+function clearScreenItemCycle(cycles: Map<string, ScreenItemCycle>, key: string): void {
+  const cycle = cycles.get(key)
+  if (cycle === undefined) return
+  if (cycle.timer !== null) clearTimeout(cycle.timer)
+  cycles.delete(key)
+}
+
+function deliverScreenItemNotification(
+  draft: ScreenItemNotificationDraft,
+  flags: { authenticated: boolean; quietNotifyEnabled: boolean; sseConnected: boolean },
+  openTarget: HelmxStoreActions['openTarget'],
+): void {
+  if (
+    !shouldDeliverQuietNotification({
+      authenticated: flags.authenticated,
+      preferenceEnabled: flags.quietNotifyEnabled,
+      permission: readBrowserNotificationPermission(),
+      connected: flags.sseConnected,
+      pageActive: isPageActive(),
+    })
+  ) {
+    return
+  }
+  showBrowserNotification({
+    title: draft.title,
+    body: draft.body,
+    tag: draft.tag,
+    url: draft.url,
+    onClick: () => openTarget(draft.target),
+  })
+}
+
 export function useQuietNotifier(): void {
   const conversations = useConversations()
+  const groupedUi = useGroupedUi()
   const { badgeDocs, pendingBadgeDocs, snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const { authenticated, sseConnected } = useAuthConnection()
   const { locale, quietNotifyEnabled } = useThemePreferencesState()
@@ -194,14 +264,39 @@ export function useQuietNotifier(): void {
     }
   }, [badgeDocs, pendingBadgeDocs, authenticated, ensurePluginDoc])
 
+  // 声明式多文档插件屏（ScreenSpec.workspaceTabs.itemStatus）自洽发现与按需加载。
+  const screenDocRefs = useMemo(
+    () => collectScreenItemStatusDocs(groupedUi.screens),
+    [groupedUi.screens],
+  )
+  const screenDocKeys = useMemo(
+    () => screenDocRefs.map((ref) => `${ref.pluginId}/${ref.doc}`),
+    [screenDocRefs],
+  )
+  const screenPluginDocs = usePluginDocsSubset(screenDocKeys)
+
+  useEffect(() => {
+    if (!authenticated || !quietNotifyEnabled) return
+    for (const ref of screenDocRefs) {
+      if (!Object.hasOwn(screenPluginDocs, `${ref.pluginId}/${ref.doc}`)) {
+        void ensurePluginDoc(ref.pluginId, ref.doc)
+      }
+    }
+  }, [screenDocRefs, screenPluginDocs, authenticated, quietNotifyEnabled, ensurePluginDoc])
+
   const snapshot = useMemo(
     () => resolveActivitySnapshot({ conversations, background, pendingBadgeDocs }),
     [conversations, background, pendingBadgeDocs],
+  )
+  const screenSnapshot = useMemo(
+    () => resolveScreenItemActivitySnapshot({ screens: groupedUi.screens, pluginDocs: screenPluginDocs }),
+    [groupedUi.screens, screenPluginDocs],
   )
 
   // 计时器仅从已提交 render 后的 layout/passive effect 启动，latest refs 同步也
   // 放在 layout effect，避免并发 React 放弃 render 时泄漏未提交快照。
   const snapshotRef = useRef(snapshot)
+  const screenSnapshotRef = useRef(screenSnapshot)
   const conversationsRef = useRef(conversations)
   const flagsRef = useRef({ authenticated, quietNotifyEnabled, sseConnected })
   const stateRef = useRef<NotifierState>({
@@ -209,17 +304,25 @@ export function useQuietNotifier(): void {
     handledBlockedWatermarks: new Map(),
     baselineSeeded: false,
   })
+  const screenStateRef = useRef<ScreenNotifierState>({
+    seededDocKeys: new Set(),
+    handledTones: new Map(),
+    cycles: new Map(),
+  })
 
   const settleCompletionRef = useRef<(rootId: number) => void>(() => {})
   const settleBlockedRef = useRef<(rootId: number) => void>(() => {})
+  const settleScreenItemRef = useRef<(key: string) => void>(() => {})
 
   useLayoutEffect(() => {
     snapshotRef.current = snapshot
+    screenSnapshotRef.current = screenSnapshot
     conversationsRef.current = conversations
     flagsRef.current = { authenticated, quietNotifyEnabled, sseConnected }
     localeRef.current = locale
 
     const state = stateRef.current
+    const screenState = screenStateRef.current
     if (authenticated && quietNotifyEnabled) {
       const byId = buildConversationIndex(conversations)
 
@@ -241,6 +344,31 @@ export function useQuietNotifier(): void {
       }
       for (const id of state.handledBlockedWatermarks.keys()) {
         if (!currentBlockedIds.has(id)) state.handledBlockedWatermarks.delete(id)
+      }
+
+      // 声明式多文档屏条目：插件停用或重载清除缓存时撤回已建基线；首载 doc 时登记存量基线不误报。
+      for (const docKey of [...screenState.seededDocKeys]) {
+        if (!screenSnapshot.declaredDocKeys.has(docKey) || !screenSnapshot.loadedDocKeys.has(docKey)) {
+          screenState.seededDocKeys.delete(docKey)
+        }
+      }
+      if (sseConnected) {
+        for (const docKey of screenSnapshot.loadedDocKeys) {
+          if (screenState.seededDocKeys.has(docKey)) continue
+          for (const entry of screenSnapshot.items.values()) {
+            if (entry.docKey === docKey && isScreenItemQuietTone(entry.statusTone)) {
+              screenState.handledTones.set(entry.key, entry.statusTone)
+            }
+          }
+          screenState.seededDocKeys.add(docKey)
+        }
+      }
+      // 离开已处理状态灯（或条目/插件已消失）的声明式屏条目释放水位，后续再进入视为新事件。
+      for (const [key, tone] of [...screenState.handledTones.entries()]) {
+        const live = screenSnapshot.items.get(key)
+        if (live === undefined || live.statusTone !== tone) {
+          screenState.handledTones.delete(key)
+        }
       }
 
       // 父节点被删时将存活参与者迁移到新存活根，避免旧根在子会话仍在途时抢跑结算。
@@ -350,10 +478,45 @@ export function useQuietNotifier(): void {
       }
       deliverTreeNotification(rootId, draft, currentFlags, openTarget)
     }
-  }, [snapshot, conversations, authenticated, quietNotifyEnabled, sseConnected, locale, openTarget])
+
+    settleScreenItemRef.current = (key: string) => {
+      const currentFlags = flagsRef.current
+      if (!currentFlags.authenticated || !currentFlags.quietNotifyEnabled) return
+      const currentScreenState = screenStateRef.current
+      const liveItem = screenSnapshotRef.current.items.get(key)
+      if (
+        liveItem === undefined ||
+        !currentScreenState.seededDocKeys.has(liveItem.docKey) ||
+        !isScreenItemQuietTone(liveItem.statusTone) ||
+        currentScreenState.handledTones.get(key) === liveItem.statusTone
+      ) {
+        clearScreenItemCycle(currentScreenState.cycles, key)
+        return
+      }
+      if (!currentFlags.sseConnected) {
+        const cycle = ensureScreenItemCycle(currentScreenState.cycles, key)
+        cycle.pendingTone = liveItem.statusTone
+        cycle.holdForReconnect = true
+        return
+      }
+      const tone = liveItem.statusTone
+      // 无论页面此刻是否在前台，均标记本次状态灯已处理（防切后台后滞后补弹或重复提醒）。
+      currentScreenState.handledTones.set(key, tone)
+      clearScreenItemCycle(currentScreenState.cycles, key)
+      const currentLocale = localeRef.current
+      const draft = composeScreenItemNotification({
+        item: liveItem,
+        tone,
+        locale: currentLocale,
+        t: createWebTranslator(currentLocale),
+      })
+      deliverScreenItemNotification(draft, currentFlags, openTarget)
+    }
+  }, [snapshot, screenSnapshot, conversations, authenticated, quietNotifyEnabled, sseConnected, locale, openTarget])
 
   useEffect(() => {
     const state = stateRef.current
+    const screenState = screenStateRef.current
     if (!authenticated || !quietNotifyEnabled) {
       // 明确放弃周期：清空全部计时、周期累计、重连待结算与 blocked 基线（关闭期间不追踪）。
       for (const cycle of state.trees.values()) {
@@ -363,6 +526,13 @@ export function useQuietNotifier(): void {
       state.trees.clear()
       state.handledBlockedWatermarks.clear()
       state.baselineSeeded = false
+
+      for (const cycle of screenState.cycles.values()) {
+        if (cycle.timer !== null) clearTimeout(cycle.timer)
+      }
+      screenState.cycles.clear()
+      screenState.handledTones.clear()
+      screenState.seededDocKeys.clear()
       return
     }
 
@@ -426,7 +596,48 @@ export function useQuietNotifier(): void {
 
       pruneTreeCycleIfEmpty(state.trees, rootId)
     }
-  }, [snapshot, conversations, authenticated, quietNotifyEnabled, sseConnected])
+
+    // 3) 声明式多文档插件屏条目（ScreenSpec.workspaceTabs.itemStatus）后台通知通道。
+    const allScreenItemKeys = new Set<string>([
+      ...screenSnapshot.items.keys(),
+      ...screenState.cycles.keys(),
+    ])
+    for (const key of allScreenItemKeys) {
+      const entry = screenSnapshot.items.get(key)
+      const needsNotice =
+        entry !== undefined &&
+        screenState.seededDocKeys.has(entry.docKey) &&
+        isScreenItemQuietTone(entry.statusTone) &&
+        screenState.handledTones.get(key) !== entry.statusTone
+
+      if (!needsNotice) {
+        clearScreenItemCycle(screenState.cycles, key)
+        continue
+      }
+
+      const tone = entry.statusTone as ScreenItemQuietTone
+      const cycle = ensureScreenItemCycle(screenState.cycles, key)
+      if (cycle.holdForReconnect) {
+        if (sseConnected) {
+          cycle.holdForReconnect = false
+          settleScreenItemRef.current(key)
+        }
+        continue
+      }
+      if (cycle.timer !== null && cycle.pendingTone !== tone) {
+        clearTimeout(cycle.timer)
+        cycle.timer = null
+      }
+      if (cycle.timer === null) {
+        cycle.pendingTone = tone
+        cycle.timer = setTimeout(() => {
+          const current = screenStateRef.current.cycles.get(key)
+          if (current !== undefined) current.timer = null
+          settleScreenItemRef.current(key)
+        }, quietNotifyTimings.blockedSettleMs)
+      }
+    }
+  }, [snapshot, screenSnapshot, conversations, authenticated, quietNotifyEnabled, sseConnected])
 
   useEffect(
     () => () => {
@@ -438,6 +649,12 @@ export function useQuietNotifier(): void {
         if (cycle.blockedTimer !== null) {
           clearTimeout(cycle.blockedTimer)
           cycle.blockedTimer = null
+        }
+      }
+      for (const cycle of screenStateRef.current.cycles.values()) {
+        if (cycle.timer !== null) {
+          clearTimeout(cycle.timer)
+          cycle.timer = null
         }
       }
     },

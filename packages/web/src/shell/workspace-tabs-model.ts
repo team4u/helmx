@@ -626,17 +626,6 @@ export function buildWorkspaceTabItem(
     const rawTitleParam = isDocTab && wsSpec?.titleParam !== undefined ? parsed?.params?.[wsSpec.titleParam] : undefined
     const titleParamBasename = rawTitleParam !== undefined ? extractScreenTitleParamBasename(rawTitleParam) : ''
     const screenLabel = matched !== undefined ? resolveLocalizedText(matched.spec.label, catalog.locale).trim() : ''
-    const label =
-      dynamicTitle ||
-      (isDocTab
-        ? trimmedPersisted || titleParamBasename || screenLabel || fallbackCoord
-        : screenLabel || trimmedPersisted || fallbackCoord)
-    const fallbackItemIcon = isDocTab ? wsSpec?.itemIcon?.trim() : undefined
-    const icon = (
-      dynamicMeta?.icon ??
-      (fallbackItemIcon || undefined) ??
-      (matched?.spec.icon?.trim() || 'layout-grid')
-    ) as HelmxIconName
     const docStatus = isDocTab
       ? resolveScreenItemDocStatus(pluginId, wsSpec, parsed?.params, catalog.pluginDocs, catalog.locale, isActive)
       : wsSpec?.itemStatus !== undefined
@@ -658,6 +647,17 @@ export function buildWorkspaceTabItem(
                 })
               : { hasDoc: false }
           })()
+    const label =
+      dynamicTitle ||
+      (isDocTab
+        ? trimmedPersisted || docStatus.itemTitle || titleParamBasename || screenLabel || fallbackCoord
+        : screenLabel || trimmedPersisted || fallbackCoord)
+    const fallbackItemIcon = isDocTab ? wsSpec?.itemIcon?.trim() : undefined
+    const icon = (
+      dynamicMeta?.icon ??
+      (fallbackItemIcon || undefined) ??
+      (matched?.spec.icon?.trim() || 'layout-grid')
+    ) as HelmxIconName
     const statusTone = docStatus.hasDoc
       ? docStatus.statusTone
       : dynamicMeta?.statusTone !== undefined && dynamicMeta.statusTone !== null

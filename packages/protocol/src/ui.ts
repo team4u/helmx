@@ -139,6 +139,8 @@ export type WorkspaceTabStatusTone = (typeof WORKSPACE_TAB_STATUS_TONES)[number]
 export interface WorkspaceTabStatusItem {
   /** Document identifier matched against `params[itemStatus.keyParam ?? workspaceTabs.keyParams[0]]`. */
   id: string
+  /** Optional discrete human-readable display title used by background notifications and unmounted workspace tabs before dynamic `tabTitle` arrives. */
+  title?: string
   /** Live status light tone (`null` or omitted = calm / no light). */
   statusTone?: WorkspaceTabStatusTone | null
   /** Optional localized hover tooltip for the status light. */

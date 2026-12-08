@@ -20,13 +20,18 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary, ScreenSpec } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
+import type { QualifiedUiSpec } from '../src/lib/types.js'
+import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import {
+  collectScreenItemStatusDocs,
+  composeScreenItemNotification,
   composeTreeBlockedNotification,
   composeTreeCompletionNotification,
   getBlockedWatermark,
   resolveActivitySnapshot,
+  resolveScreenItemActivitySnapshot,
   shouldDeliverQuietNotification,
 } from '../src/shell/quiet-notify-model.js'
 import type { ConversationBackgroundIndex } from '../src/shell/conversation-status-model.js'
@@ -479,4 +484,79 @@ test('gate matrix: any missing auth/preference/permission/connection denies deli
 test('page foreground-active and focused (pageActive=true) delivers nothing; leaving the foreground or losing focus (pageActive=false) delivers', () => {
   assert.equal(shouldDeliverQuietNotification({ ...GRANTED_INPUT, pageActive: true }), false)
   assert.equal(shouldDeliverQuietNotification({ ...GRANTED_INPUT, pageActive: false }), true)
+})
+
+// ---------------------------------------------------------------------------
+// Declarative multi-document plugin screens (`workspaceTabs.itemStatus`)
+// ---------------------------------------------------------------------------
+
+const TERMINAL_SCREEN: QualifiedUiSpec<ScreenSpec> = {
+  pluginId: 'builtin:terminal',
+  spec: {
+    id: 'workspace',
+    label: { en: 'Terminals', 'zh-CN': '终端' },
+    workspaceTabs: {
+      keyParams: ['id'],
+      requiredKeyParams: ['id'],
+      itemStatus: {
+        doc: 'summary',
+        itemsField: 'terminals',
+        keyParam: 'id',
+      },
+    },
+  },
+}
+
+test('collectScreenItemStatusDocs and resolveScreenItemActivitySnapshot project declarative screen items without plugin-id branching', () => {
+  const docs = collectScreenItemStatusDocs([TERMINAL_SCREEN])
+  assert.deepEqual(docs, [{ pluginId: 'builtin:terminal', doc: 'summary' }])
+
+  const unloaded = resolveScreenItemActivitySnapshot({ screens: [TERMINAL_SCREEN], pluginDocs: {} })
+  assert.equal(unloaded.declaredDocKeys.has('builtin:terminal/summary'), true)
+  assert.equal(unloaded.loadedDocKeys.has('builtin:terminal/summary'), false)
+  assert.equal(unloaded.items.size, 0)
+
+  const loaded = resolveScreenItemActivitySnapshot({
+    screens: [TERMINAL_SCREEN],
+    pluginDocs: {
+      'builtin:terminal/summary': {
+        terminals: [
+          {
+            id: 'term-1',
+            title: 'claude-main',
+            statusTone: 'blocked',
+            statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' },
+          },
+          {
+            id: 'term-2',
+            statusTone: 'done',
+          },
+        ],
+      },
+    },
+  })
+  assert.equal(loaded.loadedDocKeys.has('builtin:terminal/summary'), true)
+  const item1 = loaded.items.get('builtin:terminal/workspace:term-1')
+  assert.ok(item1)
+  assert.equal(item1.itemTitle, 'claude-main')
+  assert.equal(item1.statusTone, 'blocked')
+
+  const zhT = createWebTranslator('zh-CN')
+  const blockedDraft = composeScreenItemNotification({ item: item1, tone: 'blocked', locale: 'zh-CN', t: zhT })
+  assert.equal(blockedDraft.title, '终端 等待你的处理')
+  assert.equal(blockedDraft.body, 'claude-main · 待确认')
+  assert.equal(blockedDraft.tag, 'helmx-screen-builtin:terminal-workspace-term-1')
+  assert.deepEqual(blockedDraft.target, {
+    kind: 'screen',
+    pluginId: 'builtin:terminal',
+    screenId: 'workspace',
+    params: { id: 'term-1' },
+  })
+  assert.equal(blockedDraft.url, '/#/views/builtin:terminal/workspace?sp.id=term-1')
+  assert.deepEqual(parseLocationHash(blockedDraft.url.slice(1)).primaryTarget, blockedDraft.target)
+
+  const item2 = loaded.items.get('builtin:terminal/workspace:term-2')!
+  const doneDraft = composeScreenItemNotification({ item: item2, tone: 'done', locale: 'en', t: enT })
+  assert.equal(doneDraft.title, 'Terminals completed')
+  assert.equal(doneDraft.body, 'term-2')
 })

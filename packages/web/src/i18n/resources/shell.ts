@@ -400,6 +400,18 @@ export const shellMessages = {
     en: 'Pending input/approvals: {list}',
     'zh-CN': '待处理输入/审批：{list}',
   },
+  'shell.quiet.screenBlockedTitle': {
+    en: '{screen} needs attention',
+    'zh-CN': '{screen} 等待你的处理',
+  },
+  'shell.quiet.screenDoneTitle': {
+    en: '{screen} completed',
+    'zh-CN': '{screen} 已完成',
+  },
+  'shell.quiet.screenFailedTitle': {
+    en: '{screen} failed',
+    'zh-CN': '{screen} 发生异常',
+  },
 
   // Provider-body hook notices (English bridge until the Provider wires a locale)
   'shell.esc.confirmTitle': { en: 'Press Esc again to stop the current execution', 'zh-CN': '再按一次 Esc 停止当前执行' },
@@ -461,16 +473,16 @@ export const shellMessages = {
   'shell.locale.label': { en: 'Interface language', 'zh-CN': '界面语言' },
   'shell.locale.auto': { en: 'Auto', 'zh-CN': '自动' },
   'shell.quietNotify.off': {
-    en: 'Background notifications: off (alert when a conversation completes or awaits input while the page is in the background)',
-    'zh-CN': '后台浏览器通知：已关闭（页面在后台时，会话完成或需要输入将提醒）',
+    en: 'Background notifications: off (alert when a conversation or background view completes, fails, or needs attention while the page is in the background)',
+    'zh-CN': '后台浏览器通知：已关闭（页面在后台时，会话或终端等后台视图完成、异常或等待处理将提醒）',
   },
   'shell.quietNotify.denied': {
     en: 'Background notifications: browser permission not granted; allow notifications in browser site settings and re-enable',
     'zh-CN': '后台浏览器通知：浏览器权限未授予，请在浏览器站点设置中允许通知后重新开启',
   },
   'shell.quietNotify.on': {
-    en: 'Background notifications: on (alert when a conversation completes or awaits input while the page is in the background; this page must stay open)',
-    'zh-CN': '后台浏览器通知：已开启（页面在后台时，会话完成或需要输入将提醒；需保持本页打开）',
+    en: 'Background notifications: on (alert when a conversation or background view completes, fails, or needs attention while the page is in the background; this page must stay open)',
+    'zh-CN': '后台浏览器通知：已开启（页面在后台时，会话或终端等后台视图完成、异常或等待处理将提醒；需保持本页打开）',
   },
 
   // ScreenHost fallback and view wrapper

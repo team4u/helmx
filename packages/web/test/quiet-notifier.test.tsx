@@ -20,7 +20,7 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
-import type { ConversationSummary, HelmxLocale, PluginUiContribution, WorkbenchPanelSpec } from '@helmx/protocol'
+import type { ConversationSummary, HelmxLocale, PluginUiContribution, ScreenSpec, WorkbenchPanelSpec } from '@helmx/protocol'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -104,6 +104,7 @@ interface HarnessOptions {
   locale?: HelmxLocale
   conversations: ConversationSummary[]
   pluginDocs?: Record<string, unknown>
+  uiContributions?: PluginUiContribution[]
 }
 
 interface Harness {
@@ -126,7 +127,7 @@ function mountHarness(options: HarnessOptions): Harness {
       locale: next.locale ?? 'en',
       conversations: next.conversations,
       pluginDocs: next.pluginDocs ?? {},
-      uiContributions: [PANEL_CONTRIBUTION],
+      uiContributions: next.uiContributions ?? [PANEL_CONTRIBUTION],
     })
   let currentStore = buildStore(options)
   const host = document.createElement('div')
@@ -1175,6 +1176,232 @@ test('通知投递无陈旧闭包：活动开始后切换语言，防抖到期�
     await waitForCondition(() => notifications.length === 1)
     assert.equal(notifications[0]!.title, 'Helmx 会话已完成')
     assert.equal(notifications[0]!.options.body, '#8 长任务')
+    harness.unmount()
+  } finally {
+    restoreTimings()
+    restore()
+    focus.restore()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 声明式多文档插件屏条目（ScreenSpec.workspaceTabs.itemStatus）统一后台通知
+// ---------------------------------------------------------------------------
+
+const TERMINAL_SCREEN_SPEC: ScreenSpec = {
+  id: 'workspace',
+  label: { en: 'Terminals', 'zh-CN': '终端' },
+  workspaceTabs: {
+    keyParams: ['id'],
+    requiredKeyParams: ['id'],
+    itemStatus: {
+      doc: 'summary',
+      itemsField: 'terminals',
+      keyParam: 'id',
+    },
+  },
+}
+
+const TERMINAL_SCREEN_CONTRIBUTION: PluginUiContribution = {
+  pluginId: 'builtin:terminal',
+  surface: 'screen',
+  spec: TERMINAL_SCREEN_SPEC,
+}
+
+const TERMINAL_SUMMARY_DOC_KEY = 'builtin:terminal/summary'
+
+test('声明式屏条目后台通知：首载存量基线不误报；后续 blocked/done/failed 按 locale 投递并点击直达目标 Screen', async () => {
+  const focus = setPageFocus(false)
+  const { notifications, restore } = installGrantedNotification()
+  const restoreTimings = shrinkTimings(5, 3)
+  try {
+    const contributions = [PANEL_CONTRIBUTION, TERMINAL_SCREEN_CONTRIBUTION]
+    // 初始挂载时已有 blocked 的存量条目 t-old，以及运行中的 t-new
+    const harness = mountHarness({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [
+            { id: 't-old', title: '存量终端', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+            { id: 't-new', title: 'claude-dev', statusTone: 'working', statusLabel: { en: 'Working', 'zh-CN': '工作中' } },
+          ],
+        },
+      },
+    })
+    await sleep(20)
+    assert.equal(notifications.length, 0, '存量 blocked 终端在基线登记时绝不误报')
+
+    // 1) t-new 进入 blocked（待确认）-> 弹出后台通知，点击跳转该终端 Screen
+    harness.rerender({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [
+            { id: 't-old', title: '存量终端', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+            { id: 't-new', title: 'claude-dev', statusTone: 'blocked', statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' } },
+          ],
+        },
+      },
+    })
+    await waitForCondition(() => notifications.length === 1)
+    assert.equal(notifications[0]!.title, '终端 等待你的处理')
+    assert.equal(notifications[0]!.options.body, 'claude-dev · 待确认')
+    assert.equal(notifications[0]!.options.tag, 'helmx-screen-builtin:terminal-workspace-t-new')
+    notifications[0]!.onclick?.(new Event('click'))
+    assert.deepEqual(primaryTargetOf(harness.store()), {
+      kind: 'screen',
+      pluginId: 'builtin:terminal',
+      screenId: 'workspace',
+      params: { id: 't-new' },
+    })
+
+    // 2) t-new 恢复工作后异常退出（failed）-> 弹出失败通知
+    harness.rerender({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [
+            { id: 't-old', title: '存量终端', statusTone: 'blocked' },
+            { id: 't-new', title: 'claude-dev', statusTone: 'failed', statusLabel: { en: 'Exited', 'zh-CN': '已退出' } },
+          ],
+        },
+      },
+    })
+    await waitForCondition(() => notifications.length === 2)
+    assert.equal(notifications[1]!.title, '终端 发生异常')
+    assert.equal(notifications[1]!.options.body, 'claude-dev · 已退出')
+
+    // 3) 离开 failed 后完成（done）-> 英文 locale 下正常投递
+    harness.rerender({
+      locale: 'en',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [
+            { id: 't-new', title: 'claude-dev', statusTone: 'done', statusLabel: { en: 'Done', 'zh-CN': '已完成' } },
+          ],
+        },
+      },
+    })
+    await waitForCondition(() => notifications.length === 3)
+    assert.equal(notifications[2]!.title, 'Terminals completed')
+    assert.equal(notifications[2]!.options.body, 'claude-dev · Done')
+    harness.unmount()
+  } finally {
+    restoreTimings()
+    restore()
+    focus.restore()
+  }
+})
+
+test('声明式屏条目后台通知：前台已处理不滞后补弹，SSE 断流挂起后重连复核，插件停用即时取消', async () => {
+  const focus = setPageFocus(true)
+  const { notifications, restore } = installGrantedNotification()
+  const restoreTimings = shrinkTimings(5, 3)
+  try {
+    const contributions = [PANEL_CONTRIBUTION, TERMINAL_SCREEN_CONTRIBUTION]
+    const harness = mountHarness({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [{ id: 't1', title: 'build', statusTone: 'working' }],
+        },
+      },
+    })
+
+    // 前台聚焦时 t1 完成 -> 标记已处理但不弹系统通知，随后切后台也不滞后补弹
+    harness.rerender({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [{ id: 't1', title: 'build', statusTone: 'done' }],
+        },
+      },
+    })
+    await sleep(20)
+    focus.set(false)
+    await sleep(20)
+    assert.equal(notifications.length, 0, '前台已处理的屏条目切后台绝不滞后补弹')
+
+    // 回到 working 后再次进入 blocked，但在防抖前 SSE 断流 -> 挂起，重连后补发一次
+    harness.rerender({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [{ id: 't1', title: 'build', statusTone: 'working' }],
+        },
+      },
+    })
+    harness.rerender({
+      locale: 'zh-CN',
+      sseConnected: false,
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [{ id: 't1', title: 'build', statusTone: 'blocked' }],
+        },
+      },
+    })
+    await sleep(20)
+    assert.equal(notifications.length, 0, 'SSE 断流期间不发出通知')
+
+    harness.rerender({
+      locale: 'zh-CN',
+      sseConnected: true,
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [{ id: 't1', title: 'build', statusTone: 'blocked' }],
+        },
+      },
+    })
+    await waitForCondition(() => notifications.length === 1)
+    assert.equal(notifications[0]!.title, '终端 等待你的处理')
+
+    // 新事件防抖窗口内插件被停用 -> 立即取消计时器不误发
+    harness.rerender({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: contributions,
+      pluginDocs: {
+        [BADGE_DOC_KEY]: IDLE_BADGE_DOC,
+        [TERMINAL_SUMMARY_DOC_KEY]: {
+          terminals: [{ id: 't1', title: 'build', statusTone: 'done' }],
+        },
+      },
+    })
+    harness.rerender({
+      locale: 'zh-CN',
+      conversations: [],
+      uiContributions: [PANEL_CONTRIBUTION],
+      pluginDocs: { [BADGE_DOC_KEY]: IDLE_BADGE_DOC },
+    })
+    await sleep(20)
+    assert.equal(notifications.length, 1, '插件停用后在途屏条目通知必须即时取消')
     harness.unmount()
   } finally {
     restoreTimings()

@@ -44,11 +44,7 @@ import {
   extractPastedImagesFromClipboardData,
   extractTerminalUrls,
   openSafeExternalUrl,
-  parseOsc9Notification,
-  parseOsc777Notification,
-  parseOsc99Notification,
   type ExtractedTerminalUrl,
-  type TerminalNotificationPayload,
   type TerminalZoomDirection,
 } from './clipboard-links.ts'
 
@@ -708,10 +704,8 @@ export interface XtermManagerOptions {
   /** Override mobile viewport detector (defaults to `isMobileViewport`). */
   isMobile?: () => boolean
   copyOnSelectEnabled?: boolean
-  defaultNotificationTitle?: string
   onData?: (data: string) => void
   onResize?: (cols: number, rows: number) => void
-  onBell?: () => void
   onFocusChange?: (focused: boolean) => void
   onClipboardCopy?: (text: string) => void
   onPasteImages?: (files: File[]) => void
@@ -724,7 +718,6 @@ export interface XtermManagerOptions {
   onOpenShortcuts?: () => void
   onClearTerminal?: () => void
   onSearchResults?: (result: SearchResultsSnapshot) => void
-  onOscNotification?: (payload: TerminalNotificationPayload) => void
   onWriteParsed?: () => void
   onScrollPositionChange?: (isAtBottom: boolean) => void
   onScrollbackStateChange?: (state: ScrollbackStateSnapshot) => void
@@ -886,9 +879,6 @@ export class XtermManager {
         }),
       )
     }
-    if (options.onBell) {
-      this.disposables.push(this.terminal.onBell(options.onBell))
-    }
     this.lastScrollBaseY = this.terminal.buffer?.active?.baseY ?? 0
     if (typeof this.terminal.onScroll === 'function') {
       this.disposables.push(
@@ -972,32 +962,6 @@ export class XtermManager {
           return true
         }),
       )
-
-      const fallbackTitle = options.defaultNotificationTitle ?? 'Terminal'
-      if (options.onOscNotification) {
-        const emit = options.onOscNotification
-        this.disposables.push(
-          parser.registerOscHandler(9, (data) => {
-            const parsed = parseOsc9Notification(data, fallbackTitle)
-            if (parsed) emit(parsed)
-            return true
-          }),
-        )
-        this.disposables.push(
-          parser.registerOscHandler(777, (data) => {
-            const parsed = parseOsc777Notification(data, fallbackTitle)
-            if (parsed) emit(parsed)
-            return true
-          }),
-        )
-        this.disposables.push(
-          parser.registerOscHandler(99, (data) => {
-            const parsed = parseOsc99Notification(data, fallbackTitle)
-            if (parsed) emit(parsed)
-            return true
-          }),
-        )
-      }
     }
   }
 

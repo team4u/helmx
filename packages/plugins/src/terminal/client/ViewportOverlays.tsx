@@ -206,13 +206,6 @@ export function TerminalMoreMenu({
             ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              icon={viewportState.desktopNotifications ? 'bell' : 'bell-off'}
-              checked={viewportState.desktopNotifications}
-              onSelect={() => void controllerRef.current?.toggleNotifications()}
-            >
-              {t(TERMINAL_COPY.desktopNotifications)}
-            </DropdownMenuItem>
-            <DropdownMenuItem
               icon="keyboard"
               checked={viewportState.keybarChecked}
               onSelect={() => controllerRef.current?.toggleKeybar()}

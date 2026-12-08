@@ -85,6 +85,7 @@ export interface TerminalSessionRecord {
 
 export interface TerminalSummaryEntry {
   id: string
+  title?: string
   processState: TerminalProcessState
   signalKind: TerminalAgentSignalKind
   unreadAttention: boolean
@@ -427,8 +428,10 @@ export function parseSummaryDoc(raw: unknown): {
     if (!entry) return
     const id = readStr(entry, 'id') || idHint
     if (id === '') return
+    const title = readStr(entry, 'title')
     const parsed: TerminalSummaryEntry = {
       id,
+      ...(title !== '' ? { title } : {}),
       processState: normalizeProcessState(entry['processState']),
       signalKind: normalizeSignalKind(entry['signalKind']),
       unreadAttention: entry['unreadAttention'] === true,
@@ -1211,14 +1214,6 @@ export const TERMINAL_COPY = {
   regexMode: { en: 'Regular Expression', 'zh-CN': '正则表达式' },
   noMatches: { en: 'No matches', 'zh-CN': '无匹配' },
   invalidRegex: { en: 'Invalid regex', 'zh-CN': '正则无效' },
-  desktopNotifications: { en: 'Desktop Notifications', 'zh-CN': '桌面通知' },
-  desktopNotificationsHint: { en: 'Notify when an unfocused terminal requests attention, finishes, or emits OSC/Bell alerts.', 'zh-CN': '当后台终端进入待确认、完成或触发 OSC/Bell 通知时发送桌面提醒。' },
-  notificationsDenied: { en: 'Browser notification permission is blocked.', 'zh-CN': '浏览器已阻止桌面通知权限。' },
-  notificationsUnsupported: { en: 'Desktop notifications require a secure context (HTTPS or localhost).', 'zh-CN': '桌面通知需要安全上下文（HTTPS 或 localhost）。' },
-  notificationBellTitle: { en: 'Terminal Bell', 'zh-CN': '终端提醒' },
-  notificationBellBody: { en: 'Bell alert received', 'zh-CN': '终端触发了响铃提醒' },
-  notificationNeedsAttention: { en: 'Waiting for your input', 'zh-CN': '终端正在等待你的确认' },
-  notificationDone: { en: 'Task completed', 'zh-CN': '终端任务已完成' },
   allTerminals: { en: 'All Terminals', 'zh-CN': '全部终端' },
   recentTerminals: { en: 'Recent Terminals', 'zh-CN': '最近使用的终端' },
   allNodes: { en: 'All Nodes', 'zh-CN': '全部节点' },
