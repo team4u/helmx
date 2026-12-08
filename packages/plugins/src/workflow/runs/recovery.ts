@@ -280,6 +280,19 @@ function workflowResumableVerdict(
   }
 }
 
+/**
+ * Identifies an interrupted subagent run backed by an external runtime (no durable native `conversationId`):
+ * its external process terminated on Hub restart and may already have mutated files on disk, so automatic
+ * in-place re-execution of the original non-idempotent prompt (or allocating a second worktree) is forbidden.
+ */
+export function isExternalSubagentWithoutConversation(header: SubagentRunHeader, detail: RunDetail): boolean {
+  const exec = header.execution ?? detail.subagentMeta?.execution
+  if (exec?.conversationId !== undefined) return false
+  if (exec?.executionId !== undefined) return true
+  const agentType = header.agentType ?? detail.subagentSpec?.agentType
+  return agentType !== undefined && agentType.includes(':')
+}
+
 /** Single authoritative resumability evaluator across startup recovery, explicit resume, and summary badges. */
 export function inspectRunResumability(
   header: RunHeader,
@@ -312,6 +325,23 @@ export function inspectRunResumability(
           resumable: false,
           code: 'missing_subagent_spec',
           reason: 'subagent run interrupted by process restart（缺少持久化启动规格 subagentSpec，无法自动恢复）',
+        }
+      }
+      if (isExternalSubagentWithoutConversation(header, detail)) {
+        const exec = header.execution ?? detail.subagentMeta?.execution
+        if (exec?.executionId !== undefined) {
+          return {
+            resumable: false,
+            code: 'interrupted',
+            reason:
+              `外部运行时子代理因进程重启中断（executionId: ${exec.executionId}，已保留原执行句柄与工作树现场，禁止静默重跑非幂等任务；请检视改动后按需显式调用 resume 或 resumeFromRunId 续接）`,
+          }
+        }
+        return {
+          resumable: false,
+          code: 'missing_execution_handle',
+          reason:
+            '外部运行时子代理因进程重启中断（尚未记录 executionId 执行句柄，禁止静默重跑非幂等任务）',
         }
       }
       return { resumable: true, kind: 'subagent', spec: detail.subagentSpec }
@@ -458,9 +488,12 @@ export class StartupRecoveryCoordinator {
       }
       const detail = repo.loadDetail(header)
       if (!autoRecover) {
+        const subagentExec = header.kind === 'subagent' ? (header.execution ?? detail.subagentMeta?.execution) : undefined
         const reason =
           header.kind === 'subagent'
-            ? 'subagent run interrupted by process restart（可凭 conversationId 通过 resume 续接）'
+            ? subagentExec?.conversationId === undefined && subagentExec?.executionId !== undefined
+              ? `subagent run interrupted by process restart（可凭 executionId ${subagentExec.executionId} 通过 resume 或 resumeFromRunId 续接）`
+              : 'subagent run interrupted by process restart（可凭 conversationId 通过 resume 续接）'
             : `run interrupted by process restart（账本完好，可经 resumeFromRunId 恢复）：${header.error ?? ''}`.trim()
         addFail(header, detail, 'interrupted', reason, childIds)
         continue
@@ -671,12 +704,13 @@ export class StartupRecoveryCoordinator {
     this.pendingOutboxNotifies.push(async () => {
       if (host.onBackgroundAgentSettled === undefined) return
       const summary = repo.fullSummaryOf(header, detail)
+      const exec = header.kind === 'subagent' ? (header.execution ?? detail.subagentMeta?.execution) : undefined
       const info =
         header.kind === 'subagent'
           ? {
               parentConversationId,
               ...(header.agentType !== undefined ? { agentType: header.agentType } : {}),
-              ...(header.execution !== undefined ? { execution: header.execution } : {}),
+              ...(exec !== undefined ? { execution: exec } : {}),
             }
           : { parentConversationId }
       await host.onBackgroundAgentSettled(summary, info)

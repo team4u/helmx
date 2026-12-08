@@ -39,9 +39,21 @@ export interface WorktreeLeaseRecord {
   createdAt: number
 }
 
-export interface WorktreeAgentBinding {
-  childId: number
-  parentConversationId: number
+export type WorktreeAgentBinding =
+  | {
+      childId: number
+      parentConversationId: number
+    }
+  | {
+      executionId: string
+      worktreeId: string
+      parentConversationId: number
+    }
+
+const EXECUTION_BINDING_KEY_PREFIX = 'exec:'
+
+export function executionBindingKvKey(executionId: string): string {
+  return worktreeKvKey(`${EXECUTION_BINDING_KEY_PREFIX}${executionId}`)
 }
 
 export interface WorktreeKvHandles {
@@ -379,6 +391,15 @@ export class WorktreeStore {
     return latestBy(active.length > 0 ? active : records, (r) => r.createdAt)
   }
 
+  getForExecution(executionId: string): ManagedWorktreeRecord | undefined {
+    if (!isNonBlank(executionId)) return undefined
+    const binding = this.kv.agentBindings.get(executionBindingKvKey(executionId))
+    if (binding === undefined || !('worktreeId' in binding) || binding.executionId !== executionId) {
+      return undefined
+    }
+    return this.findById(binding.worktreeId)
+  }
+
   /**
    * 当前会话经 `worktree_attach_current` 取得且仍活跃的工作树（含 detach 后解绑保留的记录），按创建时间取最新：
    * 再次 attach 复用它而不是从 HEAD 另建一棵，保留的提交不丢。
@@ -644,11 +665,17 @@ export class WorktreeStore {
   }
 
   async settleLeaseAfterNextFailure(token: string, execution: AgentExecutionInfo | undefined): Promise<void> {
-    if (execution?.conversationId === undefined || execution.executionId !== undefined) return
-    try {
-      if (!this.isConversationWorking(execution.conversationId)) await this.settleLease(token, true, false)
-    } catch {
+    if (execution === undefined) return
+    if (execution.conversationId !== undefined) {
+      try {
+        if (!this.isConversationWorking(execution.conversationId)) await this.settleLease(token, true, false)
+      } catch {
+        return
+      }
       return
+    }
+    if (execution.executionId !== undefined) {
+      await this.settleLease(token, true, false)
     }
   }
 
@@ -683,27 +710,35 @@ export class WorktreeStore {
     let removed = 0
     for (const { key: token, value: lease } of entries) {
       if (this.liveLeaseTokens.has(token)) continue
-      if (this.isLeaseActiveInHost(lease, activeInfos, activeKeys) || lease.info.executionId !== undefined) continue
+      if (this.isLeaseActiveInHost(lease, activeInfos, activeKeys)) continue
       if (lease.phase === 'pending') {
         if (this.kv.leases.delete(token)) removed += 1
         continue
       }
-      if (lease.phase === 'running' && lease.info.conversationId !== undefined) {
-        let stopped = false
-        try {
-          stopped = !this.isConversationWorking(lease.info.conversationId)
-        } catch (error) {
-          if (error instanceof HelmxError && error.code === 'not_found') stopped = true
-          else {
-            process.stderr.write(
-              `builtin:worktree reconcileStoppedNativeLeases: skip lease ${lease.worktreeId} (conv ${lease.info.conversationId} lookup failed): ${
-                error instanceof Error ? error.message : String(error)
-              }\n`,
-            )
+      if (lease.phase === 'running') {
+        if (lease.info.conversationId !== undefined) {
+          let stopped = false
+          try {
+            stopped = !this.isConversationWorking(lease.info.conversationId)
+          } catch (error) {
+            if (error instanceof HelmxError && error.code === 'not_found') stopped = true
+            else {
+              process.stderr.write(
+                `builtin:worktree reconcileStoppedNativeLeases: skip lease ${lease.worktreeId} (conv ${lease.info.conversationId} lookup failed): ${
+                  error instanceof Error ? error.message : String(error)
+                }\n`,
+              )
+            }
           }
+          if (stopped && this.kv.leases.delete(token)) {
+            removed += 1
+          }
+          continue
         }
-        if (stopped && this.kv.leases.delete(token)) {
-          removed += 1
+        // Orphaned external execution lease from a prior Hub process (reconcileAfter: [WORKFLOW_PLUGIN_ID]
+        // ensures workflow recovery has already run, and active executions were skipped above).
+        if (lease.info.executionId !== undefined) {
+          if (this.kv.leases.delete(token)) removed += 1
         }
       }
     }
@@ -715,20 +750,49 @@ export class WorktreeStore {
   resolveResumeChildId(request: AgentSpawnRequest): number | undefined {
     if (request.resume === undefined) return undefined
     if (/^\d+$/.test(request.resume)) return Number(request.resume)
-    return this.kv.agentBindings.get(worktreeKvKey(request.resume))?.childId
+    const binding = this.kv.agentBindings.get(worktreeKvKey(request.resume))
+    return binding !== undefined && 'childId' in binding ? binding.childId : undefined
   }
 
   recordAgentBinding(agentId: string | undefined, childId: number | undefined, parentConversationId: number): void {
     if (agentId === undefined || agentId === '' || childId === undefined) return
     const kvKey = worktreeKvKey(agentId)
     const existing = this.kv.agentBindings.get(kvKey)
-    if (existing !== undefined && existing.childId === childId && existing.parentConversationId === parentConversationId) return
+    if (
+      existing !== undefined &&
+      'childId' in existing &&
+      existing.childId === childId &&
+      existing.parentConversationId === parentConversationId
+    ) {
+      return
+    }
     this.kv.agentBindings.set(kvKey, { childId, parentConversationId })
+  }
+
+  recordExecutionBinding(
+    executionId: string | undefined,
+    worktreeId: string,
+    parentConversationId: number,
+  ): void {
+    if (!isNonBlank(executionId) || !isNonBlank(worktreeId)) return
+    const kvKey = executionBindingKvKey(executionId)
+    const existing = this.kv.agentBindings.get(kvKey)
+    if (
+      existing !== undefined &&
+      'executionId' in existing &&
+      existing.executionId === executionId &&
+      existing.worktreeId === worktreeId &&
+      existing.parentConversationId === parentConversationId
+    ) {
+      return
+    }
+    this.kv.agentBindings.set(kvKey, { executionId, worktreeId, parentConversationId })
   }
 
   pruneConversation(conversationId: number): void {
     for (const entry of listAllKv(this.kv.agentBindings)) {
-      if (entry.value.childId === conversationId || entry.value.parentConversationId === conversationId) {
+      const childMatches = 'childId' in entry.value && entry.value.childId === conversationId
+      if (childMatches || entry.value.parentConversationId === conversationId) {
         this.kv.agentBindings.delete(entry.key)
       }
     }
@@ -757,7 +821,8 @@ export class WorktreeStore {
   async reconcileDeletedConversations(isConversationAlive: (id: number) => boolean): Promise<number> {
     let pruned = 0
     for (const entry of listAllKv(this.kv.agentBindings)) {
-      if (!isConversationAlive(entry.value.childId) || !isConversationAlive(entry.value.parentConversationId)) {
+      const childDead = 'childId' in entry.value && !isConversationAlive(entry.value.childId)
+      if (childDead || !isConversationAlive(entry.value.parentConversationId)) {
         if (this.kv.agentBindings.delete(entry.key)) pruned += 1
       }
     }

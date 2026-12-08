@@ -170,25 +170,46 @@ export class WorktreeIsolation {
       }
       return next(request)
     }
-    const resumeChildId = request.resume !== undefined ? this.store.resolveResumeChildId(request) : undefined
-    if (resumeChildId !== undefined) {
-      const existing = this.allocator.getForConversation(resumeChildId)
-      if (existing !== undefined) {
-        return resumeWithWorktree(this.spawnCtx(), request, resumeChildId, existing, next)
-      }
-      if (request.isolation === 'worktree') {
-        throw new HelmxError(
-          'resume_cwd_conflict',
-          `子会话 ${request.resume} 创建时未启用 worktree 隔离，不支持在 resume 时中途切换为 worktree 隔离`,
-          409,
-          { resume: request.resume },
-        )
-      }
-    }
-    if (request.isolation === 'worktree') {
-      if (request.resume !== undefined && resumeChildId === undefined) {
+    if (request.resume !== undefined) {
+      const resumeChildId = this.store.resolveResumeChildId(request)
+      if (resumeChildId !== undefined) {
+        const existing = this.allocator.getForConversation(resumeChildId)
+        if (existing !== undefined) {
+          return resumeWithWorktree(this.spawnCtx(), request, { kind: 'conversation', childId: resumeChildId }, existing, next)
+        }
+        const existingByExecution = this.allocator.getForExecution(request.resume)
+        if (existingByExecution !== undefined) {
+          return resumeWithWorktree(
+            this.spawnCtx(),
+            request,
+            { kind: 'execution', executionId: request.resume },
+            existingByExecution,
+            next,
+          )
+        }
+        if (request.isolation === 'worktree') {
+          throw new HelmxError(
+            'resume_cwd_conflict',
+            `子会话 ${request.resume} 创建时未启用 worktree 隔离，不支持在 resume 时中途切换为 worktree 隔离`,
+            409,
+            { resume: request.resume },
+          )
+        }
         return next(request)
       }
+      const existingByExecution = this.allocator.getForExecution(request.resume)
+      if (existingByExecution !== undefined) {
+        return resumeWithWorktree(
+          this.spawnCtx(),
+          request,
+          { kind: 'execution', executionId: request.resume },
+          existingByExecution,
+          next,
+        )
+      }
+      return next(request)
+    }
+    if (request.isolation === 'worktree') {
       return spawnWithWorktree(this.spawnCtx(), request, next)
     }
     return next(request)
@@ -236,9 +257,14 @@ export class WorktreeIsolation {
    * bindConversation -> 脱敏/密检写入 hold -> 释放临时 pending 租约并 flush。
    */
   async acquireWorktree(input: AcquireWorktreeInput, signal?: AbortSignal): Promise<AcquireWorktreeResult> {
-    if (!Number.isSafeInteger(input.conversationId) || input.conversationId < 1) {
+    if (input.conversationId !== undefined && (!Number.isSafeInteger(input.conversationId) || input.conversationId < 1)) {
       throw new HelmxError('validation_error', 'conversationId 必须为正整数', 400, {
         conversationId: input.conversationId,
+      })
+    }
+    if (input.executionId !== undefined && (typeof input.executionId !== 'string' || input.executionId.trim() === '')) {
+      throw new HelmxError('validation_error', 'executionId 必须为非空字符串', 400, {
+        executionId: input.executionId,
       })
     }
     if (!Number.isSafeInteger(input.parentConversationId) || input.parentConversationId < 1) {
@@ -265,11 +291,13 @@ export class WorktreeIsolation {
         fork: input.fork,
       })
     }
-    // 在任何远端解析与 git 副作用前先做 hold 形状校验与机密检查，防遗留孤儿工作树。
-    this.allocator.prepareHold(input.hold, {
+    const holdIdentity = {
       parentConversationId: input.parentConversationId,
-      conversationId: input.conversationId,
-    })
+      ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+      ...(input.executionId !== undefined ? { executionId: input.executionId } : {}),
+    }
+    // 在任何远端解析与 git 副作用前先做 hold 形状校验与机密检查，防遗留孤儿工作树。
+    this.allocator.prepareHold(input.hold, holdIdentity)
 
     const target = await this.deps.host.resolveSpawnTarget({
       parentConversationId: input.parentConversationId,
@@ -291,11 +319,13 @@ export class WorktreeIsolation {
           leaseToken = await this.store.openPendingLease({ nodeId: pending.nodeId, path: pending.path })
         },
       })
-      this.allocator.bindConversation(record.path, record.nodeId, input.conversationId)
-      this.allocator.setHold(record.id, input.hold, {
-        parentConversationId: input.parentConversationId,
-        conversationId: input.conversationId,
-      })
+      if (input.conversationId !== undefined) {
+        this.allocator.bindConversation(record.path, record.nodeId, input.conversationId)
+      }
+      if (input.executionId !== undefined) {
+        this.allocator.bindExecution(record.path, record.nodeId, input.executionId, input.parentConversationId)
+      }
+      this.allocator.setHold(record.id, input.hold, holdIdentity)
       holdPersisted = true
       if (leaseToken !== '') {
         await this.store.settleLease(leaseToken, false, true)
@@ -334,6 +364,10 @@ export class WorktreeIsolation {
 
   getForConversation(conversationId: number): ManagedWorktreeRecord | undefined {
     return this.allocator.getForConversation(conversationId)
+  }
+
+  getForExecution(executionId: string): ManagedWorktreeRecord | undefined {
+    return this.allocator.getForExecution(executionId)
   }
 
   private static requireConversationId(conversationId: number): void {

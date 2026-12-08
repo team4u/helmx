@@ -279,6 +279,19 @@ export class WorktreeAllocator {
     this.store.updateRecord(id, (r) => ({ ...r, conversationId }))
   }
 
+  bindExecution(worktreePath: string, nodeId: string, executionId: string, parentConversationId: number): void {
+    const id = `${nodeId}:${worktreePath}`
+    if (this.store.findById(id) === undefined) {
+      throw new HelmxError(
+        'not_found',
+        `受管 worktree 记录 ${id} 不存在，无法绑定外部执行 ${executionId}`,
+        404,
+        { id, executionId },
+      )
+    }
+    this.store.recordExecutionBinding(executionId, id, parentConversationId)
+  }
+
   /** 解除会话与工作树的活动绑定（工作树与分支原样保留，后续 cleanup 不再受该会话 working 状态保护）。 */
   unbindConversation(worktreeId: string): void {
     this.store.updateRecord(worktreeId, (r) => {
@@ -311,6 +324,10 @@ export class WorktreeAllocator {
 
   getForConversation(conversationId: number): ManagedWorktreeRecord | undefined {
     return this.store.getForConversation(conversationId)
+  }
+
+  getForExecution(executionId: string): ManagedWorktreeRecord | undefined {
+    return this.store.getForExecution(executionId)
   }
 
   /** 当前会话经 attach 取得且仍活跃的工作树（含 detach 后保留的未绑定记录，取最新）。 */

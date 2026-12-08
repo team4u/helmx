@@ -7,7 +7,8 @@ import type { WorktreeKvHandles } from './worktree-store.js'
 import type { CleanupResult } from './worktree-types.js'
 
 export interface AcquireWorktreeInput {
-  conversationId: number
+  conversationId?: number
+  executionId?: string
   parentConversationId: number
   profileId?: string
   requestNodeId?: string

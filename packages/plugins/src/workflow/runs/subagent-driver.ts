@@ -22,7 +22,12 @@ import {
   type WorkflowRunRequest,
   type WorkflowRunSummary,
 } from '../../contracts.js'
-import { applyTerminalResumability, classifyRunFailureCode, inspectRunResumability } from './recovery.js'
+import {
+  applyTerminalResumability,
+  classifyRunFailureCode,
+  inspectRunResumability,
+  isExternalSubagentWithoutConversation,
+} from './recovery.js'
 import {
   assertResumeConversationMatch,
   writeRedactedStderr,
@@ -248,6 +253,16 @@ export class SubagentRunDriver {
     const spec = detail.subagentSpec
     if (spec === undefined) {
       throw new HelmxError('missing_subagent_spec', `后台子代理 ${header.id} 缺少 subagentSpec，无法恢复`, 500)
+    }
+    // Defense-in-depth: external runtimes without a native conversationId must never be silently
+    // re-spawned with their original non-idempotent prompt and isolation='worktree' after restart.
+    if (isExternalSubagentWithoutConversation(header, detail)) {
+      throw new HelmxError(
+        'unsupported_runtime',
+        `外部运行时子代理 ${header.id} 无原生 conversationId，禁止原位重跑非幂等任务；应以失败中断收口并经显式 resume 续接`,
+        409,
+        { runId: header.id, ...(header.execution?.executionId !== undefined ? { executionId: header.execution.executionId } : {}) },
+      )
     }
     const existingNode = detail.nodes?.[0] ?? header.nodes?.[0]
     const specModel = spec.model?.trim()

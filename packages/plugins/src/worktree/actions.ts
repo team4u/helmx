@@ -167,10 +167,20 @@ const INSPECT_WORKTREE_FILE_INPUT_SCHEMA = s.object({
 })
 
 const ACQUIRE_WORKTREE_INPUT_SCHEMA = s.object({
-  conversationId: s.integer({
-    minimum: 1,
-    description: 'Worker conversation ID to bind to the newly allocated worktree',
-  }),
+  conversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description:
+        'Optional worker conversation ID to bind to the newly allocated worktree (omit for external runtimes without a native conversation)',
+    }),
+  ),
+  executionId: s.optional(
+    s.string({
+      minLength: 1,
+      pattern: /\S/,
+      description: 'Optional external runtime execution ID to bind to the newly allocated worktree',
+    }),
+  ),
   parentConversationId: s.integer({
     minimum: 1,
     description: 'Parent or coordinator conversation ID used to resolve the spawn target',
@@ -561,7 +571,8 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
       const callerPluginId = requireCallerPluginId(context, 'acquire_worktree')
       return isolation.acquireWorktree(
         {
-          conversationId: input.conversationId,
+          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+          ...(input.executionId !== undefined ? { executionId: input.executionId } : {}),
           parentConversationId: input.parentConversationId,
           ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
           ...(input.requestNodeId !== undefined ? { requestNodeId: input.requestNodeId } : {}),
