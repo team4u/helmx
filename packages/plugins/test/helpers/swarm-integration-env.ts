@@ -336,6 +336,7 @@ export async function openSwarmEnv(
 
 export function captureRequestMeta(messages: readonly Record<string, unknown>[]): {
   toolNames: string[]
+  toolDescriptions: Record<string, string>
   sectionsById: Record<string, string>
 } {
   const tools = getCurrentTools(messages as never)
@@ -349,6 +350,7 @@ export function captureRequestMeta(messages: readonly Record<string, unknown>[])
   }
   return {
     toolNames: tools.map((t) => t.name),
+    toolDescriptions: Object.fromEntries(tools.map((t) => [t.name, t.description])),
     sectionsById,
   }
 }

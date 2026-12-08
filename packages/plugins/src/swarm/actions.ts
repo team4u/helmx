@@ -2,6 +2,7 @@
  * builtin:swarm single-point action & model-tool declarations (11 business tools + 1 query action + 1 UI completer).
  */
 import type { ConversationScope, HelmxPluginContext, JsonSchema, MaybePromise, PluginActionContext } from '@helmx/protocol'
+import { DIRECT_WORK_GUIDELINE } from '../dispatch-guidelines.js'
 import {
   COORDINATOR_SCOPE,
   HISTORY_PARTICIPANT_SCOPE,
@@ -129,9 +130,14 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'create_group', cli: ['create-group', 'Create an active swarm collaboration group'],
     description: 'Create an active swarm collaboration group on a top-level conversation (default cap: 12 concurrent active workers per group, configurable via maxWorkersPerGroup).',
     toolDescription:
-      'Start a peer swarm collaboration board on the current top-level human conversation (unlocks swarm_* tools; default cap is 12 concurrent active workers per group—check maxWorkersPerGroup in the output and batch/archive finished idle workers when coordinating larger workloads). Use for concurrent role division, live peer handoffs, or writer/reviewer loops.',
+      'Start a peer swarm collaboration board on the current top-level human conversation (unlocks swarm_* tools; default cap is 12 concurrent active workers per group—check maxWorkersPerGroup in the output and batch/archive finished idle workers when coordinating larger workloads). Use only for open-ended multi-round peer collaboration (live peer handoffs, writer/reviewer loops, or reshaping the squad mid-flight), not for one-off concurrent role division, a single subtask, or a fixed pipeline.',
     promptGuidelines: [
-      'Open a peer group only for open-ended multi-round peer collaboration (live handoffs, writer/reviewer loops, or reshaping the squad mid-flight) and create it upfront before any subagent call; otherwise work directly in the current turn, use subagent for one self-contained subtask, or SubagentWorkflow for a fixed graph.',
+      // 与 subagent / SubagentWorkflow 共用同一套「默认自己做 + 委派门槛」，避免各派工工具各说一套；
+      // 不点名其他插件的工具名：builtin:workflow 停用时 Swarm 仍独立可用，其指引不得推荐不可用工具。
+      // promptGuidelines 是注册期静态元数据，运行时停用其他插件不会重算，因此不用「按 enablement 拼字符串」
+      // 的方案（停用后会留下过期推荐），而是保持自包含措辞。
+      DIRECT_WORK_GUIDELINE,
+      'Open a peer group only for open-ended multi-round peer collaboration (live handoffs, writer/reviewer loops, or reshaping the squad mid-flight) and create it upfront before any delegation; while a group is active, keep all delegation on its board. Otherwise work directly in the current turn — do not open a group just to parallelize a splittable task or to avoid doing the work yourself.',
       'Once active, call load_skill({ skillId: "swarm" }) when available before dispatching workers via swarm_dispatch_worker.',
     ],
     inputSchema: Schemas.createGroupInputSchema, outputSchema: Schemas.createGroupOutputSchema,

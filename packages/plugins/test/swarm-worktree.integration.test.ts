@@ -420,6 +420,42 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       await kernel.plugins.disable(WORKFLOW_ID)
       assert.equal(kernel.plugins.list().find((p) => p.id === WORKFLOW_ID)?.enabled, false)
 
+      // Swarm 独立可用：无组顶层会话首轮不得看到或推荐任何 workflow 派工工具；
+      // swarm_create_group 的指引与 description 保留 Swarm 自身指导，但不点名不可用工具。
+      const probe = await kernel.conversations.createConversation({ title: 'No-Workflow Probe', profileId: 'assistant', cwd: repoDir })
+      const probeCaptures: Array<ReturnType<typeof captureRequestMeta>> = []
+      env.faux.setResponses([
+        (ctx: { messages: unknown[] }) => {
+          probeCaptures.push(captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]))
+          return fauxAssistantMessage('probe done')
+        },
+        (ctx: { messages: unknown[] }) => fauxAssistantMessage('probe follow-up'),
+      ])
+      await kernel.conversations.submitInput(probe.id, '检查工具与指引')
+      await kernel.conversations.waitForIdle(probe.id)
+      const probeMeta = probeCaptures.at(-1)!
+      for (const workflowTool of ['subagent', 'SubagentWorkflow', 'workflow_steer', 'workflow_switch_model']) {
+        assert.equal(probeMeta.toolNames.includes(workflowTool), false, `workflow 停用后不得暴露 ${workflowTool}：${probeMeta.toolNames.join(',')}`)
+      }
+      assert.ok(probeMeta.toolNames.includes('swarm_create_group'), `Swarm 独立启用应暴露 swarm_create_group：${probeMeta.toolNames.join(',')}`)
+      const probeGuidelines = probeMeta.sectionsById['prompt.tools.guidelines'] ?? ''
+      assert.ok(probeGuidelines.includes('- swarm_create_group: Work directly in the current turn'), `Swarm 指引应默认自己做：${probeGuidelines}`)
+      assert.ok(probeGuidelines.includes('open-ended multi-round peer collaboration'), `Swarm 指引应保留多轮协作门槛：${probeGuidelines}`)
+      assert.equal(probeGuidelines.includes('subagent'), false, `Swarm 指引不得推荐已停用的 subagent：${probeGuidelines}`)
+      assert.equal(probeGuidelines.includes('SubagentWorkflow'), false, `Swarm 指引不得推荐已停用的 SubagentWorkflow：${probeGuidelines}`)
+      assert.equal(
+        probeMeta.toolDescriptions['swarm_create_group']?.includes('Use for concurrent role division'),
+        false,
+        `swarm_create_group description 不得再用宽泛的 concurrent role division：${probeMeta.toolDescriptions['swarm_create_group']}`,
+      )
+      assert.ok(
+        probeMeta.toolDescriptions['swarm_create_group']?.includes('open-ended multi-round peer collaboration'),
+        `swarm_create_group description 应限定多轮协作：${probeMeta.toolDescriptions['swarm_create_group']}`,
+      )
+      const probeActions = probeMeta.sectionsById['prompt.actions'] ?? ''
+      assert.equal(probeActions.includes('builtin:workflow'), false, `workflow 停用后动作目录不得出现 builtin:workflow：${probeActions}`)
+      assert.equal(probeActions.includes('subagent'), false, `workflow 停用后动作目录不得推荐 subagent：${probeActions}`)
+
       const coord = await kernel.conversations.createConversation({ title: 'No-Workflow Coord', profileId: 'assistant', cwd: repoDir })
       const { groupId } = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
@@ -427,11 +463,17 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { title: 'Worktree-Only Squad', conversationId: coord.id },
       )) as { groupId: string }
 
+      // 捕获活跃主控的首轮：保留 swarm 自身指导（active_swarm_group / swarm_* 工具），不出现任何 workflow 派工工具或推荐文案。
+      const coordCaptures: Array<ReturnType<typeof captureRequestMeta>> = []
       // 单 worker：worktree 内提交一个文件并 done（快照来自 builtin:worktree inspect）。
       let coderStep = 0
-      env.faux.setResponses(Array.from({ length: 8 }, () => (ctx: { messages: unknown[] }) => {
+      env.faux.setResponses(Array.from({ length: 12 }, () => (ctx: { messages: unknown[] }) => {
         const meta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
         const groupSec = meta.sectionsById['swarm.active_group'] ?? ''
+        if (groupSec.includes('role="coordinator"')) {
+          coordCaptures.push(meta)
+          return fauxAssistantMessage('Coordinator ready.')
+        }
         if (!groupSec.includes('name="coder"')) return fauxAssistantMessage('coordinator idle')
         coderStep += 1
         if (coderStep === 1) {
@@ -448,6 +490,22 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         }
         return fauxAssistantMessage('Coder finished.')
       }))
+
+      // 活跃主控首轮：Swarm 自身指导保留，workflow 派工工具与推荐文案零出现。
+      await kernel.conversations.submitInput(coord.id, '确认协同准备')
+      await kernel.conversations.waitForIdle(coord.id)
+      const coordMeta = coordCaptures.at(-1)!
+      assert.ok(coordMeta.toolNames.includes('swarm_dispatch_worker'), `活跃主控应保留 swarm_dispatch_worker：${coordMeta.toolNames.join(',')}`)
+      for (const workflowTool of ['subagent', 'SubagentWorkflow', 'workflow_steer', 'workflow_switch_model']) {
+        assert.equal(coordMeta.toolNames.includes(workflowTool), false, `活跃主控不得暴露 ${workflowTool}：${coordMeta.toolNames.join(',')}`)
+      }
+      const coordGuidelines = coordMeta.sectionsById['prompt.tools.guidelines'] ?? ''
+      assert.equal(coordGuidelines.includes('subagent'), false, `活跃主控指引不得推荐 subagent：${coordGuidelines}`)
+      assert.equal(coordGuidelines.includes('SubagentWorkflow'), false, `活跃主控指引不得推荐 SubagentWorkflow：${coordGuidelines}`)
+      const coordSection = coordMeta.sectionsById['swarm.active_group'] ?? ''
+      assert.ok(coordSection.includes('role="coordinator"'), `应注入活跃主控 section：${coordSection.slice(0, 200)}`)
+      assert.ok(coordSection.includes('swarm_dispatch_worker'), `主控 section 应保留派工指导：${coordSection.slice(0, 200)}`)
+      assert.ok(coordSection.includes('Do not write business code'), `主控 section 应保留协调规则：${coordSection.slice(0, 200)}`)
 
       const coder = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,

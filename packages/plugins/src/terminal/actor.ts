@@ -121,10 +121,12 @@ import {
   detectAgentKindFromProcessArgs,
   findEphemeralDescendantPids,
   isInteractiveShellCommand,
+  normalizeCommandName,
   parseDescendantProcessPids,
   projectTerminalSummary,
   sanitizeSignalSummary,
   type StateMachineTimers,
+  type TerminalPresetPolicy,
 } from './state-machine.js'
 import {
   buildAttachControlArgs,
@@ -526,6 +528,7 @@ export interface TerminalActorOptions {
   resizeDebounceMs?: number
   bgProcessWatchIntervalMs?: number
   timers?: Partial<StateMachineTimers>
+  resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
   onClientCountChange: (actor: TerminalActor) => void
 }
@@ -536,9 +539,10 @@ export class TerminalActor {
   readonly #provider: TerminalPipeProvider
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
-  readonly #statusStrategy: TerminalStatusStrategy
+  #statusStrategy: TerminalStatusStrategy
   readonly #resizeDebounceMs: number
   readonly #now: () => number
+  readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
   readonly #onClientCountChange: (actor: TerminalActor) => void
 
@@ -597,6 +601,7 @@ export class TerminalActor {
         : 250
     this.#bgWatchIntervalMs = options.bgProcessWatchIntervalMs ?? BG_PROCESS_WATCH_INTERVAL_MS
     this.#now = options.timers?.now ?? (() => Date.now())
+    this.#resolveForegroundPresetPolicy = options.resolveForegroundPresetPolicy
     this.#onStateChange = options.onStateChange
     this.#onClientCountChange = options.onClientCountChange
 
@@ -605,6 +610,7 @@ export class TerminalActor {
       presetCommand: options.launch?.command ?? options.preset?.command,
       statusStrategy: options.preset?.statusStrategy ?? 'shell',
       blockedPatterns: options.preset?.blockedPatterns,
+      workingPatterns: options.preset?.workingPatterns,
       debounceMs: options.debounceMs,
       pendingIdleMs: options.pendingIdleMs,
       sendGraceMs: options.sendGraceMs,
@@ -678,8 +684,41 @@ export class TerminalActor {
 
   /** True when the active session is a known CLI agent (`agy`/`claude`/`codex`) or non-shell agent strategy. */
   isKnownTuiOrAgentSession(): boolean {
-    if (this.#stateMachine.activeAgentKind !== null) return true
-    return this.#statusStrategy !== 'shell'
+    if (this.#stateMachine.isHeuristicAgentActive()) return true
+    return this.#stateMachine.effectiveStatusStrategy !== 'shell'
+  }
+
+  /** Hot-update the base preset policy for this running terminal (triggered by `preset_save` / `preset_delete`). */
+  updatePresetPolicy(policy: TerminalPresetPolicy): void {
+    this.#statusStrategy = policy.statusStrategy ?? 'shell'
+    const baseChanged = this.#stateMachine.updatePresetPolicy(policy)
+    const runtimeChanged = this.#syncRuntimePresetPolicy(this.#stateMachine.snapshot.foregroundCommand)
+    if ((baseChanged || runtimeChanged) && this.#shouldInspectScreen()) {
+      void this.#inspectScreen().catch(() => undefined)
+    }
+  }
+
+  /** Re-evaluate any runtime foreground preset policy after global preset changes. */
+  refreshRuntimePresetPolicy(): void {
+    const runtimeChanged = this.#syncRuntimePresetPolicy(this.#stateMachine.snapshot.foregroundCommand)
+    if (runtimeChanged && this.#shouldInspectScreen()) {
+      void this.#inspectScreen().catch(() => undefined)
+    }
+  }
+
+  #syncRuntimePresetPolicy(foregroundCommand: string | undefined): boolean {
+    if (this.#resolveForegroundPresetPolicy === undefined) return false
+    const trimmed = foregroundCommand?.trim() ?? ''
+    if (trimmed.length === 0 || isInteractiveShellCommand(trimmed)) {
+      return this.#stateMachine.setRuntimePresetPolicy(null)
+    }
+    // Only apply dynamic foreground preset policy when the session's own preset is `shell`
+    // (or when a shell terminal launched a known/custom agent interactively).
+    if (this.#statusStrategy !== 'shell') {
+      return this.#stateMachine.setRuntimePresetPolicy(null)
+    }
+    const matched = this.#resolveForegroundPresetPolicy(trimmed)
+    return this.#stateMachine.setRuntimePresetPolicy(matched)
   }
 
   get alternateOn(): boolean {
@@ -797,6 +836,9 @@ export class TerminalActor {
         const parsed = parseSubscriptionMetadata(event.value)
         if (parsed !== undefined) {
           const prevFg = this.#stateMachine.snapshot.foregroundCommand
+          if (parsed.foregroundCommand !== prevFg) {
+            this.#syncRuntimePresetPolicy(parsed.foregroundCommand)
+          }
           this.#stateMachine.onTmuxMetadata(parsed)
           if (parsed.foregroundCommand !== prevFg) {
             this.#handleForegroundTransition(parsed.foregroundCommand)
@@ -1056,6 +1098,9 @@ export class TerminalActor {
     this.#cols = meta.cols
     this.#rows = meta.rows
     const prevFg = this.#stateMachine.snapshot.foregroundCommand
+    if (meta.foregroundCommand !== prevFg) {
+      this.#syncRuntimePresetPolicy(meta.foregroundCommand)
+    }
     this.#stateMachine.onTmuxMetadata({
       foregroundCommand: meta.foregroundCommand,
       paneTitle: meta.paneTitle,
@@ -1067,7 +1112,7 @@ export class TerminalActor {
       if (meta.foregroundCommand !== prevFg) {
         this.#handleForegroundTransition(meta.foregroundCommand)
       }
-      if (this.#stateMachine.activeAgentKind !== null) {
+      if (this.#stateMachine.isHeuristicAgentActive()) {
         await this.#inspectScreen().catch(() => undefined)
       } else if (this.#pendingShellBgCheck) {
         this.#pendingShellBgCheck = false
@@ -2042,7 +2087,7 @@ export class TerminalActor {
   #shouldInspectScreen(): boolean {
     if (this.#disposed || this.#pipe === undefined) return false
     if (this.#stateMachine.snapshot.processState !== 'running') return false
-    if (this.#stateMachine.activeAgentKind !== null) return true
+    if (this.#stateMachine.isHeuristicAgentActive()) return true
     const fg = this.#stateMachine.snapshot.foregroundCommand
     return fg !== undefined && fg.trim().length > 0 && !isInteractiveShellCommand(fg)
   }
@@ -2159,7 +2204,7 @@ export class TerminalActor {
       }
       return
     }
-    if (this.#stateMachine.activeAgentKind !== null) {
+    if (this.#stateMachine.isHeuristicAgentActive()) {
       this.#baselineDirty = true
       if (
         this.#stateMachine.snapshot.agentSignal.kind !== 'working' &&
@@ -3770,6 +3815,7 @@ export class TerminalManager {
       this.#presetsDoc.set(nextDoc)
       this.#launchDoc.set({ ...this.#getLaunch(), presets: nextLaunch })
       await Promise.all([this.#presetsDoc.flush(), this.#launchDoc.flush()])
+      this.#syncActorPresetPolicies()
       return { item: saved }
     })
   }
@@ -3788,6 +3834,7 @@ export class TerminalManager {
       this.#presetsDoc.set(nextDoc)
       this.#launchDoc.set({ ...currentLaunch, presets: nextLaunch })
       await Promise.all([this.#presetsDoc.flush(), this.#launchDoc.flush()])
+      this.#syncActorPresetPolicies()
       return { id: input.id.trim(), deleted, resetToBuiltin }
     })
   }
@@ -4353,6 +4400,7 @@ export class TerminalManager {
       silenceMs: this.#silenceMs,
       resizeDebounceMs: this.#resizeDebounceMs,
       timers: this.#timers,
+      resolveForegroundPresetPolicy: (cmd) => this.#resolvePresetPolicyForCommand(cmd),
       onStateChange: (_actor, discreteChanged) => {
         if (discreteChanged) this.#publishSummary()
       },
@@ -4362,6 +4410,51 @@ export class TerminalManager {
     })
     this.#actors.set(session.id, actor)
     return actor
+  }
+
+  #resolvePresetPolicyForCommand(command: string): TerminalPresetPolicy | null {
+    const norm = normalizeCommandName(command)
+    if (norm.length === 0) return null
+    for (const preset of this.#effectivePresets()) {
+      if (preset.statusStrategy === undefined || preset.statusStrategy === 'shell') continue
+      const candidates = [
+        normalizeCommandName(preset.command),
+        normalizeCommandName(preset.probeBinary),
+        ...(preset.command === undefined && preset.probeBinary === undefined
+          ? [normalizeCommandName(preset.id)]
+          : []),
+      ].filter((c) => c.length > 0)
+      if (candidates.includes(norm)) {
+        return {
+          statusStrategy: preset.statusStrategy,
+          ...(preset.blockedPatterns !== undefined
+            ? { blockedPatterns: preset.blockedPatterns }
+            : {}),
+          ...(preset.workingPatterns !== undefined
+            ? { workingPatterns: preset.workingPatterns }
+            : {}),
+        }
+      }
+    }
+    return null
+  }
+
+  #syncActorPresetPolicies(): void {
+    const presetsById = new Map<string, TerminalPreset>(
+      this.#effectivePresets().map((preset) => [preset.id, preset]),
+    )
+    for (const actor of this.#actors.values()) {
+      const preset = presetsById.get(actor.session.presetId)
+      if (preset !== undefined) {
+        actor.updatePresetPolicy({
+          statusStrategy: preset.statusStrategy ?? 'shell',
+          blockedPatterns: preset.blockedPatterns,
+          workingPatterns: preset.workingPatterns,
+        })
+      } else {
+        actor.refreshRuntimePresetPolicy()
+      }
+    }
   }
 
   #toViewItem(session: TerminalSession): TerminalViewItem {

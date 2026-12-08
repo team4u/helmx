@@ -143,6 +143,7 @@ import {
   savePresetInDoc,
   validateCommandAndArgs,
   validateEnvMap,
+  validatePresetSaveInput,
   validateTerminalModel,
 } from '../src/terminal/presets.js'
 import { TerminalRingBuffer, stripAnsiAndControl } from '../src/terminal/ring-buffer.js'
@@ -151,11 +152,13 @@ import {
   TerminalStateMachine,
   areTerminalSummariesEqual,
   classifyAgentScreen,
+  classifyGenericAgentScreen,
   detectAgentKindFromCommand,
   detectAgentKindFromProcessArgs,
   findEphemeralDescendantPids,
   isInteractiveShellCommand,
   matchBlockedTailHeuristic,
+  matchWorkingTailHeuristic,
   parseDescendantProcessPids,
   parseHookStatePayload,
   projectTerminalSummary,
@@ -1123,6 +1126,246 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
     assert.equal(sm.isPendingIdleActive(), false)
     assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
     assert.equal(sm.snapshot.unreadAttention, true)
+
+    sm.dispose()
+  })
+
+  it('classifies agy background swarm / subagent footer as working with Agent dock summary and returns to idle_hint when only dismissed Swarm banner remains', () => {
+    const swarmWorkingScreen = [
+      'Run /swarm board (default shortcut alt+s) to open the live board.',
+      '────────────────────────────────────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────────────────────────────────────',
+      '  ● Swarm(SP-1 Vitest Migration)  verifier: @vitest-core passed · 22 posts · alt+s board · alt+x dismiss',
+      '  ● Agent(worker: Swarm Worker (vitest-core))  Running command · 46m31s',
+      '────────────────────────────────────────────────────────────────────────',
+      '? for shortcuts                                      accept-edits · Gemini 4 Neon · high · 1 subagent(s)',
+    ]
+    const working = classifyAgentScreen('agy', { screenLines: swarmWorkingScreen })
+    assert.equal(working.kind, 'working')
+    assert.equal(working.source, 'output_heuristic')
+    assert.ok(
+      working.summary?.includes('Agent(worker: Swarm Worker (vitest-core))'),
+      `expected Agent dock summary, got: ${working.summary}`,
+    )
+
+    // When all swarm workers settle (no `· N subagent(s)` in footer), a lingering Swarm dock row
+    // must NOT pin the terminal to `working`.
+    const swarmSettledScreen = [
+      'Run /swarm board (default shortcut alt+s) to open the live board.',
+      '────────────────────────────────────────────────────────────────────────',
+      '>',
+      '────────────────────────────────────────────────────────────────────────',
+      '  ● Swarm(SP-1 Vitest Migration)  all workers waiting · 24 posts · alt+s board · alt+x dismiss',
+      '────────────────────────────────────────────────────────────────────────',
+      '? for shortcuts                                                   accept-edits · Gemini 4 Neon · high',
+    ]
+    const settled = classifyAgentScreen('agy', { screenLines: swarmSettledScreen })
+    assert.equal(settled.kind, 'idle_hint')
+
+    // End-to-end transition: active swarm -> settled swarm drops cleanly to idle_hint after 3 captures.
+    let now = 20_000
+    const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 0,
+      pendingIdleMs: 600,
+      timers: {
+        now: () => now,
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      },
+      getTailLines: () => [],
+    })
+    sm.setProcessState('running')
+    sm.onScreenCapture(swarmWorkingScreen)
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.ok(sm.snapshot.agentSignal.summary?.includes('Running command'))
+
+    for (let i = 0; i < 3; i += 1) {
+      now += 250
+      sm.onScreenCapture(swarmSettledScreen)
+    }
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    sm.dispose()
+  })
+
+  it('supports generic agent-heuristic custom presets via blockedPatterns, workingPatterns, title/screen spinners, and live policy hot-updates', () => {
+    // 1. Validation rejects overly short workingPatterns (< 3 chars) to prevent permanent lock-in.
+    assert.throws(
+      () =>
+        validatePresetSaveInput({
+          id: 'opencode',
+          name: 'OpenCode',
+          statusStrategy: 'agent-heuristic',
+          workingPatterns: ['>'],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+    )
+    const validated = validatePresetSaveInput({
+      id: 'opencode',
+      name: 'OpenCode',
+      command: 'opencode',
+      statusStrategy: 'agent-heuristic',
+      blockedPatterns: ['Permission required'],
+      workingPatterns: ['ctrl+c to interrupt', 'esc to cancel'],
+    })
+    assert.deepEqual(validated.workingPatterns, ['ctrl+c to interrupt', 'esc to cancel'])
+    assert.equal(matchWorkingTailHeuristic(['> hello'], ['>']), undefined)
+
+    // 2. Generic classifier prioritizes blockedPatterns over workingPatterns (so `esc to cancel` in an
+    // approval dialog never masks `needs_attention`), and matches generic Braille & title spinners.
+    const blockedWins = classifyGenericAgentScreen({
+      screenLines: ['△ Permission required: write foo.ts', 'enter confirm · esc to cancel'],
+      extraBlockedPatterns: ['Permission required'],
+      extraWorkingPatterns: ['esc to cancel'],
+    })
+    assert.equal(blockedWins.kind, 'needs_attention')
+
+    const customWorking = classifyGenericAgentScreen({
+      screenLines: ['Generating patch...', 'ctrl+c to interrupt'],
+      extraBlockedPatterns: ['Permission required'],
+      extraWorkingPatterns: ['ctrl+c to interrupt'],
+    })
+    assert.equal(customWorking.kind, 'working')
+    assert.equal(customWorking.summary, 'ctrl+c to interrupt')
+
+    const titleSpinner = classifyGenericAgentScreen({
+      screenLines: ['>'],
+      paneTitle: '◐ Qwen working on build',
+    })
+    assert.equal(titleSpinner.kind, 'working')
+    assert.equal(titleSpinner.source, 'tmux_meta')
+
+    // 3. StateMachine wires `statusStrategy: 'agent-heuristic'` without hardcoded agentKind,
+    // and supports hot `updatePresetPolicy` without restarting the terminal.
+    let now = 30_000
+    const sm = new TerminalStateMachine({
+      presetId: 'opencode',
+      presetCommand: 'opencode',
+      statusStrategy: 'agent-heuristic',
+      blockedPatterns: ['Permission required'],
+      workingPatterns: ['ctrl+c to interrupt'],
+      debounceMs: 0,
+      pendingIdleMs: 0,
+      timers: {
+        now: () => now,
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+      },
+      getTailLines: () => [],
+    })
+    sm.setProcessState('running')
+    sm.onTmuxMetadata({ foregroundCommand: 'opencode', paneTitle: 'opencode', paneDead: false })
+    assert.equal(sm.activeAgentKind, null)
+    assert.equal(sm.isHeuristicAgentActive(), true)
+
+    sm.onScreenCapture(['Ready', '> '])
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+
+    sm.onScreenCapture(['Building...', 'worker(s) active'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+
+    // Hot-update preset policy with new copy -> immediately classifies as working on next capture
+    assert.equal(
+      sm.updatePresetPolicy({
+        statusStrategy: 'agent-heuristic',
+        blockedPatterns: ['Permission required'],
+        workingPatterns: ['ctrl+c to interrupt', 'worker(s) active'],
+      }),
+      true,
+    )
+    now += 100
+    sm.onScreenCapture(['Building...', 'worker(s) active'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.agentSignal.summary, 'worker(s) active')
+    sm.dispose()
+  })
+
+  it('parses OSC 9;4 progress frames, holds working against premature idle_hint without blocking needs_attention, and clears on 9;4;0, shell return, or TTL expiry', () => {
+    const parser = new OscBellParser()
+    assert.deepEqual(parser.feed('\x1b]9;4;3\x07'), [{ protocol: 'osc9_4', progressState: 3 }])
+    assert.deepEqual(parser.feed('\x1b]9;4;1;45\x1b\\'), [
+      { protocol: 'osc9_4', progressState: 1, progressPercent: 45, summary: 'Working (45%)' },
+    ])
+    assert.deepEqual(parser.feed('\x1b]9;4;2\x07'), [
+      { protocol: 'osc9_4', progressState: 2, summary: 'Error' },
+    ])
+    assert.deepEqual(parser.feed('\x1b]9;4;0\x07'), [{ protocol: 'osc9_4', progressState: 0 }])
+    assert.deepEqual(parser.feed('\x1b]9;4;4\x07'), [{ protocol: 'osc9_4', progressState: 4 }])
+
+    let now = 40_000
+    const scheduled = new Map<number, { fn: () => void; at: number }>()
+    let nextTimerId = 1
+    const advanceBy = (ms: number): void => {
+      now += ms
+      while (true) {
+        const due = [...scheduled.entries()]
+          .filter(([, entry]) => entry.at <= now)
+          .sort((a, b) => a[1].at - b[1].at)
+        if (due.length === 0) break
+        const [id, entry] = due[0]!
+        scheduled.delete(id)
+        entry.fn()
+      }
+    }
+
+    const sm = new TerminalStateMachine({
+      presetId: 'qwen',
+      presetCommand: 'qwen',
+      statusStrategy: 'agent-heuristic',
+      blockedPatterns: ['Waiting for user confirmation'],
+      debounceMs: 0,
+      pendingIdleMs: 0,
+      oscProgressTtlMs: 5_000,
+      timers: {
+        now: () => now,
+        setTimer: (fn, ms) => {
+          const id = nextTimerId++
+          scheduled.set(id, { fn, at: now + ms })
+          return id
+        },
+        clearTimer: (handle) => {
+          scheduled.delete(handle as number)
+        },
+      },
+      getTailLines: () => [],
+    })
+    sm.setProcessState('running')
+    sm.onTmuxMetadata({ foregroundCommand: 'qwen', paneTitle: 'qwen', paneDead: false })
+
+    // 1. Indeterminate progress -> working, and quiet screen captures do NOT ping-pong back to idle_hint
+    sm.onOutputBytes(Buffer.from('\x1b]9;4;3\x07', 'utf8'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.isOscProgressActive(), true)
+    sm.onScreenCapture(['> '])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+
+    // 2. Screen approval prompt STILL preempts active OSC progress into needs_attention
+    sm.onScreenCapture(['Waiting for user confirmation...'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+    assert.equal(sm.isOscProgressActive(), false)
+
+    // 3. Explicit progress percentage -> working, and 9;4;0 clears cleanly back to idle_hint
+    sm.onOutputBytes(Buffer.from('\x1b]9;4;1;60\x07', 'utf8'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.agentSignal.summary, 'Working (60%)')
+    sm.onOutputBytes(Buffer.from('\x1b]9;4;0\x07', 'utf8'))
+    assert.equal(sm.isOscProgressActive(), false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+
+    // 4. SIGKILL safety: if 9;4;0 never arrives, TTL expiry releases working back to idle_hint
+    sm.onOutputBytes(Buffer.from('\x1b]9;4;3\x07', 'utf8'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    advanceBy(5_000)
+    assert.equal(sm.isOscProgressActive(), false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+
+    // 5. Error progress (9;4;2) raises needs_attention; paused (9;4;4) does not flip idle to working
+    sm.onOutputBytes(Buffer.from('\x1b]9;4;4\x07', 'utf8'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    sm.onOutputBytes(Buffer.from('\x1b]9;4;2\x07', 'utf8'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
 
     sm.dispose()
   })
@@ -2681,6 +2924,131 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       '--model',
       'gemini-4-carbon-high',
     ])
+
+    await manager.stop()
+  })
+
+  it('hot-applies preset_save workingPatterns to running terminals and resolves custom preset policies for commands launched inside a shell terminal', async () => {
+    let pipeCmdSeq = 1
+    const fgBySession = new Map<string, string>()
+    const screenBySession = new Map<string, string>()
+    const pipes = new Map<string, FakePipeHandle>()
+
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: () => ({ id: 'local', online: true, platform: 'linux' }),
+      async openPipeProcess(_nodeId, input) {
+        const pipeArgs = input.args ?? []
+        const targetIdx = pipeArgs.indexOf('-t')
+        const sessionName = targetIdx >= 0 ? (pipeArgs[targetIdx + 1] ?? '') : ''
+        const handle = new FakePipeHandle((cmdLine, pipe) => {
+          const n = pipeCmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            const fg = fgBySession.get(sessionName) ?? 'zsh'
+            pipe.pushStdout(
+              `%begin 1700000000 ${n} 1\n%0\t0\t0\t0\t1\t80\t24\t0\t\t${fg}\t${fg}\t\t1000\n%end 1700000000 ${n} 1\n`,
+            )
+          } else if (cmdLine.startsWith('capture-pane')) {
+            const body = screenBySession.get(sessionName) ?? '$ '
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n${body}\n%end 1700000000 ${n} 1\n`)
+          } else {
+            pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+          }
+        })
+        pipes.set(sessionName, handle)
+        return handle
+      },
+      async exec(_nodeId, command, args) {
+        if (command === '/bin/sh') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout:
+              'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=1\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\nBIN:opencode=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('list-sessions')) {
+          return { exitCode: 0, stdout: [...pipes.keys()].join('\n'), stderr: '' }
+        }
+        return { exitCode: 0, stdout: '', stderr: '' }
+      },
+    }
+
+    const manager = new TerminalManager({
+      provider,
+      identityDoc: createMemoryDoc<TerminalIdentityDoc>({ ownerId: 'hot01', createdAt: 1 }),
+      sessionsDoc: createMemoryDoc<TerminalSessionsDoc>({ items: [] }),
+      presetsDoc: createMemoryDoc<TerminalPresetsDoc>({ items: [] }),
+      launchDoc: createMemoryDoc<TerminalLaunchDoc>({ sessions: {}, presets: {} }),
+      summaryDoc: createMemoryDoc<TerminalSummaryDoc>({
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: [],
+      }),
+      debounceMs: 0,
+      pendingIdleMs: 0,
+      sendGraceMs: 0,
+    })
+    await manager.start()
+
+    // 1. Register a custom `opencode` preset without any hardcoded agent branch in state-machine.ts
+    await manager.presetSave({
+      id: 'opencode',
+      name: 'OpenCode',
+      command: 'opencode',
+      probeBinary: 'opencode',
+      statusStrategy: 'agent-heuristic',
+      blockedPatterns: ['Permission required'],
+      workingPatterns: ['ctrl+c to interrupt'],
+    })
+
+    // 2. Start a terminal directly from `opencode` preset with an unrecognized working banner
+    const direct = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'opencode' })
+    const directSession = direct.item.tmuxSessionName
+    fgBySession.set(directSession, 'opencode')
+    screenBySession.set(directSession, 'Processing repo...\nagents active (2)')
+    pipes
+      .get(directSession)!
+      .pushStdout('%subscription-changed helmx_meta $0 @0 0 %0 : opencode\topencode\t0\t\t\n')
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === direct.item.id)?.agentSignal.kind === 'idle_hint',
+    )
+
+    // 3. Hot-update `opencode` workingPatterns via presetSave -> already-running terminal flips to working immediately!
+    await manager.presetSave({
+      id: 'opencode',
+      name: 'OpenCode',
+      probeBinary: 'opencode',
+      statusStrategy: 'agent-heuristic',
+      blockedPatterns: ['Permission required'],
+      workingPatterns: ['ctrl+c to interrupt', 'agents active'],
+    })
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === direct.item.id)?.agentSignal.kind === 'working',
+    )
+
+    // 4. Open a plain `shell` terminal and interactively launch `opencode` inside zsh ->
+    // dynamically borrows the registered `opencode` preset policy and classifies as working!
+    const shellTerm = await manager.create({ nodeId: 'local', cwd: '/work', presetId: 'shell' })
+    const shellSession = shellTerm.item.tmuxSessionName
+    fgBySession.set(shellSession, 'opencode')
+    screenBySession.set(shellSession, 'Running task...\nagents active (1)')
+    pipes
+      .get(shellSession)!
+      .pushStdout('%subscription-changed helmx_meta $0 @0 0 %0 : opencode\topencode\t0\t\t\n')
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === shellTerm.item.id)?.agentSignal.kind === 'working',
+    )
+
+    // Returning to zsh drops the runtime preset policy back to shell idle_hint
+    fgBySession.set(shellSession, 'zsh')
+    screenBySession.set(shellSession, '$ ')
+    pipes
+      .get(shellSession)!
+      .pushStdout('%subscription-changed helmx_meta $0 @0 0 %0 : zsh\tzsh\t0\t\t\n')
+    await waitForCondition(
+      () => manager.list().items.find((i) => i.id === shellTerm.item.id)?.agentSignal.kind === 'idle_hint',
+    )
 
     await manager.stop()
   })

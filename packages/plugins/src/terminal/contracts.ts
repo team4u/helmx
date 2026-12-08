@@ -261,6 +261,11 @@ export const TERMINAL_PRESET_SCHEMA = asObjectSchema(
         description: 'Additional prompt substrings indicating blocked waiting for approval',
       }),
     ),
+    workingPatterns: s.optional(
+      s.array(s.string(), {
+        description: 'Additional bottom-pane substrings indicating active work (3..120 printable chars)',
+      }),
+    ),
     modelFlag: s.optional(
       s.string({ description: 'CLI flag name used to pass a selected model (for example --model)' }),
     ),
@@ -662,6 +667,11 @@ export const PRESET_SAVE_INPUT_SCHEMA = asObjectSchema(
     blockedPatterns: s.optional(
       s.array(s.string(), {
         description: 'Additional prompt substrings indicating blocked waiting for approval',
+      }),
+    ),
+    workingPatterns: s.optional(
+      s.array(s.string(), {
+        description: 'Additional bottom-pane substrings indicating active work (3..120 printable chars)',
       }),
     ),
     modelFlag: s.optional(

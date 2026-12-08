@@ -147,6 +147,7 @@ export interface TerminalPreset {
   probeBinary?: string
   statusStrategy?: TerminalPresetStatusStrategy
   blockedPatterns?: string[]
+  workingPatterns?: string[]
   modelFlag?: string
   defaultModel?: string
   models?: TerminalPresetModelOption[]
@@ -297,6 +298,8 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     icon: 'sparkles',
     probeBinary: 'agy',
     statusStrategy: 'agent-heuristic',
+    blockedPatterns: ['Do you want to proceed?', '(y/n)', '[y/N]', '[Y/n]'],
+    workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     models: [
       { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', source: 'static' },
@@ -314,6 +317,8 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     icon: 'bot',
     probeBinary: 'claude',
     statusStrategy: 'agent-hook',
+    blockedPatterns: ['Do you want to proceed?', 'Yes, allow', 'Allow once', '(y/n)'],
+    workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     defaultModel: 'claude-sonnet-4-6',
     models: [
@@ -329,6 +334,8 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     icon: 'code',
     probeBinary: 'codex',
     statusStrategy: 'agent-heuristic',
+    blockedPatterns: ['Allow command?', '(y/n)', '[y/N]'],
+    workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     defaultModel: 'gpt-5.4',
     models: [
@@ -552,6 +559,9 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
       const blockedPatterns = Array.isArray(item['blockedPatterns'])
         ? item['blockedPatterns'].filter((p): p is string => typeof p === 'string')
         : undefined
+      const workingPatterns = Array.isArray(item['workingPatterns'])
+        ? item['workingPatterns'].filter((p): p is string => typeof p === 'string')
+        : undefined
       const models = Array.isArray(item['models'])
         ? item['models']
             .map((m): TerminalPresetModelOption | null => {
@@ -579,6 +589,7 @@ export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
           : {}),
         ...(strategy !== undefined ? { statusStrategy: strategy } : {}),
         ...(blockedPatterns !== undefined && blockedPatterns.length > 0 ? { blockedPatterns } : {}),
+        ...(workingPatterns !== undefined && workingPatterns.length > 0 ? { workingPatterns } : {}),
         ...(typeof item['modelFlag'] === 'string' && item['modelFlag'].trim() !== ''
           ? { modelFlag: item['modelFlag'].trim() }
           : {}),
@@ -1506,6 +1517,11 @@ export const TERMINAL_COPY = {
   presetProbeBinary: { en: 'Probe Binary (PATH)', 'zh-CN': '探测二进制名（PATH）' },
   presetStrategy: { en: 'Status Strategy', 'zh-CN': '状态观测策略' },
   presetBlockedPatterns: { en: 'Blocked Patterns (one per line)', 'zh-CN': '阻塞特征词（每行一个）' },
+  presetWorkingPatterns: { en: 'Working Patterns (one per line)', 'zh-CN': '工作特征词（每行一个）' },
+  presetWorkingPatternsHint: {
+    en: 'Bottom-pane substrings (3..120 chars) that mark this preset as working (hot-applied to running terminals).',
+    'zh-CN': '底部状态区命中即判定为工作中（3..120 字符纯子串，保存后对运行中终端立即生效）。',
+  },
   newPreset: { en: 'New Preset', 'zh-CN': '新增预设' },
   editPreset: { en: 'Edit Preset', 'zh-CN': '编辑预设' },
   builtinTag: { en: 'Built-in', 'zh-CN': '内置' },

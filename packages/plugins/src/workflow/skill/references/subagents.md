@@ -2,11 +2,13 @@
 
 ## `subagent`
 
-Use the `subagent` tool for **one** self-contained delegated task (use `SubagentWorkflow` for predefined multi-step/parallel graphs; check `<available_skills>` when open-ended multi-round peer collaboration is needed, and never mix `subagent` with an active peer collaboration group). Required input is `prompt`; useful options include `label`, `agentType`, `fork`, `nodeId`, `cwd`, `isolation: "worktree"`, `model`, `effort`, `gate`, `schema`, `attachments`, `maxSubagentDepth`, `resume`, and `background`.
+Use the `subagent` tool for **one** self-contained delegated task (use `SubagentWorkflow` for fixed graphs that genuinely need parallelism, gates, reuse, or checkpoint replay; check `<available_skills>` when open-ended multi-round peer collaboration is needed, and never mix `subagent` with an active peer collaboration group). Required input is `prompt`; useful options include `label`, `agentType`, `fork`, `nodeId`, `cwd`, `isolation: "worktree"`, `model`, `effort`, `gate`, `schema`, `attachments`, `maxSubagentDepth`, `resume`, and `background`.
+
+- **Work directly in the current turn by default.** Delegate only when the user explicitly asks for delegation or multi-agent collaboration, independent subtasks clearly benefit from parallel execution, a fresh isolated context clearly improves the result (blind review, or unrelated code that would bloat this conversation), or the change must land in an isolated worktree or branch (`isolation: "worktree"`); do not delegate just because a task is large, multi-step, or splittable.
 
 - Use a short `label` so the task card and child conversation are identifiable.
-- Human-owned conversations default to background. Keep working and wait for the automatic steer report; do not poll or sleep.
-- Automation-owned conversations default to synchronous. Explicit `background: true` is rejected for those callers.
+- Human-owned conversations default to background. Keep working and wait for the automatic steer report; do not poll or sleep. The returned background handle is **started, not completed**—its text says so explicitly; wait for the automatic report instead of polling the run or calling `resume`.
+- Automation-owned conversations default to synchronous execution. Explicit `background: true` is rejected for those callers; do not delegate there just to keep the conversation responsive, because the call blocks until the result returns.
 - In human-owned conversations, omit `background` for all `isolation: "worktree"` edits, gates, and multi-step research even when the parent will later review, merge, or summarize the result (completion automatically steers results back); reserve `background: false` strictly for seconds-long lightweight read-only calls.
 - Concurrent identical `subagent` calls within the same parent conversation are rejected (`duplicate_subagent_call`); pass distinct `label` values when intentionally launching multiple independent parallel attempts.
 - `agentType` selects the child runtime: either a native Profile ID (lowercase `a-z`, `0-9`, hyphen from `<available_profiles>`, defaulting to `assistant` or inheriting the parent on `fork: true`) or a plugin-claimed external runtime `<namespace>:<kind>` (e.g. `herdr:agy`). Never pass a model tier (`tier/<id>`) or `provider/model` in `agentType`.
