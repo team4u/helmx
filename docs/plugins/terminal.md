@@ -114,7 +114,7 @@ helmx terminal prune-exited --only-clean
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` 会话并移除记录；仅在确认远端会话已不存在或 `kill-session` 成功后才删除，节点离线或未确认时保留 `closing` 墓碑由 `reconcile` 重试（`tombstoned: true`） |
 | `presets_list` | `helmx terminal presets` | 是 | 列出全部生效的内置与自定义 Preset（公开投影不含 `command`/`args`/`env`） |
-| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `modelFlag`、`defaultModel`、`models`、`env`）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；禁止在对话作用域内调用 |
+| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `statusStrategy`、`blockedPatterns`、`workingPatterns`、`modelFlag`、`defaultModel`、`models`、`env`，保存后策略即时热更新到运行中终端）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；禁止在对话作用域内调用 |
 | `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写；禁止在对话作用域内调用 |
 | `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
