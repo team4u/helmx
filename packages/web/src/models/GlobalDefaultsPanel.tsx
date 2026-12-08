@@ -178,7 +178,7 @@ export function GlobalDefaultsPanel({
   }
 
   return (
-    <div className="model-defaults-panel" data-search-anchor="models:defaults">
+    <div className="model-defaults-panel flex-col gap-2" data-search-anchor="models:defaults">
       <Card
         variant="subtle"
         title={
@@ -253,8 +253,8 @@ export function GlobalDefaultsPanel({
           </Field>
         </Stack>
 
-        <div className="model-defaults-permodel">
-          <div className="model-defaults-permodel-head">
+        <div className="model-defaults-permodel flex-col gap-2">
+          <div className="model-defaults-permodel-head flex-between">
             <span className="model-defaults-permodel-title">{t('models.defaults.perModelTitle')}</span>
             <Button
               variant="ghost"
@@ -271,7 +271,7 @@ export function GlobalDefaultsPanel({
             <HelperText>{t('models.defaults.perModelEmpty')}</HelperText>
           )}
           {perModelRows.map((row, index) => (
-            <div className="model-defaults-row" key={row.key}>
+            <div className="model-defaults-row flex-row-md" key={row.key}>
               <ModelPickerControl
                 variant="field"
                 buttonId={`model-defaults-permodel-${index}`}

@@ -11,6 +11,7 @@ import {
   ToggleChipGroup,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import type { ProviderItem, ProviderModelItem } from './model-center-model.js'
 
 /**
@@ -55,16 +56,10 @@ export function ProviderModelChipsSection({
     [models],
   )
 
-  const filteredModels = useMemo(() => {
-    const q = modelFilter.trim().toLowerCase()
-    if (q === '') return models
-    return models.filter(
-      (m) =>
-        m.id.toLowerCase().includes(q) ||
-        m.name.toLowerCase().includes(q) ||
-        m.tags?.some((tag) => tag.toLowerCase().includes(q)),
-    )
-  }, [models, modelFilter])
+  const filteredModels = useMemo(
+    () => models.filter((m) => matchesNormalizedQuery(modelFilter, [m.id, m.name, ...(m.tags ?? [])])),
+    [models, modelFilter],
+  )
 
   const hasModelFilter = modelFilter.trim() !== ''
 
@@ -109,8 +104,8 @@ export function ProviderModelChipsSection({
             : t('models.models.emptyStatic')}
         </HelperText>
       ) : (
-        <div className="models model-chips-container">
-          <div className="mbulk model-chips-toolbar">
+        <div className="models model-chips-container flex-col">
+          <div className="mbulk model-chips-toolbar flex-row flex-wrap">
             <SearchBox
               size="sm"
               className="flex-1"
@@ -119,7 +114,7 @@ export function ProviderModelChipsSection({
               placeholder={t('models.models.filterPlaceholder')}
               ariaLabel={t('models.models.filterAria')}
             />
-            <div className="model-chips-actions">
+            <div className="model-chips-actions flex-row">
               <Button
                 variant="secondary"
                 size="sm"
@@ -188,7 +183,7 @@ export function ProviderModelChipsSection({
             <Button
               variant="secondary"
               size="sm"
-              className="mchips-fold"
+              className="mchips-fold w-full"
               onClick={onToggleExpanded}
               aria-expanded={isExpanded}
               title={isExpanded ? t('models.models.collapseList') : t('models.models.expandAll')}

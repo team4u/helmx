@@ -16,6 +16,7 @@ import type {
   NodeInfo as ProtocolNodeInfo,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 /** Node category pill tab type. */
 export type NodeCategoryTab = 'all' | 'local' | 'remote' | 'online' | 'offline'
@@ -161,41 +162,21 @@ export function filterNodes(
   options: { query: string; categoryTab: NodeCategoryTab },
 ): NodeInfo[] {
   if (!Array.isArray(nodes)) return []
-
-  const query = (options.query ?? '').trim().toLowerCase()
   const tab = options.categoryTab ?? 'all'
-
   return nodes.filter((node) => {
-    // 1. Category filter
     if (tab === 'local' && node.id !== 'local') return false
     if (tab === 'remote' && node.id === 'local') return false
     if (tab === 'online' && !isNodeOnline(node)) return false
     if (tab === 'offline' && isNodeOnline(node)) return false
-
-    // 2. Keyword search match
-    if (query) {
-      const matchId = (node.id ?? '').toLowerCase().includes(query)
-      const matchLabel = (node.label ?? '').toLowerCase().includes(query)
-      const matchPlatform = (node.platform ?? '').toLowerCase().includes(query)
-      const matchArch = (node.arch ?? '').toLowerCase().includes(query)
-      const matchVersion = (node.version ?? '').toLowerCase().includes(query)
-      const matchOs = (node.os ?? '').toLowerCase().includes(query)
-      const matchHostname = (node.hostname ?? '').toLowerCase().includes(query)
-
-      if (
-        !matchId &&
-        !matchLabel &&
-        !matchPlatform &&
-        !matchArch &&
-        !matchVersion &&
-        !matchOs &&
-        !matchHostname
-      ) {
-        return false
-      }
-    }
-
-    return true
+    return matchesNormalizedQuery(options.query ?? '', [
+      node.id,
+      node.label,
+      node.platform,
+      node.arch,
+      node.version,
+      node.os,
+      node.hostname,
+    ])
   })
 }
 

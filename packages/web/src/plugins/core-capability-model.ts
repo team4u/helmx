@@ -13,6 +13,7 @@ import {
   type SkillSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 export type CoreCapabilityFilter = 'all' | 'actions' | 'skills'
 
@@ -217,39 +218,25 @@ export function filterCoreCapabilities(
   owners: ReadonlyArray<CoreCapabilityOwner>,
   state: CoreCapabilityFilterState,
 ): CoreCapabilityOwner[] {
-  const query = state.query?.trim().toLowerCase() ?? ''
+  const query = state.query ?? ''
   const filter = state.filter ?? 'all'
-
   return owners.filter((owner) => {
     if (filter === 'actions' && owner.actions.length === 0) return false
     if (filter === 'skills' && owner.skills.length === 0) return false
-
-    if (query) {
-      const matchOwner =
-        owner.id.toLowerCase().includes(query) ||
-        owner.domain.toLowerCase().includes(query) ||
-        owner.name.toLowerCase().includes(query) ||
-        owner.description.toLowerCase().includes(query)
-      const matchActions = owner.actions.some((action) => {
-        const fullId = `${owner.id}.${action.id}`.toLowerCase()
-        const cliCmd = action.cli?.command?.join(' ').toLowerCase() ?? ''
-        return (
-          action.id.toLowerCase().includes(query) ||
-          fullId.includes(query) ||
-          (action.description ?? '').toLowerCase().includes(query) ||
-          cliCmd.includes(query)
-        )
-      })
-      const matchSkills = owner.skills.some(
-        (skill) =>
-          skill.id.toLowerCase().includes(query) ||
-          (skill.name ?? '').toLowerCase().includes(query) ||
-          (skill.description ?? '').toLowerCase().includes(query),
+    if (matchesNormalizedQuery(query, [owner.id, owner.domain, owner.name, owner.description])) return true
+    if (
+      owner.actions.some((action) =>
+        matchesNormalizedQuery(query, [
+          action.id,
+          `${owner.id}.${action.id}`,
+          action.description,
+          action.cli?.command?.join(' '),
+        ]),
       )
-      if (!matchOwner && !matchActions && !matchSkills) return false
+    ) {
+      return true
     }
-
-    return true
+    return owner.skills.some((skill) => matchesNormalizedQuery(query, [skill.id, skill.name, skill.description]))
   })
 }
 

@@ -51,7 +51,7 @@ export function PluginDrawerDescription({
     <>
       <div className="plugin-drawer-desc">{getPluginDescription(plugin, locale, t)}</div>
       {isPluginFailed(plugin) && plugin.error && (
-        <div className="plugin-drawer-failed-note" role="note">
+        <div className="plugin-drawer-failed-note flex-row flex-wrap" role="note">
           <Badge tone="err">{t('plugins.drawer.failedToLoad')}</Badge>
           <span className="mono selectable">
             {t('plugins.drawer.failedNoteDetail', {

@@ -16,6 +16,7 @@ import {
 import { assetsApi } from '../lib/api.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 declare module '@helmx/protocol/browser' {
   interface Profile {
@@ -68,33 +69,18 @@ export function filterProfiles(
   options: { query: string; categoryTab: ProfileCategoryTab },
 ): Profile[] {
   const { query, categoryTab } = options
-  const q = query.trim().toLowerCase()
-
   return profiles.filter((p) => {
-    // 1. Category match
-    if (categoryTab === 'system' && !isSystemProfile(p)) {
-      return false
-    }
-    if (categoryTab === 'custom' && isSystemProfile(p)) {
-      return false
-    }
-
-    // 2. Search match: profile.id, profile.name, profile.description,
-    //    profile.tags, profile.defaultModel, profile.system, profile.skills
-    if (!q) {
-      return true
-    }
-
-    if (p.id?.toLowerCase().includes(q)) return true
-    if (p.name?.toLowerCase().includes(q)) return true
-    if (p.description?.toLowerCase().includes(q)) return true
-    if (p.tags?.some((t) => t.toLowerCase().includes(q))) return true
-    const model = resolveProfileModel(p)
-    if (model?.toLowerCase().includes(q)) return true
-    if (p.system?.toLowerCase().includes(q)) return true
-    if (p.skills?.some((s) => s.toLowerCase().includes(q))) return true
-
-    return false
+    if (categoryTab === 'system' && !isSystemProfile(p)) return false
+    if (categoryTab === 'custom' && isSystemProfile(p)) return false
+    return matchesNormalizedQuery(query, [
+      p.id,
+      p.name,
+      p.description,
+      resolveProfileModel(p),
+      p.system,
+      ...(p.tags ?? []),
+      ...(p.skills ?? []),
+    ])
   })
 }
 

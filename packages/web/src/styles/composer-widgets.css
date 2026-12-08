@@ -1,6 +1,5 @@
 /* ==========================================================================
  * Composer 挂件与附件缩略图
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
  * ========================================================================== */
 
 .attachment-image-thumb {
@@ -14,71 +13,24 @@
   max-width: 200px;
 }
 @media (hover: hover) {
-  .attachment-image-thumb:hover {
-    border-color: var(--border-strong);
-  }
+  .attachment-image-thumb:hover { border-color: var(--border-strong); }
 }
-.attachment-image-thumb img {
-  display: block;
-  max-width: 200px;
-  max-height: 140px;
-  object-fit: cover;
-}
+.attachment-image-thumb img { display: block; max-width: 200px; max-height: 140px; object-fit: cover; }
+.composer-box[data-dragging='true'] { border-color: var(--accent); }
 
-.composer-box[data-dragging='true'] {
-  border-color: var(--accent);
-}
+/* Composer 命令 / 模型浮层 */
+.composer-popover .popover-item { justify-content: space-between; gap: 10px; padding: 4px 10px; }
+.composer-popover .popover-item-leading { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+.composer-popover .popover-item-icon { flex-shrink: 0; color: var(--fg-subtle); }
+.composer-popover .popover-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.composer-popover .popover-item-badge { flex-shrink: 0; font-size: 10px; }
+.composer-popover .popover-item-meta { max-width: 180px; }
+.composer-popover .popover-header { padding: 6px 10px 4px; }
+.popover-kbd-hint { color: var(--fg-subtle); font-size: 11px; white-space: nowrap; }
 
-/* Composer 命令 / 模型浮层相对 @helmx/ui Overlays.css 基础 .popover-item / .popover-header 的双列布局微调 */
-.composer-popover .popover-item {
-  justify-content: space-between;
-  gap: 10px;
-  padding: 4px 10px;
-}
-.composer-popover .popover-item-leading {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-}
-.composer-popover .popover-item-icon {
-  flex-shrink: 0;
-  color: var(--fg-subtle);
-}
-.composer-popover .popover-item-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-.composer-popover .popover-item-badge {
-  flex-shrink: 0;
-  font-size: 10px;
-}
-.composer-popover .popover-item-meta {
-  max-width: 180px;
-}
-.composer-popover .popover-header {
-  padding: 6px 10px 4px;
-}
-
-.popover-kbd-hint {
-  color: var(--fg-subtle);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-/* Composer 顶部直出托盘插槽（COMPOSER_DOCK_SLOT）：无在途贡献时归零高度与 flex 间距 */
-.composer-dock-slot {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
+.composer-dock-slot { display: flex; flex-direction: column; gap: 6px; }
 .composer-dock-slot:empty,
-.composer-dock-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) {
-  display: none;
-}
+.composer-dock-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
 
 /* ModelPicker 顶栏、搜索与模式切换 */
 .composer-model-header {
@@ -90,18 +42,8 @@
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
-.composer-model-header-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  margin-left: auto;
-}
-.composer-model-mode-bar {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
+.composer-model-header-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: auto; }
+.composer-model-mode-bar { display: inline-flex; align-items: center; flex-shrink: 0; }
 .composer-model-mode-hint {
   min-width: 0;
   padding: 0;
@@ -112,19 +54,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-/* 基础搜索栏样式（StandbyProfilePicker 共用；ModelPicker 无框覆写限定在 .composer-model-popover 下） */
-.composer-model-search-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 4px 2px;
-  flex-shrink: 0;
-}
-.composer-model-search-input {
-  flex: 1;
-  min-width: 0;
-}
+.composer-model-search-bar { display: flex; align-items: center; gap: 6px; padding: 4px 4px 2px; flex-shrink: 0; }
+.composer-model-search-input { flex: 1; min-width: 0; }
 .composer-popover .popover-item.composer-model-empty {
   cursor: default;
   color: var(--fg-subtle);
@@ -133,10 +64,7 @@
   gap: 6px;
 }
 @media (hover: hover) {
-  .composer-popover .popover-item.composer-model-empty:hover {
-    background: transparent;
-    color: var(--fg-subtle);
-  }
+  .composer-popover .popover-item.composer-model-empty:hover { background: transparent; color: var(--fg-subtle); }
 }
 
 .composer-popover {
@@ -156,7 +84,6 @@
   transform-origin: bottom left;
   animation: helmxPopoverEnter var(--dur-fast) var(--ease-out);
 }
-
 .composer-popover.composer-model-popover {
   width: min(460px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
@@ -168,12 +95,7 @@
   overflow: hidden;
 }
 .composer-model-popover .input { width: 100%; }
-.composer-model-popover .composer-model-search-bar {
-  flex: 1 1 150px;
-  min-width: 130px;
-  padding: 0;
-  gap: 0;
-}
+.composer-model-popover .composer-model-search-bar { flex: 1 1 150px; min-width: 130px; padding: 0; gap: 0; }
 .composer-model-popover .composer-model-search-input {
   height: var(--control-h-sm);
   padding: 0 2px;
@@ -182,14 +104,9 @@
   background: transparent;
   box-shadow: none;
 }
-.composer-model-popover .composer-model-search-input:focus-within {
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--fg);
-}
-.composer-model-popover .composer-model-search-input:focus-within > svg {
-  color: var(--fg);
-}
+.composer-model-popover .composer-model-search-input:focus-within { border-color: transparent; box-shadow: none; color: var(--fg); }
+.composer-model-popover .composer-model-search-input:focus-within > svg { color: var(--fg); }
+
 .composer-model-scroll {
   flex: 1 1 auto;
   min-height: 0;
@@ -199,25 +116,12 @@
   gap: 2px;
   padding: 6px;
 }
-.composer-model-scroll > * {
-  flex-shrink: 0;
-}
-.composer-model-scroll .popover-header {
-  padding: 5px 8px 3px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--fg-muted);
-}
-.composer-model-scroll .composer-model-row + .popover-header {
-  margin-top: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line-2);
-}
-.composer-model-tier-icon {
-  flex-shrink: 0;
-  color: var(--fg-muted);
-}
+.composer-model-scroll > *,
+.composer-completion-list > * { flex-shrink: 0; }
+.composer-model-scroll .popover-header { padding: 5px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--fg-muted); }
+.composer-model-scroll .composer-model-row + .popover-header { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line-2); }
+.composer-model-tier-icon { flex-shrink: 0; color: var(--fg-muted); }
+
 .composer-model-popover .popover-item.composer-model-row {
   display: flex;
   align-items: center;
@@ -227,20 +131,22 @@
   padding: 5px 6px 5px 0;
   white-space: nowrap;
 }
-.composer-model-popover .popover-item.composer-model-row[data-current='true'] {
-  background: var(--bg-subtle);
-}
+.composer-model-popover .popover-item.composer-model-row[data-current='true'] { background: var(--bg-subtle); }
 .composer-model-popover .popover-item.composer-model-row:has(.composer-model-row-main:focus-visible),
-.composer-model-popover .popover-item.composer-model-row.popover-item-active {
-  background: var(--nav-list-hover-bg);
-  color: var(--fg);
-}
+.composer-model-popover .popover-item.composer-model-row.popover-item-active { background: var(--nav-list-hover-bg); color: var(--fg); }
 @media (hover: hover) {
-  .composer-model-popover .popover-item.composer-model-row:hover {
-    background: var(--nav-list-hover-bg);
-    color: var(--fg);
-  }
+  .composer-model-popover .popover-item.composer-model-row:hover { background: var(--nav-list-hover-bg); color: var(--fg); }
+  .composer-model-popover .composer-model-row-levels { opacity: 0; transition: opacity var(--dur-fast) ease; }
+  .composer-model-popover .composer-model-row:hover .composer-model-row-levels,
+  .composer-model-popover .composer-model-row:focus-within .composer-model-row-levels,
+  .composer-model-popover .composer-model-row.popover-item-active .composer-model-row-levels,
+  .composer-model-popover .composer-model-row[data-current='true'] .composer-model-row-levels { opacity: 1; }
+  .composer-model-reset:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
 }
+@media (hover: none) {
+  .composer-model-popover .composer-model-row-levels { opacity: 1; }
+}
+
 .composer-model-row-main {
   flex: 1 1 160px;
   min-width: 0;
@@ -259,39 +165,12 @@
   text-align: left;
   cursor: pointer;
 }
-.composer-model-row-main:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-.composer-model-row-name-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 100%;
-  min-width: 0;
-}
-.composer-model-row-name {
-  display: block;
-  min-width: 0;
-  max-width: 100%;
-  line-height: 1.3;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.composer-model-row-main[aria-current='true'] .composer-model-row-name {
-  font-weight: 500;
-  color: var(--fg);
-}
-.composer-model-row-check {
-  flex-shrink: 0;
-  color: var(--accent);
-}
-.composer-model-popover .popover-item-meta.composer-model-row-source {
-  display: block;
-  max-width: 100%;
-  line-height: 1.25;
-}
+.composer-model-row-main:focus-visible { outline: none; box-shadow: none; }
+.composer-model-row-name-line { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; }
+.composer-model-row-name { display: block; min-width: 0; max-width: 100%; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model-row-main[aria-current='true'] .composer-model-row-name { font-weight: 500; color: var(--fg); }
+.composer-model-row-check { flex-shrink: 0; color: var(--accent); }
+.composer-model-popover .popover-item-meta.composer-model-row-source { display: block; max-width: 100%; line-height: 1.25; }
 .composer-model-popover .composer-model-row-levels {
   flex: 0 0 auto;
   flex-wrap: wrap;
@@ -301,29 +180,8 @@
   border: none;
   background: color-mix(in srgb, var(--seg-track) 55%, transparent);
 }
-@media (hover: hover) {
-  .composer-model-popover .composer-model-row-levels {
-    opacity: 0;
-    transition: opacity var(--dur-fast) ease;
-  }
-  .composer-model-popover .composer-model-row:hover .composer-model-row-levels,
-  .composer-model-popover .composer-model-row:focus-within .composer-model-row-levels,
-  .composer-model-popover .composer-model-row.popover-item-active .composer-model-row-levels,
-  .composer-model-popover .composer-model-row[data-current='true'] .composer-model-row-levels {
-    opacity: 1;
-  }
-}
-@media (hover: none) {
-  .composer-model-popover .composer-model-row-levels {
-    opacity: 1;
-  }
-}
-.composer-model-row-levels .segmented-control-btn {
-  height: 18px;
-  padding: 0 7px;
-  font-size: 10.5px;
-  border-radius: 4px;
-}
+.composer-model-row-levels .segmented-control-btn { height: 18px; padding: 0 7px; font-size: 10.5px; border-radius: 4px; }
+
 .composer-model-footer {
   display: flex;
   align-items: center;
@@ -351,109 +209,33 @@
   max-width: 100%;
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
-.composer-model-reset:first-child {
-  margin-left: -6px;
-}
-@media (hover: hover) {
-  .composer-model-reset:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--fg);
-  }
-}
-.composer-model-reset:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
-}
-.composer-model-reset > svg {
-  flex-shrink: 0;
-}
-.composer-model-reset > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.composer-model-footer .popover-kbd-hint {
-  margin-left: auto;
-  flex-shrink: 0;
-}
+.composer-model-reset:first-child { margin-left: -6px; }
+.composer-model-reset:disabled { opacity: 0.48; cursor: not-allowed; }
+.composer-model-reset > svg { flex-shrink: 0; }
+.composer-model-reset > span,
+.composer-model-popover .popover-item .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-model-footer .popover-kbd-hint { margin-left: auto; flex-shrink: 0; }
 @media (max-width: 480px) {
-  .composer-model-footer .popover-kbd-hint {
-    display: none;
-  }
+  .composer-model-footer .popover-kbd-hint { display: none; }
 }
-.composer-model-popover .popover-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  white-space: nowrap;
-}
-.composer-model-popover .popover-item .mono {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.composer-model-popover .popover-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; }
 
-/* composerCompleter 补全浮层（Radix Popover 锚定在 .composer-box 上方） */
+/* composerCompleter 补全浮层 */
 .composer-completion-popover {
   display: flex;
   flex-direction: column;
   width: min(420px, calc(100vw - 16px));
-  max-width: calc(100vw - 16px); /* 不得继承基类的 calc(100% - 12px)：wrapper 内 100% 指向 0 宽的 Popper 盒 */
-  /* 手机键盘弹出等矮视口下优先收缩到 Popper 给出的可用高度，而不是翻转（flip）到输入框下方被裁掉 */
+  max-width: calc(100vw - 16px);
   max-height: min(300px, var(--radix-popper-available-height, 300px));
   overflow: hidden;
 }
 .composer-completion-popover > .popover-header,
-.composer-completion-popover > .composer-completion-state {
-  flex-shrink: 0;
-}
-.composer-completion-list {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.composer-completion-list > * {
-  flex-shrink: 0;
-}
-.composer-completion-group {
-  display: flex;
-  flex-direction: column;
-}
-.composer-completion-group + .composer-completion-group {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line-2);
-}
-.composer-completion-group-header {
-  padding: 4px 10px 3px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--fg-muted);
-  user-select: none;
-}
-.composer-completion-state {
-  cursor: default;
-  color: var(--fg-muted);
-  font-size: 12px;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-.composer-completion-error {
-  color: var(--err);
-}
-/* Loading / empty completion rows are the shared LoadingState / EmptyState primitives */
-.composer-completion-state.loading-state {
-  flex-direction: row;
-  padding: 6px 10px;
-}
-.composer-completion-state > .empty-state {
-  min-height: 0;
-  padding: 10px 10px 6px;
-}
-
+.composer-completion-popover > .composer-completion-state { flex-shrink: 0; }
+.composer-completion-list { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.composer-completion-group { display: flex; flex-direction: column; }
+.composer-completion-group + .composer-completion-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line-2); }
+.composer-completion-group-header { padding: 4px 10px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--fg-muted); user-select: none; }
+.composer-completion-state { cursor: default; color: var(--fg-muted); font-size: 12px; flex-direction: column; align-items: flex-start; gap: 4px; }
+.composer-completion-error { color: var(--err); }
+.composer-completion-state.loading-state { flex-direction: row; padding: 6px 10px; }
+.composer-completion-state > .empty-state { min-height: 0; padding: 10px 10px 6px; }

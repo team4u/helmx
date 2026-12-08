@@ -10,7 +10,7 @@ export function PluginFailureDiagnosticCallout({ error }: { error: PluginDiagnos
   const { t } = useWebLocale()
   return (
     <Callout tone="err">
-      <div className="plugin-diagnostic-body" role="alert">
+      <div className="plugin-diagnostic-body flex-col flex-1" role="alert">
         <div className="plugin-diagnostic-title">{t('plugins.drawer.diagnosticTitle')}</div>
         <div className="text-subtle">
           {t('plugins.drawer.diagnosticMetaPrefix', {
@@ -18,7 +18,7 @@ export function PluginFailureDiagnosticCallout({ error }: { error: PluginDiagnos
           })}
           <span className="mono">{error.code}</span>
         </div>
-        <div className="selectable plugin-diagnostic-message">{error.message}</div>
+        <div className="selectable plugin-diagnostic-message text-sm">{error.message}</div>
       </div>
     </Callout>
   )
@@ -41,10 +41,10 @@ export function PluginInUseConfirmCallout({
   const { t } = useWebLocale()
   return (
     <Callout tone="warn">
-      <div className="plugin-inuse-body" role="alert">
+      <div className="plugin-inuse-body flex-col flex-1" role="alert">
         <div className="plugin-diagnostic-title">{t('plugins.drawer.inUseTitle')}</div>
         <div className="text-subtle">{t('plugins.drawer.inUseHint')}</div>
-        <ul className="plugin-inuse-list">
+        <ul className="plugin-inuse-list flex-col-xs text-sm">
           {confirm.usages.map((usage) => (
             <li key={`${usage.kind}/${usage.id}`} title={`${usage.kind}/${usage.id}`}>
               {usage.label}

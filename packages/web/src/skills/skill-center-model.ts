@@ -17,6 +17,7 @@ import type { BadgeTone } from '@helmx/ui'
 import { assetsApi } from '../lib/api.js'
 import type { ResolvedTarget } from '../lib/types.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import { isNodeSourceSkill } from './skill-scope-model.js'
 import type { SkillKitAssetStatus, SkillKitStatus, SkillKitStatusSummary } from './skill-kits-api.js'
 import {
@@ -113,27 +114,15 @@ export function filterSkills(
   options: { query: string; categoryTab: SkillCategoryTab },
 ): SkillSummary[] {
   if (!Array.isArray(skills)) return []
-  const query = (options.query ?? '').trim().toLowerCase()
   const tab = options.categoryTab ?? 'all'
-
   return skills.filter((skill) => {
-    // 1. Category tab filter
-    if (tab !== 'all' && !isSkillInTab(skill, tab)) {
-      return false
-    }
-
-    // 2. Keyword search
-    if (query) {
-      const matchId = (skill.id ?? '').toLowerCase().includes(query)
-      const matchName = (skill.name ?? '').toLowerCase().includes(query)
-      const matchDesc = (skill.description ?? '').toLowerCase().includes(query)
-      const matchRefs = Array.isArray(skill.references) && skill.references.some((ref) => (ref ?? '').toLowerCase().includes(query))
-      if (!matchId && !matchName && !matchDesc && !matchRefs) {
-        return false
-      }
-    }
-
-    return true
+    if (tab !== 'all' && !isSkillInTab(skill, tab)) return false
+    return matchesNormalizedQuery(options.query ?? '', [
+      skill.id,
+      skill.name,
+      skill.description,
+      ...(Array.isArray(skill.references) ? skill.references : []),
+    ])
   })
 }
 

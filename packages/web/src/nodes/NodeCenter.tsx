@@ -1,22 +1,12 @@
 import type * as React from 'react'
-import { useId, useMemo } from 'react'
-import {
-  Button,
-  CardGrid,
-  EmptyState,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  usePersistedState,
-} from '@helmx/ui'
+import { useMemo } from 'react'
+import { Button, usePersistedState } from '@helmx/ui'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
+import { ResourceCenter } from '../ui/ResourceCenter.js'
+import { buildCategoryPills, createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { NodeCard } from './NodeCard.js'
 import { NodeDetailDrawer } from './NodeDetailDrawer.js'
@@ -33,20 +23,15 @@ export interface NodeCenterProps {
   inlineDrawer?: boolean
 }
 
-const CATEGORY_TABS: ReadonlyArray<{ key: NodeCategoryTab; labelKey: WebMessageKey }> = [
-  { key: 'all', labelKey: 'common.all' },
-  { key: 'local', labelKey: 'nodes.local' },
-  { key: 'remote', labelKey: 'nodes.remote' },
-  { key: 'online', labelKey: 'common.online' },
-  { key: 'offline', labelKey: 'common.offline' },
-]
-const CATEGORY_TAB_SET: ReadonlySet<NodeCategoryTab> = new Set(CATEGORY_TABS.map((tab) => tab.key))
-
-function parseNodeCategoryTab(raw: unknown): NodeCategoryTab | undefined {
-  return typeof raw === 'string' && CATEGORY_TAB_SET.has(raw as NodeCategoryTab)
-    ? (raw as NodeCategoryTab)
-    : undefined
+const CATEGORY_TABS: ReadonlyArray<NodeCategoryTab> = ['all', 'local', 'remote', 'online', 'offline']
+const CATEGORY_LABEL_KEYS: Readonly<Record<NodeCategoryTab, WebMessageKey>> = {
+  all: 'common.all',
+  local: 'nodes.local',
+  remote: 'nodes.remote',
+  online: 'common.online',
+  offline: 'common.offline',
 }
+const parseNodeCategoryTab = createCategoryTabParser(CATEGORY_TABS)
 
 /**
  * Full-screen Compute Nodes Center primary view container.
@@ -77,33 +62,32 @@ export function NodeCenter({
     scopeKey,
     parse: parseNodeCategoryTab,
   })
-  const panelId = useId()
 
   const categoryCounts = useMemo(() => buildNodeCategoryCounts(nodes), [nodes])
   const pills = useMemo(
-    () =>
-      CATEGORY_TABS.map((tab) => ({
-        key: tab.key,
-        label: t(tab.labelKey),
-        count: categoryCounts[tab.key] ?? 0,
-      })),
+    () => buildCategoryPills(CATEGORY_TABS, (key) => t(CATEGORY_LABEL_KEYS[key]), categoryCounts),
     [categoryCounts, t],
   )
-
   const filteredNodes = useMemo(
     () => filterNodes(nodes, { query, categoryTab: activeTab }),
     [nodes, query, activeTab],
   )
 
   return (
-    <Screen
-      topbar
+    <ResourceCenter
       dataView="node-center"
       className={isSplit ? 'node-center is-split' : 'node-center'}
       icon="cpu"
       title={t('nodes.title')}
-      bodyId={panelId}
-      bodyRole="tabpanel"
+      toolbarLabel={t('nodes.filterAria')}
+      searchValue={query}
+      onSearchChange={setQuery}
+      searchPlaceholder={t('nodes.searchPlaceholder')}
+      searchAriaLabel={t('nodes.searchAria')}
+      clearSearchLabel={t('nodes.searchClear')}
+      activeCategory={activeTab}
+      onCategoryChange={setActiveTab}
+      categories={pills}
       actions={
         <Button
           variant="primary"
@@ -115,38 +99,6 @@ export function NodeCenter({
           <span className="pane-action-label">{t('nodes.connect')}</span>
         </Button>
       }
-      toolbar={
-        <ScreenToolbar
-          label={t('nodes.filterAria')}
-          actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={query}
-              onChange={setQuery}
-              placeholder={t('nodes.searchPlaceholder')}
-              ariaLabel={t('nodes.searchAria')}
-              clearLabel={t('nodes.searchClear')}
-            />
-          }
-        >
-          <Tabs
-            value={activeTab}
-            onValueChange={(nextValue) => setActiveTab(nextValue as NodeCategoryTab)}
-            variant="pills"
-            size="sm"
-          >
-            <TabsList aria-label={t('nodes.filterAria')}>
-              {pills.map((pill) => (
-                <TabsTrigger key={pill.key} value={pill.key} aria-controls={panelId}>
-                  <span>{pill.label}</span>
-                  <TabCount>{pill.count}</TabCount>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        </ScreenToolbar>
-      }
       overlays={
         <NodeDetailDrawer
           node={nav.isCreating ? null : nav.selectedItem}
@@ -157,41 +109,23 @@ export function NodeCenter({
           inline={inlineDrawer}
         />
       }
-    >
-      {filteredNodes.length > 0 ? (
-        <CardGrid minWidth="md" gap="md">
-          {filteredNodes.map((node) => (
-            <NodeCard
-              key={node.id}
-              node={node}
-              selected={nav.selectedId === node.id}
-              onSelect={() => nav.select(node.id)}
-            />
-          ))}
-        </CardGrid>
-      ) : (
-        <EmptyState
-          prominent
-          icon="search"
-          title={t('nodes.emptyTitle')}
-          hint={t('nodes.emptyHint')}
-          hintSubtle
-          action={
-            Boolean(query) || activeTab !== 'all' ? (
-              <Button
-                size="sm"
-                icon="rotate-ccw"
-                onClick={() => {
-                  setQuery('')
-                  setActiveTab('all')
-                }}
-              >
-                {t('nodes.resetFilters')}
-              </Button>
-            ) : undefined
-          }
+      items={filteredNodes}
+      getItemKey={(node) => node.id}
+      renderItem={(node) => (
+        <NodeCard
+          node={node}
+          selected={nav.selectedId === node.id}
+          onSelect={() => nav.select(node.id)}
         />
       )}
-    </Screen>
+      emptyTitle={t('nodes.emptyTitle')}
+      emptyHint={t('nodes.emptyHint')}
+      canResetFilters={Boolean(query) || activeTab !== 'all'}
+      resetFiltersLabel={t('nodes.resetFilters')}
+      onResetFilters={() => {
+        setQuery('')
+        setActiveTab('all')
+      }}
+    />
   )
 }

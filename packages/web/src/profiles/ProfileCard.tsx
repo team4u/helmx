@@ -160,14 +160,14 @@ export function ProfileCard({
           direction="horizontal"
           gap="xs"
           align="start"
-          className="profile-card-location text-subtle mono"
+          className="profile-card-location items-start min-w-0 text-subtle mono"
           title={t('profiles.card.locationTitle', { location: locationText })}
         >
           <HelmxIcon name={location.isRemoteNode ? 'server' : 'laptop'} size={11} />
           <span className="break-word">{locationText}</span>
         </Stack>
 
-        <Stack direction="horizontal" gap="xs" align="center" wrap className="profile-card-pills">
+        <Stack direction="horizontal" gap="xs" align="center" wrap className="profile-card-pills min-w-0">
           {shortModelName ? (
             <Badge tone="neutral" mono icon="cpu" title={modelTitle}>
               <span className="profile-card-pill-inner">

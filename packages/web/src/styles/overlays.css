@@ -1,6 +1,5 @@
 /* ==========================================================================
- * Toast 通知与宿主专有浮层适配（通用 Popover / DropdownMenu / Tooltip / Select 浮层已归位 @helmx/ui）
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
+ * Toast 通知与宿主专有浮层适配（全局级联顺序由 src/styles.css @import 决定）
  * ========================================================================== */
 
 .toast-overlay {
@@ -18,14 +17,8 @@
 }
 
 @keyframes helmxToastEnter {
-  from {
-    opacity: 0;
-    transform: translate3d(12px, -4px, 0) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+  from { opacity: 0; transform: translate3d(12px, -4px, 0) scale(0.98); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 
 .toast-item {
@@ -46,21 +39,14 @@
   animation: helmxToastEnter var(--dur-normal) var(--ease-out);
 }
 
-/* 单行提示按内容自适应宽度；多行提示铺满浮层列宽 */
 .toast-item[data-compact='true'] {
   align-items: center;
   width: fit-content;
   max-width: 100%;
   padding: 7px 10px;
 }
-
-.toast-item[data-level='warning'] {
-  border-color: var(--warn-border);
-}
-
-.toast-item[data-level='error'] {
-  border-color: var(--err-border);
-}
+.toast-item[data-level='warning'] { border-color: var(--warn-border); }
+.toast-item[data-level='error'] { border-color: var(--err-border); }
 
 .toast-icon {
   width: 14px;
@@ -70,18 +56,9 @@
   margin-top: 2px;
   color: var(--fg-muted);
 }
-
-.toast-item[data-level='warning'] .toast-icon {
-  color: var(--warn);
-}
-
-.toast-item[data-level='error'] .toast-icon {
-  color: var(--err);
-}
-
-.toast-item[data-compact='true'] .toast-icon {
-  margin-top: 0;
-}
+.toast-item[data-level='warning'] .toast-icon { color: var(--warn); }
+.toast-item[data-level='error'] .toast-icon { color: var(--err); }
+.toast-item[data-compact='true'] .toast-icon { margin-top: 0; }
 
 .toast-content {
   flex: 1;
@@ -91,7 +68,6 @@
   gap: 2px;
 }
 
-/* 首行为右上角绝对定位的关闭钮预留空间 */
 .toast-title {
   font-size: 12.5px;
   font-weight: 500;
@@ -115,14 +91,8 @@
   overflow: hidden;
 }
 
-.toast-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
+.toast-actions { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 
-/* 高度回到 size="xs" 的 --control-h-xs 档位 */
 .btn.toast-action-btn {
   padding: 0 8px;
   gap: 4px;
@@ -140,29 +110,10 @@
   border-color: var(--border-strong);
   color: var(--fg);
 }
-@media (hover: hover) {
-  .btn.toast-action-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
-    color: var(--fg);
-  }
-}
 
-/* 仅紧凑通知带动作按钮时渲染（关闭钮是卡片直属子元素，绝对定位在右上角） */
-.toast-trailing {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-  /* 为右侧的关闭钮让位 */
-  margin-right: 22px;
-}
+.toast-trailing { display: inline-flex; align-items: center; flex-shrink: 0; margin-right: 22px; }
+.toast-item[data-compact='true']:has(.toast-trailing) .toast-title { padding-right: 0; }
 
-/* 动作按钮已隔开标题与关闭钮，标题无需再预留 */
-.toast-item[data-compact='true']:has(.toast-trailing) .toast-title {
-  padding-right: 0;
-}
-
-/* 关闭钮：桌面悬停 / 焦点进入时才出现，触屏恒可见 */
 .btn.toast-close-btn {
   position: absolute;
   top: 7px;
@@ -171,16 +122,15 @@
   opacity: 0;
   transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
+.toast-item[data-compact='true'] .btn.toast-close-btn { right: 5px; }
+.btn.toast-close-btn:focus-visible:not(:disabled) { opacity: 1; color: var(--fg); }
 
-.toast-item[data-compact='true'] .btn.toast-close-btn {
-  right: 5px;
-}
-
-.btn.toast-close-btn:focus-visible:not(:disabled) {
-  opacity: 1;
-  color: var(--fg);
-}
 @media (hover: hover) {
+  .btn.toast-action-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
   .toast-item:hover .btn.toast-close-btn,
   .toast-item:focus-within .btn.toast-close-btn,
   .btn.toast-close-btn:hover:not(:disabled) {
@@ -189,15 +139,10 @@
   }
 }
 @media (hover: none) {
-  .btn.toast-close-btn {
-    opacity: 1;
-  }
+  .btn.toast-close-btn { opacity: 1; }
 }
 
-/* 宿主专有浮层微调 */
-.locale-menu-popover {
-  min-width: 132px;
-}
+.locale-menu-popover { min-width: 132px; }
 
 .helmx-popover-content.composer-popover,
 .helmx-popover-content.composer-model-popover {
@@ -218,10 +163,5 @@
   z-index: var(--z-popover);
 }
 
-/* Radix Popper wrapper 是 0×0 的 fixed 盒：.composer-popover 基类为内联回退布局设计的
-   position: absolute 与百分比宽度在其中会塌缩成细条，wrapper 内一律 in-flow 交由 Popper 定位。 */
-[data-radix-popper-content-wrapper] .composer-popover {
-  position: static;
-  bottom: auto;
-  left: auto;
-}
+/* Radix Popper wrapper 内 .composer-popover 改 in-flow 交由 Popper 定位。 */
+[data-radix-popper-content-wrapper] .composer-popover { position: static; bottom: auto; left: auto; }

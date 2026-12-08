@@ -9,6 +9,7 @@ import { resolveLocalizedText } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
 import type { GroupedUiSpecs, PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import { pluginHasOpenableScreen } from './plugin-card-model.js'
 
 export type PluginStatusFilter = 'all' | 'views' | 'enabled' | 'disabled'
@@ -67,30 +68,19 @@ export function filterPlugins(
   groupedUi?: Pick<GroupedUiSpecs, 'screens'>,
 ): PluginSummary[] {
   if (!Array.isArray(plugins)) return []
-  const query = filter.query?.trim().toLowerCase() ?? ''
+  const query = filter.query ?? ''
   const status = filter.status ?? 'all'
-
   return plugins.filter((plugin) => {
-    // 1. 状态/视图筛选（与 live-state 统一活跃谓词对齐：enabled=true 但 status=failed 不计入已启用/活跃）
     const active = isPluginSummaryActive(plugin)
-    if (status === 'views' && (groupedUi === undefined || !pluginHasOpenableScreen(groupedUi, plugin))) {
-      return false
-    }
+    if (status === 'views' && (groupedUi === undefined || !pluginHasOpenableScreen(groupedUi, plugin))) return false
     if (status === 'enabled' && !active) return false
     if (status === 'disabled' && active) return false
-
-    // 2. 关键字搜索匹配（name / id / tools / actions）
-    if (query) {
-      const matchName = resolveLocalizedText(plugin.name, locale).toLowerCase().includes(query)
-      const matchId = (plugin.id ?? '').toLowerCase().includes(query)
-      const matchTools = (plugin.tools ?? []).some((tool) => (tool ?? '').toLowerCase().includes(query))
-      const matchActions = (plugin.actions ?? []).some((action) => (action ?? '').toLowerCase().includes(query))
-      if (!matchName && !matchId && !matchTools && !matchActions) {
-        return false
-      }
-    }
-
-    return true
+    return matchesNormalizedQuery(query, [
+      resolveLocalizedText(plugin.name, locale),
+      plugin.id,
+      ...(plugin.tools ?? []),
+      ...(plugin.actions ?? []),
+    ])
   })
 }
 

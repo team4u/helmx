@@ -1,10 +1,7 @@
 /* ==========================================================================
  * 待命页（新会话真草稿屏）
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
  * ========================================================================== */
-/* ---------------------------------------------------------------------------
- * 智能体待命页（Agent Standby）：复用会话/输入区视觉，只补少量布局
- * --------------------------------------------------------------------------- */
+
 .agent-standby-body {
   flex: 1;
   min-height: 0;
@@ -25,46 +22,20 @@
   text-align: center;
   max-width: 100%;
 }
+.agent-standby-intro-name { font-size: 15px; font-weight: 600; color: var(--fg); }
+.agent-standby-intro-hint { font-size: 12px; color: var(--fg-muted); max-width: 480px; }
 
-.agent-standby-intro-name {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.agent-standby-intro-hint {
-  font-size: 12px;
-  color: var(--fg-muted);
-  max-width: 480px;
-}
-
-.agent-standby-env-bar .agent-standby-env-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.agent-standby-error {
-  margin: 0 12px 6px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.agent-standby-error-text {
+.agent-standby-env-bar .agent-standby-env-hint,
+.agent-standby-error-text,
+.agent-standby-profile-trigger-label,
+.agent-standby-profile-item-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.agent-standby-attachment-state {
-  flex-shrink: 0;
-}
-
+.agent-standby-error,
 .agent-standby-anchored {
   margin: 0 12px 6px;
   display: flex;
@@ -72,32 +43,20 @@
   gap: 8px;
   font-size: 12px;
 }
+.agent-standby-error { justify-content: space-between; }
+.agent-standby-anchored-text { flex: 1; min-width: 0; }
+.agent-standby-attachment-state { flex-shrink: 0; }
 
-.agent-standby-anchored-text {
-  flex: 1;
-  min-width: 0;
-}
-
-.agent-standby-profile-picker {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 100%;
-  min-width: 0;
-}
-
+.agent-standby-profile-picker,
 .agent-standby-profile-static {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
   max-width: 100%;
   min-width: 0;
 }
-
-.agent-standby-profile-icon {
-  flex-shrink: 0;
-  color: var(--fg-muted);
-}
+.agent-standby-profile-picker { justify-content: center; }
+.agent-standby-profile-static { gap: 6px; }
+.agent-standby-profile-icon { flex-shrink: 0; color: var(--fg-muted); }
 
 .agent-standby-profile-trigger {
   display: inline-flex;
@@ -120,49 +79,20 @@
   -webkit-user-select: none;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
-
-.agent-standby-profile-trigger[aria-expanded="true"] {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-@media (hover: hover) {
-  .agent-standby-profile-trigger:hover {
-    background: var(--bg-hover);
-    border-color: var(--border-strong);
-  }
-}
-
-.agent-standby-profile-trigger:focus-visible {
-  outline: none;
-  background: var(--bg-hover);
-  color: var(--fg);
-  box-shadow: none;
-}
-
-.agent-standby-profile-trigger-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
+.agent-standby-profile-trigger[aria-expanded="true"] { background: var(--bg-hover); border-color: var(--border-strong); }
+.agent-standby-profile-trigger:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
 .agent-standby-profile-trigger-chevron {
   flex-shrink: 0;
   color: var(--fg-muted);
   transition: transform 120ms ease, color 120ms ease;
 }
-
 .agent-standby-profile-trigger[aria-expanded="true"] .agent-standby-profile-trigger-chevron {
   color: var(--fg);
+  transform: rotate(180deg);
 }
 @media (hover: hover) {
-  .agent-standby-profile-trigger:hover .agent-standby-profile-trigger-chevron {
-    color: var(--fg);
-  }
-}
-
-.agent-standby-profile-trigger[aria-expanded="true"] .agent-standby-profile-trigger-chevron {
-  transform: rotate(180deg);
+  .agent-standby-profile-trigger:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .agent-standby-profile-trigger:hover .agent-standby-profile-trigger-chevron { color: var(--fg); }
 }
 
 .composer-popover.agent-standby-profile-popover {
@@ -173,12 +103,8 @@
   flex-direction: column;
   overflow: hidden;
 }
-
 .agent-standby-profile-popover .composer-model-search-bar,
-.agent-standby-profile-popover .popover-header {
-  flex-shrink: 0;
-}
-
+.agent-standby-profile-popover .popover-header { flex-shrink: 0; }
 .agent-standby-profile-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -188,7 +114,6 @@
   gap: 2px;
   outline: none;
 }
-
 .agent-standby-profile-item {
   align-items: center;
   justify-content: space-between;
@@ -196,32 +121,10 @@
   min-height: 34px;
   padding: 6px 10px;
 }
-
-.agent-standby-profile-item-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.agent-standby-profile-item-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-
-.agent-standby-profile-item[data-selected='true'] .agent-standby-profile-item-label {
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.agent-standby-profile-item-check {
-  color: var(--accent);
-  flex-shrink: 0;
-}
+.agent-standby-profile-item-head { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.agent-standby-profile-item-label { font-weight: 500; }
+.agent-standby-profile-item[data-selected='true'] .agent-standby-profile-item-label { font-weight: 600; color: var(--fg); }
+.agent-standby-profile-item-check { color: var(--accent); flex-shrink: 0; }
 
 .agent-standby-shortcuts {
   display: flex;
@@ -234,22 +137,9 @@
   color: var(--fg-muted);
   font-size: 11.5px;
 }
-
-.agent-standby-shortcut-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.agent-standby-shortcuts-all {
-  gap: 5px;
-  padding: 2px 6px;
-}
+.agent-standby-shortcut-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.agent-standby-shortcuts-all { gap: 5px; padding: 2px 6px; }
 
 @media (max-width: 680px), (hover: none) and (pointer: coarse) {
-  .agent-standby-shortcuts {
-    display: none;
-  }
+  .agent-standby-shortcuts { display: none; }
 }
-

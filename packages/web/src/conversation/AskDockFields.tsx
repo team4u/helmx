@@ -12,14 +12,76 @@ import { ModelPickerControl } from '@helmx/plugin-client'
 import { isImeComposing } from '../lib/ime.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useModelPickerControlAdapter } from './model-picker-adapter.js'
-import {
-  composeMultiChoiceValues,
-  isMultiChoiceField,
-} from './ask-dock-model.js'
+import { composeMultiChoiceValues, isMultiChoiceField } from './ask-dock-model.js'
 
 export interface FocusChoiceOptionRequest {
   index: number
   seq: number
+}
+
+interface AskChoiceOptionButtonProps {
+  index: number
+  label: string
+  description?: string
+  recommended?: boolean
+  custom?: boolean
+  multiple: boolean
+  selected: boolean
+  tabIndex: number
+  disabled: boolean
+  buttonRef: (el: HTMLButtonElement | null) => void
+  onFocus: () => void
+  onClick: () => void
+  onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => void
+}
+
+function AskChoiceOptionButton({
+  index,
+  label,
+  description,
+  recommended,
+  custom,
+  multiple,
+  selected,
+  tabIndex,
+  disabled,
+  buttonRef,
+  onFocus,
+  onClick,
+  onKeyDown,
+}: AskChoiceOptionButtonProps) {
+  const { t } = useWebLocale()
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      role={multiple ? 'checkbox' : 'radio'}
+      aria-checked={selected}
+      tabIndex={tabIndex}
+      className={`ask-dock-choice-btn${custom ? ' ask-dock-choice-btn--custom' : ''}${selected ? ' ask-dock-choice-btn--selected' : ''}`}
+      disabled={disabled}
+      onFocus={onFocus}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+    >
+      <span className="ask-dock-choice-key" aria-hidden="true">{index + 1}</span>
+      <span className="ask-dock-choice-body">
+        <span className="ask-dock-choice-header">
+          <span className="ask-dock-choice-label">{label}</span>
+          {recommended === true ? <span className="ask-dock-choice-badge">{t('composer.ask.recommended')}</span> : null}
+        </span>
+        {description ? <span className="ask-dock-choice-desc">{description}</span> : null}
+      </span>
+      {multiple || selected ? (
+        <span
+          className={`ask-dock-choice-check${multiple ? ' ask-dock-choice-check--multi' : ''}${selected ? ' ask-dock-choice-check--active' : ''}`}
+          aria-hidden="true"
+        >
+          {selected ? <HelmxIcon name="check" size={13} /> : null}
+        </span>
+      ) : null}
+    </button>
+  )
 }
 
 interface AskChoiceGroupProps {
@@ -51,8 +113,7 @@ function AskChoiceGroup({
   const options = field.options ?? []
   const multiple = isMultiChoiceField(field)
   const allowCustom = field.allowCustom === true
-  const customPlaceholder =
-    field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : undefined
+  const customPlaceholder = field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : undefined
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
   const customInputRef = useRef<HTMLInputElement | null>(null)
   const presetValues = useMemo(() => new Set(options.map((opt) => opt.value)), [options])
@@ -62,88 +123,74 @@ function AskChoiceGroup({
   const externalSingleCustom = !multiple && singleStr !== '' && !presetValues.has(singleStr)
   const externalMultiCustom = multiple ? multiList.find((item) => !presetValues.has(item)) : undefined
 
-  const [customOpen, setCustomOpen] = useState<boolean>(
-    () => allowCustom && (multiple ? externalMultiCustom !== undefined : externalSingleCustom),
-  )
-  const [customDraft, setCustomDraft] = useState<string>(
-    () => (multiple ? externalMultiCustom : externalSingleCustom ? singleStr : '') ?? '',
-  )
+  const [customOpen, setCustomOpen] = useState(() => allowCustom && (multiple ? externalMultiCustom !== undefined : externalSingleCustom))
+  const [customDraft, setCustomDraft] = useState(() => (multiple ? externalMultiCustom : externalSingleCustom ? singleStr : '') ?? '')
   const [focusRequestCount, setFocusRequestCount] = useState(0)
   const [focusedMultiIndex, setFocusedMultiIndex] = useState(0)
 
   const isCustomActive = allowCustom && (customOpen || (multiple ? externalMultiCustom !== undefined : externalSingleCustom))
-  const selectedPresets = useMemo(
-    () => (multiple ? multiList.filter((item) => presetValues.has(item)) : []),
-    [multiple, multiList, presetValues],
-  )
+  const selectedPresets = useMemo(() => (multiple ? multiList.filter((item) => presetValues.has(item)) : []), [multiple, multiList, presetValues])
   const selectedPresetSet = useMemo(() => new Set(selectedPresets), [selectedPresets])
   const totalChoices = options.length + (allowCustom ? 1 : 0)
   const clampedMultiIndex = Math.min(focusedMultiIndex, Math.max(0, totalChoices - 1))
 
+  const activateCustom = (focusInput: boolean): void => {
+    setCustomOpen(true)
+    if (focusInput) setFocusRequestCount((n) => n + 1)
+    if (multiple) {
+      setFocusedMultiIndex(options.length)
+      onChange(composeMultiChoiceValues(field, selectedPresets, customDraft), { fromPresetClick: false })
+    } else {
+      onChange(customDraft, { fromPresetClick: false })
+    }
+  }
+
   const prevFocusCustomSignalRef = useRef(focusCustomSignal)
   useEffect(() => {
-    if (focusCustomSignal > prevFocusCustomSignalRef.current && allowCustom) {
-      setCustomOpen(true)
-      setFocusRequestCount((n) => n + 1)
-      if (multiple) {
-        setFocusedMultiIndex(options.length)
-        onChange(composeMultiChoiceValues(field, selectedPresets, customDraft), { fromPresetClick: false })
-      } else {
-        onChange(customDraft, { fromPresetClick: false })
-      }
-    }
+    if (focusCustomSignal > prevFocusCustomSignalRef.current && allowCustom) activateCustom(true)
     prevFocusCustomSignalRef.current = focusCustomSignal
   }, [focusCustomSignal, allowCustom, multiple, options.length, field, selectedPresets, customDraft, onChange])
 
   useEffect(() => {
-    if (focusRequestCount > 0 && isCustomActive) {
-      customInputRef.current?.focus()
-    }
+    if (focusRequestCount > 0 && isCustomActive) customInputRef.current?.focus()
   }, [focusRequestCount, isCustomActive])
 
   useEffect(() => {
     if (focusOptionReq === undefined) return
     const targetBtn = optionRefs.current[focusOptionReq.index]
-    if (targetBtn !== null && targetBtn !== undefined) {
+    if (targetBtn) {
       if (multiple) setFocusedMultiIndex(focusOptionReq.index)
       targetBtn.focus()
     }
   }, [focusOptionReq, multiple])
-  const selectedSingleIndex = multiple
-    ? -1
-    : isCustomActive
-      ? options.length
-      : options.findIndex((opt) => opt.value === singleStr)
-  const tabStopIndex = selectedSingleIndex >= 0 ? selectedSingleIndex : 0
 
-  const customInputValue = multiple
-    ? (externalMultiCustom !== undefined ? externalMultiCustom : customDraft)
-    : (externalSingleCustom ? singleStr : customDraft)
+  const selectedSingleIndex = multiple ? -1 : isCustomActive ? options.length : options.findIndex((opt) => opt.value === singleStr)
+  const tabStopIndex = selectedSingleIndex >= 0 ? selectedSingleIndex : 0
+  const customInputValue = multiple ? (externalMultiCustom ?? customDraft) : externalSingleCustom ? singleStr : customDraft
+
+  const focusOptionAt = (idx: number): void => {
+    if (multiple) {
+      setFocusedMultiIndex(idx)
+    } else if (allowCustom && idx === options.length) {
+      setCustomOpen(true)
+      onChange(customDraft, { fromPresetClick: false })
+    } else {
+      const nextOpt = options[idx]
+      if (nextOpt !== undefined) {
+        setCustomOpen(false)
+        onChange(nextOpt.value, { fromPresetClick: false })
+      }
+    }
+    optionRefs.current[idx]?.focus()
+  }
 
   const handleChoiceKeyDown = (index: number, e: React.KeyboardEvent<HTMLButtonElement>): void => {
-    if (disabled || totalChoices === 0) return
-    if (e.altKey || e.ctrlKey || e.metaKey) return
-
+    if (disabled || totalChoices === 0 || e.altKey || e.ctrlKey || e.metaKey) return
     if (e.key === 'Enter' && !isImeComposing(e)) {
       e.preventDefault()
       if (allowCustom && index === options.length) {
-        if (multiple) {
-          if (!isCustomActive) {
-            setCustomOpen(true)
-            setFocusRequestCount((n) => n + 1)
-            onChange(composeMultiChoiceValues(field, selectedPresets, customDraft), { fromPresetClick: false })
-            return
-          }
-          onEnterNextOrSubmit()
-          return
-        }
-        if (!isCustomActive || customInputValue.trim() === '') {
-          setCustomOpen(true)
-          setFocusRequestCount((n) => n + 1)
-          onChange(customDraft, { fromPresetClick: false })
-          return
-        }
-        onEnterNextOrSubmit()
+        if (!isCustomActive || (!multiple && customInputValue.trim() === '')) activateCustom(true)
+        else onEnterNextOrSubmit()
         return
       }
       if (multiple) {
@@ -157,36 +204,19 @@ function AskChoiceGroup({
       }
       return
     }
-
-    let nextIndex: number | null = null
-    if (e.key === 'ArrowDown' || (!isStepper && e.key === 'ArrowRight')) {
-      nextIndex = (index + 1) % totalChoices
-    } else if (e.key === 'ArrowUp' || (!isStepper && e.key === 'ArrowLeft')) {
-      nextIndex = (index - 1 + totalChoices) % totalChoices
-    } else if (e.key === 'Home') {
-      nextIndex = 0
-    } else if (e.key === 'End') {
-      nextIndex = totalChoices - 1
-    }
+    const nextIndex =
+      e.key === 'ArrowDown' || (!isStepper && e.key === 'ArrowRight')
+        ? (index + 1) % totalChoices
+        : e.key === 'ArrowUp' || (!isStepper && e.key === 'ArrowLeft')
+          ? (index - 1 + totalChoices) % totalChoices
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? totalChoices - 1
+              : null
     if (nextIndex === null) return
-
     e.preventDefault()
-    if (multiple) {
-      setFocusedMultiIndex(nextIndex)
-      optionRefs.current[nextIndex]?.focus()
-      return
-    }
-
-    optionRefs.current[nextIndex]?.focus()
-    if (allowCustom && nextIndex === options.length) {
-      setCustomOpen(true)
-      onChange(customDraft, { fromPresetClick: false })
-      return
-    }
-    const nextOpt = options[nextIndex]
-    if (nextOpt === undefined) return
-    setCustomOpen(false)
-    onChange(nextOpt.value, { fromPresetClick: false })
+    focusOptionAt(nextIndex)
   }
 
   const handlePresetClick = (optValue: string): void => {
@@ -206,22 +236,13 @@ function AskChoiceGroup({
 
   const handleCustomButtonClick = (): void => {
     if (!allowCustom) return
-    if (multiple) {
+    if (multiple && isCustomActive) {
       setFocusedMultiIndex(options.length)
-      if (isCustomActive) {
-        setCustomOpen(false)
-        onChange(composeMultiChoiceValues(field, selectedPresets, undefined), { fromPresetClick: false })
-      } else {
-        setCustomOpen(true)
-        setFocusRequestCount((n) => n + 1)
-        const nextArr = composeMultiChoiceValues(field, selectedPresets, customDraft)
-        onChange(nextArr, { fromPresetClick: false })
-      }
+      setCustomOpen(false)
+      onChange(composeMultiChoiceValues(field, selectedPresets, undefined), { fromPresetClick: false })
       return
     }
-    setCustomOpen(true)
-    setFocusRequestCount((n) => n + 1)
-    onChange(customDraft, { fromPresetClick: false })
+    activateCustom(true)
   }
 
   const handleCustomInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
@@ -231,152 +252,65 @@ function AskChoiceGroup({
       optionRefs.current[options.length]?.focus()
       return
     }
-    if (
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      !isImeComposing(e) &&
-      (e.key === 'ArrowUp' || e.key === 'ArrowDown')
-    ) {
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !isImeComposing(e) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'ArrowUp') {
-        if (customInputValue.trim() === '' && options.length > 0) {
-          const prevIdx = options.length - 1
-          if (multiple) {
-            setFocusedMultiIndex(prevIdx)
-          } else {
-            setCustomOpen(false)
-            onChange(options[prevIdx]!.value, { fromPresetClick: false })
-          }
-          optionRefs.current[prevIdx]?.focus()
-        } else {
-          optionRefs.current[options.length]?.focus()
-        }
-        return
-      }
-      if (options.length > 0) {
-        if (multiple) {
-          setFocusedMultiIndex(0)
-        } else {
-          setCustomOpen(false)
-          onChange(options[0]!.value, { fromPresetClick: false })
-        }
-        optionRefs.current[0]?.focus()
+        if (customInputValue.trim() === '' && options.length > 0) focusOptionAt(options.length - 1)
+        else optionRefs.current[options.length]?.focus()
+      } else if (options.length > 0) {
+        focusOptionAt(0)
       } else {
         optionRefs.current[options.length]?.focus()
       }
       return
     }
     if (e.key === 'Enter') {
-      if (isImeComposing(e)) {
-        e.preventDefault()
-        e.stopPropagation()
-        return
-      }
       e.preventDefault()
-      onEnterNextOrSubmit()
+      if (isImeComposing(e)) e.stopPropagation()
+      else onEnterNextOrSubmit()
     }
   }
 
+  const activeTabIndex = multiple ? clampedMultiIndex : tabStopIndex
+
   return (
     <div className="ask-dock-choice-wrap">
-      {multiple ? (
-        <div className="ask-dock-choice-meta">{t('composer.ask.multiHint')}</div>
-      ) : null}
-      <div
-        className="ask-dock-choice-group"
-        role={multiple ? 'group' : 'radiogroup'}
-        aria-label={fieldLabel}
-      >
-        {options.map((opt, index) => {
-          const selected = multiple ? selectedPresetSet.has(opt.value) : !isCustomActive && singleStr === opt.value
-          const optLabel = resolveLocalizedText(opt.label, locale)
-          const optDesc =
-            opt.description !== undefined ? resolveLocalizedText(opt.description, locale) : undefined
-          return (
-            <button
-              key={opt.value}
-              ref={(el) => {
-                optionRefs.current[index] = el
-              }}
-              type="button"
-              role={multiple ? 'checkbox' : 'radio'}
-              aria-checked={selected}
-              tabIndex={multiple ? (index === clampedMultiIndex ? 0 : -1) : index === tabStopIndex ? 0 : -1}
-              className={`ask-dock-choice-btn${selected ? ' ask-dock-choice-btn--selected' : ''}`}
-              disabled={disabled}
-              onFocus={() => {
-                if (multiple) setFocusedMultiIndex(index)
-              }}
-              onClick={() => handlePresetClick(opt.value)}
-              onKeyDown={(e) => handleChoiceKeyDown(index, e)}
-            >
-              <span className="ask-dock-choice-key" aria-hidden="true">
-                {index + 1}
-              </span>
-              <span className="ask-dock-choice-body">
-                <span className="ask-dock-choice-header">
-                  <span className="ask-dock-choice-label">{optLabel}</span>
-                  {opt.recommended === true ? (
-                    <span className="ask-dock-choice-badge">{t('composer.ask.recommended')}</span>
-                  ) : null}
-                </span>
-                {optDesc !== undefined && optDesc !== '' ? (
-                  <span className="ask-dock-choice-desc">{optDesc}</span>
-                ) : null}
-              </span>
-              {multiple || selected ? (
-                <span
-                  className={`ask-dock-choice-check${multiple ? ' ask-dock-choice-check--multi' : ''}${selected ? ' ask-dock-choice-check--active' : ''}`}
-                  aria-hidden="true"
-                >
-                  {selected ? <HelmxIcon name="check" size={13} /> : null}
-                </span>
-              ) : null}
-            </button>
-          )
-        })}
+      {multiple ? <div className="ask-dock-choice-meta">{t('composer.ask.multiHint')}</div> : null}
+      <div className="ask-dock-choice-group" role={multiple ? 'group' : 'radiogroup'} aria-label={fieldLabel}>
+        {options.map((opt, index) => (
+          <AskChoiceOptionButton
+            key={opt.value}
+            index={index}
+            label={resolveLocalizedText(opt.label, locale)}
+            description={opt.description !== undefined ? resolveLocalizedText(opt.description, locale) : undefined}
+            recommended={opt.recommended}
+            multiple={multiple}
+            selected={multiple ? selectedPresetSet.has(opt.value) : !isCustomActive && singleStr === opt.value}
+            tabIndex={index === activeTabIndex ? 0 : -1}
+            disabled={disabled}
+            buttonRef={(el) => { optionRefs.current[index] = el }}
+            onFocus={() => { if (multiple) setFocusedMultiIndex(index) }}
+            onClick={() => handlePresetClick(opt.value)}
+            onKeyDown={(e) => handleChoiceKeyDown(index, e)}
+          />
+        ))}
         {allowCustom ? (
           <>
-            <button
+            <AskChoiceOptionButton
               key="__custom__"
-              ref={(el) => {
-                optionRefs.current[options.length] = el
-              }}
-              type="button"
-              role={multiple ? 'checkbox' : 'radio'}
-              aria-checked={isCustomActive}
-              tabIndex={
-                multiple
-                  ? (options.length === clampedMultiIndex ? 0 : -1)
-                  : (options.length === tabStopIndex ? 0 : -1)
-              }
-              className={`ask-dock-choice-btn ask-dock-choice-btn--custom${isCustomActive ? ' ask-dock-choice-btn--selected' : ''}`}
+              index={options.length}
+              label={t('composer.ask.otherOption')}
+              custom
+              multiple={multiple}
+              selected={isCustomActive}
+              tabIndex={options.length === activeTabIndex ? 0 : -1}
               disabled={disabled}
-              onFocus={() => {
-                if (multiple) setFocusedMultiIndex(options.length)
-              }}
+              buttonRef={(el) => { optionRefs.current[options.length] = el }}
+              onFocus={() => { if (multiple) setFocusedMultiIndex(options.length) }}
               onClick={handleCustomButtonClick}
               onKeyDown={(e) => handleChoiceKeyDown(options.length, e)}
-            >
-              <span className="ask-dock-choice-key" aria-hidden="true">
-                {options.length + 1}
-              </span>
-              <span className="ask-dock-choice-body">
-                <span className="ask-dock-choice-header">
-                  <span className="ask-dock-choice-label">{t('composer.ask.otherOption')}</span>
-                </span>
-              </span>
-              {multiple || isCustomActive ? (
-                <span
-                  className={`ask-dock-choice-check${multiple ? ' ask-dock-choice-check--multi' : ''}${isCustomActive ? ' ask-dock-choice-check--active' : ''}`}
-                  aria-hidden="true"
-                >
-                  {isCustomActive ? <HelmxIcon name="check" size={13} /> : null}
-                </span>
-              ) : null}
-            </button>
+            />
             {isCustomActive ? (
               <div className="ask-dock-choice-custom">
                 <Input
@@ -390,13 +324,10 @@ function AskChoiceGroup({
                   onChange={(e) => {
                     const nextText = e.target.value
                     setCustomDraft(nextText)
-                    if (multiple) {
-                      onChange(composeMultiChoiceValues(field, selectedPresets, nextText), {
-                        fromPresetClick: false,
-                      })
-                    } else {
-                      onChange(nextText, { fromPresetClick: false })
-                    }
+                    onChange(
+                      multiple ? composeMultiChoiceValues(field, selectedPresets, nextText) : nextText,
+                      { fromPresetClick: false },
+                    )
                   }}
                   onKeyDown={handleCustomInputKeyDown}
                   autoComplete="off"
@@ -410,21 +341,6 @@ function AskChoiceGroup({
   )
 }
 
-interface AskModelFieldProps {
-  conversationId: number
-  field: AskFieldSpec
-  fieldId: string
-  fieldLabel: string
-  stringValue: string
-  thinkingLevelValue?: string
-  disabled: boolean
-  onPatchAnswers: (patch: AskAnswers, meta?: { fromPresetClick?: boolean }) => void
-}
-
-/**
- * Isolated model-field renderer: subscribes to `useModelPickerControlAdapter`
- * only when the AskCard actually contains a `type: 'model'` field.
- */
 function AskModelField({
   conversationId,
   field,
@@ -434,20 +350,25 @@ function AskModelField({
   thinkingLevelValue,
   disabled,
   onPatchAnswers,
-}: AskModelFieldProps) {
+}: {
+  conversationId: number
+  field: AskFieldSpec
+  fieldId: string
+  fieldLabel: string
+  stringValue: string
+  thinkingLevelValue?: string
+  disabled: boolean
+  onPatchAnswers: (patch: AskAnswers, meta?: { fromPresetClick?: boolean }) => void
+}) {
   const { t } = useWebLocale()
   const pickerAdapter = useModelPickerControlAdapter(conversationId)
   const placeholder = t('composer.ask.modelKeepCurrent')
-  const thinkingField =
-    typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== ''
-      ? field.thinkingLevelField
-      : undefined
+  const thinkingField = typeof field.thinkingLevelField === 'string' && field.thinkingLevelField !== '' ? field.thinkingLevelField : undefined
   const activeThinking = thinkingField !== undefined ? (thinkingLevelValue ?? '') : ''
-  const displayTitle = stringValue
-    ? activeThinking !== ''
-      ? `${stringValue} · ${activeThinking}`
-      : stringValue
-    : placeholder
+  const displayTitle = stringValue ? (activeThinking ? `${stringValue} · ${activeThinking}` : stringValue) : placeholder
+  const patchModel = (id: string, level = '') =>
+    onPatchAnswers(thinkingField !== undefined ? { [field.name]: id, [thinkingField]: level } : { [field.name]: id })
+
   return (
     <ModelPickerControl
       variant="field"
@@ -467,30 +388,10 @@ function AskModelField({
       copy={pickerAdapter.copy}
       onNotice={pickerAdapter.onNotice}
       onOpenModelsCenter={pickerAdapter.onOpenModelsCenter}
-      onApply={(id, level) =>
-        onPatchAnswers(
-          thinkingField !== undefined
-            ? { [field.name]: id, [thinkingField]: level ?? '' }
-            : { [field.name]: id },
-        )
-      }
-      onResetDefault={() =>
-        onPatchAnswers(
-          thinkingField !== undefined
-            ? { [field.name]: '', [thinkingField]: '' }
-            : { [field.name]: '' },
-        )
-      }
+      onApply={(id, level) => patchModel(id, level ?? '')}
+      onResetDefault={() => patchModel('')}
     />
   )
-}
-
-interface AskConfirmButtonsProps {
-  askKind: AskKind
-  field: AskFieldSpec
-  stringValue: string
-  disabled: boolean
-  onStringChange: (value: string) => void
 }
 
 function AskConfirmButtons({
@@ -499,26 +400,21 @@ function AskConfirmButtons({
   stringValue,
   disabled,
   onStringChange,
-}: AskConfirmButtonsProps) {
+}: {
+  askKind: AskKind
+  field: AskFieldSpec
+  stringValue: string
+  disabled: boolean
+  onStringChange: (value: string) => void
+}) {
   const { locale, t } = useWebLocale()
-  const confirmYesRef = useRef<HTMLButtonElement | null>(null)
-  const confirmNoRef = useRef<HTMLButtonElement | null>(null)
-  const defaultConfirmText =
-    askKind === 'question' ? t('composer.ask.confirmYes') : t('composer.ask.approve')
-  const defaultRejectText =
-    askKind === 'question' ? t('composer.ask.confirmNo') : t('composer.ask.reject')
-  const yesText =
-    field.confirmLabel !== undefined ? resolveLocalizedText(field.confirmLabel, locale) : defaultConfirmText
-  const noText =
-    field.rejectLabel !== undefined ? resolveLocalizedText(field.rejectLabel, locale) : defaultRejectText
+  const yesRef = useRef<HTMLButtonElement | null>(null)
+  const noRef = useRef<HTMLButtonElement | null>(null)
+  const yesText = field.confirmLabel !== undefined ? resolveLocalizedText(field.confirmLabel, locale) : t(askKind === 'question' ? 'composer.ask.confirmYes' : 'composer.ask.approve')
+  const noText = field.rejectLabel !== undefined ? resolveLocalizedText(field.rejectLabel, locale) : t(askKind === 'question' ? 'composer.ask.confirmNo' : 'composer.ask.reject')
 
   const swapFocus = (e: React.KeyboardEvent<HTMLButtonElement>, targetRef: React.RefObject<HTMLButtonElement | null>) => {
-    if (
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'ArrowRight' || e.key === 'ArrowDown')
-    ) {
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(e.key)) {
       e.preventDefault()
       targetRef.current?.focus()
     }
@@ -526,26 +422,10 @@ function AskConfirmButtons({
 
   return (
     <Stack direction="horizontal" inline gap="xs" className="ask-dock-confirm-actions">
-      <Button
-        ref={confirmYesRef}
-        variant={stringValue === 'true' ? 'primary' : 'secondary'}
-        size="sm"
-        icon={<HelmxIcon name="check" size={12} />}
-        disabled={disabled}
-        onClick={() => onStringChange('true')}
-        onKeyDown={(e) => swapFocus(e, confirmNoRef)}
-      >
+      <Button ref={yesRef} variant={stringValue === 'true' ? 'primary' : 'secondary'} size="sm" icon={<HelmxIcon name="check" size={12} />} disabled={disabled} onClick={() => onStringChange('true')} onKeyDown={(e) => swapFocus(e, noRef)}>
         {yesText}
       </Button>
-      <Button
-        ref={confirmNoRef}
-        variant={stringValue === 'false' ? 'danger' : 'secondary'}
-        size="sm"
-        icon={<HelmxIcon name="x" size={12} />}
-        disabled={disabled}
-        onClick={() => onStringChange('false')}
-        onKeyDown={(e) => swapFocus(e, confirmYesRef)}
-      >
+      <Button ref={noRef} variant={stringValue === 'false' ? 'danger' : 'secondary'} size="sm" icon={<HelmxIcon name="x" size={12} />} disabled={disabled} onClick={() => onStringChange('false')} onKeyDown={(e) => swapFocus(e, yesRef)}>
         {noText}
       </Button>
     </Stack>
@@ -570,7 +450,6 @@ export interface AskFieldInputProps {
   disabled: boolean
 }
 
-/** Field control dispatcher inside AskCard. */
 export function AskFieldInput({
   conversationId,
   askKind,
@@ -595,19 +474,9 @@ export function AskFieldInput({
   if (field.type === 'select') {
     const options = [
       { value: '', label: t('composer.ask.selectPlaceholder') },
-      ...(field.options ?? []).map((opt) => ({
-        value: opt.value,
-        label: resolveLocalizedText(opt.label, locale),
-      })),
+      ...(field.options ?? []).map((opt) => ({ value: opt.value, label: resolveLocalizedText(opt.label, locale) })),
     ]
-    return (
-      <Select
-        value={stringValue}
-        disabled={disabled}
-        options={options}
-        onChange={(e) => onStringChange(e.target.value)}
-      />
-    )
+    return <Select value={stringValue} disabled={disabled} options={options} onChange={(e) => onStringChange(e.target.value)} />
   }
   if (field.type === 'choice') {
     return (
@@ -640,67 +509,33 @@ export function AskFieldInput({
     )
   }
   if (field.type === 'confirm') {
-    return (
-      <AskConfirmButtons
-        askKind={askKind}
-        field={field}
-        stringValue={stringValue}
-        disabled={disabled}
-        onStringChange={onStringChange}
-      />
-    )
+    return <AskConfirmButtons askKind={askKind} field={field} stringValue={stringValue} disabled={disabled} onStringChange={onStringChange} />
   }
 
-  const placeholderText =
-    field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : fieldLabel
-  if (field.multiline === true) {
-    return (
-      <Textarea
-        value={stringValue}
-        disabled={disabled}
-        placeholder={placeholderText}
-        rows={3}
-        onChange={(e) => onStringChange(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && !isImeComposing(e)) {
-            e.preventDefault()
-            e.stopPropagation()
-            onExitTextToCard()
-            return
-          }
-          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposing(e)) {
-            e.preventDefault()
-            onEnterNextOrSubmit()
-          }
-        }}
-      />
-    )
+  const placeholderText = field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : fieldLabel
+  const handleTextKeyDown = (multiline: boolean) => (e: React.KeyboardEvent): void => {
+    if (e.key === 'Escape' && !isImeComposing(e)) {
+      e.preventDefault()
+      e.stopPropagation()
+      onExitTextToCard()
+      return
+    }
+    if (multiline) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposing(e)) {
+        e.preventDefault()
+        onEnterNextOrSubmit()
+      }
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      if (isImeComposing(e)) e.stopPropagation()
+      else onEnterNextOrSubmit()
+    }
   }
-  return (
-    <Input
-      type="text"
-      value={stringValue}
-      disabled={disabled}
-      placeholder={placeholderText}
-      onChange={(e) => onStringChange(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && !isImeComposing(e)) {
-          e.preventDefault()
-          e.stopPropagation()
-          onExitTextToCard()
-          return
-        }
-        if (e.key === 'Enter') {
-          if (isImeComposing(e)) {
-            e.preventDefault()
-            e.stopPropagation()
-            return
-          }
-          e.preventDefault()
-          onEnterNextOrSubmit()
-        }
-      }}
-      autoComplete="off"
-    />
-  )
+
+  if (field.multiline === true) {
+    return <Textarea value={stringValue} disabled={disabled} placeholder={placeholderText} rows={3} onChange={(e) => onStringChange(e.target.value)} onKeyDown={handleTextKeyDown(true)} />
+  }
+  return <Input type="text" value={stringValue} disabled={disabled} placeholder={placeholderText} onChange={(e) => onStringChange(e.target.value)} onKeyDown={handleTextKeyDown(false)} autoComplete="off" />
 }

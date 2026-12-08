@@ -1,22 +1,8 @@
 import type * as React from 'react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PluginSummary } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/protocol/browser'
-import {
-  Button,
-  CardGrid,
-  EmptyState,
-  HelmxIcon,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  SegmentedControl,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  usePersistedState,
-} from '@helmx/ui'
+import { Button, HelmxIcon, SegmentedControl, usePersistedState } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ApiClientError, pluginsApi } from '../lib/api.js'
 import {
@@ -28,6 +14,8 @@ import {
 } from '../lib/store-context.js'
 import type { PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
+import { ResourceCenter } from '../ui/ResourceCenter.js'
+import { buildCategoryPills, createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { CoreCapabilityCard } from './CoreCapabilityCard.js'
 import { CoreCapabilityDetailDrawer } from './CoreCapabilityDetailDrawer.js'
@@ -37,6 +25,7 @@ import {
   filterCoreCapabilities,
   summarizeCoreCapabilities,
   type CoreCapabilityFilter,
+  type CoreCapabilityOwner,
 } from './core-capability-model.js'
 import { PluginCard } from './PluginCard.js'
 import { PluginDetailDrawer } from './PluginDetailDrawer.js'
@@ -55,22 +44,10 @@ import {
   pluginPackageErrorText,
 } from './plugin-package-model.js'
 
-const PLUGIN_STATUS_TABS: PluginStatusFilter[] = ['all', 'views', 'enabled', 'disabled']
-const CORE_FILTER_TABS: CoreCapabilityFilter[] = ['all', 'actions', 'skills']
-const PLUGIN_STATUS_TAB_SET: ReadonlySet<PluginStatusFilter> = new Set(PLUGIN_STATUS_TABS)
-const CORE_FILTER_TAB_SET: ReadonlySet<CoreCapabilityFilter> = new Set(CORE_FILTER_TABS)
-
-function parsePluginStatusFilter(raw: unknown): PluginStatusFilter | undefined {
-  return typeof raw === 'string' && PLUGIN_STATUS_TAB_SET.has(raw as PluginStatusFilter)
-    ? (raw as PluginStatusFilter)
-    : undefined
-}
-
-function parseCoreCapabilityFilter(raw: unknown): CoreCapabilityFilter | undefined {
-  return typeof raw === 'string' && CORE_FILTER_TAB_SET.has(raw as CoreCapabilityFilter)
-    ? (raw as CoreCapabilityFilter)
-    : undefined
-}
+const PLUGIN_STATUS_TABS: ReadonlyArray<PluginStatusFilter> = ['all', 'views', 'enabled', 'disabled']
+const CORE_FILTER_TABS: ReadonlyArray<CoreCapabilityFilter> = ['all', 'actions', 'skills']
+const parsePluginStatusFilter = createCategoryTabParser(PLUGIN_STATUS_TABS)
+const parseCoreCapabilityFilter = createCategoryTabParser(CORE_FILTER_TABS)
 
 type PluginsTarget = Extract<ResolvedTarget, { kind: 'plugins' }>
 
@@ -125,8 +102,6 @@ export function PluginCenter({
     parse: parseCoreCapabilityFilter,
   })
   const [refreshingCore, setRefreshingCore] = useState(false)
-  const pluginsPanelId = useId()
-  const corePanelId = useId()
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [installOpen, setInstallOpen] = useState(false)
   const [updatingIds, setUpdatingIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -145,31 +120,22 @@ export function PluginCenter({
   }, [])
 
   const managedPlugins = useMemo(() => listManagedPlugins(plugins), [plugins])
-
   const statusSummary = useMemo(() => summarizePlugins(plugins, groupedUi), [plugins, groupedUi])
   const pills = useMemo(
     () =>
-      PLUGIN_STATUS_TABS.map((statusKey) => ({
-        key: statusKey,
-        label: pluginStatusTabLabel(statusKey, t),
-        count:
-          statusKey === 'all'
-            ? statusSummary.total
-            : statusKey === 'views'
-              ? statusSummary.withViews
-              : statusKey === 'enabled'
-                ? statusSummary.enabled
-                : statusSummary.disabled,
-      })),
+      buildCategoryPills(PLUGIN_STATUS_TABS, (key) => pluginStatusTabLabel(key, t), {
+        all: statusSummary.total,
+        views: statusSummary.withViews,
+        enabled: statusSummary.enabled,
+        disabled: statusSummary.disabled,
+      }),
     [statusSummary, t],
   )
-
   const filteredPlugins = useMemo(
     () => filterPlugins(plugins, { query, status: statusFilter }, locale, groupedUi),
     [plugins, query, statusFilter, locale, groupedUi],
   )
 
-  // One drawer selection per tab; both address the same pane.
   const pluginNav = useCenterDrawerNavigation({
     kind: 'plugins',
     isSplit,
@@ -193,16 +159,11 @@ export function PluginCenter({
   const coreSummary = useMemo(() => summarizeCoreCapabilities(coreOwners), [coreOwners])
   const corePills = useMemo(
     () =>
-      CORE_FILTER_TABS.map((filterKey) => ({
-        key: filterKey,
-        label: coreCapabilityFilterLabel(filterKey, t),
-        count:
-          filterKey === 'all'
-            ? coreSummary.total
-            : filterKey === 'actions'
-              ? coreSummary.withActions
-              : coreSummary.withSkills,
-      })),
+      buildCategoryPills(CORE_FILTER_TABS, (key) => coreCapabilityFilterLabel(key, t), {
+        all: coreSummary.total,
+        actions: coreSummary.withActions,
+        skills: coreSummary.withSkills,
+      }),
     [coreSummary, t],
   )
   const filteredCoreOwners = useMemo(
@@ -255,21 +216,21 @@ export function PluginCenter({
   const handleInstalled = (pluginId: string, enableError?: { code: string; message: string }) => {
     pluginNav.select(pluginId)
     handlePackageChanged()
-    if (enableError !== undefined) {
-      pushNotice({
-        type: 'notification',
-        level: 'error',
-        title: t('plugins.notice.installEnableFailedTitle'),
-        body: `${enableError.code}: ${enableError.message}`,
-      })
-    } else {
-      pushNotice({
-        type: 'notification',
-        level: 'info',
-        title: t('plugins.package.installNoticeTitle'),
-        body: t('plugins.package.installNoticeBody', { id: pluginId }),
-      })
-    }
+    pushNotice(
+      enableError !== undefined
+        ? {
+            type: 'notification',
+            level: 'error',
+            title: t('plugins.notice.installEnableFailedTitle'),
+            body: `${enableError.code}: ${enableError.message}`,
+          }
+        : {
+            type: 'notification',
+            level: 'info',
+            title: t('plugins.package.installNoticeTitle'),
+            body: t('plugins.package.installNoticeBody', { id: pluginId }),
+          },
+    )
   }
 
   const handleTogglePlugin = async (
@@ -284,21 +245,17 @@ export function PluginCenter({
     try {
       if (nextEnabled) {
         await pluginsApi.enable(plugin.id)
-        pushNotice({
-          type: 'notification',
-          level: 'info',
-          title: t('plugins.notice.enabledTitle'),
-          body: t('plugins.notice.enabledBody', { name: displayName }),
-        })
       } else {
         await pluginsApi.disable(plugin.id, options)
-        pushNotice({
-          type: 'notification',
-          level: 'info',
-          title: t('plugins.notice.disabledTitle'),
-          body: t('plugins.notice.disabledBody', { name: displayName }),
-        })
       }
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: nextEnabled ? t('plugins.notice.enabledTitle') : t('plugins.notice.disabledTitle'),
+        body: nextEnabled
+          ? t('plugins.notice.enabledBody', { name: displayName })
+          : t('plugins.notice.disabledBody', { name: displayName }),
+      })
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -307,7 +264,9 @@ export function PluginCenter({
         body:
           err instanceof ApiClientError && err.status === 409
             ? t('plugins.notice.liveTasksError', { code: err.code })
-            : (err instanceof Error ? err.message : String(err)),
+            : err instanceof Error
+              ? err.message
+              : String(err),
       })
       throw err
     } finally {
@@ -346,9 +305,7 @@ export function PluginCenter({
       })
     } finally {
       updatingRef.current.delete(plugin.id)
-      if (mountedRef.current) {
-        setUpdatingIds(new Set(updatingRef.current))
-      }
+      if (mountedRef.current) setUpdatingIds(new Set(updatingRef.current))
     }
   }
 
@@ -376,9 +333,7 @@ export function PluginCenter({
           failures.push(`${displayName}: ${pluginPackageErrorText(err, t('plugins.package.action.update'), t)}`)
         } finally {
           updatingRef.current.delete(target.id)
-          if (mountedRef.current) {
-            setUpdatingIds(new Set(updatingRef.current))
-          }
+          if (mountedRef.current) setUpdatingIds(new Set(updatingRef.current))
         }
       }
       if (!mountedRef.current) return
@@ -392,53 +347,78 @@ export function PluginCenter({
       })
     } finally {
       batchRunningRef.current = false
-      if (mountedRef.current) {
-        setBatchUpdate(null)
-      }
+      if (mountedRef.current) setBatchUpdate(null)
     }
   }
 
-  return (
-    <Screen
-      topbar
-      dataView="plugin-center"
-      className={isSplit ? 'is-split' : undefined}
-      icon="puzzle"
-      title={t('plugins.center.title')}
-      bodyId={centerTab === 'plugins' ? pluginsPanelId : corePanelId}
-      bodyRole="tabpanel"
-      actions={
-        centerTab === 'plugins' ? (
-          <>
-            {managedPlugins.length > 0 && (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<HelmxIcon name="refresh-cw" size={12} className={batchUpdate !== null ? 'spin' : undefined} />}
-                disabled={batchUpdate !== null || updatingIds.size > 0}
-                title={t('plugins.center.updateAllTitle')}
-                aria-label={t('plugins.center.updateAllAria')}
-                onClick={() => void handleUpdateAll()}
-              >
-                <span className="pane-action-label">
-                  {batchUpdate !== null
-                    ? t('plugins.center.updatingAllProgress', { current: batchUpdate.current, total: batchUpdate.total })
-                    : t('plugins.center.updateAll', { count: managedPlugins.length })}
-                </span>
-              </Button>
-            )}
-            <Button
-              variant="primary"
-              size="sm"
-              icon="download"
-              title={t('plugins.center.installTitle')}
-              aria-label={t('plugins.installPlugin')}
-              onClick={() => setInstallOpen(true)}
-            >
-              <span className="pane-action-label">{t('plugins.installPlugin')}</span>
-            </Button>
-          </>
-        ) : (
+  const sharedShell = {
+    dataView: 'plugin-center',
+    className: isSplit ? 'is-split' : undefined,
+    icon: 'puzzle' as const,
+    title: t('plugins.center.title'),
+    toolbarLabel: t('plugins.center.viewsAria'),
+    toolbarLeading: (
+      <SegmentedControl
+        size="sm"
+        aria-label={t('plugins.center.viewsAria')}
+        value={centerTab}
+        onValueChange={handleTabChange}
+        items={[
+          {
+            value: 'plugins',
+            icon: <HelmxIcon name="puzzle" size={13} />,
+            label: <span>{t('plugins.center.tabPlugins')}</span>,
+          },
+          {
+            value: 'core',
+            icon: <HelmxIcon name="shield" size={13} />,
+            label: <span>{t('plugins.center.tabCore')}</span>,
+          },
+        ]}
+      />
+    ),
+    overlays: (
+      <>
+        <PluginDetailDrawer
+          plugin={pluginNav.selectedItem}
+          open={pluginNav.isDrawerOpen}
+          onClose={pluginNav.close}
+          onToggleEnabled={(plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) =>
+            handleTogglePlugin(plugin, targetEnabled, options)
+          }
+          toggling={togglingId === pluginNav.selectedItem?.id}
+          externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
+          onPackageChanged={handlePackageChanged}
+          onRemoved={pluginNav.close}
+          inline={inlineDrawer}
+          skills={skills}
+          onOpenSkill={handleOpenSkill}
+        />
+        <CoreCapabilityDetailDrawer
+          owner={coreNav.selectedItem}
+          open={coreNav.isDrawerOpen}
+          selectedActionId={selectedCoreActionId}
+          onClose={coreNav.close}
+          onSelectAction={handleSelectCoreAction}
+          onOpenSkill={handleOpenSkill}
+          inline={inlineDrawer}
+        />
+        <PluginInstallModal
+          open={installOpen}
+          onClose={() => setInstallOpen(false)}
+          onInstalled={handleInstalled}
+          inline={inlineDrawer}
+        />
+      </>
+    ),
+  }
+
+  if (centerTab === 'core') {
+    return (
+      <ResourceCenter<CoreCapabilityOwner, CoreCapabilityFilter>
+        {...sharedShell}
+        categoriesAriaLabel={t('plugins.core.filterAria')}
+        actions={
           <Button
             variant="secondary"
             size="sm"
@@ -449,197 +429,101 @@ export function PluginCenter({
           >
             <span className="pane-action-label">{t('common.refresh')}</span>
           </Button>
-        )
-      }
-      toolbar={
-        <ScreenToolbar
-          label={t('plugins.center.viewsAria')}
-          actions={
-            centerTab === 'plugins' ? (
-              <SearchBox
-                variant="toolbar"
-                size="sm"
-                value={query}
-                onChange={setQuery}
-                placeholder={t('plugins.center.searchPlaceholder')}
-                ariaLabel={t('plugins.center.searchAria')}
-                clearLabel={t('plugins.center.clearSearch')}
-              />
-            ) : (
-              <SearchBox
-                variant="toolbar"
-                size="sm"
-                value={coreQuery}
-                onChange={setCoreQuery}
-                placeholder={t('plugins.core.searchPlaceholder')}
-                ariaLabel={t('plugins.core.searchAria')}
-                clearLabel={t('plugins.core.clearSearch')}
-              />
-            )
-          }
-        >
-          <SegmentedControl
-            size="sm"
-            aria-label={t('plugins.center.viewsAria')}
-            value={centerTab}
-            onValueChange={handleTabChange}
-            items={[
-              {
-                value: 'plugins',
-                icon: <HelmxIcon name="puzzle" size={13} />,
-                label: <span>{t('plugins.center.tabPlugins')}</span>,
-              },
-              {
-                value: 'core',
-                icon: <HelmxIcon name="shield" size={13} />,
-                label: <span>{t('plugins.center.tabCore')}</span>,
-              },
-            ]}
+        }
+        searchValue={coreQuery}
+        onSearchChange={setCoreQuery}
+        searchPlaceholder={t('plugins.core.searchPlaceholder')}
+        searchAriaLabel={t('plugins.core.searchAria')}
+        clearSearchLabel={t('plugins.core.clearSearch')}
+        activeCategory={coreFilter}
+        onCategoryChange={setCoreFilter}
+        categories={corePills}
+        items={filteredCoreOwners}
+        getItemKey={(owner) => owner.id}
+        renderItem={(owner) => (
+          <CoreCapabilityCard
+            owner={owner}
+            selected={coreNav.selectedId === owner.id}
+            onSelect={() => coreNav.select(owner.id)}
           />
-          {centerTab === 'plugins' ? (
-            <Tabs
-              value={statusFilter}
-              onValueChange={(nextValue) => setStatusFilter(nextValue as PluginStatusFilter)}
-              variant="pills"
-              size="sm"
-            >
-              <TabsList aria-label={t('plugins.center.filterAria')}>
-                {pills.map((pill) => (
-                  <TabsTrigger key={pill.key} value={pill.key} aria-controls={pluginsPanelId}>
-                    <span>{pill.label}</span>
-                    <TabCount>{pill.count}</TabCount>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          ) : (
-            <Tabs
-              value={coreFilter}
-              onValueChange={(nextValue) => setCoreFilter(nextValue as CoreCapabilityFilter)}
-              variant="pills"
-              size="sm"
-            >
-              <TabsList aria-label={t('plugins.core.filterAria')}>
-                {corePills.map((pill) => (
-                  <TabsTrigger key={pill.key} value={pill.key} aria-controls={corePanelId}>
-                    <span>{pill.label}</span>
-                    <TabCount>{pill.count}</TabCount>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          )}
-        </ScreenToolbar>
-      }
-      overlays={
+        )}
+        emptyTitle={t('plugins.core.emptyTitle')}
+        emptyHint={t('plugins.core.emptyHint')}
+        canResetFilters={Boolean(coreQuery) || coreFilter !== 'all'}
+        resetFiltersLabel={t('plugins.center.resetSearch')}
+        onResetFilters={() => {
+          setCoreQuery('')
+          setCoreFilter('all')
+        }}
+      />
+    )
+  }
+
+  return (
+    <ResourceCenter<PluginSummary, PluginStatusFilter>
+      {...sharedShell}
+      categoriesAriaLabel={t('plugins.center.filterAria')}
+      actions={
         <>
-          <PluginDetailDrawer
-            plugin={pluginNav.selectedItem}
-            open={pluginNav.isDrawerOpen}
-            onClose={pluginNav.close}
-            onToggleEnabled={(plugin: PluginSummary, targetEnabled?: boolean, options?: { force?: boolean }) =>
-              handleTogglePlugin(plugin, targetEnabled, options)
-            }
-            toggling={togglingId === pluginNav.selectedItem?.id}
-            externalUpdating={batchUpdate !== null || (pluginNav.selectedItem ? updatingIds.has(pluginNav.selectedItem.id) : false)}
-            onPackageChanged={handlePackageChanged}
-            onRemoved={pluginNav.close}
-            inline={inlineDrawer}
-            skills={skills}
-            onOpenSkill={handleOpenSkill}
-          />
-          <CoreCapabilityDetailDrawer
-            owner={coreNav.selectedItem}
-            open={coreNav.isDrawerOpen}
-            selectedActionId={selectedCoreActionId}
-            onClose={coreNav.close}
-            onSelectAction={handleSelectCoreAction}
-            onOpenSkill={handleOpenSkill}
-            inline={inlineDrawer}
-          />
-          <PluginInstallModal
-            open={installOpen}
-            onClose={() => setInstallOpen(false)}
-            onInstalled={handleInstalled}
-            inline={inlineDrawer}
-          />
+          {managedPlugins.length > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<HelmxIcon name="refresh-cw" size={12} className={batchUpdate !== null ? 'spin' : undefined} />}
+              disabled={batchUpdate !== null || updatingIds.size > 0}
+              title={t('plugins.center.updateAllTitle')}
+              aria-label={t('plugins.center.updateAllAria')}
+              onClick={() => void handleUpdateAll()}
+            >
+              <span className="pane-action-label">
+                {batchUpdate !== null
+                  ? t('plugins.center.updatingAllProgress', { current: batchUpdate.current, total: batchUpdate.total })
+                  : t('plugins.center.updateAll', { count: managedPlugins.length })}
+              </span>
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            icon="download"
+            title={t('plugins.center.installTitle')}
+            aria-label={t('plugins.installPlugin')}
+            onClick={() => setInstallOpen(true)}
+          >
+            <span className="pane-action-label">{t('plugins.installPlugin')}</span>
+          </Button>
         </>
       }
-    >
-      {centerTab === 'plugins' ? (
-        filteredPlugins.length > 0 ? (
-          <CardGrid minWidth="md" gap="md">
-            {filteredPlugins.map((plugin) => (
-              <PluginCard
-                key={plugin.id}
-                plugin={plugin}
-                selected={pluginNav.selectedId === plugin.id}
-                onSelect={() => pluginNav.select(plugin.id)}
-                onToggle={(enabled) => handleTogglePlugin(plugin, enabled)}
-                toggling={togglingId === plugin.id}
-                onUpdate={plugin.managed !== undefined ? () => handleUpdateSingle(plugin) : undefined}
-                updating={updatingIds.has(plugin.id)}
-                updateDisabled={batchUpdate !== null || updatingIds.size > 0}
-              />
-            ))}
-          </CardGrid>
-        ) : (
-          <EmptyState
-            prominent
-            icon="search"
-            title={t('plugins.center.emptyTitle')}
-            hint={t('plugins.center.emptyHint')}
-            hintSubtle
-            action={
-              Boolean(query) || statusFilter !== 'all' ? (
-                <Button
-                  size="sm"
-                  icon="rotate-ccw"
-                  onClick={() => {
-                    setQuery('')
-                    setStatusFilter('all')
-                  }}
-                >
-                  {t('plugins.center.resetSearch')}
-                </Button>
-              ) : undefined
-            }
-          />
-        )
-      ) : filteredCoreOwners.length > 0 ? (
-        <CardGrid minWidth="md" gap="md">
-          {filteredCoreOwners.map((owner) => (
-            <CoreCapabilityCard
-              key={owner.id}
-              owner={owner}
-              selected={coreNav.selectedId === owner.id}
-              onSelect={() => coreNav.select(owner.id)}
-            />
-          ))}
-        </CardGrid>
-      ) : (
-        <EmptyState
-          prominent
-          icon="search"
-          title={t('plugins.core.emptyTitle')}
-          hint={t('plugins.core.emptyHint')}
-          hintSubtle
-          action={
-            Boolean(coreQuery) || coreFilter !== 'all' ? (
-              <Button
-                size="sm"
-                icon="rotate-ccw"
-                onClick={() => {
-                  setCoreQuery('')
-                  setCoreFilter('all')
-                }}
-              >
-                {t('plugins.center.resetSearch')}
-              </Button>
-            ) : undefined
-          }
+      searchValue={query}
+      onSearchChange={setQuery}
+      searchPlaceholder={t('plugins.center.searchPlaceholder')}
+      searchAriaLabel={t('plugins.center.searchAria')}
+      clearSearchLabel={t('plugins.center.clearSearch')}
+      activeCategory={statusFilter}
+      onCategoryChange={setStatusFilter}
+      categories={pills}
+      items={filteredPlugins}
+      getItemKey={(plugin) => plugin.id}
+      renderItem={(plugin) => (
+        <PluginCard
+          plugin={plugin}
+          selected={pluginNav.selectedId === plugin.id}
+          onSelect={() => pluginNav.select(plugin.id)}
+          onToggle={(enabled) => handleTogglePlugin(plugin, enabled)}
+          toggling={togglingId === plugin.id}
+          onUpdate={plugin.managed !== undefined ? () => handleUpdateSingle(plugin) : undefined}
+          updating={updatingIds.has(plugin.id)}
+          updateDisabled={batchUpdate !== null || updatingIds.size > 0}
         />
       )}
-    </Screen>
+      emptyTitle={t('plugins.center.emptyTitle')}
+      emptyHint={t('plugins.center.emptyHint')}
+      canResetFilters={Boolean(query) || statusFilter !== 'all'}
+      resetFiltersLabel={t('plugins.center.resetSearch')}
+      onResetFilters={() => {
+        setQuery('')
+        setStatusFilter('all')
+      }}
+    />
   )
 }

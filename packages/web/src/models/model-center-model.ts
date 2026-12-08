@@ -22,6 +22,7 @@ import {
 import type { ModelDescriptor } from '../lib/api.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { formatTokens } from '../lib/format.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 export interface ProviderModelItem {
   id: string
@@ -286,33 +287,14 @@ export function filterProviders(
   providers: ProviderItem[],
   options: FilterProvidersOptions,
 ): ProviderItem[] {
-  const term = (options.query ?? '').trim().toLowerCase()
+  const query = options.query ?? ''
   const statusTab = options.statusTab ?? 'all'
-
   return providers.filter((provider) => {
-    if (statusTab === 'configured' && !provider.configured) {
-      return false
-    }
-
-    // Keyword match
-    if (!term) return true
-
-    if (provider.id.toLowerCase().includes(term)) return true
-    if (provider.name.toLowerCase().includes(term)) return true
-    if (provider.description?.toLowerCase().includes(term)) return true
-
-    if (
-      provider.models?.some(
-        (m) =>
-          m.id.toLowerCase().includes(term) ||
-          m.name.toLowerCase().includes(term) ||
-          m.tags?.some((t) => t.toLowerCase().includes(term)),
-      )
-    ) {
-      return true
-    }
-
-    return false
+    if (statusTab === 'configured' && !provider.configured) return false
+    if (matchesNormalizedQuery(query, [provider.id, provider.name, provider.description])) return true
+    return Boolean(
+      provider.models?.some((m) => matchesNormalizedQuery(query, [m.id, m.name, ...(m.tags ?? [])])),
+    )
   })
 }
 

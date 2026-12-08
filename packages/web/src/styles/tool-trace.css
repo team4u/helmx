@@ -1,10 +1,5 @@
 /* ==========================================================================
  * 工具调用 26px 无框单行静音轨迹、思考折叠块与 diff/bash 展开体
- * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
- * ========================================================================== */
-
-/* ==========================================================================
- * 5. 工具调用 26px 无框单行静音轨迹（Single-line Quiet Trace）
  * ========================================================================== */
 
 .trace-section-label {
@@ -17,34 +12,13 @@
   overflow-wrap: anywhere;
 }
 
-/* 内嵌工具调用详情块（共享 SDK 原语 @helmx/plugin-client ToolCallDetails，
-   宿主公共 trace 词汇；原先散落在 workflow 插件私有样式、swarm 侧无样式）。 */
-.tool-call-details {
-  min-width: 0;
-  padding: 4px 8px;
-  font-size: 11px;
-  color: var(--fg-muted);
-}
-
+.tool-call-details { min-width: 0; padding: 4px 8px; font-size: 11px; color: var(--fg-muted); }
 .tool-call-details > summary { cursor: pointer; }
 .tool-call-details .code-block-pre { max-height: 220px; overflow: auto; }
-
-.trace-toolview {
-  margin: 2px 0;
-}
-
-.trace-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.trace-group-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-left: 8px;
-}
+.trace-toolview { margin: 2px 0; }
+.trace-group,
+.trace-group-steps { display: flex; flex-direction: column; gap: 2px; }
+.trace-group-steps { padding-left: 8px; }
 
 .trace-expanded-body {
   margin: 3px 0 8px 13px;
@@ -59,11 +33,7 @@
   gap: 6px;
   overflow-x: auto;
 }
-
-.trace-expanded-body.trace-expanded-body-flush {
-  margin-left: 0;
-}
-
+.trace-expanded-body.trace-expanded-body-flush { margin-left: 0; }
 .trace-expanded-body.thinking-expanded-body {
   font-family: inherit;
   color: var(--fg-muted);
@@ -74,70 +44,22 @@
   overscroll-behavior: auto;
   box-sizing: border-box;
 }
-
-.thinking-expanded-body .msg-ai-body {
-  width: 100%;
-  max-width: 100%;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--fg-muted);
-}
-
-.thinking-expanded-body .msg-ai-body p,
-.thinking-expanded-body .msg-ai-body ul,
-.thinking-expanded-body .msg-ai-body ol,
-.thinking-expanded-body .msg-ai-body pre,
-.thinking-expanded-body .msg-ai-body blockquote,
-.thinking-expanded-body .msg-ai-body .md-alert {
+.thinking-expanded-body .msg-ai-body { width: 100%; max-width: 100%; font-size: 13.5px; line-height: 1.6; color: var(--fg-muted); }
+.thinking-expanded-body .msg-ai-body :is(p, ul, ol, pre, blockquote, .md-alert) {
   margin: 0 0 8px;
   max-width: 100%;
   width: 100%;
   box-sizing: border-box;
 }
+.thinking-expanded-body .msg-ai-body .md-alert { padding: 6px 10px; }
+.thinking-expanded-body .msg-ai-body .code-block-wrap .code-block-pre { margin: 0; }
+.thinking-expanded-body .msg-ai-body :is(h1, h2, h3, h4) { margin: 10px 0 6px; font-size: 13.5px; color: var(--fg); max-width: 100%; }
+.thinking-expanded-body .msg-ai-body > :is(h1, h2, h3, h4, p, .md-alert):first-child { margin-top: 0; }
+.thinking-expanded-body .msg-ai-body > :is(p, ul, ol, pre, blockquote, .md-alert, .code-block-wrap):last-child { margin-bottom: 0; }
+.thinking-expanded-body .msg-ai-body :is(strong, code:not(pre code), a) { color: inherit; }
+.thinking-expanded-body .msg-ai-body a { text-decoration-color: currentColor; }
 
-.thinking-expanded-body .msg-ai-body .md-alert {
-  padding: 6px 10px;
-}
-
-.thinking-expanded-body .msg-ai-body .code-block-wrap .code-block-pre {
-  margin: 0;
-}
-
-.thinking-expanded-body .msg-ai-body h1,
-.thinking-expanded-body .msg-ai-body h2,
-.thinking-expanded-body .msg-ai-body h3,
-.thinking-expanded-body .msg-ai-body h4 {
-  margin: 10px 0 6px;
-  font-size: 13.5px;
-  color: var(--fg);
-  max-width: 100%;
-}
-
-.thinking-expanded-body .msg-ai-body > :is(h1, h2, h3, h4, p, .md-alert):first-child {
-  margin-top: 0;
-}
-
-.thinking-expanded-body .msg-ai-body > :is(p, ul, ol, pre, blockquote, .md-alert, .code-block-wrap):last-child {
-  margin-bottom: 0;
-}
-
-/* 思考过程整体弱化：加粗/行内代码/链接继承弱化色，仅靠字重与底色区分 */
-.thinking-expanded-body .msg-ai-body strong,
-.thinking-expanded-body .msg-ai-body code:not(pre code),
-.thinking-expanded-body .msg-ai-body a {
-  color: inherit;
-}
-
-.thinking-expanded-body .msg-ai-body a {
-  text-decoration-color: currentColor;
-}
-
-/* ==========================================================================
- * 5.1 内置工具展开体（edit 差异 / write·read 源码 / bash 输出 / 通用键值）
- * 仅在无插件 tool.view 接管时使用；展开体在 26px 轨迹行下方，信息密度克制。
- * ========================================================================== */
-
-/* 单行极简统计：edit +N −N / write 行数，tabular 数字，不挤压摘要 */
+/* 内置工具展开体 */
 .trace-row-stats {
   display: inline-flex;
   align-items: center;
@@ -151,12 +73,7 @@
 .trace-row-stats-add { color: var(--code-token-addition); }
 .trace-row-stats-remove { color: var(--code-token-deletion); }
 
-.trace-tool-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
+.trace-tool-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .trace-expanded-body .trace-section-label,
 .trace-tool-body .trace-section-label {
   font-family: var(--font-sans);
@@ -167,11 +84,7 @@
   letter-spacing: normal;
   overflow-wrap: anywhere;
 }
-
-.trace-tool-note {
-  font-size: 11.5px;
-  color: var(--fg-muted);
-}
+.trace-tool-note { font-size: 11.5px; color: var(--fg-muted); }
 
 .trace-path-link {
   display: inline;
@@ -190,15 +103,11 @@
   overflow-wrap: anywhere;
   text-align: left;
 }
-
 @media (hover: hover) {
-  .trace-path-link:hover {
-    color: var(--accent);
-    text-decoration-color: var(--accent);
-  }
+  .trace-path-link:hover { color: var(--accent); text-decoration-color: var(--accent); }
 }
 
-/* 行差异表：旧/新行号 + 符号 + 内容；待执行片段形态无行号列 */
+/* 行差异表 */
 .trace-diff {
   display: flex;
   flex-direction: column;
@@ -207,16 +116,8 @@
   background: var(--code-bg);
   overflow: hidden;
 }
-.trace-diff-row {
-  display: grid;
-  grid-template-columns: 3.4em 3.4em 1fr;
-  align-items: stretch;
-  font-size: 12px;
-  line-height: 1.55;
-}
-.trace-diff-pending .trace-diff-row {
-  grid-template-columns: minmax(0, 1fr);
-}
+.trace-diff-row { display: grid; grid-template-columns: 3.4em 3.4em 1fr; align-items: stretch; font-size: 12px; line-height: 1.55; }
+.trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
 .trace-diff-num {
   text-align: right;
   padding: 0 6px;
@@ -227,19 +128,8 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.trace-diff-content {
-  padding: 0 10px 0 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-  min-width: 0;
-}
-.trace-diff-sign {
-  display: inline-block;
-  width: 1.2em;
-  user-select: none;
-  flex-shrink: 0;
-}
+.trace-diff-content { padding: 0 10px 0 8px; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; min-width: 0; }
+.trace-diff-sign { display: inline-block; width: 1.2em; user-select: none; flex-shrink: 0; }
 .trace-diff-row-add { background: var(--diff-add-bg); }
 .trace-diff-row-remove { background: var(--diff-remove-bg); }
 .trace-diff-row-context .trace-diff-content { color: var(--fg-muted); }
@@ -247,19 +137,10 @@
 .trace-diff-word-remove { background: var(--diff-remove-word-bg); border-radius: 2px; }
 .trace-diff-row-add > .trace-diff-content > .trace-diff-sign { color: var(--code-token-addition); }
 .trace-diff-row-remove > .trace-diff-content > .trace-diff-sign { color: var(--code-token-deletion); }
-.trace-diff-more {
-  margin: 2px;
-  align-self: flex-start;
-}
-.trace-diff-note {
-  padding: 5px 10px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--fg-muted);
-  border-top: 1px dashed var(--border-strong);
-}
+.trace-diff-more { margin: 2px; align-self: flex-start; }
+.trace-diff-note { padding: 5px 10px; font-size: 11px; line-height: 1.5; color: var(--fg-muted); border-top: 1px dashed var(--border-strong); }
 
-/* bash 命令头与输出折叠脚注 */
+/* bash 命令头、源码预览节与原始数据 */
 .trace-cmd-head {
   display: flex;
   align-items: flex-start;
@@ -270,36 +151,14 @@
   border: 1px solid var(--code-border);
   border-radius: var(--radius-xs);
 }
-.trace-cmd-head code {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-.trace-out-foot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
+.trace-cmd-head code { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+.trace-out-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trace-code-sec,
+.trace-raw,
+.trace-raw-body > div { display: flex; flex-direction: column; gap: 4px; }
+.trace-raw-body { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.trace-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
-/* 源码预览节（行数说明 + 复制） */
-.trace-code-sec {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.trace-code-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-/* 工具展开体内的代码块（输入/输出/原始数据/源码预览）统一带框与内边距；
- * 思考过程内的 Markdown 代码块已有 .code-block-wrap 承载外框，保持原有内嵌样式不变。 */
 .trace-expanded-body .code-block-pre:not(.code-lines-pre),
 .trace-tool-body .code-block-pre:not(.code-lines-pre) {
   padding: 8px 10px;
@@ -309,72 +168,18 @@
   font-size: 12px;
   line-height: 1.55;
 }
-
-/* 超长工具输出与 Diff 在展开体内部限高滚动，避免撑爆主时间线 */
 .trace-tool-body > .code-block-pre,
 .trace-tool-body .trace-code-sec .code-block-pre,
-.trace-raw-body .code-block-pre {
-  max-height: min(460px, 58dvh);
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
-.trace-tool-body .trace-diff {
-  max-height: min(480px, 60dvh);
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-
+.trace-raw-body .code-block-pre { max-height: min(460px, 58dvh); overflow: auto; overscroll-behavior: contain; }
+.trace-tool-body .trace-diff { max-height: min(480px, 60dvh); overflow: auto; overscroll-behavior: contain; }
 .trace-expanded-body .code-block-wrap .code-block-pre:not(.code-lines-pre),
-.trace-tool-body .code-block-wrap .code-block-pre:not(.code-lines-pre) {
-  padding: 10px 12px;
-  border: none;
-  border-radius: 0;
-  font-size: 13px;
-  line-height: 1.6;
-}
+.trace-tool-body .code-block-wrap .code-block-pre:not(.code-lines-pre) { padding: 10px 12px; border: none; border-radius: 0; font-size: 13px; line-height: 1.6; }
 
-/* 错误输出（edit/read 失败详情） */
-.trace-error-pre {
-  color: var(--err);
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-/* 通用键值（短值内联，多行/嵌套值块状） */
-.trace-kv {
-  font-family: var(--font-mono);
-}
-.trace-kv .kv-key {
-  word-break: break-all;
-}
-.trace-kv .kv-val {
-  white-space: pre-wrap;
-  min-width: 0;
-}
-.trace-kv-block {
-  margin: 0;
-  min-width: 0;
-}
-
-/* 原始数据折叠入口（入参 JSON + 原始输出 + 结构化结果） */
-.trace-raw {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.trace-raw-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 2px;
-}
-.trace-raw-body > div {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
+.trace-error-pre { color: var(--err); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.trace-kv { font-family: var(--font-mono); }
+.trace-kv .kv-key { word-break: break-all; }
+.trace-kv .kv-val { white-space: pre-wrap; min-width: 0; }
+.trace-kv-block { margin: 0; min-width: 0; }
 
 @media (max-width: 680px) {
   .trace-diff-row { grid-template-columns: 2.6em 2.6em 1fr; }
@@ -387,4 +192,3 @@
   .trace-diff-pending .trace-diff-row { grid-template-columns: minmax(0, 1fr); }
   .trace-diff-num { padding: 0 3px; font-size: 10px; }
 }
-

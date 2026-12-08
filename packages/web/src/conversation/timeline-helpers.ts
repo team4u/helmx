@@ -31,84 +31,68 @@ import type {
 
 const SPILL_ID_RE = /\[Artifact\]\s+id=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/
 const ART_REF_RE = /\bart_[A-Za-z0-9_-]{1,127}\b/
-const QUEUED_AGENT_COLLAPSE_CHARS = 600
-const QUEUED_AGENT_COLLAPSE_LINES = 8
-const QUEUED_AGENT_PREVIEW_CHARS = 240
-const SETTLED_HUMAN_CLAMP_CHARS = 900
-const SETTLED_HUMAN_CLAMP_LINES = 14
+const PREFERRED_TOOL_FIELDS = ['command', 'file_path', 'path', 'pattern', 'prompt', 'query', 'url', 'skill_id'] as const
 
-export function shouldClampSettledHumanText(text: string): boolean {
-  return text.length > SETTLED_HUMAN_CLAMP_CHARS || text.split('\n').length > SETTLED_HUMAN_CLAMP_LINES
-}
+const isSafePositiveInt = (v: number): boolean => Number.isSafeInteger(v) && v > 0
+const nonEmptyString = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined)
+const nonNegativeFinite = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+const mapToolViewStatus = (status: ToolTrace['status']): 'running' | 'error' | 'done' =>
+  status === 'running' ? 'running' : status === 'error' ? 'error' : 'done'
+
+export const shouldClampSettledHumanText = (text: string): boolean => text.length > 900 || text.split('\n').length > 14
 
 export function isStringRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  if (!isStringRecord(value)) return false
   const proto = Object.getPrototypeOf(value)
   return proto === Object.prototype || proto === null
 }
 
-function isSafePositiveInt(value: number): boolean {
-  return Number.isSafeInteger(value) && value > 0
-}
-
 export function readResultTruncation(message: unknown): ToolResultTruncation | undefined {
-  if (message === null || typeof message !== 'object') return undefined
-  const m = message as Record<string, unknown>
-  if (m['truncated'] !== true) return undefined
-  const totalChars = m['totalChars']
-  const totalLines = m['totalLines']
+  if (!isStringRecord(message) || message['truncated'] !== true) return undefined
+  const totalChars = nonNegativeFinite(message['totalChars'])
+  const totalLines = nonNegativeFinite(message['totalLines'])
   return {
     truncated: true,
-    ...(typeof totalChars === 'number' && Number.isFinite(totalChars) && totalChars >= 0 ? { totalChars } : {}),
-    ...(typeof totalLines === 'number' && Number.isFinite(totalLines) && totalLines >= 0 ? { totalLines } : {}),
+    ...(totalChars !== undefined ? { totalChars } : {}),
+    ...(totalLines !== undefined ? { totalLines } : {}),
   }
 }
 
 export function filterRewoundEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
-  const rewindEntryIds = new Set<string>()
-  const ranges: Array<[number, number]> = []
+  const rewindIds = new Set<string>()
+  const ranges: Array<readonly [number, number]> = []
   for (const entry of entries) {
     if (entry.kind !== 'helmx.rewind') continue
-    rewindEntryIds.add(entry.id)
+    rewindIds.add(entry.id)
     const data = isStringRecord(entry.data) ? entry.data : undefined
     const markerId = Number(entry.id)
-    const fromEntryId = Number(data?.fromEntryId)
-    const throughEntryId = Number(data?.throughEntryId)
-    if (
-      isSafePositiveInt(fromEntryId) &&
-      isSafePositiveInt(throughEntryId) &&
-      throughEntryId >= fromEntryId &&
-      isSafePositiveInt(markerId) &&
-      markerId > throughEntryId
-    ) {
-      ranges.push([fromEntryId, throughEntryId])
+    const fromId = Number(data?.fromEntryId)
+    const throughId = Number(data?.throughEntryId)
+    if (isSafePositiveInt(fromId) && isSafePositiveInt(throughId) && throughId >= fromId && isSafePositiveInt(markerId) && markerId > throughId) {
+      ranges.push([fromId, throughId])
     }
   }
-  if (rewindEntryIds.size === 0) return [...entries]
+  if (rewindIds.size === 0) return [...entries]
   return entries.filter((entry) => {
-    if (rewindEntryIds.has(entry.id)) return false
+    if (rewindIds.has(entry.id)) return false
     if (ranges.length === 0) return true
     const id = Number(entry.id)
-    if (!Number.isFinite(id)) return true
-    return !ranges.some(([from, through]) => id >= from && id <= through)
+    return !Number.isFinite(id) || !ranges.some(([from, through]) => id >= from && id <= through)
   })
-}
-
-function optionalNonEmptyString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
 export function parseInputChannel(raw: unknown): ConversationInputChannel | undefined {
   if (!isStringRecord(raw)) return undefined
-  const pluginId = optionalNonEmptyString(raw.pluginId)
+  const pluginId = nonEmptyString(raw.pluginId)
   if (pluginId === undefined) return undefined
-  const externalMessageId = optionalNonEmptyString(raw.externalMessageId)
-  const externalThreadId = optionalNonEmptyString(raw.externalThreadId)
-  const senderName = optionalNonEmptyString(raw.senderName)
+  const externalMessageId = nonEmptyString(raw.externalMessageId)
+  const externalThreadId = nonEmptyString(raw.externalThreadId)
+  const senderName = nonEmptyString(raw.senderName)
   return {
     pluginId,
     ...(externalMessageId !== undefined ? { externalMessageId } : {}),
@@ -128,27 +112,20 @@ export function parseContextReferences(raw: unknown): ContextReference[] {
 }
 
 export function parseHelmxInputData(data: unknown): HelmxInputData | undefined {
-  if (data === null || typeof data !== 'object' || Array.isArray(data)) return undefined
-  const d = data as Record<string, unknown>
-  if (typeof d.text !== 'string') return undefined
-  const origin: InputOrigin = d.origin === 'agent' || d.origin === 'trigger' ? d.origin : 'human'
-  const attachments: ConversationAttachmentRef[] = Array.isArray(d.attachments)
-    ? d.attachments.filter(
-        (a): a is ConversationAttachmentRef =>
-          a !== null && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string',
-      )
+  if (!isStringRecord(data) || typeof data.text !== 'string') return undefined
+  const origin: InputOrigin = data.origin === 'agent' || data.origin === 'trigger' ? data.origin : 'human'
+  const attachments: ConversationAttachmentRef[] = Array.isArray(data.attachments)
+    ? data.attachments.filter((a): a is ConversationAttachmentRef => isStringRecord(a) && typeof a.id === 'string')
     : []
-  const references = parseContextReferences(d.references)
-  const channel = parseInputChannel(d.channel)
+  const references = parseContextReferences(data.references)
+  const channel = parseInputChannel(data.channel)
   return {
-    ...(typeof d.id === 'string' && d.id !== '' ? { id: d.id } : {}),
-    text: d.text,
+    ...(typeof data.id === 'string' && data.id !== '' ? { id: data.id } : {}),
+    text: data.text,
     origin,
-    ...(d.whenBusy === 'steer' || d.whenBusy === 'followUp' || d.whenBusy === 'reject'
-      ? { whenBusy: d.whenBusy }
-      : {}),
-    ...(typeof d.createdAt === 'number' && Number.isFinite(d.createdAt) ? { createdAt: d.createdAt } : {}),
-    ...(isStringRecord(d.meta) ? { meta: d.meta } : {}),
+    ...(data.whenBusy === 'steer' || data.whenBusy === 'followUp' || data.whenBusy === 'reject' ? { whenBusy: data.whenBusy } : {}),
+    ...(typeof data.createdAt === 'number' && Number.isFinite(data.createdAt) ? { createdAt: data.createdAt } : {}),
+    ...(isStringRecord(data.meta) ? { meta: data.meta } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),
     ...(references.length > 0 ? { references } : {}),
     ...(channel !== undefined ? { channel } : {}),
@@ -160,21 +137,16 @@ export function contentTextOf(content: unknown): string {
   if (!Array.isArray(content)) return ''
   let text = ''
   for (const block of content) {
-    if (block === null || typeof block !== 'object') continue
-    const b = block as { type?: unknown; text?: unknown }
-    if (b.type === 'text' && typeof b.text === 'string') text += b.text
+    if (isStringRecord(block) && block.type === 'text' && typeof block.text === 'string') text += block.text
   }
   return text
 }
 
 export function extractUserMessageText(entry: ConversationEntry): string {
-  const model = entry.model
-  if (!Array.isArray(model)) return ''
+  if (!Array.isArray(entry.model)) return ''
   let text = ''
-  for (const msg of model) {
-    if (msg === null || typeof msg !== 'object') continue
-    if ((msg as { role?: unknown }).role !== 'user') continue
-    text += contentTextOf((msg as { content?: unknown }).content)
+  for (const msg of entry.model) {
+    if (isStringRecord(msg) && msg.role === 'user') text += contentTextOf(msg.content)
   }
   return text
 }
@@ -184,28 +156,17 @@ export function lastEditableHumanInput(
   options?: { readonly afterEntryId?: number },
 ): EditRequestTarget | undefined {
   const active = filterRewoundEntries(entries)
-  const afterEntryId =
-    options?.afterEntryId !== undefined && isSafePositiveInt(options.afterEntryId)
-      ? options.afterEntryId
-      : undefined
+  const afterEntryId = options?.afterEntryId !== undefined && isSafePositiveInt(options.afterEntryId) ? options.afterEntryId : undefined
   for (let i = active.length - 1; i >= 0; i--) {
     const entry = active[i]!
     if (entry.kind === 'pi.reset' || entry.kind === 'pi.compaction') return undefined
     const numericId = Number(entry.id)
-    // Never walk past a fork anchor into inherited parent history when resolving the latest branch retry target.
-    if (afterEntryId !== undefined && isSafePositiveInt(numericId) && numericId <= afterEntryId) {
-      return undefined
-    }
+    if (afterEntryId !== undefined && isSafePositiveInt(numericId) && numericId <= afterEntryId) return undefined
+    if (!isSafePositiveInt(numericId)) continue
     if (entry.kind === 'helmx.input') {
       const data = parseHelmxInputData(entry.data)
-      const hasAttachments = data?.attachments !== undefined && data.attachments.length > 0
-      const hasReferences = data?.references !== undefined && data.references.length > 0
-      if (
-        data !== undefined &&
-        data.origin === 'human' &&
-        (data.text.trim() !== '' || hasAttachments || hasReferences) &&
-        isSafePositiveInt(numericId)
-      ) {
+      if (data === undefined || data.origin !== 'human') continue
+      if (data.text.trim() !== '' || (data.attachments?.length ?? 0) > 0 || (data.references?.length ?? 0) > 0) {
         return {
           text: data.text,
           entryId: numericId,
@@ -213,21 +174,15 @@ export function lastEditableHumanInput(
           ...(data.references !== undefined && data.references.length > 0 ? { references: data.references } : {}),
         }
       }
-      continue
-    }
-    if (entry.kind === 'pi.user') {
+    } else if (entry.kind === 'pi.user') {
       const text = extractUserMessageText(entry)
-      if (text.trim() !== '' && isSafePositiveInt(numericId)) {
-        return { text, entryId: numericId }
-      }
+      if (text.trim() !== '') return { text, entryId: numericId }
     }
   }
   return undefined
 }
 
-export function sortByPriorityDescStable<T extends { spec: { priority?: number } }>(
-  items: ReadonlyArray<T>,
-): T[] {
+export function sortByPriorityDescStable<T extends { spec: { priority?: number } }>(items: ReadonlyArray<T>): T[] {
   return items
     .map((item, index) => ({ item, index, priority: item.spec.priority ?? 0 }))
     .sort((a, b) => (a.priority !== b.priority ? b.priority - a.priority : a.index - b.index))
@@ -243,22 +198,19 @@ export function matchSortedTimelineRenderer(
   const meta = data && isStringRecord(data.meta) ? data.meta : undefined
   const metaRenderer = typeof meta?.renderer === 'string' ? meta.renderer : undefined
   const ownRenderer = typeof data?.renderer === 'string' ? data.renderer : undefined
-  for (const r of sortedRenderers) {
+  return sortedRenderers.find((r) => {
     const kinds = r.spec.kinds
-    if (kinds !== undefined && (!Array.isArray(kinds) || !kinds.includes(entry.kind))) continue
+    if (kinds !== undefined && (!Array.isArray(kinds) || !kinds.includes(entry.kind))) return false
     const want = r.spec.matchMeta?.renderer
-    if (want !== undefined && metaRenderer !== want && ownRenderer !== want) continue
-    return r
-  }
-  return undefined
+    return want === undefined || metaRenderer === want || ownRenderer === want
+  })
 }
 
 export function matchTimelineRenderer(
   entry: ConversationEntry,
   renderers: ReadonlyArray<QualifiedRenderer> | undefined,
 ): QualifiedRenderer | undefined {
-  if (!renderers || renderers.length === 0) return undefined
-  return matchSortedTimelineRenderer(entry, sortByPriorityDescStable(renderers))
+  return renderers && renderers.length > 0 ? matchSortedTimelineRenderer(entry, sortByPriorityDescStable(renderers)) : undefined
 }
 
 export function buildToolViewIndex(
@@ -279,11 +231,9 @@ export function findToolView(
   toolName: string,
   toolViews: ReadonlyArray<QualifiedToolView> | undefined,
 ): QualifiedToolView | undefined {
-  if (!toolViews) return undefined
-  for (const tv of sortByPriorityDescStable(toolViews)) {
-    if (Array.isArray(tv.spec.toolNames) && tv.spec.toolNames.includes(toolName)) return tv
-  }
-  return undefined
+  return toolViews
+    ? sortByPriorityDescStable(toolViews).find((tv) => Array.isArray(tv.spec.toolNames) && tv.spec.toolNames.includes(toolName))
+    : undefined
 }
 
 function summarizeValue(value: unknown): string {
@@ -291,31 +241,19 @@ function summarizeValue(value: unknown): string {
   return raw.length > 24 ? `${raw.slice(0, 24)}…` : raw
 }
 
-/**
- * One-line summary for a collapsed tool row. A preferred string field is shown verbatim (first
- * line only); the row's CSS `text-overflow: ellipsis` trims it to the actual available width, so
- * wide screens reveal more and narrow ones less — a fixed character cap here would cut short
- * commands on wide screens while leaving the right half of the row empty. Tools without a
- * preferred field get a compact `k=v` digest instead (values capped per entry by design).
- */
 export function toolSummaryText(toolName: string, input: unknown): string {
   let raw = ''
   if (toolName === 'ask_user' && isStringRecord(input)) {
-    const title = typeof input.title === 'string' ? input.title.trim() : ''
-    if (title !== '') {
-      raw = title
-    } else if (Array.isArray(input.questions) && input.questions.length > 0) {
-      const first = input.questions[0]
-      if (isStringRecord(first) && typeof first.question === 'string' && first.question.trim() !== '') {
-        raw = first.question.trim()
-      }
+    const title = nonEmptyString(input.title)?.trim() ?? ''
+    if (title !== '') raw = title
+    else if (Array.isArray(input.questions) && isStringRecord(input.questions[0])) {
+      raw = nonEmptyString(input.questions[0].question)?.trim() ?? ''
     }
   }
   if (raw === '' && typeof input === 'string') {
     raw = input
   } else if (raw === '' && isStringRecord(input)) {
-    const preferred = ['command', 'file_path', 'path', 'pattern', 'prompt', 'query', 'url', 'skill_id']
-    for (const key of preferred) {
+    for (const key of PREFERRED_TOOL_FIELDS) {
       const v = input[key]
       if (typeof v === 'string' && v !== '') {
         raw = v
@@ -338,42 +276,28 @@ export function detectArtifactRef(text: string | undefined): string | undefined 
 }
 
 export function parseAssistantModelIdentity(entry: ConversationEntry): AssistantModelIdentity | undefined {
-  if (entry.kind !== 'pi.assistant') return undefined
-  const model = entry.model
-  if (!Array.isArray(model) || model.length === 0) return undefined
-  const msg = model[0]
-  if (msg === null || typeof msg !== 'object') return undefined
-  const m = msg as { role?: unknown; provider?: unknown; model?: unknown; thinkingLevel?: unknown }
-  if (m.role !== 'assistant') return undefined
-  if (typeof m.provider !== 'string' || m.provider.trim() === '') return undefined
-  if (typeof m.model !== 'string' || m.model.trim() === '') return undefined
-  const thinkingLevel =
-    typeof m.thinkingLevel === 'string' && m.thinkingLevel.trim() !== '' ? m.thinkingLevel : undefined
-  return {
-    provider: m.provider,
-    model: m.model,
-    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-  }
+  if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model) || entry.model.length === 0) return undefined
+  const msg = entry.model[0]
+  if (!isStringRecord(msg) || msg.role !== 'assistant') return undefined
+  const provider = nonEmptyString(msg.provider)
+  const model = nonEmptyString(msg.model)
+  if (provider === undefined || model === undefined) return undefined
+  const thinkingLevel = nonEmptyString(msg.thinkingLevel)
+  return { provider, model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) }
 }
 
-export function sameAssistantModelIdentity(a: AssistantModelIdentity, b: AssistantModelIdentity): boolean {
-  return a.provider === b.provider && a.model === b.model
-}
+export const sameAssistantModelIdentity = (a: AssistantModelIdentity, b: AssistantModelIdentity): boolean =>
+  a.provider === b.provider && a.model === b.model
 
-export function assistantModelShortLabel(identity: AssistantModelIdentity): string {
-  return identity.model.split('/').pop() ?? identity.model
-}
+export const assistantModelShortLabel = (identity: AssistantModelIdentity): string =>
+  identity.model.split('/').pop() ?? identity.model
 
 export function assistantModelFullLabel(identity: AssistantModelIdentity, t: WebMessageTranslator): string {
   const base = `${identity.provider}/${identity.model}`
-  return identity.thinkingLevel !== undefined
-    ? t('conv.model.thinkingSuffix', { base, level: identity.thinkingLevel })
-    : base
+  return identity.thinkingLevel !== undefined ? t('conv.model.thinkingSuffix', { base, level: identity.thinkingLevel }) : base
 }
 
-export function buildAssistantModelBoundaries(
-  items: ReadonlyArray<TimelineItem>,
-): Map<string, AssistantModelIdentity> {
+export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>): Map<string, AssistantModelIdentity> {
   const boundaries = new Map<string, AssistantModelIdentity>()
   let prevAssistant: AssistantTurn | undefined
   for (const item of items) {
@@ -382,12 +306,7 @@ export function buildAssistantModelBoundaries(
       continue
     }
     if (item.kind !== 'assistant') continue
-    if (
-      prevAssistant !== undefined &&
-      prevAssistant.model !== undefined &&
-      item.model !== undefined &&
-      !sameAssistantModelIdentity(prevAssistant.model, item.model)
-    ) {
+    if (prevAssistant?.model !== undefined && item.model !== undefined && !sameAssistantModelIdentity(prevAssistant.model, item.model)) {
       boundaries.set(item.key, item.model)
     }
     prevAssistant = item
@@ -395,16 +314,10 @@ export function buildAssistantModelBoundaries(
   return boundaries
 }
 
-/** Visits every tool trace of an assistant turn in display order, descending into folded
- * step groups so callers see one flat sequence regardless of folding. */
-function forEachTurnToolTrace(
-  segments: ReadonlyArray<AssistantSegment>,
-  visit: (tool: ToolTrace) => void,
-): void {
+function forEachTurnToolTrace(segments: ReadonlyArray<AssistantSegment>, visit: (tool: ToolTrace) => void): void {
   for (const seg of segments) {
-    if (seg.kind === 'tool') {
-      visit(seg.tool)
-    } else if (seg.kind === 'step-group') {
+    if (seg.kind === 'tool') visit(seg.tool)
+    else if (seg.kind === 'step-group') {
       for (const step of seg.steps) {
         if (step.kind === 'tool') visit(step.tool)
       }
@@ -412,31 +325,25 @@ function forEachTurnToolTrace(
   }
 }
 
-export function collectToolCallsByName(
-  items: ReadonlyArray<TimelineItem>,
-): Map<string, TimelineToolCallSummary[]> {
+export function collectToolCallsByName(items: ReadonlyArray<TimelineItem>): Map<string, TimelineToolCallSummary[]> {
   const byName = new Map<string, TimelineToolCallSummary[]>()
   let index = 0
   const pushTool = (tool: ToolTrace): void => {
-    if (tool.callId === undefined || tool.callId === '' || tool.toolName === '') return
+    if (!tool.callId || tool.toolName === '') return
     const summary: TimelineToolCallSummary = {
       callId: tool.callId,
       toolName: tool.toolName,
       index: index++,
-      status: tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
+      status: mapToolViewStatus(tool.status),
       ...(tool.input !== undefined ? { input: tool.input } : {}),
       ...(tool.presentationMeta !== undefined ? { presentationMeta: tool.presentationMeta } : {}),
     }
     const bucket = byName.get(tool.toolName)
-    if (bucket !== undefined) {
-      bucket.push(summary)
-    } else {
-      byName.set(tool.toolName, [summary])
-    }
+    if (bucket !== undefined) bucket.push(summary)
+    else byName.set(tool.toolName, [summary])
   }
   for (const item of items) {
-    if (item.kind !== 'assistant') continue
-    forEachTurnToolTrace(item.segments, pushTool)
+    if (item.kind === 'assistant') forEachTurnToolTrace(item.segments, pushTool)
   }
   return byName
 }
@@ -449,20 +356,13 @@ export function lastHumanTextOf(items: ReadonlyArray<TimelineItem>): string | un
   return undefined
 }
 
-export function humanItemEntryKind(item: HumanInputItem): string {
-  return item.fallback ? 'pi.user' : 'helmx.input'
-}
+export const humanItemEntryKind = (item: HumanInputItem): string => (item.fallback ? 'pi.user' : 'helmx.input')
 
 export function queuedAgentTextCollapse(text: string): QueuedAgentTextCollapse {
   const lines = text.split('\n')
-  if (text.length <= QUEUED_AGENT_COLLAPSE_CHARS && lines.length <= QUEUED_AGENT_COLLAPSE_LINES) {
-    return { collapsed: false, preview: text }
-  }
-  const preview = lines.slice(0, 6).join('\n').slice(0, QUEUED_AGENT_PREVIEW_CHARS)
-  return {
-    collapsed: true,
-    preview: preview.length < text.length ? `${preview}…` : preview,
-  }
+  if (text.length <= 600 && lines.length <= 8) return { collapsed: false, preview: text }
+  const preview = lines.slice(0, 6).join('\n').slice(0, 240)
+  return { collapsed: true, preview: preview.length < text.length ? `${preview}…` : preview }
 }
 
 export function isAssistantTurnBusy(
@@ -470,36 +370,24 @@ export function isAssistantTurnBusy(
   conversation: { id: number; status?: string },
   options?: AssistantTurnBusyOptions,
 ): boolean {
-  if (turn.live) return true
-  if (
-    options?.isLatestTurn &&
-    (conversation.status === 'working' || conversation.status === 'blocked')
-  ) {
+  if (turn.live || (options?.isLatestTurn && (conversation.status === 'working' || conversation.status === 'blocked'))) {
     return true
   }
-  const isToolRunning = (tool: ToolTrace): boolean =>
+  const isRunning = (tool: ToolTrace): boolean =>
     tool.status === 'running' ||
     tool.status === 'unknown' ||
     (tool.callId !== undefined && options?.activeToolCallIds?.has(tool.callId) === true)
-
-  for (const seg of turn.segments) {
-    if (seg.kind === 'tool') {
-      if (isToolRunning(seg.tool)) return true
-    } else if (seg.kind === 'step-group') {
-      if (seg.active) return true
-      for (const step of seg.steps) {
-        if (step.kind === 'tool' && isToolRunning(step.tool)) return true
-      }
-    }
-  }
-  return false
+  return turn.segments.some(
+    (seg) =>
+      (seg.kind === 'tool' && isRunning(seg.tool)) ||
+      (seg.kind === 'step-group' && (seg.active || seg.steps.some((step) => step.kind === 'tool' && isRunning(step.tool)))),
+  )
 }
 
 export function toolStatusIcon(tool: ToolTrace): string {
   if (tool.status === 'running') return 'loader'
   if (tool.isError) return 'x'
-  if (tool.status === 'done') return 'check'
-  return 'circle'
+  return tool.status === 'done' ? 'check' : 'circle'
 }
 
 export function buildToolViewProps(tool: ToolTrace, conversationId: number): ToolViewProps {
@@ -507,7 +395,7 @@ export function buildToolViewProps(tool: ToolTrace, conversationId: number): Too
     callId: tool.callId ?? '',
     toolName: tool.toolName,
     ...(tool.input !== undefined ? { input: tool.input } : {}),
-    status: tool.status === 'running' ? 'running' : tool.status === 'error' ? 'error' : 'done',
+    status: mapToolViewStatus(tool.status),
     ...(tool.resultText !== undefined ? { result: tool.resultText } : {}),
     ...(tool.resultTruncation !== undefined ? { resultTruncation: tool.resultTruncation } : {}),
     ...(tool.presentationMeta !== undefined ? { presentationMeta: tool.presentationMeta } : {}),
@@ -520,28 +408,18 @@ export function buildToolViewProps(tool: ToolTrace, conversationId: number): Too
 }
 
 export function buildActiveEntryIndex(entries: ReadonlyArray<ConversationEntry>): Map<string, ConversationEntry> {
-  const index = new Map<string, ConversationEntry>()
-  for (const entry of filterRewoundEntries(entries)) index.set(entry.id, entry)
-  return index
+  return new Map(filterRewoundEntries(entries).map((entry) => [entry.id, entry]))
 }
 
 function hasAssistantText(entry: ConversationEntry): boolean {
   if (!Array.isArray(entry.model)) return false
-  for (const msg of entry.model) {
-    if ((msg as { role?: unknown } | null)?.role !== 'assistant') continue
-    const content = (msg as { content?: unknown }).content
-    if (!Array.isArray(content)) continue
-    for (const block of content) {
-      if (
-        (block as { type?: unknown } | null)?.type === 'text' &&
-        typeof (block as { text?: unknown }).text === 'string' &&
-        (block as { text: string }).text !== ''
-      ) {
-        return true
-      }
-    }
-  }
-  return false
+  return entry.model.some(
+    (msg) =>
+      isStringRecord(msg) &&
+      msg.role === 'assistant' &&
+      Array.isArray(msg.content) &&
+      msg.content.some((block) => isStringRecord(block) && block.type === 'text' && typeof block.text === 'string' && block.text !== ''),
+  )
 }
 
 export function resolveAssistantAnchorEntry(
@@ -552,7 +430,7 @@ export function resolveAssistantAnchorEntry(
   let lastTextEntry: ConversationEntry | undefined
   for (const id of entryIds) {
     const entry = entriesById.get(id)
-    if (entry === undefined || entry.kind !== 'pi.assistant') continue
+    if (entry?.kind !== 'pi.assistant') continue
     lastAssistant = entry
     if (hasAssistantText(entry)) lastTextEntry = entry
   }
@@ -562,29 +440,19 @@ export function resolveAssistantAnchorEntry(
 export function findLatestProcessTurnKey(items: ReadonlyArray<TimelineItem>): string | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
-    if (item.kind === 'assistant' && item.segments.some((seg) => seg.kind === 'step-group')) {
-      return item.key
-    }
+    if (item.kind === 'assistant' && item.segments.some((seg) => seg.kind === 'step-group')) return item.key
   }
   return undefined
 }
 
-/**
- * Compute the total length of the union of closed/half-open positive `[start, end]` intervals.
- * Ignores non-finite or non-positive-span intervals; returns `undefined` when nothing valid remains.
- */
 export function unionDurationMs(intervals: ReadonlyArray<readonly [number, number]>): number | undefined {
-  const valid: Array<readonly [number, number]> = []
-  for (const [start, end] of intervals) {
-    if (typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end) && end > start) {
-      valid.push([start, end])
-    }
-  }
+  const valid = intervals.filter(
+    ([start, end]) => typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end) && end > start,
+  )
   if (valid.length === 0) return undefined
   valid.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]))
   let total = 0
-  let curStart = valid[0]![0]
-  let curEnd = valid[0]![1]
+  let [curStart, curEnd] = valid[0]!
   for (let i = 1; i < valid.length; i += 1) {
     const [nextStart, nextEnd] = valid[i]!
     if (nextStart <= curEnd) {

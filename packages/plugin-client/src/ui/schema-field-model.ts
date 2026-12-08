@@ -18,16 +18,20 @@ export interface SchemaFieldSelectOption {
   label: string
 }
 
-/**
- * Thin discriminated union describing which UI control renders a schema field.
- * Decouples UI rendering from whether the upstream declaration came from
- * `PluginConfigFieldSchema` or JSON Schema (`meta.inputSchema`).
- */
+export interface ResourceSelectItem {
+  readonly id: string
+  readonly label: string
+  readonly description?: string
+  readonly disabled?: boolean
+}
+
+export interface ResourceSelectOption extends SchemaFieldSelectOption {
+  description?: string
+  disabled?: boolean
+}
+
 export type SchemaFieldSpec =
-  | {
-      kind: 'boolean'
-      switchLabel?: string
-    }
+  | { kind: 'boolean'; switchLabel?: string }
   | {
       kind: 'select'
       options: ReadonlyArray<SchemaFieldSelectOption>
@@ -35,20 +39,9 @@ export type SchemaFieldSpec =
       unsetValue?: string
       unsetLabel?: string
     }
-  | {
-      kind: 'multi-select'
-      options: ReadonlyArray<SchemaFieldSelectOption>
-    }
-  | {
-      kind: 'string-list'
-      rows?: number
-    }
-  | {
-      kind: 'number'
-      minimum?: number
-      maximum?: number
-      integer?: boolean
-    }
+  | { kind: 'multi-select'; options: ReadonlyArray<SchemaFieldSelectOption> }
+  | { kind: 'string-list'; rows?: number }
+  | { kind: 'number'; minimum?: number; maximum?: number; integer?: boolean }
   | {
       kind: 'model'
       allowReset?: boolean
@@ -56,31 +49,11 @@ export type SchemaFieldSpec =
       resetLabel?: string
       resetTitle?: string
     }
-  | {
-      kind: 'node'
-      allowUnset?: boolean
-      unsetLabel?: string
-    }
-  | {
-      kind: 'profile'
-      allowUnset?: boolean
-      unsetLabel?: string
-    }
-  | {
-      kind: 'directory'
-      /** Target compute node to browse (defaults to `'local'` when omitted). */
-      nodeId?: string
-    }
-  | {
-      kind: 'file'
-      /** Target compute node to browse (defaults to `'local'` when omitted). */
-      nodeId?: string
-    }
-  | {
-      kind: 'text'
-      secret?: boolean
-      mono?: boolean
-    }
+  | { kind: 'node'; allowUnset?: boolean; unsetLabel?: string }
+  | { kind: 'profile'; allowUnset?: boolean; unsetLabel?: string }
+  | { kind: 'directory'; nodeId?: string }
+  | { kind: 'file'; nodeId?: string }
+  | { kind: 'text'; secret?: boolean; mono?: boolean }
 
 export interface SchemaFieldControlCopy {
   switchOn: string
@@ -119,12 +92,10 @@ export const ZH_CN_SCHEMA_FIELD_COPY: Readonly<SchemaFieldControlCopy> = Object.
   modelPicker: ZH_CN_MODEL_PICKER_COPY,
 })
 
-/** Resolve built-in SDK copy for `<SchemaFieldControl />` by locale (reads no React context). */
 export function resolveSchemaFieldCopy(locale: HelmxLocale): SchemaFieldControlCopy {
   return locale === 'zh-CN' ? ZH_CN_SCHEMA_FIELD_COPY : DEFAULT_SCHEMA_FIELD_COPY
 }
 
-/** Merge base copy with caller overrides without dropping nested `modelPicker` defaults. */
 export function mergeSchemaFieldCopy(
   base: SchemaFieldControlCopy,
   override?: SchemaFieldControlCopyOverride,
@@ -134,9 +105,7 @@ export function mergeSchemaFieldCopy(
     ...base,
     ...override,
     modelPicker:
-      override.modelPicker !== undefined
-        ? { ...base.modelPicker, ...override.modelPicker }
-        : base.modelPicker,
+      override.modelPicker !== undefined ? { ...base.modelPicker, ...override.modelPicker } : base.modelPicker,
   }
 }
 
@@ -155,6 +124,63 @@ export function appendMissingSelectReference(
   }
 }
 
+export interface BuildResourceSelectOptionsConfig {
+  readonly allowUnset?: boolean
+  readonly unsetValue?: string
+  readonly unsetLabel?: string
+  readonly missingLabel?: (id: string) => string
+  readonly missingPosition?: 'before' | 'after'
+}
+
+/**
+ * Generic select-option builder unifying `node`, `profile`, and `enum` catalogs:
+ * optionally prepends an unset choice and preserves any unlisted current value(s) honestly.
+ */
+export function buildResourceSelectOptions<T extends ResourceSelectItem>(
+  items: ReadonlyArray<T>,
+  currentValue: string | ReadonlyArray<string> | undefined,
+  opts: BuildResourceSelectOptionsConfig = {},
+): ResourceSelectOption[] {
+  const unsetValue = opts.unsetValue ?? ''
+  const out: ResourceSelectOption[] = []
+  const seen = new Set<string>(items.map((item) => item.id))
+
+  if (opts.allowUnset === true && opts.unsetLabel !== undefined && !seen.has(unsetValue)) {
+    out.push({ value: unsetValue, label: opts.unsetLabel })
+    seen.add(unsetValue)
+  }
+
+  const rawValues = Array.isArray(currentValue)
+    ? currentValue
+    : currentValue !== undefined
+      ? [currentValue]
+      : []
+  const missingEntries: ResourceSelectOption[] = []
+  for (const raw of rawValues) {
+    if (opts.allowUnset === true && raw === unsetValue) continue
+    const trimmed = raw.trim()
+    if (trimmed !== '' && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      missingEntries.push({
+        value: trimmed,
+        label: opts.missingLabel ? opts.missingLabel(trimmed) : trimmed,
+      })
+    }
+  }
+
+  if (opts.missingPosition !== 'after') out.push(...missingEntries)
+  for (const item of items) {
+    out.push({
+      value: item.id,
+      label: item.label,
+      ...(item.description !== undefined ? { description: item.description } : {}),
+      ...(item.disabled === true ? { disabled: true } : {}),
+    })
+  }
+  if (opts.missingPosition === 'after') out.push(...missingEntries)
+  return out
+}
+
 export interface BuildEnumSelectOptionsConfig {
   allowUnset?: boolean
   unsetValue?: string
@@ -168,22 +194,17 @@ export function buildEnumSelectOptions(
   copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'referenceNotFound'>,
   config?: BuildEnumSelectOptionsConfig,
 ): SchemaFieldSelectOption[] {
-  const unsetValue = config?.unsetValue ?? ''
-  const list: SchemaFieldSelectOption[] = []
-  if (config?.allowUnset === true && !baseOptions.some((opt) => opt.value === unsetValue)) {
-    list.push({
-      value: unsetValue,
-      label: config.unsetLabel ?? copy.unsetOption,
-    })
-  }
-  for (const opt of baseOptions) {
-    list.push({ value: opt.value, label: opt.label })
-  }
-  for (const current of currentValues) {
-    if (config?.allowUnset === true && current === unsetValue) continue
-    appendMissingSelectReference(list, current, copy.referenceNotFound)
-  }
-  return list
+  return buildResourceSelectOptions(
+    baseOptions.map((opt) => ({ id: opt.value, label: opt.label })),
+    currentValues,
+    {
+      allowUnset: config?.allowUnset === true,
+      unsetValue: config?.unsetValue ?? '',
+      unsetLabel: config?.unsetLabel ?? copy.unsetOption,
+      missingLabel: (value) => formatModelPickerCopy(copy.referenceNotFound, { value }),
+      missingPosition: 'after',
+    },
+  )
 }
 
 export interface BuildCatalogSelectOptionsConfig {
@@ -198,18 +219,19 @@ export function buildNodeSelectOptions(
   copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'nodeOffline' | 'referenceNotFound'>,
   config?: BuildCatalogSelectOptionsConfig,
 ): SchemaFieldSelectOption[] {
-  const list: SchemaFieldSelectOption[] = []
-  if (config?.allowUnset !== false) {
-    list.push({ value: '', label: config?.unsetLabel ?? copy.unsetOption })
-  }
-  for (const node of nodes) {
-    list.push({
-      value: node.id,
+  return buildResourceSelectOptions(
+    nodes.map((node) => ({
+      id: node.id,
       label: node.online ? node.id : formatModelPickerCopy(copy.nodeOffline, { node: node.id }),
-    })
-  }
-  appendMissingSelectReference(list, currentNode, copy.referenceNotFound)
-  return list
+    })),
+    currentNode,
+    {
+      allowUnset: config?.allowUnset !== false,
+      unsetLabel: config?.unsetLabel ?? copy.unsetOption,
+      missingLabel: (value) => formatModelPickerCopy(copy.referenceNotFound, { value }),
+      missingPosition: 'after',
+    },
+  )
 }
 
 /** Build Select options for `format: 'profile'`, preserving missing references honestly. */
@@ -219,32 +241,30 @@ export function buildProfileSelectOptions(
   copy: Pick<SchemaFieldControlCopy, 'unsetOption' | 'referenceNotFound'>,
   config?: BuildCatalogSelectOptionsConfig,
 ): SchemaFieldSelectOption[] {
-  const list: SchemaFieldSelectOption[] = []
-  if (config?.allowUnset !== false) {
-    list.push({ value: '', label: config?.unsetLabel ?? copy.unsetOption })
-  }
-  for (const profile of profiles) {
-    list.push({
-      value: profile.id,
-      label: profile.name !== undefined && profile.name !== '' ? `${profile.name} (${profile.id})` : profile.id,
-    })
-  }
-  appendMissingSelectReference(list, currentProfile, copy.referenceNotFound)
-  return list
+  return buildResourceSelectOptions(
+    profiles.map((profile) => ({
+      id: profile.id,
+      label: profile.name ? `${profile.name} (${profile.id})` : profile.id,
+    })),
+    currentProfile,
+    {
+      allowUnset: config?.allowUnset !== false,
+      unsetLabel: config?.unsetLabel ?? copy.unsetOption,
+      missingLabel: (value) => formatModelPickerCopy(copy.referenceNotFound, { value }),
+      missingPosition: 'after',
+    },
+  )
 }
 
-/** Format string[] draft entries for multiline textarea display (one item per line). */
 export function formatStringListDraft(value: SchemaFieldDraftValue | number | undefined): string {
   if (Array.isArray(value)) return value.join('\n')
   return value === undefined ? '' : String(value)
 }
 
-/** Split multiline textarea text into lines during editing without stripping empty trailing lines. */
 export function splitStringListDraft(raw: string): string[] {
   return raw === '' ? [] : raw.split(/\r?\n/)
 }
 
-/** Trim each line and discard blank entries when committing a string list. */
 export function cleanStringListValues(value: ReadonlyArray<string> | string): string[] {
   const lines: ReadonlyArray<string> = typeof value === 'string' ? value.split(/\r?\n/) : value
   return lines.map((line) => line.trim()).filter((line) => line.length > 0)

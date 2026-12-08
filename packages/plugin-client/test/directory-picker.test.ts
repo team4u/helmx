@@ -40,6 +40,7 @@ import {
   type PluginClientHostPort,
 } from '../src/index.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import { resolveInitialDirectoryProbe } from '../src/ui/directory-picker-model.js'
 
 ensureHappyDom()
 
@@ -661,4 +662,23 @@ test('DirectoryPickerModal (mode="file"): silent parent fallback for existing fi
     })
     container.remove()
   }
+})
+
+test('resolveInitialDirectoryProbe walks up at most 4 missing parents and falls back to node home honestly', async () => {
+  const visited: Array<string | undefined> = []
+  const result = await resolveInitialDirectoryProbe('/a/b/c/d/e/f', {
+    isFileMode: false,
+    list: async (path) => {
+      visited.push(path)
+      if (path === undefined) {
+        return { nodeId: 'local', path: '/home/dev', parent: '/home', entries: [], truncated: false }
+      }
+      throw Object.assign(new Error('missing'), { code: 'not_found', status: 404 })
+    },
+  })
+  assert.equal(result.listing.path, '/home/dev')
+  assert.equal(result.fellBackFrom, '/a/b/c/d/e/f')
+  // Initial path + up to 4 ancestors + final undefined (home) probe
+  assert.equal(visited.length, 6)
+  assert.equal(visited.at(-1), undefined)
 })

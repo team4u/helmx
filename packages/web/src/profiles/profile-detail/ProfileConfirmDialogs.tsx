@@ -6,6 +6,8 @@ export interface ProfileConfirmDialogsProps {
   inline: boolean
   /** 删除确认描述使用的名称（表单名称优先，回落 ID）。 */
   deleteTargetName: string
+  deleteTitle?: string
+  deleteDescription?: string
   showDeleteConfirm: boolean
   onShowDeleteChange: (open: boolean) => void
   isDeleting: boolean
@@ -15,10 +17,12 @@ export interface ProfileConfirmDialogsProps {
   onDiscard: () => void
 }
 
-/** 抽屉附属的两枚二次确认：删除角色与丢弃未保存修改。 */
+/** 抽屉附属的两枚二次确认：删除实体与丢弃未保存修改。 */
 export function ProfileConfirmDialogs({
   inline,
   deleteTargetName,
+  deleteTitle,
+  deleteDescription,
   showDeleteConfirm,
   onShowDeleteChange,
   isDeleting,
@@ -30,12 +34,11 @@ export function ProfileConfirmDialogs({
   const { t } = useWebLocale()
   return (
     <>
-      {/* Delete confirmation dialog */}
       <ConfirmDialog
         open={showDeleteConfirm}
         onOpenChange={onShowDeleteChange}
-        title={t('profiles.drawer.delete')}
-        description={t('profiles.drawer.deleteConfirm.body', { name: deleteTargetName })}
+        title={deleteTitle ?? t('profiles.drawer.delete')}
+        description={deleteDescription ?? t('profiles.drawer.deleteConfirm.body', { name: deleteTargetName })}
         confirmText={isDeleting ? t('profiles.drawer.deleting') : t('profiles.drawer.deleteConfirm.confirm')}
         cancelText={t('common.cancel')}
         danger
@@ -43,7 +46,6 @@ export function ProfileConfirmDialogs({
         onConfirm={onConfirmDelete}
       />
 
-      {/* Dirty form guard dialog */}
       <ConfirmDialog
         open={showDiscardConfirm}
         onOpenChange={onShowDiscardChange}

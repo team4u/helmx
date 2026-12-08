@@ -1,10 +1,7 @@
 /**
- * 主导航侧栏（Activity Rail + Context Sidebar）：
- * - Activity Rail（48px）：三空间（对话 / 视图 / 设置）切换 + 插件 quickEntry + 语言/主题/变更日志；
- *   对话空间按钮在跨空间浏览或桌面侧栏折叠时展示无数字态势染色圆点（.rail-space-dot），Tooltip 与
- *   aria-label 携带同源态势明细摘要；
- * - Context Sidebar：顶栏仅保留后台通知开关、全局命令面板与侧栏收起/关闭按钮（不设顶栏会话总览按钮）；
- *   对话空间主体承载活跃+近期工作集及底部「查看全部 / 已归档会话 / 搜索查看匹配」总览按需下钻入口。
+ * 主导航侧栏（Activity Rail + Context Sidebar）。
+ * Activity Rail（48px）承载三空间切换、插件 quickEntry 及语言/主题/变更日志；
+ * Context Sidebar 承载对应空间列表、`<Screen sidebar={...}>` 插件槽位与移动端抽屉。
  */
 import {
   useCallback,
@@ -12,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
   type ReactNode,
   type RefObject,
@@ -30,6 +28,9 @@ import {
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
+import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
@@ -42,24 +43,20 @@ import {
   useStoreActions,
   useThemePreferencesState,
 } from '../lib/store-context.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
-import { LocaleMenuButton } from '../ui/LocaleMenuButton.js'
-import { PluginUiView } from '../ui/PluginUiView.js'
-import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
+  CENTER_TARGETS,
   isSameResolvedTarget,
   resolveTargetString,
-  CENTER_TARGETS,
   spaceForTarget,
   type ResolvedTarget,
   type SidebarSpace,
 } from '../lib/types.js'
-import {
-  isMultiDocBaseTabKey,
-  targetToWorkspaceTabKey,
-} from './workspace-tabs-model.js'
-import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
+import { LocaleMenuButton } from '../ui/LocaleMenuButton.js'
+import { PluginUiView } from '../ui/PluginUiView.js'
+import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
+import { useScreenSidebarSlot } from './screen-sidebar-slot-context.js'
 import { formatModShortcut } from './shortcuts-model.js'
+import { SIDEBAR_NAV_GROUP_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
 import {
   SIDEBAR_BADGE_STATUS_TONE,
   composeSidebarBadgeLabel,
@@ -75,31 +72,103 @@ import {
   type SidebarViewItem,
 } from './sidebar-model.js'
 import { SidebarConversationList } from './SidebarConversationList.js'
-import { SIDEBAR_NAV_GROUP_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
-import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
+import { HoverIconButton, SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
 import { useGlobalAttention } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
-import { useScreenSidebarSlot } from './screen-sidebar-slot-context.js'
-import {
-  HoverIconButton,
-  SidebarPaneTag,
-  StatusDot,
-} from './SidebarPrimitives.js'
+import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
+
+type CenterKey = (typeof CENTER_TARGETS)[number]
+
+const CENTER_META: Record<
+  CenterKey,
+  {
+    icon: string
+    labelKey:
+      | 'shell.center.profiles'
+      | 'shell.center.models'
+      | 'shell.center.skills'
+      | 'shell.center.nodes'
+      | 'shell.center.plugins'
+  }
+> = {
+  profiles: { icon: 'bot', labelKey: 'shell.center.profiles' },
+  models: { icon: 'key', labelKey: 'shell.center.models' },
+  skills: { icon: 'sparkles', labelKey: 'shell.center.skills' },
+  nodes: { icon: 'network', labelKey: 'shell.center.nodes' },
+  plugins: { icon: 'puzzle', labelKey: 'shell.center.plugins' },
+}
+
+const SPACE_META: Record<
+  SidebarSpace,
+  {
+    icon: string
+    labelKey: 'shell.space.conversations' | 'shell.space.views' | 'shell.space.settings'
+    headerKey:
+      | 'shell.sidebar.spaceHeaderConversations'
+      | 'shell.sidebar.viewsHeader'
+      | 'shell.sidebar.spaceHeaderSettings'
+  }
+> = {
+  conversations: {
+    icon: 'message-square',
+    labelKey: 'shell.space.conversations',
+    headerKey: 'shell.sidebar.spaceHeaderConversations',
+  },
+  views: {
+    icon: 'layout-grid',
+    labelKey: 'shell.space.views',
+    headerKey: 'shell.sidebar.viewsHeader',
+  },
+  settings: {
+    icon: 'settings',
+    labelKey: 'shell.space.settings',
+    headerKey: 'shell.sidebar.spaceHeaderSettings',
+  },
+}
+
+function makeSidebarTargetRowHandlers(open: (pinned: boolean) => void) {
+  const onPrimaryClick = (e: ReactMouseEvent): void => {
+    const pinned = isPinnedOpenClickEvent(e)
+    if (pinned) e.preventDefault()
+    open(pinned)
+  }
+  return {
+    rowHandlers: {
+      onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (!shouldSkipNavRowClick(e.target, e.currentTarget)) onPrimaryClick(e)
+      },
+      onDoubleClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (!shouldSkipNavRowClick(e.target, e.currentTarget)) open(true)
+      },
+      onMouseDown: (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) e.preventDefault()
+      },
+      onAuxClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+        if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+          e.preventDefault()
+          open(true)
+        }
+      },
+    },
+    buttonHandlers: {
+      onClick: onPrimaryClick,
+      onDoubleClick: () => open(true),
+      onMouseDown: (e: ReactMouseEvent<HTMLButtonElement>) => {
+        if (e.button === 1) e.preventDefault()
+      },
+      onAuxClick: (e: ReactMouseEvent<HTMLButtonElement>) => {
+        if (e.button === 1) {
+          e.preventDefault()
+          open(true)
+        }
+      },
+    },
+  }
+}
 
 /**
  * Persistent DOM portal target for `<Screen sidebar={...}>` inside `.sidebar-scroll`.
- * Keeps the slot attached across desktop/mobile drawer swaps and closes the mobile
- * drawer only when an element carrying `[data-sidebar-nav-close="true"]` is clicked
- * (tree expand/collapse chevrons stay open).
- *
- * Why capture-on-slot + bubble-on-parent:
- * `useEffect` registers native listeners on `el` before React 19 mounts the `<Screen>`
- * portal and attaches its delegated `click` listener on the same `el`. A native bubble
- * listener on `el` would run BEFORE React's `onClick` and flush `setSidebarOpen(false)`
- * in the inter-listener microtask checkpoint, unmounting the portal target before
- * React ever dispatches the plugin button's `onClick`. Recording `[data-sidebar-nav-close]`
- * in capture on `el` (before React mutates/unmounts the target) and closing on `el`'s
- * parent (`.sidebar-scroll`) guarantees React's portal `onClick` always runs first.
+ * Uses capture-on-slot + bubble-on-parent so React portal `onClick` always runs before closing mobile drawer.
  */
 function SidebarPluginSlotMount({
   hidden,
@@ -112,16 +181,13 @@ function SidebarPluginSlotMount({
   const localRef = useRef<HTMLDivElement | null>(null)
   const attach = ctx?.attachSlotElement
   const detach = ctx?.detachSlotElement
-  const fallbackClose = ctx?.closeMobileSidebar
-  const effectiveClose = onNavigateClose ?? fallbackClose
+  const effectiveClose = onNavigateClose ?? ctx?.closeMobileSidebar
 
   useIsomorphicLayoutEffect(() => {
     const el = localRef.current
     if (el === null || attach === undefined || detach === undefined) return
     attach(el)
-    return () => {
-      detach(el)
-    }
+    return () => detach(el)
   }, [attach, detach])
 
   useEffect(() => {
@@ -131,8 +197,7 @@ function SidebarPluginSlotMount({
     const pendingCloseEvents = new WeakSet<Event>()
     const handleCaptureClick = (event: MouseEvent): void => {
       const target = event.target instanceof Element ? event.target : null
-      if (target === null) return
-      const marker = target.closest('[data-sidebar-nav-close]')
+      const marker = target?.closest('[data-sidebar-nav-close]') ?? null
       if (marker !== null && el.contains(marker) && marker.getAttribute('data-sidebar-nav-close') === 'true') {
         pendingCloseEvents.add(event)
       }
@@ -153,7 +218,6 @@ function SidebarPluginSlotMount({
   return <div ref={localRef} className="sidebar-plugin-slot" hidden={hidden} />
 }
 
-/** 独立「视图」分组：screen: 导航项 + 无导航 target 的自定义客户端侧栏组件。 */
 function ViewNavGroup({
   store,
   openSidebarTarget,
@@ -164,8 +228,11 @@ function ViewNavGroup({
   onSelectView?: () => void
 }) {
   const { locale, t } = useWebLocale()
-  // Roving Tab stop + ArrowUp / ArrowDown across view rows; ArrowRight reaches the split toggle.
-  const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
+  const navKeys = useArrowItemNavigation({
+    itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR,
+    orientation: 'vertical',
+    roving: true,
+  })
   const viewItems = useMemo(
     () => extractSidebarViews(store.groupedUi.sidebarItems, store.conversations, locale, store.groupedUi.screens),
     [store.groupedUi.sidebarItems, store.groupedUi.screens, store.conversations, locale],
@@ -189,70 +256,30 @@ function ViewNavGroup({
       <div className="sidebar-group-header">{t('shell.sidebar.viewsHeader')}</div>
       {clientItems.map((item) => (
         <div key={`client:${item.pluginId}/${item.spec.id}`} className="sidebar-client-item">
-          <PluginUiView pluginId={item.pluginId} spec={item.spec} label={t('shell.sidebar.itemLabel', { id: item.spec.id })} />
+          <PluginUiView
+            pluginId={item.pluginId}
+            spec={item.spec}
+            label={t('shell.sidebar.itemLabel', { id: item.spec.id })}
+          />
         </div>
       ))}
       {viewItems.map((view) => {
-        const presence = resolveSidebarTargetPresence(store, (t) => matchesScreenEntryTarget(t, view.target))
+        const presence = resolveSidebarTargetPresence(store, (target) => matchesScreenEntryTarget(target, view.target))
         const badge = viewBadges.get(view.key) ?? null
         const viewLabel = composeSidebarBadgeLabel(view.label, badge)
+        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers((pinned) => {
+          onSelectView?.()
+          openSidebarTarget(view.target, pinned ? { tabMode: 'pinned' } : undefined)
+        })
         return (
-          <div
-            key={view.key}
-            className={`nav-item${presenceNavClassSuffix(presence)}`}
-            onClick={(e) => {
-              if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-              const pinned = isPinnedOpenClickEvent(e)
-              if (pinned) e.preventDefault()
-              onSelectView?.()
-              if (pinned) openSidebarTarget(view.target, { tabMode: 'pinned' })
-              else openSidebarTarget(view.target)
-            }}
-            onDoubleClick={(e) => {
-              if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-              onSelectView?.()
-              openSidebarTarget(view.target, { tabMode: 'pinned' })
-            }}
-            onMouseDown={(e) => {
-              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
-                e.preventDefault()
-              }
-            }}
-            onAuxClick={(e) => {
-              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
-                e.preventDefault()
-                onSelectView?.()
-                openSidebarTarget(view.target, { tabMode: 'pinned' })
-              }
-            }}
-          >
+          <div key={view.key} className={`nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
             <button
               type="button"
               className="nav-item-main nav-open"
               title={viewLabel}
               aria-label={viewLabel}
-              onClick={(e) => {
-                const pinned = isPinnedOpenClickEvent(e)
-                if (pinned) e.preventDefault()
-                onSelectView?.()
-                if (pinned) openSidebarTarget(view.target, { tabMode: 'pinned' })
-                else openSidebarTarget(view.target)
-              }}
-              onDoubleClick={() => {
-                onSelectView?.()
-                openSidebarTarget(view.target, { tabMode: 'pinned' })
-              }}
-              onMouseDown={(e) => {
-                if (e.button === 1) e.preventDefault()
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault()
-                  onSelectView?.()
-                  openSidebarTarget(view.target, { tabMode: 'pinned' })
-                }
-              }}
               aria-current={presence.active ? 'page' : undefined}
+              {...buttonHandlers}
             >
               <HelmxIcon name={view.icon} size={14} />
               <span className="nav-item-label">{view.label}</span>
@@ -260,10 +287,7 @@ function ViewNavGroup({
             <span className="nav-item-meta">
               <SidebarPaneTag paneTag={presence.paneTag} />
               {badge !== null && !badge.dot && badge.count > 0 && (
-                <Badge
-                  tone={badge.tone === 'error' ? 'err' : badge.tone}
-                  className="tabular-nums sidebar-view-badge"
-                >
+                <Badge tone={badge.tone === 'error' ? 'err' : badge.tone} className="tabular-nums sidebar-view-badge">
                   {sidebarBadgeCountLabel(badge.count)}
                 </Badge>
               )}
@@ -295,44 +319,6 @@ function ViewNavGroup({
   )
 }
 
-/** 系统中心目标键已迁至 lib/types（CENTER_TARGETS，与侧栏空间推导共用）。 */
-type CenterKey = (typeof CENTER_TARGETS)[number]
-
-const CENTER_ICONS: Record<CenterKey, string> = {
-  profiles: 'bot',
-  models: 'key',
-  skills: 'sparkles',
-  nodes: 'network',
-  plugins: 'puzzle',
-}
-
-const CENTER_LABEL_KEYS: Record<
-  CenterKey,
-  'shell.center.profiles' | 'shell.center.models' | 'shell.center.skills' | 'shell.center.nodes' | 'shell.center.plugins'
-> = {
-  profiles: 'shell.center.profiles',
-  models: 'shell.center.models',
-  skills: 'shell.center.skills',
-  nodes: 'shell.center.nodes',
-  plugins: 'shell.center.plugins',
-}
-
-const SPACE_ICONS: Record<SidebarSpace, string> = {
-  conversations: 'message-square',
-  views: 'layout-grid',
-  settings: 'settings',
-}
-
-const SPACE_LABEL_KEYS: Record<
-  SidebarSpace,
-  'shell.space.conversations' | 'shell.space.views' | 'shell.space.settings'
-> = {
-  conversations: 'shell.space.conversations',
-  views: 'shell.space.views',
-  settings: 'shell.space.settings',
-}
-
-/** 主题钮下方的常驻 changelog 入口（Activity Rail 底部，桌面与移动抽屉共用）。 */
 function RailChangelogButton(): ReactNode {
   const { t } = useWebLocale()
   const { setActiveModal } = useStoreActions()
@@ -351,10 +337,6 @@ function RailChangelogButton(): ReactNode {
   )
 }
 
-/**
- * Activity Rail（48px）：空间切换（对话/视图/设置）+ 插件独立快捷入口 + 主题与 changelog 入口。
- * 桌面与移动抽屉共用；基础三空间与 quickEntry 快捷入口按主屏归属严格互斥单高亮。
- */
 function ActivityRail({
   sseConnected,
   theme,
@@ -397,20 +379,20 @@ function ActivityRail({
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
   const expandWithShortcut = t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })
+  const themeIcon = themePreference === 'system' ? 'monitor' : themePreference === 'light' ? 'sun' : 'moon'
   const themeTooltip =
     themePreference === 'system'
       ? t('shell.auth.themeSystem', {
           current: t(theme === 'dark' ? 'shell.theme.currentDark' : 'shell.theme.currentLight'),
         })
-      : themePreference === 'light'
-        ? t('shell.auth.themeLight')
-        : t('shell.auth.themeDark')
-  const themeAriaLabel =
+      : t(themePreference === 'light' ? 'shell.auth.themeLight' : 'shell.auth.themeDark')
+  const themeAriaLabel = t(
     themePreference === 'system'
-      ? t('shell.theme.system')
+      ? 'shell.theme.system'
       : themePreference === 'light'
-        ? t('shell.theme.light')
-        : t('shell.theme.dark')
+        ? 'shell.theme.light'
+        : 'shell.theme.dark',
+  )
 
   return (
     <nav className="activity-rail" aria-label={t('shell.sidebar.mainNavigation')}>
@@ -429,8 +411,8 @@ function ActivityRail({
         </button>
       </Tooltip>
       <div className="activity-rail-spaces">
-        {(Object.keys(SPACE_LABEL_KEYS) as SidebarSpace[]).map((key) => {
-          const baseSpaceLabel = t(SPACE_LABEL_KEYS[key])
+        {(Object.keys(SPACE_META) as SidebarSpace[]).map((key) => {
+          const baseSpaceLabel = t(SPACE_META[key].labelKey)
           const spaceActive = space === key
           const showBadgeAlways = key === 'conversations' && hasAttentionSignal && !spaceActive
           const showBadgeCollapsedOnly = key === 'conversations' && hasAttentionSignal && spaceActive && sidebarCollapsed
@@ -446,7 +428,7 @@ function ActivityRail({
                 aria-current={spaceActive ? 'page' : undefined}
                 onClick={() => onOpenSpace(key)}
               >
-                <HelmxIcon name={SPACE_ICONS[key]} size={16} />
+                <HelmxIcon name={SPACE_META[key].icon} size={16} />
                 {showSpaceBadge && attentionIndicator.tone !== null && (
                   <StatusLight
                     tone={attentionIndicator.tone}
@@ -466,6 +448,11 @@ function ActivityRail({
             const entryActive = matchesScreenEntryTarget(store.primaryTarget, entry.target)
             const badge = quickEntryBadges.get(entry.key) ?? null
             const entryLabel = composeSidebarBadgeLabel(entry.label, badge)
+            const openPinnedEntry = () => {
+              onQuickEntrySelect?.()
+              openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+              onNavigate?.()
+            }
             return (
               <Tooltip content={entryLabel} side="right" key={entry.key}>
                 <button
@@ -478,9 +465,7 @@ function ActivityRail({
                     if (pinned) e.preventDefault()
                     if (entryActive && !pinned) {
                       if (sidebarCollapsed && !drawerMode) {
-                        if (hasActivePluginSidebar) {
-                          onExpandSidebar?.()
-                        }
+                        if (hasActivePluginSidebar) onExpandSidebar?.()
                         return
                       }
                       const entryKey = targetToWorkspaceTabKey(entry.target, store.groupedUi.screens)
@@ -495,27 +480,20 @@ function ActivityRail({
                       return
                     }
                     onQuickEntrySelect?.()
-                    if (pinned) {
-                      openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
-                    } else {
-                      openSidebarTarget(entry.target)
-                    }
+                    openSidebarTarget(
+                      pinned && entryActive ? store.primaryTarget : entry.target,
+                      pinned ? { tabMode: 'pinned' } : undefined,
+                    )
                     onNavigate?.()
                   }}
-                  onDoubleClick={() => {
-                    onQuickEntrySelect?.()
-                    openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
-                    onNavigate?.()
-                  }}
+                  onDoubleClick={openPinnedEntry}
                   onMouseDown={(e) => {
                     if (e.button === 1) e.preventDefault()
                   }}
                   onAuxClick={(e) => {
                     if (e.button === 1) {
                       e.preventDefault()
-                      onQuickEntrySelect?.()
-                      openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
-                      onNavigate?.()
+                      openPinnedEntry()
                     }
                   }}
                 >
@@ -546,18 +524,7 @@ function ActivityRail({
             variant="ghost"
             size="sm"
             className="sidebar-theme-toggle"
-            icon={
-              <HelmxIcon
-                name={
-                  themePreference === 'system'
-                    ? 'monitor'
-                    : themePreference === 'light'
-                      ? 'sun'
-                      : 'moon'
-                }
-                size={16}
-              />
-            }
+            icon={<HelmxIcon name={themeIcon} size={16} />}
             aria-label={themeAriaLabel}
             onClick={onToggleTheme}
           />
@@ -568,7 +535,6 @@ function ActivityRail({
   )
 }
 
-/** 设置空间导航：系统中心纵向列表，行结构与对话/视图空间一级导航项同构。 */
 function SettingsNavGroup({
   store,
   openSidebarTarget,
@@ -579,8 +545,11 @@ function SettingsNavGroup({
   onNavigate?: () => void
 }) {
   const { t } = useWebLocale()
-  // Roving Tab stop + ArrowUp / ArrowDown across the five system centers.
-  const navKeys = useArrowItemNavigation({ itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR, orientation: 'vertical', roving: true })
+  const navKeys = useArrowItemNavigation({
+    itemSelector: SIDEBAR_NAV_GROUP_ROVING_SELECTOR,
+    orientation: 'vertical',
+    roving: true,
+  })
   return (
     <div
       ref={navKeys.containerRef}
@@ -590,64 +559,20 @@ function SettingsNavGroup({
     >
       {CENTER_TARGETS.map((key) => {
         const presence = resolveSidebarTargetPresence(store, (target) => target.kind === key)
+        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers((pinned) => {
+          openSidebarTarget({ kind: key }, pinned ? { tabMode: 'pinned' } : undefined)
+          onNavigate?.()
+        })
         return (
-          <div
-            key={key}
-            className={`nav-item settings-nav-item${presenceNavClassSuffix(presence)}`}
-            onClick={(e) => {
-              if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-              const pinned = isPinnedOpenClickEvent(e)
-              if (pinned) e.preventDefault()
-              if (pinned) openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
-              else openSidebarTarget({ kind: key })
-              onNavigate?.()
-            }}
-            onDoubleClick={(e) => {
-              if (shouldSkipNavRowClick(e.target, e.currentTarget)) return
-              openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
-              onNavigate?.()
-            }}
-            onMouseDown={(e) => {
-              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
-                e.preventDefault()
-              }
-            }}
-            onAuxClick={(e) => {
-              if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
-                e.preventDefault()
-                openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
-                onNavigate?.()
-              }
-            }}
-          >
+          <div key={key} className={`nav-item settings-nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
             <button
               type="button"
               className="nav-item-main nav-open"
               aria-current={presence.active ? 'page' : undefined}
-              onClick={(e) => {
-                const pinned = isPinnedOpenClickEvent(e)
-                if (pinned) e.preventDefault()
-                if (pinned) openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
-                else openSidebarTarget({ kind: key })
-                onNavigate?.()
-              }}
-              onDoubleClick={() => {
-                openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
-                onNavigate?.()
-              }}
-              onMouseDown={(e) => {
-                if (e.button === 1) e.preventDefault()
-              }}
-              onAuxClick={(e) => {
-                if (e.button === 1) {
-                  e.preventDefault()
-                  openSidebarTarget({ kind: key }, { tabMode: 'pinned' })
-                  onNavigate?.()
-                }
-              }}
+              {...buttonHandlers}
             >
-              <HelmxIcon name={CENTER_ICONS[key]} size={14} />
-              <span className="nav-item-label">{t(CENTER_LABEL_KEYS[key])}</span>
+              <HelmxIcon name={CENTER_META[key].icon} size={14} />
+              <span className="nav-item-label">{t(CENTER_META[key].labelKey)}</span>
             </button>
             {presence.paneTag !== null && (
               <span className="nav-item-meta">
@@ -707,12 +632,7 @@ export function Sidebar({
 
   const openSidebarTarget = useCallback(
     (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => {
-      const resolved = resolveSidebarTabTarget(
-        target,
-        externalStore?.getWorkspaceTabs(),
-        groupedUi.screens,
-      )
-      openTarget(resolved, opts)
+      openTarget(resolveSidebarTabTarget(target, externalStore?.getWorkspaceTabs(), groupedUi.screens), opts)
     },
     [externalStore, groupedUi.screens, openTarget],
   )
@@ -747,13 +667,7 @@ export function Sidebar({
   )
 
   const railQuickEntries = useMemo(
-    () =>
-      extractRailQuickEntries(
-        groupedUi.sidebarItems,
-        groupedUi.screens,
-        conversations,
-        locale,
-      ),
+    () => extractRailQuickEntries(groupedUi.sidebarItems, groupedUi.screens, conversations, locale),
     [groupedUi.sidebarItems, groupedUi.screens, conversations, locale],
   )
   const activeQuickEntry = useMemo(
@@ -767,15 +681,9 @@ export function Sidebar({
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
   const [showViewsCatalog, setShowViewsCatalog] = useState(false)
 
-  // Auto-reset escape-hatch catalog whenever primaryTarget changes or plugin releases its claim.
+  useEffect(() => setShowViewsCatalog(false), [primaryTarget])
   useEffect(() => {
-    setShowViewsCatalog(false)
-  }, [primaryTarget])
-
-  useEffect(() => {
-    if (sidebarClaim === null) {
-      setShowViewsCatalog(false)
-    }
+    if (sidebarClaim === null) setShowViewsCatalog(false)
   }, [sidebarClaim])
 
   const pluginSidebarActive =
@@ -791,33 +699,14 @@ export function Sidebar({
   const collapseWithShortcut = t('shell.sidebar.collapseNavWithShortcut', { shortcut: formatModShortcut('B') })
   const commandPaletteLabel = t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceHeaderLabel =
-    activeQuickEntry !== null
-      ? activeQuickEntry.label
-      : space === 'conversations'
-        ? t('shell.sidebar.spaceHeaderConversations')
-        : space === 'views'
-          ? t('shell.sidebar.viewsHeader')
-          : t('shell.sidebar.spaceHeaderSettings')
-  const headerIconName =
-    activeQuickEntry !== null
-      ? activeQuickEntry.icon
-      : space === 'conversations'
-        ? 'message-square'
-        : space === 'views'
-          ? 'layout-grid'
-          : 'settings'
+    activeQuickEntry !== null ? activeQuickEntry.label : t(SPACE_META[space ?? 'settings'].headerKey)
+  const headerIconName = activeQuickEntry !== null ? activeQuickEntry.icon : SPACE_META[space ?? 'settings'].icon
 
-  // Only the interactive (desktop or open dialog) aside owns the shared ref. The inert closed
-  // placeholder must stay out of it: it mounts in the same commit that closes the drawer while
-  // Radix Presence still keeps the dialog mounted, so sharing would retarget the ref before the
-  // shell's close-time focus check runs and hide that focus is still inside the closing dialog.
   const internalSidebarRef = useRef<HTMLElement | null>(null)
   const assignSidebarRef = useCallback(
     (node: HTMLElement | null) => {
       internalSidebarRef.current = node
-      if (sidebarRef !== undefined) {
-        ;(sidebarRef as MutableRefObject<HTMLElement | null>).current = node
-      }
+      if (sidebarRef !== undefined) (sidebarRef as MutableRefObject<HTMLElement | null>).current = node
     },
     [sidebarRef],
   )
@@ -826,14 +715,11 @@ export function Sidebar({
   useEffect(() => {
     if (registerClose === undefined || handleNavigate === undefined) return
     registerClose(handleNavigate)
-    return () => {
-      registerClose(null)
-    }
+    return () => registerClose(null)
   }, [registerClose, handleNavigate])
+
   const allViewsLabel = t('shell.sidebar.allViews')
-  const headerTitleText = pluginSidebarActive
-    ? (sidebarClaim.title ?? spaceHeaderLabel)
-    : spaceHeaderLabel
+  const headerTitleText = pluginSidebarActive ? (sidebarClaim.title ?? spaceHeaderLabel) : spaceHeaderLabel
   const isModalDrawerOpen = drawerMode && drawerOpen
 
   const sidebarContent = (
@@ -859,9 +745,7 @@ export function Sidebar({
               } else {
                 setShowViewsCatalog((prev) => !prev)
               }
-              return
-            }
-            if (sidebarCollapsed && !drawerMode) {
+            } else if (sidebarCollapsed && !drawerMode) {
               setSidebarCollapsed(false)
             }
             return
@@ -889,10 +773,7 @@ export function Sidebar({
                 />
               </Tooltip>
             ) : (
-              <HelmxIcon
-                name={headerIconName}
-                size={14}
-              />
+              <HelmxIcon name={headerIconName} size={14} />
             )}
             <span>{headerTitleText}</span>
           </div>
@@ -904,9 +785,7 @@ export function Sidebar({
                 icon={quietNotifyEnabled && readBrowserNotificationPermission() === 'granted' ? 'bell' : 'bell-off'}
                 aria-label={quietNotifyTooltip}
                 active={quietNotifyEnabled}
-                onClick={() => {
-                  void setQuietNotify(!quietNotifyEnabled)
-                }}
+                onClick={() => void setQuietNotify(!quietNotifyEnabled)}
               />
             </Tooltip>
             <Tooltip content={commandPaletteLabel} side="bottom">
@@ -964,10 +843,7 @@ export function Sidebar({
               onNavigate={handleNavigate}
             />
           ) : null}
-          <SidebarPluginSlotMount
-            hidden={!pluginSidebarActive}
-            onNavigateClose={handleNavigate}
-          />
+          <SidebarPluginSlotMount hidden={!pluginSidebarActive} onNavigateClose={handleNavigate} />
         </div>
       </div>
     </>
@@ -987,12 +863,7 @@ export function Sidebar({
 
   return (
     <>
-      <Dialog
-        open={isModalDrawerOpen}
-        onOpenChange={(nextOpen) => {
-          if (!nextOpen) onClose?.()
-        }}
-      >
+      <Dialog open={isModalDrawerOpen} onOpenChange={(nextOpen) => { if (!nextOpen) onClose?.() }}>
         <DialogPortal container={portalContainer ?? undefined}>
           <DialogOverlay className="sidebar-backdrop" />
           <DialogContent
@@ -1005,17 +876,13 @@ export function Sidebar({
               event.preventDefault()
               internalSidebarRef.current?.focus({ preventScroll: true })
             }}
-            onCloseAutoFocus={(event) => {
-              onCloseAutoFocus?.(event)
-            }}
+            onCloseAutoFocus={(event) => onCloseAutoFocus?.(event)}
             onEscapeKeyDown={(event) => {
               if (event.defaultPrevented) return
               event.preventDefault()
               onClose?.()
             }}
-            onKeyDown={(event) => {
-              onContainerTabKeyDown?.(event)
-            }}
+            onKeyDown={(event) => onContainerTabKeyDown?.(event)}
           >
             <aside id={id} ref={assignSidebarRef} className="helmx-sidebar">
               <DialogTitle className="helmx-sr-only">{t('shell.sidebar.mainNavigation')}</DialogTitle>
@@ -1024,11 +891,11 @@ export function Sidebar({
           </DialogContent>
         </DialogPortal>
       </Dialog>
-      {!isModalDrawerOpen ? (
+      {!isModalDrawerOpen && (
         <aside id={id} className="helmx-sidebar" aria-hidden="true" inert>
           {sidebarContent}
         </aside>
-      ) : null}
+      )}
     </>
   )
 }

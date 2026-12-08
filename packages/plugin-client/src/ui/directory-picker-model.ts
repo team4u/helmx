@@ -1,6 +1,6 @@
 /**
- * Pure presentation, copy, and path helpers for `DirectoryPickerModal` and
- * `DirectoryInput` (zero React/DOM imports — Fast Refresh safe).
+ * Pure presentation, copy, path, and initial-probe helpers for
+ * `DirectoryPickerModal` and `DirectoryInput` (zero React/DOM imports — Fast Refresh safe).
  */
 import {
   isAbsoluteTargetPath,
@@ -8,6 +8,7 @@ import {
   targetPathShape,
   type HelmxLocale,
   type NodeDirectoryEntry,
+  type NodeDirectoryListing,
   type NodeInfo,
   type TargetPlatform,
 } from '@helmx/protocol/browser'
@@ -187,21 +188,17 @@ export const ZH_CN_DIRECTORY_PICKER_COPY: Readonly<DirectoryPickerCopy> = Object
   truncatedFileNotice: '目录条目过多，仅展示前 {count} 项；可在上方直接输入完整路径跳转。',
 })
 
-/** Resolve built-in SDK copy for directory picker controls by locale (reads no React context). */
 export function resolveDirectoryPickerCopy(locale: HelmxLocale): DirectoryPickerCopy {
   return locale === 'zh-CN' ? ZH_CN_DIRECTORY_PICKER_COPY : DEFAULT_DIRECTORY_PICKER_COPY
 }
 
-/** Merge base directory-picker copy with partial caller overrides cleanly. */
 export function mergeDirectoryPickerCopy(
   base: DirectoryPickerCopy,
   override?: Partial<DirectoryPickerCopy>,
 ): DirectoryPickerCopy {
-  if (override === undefined) return base
-  return { ...base, ...override }
+  return override === undefined ? base : { ...base, ...override }
 }
 
-/** Interpolate `{key}` placeholders in a directory-picker copy string. */
 export function formatDirectoryPickerCopy(text: string, params: Record<string, string | number>): string {
   let out = text
   for (const [key, value] of Object.entries(params)) {
@@ -210,22 +207,29 @@ export function formatDirectoryPickerCopy(text: string, params: Record<string, s
   return out
 }
 
+export function isTildeOrAbsolutePath(path: string): boolean {
+  return path === '~' || path.startsWith('~/') || path.startsWith('~\\') || isAbsoluteTargetPath(path)
+}
+
 function stripNonRootTrailingSep(path: string, shape: 'posix' | 'win32'): string {
   if (shape === 'posix') {
     if (path === '/') return '/'
-    const trimmed = path.replace(/\/+$/, '')
-    return trimmed === '' ? '/' : trimmed
+    return path.replace(/\/+$/, '') || '/'
   }
   if (path === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(path)) {
-    return `${path[0]!.toUpperCase()}:\\`
+  if (/^[A-Za-z]:[\\/]?$/.test(path)) return `${path[0]!.toUpperCase()}:\\`
+  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) return `${path.replace(/[\\/]+$/, '')}\\`
+  return path.replace(/[\\/]+$/, '') || '\\'
+}
+
+function appendWindowsTail(crumbs: DirectoryBreadcrumb[], prefix: string, tail: string): DirectoryBreadcrumb[] {
+  if (tail === '') return crumbs
+  let acc = prefix
+  for (const seg of tail.split(/[\\/]+/).filter(Boolean)) {
+    acc = `${acc}\\${seg}`
+    crumbs.push({ label: seg, path: acc })
   }
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(path)) {
-    const clean = path.replace(/[\\/]+$/, '')
-    return `${clean}\\`
-  }
-  const trimmed = path.replace(/[\\/]+$/, '')
-  return trimmed === '' ? '\\' : trimmed
+  return crumbs
 }
 
 /** Split an absolute POSIX, Windows drive, or UNC directory path into clickable breadcrumbs. */
@@ -233,15 +237,13 @@ export function splitPathBreadcrumbs(path: string, platform?: TargetPlatform): D
   const trimmed = path.trim()
   if (trimmed === '') return []
   const shape = platform ?? targetPathShape(trimmed) ?? 'posix'
-  const rules = pathRulesForShape(shape)
-  const normalized = stripNonRootTrailingSep(rules.normalize(trimmed), shape)
+  const normalized = stripNonRootTrailingSep(pathRulesForShape(shape).normalize(trimmed), shape)
 
   if (shape === 'posix') {
     const crumbs: DirectoryBreadcrumb[] = [{ label: '/', path: '/' }]
     if (normalized === '/') return crumbs
-    const segments = normalized.slice(1).split('/').filter(Boolean)
     let acc = ''
-    for (const seg of segments) {
+    for (const seg of normalized.slice(1).split('/').filter(Boolean)) {
       acc += `/${seg}`
       crumbs.push({ label: seg, path: acc })
     }
@@ -251,32 +253,13 @@ export function splitPathBreadcrumbs(path: string, platform?: TargetPlatform): D
   const uncMatch = /^(\\\\[^\\/]+\\[^\\/]+)(?:\\(.*))?$/.exec(normalized)
   if (uncMatch) {
     const device = uncMatch[1]!
-    const rootPath = `${device}\\`
-    const crumbs: DirectoryBreadcrumb[] = [{ label: device, path: rootPath }]
-    const tail = uncMatch[2] ?? ''
-    if (tail === '') return crumbs
-    const segments = tail.split(/[\\/]+/).filter(Boolean)
-    let acc = device
-    for (const seg of segments) {
-      acc = `${acc}\\${seg}`
-      crumbs.push({ label: seg, path: acc })
-    }
-    return crumbs
+    return appendWindowsTail([{ label: device, path: `${device}\\` }], device, uncMatch[2] ?? '')
   }
 
   const driveMatch = /^([A-Za-z]:)[\\/]?(.*)$/.exec(normalized)
   if (driveMatch) {
-    const driveRoot = `${driveMatch[1]!.toUpperCase()}\\`
-    const crumbs: DirectoryBreadcrumb[] = [{ label: driveRoot, path: driveRoot }]
-    const tail = driveMatch[2] ?? ''
-    if (tail === '') return crumbs
-    const segments = tail.split(/[\\/]+/).filter(Boolean)
-    let acc = driveMatch[1]!.toUpperCase()
-    for (const seg of segments) {
-      acc = `${acc}\\${seg}`
-      crumbs.push({ label: seg, path: acc })
-    }
-    return crumbs
+    const drive = driveMatch[1]!.toUpperCase()
+    return appendWindowsTail([{ label: `${drive}\\`, path: `${drive}\\` }], drive, driveMatch[2] ?? '')
   }
 
   return [{ label: normalized, path: normalized }]
@@ -318,25 +301,20 @@ export function filterDirectoryEntries(
   return { visible, hiddenCount }
 }
 
-/** True when a directory listing entry represents a regular file (or symlink to a file). */
 export function isFileDirectoryEntry(entry: Pick<NodeDirectoryEntry, 'kind'>): boolean {
   return entry.kind === 'file'
 }
 
-/** True when a failed directory listing rejected specifically because the target path is not a directory. */
 export function isNotDirectoryError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false
-  return (error as { code?: unknown }).code === 'not_directory'
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'not_directory'
 }
 
-/** True when a failed directory listing rejected because the path does not exist or is not a directory. */
 export function isMissingDirectoryError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false
   const code = (error as { code?: unknown }).code
   return code === 'not_found' || code === 'not_directory'
 }
 
-/** Find an existing file entry inside `entries` matching `targetPath` after platform normalization. */
 export function findMatchingFileEntry(
   entries: readonly NodeDirectoryEntry[],
   targetPath: string,
@@ -346,103 +324,85 @@ export function findMatchingFileEntry(
   if (trimmed === '') return undefined
   const shape = platform ?? targetPathShape(trimmed) ?? 'posix'
   const rules = pathRulesForShape(shape)
-  const normalizedTarget = stripNonRootTrailingSep(rules.normalize(trimmed), shape)
-  const targetCmp = shape === 'win32' ? normalizedTarget.toLowerCase() : normalizedTarget
-  for (const entry of entries) {
-    if (!isFileDirectoryEntry(entry)) continue
-    const normalizedEntry = stripNonRootTrailingSep(rules.normalize(entry.path), shape)
-    const entryCmp = shape === 'win32' ? normalizedEntry.toLowerCase() : normalizedEntry
-    if (entryCmp === targetCmp) return entry
+  const normalizeCmp = (raw: string): string => {
+    const norm = stripNonRootTrailingSep(rules.normalize(raw), shape)
+    return shape === 'win32' ? norm.toLowerCase() : norm
   }
-  return undefined
+  const targetCmp = normalizeCmp(trimmed)
+  return entries.find((entry) => isFileDirectoryEntry(entry) && normalizeCmp(entry.path) === targetCmp)
+}
+
+export interface InitialDirectoryProbeResult {
+  readonly listing: NodeDirectoryListing
+  readonly fellBackFrom?: string
+  readonly matchedFilePath?: string
+  readonly matchedFileHidden?: boolean
 }
 
 /**
- * Evaluate whether the target compute node can currently be browsed, honestly
- * distinguishing host capability absence (`unavailable`) and initial node-list
- * loading (`loading`) from `offline` and `unknown`.
+ * Probe an initial directory/file path on modal open: tries `initialPath` first,
+ * walks up at most 4 missing ancestors (silently matching a regular file in
+ * `isFileMode`), and falls back honestly to node home (`list(undefined)`).
  */
+export async function resolveInitialDirectoryProbe(
+  initialPath: string | undefined,
+  opts: {
+    readonly isFileMode: boolean
+    readonly list: (path?: string) => Promise<NodeDirectoryListing>
+  },
+): Promise<InitialDirectoryProbeResult> {
+  const trimmed = initialPath?.trim()
+  if (!trimmed || !isTildeOrAbsolutePath(trimmed)) {
+    return { listing: await opts.list(undefined) }
+  }
+  const candidates = [trimmed, ...ancestorPathsOf(trimmed).slice(0, 4)]
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!
+    try {
+      const listing = await opts.list(candidate)
+      if (i === 0) return { listing }
+      const matched = opts.isFileMode ? findMatchingFileEntry(listing.entries, trimmed, listing.platform) : undefined
+      return {
+        listing,
+        ...(matched !== undefined
+          ? { matchedFilePath: matched.path, matchedFileHidden: matched.name.startsWith('.') }
+          : { fellBackFrom: trimmed }),
+      }
+    } catch (error) {
+      const isSoftMiss = isMissingDirectoryError(error) || (i === 0 && opts.isFileMode && isNotDirectoryError(error))
+      if (!isSoftMiss) throw error
+    }
+  }
+  return { listing: await opts.list(undefined), fellBackFrom: trimmed }
+}
+
+function makeBrowseNodeTarget(nodeId: string, status: BrowseNodeStatus): BrowseNodeTarget {
+  return {
+    nodeId,
+    status,
+    isLocal: nodeId === 'local',
+    isUnavailable: status === 'unavailable',
+    isLoading: status === 'loading',
+    isOffline: status === 'offline',
+    isUnknown: status === 'unknown',
+    canBrowse: status === 'ready',
+  }
+}
+
 export function resolveBrowseNodeTarget(
   rawNodeId: string,
   nodes: readonly NodeInfo[] | undefined,
   opts?: ResolveBrowseNodeTargetOptions,
 ): BrowseNodeTarget {
   const nodeId = rawNodeId.trim() || 'local'
-  const isLocal = nodeId === 'local'
-  if (opts?.hasListDirs === false) {
-    return {
-      nodeId,
-      status: 'unavailable',
-      isLocal,
-      isUnavailable: true,
-      isLoading: false,
-      isOffline: false,
-      isUnknown: false,
-      canBrowse: false,
-    }
-  }
-  if (isLocal) {
-    return {
-      nodeId: 'local',
-      status: 'ready',
-      isLocal: true,
-      isUnavailable: false,
-      isLoading: false,
-      isOffline: false,
-      isUnknown: false,
-      canBrowse: true,
-    }
-  }
-  if (nodes === undefined) {
-    return {
-      nodeId,
-      status: 'loading',
-      isLocal: false,
-      isUnavailable: false,
-      isLoading: true,
-      isOffline: false,
-      isUnknown: false,
-      canBrowse: false,
-    }
-  }
+  if (opts?.hasListDirs === false) return makeBrowseNodeTarget(nodeId, 'unavailable')
+  if (nodeId === 'local') return makeBrowseNodeTarget('local', 'ready')
+  if (nodes === undefined) return makeBrowseNodeTarget(nodeId, 'loading')
   const node = nodes.find((n) => n.id === nodeId)
-  if (!node) {
-    return {
-      nodeId,
-      status: 'unknown',
-      isLocal: false,
-      isUnavailable: false,
-      isLoading: false,
-      isOffline: false,
-      isUnknown: true,
-      canBrowse: false,
-    }
-  }
-  if (!node.online) {
-    return {
-      nodeId,
-      status: 'offline',
-      isLocal: false,
-      isUnavailable: false,
-      isLoading: false,
-      isOffline: true,
-      isUnknown: false,
-      canBrowse: false,
-    }
-  }
-  return {
-    nodeId,
-    status: 'ready',
-    isLocal: false,
-    isUnavailable: false,
-    isLoading: false,
-    isOffline: false,
-    isUnknown: false,
-    canBrowse: true,
-  }
+  if (!node) return makeBrowseNodeTarget(nodeId, 'unknown')
+  return makeBrowseNodeTarget(nodeId, node.online ? 'ready' : 'offline')
 }
 
-/** Resolve the tooltip text for a directory browse trigger from its resolved node target state. */
 export function resolveBrowseNodeTooltip(
   target: BrowseNodeTarget,
   copy: Pick<

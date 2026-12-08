@@ -1,13 +1,5 @@
 /**
- * Shared working directory form control (`DirectoryInput`):
- * - Combines a monospace `@helmx/ui` `<Input>` (with automatic `<Field>` context
- *   binding) and a height-matched browse `<Button>` + `<DirectoryPickerModal>`;
- * - Subscribes to `PluginClientHostContext` node status and `listNodeDirs`
- *   capability cleanly (zero crashes outside host provider, three-state honest
- *   tooltips when capability is absent, loading, offline, or unknown);
- * - Automatically closes any open picker modal when disabled, non-browsable, or
- *   when `resetKey` changes.
- *
+ * Shared working directory / file form control (`DirectoryInput`).
  * Exports only the component and its props type (Fast Refresh compliant).
  */
 import { useContext, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
@@ -29,21 +21,17 @@ import { useOptionalHostNodes } from './use-optional-host-slice.js'
 export interface DirectoryInputProps {
   value: string
   onChange: (next: string) => void
-  /** Target compute node to browse (blank/omitted resolves to `'local'`). */
   nodeId?: string
-  /** Selection mode: `'directory'` (default) or `'file'`. */
   mode?: DirectoryPickerMode
   id?: string
   name?: string
   ariaLabel?: string
   placeholder?: string
-  /** Visual height tier matching `@helmx/ui` 32px (`'md'`) / 28px (`'sm'`) parity. */
   size?: 'sm' | 'md'
   invalid?: boolean
   disabled?: boolean
   readOnly?: boolean
   inline?: boolean
-  /** Optional scope key (e.g. active entity ID); changing it closes any open picker modal. */
   resetKey?: string | number
   className?: string
   inputClassName?: string
@@ -51,14 +39,8 @@ export interface DirectoryInputProps {
   browseAriaLabel?: string
   locale?: HelmxLocale
   copy?: Partial<DirectoryPickerCopy>
-  /** Optional override for host `PluginClientNodesPort.listNodeDirs` (useful in isolated tests). */
   listDirs?: PluginClientNodesPort['listNodeDirs']
   onKeyDown?: (event: ReactKeyboardEvent<HTMLInputElement>) => void
-}
-
-function joinCssClasses(...parts: Array<string | undefined>): string | undefined {
-  const joined = parts.filter((p) => p !== undefined && p !== '').join(' ')
-  return joined === '' ? undefined : joined
 }
 
 export function DirectoryInput({
@@ -90,18 +72,13 @@ export function DirectoryInput({
   const nodes = useOptionalHostNodes()
   const [pickerOpen, setPickerOpen] = useState(false)
 
-  const effectiveLocale = localeProp ?? hostLocale
   const copy = useMemo(
-    () => mergeDirectoryPickerCopy(resolveDirectoryPickerCopy(effectiveLocale), copyOverride),
-    [effectiveLocale, copyOverride],
+    () => mergeDirectoryPickerCopy(resolveDirectoryPickerCopy(localeProp ?? hostLocale), copyOverride),
+    [localeProp, hostLocale, copyOverride],
   )
-
   const effectiveListDirs = listDirsProp ?? hostPort?.listNodeDirs
   const browseTarget = useMemo(
-    () =>
-      resolveBrowseNodeTarget(nodeId, nodes, {
-        hasListDirs: effectiveListDirs !== undefined,
-      }),
+    () => resolveBrowseNodeTarget(nodeId, nodes, { hasListDirs: effectiveListDirs !== undefined }),
     [nodeId, nodes, effectiveListDirs],
   )
 
@@ -121,14 +98,14 @@ export function DirectoryInput({
   }, [resetKey])
 
   return (
-    <div className={joinCssClasses('cwd-picker-row', className)}>
+    <div className={className ? `cwd-picker-row ${className}` : 'cwd-picker-row'}>
       <Input
         id={id}
         name={name}
         type="text"
         size={size}
         mono
-        className={joinCssClasses('cwd-picker-input', inputClassName)}
+        className={inputClassName ? `cwd-picker-input ${inputClassName}` : 'cwd-picker-input'}
         aria-label={ariaLabel}
         placeholder={placeholder}
         invalid={invalid}

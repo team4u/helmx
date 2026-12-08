@@ -1,24 +1,5 @@
 /**
  * Host built-in tool expanded bodies (the content under a Quiet Surface 26px trace row).
- *
- * Contract:
- * - Used only when no plugin tool.view took over (TraceRow decides before rendering; this
- *   component does not re-check);
- * - A small toolName => component dispatch table (edit/write/read/bash); everything else
- *   takes the generic key-value shape; no extensible framework, no new tool.view registry;
- * - The edit completed state must pass EDIT_TOOL_RESULT_SCHEMA validation before showing
- *   the kernel's real diff (only success promises "applied"); the running state shows
- *   pending hunks only (no file line numbers), the failure state shows "requested change
- *   hunks (execution failed)" — a mid-write failure or a result-pipeline failure must not
- *   assert the file is unchanged; missing or invalid metadata gets an explicit diagnostic
- *   with the raw-data entry preserved — never fabricate an applied diff;
- * - Every "expand all" only expands locally complete text; with server truncation
- *   (resultTruncation, carried on the toolResult message as truncated/totalChars/totalLines)
- *   the expand button becomes the single "expand full text" fetch entry: fetch the original
- *   via GET /api/conversations/:id/entries/:entryId and backfill in place, surfacing
- *   failures explicitly; the copy entry stays disabled until fetched — a preview is never
- *   passed off as full text;
- * - The component file exports only components and types; pure transforms live in *-model.ts.
  */
 import { Fragment, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -26,6 +7,7 @@ import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, HelmxIcon, KvGrid, type BadgeTone } from '@helmx/ui'
 import { useConversationSummary, useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import type { WebMessageKey } from '../i18n/catalog.js'
 import { formatBytes } from '../lib/format.js'
 import { SyntaxCode } from './SyntaxCode.js'
 import { resolveWorkspaceFileRef } from './workspace-file-url.js'
@@ -59,12 +41,24 @@ import {
 export interface ToolBodyProps {
   tool: ToolTrace
   conversationId: number
-  /** Full-text fetch state for the result text (drives the fetch button, error display, and the copy gate under server truncation). */
   resultFetch: ToolResultFullTextState
 }
 
+const DIFF_FOLD_ROWS = 32
+const WRITE_PREVIEW_LINES = 12
+const READ_PREVIEW_LINES = 12
+const BASH_TAIL_LINES = 8
+const GENERIC_RESULT_PREVIEW_LINES = 40
+
+const ASK_OUTCOME_META: Record<AskUserToolOutcome, { tone: BadgeTone; labelKey: WebMessageKey }> = {
+  answered: { tone: 'ok', labelKey: 'conv.ask.outcomeAnswered' },
+  cancelled: { tone: 'neutral', labelKey: 'conv.ask.outcomeCancelled' },
+  superseded: { tone: 'neutral', labelKey: 'conv.ask.outcomeSuperseded' },
+  error: { tone: 'err', labelKey: 'conv.ask.outcomeError' },
+}
+
 // ---------------------------------------------------------------------------
-// Diff row rendering (applied: real line numbers; pending hunks: no numbers)
+// Shared declarative sub-blocks
 // ---------------------------------------------------------------------------
 
 function DiffRowView({ row, numbered }: { row: AppliedDiffRowView | PendingDiffRow; numbered: boolean }): ReactNode {
@@ -85,12 +79,8 @@ function DiffRowView({ row, numbered }: { row: AppliedDiffRowView | PendingDiffR
       <span className="trace-diff-content">
         <span className="trace-diff-sign">{sign}</span>
         {row.word !== undefined
-          ? row.word.map((segment: WordSegment, index: number) =>
-              segment.changed ? (
-                <span key={index} className={wordClass}>{segment.text}</span>
-              ) : (
-                <span key={index}>{segment.text}</span>
-              ),
+          ? row.word.map((seg: WordSegment, index: number) =>
+              seg.changed ? <span key={index} className={wordClass}>{seg.text}</span> : <span key={index}>{seg.text}</span>,
             )
           : row.text === ''
             ? ' '
@@ -100,19 +90,20 @@ function DiffRowView({ row, numbered }: { row: AppliedDiffRowView | PendingDiffR
   )
 }
 
-/** Local fold threshold for long diffs (data already client-side; expanding restores fully). */
-const DIFF_FOLD_ROWS = 32
-
-function DiffFoldButton({ hidden, expanded, onToggle }: { hidden: number; expanded: boolean; onToggle: () => void }): ReactNode {
-  const { t } = useWebLocale()
+function FoldToggleButton({
+  expanded,
+  label,
+  className,
+  onToggle,
+}: {
+  expanded: boolean
+  label: string
+  className?: string
+  onToggle: () => void
+}): ReactNode {
   return (
-    <Button
-      variant="inline"
-      className="trace-diff-more"
-      icon={expanded ? 'chevron-up' : 'chevron-down'}
-      onClick={onToggle}
-    >
-      {expanded ? t('common.collapse') : t('conv.diff.expandRemaining', { count: hidden })}
+    <Button variant="inline" className={className} icon={expanded ? 'chevron-up' : 'chevron-down'} onClick={onToggle}>
+      {label}
     </Button>
   )
 }
@@ -120,22 +111,21 @@ function DiffFoldButton({ hidden, expanded, onToggle }: { hidden: number; expand
 function PendingDiffView({ pending }: { pending: PendingEditDiff | undefined }): ReactNode {
   const { t } = useWebLocale()
   const [expanded, setExpanded] = useState(false)
-  if (pending === undefined) {
-    return <span className="trace-tool-note">{t('conv.diff.missingArgs')}</span>
-  }
-  if (pending.kind === 'skipped') {
-    return (
-      <span className="trace-tool-note">{t('conv.diff.skipped', { reason: pending.reason })}</span>
-    )
-  }
+  if (pending === undefined) return <span className="trace-tool-note">{t('conv.diff.missingArgs')}</span>
+  if (pending.kind === 'skipped') return <span className="trace-tool-note">{t('conv.diff.skipped', { reason: pending.reason })}</span>
   const visible = expanded ? pending.rows : pending.rows.slice(0, DIFF_FOLD_ROWS)
   const hidden = pending.rows.length - visible.length
   return (
     <div className="trace-diff trace-diff-pending">
-      {visible.map((row: PendingDiffRow, index: number) => (
-        <DiffRowView key={index} row={row} numbered={false} />
-      ))}
-      {pending.rows.length > DIFF_FOLD_ROWS ? <DiffFoldButton hidden={hidden} expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null}
+      {visible.map((row: PendingDiffRow, index: number) => <DiffRowView key={index} row={row} numbered={false} />)}
+      {pending.rows.length > DIFF_FOLD_ROWS ? (
+        <FoldToggleButton
+          expanded={expanded}
+          className="trace-diff-more"
+          label={expanded ? t('common.collapse') : t('conv.diff.expandRemaining', { count: hidden })}
+          onToggle={() => setExpanded((v) => !v)}
+        />
+      ) : null}
       {pending.truncated ? (
         <div className="trace-diff-note">
           {t('conv.diff.tooLong', { count: pending.rows.length, added: pending.addedLines, removed: pending.removedLines })}
@@ -156,28 +146,29 @@ function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
     <div className="trace-diff">
       {visible.map((row: AppliedDiffRowView, index: number) => (
         <Fragment key={index}>
-          {row.kind === 'context' && visible[index - 1]?.kind === 'context' &&
-            row.oldLine > (visible[index - 1] as Extract<AppliedDiffRowView, { kind: 'context' }>).oldLine + 1
-            ? <div className="trace-diff-note">{t('conv.diff.unchangedOmitted')}</div>
-            : null}
+          {row.kind === 'context' &&
+          visible[index - 1]?.kind === 'context' &&
+          row.oldLine > (visible[index - 1] as Extract<AppliedDiffRowView, { kind: 'context' }>).oldLine + 1 ? (
+            <div className="trace-diff-note">{t('conv.diff.unchangedOmitted')}</div>
+          ) : null}
           <DiffRowView row={row} numbered />
         </Fragment>
       ))}
-      {rows.length > DIFF_FOLD_ROWS ? <DiffFoldButton hidden={hidden} expanded={expanded} onToggle={() => setExpanded((v) => !v)} /> : null}
+      {rows.length > DIFF_FOLD_ROWS ? (
+        <FoldToggleButton
+          expanded={expanded}
+          className="trace-diff-more"
+          label={expanded ? t('common.collapse') : t('conv.diff.expandRemaining', { count: hidden })}
+          onToggle={() => setExpanded((v) => !v)}
+        />
+      ) : null}
       {diff.truncated ? (
-        <div className="trace-diff-note">
-          {t('conv.diff.someOmitted', { added: diff.addedLines, removed: diff.removedLines })}
-        </div>
+        <div className="trace-diff-note">{t('conv.diff.someOmitted', { added: diff.addedLines, removed: diff.removedLines })}</div>
       ) : null}
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Server truncation: full-text fetch footer and copy gate (a preview is never copied as full text)
-// ---------------------------------------------------------------------------
-
-/** Truncation fetch footer: preview/loading/complete rendered honestly; failed shows the error with a retry. */
 function TruncatedOutputFooter({
   tool,
   resultFetch,
@@ -185,7 +176,6 @@ function TruncatedOutputFooter({
 }: {
   tool: ToolTrace
   resultFetch: ToolResultFullTextState
-  /** Local folding fact prepended to the truncation note (e.g. "N lines collapsed above"; describes the preview only). */
   hiddenNote?: string
 }): ReactNode {
   const { t } = useWebLocale()
@@ -195,46 +185,26 @@ function TruncatedOutputFooter({
     return (
       <div className="callout callout-error" role="alert">
         <HelmxIcon name="alert-triangle" size={12} />
-        <span className="callout-text">
-          {t('conv.trunc.fetchFailed', { error: resultFetch.error ?? t('conv.trunc.unknownError') })}
-        </span>
-        <Button variant="inline" icon="rotate-ccw" onClick={resultFetch.load}>
-          {t('conv.trunc.retryFetch')}
-        </Button>
+        <span className="callout-text">{t('conv.trunc.fetchFailed', { error: resultFetch.error ?? t('conv.trunc.unknownError') })}</span>
+        <Button variant="inline" icon="rotate-ccw" onClick={resultFetch.load}>{t('conv.trunc.retryFetch')}</Button>
       </div>
     )
   }
-  if (resultFetch.phase === 'complete') {
-    // The marker survived the backfill: a server contract anomaly — state it honestly, never claim more content was obtained.
-    return <div className="trace-tool-note">{t('conv.trunc.stillTruncated')}</div>
-  }
+  if (resultFetch.phase === 'complete') return <div className="trace-tool-note">{t('conv.trunc.stillTruncated')}</div>
   const hasArtifact = tool.artifactRef !== undefined
   const note = hasArtifact ? t('conv.trunc.artifactPreviewOnly') : truncationPreviewNote(truncation, t)
+  const loading = resultFetch.phase === 'loading'
   const buttonLabel = hasArtifact
-    ? resultFetch.phase === 'loading'
-      ? t('conv.trunc.loadingMorePreview')
-      : t('conv.trunc.loadMorePreview')
-    : resultFetch.phase === 'loading'
-      ? t('conv.trunc.fetchingFullText')
-      : t('conv.trunc.expandFullText')
+    ? t(loading ? 'conv.trunc.loadingMorePreview' : 'conv.trunc.loadMorePreview')
+    : t(loading ? 'conv.trunc.fetchingFullText' : 'conv.trunc.expandFullText')
   return (
     <div className="trace-out-foot">
-      <span className="trace-tool-note">
-        {hiddenNote !== undefined ? `${hiddenNote} · ${note}` : note}
-      </span>
-      <Button
-        variant="inline"
-        icon="download"
-        pending={resultFetch.phase === 'loading'}
-        onClick={resultFetch.load}
-      >
-        {buttonLabel}
-      </Button>
+      <span className="trace-tool-note">{hiddenNote !== undefined ? `${hiddenNote} · ${note}` : note}</span>
+      <Button variant="inline" icon="download" pending={loading} onClick={resultFetch.load}>{buttonLabel}</Button>
     </div>
   )
 }
 
-/** Result-text copy gate: copying stays disabled under server truncation until the original is fetched — never silently copy a preview as full text. */
 function ResultCopyGate({
   text,
   label,
@@ -251,28 +221,103 @@ function ResultCopyGate({
   if (tool.resultTruncation === undefined && !isArtifactPreview) return <CopyButton text={text} label={label} />
   const title = isArtifactPreview
     ? t('conv.copy.spillPreviewTitle')
-    : resultFetch.phase === 'loading'
-      ? t('conv.copy.fetchingTitle')
-      : t('conv.copy.truncatedTitle')
+    : t(resultFetch.phase === 'loading' ? 'conv.copy.fetchingTitle' : 'conv.copy.truncatedTitle')
   return (
-    <Button
-      variant="ghost"
-      size="sm"
-      icon={<HelmxIcon name="copy" size={12} />}
-      disabled
-      title={title}
-      aria-label={t('conv.copy.disabledAria', { label })}
-    >
+    <Button variant="ghost" size="sm" icon={<HelmxIcon name="copy" size={12} />} disabled title={title} aria-label={t('conv.copy.disabledAria', { label })}>
       {label}
     </Button>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Raw data (input JSON + raw output + structured result; verification/copy fallback, never drops arguments)
-// ---------------------------------------------------------------------------
+function ErrorPreBlock({ tool, resultFetch }: { tool: ToolTrace; resultFetch: ToolResultFullTextState }): ReactNode {
+  const { t } = useWebLocale()
+  return (
+    <>
+      <pre className="code-block-pre trace-error-pre">
+        {tool.resultText !== undefined && tool.resultText !== '' ? tool.resultText : t('conv.edit.noErrorDetails')}
+      </pre>
+      {tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
+    </>
+  )
+}
 
-function RawToolData({ tool, resultFetch, defaultOpen = false }: { tool: ToolTrace; resultFetch: ToolResultFullTextState; defaultOpen?: boolean }): ReactNode {
+function OutputFoldOrTruncFooter({
+  tool,
+  resultFetch,
+  slice,
+  expanded,
+  hiddenDirection,
+  showHiddenPrefix = false,
+  onToggle,
+}: {
+  tool: ToolTrace
+  resultFetch: ToolResultFullTextState
+  slice: { hiddenLines: number; totalLines: number }
+  expanded: boolean
+  hiddenDirection: 'above' | 'below'
+  showHiddenPrefix?: boolean
+  onToggle: () => void
+}): ReactNode {
+  const { t } = useWebLocale()
+  const hiddenNoteKey: WebMessageKey = hiddenDirection === 'above' ? 'conv.tool.collapsedAbove' : 'conv.tool.collapsedBelow'
+  if (tool.resultTruncation !== undefined) {
+    return (
+      <TruncatedOutputFooter
+        tool={tool}
+        resultFetch={resultFetch}
+        hiddenNote={slice.hiddenLines > 0 && !expanded ? t(hiddenNoteKey, { count: slice.hiddenLines }) : undefined}
+      />
+    )
+  }
+  if (slice.hiddenLines <= 0) return null
+  const btn = (
+    <FoldToggleButton
+      expanded={expanded}
+      label={expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })}
+      onToggle={onToggle}
+    />
+  )
+  if (!showHiddenPrefix) return btn
+  return (
+    <div className="trace-out-foot">
+      {!expanded ? <span className="trace-tool-note">{t(hiddenNoteKey, { count: slice.hiddenLines })}</span> : null}
+      {btn}
+    </div>
+  )
+}
+
+function SectionBlock({
+  label,
+  action,
+  text,
+  footer,
+}: {
+  label: string
+  action: ReactNode
+  text: string
+  footer?: ReactNode
+}): ReactNode {
+  return (
+    <div>
+      <div className="trace-code-head">
+        <span className="trace-section-label">{label}</span>
+        {action}
+      </div>
+      <pre className="code-block-pre">{text}</pre>
+      {footer}
+    </div>
+  )
+}
+
+function RawToolData({
+  tool,
+  resultFetch,
+  defaultOpen = false,
+}: {
+  tool: ToolTrace
+  resultFetch: ToolResultFullTextState
+  defaultOpen?: boolean
+}): ReactNode {
   const { t } = useWebLocale()
   const [open, setOpen] = useState(defaultOpen)
   const inputJson = useMemo(() => (tool.input !== undefined ? prettyJson(tool.input) : undefined), [tool.input])
@@ -283,37 +328,24 @@ function RawToolData({ tool, resultFetch, defaultOpen = false }: { tool: ToolTra
   if (inputJson === undefined && tool.resultText === undefined && metaJson === undefined) return null
   return (
     <div className="trace-raw">
-      <Button
-        variant="inline"
-        icon={open ? 'chevron-down' : 'chevron-right'}
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
+      <Button variant="inline" icon={open ? 'chevron-down' : 'chevron-right'} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         {t('conv.raw.toggle')}
       </Button>
       {open ? (
         <div className="trace-raw-body">
           {inputJson !== undefined ? (
-            <div>
-              <div className="trace-code-head"><span className="trace-section-label">{t('conv.raw.inputJson')}</span><CopyButton text={inputJson} label={t('conv.raw.copyInputJson')} /></div>
-              <pre className="code-block-pre">{inputJson}</pre>
-            </div>
+            <SectionBlock label={t('conv.raw.inputJson')} action={<CopyButton text={inputJson} label={t('conv.raw.copyInputJson')} />} text={inputJson} />
           ) : null}
           {tool.resultText !== undefined ? (
-            <div>
-              <div className="trace-code-head">
-                <span className="trace-section-label">{t('conv.raw.output')}</span>
-                <ResultCopyGate text={tool.resultText} label={t('conv.raw.copyOutput')} tool={tool} resultFetch={resultFetch} />
-              </div>
-              <pre className="code-block-pre">{tool.resultText}</pre>
-              {tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
-            </div>
+            <SectionBlock
+              label={t('conv.raw.output')}
+              action={<ResultCopyGate text={tool.resultText} label={t('conv.raw.copyOutput')} tool={tool} resultFetch={resultFetch} />}
+              text={tool.resultText}
+              footer={tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
+            />
           ) : null}
           {metaJson !== undefined ? (
-            <div>
-              <div className="trace-code-head"><span className="trace-section-label">{t('conv.raw.structuredJson')}</span><CopyButton text={metaJson} label={t('conv.raw.copyStructured')} /></div>
-              <pre className="code-block-pre">{metaJson}</pre>
-            </div>
+            <SectionBlock label={t('conv.raw.structuredJson')} action={<CopyButton text={metaJson} label={t('conv.raw.copyStructured')} />} text={metaJson} />
           ) : null}
         </div>
       ) : null}
@@ -321,35 +353,16 @@ function RawToolData({ tool, resultFetch, defaultOpen = false }: { tool: ToolTra
   )
 }
 
-// ---------------------------------------------------------------------------
-// Workspace file preview link (honest resolution via workspace-file-url)
-// ---------------------------------------------------------------------------
-
-function ToolWorkspacePathLink({
-  path,
-  conversationId,
-  startLine,
-}: {
-  path: string
-  conversationId: number
-  startLine?: number
-}): ReactNode {
+function ToolWorkspacePathLink({ path, conversationId, startLine }: { path: string; conversationId: number; startLine?: number }): ReactNode {
   const { t } = useWebLocale()
   const { openFilePreview } = useStoreActions()
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
   const fileRef = useMemo(
-    () =>
-      resolveWorkspaceFileRef(path, {
-        conversationId,
-        conversationCwd: summary?.cwd,
-        treeWorkspaces,
-      }),
+    () => resolveWorkspaceFileRef(path, { conversationId, conversationCwd: summary?.cwd, treeWorkspaces }),
     [path, conversationId, summary?.cwd, treeWorkspaces],
   )
-  if (fileRef === null) {
-    return <span className="mono">{path}</span>
-  }
+  if (fileRef === null) return <span className="mono">{path}</span>
   const effectiveStartLine = startLine ?? fileRef.startLine
   return (
     <button
@@ -370,15 +383,25 @@ function ToolWorkspacePathLink({
   )
 }
 
+function PathSuffix({ path, conversationId, startLine }: { path?: string; conversationId: number; startLine?: number }): ReactNode {
+  if (path === undefined) return null
+  return (
+    <>
+      {' · '}
+      <ToolWorkspacePathLink path={path} conversationId={conversationId} startLine={startLine} />
+    </>
+  )
+}
+
 // ---------------------------------------------------------------------------
-// edit
+// Built-in tool bodies: edit / write / read / bash / generic / ask_user
 // ---------------------------------------------------------------------------
 
 function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const inputPath = inputPathOf(tool.input)
   const pending = useMemo(
-    () => tool.status === 'running' || tool.status === 'error' || tool.isError ? buildPendingEditDiff(tool.input) : undefined,
+    () => (tool.status === 'running' || tool.status === 'error' || tool.isError ? buildPendingEditDiff(tool.input) : undefined),
     [tool.input, tool.status, tool.isError],
   )
   const resultCheck = useMemo(
@@ -389,10 +412,7 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   if (tool.status === 'running') {
     return (
       <>
-        <div className="trace-section-label">
-          {t('conv.edit.pendingHunks', { path: '' })}
-          {inputPath !== undefined ? <> · <ToolWorkspacePathLink path={inputPath} conversationId={conversationId} /></> : null}
-        </div>
+        <div className="trace-section-label">{t('conv.edit.pendingHunks', { path: '' })}<PathSuffix path={inputPath} conversationId={conversationId} /></div>
         <PendingDiffView pending={pending} />
         <RawToolData tool={tool} resultFetch={resultFetch} />
       </>
@@ -401,14 +421,8 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   if (tool.status === 'error' || tool.isError) {
     return (
       <>
-        <div className="trace-section-label">
-          {t('conv.edit.errorLabel', { path: '' })}
-          {inputPath !== undefined ? <> · <ToolWorkspacePathLink path={inputPath} conversationId={conversationId} /></> : null}
-        </div>
-        <pre className="code-block-pre trace-error-pre">
-          {tool.resultText !== undefined && tool.resultText !== '' ? tool.resultText : t('conv.edit.noErrorDetails')}
-        </pre>
-        {tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
+        <div className="trace-section-label">{t('conv.edit.errorLabel', { path: '' })}<PathSuffix path={inputPath} conversationId={conversationId} /></div>
+        <ErrorPreBlock tool={tool} resultFetch={resultFetch} />
         <div className="trace-section-label">{t('conv.edit.requestedHunksFailed')}</div>
         <PendingDiffView pending={pending} />
         <RawToolData tool={tool} resultFetch={resultFetch} />
@@ -416,14 +430,12 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
     )
   }
   if (tool.status === 'done') {
-    if (resultCheck !== undefined && resultCheck.ok) {
-      const diffStartLine = firstChangedDiffLine(resultCheck.value.diff)
+    if (resultCheck?.ok) {
       return (
         <>
           <div className="trace-section-label">
             {t('conv.edit.appliedDiffLabel')}
-            {' · '}
-            <ToolWorkspacePathLink path={resultCheck.value.path} conversationId={conversationId} startLine={diffStartLine} />
+            <PathSuffix path={resultCheck.value.path} conversationId={conversationId} startLine={firstChangedDiffLine(resultCheck.value.diff)} />
             {` · +${resultCheck.value.diff.addedLines} −${resultCheck.value.diff.removedLines}`}
           </div>
           <AppliedDiffView diff={resultCheck.value.diff} />
@@ -444,55 +456,38 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
       </>
     )
   }
-  // unknown: clearly distinct from running/done/error — never invent an execution state
   return (
     <>
-      <div className="trace-section-label">
-        {t('conv.edit.resultUnknown', { path: '' })}
-        {inputPath !== undefined ? <> · <ToolWorkspacePathLink path={inputPath} conversationId={conversationId} /></> : null}
-      </div>
+      <div className="trace-section-label">{t('conv.edit.resultUnknown', { path: '' })}<PathSuffix path={inputPath} conversationId={conversationId} /></div>
       <span className="trace-tool-note">{t('conv.edit.noResult')}</span>
       <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen />
     </>
   )
 }
 
-// ---------------------------------------------------------------------------
-// write / read / bash
-// ---------------------------------------------------------------------------
-
-const WRITE_PREVIEW_LINES = 12
-
 function WriteToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => writeBodyData(tool), [tool])
   const [expanded, setExpanded] = useState(false)
   const failed = tool.status === 'error' || tool.isError
-  const label =
+  const labelKey: WebMessageKey =
     tool.status === 'running'
-      ? t('conv.write.pending')
+      ? 'conv.write.pending'
       : failed
-        ? t('conv.write.contentFailed')
+        ? 'conv.write.contentFailed'
         : tool.status === 'done'
-          ? t('conv.write.content')
-          : t('conv.write.contentUnknown')
+          ? 'conv.write.content'
+          : 'conv.write.contentUnknown'
   const slice = data.content !== undefined ? headLines(data.content, WRITE_PREVIEW_LINES) : undefined
   const foldable = slice !== undefined && slice.hiddenLines > 0
   return (
     <>
       <div className="trace-section-label">
-        {label}
-        {data.path !== undefined ? <> · <ToolWorkspacePathLink path={data.path} conversationId={conversationId} /></> : null}
+        {t(labelKey)}
+        <PathSuffix path={data.path} conversationId={conversationId} />
         {data.bytesWritten !== undefined ? t('conv.write.wroteBytes', { bytes: formatBytes(data.bytesWritten) }) : ''}
       </div>
-      {failed ? (
-        <>
-          <pre className="code-block-pre trace-error-pre">
-            {tool.resultText !== undefined && tool.resultText !== '' ? tool.resultText : t('conv.edit.noErrorDetails')}
-          </pre>
-          {tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
-        </>
-      ) : null}
+      {failed ? <ErrorPreBlock tool={tool} resultFetch={resultFetch} /> : null}
       {data.content === undefined ? (
         <span className="trace-tool-note">{t('conv.write.missingContent')}</span>
       ) : (
@@ -507,13 +502,11 @@ function WriteToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Re
           </div>
           <SyntaxCode code={expanded ? data.content : slice!.visible} language={data.language} />
           {foldable ? (
-            <Button
-              variant="inline"
-              icon={expanded ? 'chevron-up' : 'chevron-down'}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: data.lineCount! })}
-            </Button>
+            <FoldToggleButton
+              expanded={expanded}
+              label={expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: data.lineCount! })}
+              onToggle={() => setExpanded((v) => !v)}
+            />
           ) : null}
         </div>
       )}
@@ -522,32 +515,20 @@ function WriteToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Re
   )
 }
 
-const READ_PREVIEW_LINES = 12
-
 function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => readBodyData(tool), [tool])
   const readStartLine = useMemo(() => readOffsetLineOf(tool.input), [tool.input])
   const [expanded, setExpanded] = useState(false)
   const failed = tool.status === 'error' || tool.isError
-  // Read content always comes from tool.resultText (presentationMeta omits file content to avoid double writes), so server truncation applies directly.
   const truncated = tool.resultTruncation !== undefined
-  const pathSuffix =
-    data.path !== undefined ? (
-      <>
-        {' · '}
-        <ToolWorkspacePathLink path={data.path} conversationId={conversationId} startLine={readStartLine} />
-      </>
-    ) : null
+  const pathSuffix = <PathSuffix path={data.path} conversationId={conversationId} startLine={readStartLine} />
 
   if (failed) {
     return (
       <>
         <div className="trace-section-label">{t('conv.read.failed')}{pathSuffix}</div>
-        <pre className="code-block-pre trace-error-pre">
-          {tool.resultText !== undefined && tool.resultText !== '' ? tool.resultText : t('conv.edit.noErrorDetails')}
-        </pre>
-        {tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
+        <ErrorPreBlock tool={tool} resultFetch={resultFetch} />
         <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen />
       </>
     )
@@ -571,8 +552,8 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   if (data.content === undefined) {
     return (
       <>
-        <div className="trace-section-label">{tool.status === 'running' ? t('conv.read.reading') : t('conv.read.result')}{pathSuffix}</div>
-        <span className="trace-tool-note">{tool.status === 'running' ? t('conv.read.nothingYet') : t('conv.read.noOutput')}</span>
+        <div className="trace-section-label">{t(tool.status === 'running' ? 'conv.read.reading' : 'conv.read.result')}{pathSuffix}</div>
+        <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.read.nothingYet' : 'conv.read.noOutput')}</span>
         <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen={tool.status !== 'running'} />
       </>
     )
@@ -580,27 +561,23 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   const slice = headLines(data.content, READ_PREVIEW_LINES)
   const foldable = slice.hiddenLines > 0
   const shown = expanded ? data.content : slice.visible
+  const footer = (
+    <OutputFoldOrTruncFooter
+      tool={tool}
+      resultFetch={resultFetch}
+      slice={slice}
+      expanded={expanded}
+      hiddenDirection="below"
+      onToggle={() => setExpanded((v) => !v)}
+    />
+  )
   return (
     <>
       {data.isSpill ? (
         <>
           <div className="trace-section-label">{t('conv.read.withArtifacts')}{pathSuffix}</div>
           <pre className="code-block-pre">{shown}</pre>
-          {truncated ? (
-            <TruncatedOutputFooter
-              tool={tool}
-              resultFetch={resultFetch}
-              hiddenNote={foldable && !expanded ? t('conv.tool.collapsedBelow', { count: slice.hiddenLines }) : undefined}
-            />
-          ) : foldable ? (
-            <Button
-              variant="inline"
-              icon={expanded ? 'chevron-up' : 'chevron-down'}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })}
-            </Button>
-          ) : null}
+          {footer}
           {!truncated ? <span className="trace-tool-note">{t('conv.read.headPreviewNote')}</span> : null}
         </>
       ) : (
@@ -609,12 +586,11 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
           <div className="trace-code-head">
             <span className="trace-tool-note">
               {expanded || !foldable
-                ? truncated
-                  ? t('conv.tool.linesPreviewed', { count: slice.totalLines })
-                  : t('conv.tool.linesTotal', { count: slice.totalLines })
-                : truncated
-                  ? t('conv.tool.firstOfPreview', { shown: slice.totalLines - slice.hiddenLines, total: slice.totalLines })
-                  : t('conv.tool.firstOfLines', { shown: slice.totalLines - slice.hiddenLines, total: slice.totalLines })}
+                ? t(truncated ? 'conv.tool.linesPreviewed' : 'conv.tool.linesTotal', { count: slice.totalLines })
+                : t(truncated ? 'conv.tool.firstOfPreview' : 'conv.tool.firstOfLines', {
+                    shown: slice.totalLines - slice.hiddenLines,
+                    total: slice.totalLines,
+                  })}
             </span>
             {truncated ? (
               <ResultCopyGate text={data.content} label={t('conv.read.copyContent')} tool={tool} resultFetch={resultFetch} />
@@ -623,21 +599,7 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
             )}
           </div>
           <SyntaxCode code={shown} language={data.language} />
-          {truncated ? (
-            <TruncatedOutputFooter
-              tool={tool}
-              resultFetch={resultFetch}
-              hiddenNote={foldable && !expanded ? t('conv.tool.collapsedBelow', { count: slice.hiddenLines }) : undefined}
-            />
-          ) : foldable ? (
-            <Button
-              variant="inline"
-              icon={expanded ? 'chevron-up' : 'chevron-down'}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })}
-            </Button>
-          ) : null}
+          {footer}
         </div>
       )}
       <RawToolData tool={tool} resultFetch={resultFetch} />
@@ -645,14 +607,11 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   )
 }
 
-const BASH_TAIL_LINES = 8
-
 function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => bashBodyData(tool), [tool])
   const [expanded, setExpanded] = useState(false)
-  const hasOutput = data.output !== undefined && data.output !== ''
-  const slice = hasOutput ? tailLines(data.output!, BASH_TAIL_LINES) : undefined
+  const slice = data.output ? tailLines(data.output, BASH_TAIL_LINES) : undefined
   return (
     <>
       {data.command !== undefined ? (
@@ -669,9 +628,7 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
           {data.exitCode === null
             ? t('conv.bash.noExitCode')
             : data.exitCode !== undefined
-              ? data.exitCode !== 0
-                ? t('conv.bash.exitCodeNonZero', { code: data.exitCode })
-                : t('conv.bash.exitCode', { code: data.exitCode })
+              ? t(data.exitCode !== 0 ? 'conv.bash.exitCodeNonZero' : 'conv.bash.exitCode', { code: data.exitCode })
               : null}
           {data.timedOut ? t('conv.bash.timedOut') : ''}
         </div>
@@ -685,42 +642,25 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
       ) : (
         <>
           <div className="trace-code-head">
-            <div className="trace-section-label">{tool.status === 'running' ? t('conv.bash.outputExecuting') : t('conv.bash.output')}</div>
-            {tool.status !== 'running' ? (
-              <ResultCopyGate text={data.output!} label={t('conv.bash.copyOutput')} tool={tool} resultFetch={resultFetch} />
-            ) : null}
+            <div className="trace-section-label">{t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.bash.output')}</div>
+            {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.bash.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
           </div>
           <pre className="code-block-pre">{expanded ? data.output : slice.visible}</pre>
-          {tool.resultTruncation !== undefined ? (
-            <TruncatedOutputFooter
-              tool={tool}
-              resultFetch={resultFetch}
-              hiddenNote={slice.hiddenLines > 0 && !expanded ? t('conv.tool.collapsedAbove', { count: slice.hiddenLines }) : undefined}
-            />
-          ) : slice.hiddenLines > 0 ? (
-            <div className="trace-out-foot">
-              {!expanded ? <span className="trace-tool-note">{t('conv.tool.collapsedAbove', { count: slice.hiddenLines })}</span> : null}
-              <Button
-                variant="inline"
-                icon={expanded ? 'chevron-up' : 'chevron-down'}
-                onClick={() => setExpanded((value) => !value)}
-              >
-                {expanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })}
-              </Button>
-            </div>
-          ) : null}
+          <OutputFoldOrTruncFooter
+            tool={tool}
+            resultFetch={resultFetch}
+            slice={slice}
+            expanded={expanded}
+            hiddenDirection="above"
+            showHiddenPrefix
+            onToggle={() => setExpanded((v) => !v)}
+          />
         </>
       )}
       <RawToolData tool={tool} resultFetch={resultFetch} />
     </>
   )
 }
-
-// ---------------------------------------------------------------------------
-// Generic tools (key-value + output preview + raw-data fallback)
-// ---------------------------------------------------------------------------
-
-const GENERIC_RESULT_PREVIEW_LINES = 40
 
 function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
@@ -736,11 +676,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
             className="trace-kv"
             items={kv.map((entry) => ({
               key: entry.key,
-              value: entry.block ? (
-                <pre className="trace-kv-block code-block-pre">{entry.value}</pre>
-              ) : (
-                entry.value
-              ),
+              value: entry.block ? <pre className="trace-kv-block code-block-pre">{entry.value}</pre> : entry.value,
             }))}
           />
         </>
@@ -751,114 +687,61 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
             <span className="trace-section-label">{t('conv.generic.output')}</span>
             <ResultCopyGate text={tool.resultText!} label={t('conv.generic.copyOutput')} tool={tool} resultFetch={resultFetch} />
           </div>
-          <pre className="code-block-pre">
-            {resultExpanded ? tool.resultText : slice.visible}
-          </pre>
-          {tool.resultTruncation !== undefined ? (
-            <TruncatedOutputFooter
-              tool={tool}
-              resultFetch={resultFetch}
-              hiddenNote={slice.hiddenLines > 0 && !resultExpanded ? t('conv.tool.collapsedBelow', { count: slice.hiddenLines }) : undefined}
-            />
-          ) : slice.hiddenLines > 0 ? (
-            <Button
-              variant="inline"
-              icon={resultExpanded ? 'chevron-up' : 'chevron-down'}
-              onClick={() => setResultExpanded((value) => !value)}
-            >
-              {resultExpanded ? t('common.collapse') : t('conv.tool.expandAll', { count: slice.totalLines })}
-            </Button>
-          ) : null}
+          <pre className="code-block-pre">{resultExpanded ? tool.resultText : slice.visible}</pre>
+          <OutputFoldOrTruncFooter
+            tool={tool}
+            resultFetch={resultFetch}
+            slice={slice}
+            expanded={resultExpanded}
+            hiddenDirection="below"
+            onToggle={() => setResultExpanded((v) => !v)}
+          />
         </>
       ) : (
-        <span className="trace-tool-note">
-          {tool.status === 'running' ? t('conv.generic.executing') : t('conv.generic.noOutput')}
-        </span>
+        <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.generic.executing' : 'conv.generic.noOutput')}</span>
       )}
       <RawToolData tool={tool} resultFetch={resultFetch} />
     </>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Artifact entry + dispatch table
-// ---------------------------------------------------------------------------
-
 function ArtifactEntry({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const { t } = useWebLocale()
-  const artifactRef = tool.artifactRef
-  if (artifactRef === undefined) return null
+  if (tool.artifactRef === undefined) return null
   return (
-    <Button
-      variant="inline"
-      icon="external-link"
-      title={artifactRef}
-      onClick={() => openArtifactPreview({ artifactId: artifactRef, conversationId })}
-    >
+    <Button variant="inline" icon="external-link" title={tool.artifactRef} onClick={() => openArtifactPreview({ artifactId: tool.artifactRef!, conversationId })}>
       {t('conv.tool.openFullArtifact')}
     </Button>
   )
 }
 
-function askOutcomeBadgeTone(outcome: AskUserToolOutcome): BadgeTone {
-  switch (outcome) {
-    case 'answered':
-      return 'ok'
-    case 'cancelled':
-    case 'superseded':
-      return 'neutral'
-    case 'error':
-      return 'err'
-  }
-}
-
 function AskUserToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const meta = useMemo(() => parseAskUserToolMeta(tool.presentationMeta), [tool.presentationMeta])
-  if (meta === undefined) {
-    return <GenericToolBody tool={tool} conversationId={conversationId} resultFetch={resultFetch} />
-  }
+  if (meta === undefined) return <GenericToolBody tool={tool} conversationId={conversationId} resultFetch={resultFetch} />
   const hasItems = meta.items !== undefined && meta.items.length > 0
-  const isGenericTitle = meta.title === 'Clarifying Questions' || meta.title === '问题确认'
-  const showHeader = !hasItems || !isGenericTitle
-  const outcomeLabel =
-    meta.outcome === 'answered'
-      ? t('conv.ask.outcomeAnswered')
-      : meta.outcome === 'cancelled'
-        ? t('conv.ask.outcomeCancelled')
-        : meta.outcome === 'superseded'
-          ? t('conv.ask.outcomeSuperseded')
-          : t('conv.ask.outcomeError')
-  const countLabel =
-    meta.questionCount === 1
-      ? t('conv.ask.toolQuestionSingle')
-      : t('conv.ask.toolQuestionsCount', { count: meta.questionCount })
+  const showHeader = !hasItems || (meta.title !== 'Clarifying Questions' && meta.title !== '问题确认')
+  const outcome = ASK_OUTCOME_META[meta.outcome]
+  const countLabel = meta.questionCount === 1 ? t('conv.ask.toolQuestionSingle') : t('conv.ask.toolQuestionsCount', { count: meta.questionCount })
   return (
     <>
       {showHeader ? (
         <div className="ask-user-tool-head">
           <span className="ask-user-tool-title">{meta.title}</span>
           <Badge tone="neutral">{countLabel}</Badge>
-          <Badge tone={askOutcomeBadgeTone(meta.outcome)}>{outcomeLabel}</Badge>
+          <Badge tone={outcome.tone}>{t(outcome.labelKey)}</Badge>
         </div>
       ) : null}
       {hasItems ? (
-        <KvGrid
-          className="trace-kv ask-user-tool-items"
-          items={meta.items!.map((item) => ({
-            key: item.question,
-            value: item.answer,
-          }))}
-        />
-      ) : tool.isError && tool.resultText !== undefined && tool.resultText.trim() !== '' ? (
+        <KvGrid className="trace-kv ask-user-tool-items" items={meta.items!.map((item) => ({ key: item.question, value: item.answer }))} />
+      ) : tool.isError && tool.resultText?.trim() ? (
         <span className="trace-tool-note">{tool.resultText}</span>
       ) : null}
     </>
   )
 }
 
-/** Small built-in dispatch table: not an extension framework; unmatched tools take the generic key-value shape. */
 const TOOL_BODY_MAP: Record<string, (props: ToolBodyProps) => ReactNode> = {
   edit: EditToolBody,
   write: WriteToolBody,
@@ -869,24 +752,20 @@ const TOOL_BODY_MAP: Record<string, (props: ToolBodyProps) => ReactNode> = {
 
 export function ToolRawBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
   const resultFetch = useToolResultFullText(tool, conversationId)
-  return <>
-    <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen />
-    {tool.artifactRef !== undefined ? <ArtifactEntry tool={tool} conversationId={conversationId} /> : null}
-  </>
+  return (
+    <>
+      <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen />
+      <ArtifactEntry tool={tool} conversationId={conversationId} />
+    </>
+  )
 }
 
-/**
- * Host-provided input/output inspector for replaceRow plugin tool.view rows:
- * always uses the generic key-value + output + raw-data shape so every tool
- * call (swarm / workflow / subagent / third-party cards) exposes readable I/O
- * with full-text fetch and copy gates without usurping host edit/bash views.
- */
 export function ToolIoBody({ tool, conversationId }: { tool: ToolTrace; conversationId: number }): ReactNode {
   const resultFetch = useToolResultFullText(tool, conversationId)
   return (
     <div className="trace-tool-body">
       <GenericToolBody tool={tool} conversationId={conversationId} resultFetch={resultFetch} />
-      {tool.artifactRef !== undefined ? <ArtifactEntry tool={tool} conversationId={conversationId} /> : null}
+      <ArtifactEntry tool={tool} conversationId={conversationId} />
     </div>
   )
 }
@@ -897,7 +776,7 @@ export function ToolExpandedBody({ tool, conversationId }: { tool: ToolTrace; co
   return (
     <div className="trace-tool-body">
       <Body tool={tool} conversationId={conversationId} resultFetch={resultFetch} />
-      {tool.artifactRef !== undefined ? <ArtifactEntry tool={tool} conversationId={conversationId} /> : null}
+      <ArtifactEntry tool={tool} conversationId={conversationId} />
     </div>
   )
 }

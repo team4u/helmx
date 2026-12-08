@@ -111,10 +111,19 @@ export const ZH_CN_SCHEMA_FORM_COPY: Readonly<SchemaFormCopy> = Object.freeze({
 })
 
 const FORBIDDEN_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const STRING_FORMATS: Readonly<Record<string, SchemaFormFieldKind>> = {
+  model: 'model',
+  node: 'node',
+  profile: 'profile',
+  directory: 'directory',
+  file: 'file',
+}
+const PLAIN_STRING_KINDS = new Set<SchemaFormFieldKind>(['string', 'model', 'node', 'profile', 'directory', 'file'])
 
 function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  return value as Record<string, unknown>
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
 }
 
 function isPrimitiveEnumItem(v: unknown): v is string | number | boolean {
@@ -127,18 +136,12 @@ function formatCopy(template: string, vars: Readonly<Record<string, string | num
   )
 }
 
-/** Resolve built-in bilingual copy for `<SchemaForm />` and validation errors. */
 export function resolveSchemaFormCopy(locale: HelmxLocale = DEFAULT_HELMX_LOCALE): SchemaFormCopy {
   return locale === 'zh-CN' ? ZH_CN_SCHEMA_FORM_COPY : DEFAULT_SCHEMA_FORM_COPY
 }
 
-/** Merge base `SchemaFormCopy` with optional caller overrides. */
-export function mergeSchemaFormCopy(
-  base: SchemaFormCopy,
-  override?: Partial<SchemaFormCopy>,
-): SchemaFormCopy {
-  if (override === undefined) return base
-  return { ...base, ...override }
+export function mergeSchemaFormCopy(base: SchemaFormCopy, override?: Partial<SchemaFormCopy>): SchemaFormCopy {
+  return override === undefined ? base : { ...base, ...override }
 }
 
 function classifyFieldKind(
@@ -163,153 +166,104 @@ function classifyFieldKind(
       if (Array.isArray(itemEnum) && itemEnum.length > 0 && itemEnum.every((v): v is string => typeof v === 'string')) {
         return {
           kind: 'multi-enum',
-          options: itemEnum.map((raw) => ({
-            value: raw,
-            raw,
-            label: raw === '' ? '""' : raw,
-          })),
+          options: itemEnum.map((raw) => ({ value: raw, raw, label: raw === '' ? '""' : raw })),
         }
       }
-      if (!Object.hasOwn(items, 'enum')) {
-        return { kind: 'string-list' }
-      }
+      if (!Object.hasOwn(items, 'enum')) return { kind: 'string-list' }
     }
     return { kind: 'json' }
   }
-  if (typeVal === 'boolean') return { kind: 'boolean' }
-  if (typeVal === 'integer') return { kind: 'integer' }
-  if (typeVal === 'number') return { kind: 'number' }
+  if (typeVal === 'boolean' || typeVal === 'integer' || typeVal === 'number') return { kind: typeVal }
   if (typeVal === 'string') {
     const fmt = propSchema['format']
-    if (fmt === 'model') return { kind: 'model' }
-    if (fmt === 'node') return { kind: 'node' }
-    if (fmt === 'profile') return { kind: 'profile' }
-    if (fmt === 'directory') return { kind: 'directory' }
-    if (fmt === 'file') return { kind: 'file' }
-    return { kind: 'string' }
+    return { kind: typeof fmt === 'string' && fmt in STRING_FORMATS ? STRING_FORMATS[fmt]! : 'string' }
   }
   return { kind: 'json' }
 }
 
-/** Whether a select/picker field may honestly offer an "(unset)" / clear choice. */
 export function allowsUnsetChoice(
   field: Pick<SchemaFormFieldSpec, 'required' | 'hasDefault' | 'defaultValue'>,
 ): boolean {
   return !field.required && (!field.hasDefault || field.defaultValue === '')
 }
 
-/** Map a JSON Schema form field spec into the shared `<SchemaFieldControl />` spec. */
 export function toSchemaFieldSpec(
   field: SchemaFormFieldSpec,
   unsetLabel?: string,
   browseNodeId?: string,
 ): SchemaFieldSpec {
   const allowUnset = allowsUnsetChoice(field)
+  const unsetOpt = unsetLabel !== undefined ? { unsetLabel } : {}
   switch (field.kind) {
     case 'boolean':
       return { kind: 'boolean', switchLabel: field.description ?? field.label }
     case 'enum':
       return {
         kind: 'select',
-        options: (field.options ?? []).map((opt) => ({ value: opt.value, label: opt.label })),
+        options: (field.options ?? []).map(({ value, label }) => ({ value, label })),
         allowUnset,
         unsetValue: SCHEMA_FORM_ENUM_UNSET_VALUE,
-        ...(unsetLabel !== undefined ? { unsetLabel } : {}),
+        ...unsetOpt,
       }
     case 'multi-enum':
-      return {
-        kind: 'multi-select',
-        options: (field.options ?? []).map((opt) => ({ value: opt.value, label: opt.label })),
-      }
+      return { kind: 'multi-select', options: (field.options ?? []).map(({ value, label }) => ({ value, label })) }
     case 'string-list':
       return { kind: 'string-list', rows: 3 }
     case 'number':
-      return {
-        kind: 'number',
-        ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
-        ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
-        integer: false,
-      }
     case 'integer':
       return {
         kind: 'number',
         ...(field.minimum !== undefined ? { minimum: field.minimum } : {}),
         ...(field.maximum !== undefined ? { maximum: field.maximum } : {}),
-        integer: true,
+        integer: field.kind === 'integer',
       }
     case 'model':
       return { kind: 'model', allowReset: allowUnset }
     case 'node':
-      return {
-        kind: 'node',
-        allowUnset,
-        ...(unsetLabel !== undefined ? { unsetLabel } : {}),
-      }
     case 'profile':
-      return {
-        kind: 'profile',
-        allowUnset,
-        ...(unsetLabel !== undefined ? { unsetLabel } : {}),
-      }
+      return { kind: field.kind, allowUnset, ...unsetOpt }
     case 'directory':
-      return {
-        kind: 'directory',
-        ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}),
-      }
     case 'file':
-      return {
-        kind: 'file',
-        ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}),
-      }
+      return { kind: field.kind, ...(browseNodeId !== undefined ? { nodeId: browseNodeId } : {}) }
     case 'json':
-      return { kind: 'text', mono: true }
     case 'string':
-      return { kind: 'text', mono: false }
+      return { kind: 'text', mono: field.kind === 'json' }
   }
 }
 
-/** Resolve the control placeholder text for a schema form field. */
 export function resolveSchemaFieldPlaceholder(
   field: SchemaFormFieldSpec,
   unsetLabel: string,
   jsonPlaceholder = 'JSON',
 ): string | undefined {
-  if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') {
-    return undefined
-  }
+  if (field.kind === 'boolean' || field.kind === 'multi-enum' || field.kind === 'model') return undefined
   if (field.kind === 'enum' || field.kind === 'node' || field.kind === 'profile') {
     return allowsUnsetChoice(field) ? unsetLabel : undefined
   }
   if (field.hasDefault) {
     if (field.kind === 'json') return JSON.stringify(field.defaultValue)
-    if (field.kind === 'string-list' && Array.isArray(field.defaultValue)) {
-      return field.defaultValue.join('\n')
-    }
+    if (field.kind === 'string-list' && Array.isArray(field.defaultValue)) return field.defaultValue.join('\n')
     return String(field.defaultValue)
   }
   return field.kind === 'json' ? jsonPlaceholder : undefined
 }
 
-/**
- * Extract ordered top-level fields from a standard JSON Schema `type: 'object'`.
- * Rejects non-object schemas and schemas without any valid `properties` entries.
- */
+const finiteNumber = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) ? v : undefined
+
+const nonNegInt = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : undefined
+
 export function extractSchemaFormFields(schema: unknown): ExtractedSchemaForm {
   const rec = asPlainRecord(schema)
-  if (rec === undefined || rec['type'] !== 'object') {
-    return { supported: false, fields: [] }
-  }
-  const properties = asPlainRecord(rec['properties'])
-  if (properties === undefined) {
-    return { supported: false, fields: [] }
-  }
+  const properties = rec?.['type'] === 'object' ? asPlainRecord(rec['properties']) : undefined
+  if (rec === undefined || properties === undefined) return { supported: false, fields: [] }
 
-  const requiredSet = new Set<string>()
-  if (Array.isArray(rec['required'])) {
-    for (const item of rec['required']) {
-      if (typeof item === 'string' && item !== '') requiredSet.add(item)
-    }
-  }
+  const requiredSet = new Set<string>(
+    Array.isArray(rec['required'])
+      ? rec['required'].filter((item): item is string => typeof item === 'string' && item !== '')
+      : [],
+  )
 
   const fields: SchemaFormFieldSpec[] = []
   for (const [key, rawProp] of Object.entries(properties)) {
@@ -322,18 +276,10 @@ export function extractSchemaFormFields(schema: unknown): ExtractedSchemaForm {
         ? prop['description'].trim()
         : undefined
     const hasDefault = Object.hasOwn(prop, 'default') && prop['default'] !== undefined
-    const minimum =
-      typeof prop['minimum'] === 'number' && Number.isFinite(prop['minimum']) ? prop['minimum'] : undefined
-    const maximum =
-      typeof prop['maximum'] === 'number' && Number.isFinite(prop['maximum']) ? prop['maximum'] : undefined
-    const minItems =
-      typeof prop['minItems'] === 'number' && Number.isInteger(prop['minItems']) && prop['minItems'] >= 0
-        ? prop['minItems']
-        : undefined
-    const maxItems =
-      typeof prop['maxItems'] === 'number' && Number.isInteger(prop['maxItems']) && prop['maxItems'] >= 0
-        ? prop['maxItems']
-        : undefined
+    const minimum = finiteNumber(prop['minimum'])
+    const maximum = finiteNumber(prop['maximum'])
+    const minItems = nonNegInt(prop['minItems'])
+    const maxItems = nonNegInt(prop['maxItems'])
     const { kind, options } = classifyFieldKind(prop)
     fields.push({
       key,
@@ -350,7 +296,6 @@ export function extractSchemaFormFields(schema: unknown): ExtractedSchemaForm {
       ...(maxItems !== undefined ? { maxItems } : {}),
     })
   }
-
   return { supported: fields.length > 0, fields }
 }
 
@@ -375,30 +320,19 @@ function hydrateFieldValue(
     return { ok: false }
   }
   if (field.kind === 'multi-enum' || field.kind === 'string-list') {
-    if (!Array.isArray(rawValue) || !rawValue.every((entry): entry is string => typeof entry === 'string')) {
-      return { ok: false }
-    }
-    return { ok: true, draft: [...rawValue] }
+    return Array.isArray(rawValue) && rawValue.every((entry): entry is string => typeof entry === 'string')
+      ? { ok: true, draft: [...rawValue] }
+      : { ok: false }
   }
-  if (
-    field.kind === 'string' ||
-    field.kind === 'model' ||
-    field.kind === 'node' ||
-    field.kind === 'profile' ||
-    field.kind === 'directory' ||
-    field.kind === 'file'
-  ) {
+  if (PLAIN_STRING_KINDS.has(field.kind)) {
     return typeof rawValue === 'string' ? { ok: true, draft: rawValue } : { ok: false }
   }
   if (field.kind === 'number' || field.kind === 'integer') {
-    if (
-      typeof rawValue !== 'number' ||
-      !Number.isFinite(rawValue) ||
-      (field.kind === 'integer' && !Number.isInteger(rawValue))
-    ) {
-      return { ok: false }
-    }
-    return { ok: true, draft: String(rawValue) }
+    return typeof rawValue === 'number' &&
+      Number.isFinite(rawValue) &&
+      (field.kind !== 'integer' || Number.isInteger(rawValue))
+      ? { ok: true, draft: String(rawValue) }
+      : { ok: false }
   }
   try {
     const encoded = JSON.stringify(rawValue)
@@ -408,10 +342,6 @@ function hydrateFieldValue(
   }
 }
 
-/**
- * Build initial draft values and touched flags from schema defaults plus optional
- * external `initialValues` (e.g. bound from `$docs` or pre-populated payload).
- */
 export function buildSchemaFormInitialState(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   initialValues?: unknown,
@@ -432,28 +362,17 @@ export function buildSchemaFormInitialState(
         continue
       }
     }
-
     if (field.kind === 'boolean') {
-      if (typeof field.defaultValue === 'boolean') {
-        values[field.key] = field.defaultValue
-        touched[field.key] = true
-      } else {
-        values[field.key] = false
-        if (field.required) touched[field.key] = true
-      }
+      const hasBoolDefault = typeof field.defaultValue === 'boolean'
+      values[field.key] = hasBoolDefault ? (field.defaultValue as boolean) : false
+      if (hasBoolDefault || field.required) touched[field.key] = true
       continue
     }
-
     if (field.kind === 'enum') {
       if (field.hasDefault) {
         const matched = field.options?.find((o) => o.raw === field.defaultValue)
-        if (matched !== undefined) {
-          values[field.key] = matched.value
-          touched[field.key] = true
-          continue
-        }
-        if (typeof field.defaultValue === 'string') {
-          values[field.key] = field.defaultValue
+        if (matched !== undefined || typeof field.defaultValue === 'string') {
+          values[field.key] = matched !== undefined ? matched.value : (field.defaultValue as string)
           touched[field.key] = true
           continue
         }
@@ -461,7 +380,6 @@ export function buildSchemaFormInitialState(
       values[field.key] = ''
       continue
     }
-
     if (field.kind === 'multi-enum' || field.kind === 'string-list') {
       if (Array.isArray(field.defaultValue)) {
         values[field.key] = field.defaultValue.filter((entry): entry is string => typeof entry === 'string')
@@ -471,22 +389,16 @@ export function buildSchemaFormInitialState(
       }
       continue
     }
-
     if (field.hasDefault) {
-      values[field.key] =
-        field.kind === 'json'
-          ? (JSON.stringify(field.defaultValue) ?? '')
-          : String(field.defaultValue)
+      values[field.key] = field.kind === 'json' ? (JSON.stringify(field.defaultValue) ?? '') : String(field.defaultValue)
       touched[field.key] = true
     } else {
       values[field.key] = ''
     }
   }
-
   return { values, touched }
 }
 
-/** Build initial draft value map from schema defaults and optional `initialValues`. */
 export function buildSchemaFormInitialValues(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   initialValues?: unknown,
@@ -503,10 +415,134 @@ export type ValidateSchemaFormResult =
   | { ok: true; payload: Record<string, unknown> }
   | { ok: false; fieldErrors: Record<string, string>; summary: string }
 
-/**
- * Validate controlled form draft values against extracted JSON Schema field specs
- * and compile a typed JSON payload.
- */
+type FieldValidationOutcome = { value?: unknown; hasValue?: boolean; error?: string }
+
+type FieldValidator = (
+  field: SchemaFormFieldSpec,
+  raw: SchemaFieldDraftValue | undefined,
+  isTouched: boolean,
+  copy: SchemaFormCopy,
+) => FieldValidationOutcome
+
+const validateBooleanField: FieldValidator = (field, raw, isTouched) =>
+  field.required || field.hasDefault || isTouched || raw === true
+    ? { hasValue: true, value: Boolean(raw) }
+    : {}
+
+const validateListField: FieldValidator = (field, raw, isTouched, copy) => {
+  const rawList = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
+  const normalized = field.kind === 'string-list' ? cleanStringListValues(rawList) : [...rawList]
+  if (normalized.length === 0) {
+    if (field.required) return { error: formatCopy(copy.fieldRequired, { label: field.label }) }
+    if (field.minItems !== undefined && field.minItems > 0 && (field.hasDefault || isTouched)) {
+      return {
+        error: formatCopy(field.minItems === 1 ? copy.fieldMinItemsOne : copy.fieldMinItemsMany, {
+          label: field.label,
+          minItems: field.minItems,
+        }),
+      }
+    }
+    return field.hasDefault || isTouched ? { hasValue: true, value: [] } : {}
+  }
+  if (field.minItems !== undefined && normalized.length < field.minItems) {
+    return {
+      error: formatCopy(field.minItems === 1 ? copy.fieldMinItemsOne : copy.fieldMinItemsMany, {
+        label: field.label,
+        minItems: field.minItems,
+      }),
+    }
+  }
+  if (field.maxItems !== undefined && normalized.length > field.maxItems) {
+    return {
+      error: formatCopy(field.maxItems === 1 ? copy.fieldMaxItemsOne : copy.fieldMaxItemsMany, {
+        label: field.label,
+        maxItems: field.maxItems,
+      }),
+    }
+  }
+  return { hasValue: true, value: normalized }
+}
+
+const validateEnumField: FieldValidator = (field, raw, _isTouched, copy) => {
+  const strVal = typeof raw === 'string' ? raw : ''
+  if (strVal === '' || strVal === SCHEMA_FORM_ENUM_UNSET_VALUE) {
+    return field.required ? { error: formatCopy(copy.fieldRequired, { label: field.label }) } : {}
+  }
+  const opt = field.options?.find((o) => o.value === strVal)
+  return { hasValue: true, value: opt !== undefined ? opt.raw : strVal }
+}
+
+const validateStringField: FieldValidator = (field, raw, _isTouched, copy) => {
+  const strVal = typeof raw === 'string' ? raw : ''
+  if (strVal === '') {
+    if (field.required) return { error: formatCopy(copy.fieldRequired, { label: field.label }) }
+    return field.hasDefault && field.defaultValue === '' ? { hasValue: true, value: '' } : {}
+  }
+  return { hasValue: true, value: strVal }
+}
+
+const validateNumericField: FieldValidator = (field, raw, _isTouched, copy) => {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (trimmed === '') {
+    return field.required ? { error: formatCopy(copy.fieldRequired, { label: field.label }) } : {}
+  }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || (field.kind === 'integer' && !Number.isInteger(num))) {
+    return {
+      error: formatCopy(field.kind === 'integer' ? copy.fieldInteger : copy.fieldNumber, { label: field.label }),
+    }
+  }
+  if ((field.minimum !== undefined && num < field.minimum) || (field.maximum !== undefined && num > field.maximum)) {
+    const template =
+      field.minimum !== undefined && field.maximum !== undefined
+        ? copy.fieldRangeBetween
+        : field.minimum !== undefined
+          ? copy.fieldRangeMin
+          : copy.fieldRangeMax
+    return {
+      error: formatCopy(template, {
+        label: field.label,
+        min: field.minimum ?? '',
+        max: field.maximum ?? '',
+      }),
+    }
+  }
+  return { hasValue: true, value: num }
+}
+
+const validateJsonField: FieldValidator = (field, raw, _isTouched, copy) => {
+  const trimmed = typeof raw === 'string' ? raw.trim() : ''
+  if (trimmed === '') {
+    return field.required ? { error: formatCopy(copy.fieldRequired, { label: field.label }) } : {}
+  }
+  try {
+    return { hasValue: true, value: JSON.parse(trimmed) as unknown }
+  } catch (err) {
+    return {
+      error: formatCopy(copy.fieldInvalidJson, {
+        label: field.label,
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    }
+  }
+}
+
+const FIELD_VALIDATORS: Readonly<Record<SchemaFormFieldKind, FieldValidator>> = {
+  boolean: validateBooleanField,
+  'multi-enum': validateListField,
+  'string-list': validateListField,
+  enum: validateEnumField,
+  string: validateStringField,
+  model: validateStringField,
+  node: validateStringField,
+  profile: validateStringField,
+  directory: validateStringField,
+  file: validateStringField,
+  number: validateNumericField,
+  integer: validateNumericField,
+  json: validateJsonField,
+}
+
 export function validateAndBuildSchemaFormPayload(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   formValues: Readonly<Record<string, SchemaFieldDraftValue | undefined>>,
@@ -518,122 +554,12 @@ export function validateAndBuildSchemaFormPayload(
   const payload: Record<string, unknown> = {}
   const fieldErrors: Record<string, string> = {}
 
-  const requiredErr = (label: string): string => formatCopy(copy.fieldRequired, { label })
-  const minItemsErr = (label: string, minItems: number): string =>
-    formatCopy(minItems === 1 ? copy.fieldMinItemsOne : copy.fieldMinItemsMany, { label, minItems })
-  const maxItemsErr = (label: string, maxItems: number): string =>
-    formatCopy(maxItems === 1 ? copy.fieldMaxItemsOne : copy.fieldMaxItemsMany, { label, maxItems })
-  const rangeErr = (label: string, min: number | undefined, max: number | undefined): string => {
-    if (min !== undefined && max !== undefined) {
-      return formatCopy(copy.fieldRangeBetween, { label, min, max })
-    }
-    if (min !== undefined) {
-      return formatCopy(copy.fieldRangeMin, { label, min })
-    }
-    return formatCopy(copy.fieldRangeMax, { label, max: max ?? '' })
-  }
-
   for (const field of fields) {
-    const raw = formValues[field.key]
-    const isTouched = touched?.[field.key] === true
-
-    if (field.kind === 'boolean') {
-      if (field.required || field.hasDefault || isTouched || raw === true) {
-        payload[field.key] = Boolean(raw)
-      }
-      continue
-    }
-
-    if (field.kind === 'multi-enum' || field.kind === 'string-list') {
-      const rawList = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
-      const normalized = field.kind === 'string-list' ? cleanStringListValues(rawList) : [...rawList]
-      if (normalized.length === 0) {
-        if (field.required) {
-          fieldErrors[field.key] = requiredErr(field.label)
-          continue
-        }
-        if (field.minItems !== undefined && field.minItems > 0 && (field.hasDefault || isTouched)) {
-          fieldErrors[field.key] = minItemsErr(field.label, field.minItems)
-          continue
-        }
-        if (field.hasDefault || isTouched) {
-          payload[field.key] = []
-        }
-        continue
-      }
-      if (field.minItems !== undefined && normalized.length < field.minItems) {
-        fieldErrors[field.key] = minItemsErr(field.label, field.minItems)
-        continue
-      }
-      if (field.maxItems !== undefined && normalized.length > field.maxItems) {
-        fieldErrors[field.key] = maxItemsErr(field.label, field.maxItems)
-        continue
-      }
-      payload[field.key] = normalized
-      continue
-    }
-
-    const strVal = typeof raw === 'string' ? raw : ''
-    if (field.kind === 'enum') {
-      if (strVal === '' || strVal === SCHEMA_FORM_ENUM_UNSET_VALUE) {
-        if (field.required) fieldErrors[field.key] = requiredErr(field.label)
-        continue
-      }
-      const opt = field.options?.find((o) => o.value === strVal)
-      payload[field.key] = opt !== undefined ? opt.raw : strVal
-      continue
-    }
-
-    if (
-      field.kind === 'string' ||
-      field.kind === 'model' ||
-      field.kind === 'node' ||
-      field.kind === 'profile' ||
-      field.kind === 'directory' ||
-      field.kind === 'file'
-    ) {
-      if (strVal === '') {
-        if (field.required) fieldErrors[field.key] = requiredErr(field.label)
-        else if (field.hasDefault && field.defaultValue === '') payload[field.key] = ''
-        continue
-      }
-      payload[field.key] = strVal
-      continue
-    }
-
-    const trimmed = strVal.trim()
-    if (trimmed === '') {
-      if (field.required) fieldErrors[field.key] = requiredErr(field.label)
-      continue
-    }
-
-    if (field.kind === 'number' || field.kind === 'integer') {
-      const num = Number(trimmed)
-      if (!Number.isFinite(num) || (field.kind === 'integer' && !Number.isInteger(num))) {
-        fieldErrors[field.key] = formatCopy(
-          field.kind === 'integer' ? copy.fieldInteger : copy.fieldNumber,
-          { label: field.label },
-        )
-        continue
-      }
-      if (
-        (field.minimum !== undefined && num < field.minimum) ||
-        (field.maximum !== undefined && num > field.maximum)
-      ) {
-        fieldErrors[field.key] = rangeErr(field.label, field.minimum, field.maximum)
-        continue
-      }
-      payload[field.key] = num
-      continue
-    }
-
-    try {
-      payload[field.key] = JSON.parse(trimmed) as unknown
-    } catch (err) {
-      fieldErrors[field.key] = formatCopy(copy.fieldInvalidJson, {
-        label: field.label,
-        message: err instanceof Error ? err.message : String(err),
-      })
+    const outcome = FIELD_VALIDATORS[field.kind](field, formValues[field.key], touched?.[field.key] === true, copy)
+    if (outcome.error !== undefined) {
+      fieldErrors[field.key] = outcome.error
+    } else if (outcome.hasValue === true) {
+      payload[field.key] = outcome.value
     }
   }
 
@@ -642,17 +568,14 @@ export function validateAndBuildSchemaFormPayload(
     return {
       ok: false,
       fieldErrors,
-      summary: formatCopy(
-        errorCount === 1 ? copy.validationSummaryOne : copy.validationSummaryMany,
-        { count: errorCount },
-      ),
+      summary: formatCopy(errorCount === 1 ? copy.validationSummaryOne : copy.validationSummaryMany, {
+        count: errorCount,
+      }),
     }
   }
-
   return { ok: true, payload }
 }
 
-/** Serialize current form values into formatted JSON when switching Form -> JSON mode. */
 export function serializeSchemaFormValuesToJson(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   values: Readonly<Record<string, SchemaFieldDraftValue | undefined>>,
@@ -678,15 +601,12 @@ export type HydrateSchemaFormResult =
   | { ok: true; values: Record<string, SchemaFieldDraftValue>; touched: Record<string, boolean> }
   | { ok: false; reason: HydrateSchemaFormErrorReason; detail?: string }
 
-/** Hydrate form values losslessly from a JSON draft string when switching JSON -> Form mode. */
 export function hydrateSchemaFormValuesFromJson(
   fields: ReadonlyArray<SchemaFormFieldSpec>,
   jsonText: string,
 ): HydrateSchemaFormResult {
   const trimmed = jsonText.trim()
-  if (trimmed === '') {
-    return { ok: true, ...buildSchemaFormInitialState(fields) }
-  }
+  if (trimmed === '') return { ok: true, ...buildSchemaFormInitialState(fields) }
   let parsed: unknown
   try {
     parsed = JSON.parse(trimmed)
@@ -696,19 +616,15 @@ export function hydrateSchemaFormValuesFromJson(
   const rec = asPlainRecord(parsed)
   if (rec === undefined) return { ok: false, reason: 'not_object' }
 
-  const fieldByKey = new Map(fields.map((f) => [f.key, f]))
-  const unknownKeys = Object.keys(rec).filter((k) => !fieldByKey.has(k))
-  if (unknownKeys.length > 0) {
-    return { ok: false, reason: 'unknown_keys', detail: unknownKeys.join(', ') }
-  }
+  const fieldKeys = new Set(fields.map((f) => f.key))
+  const unknownKeys = Object.keys(rec).filter((k) => !fieldKeys.has(k))
+  if (unknownKeys.length > 0) return { ok: false, reason: 'unknown_keys', detail: unknownKeys.join(', ') }
 
   const { values, touched } = buildSchemaFormInitialState(fields)
   for (const field of fields) {
     if (!Object.hasOwn(rec, field.key)) continue
     const hydrated = hydrateFieldValue(field, rec[field.key])
-    if (!hydrated.ok) {
-      return { ok: false, reason: 'incompatible_value', detail: field.label }
-    }
+    if (!hydrated.ok) return { ok: false, reason: 'incompatible_value', detail: field.label }
     values[field.key] = hydrated.draft
     touched[field.key] = true
   }

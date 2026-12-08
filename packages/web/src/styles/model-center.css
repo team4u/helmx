@@ -1,54 +1,29 @@
 /* ==========================================================================
  * 模型与凭证中心：全局默认状态横幅、全局默认配置与模型药丸选择器（Model Chips）
  * 本文件为宿主样式分片，全局级联顺序由 src/styles.css 的 @import 顺序决定。
+ * 通用布局/宽度已由 @helmx/ui Utilities.css 提供。
  * ========================================================================== */
 
 .model-defaults-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
   padding: 9px 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
-  font-size: 12px;
   color: var(--fg-muted);
-  flex-shrink: 0;
 }
 
 .model-defaults-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   max-width: 640px;
 }
 
-/* 按模型思考默认条目（设置 -> 模型 -> 全局默认） */
 .model-defaults-permodel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   padding-top: 4px;
-}
-
-.model-defaults-permodel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 
 .model-defaults-permodel-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--fg);
-}
-
-.model-defaults-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .model-defaults-row .helmx-model-picker-field {
@@ -65,27 +40,12 @@
   word-break: break-word;
 }
 
-/* ==========================================================================
- * 模型药丸选择器原语 (Model Chips)
- * ========================================================================== */
-
+/* 模型药丸选择器原语 (Model Chips) */
 .model-chips-container {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
-}
-
-.model-chips-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
 }
 
 .model-chips-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   margin-left: auto;
 }
 
@@ -106,6 +66,5 @@
 }
 
 .mchips-fold {
-  width: 100%;
   margin-top: 4px;
 }

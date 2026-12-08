@@ -1,20 +1,11 @@
 import type * as React from 'react'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Button,
   Callout,
-  CardGrid,
-  EmptyState,
   LoadingState,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
   Select,
   Stack,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
   usePersistedState,
   type SelectOption,
 } from '@helmx/ui'
@@ -22,6 +13,8 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useNodes, useSkills, useStoreActions } from '../lib/store-context.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import type { ResolvedTarget } from '../lib/types.js'
+import { ResourceCenter } from '../ui/ResourceCenter.js'
+import { buildCategoryPills, createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation, useCenterTarget } from '../ui/use-center-drawer-navigation.js'
 import { SkillCard } from './SkillCard.js'
 import { SkillDetailDrawer } from './SkillDetailDrawer.js'
@@ -52,14 +45,16 @@ export interface SkillCenterProps {
   kitsTransport?: SkillKitsTransport
 }
 
-const CATEGORY_TABS: SkillCategoryTab[] = ['all', 'core', 'builtin', 'plugins', 'agents', 'node', 'workspace']
-const CATEGORY_TAB_SET: ReadonlySet<SkillCategoryTab> = new Set(CATEGORY_TABS)
-
-function parseSkillCategoryTab(raw: unknown): SkillCategoryTab | undefined {
-  return typeof raw === 'string' && CATEGORY_TAB_SET.has(raw as SkillCategoryTab)
-    ? (raw as SkillCategoryTab)
-    : undefined
-}
+const CATEGORY_TABS: ReadonlyArray<SkillCategoryTab> = [
+  'all',
+  'core',
+  'builtin',
+  'plugins',
+  'agents',
+  'node',
+  'workspace',
+]
+const parseSkillCategoryTab = createCategoryTabParser(CATEGORY_TABS)
 
 /**
  * Full-screen skill center (primary stage) container.
@@ -86,7 +81,6 @@ export function SkillCenter({
   })
   const [reloadSeq, setReloadSeq] = useState(0)
   const [kitsReloadSeq, setKitsReloadSeq] = useState(0)
-  const panelId = useId()
 
   // The node scope is part of the location and decides which catalog loads,
   // so the center target is read before the list-backed drawer navigation.
@@ -101,18 +95,11 @@ export function SkillCenter({
     () => (scope === undefined ? hubSkills : scopedCatalog.catalog?.skills ?? []),
     [scope, hubSkills, scopedCatalog.catalog],
   )
-
   const categoryCounts = useMemo(() => buildSkillCategoryCounts(skills), [skills])
   const pills = useMemo(
-    () =>
-      CATEGORY_TABS.map((tabKey) => ({
-        key: tabKey,
-        label: skillCategoryTabLabel(tabKey, t),
-        count: categoryCounts[tabKey] ?? 0,
-      })),
+    () => buildCategoryPills(CATEGORY_TABS, (key) => skillCategoryTabLabel(key, t), categoryCounts),
     [categoryCounts, t],
   )
-
   const filteredSkills = useMemo(
     () => filterSkills(skills, { query, categoryTab: activeTab }),
     [skills, query, activeTab],
@@ -140,17 +127,12 @@ export function SkillCenter({
     () => buildSkillNodeOptions(nodes, nodeId, t),
     [nodes, nodeId, t],
   )
-
   const handleScopeChange = (nextValue: string) => {
-    const nextNodeId = nextValue === HUB_SKILL_NODE_ID ? undefined : nextValue
-    navigate(skillCenterTarget(nextNodeId))
+    navigate(skillCenterTarget(nextValue === HUB_SKILL_NODE_ID ? undefined : nextValue))
   }
-
   const handleRefresh = () => {
     setReloadSeq((seq) => seq + 1)
-    if (scope === undefined) {
-      void refreshAssets?.()
-    }
+    if (scope === undefined) void refreshAssets?.()
   }
 
   const drawerReader = useMemo(() => {
@@ -188,17 +170,96 @@ export function SkillCenter({
       scopeLoading)
   const kitsError = skillKits.error
   const hasKitsDiagnostics = kitsError !== null
-  const hasDiagnostics = hasScopeDiagnostics || hasKitsDiagnostics
+
+  const diagnosticsBanner =
+    hasScopeDiagnostics || hasKitsDiagnostics ? (
+      <>
+        {hasScopeDiagnostics && (
+          <div className="skill-scope-diagnostics flex-col gap-2 shrink-0">
+            {scopeLoadError !== null && (
+              <Callout tone="err">
+                <Stack direction="horizontal" gap="sm" align="center" wrap>
+                  <span className="callout-text" role="alert">
+                    {t('skills.scope.loadFailed', { error: scopeLoadError })}
+                  </span>
+                  <Button size="sm" icon="rotate-ccw" onClick={() => setReloadSeq((seq) => seq + 1)}>
+                    {t('skills.scope.retry')}
+                  </Button>
+                </Stack>
+              </Callout>
+            )}
+            {scopeLoadError === null && nodeUnavailable !== undefined && (
+              <Callout tone="warn">
+                <span className="callout-text" role="alert">
+                  {t('skills.scope.nodeUnavailable', { reason: nodeUnavailable })}
+                </span>
+              </Callout>
+            )}
+            {disconnectedNotice && (
+              <Callout tone="warn">
+                <span className="callout-text" role="alert">
+                  {t('skills.scope.nodeOfflineWarning', { node: selectedNodeRecord.id })}
+                </span>
+              </Callout>
+            )}
+            {scopeLoadError === null && shadowedNodeSkillIds.length > 0 && (
+              <Callout tone="info">
+                <span className="callout-text" role="status">
+                  {t('skills.scope.shadowed', { ids: shadowedNodeSkillIds.join(', ') })}
+                </span>
+              </Callout>
+            )}
+            {scopeLoading && scopeLoadError === null && (
+              <LoadingState className="skill-scope-loading" label={t('skills.scope.loading')} />
+            )}
+          </div>
+        )}
+        {hasKitsDiagnostics && (
+          <div className="skill-kits-diagnostics flex-col gap-2 shrink-0">
+            <Callout tone="warn">
+              <Stack direction="horizontal" gap="sm" align="center" wrap>
+                <span className="callout-text" role="status">
+                  {t('skills.kit.loadFailed', { error: kitsError })}
+                </span>
+                <Button size="sm" icon="rotate-ccw" onClick={() => setKitsReloadSeq((seq) => seq + 1)}>
+                  {t('skills.scope.retry')}
+                </Button>
+              </Stack>
+            </Callout>
+          </div>
+        )}
+      </>
+    ) : undefined
 
   return (
-    <Screen
-      topbar
+    <ResourceCenter
       dataView="skill-center"
       className={isSplit ? 'skill-center is-split' : 'skill-center'}
       icon="sparkles"
       title={t('skills.center.title')}
-      bodyId={panelId}
-      bodyRole="tabpanel"
+      toolbarLabel={t('skills.center.filterLabel')}
+      toolbarLeading={
+        <div className="skill-scope-picker flex-row-sm shrink-0">
+          <Select
+            className="skill-scope-select"
+            size="sm"
+            inline={inlineDrawer}
+            value={nodeId ?? HUB_SKILL_NODE_ID}
+            options={scopeOptions}
+            onChange={(ev) => handleScopeChange(ev.target.value)}
+            aria-label={t('skills.scope.label')}
+            prefixIcon="server"
+          />
+        </div>
+      }
+      searchValue={query}
+      onSearchChange={setQuery}
+      searchPlaceholder={t('skills.center.searchPlaceholder')}
+      searchAriaLabel={t('skills.center.searchLabel')}
+      clearSearchLabel={t('skills.center.clearSearch')}
+      activeCategory={activeTab}
+      onCategoryChange={setActiveTab}
+      categories={pills}
       actions={
         <Button
           variant="secondary"
@@ -210,110 +271,7 @@ export function SkillCenter({
           <span className="pane-action-label">{t('common.refresh')}</span>
         </Button>
       }
-      toolbar={
-        <ScreenToolbar
-          label={t('skills.center.filterLabel')}
-          actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={query}
-              onChange={setQuery}
-              placeholder={t('skills.center.searchPlaceholder')}
-              ariaLabel={t('skills.center.searchLabel')}
-              clearLabel={t('skills.center.clearSearch')}
-            />
-          }
-        >
-          <div className="skill-scope-picker">
-            <Select
-              className="skill-scope-select"
-              size="sm"
-              inline={inlineDrawer}
-              value={nodeId ?? HUB_SKILL_NODE_ID}
-              options={scopeOptions}
-              onChange={(ev) => handleScopeChange(ev.target.value)}
-              aria-label={t('skills.scope.label')}
-              prefixIcon="server"
-            />
-          </div>
-          <Tabs
-            value={activeTab}
-            onValueChange={(nextValue) => setActiveTab(nextValue as SkillCategoryTab)}
-            variant="pills"
-            size="sm"
-          >
-            <TabsList aria-label={t('skills.center.filterLabel')}>
-              {pills.map((pill) => (
-                <TabsTrigger key={pill.key} value={pill.key} aria-controls={panelId}>
-                  <span>{pill.label}</span>
-                  <TabCount>{pill.count}</TabCount>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
-        </ScreenToolbar>
-      }
-      banner={
-        hasDiagnostics ? (
-          <>
-            {hasScopeDiagnostics && (
-              <div className="skill-scope-diagnostics">
-                {scopeLoadError !== null && (
-                  <Callout tone="err">
-                    <Stack direction="horizontal" gap="sm" align="center" wrap>
-                      <span className="callout-text" role="alert">
-                        {t('skills.scope.loadFailed', { error: scopeLoadError })}
-                      </span>
-                      <Button size="sm" icon="rotate-ccw" onClick={() => setReloadSeq((seq) => seq + 1)}>
-                        {t('skills.scope.retry')}
-                      </Button>
-                    </Stack>
-                  </Callout>
-                )}
-                {scopeLoadError === null && nodeUnavailable !== undefined && (
-                  <Callout tone="warn">
-                    <span className="callout-text" role="alert">
-                      {t('skills.scope.nodeUnavailable', { reason: nodeUnavailable })}
-                    </span>
-                  </Callout>
-                )}
-                {disconnectedNotice && (
-                  <Callout tone="warn">
-                    <span className="callout-text" role="alert">
-                      {t('skills.scope.nodeOfflineWarning', { node: selectedNodeRecord.id })}
-                    </span>
-                  </Callout>
-                )}
-                {scopeLoadError === null && shadowedNodeSkillIds.length > 0 && (
-                  <Callout tone="info">
-                    <span className="callout-text" role="status">
-                      {t('skills.scope.shadowed', { ids: shadowedNodeSkillIds.join(', ') })}
-                    </span>
-                  </Callout>
-                )}
-                {scopeLoading && scopeLoadError === null && (
-                  <LoadingState className="skill-scope-loading" label={t('skills.scope.loading')} />
-                )}
-              </div>
-            )}
-            {hasKitsDiagnostics && (
-              <div className="skill-kits-diagnostics">
-                <Callout tone="warn">
-                  <Stack direction="horizontal" gap="sm" align="center" wrap>
-                    <span className="callout-text" role="status">
-                      {t('skills.kit.loadFailed', { error: kitsError })}
-                    </span>
-                    <Button size="sm" icon="rotate-ccw" onClick={() => setKitsReloadSeq((seq) => seq + 1)}>
-                      {t('skills.scope.retry')}
-                    </Button>
-                  </Stack>
-                </Callout>
-              </div>
-            )}
-          </>
-        ) : undefined
-      }
+      banner={diagnosticsBanner}
       overlays={
         <SkillDetailDrawer
           skill={nav.selectedItem}
@@ -327,41 +285,24 @@ export function SkillCenter({
           nodeScope={scope}
         />
       }
-    >
-      {filteredSkills.length > 0 ? (
-        <CardGrid minWidth="md" gap="md">
-          {filteredSkills.map((skill) => (
-            <SkillCard
-              key={skill.id}
-              skill={skill}
-              kitStatus={skillKits.kitsBySkillId.get(skill.id)}
-              selected={selectedSkillId === skill.id}
-              onSelect={() => nav.select(skill.id)}
-            />
-          ))}
-        </CardGrid>
-      ) : (
-        <EmptyState
-          prominent
-          icon="search"
-          title={t('skills.center.emptyTitle')}
-          hint={t('skills.center.emptyHint')}
-          action={
-            Boolean(query) || activeTab !== 'all' ? (
-              <Button
-                size="sm"
-                icon="rotate-ccw"
-                onClick={() => {
-                  setQuery('')
-                  setActiveTab('all')
-                }}
-              >
-                {t('skills.center.resetFilters')}
-              </Button>
-            ) : undefined
-          }
+      items={filteredSkills}
+      getItemKey={(skill) => skill.id}
+      renderItem={(skill) => (
+        <SkillCard
+          skill={skill}
+          kitStatus={skillKits.kitsBySkillId.get(skill.id)}
+          selected={selectedSkillId === skill.id}
+          onSelect={() => nav.select(skill.id)}
         />
       )}
-    </Screen>
+      emptyTitle={t('skills.center.emptyTitle')}
+      emptyHint={t('skills.center.emptyHint')}
+      canResetFilters={Boolean(query) || activeTab !== 'all'}
+      resetFiltersLabel={t('skills.center.resetFilters')}
+      onResetFilters={() => {
+        setQuery('')
+        setActiveTab('all')
+      }}
+    />
   )
 }

@@ -77,7 +77,7 @@ export function PluginConfigFieldRow({
           </span>
         }
       >
-        <div className="plugin-config-field-value">
+        <div className="plugin-config-field-value flex-row min-w-0">
           <PluginConfigFieldControl
             fieldId={fieldId}
             fieldTitle={fieldTitle}

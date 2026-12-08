@@ -82,14 +82,14 @@ export function NodeCard({
       footer={
         hasRuntimeMeta ? (
           <>
-            <Stack direction="horizontal" gap="xs" align="center" className="node-card-runtime-meta">
+            <Stack direction="horizontal" gap="xs" align="center" className="node-card-runtime-meta min-w-0">
               {platformArch !== '--' && (
                 <Badge tone="neutral" mono title={t('nodes.platformTitle')}>
                   {platformArch}
                 </Badge>
               )}
               {node.hostname && (
-                <span className="mono text-subtle node-card-hostname" title={t('nodes.hostnameTitle', { hostname: node.hostname })}>
+                <span className="mono text-subtle node-card-hostname truncate" title={t('nodes.hostnameTitle', { hostname: node.hostname })}>
                   {node.hostname}
                 </span>
               )}

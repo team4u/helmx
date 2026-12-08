@@ -1,23 +1,16 @@
 import type * as React from 'react'
-import { useId, useMemo } from 'react'
+import { useMemo } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
-  CardGrid,
   EmptyState,
   HelmxIcon,
   List,
   ListRow,
   MonoId,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
   SegmentedControl,
   TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
   usePersistedState,
 } from '@helmx/ui'
 import { formatTemplateModelBadge } from '../conversation/prompt-templates-model.js'
@@ -27,6 +20,8 @@ import { summarizeSingleLine } from '../lib/format.js'
 import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } from '../lib/store-context.js'
 import type { ProfilesCenterTab } from '../lib/types.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
+import { ResourceCenter } from '../ui/ResourceCenter.js'
+import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDrawer } from './ProfileDetailDrawer.js'
@@ -40,13 +35,7 @@ import {
 } from './profile-center-model.js'
 import { filterTemplates, templatesAtLimit } from './template-form-model.js'
 
-const PROFILE_CATEGORY_TABS: ReadonlySet<ProfileCategoryTab> = new Set(['all', 'system', 'custom'])
-
-function parseProfileCategoryTab(raw: unknown): ProfileCategoryTab | undefined {
-  return typeof raw === 'string' && PROFILE_CATEGORY_TABS.has(raw as ProfileCategoryTab)
-    ? (raw as ProfileCategoryTab)
-    : undefined
-}
+const parseProfileCategoryTab = createCategoryTabParser<ProfileCategoryTab>(['all', 'system', 'custom'])
 
 export interface ProfileCenterProps {
   isSplit?: boolean
@@ -55,11 +44,7 @@ export interface ProfileCenterProps {
 }
 
 /**
- * Full-screen agent profile & global prompt template center (primary stage):
- * - top bar, Profiles | Global Templates segmented switch, search + category pills,
- *   responsive profile card grid / global templates list, and 540px right slide-over
- *   drawers synced with URL hash;
- * - reads global default model from store (`useModelDefaults`) with zero redundant HTTP fetch.
+ * Full-screen agent profile & global prompt template center (primary stage).
  */
 export function ProfileCenter({
   isSplit = false,
@@ -92,6 +77,7 @@ export function ProfileCenter({
     nav.target?.tab === 'templates' || (nav.target?.templateId !== undefined && nav.target.templateId !== '')
       ? 'templates'
       : 'profiles'
+  const isTemplatesTab = centerTab === 'templates'
   const { t } = useWebLocale()
   const scopeKey = isSplit ? 'split' : 'primary'
   const [query, setQuery] = usePersistedState<string>('profiles-query', '', {
@@ -109,7 +95,6 @@ export function ProfileCenter({
     scopeKey,
     parse: parseProfileCategoryTab,
   })
-  const panelId = useId()
 
   const handleCenterTabChange = (nextTab: string) => {
     if (nextTab === centerTab) return
@@ -130,78 +115,162 @@ export function ProfileCenter({
   const effectiveTab: ProfileCategoryTab = categoryTabs.some((tab) => tab.key === activeTab)
     ? activeTab
     : 'all'
-
   const categoryCounts = useMemo(() => buildProfileCategoryCounts(profiles), [profiles])
   const pills = useMemo(
     () => categoryTabs.map((tab) => ({ key: tab.key, label: tab.label, count: categoryCounts[tab.key] ?? 0 })),
     [categoryTabs, categoryCounts],
   )
-
   const filteredProfiles = useMemo(
     () => filterProfiles(profiles, { query, categoryTab: effectiveTab }),
     [profiles, query, effectiveTab],
   )
-
   const filteredTemplates = useMemo(
     () => filterTemplates(templates, templateQuery),
     [templates, templateQuery],
   )
 
-  const handleProfileSaved = (saved: Profile) => {
+  const notifyAndRefresh = (title: string, body: string) => {
     void refreshAssets()
-    pushNotice({
-      type: 'notification',
-      level: 'info',
-      title: t('profiles.notice.savedTitle'),
-      body: t('profiles.notice.savedBody', { name: saved.name || saved.id }),
-    })
+    pushNotice({ type: 'notification', level: 'info', title, body })
+  }
+
+  const handleProfileSaved = (saved: Profile) => {
+    notifyAndRefresh(
+      t('profiles.notice.savedTitle'),
+      t('profiles.notice.savedBody', { name: saved.name || saved.id }),
+    )
     nav.select(saved.id)
   }
 
   const handleProfileDeleted = (deletedId: string) => {
-    void refreshAssets()
-    pushNotice({
-      type: 'notification',
-      level: 'info',
-      title: t('profiles.notice.deletedTitle'),
-      body: t('profiles.notice.deletedBody', { id: deletedId }),
-    })
+    notifyAndRefresh(
+      t('profiles.notice.deletedTitle'),
+      t('profiles.notice.deletedBody', { id: deletedId }),
+    )
     nav.close()
   }
 
   const handleTemplateSaved = (saved: PromptTemplate) => {
-    void refreshAssets()
-    pushNotice({
-      type: 'notification',
-      level: 'info',
-      title: t('profiles.templates.notice.savedTitle'),
-      body: t('profiles.templates.notice.savedBody', { label: saved.label }),
-    })
+    notifyAndRefresh(
+      t('profiles.templates.notice.savedTitle'),
+      t('profiles.templates.notice.savedBody', { label: saved.label }),
+    )
     templateNav.select(saved.id)
   }
 
   const handleTemplateDeleted = (deletedId: string) => {
-    void refreshAssets()
-    pushNotice({
-      type: 'notification',
-      level: 'info',
-      title: t('profiles.templates.notice.deletedTitle'),
-      body: t('profiles.templates.notice.deletedBody', { id: deletedId }),
-    })
+    notifyAndRefresh(
+      t('profiles.templates.notice.deletedTitle'),
+      t('profiles.templates.notice.deletedBody', { id: deletedId }),
+    )
     templateNav.close()
   }
 
+  const templatesBody = isTemplatesTab ? (
+    filteredTemplates.length > 0 ? (
+      <List label={t('profiles.templates.listAria')}>
+        {filteredTemplates.map((tpl) => {
+          const parsed = parsePromptTemplate(tpl.prompt)
+          const modelBadge = formatTemplateModelBadge(tpl, {
+            session: t('composer.model.defaultModeLabel'),
+            nextTurn: t('composer.model.nextTurnModeLabel'),
+          })
+          return (
+            <ListRow
+              key={tpl.id}
+              leading={<HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={14} />}
+              title={tpl.label}
+              meta={<MonoId value={tpl.id} />}
+              description={summarizeSingleLine(tpl.prompt)}
+              trailing={
+                parsed.hasSlots || modelBadge !== undefined ? (
+                  <span className="template-list-trailing shrink-0">
+                    {modelBadge !== undefined ? (
+                      <Badge tone="neutral" className="mono">
+                        {modelBadge}
+                      </Badge>
+                    ) : null}
+                    {parsed.hasSlots ? (
+                      <Badge tone="neutral">
+                        {t('profiles.templates.slotsBadge', { count: parsed.slots.length })}
+                      </Badge>
+                    ) : null}
+                  </span>
+                ) : undefined
+              }
+              selected={templateNav.selectedId === tpl.id}
+              onSelect={() => templateNav.select(tpl.id)}
+            />
+          )
+        })}
+      </List>
+    ) : (
+      <EmptyState
+        prominent
+        icon={templateQuery ? 'search' : 'sliders'}
+        title={templateQuery ? t('profiles.templates.emptySearchTitle') : t('profiles.templates.emptyTitle')}
+        hint={templateQuery ? t('profiles.templates.emptySearchHint') : t('profiles.templates.emptyHint')}
+        action={
+          templateQuery ? (
+            <Button size="sm" icon="rotate-ccw" onClick={() => setTemplateQuery('')}>
+              {t('profiles.center.resetFilters')}
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              icon="plus"
+              disabled={templatesAtLimit(templates)}
+              onClick={templateNav.openCreate}
+            >
+              {t('profiles.templates.newTemplate')}
+            </Button>
+          )
+        }
+      />
+    )
+  ) : undefined
+
   return (
-    <Screen
-      topbar
+    <ResourceCenter
       dataView="profile-center"
       className={isSplit ? 'is-split' : undefined}
       icon="bot"
       title={t('profiles.center.title')}
-      bodyId={centerTab === 'profiles' ? panelId : undefined}
-      bodyRole={centerTab === 'profiles' ? 'tabpanel' : undefined}
+      toolbarLabel={t('profiles.center.viewsAria')}
+      categoriesAriaLabel={t('profiles.center.filterLabel')}
+      toolbarLeading={
+        <SegmentedControl
+          size="sm"
+          aria-label={t('profiles.center.viewsAria')}
+          value={centerTab}
+          onValueChange={handleCenterTabChange}
+          items={[
+            {
+              value: 'profiles',
+              icon: <HelmxIcon name="bot" size={13} />,
+              label: (
+                <>
+                  <span>{t('profiles.center.tabProfiles')}</span>
+                  <TabCount>{profiles.length}</TabCount>
+                </>
+              ),
+            },
+            {
+              value: 'templates',
+              icon: <HelmxIcon name="sliders" size={13} />,
+              label: (
+                <>
+                  <span>{t('profiles.center.tabTemplates')}</span>
+                  <TabCount>{templates.length}</TabCount>
+                </>
+              ),
+            },
+          ]}
+        />
+      }
       actions={
-        centerTab === 'templates' ? (
+        isTemplatesTab ? (
           <Button
             variant="primary"
             size="sm"
@@ -217,86 +286,41 @@ export function ProfileCenter({
           </Button>
         )
       }
-      toolbar={
-        <ScreenToolbar
-          label={t('profiles.center.viewsAria')}
-          actions={
-            centerTab === 'templates' ? (
-              <SearchBox
-                variant="toolbar"
-                size="sm"
-                value={templateQuery}
-                onChange={setTemplateQuery}
-                placeholder={t('profiles.templates.searchPlaceholder')}
-                ariaLabel={t('profiles.templates.searchLabel')}
-                clearLabel={t('profiles.center.clearSearch')}
-              />
-            ) : (
-              <SearchBox
-                variant="toolbar"
-                size="sm"
-                value={query}
-                onChange={setQuery}
-                placeholder={t('profiles.center.searchPlaceholder')}
-                ariaLabel={t('profiles.center.searchLabel')}
-                clearLabel={t('profiles.center.clearSearch')}
-              />
-            )
-          }
-        >
-          <SegmentedControl
-            size="sm"
-            aria-label={t('profiles.center.viewsAria')}
-            value={centerTab}
-            onValueChange={handleCenterTabChange}
-            items={[
-              {
-                value: 'profiles',
-                icon: <HelmxIcon name="bot" size={13} />,
-                label: (
-                  <>
-                    <span>{t('profiles.center.tabProfiles')}</span>
-                    <TabCount>{profiles.length}</TabCount>
-                  </>
-                ),
-              },
-              {
-                value: 'templates',
-                icon: <HelmxIcon name="sliders" size={13} />,
-                label: (
-                  <>
-                    <span>{t('profiles.center.tabTemplates')}</span>
-                    <TabCount>{templates.length}</TabCount>
-                  </>
-                ),
-              },
-            ]}
-          />
-          {centerTab === 'profiles' ? (
-            <Tabs
-              value={effectiveTab}
-              onValueChange={(nextValue) => setActiveTab(nextValue as ProfileCategoryTab)}
-              variant="pills"
-              size="sm"
-            >
-              <TabsList aria-label={t('profiles.center.filterLabel')}>
-                {pills.map((pill) => (
-                  <TabsTrigger key={pill.key} value={pill.key} aria-controls={panelId}>
-                    <span>{pill.label}</span>
-                    <TabCount>{pill.count}</TabCount>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          ) : null}
-        </ScreenToolbar>
+      searchValue={isTemplatesTab ? templateQuery : query}
+      onSearchChange={isTemplatesTab ? setTemplateQuery : setQuery}
+      searchPlaceholder={
+        isTemplatesTab ? t('profiles.templates.searchPlaceholder') : t('profiles.center.searchPlaceholder')
       }
+      searchAriaLabel={isTemplatesTab ? t('profiles.templates.searchLabel') : t('profiles.center.searchLabel')}
+      clearSearchLabel={t('profiles.center.clearSearch')}
+      activeCategory={isTemplatesTab ? undefined : effectiveTab}
+      onCategoryChange={isTemplatesTab ? undefined : setActiveTab}
+      categories={isTemplatesTab ? undefined : pills}
+      customBody={templatesBody}
+      items={filteredProfiles}
+      getItemKey={(p) => p.id}
+      renderItem={(p) => (
+        <ProfileCard
+          profile={p}
+          selected={nav.selectedId === p.id}
+          defaultModelInfo={effectiveDefaultModelInfo}
+          onSelect={() => nav.select(p.id)}
+        />
+      )}
+      emptyTitle={t('profiles.center.emptyTitle')}
+      emptyHint={t('profiles.center.emptyHint')}
+      canResetFilters={Boolean(query) || effectiveTab !== 'all'}
+      resetFiltersLabel={t('profiles.center.resetFilters')}
+      onResetFilters={() => {
+        setQuery('')
+        setActiveTab('all')
+      }}
       overlays={
         <>
           <ProfileDetailDrawer
             profile={nav.selectedItem}
             isNew={nav.isCreating}
-            open={centerTab === 'profiles' && nav.isDrawerOpen}
+            open={!isTemplatesTab && nav.isDrawerOpen}
             onClose={nav.close}
             inline={inlineDrawer}
             onSaved={handleProfileSaved}
@@ -305,7 +329,7 @@ export function ProfileCenter({
           <TemplateDetailDrawer
             template={templateNav.selectedItem}
             isNew={templateNav.isCreating}
-            open={centerTab === 'templates' && templateNav.isDrawerOpen}
+            open={isTemplatesTab && templateNav.isDrawerOpen}
             onClose={templateNav.close}
             inline={inlineDrawer}
             onSaved={handleTemplateSaved}
@@ -313,114 +337,6 @@ export function ProfileCenter({
           />
         </>
       }
-    >
-      {centerTab === 'templates' ? (
-        filteredTemplates.length > 0 ? (
-          <List label={t('profiles.templates.listAria')}>
-            {filteredTemplates.map((tpl) => {
-              const parsed = parsePromptTemplate(tpl.prompt)
-              const modelBadge = formatTemplateModelBadge(tpl, {
-                session: t('composer.model.defaultModeLabel'),
-                nextTurn: t('composer.model.nextTurnModeLabel'),
-              })
-              return (
-                <ListRow
-                  key={tpl.id}
-                  leading={
-                    <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={14} />
-                  }
-                  title={tpl.label}
-                  meta={<MonoId value={tpl.id} />}
-                  description={summarizeSingleLine(tpl.prompt)}
-                  trailing={
-                    parsed.hasSlots || modelBadge !== undefined ? (
-                      <span className="template-list-trailing">
-                        {modelBadge !== undefined ? (
-                          <Badge tone="neutral" className="mono">
-                            {modelBadge}
-                          </Badge>
-                        ) : null}
-                        {parsed.hasSlots ? (
-                          <Badge tone="neutral">
-                            {t('profiles.templates.slotsBadge', { count: parsed.slots.length })}
-                          </Badge>
-                        ) : null}
-                      </span>
-                    ) : undefined
-                  }
-                  selected={templateNav.selectedId === tpl.id}
-                  onSelect={() => templateNav.select(tpl.id)}
-                />
-              )
-            })}
-          </List>
-        ) : (
-          <EmptyState
-            prominent
-            icon={templateQuery ? 'search' : 'sliders'}
-            title={
-              templateQuery
-                ? t('profiles.templates.emptySearchTitle')
-                : t('profiles.templates.emptyTitle')
-            }
-            hint={
-              templateQuery
-                ? t('profiles.templates.emptySearchHint')
-                : t('profiles.templates.emptyHint')
-            }
-            action={
-              templateQuery ? (
-                <Button size="sm" icon="rotate-ccw" onClick={() => setTemplateQuery('')}>
-                  {t('profiles.center.resetFilters')}
-                </Button>
-              ) : (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon="plus"
-                  disabled={templatesAtLimit(templates)}
-                  onClick={templateNav.openCreate}
-                >
-                  {t('profiles.templates.newTemplate')}
-                </Button>
-              )
-            }
-          />
-        )
-      ) : filteredProfiles.length > 0 ? (
-        <CardGrid minWidth="md" gap="md">
-          {filteredProfiles.map((p) => (
-            <ProfileCard
-              key={p.id}
-              profile={p}
-              selected={nav.selectedId === p.id}
-              defaultModelInfo={effectiveDefaultModelInfo}
-              onSelect={() => nav.select(p.id)}
-            />
-          ))}
-        </CardGrid>
-      ) : (
-        <EmptyState
-          prominent
-          icon="search"
-          title={t('profiles.center.emptyTitle')}
-          hint={t('profiles.center.emptyHint')}
-          action={
-            Boolean(query) || effectiveTab !== 'all' ? (
-              <Button
-                size="sm"
-                icon="rotate-ccw"
-                onClick={() => {
-                  setQuery('')
-                  setActiveTab('all')
-                }}
-              >
-                {t('profiles.center.resetFilters')}
-              </Button>
-            ) : undefined
-          }
-        />
-      )}
-    </Screen>
+    />
   )
 }
