@@ -1436,7 +1436,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         mode: 'mobile',
         mentionDebounceMs: 10,
         onSendSequence: (seq) => sent.push(seq),
-        onUploadImages: async () => ['/workspace/uploads/img.png'],
+        onUploadAttachments: async () => ['/workspace/uploads/report.pdf'],
       }),
       harness,
     )
@@ -1449,11 +1449,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         '[data-testid="terminal-sendbox-add-menu"]',
       ) as HTMLButtonElement | null
       const fileInput = mounted.container.querySelector(
-        '[data-testid="terminal-sendbox-image-input"]',
+        '[data-testid="terminal-sendbox-file-input"]',
       ) as HTMLInputElement | null
       assert.ok(textarea !== null)
       assert.ok(addMenuBtn !== null)
       assert.ok(fileInput !== null)
+      assert.equal(fileInput.getAttribute('accept'), null)
 
       let textareaFocusCalls = 0
       const origTextareaFocus = textarea.focus.bind(textarea)
@@ -1480,19 +1481,19 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
       // 1. Real pointerdown + click opens the [+] menu with both items
       await openAddMenu()
-      const attachImageItem = document.body.querySelector(
-        '[data-testid="terminal-sendbox-attach-image"]',
+      const attachFileItem = document.body.querySelector(
+        '[data-testid="terminal-sendbox-attach-file"]',
       ) as HTMLElement | null
       const mentionTriggerItem = document.body.querySelector(
         '[data-testid="terminal-sendbox-mention-trigger"]',
       ) as HTMLElement | null
-      assert.ok(attachImageItem !== null, 'attach image item should render when [+] menu opens')
+      assert.ok(attachFileItem !== null, 'attach file item should render when [+] menu opens')
       assert.ok(mentionTriggerItem !== null, '@ mention item should render when [+] menu opens')
 
-      // 2. Clicking "上传图片" triggers hidden <input type="file">.click() and skips close auto-focus on textarea
+      // 2. Clicking "上传附件" triggers hidden <input type="file">.click() and skips close auto-focus on textarea
       textareaFocusCalls = 0
       await act(async () => {
-        attachImageItem.click()
+        attachFileItem.click()
       })
       await act(async () => {
         await new Promise((r) => setTimeout(r, 15))
@@ -1501,12 +1502,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(textareaFocusCalls, 0)
       assert.ok(document.activeElement !== textarea)
       assert.ok(document.activeElement !== addMenuBtn)
-      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-attach-image"]') === null)
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-attach-file"]') === null)
 
       // 3. Re-opening and dismissing with Escape restores focus to textarea
       await openAddMenu()
       const reopenedAttach = document.body.querySelector(
-        '[data-testid="terminal-sendbox-attach-image"]',
+        '[data-testid="terminal-sendbox-attach-file"]',
       ) as HTMLElement | null
       assert.ok(reopenedAttach !== null)
       textareaFocusCalls = 0
@@ -1518,7 +1519,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await act(async () => {
         await new Promise((r) => setTimeout(r, 15))
       })
-      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-attach-image"]') === null)
+      assert.ok(document.body.querySelector('[data-testid="terminal-sendbox-attach-file"]') === null)
       assert.ok(textareaFocusCalls >= 1, 'dismissing [+] menu should return focus to textarea')
 
       // 4. Re-opening and clicking "@ 文件" inserts '@' and opens workspace file autocomplete

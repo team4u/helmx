@@ -7,9 +7,9 @@ import type { IBufferRange, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
 
 export const COPY_ON_SELECT_DRAG_THRESHOLD_PX = 4
 export const OSC52_MAX_BYTES = 1024 * 1024 // 1 MiB safety cap
-export const MAX_TERMINAL_IMAGE_PASTE_BYTES = 15 * 1024 * 1024 // 15 MiB
+export const MAX_TERMINAL_ATTACHMENT_BYTES = 50 * 1024 * 1024 // 50 MiB
 
-const SUPPORTED_PASTE_IMAGE_MIME_TO_EXT: Readonly<Record<string, string>> = {
+const CLIPBOARD_READ_IMAGE_MIME_TO_EXT: Readonly<Record<string, string>> = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -17,31 +17,47 @@ const SUPPORTED_PASTE_IMAGE_MIME_TO_EXT: Readonly<Record<string, string>> = {
   'image/webp': 'webp',
 }
 
-const SUPPORTED_PASTE_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp)$/i
-const SAFE_UNQUOTED_POSIX_PATH_RE = /^[A-Za-z0-9_./:@%+,-]+$/
+const SAFE_UNQUOTED_POSIX_PATH_RE = /^[\p{L}\p{N}_./:@%+,-]+$/u
 const WINDOWS_ABS_PATH_RE = /^[A-Za-z]:\\/
 
 // ---------------------------------------------------------------------------
-// Image Paste / Drag-and-Drop Helpers & Shell-Safe Path Formatting
+// Attachment Paste / Drag-and-Drop Helpers & Shell-Safe Path Formatting
 // ---------------------------------------------------------------------------
 
-/** Returns true for supported raster image files (PNG/JPEG/GIF/WebP); rejects SVG and non-images. */
-export function isSupportedPasteImageFile(file: Pick<File, 'type'> & { name?: string }): boolean {
-  const mime = (file.type ?? '').trim().toLowerCase()
-  if (mime.length > 0) {
-    return Object.prototype.hasOwnProperty.call(SUPPORTED_PASTE_IMAGE_MIME_TO_EXT, mime)
-  }
-  const name = typeof file.name === 'string' ? file.name.trim() : ''
-  return name.length > 0 && SUPPORTED_PASTE_IMAGE_EXT_RE.test(name)
+interface WebkitFileSystemEntryLike {
+  readonly isDirectory?: boolean
+  readonly name?: string
 }
 
-function isPlainTextOnlyImageFilenames(plainText: string, files: readonly File[]): boolean {
+function getTransferItemEntry(item: DataTransferItem): WebkitFileSystemEntryLike | null {
+  const getter = (item as { webkitGetAsEntry?: () => WebkitFileSystemEntryLike | null }).webkitGetAsEntry
+  if (typeof getter !== 'function') return null
+  try {
+    return getter.call(item)
+  } catch {
+    return null
+  }
+}
+
+function decodeComparableLine(rawLine: string): string {
+  const trimmed = rawLine.trim()
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      return decodeURIComponent(trimmed)
+    } catch {
+      return trimmed
+    }
+  }
+  return trimmed
+}
+
+function isPlainTextOnlyFilenames(plainText: string, files: readonly File[]): boolean {
   const trimmed = plainText.trim()
   if (trimmed.length === 0) return true
   if (files.length === 0) return false
   const lines = trimmed
     .split(/\r?\n/)
-    .map((line) => line.trim())
+    .map((line) => decodeComparableLine(line))
     .filter((line) => line.length > 0)
   if (lines.length !== files.length) return false
   return files.every((file, idx) => {
@@ -52,47 +68,58 @@ function isPlainTextOnlyImageFilenames(plainText: string, files: readonly File[]
   })
 }
 
-function collectSupportedImageFiles(
-  data: DataTransfer | null | undefined,
-): File[] {
-  if (!data) return []
-  const result: File[] = []
+export interface ExtractedDroppedFiles {
+  readonly files: File[]
+  readonly skippedDirectories: string[]
+}
+
+function collectTransferFiles(data: DataTransfer | null | undefined): ExtractedDroppedFiles {
+  if (!data) return { files: [], skippedDirectories: [] }
+  const files: File[] = []
+  const skippedDirectories: string[] = []
   const seen = new Set<string>()
   const pushUnique = (file: File | null | undefined): void => {
-    if (!file || !isSupportedPasteImageFile(file)) return
+    if (!file) return
     const key = `${file.name}::${file.size}::${file.type}::${file.lastModified}`
     if (seen.has(key)) return
     seen.add(key)
-    result.push(file)
+    files.push(file)
   }
 
+  let inspectedItems = false
   if (data.items && data.items.length > 0) {
     for (let i = 0; i < data.items.length; i += 1) {
       const item = data.items[i]
-      if (item && item.kind === 'file') {
-        pushUnique(item.getAsFile())
+      if (!item || item.kind !== 'file') continue
+      inspectedItems = true
+      const entry = getTransferItemEntry(item)
+      if (entry?.isDirectory === true) {
+        const dirName = typeof entry.name === 'string' && entry.name.trim().length > 0 ? entry.name.trim() : 'folder'
+        skippedDirectories.push(dirName)
+        continue
       }
+      pushUnique(item.getAsFile())
     }
   }
-  if (result.length === 0 && data.files && data.files.length > 0) {
+  if (!inspectedItems && files.length === 0 && data.files && data.files.length > 0) {
     for (let i = 0; i < data.files.length; i += 1) {
       pushUnique(data.files[i])
     }
   }
-  return result
+  return { files, skippedDirectories }
 }
 
 /**
- * Extracts pasted raster images from a browser `ClipboardEvent.clipboardData` while preventing
- * rich-text false positives (e.g., Excel / WPS / Numbers copying table cells alongside a preview
- * `image/png`): whenever substantive `text/plain` is present and isn't merely the copied image
- * filename(s), text paste wins and this returns `[]`.
+ * Extracts pasted files (images or arbitrary attachments) from a browser `ClipboardEvent.clipboardData`
+ * while preventing rich-text false positives (e.g., Excel / WPS / Numbers copying table cells alongside
+ * a preview `image/png`): whenever substantive `text/plain` is present and isn't merely the copied
+ * filename(s) (including percent-encoded `file://` URIs from Finder), text paste wins and this returns `[]`.
  */
-export function extractPastedImagesFromClipboardData(
+export function extractPastedFilesFromClipboardData(
   data: DataTransfer | null | undefined,
 ): File[] {
   if (!data) return []
-  const files = collectSupportedImageFiles(data)
+  const { files } = collectTransferFiles(data)
   if (files.length === 0) return []
   let plainText = ''
   try {
@@ -100,28 +127,27 @@ export function extractPastedImagesFromClipboardData(
   } catch {
     plainText = ''
   }
-  if (plainText.trim().length > 0 && !isPlainTextOnlyImageFilenames(plainText, files)) {
+  if (plainText.trim().length > 0 && !isPlainTextOnlyFilenames(plainText, files)) {
     return []
   }
   return files
 }
 
-/** Extracts dropped raster image files from a `DragEvent.dataTransfer`. */
-export function extractDroppedImageFiles(data: DataTransfer | null | undefined): File[] {
-  return collectSupportedImageFiles(data)
+/**
+ * Synchronously extracts dropped files from a `DragEvent.dataTransfer`, separating out any
+ * directories via `webkitGetAsEntry()` before the browser clears the `DataTransfer` payload.
+ */
+export function extractDroppedFiles(data: DataTransfer | null | undefined): ExtractedDroppedFiles {
+  return collectTransferFiles(data)
 }
 
 /** Lightweight synchronous check during `dragenter`/`dragover` to decide whether to show drop feedback. */
-export function dataTransferHasImageDrag(data: DataTransfer | null | undefined): boolean {
+export function dataTransferHasFileDrag(data: DataTransfer | null | undefined): boolean {
   if (!data) return false
   if (data.items && data.items.length > 0) {
     for (let i = 0; i < data.items.length; i += 1) {
       const item = data.items[i]
-      if (!item || item.kind !== 'file') continue
-      const mime = (item.type ?? '').trim().toLowerCase()
-      if (mime === '' || Object.prototype.hasOwnProperty.call(SUPPORTED_PASTE_IMAGE_MIME_TO_EXT, mime)) {
-        return true
-      }
+      if (item && item.kind === 'file') return true
     }
     return false
   }
@@ -134,11 +160,11 @@ export function dataTransferHasImageDrag(data: DataTransfer | null | undefined):
 }
 
 /** Quotes a path only when it contains whitespace or shell metacharacters. */
-export function formatPastedImagePath(absPath: string): string {
+export function formatAttachedPath(absPath: string): string {
   const trimmed = absPath.trim()
   if (trimmed.length === 0) return ''
   if (WINDOWS_ABS_PATH_RE.test(trimmed)) {
-    if (!/[\s"'&|<>^%`$;()]/.test(trimmed)) return trimmed
+    if (!/[\s"'&|<>^%`$;()!]/.test(trimmed)) return trimmed
     return `"${trimmed.replace(/"/g, '\\"')}"`
   }
   if (SAFE_UNQUOTED_POSIX_PATH_RE.test(trimmed)) {
@@ -147,14 +173,14 @@ export function formatPastedImagePath(absPath: string): string {
   return `'${trimmed.replace(/'/g, "'\\''")}'`
 }
 
-/** Formats one or more pasted image paths separated by spaces with a trailing space to prevent glueing. */
-export function formatPastedImagePathsForTerminal(paths: readonly string[]): string {
-  const formatted = paths.map((p) => formatPastedImagePath(p)).filter((p) => p.length > 0)
+/** Formats one or more attachment paths separated by spaces with a trailing space to prevent glueing. */
+export function formatAttachedPathsForTerminal(paths: readonly string[]): string {
+  const formatted = paths.map((p) => formatAttachedPath(p)).filter((p) => p.length > 0)
   if (formatted.length === 0) return ''
   return `${formatted.join(' ')} `
 }
 
-export interface UploadedTerminalPasteImage {
+export interface UploadedTerminalAttachment {
   path: string
   filename: string
   mime: string
@@ -162,16 +188,18 @@ export interface UploadedTerminalPasteImage {
   restricted: boolean
 }
 
-export async function uploadTerminalPasteImage(
+export async function uploadTerminalAttachment(
   fetchRoute: (path: string, init?: RequestInit) => Promise<Response>,
   terminalId: string,
   file: File,
   signal?: AbortSignal,
-): Promise<UploadedTerminalPasteImage> {
-  if (file.size > MAX_TERMINAL_IMAGE_PASTE_BYTES) {
-    throw new Error('image_too_large')
+): Promise<UploadedTerminalAttachment> {
+  if (file.size > MAX_TERMINAL_ATTACHMENT_BYTES) {
+    throw new Error('attachment_too_large')
   }
-  const routePath = `/terminals/${encodeURIComponent(terminalId)}/paste-image`
+  const basePath = `/terminals/${encodeURIComponent(terminalId)}/attachments`
+  const rawName = typeof file.name === 'string' ? file.name.trim() : ''
+  const routePath = rawName.length > 0 ? `${basePath}?name=${encodeURIComponent(rawName)}` : basePath
   const res = await fetchRoute(routePath, {
     method: 'POST',
     headers: {
@@ -184,6 +212,9 @@ export async function uploadTerminalPasteImage(
     let detail = `HTTP ${res.status}`
     try {
       const payload = (await res.json()) as { error?: { message?: unknown; code?: unknown }; message?: unknown }
+      if (payload?.error?.code === 'terminal_attachment_too_large') {
+        throw new Error('attachment_too_large')
+      }
       const msg =
         typeof payload?.error?.message === 'string'
           ? payload.error.message
@@ -191,19 +222,20 @@ export async function uploadTerminalPasteImage(
             ? payload.message
             : ''
       if (msg.length > 0) detail = msg
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message === 'attachment_too_large') throw err
       // Fall back to HTTP status string.
     }
     throw new Error(detail)
   }
-  const data = (await res.json()) as Partial<UploadedTerminalPasteImage>
+  const data = (await res.json()) as Partial<UploadedTerminalAttachment>
   if (typeof data.path !== 'string' || data.path.trim().length === 0) {
-    throw new Error('Server returned an invalid image path')
+    throw new Error('Server returned an invalid attachment path')
   }
   return {
     path: data.path,
-    filename: typeof data.filename === 'string' ? data.filename : file.name || 'image.png',
-    mime: typeof data.mime === 'string' ? data.mime : file.type || 'image/png',
+    filename: typeof data.filename === 'string' ? data.filename : rawName || 'attachment.bin',
+    mime: typeof data.mime === 'string' ? data.mime : file.type || 'application/octet-stream',
     size: typeof data.size === 'number' ? data.size : file.size,
     restricted: data.restricted === true,
   }
@@ -280,7 +312,7 @@ export type ClipboardReadResult =
   | { error: 'insecure' | 'denied' | 'empty' }
 
 export type ClipboardContentResult =
-  | { kind: 'images'; files: File[] }
+  | { kind: 'files'; files: File[] }
   | { kind: 'text'; text: string }
   | { kind: 'error'; error: 'insecure' | 'denied' | 'empty' }
 
@@ -332,11 +364,11 @@ export async function readClipboardContent(): Promise<ClipboardContentResult> {
           if (rawText.length > 0) textParts.push(rawText)
         }
         const imageMime = types.find((type) =>
-          Object.prototype.hasOwnProperty.call(SUPPORTED_PASTE_IMAGE_MIME_TO_EXT, type.toLowerCase()),
+          Object.prototype.hasOwnProperty.call(CLIPBOARD_READ_IMAGE_MIME_TO_EXT, type.toLowerCase()),
         )
         if (imageMime !== undefined) {
           const normalizedMime = imageMime.toLowerCase()
-          const ext = SUPPORTED_PASTE_IMAGE_MIME_TO_EXT[normalizedMime] ?? 'png'
+          const ext = CLIPBOARD_READ_IMAGE_MIME_TO_EXT[normalizedMime] ?? 'png'
           const blob = await item.getType(imageMime)
           const file =
             typeof File === 'function'
@@ -350,11 +382,11 @@ export async function readClipboardContent(): Promise<ClipboardContentResult> {
         }
       }
       const joinedText = textParts.join('\n')
-      if (joinedText.length > 0 && (imageFiles.length === 0 || !isPlainTextOnlyImageFilenames(joinedText, imageFiles))) {
+      if (joinedText.length > 0 && (imageFiles.length === 0 || !isPlainTextOnlyFilenames(joinedText, imageFiles))) {
         return { kind: 'text', text: joinedText }
       }
       if (imageFiles.length > 0) {
-        return { kind: 'images', files: imageFiles }
+        return { kind: 'files', files: imageFiles }
       }
       return { kind: 'error', error: 'empty' }
     } catch {
@@ -551,7 +583,7 @@ export interface TerminalKeyHandlerOptions {
   isMac?: boolean
   onCopied?: (text: string) => void
   onPaste?: (text: string) => void
-  onPasteImages?: (files: File[]) => void
+  onPasteFiles?: (files: File[]) => void
   onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onAgentCtrlVInsecureHint?: () => void
   isAgentTerminal?: () => boolean
@@ -677,13 +709,13 @@ export function createTerminalKeyEventHandler(
       return false
     }
 
-    // 6. Explicit Paste (Ctrl/Cmd+Shift+V): supports images + text when `onPasteImages` is wired
+    // 6. Explicit Paste (Ctrl/Cmd+Shift+V): supports files/images + text when `onPasteFiles` is wired
     if (mod && e.shiftKey && !e.altKey && lowerKey === 'v') {
       e.preventDefault()
-      if (options.onPasteImages !== undefined && options.readClipboardImpl === undefined) {
+      if (options.onPasteFiles !== undefined && options.readClipboardImpl === undefined) {
         void readContentFn().then((res) => {
-          if (res.kind === 'images') {
-            options.onPasteImages?.(res.files)
+          if (res.kind === 'files') {
+            options.onPasteFiles?.(res.files)
           } else if (res.kind === 'text') {
             if (options.onPaste) {
               options.onPaste(res.text)
@@ -725,13 +757,13 @@ export function createTerminalKeyEventHandler(
       }
     }
 
-    // 8. Agent CLI Ctrl+V image/text paste routing (preserves raw `\x16` in `shell` for vim/readline):
+    // 8. Agent CLI Ctrl+V file/text paste routing (preserves raw `\x16` in `shell` for vim/readline):
     //    - On Windows/Linux: return `false` WITHOUT `preventDefault()` so xterm skips `\x16` and the
     //      browser natively fires `paste` (works even over plain HTTP LAN with zero permission prompt).
     //    - On macOS: `Ctrl+V` never triggers browser `paste`, so read clipboard via Clipboard API
     //      (or prompt to use Cmd+V / drag-and-drop on insecure HTTP LAN).
     if (
-      options.onPasteImages !== undefined &&
+      options.onPasteFiles !== undefined &&
       options.isAgentTerminal?.() === true &&
       e.ctrlKey &&
       !e.metaKey &&
@@ -744,8 +776,8 @@ export function createTerminalKeyEventHandler(
       }
       e.preventDefault()
       void readContentFn().then((res) => {
-        if (res.kind === 'images') {
-          options.onPasteImages?.(res.files)
+        if (res.kind === 'files') {
+          options.onPasteFiles?.(res.files)
         } else if (res.kind === 'text') {
           if (options.onPaste) {
             options.onPaste(res.text)

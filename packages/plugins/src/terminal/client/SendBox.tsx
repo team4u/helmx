@@ -1,7 +1,7 @@
 /**
  * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion,
  * active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough, bracketed-paste warning,
- * ArrowUp/Down history recall, and image attachment upload.
+ * ArrowUp/Down history recall, and arbitrary attachment upload.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
@@ -40,10 +40,10 @@ import {
 } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import {
-  dataTransferHasImageDrag,
-  extractDroppedImageFiles,
-  extractPastedImagesFromClipboardData,
-  formatPastedImagePathsForTerminal,
+  dataTransferHasFileDrag,
+  extractDroppedFiles,
+  extractPastedFilesFromClipboardData,
+  formatAttachedPathsForTerminal,
 } from './clipboard-links.ts'
 import {
   MAX_SENDBOX_HEIGHT,
@@ -83,7 +83,7 @@ export interface SendBoxProps {
   onConsumeOnceModifiers?: () => void
   onClearModifiers?: () => void
   pendingInsert?: { seq: number; text: string } | null
-  onUploadImages?: (files: readonly File[]) => Promise<readonly string[]>
+  onUploadAttachments?: (files: readonly File[]) => Promise<readonly string[]>
   onBlockedAttempt?: () => void
 }
 
@@ -172,7 +172,7 @@ export function SendBox({
   onConsumeOnceModifiers,
   onClearModifiers,
   pendingInsert,
-  onUploadImages,
+  onUploadAttachments,
   onBlockedAttempt,
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
@@ -180,7 +180,8 @@ export function SendBox({
 
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
-  const [uploadingImages, setUploadingImages] = useState(false)
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const uploadingAttachments = uploadingCount > 0
   const [pendingMultiLineSubmit, setPendingMultiLineSubmit] = useState<boolean | null>(null)
   const [history, setHistory] = usePersistedState<string[]>('sendbox-history', [], {
     tier: 'local',
@@ -368,7 +369,7 @@ export function SendBox({
         if (text.length > 0) onBlockedAttempt?.()
         return
       }
-      if (sending || text.length === 0) return
+      if (sending || uploadingAttachments || text.length === 0) return
       setSending(true)
       try {
         const result = await dispatchSendBoxText({
@@ -399,21 +400,25 @@ export function SendBox({
         setSending(false)
       }
     },
-    [disabled, sending, text, getXterm, onSendSequence, setHistory, onBlockedAttempt],
+    [disabled, sending, uploadingAttachments, text, getXterm, onSendSequence, setHistory, onBlockedAttempt],
   )
 
-  const insertUploadedImagePaths = useCallback(
+  const insertUploadedAttachmentPaths = useCallback(
     async (files: readonly File[]): Promise<void> => {
-      if (!onUploadImages || disabled || files.length === 0) return
+      if (!onUploadAttachments || disabled || files.length === 0) return
       const el = textareaRef.current
-      const start = el?.selectionStart ?? textRef.current.length
+      const snapshotText = textRef.current
+      const start = el?.selectionStart ?? snapshotText.length
       const end = el?.selectionEnd ?? start
-      setUploadingImages(true)
+      setUploadingCount((prev) => prev + 1)
       try {
-        const formatted = formatPastedImagePathsForTerminal(await onUploadImages(files))
+        const formatted = formatAttachedPathsForTerminal(await onUploadAttachments(files))
         if (formatted.length === 0) return
         setText((prev) => {
-          const { next, cursor } = spliceWithLeadingSpace(prev, start, end, formatted)
+          const useOriginalRange = prev === snapshotText
+          const insertStart = useOriginalRange ? start : (el?.selectionStart ?? prev.length)
+          const insertEnd = useOriginalRange ? end : (el?.selectionEnd ?? insertStart)
+          const { next, cursor } = spliceWithLeadingSpace(prev, insertStart, insertEnd, formatted)
           if (el) {
             queueMicrotask(() => {
               if (el.isConnected) focusAndSetCaret(el, cursor)
@@ -423,53 +428,58 @@ export function SendBox({
         })
         setPendingMultiLineSubmit(null)
       } finally {
-        setUploadingImages(false)
+        setUploadingCount((prev) => Math.max(0, prev - 1))
       }
     },
-    [disabled, onUploadImages],
+    [disabled, onUploadAttachments],
   )
 
   const handlePaste = useCallback(
     (e: ReactClipboardEvent<HTMLTextAreaElement>): void => {
-      if (!onUploadImages || disabled) return
-      const images = extractPastedImagesFromClipboardData(e.clipboardData)
-      if (images.length === 0) return
+      if (!onUploadAttachments || disabled) return
+      const files = extractPastedFilesFromClipboardData(e.clipboardData)
+      if (files.length === 0) return
       e.preventDefault()
       e.stopPropagation()
-      void insertUploadedImagePaths(images)
+      void insertUploadedAttachmentPaths(files)
     },
-    [disabled, insertUploadedImagePaths, onUploadImages],
+    [disabled, insertUploadedAttachmentPaths, onUploadAttachments],
   )
 
   const handleCardDragOver = useCallback(
     (e: ReactDragEvent<HTMLDivElement>): void => {
-      if (!onUploadImages || disabled || !dataTransferHasImageDrag(e.dataTransfer)) return
+      if (!onUploadAttachments || disabled || !dataTransferHasFileDrag(e.dataTransfer)) return
       e.preventDefault()
       e.stopPropagation()
       e.dataTransfer.dropEffect = 'copy'
     },
-    [disabled, onUploadImages],
+    [disabled, onUploadAttachments],
   )
 
   const handleCardDrop = useCallback(
     (e: ReactDragEvent<HTMLDivElement>): void => {
-      if (!onUploadImages || disabled) return
-      const images = extractDroppedImageFiles(e.dataTransfer)
-      if (images.length === 0) return
+      if (!onUploadAttachments || disabled) return
+      const { files, skippedDirectories } = extractDroppedFiles(e.dataTransfer)
+      if (files.length === 0 && skippedDirectories.length === 0) return
       e.preventDefault()
       e.stopPropagation()
-      void insertUploadedImagePaths(images)
+      if (skippedDirectories.length > 0) {
+        ctx.notify(t(TERMINAL_INPUT_COPY.sendBoxDirectoryUnsupported), 'warning')
+      }
+      if (files.length > 0) {
+        void insertUploadedAttachmentPaths(files)
+      }
     },
-    [disabled, insertUploadedImagePaths, onUploadImages],
+    [ctx, disabled, insertUploadedAttachmentPaths, onUploadAttachments, t],
   )
 
   const handleFileInputChange = useCallback(
     (e: ChangeEvent<HTMLInputElement>): void => {
       const files = e.target.files ? Array.from(e.target.files) : []
       e.target.value = ''
-      if (files.length > 0) void insertUploadedImagePaths(files)
+      if (files.length > 0) void insertUploadedAttachmentPaths(files)
     },
-    [insertUploadedImagePaths],
+    [insertUploadedAttachmentPaths],
   )
 
   const handleTriggerAtMention = useCallback((): void => {
@@ -646,7 +656,7 @@ export function SendBox({
     }
   }
 
-  const dispatchDisabled = disabled || sending || text.length === 0
+  const dispatchDisabled = disabled || sending || uploadingAttachments || text.length === 0
 
   return (
     <div
@@ -782,21 +792,20 @@ export function SendBox({
           ) : null}
 
           <div className="term-sendbox-row">
-            {onUploadImages ? (
+            {onUploadAttachments ? (
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/gif,image/webp"
                 multiple
                 className="sr-only"
                 tabIndex={-1}
                 aria-hidden="true"
-                data-testid="terminal-sendbox-image-input"
+                data-testid="terminal-sendbox-file-input"
                 onChange={handleFileInputChange}
               />
             ) : null}
 
-            {onUploadImages && terminalId ? (
+            {onUploadAttachments && terminalId ? (
               <DropdownMenu
                 onOpenChange={(open) => {
                   if (open) skipAddMenuCloseFocusRef.current = false
@@ -806,9 +815,9 @@ export function SendBox({
                   <IconButton
                     variant="ghost"
                     size="sm"
-                    icon={uploadingImages ? 'loader' : 'plus'}
+                    icon={uploadingAttachments ? 'loader' : 'plus'}
                     label={t(TERMINAL_INPUT_COPY.sendBoxAddMenu)}
-                    disabled={disabled || uploadingImages}
+                    disabled={disabled || uploadingAttachments}
                     className="term-sendbox-attach-btn"
                     data-testid="terminal-sendbox-add-menu"
                     onMouseDown={(e) => e.preventDefault()}
@@ -840,25 +849,25 @@ export function SendBox({
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     icon="paperclip"
-                    data-testid="terminal-sendbox-attach-image"
+                    data-testid="terminal-sendbox-attach-file"
                     onSelect={() => {
                       skipAddMenuCloseFocusRef.current = true
                       fileInputRef.current?.click()
                     }}
                   >
-                    {t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
+                    {t(TERMINAL_INPUT_COPY.sendBoxAttachFile)}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-            ) : onUploadImages ? (
+            ) : onUploadAttachments ? (
               <IconButton
                 variant="ghost"
                 size="sm"
-                icon={uploadingImages ? 'loader' : 'paperclip'}
-                label={t(TERMINAL_INPUT_COPY.sendBoxAttachImage)}
-                disabled={disabled || uploadingImages}
+                icon={uploadingAttachments ? 'loader' : 'paperclip'}
+                label={t(TERMINAL_INPUT_COPY.sendBoxAttachFile)}
+                disabled={disabled || uploadingAttachments}
                 className="term-sendbox-attach-btn"
-                data-testid="terminal-sendbox-attach-image"
+                data-testid="terminal-sendbox-attach-file"
                 onPointerDown={(e) => e.preventDefault()}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => fileInputRef.current?.click()}

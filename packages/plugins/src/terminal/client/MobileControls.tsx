@@ -380,7 +380,7 @@ export interface MobileControlsProps {
   preferences?: TerminalPreferencesDoc
   onOpenToolbarManager?: () => void
   onOpenKeybindingManager?: () => void
-  onUploadImages?: (files: readonly File[]) => Promise<readonly string[]>
+  onUploadAttachments?: (files: readonly File[]) => Promise<readonly string[]>
 }
 
 const REPEAT_DELAY_MS = 350
@@ -407,7 +407,7 @@ export function MobileControls({
   preferences: preferencesProp,
   onOpenToolbarManager,
   onOpenKeybindingManager,
-  onUploadImages,
+  onUploadAttachments,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
   const keepAliveBoundary = useKeepAliveBoundary()
@@ -940,7 +940,7 @@ export function MobileControls({
           onClose={() => setActivePanel('none')}
           autoFocus={autoFocusSendBox}
           pendingInsert={pendingSendBoxInsert}
-          onUploadImages={onUploadImages}
+          onUploadAttachments={onUploadAttachments}
         />
       ) : null}
 

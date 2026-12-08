@@ -41,7 +41,7 @@ import {
   createTerminalKeyEventHandler,
   createWrappedUrlLinkProvider,
   decodeOsc52Payload,
-  extractPastedImagesFromClipboardData,
+  extractPastedFilesFromClipboardData,
   extractTerminalUrls,
   openSafeExternalUrl,
   type ExtractedTerminalUrl,
@@ -708,7 +708,7 @@ export interface XtermManagerOptions {
   onResize?: (cols: number, rows: number) => void
   onFocusChange?: (focused: boolean) => void
   onClipboardCopy?: (text: string) => void
-  onPasteImages?: (files: File[]) => void
+  onPasteFiles?: (files: File[]) => void
   onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onAgentCtrlVInsecureHint?: () => void
   isAgentTerminal?: () => boolean
@@ -738,7 +738,7 @@ export class XtermManager {
   private readonly onResizeCb?: (cols: number, rows: number) => void
   private readonly onFocusChangeCb?: (focused: boolean) => void
   private readonly onClipboardCopyCb?: (text: string) => void
-  private readonly onPasteImagesCb?: (files: File[]) => void
+  private readonly onPasteFilesCb?: (files: File[]) => void
   private readonly onScrollPositionChangeCb?: (isAtBottom: boolean) => void
   private readonly onScrollbackStateChangeCb?: (state: ScrollbackStateSnapshot) => void
   private readonly onMobileLinkTapCb?: (url: string) => void
@@ -782,7 +782,7 @@ export class XtermManager {
     this.onResizeCb = options.onResize
     this.onFocusChangeCb = options.onFocusChange
     this.onClipboardCopyCb = options.onClipboardCopy
-    this.onPasteImagesCb = options.onPasteImages
+    this.onPasteFilesCb = options.onPasteFiles
     this.onScrollPositionChangeCb = options.onScrollPositionChange
     this.onScrollbackStateChangeCb = options.onScrollbackStateChange
     this.onMobileLinkTapCb = options.onMobileLinkTap
@@ -935,7 +935,7 @@ export class XtermManager {
               options.onData?.(text)
             }
           },
-          onPasteImages: options.onPasteImages,
+          onPasteFiles: options.onPasteFiles,
           onPasteError: options.onPasteError,
           onAgentCtrlVInsecureHint: options.onAgentCtrlVInsecureHint,
           isAgentTerminal: options.isAgentTerminal,
@@ -1033,17 +1033,17 @@ export class XtermManager {
       container.removeEventListener('touchmove', cancelPendingAnchorOnUserScroll, { capture: true })
     })
 
-    // Capture-phase image paste listener: xterm.js calls `e.stopPropagation()` on its bubble-phase
-    // `textarea` paste handler, so capture phase ensures screenshot/file image pastes are caught first.
-    if (this.onPasteImagesCb !== undefined) {
+    // Capture-phase file paste listener: xterm.js calls `e.stopPropagation()` on its bubble-phase
+    // `textarea` paste handler, so capture phase ensures screenshot/file pastes are caught first.
+    if (this.onPasteFilesCb !== undefined) {
       const handlePasteCapture = (event: Event): void => {
         if (this.disposed) return
         const clipboardEvent = event as ClipboardEvent
-        const images = extractPastedImagesFromClipboardData(clipboardEvent.clipboardData)
-        if (images.length === 0) return
+        const files = extractPastedFilesFromClipboardData(clipboardEvent.clipboardData)
+        if (files.length === 0) return
         clipboardEvent.preventDefault()
         clipboardEvent.stopPropagation()
-        this.onPasteImagesCb?.(images)
+        this.onPasteFilesCb?.(files)
       }
       container.addEventListener('paste', handlePasteCapture, { capture: true })
       this.containerCleanups.push(() => {

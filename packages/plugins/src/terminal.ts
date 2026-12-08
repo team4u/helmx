@@ -56,11 +56,11 @@ import {
 } from './contracts.js'
 import { getConversationOrUndefined } from './shared-helpers.js'
 import {
-  MAX_TERMINAL_PASTE_IMAGE_BYTES,
-  TERMINAL_PASTE_IMAGE_ROUTE_PATH,
-  TerminalPasteImageStore,
-  readImageUploadStreamWithLimit,
-} from './terminal/image-paste.js'
+  MAX_TERMINAL_ATTACHMENT_BYTES,
+  TERMINAL_ATTACHMENT_ROUTE_PATH,
+  TerminalAttachmentStore,
+  readAttachmentUploadStreamWithLimit,
+} from './terminal/attachments.js'
 import {
   TerminalManager,
   type CreateTerminalInput,
@@ -646,7 +646,7 @@ export function createTerminalPlugin(): PluginDefinition {
 
       const workspaceFileCache = createWorkspaceFileCache()
       const provider = createHostTerminalPipeProvider(ctx)
-      const pasteImageStore = new TerminalPasteImageStore({
+      const attachmentStore = new TerminalAttachmentStore({
         localDataDir: ctx.dataDir,
         getNodeInfo: (nodeId) => provider.getNodeInfo(nodeId),
         scopedFs: (target) => ctx.host.scopedFs(target),
@@ -660,7 +660,7 @@ export function createTerminalPlugin(): PluginDefinition {
         launchDoc,
         summaryDoc,
         redact: (text) => ctx.host.redact(text),
-        onSessionsRemoved: (removed) => pasteImageStore.cleanupSessions(removed),
+        onSessionsRemoved: (removed) => attachmentStore.cleanupSessions(removed),
       })
 
       /** Resolve a conversation into a `TerminalScopeGuardContext`; fail-closed on any doubt. */
@@ -815,7 +815,7 @@ export function createTerminalPlugin(): PluginDefinition {
             if (nodeId === '') return
             const online = ev.removed === true ? false : ev.node?.online === true
             if (!online) {
-              pasteImageStore.onNodeOffline(nodeId)
+              attachmentStore.onNodeOffline(nodeId)
             }
             await manager.onNodeChanged(nodeId, online).catch(() => undefined)
           })
@@ -825,7 +825,7 @@ export function createTerminalPlugin(): PluginDefinition {
         },
         async reconcile() {
           await manager.reconcile()
-          await pasteImageStore.pruneLocalOrphans(manager.getSessionIds()).catch(() => undefined)
+          await attachmentStore.pruneLocalOrphans(manager.getSessionIds()).catch(() => undefined)
         },
         async stop() {
           await manager.stop()
@@ -1239,42 +1239,67 @@ export function createTerminalPlugin(): PluginDefinition {
       })
 
       // ---------------------------------------------------------------------
-      // Binary Route: Pasted / Dropped Image Upload (`POST /terminals/:id/paste-image`)
+      // Binary Route: Uploaded / Pasted / Dropped Attachment (`POST /terminals/:id/attachments`)
       // ---------------------------------------------------------------------
       ctx.route({
         method: 'POST',
-        path: TERMINAL_PASTE_IMAGE_ROUTE_PATH,
+        path: TERMINAL_ATTACHMENT_ROUTE_PATH,
         async handler(req, { params }) {
           const id = (params['id'] ?? '').trim()
           if (id.length === 0) {
-            throw new HelmxError('validation_error', 'Terminal ID is required for image upload', 400)
+            throw new HelmxError('validation_error', 'Terminal ID is required for attachment upload', 400)
           }
+
+          const url = new URL(req.url, 'http://localhost')
+          const rawFilename = url.searchParams.get('name') ?? undefined
+          const hasFilename = rawFilename !== undefined && rawFilename.trim().length > 0
 
           const session = manager.getOpenSession(id)
           let restricted = false
+          let resolvedScope: TerminalScopeGuardContext | undefined
           if (session.conversationId !== undefined) {
             const conv = getConversationOrUndefined(ctx.host, session.conversationId)
             if (conv === undefined) {
               throw new HelmxError(
                 'path_outside_workspace',
-                `path_outside_workspace: conversation #${session.conversationId} not found; refusing to store image with an unverified scope`,
+                `path_outside_workspace: conversation #${session.conversationId} not found; refusing to store attachment with an unverified scope`,
                 403,
                 { conversationId: session.conversationId, id: session.id },
               )
             }
-            const scope = await resolveScopeGuardForConversation(conv)
-            manager.getOpenSession(id, scope)
-            restricted = scope?.restricted === true
+            resolvedScope = await resolveScopeGuardForConversation(conv)
+            manager.getOpenSession(id, resolvedScope)
+            restricted = resolvedScope?.restricted === true
           }
 
-          assertNodeOnlineForSession(session, 'cannot store pasted image')
+          assertNodeOnlineForSession(session, 'cannot store attachment')
 
-          const bytes = await readImageUploadStreamWithLimit(req, MAX_TERMINAL_PASTE_IMAGE_BYTES)
-          const result = await pasteImageStore.writeImage({
+          const bytes = await readAttachmentUploadStreamWithLimit(req, MAX_TERMINAL_ATTACHMENT_BYTES, {
+            allowEmpty: hasFilename,
+          })
+          const result = await attachmentStore.writeAttachment({
             session,
             bytes,
+            ...(rawFilename !== undefined ? { filename: rawFilename } : {}),
+            ...(req.headers.get('content-type') !== null
+              ? { contentType: req.headers.get('content-type')! }
+              : {}),
             restricted,
             signal: req.signal,
+            assertSessionStillOpen: () => {
+              if (session.conversationId !== undefined) {
+                const conv = getConversationOrUndefined(ctx.host, session.conversationId)
+                if (conv === undefined) {
+                  throw new HelmxError(
+                    'path_outside_workspace',
+                    `path_outside_workspace: conversation #${session.conversationId} not found; refusing to store attachment with an unverified scope`,
+                    403,
+                    { conversationId: session.conversationId, id: session.id },
+                  )
+                }
+              }
+              manager.getOpenSession(id, resolvedScope)
+            },
           })
           return new Response(JSON.stringify(result), {
             status: 201,
