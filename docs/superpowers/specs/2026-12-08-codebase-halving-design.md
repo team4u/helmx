@@ -1,8 +1,8 @@
 # Helmx 全仓代码系统性瘦身（不破功能、保 16 包架构）总体架构设计（v3）
 
-> 日期：2026-12-08（经 SP-1 落地实测、SP-2 逐文件核算与 SP-3 源码复盘修订版 v3）  
-> 策略：保 16 包单向依赖外壳 + 极简外部依赖（全仓仅新增 `vitest` + `zustand`）+ **5 个实干阶段**（取消独立 SP-3，样式与卫生工作并入 SP-4 / SP-5 / SP-6 同步一次改到位）  
-> 诚实目标（不靠搬移文件、不破坏包边界、不牺牲外部插件独立隔离）：生产源码由 **452.1k 行** 实砍至 **~315k~335k 行（-26%~-30%，净减 ~117k~137k）**，测试由 **428.3k 行** 收薄至 **~240k~275k 行（-36%~-44%，净减 ~153k~190k）**，全仓总计由 **880.3k 行** 降至 **~555k~610k 行（-31%~-37%，净减 ~270k~325k）**。
+> 日期：2026-12-08（经 SP-1 落地实测、SP-2 逐文件核算与全仓目录算术校准版 v4）  
+> 策略：路线 1（守住 16 包单向依赖外壳与内外插件同轨铁律 + 全仓仅新增 `vitest` + `zustand` + **5 个实干阶段**，精准去除重复样板、对称镜像与过度拆层“纯脂肪”，不为凑 50% 数字自毁架构护栏）  
+> 诚实目标（不靠搬移文件、不破坏包边界、不牺牲外部插件独立隔离）：生产源码由 **452.1k 行** 实砍至 **~375k~395k 行（-13%~-17%，净减 ~57k~77k 纯冗余逻辑）**，测试由 **428.3k 行** 收薄至 **~280k~320k 行（-26%~-35%，净减 ~110k~150k）**，全仓总计由 **880.3k 行** 降至 **~655k~715k 行（-19%~-25%，净减 ~170k~225k）**。
 
 ---
 
@@ -71,26 +71,26 @@
 | **SP-1** | ✅ 已合入 `main`（`8ed52c2fc`） | Vitest 三池迁移、删 10 个旧分片脚本、全仓 636 测试去 `node:test`/去默认 timeout、多维能力/SSE/URL Hash/Storage 基线锁 | **-4.9k**（实测，含脚本与超时样板净减） | 已含在左列（全量 636 文件 7,172 passed） | [SP-1 计划](../plans/2026-12-08-sp1-vitest-and-baseline-plan.md) |
 | **SP-2** | 🔄 进行中 | `@helmx/protocol/browser` `s.*` + `Infer<T>` + `CORE_HTTP_ROUTES` + `createCoreRpcClient`；`kernel` 5 大校验器；21 插件清零手写 JSON Schema；`cli` 去镜像（不动 `generate-sdk-types.mjs`） | **~-6.4k**（逐文件实测，另解锁 SP-5 `-932L`） | **~-1.5k ~ -2.2k** | [SP-2 计划](../plans/2026-12-08-sp2-typebox-protocol-cli-plan.md) |
 | ~~SP-3~~ | ⛔ 已取消并拍平 | 放弃 Tailwind v4；`plugin-ui-hygiene.ts` 瘦身并入 SP-4；`Utilities.css` 与宿主 CSS 并入 SP-5；插件 CSS 并入 SP-6 | — | — | — |
-| **SP-4** | 待规划 | `plugin-build`（用自带 `esbuild` 压薄 1,180L `plugin-ui-hygiene.ts` + 去路径/落盘重复）；`env-io`/`envfabric`/`node` 去三包 pipe/fs/升级镜像；`kernel` 合并 199 文件过度转发层；`hub-http` 路由样板收口（保全部跨包窄端口，不搬移 `core-skills/*.ts`） | **~-12k ~ -15k** | **~-20k ~ -30k** | 待 SP-2 完成后编订 |
-| **SP-5** | 待规划 | `web` 切 Zustand（替换 ~15k 手写 Store/Tabs/Stage）+ 用 `createCoreRpcClient` 删 932L `api.ts` + 5 管理中心抽 `<ResourceCenter>` + 瘦身 `conversation`/`omnibox`；`ui` 瘦身 `MarkdownEditor`/`TabStrip` 并合并 106 碎片文件；`plugin-client` 去重；**同批**扩充 `Utilities.css` 并收敛 `ui`（8.4k）与 `web`（10.5k）CSS | **~-45k ~ -55k** | **~-75k ~ -90k** | 待 SP-4 完成后编订 |
-| **SP-6a~6d** | 待规划 | 保持外部同轨契约，四波并行重写 TSX + 配套 CSS：`6a terminal`（37.7k→~17k）、`6b workflow`（27.9k→~14.5k）、`6c notes`（27.5k→~14.5k）、`6d swarm` + 17 插件（63.8k→~44k） | **~-48k ~ -58k** | **~-55k ~ -68k** | 待 SP-5 完成后编订 |
-| **累计总计** | — | **保 16 包外壳、仅增 2 依赖、零搬家凑数** | **~-117k ~ -137k（-26% ~ -30%）** | **~-153k ~ -190k（-36% ~ -44%）** | 全仓 **-31% ~ -37%**（~270k~325k） |
+| **SP-4** | 待规划 | `env-io`/`envfabric`/`node` 去三包 pipe/fs/升级镜像；`plugin-build` 去路径/原子落盘四处重复（保留零依赖稳定 `plugin-ui-hygiene.ts` 与 `t=0` `scripts/`，不用无 AST 的 `esbuild` 硬改）；`kernel` 合并 199 文件过度转发层；`hub-http` 路由样板收口（保全部跨包窄端口，不搬移 `core-skills/*.ts`） | **~-7k ~ -10k** | **~-15k ~ -25k** | 待 SP-2 完成后编订 |
+| **SP-5** | 待规划 | `web` 切 Zustand（替换容器与 controller 胶水，保留业务规则）+ 用 `createCoreRpcClient` 删 932L `api.ts` + 5 管理中心抽 `<ResourceCenter>` + 瘦身 `conversation`/`omnibox`；`ui` 瘦身 `MarkdownEditor`/`TabStrip` 并合并 106 碎片文件；`plugin-client` 去重；**同批**扩充 `Utilities.css` 并收敛 `ui`/`web` 纯 CSS 冗余 | **~-20k ~ -28k** | **~-50k ~ -65k** | 待 SP-4 完成后编订 |
+| **SP-6a~6d** | 待规划 | 保持外部同轨契约，四波并行重写 TSX + 配套 CSS：`6a terminal`（37.7k→~22k~25k）、`6b workflow`（27.9k→~18k~20k）、`6c notes`（27.5k→~18k~20k）、`6d swarm` + 17 插件（63.8k→~50k~54k） | **~-25k ~ -35k** | **~-45k ~ -60k** | 待 SP-5 完成后编订 |
+| **累计总计** | — | **保 16 包外壳、仅增 2 依赖、零搬家凑数** | **~-57k ~ -77k（-13% ~ -17%）** | **~-110k ~ -150k（-26% ~ -35%）** | 全仓 **-19% ~ -25%**（~170k~225k） |
 
 ---
 
 ## 4. 各后续阶段（SP-4 / SP-5 / SP-6）核心改动边界
 
-### 4.1 SP-4：后端与构建基座收薄（零新依赖）
-1. **`@helmx/plugin-build`（~-2.2k~2.8k）**：利用包内既有的 `esbuild` 替换 `plugin-ui-hygiene.ts`（1,180L → ~300L）的手写 JSX/正则词法器（绝不让 `t=0` 的 `scripts/check-test-hygiene.mjs` 跨依赖 `dist/`）；收敛 `standalone-bundle.ts`、`client-containment.ts`、`prebuilt-client.ts`、`external-loader.ts` 四处重复的 realpath 逃逸检查与原子目录替换。
-2. **`@helmx/env-io` / `@helmx/envfabric` / `@helmx/node`（~-3.5k~4.5k）**：将双端对称的双向 pipe framing/背压、路径沙箱、目录扫描与流式文件分块下沉至三包共用的 `@helmx/env-io`；精简升级状态机样板。
-3. **`@helmx/kernel`（~-5k~7k）**：拍平 199 个文件中的多层会话生命周期/输入提交/运行时转发壳；复用 SP-2 `s.*` + `compileValidator` 精简 `tools/`（`edit-engine`/`artifact-tools`/`shell-exec`/`tool-result-contract`）入参与截断样板。保留全部跨包窄端口与 `core-skills/*.ts` 代码级双向锁。
-4. **`@helmx/hub-http`（~-0.8k~1.2k）**：保持 `core-operation-router.ts` 与 `sse.ts` 字节背压，收敛 `plugin-routes`/`conversation-routes`/`node-routes`/`asset-routes` 重复的路径解码、查询解析与响应包装。
+### 4.1 SP-4：后端与构建基座收薄（零新依赖，~-7k~10k）
+1. **`@helmx/plugin-build`（~-1.0k~1.5k）**：保留零依赖稳定的 `plugin-ui-hygiene.ts`（`esbuild` 无 AST API，不用文本转译硬改；也不让 `t=0` 的 `scripts/check-test-hygiene.mjs` 跨依赖 `dist/`）；聚焦收敛 `standalone-bundle.ts`、`client-containment.ts`、`prebuilt-client.ts`、`external-loader.ts` 四处重复的 realpath 逃逸检查与原子目录替换。
+2. **`@helmx/env-io` / `@helmx/envfabric` / `@helmx/node`（~-2.0k~3.0k）**：将双端对称的 5-byte pipe 帧编解码（`encodePipeFrame` / `encodeNodePipeFrame`）、背压、路径沙箱与流式文件分块下沉至三包共用的 `@helmx/env-io`；精简升级状态机样板。
+3. **`@helmx/kernel`（~-3.5k~5.0k）**：拍平 199 个文件中的多层会话生命周期/输入提交/运行时转发壳；复用 SP-2 `s.*` + `compileValidator` 精简 `tools/`（`edit-engine`/`artifact-tools`/`shell-exec`/`tool-result-contract`）入参与截断样板。保留全部跨包窄端口与 `core-skills/*.ts` 代码级双向锁。
+4. **`@helmx/hub-http`（~-0.6k~1.0k）**：保持 `core-operation-router.ts` 与 `sse.ts` 字节背压，收敛 `plugin-routes`/`conversation-routes`/`node-routes`/`asset-routes` 重复的路径解码、查询解析与响应包装。
 
-### 4.2 SP-5：UI、Plugin-Client 与 Web 状态/组件/CSS 同批重构（仅增 `zustand`）
-1. **Web 状态迁至 Zustand**：替换 `workspace-tabs-model.ts`（2,414L）、`workspace-tabs-controller.ts`（1,219L）、`nav-actions.ts`（1,205L）、`right-stage-model.ts`（959L）、`helmx-store.ts`（756L）等 ~15k 手写编排；通过自定义 storage 适配器 100% 维持 `helmx:state:v1:` 存储键、`local`/`session`/`hybrid` 三层语义、`conv:<id>` 自动 GC 与唯一 URL Hash 导航（受 SP-1 `protocol-persistence-baseline.test.ts` 硬锁定）。
-2. **删掉 932L `web/src/lib/api.ts` + 抽 `<ResourceCenter>`**：全面切至 SP-2 的 `createCoreRpcClient`；将 `profiles`/`skills`/`models`/`nodes`/`plugins` 五个管理中心合并为泛型 `<ResourceCenter>`（`<Screen toolbar>` + 右侧 `DetailDrawer` 规范不变）；精简 `conversation` 时间线（33.2k）与 `omnibox`（5.6k）。
-3. **`@helmx/ui` 与 `@helmx/plugin-client` 去重瘦身**：精简 `MarkdownEditor`（~6k → ~1.8k）与 `TabStrip`（3.5k → ~1.1k），合并 `primitives/` 106 个碎片文件为 ~30 个高内聚组件；`plugin-client` 直接复用 `@helmx/ui` 消除重复 Picker/SchemaForm。
-4. **纯 CSS 同批合并瘦身（不加冗余 React 布局组件）**：不在 `@helmx/ui` 重复造 `<Row>`/`<Surface>`（已有 `<Stack>` 与 `<Card>`，避免膨胀 `UI_SHARED_EXPORTS` 与离线 SDK 快照）；只在 `Utilities.css`（`@layer ui-primitives`）补 ~40 行高频工具类，同步将 `ui`（8.4k）与 `web`（10.5k）CSS 随组件重写一次压薄去重。
+### 4.2 SP-5：UI、Plugin-Client 与 Web 状态/组件/CSS 同批重构（仅增 `zustand`，~-20k~28k）
+1. **Web 状态迁至 Zustand（~-3k~4k）**：替换 `helmx-store.ts`、`store-context.ts` 与 controller/nav 容器胶水（完整保留 `workspace-tabs-model` / `right-stage-model` / `url-hash-model` 的业务状态转移规则）；通过自定义 storage 适配器 100% 维持 `helmx:state:v1:` 存储键、`local`/`session`/`hybrid` 三层语义、`conv:<id>` 自动 GC 与唯一 URL Hash 导航（受 SP-1 `protocol-persistence-baseline.test.ts` 硬锁定）。
+2. **删掉 932L `web/src/lib/api.ts` + 抽 `<ResourceCenter>`（~-4.5k~6k）**：全面切至 SP-2 的 `createCoreRpcClient`；将 `profiles`/`skills`/`models`/`nodes`/`plugins`（共 15.2k）五个管理中心的列表+抽屉公共外壳收敛为泛型 `<ResourceCenter>`；精简 `conversation` 时间线（33.2k）与 `omnibox`（5.6k）（~-5k~7k）。
+3. **`@helmx/ui` 与 `@helmx/plugin-client` 去重瘦身（~-7k~10k）**：精简 `MarkdownEditor`（TS 4.6k → ~2k，并在 SP-5 前评估高复杂度子模块是否有更轻实现）与 `TabStrip`（TS 2.6k → ~1.3k），合并 `primitives/` 106 个碎片文件为 ~30 个高内聚组件；`plugin-client` 直接复用 `@helmx/ui` 消除重复 Picker/SchemaForm。
+4. **纯 CSS 同批合并瘦身（不加冗余 React 布局组件）**：不在 `@helmx/ui` 重复造 `<Row>`/`<Surface>`（已有 `<Stack>` 与 `<Card>`，避免膨胀 `UI_SHARED_EXPORTS` 与离线 SDK 快照）；只在 `Utilities.css`（`@layer ui-primitives`）补 ~40 行高频工具类，同步收敛 `ui` 与 `web` 重复 CSS。
 
 ### 4.3 SP-6a~6d：21 个内置插件 TSX + CSS 同步重写
 严格维持外部插件同轨隔离契约，在 `@helmx/plugin-client` 沉淀轻量声明式列表/抽屉/表单辅助，按 4 个独立互不冲突的波次并行推进：
