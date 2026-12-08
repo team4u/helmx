@@ -34,6 +34,14 @@ import {
   planVerifyStages,
   verifyUsageText,
 } from '../../../../scripts/verify.mjs'
+import {
+  EXTRA_PACKAGE_TEST_DEPS,
+  forwardTestDependencyClosure,
+  planTestCasRun,
+  recordTestCasPass,
+  REPO_GUARDS_UNIT_ID,
+  REPO_WIDE_GUARD_FILES,
+} from '../../../../scripts/lib/test-cas.mjs'
 import { FULL_TIER_TRIGGERS } from '../../../../scripts/lib/workspace-meta.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
@@ -389,5 +397,150 @@ test('scripts/typecheck.mjs: content SHA-256 fingerprint cache skips clean rerun
     assert.ok(mergedCache.targets['fixture-second']?.fingerprint, 'second target cache entry preserved after concurrent merge')
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('scripts/lib/test-cas.mjs: deterministic package CAS hits, transitive invalidation, test-only isolation, repo guards, bypass flags, and cross-worktree sharing', () => {
+  // Real-repo sanity: every repo-wide guard is isolated and extra audited edges resolve cleanly.
+  const realPlan = planTestCasRun({ repoRoot, casRoot: null, env: {} })
+  assert.ok(realPlan.totalFiles >= 600, `expected >=600 test files in repo, got ${realPlan.totalFiles}`)
+  const realGuardUnit = realPlan.units.find((u) => u.id === REPO_GUARDS_UNIT_ID)
+  assert.ok(realGuardUnit, 'real repo plan must contain __repo-guards unit')
+  assert.deepEqual(realGuardUnit.files, [...REPO_WIDE_GUARD_FILES].sort())
+  assert.ok(EXTRA_PACKAGE_TEST_DEPS.hub?.includes('cli'))
+  assert.ok(EXTRA_PACKAGE_TEST_DEPS.plugins?.includes('hub'))
+
+  const writeTree = (root: string, files: Record<string, string>) => {
+    for (const [rel, content] of Object.entries(files)) {
+      const abs = path.join(root, rel)
+      mkdirSync(path.dirname(abs), { recursive: true })
+      writeFileSync(abs, content, 'utf8')
+    }
+  }
+
+  const fixtureFiles: Record<string, string> = {
+    'package.json': '{"name":"fixture-monorepo","private":true}\n',
+    'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
+    'vitest.config.ts': 'export default {}\n',
+    'scripts/verify.mjs': 'export const v = 1\n',
+    'packages/core/package.json': JSON.stringify({ name: '@helmx/core' }),
+    'packages/core/src/index.ts': 'export const core = 1\n',
+    'packages/core/test/core.test.ts': 'export {}\n',
+    'packages/core/test/repo-guard.test.ts': 'export {}\n',
+    'packages/app/package.json': JSON.stringify({ name: '@helmx/app', dependencies: { '@helmx/core': 'workspace:*' } }),
+    'packages/app/src/index.ts': 'export const app = 1\n',
+    'packages/app/test/app.test.ts': 'export {}\n',
+    'packages/leaf/package.json': JSON.stringify({ name: '@helmx/leaf', devDependencies: { '@helmx/app': 'workspace:*' } }),
+    'packages/leaf/src/index.ts': 'export const leaf = 1\n',
+    'packages/leaf/test/leaf.test.ts': 'export {}\n',
+  }
+
+  const dirA = mkdtempSync(path.join(tmpdir(), 'helmx-test-cas-a-'))
+  const dirB = mkdtempSync(path.join(tmpdir(), 'helmx-test-cas-b-'))
+  const casRoot = mkdtempSync(path.join(tmpdir(), 'helmx-test-cas-store-'))
+  const guards = ['packages/core/test/repo-guard.test.ts']
+
+  try {
+    writeTree(dirA, fixtureFiles)
+    writeTree(dirB, fixtureFiles)
+
+    // Verify forward dependency closure handles dependencies, devDependencies, and extraDeps transitively.
+    const closure = forwardTestDependencyClosure(
+      'leaf',
+      [
+        { name: '@helmx/core', dir: 'core', workspaceDeps: [] },
+        { name: '@helmx/app', dir: 'app', workspaceDeps: ['@helmx/core'] },
+        { name: '@helmx/leaf', dir: 'leaf', workspaceDeps: ['@helmx/app'] },
+      ],
+      {},
+    )
+    assert.deepEqual(closure, ['app', 'core', 'leaf'])
+
+    // 1. Cold run: all 4 units miss (core, app, leaf, __repo-guards).
+    const cold = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.equal(cold.enabled, true)
+    assert.equal(cold.allowWrite, true)
+    assert.equal(cold.cachedUnits.length, 0)
+    assert.deepEqual(cold.missedUnits.map((u) => u.id).sort(), [REPO_GUARDS_UNIT_ID, 'app', 'core', 'leaf'])
+    assert.equal(cold.runAll, true)
+    assert.equal(recordTestCasPass(cold), 4)
+
+    // 2. Warm rerun & cross-worktree sibling (dirB): 100% cache hit.
+    const warmA = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.equal(warmA.filesToRun.length, 0)
+    assert.equal(warmA.cachedUnits.length, 4)
+
+    const warmSibling = planTestCasRun({ repoRoot: dirB, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.equal(warmSibling.filesToRun.length, 0)
+    assert.equal(warmSibling.cachedUnits.length, 4)
+
+    // 3. Test-only edit in core: only `core` misses (downstream app/leaf & __repo-guards remain cached).
+    writeFileSync(path.join(dirA, 'packages/core/test/core.test.ts'), 'export const edited = true\n', 'utf8')
+    const afterCoreTestEdit = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.deepEqual(afterCoreTestEdit.missedUnits.map((u) => u.id), ['core'])
+    assert.deepEqual(afterCoreTestEdit.filesToRun, ['packages/core/test/core.test.ts'])
+    assert.equal(recordTestCasPass(afterCoreTestEdit), 1)
+
+    // 4. Source edit in app: invalidates app, downstream leaf, and __repo-guards — upstream core stays cached.
+    writeFileSync(path.join(dirA, 'packages/app/src/index.ts'), 'export const app = 2\n', 'utf8')
+    const afterAppSrcEdit = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.deepEqual(afterAppSrcEdit.missedUnits.map((u) => u.id).sort(), [REPO_GUARDS_UNIT_ID, 'app', 'leaf'])
+    assert.deepEqual(afterAppSrcEdit.cachedUnits.map((u) => u.id), ['core'])
+    assert.equal(recordTestCasPass(afterAppSrcEdit), 3)
+
+    // 5. Adding a new test file in leaf: invalidates leaf and __repo-guards (all-tests list changed).
+    writeFileSync(path.join(dirA, 'packages/leaf/test/extra.test.ts'), 'export {}\n', 'utf8')
+    const afterAddedTest = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.deepEqual(afterAddedTest.missedUnits.map((u) => u.id).sort(), [REPO_GUARDS_UNIT_ID, 'leaf'])
+    assert.equal(recordTestCasPass(afterAddedTest), 2)
+
+    // 6. Mode flip (forceIsolate: true) or global config edit invalidates all units.
+    const isoFlip = planTestCasRun({
+      repoRoot: dirA,
+      casRoot,
+      env: {},
+      forceIsolate: true,
+      repoWideGuardFiles: guards,
+      extraDeps: {},
+    })
+    assert.equal(isoFlip.cachedUnits.length, 0)
+    assert.equal(isoFlip.missedUnits.length, 4)
+
+    writeFileSync(path.join(dirA, 'vitest.config.ts'), 'export default { changed: true }\n', 'utf8')
+    const afterGlobalEdit = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.equal(afterGlobalEdit.cachedUnits.length, 0)
+    assert.equal(afterGlobalEdit.missedUnits.length, 4)
+    assert.equal(recordTestCasPass(afterGlobalEdit), 4)
+
+    // 7. Bypass flags: --force bypasses read but allows write; HELMX_TEST_CAS=0 and CI=true disable both.
+    const forced = planTestCasRun({ repoRoot: dirA, casRoot, env: {}, force: true, repoWideGuardFiles: guards, extraDeps: {} })
+    assert.equal(forced.enabled, false)
+    assert.equal(forced.allowWrite, true)
+    assert.equal(forced.missedUnits.length, 4)
+
+    const disabledEnv = planTestCasRun({
+      repoRoot: dirA,
+      casRoot,
+      env: { HELMX_TEST_CAS: '0' },
+      repoWideGuardFiles: guards,
+      extraDeps: {},
+    })
+    assert.equal(disabledEnv.enabled, false)
+    assert.equal(disabledEnv.allowWrite, false)
+    assert.equal(recordTestCasPass(disabledEnv), 0)
+
+    const ciEnv = planTestCasRun({
+      repoRoot: dirA,
+      casRoot,
+      env: { CI: 'true' },
+      repoWideGuardFiles: guards,
+      extraDeps: {},
+    })
+    assert.equal(ciEnv.enabled, false)
+    assert.equal(ciEnv.allowWrite, false)
+  } finally {
+    rmSync(dirA, { recursive: true, force: true })
+    rmSync(dirB, { recursive: true, force: true })
+    rmSync(casRoot, { recursive: true, force: true })
   }
 })

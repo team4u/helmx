@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { planBuildStages, prepareBuildDist, saveBackendTscToCas, tryRestoreBackendTscFromCas } from './build.mjs';
 import { EARLY_TYPECHECK_TARGETS, POST_TSC_TYPECHECK_TARGETS, runParallelTypecheck } from './typecheck.mjs';
 import { runManagedCommandDetailed } from './lib/spawn-checked.mjs';
+import { planTestCasRun, recordTestCasPass } from './lib/test-cas.mjs';
 
 const defaultRepoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -300,20 +301,58 @@ export async function runVerify(options = {}) {
       // The build already consumed the clean flag; tests must be able to exercise warm caches.
       // Reuse Phase 1's freshly compiled backend `dist/` natively in Node 24 unless explicitly overridden.
       const { HELMX_CLEAN_DIST: _cleanDist, ...baseTestEnv } = env;
+      /** @type {NodeJS.ProcessEnv} */
       const testEnv = {
         ...baseTestEnv,
         VITEST_USE_DIST: baseTestEnv.VITEST_USE_DIST ?? '1',
       };
-      const testRes = await runManagedCommandDetailed(plan.testsCommand, {
-        cwd: repoRoot,
-        env: testEnv,
-        capture: false,
-        signal: controller.signal,
-        handleSignals: false,
+      const testCasPlan = planTestCasRun({
+        repoRoot,
+        env,
+        force: buildPlan.force,
+        useDist: testEnv.VITEST_USE_DIST === '1',
+        forceIsolate: testEnv.VITEST_FORCE_ISOLATE === '1',
       });
-      timingsMs.tests = Date.now() - testStart;
-      if (interruptedCode !== null) return interruptedCode;
-      if (testRes.code !== 0) return testRes.code;
+
+      if (testCasPlan.enabled && testCasPlan.filesToRun.length === 0) {
+        if (!quiet) {
+          console.error(
+            `[verify] test CAS: all ${testCasPlan.units.length} unit(s) verified unchanged ` +
+              `(${testCasPlan.totalFiles} files in ${testCasPlan.computeMs}ms), skipping Vitest ` +
+              `(use --force or HELMX_TEST_CAS=0 to rerun)`,
+          );
+        }
+        timingsMs.tests = Date.now() - testStart;
+      } else {
+        let effectiveTestsCommand = plan.testsCommand;
+        if (testCasPlan.enabled && !testCasPlan.runAll && testCasPlan.cachedUnits.length > 0) {
+          const cachedFileCount = testCasPlan.cachedUnits.reduce((sum, u) => sum + u.files.length, 0);
+          const missedLabels = testCasPlan.missedUnits.map((u) => u.id).join(', ');
+          if (!quiet) {
+            console.error(
+              `[verify] test CAS: ${testCasPlan.cachedUnits.length}/${testCasPlan.units.length} unit(s) cached ` +
+                `(${cachedFileCount} files skipped in ${testCasPlan.computeMs}ms), running ${testCasPlan.filesToRun.length} file(s): ${missedLabels}`,
+            );
+          }
+          effectiveTestsCommand = {
+            cmd: plan.testsCommand.cmd,
+            args: [path.join(repoRoot, 'scripts', 'test-suites.mjs'), '--files', ...testCasPlan.filesToRun],
+            label: `test:cas(${testCasPlan.filesToRun.length})`,
+          };
+        }
+
+        const testRes = await runManagedCommandDetailed(effectiveTestsCommand, {
+          cwd: repoRoot,
+          env: testEnv,
+          capture: false,
+          signal: controller.signal,
+          handleSignals: false,
+        });
+        timingsMs.tests = Date.now() - testStart;
+        if (interruptedCode !== null) return interruptedCode;
+        if (testRes.code !== 0) return testRes.code;
+        recordTestCasPass(testCasPlan);
+      }
     }
 
     timingsMs.total = Date.now() - totalStart;
