@@ -2,12 +2,10 @@ import type path from 'node:path'
 import type * as ts from 'typescript'
 
 export type HygieneRule =
-  | 'timeout-missing'
+  | 'no-node-test-import'
   | 'skip-without-reason'
   | 'suite-timeout-env'
   | 'unsafe-dom-assert'
-  | 'hook-timeout-missing'
-  | 'subtest-timeout-missing'
   | 'cross-package-test-helper'
 
 export interface HygieneViolation {
@@ -23,8 +21,6 @@ export interface HygieneReport {
     testCalls: number
     skipCalls: number
     todoCalls: number
-    subtestCalls: number
-    hookCalls: number
     helperImports: number
   }
 }
