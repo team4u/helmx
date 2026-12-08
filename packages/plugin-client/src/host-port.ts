@@ -82,7 +82,7 @@ export interface MarkdownInlineToken {
   readonly raw: string
 }
 
-/** AST transformer applied after the host's own remark plugins (pure, no React). */
+/** Pure AST transformer (no React); the host runs it after its block-level plugins but before hard line breaks are materialized. */
 export type MarkdownInlineTokenTransformer = (tree: unknown) => void
 
 /**
@@ -113,9 +113,10 @@ export interface MarkdownViewProps {
     signal: AbortSignal,
   ) => Promise<{ url: string; mime?: string; dispose?: () => void } | null>
   /**
-   * Adapter-supplied remark plugins that mark inline display tokens in the parsed body (appended after the
-   * host's own plugins). Keep the array reference stable across renders. Omit to render everything as plain
-   * Markdown.
+   * Adapter-supplied remark plugins that mark inline display tokens in the parsed body. The host runs them after
+   * its block-level plugins and before hard line breaks, so whitespace (including newlines) between two tokens is
+   * still one text node an adapter may absorb. Keep the array reference stable across renders. Omit to render
+   * everything as plain Markdown.
    */
   inlineTokenPlugins?: readonly MarkdownInlineTokenPlugin[]
   /**
