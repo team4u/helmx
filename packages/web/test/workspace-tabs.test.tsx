@@ -1929,7 +1929,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     }
   })
 
-  test('sidebar default pinned working items & explicit pinned settings: conversations/views open pinned, row menu omits redundant Pin, and Ctrl+Click/middle-click pin settings centers', async () => {
+  test('sidebar default pinned working items & preview/explicit-pin nav shells: conversations open pinned, views & settings open preview and replace in-place, and double-click/Ctrl+Click/middle-click pin them', async () => {
     const sidebarUi: HelmxStoreValue['uiContributions'] = [
       ...NOTES_UI,
       {
@@ -1964,6 +1964,27 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
           order: 10,
         },
       },
+      {
+        pluginId: 'builtin:workflow',
+        surface: 'screen',
+        spec: {
+          id: 'library',
+          label: { en: 'Workflows', 'zh-CN': '工作流' },
+          icon: 'workflow',
+          client: { module: 'client.tsx', export: 'WorkflowScreen' },
+        },
+      },
+      {
+        pluginId: 'builtin:workflow',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'workflow-nav',
+          label: { en: 'Workflows', 'zh-CN': '工作流' },
+          icon: 'workflow',
+          target: 'screen:builtin:workflow/library',
+          order: 20,
+        },
+      },
     ]
 
     const store = makeTestStore({
@@ -1975,7 +1996,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         makeConv(3, { title: 'Conv Three', updatedAt: 200 }),
       ],
       profiles: DEFAULT_PROFILES,
-      plugins: [makePlugin('builtin:notes'), makePlugin('builtin:triggers')],
+      plugins: [makePlugin('builtin:notes'), makePlugin('builtin:triggers'), makePlugin('builtin:workflow')],
       uiContributions: sidebarUi,
     })
 
@@ -2049,7 +2070,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         false,
       )
 
-      // 5. Switch to Views space -> opens single-page view pinned by default (quickEntry Notes excluded); switch to Settings space -> default click opens preview while Ctrl+Click & middle-click pin settings centers
+      // 5. Switch to Views space -> opens single-page view as family-scoped preview (quickEntry Notes excluded),
+      //    single-clicking another view replaces it in-place, and double-click / Ctrl+Click / middle-click pin views (same as Settings)
       await act(async () => {
         store.actions.closeWorkspaceTab('screen:builtin:notes/library')
       })
@@ -2060,7 +2082,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       assert.equal(
         store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:triggers/overview')?.preview,
-        false,
+        true,
+        'Views space opens default single-page view as preview tab',
       )
       assert.equal(
         Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).some((btn) =>
@@ -2072,20 +2095,58 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       const triggersViewBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).find(
         (btn) => btn.textContent?.includes('Triggers'),
       )!
+      const workflowViewBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).find(
+        (btn) => btn.textContent?.includes('Workflows'),
+      )!
       assert.ok(triggersViewBtn !== undefined, 'Views space lists regular Triggers screen entry')
+      assert.ok(workflowViewBtn !== undefined, 'Views space lists regular Workflows screen entry')
+
+      // Plain single-click on Workflows replaces preview Triggers in-place within the views preview family
       await act(async () => {
-        triggersViewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+        workflowViewBtn.click()
+      })
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.some((t) => t.key === 'screen:builtin:triggers/overview'),
+        false,
+        'single-clicking another view replaces preview view in-place',
+      )
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:workflow/library')?.preview,
+        true,
+      )
+
+      // Double-click pins active preview view; then Ctrl+Click / middle-click on Triggers opens Triggers pinned alongside it
+      await act(async () => {
+        workflowViewBtn.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:workflow/library')?.preview,
+        false,
+        'double-click pins preview view tab',
+      )
+      await act(async () => {
+        triggersViewBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
       })
       assert.equal(
         store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'screen:builtin:triggers/overview')?.preview,
         false,
+        'Ctrl+Click opens view pinned without replacing existing pinned view',
+      )
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.some((t) => t.key === 'screen:builtin:workflow/library'),
+        true,
       )
 
+      // 6. Switch to Settings space -> default click opens preview while Ctrl+Click & middle-click pin settings centers without disturbing views
       const settingsSpaceBtn = host.querySelector<HTMLButtonElement>('button.rail-space-btn[aria-label^="Settings space"]')!
       assert.ok(settingsSpaceBtn !== null)
       await act(async () => {
         settingsSpaceBtn.click()
       })
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'settings:profiles')?.preview,
+        true,
+      )
       const modelsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.settings-nav .nav-open')).find(
         (btn) => btn.textContent?.includes('Models'),
       )!
@@ -3490,6 +3551,113 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         ],
       )
       multiDocStore.dispose()
+
+      // 2c. Cold-boot single-page view demotes to preview once screens catalog arrives, replaces in-place within
+      //     the views family without disturbing settings or multi-doc base previews, while quickEntry single-page stays pinned.
+      const singlePageViewsUi: HelmxStoreValue['uiContributions'] = [
+        {
+          pluginId: 'builtin:triggers',
+          surface: 'screen',
+          spec: {
+            id: 'manager',
+            label: 'Triggers',
+            icon: 'clock',
+            client: { module: 'client.tsx', export: 'TriggersScreen' },
+          },
+        },
+        {
+          pluginId: 'builtin:workflow',
+          surface: 'screen',
+          spec: {
+            id: 'library',
+            label: 'Workflows',
+            icon: 'workflow',
+            client: { module: 'client.tsx', export: 'WorkflowScreen' },
+          },
+        },
+        {
+          pluginId: 'ext:quick',
+          surface: 'screen',
+          spec: {
+            id: 'board',
+            label: 'Quick Board',
+            icon: 'layout-grid',
+            client: { module: 'client.tsx', export: 'QuickBoardScreen' },
+          },
+        },
+        {
+          pluginId: 'ext:quick',
+          surface: 'sidebar.item',
+          spec: {
+            id: 'board-nav',
+            label: 'Quick Board',
+            icon: 'layout-grid',
+            target: 'screen:ext:quick/board',
+            quickEntry: true,
+          },
+        },
+      ]
+      const groupedSinglePage = groupUiContributions(singlePageViewsUi)
+      assert.equal(
+        isAutoReplaceableNavTarget(
+          { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'manager' },
+          groupedSinglePage.screens,
+          groupedSinglePage.sidebarItems,
+        ),
+        true,
+        'regular single-page view is auto-replaceable preview',
+      )
+      assert.equal(
+        isAutoReplaceableNavTarget(
+          { kind: 'screen', pluginId: 'ext:quick', screenId: 'board' },
+          groupedSinglePage.screens,
+          groupedSinglePage.sidebarItems,
+        ),
+        false,
+        'quickEntry single-page screen stays pinned by default',
+      )
+      const coldViewStore = makeTestStore({
+        locale: 'en',
+        primaryTarget: { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'manager' },
+        conversations: [makeConv(1)],
+        profiles: DEFAULT_PROFILES,
+        plugins: [makePlugin('builtin:triggers'), makePlugin('builtin:workflow'), makePlugin('ext:quick')],
+        uiContributions: [],
+      })
+      assert.deepEqual(
+        coldViewStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['screen:builtin:triggers/manager', false]],
+      )
+      coldViewStore.updateLive((s) => ({
+        ...s,
+        uiContributions: singlePageViewsUi,
+      }))
+      assert.deepEqual(
+        coldViewStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [['screen:builtin:triggers/manager', true]],
+        'pre-catalog single-page view demotes to preview once screens catalog arrives',
+      )
+      coldViewStore.actions.openTarget({ kind: 'profiles' })
+      coldViewStore.actions.openTarget({ kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' })
+      assert.deepEqual(
+        coldViewStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [
+          ['screen:builtin:workflow/library', true],
+          ['settings:profiles', true],
+        ],
+        'switching views replaces views preview in-place without disturbing settings preview',
+      )
+      coldViewStore.actions.openTarget({ kind: 'screen', pluginId: 'ext:quick', screenId: 'board' })
+      assert.deepEqual(
+        coldViewStore.getWorkspaceTabs().strip.tabs.map((t) => [t.key, t.preview]),
+        [
+          ['screen:builtin:workflow/library', true],
+          ['screen:ext:quick/board', false],
+          ['settings:profiles', true],
+        ],
+        'quickEntry single-page app opens pinned without disturbing views or settings previews',
+      )
+      coldViewStore.dispose()
 
       // 3. Narrow mobile (<= 860px): agent:* is auto-replaceable; clean standby replaces in-place without accumulating,
       //    while dirty standby stays pinned in [N]

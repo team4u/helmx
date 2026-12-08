@@ -45,6 +45,7 @@ import {
   isPrototypeParamKey,
   isSameResolvedTarget,
   parseScreenTargetQuery,
+  resolveTargetString,
   type GroupedUiSpecs,
   type QualifiedUiSpec,
   type ResolvedTarget,
@@ -295,14 +296,47 @@ export function isChildDocOfBaseTabKey(
   )
 }
 
+function isQuickEntryScreen(
+  pluginId: string,
+  screenId: string,
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+): boolean {
+  if (sidebarItems === undefined || sidebarItems.length === 0) return false
+  for (const item of sidebarItems) {
+    if (item.spec.quickEntry !== true || !item.spec.target) continue
+    const resolved = resolveTargetString(item.spec.target, [])
+    if (resolved?.kind === 'screen' && resolved.pluginId === pluginId && resolved.screenId === screenId) {
+      return true
+    }
+  }
+  return false
+}
+
+function isSinglePageViewTabKey(
+  key: string,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+): boolean {
+  if (screens === undefined || !key.startsWith('screen:')) return false
+  const parsed = parseScreenTabKey(key)
+  if (parsed === null || hasParams(parsed.params)) return false
+  const matched = findScreenEntry(screens, parsed.pluginId, parsed.screenId)
+  if (matched === undefined || matched.spec.workspaceTabs !== undefined) return false
+  return !isQuickEntryScreen(parsed.pluginId, parsed.screenId, sidebarItems)
+}
+
 export function isAutoReplaceableNavTarget(
   target: ResolvedTarget,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
 ): boolean {
   if (target.kind === 'agent' || VALID_SETTINGS_CENTERS.has(target.kind)) return true
   if (target.kind === 'screen') {
-    const wsSpec = findScreenEntry(screens, target.pluginId, target.screenId)?.spec.workspaceTabs
-    return wsSpec !== undefined && !isDocScreenTarget(target, wsSpec)
+    const matched = findScreenEntry(screens, target.pluginId, target.screenId)
+    if (matched === undefined) return false
+    const wsSpec = matched.spec.workspaceTabs
+    if (wsSpec !== undefined) return !isDocScreenTarget(target, wsSpec)
+    return !isQuickEntryScreen(target.pluginId, target.screenId, sidebarItems)
   }
   return false
 }
@@ -1014,7 +1048,7 @@ function resolveTargetOpenMode(
 } {
   let mode: 'preview' | 'pinned' =
     options?.mode ??
-    (isAutoReplaceableNavTarget(target, catalog.groupedUi.screens) &&
+    (isAutoReplaceableNavTarget(target, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems) &&
     !(options?.dirtyStandbyTabKeys?.has(key) ?? false)
       ? 'preview'
       : 'pinned')
@@ -1108,10 +1142,12 @@ function insertTabAfterActiveWithoutReplacingPreview(
 function previewFamilyOfTabKey(
   key: string,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
 ): string {
   if (key.startsWith('agent:')) return 'agent'
   if (isSettingsTabKey(key)) return 'settings'
   if (isMultiDocBaseTabKey(key, screens)) return `base:${key}`
+  if (isSinglePageViewTabKey(key, screens, sidebarItems)) return 'views'
   return 'work'
 }
 
@@ -1240,10 +1276,11 @@ export function rekeyPreCatalogScreenTabs(
   }
 }
 
-export function demotePreCatalogMultiDocBaseTabs(
+export function demotePreCatalogAutoReplaceableScreenTabs(
   state: WorkspaceTabsControllerState,
   candidateKeys: ReadonlySet<string>,
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
 ): WorkspaceTabsControllerState {
   if (candidateKeys.size === 0 || screens.length === 0 || state.strip.tabs.length === 0) return state
   let changed = false
@@ -1252,8 +1289,15 @@ export function demotePreCatalogMultiDocBaseTabs(
       tab.fixed === true ||
       tab.dirty === true ||
       tab.preview === true ||
-      !candidateKeys.has(tab.key) ||
-      !isMultiDocBaseTabKey(tab.key, screens)
+      !candidateKeys.has(tab.key)
+    ) {
+      return tab
+    }
+    const target = resolveWorkspaceTabTarget(state, tab.key)
+    if (
+      target === null ||
+      target.kind !== 'screen' ||
+      !isAutoReplaceableNavTarget(target, screens, sidebarItems)
     ) {
       return tab
     }
@@ -1318,14 +1362,14 @@ export function syncWorkspacePrimaryTarget(
         : openTab(closeTab(state.strip, activeTab!.key), item, { mode })
   } else if (mode === 'preview' && existingTargetIdx === -1) {
     const newPreviewItem: TabStripItem = { ...item, preview: item.dirty !== true }
-    const targetFamily = previewFamilyOfTabKey(key, catalog.groupedUi.screens)
+    const targetFamily = previewFamilyOfTabKey(key, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems)
     const familyReplaceIdx = state.strip.tabs.findIndex(
       (t) =>
         t.fixed !== true &&
         t.preview === true &&
         t.dirty !== true &&
         !(targetFamily === 'agent' && (options?.dirtyStandbyTabKeys?.has(t.key) ?? false)) &&
-        previewFamilyOfTabKey(t.key, catalog.groupedUi.screens) === targetFamily,
+        previewFamilyOfTabKey(t.key, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems) === targetFamily,
     )
     if (familyReplaceIdx !== -1) {
       replacedKey = state.strip.tabs[familyReplaceIdx]!.key

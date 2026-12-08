@@ -39,7 +39,7 @@ import {
   collectMissingWorkspaceTabStatusDocs,
   collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
-  demotePreCatalogMultiDocBaseTabs,
+  demotePreCatalogAutoReplaceableScreenTabs,
   hasPersistedWorkspaceTabsChanged,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
@@ -712,10 +712,11 @@ export class StoreWorkspaceTabsController {
       }
 
       if (catalog.groupedUi.screens.length > 0 && this.preCatalogUnpinnedScreenKeys.size > 0) {
-        const demoted = demotePreCatalogMultiDocBaseTabs(
+        const demoted = demotePreCatalogAutoReplaceableScreenTabs(
           next,
           this.preCatalogUnpinnedScreenKeys,
           catalog.groupedUi.screens,
+          catalog.groupedUi.sidebarItems,
         )
         this.preCatalogUnpinnedScreenKeys.clear()
         if (demoted !== next) {

@@ -381,10 +381,10 @@ test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显
     await app.settle()
     assert.equal(snap().hash, '#/settings/profiles', '显式关闭模型中心后点设置 Rail 落回默认 profiles')
 
-    // 3) 显式未固定预览被同族工作预览顶替后落回默认页：以 preview 打开 detail，再以 preview 打开 overview 顶替工作预览槽
+    // 3) 视图单页默认进 views 同族预览：跨族打开 overview 工作预览不互顶；切至同族另一视图原地替换，关闭后点视图 Rail 落回默认 overview
     await act(async () => {
       app.closeTab('views:unused') // no-op safety
-      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' }, { tabMode: 'preview' })
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'detail' })
     })
     await app.settle()
     assert.equal(snap().hash, '#/views/test:nav/detail')
@@ -399,8 +399,26 @@ test('工作区标签 MRU 空间切换：固定标签跨空间精准恢复、显
     await app.settle()
     assert.equal(
       snap().hash,
+      '#/views/test:nav/detail',
+      'views 预览槽与工作预览槽分族隔离，切到 overview 后点视图 Rail 仍恢复 detail',
+    )
+    await act(async () => {
+      app.openTarget({ kind: 'screen', pluginId: 'test:nav', screenId: 'overview' })
+    })
+    await app.settle()
+    assert.equal(snap().hash, '#/views/test:nav/overview', '同族单页视图原地替换未固定预览 detail')
+    await act(async () => {
+      app.closeTab('screen:test:nav/overview')
+    })
+    await app.settle()
+    await act(async () => {
+      app.rail('views')
+    })
+    await app.settle()
+    assert.equal(
+      snap().hash,
       '#/views/test:nav/overview',
-      '未固定的工作预览 detail 被同族预览顶替后点视图 Rail 落回默认 overview',
+      'detail 已被原地顶替且 overview 已关闭，再点视图 Rail 落回默认 overview',
     )
   } finally {
     app.unmount()
