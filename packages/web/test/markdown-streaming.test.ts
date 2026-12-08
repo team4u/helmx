@@ -1038,6 +1038,62 @@ describe('remarkLeadingSkillInvocations（skill 适配器：开头连续段 → 
     assert.equal(linkChildren[0]!.data, undefined, 'ordinary link never gets marker attributes')
     assert.equal(linkChildren[1]!.value, ' /skill:b')
   })
+
+  test('开头连续段跨空行续接：整段消化的段落后继续看下一个块，段落结构保持不合并', () => {
+    // 空行后的第二段以 token 开头 → 续接；段落不合并，胶囊后的空白保留为分隔
+    const blankLine = applySkillPlugin('/skill:a\n\n/skill:b 任务')
+    assert.equal(blankLine.children!.length, 2, 'paragraph structure preserved')
+    assert.deepEqual(blankLine.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
+    const second = blankLine.children![1]!.children!
+    assert.deepEqual(markerOf(second[0]), [SKILL_INVOCATION_TOKEN_KIND, 'b', '/skill:b', '/skill:b'])
+    assert.deepEqual(second.slice(1).map((n) => [n.type, n.value]), [['text', ' 任务']])
+
+    // 开头段消化到文末：两个段落各一枚胶囊，不残留空白文本节点
+    const toEnd = applySkillPlugin('/skill:a\n\n/skill:b')
+    assert.equal(toEnd.children!.length, 2)
+    for (const para of toEnd.children!) {
+      assert.deepEqual(para.children!.map(markerOf).map((m) => m?.[1]), [para === toEnd.children![0] ? 'a' : 'b'])
+      assert.equal(para.children!.length, 1)
+    }
+
+    // 胶囊间 / 段首空白清掉；末尾胶囊后的空白保留
+    const padded = applySkillPlugin('/skill:a \n\n  /skill:b  x')
+    assert.equal(padded.children!.length, 2)
+    assert.deepEqual(padded.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
+    const paddedSecond = padded.children![1]!.children!
+    assert.deepEqual(paddedSecond.map((n) => [n.type, markerOf(n)?.[1] ?? n.value]), [
+      ['link', 'b'],
+      ['text', '  x'],
+    ])
+
+    // 第一段整段消化，但第二段开头是正文 → 开头段结束，第二段原文不动
+    const proseNext = applySkillPlugin('/skill:a\n\n正文 /skill:b')
+    assert.equal(proseNext.children!.length, 2)
+    assert.deepEqual(proseNext.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
+    assert.deepEqual(proseNext.children![1]!.children!.map((n) => n.type), ['text'])
+    assert.equal((proseNext.children![1]!.children![0] as MdNode).value, '正文 /skill:b')
+
+    // 整段消化后遇到非 paragraph 块（标题）→ 标题及其后一律不动
+    const headingAfter = applySkillPlugin('/skill:a\n\n# /skill:b\n\n/skill:c')
+    assert.equal(headingAfter.children!.length, 3)
+    assert.deepEqual(headingAfter.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
+    assert.equal((headingAfter.children![1] as MdNode).type, 'heading')
+    assert.equal((headingAfter.children![1]!.children![0] as MdNode).value, '/skill:b')
+    assert.equal((headingAfter.children![2]!.children![0] as MdNode).value, '/skill:c')
+
+    // 三段链式续接 + 末段行内格式节点结束开头段（其后的 token 不动）
+    const chained = applySkillPlugin('/skill:a\n\n/skill:b\n\n/skill:c *bold* /skill:d')
+    assert.equal(chained.children!.length, 3)
+    assert.deepEqual(chained.children![0]!.children!.map(markerOf).map((m) => m?.[1]), ['a'])
+    assert.deepEqual(chained.children![1]!.children!.map(markerOf).map((m) => m?.[1]), ['b'])
+    const third = chained.children![2]!.children!
+    assert.deepEqual(third.map((n) => [n.type, markerOf(n)?.[1] ?? n.value]), [
+      ['link', 'c'],
+      ['text', ' '],
+      ['emphasis', undefined],
+      ['text', ' /skill:d'],
+    ])
+  })
 })
 
 describe('MarkdownView inline display tokens（通用 marker 端口，宿主不认识协议）', () => {
@@ -1086,6 +1142,26 @@ describe('MarkdownView inline display tokens（通用 marker 端口，宿主不�
       assert.equal(newlineBetween.host.querySelectorAll('br').length, 0)
     } finally {
       newlineBetween.unmount()
+    }
+
+    // 空行分隔的两个段落：胶囊各自留在原段落（用户的换行照常显示），正文保留，无裸露 /skill:
+    const blankLine = await mountView({ text: '/skill:a\n\n/skill:b 任务', breaks: true, ...props })
+    try {
+      const marks = [...blankLine.host.querySelectorAll('mark[data-kind="skill-invocation"]')]
+      assert.deepEqual(marks.map((el) => el.getAttribute('data-id')), ['a', 'b'])
+      const paragraphs = [...blankLine.host.querySelectorAll('p')]
+      assert.equal(paragraphs.length, 2, 'blank line still renders as two paragraphs')
+      assert.ok(paragraphs[0]!.firstElementChild === marks[0], 'first chip stays in the first paragraph')
+      assert.equal(paragraphs[0]!.children.length, 1)
+      assert.ok(paragraphs[1]!.firstElementChild === marks[1], 'second chip stays in the second paragraph')
+      assert.equal(marks[1]!.nextSibling?.textContent, ' 任务', 'prose after the second chip is kept')
+      // 胶囊 label 本身是 raw 字面量；只检查文本节点：段落内不存在裸露的 /skill: 文本
+      const bareTokens = [...blankLine.host.querySelectorAll('p')]
+        .flatMap((p) => [...p.childNodes])
+        .filter((node) => node.nodeType === 3 && /\/skill:/.test(node.textContent ?? ''))
+      assert.deepEqual(bareTokens, [], 'no bare /skill: text node left')
+    } finally {
+      blankLine.unmount()
     }
 
     seen.length = 0
