@@ -79,7 +79,7 @@
 }
 .omnibox-row-title-line .nav-item-label { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .omnibox-tab-preview { font-style: italic; }
-.omnibox-tab-dirty-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--status-accent); flex-shrink: 0; }
+.omnibox-tab-dirty-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--accent); flex-shrink: 0; }
 
 .omnibox-breadcrumb {
   font-size: 11.5px;

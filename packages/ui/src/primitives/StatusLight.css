@@ -13,53 +13,53 @@
 }
 
 .status-dot-working {
-  background: var(--status-accent);
-  box-shadow: 0 0 0 2px var(--status-accent-halo);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-halo);
   animation: status-dot-pulse 1.8s ease-in-out infinite;
 }
 
 .status-dot-blocked {
-  background: var(--status-warn);
-  box-shadow: 0 0 0 2px var(--status-warn-halo);
+  background: var(--warn);
+  box-shadow: 0 0 0 2px var(--warn-bg);
 }
 
 .status-dot-done {
-  background: var(--status-ok);
-  box-shadow: 0 0 0 2px var(--status-ok-halo);
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--ok-halo);
 }
 
 .status-dot-error {
-  background: var(--status-err);
-  box-shadow: 0 0 0 2px var(--status-err-halo);
+  background: var(--err);
+  box-shadow: 0 0 0 2px var(--err-bg);
 }
 
 /* 后台在途空心环（单灯位） */
 .status-dot-background {
   background: transparent;
-  border: 1.5px solid var(--status-accent);
+  border: 1.5px solid var(--accent);
   box-sizing: border-box;
-  box-shadow: 0 0 0 2px var(--status-accent-halo);
+  box-shadow: 0 0 0 2px var(--accent-halo);
   animation: status-dot-background-pulse 2.6s ease-in-out infinite;
 }
 
 @keyframes status-dot-background-pulse {
   0%, 100% {
-    box-shadow: 0 0 0 1.5px var(--status-accent-halo);
+    box-shadow: 0 0 0 1.5px var(--accent-halo);
     opacity: 0.85;
   }
   50% {
-    box-shadow: 0 0 0 3px var(--status-accent-halo);
+    box-shadow: 0 0 0 3px var(--accent-halo);
     opacity: 1;
   }
 }
 
 @keyframes status-dot-pulse {
   0%, 100% {
-    box-shadow: 0 0 0 1.5px var(--status-accent-halo);
+    box-shadow: 0 0 0 1.5px var(--accent-halo);
     opacity: 0.85;
   }
   50% {
-    box-shadow: 0 0 0 3.5px var(--status-accent-halo);
+    box-shadow: 0 0 0 3.5px var(--accent-halo);
     opacity: 1;
   }
 }
@@ -104,10 +104,10 @@
 /* 已中止：空心 warn 圆环（与 blocked 实心圆靠空心区分；全站状态灯统一圆形） */
 .status-dot-aborted {
   background: transparent;
-  border: 1.5px solid var(--status-warn);
+  border: 1.5px solid var(--warn);
   box-sizing: border-box;
   border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--status-warn-halo);
+  box-shadow: 0 0 0 2px var(--warn-bg);
 }
 
 /* 未开始/跳过/未知：空心中性环 */
