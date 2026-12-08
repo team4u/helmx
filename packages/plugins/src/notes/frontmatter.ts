@@ -1,21 +1,7 @@
 /**
  * Deterministic, zero-dependency Markdown YAML frontmatter and trailing
  * `### 原始记录` parser for `builtin:notes`.
- *
- * Guarantees:
- * - Never throws on colons, quotes, brackets, or malformed frontmatter lines;
- * - Supports JSON-escaped double-quoted strings, YAML single-quoted strings,
- *   plain single-line scalars, inline arrays (`["a", "b"]` / `[a, b]`), and
- *   multi-line `- item` lists;
- * - Splits trailing `\n---\n\n### 原始记录\n` into pure Markdown `body` and
- *   optional `rawRecord` (no raw `<details>` HTML).
- *
- * Title source contract (`normalizeNoteTitleSource`): frontmatter `title` is the
- * single source of truth for a note's title. Every Notes write boundary drops the
- * first non-empty body line only when it is an ATX H1 whose text equals that
- * title exactly; anything else is preserved byte-for-byte.
  */
-
 import type { NoteMetadataField } from './contracts.js'
 
 export interface ParsedNoteMarkdown {
@@ -29,6 +15,7 @@ export interface ParsedNoteMarkdown {
 }
 
 const RAW_RECORD_SPLIT_RE = /(?:^|\n)---[ \t]*\n{1,2}###[ \t]+原始记录[ \t]*(?:\n|$)/g
+const ATX_H1_LINE_RE = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
 
 function unescapeDoubleQuoted(inner: string): string {
   try {
@@ -37,23 +24,13 @@ function unescapeDoubleQuoted(inner: string): string {
   } catch {
     // Fall back to deterministic minimal unescape so malformed quotes never crash.
   }
-  return inner.replace(/\\(["\\/nrt])/g, (_m, ch: string) => {
-    switch (ch) {
-      case 'n':
-        return '\n'
-      case 'r':
-        return '\r'
-      case 't':
-        return '\t'
-      default:
-        return ch
-    }
-  })
+  return inner.replace(/\\(["\\/nrt])/g, (_m, ch: string) =>
+    ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch,
+  )
 }
 
 function parseScalar(raw: string): string {
   const trimmed = raw.trim()
-  if (trimmed.length === 0) return ''
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
     return unescapeDoubleQuoted(trimmed.slice(1, -1)).trim()
   }
@@ -74,13 +51,9 @@ function splitInlineArrayItems(inner: string): string[] {
     if (quote !== null) {
       current += ch
       if (quote === '"') {
-        if (escaped) {
-          escaped = false
-        } else if (ch === '\\') {
-          escaped = true
-        } else if (ch === '"') {
-          quote = null
-        }
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') quote = null
       } else if (ch === "'") {
         if (inner[i + 1] === "'") {
           current += "'"
@@ -94,17 +67,14 @@ function splitInlineArrayItems(inner: string): string[] {
     if (ch === '"' || ch === "'") {
       quote = ch
       current += ch
-      continue
-    }
-    if (ch === ',') {
+    } else if (ch === ',') {
       const val = parseScalar(current)
       if (val !== '') out.push(val)
       current = ''
-      continue
+    } else {
+      current += ch
     }
-    current += ch
   }
-
   const tail = parseScalar(current)
   if (tail !== '') out.push(tail)
   return out
@@ -122,25 +92,17 @@ function parseInlineArray(raw: string): string[] {
       return parsed
         .filter((item): item is string | number | boolean => item !== null && item !== undefined && typeof item !== 'object')
         .map((item) => String(item).trim())
-        .filter((item) => item.length > 0)
+        .filter(Boolean)
     }
   } catch {
-    // Non-JSON YAML flow list (e.g. unquoted or single-quoted tags) -> quote-aware parser.
+    // Non-JSON YAML flow list -> quote-aware parser.
   }
   return splitInlineArrayItems(trimmed.slice(1, -1))
 }
 
-function dedupeStrings(values: readonly string[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const item of values) {
-    const cleaned = item.trim()
-    if (cleaned === '' || seen.has(cleaned)) continue
-    seen.add(cleaned)
-    out.push(cleaned)
-  }
-  return out
-}
+const dedupeStrings = (values: readonly string[]): string[] => [
+  ...new Set(values.map((v) => v.trim()).filter(Boolean)),
+]
 
 interface FrontmatterData {
   title?: string
@@ -177,38 +139,24 @@ function parseBlockScalarLines(
 
   while (block.length > 0 && block[block.length - 1] === '') block.pop()
   const value = marker.startsWith('>')
-    ? block
-        .map((l) => l.trim())
-        .filter((l) => l !== '')
-        .join(' ')
+    ? block.map((l) => l.trim()).filter(Boolean).join(' ')
     : block.join('\n')
   return { value: value.trim(), lastIndex }
 }
 
 function extractFrontmatter(normalizedText: string): FrontmatterData {
-  if (!normalizedText.startsWith('---')) {
-    return { tags: [], extraFields: [], rest: normalizedText }
-  }
+  if (!normalizedText.startsWith('---')) return { tags: [], extraFields: [], rest: normalizedText }
   const firstNewline = normalizedText.indexOf('\n')
-  if (firstNewline === -1) {
-    return { tags: [], extraFields: [], rest: normalizedText }
-  }
-  if (normalizedText.slice(0, firstNewline).trim() !== '---') {
+  if (firstNewline === -1 || normalizedText.slice(0, firstNewline).trim() !== '---') {
     return { tags: [], extraFields: [], rest: normalizedText }
   }
 
   const lines = normalizedText.slice(firstNewline + 1).split('\n')
-  let closeLineIndex = -1
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim()
-    if (trimmed === '---' || trimmed === '...') {
-      closeLineIndex = i
-      break
-    }
-  }
-  if (closeLineIndex === -1) {
-    return { tags: [], extraFields: [], rest: normalizedText }
-  }
+  const closeLineIndex = lines.findIndex((l) => {
+    const t = l.trim()
+    return t === '---' || t === '...'
+  })
+  if (closeLineIndex === -1) return { tags: [], extraFields: [], rest: normalizedText }
 
   const fmLines = lines.slice(0, closeLineIndex)
   const rest = lines.slice(closeLineIndex + 1).join('\n')
@@ -219,6 +167,16 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
   const extraFields: NoteMetadataField[] = []
   let activeListTarget: { kind: 'tags' } | { kind: 'extra'; field: NoteMetadataField } | undefined
 
+  const assignScalarField = (key: string, rawKey: string, value: string): void => {
+    if (key === 'title') {
+      if (value !== '') title = value
+    } else if (key === 'captured_at' || key === 'capturedat' || key === 'date') {
+      if (value !== '' && (key !== 'date' || capturedAt === undefined)) capturedAt = value
+    } else {
+      extraFields.push({ key: rawKey, value })
+    }
+  }
+
   for (let i = 0; i < fmLines.length; i += 1) {
     const rawLine = fmLines[i]!
     const trimmed = rawLine.trim()
@@ -227,11 +185,9 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
     const listMatch = /^\s*-\s+(.*)$/.exec(rawLine)
     if (listMatch !== null && activeListTarget !== undefined) {
       const val = parseScalar(listMatch[1]!)
-      if (activeListTarget.kind === 'tags') {
-        if (val !== '') tags.push(val)
-      } else if (val !== '') {
-        activeListTarget.field.items ??= []
-        activeListTarget.field.items.push(val)
+      if (val !== '') {
+        if (activeListTarget.kind === 'tags') tags.push(val)
+        else (activeListTarget.field.items ??= []).push(val)
       }
       continue
     }
@@ -246,35 +202,17 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
     if (rawValue === '>' || rawValue === '>-' || rawValue === '|' || rawValue === '|-') {
       const { value, lastIndex } = parseBlockScalarLines(fmLines, i, rawValue)
       i = lastIndex
-      if (key === 'title') {
-        if (value !== '') title = value
-      } else if (key === 'captured_at' || key === 'capturedat' || key === 'date') {
-        if (value !== '' && (key !== 'date' || capturedAt === undefined)) {
-          capturedAt = value
-        }
-      } else {
-        extraFields.push({ key: rawKey, value })
-      }
+      assignScalarField(key, rawKey, value)
       continue
     }
 
-    if (key === 'title') {
-      const parsed = parseScalar(rawValue)
-      if (parsed !== '') title = parsed
-    } else if (key === 'captured_at' || key === 'capturedat' || key === 'date') {
-      const parsed = parseScalar(rawValue)
-      if (parsed !== '' && (key !== 'date' || capturedAt === undefined)) {
-        capturedAt = parsed
-      }
-    } else if (key === 'tags') {
-      if (rawValue === '') {
-        activeListTarget = { kind: 'tags' }
-      } else {
-        tags.push(...parseInlineArray(rawValue))
-      }
+    if (key === 'tags') {
+      if (rawValue === '') activeListTarget = { kind: 'tags' }
+      else tags.push(...parseInlineArray(rawValue))
+    } else if (key === 'title' || key === 'captured_at' || key === 'capturedat' || key === 'date') {
+      assignScalarField(key, rawKey, parseScalar(rawValue))
     } else if (rawValue === '') {
       const field: NoteMetadataField = { key: rawKey }
-      // Detect indented nested block if the next meaningful line is indented (not a `- ` list item).
       let hasList = false
       let nestedIndent = -1
       const nestedLines: string[] = []
@@ -287,9 +225,7 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
           continue
         }
         if (/^\s*-\s+(.*)$/.test(nextRaw)) {
-          if (nestedIndent === -1) {
-            hasList = true
-          }
+          if (nestedIndent === -1) hasList = true
           break
         }
         const leading = nextRaw.length - nextRaw.trimStart().length
@@ -303,9 +239,7 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
         extraFields.push(field)
         activeListTarget = { kind: 'extra', field }
       } else if (nestedLines.length > 0) {
-        while (nestedLines.length > 0 && nestedLines[nestedLines.length - 1]!.trim() === '') {
-          nestedLines.pop()
-        }
+        while (nestedLines.length > 0 && nestedLines[nestedLines.length - 1]!.trim() === '') nestedLines.pop()
         field.value = nestedLines.join('\n')
         extraFields.push(field)
         i = nestedLast
@@ -329,22 +263,14 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
   }
 }
 
-const ATX_H1_LINE_RE = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
-
-function lineEndIndex(text: string, start: number): number {
+const lineEndIndex = (text: string, start: number): number => {
   const idx = text.indexOf('\n', start)
   return idx === -1 ? text.length : idx
 }
 
-function nextLineStart(text: string, lineEnd: number): number {
-  return lineEnd >= text.length ? text.length : lineEnd + 1
-}
+const nextLineStart = (text: string, lineEnd: number): number =>
+  lineEnd >= text.length ? text.length : lineEnd + 1
 
-/**
- * Byte offset of the first line after a closed leading `---` / `...` frontmatter block,
- * or `-1` when the text carries no closed frontmatter. Line splitting mirrors
- * `extractFrontmatter` so both agree on the same boundary (BOM already stripped, CRLF tolerant).
- */
 function locateFrontmatterBodyStart(text: string): number {
   if (!text.startsWith('---')) return -1
   const firstLineEnd = lineEndIndex(text, 0)
@@ -371,13 +297,6 @@ function skipBlankLines(text: string, start: number): number {
   return cursor
 }
 
-/**
- * Enforce the title source contract on content about to be written: when the frontmatter
- * declares a non-empty `title`, remove the first non-empty body line iff it is an ATX H1
- * reading exactly that title (plus the blank lines that immediately follow it). BOM, CRLF,
- * the frontmatter block, every other H1, and any H1 under a missing frontmatter title are
- * preserved byte-for-byte. Pure function: never throws, never rewrites unrelated bytes.
- */
 export function normalizeNoteTitleSource(rawContent: string): string {
   if (rawContent === '') return rawContent
   const bom = rawContent.startsWith('\uFEFF') ? '\uFEFF' : ''
@@ -385,7 +304,7 @@ export function normalizeNoteTitleSource(rawContent: string): string {
   const bodyStart = locateFrontmatterBodyStart(text)
   if (bodyStart === -1) return rawContent
   const title = extractFrontmatter(text.replace(/\r\n?/g, '\n')).title?.trim()
-  if (title === undefined || title === '') return rawContent
+  if (!title) return rawContent
 
   let cursor = bodyStart
   while (cursor < text.length) {
@@ -411,9 +330,7 @@ function splitRawRecord(bodyRaw: string): { body: string; rawRecord?: string } {
   while ((match = RAW_RECORD_SPLIT_RE.exec(normalized)) !== null) {
     lastMatch = { index: match.index, length: match[0].length }
   }
-  if (lastMatch === undefined) {
-    return { body: normalized.trim() }
-  }
+  if (lastMatch === undefined) return { body: normalized.trim() }
   const body = normalized.slice(0, lastMatch.index).trim()
   const rawRecord = normalized.slice(lastMatch.index + lastMatch.length).trim()
   return rawRecord !== '' ? { body, rawRecord } : { body }
@@ -425,8 +342,7 @@ function deriveFallbackTitle(body: string, relPath: string): string {
     const heading = headingMatch[1]!.trim().replace(/\s+#+\s*$/, '').trim()
     if (heading !== '') return heading
   }
-  const slashIdx = relPath.lastIndexOf('/')
-  const base = slashIdx === -1 ? relPath : relPath.slice(slashIdx + 1)
+  const base = relPath.slice(relPath.lastIndexOf('/') + 1)
   return base.replace(/\.md$/i, '') || relPath
 }
 
@@ -438,13 +354,8 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
     .filter((line) => line !== '' && line !== '---')
   if (lines.length === 0) return ''
 
-  // Drop leading H1 when it duplicates the card title so previews surface actual body text.
   const firstHeading = /^#\s+(.+)$/.exec(lines[0]!)
-  const bodyLines =
-    firstHeading !== null && firstHeading[1]!.trim() === title.trim()
-      ? lines.slice(1)
-      : lines
-
+  const bodyLines = firstHeading !== null && firstHeading[1]!.trim() === title.trim() ? lines.slice(1) : lines
   const joined = bodyLines
     .join(' ')
     .replace(/```[\s\S]*?```/g, ' ')
@@ -455,21 +366,14 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
     .replace(/\s+/g, ' ')
     .trim()
 
-  if (joined.length <= maxLength) return joined
-  return `${joined.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
+  return joined.length <= maxLength ? joined : `${joined.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
-/**
- * Parse a Vault Markdown note into deterministic metadata, clean Markdown body,
- * optional trailing `rawRecord`, and compact preview excerpt.
- */
 export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNoteMarkdown {
   const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
-  const normalized = cleaned.replace(/\r\n?/g, '\n')
-  const fm = extractFrontmatter(normalized)
+  const fm = extractFrontmatter(cleaned.replace(/\r\n?/g, '\n'))
   const { body, rawRecord } = splitRawRecord(fm.rest)
   const title = fm.title ?? deriveFallbackTitle(body, relPath)
-  const excerpt = buildExcerpt(body, title)
   return {
     title,
     tags: fm.tags,
@@ -477,6 +381,6 @@ export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNo
     ...(fm.extraFields.length > 0 ? { extraFields: fm.extraFields } : {}),
     body,
     ...(rawRecord !== undefined ? { rawRecord } : {}),
-    excerpt,
+    excerpt: buildExcerpt(body, title),
   }
 }

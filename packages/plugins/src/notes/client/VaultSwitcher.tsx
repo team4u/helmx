@@ -48,12 +48,12 @@ export function VaultSwitcher({
   const activeMetaPath = activeVault !== undefined ? formatVaultMetaPath(activeVault) : undefined
 
   return (
-    <div className="notes-vault-switcher">
+    <div className="notes-vault-switcher min-w-0">
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <button
             type="button"
-            className="notes-vault-switcher-trigger"
+            className="notes-vault-switcher-trigger flex-row w-full min-w-0"
             aria-label={t(NOTES_COPY.vaultSwitcherLabel)}
             title={activeMetaPath ? `${activeLabel} (${activeMetaPath})` : activeLabel}
           >
@@ -67,24 +67,24 @@ export function VaultSwitcher({
               }
               size={13}
             />
-            <span className="notes-vault-switcher-label">{activeLabel}</span>
+            <span className="notes-vault-switcher-label flex-1 truncate">{activeLabel}</span>
             {activeVault?.online === false ? (
               <Badge tone="warn">{t(NOTES_COPY.vaultBadgeOffline)}</Badge>
             ) : null}
             <HelmxIcon
               name="chevrons-up-down"
               size={12}
-              className="notes-vault-switcher-chevron"
+              className="notes-vault-switcher-chevron shrink-0 text-muted"
             />
           </button>
         </PopoverTrigger>
         <PopoverContent
           align="start"
           sideOffset={4}
-          className="notes-vault-switcher-popover"
+          className="notes-vault-switcher-popover flex-col gap-1"
         >
           <PopoverHeader title={t(NOTES_COPY.vaultSwitcherHeading)} divider />
-          <div className="notes-vault-switcher-list" role="menu">
+          <div className="notes-vault-switcher-list flex-col" role="menu">
             {vaults.map((vault) => {
               const displayLabel = vault.isDefault
                 ? t(NOTES_COPY.defaultVaultLabel)
@@ -120,7 +120,7 @@ export function VaultSwitcher({
               )
             })}
           </div>
-          <div className="notes-vault-switcher-footer">
+          <div className="notes-vault-switcher-footer flex-col divider-t">
             <PopoverItem
               icon="plus"
               onClick={() => {

@@ -11,6 +11,7 @@ import {
   targetPathShape,
   targetPlatformOf,
 } from '@helmx/protocol'
+import { hasControlChar } from '../shared-helpers.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
   NOTES_PLUGIN_ID,
@@ -21,61 +22,39 @@ import {
   type NotesVaultSource,
 } from './contracts.js'
 import { normalizeNoteRelPath } from './vault.js'
-import { hasControlChar } from '../shared-helpers.js'
 
-function isErrnoCode(err: unknown, code: string): boolean {
-  return typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
-}
+const isErrnoCode = (err: unknown, code: string): boolean =>
+  typeof err === 'object' && err !== null && (err as NodeJS.ErrnoException).code === code
 
-/** Strip trailing non-root separators while preserving `/`, `C:\`, and `\\server\share\`. */
 export function stripNonRootTrailingSeparator(targetPath: string, shape: 'posix' | 'win32'): string {
   if (shape === 'posix') {
-    if (targetPath === '/') return '/'
-    const trimmed = targetPath.replace(/\/+$/, '')
-    return trimmed === '' ? '/' : trimmed
+    return targetPath === '/' ? '/' : targetPath.replace(/\/+$/, '') || '/'
   }
   if (targetPath === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(targetPath)) {
-    return `${targetPath[0]!.toUpperCase()}:\\`
-  }
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(targetPath)) {
-    return `${targetPath.replace(/[\\/]+$/, '')}\\`
-  }
-  const trimmed = targetPath.replace(/[\\/]+$/, '')
-  return trimmed === '' ? '\\' : trimmed
+  if (/^[A-Za-z]:[\\/]?$/.test(targetPath)) return `${targetPath[0]!.toUpperCase()}:\\`
+  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(targetPath)) return `${targetPath.replace(/[\\/]+$/, '')}\\`
+  return targetPath.replace(/[\\/]+$/, '') || '\\'
 }
 
-/** Extract folder basename across both POSIX (`/a/b`) and Windows (`D:\Work\Docs`) paths. */
 export function crossOsBasename(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/[\\/]+$/, '')
-  if (trimmed === '') return ''
-  const parts = trimmed.split(/[\\/]/).filter((seg) => seg !== '')
-  return parts[parts.length - 1] ?? ''
+  const parts = rawPath.trim().replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean)
+  return parts.at(-1) ?? ''
 }
 
-/** Resolve target OS path shape from reported node platform or path syntax hint. */
 export function resolveVaultPathShape(
   nodeId: string,
   pathHint: string,
   nodePlatform?: string,
 ): 'posix' | 'win32' {
-  if (nodePlatform !== undefined && nodePlatform.trim() !== '') {
-    return targetPlatformOf(nodePlatform)
-  }
+  if (nodePlatform !== undefined && nodePlatform.trim() !== '') return targetPlatformOf(nodePlatform)
   const detected = targetPathShape(pathHint)
   if (detected !== undefined) return detected
-  if (nodeId === 'local') {
-    return process.platform === 'win32' ? 'win32' : 'posix'
-  }
-  return 'posix'
+  return nodeId === 'local' && process.platform === 'win32' ? 'win32' : 'posix'
 }
 
-/** Normalize an optional `nodeId` parameter to `'local'` or a validated non-empty node ID. */
 export function normalizeNodeIdParam(raw?: string): string {
   if (raw === undefined) return 'local'
-  if (typeof raw !== 'string') {
-    throw new HelmxError('validation_error', 'Node ID must be a string', 400)
-  }
+  if (typeof raw !== 'string') throw new HelmxError('validation_error', 'Node ID must be a string', 400)
   const trimmed = raw.trim()
   if (trimmed === '' || trimmed === 'local') return 'local'
   if (hasControlChar(trimmed) || /\s/.test(trimmed) || trimmed.length > 128) {
@@ -84,19 +63,11 @@ export function normalizeNodeIdParam(raw?: string): string {
   return trimmed
 }
 
-/**
- * Normalize an optional `vault` parameter to `'default'` or a validated external vault ID.
- * Throws `400 validation_error` on malformed vault IDs.
- */
 export function normalizeVaultIdParam(raw?: string): string {
   if (raw === undefined) return NOTES_DEFAULT_VAULT_ID
-  if (typeof raw !== 'string') {
-    throw new HelmxError('validation_error', 'Vault ID must be a string', 400)
-  }
+  if (typeof raw !== 'string') throw new HelmxError('validation_error', 'Vault ID must be a string', 400)
   const trimmed = raw.trim()
-  if (trimmed === '' || trimmed === NOTES_DEFAULT_VAULT_ID) {
-    return NOTES_DEFAULT_VAULT_ID
-  }
+  if (trimmed === '' || trimmed === NOTES_DEFAULT_VAULT_ID) return NOTES_DEFAULT_VAULT_ID
   if (!NOTES_VAULT_ID_RE.test(trimmed)) {
     throw new HelmxError(
       'validation_error',
@@ -108,11 +79,8 @@ export function normalizeVaultIdParam(raw?: string): string {
   return trimmed
 }
 
-/** Validate an explicit external vault ID (must not be `'default'` and must match `NOTES_VAULT_ID_RE`). */
 export function validateExternalVaultId(raw: string): string {
-  if (typeof raw !== 'string') {
-    throw new HelmxError('validation_error', 'External Vault ID must be a string', 400)
-  }
+  if (typeof raw !== 'string') throw new HelmxError('validation_error', 'External Vault ID must be a string', 400)
   const trimmed = raw.trim()
   if (trimmed === NOTES_DEFAULT_VAULT_ID) {
     throw new HelmxError(
@@ -133,73 +101,41 @@ export function validateExternalVaultId(raw: string): string {
   return trimmed
 }
 
-/** Derive a unique external vault ID matching `NOTES_VAULT_ID_RE` from a folder basename (POSIX or Windows). */
-export function deriveVaultIdFromPath(
-  dirPath: string,
-  existingIds: ReadonlySet<string>,
-): string {
-  const baseName = crossOsBasename(dirPath)
-  let slug = baseName
+export function deriveVaultIdFromPath(dirPath: string, existingIds: ReadonlySet<string>): string {
+  let slug = crossOsBasename(dirPath)
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/-{2,}/g, '-')
     .replace(/^[-_]+|[-_]+$/g, '')
 
-  if (slug === '' || slug === NOTES_DEFAULT_VAULT_ID) {
-    slug = 'vault'
-  } else if (!/^[a-z0-9]/.test(slug)) {
-    slug = `v-${slug}`
-  }
-  if (slug.length < 2) {
-    slug = `vault-${slug}`
-  }
+  if (slug === '' || slug === NOTES_DEFAULT_VAULT_ID) slug = 'vault'
+  else if (!/^[a-z0-9]/.test(slug)) slug = `v-${slug}`
+  if (slug.length < 2) slug = `vault-${slug}`
+
   const boundedBase = slug.slice(0, 32).replace(/[-_]+$/, '')
   const safeBase =
-    NOTES_VAULT_ID_RE.test(boundedBase) && boundedBase !== NOTES_DEFAULT_VAULT_ID
-      ? boundedBase
-      : 'vault'
+    NOTES_VAULT_ID_RE.test(boundedBase) && boundedBase !== NOTES_DEFAULT_VAULT_ID ? boundedBase : 'vault'
 
-  if (!existingIds.has(safeBase)) {
-    return safeBase
-  }
+  if (!existingIds.has(safeBase)) return safeBase
   for (let suffix = 2; suffix < 10_000; suffix += 1) {
     const suffixText = `-${suffix}`
-    const prefixMax = 32 - suffixText.length
-    const prefix = safeBase.slice(0, prefixMax).replace(/[-_]+$/, '') || 'v'
+    const prefix = safeBase.slice(0, 32 - suffixText.length).replace(/[-_]+$/, '') || 'v'
     const candidate = `${prefix}${suffixText}`
-    if (!existingIds.has(candidate) && NOTES_VAULT_ID_RE.test(candidate)) {
-      return candidate
-    }
+    if (!existingIds.has(candidate) && NOTES_VAULT_ID_RE.test(candidate)) return candidate
   }
-  throw new HelmxError(
-    'conflict',
-    `Unable to derive a unique Vault ID for '${dirPath}'`,
-    409,
-    { path: dirPath },
-  )
+  throw new HelmxError('conflict', `Unable to derive a unique Vault ID for '${dirPath}'`, 409, { path: dirPath })
 }
 
-/** Validate and normalize a Vault display label (`1..80` chars, single-line, defaults to folder basename). */
 export function validateVaultLabel(raw: string | undefined, fallbackDirPath?: string): string {
   if (raw === undefined) {
-    const fallback = fallbackDirPath !== undefined ? crossOsBasename(fallbackDirPath).trim() : ''
-    const chosen = fallback !== '' ? fallback : (fallbackDirPath?.trim() || 'Vault')
+    const chosen = (fallbackDirPath !== undefined ? crossOsBasename(fallbackDirPath).trim() : '') || fallbackDirPath?.trim() || 'Vault'
     const chars = Array.from(chosen)
-    return chars.length > NOTES_VAULT_LABEL_MAX_LENGTH
-      ? chars.slice(0, NOTES_VAULT_LABEL_MAX_LENGTH).join('')
-      : chosen
+    return chars.length > NOTES_VAULT_LABEL_MAX_LENGTH ? chars.slice(0, NOTES_VAULT_LABEL_MAX_LENGTH).join('') : chosen
   }
-  if (typeof raw !== 'string') {
-    throw new HelmxError('validation_error', 'Vault label must be a string', 400)
-  }
+  if (typeof raw !== 'string') throw new HelmxError('validation_error', 'Vault label must be a string', 400)
   const trimmed = raw.trim()
   if (trimmed === '' || hasControlChar(trimmed)) {
-    throw new HelmxError(
-      'validation_error',
-      'Vault label must be a non-empty single-line string',
-      400,
-      { label: raw },
-    )
+    throw new HelmxError('validation_error', 'Vault label must be a non-empty single-line string', 400, { label: raw })
   }
   if (Array.from(trimmed).length > NOTES_VAULT_LABEL_MAX_LENGTH) {
     throw new HelmxError(
@@ -212,18 +148,12 @@ export function validateVaultLabel(raw: string | undefined, fallbackDirPath?: st
   return trimmed
 }
 
-/**
- * Validate an absolute directory path for `nodeId` using cross-OS path rules
- * (NEVER calls local `path.resolve` on remote Windows paths).
- */
 export function validateAbsoluteDirPathForNode(
   rawPath: string,
   nodeId: string,
   nodePlatform?: string,
 ): { normalizedPath: string; shape: 'posix' | 'win32' } {
-  if (typeof rawPath !== 'string') {
-    throw new HelmxError('validation_error', 'Vault path must be a string', 400)
-  }
+  if (typeof rawPath !== 'string') throw new HelmxError('validation_error', 'Vault path must be a string', 400)
   const trimmed = rawPath.trim()
   if (trimmed === '' || hasControlChar(trimmed)) {
     throw new HelmxError(
@@ -243,17 +173,9 @@ export function validateAbsoluteDirPathForNode(
       { nodeId, path: rawPath, reason: res.reason },
     )
   }
-  return {
-    normalizedPath: stripNonRootTrailingSeparator(res.path, shape),
-    shape,
-  }
+  return { normalizedPath: stripNonRootTrailingSeparator(res.path, shape), shape }
 }
 
-/**
- * Resolve `targetPath` to a canonical realpath when it exists on disk, or walk up
- * to the nearest existing ancestor so symlinked system prefixes (e.g. `/var` -> `/private/var`)
- * normalize consistently even if the leaf directory has not been created yet.
- */
 export async function resolveCanonicalPathBestEffort(targetPath: string): Promise<string> {
   const abs = path.resolve(targetPath)
   const tail: string[] = []
@@ -263,9 +185,7 @@ export async function resolveCanonicalPathBestEffort(targetPath: string): Promis
       const real = await realpath(cursor)
       return tail.length === 0 ? real : path.join(real, ...tail.reverse())
     } catch (err) {
-      if (!isErrnoCode(err, 'ENOENT') && !isErrnoCode(err, 'ENOTDIR')) {
-        return abs
-      }
+      if (!isErrnoCode(err, 'ENOENT') && !isErrnoCode(err, 'ENOTDIR')) return abs
       const parent = path.dirname(cursor)
       if (parent === cursor) return abs
       tail.push(path.basename(cursor))
@@ -274,12 +194,7 @@ export async function resolveCanonicalPathBestEffort(targetPath: string): Promis
   }
 }
 
-/** Cross-OS containment check (`candidate` equal to or nested inside `root`, case-insensitive on `win32`). */
-export function isCrossOsPathInsideRoot(
-  rootAbs: string,
-  candidateAbs: string,
-  shape: 'posix' | 'win32',
-): boolean {
+export function isCrossOsPathInsideRoot(rootAbs: string, candidateAbs: string, shape: 'posix' | 'win32'): boolean {
   const rules = pathRulesForShape(shape)
   const normRoot = stripNonRootTrailingSeparator(rules.normalize(rootAbs), shape)
   const normCand = stripNonRootTrailingSeparator(rules.normalize(candidateAbs), shape)
@@ -287,26 +202,13 @@ export function isCrossOsPathInsideRoot(
   const c = shape === 'win32' ? normCand.toLowerCase() : normCand
   if (c === r) return true
   const sep = shape === 'win32' ? '\\' : '/'
-  const prefix = r.endsWith(sep) ? r : `${r}${sep}`
-  return c.startsWith(prefix)
+  return c.startsWith(r.endsWith(sep) ? r : `${r}${sep}`)
 }
 
-/** True iff two canonical paths on the same OS shape are identical or one is a parent/child of the other. */
-export function vaultsOverlapCrossOs(
-  canonA: string,
-  canonB: string,
-  shape: 'posix' | 'win32',
-): boolean {
-  return (
-    isCrossOsPathInsideRoot(canonA, canonB, shape) ||
-    isCrossOsPathInsideRoot(canonB, canonA, shape)
-  )
+export function vaultsOverlapCrossOs(canonA: string, canonB: string, shape: 'posix' | 'win32'): boolean {
+  return isCrossOsPathInsideRoot(canonA, canonB, shape) || isCrossOsPathInsideRoot(canonB, canonA, shape)
 }
 
-/**
- * Reject duplicates or parent/child directory nesting against all existing vaults
- * on the **same `nodeId`** (same path on two different nodes is allowed!).
- */
 export async function assertNoVaultOverlapOnNode(
   candidate: { nodeId: string; canonicalPath: string; shape: 'posix' | 'win32' },
   existingVaults: ReadonlyArray<{ id: string; nodeId: string; path: string }>,
@@ -318,17 +220,14 @@ export async function assertNoVaultOverlapOnNode(
     if (trimmed === '') continue
     let existingCanon: string | undefined
     if (resolveCanonical !== undefined) {
-      try {
-        existingCanon = await resolveCanonical(existing.nodeId, trimmed)
-      } catch {
-        existingCanon = undefined
-      }
+      existingCanon = await resolveCanonical(existing.nodeId, trimmed).catch(() => undefined)
     }
     if (existingCanon === undefined) {
       const normalized = normalizeTargetPath(trimmed, candidate.shape)
-      existingCanon = normalized.ok
-        ? stripNonRootTrailingSeparator(normalized.path, candidate.shape)
-        : stripNonRootTrailingSeparator(pathRulesForShape(candidate.shape).normalize(trimmed), candidate.shape)
+      existingCanon = stripNonRootTrailingSeparator(
+        normalized.ok ? normalized.path : pathRulesForShape(candidate.shape).normalize(trimmed),
+        candidate.shape,
+      )
     }
     if (vaultsOverlapCrossOs(candidate.canonicalPath, existingCanon, candidate.shape)) {
       throw new HelmxError(
@@ -346,20 +245,17 @@ export async function assertNoVaultOverlapOnNode(
   }
 }
 
-/** Safely read normalized external vaults (local or remote POSIX/Windows) from the durable `sources` plugin doc. */
 export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSource[] {
   if (doc === undefined || !Array.isArray(doc.vaults)) return []
   const out: NotesVaultSource[] = []
   const seen = new Set<string>()
   for (const raw of doc.vaults) {
     if (raw === null || typeof raw !== 'object') continue
-    const id = typeof raw.id === 'string' ? raw.id.trim() : ''
-    const label = typeof raw.label === 'string' ? raw.label.trim() : ''
-    const rawNodeId = typeof (raw as Partial<NotesVaultSource>).nodeId === 'string'
-      ? (raw as Partial<NotesVaultSource>).nodeId!.trim()
-      : ''
-    const nodeId = rawNodeId !== '' ? rawNodeId : 'local'
-    const p = typeof raw.path === 'string' ? raw.path.trim() : ''
+    const partial = raw as Partial<NotesVaultSource>
+    const id = typeof partial.id === 'string' ? partial.id.trim() : ''
+    const label = typeof partial.label === 'string' ? partial.label.trim() : ''
+    const nodeId = (typeof partial.nodeId === 'string' ? partial.nodeId.trim() : '') || 'local'
+    const p = typeof partial.path === 'string' ? partial.path.trim() : ''
     if (
       id === '' ||
       id === NOTES_DEFAULT_VAULT_ID ||
@@ -375,38 +271,26 @@ export function readVaultSources(doc: NotesSourcesDoc | undefined): NotesVaultSo
       continue
     }
     seen.add(id)
-    const autoCommit = (raw as Partial<NotesVaultSource>).autoCommit === true
-    out.push({ id, label, nodeId, path: p, autoCommit })
+    out.push({ id, label, nodeId, path: p, autoCommit: partial.autoCommit === true })
   }
   return out
 }
 
-/** Format canonical note context reference ID: `relPath` for default vault, `${vaultId}:${relPath}` for external vaults. */
 export function formatNoteReferenceId(vaultId: string, relPath: string): string {
   return vaultId === NOTES_DEFAULT_VAULT_ID ? relPath : `${vaultId}:${relPath}`
 }
 
-/**
- * Parse a canonical note context reference ID (`<relPath>` or `<vaultId>:<relPath>`)
- * into `{ vaultId, relPath }`, enforcing strict vault ID and note relative path validation.
- */
 export function parseNoteReferenceId(rawRefId: string): { vaultId: string; relPath: string } {
   if (typeof rawRefId !== 'string' || rawRefId.trim() === '') {
     throw new HelmxError('validation_error', 'Note reference ID must be a non-empty string', 400)
   }
   const trimmed = rawRefId.trim()
   const colonIdx = trimmed.indexOf(':')
-  if (colonIdx === -1) {
-    return {
-      vaultId: NOTES_DEFAULT_VAULT_ID,
-      relPath: normalizeNoteRelPath(trimmed),
-    }
+  if (colonIdx === -1) return { vaultId: NOTES_DEFAULT_VAULT_ID, relPath: normalizeNoteRelPath(trimmed) }
+  return {
+    vaultId: normalizeVaultIdParam(trimmed.slice(0, colonIdx)),
+    relPath: normalizeNoteRelPath(trimmed.slice(colonIdx + 1)),
   }
-  const rawVault = trimmed.slice(0, colonIdx)
-  const rawPath = trimmed.slice(colonIdx + 1)
-  const vaultId = normalizeVaultIdParam(rawVault)
-  const relPath = normalizeNoteRelPath(rawPath)
-  return { vaultId, relPath }
 }
 
 const NOTE_LINE_FRAGMENT_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/
@@ -414,27 +298,17 @@ const NOTE_LINE_FRAGMENT_RE = /^L([1-9]\d*)(?:-L?([1-9]\d*))?$/
 export interface ParsedNoteReferenceWithLines {
   vaultId: string
   relPath: string
-  lineRange?: {
-    startLine: number
-    endLine: number
-  }
+  lineRange?: { startLine: number; endLine: number }
 }
 
-/**
- * Parse a note context reference ID with optional `#L<start>(-L?<end>)?` line range
- * (e.g. `topics/overview.md#L10-L25` or `work-docs:specs/api.md#L10-25`).
- */
 export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteReferenceWithLines {
   if (typeof rawRefId !== 'string' || rawRefId.trim() === '') {
     throw new HelmxError('validation_error', 'Note reference ID must be a non-empty string', 400)
   }
   const trimmed = rawRefId.trim()
   const hashIdx = trimmed.indexOf('#')
-  if (hashIdx === -1) {
-    return parseNoteReferenceId(trimmed)
-  }
+  if (hashIdx === -1) return parseNoteReferenceId(trimmed)
 
-  const baseId = trimmed.slice(0, hashIdx)
   const fragment = trimmed.slice(hashIdx + 1)
   const match = NOTE_LINE_FRAGMENT_RE.exec(fragment)
   if (match === null) {
@@ -445,15 +319,9 @@ export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteRefer
       { referenceId: rawRefId },
     )
   }
-
   const startLine = Number(match[1])
   const endLine = match[2] !== undefined ? Number(match[2]) : startLine
-  if (
-    !Number.isSafeInteger(startLine) ||
-    !Number.isSafeInteger(endLine) ||
-    startLine < 1 ||
-    endLine < startLine
-  ) {
+  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine) {
     throw new HelmxError(
       'validation_error',
       `Invalid note line range '#${fragment}': end line must be >= start line`,
@@ -461,26 +329,21 @@ export function parseNoteReferenceIdWithLines(rawRefId: string): ParsedNoteRefer
       { referenceId: rawRefId, startLine, endLine },
     )
   }
-
-  const parsedBase = parseNoteReferenceId(baseId)
-  return {
-    ...parsedBase,
-    lineRange: { startLine, endLine },
-  }
+  return { ...parseNoteReferenceId(trimmed.slice(0, hashIdx)), lineRange: { startLine, endLine } }
 }
 
-/** Build the Notes Library deep-link screen target for a Vault root, omitting `vault` when default. */
+const NOTES_SCREEN_BASE = `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`
+
 export function buildVaultDeepLinkTarget(vaultId: string = NOTES_DEFAULT_VAULT_ID): string {
-  if (vaultId === NOTES_DEFAULT_VAULT_ID) {
-    return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`
-  }
-  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?vault=${encodeURIComponent(vaultId)}`
+  return vaultId === NOTES_DEFAULT_VAULT_ID
+    ? NOTES_SCREEN_BASE
+    : `${NOTES_SCREEN_BASE}?vault=${encodeURIComponent(vaultId)}`
 }
 
-/** Build the Notes Library deep-link screen target, omitting `vault` when default. */
 export function buildNoteDeepLinkTarget(relPath: string, vaultId: string = NOTES_DEFAULT_VAULT_ID): string {
-  if (vaultId === NOTES_DEFAULT_VAULT_ID) {
-    return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(relPath)}`
-  }
-  return `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?vault=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(relPath)}`
+  const qs =
+    vaultId === NOTES_DEFAULT_VAULT_ID
+      ? `path=${encodeURIComponent(relPath)}`
+      : `vault=${encodeURIComponent(vaultId)}&path=${encodeURIComponent(relPath)}`
+  return `${NOTES_SCREEN_BASE}?${qs}`
 }

@@ -1,14 +1,6 @@
 /**
  * Right-side `<DetailDrawer>` (`540px`) for single-file Git version history
  * and CAS-guarded restore (`NoteHistoryDrawer`).
- *
- * - Non-Git state: honest `<EmptyState>` explaining Git is not enabled in this
- *   folder, with an `[初始化 Git]` primary button when `canInitGit === true`;
- * - Git state: commit timeline `<List density="compact">` + line-by-line diff
- *   against `currentContent` + `[恢复到此版本]` button gated by `<ConfirmDialog danger>`;
- * - Never performs working-tree-mutating Git commands: delegates restore to
- *   `onRestore(rev)` so the caller applies historical content via CAS save.
- *
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
@@ -112,10 +104,9 @@ const HISTORY_COPY = {
 } as const satisfies Record<string, LocalizedText>
 
 function formatRestoreConfirmBody(shortRev: string, notePath: string, locale: HelmxLocale): string {
-  if (locale === 'zh-CN') {
-    return `将把「${notePath}」的内容替换为历史版本 ${shortRev} 并通过 CAS 保存写入磁盘（若文件已被并发修改会安全拦截）。`
-  }
-  return `This will replace "${notePath}" with revision ${shortRev} and save via CAS lock (concurrent edits on disk are protected).`
+  return locale === 'zh-CN'
+    ? `将把「${notePath}」的内容替换为历史版本 ${shortRev} 并通过 CAS 保存写入磁盘（若文件已被并发修改会安全拦截）。`
+    : `This will replace "${notePath}" with revision ${shortRev} and save via CAS lock (concurrent edits on disk are protected).`
 }
 
 export function NoteHistoryDrawer({
@@ -148,31 +139,19 @@ export function NoteHistoryDrawer({
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   useEffect(() => {
-    if (!open) {
-      setConfirmOpen(false)
-    }
+    if (!open) setConfirmOpen(false)
   }, [open])
 
   const hasSelectedContent = typeof selectedContent === 'string'
-  const diffLines = useMemo(() => {
-    if (!hasSelectedContent) return []
-    return computeTextLineDiff(currentContent, selectedContent)
-  }, [hasSelectedContent, currentContent, selectedContent])
+  const diffLines = useMemo(
+    () => (hasSelectedContent ? computeTextLineDiff(currentContent, selectedContent) : []),
+    [hasSelectedContent, currentContent, selectedContent],
+  )
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-
-  const selectedEntry =
-    selectedRev !== undefined && selectedRev !== null
-      ? entries.find((item) => item.rev === selectedRev)
-      : undefined
+  const selectedEntry = selectedRev ? entries.find((item) => item.rev === selectedRev) : undefined
   const canRestore =
-    gitAvailable &&
-    !loadingHistory &&
-    !loadingRevision &&
-    !restoring &&
-    typeof selectedRev === 'string' &&
-    selectedRev !== '' &&
-    hasSelectedContent
+    gitAvailable && !loadingHistory && !loadingRevision && !restoring && !!selectedRev && hasSelectedContent
   const hasVisibleDiff = diffLines.some((line) => line.kind !== 'context')
 
   return (
@@ -182,56 +161,49 @@ export function NoteHistoryDrawer({
       inline={inline}
       className="notes-hub-drawer"
       title={t(HISTORY_COPY.drawerTitle)}
-      titleExtra={
-        noteTitle.trim() !== '' ? <Badge tone="neutral">{noteTitle}</Badge> : undefined
-      }
+      titleExtra={noteTitle.trim() !== '' ? <Badge tone="neutral">{noteTitle}</Badge> : undefined}
       meta={notePath}
       footer={
-        gitAvailable && entries.length > 0 ? (
-          <>
-            <div className="flex-1" />
-            <Button variant="ghost" size="sm" onClick={onClose} disabled={restoring}>
-              {t(HISTORY_COPY.close)}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon="rotate-ccw"
-              pending={restoring}
-              disabled={!canRestore}
-              onClick={() => setConfirmOpen(true)}
-            >
-              {t(HISTORY_COPY.restoreButton)}
-            </Button>
-          </>
-        ) : (
-          <>
-            <div className="flex-1" />
+        <>
+          <div className="flex-1" />
+          {gitAvailable && entries.length > 0 ? (
+            <>
+              <Button variant="ghost" size="sm" onClick={onClose} disabled={restoring}>
+                {t(HISTORY_COPY.close)}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                icon="rotate-ccw"
+                pending={restoring}
+                disabled={!canRestore}
+                onClick={() => setConfirmOpen(true)}
+              >
+                {t(HISTORY_COPY.restoreButton)}
+              </Button>
+            </>
+          ) : (
             <Button variant="secondary" size="sm" onClick={onClose}>
               {t(HISTORY_COPY.close)}
             </Button>
-          </>
-        )
+          )}
+        </>
       }
       aux={
         <ConfirmDialog
-          open={confirmOpen && typeof selectedRev === 'string' && selectedRev !== ''}
+          open={confirmOpen && !!selectedRev}
           onOpenChange={(nextOpen) => {
             if (!nextOpen && !restoring) setConfirmOpen(false)
           }}
           title={t(HISTORY_COPY.confirmRestoreTitle)}
-          description={formatRestoreConfirmBody(
-            selectedEntry?.shortRev ?? selectedRev ?? '',
-            notePath,
-            locale,
-          )}
+          description={formatRestoreConfirmBody(selectedEntry?.shortRev ?? selectedRev ?? '', notePath, locale)}
           confirmText={t(HISTORY_COPY.confirmRestoreConfirm)}
           cancelText={t(HISTORY_COPY.cancel)}
           danger
           pending={restoring}
           inline={inline}
           onConfirm={() => {
-            if (typeof selectedRev === 'string' && selectedRev !== '') {
+            if (selectedRev) {
               setConfirmOpen(false)
               onRestore(selectedRev)
             }
@@ -241,7 +213,7 @@ export function NoteHistoryDrawer({
       }
     >
       <Stack gap="md">
-        {error !== undefined && error !== null && error !== '' ? (
+        {error ? (
           <Callout tone="err">
             <div className="break-word">{error}</div>
           </Callout>
@@ -253,11 +225,7 @@ export function NoteHistoryDrawer({
           <EmptyState
             icon="git-branch"
             title={t(HISTORY_COPY.noGitTitle)}
-            hint={
-              canInitGit
-                ? t(HISTORY_COPY.noGitDescCanInit)
-                : t(HISTORY_COPY.noGitDescUnavailable)
-            }
+            hint={t(canInitGit ? HISTORY_COPY.noGitDescCanInit : HISTORY_COPY.noGitDescUnavailable)}
             action={
               canInitGit ? (
                 <Button
@@ -308,76 +276,55 @@ export function NoteHistoryDrawer({
             ) : (
               <>
                 <div>
-                  <div className="notes-history-section-label">
-                    {t(HISTORY_COPY.commitsSectionLabel)}
-                  </div>
+                  <div className="notes-history-section-label text-muted">{t(HISTORY_COPY.commitsSectionLabel)}</div>
                   <List density="compact">
-                    {entries.map((entry) => {
-                      const isSelected = entry.rev === selectedRev
-                      return (
-                        <ListRow
-                          key={entry.rev}
-                          selected={isSelected}
-                          title={entry.subject || entry.shortRev}
-                          meta={
-                            <span className="notes-history-meta-row">
-                              <span className="mono">{entry.shortRev}</span>
-                              {entry.author !== '' ? <span>{entry.author}</span> : null}
-                              <span className="tabular-nums">{entry.date}</span>
-                            </span>
-                          }
-                          onSelect={() => onSelectRev(entry.rev)}
-                        />
-                      )
-                    })}
+                    {entries.map((entry) => (
+                      <ListRow
+                        key={entry.rev}
+                        selected={entry.rev === selectedRev}
+                        title={entry.subject || entry.shortRev}
+                        meta={
+                          <span className="notes-history-meta-row flex-row flex-wrap gap-2">
+                            <span className="mono">{entry.shortRev}</span>
+                            {entry.author !== '' ? <span>{entry.author}</span> : null}
+                            <span className="tabular-nums">{entry.date}</span>
+                          </span>
+                        }
+                        onSelect={() => onSelectRev(entry.rev)}
+                      />
+                    ))}
                   </List>
                 </div>
 
                 <div>
-                  <div className="notes-history-section-label">
-                    {t(HISTORY_COPY.diffSectionLabel)}
-                  </div>
+                  <div className="notes-history-section-label text-muted">{t(HISTORY_COPY.diffSectionLabel)}</div>
                   {loadingRevision ? (
                     <LoadingState label={t(HISTORY_COPY.loadingRevision)} />
                   ) : !selectedRev ? (
-                    <div className="notes-diff-unchanged">
-                      {t(HISTORY_COPY.selectRevisionHint)}
-                    </div>
+                    <div className="notes-diff-unchanged text-muted">{t(HISTORY_COPY.selectRevisionHint)}</div>
                   ) : !hasSelectedContent ? null : hasVisibleDiff ? (
-                    <div
-                      className="notes-diff-viewer"
-                      role="region"
-                      aria-label={t(HISTORY_COPY.diffAria)}
-                    >
-                      {diffLines.map((line, idx) => {
-                        const marker =
-                          line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '
-                        const lineClass =
-                          line.kind === 'add'
-                            ? 'notes-diff-line notes-diff-line--add'
-                            : line.kind === 'remove'
-                              ? 'notes-diff-line notes-diff-line--remove'
-                              : 'notes-diff-line'
-                        return (
-                          <div
-                            key={`${idx}:${line.kind}`}
-                            className={lineClass}
-                            data-diff-kind={line.kind}
-                          >
-                            <span className="notes-diff-gutter" aria-hidden="true">
-                              {marker}
-                            </span>
-                            <span className="notes-diff-text">
-                              {line.text === '' ? ' ' : line.text}
-                            </span>
-                          </div>
-                        )
-                      })}
+                    <div className="notes-diff-viewer" role="region" aria-label={t(HISTORY_COPY.diffAria)}>
+                      {diffLines.map((line, idx) => (
+                        <div
+                          key={`${idx}:${line.kind}`}
+                          className={`notes-diff-line items-start gap-2 break-word${
+                            line.kind === 'add'
+                              ? ' notes-diff-line--add'
+                              : line.kind === 'remove'
+                                ? ' notes-diff-line--remove'
+                                : ''
+                          }`}
+                          data-diff-kind={line.kind}
+                        >
+                          <span className="notes-diff-gutter shrink-0" aria-hidden="true">
+                            {line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' '}
+                          </span>
+                          <span className="notes-diff-text flex-1 min-w-0">{line.text === '' ? ' ' : line.text}</span>
+                        </div>
+                      ))}
                     </div>
                   ) : (
-                    <div className="notes-diff-unchanged">
-                      {t(HISTORY_COPY.diffUnchanged)}
-                    </div>
+                    <div className="notes-diff-unchanged text-muted">{t(HISTORY_COPY.diffUnchanged)}</div>
                   )}
                 </div>
               </>

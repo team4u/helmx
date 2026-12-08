@@ -49,23 +49,23 @@ export function NoteAttachmentsStrip({
     <section
       className={
         className !== undefined && className !== ''
-          ? `notes-attachments-strip ${className}`
-          : 'notes-attachments-strip'
+          ? `notes-attachments-strip flex-col gap-2 divider-t ${className}`
+          : 'notes-attachments-strip flex-col gap-2 divider-t'
       }
       aria-label={t(NOTES_COPY.attachmentsHeading)}
     >
-      <div className="notes-attachments-head">
+      <div className="notes-attachments-head text-muted">
         <HelmxIcon name="paperclip" size={12} />
         <span>{t(NOTES_COPY.attachmentsHeading)}</span>
         <span className="notes-attachments-count tabular-nums">{items.length}</span>
       </div>
-      <div className="notes-attachments-list" role="list">
+      <div className="notes-attachments-list flex-col" role="list">
         {items.map((item) => (
-          <div key={item.assetPath} className="notes-attachment-item" role="listitem">
-            <span className="notes-attachment-name mono" title={item.assetPath}>
+          <div key={item.assetPath} className="notes-attachment-item flex-between min-w-0" role="listitem">
+            <span className="notes-attachment-name mono truncate min-w-0" title={item.assetPath}>
               {item.name}
             </span>
-            <div className="notes-attachment-actions">
+            <div className="notes-attachment-actions shrink-0">
               {mode === 'read' ? (
                 <Button
                   variant="secondary"

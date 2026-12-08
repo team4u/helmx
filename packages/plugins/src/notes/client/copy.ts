@@ -1,5 +1,5 @@
 /**
- * Bilingual (`en` + `zh-CN`) display copy for `builtin:notes` (`NotesLibraryScreen`).
+ * Bilingual (`en` + `zh-CN`) display copy for `builtin:notes` (`NotesLibraryScreen` & editor).
  * Zero Emoji; pure `.ts` module (Fast Refresh friendly).
  */
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
@@ -95,10 +95,7 @@ export const NOTES_COPY = {
   attachmentsHeading: { en: 'Attachments', 'zh-CN': '附件' },
   downloadAttachment: { en: 'Download', 'zh-CN': '下载' },
   removeAttachment: { en: 'Remove', 'zh-CN': '移除' },
-  checkingAttachments: {
-    en: 'Checking attachment references...',
-    'zh-CN': '正在检查附件引用...',
-  },
+  checkingAttachments: { en: 'Checking attachment references...', 'zh-CN': '正在检查附件引用...' },
   checkingAttachmentsFailed: {
     en: 'Could not verify attachment references; attachments will stay on disk.',
     'zh-CN': '未能检查附件引用情况，本次将保留磁盘附件。',
@@ -149,316 +146,160 @@ export const NOTES_COPY = {
   },
   versionHistory: { en: 'Version History', 'zh-CN': '历史版本' },
   rewriteSelection: { en: 'AI Rewrite', 'zh-CN': 'AI 改写' },
-  rewriteSelectionTitle: { en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)', 'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)' },
+  rewriteSelectionTitle: {
+    en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)',
+    'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)',
+  },
 } as const satisfies Record<string, LocalizedText>
 
-export function notesRemoteNodeOfflineHint(nodeId: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Node "${nodeId}" is currently offline. Notes in this vault will resume automatically as soon as the node reconnects.`,
-      'zh-CN': `节点「${nodeId}」当前处于离线状态。节点重新上线后，该笔记库将自动恢复访问。`,
-    },
-    locale,
-  )
-}
+export const NOTES_EDITOR_COPY = {
+  titleLabel: { en: 'Title', 'zh-CN': '标题' },
+  titlePlaceholder: { en: 'Note title...', 'zh-CN': '输入笔记标题...' },
+  uploadingAttachment: { en: 'Uploading attachment...', 'zh-CN': '正在上传附件...' },
+  unclosedFrontmatterTitle: { en: 'Unclosed YAML frontmatter', 'zh-CN': 'YAML 元数据未闭合' },
+  unclosedFrontmatterBody: {
+    en: 'This note starts with `---` without a matching closing `---` line. Close the frontmatter block in Source mode before switching to WYSIWYG.',
+    'zh-CN': '当前笔记以 `---` 开头但缺少闭合的 `---` 行。请先在源码模式下补齐闭合分隔线，再切换到所见即所得模式。',
+  },
+  rawRecordHeading: { en: 'Original record', 'zh-CN': '原始记录' },
+  rawRecordReadOnly: { en: 'Read-only · preserved on save', 'zh-CN': '只读 · 保存时原样保留' },
+} as const satisfies Record<string, LocalizedText>
 
-export function notesSourceConversationLabel(conversationId: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `From conversation #${conversationId}`,
-      'zh-CN': `来自对话 #${conversationId}`,
-    },
-    locale,
-  )
-}
+const loc = (locale: HelmxLocale, en: string, zh: string): string =>
+  resolveLocalizedText({ en, 'zh-CN': zh }, locale)
+const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-export function notesHistoryRestoredNotice(shortRev: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Restored note to revision ${shortRev}`,
-      'zh-CN': `已将笔记恢复至版本 ${shortRev}`,
-    },
+export const notesRemoteNodeOfflineHint = (nodeId: string, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `Node "${nodeId}" is currently offline. Notes in this vault will resume automatically as soon as the node reconnects.`,
+    `节点「${nodeId}」当前处于离线状态。节点重新上线后，该笔记库将自动恢复访问。`,
   )
-}
 
-export function notesGitInitializedNotice(locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: 'Initialized local Git repository for this vault',
-      'zh-CN': '已为当前笔记库初始化本地 Git 仓库',
-    },
+export const notesSourceConversationLabel = (conversationId: number, locale: HelmxLocale): string =>
+  loc(locale, `From conversation #${conversationId}`, `来自对话 #${conversationId}`)
+
+export const notesHistoryRestoredNotice = (shortRev: string, locale: HelmxLocale): string =>
+  loc(locale, `Restored note to revision ${shortRev}`, `已将笔记恢复至版本 ${shortRev}`)
+
+export const notesGitInitializedNotice = (locale: HelmxLocale): string =>
+  loc(locale, 'Initialized local Git repository for this vault', '已为当前笔记库初始化本地 Git 仓库')
+
+export const notesVaultLinkedNotice = (label: string, locale: HelmxLocale): string =>
+  loc(locale, `Linked vault "${label}"`, `已关联笔记本「${label}」`)
+
+export const notesVaultRenamedNotice = (label: string, locale: HelmxLocale): string =>
+  loc(locale, `Renamed vault to "${label}"`, `已将笔记本重命名为「${label}」`)
+
+export const notesVaultAutoCommitNotice = (label: string, enabled: boolean, locale: HelmxLocale): string =>
+  enabled
+    ? loc(locale, `Enabled auto-commit for "${label}"`, `已为「${label}」开启自动提交`)
+    : loc(locale, `Disabled auto-commit for "${label}"`, `已为「${label}」关闭自动提交`)
+
+export const notesVaultUnlinkedNotice = (label: string, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `Unlinked vault "${label}" (files on disk were kept intact)`,
+    `已取消关联「${label}」（磁盘文件已完整保留）`,
   )
-}
 
-export function notesVaultLinkedNotice(label: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Linked vault "${label}"`,
-      'zh-CN': `已关联笔记本「${label}」`,
-    },
+export const notesVaultUnlinkConfirmBody = (label: string, vaultPath: string, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `Remove "${label}" (${vaultPath}) from the Notes Library? Your files on disk will NOT be deleted.`,
+    `确认从笔记库移除「${label}」（${vaultPath}）的关联？磁盘上的所有文件都不会被删除。`,
   )
-}
 
-export function notesVaultRenamedNotice(label: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Renamed vault to "${label}"`,
-      'zh-CN': `已将笔记本重命名为「${label}」`,
-    },
+export const notesConfirmDeleteBody = (title: string, notePath: string, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `Permanently delete "${title}" (${notePath}) from disk? This cannot be undone.`,
+    `确认永久删除「${title}」（${notePath}）？此操作不可撤销。`,
   )
-}
 
-export function notesVaultAutoCommitNotice(
-  label: string,
-  enabled: boolean,
-  locale: HelmxLocale,
-): string {
-  return resolveLocalizedText(
-    enabled
-      ? {
-          en: `Enabled auto-commit for "${label}"`,
-          'zh-CN': `已为「${label}」开启自动提交`,
-        }
-      : {
-          en: `Disabled auto-commit for "${label}"`,
-          'zh-CN': `已为「${label}」关闭自动提交`,
-        },
+export const notesSavedNotice = (title: string, locale: HelmxLocale, prunedAssetCount = 0): string =>
+  prunedAssetCount > 0
+    ? loc(
+        locale,
+        `Saved "${title}" and removed ${prunedAssetCount} unused attachment(s)`,
+        `已保存「${title}」，并清理 ${prunedAssetCount} 个未再使用的附件`,
+      )
+    : loc(locale, `Saved "${title}"`, `已保存「${title}」`)
+
+export const notesDeletedNotice = (title: string, locale: HelmxLocale, deletedAssetCount = 0): string =>
+  deletedAssetCount > 0
+    ? loc(
+        locale,
+        `Deleted "${title}" and ${deletedAssetCount} orphan attachment(s)`,
+        `已删除「${title}」，并清理 ${deletedAssetCount} 个关联附件`,
+      )
+    : loc(locale, `Deleted "${title}"`, `已删除「${title}」`)
+
+export const notesRemoveAttachmentAria = (name: string, locale: HelmxLocale): string =>
+  loc(locale, `Remove attachment ${name}`, `移除附件 ${name}`)
+
+export const notesDeleteOrphanCheckboxLabel = (count: number, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `Also delete ${count} orphan attachment(s) referenced only by this note`,
+    `同时删除仅由本篇引用的 ${count} 个附件`,
   )
-}
 
-export function notesVaultUnlinkedNotice(label: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Unlinked vault "${label}" (files on disk were kept intact)`,
-      'zh-CN': `已取消关联「${label}」（磁盘文件已完整保留）`,
-    },
+export const notesDeleteSharedAssetsNotice = (count: number, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `${count} other attachment(s) are still referenced elsewhere and will be kept on disk.`,
+    `另有 ${count} 个附件正被其他笔记或未保存草稿引用，将自动保留。`,
   )
-}
 
-export function notesVaultUnlinkConfirmBody(
-  label: string,
-  vaultPath: string,
-  locale: HelmxLocale,
-): string {
-  return resolveLocalizedText(
-    {
-      en: `Remove "${label}" (${vaultPath}) from the Notes Library? Your files on disk will NOT be deleted.`,
-      'zh-CN': `确认从笔记库移除「${label}」（${vaultPath}）的关联？磁盘上的所有文件都不会被删除。`,
-    },
+export const notesActionFailed = (err: unknown, locale: HelmxLocale): string =>
+  loc(locale, `Notes action failed: ${errMsg(err)}`, `笔记操作失败：${errMsg(err)}`)
+
+export const notesLoadMoreLabel = (remaining: number, locale: HelmxLocale): string =>
+  loc(locale, `Show more (${remaining} remaining)`, `显示更多 (剩余 ${remaining} 条)`)
+
+export const notesSearchAllMatchesLabel = (count: number, locale: HelmxLocale): string =>
+  loc(
     locale,
+    `View ${count} ${count === 1 ? 'match' : 'matches'} in All Notes`,
+    `在全部笔记中查看 ${count} 条匹配`,
   )
-}
 
-export function notesConfirmDeleteBody(title: string, notePath: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Permanently delete "${title}" (${notePath}) from disk? This cannot be undone.`,
-      'zh-CN': `确认永久删除「${title}」（${notePath}）？此操作不可撤销。`,
-    },
-    locale,
-  )
-}
+export const notesToggleFolderLabel = (name: string, expanded: boolean, locale: HelmxLocale): string =>
+  loc(locale, `${expanded ? 'Collapse' : 'Expand'} folder ${name}`, `${expanded ? '收起' : '展开'}目录 ${name}`)
 
-export function notesSavedNotice(title: string, locale: HelmxLocale, prunedAssetCount = 0): string {
-  if (prunedAssetCount > 0) {
-    return resolveLocalizedText(
-      {
-        en: `Saved "${title}" and removed ${prunedAssetCount} unused attachment(s)`,
-        'zh-CN': `已保存「${title}」，并清理 ${prunedAssetCount} 个未再使用的附件`,
-      },
-      locale,
-    )
-  }
-  return resolveLocalizedText(
-    {
-      en: `Saved "${title}"`,
-      'zh-CN': `已保存「${title}」`,
-    },
-    locale,
-  )
-}
+export const notesOpenTabsCountLabel = (count: number, locale: HelmxLocale): string =>
+  loc(locale, count === 1 ? '1 open tab' : `${count} open tabs`, `已打开 ${count} 个标签页`)
 
-export function notesDeletedNotice(title: string, locale: HelmxLocale, deletedAssetCount = 0): string {
-  if (deletedAssetCount > 0) {
-    return resolveLocalizedText(
-      {
-        en: `Deleted "${title}" and ${deletedAssetCount} orphan attachment(s)`,
-        'zh-CN': `已删除「${title}」，并清理 ${deletedAssetCount} 个关联附件`,
-      },
-      locale,
-    )
-  }
-  return resolveLocalizedText(
-    {
-      en: `Deleted "${title}"`,
-      'zh-CN': `已删除「${title}」`,
-    },
-    locale,
-  )
-}
+export const notesDiscardCloseTabsBody = (dirtyCount: number, locale: HelmxLocale): string =>
+  dirtyCount > 1
+    ? loc(
+        locale,
+        `${dirtyCount} tabs have unsaved edits. Closing them will discard those changes.`,
+        `有 ${dirtyCount} 个标签页包含未保存的编辑内容，关闭将放弃这些修改。`,
+      )
+    : loc(
+        locale,
+        'This tab has unsaved edits. Closing it will discard those changes.',
+        '该标签页有未保存的编辑内容，关闭将放弃这些修改。',
+      )
 
-export function notesRemoveAttachmentAria(name: string, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Remove attachment ${name}`,
-      'zh-CN': `移除附件 ${name}`,
-    },
-    locale,
-  )
-}
+export const notesAssetUploadFailed = (err: unknown, locale: HelmxLocale): string =>
+  loc(locale, `Failed to upload attachment: ${errMsg(err)}`, `附件上传失败：${errMsg(err)}`)
 
-export function notesDeleteOrphanCheckboxLabel(count: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Also delete ${count} orphan attachment(s) referenced only by this note`,
-      'zh-CN': `同时删除仅由本篇引用的 ${count} 个附件`,
-    },
-    locale,
-  )
-}
+export const notesAssetDownloadFailed = (err: unknown, locale: HelmxLocale): string =>
+  loc(locale, `Failed to download attachment: ${errMsg(err)}`, `附件下载失败：${errMsg(err)}`)
 
-export function notesDeleteSharedAssetsNotice(count: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `${count} other attachment(s) are still referenced elsewhere and will be kept on disk.`,
-      'zh-CN': `另有 ${count} 个附件正被其他笔记或未保存草稿引用，将自动保留。`,
-    },
-    locale,
-  )
-}
+export const notesPropertiesToggleLabel = (count: number, locale: HelmxLocale): string =>
+  loc(locale, `Properties (${count})`, `属性 (${count})`)
 
-export function notesActionFailed(err: unknown, locale: HelmxLocale): string {
-  const detail = err instanceof Error ? err.message : String(err)
-  return resolveLocalizedText(
-    {
-      en: `Notes action failed: ${detail}`,
-      'zh-CN': `笔记操作失败：${detail}`,
-    },
-    locale,
-  )
-}
+export const notesNewNoteShortcutTitle = (locale: HelmxLocale): string =>
+  loc(locale, 'New Note (N)', '新建笔记 (N)')
 
-export function notesLoadMoreLabel(remaining: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Show more (${remaining} remaining)`,
-      'zh-CN': `显示更多 (剩余 ${remaining} 条)`,
-    },
-    locale,
-  )
-}
+export const notesEditShortcutTitle = (locale: HelmxLocale): string =>
+  loc(locale, 'Edit (E)', '编辑 (E)')
 
-export function notesSearchAllMatchesLabel(count: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `View ${count} ${count === 1 ? 'match' : 'matches'} in All Notes`,
-      'zh-CN': `在全部笔记中查看 ${count} 条匹配`,
-    },
-    locale,
-  )
-}
-
-export function notesToggleFolderLabel(name: string, expanded: boolean, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `${expanded ? 'Collapse' : 'Expand'} folder ${name}`,
-      'zh-CN': `${expanded ? '收起' : '展开'}目录 ${name}`,
-    },
-    locale,
-  )
-}
-
-export function notesOpenTabsCountLabel(count: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: count === 1 ? '1 open tab' : `${count} open tabs`,
-      'zh-CN': `已打开 ${count} 个标签页`,
-    },
-    locale,
-  )
-}
-
-export function notesDiscardCloseTabsBody(dirtyCount: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en:
-        dirtyCount > 1
-          ? `${dirtyCount} tabs have unsaved edits. Closing them will discard those changes.`
-          : 'This tab has unsaved edits. Closing it will discard those changes.',
-      'zh-CN':
-        dirtyCount > 1
-          ? `有 ${dirtyCount} 个标签页包含未保存的编辑内容，关闭将放弃这些修改。`
-          : '该标签页有未保存的编辑内容，关闭将放弃这些修改。',
-    },
-    locale,
-  )
-}
-
-export function notesAssetUploadFailed(err: unknown, locale: HelmxLocale): string {
-  const detail = err instanceof Error ? err.message : String(err)
-  return resolveLocalizedText(
-    {
-      en: `Failed to upload attachment: ${detail}`,
-      'zh-CN': `附件上传失败：${detail}`,
-    },
-    locale,
-  )
-}
-
-export function notesAssetDownloadFailed(err: unknown, locale: HelmxLocale): string {
-  const detail = err instanceof Error ? err.message : String(err)
-  return resolveLocalizedText(
-    {
-      en: `Failed to download attachment: ${detail}`,
-      'zh-CN': `附件下载失败：${detail}`,
-    },
-    locale,
-  )
-}
-
-export function notesPropertiesToggleLabel(count: number, locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: `Properties (${count})`,
-      'zh-CN': `属性 (${count})`,
-    },
-    locale,
-  )
-}
-
-export function notesNewNoteShortcutTitle(locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: 'New Note (N)',
-      'zh-CN': '新建笔记 (N)',
-    },
-    locale,
-  )
-}
-
-export function notesEditShortcutTitle(locale: HelmxLocale): string {
-  return resolveLocalizedText(
-    {
-      en: 'Edit (E)',
-      'zh-CN': '编辑 (E)',
-    },
-    locale,
-  )
-}
-
-export function notesDoneShortcutTitle(locale: HelmxLocale): string {
+export const notesDoneShortcutTitle = (locale: HelmxLocale): string => {
   const shortcut = formatShortcutDisplay('Mod+Enter')
-  return resolveLocalizedText(
-    {
-      en: `Save and return to reading (Esc / ${shortcut})`,
-      'zh-CN': `保存并返回阅读模式 (Esc / ${shortcut})`,
-    },
-    locale,
-  )
+  return loc(locale, `Save and return to reading (Esc / ${shortcut})`, `保存并返回阅读模式 (Esc / ${shortcut})`)
 }

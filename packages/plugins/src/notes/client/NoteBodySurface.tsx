@@ -47,6 +47,18 @@ const PROSE_DBLCLICK_IGNORE_SELECTOR = 'a, button, pre, code, input, textarea'
 const MOBILE_SELECTION_MAX_WIDTH = 680
 const TOUCH_SELECTION_DEBOUNCE_MS = 150
 
+interface ReadingSelectionState {
+  text: string
+  anchorRect: SelectionAnchorRect | null
+  placement: SelectionAskBarPlacement
+}
+
+const EMPTY_SELECTION: ReadingSelectionState = {
+  text: '',
+  anchorRect: null,
+  placement: 'floating',
+}
+
 export interface NoteBodySurfaceProps {
   locale: HelmxLocale
   vaultId?: string
@@ -85,51 +97,49 @@ export interface NoteBodySurfaceProps {
   editorLoader?: MarkdownEditorLoader
 }
 
-export function NoteBodySurface({
-  locale,
-  vaultId = NOTES_DEFAULT_VAULT_ID,
-  vaultLabels,
-  notePath,
-  sessionKey,
-  note,
-  loading,
-  error,
-  editing,
-  isActiveTab = true,
-  scrollContainerRef,
-  draftContent,
-  isDirty,
-  saving,
-  saveConflict,
-  saveError,
-  reloadSeq = 0,
-  initialFocus = null,
-  portalContainer,
-  onDraftChange,
-  onSave,
-  onCompleteEdit,
-  onRetryRead,
-  onReloadFromDisk,
-  onLinkClick,
-  onOpenNoteTarget,
-  onAskSelection,
-  onDoubleClickParagraph,
-  onSearchNotes,
-  onRewriteSelection,
-  resolveImage,
-  onDownloadAsset,
-  onUploadAsset,
-  onStageRemoveAsset,
-  editorLoader,
-}: NoteBodySurfaceProps): ReactNode {
+export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
+  const {
+    locale,
+    vaultId = NOTES_DEFAULT_VAULT_ID,
+    vaultLabels,
+    notePath,
+    sessionKey,
+    note,
+    loading,
+    error,
+    editing,
+    isActiveTab = true,
+    scrollContainerRef,
+    draftContent,
+    isDirty,
+    saving,
+    saveConflict,
+    saveError,
+    reloadSeq = 0,
+    initialFocus = null,
+    portalContainer,
+    onDraftChange,
+    onSave,
+    onCompleteEdit,
+    onRetryRead,
+    onReloadFromDisk,
+    onLinkClick,
+    onOpenNoteTarget,
+    onAskSelection,
+    onDoubleClickParagraph,
+    onSearchNotes,
+    onRewriteSelection,
+    resolveImage,
+    onDownloadAsset,
+    onUploadAsset,
+    onStageRemoveAsset,
+    editorLoader,
+  } = props
+
   const t = usePluginTranslator()
   const [propsOpen, setPropsOpen] = useState(false)
   const [rawOpen, setRawOpen] = useState(false)
-  const [selectionState, setSelectionState] = useState<{
-    text: string
-    anchorRect: SelectionAnchorRect | null
-    placement: SelectionAskBarPlacement
-  }>({ text: '', anchorRect: null, placement: 'floating' })
+  const [selectionState, setSelectionState] = useState<ReadingSelectionState>(EMPTY_SELECTION)
   const readerProseRef = useRef<HTMLDivElement | null>(null)
   const lastPointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
   const pointerDownActiveRef = useRef(false)
@@ -142,12 +152,14 @@ export function NoteBodySurface({
     }
   }, [])
 
+  const clearFloatingSelection = useCallback((): void => {
+    setSelectionState((prev) => (prev.text !== '' && prev.placement === 'floating' ? EMPTY_SELECTION : prev))
+  }, [])
+
   const clearSelectionBar = useCallback(
     (clearDomSelection = false): void => {
       clearDebounceTimer()
-      setSelectionState((prev) =>
-        prev.text === '' ? prev : { text: '', anchorRect: null, placement: 'floating' },
-      )
+      setSelectionState((prev) => (prev.text === '' ? prev : EMPTY_SELECTION))
       if (clearDomSelection && typeof window !== 'undefined') {
         window.getSelection?.()?.removeAllRanges()
       }
@@ -156,9 +168,7 @@ export function NoteBodySurface({
   )
 
   const isBottomDockContext = useCallback((): boolean => {
-    if (lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen') {
-      return true
-    }
+    if (lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen') return true
     return typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= MOBILE_SELECTION_MAX_WIDTH
   }, [])
 
@@ -183,16 +193,12 @@ export function NoteBodySurface({
     const container = readerProseRef.current
     if (container === null) return
     const sel = window.getSelection?.()
-    if (sel === null || sel === undefined || sel.isCollapsed || sel.rangeCount === 0) {
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       clearSelectionBar(false)
       return
     }
     const range = sel.getRangeAt(0)
-    if (!container.contains(range.commonAncestorContainer)) {
-      clearSelectionBar(false)
-      return
-    }
-    const text = sel.toString().trim()
+    const text = container.contains(range.commonAncestorContainer) ? sel.toString().trim() : ''
     if (text === '') {
       clearSelectionBar(false)
       return
@@ -203,13 +209,7 @@ export function NoteBodySurface({
       placement === 'floating' &&
       rect !== undefined &&
       (rect.top !== 0 || rect.left !== 0 || rect.width !== 0 || rect.bottom !== 0)
-        ? {
-            top: rect.top,
-            bottom: rect.bottom,
-            left: rect.left,
-            width: rect.width,
-            height: rect.height,
-          }
+        ? { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width, height: rect.height }
         : null
     setSelectionState({ text, anchorRect, placement })
   }, [clearSelectionBar, editing, isActiveTab, isBottomDockContext])
@@ -219,7 +219,7 @@ export function NoteBodySurface({
     const handleSelectionChange = (): void => {
       if (isBottomDockContext()) {
         const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
-        if (sel === null || sel === undefined || sel.isCollapsed || sel.rangeCount === 0) {
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
           clearSelectionBar(false)
           return
         }
@@ -230,17 +230,12 @@ export function NoteBodySurface({
         }, TOUCH_SELECTION_DEBOUNCE_MS)
         return
       }
-      if (pointerDownActiveRef.current) {
-        return
-      }
-      syncReadingSelection()
+      if (!pointerDownActiveRef.current) syncReadingSelection()
     }
     const handleWindowPointerUp = (): void => {
       if (!pointerDownActiveRef.current) return
       pointerDownActiveRef.current = false
-      if (!isBottomDockContext()) {
-        syncReadingSelection()
-      }
+      if (!isBottomDockContext()) syncReadingSelection()
     }
     document.addEventListener('selectionchange', handleSelectionChange)
     window.addEventListener('pointerup', handleWindowPointerUp)
@@ -254,19 +249,12 @@ export function NoteBodySurface({
   useEffect(() => {
     if (!isActiveTab || editing) return
     const scrollTarget = scrollContainerRef?.current
-    if (scrollTarget === null || scrollTarget === undefined) return
-    const handleScroll = (): void => {
-      setSelectionState((prev) =>
-        prev.text !== '' && prev.placement === 'floating'
-          ? { text: '', anchorRect: null, placement: 'floating' }
-          : prev,
-      )
-    }
-    scrollTarget.addEventListener('scroll', handleScroll, { passive: true })
+    if (!scrollTarget) return
+    scrollTarget.addEventListener('scroll', clearFloatingSelection, { passive: true })
     return () => {
-      scrollTarget.removeEventListener('scroll', handleScroll)
+      scrollTarget.removeEventListener('scroll', clearFloatingSelection)
     }
-  }, [editing, isActiveTab, scrollContainerRef])
+  }, [clearFloatingSelection, editing, isActiveTab, scrollContainerRef])
 
   const handleProsePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>): void => {
@@ -275,31 +263,28 @@ export function NoteBodySurface({
       lastPointerTypeRef.current = pointerType
       if (pointerType === 'mouse' && event.button === 0) {
         pointerDownActiveRef.current = true
-        setSelectionState((prev) =>
-          prev.text !== '' && prev.placement === 'floating'
-            ? { text: '', anchorRect: null, placement: 'floating' }
-            : prev,
-        )
+        clearFloatingSelection()
       }
     },
-    [],
+    [clearFloatingSelection],
   )
 
   const handleProsePointerUp = useCallback((): void => {
     pointerDownActiveRef.current = false
-    if (!isBottomDockContext()) {
-      syncReadingSelection()
-    }
+    if (!isBottomDockContext()) syncReadingSelection()
   }, [isBottomDockContext, syncReadingSelection])
 
   const handleProseDoubleClick = useCallback(
     (event: MouseEvent<HTMLDivElement>): void => {
-      if (editing || onDoubleClickParagraph === undefined) return
-      if (lastPointerTypeRef.current !== 'mouse') return
+      if (editing || onDoubleClickParagraph === undefined || lastPointerTypeRef.current !== 'mouse') return
       const target = event.target
-      if (!(target instanceof Element)) return
-      if (target.closest(PROSE_DBLCLICK_IGNORE_SELECTOR) !== null) return
-      if (target.closest(PROSE_DBLCLICK_SELECTOR) === null) return
+      if (
+        !(target instanceof Element) ||
+        target.closest(PROSE_DBLCLICK_IGNORE_SELECTOR) !== null ||
+        target.closest(PROSE_DBLCLICK_SELECTOR) === null
+      ) {
+        return
+      }
       clearSelectionBar(false)
       onDoubleClickParagraph()
     },
@@ -343,13 +328,11 @@ export function NoteBodySurface({
     )
   }
 
-  if (note === undefined) {
-    return null
-  }
+  if (note === undefined) return null
 
   if (editing) {
     return (
-      <div className="notes-editor-wrap">
+      <div className="notes-editor-wrap flex-col w-full min-w-0">
         {saveConflict ? (
           <Callout tone="warn" title={t(NOTES_COPY.saveConflictTitle)}>
             <Stack gap="xs" align="start">
@@ -399,13 +382,13 @@ export function NoteBodySurface({
 
   const noteBody = noteSegments?.body ?? ''
   const noteRawRecord = noteSegments?.rawRecord
-  const hasExtraFields = note.extraFields !== undefined && note.extraFields.length > 0
+  const extraFields = note.extraFields
 
   return (
-    <div className="notes-reader-wrap">
+    <div className="notes-reader-wrap flex-col w-full min-w-0">
       <div
         ref={readerProseRef}
-        className="notes-reader-prose-host"
+        className="notes-reader-prose-host min-w-0"
         onPointerDown={handleProsePointerDown}
         onPointerUp={handleProsePointerUp}
         onMouseUp={handleProsePointerUp}
@@ -438,8 +421,8 @@ export function NoteBodySurface({
         />
       ) : null}
 
-      {hasExtraFields ? (
-        <div className="notes-extra-meta">
+      {extraFields !== undefined && extraFields.length > 0 ? (
+        <div className="notes-extra-meta flex-col gap-2 divider-t">
           <button
             type="button"
             className="notes-extra-meta-toggle"
@@ -447,18 +430,18 @@ export function NoteBodySurface({
             onClick={() => setPropsOpen((open) => !open)}
           >
             <HelmxIcon name={propsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
-            <span>{notesPropertiesToggleLabel(note.extraFields!.length, locale)}</span>
+            <span>{notesPropertiesToggleLabel(extraFields.length, locale)}</span>
           </button>
           {propsOpen ? (
             <div className="notes-extra-meta-panel">
               <KvGrid
                 className="notes-extra-meta-grid"
-                items={note.extraFields!.map((field) => ({
-                  key: <span className="notes-extra-meta-key mono">{field.key}</span>,
+                items={extraFields.map((field) => ({
+                  key: <span className="notes-extra-meta-key mono text-muted">{field.key}</span>,
                   value:
                     field.items !== undefined ? (
                       field.items.length > 0 ? (
-                        <div className="notes-extra-meta-tags">
+                        <div className="notes-extra-meta-tags flex-row flex-wrap gap-1">
                           {field.items.map((item, idx) => (
                             <Badge key={`${field.key}:${idx}:${item}`} tone="neutral">
                               {item}
@@ -466,14 +449,14 @@ export function NoteBodySurface({
                           ))}
                         </div>
                       ) : (
-                        <span className="notes-extra-meta-empty">--</span>
+                        <span className="notes-extra-meta-empty text-muted">--</span>
                       )
                     ) : field.value !== undefined && field.value.includes('\n') ? (
                       <pre className="notes-extra-meta-block mono selectable">{field.value}</pre>
                     ) : field.value !== undefined && field.value !== '' ? (
                       <span className="notes-extra-meta-scalar selectable">{field.value}</span>
                     ) : (
-                      <span className="notes-extra-meta-empty">--</span>
+                      <span className="notes-extra-meta-empty text-muted">--</span>
                     ),
                 }))}
               />
@@ -483,7 +466,7 @@ export function NoteBodySurface({
       ) : null}
 
       {noteRawRecord !== undefined && noteRawRecord !== '' ? (
-        <div className="notes-raw-record">
+        <div className="notes-raw-record flex-col gap-2 divider-t">
           <button
             type="button"
             className="notes-raw-record-toggle"
@@ -506,12 +489,7 @@ export function NoteBodySurface({
         </div>
       ) : null}
 
-      <NoteAttachmentsStrip
-        mode="read"
-        locale={locale}
-        items={attachmentLinks}
-        onDownload={onDownloadAsset}
-      />
+      <NoteAttachmentsStrip mode="read" locale={locale} items={attachmentLinks} onDownload={onDownloadAsset} />
 
       {onOpenNoteTarget !== undefined && (note.backlinks?.length ?? 0) > 0 ? (
         <NoteBacklinksSection

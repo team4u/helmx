@@ -155,6 +155,7 @@ export function NoteLinkCompleter({
   const rootClass = [
     'helmx-popover-content',
     'notes-link-completer',
+    'flex-col',
     anchorRect === null ? 'notes-link-completer--inline' : undefined,
     className,
   ]
@@ -185,7 +186,7 @@ export function NoteLinkCompleter({
         </div>
       ) : (
         <div
-          className="notes-link-completer-list"
+          className="notes-link-completer-list flex-col"
           role="listbox"
           aria-label={t(COMPLETER_COPY.listboxAria)}
         >
