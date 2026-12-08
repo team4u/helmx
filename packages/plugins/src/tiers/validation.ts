@@ -225,8 +225,9 @@ export function renderModelTiersCatalogSection(entries: ReadonlyArray<ModelTierC
   return [
     '<available_model_tiers>',
     'Configured model tiers (pass model="tier/<id>", never agentType or profileId; omit effort to inherit preset):',
+    'Tiers describe model capability and cost, not task ownership. Choose a tier that fits the task; decide whether to delegate independently. Do not delegate solely because another tier is a better fit.',
     ...rows,
-    'Load the "model-tiers" skill on demand for multi-tier escalation and routing.',
+    'Load the "model-tiers" skill on demand for tier selection or collaboration that has a clear benefit.',
     '</available_model_tiers>',
   ].join('\n')
 }

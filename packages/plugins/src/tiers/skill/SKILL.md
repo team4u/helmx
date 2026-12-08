@@ -1,12 +1,14 @@
 ---
 name: model-tiers
-description: Use when orchestrating multi-model collaboration with configured model tiers (tier/<id>)—routing, escalation, blind review, fork consultation, and templates.
+description: Use when selecting or configuring semantic model tiers (tier/<id>), or when multi-model collaboration is independently warranted—routing, escalation, blind review, fork consultation, and templates.
 managedByPlugin: builtin:tiers
 ---
 
-# Model Tiers Collaboration Playbook
+# Model Tiers
 
-Model tiers decouple **semantic capability tiers** (`tier/<id>`) from **concrete model IDs** (`provider/model`). You can define your own tier names and save multiple switchable preset templates without modifying workflows, profiles, or prompts.
+Model tiers decouple **semantic capability tiers** (`tier/<id>`) from **concrete model IDs** (`provider/model`). A tier describes model capability and cost; it does not decide who owns or performs a task. First decide whether delegation has a clear benefit (the user explicitly requests collaboration, independent subtasks materially benefit from parallel execution, or a fresh context materially improves review). Otherwise, choose a suitable tier for the current conversation and do the work here. Do not delegate solely because another tier is a better fit or because an isolated worktree is required; use `worktree_attach_current` for the current conversation when available.
+
+You can define your own tier names and save multiple switchable preset templates without modifying workflows, profiles, or prompts.
 
 ## Core Mechanics
 
@@ -26,25 +28,26 @@ Model tiers decouple **semantic capability tiers** (`tier/<id>`) from **concrete
 - Otherwise (or to inspect saved templates and disabled/unavailable entries), query the live roster via `run_action({ actionId: "builtin:tiers.list", input: {} })` — do not shell out to `helmx` via `bash` (CLI for terminals/scripts: `helmx tiers list --json`).
 - Always match tasks against the **actually configured tiers** rather than assuming fixed tier names exist.
 
-## Multi-Tier Orchestration Patterns
+## Tier Selection and Collaboration
 
-Map the generic roles below to whichever configured `tier/<id>` entries best fit them in your active roster:
+Treat the following as conditional patterns, not a default workflow. Use tiers to choose model capability and cost. Only create another agent when the task independently warrants delegation; then select a tier that fits that agent's task.
 
-### 1. Divide & Conquer (Explore -> Decide -> Implement -> Blind Review)
-- **Fast / high-quota tier**: Read-only codebase reconnaissance, log scanning, document summarization, and broad search.
-- **Strongest reasoning tier**: High-leverage architecture contracts, tricky root-cause diagnosis, and critical design trade-offs (keep prompts focused and output concise).
-- **Workhorse implementation tier(s)**: Parallel feature implementation, refactoring, and test authoring inside isolated worktrees.
-- **Independent review tier** (ideally a different model family from the implementer): Fresh-context blind review (no `fork`) focused on edge cases, races, and contract gaps before merging.
+### 1. Parallel Work and Independent Review
+Use multiple tiers only when independent subtasks materially benefit from parallel execution, or a fresh context is important for a blind review. For example:
+- Use a fast / high-quota tier when a delegated read-only reconnaissance task is worthwhile.
+- Use a stronger reasoning tier when a delegated architecture analysis or difficult root-cause investigation is worthwhile.
+- Use an implementation tier for a delegated, independently owned code slice; code isolation alone is not a reason to delegate because the current conversation can use `worktree_attach_current`.
+- Use a separate review tier only when independent review materially reduces risk; do not add a reviewer by default.
 
-### 2. Fork Expert Consultation (Cost-Efficient Main Session)
-Keep long-running interactive sessions on a responsive workhorse tier; when hitting a deep architectural fork in the road, branch the full completed conversation context once to your strongest reasoning tier:
+### 2. Expert Consultation
+When a consequential architecture decision genuinely benefits from an independent opinion, use a fresh context on a suitable reasoning tier. Otherwise, continue the analysis in the current conversation. Example:
 - `subagent({ fork: true, model: "tier/<architect>", prompt: "Review the context and decide the cleanest architecture contract..." })`
 - When coordinating an active Swarm group (when the `swarm` skill is available), use `swarm_dispatch_worker({ name: "architect", access: "readonly", forkFrom: "coordinator", model: "tier/<architect>", prompt: "Review the context and decide the cleanest architecture contract..." })` instead of `subagent`.
 - Bring the concise decision back into the main session for implementation.
 
-### 3. Gate-Driven Escalation Ladder
-- **Deterministic workflows**: Start implementation on a fast/workhorse tier backed by a strict shell `gate` (build + typecheck + tests). In a `try/catch`, escalate only failures to a stronger tier with the failure diagnostics.
-- **Peer Swarm**: Dispatch workers on the workhorse tier; if a worker stalls on a complex bug, upgrade that worker in place via `switch_worker_model` using a stronger `tier/<id>` while keeping its accumulated context.
+### 3. Escalation After Evidence
+- **Deterministic workflows**: Use a workflow only when a fixed graph genuinely needs parallel branches, staged gates, reusable runs, or checkpoint replay. Start with a suitable tier and escalate on a real gate failure, using the diagnostics; a fixed sequence alone does not justify a workflow.
+- **Peer Swarm**: Use Swarm only for open-ended multi-round collaboration. If a worker encounters a complex blocker, switch that worker to a stronger configured tier while preserving its context.
 
 ## Managing Tiers & Preset Templates (`run_action`)
 

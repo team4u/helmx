@@ -85,11 +85,11 @@ export function parseTiersStateDoc(raw: unknown): ParsedTiersDoc {
 }
 
 const STARTER_TIERS: ReadonlyArray<readonly [string, string, string, string]> = [
-  ['scout', '', '仓库摸底、大范围代码与日志检索、文档汇总及轻量机械任务；高吞吐低成本，禁止用于架构拍板或复杂改写', 'Codebase reconnaissance, broad search, log scanning, and lightweight synthesis; fast/high-quota, avoid complex edits or architecture decisions'],
-  ['coder', 'high', '方案明确的功能开发、模块改写、测试编写与常规排错；日常主力实现首选', 'Well-scoped feature implementation, test writing, refactoring, and routine debugging; default engineering workhorse'],
-  ['senior', 'xhigh', '跨模块复杂实现、高难度重构，或 coder 失败后的第一级升级攻坚；次主力强档', 'Complex cross-module implementation, hard refactoring, or first-step escalation after coder gate failures'],
-  ['architect', 'high', '核心架构设计、关键契约拍板、fork 专家会诊与终极疑难定性；高成本顶配档，常规检索与普通编码勿用', 'Core architecture design, critical contract trade-offs, fork expert consultation, and toughest root-cause diagnosis; flagship cost, high-leverage only'],
-  ['reviewer', 'xhigh', '高标准独立 Code Review、并发与边界漏洞挑刺、合入前验收把关；成本高但审查极强，仅在验收节点调用', 'Independent high-bar code review, concurrency/edge-case hunting, and pre-merge verification; use selectively at review gates'],
+  ['scout', '', '检索、日志扫描、文档摘要和轻量整理；吞吐高、单位调用成本低', 'Efficient for search, log scanning, document summaries, and lightweight synthesis; fast and low-cost per call'],
+  ['coder', 'high', '适合方案明确的功能开发、模块改写、测试编写与常规排错；能力与成本较均衡', 'Balanced capability and cost for well-scoped implementation, refactoring, test writing, and routine debugging'],
+  ['senior', 'xhigh', '适合跨模块实现、高难度重构和复杂故障定位；推理能力更强、成本更高', 'Stronger reasoning for cross-module implementation, difficult refactoring, and complex debugging at higher cost'],
+  ['architect', 'high', '适合复杂架构分析、关键契约权衡和困难根因诊断；高推理能力、调用成本高', 'High-reasoning capability for complex architecture, critical contract trade-offs, and difficult root-cause analysis; high cost per call'],
+  ['reviewer', 'xhigh', '适合高标准代码审查、并发与边界问题分析、变更验收；审查能力强、调用成本高', 'High-bar code review, concurrency and edge-case analysis, and change verification at higher cost per call']
 ]
 
 export const getStarterTierPresets = (locale: HelmxLocale): StarterTierPreset[] =>

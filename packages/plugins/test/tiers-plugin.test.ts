@@ -21,6 +21,7 @@ import { createHelmx } from '../../hub/src/app.js'
 import { wrapModelsForCompaction } from '@helmx/kernel/testing'
 import { MODEL_TIERS_SKILL_ID, TIERS_PLUGIN_ID, TIERS_STATE_DOC, createTiersPlugin } from '../src/tiers.js'
 import { assertConcreteModelRef, assertTierId, normalizeTierSpec, renderModelTiersCatalogSection } from '../src/tiers/validation.js'
+import { getStarterTierPresets } from '../src/tiers/client/models.js'
 import {
   MemoryDocStore,
   MemoryKvStore,
@@ -130,6 +131,21 @@ test.each<[string, () => unknown]>([
   assert.throws(fn, isValidationError)
 })
 
+test('starter tier descriptions express capability and cost without assigning task ownership', () => {
+  const zhPresets = getStarterTierPresets('zh-CN')
+  const enPresets = getStarterTierPresets('en')
+  const descriptions = [...zhPresets, ...enPresets].map((preset) => preset.description)
+  const joined = descriptions.join(' | ')
+
+  assert.equal(zhPresets.length, 5)
+  assert.equal(enPresets.length, 5)
+  assert.ok(descriptions.every((description) => description !== undefined && description.length > 0))
+  assert.doesNotMatch(joined, /首选|禁止用于|勿用|升级攻坚|仅在.*调用|default engineering workhorse|default implementation|first-step escalation|use selectively at review gates/)
+  assert.match(zhPresets.find((preset) => preset.id === 'scout')!.description!, /检索.*吞吐高.*单位调用成本低/)
+  assert.match(zhPresets.find((preset) => preset.id === 'coder')!.description!, /方案明确.*能力与成本较均衡/)
+  assert.match(zhPresets.find((preset) => preset.id === 'architect')!.description!, /复杂架构分析.*调用成本高/)
+})
+
 test('validation: valid IDs and <available_model_tiers> catalog rendering', () => {
   assert.equal(assertTierId('coder'), 'coder')
   assert.equal(assertTierId('senior_2-a'), 'senior_2-a')
@@ -141,6 +157,10 @@ test('validation: valid IDs and <available_model_tiers> catalog rendering', () =
   assert.ok(xml !== undefined)
   assert.match(xml, /<tier id="tier\/scout" effort="low">Fast search<\/tier>/)
   assert.match(xml, /never agentType or profileId/)
+  assert.match(xml, /describe model capability and cost, not task ownership/)
+  assert.match(xml, /decide whether to delegate independently/)
+  assert.match(xml, /Do not delegate solely because another tier is a better fit/)
+  assert.doesNotMatch(xml, /Divide & Conquer|Explore -> Decide -> Implement/)
   assert.doesNotMatch(xml, /tier\/broken/)
   assert.doesNotMatch(xml, /tier\/muted/)
   assert.equal(renderModelTiersCatalogSection([{ id: 'x', model: 'faux/fast', available: false }]), undefined)
@@ -152,6 +172,11 @@ test('integration: default enabled, managed skill, reserved namespace, CRUD acti
   assert.ok(summary && summary.enabled, 'builtin:tiers must be registered and enabled by default')
   const skills = await kernel.skills.list()
   assert.ok(skills.some((s) => s.id === MODEL_TIERS_SKILL_ID && s.managedByPlugin === TIERS_PLUGIN_ID))
+  const modelTiersSkill = await kernel.skills.readFile(MODEL_TIERS_SKILL_ID)
+  assert.match(modelTiersSkill, /A tier describes model capability and cost; it does not decide who owns or performs a task/)
+  assert.match(modelTiersSkill, /Only create another agent when the task independently warrants delegation/)
+  assert.match(modelTiersSkill, /selecting or configuring semantic model tiers.*independently warranted/)
+  assert.doesNotMatch(modelTiersSkill, /### 1\. Divide & Conquer/)
   const managerMod = await kernel.plugins.getClientModule(TIERS_PLUGIN_ID, 'manager.tsx')
   assert.match(managerMod.code, /TiersManagerScreen/)
   assert.doesNotMatch(managerMod.code, /TiersSettingsPanel/)

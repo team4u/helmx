@@ -62,6 +62,7 @@
 
 ### 工作流
 
+- **模型档位不再暗示必须派工**：`<available_model_tiers>` 现在明确区分模型能力与任务归属；内置档位描述只表达能力与调用成本，不再使用“首选实现”“禁止用于”“升级攻坚”等派工措辞。只有用户要求协作、任务确实适合并行或需要独立上下文时，才考虑多档位协作。
 - **当前会话自己取得受管工作树**：`builtin:worktree` 新增 `worktree_attach_current` / `worktree_detach_current` 模型工具与 `helmx worktrees attach|detach --current` CLI。attach 在当前会话原地分配受管 Git worktree 并把执行目录切过去（同一会话、不派子代理；后续 `read` / `write` / `edit` / `bash` 与下一轮模型请求都在树里执行，`<worktree_context>` 每轮注入），重复调用复用已绑定的工作树；源仓有未提交改动、Profile 开启 `restrictToCwd`、节点离线或非 Git 目录均显式拒绝并给出下一步，分配后切换失败自动回收不留孤儿。detach 回到原目录并解绑，默认保留工作树与分支（未合入绝不自动删除），`cleanup: true` 复用 `cleanup_worktree` 门禁并在结果里如实报告拒绝原因。
 - **独立运行与工作流库**：`helmx workflows run <file>` 默认不绑定会话（CLI 自动注入本机 `cwd`，支持 `--args-file -` 管道传参、`--wait --result-only`），首次调用 `agent()` 时才懒创建载体会话；`meta.inputSchema` 声明后自动补全默认值并严格校验，工作流库据此渲染表单（含模型 / 节点 / 角色 / 目录 / 文件选择器）。左侧栏新增全屏「工作流库」，支持定义 / 运行记录双视图、实时观察与带结果进对话。
 - 结算中止时在途节点一并收敛；`restrictToCwd` 对伴生脚本路径的边界守卫补齐。
