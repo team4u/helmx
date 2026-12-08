@@ -18,6 +18,7 @@ import type { Message } from '@earendil-works/pi-ai'
 import type { KernelRuntime } from '@helmx/kernel'
 import { HelmxError, type NodePathUsage, type Profile } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
+import { assertSameDir, nativePathFromShellOutput } from '@helmx/test-kit/node'
 import { createWorktreePlugin, WORKTREE_PLUGIN_ID } from '../src/worktree.js'
 import type { ManagedWorktreeRecord } from '../src/worktree/worktree-store.js'
 import type { AttachCurrentResult, DetachCurrentResult } from '../src/worktree/isolation-types.js'
@@ -194,13 +195,15 @@ describe('worktree_attach_current / worktree_detach_current (real kernel + faux 
       toolResultsOf(requests[2]!, 'bash')[0],
       toolResultsOf(requests[2]!, 'write')[0],
     ]
-    assert.ok(pwdResult && !pwdResult.isError && pwdResult.text.includes(worktreePath), `bash pwd 必须在工作树里执行：${pwdResult?.text}`)
+    assert.ok(pwdResult && !pwdResult.isError, 'bash pwd 必须成功')
+    assertSameDir(nativePathFromShellOutput(pwdResult.text), worktreePath, `bash pwd 必须在工作树里执行：${pwdResult.text}`)
     assert.ok(writeResult && !writeResult.isError, 'write 必须成功')
     assert.equal(existsSync(join(worktreePath, 'attached.txt')), true, 'attached.txt 必须写进工作树')
     assert.equal(existsSync(join(repoDir, 'attached.txt')), false, 'attached.txt 不得写进源仓库')
     // 下一回合（新 run）仍在工作树里执行。
     const nextTurn = lastToolResult(requests[4]!, 'bash')
-    assert.ok(nextTurn && !nextTurn.isError && nextTurn.text.includes(worktreePath) && nextTurn.text.includes('from-attached'))
+    assert.ok(nextTurn && !nextTurn.isError && nextTurn.text.includes('from-attached'), `下一回合 bash 必须在工作树里读到 attached.txt：${nextTurn?.text}`)
+    assertSameDir(nativePathFromShellOutput(nextTurn.text.split(/\r?\n/, 1)[0]!), worktreePath, '下一回合 bash pwd 必须仍在工作树里执行')
 
     // 历史仍是同一会话：没有 child conversation、没有自动派子代理；持久化 cwd 已切换。
     const summary = kernel.conversations.getConversation(conv.id)
