@@ -12,6 +12,7 @@ import { dirname } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
+import { waitFor } from '@helmx/test-kit'
 import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
 import { createWakeDispatcher } from '../src/swarm/wake-dispatcher.js'
 import { createMemberHealing } from '../src/swarm/member-healing.js'
@@ -2176,10 +2177,12 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
       refs: [],
       body: 'finished despite projection error',
     })
-    await new Promise((r) => setTimeout(r, 80))
+    // Wakeup delivery runs through the report file lock and delay loop; a fixed sleep races slow CI runners.
+    await waitFor(() => submittedInputs.length > inputsBefore, {
+      message: 'coordinator report wakeup delivered even when UI projection throws',
+    })
     throwInSessionDoc = false
     assert.equal(committed.seq, 2)
-    assert.ok(submittedInputs.length > inputsBefore, 'coordinator report wakeup delivered even when UI projection throws')
     assert.ok(sessionDocCalls.length >= 1 && sessionDocCalls.every((id) => id === 101), 'single-group mutation targets coordinator projection only')
 
     // 3c) Concurrent closeGroup + appendPost race: appendPost waiting on group lock re-checks active status inside lock
