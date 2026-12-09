@@ -17,12 +17,14 @@ import {
   attachmentsOfEditTarget,
   draftVersionOf,
   isHistoricalEdit,
+  normalizeNextTurnOverride,
   referencesOfEditTarget,
   sameDraftVersion,
+  type NextTurnModelOverride,
   type PendingAttachment,
 } from '../composer-model.js'
 import { mergeContextReferences, removeContextReference } from '../context-references.js'
-import { presetOfTemplate, type PromptTemplateModelPreset } from '../prompt-templates-model.js'
+import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import {
   createTemplateSession,
@@ -57,10 +59,14 @@ export interface ComposerDraft {
   readonly applyStarter: (
     prompt: string,
     preset?: PromptTemplateModelPreset,
-    options?: { onlyIfEmpty?: boolean },
+    options?: ApplyStarterOptions,
   ) => void
   /** Apply a template selected from the `/` slash menu (plain prompts replace the `/` token; slotted templates open slot mode when remaining text is empty). */
-  readonly applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  readonly applySlashTemplate: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: { autoSend?: boolean },
+  ) => void
   /** Update one variable in the active template session and synchronously derive `text`. */
   readonly updateTemplateSlot: (name: string, value: string) => void
   /** Exit template slot mode while keeping the rendered text inside the plain textarea. */
@@ -87,8 +93,13 @@ export function useComposerDraft(
   input: ComposerSendInput,
   t: WebMessageTranslator,
   pushNotice: HelmxStoreActions['pushNotice'],
+  autoSendTriggerRef?: { current: ((overrideModel?: NextTurnModelOverride) => void) | null },
 ): ComposerDraft {
   const { conversation, prefill, textareaRef, onApplyNextTurnOverride, onClearTemplatePreset } = input
+  const workingRef = useRef(input.working)
+  workingRef.current = input.working
+  const pendingAskCountRef = useRef(conversation.pendingAskCount)
+  pendingAskCountRef.current = conversation.pendingAskCount
   const {
     text,
     templateSession,
@@ -219,20 +230,51 @@ export function useComposerDraft(
   )
 
   const commitPlainStarter = useCallback(
-    (next: string, nextCaret: number, preset?: PromptTemplateModelPreset): void => {
+    (
+      next: string,
+      nextCaret: number,
+      preset?: PromptTemplateModelPreset,
+      shouldAutoSend = false,
+    ): void => {
       setTemplateSession(undefined)
       setText(next)
       syncLiveDraft(next, editingEntryId, attachments)
-      focusComposerInputWithCaret(textareaRef, nextCaret)
       if (preset !== undefined) {
         onApplyNextTurnOverride?.(preset)
       }
+      const canAutoSend =
+        shouldAutoSend &&
+        !workingRef.current &&
+        pendingAskCountRef.current === 0 &&
+        liveDraftRef.current.targetEntryId === null &&
+        !core.envBlockedRef.current
+      if (canAutoSend && autoSendTriggerRef?.current !== null && autoSendTriggerRef?.current !== undefined) {
+        const normalizedPreset = preset !== undefined ? normalizeNextTurnOverride(preset) : undefined
+        const stagedOverride: NextTurnModelOverride | undefined =
+          normalizedPreset !== undefined
+            ? { ...normalizedPreset, modelScope: preset?.modelScope ?? 'nextTurn', fromTemplate: true }
+            : undefined
+        autoSendTriggerRef.current(stagedOverride)
+        return
+      }
+      focusComposerInputWithCaret(textareaRef, nextCaret)
     },
-    [attachments, editingEntryId, onApplyNextTurnOverride, setTemplateSession, setText, syncLiveDraft, textareaRef],
+    [
+      attachments,
+      autoSendTriggerRef,
+      core.envBlockedRef,
+      editingEntryId,
+      liveDraftRef,
+      onApplyNextTurnOverride,
+      setTemplateSession,
+      setText,
+      syncLiveDraft,
+      textareaRef,
+    ],
   )
 
   const applyStarter = useCallback(
-    (prompt: string, preset?: PromptTemplateModelPreset, options?: { onlyIfEmpty?: boolean }): void => {
+    (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions): void => {
       const live = liveDraftRef.current
       if (
         templateSessionRef.current !== undefined ||
@@ -262,22 +304,25 @@ export function useComposerDraft(
         return
       }
 
+      const draftTextWasEmpty = currentText.trim() === ''
+      const shouldAutoSend = options?.autoSend === true && draftTextWasEmpty
+
       if (onlyIfEmpty) {
-        if (currentText.trim() !== '') {
+        if (!draftTextWasEmpty) {
           warnStarterBlocked('composer.draft.handleBeforeStarter')
           return
         }
-        commitPlainStarter(prompt, prompt.length, preset)
+        commitPlainStarter(prompt, prompt.length, preset, shouldAutoSend)
         return
       }
 
       if (el === null) {
         const appended = currentText + prompt
-        commitPlainStarter(appended, appended.length, preset)
+        commitPlainStarter(appended, appended.length, preset, shouldAutoSend)
         return
       }
       const { next, nextCaret } = insertAtCaret(currentText, selStart, prompt, selEnd)
-      commitPlainStarter(next, nextCaret, preset)
+      commitPlainStarter(next, nextCaret, preset, shouldAutoSend)
     },
     [
       commandPendingRef,
@@ -293,7 +338,7 @@ export function useComposerDraft(
   )
 
   const applySlashTemplate = useCallback(
-    (prompt: string, preset?: PromptTemplateModelPreset): void => {
+    (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }): void => {
       const live = liveDraftRef.current
       if (
         templateSessionRef.current !== undefined ||
@@ -305,9 +350,9 @@ export function useComposerDraft(
         return
       }
       const caret = textareaRef.current?.selectionStart ?? live.text.length
+      const remainingText = removeTokenBeforeCaret(live.text, caret).next.trim()
       const templateInit = createTemplateSession(prompt)
       if (templateInit !== null) {
-        const remainingText = removeTokenBeforeCaret(live.text, caret).next.trim()
         if (remainingText !== '') {
           warnStarterBlocked('composer.draft.clearTextBeforeTemplate')
           return
@@ -316,7 +361,7 @@ export function useComposerDraft(
         return
       }
       const { next, nextCaret } = replaceSlashToken(live.text, caret, prompt)
-      commitPlainStarter(next, nextCaret, preset)
+      commitPlainStarter(next, nextCaret, preset, options?.autoSend === true && remainingText === '')
     },
     [
       commandPendingRef,
@@ -341,7 +386,10 @@ export function useComposerDraft(
     lastPrefillRef.current = prefill
     lastPrefillTickRef.current = prefill.tick
     if (prefill.activateTemplate === true && prefill.onlyIfEmpty === true) {
-      applyStarter(prefill.text, presetOfTemplate(prefill), { onlyIfEmpty: true })
+      applyStarter(prefill.text, presetOfTemplate(prefill), {
+        onlyIfEmpty: true,
+        ...(prefill.autoSend === true ? { autoSend: true } : {}),
+      })
       return
     }
     // onlyIfEmpty: refuse prefill while the draft is non-empty/editing/in

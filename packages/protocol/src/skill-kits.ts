@@ -162,6 +162,7 @@ export interface PortableTemplateSnapshot {
   id: string
   label: string
   prompt: string
+  autoSend?: boolean
 }
 
 export interface SyncedKitProfileRecord {

@@ -15,7 +15,11 @@ import {
   type HelmxLocale,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
-import { formatTemplateModelBadge, type ResolvedPromptTemplate } from '../conversation/prompt-templates-model.js'
+import {
+  formatTemplateModelBadge,
+  templateActionIcon,
+  type ResolvedPromptTemplate,
+} from '../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../conversation/template-slots-model.js'
 import { matchesUiScope, type ToastNotice } from './types.js'
 import { summarizeSingleLine } from './format.js'
@@ -282,12 +286,14 @@ export function buildSlashMenuItems(
     options?.templates !== undefined && options.onSelectTemplate !== undefined
       ? options.templates.map((tpl) => {
           const parsed = parsePromptTemplate(tpl.prompt)
+          const isAutoSend = !parsed.hasSlots && tpl.autoSend === true
+          const autoSendLabel = isAutoSend ? t('composer.starter.autoSendBadge') : undefined
           const modelBadge = formatTemplateModelBadge(tpl, templateScopeLabels)
           const promptHint = summarizeSingleLine(tpl.prompt)
-          const hint =
-            modelBadge !== undefined && promptHint !== ''
-              ? `${modelBadge} · ${promptHint}`
-              : modelBadge ?? (promptHint || undefined)
+          const hintParts = [autoSendLabel, modelBadge, promptHint || undefined].filter(
+            (part): part is string => part !== undefined && part !== '',
+          )
+          const hint = hintParts.length > 0 ? hintParts.join(' · ') : undefined
           const searchParts = [tpl.label, tpl.templateId].filter(
             (part): part is string => part !== undefined && part !== '',
           )
@@ -295,7 +301,7 @@ export function buildSlashMenuItems(
             id: `template:${tpl.key}`,
             label: tpl.label,
             plainLabel: true,
-            icon: parsed.hasSlots ? 'sliders' : 'corner-down-right',
+            icon: templateActionIcon(parsed.hasSlots, tpl.autoSend),
             badge:
               tpl.source === 'profile'
                 ? t('composer.command.templateProfileBadge')

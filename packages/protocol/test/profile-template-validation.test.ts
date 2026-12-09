@@ -73,3 +73,37 @@ test('assertTemplateId: 400 validation_error with a diagnostic derived from TEMP
     )
   }
 })
+
+test('autoSend: persists true for slotless prompts, normalizes false to omitted, and rejects prompts with template slots', () => {
+  // Slotless prompts persist autoSend: true and normalize autoSend: false -> omitted
+  const savedTpl = validatePromptTemplate({ id: 'daily', label: 'Daily', prompt: 'Summarize today', autoSend: true })
+  assert.equal(savedTpl.autoSend, true)
+  const falseTpl = validatePromptTemplate({ id: 'daily', label: 'Daily', prompt: 'Summarize today', autoSend: false })
+  assert.equal('autoSend' in falseTpl, false)
+
+  const [savedStarter] = validateProfileStarters([{ label: 'Daily', prompt: 'Summarize today', autoSend: true }])
+  assert.equal(savedStarter?.autoSend, true)
+  const [falseStarter] = validateProfileStarters([{ label: 'Daily', prompt: 'Summarize today', autoSend: false }])
+  assert.equal(falseStarter !== undefined && 'autoSend' in falseStarter, false)
+
+  // Anti-false-positive braces (GitHub Actions / Go templates) are not template slots -> autoSend allowed
+  assert.doesNotThrow(() =>
+    validatePromptTemplate({ id: 'ci', label: 'CI', prompt: 'Check ${{ secrets.TOKEN }} and {{ .Values }}', autoSend: true }),
+  )
+
+  // Non-boolean autoSend rejected
+  assert.throws(() => validatePromptTemplate({ id: 'bad', label: 'Bad', prompt: 'hi', autoSend: 'yes' }), /autoSend must be a boolean/)
+  assert.throws(() => validateProfileStarters([{ label: 'Bad', prompt: 'hi', autoSend: 1 }]), /autoSend must be a boolean/)
+
+  // Prompts containing any valid interactive slot reject autoSend: true
+  for (const slottedPrompt of ['Inspect {{topic}}', 'Check {{range:7d|14d}}', 'Open {{dir@directory?}}']) {
+    assert.throws(
+      () => validatePromptTemplate({ id: 'slotted', label: 'Slotted', prompt: slottedPrompt, autoSend: true }),
+      /autoSend cannot be enabled when prompt contains template slots/,
+    )
+    assert.throws(
+      () => validateProfileStarters([{ label: 'Slotted', prompt: slottedPrompt, autoSend: true }]),
+      /autoSend cannot be enabled when prompt contains template slots/,
+    )
+  }
+})

@@ -55,6 +55,7 @@ import {
 import {
   mergePromptTemplates,
   presetOfTemplate,
+  type ApplyStarterOptions,
   type PromptTemplateModelPreset,
   type ResolvedPromptTemplate,
 } from '../prompt-templates-model.js'
@@ -87,8 +88,16 @@ interface StandbyComposerProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onSend: () => void
   onAddFiles: (files: ReadonlyArray<File>) => void
-  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset) => void
-  onApplySlashTemplate?: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  onApplyStarter?: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: ApplyStarterOptions,
+  ) => void
+  onApplySlashTemplate?: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: { autoSend?: boolean },
+  ) => void
   onResetEnvToDefault: () => void
 }
 
@@ -224,7 +233,11 @@ export function StandbyComposer({
   )
   const handleSelectSlashTemplate = useCallback(
     (tpl: ResolvedPromptTemplate) => {
-      onApplySlashTemplate?.(tpl.prompt, presetOfTemplate(tpl))
+      onApplySlashTemplate?.(
+        tpl.prompt,
+        presetOfTemplate(tpl),
+        tpl.autoSend === true ? { autoSend: true } : undefined,
+      )
     },
     [onApplySlashTemplate],
   )

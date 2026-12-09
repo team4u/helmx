@@ -30,6 +30,10 @@ export const profilesMessages = {
     en: 'Prompt must be at most {max} Unicode code points',
     'zh-CN': '提示词最多 {max} 个 Unicode 码点',
   },
+  'profiles.starter.error.autoSendWithSlots': {
+    en: 'Templates with {{...}} variable slots cannot enable one-click send',
+    'zh-CN': '含 {{...}} 变量槽位的模板不能开启一键发送',
+  },
 
   // Conversation activity state labels.
   'profiles.activity.pluginDisabled': { en: 'Plugin disabled', 'zh-CN': '插件已停用' },
@@ -207,6 +211,16 @@ export const profilesMessages = {
     en: 'Pinned items (first 6) appear as quick chips on the standby and empty conversation screen; all items remain available in + and / menus.',
     'zh-CN': '勾选后前 6 条展示在待命页和空白会话快捷区；全部条目均可在 + 与 / 菜单中随时选用。',
   },
+  'profiles.drawer.starters.autoSend': { en: 'Send immediately', 'zh-CN': '一键发送' },
+  'profiles.drawer.starters.autoSendHint': {
+    en: 'When clicked with empty draft text and a ready conversation, sends immediately without pressing Enter (attachments and references are included).',
+    'zh-CN': '勾选后，在草稿无文字且会话就绪时点击将直接发送，无需再按回车（已挂载的附件与引用会一并发出）。',
+  },
+  'profiles.drawer.starters.autoSendDisabledSlots': {
+    en: 'Templates with {{...}} variable slots must be filled before sending.',
+    'zh-CN': '包含 {{...}} 变量槽位的模板需先填空，无法开启一键发送。',
+  },
+  'profiles.drawer.starters.autoSendBadge': { en: 'Auto-send', 'zh-CN': '直发' },
   'profiles.drawer.starters.modelLabel': { en: 'Model preset', 'zh-CN': '模型预设' },
   'profiles.drawer.starters.modelDefault': { en: 'No model preset', 'zh-CN': '不预设模型' },
   'profiles.drawer.starters.pinnedBadge': { en: 'Pinned', 'zh-CN': '置顶' },
@@ -239,6 +253,7 @@ export const profilesMessages = {
     'zh-CN': '请尝试调整搜索关键字。',
   },
   'profiles.templates.slotsBadge': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
+  'profiles.templates.autoSendBadge': { en: 'Auto-send', 'zh-CN': '直发' },
   'profiles.templates.notice.savedTitle': { en: 'Template saved', 'zh-CN': '通用模板已保存' },
   'profiles.templates.notice.savedBody': { en: '{label} is now available across all profiles', 'zh-CN': '「{label}」现已在所有角色中可用' },
   'profiles.templates.notice.deletedTitle': { en: 'Template deleted', 'zh-CN': '通用模板已删除' },
@@ -259,6 +274,16 @@ export const profilesMessages = {
   'profiles.templates.drawer.field.modelHint': {
     en: 'Optional: pre-fills the composer model preset when selected; choose Session (multi-turn) or Temp (next turn only) in the picker.',
     'zh-CN': '可选：选中该模板时自动预填模型预设；可在选择器顶部切换「会话」（多轮持续生效）或「临时」（仅下轮生效）。',
+  },
+  'profiles.templates.drawer.field.autoSend': { en: 'One-click send', 'zh-CN': '一键发送' },
+  'profiles.templates.drawer.field.autoSendLabel': { en: 'Send immediately on click', 'zh-CN': '点击后直接发送' },
+  'profiles.templates.drawer.field.autoSendHint': {
+    en: 'Sends immediately when draft text is empty and the conversation is ready (staged attachments and references are included).',
+    'zh-CN': '勾选后，草稿无文字且会话就绪时点击模板将直接发送，无需再按回车（已挂载的附件和引用会一并发出）。',
+  },
+  'profiles.templates.drawer.field.autoSendDisabledSlots': {
+    en: 'Unavailable while the prompt contains {{...}} variable slots.',
+    'zh-CN': '模板正文包含 {{...}} 变量槽位时需先填空，不可开启一键发送。',
   },
   'profiles.templates.drawer.field.prompt': { en: 'Prompt template', 'zh-CN': '模板内容' },
   'profiles.templates.drawer.field.promptPlaceholder': {

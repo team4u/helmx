@@ -56,8 +56,12 @@ test('starters pure functions: validation edges and shape conversion', () => {
 
   assert.deepEqual(startersToDrafts([{ label: 'L', prompt: 'P' }]), [{ label: 'L', prompt: 'P' }])
   assert.deepEqual(
-    startersToDrafts([{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' }]),
-    [{ label: 'L', prompt: 'P', pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' }],
+    startersToDrafts([{ label: 'L', prompt: 'P', pinToEmpty: false, autoSend: true, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' }]),
+    [{ label: 'L', prompt: 'P', pinToEmpty: false, autoSend: true, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' }],
+  )
+  assert.match(
+    validateStarterDraft({ label: 'Slotted', prompt: 'Check {{topic}}', autoSend: true }, enT)!,
+    /variable slots/,
   )
   assert.deepEqual(startersToDrafts(undefined), [])
   assert.equal(startersAtLimit(Array.from({ length: 19 }, (_, i) => ({ label: `s${i}`, prompt: 'p' }))), false)

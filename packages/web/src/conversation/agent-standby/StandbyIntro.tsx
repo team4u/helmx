@@ -19,6 +19,7 @@ import { isCoarseTouchViewport, type StandbyProfileOption } from '../standby-mod
 import {
   presetOfTemplate,
   selectEmptyPinnedStarters,
+  templateActionIcon,
   type PromptTemplateModelPreset,
 } from '../prompt-templates-model.js'
 import { parsePromptTemplate } from '../template-slots-model.js'
@@ -38,7 +39,11 @@ export interface StandbyIntroProps {
   sending: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
   onSwitchProfile: (nextProfileId: string, closePicker?: () => void) => void
-  onApplyStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  onApplyStarter: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: { autoSend?: boolean },
+  ) => void
 }
 
 export function StandbyIntro({
@@ -130,6 +135,7 @@ export function StandbyIntro({
         <div className="timeline-starters">
           {pinnedStarters.map((starter, index) => {
             const parsed = parsePromptTemplate(starter.prompt)
+            const isAutoSend = !parsed.hasSlots && starter.autoSend === true
             return (
               <button
                 key={`starter-${index}-${starter.label}`}
@@ -138,9 +144,16 @@ export function StandbyIntro({
                 title={starter.prompt}
                 disabled={sending}
                 data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
-                onClick={() => onApplyStarter(starter.prompt, presetOfTemplate(starter))}
+                data-template-auto-send={isAutoSend ? 'true' : undefined}
+                onClick={() =>
+                  onApplyStarter(
+                    starter.prompt,
+                    presetOfTemplate(starter),
+                    isAutoSend ? { autoSend: true } : undefined,
+                  )
+                }
               >
-                <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={11} />
+                <HelmxIcon name={templateActionIcon(parsed.hasSlots, starter.autoSend)} size={11} />
                 <span className="timeline-starter-label">{starter.label}</span>
                 {parsed.hasSlots ? (
                   <span className="timeline-starter-slot-count mono tabular-nums" aria-hidden="true">

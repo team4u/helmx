@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { PROFILE_STARTERS_MAX_ITEMS } from '@helmx/protocol/browser'
+import { PROFILE_STARTERS_MAX_ITEMS, hasTemplateSlots } from '@helmx/protocol/browser'
 import { Badge, Button, Card, Checkbox, ErrorText, HelperText, HelmxIcon, IconButton, Input, MarkdownEditor } from '@helmx/ui'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
@@ -84,6 +84,9 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                     {starter.pinToEmpty !== false ? (
                       <Badge tone="neutral">{t('profiles.drawer.starters.pinnedBadge')}</Badge>
                     ) : null}
+                    {!parsed.hasSlots && starter.autoSend === true ? (
+                      <Badge tone="neutral">{t('profiles.drawer.starters.autoSendBadge')}</Badge>
+                    ) : null}
                     {modelBadge !== undefined ? (
                       <Badge tone="neutral" className="mono">
                         {modelBadge}
@@ -128,7 +131,12 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                       invalid={issue !== null}
                       disabled={disabled}
                       aria-label={t('profiles.drawer.starters.promptAria', { index: index + 1 })}
-                      onChange={(prompt) => patchStarter(starter.key, { prompt })}
+                      onChange={(prompt) =>
+                        patchStarter(starter.key, {
+                          prompt,
+                          ...(starter.autoSend === true && hasTemplateSlots(prompt) ? { autoSend: undefined } : {}),
+                        })
+                      }
                     />
                     <div className="profile-starter-options flex-row flex-wrap">
                       <Checkbox
@@ -138,6 +146,19 @@ export function ProfileStartersCard({ starters, disabled, onStartersChange, onAd
                         title={t('profiles.drawer.starters.pinToEmptyHint')}
                         onChange={(checked) =>
                           patchStarter(starter.key, { pinToEmpty: checked ? undefined : false })
+                        }
+                      />
+                      <Checkbox
+                        checked={!parsed.hasSlots && starter.autoSend === true}
+                        disabled={disabled || parsed.hasSlots}
+                        label={t('profiles.drawer.starters.autoSend')}
+                        title={
+                          parsed.hasSlots
+                            ? t('profiles.drawer.starters.autoSendDisabledSlots')
+                            : t('profiles.drawer.starters.autoSendHint')
+                        }
+                        onChange={(checked) =>
+                          patchStarter(starter.key, { autoSend: checked ? true : undefined })
                         }
                       />
                       <div className="profile-starter-model flex-row">

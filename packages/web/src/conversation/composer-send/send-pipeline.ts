@@ -34,7 +34,7 @@ export interface ComposerSendPipeline {
   readonly sending: boolean
   /** Host's real send flow (optimistic clear + rollback by live draft version
    * on failure + whenBusy policy). */
-  readonly send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>
+  readonly send: (busyMode?: WhenBusy, strict?: boolean, overrideModel?: NextTurnModelOverride) => Promise<void>
   /** Submit explicit text (consumes no draft / edit anchor / attachments;
    * rejects honestly on failure). */
   readonly sendExplicit: (raw: string, whenBusy?: WhenBusy) => Promise<void>
@@ -196,7 +196,7 @@ export function useComposerSendPipeline(
     t,
   ])
 
-  const send = useCallback(async (busyMode: WhenBusy = 'steer', strict = false): Promise<void> => {
+  const send = useCallback(async (busyMode: WhenBusy = 'steer', strict = false, overrideModel?: NextTurnModelOverride): Promise<void> => {
     const draft = liveDraftRef.current.text
     const payload = draft.trim()
     const hasAttachments = liveDraftRef.current.attachments.length > 0
@@ -245,7 +245,9 @@ export function useComposerSendPipeline(
     const canApplyOneTurn =
       !working &&
       pendingAskCountRef.current === 0
-    const stagedOneTurn = canApplyOneTurn ? normalizeNextTurnOverride(nextTurnOverrideRef.current) : undefined
+    const stagedOneTurn = canApplyOneTurn
+      ? normalizeNextTurnOverride(overrideModel ?? nextTurnOverrideRef.current)
+      : undefined
     // Freeze the draft at the send instant: on failure the rollback only
     // applies while the Composer is still in the expected post-optimistic-clear
     // state (no new input, no other target, no attachment or reference change) — an old

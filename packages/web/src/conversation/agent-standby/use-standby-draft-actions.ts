@@ -7,7 +7,7 @@ import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import { insertAtCaret, removeTokenBeforeCaret, replaceSlashToken } from '../../lib/commands-model.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { focusComposerInputWithCaret } from '../composer-controller.js'
-import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
+import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import {
   admitStandbyFiles,
   getStandbyDraft,
@@ -23,12 +23,20 @@ export interface StandbyDraftActions {
   readonly applyStarter: (
     prompt: string,
     preset?: PromptTemplateModelPreset,
-    options?: { onlyIfEmpty?: boolean },
+    options?: ApplyStarterOptions,
   ) => void
   /** Empty-page pinned starter chip action (fills only when draft text is empty while preserving attachments/references). */
-  readonly applyPinnedStarter: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  readonly applyPinnedStarter: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: { autoSend?: boolean },
+  ) => void
   /** Slash-menu template selection: replaces the triggering `/` token for plain prompts, or opens slot mode when remaining text is empty. */
-  readonly applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  readonly applySlashTemplate: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: { autoSend?: boolean },
+  ) => void
 }
 
 export function useStandbyDraftActions(input: {
@@ -36,8 +44,10 @@ export function useStandbyDraftActions(input: {
   textareaRef: RefObject<HTMLTextAreaElement | null>
   pushNotice: HelmxStoreActions['pushNotice']
   t: WebMessageTranslator
+  canAutoSend?: () => boolean
+  onAutoSend?: () => void
 }): StandbyDraftActions {
-  const { draftKey, textareaRef, pushNotice, t } = input
+  const { draftKey, textareaRef, pushNotice, t, canAutoSend, onAutoSend } = input
 
   const addFiles = useCallback((files: ReadonlyArray<File>): void => {
     if (files.length === 0 || getStandbyDraft(draftKey).sending) return
@@ -87,18 +97,23 @@ export function useStandbyDraftActions(input: {
       nextCaret: number,
       preset: PromptTemplateModelPreset | undefined,
       conversationAnchored: boolean,
+      shouldAutoSend = false,
     ): void => {
       const presetPatch = buildPresetPatch(preset, conversationAnchored)
       updateStandbyDraft(draftKey, { text: next, templateSession: undefined, ...presetPatch })
+      if (shouldAutoSend && onAutoSend !== undefined && (canAutoSend === undefined || canAutoSend())) {
+        onAutoSend()
+        return
+      }
       requestAnimationFrame(() => {
         focusComposerInputWithCaret(textareaRef, nextCaret)
       })
     },
-    [buildPresetPatch, draftKey, textareaRef],
+    [buildPresetPatch, canAutoSend, draftKey, onAutoSend, textareaRef],
   )
 
   const applyStarter = useCallback(
-    (prompt: string, preset?: PromptTemplateModelPreset, options?: { onlyIfEmpty?: boolean }): void => {
+    (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions): void => {
       const record = getStandbyDraft(draftKey)
       if (record.sending) return
       if (record.templateSession !== undefined) {
@@ -133,59 +148,74 @@ export function useStandbyDraftActions(input: {
         return
       }
 
+      const draftTextWasEmpty = currentText.trim() === ''
+      const shouldAutoSend = options?.autoSend === true && draftTextWasEmpty
+
       if (onlyIfEmpty) {
-        if (currentText.trim() !== '') {
+        if (!draftTextWasEmpty) {
           pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.handleBeforeStarter') })
           return
         }
-        commitPlainStarter(prompt, prompt.length, preset, record.conversationId !== undefined)
+        commitPlainStarter(prompt, prompt.length, preset, record.conversationId !== undefined, shouldAutoSend)
         return
       }
 
       if (el === null) {
         const appended = currentText + prompt
-        commitPlainStarter(appended, appended.length, preset, record.conversationId !== undefined)
+        commitPlainStarter(appended, appended.length, preset, record.conversationId !== undefined, shouldAutoSend)
         return
       }
       const { next, nextCaret } = insertAtCaret(currentText, selStart, prompt, selEnd)
-      commitPlainStarter(next, nextCaret, preset, record.conversationId !== undefined)
+      commitPlainStarter(next, nextCaret, preset, record.conversationId !== undefined, shouldAutoSend)
     },
     [buildPresetPatch, commitPlainStarter, draftKey, pushNotice, t, textareaRef],
   )
 
   const applyPinnedStarter = useCallback(
-    (prompt: string, preset?: PromptTemplateModelPreset): void => {
-      applyStarter(prompt, preset, { onlyIfEmpty: true })
+    (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }): void => {
+      applyStarter(prompt, preset, {
+        onlyIfEmpty: true,
+        ...(options?.autoSend === true ? { autoSend: true } : {}),
+      })
     },
     [applyStarter],
   )
 
-  const applySlashTemplate = useCallback((prompt: string, preset?: PromptTemplateModelPreset): void => {
-    const record = getStandbyDraft(draftKey)
-    if (record.sending) return
-    if (record.templateSession !== undefined) {
-      pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.handleBeforeStarter') })
-      return
-    }
-    const caret = textareaRef.current?.selectionStart ?? record.text.length
-    const templateInit = createTemplateSession(prompt)
-    if (templateInit !== null) {
-      const remainingText = removeTokenBeforeCaret(record.text, caret).next.trim()
-      if (remainingText !== '') {
-        pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.clearTextBeforeTemplate') })
+  const applySlashTemplate = useCallback(
+    (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }): void => {
+      const record = getStandbyDraft(draftKey)
+      if (record.sending) return
+      if (record.templateSession !== undefined) {
+        pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.handleBeforeStarter') })
         return
       }
-      const presetPatch = buildPresetPatch(preset, record.conversationId !== undefined)
-      updateStandbyDraft(draftKey, {
-        templateSession: templateInit.session,
-        text: templateInit.text,
-        ...presetPatch,
-      })
-      return
-    }
-    const { next, nextCaret } = replaceSlashToken(record.text, caret, prompt)
-    commitPlainStarter(next, nextCaret, preset, record.conversationId !== undefined)
-  }, [buildPresetPatch, commitPlainStarter, draftKey, pushNotice, t, textareaRef])
+      const caret = textareaRef.current?.selectionStart ?? record.text.length
+      const remainingText = removeTokenBeforeCaret(record.text, caret).next.trim()
+      const templateInit = createTemplateSession(prompt)
+      if (templateInit !== null) {
+        if (remainingText !== '') {
+          pushNotice({ type: 'notification', level: 'warning', title: t('composer.draft.clearTextBeforeTemplate') })
+          return
+        }
+        const presetPatch = buildPresetPatch(preset, record.conversationId !== undefined)
+        updateStandbyDraft(draftKey, {
+          templateSession: templateInit.session,
+          text: templateInit.text,
+          ...presetPatch,
+        })
+        return
+      }
+      const { next, nextCaret } = replaceSlashToken(record.text, caret, prompt)
+      commitPlainStarter(
+        next,
+        nextCaret,
+        preset,
+        record.conversationId !== undefined,
+        options?.autoSend === true && remainingText === '',
+      )
+    },
+    [buildPresetPatch, commitPlainStarter, draftKey, pushNotice, t, textareaRef],
+  )
 
   return { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate }
 }

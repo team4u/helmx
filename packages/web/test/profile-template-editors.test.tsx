@@ -389,4 +389,109 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       assetsApi.saveTemplate = origSave
     }
   })
+
+  test('TemplateDetailDrawer & ProfileStartersCard gate autoSend checkbox on template slots and persist autoSend: true', async () => {
+    const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
+    const origSave = assetsApi.saveTemplate
+    assetsApi.saveTemplate = (async (id: string, body: Record<string, unknown>) => {
+      savedCalls.push({ id, body })
+      return { id, ...(body as Omit<PromptTemplate, 'id'>) }
+    }) as unknown as typeof assetsApi.saveTemplate
+
+    const plainTpl: PromptTemplate = {
+      id: 'quick-summary',
+      label: 'Quick Summary',
+      prompt: 'Summarize the current conversation.',
+    }
+
+    try {
+      const store = makeTestStore({ locale: 'en', models: [] })
+      const { host } = mountNode(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(TemplateDetailDrawer, {
+            template: plainTpl,
+            isNew: false,
+            open: true,
+            inline: true,
+            onClose: () => {},
+          }),
+        ),
+      )
+
+      await waitForCondition(() => host.querySelector('#template-form-prompt.helmx-md-prosemirror') !== null)
+      const autoSendCheckbox = host.querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+      assert.ok(autoSendCheckbox !== null, 'TemplateDetailDrawer must render autoSend checkbox')
+      assert.equal(autoSendCheckbox.disabled, false)
+      assert.equal(autoSendCheckbox.getAttribute('aria-checked'), 'false')
+
+      // Check autoSend and save -> PUT payload carries autoSend: true
+      act(() => {
+        autoSendCheckbox.click()
+      })
+      assert.equal(autoSendCheckbox.getAttribute('aria-checked'), 'true')
+
+      const saveBtn = findButtonByText(host, 'Save template')!
+      await act(async () => {
+        saveBtn.click()
+      })
+      await waitForCondition(() => savedCalls.length === 1)
+      assert.equal(savedCalls[0]!.body['autoSend'], true)
+
+      // Adding a {{slot}} in Source mode disables and clears autoSend automatically
+      const sourceBtn = findButtonByText(host, 'Source')!
+      act(() => {
+        sourceBtn.click()
+      })
+      const ta = host.querySelector<HTMLTextAreaElement>('textarea.helmx-md-source-textarea')!
+      act(() => {
+        typeIntoControl(ta, 'Summarize {{topic}}')
+      })
+      assert.equal(autoSendCheckbox.disabled, true)
+      assert.equal(autoSendCheckbox.getAttribute('aria-checked'), 'false')
+
+      await act(async () => {
+        saveBtn.click()
+      })
+      await waitForCondition(() => savedCalls.length === 2)
+      assert.equal('autoSend' in savedCalls[1]!.body, false)
+    } finally {
+      assetsApi.saveTemplate = origSave
+    }
+
+    // ProfileStartersCard: slotless starter allows toggling autoSend and shows Auto-send badge; slotted starter disables it
+    function StartersHarness() {
+      const [starters, setStarters] = React.useState([
+        { key: 's1', label: 'Daily Digest', prompt: 'Summarize today' },
+        { key: 's2', label: 'Slotted', prompt: 'Check {{topic}}' },
+      ])
+      const store = React.useMemo(() => makeTestStore({ locale: 'en', models: [] }), [])
+      return e(
+        HostStoreProviders,
+        { value: store },
+        e(ProfileStartersCard, { starters, disabled: false, onStartersChange: setStarters, onAdd: () => {} }),
+      )
+    }
+
+    const { host: startersHost } = mountNode(e(StartersHarness))
+    const toggles = Array.from(startersHost.querySelectorAll<HTMLButtonElement>('.profile-starter-toggle'))
+    act(() => {
+      toggles[0]!.click()
+      toggles[1]!.click()
+    })
+    const items = Array.from(startersHost.querySelectorAll<HTMLElement>('.profile-starter-item'))
+    const firstCheckboxes = Array.from(items[0]!.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]'))
+    assert.equal(firstCheckboxes.length, 2, 'Profile starter renders pinToEmpty + autoSend checkboxes')
+    assert.equal(firstCheckboxes[1]!.disabled, false)
+    act(() => {
+      firstCheckboxes[1]!.click()
+    })
+    assert.equal(firstCheckboxes[1]!.getAttribute('aria-checked'), 'true')
+    assert.match(toggles[0]!.textContent ?? '', /Auto-send/)
+
+    const secondCheckboxes = Array.from(items[1]!.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]'))
+    assert.equal(secondCheckboxes[1]!.disabled, true)
+    assert.equal(secondCheckboxes[1]!.getAttribute('aria-checked'), 'false')
+  })
 })

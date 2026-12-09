@@ -446,13 +446,13 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, an
     await profiles.save({
       id: 'reviewer', name: 'Reviewer', model: 'openai/gpt-5', thinkingLevel: 'medium',
       nodeId: 'workstation', cwd: '/Users/alice/secret-repo', tags: ['review'], skills: ['helper-skill', 'core-demo'], restrictToCwd: true,
-      starters: [{ label: 'Concrete', prompt: 'Check PR', model: 'openai/gpt-5', modelScope: 'nextTurn' }, { label: 'Tiered', prompt: 'Fast check', model: 'tier/fast', modelScope: 'session' }],
+      starters: [{ label: 'Concrete', prompt: 'Check PR', model: 'openai/gpt-5', modelScope: 'nextTurn' }, { label: 'Tiered', prompt: 'Fast check', autoSend: true, model: 'tier/fast', modelScope: 'session' }],
       system: '# Reviewer\r\nBe thorough.\r\n',
     })
     await writeText(join(dataDir, 'profiles', 'reviewer', 'MEMORY.md'), 'Alice private memory token-should-never-export')
     await profiles.save({ id: 'tiered-prof', name: 'Tiered', model: 'tier/reviewer', system: '# Tiered\n' })
     await templates.save('tpl-a', { label: 'Concrete Tpl', prompt: 'Run check', model: 'anthropic/claude-opus', modelScope: 'nextTurn' })
-    await templates.save('tpl-b', { label: 'Tier Tpl', prompt: 'Run fast', model: 'tier/fast', thinkingLevel: 'low', modelScope: 'session' })
+    await templates.save('tpl-b', { label: 'Tier Tpl', prompt: 'Run fast', autoSend: true, model: 'tier/fast', thinkingLevel: 'low', modelScope: 'session' })
 
     const srcPluginDir = join(dataDir, 'installed-plugins', 'src-plug')
     for (const [rel, content] of [
@@ -523,6 +523,8 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, an
     const starters = reviewerJson['starters'] as Array<Record<string, unknown>>
     assert.equal(starters[0]?.['model'], undefined)
     assert.equal(starters[0]?.['modelScope'], undefined)
+    assert.equal(starters[0]?.['autoSend'], undefined)
+    assert.equal(starters[1]?.['autoSend'], true)
     assert.equal(starters[1]?.['model'], 'tier/fast')
     assert.equal(starters[1]?.['modelScope'], 'session')
     assert.equal(Object.values(exported.files).some((v) => v.includes('Alice private memory')), false)
@@ -535,6 +537,8 @@ describe('KitSyncEngine exportKit sanitization, 3 plugin modes, secret gates, an
     assert.equal(templatesDoc.templates[0]?.['model'], undefined)
     assert.equal(templatesDoc.templates[0]?.['modelHint'], 'anthropic/claude-opus')
     assert.equal(templatesDoc.templates[0]?.['modelScope'], undefined)
+    assert.equal(templatesDoc.templates[0]?.['autoSend'], undefined)
+    assert.equal(templatesDoc.templates[1]?.['autoSend'], true)
     assert.equal(templatesDoc.templates[1]?.['model'], 'tier/fast')
     assert.equal(templatesDoc.templates[1]?.['modelScope'], 'session')
 

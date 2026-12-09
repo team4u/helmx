@@ -124,6 +124,7 @@ export const composerMessages = {
   'composer.plusMenu.manageTemplatesTitle': { en: 'Manage prompt templates', 'zh-CN': '管理通用模板' },
   'composer.plusMenu.manageTemplatesItem': { en: 'Manage prompt templates', 'zh-CN': '管理提示模板' },
   'composer.starter.slotsCount': { en: '{count} slots', 'zh-CN': '{count} 个变量' },
+  'composer.starter.autoSendBadge': { en: 'Auto-send', 'zh-CN': '直发' },
 
   // ---- Interactive template slot composer ----
   'composer.template.badge': { en: 'Template', 'zh-CN': '模板填空' },

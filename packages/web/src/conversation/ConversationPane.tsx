@@ -57,6 +57,7 @@ interface PanePrefill {
   tick: number
   onlyIfEmpty?: boolean
   activateTemplate?: boolean
+  autoSend?: boolean
   model?: string
   thinkingLevel?: string
   modelScope?: 'nextTurn' | 'session'
@@ -208,19 +209,23 @@ export function ConversationPane({
     setPrefill({ ...target, tick: prefillTickRef.current })
   }, [])
 
-  // 空白会话引导词：仅回填草稿（onlyIfEmpty 交 Composer 原子保护，非空草稿不覆盖）
-  const requestStarter = useCallback((text: string, preset?: PromptTemplateModelPreset): void => {
-    prefillTickRef.current += 1
-    setPrefill({
-      text,
-      tick: prefillTickRef.current,
-      onlyIfEmpty: true,
-      activateTemplate: true,
-      ...(preset?.model !== undefined ? { model: preset.model } : {}),
-      ...(preset?.thinkingLevel !== undefined ? { thinkingLevel: preset.thinkingLevel } : {}),
-      ...(preset?.modelScope !== undefined ? { modelScope: preset.modelScope } : {}),
-    })
-  }, [])
+  // 空白会话引导词：仅回填草稿（onlyIfEmpty 交 Composer 原子保护，非空草稿不覆盖；勾选 autoSend 时由 Composer 决定是否直发）
+  const requestStarter = useCallback(
+    (text: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }): void => {
+      prefillTickRef.current += 1
+      setPrefill({
+        text,
+        tick: prefillTickRef.current,
+        onlyIfEmpty: true,
+        activateTemplate: true,
+        ...(options?.autoSend === true ? { autoSend: true } : {}),
+        ...(preset?.model !== undefined ? { model: preset.model } : {}),
+        ...(preset?.thinkingLevel !== undefined ? { thinkingLevel: preset.thinkingLevel } : {}),
+        ...(preset?.modelScope !== undefined ? { modelScope: preset.modelScope } : {}),
+      })
+    },
+    [],
+  )
 
   // 新话题：进入该智能体待命页并继承当前会话环境（远端节点/目录不回落本机）；
   // 首次发送才创建会话，不再预建空会话。

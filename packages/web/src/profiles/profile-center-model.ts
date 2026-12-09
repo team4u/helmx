@@ -11,6 +11,7 @@ import {
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   PROFILE_STARTER_PROMPT_MAX_LENGTH,
   formatModelShortName,
+  hasTemplateSlots,
   isValidCoreOwnerId,
 } from '@helmx/protocol/browser'
 import { assetsApi } from '../lib/api.js'
@@ -121,6 +122,8 @@ export interface StarterDraft {
   prompt: string
   /** Whether shown in the empty standby/timeline chip strip (undefined / true = pinned). */
   pinToEmpty?: boolean
+  /** Whether clicking immediately sends when draft text is empty and conversation is ready. */
+  autoSend?: boolean
   /** Optional model preset. */
   model?: string
   /** Optional thinking-level preset. */
@@ -147,6 +150,9 @@ export function validateStarterDraft(draft: StarterDraft, t: WebMessageTranslato
   if (starterCodePoints(draft.prompt) > PROFILE_STARTER_PROMPT_MAX_LENGTH) {
     return t('profiles.starter.error.promptTooLong', { max: PROFILE_STARTER_PROMPT_MAX_LENGTH })
   }
+  if (draft.autoSend === true && hasTemplateSlots(draft.prompt)) {
+    return t('profiles.starter.error.autoSendWithSlots')
+  }
   return null
 }
 
@@ -168,6 +174,7 @@ export function startersToDrafts(starters: ProfileStarterPrompt[] | undefined): 
     label: s.label,
     prompt: s.prompt,
     ...(s.pinToEmpty !== undefined ? { pinToEmpty: s.pinToEmpty } : {}),
+    ...(s.autoSend === true ? { autoSend: true } : {}),
     ...(s.model !== undefined ? { model: s.model } : {}),
     ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
     ...(s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
@@ -439,6 +446,7 @@ export function buildProfileSavePayload(input: ProfileSaveInput): Profile {
           label: s.label.trim(),
           prompt: s.prompt,
           ...(s.pinToEmpty === false ? { pinToEmpty: false } : {}),
+          ...(s.autoSend === true && !hasTemplateSlots(s.prompt) ? { autoSend: true } : {}),
           ...(model ? { model } : {}),
           ...(thinkingLevel ? { thinkingLevel } : {}),
           ...(hasModelOrThinking && s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),

@@ -9,7 +9,7 @@ import { isValidCoreOwnerId } from './namespace.js'
 export const PROMPT_MODEL_SCOPES = ['nextTurn', 'session'] as const
 export type PromptModelScope = (typeof PROMPT_MODEL_SCOPES)[number]
 
-/** Static starter prompt for a Profile; clicking only fills the draft, never submits directly. */
+/** Static starter prompt for a Profile; clicking fills the draft by default, or submits immediately when `autoSend: true` (slotless prompts only). */
 export interface ProfileStarterPrompt {
   /** Display title; at most 24 Unicode code points after trimming. */
   label: string
@@ -17,6 +17,8 @@ export interface ProfileStarterPrompt {
   prompt: string
   /** Whether pinned to the empty-conversation / standby quick-chip bar (defaults to `true`). */
   pinToEmpty?: boolean
+  /** Whether triggering this template immediately submits when the draft text is empty and the conversation is ready (defaults to `false`; forbidden when `prompt` contains `{{...}}` slots). */
+  autoSend?: boolean
   /** Optional model preset (`provider/modelId` or `tier/<id>`). */
   model?: string
   /** Optional thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */
@@ -39,6 +41,8 @@ export interface PromptTemplate {
   label: string
   /** Kept verbatim; non-whitespace-only; at most 4000 Unicode code points. */
   prompt: string
+  /** Whether triggering this template immediately submits when the draft text is empty and the conversation is ready (defaults to `false`; forbidden when `prompt` contains `{{...}}` slots). */
+  autoSend?: boolean
   /** Optional model preset (`provider/modelId` or `tier/<id>`). */
   model?: string
   /** Optional thinking level preset (`off|minimal|low|medium|high|xhigh|max`). */

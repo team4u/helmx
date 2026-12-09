@@ -1181,6 +1181,7 @@
         "id:req"
       ],
       "inputFields": [
+        "autoSend",
         "id",
         "label",
         "model",
@@ -3156,6 +3157,7 @@
       "qualifiedId": "core:templates:save",
       "visibility": "public",
       "inputFields": [
+        "autoSend",
         "id",
         "label",
         "model",

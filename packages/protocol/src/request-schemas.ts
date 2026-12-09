@@ -382,9 +382,15 @@ const ProfileStarterSchema = Type.Object(
     label: Type.String(),
     prompt: Type.String({
       description:
-        'Starter prompt filled into the composer on click. Supports interactive template slots: {{name}} (required), {{name=default}} (default value), {{name:opt1|opt2}} (single-select enum, defaults to first option), {{name?}} (optional), and typed controls {{name@directory|file|model|node|profile}}.',
+        'Starter prompt filled into the composer on click (or sent immediately when autoSend is true). Supports interactive template slots: {{name}} (required), {{name=default}} (default value), {{name:opt1|opt2}} (single-select enum, defaults to first option), {{name?}} (optional), and typed controls {{name@directory|file|model|node|profile}}.',
     }),
     pinToEmpty: Type.Optional(Type.Boolean()),
+    autoSend: Type.Optional(
+      Type.Boolean({
+        description:
+          'Submit immediately on trigger when the draft text is empty and the conversation is ready (defaults to false; rejected when prompt contains {{...}} slots)',
+      }),
+    ),
     model: Type.Optional(Type.String()),
     thinkingLevel: Type.Optional(Type.String()),
     modelScope: Type.Optional(PromptModelScopeSchema),
@@ -397,8 +403,14 @@ const TemplateSaveSchema = Type.Object(
     label: Type.String(),
     prompt: Type.String({
       description:
-        'Reusable prompt template filled into the composer on click. Supports interactive template slots: {{name}}, {{name=default}}, {{name:opt1|opt2}}, {{name?}}, and typed controls {{name@directory|file|model|node|profile}}.',
+        'Reusable prompt template filled into the composer on click (or sent immediately when autoSend is true). Supports interactive template slots: {{name}}, {{name=default}}, {{name:opt1|opt2}}, {{name?}}, and typed controls {{name@directory|file|model|node|profile}}.',
     }),
+    autoSend: Type.Optional(
+      Type.Boolean({
+        description:
+          'Submit immediately on trigger when the draft text is empty and the conversation is ready (defaults to false; rejected when prompt contains {{...}} slots)',
+      }),
+    ),
     model: Type.Optional(Type.String()),
     thinkingLevel: Type.Optional(ThinkingLevelSchema),
     modelScope: Type.Optional(PromptModelScopeSchema),

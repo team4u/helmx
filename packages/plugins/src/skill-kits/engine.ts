@@ -163,6 +163,7 @@ function normalizePortableStarter(starter: ProfileStarterPrompt): ProfileStarter
   }
   // pinToEmpty defaults to true; omit explicit true so UI save round-trips keep identical digests.
   if (starter.pinToEmpty === false) out.pinToEmpty = false
+  if (starter.autoSend === true) out.autoSend = true
   if (starter.model !== undefined && starter.model !== '') out.model = starter.model
   if (starter.thinkingLevel !== undefined && starter.thinkingLevel !== '') out.thinkingLevel = starter.thinkingLevel
   if (starter.modelScope !== undefined && (out.model !== undefined || out.thinkingLevel !== undefined)) {
@@ -188,11 +189,13 @@ function toPortableProfileSnapshot(profile: Profile, system: string): PortablePr
 }
 
 function toPortableTemplateSnapshot(template: PromptTemplate): PortableTemplateSnapshot {
-  return {
+  const out: PortableTemplateSnapshot = {
     id: template.id,
     label: template.label.trim(),
     prompt: normalizeKitText(template.prompt),
   }
+  if (template.autoSend === true) out.autoSend = true
+  return out
 }
 
 function extractLocalProfileModelPreset(profile: Profile): PortableProfileModelPreset | undefined {
@@ -1830,6 +1833,7 @@ export class KitSyncEngine {
         exportedProfile['starters'] = profile.starters.map((starter) => {
           const out: Record<string, unknown> = { label: starter.label.trim(), prompt: normalizeKitText(starter.prompt) }
           if (starter.pinToEmpty === false) out['pinToEmpty'] = false
+          if (starter.autoSend === true) out['autoSend'] = true
           applyExportedModelFields(out, starter, `profile '${profileId}' starter '${starter.label}'`, 'strip')
           return out
         })
@@ -1850,6 +1854,7 @@ export class KitSyncEngine {
         const tpl = templateById.get(templateId)
         if (tpl === undefined) throw new HelmxError('not_found', `template not found: ${templateId}`, 404, { templateId })
         const out: Record<string, unknown> = { id: tpl.id, label: tpl.label.trim(), prompt: normalizeKitText(tpl.prompt) }
+        if (tpl.autoSend === true) out['autoSend'] = true
         applyExportedModelFields(out, tpl, `template '${templateId}'`, 'downgrade')
         return out
       })

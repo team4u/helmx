@@ -40,7 +40,12 @@ import {
   type ContainmentExclusions,
 } from './timeline-containment-model.js'
 import type { OutlineAnchor } from './outline-model.js'
-import { presetOfTemplate, selectEmptyPinnedStarters, type PromptTemplateModelPreset } from './prompt-templates-model.js'
+import {
+  presetOfTemplate,
+  selectEmptyPinnedStarters,
+  templateActionIcon,
+  type PromptTemplateModelPreset,
+} from './prompt-templates-model.js'
 import { parsePromptTemplate } from './template-slots-model.js'
 import {
   buildActiveEntryIndex,
@@ -91,7 +96,11 @@ export interface ConversationTimelineProps {
   outlineScrollRequest?: OutlineScrollRequest | null
   onActiveOutlineChange?: (anchor: OutlineAnchor | undefined) => void
   onRequestEdit: (target: EditRequestTarget) => void
-  onRequestStarter?: (text: string, preset?: PromptTemplateModelPreset) => void
+  onRequestStarter?: (
+    text: string,
+    preset?: PromptTemplateModelPreset,
+    options?: { autoSend?: boolean },
+  ) => void
   starters?: ProfileStarterPrompt[]
   forkedFrom?: ConversationForkSource
   forkContextCollapsed?: boolean
@@ -448,6 +457,7 @@ export function ConversationTimeline({
               <div className="timeline-starters">
                 {visibleStarters.map((starter, index) => {
                   const parsed = parsePromptTemplate(starter.prompt)
+                  const isAutoSend = !parsed.hasSlots && starter.autoSend === true
                   return (
                     <button
                       key={`starter-${index}-${starter.label}`}
@@ -455,9 +465,16 @@ export function ConversationTimeline({
                       className={`timeline-starter-btn${parsed.hasSlots ? ' timeline-starter-btn-template' : ''}`}
                       title={starter.prompt}
                       data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
-                      onClick={() => onRequestStarter?.(starter.prompt, presetOfTemplate(starter))}
+                      data-template-auto-send={isAutoSend ? 'true' : undefined}
+                      onClick={() =>
+                        onRequestStarter?.(
+                          starter.prompt,
+                          presetOfTemplate(starter),
+                          isAutoSend ? { autoSend: true } : undefined,
+                        )
+                      }
                     >
-                      <HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={11} />
+                      <HelmxIcon name={templateActionIcon(parsed.hasSlots, starter.autoSend)} size={11} />
                       <span className="timeline-starter-label">{starter.label}</span>
                       {parsed.hasSlots ? (
                         <span className="timeline-starter-slot-count mono tabular-nums" aria-hidden="true">

@@ -14,6 +14,7 @@ import {
   type PromptTemplate,
 } from './assets.js'
 import { MODEL_THINKING_LEVELS } from './conversation.js'
+import { hasTemplateSlots } from './template-slots.js'
 import { codePointLength, illegalTemplateIdMessage, isJsonObject } from './utils.js'
 
 const THINKING_LEVEL_SET: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
@@ -22,6 +23,7 @@ const ALLOWED_TEMPLATE_KEYS: ReadonlySet<string> = new Set([
   'id',
   'label',
   'prompt',
+  'autoSend',
   'model',
   'thinkingLevel',
   'modelScope',
@@ -72,6 +74,17 @@ export function validatePromptTemplate(
   }
 
   const out: PromptTemplate = { id, label, prompt }
+
+  const rawAutoSend = obj['autoSend']
+  if (rawAutoSend !== undefined) {
+    if (typeof rawAutoSend !== 'boolean') fail(`template '${id}' autoSend must be a boolean`)
+    if (rawAutoSend) {
+      if (hasTemplateSlots(prompt)) {
+        fail(`template '${id}' autoSend cannot be enabled when prompt contains template slots`)
+      }
+      out.autoSend = true
+    }
+  }
 
   const rawModel = obj['model']
   if (rawModel !== undefined) {

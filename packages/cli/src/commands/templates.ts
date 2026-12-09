@@ -13,6 +13,7 @@ export function templatesCommands(): CommandSpec[] {
       'templates.list': formatTableHuman<PromptTemplate>([
         { label: 'id', value: (item) => item.id },
         { label: 'label', value: (item) => item.label },
+        { label: 'autoSend', value: (item) => (item.autoSend === true ? 'yes' : '') },
         { label: 'model', value: (item) => item.model ?? '' },
         { label: 'thinking', value: (item) => item.thinkingLevel ?? '' },
         {

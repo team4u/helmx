@@ -15,7 +15,7 @@ import type {
 import type { QualifiedCommand } from '../../lib/commands-model.js'
 import type { NextTurnModelOverride, PendingAttachment, SessionEnvBlocker } from '../composer-model.js'
 import type { ConversationDirtySink } from '../conversation-window-model.js'
-import type { PromptTemplateModelPreset } from '../prompt-templates-model.js'
+import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import type { TemplateSessionState } from '../template-slots-model.js'
 import type { RecoverableComposerDraft } from './recoverable-draft.js'
@@ -33,6 +33,8 @@ export interface ComposerPrefill {
   onlyIfEmpty?: boolean
   /** When true (explicit starter click), activate interactive template slots if present. */
   activateTemplate?: boolean
+  /** When true (slotless auto-send template), immediately submit when draft text is empty and conversation is ready. */
+  autoSend?: boolean
   /** Optional model preset carried by a prompt template. */
   model?: string
   /** Optional thinking-level preset carried by a prompt template. */
@@ -108,9 +110,9 @@ export interface ComposerSendApi {
   /** Insert a fragment at the caret (focusWithCaret restores the caret). */
   insertTextState: (fragment: string) => void
   /** Apply a starter prompt (plain prompts insert at caret/selection; slotted templates open slot mode when unselected text is empty). */
-  applyStarter: (prompt: string, preset?: PromptTemplateModelPreset, options?: { onlyIfEmpty?: boolean }) => void
+  applyStarter: (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions) => void
   /** Apply a prompt template selected from the `/` slash menu (plain prompts replace the `/` token; slotted templates open slot mode when remaining text is empty). */
-  applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  applySlashTemplate: (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }) => void
   /** Update one slot variable in the active template session and re-derive plain `text`. */
   updateTemplateSlot: (name: string, value: string) => void
   /** Exit template slot mode while preserving the derived plain `text` in the textarea. */
@@ -138,7 +140,7 @@ export interface ComposerSendApi {
   withdrawQueuedInput: (queued: QueuedConversationInput) => Promise<void>
   /** Host's real send flow (optimistic clear + rollback by live draft version
    * on failure + whenBusy policy). */
-  send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>
+  send: (busyMode?: WhenBusy, strict?: boolean, overrideModel?: NextTurnModelOverride) => Promise<void>
   /** Submit explicit text (consumes no draft / edit anchor / attachments;
    * rejects honestly on failure). */
   sendExplicit: (raw: string, whenBusy?: WhenBusy) => Promise<void>

@@ -100,8 +100,10 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
       ['profiles', 'create', 'w', '--starters', JSON.stringify(Array.from({ length: 21 }, (_, i) => ({ label: `s${i}`, prompt: 'p' })))],
       /--starters at most 20 items/,
     ],
-    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /--starters\[0\] may only accept label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields/],
+    [['profiles', 'update', 'w', '--starters', '[{"label":"x","prompt":"y","extra":1}]'], /--starters\[0\] may only accept label, prompt, pinToEmpty, autoSend, model, thinkingLevel, and modelScope fields/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","pinToEmpty":"yes"}]'], /pinToEmpty must be a boolean/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","autoSend":"yes"}]'], /autoSend must be a boolean/],
+    [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"Check {{topic}}","autoSend":true}]'], /autoSend cannot be enabled when prompt contains template slots/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":123}]'], /model must be a string/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","model":"no-slash"}]'], /model must be in provider\/model format or an empty string/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","thinkingLevel":123}]'], /thinkingLevel must be a string/],
@@ -125,14 +127,14 @@ test('profiles --starters: body carries the normalized starters the Hub would pe
   const r = await runCliCaptured(
     [
       'profiles', 'create', 'w',
-      '--starters', JSON.stringify([{ label: '  Padded  ', prompt: 'Do it', model: '', thinkingLevel: '', pinToEmpty: false }]),
+      '--starters', JSON.stringify([{ label: '  Padded  ', prompt: 'Do it', model: '', thinkingLevel: '', pinToEmpty: false, autoSend: true }]),
       '--json',
     ],
     env,
   )
   assert.equal(r.code, 0, r.err)
   const posted = hub.hits.find((h) => h.method === 'POST')?.body as { starters: unknown[] }
-  assert.deepEqual(posted.starters, [{ label: 'Padded', prompt: 'Do it', pinToEmpty: false }])
+  assert.deepEqual(posted.starters, [{ label: 'Padded', prompt: 'Do it', pinToEmpty: false, autoSend: true }])
 })
 
 test('profiles create --starters supports pinToEmpty, model, thinkingLevel, modelScope and up to 20 items; helmx templates list/save/delete work end-to-end', async (t) => {

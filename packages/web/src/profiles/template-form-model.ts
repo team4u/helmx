@@ -5,6 +5,7 @@
  */
 import {
   GLOBAL_TEMPLATES_MAX_ITEMS,
+  hasTemplateSlots,
   isValidTemplateId,
   type PromptModelScope,
   type PromptTemplate,
@@ -18,6 +19,7 @@ export interface TemplateFormState {
   id: string
   label: string
   prompt: string
+  autoSend: boolean
   model: string
   thinkingLevel: string
   modelScope: PromptModelScope
@@ -37,6 +39,7 @@ export function createInitialTemplateForm(
       id: '',
       label: '',
       prompt: '',
+      autoSend: false,
       model: '',
       thinkingLevel: '',
       modelScope: 'nextTurn',
@@ -46,6 +49,7 @@ export function createInitialTemplateForm(
     id: template.id,
     label: template.label,
     prompt: template.prompt,
+    autoSend: template.autoSend === true,
     model: template.model ?? '',
     thinkingLevel: template.thinkingLevel ?? '',
     modelScope: template.modelScope ?? 'nextTurn',
@@ -62,7 +66,10 @@ export function validateTemplateForm(
     if (id === '') return t('profiles.templates.drawer.error.idRequired')
     if (!templateIdValid(id)) return t('profiles.templates.drawer.error.idInvalid')
   }
-  return validateStarterDraft({ label: form.label, prompt: form.prompt }, t)
+  return validateStarterDraft(
+    { label: form.label, prompt: form.prompt, ...(form.autoSend ? { autoSend: true } : {}) },
+    t,
+  )
 }
 
 export function isTemplateFormDirty(
@@ -75,6 +82,7 @@ export function isTemplateFormDirty(
       form.id.trim() !== '' ||
       form.label.trim() !== '' ||
       form.prompt.trim() !== '' ||
+      form.autoSend ||
       form.model.trim() !== '' ||
       form.thinkingLevel.trim() !== '' ||
       form.modelScope !== 'nextTurn'
@@ -84,6 +92,7 @@ export function isTemplateFormDirty(
     form.id !== baseline.id ||
     form.label !== baseline.label ||
     form.prompt !== baseline.prompt ||
+    form.autoSend !== baseline.autoSend ||
     form.model !== baseline.model ||
     form.thinkingLevel !== baseline.thinkingLevel ||
     form.modelScope !== baseline.modelScope
@@ -98,6 +107,7 @@ export function buildTemplateSavePayload(form: TemplateFormState): PromptTemplat
     id: form.id.trim(),
     label: form.label.trim(),
     prompt: form.prompt,
+    ...(form.autoSend && !hasTemplateSlots(form.prompt) ? { autoSend: true } : {}),
     ...(model !== '' ? { model } : {}),
     ...(thinkingLevel !== '' ? { thinkingLevel } : {}),
     ...(hasModelOrThinking ? { modelScope: form.modelScope } : {}),

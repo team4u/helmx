@@ -17,10 +17,12 @@
  * hook had. This module exports only hooks and pure types (no components), honoring the
  * .ts Fast Refresh rule.
  */
+import { useRef } from 'react'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useOptionalLocale, useStoreActions } from '../lib/store-context.js'
 import { DEFAULT_HELMX_LOCALE } from '@helmx/protocol/browser'
+import type { NextTurnModelOverride } from './composer-model.js'
 import { useComposerSendCore } from './composer-send/core.js'
 import { useComposerDirtyReport } from './composer-send/dirty-report.js'
 import { useComposerDraft } from './composer-send/draft.js'
@@ -41,7 +43,8 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
 
   const core = useComposerSendCore(input)
   const env = useComposerEnvBlocker(core, input.envConfigurable)
-  const draft = useComposerDraft(core, input, t, pushNotice)
+  const autoSendTriggerRef = useRef<((overrideModel?: NextTurnModelOverride) => void) | null>(null)
+  const draft = useComposerDraft(core, input, t, pushNotice, autoSendTriggerRef)
   const notices = useComposerNotices(pushNotice, core.conversationId)
   const { uploading, uploadFiles } = useComposerUpload(core, notices, t)
   const commands = useComposerSlashCommands(core, input, { t, locale, invokePluginAction, pushNotice, notices })
@@ -53,6 +56,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     commands,
     draft,
   })
+  autoSendTriggerRef.current = (overrideModel) => {
+    void send('followUp', false, overrideModel)
+  }
   useComposerDirtyReport(core, input)
 
   return {

@@ -15,6 +15,7 @@ import {
 } from './assets.js'
 import { MODEL_THINKING_LEVELS } from './conversation.js'
 import { assertSkillId } from './skill-contract.js'
+import { hasTemplateSlots } from './template-slots.js'
 import { codePointLength, isJsonObject, isValidProfileId } from './utils.js'
 
 /** Resident default Profile id: the `#1` host assistant, trigger routing target, and bootstrapped profile. */
@@ -24,7 +25,7 @@ export const DEFAULT_PROFILE_ID = 'assistant'
 const THINKING_LEVELS: ReadonlySet<string> = new Set(MODEL_THINKING_LEVELS)
 
 const MODEL_SCOPE_SET = new Set<string>(PROMPT_MODEL_SCOPES)
-const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'model', 'thinkingLevel', 'modelScope'])
+const ALLOWED_STARTER_KEYS = new Set(['label', 'prompt', 'pinToEmpty', 'autoSend', 'model', 'thinkingLevel', 'modelScope'])
 
 const ALLOWED_PROFILE_KEYS = new Set([
   'id',
@@ -55,12 +56,12 @@ const defaultFail = (message: string): never => {
 /** Validate a single starter prompt at the boundary: label is normalized by trimming, prompt preserves original text;
  * unknown fields are rejected (starters are user-editable data; silently dropping fields causes data loss in UI saves). */
 function validateProfileStarter(item: unknown, at: string, fail: (message: string) => never): ProfileStarterPrompt {
-  if (!isJsonObject(item)) fail(`${at} must be { label, prompt, pinToEmpty?, model?, thinkingLevel?, modelScope? } object`)
+  if (!isJsonObject(item)) fail(`${at} must be { label, prompt, pinToEmpty?, autoSend?, model?, thinkingLevel?, modelScope? } object`)
   const obj = item as Record<string, unknown>
   const label = obj['label']
   const prompt = obj['prompt']
   if (Object.keys(obj).some((key) => !ALLOWED_STARTER_KEYS.has(key))) {
-    fail(`${at} may only accept label, prompt, pinToEmpty, model, thinkingLevel, and modelScope fields`)
+    fail(`${at} may only accept label, prompt, pinToEmpty, autoSend, model, thinkingLevel, and modelScope fields`)
   }
   if (typeof label !== 'string') fail(`${at}.label must be a string`)
   const normalizedLabel = (label as string).trim()
@@ -79,6 +80,16 @@ function validateProfileStarter(item: unknown, at: string, fail: (message: strin
   if (pinToEmpty !== undefined) {
     if (typeof pinToEmpty !== 'boolean') fail(`${at}.pinToEmpty must be a boolean`)
     starter.pinToEmpty = pinToEmpty
+  }
+  const autoSend = obj['autoSend']
+  if (autoSend !== undefined) {
+    if (typeof autoSend !== 'boolean') fail(`${at}.autoSend must be a boolean`)
+    if (autoSend) {
+      if (hasTemplateSlots(promptText)) {
+        fail(`${at}.autoSend cannot be enabled when prompt contains template slots`)
+      }
+      starter.autoSend = true
+    }
   }
   const model = obj['model']
   if (model !== undefined) {

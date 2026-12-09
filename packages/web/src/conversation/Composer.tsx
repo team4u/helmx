@@ -221,7 +221,12 @@ export const Composer = memo(function Composer({
   const profileStarters = conversationProfile?.starters?.length ? conversationProfile.starters : undefined
   const mergedTemplates = useMemo(() => mergePromptTemplates(profileStarters, globalTemplates), [profileStarters, globalTemplates])
   const handleSelectSlashTemplate = useCallback(
-    (tpl: ResolvedPromptTemplate) => sendState.applySlashTemplate(tpl.prompt, presetOfTemplate(tpl)),
+    (tpl: ResolvedPromptTemplate) =>
+      sendState.applySlashTemplate(
+        tpl.prompt,
+        presetOfTemplate(tpl),
+        tpl.autoSend === true ? { autoSend: true } : undefined,
+      ),
     [sendState.applySlashTemplate],
   )
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)

@@ -13,7 +13,7 @@ import {
   TabCount,
   usePersistedState,
 } from '@helmx/ui'
-import { formatTemplateModelBadge } from '../conversation/prompt-templates-model.js'
+import { formatTemplateModelBadge, templateActionIcon } from '../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../conversation/template-slots-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
@@ -178,13 +178,16 @@ export function ProfileCenter({
           return (
             <ListRow
               key={tpl.id}
-              leading={<HelmxIcon name={parsed.hasSlots ? 'sliders' : 'corner-down-right'} size={14} />}
+              leading={<HelmxIcon name={templateActionIcon(parsed.hasSlots, tpl.autoSend)} size={14} />}
               title={tpl.label}
               meta={<MonoId value={tpl.id} />}
               description={summarizeSingleLine(tpl.prompt)}
               trailing={
-                parsed.hasSlots || modelBadge !== undefined ? (
+                parsed.hasSlots || tpl.autoSend === true || modelBadge !== undefined ? (
                   <span className="template-list-trailing shrink-0">
+                    {!parsed.hasSlots && tpl.autoSend === true ? (
+                      <Badge tone="neutral">{t('profiles.templates.autoSendBadge')}</Badge>
+                    ) : null}
                     {modelBadge !== undefined ? (
                       <Badge tone="neutral" className="mono">
                         {modelBadge}

@@ -17,6 +17,11 @@ export interface PromptTemplateModelPreset {
   modelScope?: PromptModelScope
 }
 
+export interface ApplyStarterOptions {
+  readonly onlyIfEmpty?: boolean
+  readonly autoSend?: boolean
+}
+
 export interface ResolvedPromptTemplate {
   key: string
   source: 'profile' | 'global'
@@ -24,9 +29,19 @@ export interface ResolvedPromptTemplate {
   templateId?: string
   label: string
   prompt: string
+  autoSend?: boolean
   model?: string
   thinkingLevel?: string
   modelScope?: PromptModelScope
+}
+
+/** Shared visual icon across template lists, chips, `+` menu, and `/` slash menu. */
+export function templateActionIcon(
+  hasSlots: boolean,
+  autoSend?: boolean,
+): 'sliders' | 'send' | 'corner-down-right' {
+  if (hasSlots) return 'sliders'
+  return autoSend === true ? 'send' : 'corner-down-right'
 }
 
 /** Extract a normalized model preset from a profile starter or global template. */
@@ -74,6 +89,7 @@ export function mergePromptTemplates(
         source: 'profile',
         label: s.label,
         prompt: s.prompt,
+        ...(s.autoSend === true ? { autoSend: true } : {}),
         ...(s.model !== undefined ? { model: s.model } : {}),
         ...(s.thinkingLevel !== undefined ? { thinkingLevel: s.thinkingLevel } : {}),
         ...(s.modelScope !== undefined ? { modelScope: s.modelScope } : {}),
@@ -88,6 +104,7 @@ export function mergePromptTemplates(
         templateId: tpl.id,
         label: tpl.label,
         prompt: tpl.prompt,
+        ...(tpl.autoSend === true ? { autoSend: true } : {}),
         ...(tpl.model !== undefined ? { model: tpl.model } : {}),
         ...(tpl.thinkingLevel !== undefined ? { thinkingLevel: tpl.thinkingLevel } : {}),
         ...(tpl.modelScope !== undefined ? { modelScope: tpl.modelScope } : {}),

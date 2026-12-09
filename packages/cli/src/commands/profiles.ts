@@ -56,7 +56,7 @@ const semanticFlags: FlagSpec[] = [
   { name: 'system-file', type: 'string', help: 'read SYSTEM.md from local file' },
   { name: 'skills', type: 'json', help: 'skill allowlist JSON string array (e.g. \'["git-commit"]\'; [] disables all skills; mutually exclusive with --all-skills)' },
   { name: 'all-skills', type: 'boolean', help: 'remove skills key to restore all available skills (mutually exclusive with --skills)' },
-  { name: 'starters', type: 'json', help: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"model":"tier/reviewer","modelScope":"nextTurn"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}}, @directory|@file|@model|@node|@profile slots, and modelScope (nextTurn|session), max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)` },
+  { name: 'starters', type: 'json', help: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"autoSend":false,"model":"tier/reviewer","modelScope":"nextTurn"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}}, @directory|@file|@model|@node|@profile slots, autoSend (slotless prompts only), and modelScope (nextTurn|session), max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)` },
   { name: 'restrict-to-cwd', type: 'boolean', help: 'restrict file tools (read/write/edit/register_artifact) and subagent cwd to the conversation working directory (guardrail, not an OS sandbox; --restrict-to-cwd=false disables)' },
 ]
 

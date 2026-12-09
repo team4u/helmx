@@ -8,7 +8,7 @@
  * command scope, send, draft actions, profile navigation) and sibling components (body,
  * composer); the pane composes them in a fixed order so effect phases keep their order.
  */
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useScreenTopbarTrailing } from '@helmx/ui'
 import {
   ComposerCommandContext,
@@ -103,6 +103,18 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     updateStandbyDraft(draftKey, { envCustomized: true, envNodeId: env.nodeId, envCwd: env.cwd })
   }, [draftKey, inheritedNodeId, inheritedCwd])
 
+  const envError = standbyEnvError(draft, t)
+  const hasUsableModel = useMemo(() => {
+    if (hostModels === undefined) return true
+    if (hostModels.models.some((m) => m.available && m.disabled !== true)) return true
+    if ((hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true)) return true
+    return false
+  }, [hostModels])
+  const showZeroModelCta = assetsLoaded && profile !== undefined && !hasUsableModel
+  const canAutoSendRef = useRef(false)
+  canAutoSendRef.current = envError === null && hasUsableModel && !commands.commandPendingRef.current
+  const canAutoSend = useCallback(() => canAutoSendRef.current, [])
+
   const { submitDraft } = useStandbySend({
     draftKey,
     profileId,
@@ -115,7 +127,14 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     pushNotice,
     t,
   })
-  const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({ draftKey, textareaRef, pushNotice, t })
+  const { addFiles, applyStarter, applyPinnedStarter, applySlashTemplate } = useStandbyDraftActions({
+    draftKey,
+    textareaRef,
+    pushNotice,
+    t,
+    canAutoSend,
+    onAutoSend: submitDraft,
+  })
   const { resetEnvToDefault, switchProfile } = useStandbyProfileNavigation({
     draftKey,
     draft,
@@ -125,15 +144,6 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     pushNotice,
     t,
   })
-
-  const envError = standbyEnvError(draft, t)
-  const hasUsableModel = useMemo(() => {
-    if (hostModels === undefined) return true
-    if (hostModels.models.some((m) => m.available && m.disabled !== true)) return true
-    if ((hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true)) return true
-    return false
-  }, [hostModels])
-  const showZeroModelCta = assetsLoaded && profile !== undefined && !hasUsableModel
 
   return (
     <div ref={paneRef} className="helmx-pane agent-standby-pane" data-agent={profileId}>

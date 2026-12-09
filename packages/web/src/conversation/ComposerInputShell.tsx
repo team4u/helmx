@@ -34,7 +34,13 @@ import type { MergedCompletionItem } from './composer-completion-model.js'
 import { focusComposerInput, registerComposerFocusRequestListener } from './composer-controller.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
-import { formatTemplateModelBadge, presetOfTemplate, type PromptTemplateModelPreset } from './prompt-templates-model.js'
+import {
+  formatTemplateModelBadge,
+  presetOfTemplate,
+  templateActionIcon,
+  type ApplyStarterOptions,
+  type PromptTemplateModelPreset,
+} from './prompt-templates-model.js'
 import { parsePromptTemplate } from './template-slots-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
 
@@ -97,7 +103,11 @@ export interface ComposerPlusMenuGroupProps {
   starters?: ReadonlyArray<ProfileStarterPrompt>
   globalTemplates?: ReadonlyArray<PromptTemplate>
   startersDisabled?: boolean
-  onApplyStarter?: (prompt: string, preset?: PromptTemplateModelPreset) => void
+  onApplyStarter?: (
+    prompt: string,
+    preset?: PromptTemplateModelPreset,
+    options?: ApplyStarterOptions,
+  ) => void
   onManageTemplates?: () => void
 }
 
@@ -355,14 +365,16 @@ export function ComposerInputShell({
   const templateScopeLabels = { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') }
   const renderTemplateMenuItem = (itemKey: string, template: ProfileStarterPrompt | PromptTemplate): React.JSX.Element => {
     const parsed = parsePromptTemplate(template.prompt)
+    const isAutoSend = !parsed.hasSlots && template.autoSend === true
     const modelBadge = formatTemplateModelBadge(template, templateScopeLabels)
     return (
       <DropdownMenuItem
         key={itemKey}
-        icon={parsed.hasSlots ? 'sliders' : 'corner-down-right'}
+        icon={templateActionIcon(parsed.hasSlots, template.autoSend)}
         trailing={
-          parsed.hasSlots || modelBadge !== undefined ? (
+          parsed.hasSlots || isAutoSend || modelBadge !== undefined ? (
             <span className="composer-starter-trailing">
+              {isAutoSend ? <Badge tone="neutral" className="composer-starter-auto-send-badge">{t('composer.starter.autoSendBadge')}</Badge> : null}
               {modelBadge !== undefined ? <Badge tone="neutral" className="composer-starter-model-badge mono">{modelBadge}</Badge> : null}
               {parsed.hasSlots ? <Badge tone="neutral" className="composer-starter-slot-badge">{t('composer.starter.slotsCount', { count: parsed.slots.length })}</Badge> : null}
             </span>
@@ -371,7 +383,11 @@ export function ComposerInputShell({
         disabled={startersDisabled}
         onSelect={() => {
           menuFlagsRef.current.closedByAction = true
-          plusMenu.onApplyStarter?.(template.prompt, presetOfTemplate(template))
+          plusMenu.onApplyStarter?.(
+            template.prompt,
+            presetOfTemplate(template),
+            isAutoSend ? { autoSend: true } : undefined,
+          )
         }}
       >
         {template.label}

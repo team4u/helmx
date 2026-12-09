@@ -71,10 +71,13 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
     const saved2 = await svc.save('daily-digest', {
       label: '每日摘要',
       prompt: '总结今天的工作进展',
+      autoSend: true,
     })
+    assert.equal(saved2.autoSend, true)
     const updated1 = await svc.save('code-review', {
       label: '代码评审 v2',
       prompt: '检查 {{文件@file}}',
+      autoSend: false,
     })
     assert.deepEqual(
       (await svc.list()).map((item) => item.id),
@@ -87,6 +90,10 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
     await assert.rejects(() => svc.save('Bad_ID', { label: 'x', prompt: 'y' }), /validation_error|template id/)
     await assert.rejects(() => svc.save('t-bad', { label: '   ', prompt: 'y' }), /label/)
     await assert.rejects(() => svc.save('t-bad', { label: 'x', prompt: '   ' }), /prompt/)
+    await assert.rejects(
+      () => svc.save('t-bad', { label: 'x', prompt: '查 {{topic}}', autoSend: true }),
+      /autoSend cannot be enabled when prompt contains template slots/,
+    )
     await assert.rejects(() => svc.save('t-bad', { label: 'x', prompt: 'y', model: 'bad-model' }), /model/)
     await assert.rejects(
       () => svc.save('t-bad', { label: 'x', prompt: 'y', thinkingLevel: 'invalid-level' }),
@@ -155,7 +162,7 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
     const starters20 = Array.from({ length: PROFILE_STARTERS_MAX_ITEMS }, (_, i) => ({
       label: `模板 ${i + 1}`,
       prompt: `执行任务 ${i + 1}`,
-      ...(i === 0 ? { pinToEmpty: false, model: 'faux/faux-1', thinkingLevel: 'high', modelScope: 'session' as const } : {}),
+      ...(i === 0 ? { pinToEmpty: false, autoSend: true, model: 'faux/faux-1', thinkingLevel: 'high', modelScope: 'session' as const } : {}),
     }))
 
     const created = await profiles.createProfile({ id: 'coder', name: 'Coder', starters: starters20 }, hooks)
@@ -164,6 +171,7 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
       label: '模板 1',
       prompt: '执行任务 1',
       pinToEmpty: false,
+      autoSend: true,
       model: 'faux/faux-1',
       thinkingLevel: 'high',
       modelScope: 'session',

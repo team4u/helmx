@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { PromptTemplate } from '@helmx/protocol/browser'
+import { hasTemplateSlots, type PromptTemplate } from '@helmx/protocol/browser'
 import {
   Callout,
   Card,
+  Checkbox,
   DetailDrawer,
   Field,
   HelperText,
@@ -85,6 +86,7 @@ export function TemplateDetailDrawer({
   }, [open, templateKey, template, isNew])
 
   const isDirty = useMemo(() => isTemplateFormDirty(form, baseline, isNew), [form, baseline, isNew])
+  const promptHasSlots = useMemo(() => hasTemplateSlots(form.prompt), [form.prompt])
   const disabled = isSaving || isDeleting
   const canDelete = !isNew && template !== null
   const saveDisabled = disabled || (isNew && !templateIdValid(form.id.trim()))
@@ -107,6 +109,7 @@ export function TemplateDetailDrawer({
       const saved = await templatesApi.save(payload.id, {
         label: payload.label,
         prompt: payload.prompt,
+        ...(payload.autoSend === true ? { autoSend: true } : {}),
         ...(payload.model !== undefined ? { model: payload.model } : {}),
         ...(payload.thinkingLevel !== undefined ? { thinkingLevel: payload.thinkingLevel } : {}),
         ...(payload.modelScope !== undefined ? { modelScope: payload.modelScope } : {}),
@@ -292,6 +295,24 @@ export function TemplateDetailDrawer({
               }
             />
           </Field>
+
+          <Field
+            label={t('profiles.templates.drawer.field.autoSend')}
+            htmlFor={false}
+            hint={
+              promptHasSlots
+                ? t('profiles.templates.drawer.field.autoSendDisabledSlots')
+                : t('profiles.templates.drawer.field.autoSendHint')
+            }
+            layout="horizontal"
+          >
+            <Checkbox
+              checked={!promptHasSlots && form.autoSend}
+              disabled={disabled || promptHasSlots}
+              label={t('profiles.templates.drawer.field.autoSendLabel')}
+              onChange={(checked) => setForm((prev) => ({ ...prev, autoSend: checked }))}
+            />
+          </Field>
         </Stack>
       </Card>
 
@@ -308,7 +329,13 @@ export function TemplateDetailDrawer({
           value={form.prompt}
           disabled={disabled}
           aria-label={t('profiles.templates.drawer.field.prompt')}
-          onChange={(prompt) => setForm((prev) => ({ ...prev, prompt }))}
+          onChange={(prompt) =>
+            setForm((prev) => ({
+              ...prev,
+              prompt,
+              ...(prev.autoSend && hasTemplateSlots(prompt) ? { autoSend: false } : {}),
+            }))
+          }
           onSave={() => {
             if (!saveDisabled) void handleSave()
           }}
