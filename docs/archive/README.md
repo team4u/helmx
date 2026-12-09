@@ -54,7 +54,7 @@
 | [20261111-ActionDock插件接入与跨节点动作桥接设计文档.md](./20261111-ActionDock插件接入与跨节点动作桥接设计文档.md) | 设计 | `builtin:actiondock` 网关动作、跨节点 `ad` 桥接与受管技能设计；未进入当前内置生态 |
 | [20261115 公网中继穿透插件builtin-relay设计文档.md](./20261115%20公网中继穿透插件builtin-relay设计文档.md) | 设计 | 基于 `alma-relay` 的公网中继穿透与公网访问方案设计；未进入当前内置生态 |
 | [20261117 SuperAgent融合看板协同与对等交接设计文档.md](./20261117%20SuperAgent融合看板协同与对等交接设计文档.md) | 设计 | 对等协同黑板方案推演与最终架构收敛（Option A）：保持 `builtin:superagent` 单一职责零改动，将扁平对等单真源黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、两态合入收尾与自适应流转看板落地为默认启用的独立内置插件 `builtin:swarm`（含内核 `forkConversation` 可选干净锚点与 `builtin:workflow` `ManagedWorktreeHold`） |
-| [20261207 外部编程代理ACP插件builtin-acp设计文档.md](./20261207%20外部编程代理ACP插件builtin-acp设计文档.md) | 设计 | 基于 `@agentclientprotocol/sdk` 与既有 `/ws/node-pipe`（新增可选 `killProcessGroup`）的外部编程代理插件 `builtin:acp` 方案：优先原生接入 `agy`（`agy acp --stdio`），内核仅在模型预检与 `conversation-input.ts` 提交汇点分流以复用 `submit.ts` 全链路、`pi-durable` 时间线与 4-Hook，采用 Turn-scoped 生命周期 + `session/load` 冷恢复、Hub Streamable HTTP MCP 网关（含 `server/discover` 兼容与 Workflow `register_structured_output` 注入）及三层只读锁；尚未实现 |
+| [20261208 外部ACP代理协调与委派插件builtin-acp设计文档.md](./20261208%20外部ACP代理协调与委派插件builtin-acp设计文档.md) | 设计 | 基于微内核既有 `onAgentSpawn`（认领 `agentType: 'acp:<agentId>'`）的外部 ACP 编码代理协调插件 `builtin:acp` 第一性原理方案：一期不造平行派工系统、不伪装虚拟模型，补齐内核 `resolveSpawnTarget`、`builtin:worktree` `executionId` 绑定/续接租约/重启对账与 `builtin:workflow` 外部非幂等重启诚实收口 3 处通用对齐，通过 `priority: 250` 前置节点补齐 + `priority: 100` 运行时驱动单轨复用 `subagent` / `SubagentWorkflow` / `isolation: 'worktree'` / `gate` / `schema` / `AskDoc` / `<ExecutionCard>`，外部 CLI 经 `ctx.host.openPipeProcess`（`detachable: true` + `service.liveTasks()`）在 `local` 或远端 `@helmx/node` 原生满血执行，配齐默认空白 Opt-In、字节恒定目录注入、6 个管理动作、冷热 `session/resume` 与极简 `approvalMode: 'auto' \| 'ask'`；二期在实机验证 `agy 1.5.26` 支持 `mcpCapabilities.http: true` 的基础上，纯单轨定义 `@helmx/hub-http` `/api/mcp` Streamable HTTP 端点（含 `Origin` 防护、`GET 405` 与远端 `hubUrl` 强校验）+ `session/new` & `session/resume` `Bearer hxr~` 动态注入与重启轮换、`tools/list` 两级折叠（含 `helmx_action` 元工具）、`Profile.skills` 跨插件白名单合成及 `helmx.swarm-member-driver` 异构蜂窝黑板协同；已实现 |
 | [20261205 跨节点持久终端插件builtin-terminal设计文档.md](./20261205%20跨节点持久终端插件builtin-terminal设计文档.md) | 设计 | 跨节点持久终端内置插件 `builtin:terminal` 方案：零原生依赖的独立 `/ws/node-pipe` 双向管道（含 5B 帧协议、背压与节点升级 `busy/drain` 同步改造）+ 按 `ownerId` 隔离的 `tmux -L helmx-<ownerId> -C` 进程保活、传输中立 `ctx.channel`（WS `Origin` 校验 + 资源绑定单次 Ticket）、Hub 单例 Actor 尽力水合与三轴正交状态模型、轻量全局 `summary` 文档、单插件声明式 Preset 与桌面/移动端体验设计；尚未实现 |
 | [20261206 子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md](./20261206%20子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md) | 设计 | 子代理与 Swarm 运行中动态切模型（内核 `updateConversation` 串行锁与 `rejectIfPendingAsk` 原子门禁、`spawn.ts` 人工中止状态修正、`swarm_switch_worker_model` 热切/`restart: true`、新增 `workflow_switch_model` 与单子代理同 `runId` 原地重启）、Swarm `maxWorkersPerGroup` 静动分离前置透出、真实 `thinkingLevel` 全链路投影，以及基于 `<TimelineRow>` / `<DockTray>` 补齐的 `@helmx/ui` `<ModelBadge>` + `<ExecutionCard>` 统一外观/布局/按钮与移动端防误触方案；尚未实现 |
 | [20261207 终端多Agent对等通信与受限令牌机制设计文档.md](./20261207%20终端多Agent对等通信与受限令牌机制设计文档.md) | 设计 | 不侵入 `builtin:swarm` 的跨节点外部终端多 Agent 对等通信方案：内核通用受限过程令牌（`hxr~`、`principal` + `allowActions` 精确白名单与 `PluginActionContext.callerPrincipal`）、`HELMX_TOKEN_FILE` 节点私有 `0600` 凭据分发与 Hub 重启 `reconcile()` 无感轮换、`builtin:terminal` 命名对等信箱（`peer_list` / `peer_send` / `peer_inbox` / `peer_ack` / `peer_config`），以及「`--wait` 阻塞直收优先 + 四重安全闸极短门铃兜底」双模投递机制；尚未实现 |
@@ -82,7 +82,7 @@
 
 ## 按时间索引
 
-全部 26 篇归档按日期升序排列（时间跨度 2026-11-06 至 2026-12-07），更详细的说明见上方主题索引：
+全部 26 篇归档按日期升序排列（时间跨度 2026-11-06 至 2026-12-08），更详细的说明见上方主题索引：
 
 | 归档日期 | 类型 | 文档 |
 | :--- | :--- | :--- |
@@ -111,7 +111,7 @@
 | 2026-12-05 | 设计 | [20261205 跨节点持久终端插件builtin-terminal设计文档.md](./20261205%20跨节点持久终端插件builtin-terminal设计文档.md) |
 | 2026-12-06 | 设计 | [20261206 子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md](./20261206%20子代理与Swarm运行中切模型及统一执行卡片UI设计文档.md) |
 | 2026-12-07 | 设计 | [20261207 终端多Agent对等通信与受限令牌机制设计文档.md](./20261207%20终端多Agent对等通信与受限令牌机制设计文档.md) |
-| 2026-12-07 | 设计 | [20261207 外部编程代理ACP插件builtin-acp设计文档.md](./20261207%20外部编程代理ACP插件builtin-acp设计文档.md) |
+| 2026-12-08 | 设计 | [20261208 外部ACP代理协调与委派插件builtin-acp设计文档.md](./20261208%20外部ACP代理协调与委派插件builtin-acp设计文档.md) |
 
 ## 维护原则
 
