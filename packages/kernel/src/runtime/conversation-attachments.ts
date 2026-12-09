@@ -146,11 +146,11 @@ export class ConversationAttachments {
   }
 
   /**
-   * Authorized artifact byte read (current conversation or ancestor chain, max depth 32):
-   * validates boundary inputs (400), artifact existence (404 not_found), conversation scope
-   * (403 artifact_forbidden), and reads raw bytes via `ArtifactService.readBufferForMetadata`
-   * (metadata shape gate + 3-layer realpath guard + ENOENT -> 404 artifact_file_missing +
-   * isolated Uint8Array copy; never exposes host disk paths).
+   * Authorized artifact byte read (any live conversation's artifacts; tombstoned conversations' retained
+   * artifacts only along live fork/delegation lineage, max depth 32): validates boundary inputs (400), artifact
+   * existence (404 not_found), conversation scope (403 artifact_forbidden), and reads raw bytes via
+   * `ArtifactService.readBufferForMetadata` (metadata shape gate + 3-layer realpath guard + ENOENT ->
+   * 404 artifact_file_missing + isolated Uint8Array copy; never exposes host disk paths).
    */
   async readAuthorizedArtifact(
     conversationId: number,
@@ -179,7 +179,7 @@ export class ConversationAttachments {
     if (!this.isArtifactReadable(conversationId, metadata.conversationId)) {
       throw new HelmxError(
         'artifact_forbidden',
-        `artifact ${artifactId} does not belong to conversation ${conversationId}, its ancestor chain, or its descendant chain; refusing unauthorized read`,
+        `artifact ${artifactId} belongs to conversation ${metadata.conversationId}, which is no longer live and outside conversation ${conversationId}'s fork/ancestor lineage; refusing unauthorized read`,
         403,
         { conversationId, artifactId, artifactConversationId: metadata.conversationId },
       )
