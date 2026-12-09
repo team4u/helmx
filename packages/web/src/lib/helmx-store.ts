@@ -324,12 +324,9 @@ export class HelmxExternalStore {
         requests: this.requests,
         setLastSyncedLocation: (value) => { this.lastSyncedLocation = value },
         setPendingHistoryMode: (value) => { this.pendingHistoryMode = value },
-        preparePrimaryTabOpen: (opts) => this.workspaceTabs.preparePrimaryTabOpen(opts),
         pinWorkspaceTab: (key) => this.workspaceTabs.pinTab(key),
-        getTabRightStage: this.workspaceTabs.getTabRightStage,
-        setTabRightStage: this.workspaceTabs.setTabRightStage,
-        clearTabRightStage: this.workspaceTabs.clearTabRightStage,
-        pruneConversationFromTabRightMemory: this.workspaceTabs.pruneConversationFromTabRightMemory,
+        openPrimary: this.workspaceTabs.openPrimary,
+        pruneConversationFromRightStages: this.workspaceTabs.pruneConversationFromRightStages,
         getOpenTargetsByMru: this.workspaceTabs.getOpenTargetsByMru,
         resolveHomeLandingCandidate: this.workspaceTabs.resolveHomeLandingCandidate,
         getNavSlice: this.getNavSlice,
@@ -454,20 +451,9 @@ export class HelmxExternalStore {
     this.batchDepth = 1
     try {
       this.navActions.reconcileEscAbort()
-      // Two-pass settle: a reconcile that pruned the active primary tab returns a fallback target, and
-      // navigating to it mutates nav inside this same batch, so one more pass syncs the tab strip and scene
-      // for the new primary before the single Zustand commit. The bound only guards against oscillation.
-      let safety = 0
-      let prevForReconcile = startState
-      while (safety < 4) {
-        safety += 1
-        const cur = this.pendingBatchState
-        const fallbackTarget = this.workspaceTabs.reconcileFromStates(prevForReconcile, cur)
-        prevForReconcile = this.pendingBatchState
-        if (fallbackTarget === null) break
-        this.navActions.openTarget(fallbackTarget, { history: 'replace', focus: false })
-        this.navActions.reconcileEscAbort()
-      }
+      // Catalog reconciliation lands any fallback navigation for a vanished active tab in this same pass,
+      // so the strip, scene and nav settle before the single Zustand commit.
+      this.workspaceTabs.reconcileFromStates(startState, this.pendingBatchState)
       finalState = this.pendingBatchState
     } finally {
       this.batchDepth = 0
