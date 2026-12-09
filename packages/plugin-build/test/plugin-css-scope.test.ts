@@ -172,6 +172,10 @@ test('scopePluginCss: selector lists split only on top-level commas; parens, bra
   // Parens and brackets are tracked separately: a stray `]` does not close `:not(`, so the comma stays inside it.
   const strayCloser = scopePluginCss('a:not(b], c) { color: blue; }', 'builtin:alpha')
   assert.equal(strayCloser, `@layer plugin-ui {\n${scope} a:not(b], c), a${scope}:not(b], c) { color: blue; }\n}`)
+
+  // A CSS-escaped comma is part of one identifier, never a list separator.
+  const escapedComma = scopePluginCss('.foo\\,bar > *, .b { color: green; }', 'builtin:alpha')
+  assert.equal(escapedComma, `@layer plugin-ui {\n${scope} .foo\\,bar > *, ${scope}.foo\\,bar > *, ${scope} .b, ${scope}.b { color: green; }\n}`)
 })
 
 test('scopePluginCss: escapes quotes/backslashes in pluginId and returns blank CSS or blank pluginId unchanged', () => {

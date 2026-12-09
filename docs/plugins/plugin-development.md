@@ -527,7 +527,7 @@ ctx.ui.command({
 
 ### 样式隔离、静态卫生门禁与代码分割
 
-1. **CSS 作用域隔离**：默认不引入自定义样式表；确需自定义样式时在 `clientRoot` 内写 `import './styles.css'`。`@helmx/plugin-build` 在编译期将样式包裹进 `@layer plugin-ui { ... }`（主应用级联顺序为 `ui-base < ui-primitives < host-components < plugin-ui`，无需 `!important`），并将全部选择器重写在零优先级属性选择器 `:where([data-plugin-id="<id>"])` 下（与 `<PluginScope>`、`<Screen>` 及 Radix 浮层联动）。`@keyframes` 会自动加插件唯一前缀，`:root` / `:host` / `html` / `body` 被重映射至 `[data-plugin-id]` 根元素，前导兄弟组合器会被收敛，从而确保样式绝不泄漏到插件子树之外。远端 `@import` 与本地相对资源 `url()` 均会被编译器拒绝（仅支持 `data:` 与 `https?://`）。
+1. **CSS 作用域隔离**：默认不引入自定义样式表；确需自定义样式时在 `clientRoot` 内写 `import './styles.css'`。`@helmx/plugin-build` 在编译期将样式包裹进 `@layer plugin-ui { ... }`（主应用级联顺序为 `ui-base < ui-primitives < host-components < plugin-ui`，无需 `!important`），并将全部选择器重写在零优先级属性选择器 `:where([data-plugin-id="<id>"])` 下（与 `<PluginScope>`、`<Screen>` 及 Radix 浮层联动）。`@keyframes` 会自动加插件唯一前缀，`:root` / `:host` / `html` / `body` 被重映射至 `[data-plugin-id]` 根元素，前导兄弟组合器会被收敛，从而确保样式绝不泄漏到插件子树之外。远端 `@import` 与本地相对资源 `url()` 均会被编译器拒绝（仅支持 `data:` 与 `https?://`）。作用域化契约：样式表经 PostCSS 解析，合法 CSS 的原始文本逐字节保留（只改写选择器、`@keyframes` 名称与 `animation` 引用）；选择器列表仅在顶层逗号切分（引号、括号与 CSS 转义感知，`.foo\,bar` 是一个类名）；`--x: { ... }` 这类带块的自定义属性始终作为声明原样保留；漏分号、未闭合块/字符串等语法错误使编译显式失败（`client_compile_failed`，附行列诊断），绝不输出半作用域化的样式表。
 2. **静态 UI/CSS 卫生门禁（`doctor` 自动执行 5 条规则）**：
    - `no-native-select`：禁止原生 `<select>`；
    - `no-search-input`：禁止 `<input type="search">`；
