@@ -28,7 +28,7 @@ import {
   usePersistedState,
   type HelmxIconName,
 } from '@helmx/ui'
-import { usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginTranslator } from '@helmx/plugin-client'
 import { TERMINAL_COPY, parsePersistedBoolean, type KeybarVisibilityOverride } from './types.ts'
 import {
   INITIAL_MOBILE_MODIFIERS,
@@ -39,7 +39,6 @@ import {
   MODIFIER_DOUBLE_TAP_MS,
   SHORTCUT_ICON_OPTIONS,
   TERMINAL_INPUT_COPY,
-  TERMINAL_PREFERENCES_DOC,
   advanceMobileModifierMode,
   applyMobileModifiersToInput,
   consumeOneShotModifiers,
@@ -51,7 +50,6 @@ import {
   isShortcutSummaryRedundant,
   parseMobileBottomPanel,
   parseMobileDeckTab,
-  parsePreferencesDoc,
   partitionKeybindingsByPreset,
   resolveMobileToolbarItem,
   syncXtermTextareaMobileLock,
@@ -68,6 +66,7 @@ import {
   type TerminalPreferencesDoc,
   type XtermSendBoxTarget,
 } from './keybindings.ts'
+import { useTerminalPreferences } from './live-docs.ts'
 import { MobileVirtualKeyboard } from './MobileVirtualKeyboard.tsx'
 import { SendBox } from './SendBox.tsx'
 
@@ -413,11 +412,7 @@ export function MobileControls({
   const keepAliveBoundary = useKeepAliveBoundary()
   const keepAliveBoundaryRef = useRef(keepAliveBoundary)
   keepAliveBoundaryRef.current = keepAliveBoundary
-  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
-  const prefs = useMemo(
-    () => preferencesProp ?? parsePreferencesDoc(rawPrefs),
-    [preferencesProp, rawPrefs],
-  )
+  const prefs = useTerminalPreferences(preferencesProp)
 
   const [activePanel, setActivePanel] = usePersistedState<MobileBottomPanel>(
     'mobile-bottom-panel',

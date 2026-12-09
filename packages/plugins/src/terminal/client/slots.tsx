@@ -29,7 +29,6 @@ import {
 import {
   useHostNodes,
   usePluginContext,
-  usePluginDoc,
   usePluginLocale,
   usePluginTranslator,
 } from '@helmx/plugin-client'
@@ -42,9 +41,6 @@ import {
   TERMINAL_MIN_FONT_SIZE,
   TERMINAL_MOBILE_DEFAULT_FONT_SIZE,
   TERMINAL_MOBILE_FONT_SIZE_KEY,
-  TERMINAL_PRESETS_DOC,
-  TERMINAL_SESSIONS_DOC,
-  TERMINAL_SUMMARY_DOC,
   buildTerminalScreenTarget,
   formatErrorMessage,
   formatTmuxVersionBadge,
@@ -52,27 +48,31 @@ import {
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,
   parsePersistedTerminalThemeMode,
-  parsePresetsDoc,
   parseProbeNodeResult,
-  parseSessionsDoc,
-  parseSummaryDoc,
   resolveDefaultTerminalFontSize,
   resolvePresetIcon,
   resolveTerminalStatusPresentation,
   synthesizeTerminalList,
   type KeybarVisibilityOverride,
   type TerminalProbeNodeResult,
+  type TerminalRuntimeDetail,
   type TerminalThemeMode,
 } from './types.ts'
+import { useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
+
+/** Slots and the settings panel never hydrate `list` runtime details; live `summary` is their only runtime source. */
+const NO_RUNTIME_DETAILS: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
+
+function isNodeBlocked(probe: TerminalProbeNodeResult | null): boolean {
+  return probe !== null && (!probe.capabilities.supported || !probe.capabilities.tmuxAvailable)
+}
 
 export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = usePluginTranslator()
-  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
-  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
-  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
-  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
+  // The slot trusts the host's node detail (`isOnline`) over the global node slice.
+  const { sessions, summaryById, presets } = useTerminalLiveDocs()
 
   const [probing, setProbing] = useState(false)
   const [probe, setProbe] = useState<TerminalProbeNodeResult | null>(null)
@@ -116,13 +116,16 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
     void runProbe(false)
   }, [props.isNew, runProbe])
 
-  const nodeTerminals = useMemo(() => {
-    const sessions = parseSessionsDoc(rawSessions).filter((s) => s.nodeId === props.nodeId)
-    const { byId: summaryById } = parseSummaryDoc(rawSummary)
-    return synthesizeTerminalList(sessions, summaryById, new Map(), [
-      { id: props.nodeId, kind: props.isLocal ? 'local' : 'byom', online: props.isOnline },
-    ])
-  }, [rawSessions, rawSummary, props.nodeId, props.isLocal, props.isOnline])
+  const nodeTerminals = useMemo(
+    () =>
+      synthesizeTerminalList(
+        sessions.filter((s) => s.nodeId === props.nodeId),
+        summaryById,
+        NO_RUNTIME_DETAILS,
+        [{ id: props.nodeId, kind: props.isLocal ? 'local' : 'byom', online: props.isOnline }],
+      ),
+    [sessions, summaryById, props.nodeId, props.isLocal, props.isOnline],
+  )
 
   if (props.isNew) return null
 
@@ -149,7 +152,7 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
             variant="secondary"
             size="xs"
             icon="plus"
-            disabled={!props.isOnline || (probe !== null && (!probe.supported || !probe.tmuxAvailable))}
+            disabled={!props.isOnline || isNodeBlocked(probe)}
             onClick={() =>
               ctx.openScreen(buildTerminalScreenTarget({ node: props.nodeId, create: true }))
             }
@@ -176,15 +179,12 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
           </Callout>
         ) : probe !== null ? (
           <div className="flex-row-sm flex-wrap">
-            <Badge
-              tone={probe.supported && probe.tmuxAvailable ? 'ok' : 'warn'}
-              icon={probe.supported && probe.tmuxAvailable ? 'check-circle' : 'alert-triangle'}
-            >
-              {!probe.supported
+            <Badge tone={isNodeBlocked(probe) ? 'warn' : 'ok'} icon={isNodeBlocked(probe) ? 'alert-triangle' : 'check-circle'}>
+              {!probe.capabilities.supported
                 ? t(TERMINAL_COPY.platformUnsupported)
-                : probe.tmuxAvailable
-                  ? probe.tmuxVersion
-                    ? formatTmuxVersionBadge(probe.tmuxVersion)
+                : probe.capabilities.tmuxAvailable
+                  ? probe.capabilities.tmuxVersion
+                    ? formatTmuxVersionBadge(probe.capabilities.tmuxVersion)
                     : t(TERMINAL_COPY.tmuxReady)
                   : t(TERMINAL_COPY.tmuxUnavailable)}
             </Badge>
@@ -235,9 +235,7 @@ export function TerminalSettingsPanel(): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
   const nodes = useHostNodes()
-  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
-  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
-  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
+  const { rawSessions, summaryAttentionCount, presets, ...liveDocs } = useTerminalLiveDocs()
 
   const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => isMobileViewport())
   useEffect(() => {
@@ -294,13 +292,7 @@ export function TerminalSettingsPanel(): ReactNode {
     { tier: 'local', parse: parsePersistedTerminalThemeMode },
   )
 
-  const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
-  const { doc: summaryDoc, byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
-  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
-  const terminals = useMemo(
-    () => synthesizeTerminalList(sessions, summaryById, new Map(), nodes),
-    [sessions, summaryById, nodes],
-  )
+  const terminals = useTerminalList(liveDocs, nodes, NO_RUNTIME_DETAILS)
   const workingCount = terminals.filter((item) => item.agentSignal.kind === 'working').length
 
   return (
@@ -319,7 +311,7 @@ export function TerminalSettingsPanel(): ReactNode {
           <KvGrid
             items={[
               { key: t(TERMINAL_COPY.kvActiveTerminals), value: terminals.length },
-              { key: t(TERMINAL_COPY.kvAttentionCount), value: summaryDoc.attentionCount },
+              { key: t(TERMINAL_COPY.kvAttentionCount), value: summaryAttentionCount },
               { key: t(TERMINAL_COPY.kvWorkingCount), value: workingCount },
               { key: t(TERMINAL_COPY.kvPresetsCount), value: presets.length },
             ]}

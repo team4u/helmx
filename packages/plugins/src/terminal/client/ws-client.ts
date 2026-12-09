@@ -102,16 +102,6 @@ export interface TerminalWsClientOptions {
   onResyncRequested?: (expectedSeq: number, receivedSeq: number) => void
 }
 
-function decodeBase64ToBytes(b64: string): Uint8Array {
-  if (typeof atob === 'function') {
-    const bin = atob(b64)
-    const out = new Uint8Array(bin.length)
-    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
-    return out
-  }
-  return new Uint8Array(Buffer.from(b64, 'base64'))
-}
-
 function resolveWsUrl(originOverride?: string): string {
   if (originOverride) {
     const base = originOverride.replace(/^http/i, 'ws').replace(/\/+$/, '')
@@ -203,7 +193,6 @@ async function defaultRequestTicket(
 
 export class TerminalWsClient {
   private readonly options: TerminalWsClientOptions
-  private readonly textEncoder = new TextEncoder()
   private ws: WebSocketLike | null = null
   private phase: TerminalConnectionPhase = 'idle'
   private statusPhase: 'ready' | 'reconnecting' | 'hydrating' | 'error' = 'ready'
@@ -494,19 +483,6 @@ export class TerminalWsClient {
 
       case 'desynced':
         this.scheduleResync(this.lastSeq ?? 0, typeof frame.seq === 'number' ? frame.seq : 0)
-        break
-
-      case 'output':
-        if (typeof frame.seq === 'number') {
-          this.trackSequence(frame.seq)
-        }
-        if (typeof frame.data === 'string' && frame.data.length > 0) {
-          const bytes =
-            frame.encoding === 'base64'
-              ? decodeBase64ToBytes(frame.data)
-              : this.textEncoder.encode(frame.data)
-          this.options.onBinaryData?.(bytes)
-        }
         break
 
       case 'status':

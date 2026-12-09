@@ -50,7 +50,6 @@ import {
 import {
   useHostNodes,
   usePluginContext,
-  usePluginDoc,
   usePluginLocale,
   usePluginTranslator,
   usePlugins,
@@ -60,35 +59,25 @@ import {
 import {
   TERMINAL_COPY,
   TERMINAL_DEFAULT_FONT_SIZE,
-  TERMINAL_PRESETS_DOC,
-  TERMINAL_SESSIONS_DOC,
-  TERMINAL_SUMMARY_DOC,
   buildChangesSplitTarget,
   buildTerminalScreenTarget,
   formatErrorMessage,
   isPluginActive,
   parsePersistedCollapsedNodes,
   parsePersistedRecentOpenedAt,
-  parsePresetsDoc,
-  parseSessionsDoc,
-  parseSummaryDoc,
   parseTerminalListRuntimeDetails,
   pruneRecentOpenedAt,
   recordRecentOpenedAt,
   resolvePresetIcon,
   resolveTerminalStatusPresentation,
-  synthesizeTerminalList,
+  type TerminalCreateResult,
   type TerminalListItem,
   type TerminalOverviewStatusFilter,
   type TerminalPreset,
   type TerminalRuntimeDetail,
 } from './types.ts'
-import {
-  TERMINAL_INPUT_COPY,
-  TERMINAL_PREFERENCES_DOC,
-  parseDesktopShortcutPinned,
-  parsePreferencesDoc,
-} from './keybindings.ts'
+import { buildNodeDisplayNames, useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
+import { TERMINAL_INPUT_COPY, parseDesktopShortcutPinned } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import {
@@ -430,10 +419,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
 
   const changesPluginActive = useMemo(() => isPluginActive(plugins, 'builtin:changes'), [plugins])
 
-  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
-  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
-  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
-  const rawPreferences = usePluginDoc(TERMINAL_PREFERENCES_DOC)
+  const { rawSessions, rawSummary, presets, ...liveDocs } = useTerminalLiveDocs()
 
   const [localParams, setLocalParams] = useState<Record<string, string>>(() => ({
     ...(props.params ?? {}),
@@ -509,25 +495,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     { tier: 'local', parse: parseDesktopShortcutPinned },
   )
 
-  const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
-  const { byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
-  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
-  const preferences = useMemo(() => parsePreferencesDoc(rawPreferences), [rawPreferences])
+  const preferences = useTerminalPreferences()
+  const terminals = useTerminalList(liveDocs, nodes, runtimeById)
 
-  const terminals = useMemo(
-    () => synthesizeTerminalList(sessions, summaryById, runtimeById, nodes),
-    [sessions, summaryById, runtimeById, nodes],
-  )
-
-  const { nodeNames, nodeOnlineMap } = useMemo(() => {
-    const names = new Map<string, string>()
+  const nodeNames = useMemo(() => buildNodeDisplayNames(nodes, t(TERMINAL_COPY.localNode)), [nodes, t])
+  const nodeOnlineMap = useMemo(() => {
     const online = new Map<string, boolean>()
-    for (const n of nodes ?? []) {
-      names.set(n.id, n.hostname || (n.id === 'local' ? t(TERMINAL_COPY.localNode) : n.id))
-      online.set(n.id, n.online)
-    }
-    return { nodeNames: names, nodeOnlineMap: online }
-  }, [nodes, t])
+    for (const n of nodes ?? []) online.set(n.id, n.online)
+    return online
+  }, [nodes])
 
   useEffect(() => {
     if (params['create'] === '1' && setParamsFn === undefined) {
@@ -708,9 +684,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         const res = (await ctx.callAction('duplicate', {
           id: item.id,
           requestId: `dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        })) as { item?: { id?: string }; terminal?: { id?: string }; id?: string }
-        const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
-        if (createdId !== '') handleCreated(createdId)
+        })) as TerminalCreateResult
+        handleCreated(res.item.id)
       } catch (err) {
         ctx.notify(formatErrorMessage(err), 'error')
       }
@@ -1132,7 +1107,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           inline={props.inlineDrawer}
           nodes={nodes}
           presets={presets}
-          sessions={sessions}
+          sessions={liveDocs.sessions}
           initialNodeId={createDrawerNodeId}
           initialCwd={createDrawerInitialCwd ?? params['cwd']}
           initialPresetId={createDrawerInitialPresetId ?? params['preset']}
