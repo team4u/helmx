@@ -114,6 +114,20 @@ function makeExternalIsolation(opts: {
   return { isolation, kvStore }
 }
 
+/**
+ * 成功路径清理按平台事实断言：非 Linux 节点不支持进程占用扫描，必须先显式 fail-closed
+ * （501 worktree_usage_unverifiable），再以 `allowUnverifiedUsage: true` 放行并校验真实移除结果。
+ */
+async function cleanupRemoved(isolation: WorktreeIsolation, worktreeId: string): Promise<void> {
+  type CleanupArgs = Parameters<WorktreeIsolation['cleanup']>[0]
+  const input = await cleanupFailClosedThenProceed(
+    (inp) => isolation.cleanup(inp as CleanupArgs),
+    { worktreeId, deleteBranch: true },
+  )
+  const cleaned = await isolation.cleanup(input as CleanupArgs)
+  assert.equal(cleaned.removed, true)
+}
+
 describe('WorktreeIsolation：外部运行时 executionId 绑定、续接与租约对账', { concurrent: true }, () => {
   it('spawnWithWorktree 持久化 (executionId -> worktreeId)，resume 按 executionId 续接复用原树、加租约并回填 meta["builtin:worktree"]', async () => {
     const dir = join(rootDir, 'ext-spawn-resume')
@@ -270,8 +284,7 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接与租�
     assert.deepEqual([nextCalls, leaseCount(kvStore)], [0, 0])
 
     // 3) cleanup 后（记录置 removed）再次 resume -> 409 worktree_missing
-    const cleaned = await isolation.cleanup({ worktreeId: record.id, deleteBranch: true })
-    assert.equal(cleaned.removed, true)
+    await cleanupRemoved(isolation, record.id)
     await assertHelmxReject(
       () =>
         isolation.aroundSpawn(
@@ -315,8 +328,7 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接与租�
     assert.equal(leaseCount(kvStore), 0, '非关停期 onResolved 后失败应释放租约，避免 cleanup 死锁')
     const gateFailRec = isolation.getForExecution('ext_gate_fail')
     assert.ok(gateFailRec)
-    const gateFailCleaned = await isolation.cleanup({ worktreeId: gateFailRec.id, deleteBranch: true })
-    assert.equal(gateFailCleaned.removed, true)
+    await cleanupRemoved(isolation, gateFailRec.id)
 
     // 2) 关停中断（isClosing=true）：租约持久保留在 KV 中；重启前 cleanup 报 409 worktree_execution_unknown
     closing = true
@@ -390,8 +402,7 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接与租�
     assert.deepEqual(Object.keys(leasesOf(kvStore)).sort(), ['tok-active-ext', 'tok-working-hybrid'])
 
     // 孤儿外部租约释放后 cleanup 不再被 worktree_execution_unknown 死锁
-    const cleanedAfterReconcile = await restarted.isolation.cleanup({ worktreeId: shutdownRec.id, deleteBranch: true })
-    assert.equal(cleanedAfterReconcile.removed, true)
+    await cleanupRemoved(restarted.isolation, shutdownRec.id)
 
     // 验证 liveLeaseTokens 保护进程内新建外部租约不被 reconcileStoppedNativeLeases 误删
     const liveStore = new WorktreeStore({
