@@ -425,9 +425,9 @@ test('listNodeDirectories (includeFiles): lists directories before files, follow
   )
 })
 
-test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns 501 when unimplemented', async () => {
+test('HTTP GET /api/nodes/:id/dirs: routes and validates nodeId & path, forwarding options to the kernel', async () => {
   const calls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
-  const makeStubKernel = (withHandler: boolean): CoreRoutesTarget =>
+  const makeStubKernel = (): CoreRoutesTarget =>
     ({
       auth: { status: async () => ({ configured: true }), verifyToken: async () => true },
       events: { response: () => new Response(null, { status: 200 }) },
@@ -445,26 +445,22 @@ test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns
         issueNodeToken: async () => ({}) as never,
         removeNode: async () => {},
         execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
-        ...(withHandler
-          ? {
-              listNodeDirectories: async (nodeId: string, opts?: { path?: string; includeFiles?: boolean }) => {
-                calls.push({
-                  nodeId,
-                  ...(opts?.path !== undefined ? { path: opts.path } : {}),
-                  ...(opts?.includeFiles !== undefined ? { includeFiles: opts.includeFiles } : {}),
-                })
-                return {
-                  nodeId,
-                  platform: 'posix' as const,
-                  path: opts?.path ?? '/home/u',
-                  parent: '/',
-                  home: '/home/u',
-                  entries: [{ name: 'repo', path: '/home/u/repo' }],
-                  truncated: false,
-                }
-              },
-            }
-          : {}),
+        listNodeDirectories: async (nodeId: string, opts?: { path?: string; includeFiles?: boolean }) => {
+          calls.push({
+            nodeId,
+            ...(opts?.path !== undefined ? { path: opts.path } : {}),
+            ...(opts?.includeFiles !== undefined ? { includeFiles: opts.includeFiles } : {}),
+          })
+          return {
+            nodeId,
+            platform: 'posix' as const,
+            path: opts?.path ?? '/home/u',
+            parent: '/',
+            home: '/home/u',
+            entries: [{ name: 'repo', path: '/home/u/repo' }],
+            truncated: false,
+          }
+        },
       },
     }) as unknown as CoreRoutesTarget
 
@@ -479,11 +475,7 @@ test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns
     }
   }
 
-  const notImpl = await callApi('GET', '/api/nodes/local/dirs', makeStubKernel(false))
-  assert.equal(notImpl.status, 501)
-  assert.equal(notImpl.code, 'not_implemented')
-
-  const okRes = await callApi('GET', '/api/nodes/local/dirs?path=%2Fsrv%2Fapp', makeStubKernel(true))
+  const okRes = await callApi('GET', '/api/nodes/local/dirs?path=%2Fsrv%2Fapp', makeStubKernel())
   assert.equal(okRes.status, 200)
   const json = okRes.json as { nodeId: string; path: string; entries: Array<{ name: string }> }
   assert.equal(json.nodeId, 'local')
@@ -493,7 +485,7 @@ test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns
   const filesRes = await callApi(
     'GET',
     '/api/nodes/local/dirs?path=%2Fsrv%2Fapp&includeFiles=true',
-    makeStubKernel(true),
+    makeStubKernel(),
   )
   assert.equal(filesRes.status, 200)
   assert.deepEqual(calls, [
@@ -501,9 +493,9 @@ test('HTTP GET /api/nodes/:id/dirs: routes, validates nodeId & path, and returns
     { nodeId: 'local', path: '/srv/app', includeFiles: true },
   ])
 
-  const badNode = await callApi('GET', '/api/nodes/-bad/dirs', makeStubKernel(true))
+  const badNode = await callApi('GET', '/api/nodes/-bad/dirs', makeStubKernel())
   assert.equal(badNode.status, 400)
 
-  const wrongMethod = await callApi('POST', '/api/nodes/local/dirs', makeStubKernel(true))
+  const wrongMethod = await callApi('POST', '/api/nodes/local/dirs', makeStubKernel())
   assert.equal(wrongMethod.status, 404)
 })

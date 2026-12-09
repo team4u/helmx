@@ -1,72 +1,36 @@
 /**
- * Profile domain routes: /api/profiles CRUD driven by `PROFILE_CORE_OPERATIONS` via `createCoreOperationRouter`
- * (thin HTTP adapter delegating to the single-source `ProfileCatalogPort` operations; `core:profiles.*` shares them).
+ * Profile domain routes: `/api/profiles` CRUD executing the kernel `core:profiles` commands (the same
+ * execution behind `core:profiles.*` actions) via `createCoreOperationRouter`; only `PUT /:id` swaps the
+ * action's partial merge for the full replacement the HTTP contract promises.
  */
-import { PROFILE_CORE_OPERATIONS, type Profile } from '@helmx/protocol'
+import { PROFILE_CORE_OPERATIONS } from '@helmx/protocol'
 import {
-  parseProfileBody,
-  type ProfileCatalogPort,
-  type ProfileMutationHooks,
-  type ConversationService,
-  type ModelRegistry,
+  createProfileCommands,
+  createProfileReplaceCommand,
+  type ProfileCommandsDeps,
 } from '@helmx/kernel'
-import { createCoreOperationRouter } from './core-operation-router.js'
+import {
+  bindCoreOperationCommands,
+  createCoreOperationRouter,
+  httpOperationCaller,
+} from './core-operation-router.js'
 import type { JsonRedactor } from './http-utils.js'
 import { dispatchOrNotFound, type RouteContext } from './route-context.js'
 
-export interface ProfileRoutesTarget {
-  readonly profiles: ProfileCatalogPort
-  readonly conversations: Pick<ConversationService, 'listConversations'> &
-    Partial<Pick<ConversationService, 'alignProfileConversations'>>
-  readonly models?: Partial<Pick<ModelRegistry, 'assertModelEnabled'>>
-}
+export type ProfileRoutesTarget = ProfileCommandsDeps
 
-function buildProfileMutationHooks(kernel: ProfileRoutesTarget): ProfileMutationHooks {
+const dispatchProfileRoutes = createCoreOperationRouter(PROFILE_CORE_OPERATIONS, (kernel: ProfileCommandsDeps) => {
+  const commands = createProfileCommands(kernel)
+  const replace = createProfileReplaceCommand(kernel)
   return {
-    assertModelEnabled: kernel.models?.assertModelEnabled
-      ? (providerId, modelId) => kernel.models!.assertModelEnabled!(providerId, modelId)
-      : undefined,
-    alignProfileConversations: kernel.conversations.alignProfileConversations
-      ? (profileId) => kernel.conversations.alignProfileConversations!(profileId)
-      : undefined,
-    isProfileInUse: (pid) =>
-      kernel.conversations.listConversations().some((c) => c.profileId === pid),
+    ...bindCoreOperationCommands(commands),
+    'profiles.update': (input, ctx) => replace(input, httpOperationCaller(ctx)),
   }
-}
-
-const dispatchProfileRoutes = createCoreOperationRouter(PROFILE_CORE_OPERATIONS, (kernel: ProfileRoutesTarget) => ({
-    'profiles.list': () => kernel.profiles.list(),
-
-    'profiles.get': (input) => kernel.profiles.getEnriched(input.id as string),
-
-    'profiles.create': {
-      validate: (input) => ({ profile: parseProfileBody(input, { requireId: true }) }),
-      handle: (input) =>
-        kernel.profiles.createProfile(input.profile as Profile, buildProfileMutationHooks(kernel)),
-    },
-
-    'profiles.update': {
-      validate: (_input, ctx) => ({
-        profileId: ctx.path.profileId as string,
-        profile: parseProfileBody(ctx.body, { requireId: false }),
-      }),
-      handle: (input) =>
-        kernel.profiles.replaceProfile(
-          input.profileId as string,
-          input.profile as Profile,
-          buildProfileMutationHooks(kernel),
-        ),
-    },
-
-    'profiles.delete': async (input) => {
-      await kernel.profiles.deleteProfile(input.id as string, buildProfileMutationHooks(kernel))
-      return { ok: true }
-    },
-  }))
+})
 
 export async function handleProfilesDomain(
   ctx: RouteContext,
-  kernel: ProfileRoutesTarget,
+  kernel: ProfileCommandsDeps,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   return dispatchOrNotFound(dispatchProfileRoutes, kernel, ctx, redactor)

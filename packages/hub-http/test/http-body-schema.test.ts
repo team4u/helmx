@@ -153,58 +153,6 @@ test('reset body: empty handoff string allowed; unknown field rejected', async (
   await expect400(kernel, 'POST', '/api/conversations/1/reset', { handoff: 'x', extra: 1 })
 })
 
-test('conversation CAS: a host without getConversation refuses expectedStateSeq with 501 instead of silently dropping the precondition', async () => {
-  // The fixture kernel wires no `conversations.getConversation` read port, so a CAS precondition cannot be verified.
-  const calls = newCallLog()
-  const kernel = makeKernel(calls)
-  // Every CAS-carrying mutation (all nine routes sharing `prepareExpectedStateSeqAssert`) fails closed before the service runs.
-  for (const [method, path, body] of [
-    ['PATCH', '/api/conversations/1', { title: 'x', expectedStateSeq: 1 }],
-    ['PUT', '/api/conversations/1/runtime-model', { clear: true, expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/input', { text: 'hi', expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/continue', { expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/withdraw', { submissionId: 1, expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/promote', { submissionId: 1, expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/abort', { expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/reset', { expectedStateSeq: 1 }],
-    ['POST', '/api/conversations/1/compact', { expectedStateSeq: 1 }],
-    ['DELETE', '/api/conversations/1', { expectedStateSeq: 1 }],
-  ] as const) {
-    const refused = await call(kernel, method, path, body)
-    assert.equal(refused.status, 501, `${method} ${path} must refuse an unverifiable CAS precondition`)
-    assert.equal(refused.code, 'not_implemented')
-  }
-  // The refusal names the missing port (surfaces as a structured 501 envelope through hub.ts).
-  await assert.rejects(
-    () => handleApi(
-      new Request('http://hub/api/conversations/1/abort', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expectedStateSeq: 1 }),
-      }),
-      kernel,
-    ),
-    (error: unknown) => error instanceof HelmxError && error.code === 'not_implemented' && error.status === 501 && /getConversation/.test(error.message),
-  )
-  // The refusal happens before any service mutation is attempted.
-  assert.deepEqual(calls.submitInput, [])
-  assert.deepEqual(calls.withdrawQueuedInput, [])
-  assert.deepEqual(calls.promoteQueuedInput, [])
-  assert.deepEqual(calls.resetConversation, [])
-  assert.deepEqual(calls.runtimeModel, [])
-
-  // Control: the same mutations without a precondition need no read port and reach the service unchanged
-  // (`assertBeforeCommit` is forwarded as `undefined`, which every service method treats as "no guard").
-  const reset = await call(kernel, 'POST', '/api/conversations/1/reset')
-  assert.equal(reset.status, 200)
-  assert.deepEqual(calls.resetConversation![0], [1, undefined])
-  const withdraw = await call(kernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 7 })
-  assert.equal(withdraw.status, 200)
-  assert.deepEqual(calls.withdrawQueuedInput![0], [1, { submissionId: 7 }])
-  const aborted = await call(kernel, 'POST', '/api/conversations/1/abort')
-  assert.equal(aborted.status, 200)
-})
-
 test('ask answer: every answer value must be string, expectedStateSeq non-negative integer, unknown fields rejected', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
@@ -464,11 +412,8 @@ test('nodes issue: non-empty nodeId required; optional hubUrl validated; unknown
   ])
 })
 
-test('nodes endpoints: returns 501 not_implemented when stub omits getHubAccess and 404 on wrong methods', async () => {
+test('nodes endpoints and issue: wrong methods return 404', async () => {
   const kernel = makeKernel()
-  const res = await call(kernel, 'GET', '/api/nodes/endpoints')
-  assert.equal(res.status, 501)
-  assert.equal(res.code, 'not_implemented')
   const postEndpoints = await call(kernel, 'POST', '/api/nodes/endpoints')
   assert.equal(postEndpoints.status, 404)
   const delIssue = await call(kernel, 'DELETE', '/api/nodes/issue')
@@ -854,7 +799,7 @@ test('Profile HTTP accepts boolean restrictToCwd; non-boolean rejects', () => {
   }
 })
 
-test('conversations/asks router parity: strict ?wait=1, bodySchema separation, non-empty PATCH, 405 vs 404, and 501 optional ports', async () => {
+test('conversations/asks router parity: strict ?wait=1, bodySchema separation, non-empty PATCH, 405 vs 404', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
 
@@ -878,21 +823,6 @@ test('conversations/asks router parity: strict ?wait=1, bodySchema separation, n
   }
   const getCancel = await call(kernel, 'GET', '/api/asks/ask-1/cancel')
   assert.equal(getCancel.status, 404)
-
-  // 4. Optional conversation ports (getConversationEntry, withdrawQueuedInput) return 501 not_implemented when omitted.
-  const bareKernel = makeKernel(calls)
-  delete (bareKernel.conversations as { getConversationEntry?: unknown }).getConversationEntry
-  delete (bareKernel.conversations as { withdrawQueuedInput?: unknown }).withdrawQueuedInput
-  delete (bareKernel.conversations as { promoteQueuedInput?: unknown }).promoteQueuedInput
-  const entry501 = await call(bareKernel, 'GET', '/api/conversations/1/entries/1')
-  assert.equal(entry501.status, 501)
-  assert.equal(entry501.code, 'not_implemented')
-  const withdraw501 = await call(bareKernel, 'POST', '/api/conversations/1/withdraw', { submissionId: 1 })
-  assert.equal(withdraw501.status, 501)
-  assert.equal(withdraw501.code, 'not_implemented')
-  const promote501 = await call(bareKernel, 'POST', '/api/conversations/1/promote', { submissionId: 1 })
-  assert.equal(promote501.status, 501)
-  assert.equal(promote501.code, 'not_implemented')
 })
 
 test('profiles PUT validates matching/optional body.id while rejecting mismatched body.id or unknown profileId', async (t) => {

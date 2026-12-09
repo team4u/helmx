@@ -64,6 +64,7 @@ function makeKernel(over: {
   } as unknown as CoreRoutesTarget
 }
 
+/** POST helper: a `HelmxError` thrown before any response exists is mapped to its status (hub.ts does this uniformly). */
 const post = async (kernel: CoreRoutesTarget, path: string, body?: unknown): Promise<{ status: number; json: unknown }> => {
   try {
     const response = await handleApi(new Request(`http://hub${path}`, {

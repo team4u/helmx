@@ -103,7 +103,9 @@ async function makeApiEnv(): Promise<{ handler: (req: Request) => Promise<Respon
     auth,
     events,
     profiles,
-    conversations: { listConversations: () => [] },
+    // Profile mutation hooks the kernel command wires (disabled-model preflight + conversation alignment).
+    models: { assertModelEnabled: () => {} },
+    conversations: { listConversations: () => [], alignProfileConversations: async () => {} },
     plugins: { listRoutes: () => [] },
   } as unknown as KernelHttpTarget
   return { handler: createHubHandler(kernel), token }

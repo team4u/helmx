@@ -1,5 +1,7 @@
 /**
  * Shared mock `CoreRoutesTarget` + `CallLog` + HTTP dispatch helpers for `@helmx/hub-http` schema & routing tests.
+ * Service ports the real runtime always wires (`ConversationService.getConversation`, `ModelRegistry.reloadModels`,
+ * `SecretStash`, ...) are stubbed here too: the routes execute the kernel command tables, which expect them.
  */
 import assert from 'node:assert/strict'
 import { HelmxError } from '@helmx/protocol'
@@ -111,6 +113,8 @@ export function createMockRoutesKernel(
     },
     conversations: {
       listConversations: () => [],
+      alignProfileConversations: async () => {},
+      getConversation: (id: number) => ({ id, stateChangeSeq: 0 }),
       getConversationDetail: async (id: number) => { throw new HelmxError('not_found', `conversation not found: ${id}`, 404) },
       getConversationEntry: async (id: number, entryId: number) => { throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404) },
       createConversation: async () => { throw new HelmxError('not_found', 'x', 404) },
@@ -133,6 +137,7 @@ export function createMockRoutesKernel(
         return { status: 'promoted' } as never
       },
       waitForInput: async () => { throw new HelmxError('not_found', 'x', 404) },
+      continueConversation: async () => ({ submissionId: 'sub-1' }),
       abortConversation: async () => {},
       resetConversation: async (id: number, opts?: unknown) => {
         calls.resetConversation!.push([id, opts])
@@ -156,7 +161,9 @@ export function createMockRoutesKernel(
       },
       cancelAsk: async () => ({ id: 'x' } as never),
     },
+    stash: { redact: (text: string) => text },
     models: {
+      reloadModels: async () => {},
       listModels: async () => ({
         models: [],
         thinkingLevels: {},

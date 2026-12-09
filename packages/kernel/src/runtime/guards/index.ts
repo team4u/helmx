@@ -1,17 +1,14 @@
 /**
  * Kernel domain guards barrel: shared single-source security & validation primitives
- * consumed by HTTP routes, kernel services, and `core:*` actions.
+ * consumed by HTTP routes, kernel services, and the core operation commands.
  */
 export {
-  assertConversationExpectedStateSeq,
   assertNotSelfConversationId,
-  assertNotSelfConversationMutation,
   assertValidConversationOwnership,
   normalizeConversationListFilter,
   normalizeConversationSearchInput,
   resolveConversationMutationAccess,
-  resolveCreateConversationOwnership,
-  resolveForkConversationOwnership,
+  resolveExplicitConversationOwnership,
   type ConversationGuardDeps,
   type ConversationListQueryInput,
   type ConversationMutationAccess,

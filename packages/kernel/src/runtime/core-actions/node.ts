@@ -1,4 +1,8 @@
-/** `core:nodes`: node listing, Hub endpoints, directory browsing, remote upgrade, and TCP port-forwarding session management. */
+/**
+ * `core:nodes` commands: node listing, Hub endpoints, directory browsing, remote upgrade, and TCP
+ * port-forwarding session management — the one execution behind `core:nodes.*` actions and the `/api/nodes*`
+ * JSON routes (`nodes.issue`, the forward event stream and `/api/env/exec` stay HTTP-only).
+ */
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
   HelmxError,
@@ -6,13 +10,35 @@ import {
   isAbsoluteTargetPath,
   pathRulesForShape,
   targetPathShape,
+  type NodeForwardSession,
 } from '@helmx/protocol'
 import { ValidationError, requireHttpUrl } from '../../shared/request-validation.js'
-import type { CoreActionsRuntimeHost } from '../runtime-types.js'
+import type { ProfileReader } from '../../platform-ports.js'
+import type { NodeForwardService } from '@helmx/envfabric'
+import type { ConversationService } from '../conversation-service.js'
+import type { NodeManager } from '../node-manager.js'
 import { normalizePathForTarget, targetPlatformForNode } from '../target-platform.js'
 import { isStrictlyInsideRoot } from '../tools/target-path.js'
-import { registerCoreActionsFromOperations } from './from-operations.js'
+import type { CoreActionsRuntimeHost } from '../runtime-types.js'
+import { registerCoreActionsFromOperations, type CoreOperationCommands } from './from-operations.js'
 import { requireStrictSemverField, type CoreActionRegistrar } from './shared.js'
+
+export type NodeCommandsDeps = {
+  readonly nodes: Pick<
+    NodeManager,
+    | 'envFabric'
+    | 'listNodes'
+    | 'getHubAccess'
+    | 'listNodeDirectories'
+    | 'checkNodeUpgrade'
+    | 'upgradeNode'
+    | 'retryNodeAutoUpgrade'
+    | 'removeNode'
+  >
+  readonly nodeForward: Pick<NodeForwardService, 'list' | 'get' | 'stop'>
+  readonly conversations: Pick<ConversationService, 'getConversation'>
+  readonly profiles: Pick<ProfileReader, 'get'>
+}
 
 function isTildePath(path: string): boolean {
   return path === '~' || path.startsWith('~/') || path.startsWith('~\\')
@@ -46,20 +72,20 @@ function isEqualOrInsideRoot(target: string, root: string, shape: 'posix' | 'win
 }
 
 /**
- * Enforce `Profile.restrictToCwd` on `core:nodes.dirs`: same node + lexical and canonical `cwd` containment.
- * Human HTTP/CLI calls (`conversationId === undefined`) and unrestricted conversations bypass this guard.
+ * Enforce `Profile.restrictToCwd` on `nodes.dirs` for session-bound callers (`caller.nodeDirsCwdScope`): same
+ * node + lexical and canonical `cwd` containment; human HTTP/CLI calls and unrestricted conversations bypass it.
  */
 async function assertNodesDirsCwdScope(
-  runtime: CoreActionsRuntimeHost,
+  deps: NodeCommandsDeps,
   conversationId: number,
   targetNodeId: string,
   requestedPath: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const conv = runtime.conversations.getConversation(conversationId)
+  const conv = deps.conversations.getConversation(conversationId)
   let restricted = false
   try {
-    restricted = (await runtime.profiles.get(conv.profileId))?.restrictToCwd === true
+    restricted = (await deps.profiles.get(conv.profileId))?.restrictToCwd === true
   } catch (error) {
     throw new HelmxError(
       'path_outside_workspace',
@@ -80,7 +106,7 @@ async function assertNodesDirsCwdScope(
     )
   }
 
-  const platformInfo = targetPlatformForNode(runtime.nodes.envFabric, targetNodeId)
+  const platformInfo = targetPlatformForNode(deps.nodes.envFabric, targetNodeId)
   const platform = platformInfo.known ? platformInfo.platform : undefined
   const normCwd = normalizePathForTarget(conv.cwd, platformInfo)
   if (!normCwd.ok) {
@@ -91,10 +117,10 @@ async function assertNodesDirsCwdScope(
   const normalizedCwd = stripNonRootTrailingSep(rules.normalize(normCwd.path), shape)
 
   const ctx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
-  const env = runtime.nodes.envFabric.envFor(targetNodeId, normalizedCwd)
+  const env = deps.nodes.envFabric.envFor(targetNodeId, normalizedCwd)
 
   // Fail fast if a remote node is offline before probing `~` or canonical paths.
-  if (targetNodeId !== 'local' && !runtime.nodes.envFabric.isOnline(targetNodeId)) {
+  if (targetNodeId !== 'local' && !deps.nodes.envFabric.isOnline(targetNodeId)) {
     throw new HelmxError(
       'node_offline',
       `node ${targetNodeId} is offline or unreachable; cannot browse directories (never falls back to local)`,
@@ -193,52 +219,45 @@ async function assertNodesDirsCwdScope(
   }
 }
 
-export function registerNodeCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: CoreActionRegistrar): void {
-  registerCoreActionsFromOperations(pluginHost, NODE_CORE_OPERATIONS, {
-    'nodes.list': () => runtime.nodes.listNodes(),
+export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommands<typeof NODE_CORE_OPERATIONS> {
+  const { nodes } = deps
+  return {
+    'nodes.list': () => nodes.listNodes(),
 
-    'nodes.endpoints': () => runtime.nodes.getHubAccess(),
+    'nodes.endpoints': () => nodes.getHubAccess(),
 
-    'nodes.dirs': async (input, context) => {
+    'nodes.dirs': async (input, caller) => {
       const nodeId = input.id as string
       const requestedPath = typeof input.path === 'string' ? input.path : undefined
-      if (context.conversationId !== undefined) {
-        await assertNodesDirsCwdScope(runtime, context.conversationId, nodeId, requestedPath, context.signal)
+      if (caller.nodeDirsCwdScope && caller.conversationId !== undefined) {
+        await assertNodesDirsCwdScope(deps, caller.conversationId, nodeId, requestedPath, caller.signal)
       }
-      return runtime.nodes.listNodeDirectories(nodeId, {
+      return nodes.listNodeDirectories(nodeId, {
         ...(requestedPath !== undefined ? { path: requestedPath } : {}),
         ...(input.includeFiles === true ? { includeFiles: true } : {}),
-        ...(context.signal !== undefined ? { signal: context.signal } : {}),
+        ...(caller.signal !== undefined ? { signal: caller.signal } : {}),
       })
     },
 
-    'nodes.upgrade_check': async (input, context) => {
+    'nodes.upgrade_check': (input, caller) => {
       const nodeId =
-        (typeof input.id === 'string' ? input.id : undefined) ??
-        (context.conversationId !== undefined
-          ? runtime.conversations.getConversation(context.conversationId).nodeId ?? 'local'
+        (typeof input.id === 'string' ? input.id : undefined) ?? (caller.conversationId !== undefined
+          ? deps.conversations.getConversation(caller.conversationId).nodeId ?? 'local'
           : undefined)
       if (nodeId === undefined) {
         throw new ValidationError('id is required when no conversation context is present')
       }
       const registryUrl =
         input.registryUrl !== undefined ? requireHttpUrl(input.registryUrl, 'registryUrl') : undefined
-      return runtime.nodes.checkNodeUpgrade(nodeId, registryUrl !== undefined ? { registryUrl } : {})
+      return nodes.checkNodeUpgrade(nodeId, registryUrl !== undefined ? { registryUrl } : {})
     },
 
-    'nodes.forwards': () => runtime.nodeForward.list(),
+    'nodes.forwards': () => deps.nodeForward.list(),
 
-    'nodes.forward_inspect': (input) => {
-      const id = input.id as string
-      const session = runtime.nodeForward.get(id)
-      if (session === undefined) {
-        throw new HelmxError('not_found', `forwarding session not found or already stopped: ${id}`, 404)
-      }
-      return session
-    },
+    'nodes.forward_inspect': (input) => requireForwardSession(deps, input.id as string),
 
     'nodes.remove': async (input) => {
-      await runtime.nodes.removeNode(input.id as string)
+      await nodes.removeNode(input.id as string)
       return { ok: true }
     },
 
@@ -251,20 +270,37 @@ export function registerNodeCoreActions(runtime: CoreActionsRuntimeHost, pluginH
         opts.registryUrl = requireHttpUrl(input.registryUrl, 'registryUrl')
       }
       if (input.force !== undefined) opts.force = input.force as boolean
-      return runtime.nodes.upgradeNode(input.id as string, opts)
+      return nodes.upgradeNode(input.id as string, opts)
     },
 
     'nodes.auto_upgrade_retry': (input) => {
-      return { ok: true, autoUpgrade: runtime.nodes.retryNodeAutoUpgrade(input.id as string) }
+      return { ok: true, autoUpgrade: nodes.retryNodeAutoUpgrade(input.id as string) }
     },
 
     'nodes.forward_stop': async (input) => {
       const id = input.id as string
-      if (runtime.nodeForward.get(id) === undefined) {
-        throw new HelmxError('not_found', `forwarding session not found or already stopped: ${id}`, 404)
-      }
-      await runtime.nodeForward.stop(id)
+      requireForwardSession(deps, id)
+      await deps.nodeForward.stop(id)
       return { ok: true }
     },
-  })
+  }
+}
+
+/** Missing (or already stopped) forward session; the HTTP routes answer it with their historical id-free 404 body. */
+export class ForwardSessionNotFoundError extends HelmxError {
+  constructor(readonly forwardId: string) {
+    super('not_found', `forwarding session not found or already stopped: ${forwardId}`, 404)
+  }
+}
+
+function requireForwardSession(deps: NodeCommandsDeps, id: string): NodeForwardSession {
+  const session = deps.nodeForward.get(id)
+  if (session === undefined) {
+    throw new ForwardSessionNotFoundError(id)
+  }
+  return session
+}
+
+export function registerNodeCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: CoreActionRegistrar): void {
+  registerCoreActionsFromOperations(pluginHost, NODE_CORE_OPERATIONS, createNodeCommands(runtime))
 }
