@@ -193,10 +193,29 @@ export class StoreWorkspaceTabsController {
     this.composerDirtyUnsubscribe = null
     this.standbyDirtyUnsubscribe?.()
     this.standbyDirtyUnsubscribe = null
-    this.clearTrackedState()
+    this.pendingPrimaryOpen = null
+    this.deferredPrimaryOpen = null
+    this.clearPerTabSideTables()
+    this.bootSceneTabKeys.clear()
+    this.sessionNavigatedKeys.clear()
+    this.hydratedAuthoritativeScreens.clear()
+    this.knownAuthoritativeItemIds.clear()
+    this.knownProfileIds.clear()
   }
 
-  /** Forget the boot scene, hydration markers, known catalogs and every per-tab side table. */
+  /**
+   * Drop the per-tab side tables. Shared by `dispose` and both logout phases: `UiStateStore.clearAll()`
+   * and `resetStandbyDrafts()` notify subscribers synchronously between the two phases, so the second
+   * one cannot rely on the first having kept these empty.
+   */
+  private clearPerTabSideTables(): void {
+    this.dynamicMetaByKey.clear()
+    this.closeGuardsByKey.clear()
+    this.inFlightCloseGuardKeys.clear()
+    this.preCatalogUnpinnedScreenKeys.clear()
+  }
+
+  /** Forget the boot scene, hydration markers and known catalogs; the per-tab side tables included. */
   private clearTrackedState(): void {
     this.bootSceneSnapshot = undefined
     this.pendingPrimaryOpen = null
@@ -216,10 +235,7 @@ export class StoreWorkspaceTabsController {
     this.hydratedAuthoritativeScreens.clear()
     this.knownAuthoritativeItemIds.clear()
     this.tabRightMemory.clear()
-    this.dynamicMetaByKey.clear()
-    this.closeGuardsByKey.clear()
-    this.inFlightCloseGuardKeys.clear()
-    this.preCatalogUnpinnedScreenKeys.clear()
+    this.clearPerTabSideTables()
     this.sceneDirty = false
   }
 
@@ -1425,7 +1441,7 @@ export class StoreWorkspaceTabsController {
     this.clearTrackedState()
   }
 
-  /** Clears the reactive tab state; storage-side tracking was already dropped by `resetOnLogoutStorage`. */
+  /** Clears the reactive tab state plus the per-tab side tables (re-populatable between the two logout phases). */
   resetOnLogoutState(): void {
     const prev = this.getState()
     const hadState =
@@ -1433,6 +1449,9 @@ export class StoreWorkspaceTabsController {
       prev.strip.activeKey !== '' ||
       prev.recentlyClosed.length > 0 ||
       Object.keys(prev.targetByKey).length > 0
+    this.tabRightMemory.clear()
+    this.clearPerTabSideTables()
+    this.sceneDirty = false
     if (hadState) {
       this.deps.setWorkspaceTabs(createEmptyWorkspaceTabsState())
     }
