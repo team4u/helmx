@@ -33,7 +33,6 @@ import {
   seedPluginClientModule,
 } from '../src/lib/plugin-client.js'
 import {
-  bindSessionDocRuntime,
   getSessionDocState,
   patchSessionDocTimings,
   resetSessionDocSubscriptions,
@@ -2044,9 +2043,9 @@ describe("sse-resume", () => {
     const origDebounce = sessionDocTimings.subscribeDebounceMs
     patchSessionDocTimings({ subscribeDebounceMs: 0 })
     let streamRev = 0
-    const restoreRuntime = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input), 'http://localhost')
-      const subs = url.searchParams.getAll('sub')
+    const sessionDocStream = (path: string): Response | undefined => {
+      if (!path.startsWith('/api/session-docs/events')) return undefined
+      const subs = new URL(path, 'http://localhost').searchParams.getAll('sub')
       streamRev++
       const encoder = new TextEncoder()
       const stream = new ReadableStream<Uint8Array>({
@@ -2069,9 +2068,8 @@ describe("sse-resume", () => {
         },
       })
       return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
-    })
-
-    const h = await mountProvider()
+    }
+    const h = await mountProvider({ onFetch: sessionDocStream })
     const key1 = { pluginId: 're:p', docName: 'runs', conversationId: 1 }
     const key2 = { pluginId: 're:p', docName: 'runs', conversationId: 2 }
     const off1 = subscribeSessionDoc(key1, () => {})
@@ -2133,7 +2131,6 @@ describe("sse-resume", () => {
     } finally {
       off1()
       off2()
-      restoreRuntime()
       patchSessionDocTimings({ subscribeDebounceMs: origDebounce })
       resetSessionDocSubscriptions()
       await h.close()

@@ -12,13 +12,12 @@
  * - delete 帧 value=initial（reset 语义）照常暴露初始值；
  * - evict（插件停用/会话删除）显式报错且条目保留至退订；reset（登出）立即中止共享流并清一切；
  * - retry 推进连接代际（旧连接迟到帧/旧 abort 不得写坏新连接）；
- * - bindSessionDocRuntime 返回恢复函数，作用域隔离。
+ * - 鉴权与全局 SSE 同源：token 轮换后的旧纪元 401 只重连不登出，当前身份 401 派发 helmx:unauthorized。
  */
 import assert from 'node:assert/strict'
 import { describe, afterAll, beforeAll, test } from 'vitest'
 import { encodeSessionDocSubParam, type SessionDocMultiplexFrame } from '@helmx/protocol'
 import {
-  bindSessionDocRuntime,
   evictSessionDocSubscriptions,
   evictSessionDocsOfConversation,
   getSessionDocState,
@@ -31,7 +30,8 @@ import {
   subscribeSessionDoc,
   type SessionDocKey,
 } from '../src/lib/session-docs.js'
-import { getAuthTokenEpoch, setStoredToken } from '../src/lib/api.js'
+import { setStoredToken } from '../src/lib/api.js'
+import { listenUnauthorized, stubFetch } from './helpers/fetch-stub.js'
 
 const defaultSessionDocTimings = { ...sessionDocTimings }
 describe("session-docs", () => {
@@ -123,10 +123,10 @@ describe("session-docs", () => {
     resetSessionDocSubscriptions()
     const requests: RecordedRequest[] = []
     const stream = openStream(snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: { runs: [] } }))
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const restore = stubFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
       requests.push({ path: String(input), init })
       return stream.response
-    }, () => 'tok-1')
+    }, 'tok-1')
     try {
       const off1 = subscribeSessionDoc(key, () => {})
       await until(() => getSessionDocState(key).hasValue)
@@ -157,10 +157,10 @@ describe("session-docs", () => {
 
       const stream2 = openStream(snapshotFrame(2, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: { runs: [1] } }))
       restore()
-      const restore2 = bindSessionDocRuntime(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const restore2 = stubFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
         requests.push({ path: String(input), init })
         return stream2.response
-      }, () => 'tok-1')
+      }, 'tok-1')
       try {
         const off3 = subscribeSessionDoc(key, () => {})
         await until(() => getSessionDocState(key).hasValue)
@@ -183,7 +183,7 @@ describe("session-docs", () => {
 
     const requests: string[] = []
     let activeStream: ReturnType<typeof openStream> | undefined
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
+    const restore = stubFetch(async (input: RequestInfo | URL) => {
       requests.push(String(input))
       activeStream = openStream(
         [
@@ -251,7 +251,7 @@ describe("session-docs", () => {
 
   test('SSE 更新帧实时更新值；delete 帧回落 initial（reset 语义）', async () => {
     resetSessionDocSubscriptions()
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
+    const restore = stubFetch(async (input: RequestInfo | URL) => {
       assert.ok(String(input).startsWith('/api/session-docs/events?sub='))
       return sseResponse([
         snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: { n: 1 } }),
@@ -269,7 +269,7 @@ describe("session-docs", () => {
 
   test('单连接内 seq 单调：迟到旧帧丢弃，不要求连续', async () => {
     resetSessionDocSubscriptions()
-    const restore = bindSessionDocRuntime(async () =>
+    const restore = stubFetch(async () =>
       sseResponse([
         snapshotFrame(10, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'v10' }),
         updateFrame(20, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'v20' }),
@@ -289,7 +289,7 @@ describe("session-docs", () => {
 
   test('帧形状/seq 非法显式报错不静默吞帧（单 tuple 错误不波及同流其他 tuple）', async () => {
     resetSessionDocSubscriptions()
-    const restore = bindSessionDocRuntime(async () =>
+    const restore = stubFetch(async () =>
       sseResponse([
         multiplexFrame(
           'snapshot',
@@ -310,7 +310,7 @@ describe("session-docs", () => {
     restore()
 
     // snapshot 缺少 value 字段
-    const restore2 = bindSessionDocRuntime(async () =>
+    const restore2 = stubFetch(async () =>
       sseResponse([
         multiplexFrame('snapshot', 1, { pluginId: key.pluginId, name: key.docName, conversationId: 42 }),
       ]),
@@ -322,7 +322,7 @@ describe("session-docs", () => {
     restore2()
 
     // snapshot seq 非法（负数）
-    const restore3 = bindSessionDocRuntime(async () =>
+    const restore3 = stubFetch(async () =>
       sseResponse([
         multiplexFrame('snapshot', -1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 1 }),
       ]),
@@ -339,7 +339,7 @@ describe("session-docs", () => {
     patchSessionDocTimings({ idleTimeoutMs: 30 })
     let attempt = 0
     const hanging = openStream(snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'stale' }))
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       attempt++
       if (attempt === 1) return hanging.response
       return sseResponse([
@@ -363,7 +363,7 @@ describe("session-docs", () => {
   test('404 显式终态报错且不无穷重连', async () => {
     resetSessionDocSubscriptions()
     let eventsCalls = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       eventsCalls++
       return new Response(JSON.stringify({ error: { code: 'plugin_doc_not_found', message: '文档不存在' } }), { status: 404 })
     })
@@ -381,7 +381,7 @@ describe("session-docs", () => {
   test('403 同样终态报错不重连；401 发 helmx:unauthorized 且不再重连', async () => {
     resetSessionDocSubscriptions()
     let calls = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       calls++
       return new Response(JSON.stringify({ error: { code: 'forbidden', message: '无权访问' } }), { status: 403 })
     })
@@ -393,39 +393,31 @@ describe("session-docs", () => {
     off()
     restore()
 
-    // 401：浏览器环境派发 helmx:unauthorized（Node 无 window 直接短路）
+    // 401：宿主 window 派发 helmx:unauthorized
     calls = 0
-    const events: string[] = []
-    const restore2 = bindSessionDocRuntime(
-      async () => {
-        calls++
-        return new Response(null, { status: 401 })
-      },
-      undefined,
-      {
-        onUnauthorized: () => {
-          events.push('helmx:unauthorized')
-        },
-      },
-    )
+    const unauthorized = listenUnauthorized()
+    const restore2 = stubFetch(async () => {
+      calls++
+      return new Response(null, { status: 401 })
+    })
     try {
       const off2 = subscribeSessionDoc(key, () => {})
-      await until(() => events.length > 0)
-      const unauthorized = events.filter((t) => t === 'helmx:unauthorized').length
-      assert.equal(unauthorized, 1, '401 派发 helmx:unauthorized 一次')
+      await until(() => unauthorized.events.length > 0)
+      assert.equal(unauthorized.events.length, 1, '401 派发 helmx:unauthorized 一次')
       assert.equal(getSessionDocState(key).error, undefined, '401 不置订阅错误（由宿主统一登出处理）')
       await new Promise((resolve) => setTimeout(resolve, 45))
       assert.equal(calls, 1, '401 后不再重连')
       off2()
     } finally {
       restore2()
+      unauthorized.dispose()
     }
   })
 
   test('5xx 有界退避重连且重连 snapshot 以服务端为准', async () => {
     resetSessionDocSubscriptions()
     let attempt = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       attempt++
       if (attempt === 1) return new Response(null, { status: 500 })
       return sseResponse([snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: { authoritative: true } })])
@@ -441,7 +433,7 @@ describe("session-docs", () => {
   test('evict（插件停用/会话删除）显式报错，条目保留至退订且不再重连', async () => {
     resetSessionDocSubscriptions()
     let calls = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       calls++
       return sseResponse([snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 1 })])
     })
@@ -479,7 +471,7 @@ describe("session-docs", () => {
     resetSessionDocSubscriptions()
     let resolveOld: ((value: Response) => void) | undefined
     let oldStreamCancelled = false
-    const restore = bindSessionDocRuntime(() => {
+    const restore = stubFetch(() => {
       // 旧连接：挂起不响应；retry 后的新连接立即返回权威 snapshot
       if (resolveOld === undefined) {
         return new Promise<Response>((resolve) => { resolveOld = resolve })
@@ -518,7 +510,7 @@ describe("session-docs", () => {
   test('retry 后旧连接 abort 不误清新连接 controller', async () => {
     resetSessionDocSubscriptions()
     let attempt = 0
-    const restore = bindSessionDocRuntime(() => {
+    const restore = stubFetch(() => {
       attempt++
       if (attempt === 1) {
         return Promise.resolve(
@@ -550,7 +542,7 @@ describe("session-docs", () => {
   test('错误不无限重试：退避有上限且退订后停止', async () => {
     resetSessionDocSubscriptions()
     let calls = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       calls++
       throw new TypeError('fetch failed')
     })
@@ -564,23 +556,6 @@ describe("session-docs", () => {
     restore()
   })
 
-  test('bindSessionDocRuntime 恢复函数作用域隔离', async () => {
-    resetSessionDocSubscriptions()
-    const outer = bindSessionDocRuntime(async () => sseResponse([snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'outer' })]))
-    const inner = bindSessionDocRuntime(async () => sseResponse([snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'inner' })]))
-    const off = subscribeSessionDoc(key, () => {})
-    await until(() => getSessionDocState(key).hasValue)
-    assert.equal(getSessionDocState(key).value, 'inner', '内层注入生效')
-    off()
-    await flushMicrotasks()
-    inner()
-    const off2 = subscribeSessionDoc(key, () => {})
-    await until(() => getSessionDocState(key).hasValue)
-    assert.equal(getSessionDocState(key).value, 'outer', '内层恢复后回落外层实现')
-    off2()
-    outer()
-  })
-
   test('多路复用 4xx 仅隔离无效订阅，健康订阅自动重连且不受永久毒化', async () => {
     resetSessionDocSubscriptions()
     const badKey: SessionDocKey = { pluginId: 'missing:plugin', docName: 'ghost', conversationId: 42 }
@@ -590,7 +565,7 @@ describe("session-docs", () => {
     const requestedBatches: string[][] = []
     let activeHealthyStream: ReturnType<typeof openStream> | undefined
 
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
+    const restore = stubFetch(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       const subs = url.searchParams.getAll('sub')
       requestedBatches.push(subs)
@@ -653,7 +628,7 @@ describe("session-docs", () => {
     resetSessionDocSubscriptions()
     const validAParam = encodeSessionDocSubParam({ pluginId: key.pluginId, name: key.docName, conversationId: 42 })
     let batchCalls = 0
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
+    const restore = stubFetch(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       const subs = url.searchParams.getAll('sub')
       if (subs.length > 1) {
@@ -687,37 +662,30 @@ describe("session-docs", () => {
 
   test('多路复用 4xx 探针遇 401 发 helmx:unauthorized；遇 5xx 转瞬态退避重连恢复', async () => {
     resetSessionDocSubscriptions()
-    const events: string[] = []
+    const unauthorized = listenUnauthorized()
     let step = 0
-    const restore401 = bindSessionDocRuntime(
-      async () => {
-        step++
-        if (step === 1) return new Response(JSON.stringify({ error: { message: 'missing' } }), { status: 404 })
-        return new Response(null, { status: 401 })
-      },
-      undefined,
-      {
-        onUnauthorized: () => {
-          events.push('helmx:unauthorized')
-        },
-      },
-    )
+    const restore401 = stubFetch(async () => {
+      step++
+      if (step === 1) return new Response(JSON.stringify({ error: { message: 'missing' } }), { status: 404 })
+      return new Response(null, { status: 401 })
+    })
     try {
       const offA = subscribeSessionDoc(key, () => {})
       const offB = subscribeSessionDoc(statsKey, () => {})
-      await until(() => events.length > 0, 200)
-      assert.deepEqual(events, ['helmx:unauthorized'], '探针遇 401 必须派发 helmx:unauthorized')
+      await until(() => unauthorized.events.length > 0, 200)
+      assert.deepEqual(unauthorized.events, ['helmx:unauthorized'], '探针遇 401 必须派发 helmx:unauthorized')
       assert.equal(getSessionDocState(key).error, undefined, '401 不污染单条错误')
       offA()
       offB()
     } finally {
       restore401()
+      unauthorized.dispose()
       resetSessionDocSubscriptions()
     }
 
     // 探针遇 503：不误标 permanentError，按瞬态退避重连恢复
     let attempt = 0
-    const restore503 = bindSessionDocRuntime(async () => {
+    const restore503 = stubFetch(async () => {
       attempt++
       if (attempt === 1) return new Response(JSON.stringify({ error: { message: 'race 404' } }), { status: 404 })
       if (attempt === 2) return new Response(JSON.stringify({ error: { message: 'upstream 503' } }), { status: 503 })
@@ -743,7 +711,7 @@ describe("session-docs", () => {
   test('插件重新启用 restoreSessionDocSubscriptions 恢复仍挂载订阅；绝不复活已删会话或非法键', async () => {
     resetSessionDocSubscriptions()
     let rev = 0
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
+    const restore = stubFetch(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       const subs = url.searchParams.getAll('sub')
       rev++
@@ -800,47 +768,38 @@ describe("session-docs", () => {
     }
   })
 
-  test('P1-3：session-docs 旧纪元/旧 token 401 不触发 unauthorizedHandler，随后以新 token 重连', async () => {
+  test('P1-3：session-docs 旧纪元/旧 token 401 不派发 helmx:unauthorized，随后以新 token 重连', async () => {
     resetSessionDocSubscriptions()
-    setStoredToken('sd-old')
-    let activeToken = 'sd-old'
-    let unauthorizedCount = 0
+    const unauthorized = listenUnauthorized()
     let releaseFirst: ((res: Response) => void) | undefined
     let attempts = 0
-    const restore = bindSessionDocRuntime(
-      async () => {
-        attempts += 1
-        if (attempts === 1) {
-          return new Promise<Response>((resolve) => {
-            releaseFirst = resolve
-          })
-        }
-        return openStream(
-          snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'fresh-ok' }),
-        ).response
-      },
-      () => activeToken,
-      {
-        onUnauthorized: () => {
-          unauthorizedCount += 1
-        },
-      },
-    )
+    const bearerOf: string[] = []
+    const restore = stubFetch(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      attempts += 1
+      bearerOf.push((init?.headers as Record<string, string> | undefined)?.Authorization ?? '')
+      if (attempts === 1) {
+        return new Promise<Response>((resolve) => {
+          releaseFirst = resolve
+        })
+      }
+      return openStream(
+        snapshotFrame(1, { pluginId: key.pluginId, name: key.docName, conversationId: 42, value: 'fresh-ok' }),
+      ).response
+    }, 'sd-old')
     try {
       const off = subscribeSessionDoc(key, () => {})
       await until(() => releaseFirst !== undefined, 200)
-      activeToken = 'sd-new'
       setStoredToken('sd-new')
-      assert.ok(getAuthTokenEpoch() > 0)
       releaseFirst!(new Response('unauthorized', { status: 401 }))
 
       await until(() => getSessionDocState(key).value === 'fresh-ok', 200)
-      assert.equal(unauthorizedCount, 0, '旧 token/纪元 401 不得误触发登出')
+      assert.equal(unauthorized.events.length, 0, '旧 token/纪元 401 不得误触发登出')
+      assert.deepEqual(bearerOf, ['Bearer sd-old', 'Bearer sd-new'], '重连请求携带轮换后的新 token')
       assert.equal(getSessionDocState(key).connected, true)
       off()
     } finally {
-      setStoredToken(null)
       restore()
+      unauthorized.dispose()
       resetSessionDocSubscriptions()
     }
   })
@@ -850,7 +809,7 @@ describe("session-docs", () => {
     patchSessionDocTimings({ reconnectBaseMs: 35, reconnectCapMs: 140 })
     const timestamps: number[] = []
     let attempt = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       attempt += 1
       timestamps.push(Date.now())
       if (attempt <= 3) {
