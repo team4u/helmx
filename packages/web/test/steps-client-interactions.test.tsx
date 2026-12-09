@@ -13,7 +13,8 @@
  *   - zero Emoji anywhere in rendered text or copy dictionaries.
  * - StepsToolRow:
  *   - compact shared `TimelineRow` rendering strictly from `presentationMeta` (never `JSON.parse(result)`)
- *     across running, in-progress, completed, cleared, error, and missing-meta states.
+ *     across running, in-progress, completed, cleared, error, and missing-meta states;
+ *   - light and badge report the call's own execution only: a `failed` step never turns a successful call red.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -589,6 +590,66 @@ describe('steps-client-interactions', () => {
       )
       assert.ok(mount.host.querySelector('.helmx-timeline-row[data-error]') !== null)
       assert.ok(mount.host.textContent?.includes('steps may contain at most 12 items'))
+      assert.ok(mount.host.querySelector('.helmx-status-light-failed') !== null, '只有调用自身报错才亮失败灯')
+    } finally {
+      await mount.unmount()
+    }
+  })
+
+  test('StepsToolRow 回归：灯与徽标只表示这次调用自身，清单里的失败步骤不把成功的调用标红', async () => {
+    const mount = await mountWithHost(
+      makeSpyCtx({ locale: 'en' }),
+      e(components.StepsToolRow, {
+        conversationId: 10,
+        callId: 'c-failed-step',
+        toolName: STEPS_TOOL_UPDATE,
+        status: 'done',
+        durationMs: 9,
+        presentationMeta: {
+          version: 6,
+          steps: [
+            { title: 'Check release preconditions', status: 'done' },
+            { title: 'Run release pipeline', status: 'failed' },
+            { title: 'Fix terminal wait', status: 'done' },
+            { title: 'Wait for pipeline and npm', status: 'in_progress' },
+          ],
+        },
+      }),
+    )
+    try {
+      const statusSelector = '.helmx-timeline-row-result .helmx-timeline-row-status'
+      const inFlight = mount.host.querySelector(statusSelector)
+      assert.ok(inFlight?.querySelector('.helmx-status-light-done') !== null, '调用成功即亮绿灯，不因清单含 failed 步骤变红')
+      assert.ok(inFlight?.querySelector('.helmx-status-light-failed') === null, '清单进行中不亮失败灯')
+      const inFlightBadge = inFlight?.querySelector('.badge')
+      assert.ok(inFlightBadge?.textContent === '2/4', '进度徽标照常计数')
+      assert.ok(inFlightBadge?.classList.contains('badge-accent') === true, '清单进行中徽标为进行色')
+      assert.ok(mount.host.textContent?.includes('Wait for pipeline and npm') === true, '摘要仍是当前进行中的步骤')
+
+      // Checklist settled with a failed step: the call still succeeded, so neither red nor a green verdict.
+      await mount.rerender(
+        e(components.StepsToolRow, {
+          conversationId: 10,
+          callId: 'c-settled-with-failure',
+          toolName: STEPS_TOOL_UPDATE,
+          status: 'done',
+          durationMs: 8,
+          presentationMeta: {
+            version: 7,
+            steps: [
+              { title: 'Run release pipeline', status: 'failed' },
+              { title: 'Merge main and move tag', status: 'done' },
+            ],
+          },
+        }),
+      )
+      const settled = mount.host.querySelector(statusSelector)
+      assert.ok(settled?.querySelector('.helmx-status-light-done') !== null, '全部终态但含失败时，调用仍是成功')
+      assert.ok(settled?.querySelector('.helmx-status-light-failed') === null)
+      const settledBadge = settled?.querySelector('.badge')
+      assert.ok(settledBadge?.textContent === '1/2')
+      assert.ok(settledBadge?.classList.contains('badge-neutral') === true, '含失败的终态清单徽标不表态')
+      assert.ok(mount.host.textContent?.includes('1 failed') === true, '失败数由摘要文字提示')
     } finally {
       await mount.unmount()
     }

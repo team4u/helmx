@@ -39,6 +39,8 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
     summary = t(STEPS_COPY.toolFallbackUnavailable)
   }
 
+  // The light reports this call's own execution only. A `failed` step is checklist content,
+  // not a failed call: step failures surface on the tray and in the summary, never on this light.
   let lightTone: StatusLightTone
   let lightLabel: string
   if (isRunning) {
@@ -47,19 +49,18 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
   } else if (isError) {
     lightTone = 'failed'
     lightLabel = t(STEPS_COPY.toolStatusError)
-  } else if (meta !== undefined && !meta.cleared && meta.failedCount > 0) {
-    lightTone = 'failed'
-    lightLabel = t(STEPS_COPY.statusFailed)
   } else {
     lightTone = 'done'
     lightLabel = t(STEPS_COPY.toolStatusDone)
   }
 
+  // The badge speaks only to progress: in flight → accent, completed → ok. A checklist that
+  // settled with failed steps gets no verdict color, because this call still succeeded.
   let badgeTone: BadgeTone | undefined
   let badgeText: string | undefined
   if (!isRunning && !isError && meta !== undefined && !meta.cleared) {
     badgeText = `${meta.done}/${meta.total}`
-    badgeTone = meta.failedCount > 0 ? 'err' : meta.allTerminal ? 'ok' : 'accent'
+    badgeTone = !meta.allTerminal ? 'accent' : meta.failedCount > 0 ? 'neutral' : 'ok'
   }
 
   const durationText =

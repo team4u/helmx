@@ -63,6 +63,8 @@ flowchart TD
 
 `StepsToolRow` 注册在 `toolView`（`replaceRow: true, foldable: true`），只消费 `props.presentationMeta` 渲染公共 `<TimelineRow>`（图标、当前步骤或完成摘要、`done/total` Badge 与状态灯；输入/输出折叠经 `props.disclosure` 由宿主承接；工具名、进度徽标与耗时永不截断，仅步骤摘要可省略）；因声明 `foldable: true`，过程更新会自动归入 `<StepGroup>` 折叠组内，不切碎思考/工具流，也不会挤占右侧会话大纲条目。
 
+**状态灯与进度徽标各表其意**：状态灯只表示这次 `update_steps` 调用自身的执行状态（运行中 / 报错 / 已完成），清单里出现 `failed` 步骤不会把成功的调用标成失败；`done/total` 徽标只表达进度（清单进行中为强调色，全部完成为成功色，全部到终态但含失败为中性色）。哪一步失败由托盘的条目标签与摘要文字提示。
+
 ## 动作、工具与 CLI 速查
 
 | 名称 | 类型 | 可见性 / CLI | 说明 |
