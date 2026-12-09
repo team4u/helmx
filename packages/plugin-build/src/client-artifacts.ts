@@ -4,10 +4,10 @@
  * `<entry stem>.chunk.<name>.js` (+ `.gz`), and the `manifest.json` entry that references them.
  */
 import { mkdirSync } from 'node:fs';
-import fsp from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip, gzipSync } from 'node:zlib';
+import { atomicWriteFile } from '@helmx/env-io';
 import { prebuiltChunkFileName, type PrebuiltClientModuleEntry } from '@helmx/protocol';
 
 const gzipAsync = promisify(gzip);
@@ -17,11 +17,14 @@ export async function compressAsset(bytes: Buffer): Promise<Uint8Array> {
   return bytes.byteLength >= ASYNC_GZIP_THRESHOLD_BYTES ? await gzipAsync(bytes) : gzipSync(bytes);
 }
 
-export async function writeBundleFile(filePath: string, content: string | Uint8Array): Promise<void> {
-  await fsp.writeFile(filePath, content, { mode: 0o644 });
-  if (process.platform !== 'win32') {
-    await fsp.chmod(filePath, 0o644);
-  }
+/**
+ * Publishes one artifact file atomically (temp sibling + fsync + rename, world-readable 0644). The source
+ * compile cache republishes into a live directory that lock-free readers validate through `deps.json`:
+ * a reader may hold a valid manifest for the very paths being rewritten, so files must never be truncated
+ * in place.
+ */
+export function writeBundleFile(filePath: string, content: string | Uint8Array): Promise<void> {
+  return atomicWriteFile(filePath, content, { mode: 0o644 });
 }
 
 /** Files written for one artifact (plaintext, plus its `.gz` sibling when `emitGzip` is true). */

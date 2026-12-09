@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import { test, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -254,6 +254,18 @@ test('client-cache: recordMemoryCache skips on missing stat, readCachedResult va
   // A chunk missing at revalidation time is an ordinary cache miss (rebuild), not an error.
   clearClientCompilerMemoryCache()
   assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
+  // The rebuild republishes the very same paths (same sources, same hash) by rename: a reader that
+  // validated the still-current deps.json/manifest never sees a truncated artifact.
+  const entryPath = join(artifactDir, `${baseName}.${first.contentHash}.mjs`)
+  const inodeBefore = statSync(entryPath).ino
+  const rebuilt = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
+  assert.equal(rebuilt.contentHash, first.contentHash)
+  assert.equal(rebuilt.code, first.code)
+  if (process.platform !== 'win32') assert.notEqual(statSync(entryPath).ino, inodeBefore, 'republished cache artifacts are replaced by rename, never truncated in place')
+  clearClientCompilerMemoryCache()
+  const republished = readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', [])
+  assert.ok(republished !== undefined)
+  assert.equal(republished.result.chunks![chunkName]!.code, first.chunks![chunkName]!.code, 'the deleted chunk is restored byte for byte')
 
   // 3. Updating source prunes superseded artifacts: only the new entry/chunks remain beside manifest.json.
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const load = async () => (await import("./lazy.js")).ans + 1;\n')

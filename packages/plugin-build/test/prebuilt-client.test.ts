@@ -3,11 +3,14 @@
  * - Explicit `modules` vs auto-scanning `clientRoot` (ignoring `.d.ts` / `node_modules` / dotfiles);
  * - CSS bundling (`__helmxClientCss`), shared host shims (`__helmx_shared_*`), `.gz` pre-compression;
  * - Code splitting (`import()`) + controlled `npmRoots` + Node runtime execution via `installNodeChunkBridge`;
- * - Failing compilation leaves no half-written `outDir` behind.
+ * - Failing compilation leaves no half-written `outDir` behind;
+ * - Artifact republication is atomic (rename, never in-place truncation) for lock-free readers of the
+ *   source-compile cache.
  */
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -20,6 +23,7 @@ import {
   prebuiltChunkFileName,
 } from '@helmx/protocol'
 import { buildPluginClientBundleDir, installNodeChunkBridge } from '../src/index.js'
+import { writePrebuiltModuleArtifacts } from '../src/client-artifacts.js'
 
 let workDir: string
 
@@ -397,4 +401,35 @@ test('buildPluginClientBundleDir: emitGzip=false writes plaintext .mjs/.js and m
   assert.ok(withoutGzip.totalBytes < withGzip.totalBytes, 'plaintext build totalBytes should be smaller than gzipped build')
   const actualBytes = plainFiles.reduce((sum, f) => sum + statSync(join(outDir, f)).size, 0)
   assert.equal(withoutGzip.totalBytes, actualBytes)
+})
+
+test('artifact writer republishes atomically: an open reader keeps the complete previous bytes while the path switches by rename', async () => {
+  const dir = join(workDir, 'live-artifacts')
+  const publish = (mainJs: string) =>
+    writePrebuiltModuleArtifacts({
+      dir,
+      pluginId: 'test:atomic',
+      entryFile: 'index.tsx-aaaaaa.h1.mjs',
+      contentHash: 'h1',
+      mainJs,
+      exports: ['A'],
+      chunks: {},
+      emitGzip: true,
+    })
+  const first = await publish('export const A = 1; // previous content, long enough to be truncated visibly')
+  const entryPath = join(dir, first.entry.entryFile)
+  const inodeBefore = statSync(entryPath).ino
+  // A lock-free reader that validated the manifest before the republish and still holds the old file open.
+  const reader = await open(entryPath, 'r')
+  const second = await publish('export const A = 2;')
+  const heldBytes = await reader.readFile()
+  await reader.close()
+
+  assert.equal(heldBytes.toString('utf8'), 'export const A = 1; // previous content, long enough to be truncated visibly', 'an open reader must never observe a truncated or half-written artifact')
+  assert.equal(readFileSync(entryPath, 'utf8'), 'export const A = 2;', 'the path switches to the new content as a whole')
+  if (process.platform !== 'win32') {
+    assert.notEqual(statSync(entryPath).ino, inodeBefore, 'republishing replaces the file by rename instead of truncating it in place')
+    assert.equal(statSync(entryPath).mode & 0o777, 0o644)
+  }
+  assert.deepEqual(readdirSync(dir).sort(), [...second.files].sort(), 'no temp sibling may be left behind')
 })
