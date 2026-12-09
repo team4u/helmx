@@ -2,6 +2,8 @@
 
 当你长期使用 Helmx 处理不同项目和任务时，最省心的做法不是每次新开对话都重新粘贴一遍背景说明，而是把「常驻身份」、「可复用操作手册」和「长期个人偏好」沉淀为三套资产：**智能体角色（Profiles）**、**技能（Skills）**与**长期记忆（Memory & Dream）**。
 
+> 完整用法见[排障结论的存取闭环](../scenarios/notes-knowledge-loop.md)和[一件事的四种形态](../scenarios/reuse-flywheel.md)。
+
 ```mermaid
 flowchart LR
     P["智能体角色 (Profile)"] -->|"绑定默认节点 / 目录 / 模型"| C["顶层人类会话"]

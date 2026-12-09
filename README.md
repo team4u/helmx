@@ -18,6 +18,14 @@ Open <http://127.0.0.1:3202>, set your master password, add provider keys in **M
 - **Background & boot services**: Run `helmx start -d` for background mode (`helmx stop` / `helmx restart`), or `helmx service install` to register a supervised OS login service (`launchd` / `systemd --user` / `schtasks`, with Linux `linger` auto-enable).
 - **Silent Hub updates & rollback**: npm-managed Hubs silently download, verify, and stage new releases in the background without interrupting active turns. Click **Switch now** in **Conversation overview** (`helmx update` in terminal) to restart onto the staged release, with automatic rollback on boot failure and an offline **Version & updates** changelog.
 
+## What it looks like in practice
+
+Each walkthrough gives the exact clicks and prompts, plus a result you can check. All 12 are in [Scenarios (Chinese)](docs/scenarios/README.md).
+
+- **CI fails overnight; a verified fix is waiting for you in the morning**: on failure the agent reads the logs, fixes in an isolated worktree, runs the tests, and stops on a card for your approval before pushing. [Walkthrough (Chinese)](docs/scenarios/ci-autofix.md)
+- **A two-hour debugging session, reusable next week in another repo**: `/capture` turns the thread into a note with a link back, and a one-line memory reminder means the agent finds it itself next time. [Walkthrough (Chinese)](docs/scenarios/notes-knowledge-loop.md)
+- **Review the plan before letting go**: `Ctrl+.` enters read-only Plan mode so you can edit and approve the approach; writers and a reviewer work in separate worktrees, and you only review the diff and say where to merge. [Walkthrough (Chinese)](docs/scenarios/plan-swarm-merge.md)
+
 ## Daily conversation and workbench ergonomics
 
 - **Steer, queue, recall, and fork**: Press `Enter` while the agent is working to steer at the next step boundary, or `⌘/Ctrl+Enter` to queue a follow-up for after the turn. Press `↑` on an empty first line to withdraw a queued message or edit and resend history; fork a new thread from any message or turn.

@@ -1,6 +1,6 @@
 # Helmx 文档中心
 
-Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，建议按「快速上手」完成本机启动并发出第一条消息；日常高频用法见「使用指南」；查具体功能契约或开发扩展插件，按下方四层目录进入对应手册。
+Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完成本机启动并发出第一条消息；想看它能帮你做成哪些事，直接读「场景实战」；日常高频用法见「使用指南」；查具体功能契约或开发扩展插件，按下方目录进入对应手册。
 
 ## 1. 快速上手
 
@@ -11,9 +11,19 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，建议按「快速上手�
 | [Swarm 实战与编排选型](getting-started/orchestration-guide.md) | 用 `/skill:swarm` 组织多助手分工、worktree 隔离与互审，及各类编排方式对比 |
 | [第一个 JavaScript 工作流](getting-started/first-workflow.md) | 编写、运行并行翻译示例并从失败断点续跑 |
 
-## 2. 使用指南
+## 2. 场景实战
 
-面向终端用户的场景化实战指南：
+每篇是一个完整的任务：在界面上点哪里、对助手说什么、屏幕上出现什么、怎么确认做成了，以及哪里容易卡住。全部 12 个见[场景实战总览](scenarios/README.md)，先看三个最常用的：
+
+| 场景 | 你会遇到的事 |
+| --- | --- |
+| [排障结论的存取闭环](scenarios/notes-knowledge-loop.md) | 排查结论散在几十轮对话里，下次还得重查 |
+| [CI 失败自动修](scenarios/ci-autofix.md) | 半夜合并后 CI 挂了，早上才看到 |
+| [先看方案再放手](scenarios/plan-swarm-merge.md) | 大改动不想一句话就让它开改，也不想同时盯几个助手 |
+
+## 3. 使用指南
+
+按功能划分的操作手册：
 
 | 指南 | 覆盖内容 |
 | --- | --- |
@@ -22,7 +32,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，建议按「快速上手�
 | [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片、Mermaid 与 `plugin-dev` 微应用 |
 | [跨机器节点、端口映射与运维](guides/remote-nodes-and-ops.md) | `@helmx/node` 无 SSH 接入、持久/临时端口转发、节点自动升级与重试、Hub 后台备包切换与离线变更日志 |
 
-## 3. 内置插件手册
+## 4. 内置插件手册
 
 Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件中心」按需停用；停用后对应的工具、动作、命令、受管技能与界面贡献同步消失。
 
@@ -68,7 +78,7 @@ Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件�
 - [插件系统总览与契约](plugins/overview.md)：22 个内置插件全景、`definePlugin(ctx)` 多端动作映射、`ctx.host` 权限域与双阶段停用防护。
 - [插件与微应用开发实战](plugins/plugin-development.md)：使用 `plugin-dev` 自包含技能与 `helmx plugins init` 构建插件、微应用及 `ctx.humanChannel` 外部聊天渠道。
 
-## 4. 工作流、CLI 与架构开发
+## 5. 工作流、CLI 与架构开发
 
 ### 工作流与命令参考
 

@@ -2,6 +2,8 @@
 
 当你有多台设备——比如家里或云上的 Linux 主机运行 Hub、办公桌上的 Mac 或机房里的 GPU 工作站存放代码和数据——不需要配置公网 IP，也不必在受控机上开放入站 SSH 端口。受控机只要运行轻量守护进程主动连向 Hub，就能变成你在对话和工作流里直接调度的远端计算节点。
 
+> 完整用法见[远端服务拉到本地](../scenarios/remote-dev-server.md)、[人和助手共用一个终端](../scenarios/shared-terminal.md)和[笔记本在另一台电脑上](../scenarios/notes-on-remote-node.md)。
+
 ```mermaid
 flowchart LR
     B["浏览器 / CLI"] -->|"HTTP / WebSocket"| H["Helmx Hub (主控)"]
