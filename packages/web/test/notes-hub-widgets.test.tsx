@@ -33,6 +33,7 @@ import type {
   ConversationSummary,
   HelmxLocale,
   PluginClientContext as PluginClientContextType,
+  PreviewToolbarSlotProps,
 } from '@helmx/protocol/browser'
 import {
   DropdownMenuContent,
@@ -81,6 +82,7 @@ interface CompiledModules {
   SelectionRewriteCard: React.ComponentType<Record<string, unknown>>
   NoteHistoryDrawer: React.ComponentType<Record<string, unknown>>
   ComposerCaptureMenuItem: React.ComponentType<ComposerMenuSlotProps & { onCaptured?: (r: unknown) => void }>
+  PreviewSaveToNotesButton: React.ComponentType<PreviewToolbarSlotProps & { onImported?: (r: unknown) => void }>
 }
 
 let mods: CompiledModules
@@ -117,6 +119,7 @@ function mountIntoDom(node: React.ReactElement): {
 interface SpyPluginCtx extends PluginClientContextType {
   actionCalls: Array<{ actionId: string; input: unknown; options?: CallActionOptions }>
   notifyCalls: Array<{ message: string; tone?: string }>
+  openScreenCalls: string[]
   splitScreenCalls: string[]
 }
 
@@ -129,12 +132,14 @@ function makeSpyCtx(
   const locale = overrides.locale ?? 'zh-CN'
   const actionCalls: SpyPluginCtx['actionCalls'] = []
   const notifyCalls: SpyPluginCtx['notifyCalls'] = []
+  const openScreenCalls: string[] = []
   const splitScreenCalls: string[] = []
 
   return {
     pluginId: 'builtin:notes',
     actionCalls,
     notifyCalls,
+    openScreenCalls,
     splitScreenCalls,
     callAction: async (actionId, input, options) => {
       actionCalls.push({ actionId, input, options })
@@ -145,7 +150,9 @@ function makeSpyCtx(
     },
     fetchRoute: async () => new Response(null, { status: 204 }),
     submitInput: async () => {},
-    openScreen: () => {},
+    openScreen: (target) => {
+      openScreenCalls.push(target)
+    },
     openSplitScreen: (target) => {
       splitScreenCalls.push(target)
     },
@@ -201,6 +208,7 @@ describe('notes-hub-widgets', () => {
       rewriteMod,
       historyMod,
       captureMod,
+      previewSaveMod,
     ] = await Promise.all([
       importBuiltinClientModule('builtin:notes', 'toc.ts'),
       importBuiltinClientModule('builtin:notes', 'selection-quote.ts'),
@@ -211,6 +219,7 @@ describe('notes-hub-widgets', () => {
       importBuiltinClientModule('builtin:notes', 'SelectionRewriteCard.tsx'),
       importBuiltinClientModule('builtin:notes', 'NoteHistoryDrawer.tsx'),
       importBuiltinClientModule('builtin:notes', 'ComposerCaptureMenuItem.tsx'),
+      importBuiltinClientModule('builtin:notes', 'PreviewSaveToNotesButton.tsx'),
     ])
 
     mods = {
@@ -226,6 +235,7 @@ describe('notes-hub-widgets', () => {
       SelectionRewriteCard: rewriteMod['SelectionRewriteCard'] as CompiledModules['SelectionRewriteCard'],
       NoteHistoryDrawer: historyMod['NoteHistoryDrawer'] as CompiledModules['NoteHistoryDrawer'],
       ComposerCaptureMenuItem: captureMod['ComposerCaptureMenuItem'] as CompiledModules['ComposerCaptureMenuItem'],
+      PreviewSaveToNotesButton: previewSaveMod['PreviewSaveToNotesButton'] as CompiledModules['PreviewSaveToNotesButton'],
     }
   })
 
@@ -869,6 +879,171 @@ describe('notes-hub-widgets', () => {
     }
   })
 
+  test('PreviewSaveToNotesButton gates visibility honestly, saves single-vault in one click, opens note on second click, and offers multi-vault menu', async () => {
+    const baseCtx = makeSpyCtx({
+      locale: 'zh-CN',
+      callAction: async (actionId) => {
+        if (actionId === 'vaults') {
+          return { vaults: [{ id: 'default', label: 'Default Vault', nodeId: 'local', isDefault: true, online: true }] }
+        }
+        return {
+          vault: 'default',
+          path: 'inbox/2026-12/plan.md',
+          title: 'plan',
+          target: 'screen:builtin:notes/library?path=inbox%2F2026-12%2Fplan.md',
+        }
+      },
+    })
+
+    // 1. Hidden when non-Markdown, loading, exceeded, or artifact missing conversationId
+    for (const hiddenProps of [
+      { source: { kind: 'artifact' as const, artifactId: 'a1', conversationId: 7 }, name: 'a.json', mime: 'application/json', markdown: false, loaded: true, surface: 'modal' as const },
+      { source: { kind: 'artifact' as const, artifactId: 'a1', conversationId: 7 }, name: 'a.md', mime: 'text/markdown', markdown: true, loaded: false, surface: 'modal' as const },
+      { source: { kind: 'artifact' as const, artifactId: 'a1', conversationId: 7 }, name: 'a.md', mime: 'text/markdown', markdown: true, loaded: true, textExceeded: true, surface: 'modal' as const },
+      { source: { kind: 'artifact' as const, artifactId: 'a1' }, name: 'a.md', mime: 'text/markdown', markdown: true, loaded: true, surface: 'modal' as const },
+    ]) {
+      const m = mountIntoDom(
+        e(PluginClientContext.Provider, { value: baseCtx }, e(mods.PreviewSaveToNotesButton, hiddenProps)),
+      )
+      assert.ok(m.host.querySelector('[data-notes-preview-save="true"]') === null)
+      m.unmount()
+    }
+
+    // 2. Single online vault -> click immediately calls `import`, notifies, transitions to Open note
+    const singleMount = mountIntoDom(
+      e(
+        PluginClientContext.Provider,
+        { value: baseCtx },
+        e(mods.PreviewSaveToNotesButton, {
+          source: { kind: 'artifact', artifactId: 'art-plan', conversationId: 7 },
+          name: 'plan.md',
+          mime: 'text/markdown',
+          markdown: true,
+          loaded: true,
+          surface: 'modal',
+        }),
+      ),
+    )
+
+    try {
+      await act(async () => {
+        await flushMacrotask()
+      })
+      const saveBtn = singleMount.host.querySelector<HTMLButtonElement>('[data-notes-preview-save="true"]')
+      assert.ok(saveBtn !== null, 'save button renders for loaded Markdown artifact with conversationId')
+      assert.match(saveBtn.textContent ?? '', /转为笔记/)
+      assert.ok(!EMOJI_RE.test(saveBtn.textContent ?? ''))
+
+      act(() => {
+        saveBtn.click()
+      })
+      await act(async () => {
+        await flushMacrotask()
+      })
+
+      const importCall = baseCtx.actionCalls.find((c) => c.actionId === 'import')
+      assert.ok(importCall !== undefined)
+      assert.deepEqual(importCall.input, { artifactId: 'art-plan', conversationId: 7 })
+      assert.equal(baseCtx.notifyCalls.length, 1)
+      assert.equal(baseCtx.notifyCalls[0]!.tone, 'info')
+      assert.ok(baseCtx.notifyCalls[0]!.message.includes('inbox/2026-12/plan.md'))
+
+      const openBtn = singleMount.host.querySelector<HTMLButtonElement>('[data-notes-preview-open="true"]')
+      assert.ok(openBtn !== null, 'button transitions to Open note after import succeeds')
+      act(() => {
+        openBtn.click()
+      })
+      assert.deepEqual(baseCtx.openScreenCalls, ['screen:builtin:notes/library?path=inbox%2F2026-12%2Fplan.md'])
+
+      // Switching source resets saved state back to Save to Notes
+      singleMount.rerender(
+        e(
+          PluginClientContext.Provider,
+          { value: baseCtx },
+          e(mods.PreviewSaveToNotesButton, {
+            source: { kind: 'workspace-file', conversationId: 7, path: 'docs/other.md', nodeId: 'remote-1' },
+            name: 'other.md',
+            mime: 'text/markdown',
+            markdown: true,
+            loaded: true,
+            surface: 'surface',
+          }),
+        ),
+      )
+      await act(async () => {
+        await flushMacrotask()
+      })
+      const resetSaveBtn = singleMount.host.querySelector<HTMLButtonElement>('[data-notes-preview-save="true"]')
+      assert.ok(resetSaveBtn !== null, 'switching preview source resets saved state')
+      act(() => {
+        resetSaveBtn.click()
+      })
+      await act(async () => {
+        await flushMacrotask()
+      })
+      const fileImportCall = baseCtx.actionCalls.filter((c) => c.actionId === 'import').at(-1)
+      assert.deepEqual(fileImportCall?.input, {
+        sourcePath: 'docs/other.md',
+        conversationId: 7,
+        nodeId: 'remote-1',
+      })
+    } finally {
+      singleMount.unmount()
+    }
+
+    // 3. Multi online vaults -> trigger opens lightweight DropdownMenu listing online vaults
+    const multiCtx = makeSpyCtx({
+      locale: 'en',
+      callAction: async (actionId) => {
+        if (actionId === 'vaults') {
+          return {
+            vaults: [
+              { id: 'default', label: 'Default Vault', nodeId: 'local', isDefault: true, online: true },
+              { id: 'work', label: 'Work Docs', nodeId: 'mac-mini', isDefault: false, online: true },
+              { id: 'offline-v', label: 'Offline', nodeId: 'down', isDefault: false, online: false },
+            ],
+          }
+        }
+        return {
+          vault: 'work',
+          path: 'spec.md',
+          title: 'spec',
+          target: 'screen:builtin:notes/library?vault=work&path=spec.md',
+        }
+      },
+    })
+
+    const multiMount = mountIntoDom(
+      e(
+        UiLocaleProvider,
+        { locale: 'en' },
+        e(
+          PluginClientContext.Provider,
+          { value: multiCtx },
+          e(mods.PreviewSaveToNotesButton, {
+            source: { kind: 'artifact', artifactId: 'art-spec', conversationId: 9 },
+            name: 'spec.md',
+            mime: 'text/markdown',
+            markdown: true,
+            loaded: true,
+            surface: 'modal',
+          }),
+        ),
+      ),
+    )
+
+    try {
+      await act(async () => {
+        await flushMacrotask()
+      })
+      const trigger = multiMount.host.querySelector<HTMLButtonElement>('[data-notes-preview-save="true"]')
+      assert.ok(trigger !== null)
+      assert.equal(trigger.getAttribute('aria-haspopup'), 'menu', 'multi-vault renders lightweight DropdownMenu trigger')
+    } finally {
+      multiMount.unmount()
+    }
+  })
+
   test('All hub widgets render safely via SSR renderToString with zero Emoji', () => {
     const ctx = makeSpyCtx({ locale: 'en' })
     const html = renderToString(
@@ -920,6 +1095,14 @@ describe('notes-hub-widgets', () => {
               onDiscard: () => {},
               locale: 'en',
             }),
+            e(mods.PreviewSaveToNotesButton, {
+              source: { kind: 'artifact', artifactId: 'art-ssr', conversationId: 1 },
+              name: 'doc.md',
+              mime: 'text/markdown',
+              markdown: true,
+              loaded: true,
+              surface: 'modal',
+            }),
           ),
         ),
       ),
@@ -930,6 +1113,7 @@ describe('notes-hub-widgets', () => {
     assert.ok(html.includes('Mentioned by (1)'))
     assert.ok(html.includes('Link to note'))
     assert.ok(html.includes('Rewrite selection'))
+    assert.ok(html.includes('Save to Notes'))
     assert.ok(!EMOJI_RE.test(html), 'SSR HTML must contain zero Emoji')
   })
 })

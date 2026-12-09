@@ -15,6 +15,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { UiStateStore, type UiStateStorageLike } from '@helmx/ui'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
 import {
   createTerminalHostPort as createHarness,
@@ -49,6 +50,7 @@ const {
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   parseDesktopShortcutPinned,
+  parsePersistedSendBoxDraft,
   parsePreferencesDoc,
   runTerminalShortcut,
   sanitizeBracketedPasteText,
@@ -1487,6 +1489,17 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(addMenuBtn !== null)
       assert.ok(fileInput !== null)
       assert.equal(fileInput.getAttribute('accept'), null)
+      // Plus trigger matches Conversation Composer's 18px plus icon and split send renders its text label
+      const plusSvg = addMenuBtn.querySelector('svg')
+      assert.equal(plusSvg?.getAttribute('width'), '18')
+      const sendBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sendbox-send"]',
+      )
+      assert.ok(sendBtn !== null)
+      assert.equal(
+        sendBtn.querySelector('.term-sendbox-split-label')?.textContent?.trim(),
+        '发送',
+      )
 
       let textareaFocusCalls = 0
       const origTextareaFocus = textarea.focus.bind(textarea)
@@ -2775,6 +2788,226 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(altKeybarChip.querySelector('svg') === null)
     } finally {
       await drawerMounted.unmount()
+    }
+  })
+
+  test('SendBox preserves draft per terminal across close/reopen, mode switch, reload flush, and consumes pendingInsert once', async () => {
+    // 1. parsePersistedSendBoxDraft accepts strings (including multiline/empty) and rejects non-strings
+    assert.equal(parsePersistedSendBoxDraft('hello\nworld'), 'hello\nworld')
+    assert.equal(parsePersistedSendBoxDraft(''), '')
+    assert.equal(parsePersistedSendBoxDraft(null), undefined)
+    assert.equal(parsePersistedSendBoxDraft(42), undefined)
+    assert.equal(parsePersistedSendBoxDraft(['a']), undefined)
+
+    // Map-backed localStorage mock to verify real persistence + reload + clean removal on send/clear
+    const rawStorage = new Map<string, string>()
+    const mockLocalStorage: UiStateStorageLike = {
+      get length() {
+        return rawStorage.size
+      },
+      key: (i) => [...rawStorage.keys()][i] ?? null,
+      getItem: (k) => rawStorage.get(k) ?? null,
+      setItem: (k, v) => {
+        rawStorage.set(k, v)
+      },
+      removeItem: (k) => {
+        rawStorage.delete(k)
+      },
+    }
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: parsePreferencesDoc({
+          keybindings: [
+            {
+              id: 'kb-fill-draft',
+              label: 'Fill Draft',
+              target: 'sendbox',
+              steps: [{ kind: 'text', value: ' --watch' }],
+            },
+          ],
+          mobileToolbarIds: ['sendbox', 'kb:kb-fill-draft'],
+        }),
+      },
+    })
+    harness.uiStore = new UiStateStore({
+      localStorage: mockLocalStorage,
+      sessionStorage: null,
+      autoBindUnload: false,
+    })
+
+    const sent: string[] = []
+
+    // 2. Desktop SendBox preserves draft across unmount (close) -> remount (reopen) and places caret at end
+    const firstMount = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-draft-a',
+        mode: 'desktop',
+        autoFocus: true,
+        onSendSequence: (seq) => sent.push(seq),
+      }),
+      harness,
+    )
+    try {
+      const ta = firstMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      await act(async () => {
+        setNativeControlValue(ta, 'pnpm test:unit\n# line 2')
+      })
+      assert.equal(ta.value, 'pnpm test:unit\n# line 2')
+    } finally {
+      await firstMount.unmount()
+    }
+
+    // Reopen SendBox on the same terminal -> draft restored + caret at end
+    const reopenMount = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-draft-a',
+        mode: 'desktop',
+        autoFocus: true,
+        onSendSequence: (seq) => sent.push(seq),
+      }),
+      harness,
+    )
+    try {
+      const ta = reopenMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      assert.equal(ta.value, 'pnpm test:unit\n# line 2')
+      assert.equal(ta.selectionStart, 'pnpm test:unit\n# line 2'.length)
+      assert.equal(ta.selectionEnd, 'pnpm test:unit\n# line 2'.length)
+    } finally {
+      await reopenMount.unmount()
+    }
+
+    // 3. Another terminal has its own isolated empty draft
+    const otherTerminalMount = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-draft-b',
+        mode: 'desktop',
+        onSendSequence: (seq) => sent.push(seq),
+      }),
+      harness,
+    )
+    try {
+      const ta = otherTerminalMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      assert.equal(ta.value, '')
+    } finally {
+      await otherTerminalMount.unmount()
+    }
+
+    // 4. Flush debounced write & recreate UiStateStore (simulating page reload) -> draft survives reload
+    harness.uiStore.flushAll()
+    assert.ok(rawStorage.size > 0, 'flushed draft should be stored in localStorage')
+    const reloadedHarness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: parsePreferencesDoc({
+          keybindings: [
+            {
+              id: 'kb-fill-draft',
+              label: 'Fill Draft',
+              target: 'sendbox',
+              steps: [{ kind: 'text', value: ' --watch' }],
+            },
+          ],
+          mobileToolbarIds: ['sendbox', 'kb:kb-fill-draft'],
+        }),
+      },
+    })
+    reloadedHarness.uiStore = new UiStateStore({
+      localStorage: mockLocalStorage,
+      sessionStorage: null,
+      autoBindUnload: false,
+    })
+
+    // 5. MobileControls shares the same terminal draft across toggle off/on & macro insertion without replaying pendingInsert
+    const mobileMount = await mountInHost(
+      React.createElement(MobileControls, {
+        terminalId: 'term-draft-a',
+        visibility: 'show',
+        onSendSequence: (seq) => sent.push(seq),
+      }),
+      reloadedHarness,
+    )
+    try {
+      const toggleSendBoxBtn = [...mobileMount.container.querySelectorAll('button')].find(
+        (b) => b.getAttribute('aria-label') === '快捷输入',
+      )
+      assert.ok(toggleSendBoxBtn !== undefined)
+
+      // Open mobile SendBox -> reloaded draft is already there
+      await act(async () => {
+        toggleSendBoxBtn.click()
+      })
+      const ta1 = mobileMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta1 !== null)
+      assert.equal(ta1.value, 'pnpm test:unit\n# line 2')
+
+      // Edit to single-line command, close SendBox, reopen SendBox -> preserved
+      await act(async () => {
+        setNativeControlValue(ta1, 'pnpm vitest')
+      })
+      await act(async () => {
+        toggleSendBoxBtn.click()
+      })
+      assert.ok(mobileMount.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      await act(async () => {
+        toggleSendBoxBtn.click()
+      })
+      const ta2 = mobileMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta2 !== null)
+      assert.equal(ta2.value, 'pnpm vitest')
+
+      // Trigger sendbox-target macro -> appends once; closing & reopening must NOT replay the macro
+      const macroBtn = [...mobileMount.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === 'Fill Draft',
+      )
+      assert.ok(macroBtn !== undefined)
+      await act(async () => {
+        macroBtn.click()
+      })
+      assert.equal(ta2.value, 'pnpm vitest --watch')
+
+      await act(async () => {
+        toggleSendBoxBtn.click()
+      })
+      assert.ok(mobileMount.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      await act(async () => {
+        toggleSendBoxBtn.click()
+      })
+      const ta3 = mobileMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta3 !== null)
+      assert.equal(ta3.value, 'pnpm vitest --watch')
+
+      // Sending clears the draft and removes the persisted draft key from localStorage
+      await act(async () => {
+        ta3.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.equal(ta3.value, '')
+      assert.equal(
+        [...rawStorage.keys()].some((k) => k.includes('sendbox-draft')),
+        false,
+        'sending clears persisted draft key from localStorage',
+      )
+    } finally {
+      await mobileMount.unmount()
+      harness.uiStore.dispose()
+      reloadedHarness.uiStore.dispose()
     }
   })
 })

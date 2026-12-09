@@ -202,8 +202,8 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
         'Markdown rich view renders once loaded',
       )
       assert.ok(
-        topbar.querySelector('.helmx-tabs-segmented.helmx-tabs-sm') !== null,
-        'Markdown Rich/Source SegmentedControl renders at sm tier',
+        topbar.querySelector('.helmx-tabs-segmented') === null,
+        'Markdown Rich/Source SegmentedControl is omitted so Markdown renders directly as rich text',
       )
       assert.ok(
         topbar.querySelector('.conversation-outline-trigger') !== null,
@@ -242,7 +242,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
     }
   })
 
-  test('WorkspaceFileSurface defaults #L startLine to source view with line badge and toggles cleanly to rich view', async () => {
+  test('WorkspaceFileSurface renders #L startLine as line-highlighted source view and normal opens as rich text without tabs', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     globalThis.fetch = (async () =>
@@ -267,8 +267,9 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
 
     try {
       await flush()
-      assert.ok(mounted.host.querySelector('.preview-modal-code') !== null, 'defaults to source view')
+      assert.ok(mounted.host.querySelector('.preview-modal-code') !== null, 'renders source view for explicit #L jump')
       assert.ok(mounted.host.querySelector('.artifact-markdown-preview') === null)
+      assert.ok(mounted.host.querySelector('.helmx-tabs-segmented') === null, 'no view-mode tabs rendered')
       assert.match(mounted.host.textContent ?? '', /L2-3/)
 
       const line2 = mounted.host.querySelector<HTMLElement>('.code-line[data-line="2"]')
@@ -278,17 +279,19 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
       assert.ok(line3 !== null && line3.getAttribute('data-highlighted') === 'true')
       assert.ok(line1 !== null && line1.getAttribute('data-highlighted') === null)
 
-      const richTab = [...mounted.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) =>
-        el.textContent?.includes('Rich text'),
+      await mounted.rerender(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(WorkspaceFileSurface, {
+            conversationId: 12,
+            path: 'CHANGELOG.md',
+          }),
+        ),
       )
-      assert.ok(richTab !== undefined, 'Rich text tab available')
-      await act(async () => {
-        richTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
-        richTab.click()
-      })
       await flush()
 
-      assert.ok(mounted.host.querySelector('.artifact-markdown-preview') !== null, 'switches to rich view')
+      assert.ok(mounted.host.querySelector('.artifact-markdown-preview') !== null, 'renders rich view without startLine')
       assert.ok(mounted.host.querySelector('.preview-modal-code') === null)
     } finally {
       mounted.unmount()
@@ -470,7 +473,7 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
     }
   })
 
-  test('ArtifactPreviewSurface loads blob + metadata, toggles Markdown Rich/Source, and cleans up StrictMode double-mount', async () => {
+  test('ArtifactPreviewSurface loads blob + metadata, renders rich Markdown directly without source tab, and cleans up StrictMode double-mount', async () => {
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     const mdBytes = new TextEncoder().encode('# Report\n\n## Summary\n\nDetails')
@@ -530,20 +533,10 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
         'artifact surface omits redundant path text rendered in tab label',
       )
       assert.ok(pane.querySelector('.artifact-markdown-preview') !== null, 'renders Markdown rich preview')
+      assert.ok(pane.querySelector('.helmx-tabs-segmented') === null, 'omits Rich/Source tab switcher')
+      assert.ok(pane.querySelector('.preview-modal-code') === null, 'never renders source code block for Markdown artifact')
       assert.ok(pane.querySelector('button[aria-label="Copy"]') !== null)
       assert.ok(pane.querySelector('.preview-surface-download-btn') !== null)
-
-      const sourceTab = [...pane.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) =>
-        el.textContent?.includes('Source'),
-      )
-      assert.ok(sourceTab !== undefined)
-      await act(async () => {
-        sourceTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
-        sourceTab.click()
-      })
-      await flush()
-      assert.ok(pane.querySelector('.preview-modal-code') !== null, 'toggles to Markdown source view')
-      assert.ok(pane.querySelector('.artifact-markdown-preview') === null)
     } finally {
       mounted.unmount()
     }

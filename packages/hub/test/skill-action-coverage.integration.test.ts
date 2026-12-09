@@ -400,6 +400,7 @@ test('parity anti-leak gate: freezes CORE_OPERATIONS action:false allowlist and 
     ['search', ['notes', 'search']],
     ['read', ['notes', 'read']],
     ['create', ['notes', 'create']],
+    ['import', ['notes', 'import']],
     ['save', ['notes', 'save']],
     ['delete', ['notes', 'delete']],
     ['capture_conversation', ['notes', 'capture']],

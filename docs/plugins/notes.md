@@ -58,7 +58,7 @@
 
 - **有效 Vault 根目录与跨节点路由**：默认库（`id: 'default'`）继承 `notes` 角色当前配置的 `(nodeId ?? 'local', cwd)`（本地缺失时回退插件配置 `vaultDir` 或 `<dataDir>/notes`）；外挂库清单 `{ id, label, nodeId, path, autoCommit? }` 持久化于 `ctx.doc('sources', { vaults: [] }, { public: true, durable: true })`。全部文件、资产与 Git 操作统一经由共享跨节点底座 `ctx.host.scopedFs`、`ctx.host.scanNodeTree`、`ctx.host.withTargetLock` 与 `ctx.host.readOnlyGitHistory` 执行（跨 POSIX/Windows 路径规则，绝不对远端路径调用本机 `fs.realpath`）。
 - **0ms 离线快速失败与 FTS5 缓存保留**：远端节点离线时，单库操作与 `@` 引用解析 0ms 直接返回 `409 node_offline`（绝不回退本机）；`NotesSearchIndex.syncAllVaults` 通过 `preserveVaultIds` 完整保留离线挂载库的 SQLite FTS5 与反链缓存行（仅在显式 `remove_vault` 时清理），同时 `complete_notes` 与 `Mod+K` Omnibox 跳过离线库而不阻塞在线库；前端对离线库展示清晰空态，节点经 `node.changed` 重连后自动增量同步并恢复界面。
-- **显式 `Profile.restrictToCwd` 工作区守卫**：默认 `notes` 角色不设 `restrictToCwd: true`，具备与人类同等跨目录/跨节点挂载平权；当用户对任意沙箱角色显式启用 `Profile.restrictToCwd === true` 时，`add_vault` 与 `import_asset` 在任何文件系统 IO 前严格强制 **同 `nodeId`** 且目标路径词法与规范路径包含于 `conversation.cwd` 内，越界或跨节点一律返回 `403 path_outside_workspace`。
+- **显式 `Profile.restrictToCwd` 工作区守卫**：默认 `notes` 角色不设 `restrictToCwd: true`，具备与人类同等跨目录/跨节点挂载平权；当用户对任意沙箱角色显式启用 `Profile.restrictToCwd === true` 时，`add_vault`、`import` 与 `import_asset` 在任何文件系统 IO 前严格强制 **同 `nodeId`** 且目标路径词法与规范路径包含于 `conversation.cwd` 内，越界或跨节点一律返回 `403 path_outside_workspace`。
 - **严格边界校验与流式附件**：只允许 Vault 内相对 POSIX `.md` 路径（拒绝 `..`、绝对路径、反斜杠与 `.` 开头隐藏项），所有读写删均由 `ScopedNodeFs` 强制规范路径 containment 拒绝逃逸符号链接（`403 notes_path_escape`）；保存支持 `expectedSha256` 乐观锁（`409 conflict`）与 `SecretStash` 脱敏；`GET /assets` 通过 `scopedFs.openBinaryStream` 按 `1 MiB` 分块流式输出（避免 20 MiB 单帧 Base64 堆峰值），按魔数嗅探 MIME 并对非 `inlineSafe` 类型强制 `application/octet-stream` + `attachment`。
 
 ### 4. 实时刷新与编辑草稿保护
@@ -71,7 +71,7 @@
 
 ### 公开动作、认证附件路由与动态 CLI（`visibility: 'public'`，`exposeToPrompt: false`）
 
-本插件不暴露直投模型工具，以下 25 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量；`create` / `read` / `edit` / `save` / `rename` / `capture_conversation`、`search` 命中项及 `index` 顶层均由服务端单源返回 `vault`、`nodeId` 与可直接用于聊天 Markdown 的 `target` 深链）：
+本插件不暴露直投模型工具，以下 26 个公开动作均按需通过 `run_action`、HTTP `/api/actions/builtin:notes/<id>`、Web「笔记库」与动态 CLI 调用（保留路径安全与 CAS 乐观锁不变量；`create` / `import` / `read` / `edit` / `save` / `rename` / `capture_conversation`、`search` 命中项及 `index` 顶层均由服务端单源返回 `vault`、`nodeId` 与可直接用于聊天 Markdown 的 `target` 深链）：
 
 | 动作 ID | 动态 CLI | 幂等 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -85,6 +85,7 @@
 | `grep` | `helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` | 是 | 单篇笔记内按字面子串（`query` 或多词 OR `queries`，禁用正则）精准定位 1-based 原始行号与上下文行，返回 `{ path, totalLines, matches: [{ line, text, before?, after? }], truncated }`（单行 `<= 500` 字符、总输出 `<= 32 KiB`、脱敏防护） |
 | `edit` | `helmx notes edit <path> [--vault <id>] [--old-text <text>] [--new-text <text>] [--edits <json>] [--append <text>] [--expected-sha256 <sha>]` | 否 | 对单篇笔记执行唯一精确替换（单处或 1~50 处原子批量）或三段式感知的正文末尾追加（存在尾部 `### 原始记录` 时自动插入在其分隔线之前并保留 BOM/CRLF），内置 CAS 与一次并发冲突自动重试，仅返回精简元数据 `{ path, sha256, modifiedAt, size, totalLines, appliedEdits }` |
 | `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]` | 否 | 免覆盖原子新建 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；无 `tags` 时零 YAML 纯净落盘；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并递增 `meta.rev` |
+| `import` | `helmx notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>] [--tags <json>]` | 否 | 免复述无损导入本机/远端节点 Markdown 或 UTF-8 文本文件（`sourcePath`，相对路径按当前会话 `cwd` 解析并校验 `restrictToCwd`）或对话产物（`artifactId`，与 `sourcePath` 互斥）至指定 Vault；原样保留已有 frontmatter（仅合并 `tags` 并按会话补充 `source` 溯源）、脱敏免覆盖落盘、同步索引并返回精简元数据与 `target` 深链 |
 | `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并递增 `meta.rev` |
 | `rename` | `helmx notes rename <path> [--title <title>] [--new-path <relPath>] [--vault <id>]` | 否 | 原子重命名或跨目录移动单篇 `.md` 笔记（拒绝非法文件名字符与重名冲突 `409 already_exists`）、双向重写同库入向与出向相对 Markdown 及 `assets/` 链接、同步 FTS5 索引、调度 Git rename 提交并递增 `meta.rev` |
 | `delete` | `helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]` | 否 | 安全删除单篇 `.md`、移除索引并递增 `meta.rev`；显式传入 `deleteOrphanAssets` 时仅检查/清理 `assets/` 内确认无其他引用的孤儿附件，返回 `deletedAssets` 与 `retainedAssets` |
@@ -112,6 +113,7 @@
 - **全屏视图**：`screen:builtin:notes/library`（`NotesLibraryScreen`，左侧栏顶部内置 `28px` 笔记本切换器及右侧 `<DetailDrawer>` 关联/重命名/取消关联管理抽屉，通过 `usePersistedState` 持久活跃笔记本并与 `?vault=` URL 协同；按 `vault` 隔离编辑器会话与标签页避免同名相对路径冲突，切库前自动刷盘脏草稿；阅读态「问 AI」携带 `ContextReference` 唤出待命页）。
 - **输入框 `@` 补全与上下文解析**：注册 `ctx.ui.composerCompleter`（`id: 'note-references'`，`trigger: '@'`，`priority: 80`，动作源 `complete_notes`）与 `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)`；默认库引用 ID 为 `<relPath>`，外挂库为 `<vaultId>:<relPath>`，支持整篇引用超预算时的整行对齐截断 + 剩余 `H1–H3` 单行有界大纲与 `builtin:notes.read`/`grep`/`edit` 续读提示，以及 `#L<start>(-L?<end>)?` 行片截取（未超预算时诚实保持 `truncated="false"` 并输出中性 `contextHint` 注释，超预算时同样整行对齐截断）。
 - **对话 `+` 菜单与 `/capture` 斜杠命令**：注册 `COMPOSER_MENU_SLOT`（`notes-capture-menu-item`，导出自 `client.tsx` `ComposerCaptureMenuItem`）与会话命令 `/capture`（`id: 'capture-conversation'`，`surfaces: ['conversation']`，动作 `capture_conversation`），支持静默提炼对话入库并分屏直达新笔记。
+- **预览工具栏「转为笔记」插槽**：注册 `PREVIEW_TOOLBAR_SLOT`（`notes-preview-save-button`，导出自 `client.tsx` `PreviewSaveToNotesButton`），在产物与工作区 Markdown 文件预览工具栏提供一键转存（单库直接存入 `inbox/YYYY-MM/`，多在线库经轻量 `DropdownMenu` 选择目标库），完成后可一键打开目标笔记；停用插件后即时消失。
 - **命令面板**：全局入口 `open-library`（「打开笔记库」，指向 `screen:builtin:notes/library`）与 `create-note`（「新建笔记」，指向 `screen:builtin:notes/library?create=1`），会话命令 `capture-conversation`（`/capture`），以及 3 条 `screenIds: ['library']` 上下文命令：`view-all-notes`（重置筛选查看全部笔记）、`view-inbox`（筛选收件箱 `?folder=inbox`）与 `open-assistant`（打开笔记助手 `conversation:profile:notes`）。
 - **全局搜索与空态推荐**：提供 `helmx.search` 能力（含 `meta`、`search` 与空态 `suggest`）——跨全部可用笔记本检索与推荐，外挂库副标题带笔记本名称前缀，命中深链在非默认库携带 `?vault=<enc>&path=<enc>`，停用即时释放。
 
@@ -134,7 +136,7 @@
 | 契约与 JSON Schema | [`packages/plugins/src/notes/contracts.ts`](../../packages/plugins/src/notes/contracts.ts) |
 | 默认 `SYSTEM.md` 与 4 条引导词 | [`packages/plugins/src/notes/defaults.ts`](../../packages/plugins/src/notes/defaults.ts) |
 | 零依赖 Frontmatter 与原始记录解析器 | [`packages/plugins/src/notes/frontmatter.ts`](../../packages/plugins/src/notes/frontmatter.ts) |
-| 安全 Vault 扫描、读写、CAS 保存、删除、篇内搜行与局部编辑 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts)、[`packages/plugins/src/notes/grep.ts`](../../packages/plugins/src/notes/grep.ts)、[`packages/plugins/src/notes/edit.ts`](../../packages/plugins/src/notes/edit.ts)、[`packages/plugins/src/notes/markdown-headings.ts`](../../packages/plugins/src/notes/markdown-headings.ts) |
+| 安全 Vault 扫描、读写、CAS 保存、删除、导入、篇内搜行与局部编辑 | [`packages/plugins/src/notes/vault.ts`](../../packages/plugins/src/notes/vault.ts)、[`packages/plugins/src/notes/import-note.ts`](../../packages/plugins/src/notes/import-note.ts)、[`packages/plugins/src/notes/grep.ts`](../../packages/plugins/src/notes/grep.ts)、[`packages/plugins/src/notes/edit.ts`](../../packages/plugins/src/notes/edit.ts)、[`packages/plugins/src/notes/markdown-headings.ts`](../../packages/plugins/src/notes/markdown-headings.ts) |
 | 插件隔离 SQLite FTS5 + 反向链接索引与纯标准 Markdown 链接解析 | [`packages/plugins/src/notes/search-index.ts`](../../packages/plugins/src/notes/search-index.ts)、[`packages/plugins/src/notes/markdown-links.ts`](../../packages/plugins/src/notes/markdown-links.ts) |
 | 只读 Git 版本历史与对话沉淀提炼 | [`packages/plugins/src/notes/git-history.ts`](../../packages/plugins/src/notes/git-history.ts)、[`packages/plugins/src/notes/capture.ts`](../../packages/plugins/src/notes/capture.ts) |
 | 安全附件存储、魔数 MIME 嗅探与流式上传下载 | [`packages/plugins/src/notes/assets.ts`](../../packages/plugins/src/notes/assets.ts) |

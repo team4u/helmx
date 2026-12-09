@@ -505,6 +505,73 @@ export const CREATE_INPUT_SCHEMA = s.object({
   tags: s.optional(s.array(s.string(), { description: 'Optional initial frontmatter tags' })),
 })
 
+export const IMPORT_NOTE_INPUT_SCHEMA = s.object({
+  sourcePath: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Source Markdown or UTF-8 text file path on the target node (relative paths resolve against the calling conversation cwd; mutually exclusive with artifactId)',
+    }),
+  ),
+  nodeId: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Optional compute node ID hosting sourcePath (defaults to the calling conversation nodeId, or "local" outside a conversation)',
+    }),
+  ),
+  artifactId: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Conversation artifact ID to import directly as a Markdown note (mutually exclusive with sourcePath)',
+    }),
+  ),
+  conversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description:
+        'Optional conversation ID used to authorize artifactId reads, resolve relative sourcePath, and record frontmatter source provenance (defaults to current conversation context)',
+    }),
+  ),
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  folder: s.optional(
+    s.string({
+      description:
+        'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM in default vault, or vault root in external vaults)',
+    }),
+  ),
+  title: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional note filename title without .md extension (defaults to the source filename stem)',
+    }),
+  ),
+  tags: s.optional(
+    s.array(s.string(), {
+      description: 'Optional frontmatter tags to add or merge with any existing frontmatter tags',
+    }),
+  ),
+})
+
+export const IMPORT_NOTE_OUTPUT_SCHEMA = s.object({
+  vault: s.string({ description: 'Target Vault ID where the imported note was saved' }),
+  nodeId: s.string({ description: 'Compute node ID hosting the target Vault' }),
+  path: s.string({ description: 'Vault-relative POSIX path of the newly imported note' }),
+  title: s.string({ description: 'Resolved display title derived from the imported filename' }),
+  target: s.string({
+    description: 'Declarative deep-link navigation target to open the imported note directly',
+  }),
+  tags: s.array(s.string(), { description: 'Normalized frontmatter tags present on the imported note' }),
+  sourceKind: s.enum(['artifact', 'file'] as const, {
+    description: 'Origin kind of the imported note ("artifact" or "file")',
+  }),
+  sourceConversation: s.optional(NOTE_SOURCE_CONVERSATION_SCHEMA),
+  sha256: s.string({ description: 'SHA-256 digest of the persisted note content' }),
+  modifiedAt: s.number({ description: 'File modified timestamp in epoch milliseconds' }),
+  size: s.integer({ description: 'Persisted file size in UTF-8 bytes' }),
+  totalLines: s.integer({ minimum: 0, description: 'Total number of lines in the persisted note' }),
+})
+
 export const RENAME_INPUT_SCHEMA = s.object({
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
   path: s.string({ minLength: 1, description: 'Current Vault-relative POSIX path of the note to rename or move' }),
@@ -893,6 +960,8 @@ export type NoteSourceConversation = Infer<typeof NOTE_SOURCE_CONVERSATION_SCHEM
 export type NoteReadResult = Infer<typeof READ_OUTPUT_SCHEMA>
 export type NoteSaveResult = Infer<typeof SAVE_OUTPUT_SCHEMA>
 export type CreateNoteInput = Infer<typeof CREATE_INPUT_SCHEMA>
+export type ImportNoteInput = Infer<typeof IMPORT_NOTE_INPUT_SCHEMA>
+export type ImportNoteResult = Infer<typeof IMPORT_NOTE_OUTPUT_SCHEMA>
 export type RenameNoteInput = Infer<typeof RENAME_INPUT_SCHEMA>
 export type NoteRenameResult = Infer<typeof RENAME_OUTPUT_SCHEMA>
 export type NoteRetainedAssetReason = Infer<typeof RETAINED_ASSET_REASON_SCHEMA>

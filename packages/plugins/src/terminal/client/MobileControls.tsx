@@ -675,6 +675,10 @@ export function MobileControls({
     return [...recommended, ...others]
   }, [prefs.keybindings, activePresetId])
 
+  const handleConsumePendingSendBoxInsert = useCallback((seq: number): void => {
+    setPendingSendBoxInsert((prev) => (prev?.seq === seq ? null : prev))
+  }, [])
+
   useEffect(() => {
     if (autoFocusSendBox) setAutoFocusSendBox(false)
   }, [autoFocusSendBox])
@@ -940,6 +944,7 @@ export function MobileControls({
           onClose={() => setActivePanel('none')}
           autoFocus={autoFocusSendBox}
           pendingInsert={pendingSendBoxInsert}
+          onConsumePendingInsert={handleConsumePendingSendBoxInsert}
           onUploadAttachments={onUploadAttachments}
         />
       ) : null}

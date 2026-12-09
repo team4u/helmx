@@ -58,6 +58,7 @@ import {
   formatActiveModifiersLabel,
   hasActiveMobileModifier,
   hasLockedMobileModifier,
+  parsePersistedSendBoxDraft,
   parsePersistedSendBoxHistory,
   parseWorkspaceFileList,
   pushSendBoxHistory,
@@ -83,6 +84,7 @@ export interface SendBoxProps {
   onConsumeOnceModifiers?: () => void
   onClearModifiers?: () => void
   pendingInsert?: { seq: number; text: string } | null
+  onConsumePendingInsert?: (seq: number) => void
   onUploadAttachments?: (files: readonly File[]) => Promise<readonly string[]>
   onBlockedAttempt?: () => void
 }
@@ -172,13 +174,38 @@ export function SendBox({
   onConsumeOnceModifiers,
   onClearModifiers,
   pendingInsert,
+  onConsumePendingInsert,
   onUploadAttachments,
   onBlockedAttempt,
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
 
-  const [text, setText] = useState('')
+  const draftScopeKey = terminalId ? `term:${terminalId}` : undefined
+  const [text, setPersistedText, clearPersistedText] = usePersistedState<string>(
+    'sendbox-draft',
+    '',
+    {
+      tier: 'local',
+      scopeKey: draftScopeKey,
+      parse: parsePersistedSendBoxDraft,
+      debounceMs: 150,
+    },
+  )
+  const setText = useCallback(
+    (next: string | ((prev: string) => string)): void => {
+      if (typeof next === 'function') {
+        setPersistedText(next)
+        return
+      }
+      if (next === '') {
+        clearPersistedText()
+        return
+      }
+      setPersistedText(next)
+    },
+    [setPersistedText, clearPersistedText],
+  )
   const [sending, setSending] = useState(false)
   const [uploadingCount, setUploadingCount] = useState(0)
   const uploadingAttachments = uploadingCount > 0
@@ -222,6 +249,20 @@ export function SendBox({
   onModifierInterceptRef.current = onModifierIntercept
   const onConsumeOnceModifiersRef = useRef(onConsumeOnceModifiers)
   onConsumeOnceModifiersRef.current = onConsumeOnceModifiers
+  const onConsumePendingInsertRef = useRef(onConsumePendingInsert)
+  onConsumePendingInsertRef.current = onConsumePendingInsert
+
+  const prevTerminalIdRef = useRef(terminalId)
+  useEffect(() => {
+    if (prevTerminalIdRef.current === terminalId) return
+    prevTerminalIdRef.current = terminalId
+    historyIdxRef.current = -1
+    historyDraftRef.current = ''
+    setMention(null)
+    setMentionItems([])
+    setMentionError(false)
+    setPendingMultiLineSubmit(null)
+  }, [terminalId])
 
   const dispatchInterceptedRawKey = useCallback((rawKey: string): void => {
     const mods = activeModifiersRef.current
@@ -273,13 +314,15 @@ export function SendBox({
     }
     if (didAutoFocusRef.current) return
     didAutoFocusRef.current = true
-    textareaRef.current?.focus()
+    const el = textareaRef.current
+    if (el) focusAndSetCaret(el, textRef.current.length)
   }, [autoFocus])
 
   useEffect(() => {
     if (!pendingInsert || pendingInsert.seq === lastInsertSeqRef.current) return
     lastInsertSeqRef.current = pendingInsert.seq
     const insertion = pendingInsert.text
+    onConsumePendingInsertRef.current?.(pendingInsert.seq)
     if (insertion === '') return
     historyIdxRef.current = -1
     setPendingMultiLineSubmit(null)
@@ -294,7 +337,7 @@ export function SendBox({
       setTimeout(() => textareaRef.current?.focus(), 0)
       return prev === '' ? insertion : `${prev}${insertion}`
     })
-  }, [pendingInsert])
+  }, [pendingInsert, setText])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -349,7 +392,7 @@ export function SendBox({
       setMentionError(false)
       if (textareaRef.current) focusAndSetCaret(textareaRef.current, nextCursorPos)
     },
-    [mention, text],
+    [mention, text, setText],
   )
 
   const mentionsOpen = mention !== null && Boolean(terminalId)
@@ -400,7 +443,7 @@ export function SendBox({
         setSending(false)
       }
     },
-    [disabled, sending, uploadingAttachments, text, getXterm, onSendSequence, setHistory, onBlockedAttempt],
+    [disabled, sending, uploadingAttachments, text, getXterm, onSendSequence, setHistory, setText, onBlockedAttempt],
   )
 
   const insertUploadedAttachmentPaths = useCallback(
@@ -431,7 +474,7 @@ export function SendBox({
         setUploadingCount((prev) => Math.max(0, prev - 1))
       }
     },
-    [disabled, onUploadAttachments],
+    [disabled, onUploadAttachments, setText],
   )
 
   const handlePaste = useCallback(
@@ -497,7 +540,7 @@ export function SendBox({
         if (el.isConnected) focusAndSetCaret(el, cursor)
       })
     }
-  }, [disabled, terminalId])
+  }, [disabled, terminalId, setText])
 
   const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
     const nativeEvent = e.nativeEvent as InputEvent
@@ -814,8 +857,14 @@ export function SendBox({
                 <DropdownMenuTrigger asChild>
                   <IconButton
                     variant="ghost"
-                    size="sm"
-                    icon={uploadingAttachments ? 'loader' : 'plus'}
+                    size="md"
+                    icon={
+                      uploadingAttachments ? (
+                        <HelmxIcon name="loader" size={16} />
+                      ) : (
+                        <HelmxIcon name="plus" size={18} />
+                      )
+                    }
                     label={t(TERMINAL_INPUT_COPY.sendBoxAddMenu)}
                     disabled={disabled || uploadingAttachments}
                     className="term-sendbox-attach-btn"
@@ -827,7 +876,7 @@ export function SendBox({
                   portalled
                   align="start"
                   side="top"
-                  sideOffset={6}
+                  sideOffset={8}
                   className="term-sendbox-add-popover"
                   onCloseAutoFocus={(e) => {
                     if (skipAddMenuCloseFocusRef.current) {
@@ -862,7 +911,7 @@ export function SendBox({
             ) : onUploadAttachments ? (
               <IconButton
                 variant="ghost"
-                size="sm"
+                size="md"
                 icon={uploadingAttachments ? 'loader' : 'paperclip'}
                 label={t(TERMINAL_INPUT_COPY.sendBoxAttachFile)}
                 disabled={disabled || uploadingAttachments}
@@ -875,7 +924,7 @@ export function SendBox({
             ) : terminalId ? (
               <IconButton
                 variant="ghost"
-                size="sm"
+                size="md"
                 icon="at-sign"
                 label={t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}
                 disabled={disabled}
@@ -941,6 +990,7 @@ export function SendBox({
                     size={14}
                     className={sending ? 'term-shortcut-running-spin' : undefined}
                   />
+                  <span className="term-sendbox-split-label">{t(TERMINAL_INPUT_COPY.sendBoxSend)}</span>
                 </button>
                 <div className="term-sendbox-split-divider" />
                 <DropdownMenuTrigger asChild>
@@ -961,7 +1011,7 @@ export function SendBox({
                 portalled
                 align="end"
                 side="top"
-                sideOffset={6}
+                sideOffset={8}
                 className="term-sendbox-split-menu"
                 data-testid="terminal-sendbox-send-dropdown"
                 onCloseAutoFocus={(e) => {

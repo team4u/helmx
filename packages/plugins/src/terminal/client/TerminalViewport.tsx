@@ -1222,6 +1222,10 @@ export function TerminalViewport({
     setDesktopSendBoxOpen(true)
   }, [])
 
+  const handleConsumePendingSendBoxInsert = useCallback((seq: number): void => {
+    setPendingSendBoxInsert((prev) => (prev?.seq === seq ? null : prev))
+  }, [])
+
   const handleFocusTerminal = useCallback((): void => {
     if (!latestRef.current.xtermNativeKeyboardDisabled) managerRef.current?.focus()
   }, [])
@@ -1495,6 +1499,7 @@ export function TerminalViewport({
             }}
             autoFocus
             pendingInsert={pendingSendBoxInsert}
+            onConsumePendingInsert={handleConsumePendingSendBoxInsert}
             onUploadAttachments={uploadTerminalAttachments}
           />
         ) : null}

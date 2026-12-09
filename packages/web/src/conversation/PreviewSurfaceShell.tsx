@@ -1,4 +1,6 @@
 import type { ReactNode, RefObject } from 'react'
+import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge,
   Button,
@@ -6,7 +8,6 @@ import {
   CopyButton,
   HelmxIcon,
   LoadingState,
-  SegmentedControl,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -15,8 +16,6 @@ import type { FilePreviewLoadState } from './use-file-preview.js'
 
 export interface PreviewMarkdownControlsProps {
   markdown: boolean
-  view: 'rich' | 'source'
-  onViewChange: (view: 'rich' | 'source') => void
   text: string | null
   outlineCount: number
   activeHeadingIndex: number | undefined
@@ -24,40 +23,22 @@ export interface PreviewMarkdownControlsProps {
 }
 
 /**
- * Shared Markdown view-mode segmented switch (`Rich` / `Source`) + outline popover
- * reused across both embedded preview surfaces and preview modals.
+ * Shared Markdown outline popover reused across embedded preview surfaces and preview modals.
  */
 export function PreviewMarkdownControls({
   markdown,
-  view,
-  onViewChange,
   text,
   outlineCount,
   activeHeadingIndex,
   onSelectHeading,
 }: PreviewMarkdownControlsProps): ReactNode {
-  const { t } = useWebLocale()
-  if (!markdown) return null
+  if (!markdown || outlineCount === 0) return null
   return (
-    <>
-      <SegmentedControl<'rich' | 'source'>
-        size="sm"
-        value={view}
-        onValueChange={(v) => onViewChange(v)}
-        aria-label={t('conv.artifact.viewModeAria')}
-        items={[
-          { value: 'rich', label: t('conv.artifact.viewRich') },
-          { value: 'source', label: t('conv.artifact.viewSource') },
-        ]}
-      />
-      {outlineCount > 0 ? (
-        <MarkdownOutlinePopover
-          text={text ?? ''}
-          activeHeadingIndex={activeHeadingIndex}
-          onSelectHeading={onSelectHeading}
-        />
-      ) : null}
-    </>
+    <MarkdownOutlinePopover
+      text={text ?? ''}
+      activeHeadingIndex={activeHeadingIndex}
+      onSelectHeading={onSelectHeading}
+    />
   )
 }
 
@@ -73,6 +54,7 @@ export interface PreviewSurfaceShellProps {
   onRetry?: () => void
   retrying?: boolean
   markdownControls: PreviewMarkdownControlsProps
+  toolbarSlotProps?: PreviewToolbarSlotProps
   headerBadges?: ReactNode
   headerActions?: ReactNode
   modalBodyRef: RefObject<HTMLDivElement | null>
@@ -96,6 +78,7 @@ export function PreviewSurfaceShell({
   onRetry,
   retrying = false,
   markdownControls,
+  toolbarSlotProps,
   headerBadges,
   headerActions,
   modalBodyRef,
@@ -123,6 +106,15 @@ export function PreviewSurfaceShell({
         <div className="pane-actions preview-surface-actions">
           <PreviewMarkdownControls {...markdownControls} />
           {headerActions}
+          {toolbarSlotProps !== undefined ? (
+            <PluginSlot
+              ownerPluginId="builtin:preview"
+              name={PREVIEW_TOOLBAR_SLOT}
+              conversationId={toolbarSlotProps.source.conversationId}
+              inline
+              slotProps={{ ...toolbarSlotProps }}
+            />
+          ) : null}
           {copyText !== undefined && copyText !== null ? (
             <CopyButton
               text={copyText}

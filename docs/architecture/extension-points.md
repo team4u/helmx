@@ -5,7 +5,7 @@
 > - **解决的问题**：定义微内核向插件开放的全部后端生命周期、动作、存储、安全边界与前端 UI 挂载契约，使功能可以热插拔且不向内核渗漏业务特判。
 > - **核心速览**：
 >   - **后端四 Hook + 三类核心存储**：`input`、`before_turn`、`agent_spawn`（around）、`turn_settled` 覆盖完整推理周期；状态与数据按高频会话（`ctx.sessionDoc`）、低频全局（`ctx.doc` <= 2 MiB）与键值对（`ctx.kv` <= 256 KiB）分层。
->   - **10 种 `ctx.ui` 表面 + 8 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
+>   - **10 种 `ctx.ui` 表面 + 9 个宿主保留插槽**：前端统一收口于 `client.tsx` 单轨 ESM 构建；待命态（Standby）与已落库会话共享斜杠命令、快捷键与输入区扩展插槽。
 >   - **能力总线与出站护栏**：`ctx.provide` / `ctx.consume` 实现插件解耦协作；`ctx.humanChannel` 与 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 守住人类渠道来源诚实与只读规划边界；`ctx.host` 暴露跨节点受控文件/目录树/只读 Git 历史基座与无状态 `completeText` 单次模型补全；流式动态路由纳入 `liveTasks` 并全链路脱敏。
 
 ---
@@ -110,7 +110,7 @@ flowchart LR
 
 ---
 
-## 6. 前端 `ctx.ui` 10 大表面与 8 个宿主插槽
+## 6. 前端 `ctx.ui` 10 大表面与 9 个宿主插槽
 
 插件前端遵循单轨 React 构建原则：唯一入口 `client.tsx` 经 `@helmx/plugin-build` 打包为 ESM，运行期通过 `UI_SHARED_EXPORTS`（`@helmx/ui`：React 原语、`Screen`、`ScreenToolbar`、`ScreenSection`、`DetailDrawer`、`ModalDialog`、`ZoomPanStage` 等；`ScreenFrame` 为宿主专用，不向插件导出）与 `PLUGIN_CLIENT_SHARED_EXPORTS`（`@helmx/plugin-client`：`usePluginContext`、`usePluginDoc`、`usePluginSessionDoc`、`useConversations`、`useTimelineToolCalls`、`ModelPickerControl`、`MarkdownView`、`PluginSlot` 等）共享宿主实例，与 `@helmx/web` 完全解耦。
 
@@ -127,9 +127,9 @@ flowchart LR
 | `workbenchPanel` | `'workbench.panel'` | 右侧统一舞台工作台标签页（支持 `layout: 'padded' \| 'full-bleed'`、`preferredWidth: 'compact' \| 'wide'` 自适应宿主容器、右栏会话内联页签切换，以及通过 `WorkbenchPanelProps.onDirtyChange` 向右舞台页签与版本自动刷新门控上报未保存编辑态）。 |
 | `command` | `'commandPalette'` | 命令面板动作、斜杠命令、可选全局快捷键绑定，以及基于 `surfaces` / `screenIds` 的 Omnibox 上下文亲和声明。 |
 | `settingsPanel` | `'settings.panel'` | 插件中心 / 设置页中的配置面板视图。 |
-| `slot` | `'plugin.slot'` | 精准注入宿主预留的 8 个界面扩展插槽之一。 |
+| `slot` | `'plugin.slot'` | 精准注入宿主预留的 9 个界面扩展插槽之一。 |
 
-### 6.2 宿主保留插槽全表（`HOST_SLOT_CATALOG` 全部 8 项）
+### 6.2 宿主保留插槽全表（`HOST_SLOT_CATALOG` 全部 9 项）
 
 定义真源见 [ui.ts](../../packages/protocol/src/ui.ts)：
 
@@ -143,6 +143,7 @@ flowchart LR
 | `COMPOSER_MENU_SLOT` | `builtin:composer/menu` | `ComposerMenuSlotProps` (`onCloseMenu?` 等，继承 Toolbar Props) | `optional` | 输入框 `+` 统一菜单中的开关与动作项（支持待命态与已有会话） |
 | `COMPOSER_DOCK_SLOT` | `builtin:composer/dock` | `ComposerScopeProps` (`conversation`, `composer`) | `required` | 会话输入区上方（`AskDock` 之上）停靠托盘（如 `builtin:steps`、`builtin:plan`、`builtin:workflow` / `builtin:swarm`） |
 | `OVERVIEW_CARD_META_SLOT` | `builtin:overview/card-meta` | `OverviewCardMetaSlotProps` (`rootConversation`, `memberIds`) | `required` | 多智能体总览卡片的扩展元信息条 |
+| `PREVIEW_TOOLBAR_SLOT` | `builtin:preview/toolbar` | `PreviewToolbarSlotProps` (`source`, `name`, `mime`, `markdown`, `loaded`, `textExceeded?`, `surface`) | `optional` | 产物与工作区文件预览工具栏（弹窗与右侧舞台共享）的紧凑动作区（如 `builtin:notes` 转为笔记按钮） |
 
 ### 6.3 插件快捷键校验与待命态（Standby）功能对等
 

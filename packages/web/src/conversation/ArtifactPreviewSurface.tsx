@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { FilePreviewBody } from './FilePreviewBody.js'
 import { PreviewSurfaceShell } from './PreviewSurfaceShell.js'
@@ -21,6 +22,23 @@ export function ArtifactPreviewSurface({
   const { t } = useWebLocale()
   const preview = useArtifactPreview({ artifactId, conversationId })
 
+  const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
+    () => ({
+      source: {
+        kind: 'artifact',
+        artifactId,
+        ...(conversationId !== undefined ? { conversationId } : {}),
+      },
+      name: preview.name,
+      mime: preview.mime,
+      markdown: preview.markdown,
+      loaded: preview.state.phase === 'loaded',
+      textExceeded: preview.textState === 'exceeded',
+      surface: 'surface',
+    }),
+    [artifactId, conversationId, preview.name, preview.mime, preview.markdown, preview.state.phase, preview.textState],
+  )
+
   return (
     <PreviewSurfaceShell
       surfaceKind="artifact"
@@ -38,10 +56,9 @@ export function ArtifactPreviewSurface({
       onRetry={preview.retry}
       retrying={preview.refreshing}
       modalBodyRef={preview.modalBodyRef}
+      toolbarSlotProps={toolbarSlotProps}
       markdownControls={{
         markdown: preview.markdown,
-        view: preview.view,
-        onViewChange: preview.setView,
         text: preview.text,
         outlineCount: preview.markdownOutline.length,
         activeHeadingIndex: preview.activeMarkdownHeading,
@@ -57,7 +74,7 @@ export function ArtifactPreviewSurface({
           textState={preview.textState}
           isTextLike={preview.isTextLike}
           markdown={preview.markdown}
-          view={preview.view}
+          view="rich"
           language={preview.language}
           conversationId={conversationId}
           markdownPreviewRef={preview.markdownPreviewRef}

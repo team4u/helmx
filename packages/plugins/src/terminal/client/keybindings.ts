@@ -655,6 +655,10 @@ export function parseDesktopShortcutPinned(raw: unknown): boolean | undefined {
 
 const MAX_SENDBOX_HISTORY = 30
 
+export function parsePersistedSendBoxDraft(raw: unknown): string | undefined {
+  return typeof raw === 'string' ? raw : undefined
+}
+
 export function parsePersistedSendBoxHistory(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const out: string[] = []

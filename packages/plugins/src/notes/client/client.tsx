@@ -1,8 +1,9 @@
 /**
  * Unified React client entrypoint for `builtin:notes` (`client.tsx`):
  * - Imports shared hub widget styles (`./hub-widgets.css`);
- * - Exports `NotesLibraryScreen` (full-screen Notes Library) and
- *   `ComposerCaptureMenuItem` (`COMPOSER_MENU_SLOT` silent `/capture` trigger).
+ * - Exports `NotesLibraryScreen` (full-screen Notes Library),
+ *   `ComposerCaptureMenuItem` (`COMPOSER_MENU_SLOT` silent `/capture` trigger),
+ *   and `PreviewSaveToNotesButton` (`PREVIEW_TOOLBAR_SLOT` one-click import action).
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './hub-widgets.css'
@@ -13,3 +14,8 @@ export {
   type CaptureConversationResult,
   type ComposerCaptureMenuItemProps,
 } from './ComposerCaptureMenuItem.tsx'
+export {
+  PreviewSaveToNotesButton,
+  type ImportedNoteSummary,
+  type PreviewSaveToNotesButtonProps,
+} from './PreviewSaveToNotesButton.tsx'

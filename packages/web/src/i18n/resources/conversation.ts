@@ -554,9 +554,7 @@ export const conversationMessages = {
   // --- Artifact preview modal -----------------------------------------------------------------------------
   'conv.artifact.downloadFailed': { en: 'Download failed', 'zh-CN': '下载失败' },
   'conv.artifact.previewAria': { en: 'Artifact preview: {name}', 'zh-CN': '产物预览：{name}' },
-  'conv.artifact.viewModeAria': { en: 'View mode', 'zh-CN': '视图模式' },
-  'conv.artifact.viewRich': { en: 'Rich text', 'zh-CN': '富文本' },
-  'conv.artifact.viewSource': { en: 'Source', 'zh-CN': '源码' },
+  'conv.artifact.toolbarAria': { en: 'Preview actions', 'zh-CN': '预览操作' },
   'conv.artifact.copy': { en: 'Copy', 'zh-CN': '复制' },
   'conv.artifact.closeAria': { en: 'Close preview', 'zh-CN': '关闭预览' },
   'conv.artifact.loading': { en: 'Loading artifact…', 'zh-CN': '正在加载产物…' },

@@ -1,4 +1,6 @@
 import type { ReactNode, RefObject } from 'react'
+import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge,
   Button,
@@ -32,6 +34,7 @@ export interface PreviewModalShellProps {
   headerBadges?: ReactNode
   toolbarStart?: ReactNode
   toolbarActions?: ReactNode
+  toolbarSlotProps?: PreviewToolbarSlotProps
   preferToolbar?: boolean
   modalBodyRef: RefObject<HTMLDivElement | null>
   children?: ReactNode
@@ -65,6 +68,7 @@ export function PreviewModalShell({
   headerBadges,
   toolbarStart,
   toolbarActions,
+  toolbarSlotProps,
   preferToolbar = false,
   modalBodyRef,
   children,
@@ -99,12 +103,24 @@ export function PreviewModalShell({
     </Button>
   )
 
+  const previewSlotNode =
+    toolbarSlotProps !== undefined ? (
+      <PluginSlot
+        ownerPluginId="builtin:preview"
+        name={PREVIEW_TOOLBAR_SLOT}
+        conversationId={toolbarSlotProps.source.conversationId}
+        inline
+        slotProps={{ ...toolbarSlotProps }}
+      />
+    ) : null
+
   const toolbarNode = showToolbar ? (
-    <div className="preview-modal-toolbar-inner" role="toolbar" aria-label={t('conv.artifact.viewModeAria')}>
+    <div className="preview-modal-toolbar-inner" role="toolbar" aria-label={t('conv.artifact.toolbarAria')}>
       <div className="preview-modal-toolbar-start">{toolbarStart}</div>
       <div className="preview-modal-toolbar-end">
         {headerBadges}
         {toolbarActions}
+        {previewSlotNode}
         {hasCopy ? (
           <CopyButton
             text={copyText}
@@ -147,6 +163,7 @@ export function PreviewModalShell({
         showToolbar ? undefined : (
           <>
             {toolbarActions}
+            {previewSlotNode}
             {downloadButton}
           </>
         )
