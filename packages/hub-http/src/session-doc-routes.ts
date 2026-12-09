@@ -7,12 +7,7 @@
  * (never a polling/in-memory fallback); both then refuse a pre-aborted request with `499 aborted` before subscribing
  * and open the kernel stream over the shared SSE transport adapter (`sse.ts`).
  */
-import {
-  HelmxError,
-  parseSessionDocSubParam,
-  type PublicPluginSessionDoc,
-  type SessionDocSubscription,
-} from '@helmx/protocol'
+import { HelmxError, parseSessionDocSubParam, type SessionDocSubscription } from '@helmx/protocol'
 import {
   parseDocNameParam,
   parseIdParam,
@@ -126,9 +121,10 @@ function assertRequestNotAborted(ctx: RouteContext): void {
   }
 }
 
-/** Snapshot provider sampled after the buffered subscription exists: the document is read first and the hub seq
- * afterwards, so a synchronous update published during the read is covered by the watermark and `goLive()` never
- * re-sends it. */
+/** Snapshot provider sampled after the buffered subscription exists: the document is read first (it must come back
+ * synchronously — an async getter cannot provide the atomic snapshot-after-subscribe window and fails closed with 501)
+ * and the hub seq afterwards, so a synchronous update published during the read is covered by the watermark and
+ * `goLive()` never re-sends it. */
 function sessionDocSnapshot(
   port: { readonly seq: number },
   plugins: Pick<PluginHost, 'getPublicSessionDoc'>,
@@ -136,24 +132,13 @@ function sessionDocSnapshot(
   name: string,
   conversationId: number,
 ): SessionDocSnapshot {
-  const doc = snapshotDocOf(plugins, pluginId, name, conversationId)
-  return { seq: port.seq, doc }
-}
-
-/** Ensures `getPublicSessionDoc` returns synchronously for atomic snapshot-after-subscribe semantics. */
-export function snapshotDocOf(
-  plugins: Pick<PluginHost, 'getPublicSessionDoc'>,
-  pluginId: string,
-  name: string,
-  conversationId: number,
-): PublicPluginSessionDoc {
-  const result = plugins.getPublicSessionDoc(pluginId, name, conversationId)
-  if ((result as unknown) instanceof Promise) {
+  const doc = plugins.getPublicSessionDoc(pluginId, name, conversationId)
+  if ((doc as unknown) instanceof Promise) {
     throw new HelmxError(
       'not_implemented',
       'current runtime getPublicSessionDoc is async; cannot provide sync conversation document snapshot',
       501,
     )
   }
-  return result
+  return { seq: port.seq, doc }
 }

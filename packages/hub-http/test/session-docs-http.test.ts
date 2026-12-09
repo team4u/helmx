@@ -542,24 +542,20 @@ test('session-doc SSE samples the hub seq after the document read on both routes
       },
     },
   } as unknown as KernelHttpTarget
-  const hub = await startHub({ kernel: samplingKernel, port: 0, sse: { keepaliveMs: 20 } })
-  try {
-    for (const path of ['/api/plugins/p%3Asd/docs/metrics/events?conversationId=1', '/api/session-docs/events?sub=p%3Asd/metrics/1']) {
-      const seqBefore = sessionDocHub.seq
-      const res = await fetch(`${hub.url}${path}`, authInit())
-      assert.equal(res.status, 200)
-      const reader = res.body!.getReader()
-      const snapshotBlock = await readBlock(reader)
-      const snapshot = JSON.parse(snapshotBlock.slice(snapshotBlock.indexOf('data: ') + 6)) as { seq: number; doc: { value: { n: number } } }
-      assert.equal(snapshot.seq, seqBefore + 1, `${path}: watermark sampled after the in-read publish`)
-      assert.deepEqual(snapshot.doc.value, { n: 100 + published }, `${path}: snapshot carries the in-read update`)
-      // The in-read update is covered by the snapshot: the next block is a keepalive comment, never a duplicate update.
-      assert.equal(await readBlock(reader), ': keepalive\n\n', `${path}: in-read update must not be re-sent`)
-      await reader.cancel().catch(() => {})
-      await waitFor(() => sessionDocHub.subscriberCount === 0, { message: 'stream released after cancel' })
-    }
-  } finally {
-    await hub.close()
+  // `goLive()` completes synchronously and the stream keeps its queued handshake frames: ending the hub stream
+  // right after the handler returns lets `res.text()` drain exactly what the route emitted, without a keepalive timer.
+  const handler = createHubHandler({ kernel: samplingKernel, sse: { keepaliveMs: 0 } })
+  for (const path of ['/api/plugins/p%3Asd/docs/metrics/events?conversationId=1', '/api/session-docs/events?sub=p%3Asd/metrics/1']) {
+    const seqBefore = sessionDocHub.seq
+    const res = await handler(new Request(`http://localhost${path}`, authInit()))
+    assert.equal(res.status, 200)
+    sessionDocHub.close()
+    const blocks = parseMultiplexBlocks(await res.text())
+    assert.equal(blocks.length, 1, `${path}: only the snapshot frame, the in-read update must not be re-sent`)
+    const snapshot = blocks[0]!.data as { seq: number; doc: { value: { n: number } } }
+    assert.equal(snapshot.seq, seqBefore + 1, `${path}: watermark sampled after the in-read publish`)
+    assert.deepEqual(snapshot.doc.value, { n: 100 + published }, `${path}: snapshot carries the in-read update`)
+    assert.equal(sessionDocHub.subscriberCount, 0)
   }
 })
 
