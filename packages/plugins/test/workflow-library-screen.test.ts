@@ -1576,6 +1576,7 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       {
         id: 'preset_stage',
         name: 'Deploy Staging',
+        description: 'Pull latest image and rebuild staging',
         workflowName: 'release',
         nodeId: 'gpu-1',
         cwd: '/srv/staging',
@@ -1589,6 +1590,8 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
         id: 'preset_prod',
         name: 'Deploy Prod',
         workflowName: 'release',
+        nodeId: 'local',
+        cwd: '/srv/docker/prod-app',
         confirmBeforeRun: true,
         args: { env: 'prod' },
         createdAt: 1000,
@@ -1645,20 +1648,40 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       ['Import script', 'New preset'],
     )
 
+    // Preset rows stay compact (no leading icon, no wrapping meta row, no timestamp, no row pin action)
+    const stageRow = ui.container.querySelector('[data-preset-id="preset_stage"]')!
+    const prodRow = ui.container.querySelector('[data-preset-id="preset_prod"]')!
+    assert.ok(stageRow.querySelector('.helmx-list-row-leading') === null, '预设行不重复渲染闪电图标')
+    assert.ok(stageRow.querySelector('.helmx-list-row-meta') === null, '预设行不渲染多行折行 meta 槽位')
+    assert.ok(stageRow.querySelector('.helmx-list-row-actions') === null, '预设行尾不再常驻置顶按钮')
+    assert.ok(stageRow.querySelector('.wf-lib-row-facts') === null, '预设行不再展示上次运行耗时与时间戳')
+    assert.equal(
+      stageRow.querySelector('.helmx-list-row-desc')?.textContent,
+      'Pull latest image and rebuild staging',
+      '有描述时直接展示单行描述',
+    )
+    assert.equal(
+      prodRow.querySelector('.helmx-list-row-desc')?.textContent,
+      'release · …/docker/prod-app',
+      '无描述时回退精简目标（省略本机 local）',
+    )
+
     // Unhealthy preset Run button is disabled
     const brokenCard = ui.container.querySelector('[data-preset-id="preset_broken"]')!
-    const brokenRunBtn = brokenCard.querySelector('.wf-preset-run-btn') as HTMLButtonElement
+    const brokenRunBtn = brokenCard.querySelector('.wf-quick-run-btn') as HTMLButtonElement
     assert.equal(brokenRunBtn.disabled, true, '异常预设禁止点击运行')
 
-    // Definition row quick-run button exists ONLY for audit (zero required args), not release or broken
+    // Definition row quick-run button uses the same trailing secondary Button as presets, and omits file size / timestamp
     const releaseRow = ui.container.querySelector('.helmx-list-row[data-workflow-name="release"]')!
     const auditRow = ui.container.querySelector('.helmx-list-row[data-workflow-name="audit"]')!
-    assert.ok(releaseRow.querySelector('.helmx-list-row-actions button') === null)
-    const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
-    assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应有行尾快捷运行按钮')
+    assert.ok(releaseRow.querySelector('.wf-lib-row-facts') === null, '工作流定义行不再展示更新时间与文件大小')
+    assert.ok(releaseRow.querySelector('.helmx-list-row-trailing') === null)
+    assert.ok(auditRow.querySelector('.helmx-list-row-meta') === null, '无徽章的定义行不渲染空 meta 槽位')
+    const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-trailing .wf-quick-run-btn') as HTMLButtonElement | null
+    assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应在 trailing 使用统一的快捷运行按钮')
 
     // 1. Direct preset run (confirmBeforeRun=false) immediately calls run({ preset }) and opens RunDrawer
-    const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-preset-run-btn') as HTMLButtonElement
+    const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-quick-run-btn') as HTMLButtonElement
     await act(async () => {
       stageRunBtn.click()
     })
@@ -1669,7 +1692,7 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     assert.equal(props.params['run'], startedPresetRun.id)
 
     // 2. Confirm-protected preset opens ConfirmDialog first, then runs on confirm
-    const prodRunBtn = ui.container.querySelector('[data-preset-id="preset_prod"] .wf-preset-run-btn') as HTMLButtonElement
+    const prodRunBtn = ui.container.querySelector('[data-preset-id="preset_prod"] .wf-quick-run-btn') as HTMLButtonElement
     await act(async () => {
       prodRunBtn.click()
     })
@@ -1958,13 +1981,16 @@ test('工作流库高频脚本交互：?autorun=1 单次安全触发、改参重
     await act(async () => {})
     assert.deepEqual(h.log.actions.find((a) => a.actionId === 'run')?.input, { preset: 'p_confirm' })
 
-    // 2) Pin toggle button updates preset via preset_save with pinned: true
-    props.setParams({ run: undefined, preset: undefined })
+    // 2) Pin toggle in WorkflowPresetDrawer updates preset via preset_save with pinned: true
+    props.setParams({ run: undefined, preset: 'p_confirm' })
     await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
     await act(async () => {})
-    const pinBtn = ui.container.querySelector<HTMLButtonElement>('button[aria-label="置顶预设"]')!
-    assert.ok(pinBtn !== null)
-    await act(async () => { pinBtn.click() })
+    const presetDrawer = ui.container.querySelector('.wf-lib-drawer')!
+    assert.ok(presetDrawer !== null, '点击预设后应打开预设编辑抽屉')
+    const pinSwitch = presetDrawer.querySelector<HTMLElement>('[aria-label="置顶预设"]')!
+    assert.ok(pinSwitch !== null, '预设抽屉应包含置顶开关')
+    await act(async () => { pinSwitch.click() })
+    await act(async () => { exactButton(presetDrawer, '保存').click() })
     await act(async () => {})
     const pinCall = h.log.actions.find((a) => a.actionId === 'preset_save')
     assert.equal((pinCall?.input as { pinned?: boolean } | undefined)?.pinned, true)

@@ -298,7 +298,7 @@
 }
 
 @media (hover: none) {
-  .wf-preset-run-btn {
+  .wf-quick-run-btn {
     min-height: 28px;
     padding-inline: 10px;
   }

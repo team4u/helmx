@@ -21,7 +21,6 @@ import {
   EmptyState,
   Field,
   HelmxIcon,
-  IconButton,
   KvGrid,
   List,
   ListRow,
@@ -32,7 +31,6 @@ import {
   SearchBox,
   SegmentedControl,
   Select,
-  Stack,
   StatusLight,
   TabCount,
   Tabs,
@@ -40,12 +38,9 @@ import {
   TabsList,
   TabsTrigger,
   formatBytes,
-  formatCompactTimestamp,
-  formatDurationMs,
   formatTime,
   resolveLocalizedText,
   usePersistedState,
-  type HelmxLocale,
 } from '@helmx/ui'
 import {
   useConversations,
@@ -166,14 +161,6 @@ function presetStatusLight(preset: WorkflowPresetView): 'ok' | 'warn' | 'err' | 
   return 'warn'
 }
 
-function presetLastRunLabel(preset: WorkflowPresetView, locale: HelmxLocale): string {
-  const last = preset.lastRun
-  if (last === undefined) return resolveLocalizedText(COPY.presetsNeverRun, locale)
-  if (last.status === 'running') return statusLabel('working', locale)
-  const duration = formatDurationMs(Math.max(0, (last.settledAt ?? last.updatedAt) - last.createdAt))
-  return `${duration} · ${formatCompactTimestamp(last.createdAt)}`
-}
-
 function shortPathLabel(cwd: string): string {
   const normalized = cwd.replace(/[\\/]+$/, '')
   if (normalized === '') return cwd
@@ -181,13 +168,10 @@ function shortPathLabel(cwd: string): string {
   return parts.length <= 2 ? normalized : `…/${parts.slice(-2).join('/')}`
 }
 
-function presetTargetSummary(preset: WorkflowPresetView, locale: HelmxLocale): string {
+function presetTargetSummary(preset: WorkflowPresetView): string {
   const parts: string[] = [preset.workflowName]
-  if (preset.nodeId !== undefined) parts.push(preset.nodeId)
+  if (preset.nodeId !== undefined && preset.nodeId !== 'local') parts.push(preset.nodeId)
   if (preset.cwd !== undefined) parts.push(shortPathLabel(preset.cwd))
-  if (parts.length === 1 && preset.nodeId === undefined) {
-    parts.push(resolveLocalizedText(COPY.presetsBadgeLocal, locale))
-  }
   return parts.join(' · ')
 }
 
@@ -798,10 +782,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     notifyError: true,
     formatError: (err) => actionFailedNotice(t(COPY.run), err instanceof Error ? err.message : String(err), locale),
   })
-  const pinCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) => actionFailedNotice(t(COPY.save), err instanceof Error ? err.message : String(err), locale),
-  })
 
   const importError = localImportError ?? importCtl.error
   const clearImportError = (): void => {
@@ -1026,29 +1006,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     drawer.openItem(run.savedName, clearOtherDrawerParams('wf', true))
   }
 
-  const handleTogglePresetPin = (preset: WorkflowPresetView): void => {
-    void pinCtl.run(
-      'preset_save',
-      {
-        id: preset.id,
-        overwrite: true,
-        name: preset.name,
-        workflowName: preset.workflowName,
-        pinned: !preset.pinned,
-        ...(preset.description !== undefined ? { description: preset.description } : {}),
-        ...(preset.nodeId !== undefined ? { nodeId: preset.nodeId } : {}),
-        ...(preset.cwd !== undefined ? { cwd: preset.cwd } : {}),
-        ...(preset.profileId !== undefined ? { profileId: preset.profileId } : {}),
-        ...(preset.args !== undefined ? { args: preset.args } : {}),
-        ...(preset.confirmBeforeRun === true ? { confirmBeforeRun: true } : {}),
-      },
-      {
-        key: `pin:${preset.id}`,
-        onSuccess: () => void presetsQuery.reload(),
-      },
-    )
-  }
-
   // One-shot declarative `?autorun=1` trigger (e.g. from Omnibox secondaryAction Alt+Enter):
   // clears `autorun` immediately to avoid double-launch on refresh and preserves `confirmBeforeRun`.
   const autorunParam = props.params['autorun'] === '1'
@@ -1271,63 +1228,41 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                   const unhealthy = preset.health.status !== 'ok'
                   const runningThis = quickRunCtl.pendingKey === `preset:${preset.id}`
                   const light = presetStatusLight(preset)
-                  const targetText = presetTargetSummary(preset, locale)
+                  const targetText = presetTargetSummary(preset)
                   return (
                     <ListRow
                       key={preset.id}
                       data-preset-id={preset.id}
                       selected={selectedPresetId === preset.id}
                       tone={unhealthy ? 'warn' : preset.lastRun?.status === 'failed' ? 'danger' : 'default'}
-                      leading={<HelmxIcon name="zap" size={14} className="text-muted" />}
                       title={preset.name}
-                      meta={
-                        <>
-                          <span className="mono text-muted" title={preset.cwd ?? targetText}>
-                            {targetText}
-                          </span>
-                          {preset.pinned ? (
-                            <Badge tone="accent">{t(COPY.presetsBadgePinned)}</Badge>
-                          ) : null}
-                          {preset.confirmBeforeRun ? (
-                            <Badge tone="neutral">{t(COPY.presetsBadgeConfirm)}</Badge>
-                          ) : null}
-                          {unhealthy ? (
-                            <Badge tone="warn" title={preset.health.message}>
-                              {t(COPY.presetsBadgeUnhealthy)}
-                            </Badge>
-                          ) : null}
-                        </>
-                      }
                       description={
                         unhealthy && preset.health.message ? (
                           <span className="wf-lib-row-warn">{firstLineOf(preset.health.message, 120)}</span>
                         ) : preset.description ? (
                           firstLineOf(preset.description, 120)
-                        ) : undefined
+                        ) : (
+                          <span className="mono" title={preset.cwd ?? targetText}>
+                            {targetText}
+                          </span>
+                        )
                       }
                       trailing={
-                        <Stack direction="horizontal" align="center" gap="sm">
-                          {preset.lastRun !== undefined ? (
-                            <span className="wf-lib-row-facts tabular-nums">
-                              {presetLastRunLabel(preset, locale)}
-                            </span>
-                          ) : null}
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            icon="play"
-                            className="wf-preset-run-btn"
-                            pending={runningThis}
-                            disabled={unhealthy || quickRunCtl.pending}
-                            title={unhealthy ? preset.health.message : undefined}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handlePresetQuickRunClick(preset)
-                            }}
-                          >
-                            {t(COPY.run)}
-                          </Button>
-                        </Stack>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          icon="play"
+                          className="wf-quick-run-btn"
+                          pending={runningThis}
+                          disabled={unhealthy || quickRunCtl.pending}
+                          title={unhealthy ? preset.health.message : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handlePresetQuickRunClick(preset)
+                          }}
+                        >
+                          {t(COPY.run)}
+                        </Button>
                       }
                       status={
                         <StatusLight
@@ -1348,21 +1283,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                                   )
                                 : t(COPY.presetsNeverRun)
                           }
-                        />
-                      }
-                      actions={
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon={preset.pinned ? 'pin-off' : 'pin'}
-                          pending={pinCtl.pendingKey === `pin:${preset.id}`}
-                          disabled={pinCtl.pending}
-                          label={preset.pinned ? t(COPY.presetsUnpinAction) : t(COPY.presetsPinAction)}
-                          title={preset.pinned ? t(COPY.presetsUnpinAction) : t(COPY.presetsPinAction)}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleTogglePresetPin(preset)
-                          }}
                         />
                       }
                       onSelect={() => handleOpenPreset(preset.id)}
@@ -1402,6 +1322,36 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                 const paramCount = extractSchemaFormFields(item.inputSchema).fields.length
                 const quickRunnable = canQuickRunWorkflow(item)
                 const quickRunning = quickRunCtl.pendingKey === `wf:${item.name}`
+                const metaBadges: ReactNode[] = []
+                if (item.metadataError) {
+                  metaBadges.push(
+                    <Badge key="meta-err" tone="warn">
+                      {t(COPY.libMetadataBadge)}
+                    </Badge>,
+                  )
+                } else {
+                  if (item.runtime === 'node') {
+                    metaBadges.push(
+                      <Badge key="runtime" tone="neutral">
+                        {t(COPY.runtimeNodeBadge)}
+                      </Badge>,
+                    )
+                  }
+                  if (item.phases) {
+                    metaBadges.push(
+                      <Badge key="phases" tone="neutral" title={item.phases.map((p) => p.title).join(' → ')}>
+                        {libPhasesSummary(item.phases.length, item.phases.map((p) => p.title).join(' / '), locale)}
+                      </Badge>,
+                    )
+                  }
+                  if (paramCount > 0) {
+                    metaBadges.push(
+                      <Badge key="params" tone="neutral">
+                        {libSchemaFieldsBadge(paramCount, locale)}
+                      </Badge>,
+                    )
+                  }
+                }
                 return (
                   <ListRow
                     key={item.name}
@@ -1420,25 +1370,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                         {item.name}
                       </span>
                     }
-                    meta={
-                      item.metadataError ? (
-                        <Badge tone="warn">{t(COPY.libMetadataBadge)}</Badge>
-                      ) : (
-                        <>
-                          {item.runtime === 'node' ? (
-                            <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge>
-                          ) : null}
-                          {item.phases ? (
-                            <Badge tone="neutral" title={item.phases.map((p) => p.title).join(' → ')}>
-                              {libPhasesSummary(item.phases.length, item.phases.map((p) => p.title).join(' / '), locale)}
-                            </Badge>
-                          ) : null}
-                          {paramCount > 0 ? (
-                            <Badge tone="neutral">{libSchemaFieldsBadge(paramCount, locale)}</Badge>
-                          ) : null}
-                        </>
-                      )
-                    }
+                    meta={metaBadges.length > 0 ? metaBadges : undefined}
                     description={
                       item.metadataError ? (
                         <span className="wf-lib-row-warn">
@@ -1451,25 +1383,23 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                       )
                     }
                     trailing={
-                      <span className="wf-lib-row-facts tabular-nums">
-                        {formatTime(item.updatedAt)} · {formatBytes(item.size)}
-                      </span>
-                    }
-                    actions={
                       quickRunnable ? (
-                        <IconButton
-                          variant="ghost"
+                        <Button
+                          variant="secondary"
                           size="xs"
                           icon="play"
+                          className="wf-quick-run-btn"
                           pending={quickRunning}
                           disabled={quickRunCtl.pending}
-                          label={`${t(COPY.libQuickRunAria)} ${item.name}`}
+                          aria-label={`${t(COPY.libQuickRunAria)} ${item.name}`}
                           title={t(COPY.libQuickRunAria)}
                           onClick={(e) => {
                             e.stopPropagation()
                             handleWorkflowQuickRun(item)
                           }}
-                        />
+                        >
+                          {t(COPY.run)}
+                        </Button>
                       ) : undefined
                     }
                     onSelect={() => handleOpenWorkflow(item.name)}
