@@ -8824,13 +8824,363 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       const closeBtn = [...missingMounted.container.querySelectorAll('button')].find((b) =>
         b.textContent?.includes('Close Tab') || b.textContent?.includes('关闭标签'),
       ) as HTMLButtonElement | undefined
-      assert.ok(closeBtn !== undefined, 'multiDocHosted missing terminal offers Close Tab button')
+      assert.equal(closeBtn !== undefined, true)
       await act(async () => {
         closeBtn.click()
       })
       assert.deepEqual(closeTabCalls, [{ force: true }])
     } finally {
       await missingMounted.unmount()
+    }
+  })
+
+  test('TerminalViewport on mobile locks height with persisted SendBox, restores pan after lagged keyboard dismiss, and re-fits full rows when mounted while keyboard was open', async () => {
+    ensureHappyDom({ react: React })
+    const origMatchMedia = window.matchMedia
+    const origRO = (globalThis as Record<string, unknown>).ResizeObserver
+    const origVvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    const origInnerHeightDesc = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    const origInnerWidthDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+
+    window.matchMedia = ((query: string): MediaQueryList => {
+      const matches = query.includes('max-width: 860px') || query.includes('pointer: coarse')
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {
+          return false
+        },
+      } as unknown as MediaQueryList
+    }) as typeof window.matchMedia
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+
+    const makeMockVv = (height: number) => {
+      const listeners = new Map<string, Set<() => void>>()
+      return {
+        width: 390,
+        height,
+        offsetTop: 0,
+        addEventListener: (type: string, fn: () => void) => {
+          const set = listeners.get(type) ?? new Set()
+          set.add(fn)
+          listeners.set(type, set)
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          listeners.get(type)?.delete(fn)
+        },
+        emit(type: string) {
+          for (const fn of [...(listeners.get(type) ?? [])]) fn()
+        },
+      }
+    }
+
+    const observerMap = new Map<Element, Array<() => void>>()
+    class ControlledResizeObserver {
+      private cb: (entries: Array<{ target: Element; contentRect: { width: number; height: number } }>) => void
+      constructor(
+        cb: (entries: Array<{ target: Element; contentRect: { width: number; height: number } }>) => void,
+      ) {
+        this.cb = cb
+      }
+      observe(el: Element): void {
+        const list = observerMap.get(el) ?? []
+        list.push(() => {
+          const rect = el.getBoundingClientRect()
+          this.cb([{ target: el, contentRect: { width: rect.width, height: rect.height } }])
+        })
+        observerMap.set(el, list)
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    ;(globalThis as Record<string, unknown>).ResizeObserver = ControlledResizeObserver
+
+    const buildProposingCtors = () => {
+      const { ctors, tracker } = createFakeXtermCtors()
+      let boundEl: HTMLElement | null = null
+      class HeightAwareTerminal extends (ctors.TerminalCtor as unknown as new (opts?: unknown) => Record<string, unknown>) {
+        open(el: HTMLElement): void {
+          boundEl = el
+          ;(super.open as (e: HTMLElement) => void)(el)
+        }
+      }
+      class HeightProposingFitAddon {
+        activate(): void {}
+        proposeDimensions() {
+          const h = boundEl ? boundEl.getBoundingClientRect().height : 584
+          return { cols: 48, rows: Math.max(8, Math.floor(h / 18)) }
+        }
+        fit(): void {
+          tracker.fits += 1
+        }
+        dispose(): void {}
+      }
+      return {
+        tracker,
+        ctors: {
+          ...ctors,
+          TerminalCtor: HeightAwareTerminal as unknown as XtermAddonConstructors['TerminalCtor'],
+          FitAddonCtor: HeightProposingFitAddon as unknown as XtermAddonConstructors['FitAddonCtor'],
+        },
+      }
+    }
+
+    const terminalItem = {
+      id: 'term-mobile-kb-restore',
+      nodeId: 'local',
+      cwd: '/workspace/helm',
+      title: 'Agy #4 (helm)',
+      presetId: 'agy',
+      generation: 1,
+      createdAt: 1000,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'idle' as const },
+      unreadAttention: false,
+      attachedClients: 1,
+    }
+
+    try {
+      // --- Scenario A: Persisted SendBox open on mobile mount -> locks height, pans on keyboard, restores after lagged layout ---
+      const mockVvA = makeMockVv(844)
+      Object.defineProperty(window, 'visualViewport', { value: mockVvA, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+
+      // First mount a terminal and toggle SendBox on so `mobile-bottom-panel = 'sendbox'` is persisted in shared UI store
+      const sharedHarness = createHarness({ locale: 'zh-CN' })
+      const seedSockets: FakeWebSocket[] = []
+      const { ctors: seedCtors } = buildProposingCtors()
+      const seeded = await mountInHost(
+        React.createElement(TerminalViewport, {
+          terminal: terminalItem,
+          active: true,
+          wsOptionsOverride: {
+            requestTicket: async () => 'ticket-seed',
+            webSocketFactory: () => {
+              const ws = new FakeWebSocket()
+              seedSockets.push(ws)
+              return ws
+            },
+            heartbeatIntervalMs: 0,
+          },
+          xtermCtors: seedCtors,
+        }),
+        sharedHarness,
+      )
+      const seedSendBoxBtn = seeded.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-keybar-sendbox-toggle"]',
+      )!
+      assert.ok(seedSendBoxBtn !== null)
+      await act(async () => {
+        seedSendBoxBtn.click()
+      })
+      await seeded.unmount()
+
+      // Mount a fresh TerminalViewport with SendBox ALREADY persisted open in session store
+      observerMap.clear()
+      const socketsA: FakeWebSocket[] = []
+      const { ctors: ctorsA, tracker: trackerA } = buildProposingCtors()
+      let hostHeightA = 584
+      const mountedA = await mountInHost(
+        React.createElement(TerminalViewport, {
+          terminal: terminalItem,
+          active: true,
+          wsOptionsOverride: {
+            requestTicket: async () => 'ticket-a',
+            webSocketFactory: () => {
+              const ws = new FakeWebSocket()
+              socketsA.push(ws)
+              return ws
+            },
+            heartbeatIntervalMs: 0,
+          },
+          xtermCtors: ctorsA,
+        }),
+        sharedHarness,
+      )
+      try {
+        const canvasHostA = mountedA.container.querySelector<HTMLElement>('.term-canvas-host')!
+        const xtermContainerA = mountedA.container.querySelector<HTMLElement>(
+          '[data-testid="terminal-xterm-container"]',
+        )!
+        assert.ok(mountedA.container.querySelector('[data-testid="terminal-sendbox-input"]') !== null)
+
+        const bindGeometry = (host: HTMLElement, xtermEl: HTMLElement, getHostH: () => number) => {
+          host.getBoundingClientRect = () => {
+            const h = getHostH()
+            return { width: 390, height: h, top: 46, left: 0, right: 390, bottom: 46 + h, x: 0, y: 46, toJSON: () => ({}) } as DOMRect
+          }
+          Object.defineProperty(host, 'clientWidth', { configurable: true, get: () => 390 })
+          Object.defineProperty(host, 'clientHeight', { configurable: true, get: () => getHostH() })
+          const readXtermH = () => {
+            const inlineH = parseFloat(xtermEl.style.height)
+            return Number.isFinite(inlineH) && inlineH > 0 ? inlineH : getHostH()
+          }
+          xtermEl.getBoundingClientRect = () => {
+            const h = readXtermH()
+            return { width: 390, height: h, top: 46, left: 0, right: 390, bottom: 46 + h, x: 0, y: 46, toJSON: () => ({}) } as DOMRect
+          }
+          Object.defineProperty(xtermEl, 'clientWidth', { configurable: true, get: () => 390 })
+          Object.defineProperty(xtermEl, 'clientHeight', { configurable: true, get: () => readXtermH() })
+          Object.defineProperty(xtermEl, 'offsetHeight', { configurable: true, get: () => readXtermH() })
+        }
+
+        bindGeometry(canvasHostA, xtermContainerA, () => hostHeightA)
+        await act(async () => {
+          socketsA[0]!.emitOpen()
+          socketsA[0]!.emitJson({ type: 'ok' })
+          for (const fn of observerMap.get(canvasHostA) ?? []) fn()
+          for (const fn of observerMap.get(xtermContainerA) ?? []) fn()
+          await new Promise((r) => setTimeout(r, 200))
+        })
+
+        assert.equal(
+          xtermContainerA.style.height,
+          '584px',
+          'persisted SendBox on mobile must still lock xterm container height at idle stage height (584px)',
+        )
+        const termA = trackerA.terminals[0]!
+        termA.buffer.active.cursorY = Math.max(0, termA.rows - 2)
+
+        // Open OS keyboard (vv 844 -> 480, host 584 -> 220): locked height stays 584px and GPU pan shifts upward
+        const resizesBeforeKb = socketsA[0]!.sent.filter((s) => s.includes('"type":"resize"')).length
+        mockVvA.height = 480
+        Object.defineProperty(window, 'innerHeight', { value: 480, configurable: true })
+        hostHeightA = 220
+        await act(async () => {
+          mockVvA.emit('resize')
+          for (const fn of observerMap.get(canvasHostA) ?? []) fn()
+          for (const fn of observerMap.get(xtermContainerA) ?? []) fn()
+          await new Promise((r) => setTimeout(r, 40))
+        })
+        assert.equal(xtermContainerA.style.height, '584px')
+        assert.match(
+          xtermContainerA.style.transform,
+          /^translate3d\(0,\s*-\d+px,\s*0\)$/,
+          'opening OS keyboard with persisted SendBox must GPU-pan the locked canvas upward',
+        )
+        assert.equal(
+          socketsA[0]!.sent.filter((s) => s.includes('"type":"resize"')).length,
+          resizesBeforeKb,
+          'opening OS keyboard must trigger ZERO tmux resizes',
+        )
+
+        // Dismiss OS keyboard with lagged 100dvh layout (vv returns to 844 BEFORE hostHeightA grows back to 584,
+        // and no extra ResizeObserver fires afterwards): post-settle reconciliation must restore transform to ''!
+        mockVvA.height = 844
+        Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+        await act(async () => {
+          mockVvA.emit('resize')
+          await new Promise((r) => setTimeout(r, 30))
+        })
+        hostHeightA = 584
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 230))
+        })
+        assert.equal(
+          xtermContainerA.style.transform,
+          '',
+          'post-settle keyboard dismiss reconciliation must restore transform to empty string even if layout lagged',
+        )
+      } finally {
+        await mountedA.unmount().catch(() => {})
+      }
+
+      // --- Scenario B: Cold-mounted on mobile with SendBox persisted open WHILE keyboard is open (220px) ---
+      // When keyboard retracts (220px -> 584px), container height AND xterm rows MUST grow back to 584px!
+      observerMap.clear()
+      const mockVvB = makeMockVv(480)
+      Object.defineProperty(window, 'visualViewport', { value: mockVvB, configurable: true })
+      Object.defineProperty(window, 'innerHeight', { value: 480, configurable: true })
+
+      const socketsB: FakeWebSocket[] = []
+      const { ctors: ctorsB, tracker: trackerB } = buildProposingCtors()
+      let hostHeightB = 220
+      const mountedB = await mountInHost(
+        React.createElement(TerminalViewport, {
+          terminal: { ...terminalItem, id: 'term-mobile-kb-cold' },
+          active: true,
+          wsOptionsOverride: {
+            requestTicket: async () => 'ticket-b',
+            webSocketFactory: () => {
+              const ws = new FakeWebSocket()
+              socketsB.push(ws)
+              return ws
+            },
+            heartbeatIntervalMs: 0,
+          },
+          xtermCtors: ctorsB,
+        }),
+        sharedHarness,
+      )
+      try {
+        const canvasHostB = mountedB.container.querySelector<HTMLElement>('.term-canvas-host')!
+        const xtermContainerB = mountedB.container.querySelector<HTMLElement>(
+          '[data-testid="terminal-xterm-container"]',
+        )!
+        canvasHostB.getBoundingClientRect = () =>
+          ({ width: 390, height: hostHeightB, top: 46, left: 0, right: 390, bottom: 46 + hostHeightB, x: 0, y: 46, toJSON: () => ({}) }) as DOMRect
+        Object.defineProperty(canvasHostB, 'clientWidth', { configurable: true, get: () => 390 })
+        Object.defineProperty(canvasHostB, 'clientHeight', { configurable: true, get: () => hostHeightB })
+        const readXtermHB = () => {
+          const inlineH = parseFloat(xtermContainerB.style.height)
+          return Number.isFinite(inlineH) && inlineH > 0 ? inlineH : hostHeightB
+        }
+        xtermContainerB.getBoundingClientRect = () => {
+          const h = readXtermHB()
+          return { width: 390, height: h, top: 46, left: 0, right: 390, bottom: 46 + h, x: 0, y: 46, toJSON: () => ({}) } as DOMRect
+        }
+        Object.defineProperty(xtermContainerB, 'clientWidth', { configurable: true, get: () => 390 })
+        Object.defineProperty(xtermContainerB, 'clientHeight', { configurable: true, get: () => readXtermHB() })
+        Object.defineProperty(xtermContainerB, 'offsetHeight', { configurable: true, get: () => readXtermHB() })
+
+        await act(async () => {
+          socketsB[0]!.emitOpen()
+          socketsB[0]!.emitJson({ type: 'ok' })
+          for (const fn of observerMap.get(canvasHostB) ?? []) fn()
+          for (const fn of observerMap.get(xtermContainerB) ?? []) fn()
+          await new Promise((r) => setTimeout(r, 220))
+        })
+
+        // Retract OS keyboard: viewport grows from 480 -> 844 and canvasHost grows from 220 -> 584
+        mockVvB.height = 844
+        Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+        hostHeightB = 584
+        await act(async () => {
+          mockVvB.emit('resize')
+          for (const fn of observerMap.get(canvasHostB) ?? []) fn()
+          for (const fn of observerMap.get(xtermContainerB) ?? []) fn()
+          await new Promise((r) => setTimeout(r, 260))
+        })
+
+        assert.equal(
+          xtermContainerB.style.height,
+          '584px',
+          'retracting OS keyboard with SendBox open must grow locked stage height from 220px back to 584px',
+        )
+        const termB = trackerB.terminals[0]!
+        assert.equal(
+          termB.rows,
+          Math.floor(584 / 18),
+          'xterm rows must restore from shrunk keyboard rows back to full 584px height even while SendBox stays open',
+        )
+        assert.equal(xtermContainerB.style.transform, '')
+      } finally {
+        await mountedB.unmount().catch(() => {})
+      }
+    } finally {
+      window.matchMedia = origMatchMedia
+      ;(globalThis as Record<string, unknown>).ResizeObserver = origRO
+      if (origVvDesc) Object.defineProperty(window, 'visualViewport', origVvDesc)
+      else Reflect.deleteProperty(window, 'visualViewport')
+      if (origInnerHeightDesc) Object.defineProperty(window, 'innerHeight', origInnerHeightDesc)
+      if (origInnerWidthDesc) Object.defineProperty(window, 'innerWidth', origInnerWidthDesc)
+      resetWebglLeaseRegistryForTest()
     }
   })
 })

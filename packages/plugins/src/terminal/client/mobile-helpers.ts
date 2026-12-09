@@ -1361,6 +1361,20 @@ export interface VisualViewportSyncOptions {
   onScrollReset?: () => void
 }
 
+// Preserves the known full-screen maxHeight baseline per viewport object across
+// React `<Activity mode="hidden">` hide/wake cycles and sibling terminal mounts
+// while keeping freshly mocked test viewports isolated.
+const sharedKeyboardTrackers = new WeakMap<object, KeyboardHeightTracker>()
+
+function getKeyboardTrackerForViewport(key: object): KeyboardHeightTracker {
+  let tracker = sharedKeyboardTrackers.get(key)
+  if (!tracker) {
+    tracker = { width: 0, maxHeight: 0 }
+    sharedKeyboardTrackers.set(key, tracker)
+  }
+  return tracker
+}
+
 /**
  * Observes `window.visualViewport` `resize` and `scroll` (matching `tern`'s `useVisualViewport`):
  * - Immediately resets stray Safari/Chrome page scroll (`window.scrollTo(0, 0)`) and invokes `onScrollReset`
@@ -1383,7 +1397,7 @@ export function attachVisualViewportSync(
   let lastAppliedHeight = 0
   let lastAppliedOffsetTop = -1
   let lastKeyboardOpen: boolean | null = null
-  const keyboardTracker: KeyboardHeightTracker = { width: 0, maxHeight: 0 }
+  const keyboardTracker = getKeyboardTrackerForViewport(vv ?? window)
 
   const syncOffsetTop = (): number => {
     const offsetTop = Math.max(0, Math.round(vv?.offsetTop ?? 0))
@@ -1443,9 +1457,8 @@ export function attachVisualViewportSync(
   if (vv) {
     vv.addEventListener('resize', scheduleUpdate)
     vv.addEventListener('scroll', resetViewportScroll)
-  } else {
-    window.addEventListener('resize', scheduleUpdate)
   }
+  window.addEventListener('resize', scheduleUpdate)
   window.addEventListener('orientationchange', scheduleUpdate)
   updateCssViewport()
 
@@ -1457,9 +1470,8 @@ export function attachVisualViewportSync(
     if (vv) {
       vv.removeEventListener('resize', scheduleUpdate)
       vv.removeEventListener('scroll', resetViewportScroll)
-    } else {
-      window.removeEventListener('resize', scheduleUpdate)
     }
+    window.removeEventListener('resize', scheduleUpdate)
     window.removeEventListener('orientationchange', scheduleUpdate)
     target.style.removeProperty('--term-vv-height')
     target.style.removeProperty('--term-vv-offset-top')

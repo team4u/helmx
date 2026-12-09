@@ -1115,10 +1115,42 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(target.hasAttribute('data-keyboard-visible'), false)
       assert.equal(resizeEvents.at(-1)?.keyboardOpen, false)
 
+      // Detach (simulating <Activity mode="hidden">), shrink both visualViewport and innerHeight
+      // (interactive-widget=resizes-content while OS keyboard is open), then re-attach on same vv:
+      // baseline maxHeight MUST survive across hide/wake so data-keyboard-visible is true immediately.
       detachVv()
       assert.equal(target.style.getPropertyValue('--term-vv-height'), '')
       assert.equal(target.style.getPropertyValue('--term-vv-offset-top'), '')
       assert.equal(target.hasAttribute('data-keyboard-visible'), false)
+
+      mockVv.height = 480
+      Object.defineProperty(window, 'innerHeight', { value: 480, configurable: true })
+      const wakeResizeEvents: Array<{ height: number; keyboardOpen: boolean; offsetTop: number }> = []
+      const detachWakeVv = attachVisualViewportSync(target, {
+        onResize: (info) => wakeResizeEvents.push(info),
+      })
+      try {
+        assert.equal(
+          target.hasAttribute('data-keyboard-visible'),
+          true,
+          're-attaching on same visualViewport while keyboard is open must preserve prior maxHeight baseline',
+        )
+        assert.equal(wakeResizeEvents.at(-1)?.keyboardOpen, true)
+
+        // Closing OS keyboard via window.resize (even if visualViewport.resize is delayed/missed) restores keyboardOpen=false
+        mockVv.height = 844
+        Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
+        window.dispatchEvent(new Event('resize'))
+        await new Promise((r) => setTimeout(r, 30))
+        assert.equal(
+          target.hasAttribute('data-keyboard-visible'),
+          false,
+          'window.resize must also reconcile visualViewport keyboard dismissal',
+        )
+        assert.equal(wakeResizeEvents.at(-1)?.keyboardOpen, false)
+      } finally {
+        detachWakeVv()
+      }
 
       // mobilePanBus + attachMobileViewportPan lifts attached dropdown and honors PanResetMode
       const panBus = createMobileStagePanBus()

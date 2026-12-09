@@ -58,6 +58,7 @@ import {
   type XtermAddonConstructors,
 } from './xterm-manager.ts'
 import {
+  MOBILE_HEIGHT_SETTLE_MS,
   attachMobileViewportPan,
   attachTouchInertiaScroll,
   attachVisualViewportSync,
@@ -975,18 +976,24 @@ export function TerminalViewport({
   const hasBottomPanelOpen = mobilePanelLocked || mobileActivePanel !== 'none'
 
   const syncFitFreezeAndStageLock = useCallback((): void => {
+    const isMobile = isMobileLayoutRef.current
     const panelOpen = mobilePanelLockedRef.current || mobileActivePanelRef.current !== 'none'
     const osKeyboardOpen = mobileKeyboardOpenRef.current || Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
+    const transientOverlayOpen = mobilePanelLockedRef.current || osKeyboardOpen
     const overlayOpen = panelOpen || osKeyboardOpen
-    managerRef.current?.setFitFrozen(overlayOpen || selectModeRef.current)
-    panControllerRef.current?.setActive(isMobileLayoutRef.current || overlayOpen)
+    // On mobile, SendBox is a persistent input bar whose locked stage height prevents shrinkage;
+    // freeze xterm fitting only for transient tall overlays (OS keyboard, bottom deck) or select mode
+    // so recovering full rows after keyboard dismiss is never blocked while SendBox stays open.
+    const freezeFit = (isMobile ? transientOverlayOpen : overlayOpen) || selectModeRef.current
+    managerRef.current?.setFitFrozen(freezeFit)
+    panControllerRef.current?.setActive(isMobile || overlayOpen)
     if (overlayOpen && lockedStageSizeRef.current === null) {
       const baseline = lastUnlockedStageSizeRef.current
       if (baseline !== null) {
         lockedStageSizeRef.current = baseline
         setLockedStageSize(baseline)
       }
-    } else if (!overlayOpen && !isMobileLayoutRef.current && lockedStageSizeRef.current !== null) {
+    } else if (!overlayOpen && !isMobile && lockedStageSizeRef.current !== null) {
       lockedStageSizeRef.current = null
       setLockedStageSize(null)
     }
@@ -1023,24 +1030,28 @@ export function TerminalViewport({
       if (stageEl.scrollTop !== 0) stageEl.scrollTop = 0
 
       const osKeyboardOpen = mobileKeyboardOpenRef.current || Boolean(stageRef.current?.hasAttribute('data-keyboard-visible'))
-      const isBottomOverlayOpen = mobilePanelLockedRef.current || mobileActivePanelRef.current !== 'none' || osKeyboardOpen
+      const isTransientOverlayOpen = mobilePanelLockedRef.current || osKeyboardOpen
+      const isBottomOverlayOpen = isTransientOverlayOpen || mobileActivePanelRef.current !== 'none'
       if (!isBottomOverlayOpen) lastUnlockedStageSizeRef.current = { width, height }
 
       if (isMobileLayoutRef.current) {
-        mobilePanBus.setVisibleHeight(height)
-        if (lockedStageSizeRef.current === null && isBottomOverlayOpen) return
+        if (lockedStageSizeRef.current === null && isTransientOverlayOpen) {
+          mobilePanBus.setVisibleHeight(height)
+          return
+        }
         const next = resolveNextLockedStageSize(lockedStageSizeRef.current, {
           width,
           height,
-          isKeyboardOpen: isBottomOverlayOpen,
+          isKeyboardOpen: isTransientOverlayOpen,
           allowShrinkForLayoutChange: false,
         })
         if (next !== lockedStageSizeRef.current) {
           lockedStageSizeRef.current = next
           setLockedStageSize(next)
         }
+        mobilePanBus.setVisibleHeight(height)
         const lockedH = lockedStageSizeRef.current?.height ?? 0
-        if (!isBottomOverlayOpen && lockedH > 0 && height >= lockedH) {
+        if (!isTransientOverlayOpen && lockedH > 0 && height >= lockedH) {
           if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) window.scrollTo(0, 0)
           managerRef.current?.refreshCanvas()
         }
@@ -1048,7 +1059,6 @@ export function TerminalViewport({
       }
 
       if (isBottomOverlayOpen) {
-        mobilePanBus.setVisibleHeight(height)
         const base = lockedStageSizeRef.current ?? lastUnlockedStageSizeRef.current
         const next = base
           ? resolveNextLockedStageSize(base, { width, height, isKeyboardOpen: true, allowShrinkForLayoutChange: false })
@@ -1057,6 +1067,7 @@ export function TerminalViewport({
           lockedStageSizeRef.current = next
           setLockedStageSize(next)
         }
+        mobilePanBus.setVisibleHeight(height)
       } else {
         mobilePanBus.setVisibleHeight(0)
         if (lockedStageSizeRef.current !== null) {
@@ -1077,17 +1088,43 @@ export function TerminalViewport({
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    return attachVisualViewportSync(el, {
+    let keyboardCloseSettleTimer: ReturnType<typeof setTimeout> | null = null
+    const clearKeyboardCloseSettleTimer = (): void => {
+      if (keyboardCloseSettleTimer !== null) {
+        clearTimeout(keyboardCloseSettleTimer)
+        keyboardCloseSettleTimer = null
+      }
+    }
+
+    const detach = attachVisualViewportSync(el, {
       onResize: ({ keyboardOpen }) => {
         const wasOpen = mobileKeyboardOpenRef.current
         mobileKeyboardOpenRef.current = keyboardOpen
+        if (keyboardOpen) clearKeyboardCloseSettleTimer()
         syncFitFreezeAndStageLock()
         if (canvasHostRef.current && canvasHostRef.current.scrollTop !== 0) canvasHostRef.current.scrollTop = 0
         syncStageSizeRef.current()
         if (wasOpen && !keyboardOpen) {
           if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) window.scrollTo(0, 0)
-          if (!touchSelectingRef.current) panControllerRef.current?.sync(true)
+          if (!touchSelectingRef.current) {
+            panControllerRef.current?.onPanEnd()
+            panControllerRef.current?.reset('always')
+          }
           managerRef.current?.refreshCanvas()
+          clearKeyboardCloseSettleTimer()
+          // Reconcile once after Android/iOS keyboard slide-down & `100dvh` reflow settle.
+          keyboardCloseSettleTimer = setTimeout(() => {
+            keyboardCloseSettleTimer = null
+            if (mobileKeyboardOpenRef.current) return
+            if (canvasHostRef.current && canvasHostRef.current.scrollTop !== 0) canvasHostRef.current.scrollTop = 0
+            syncStageSizeRef.current()
+            if (typeof window !== 'undefined' && (window.scrollY !== 0 || window.scrollX !== 0)) window.scrollTo(0, 0)
+            if (!touchSelectingRef.current) panControllerRef.current?.sync(true)
+            if (!mobilePanelLockedRef.current && !selectModeRef.current) {
+              managerRef.current?.fitIfVisible(false, true)
+            }
+            managerRef.current?.refreshCanvas()
+          }, MOBILE_HEIGHT_SETTLE_MS)
         }
         setMobileKeyboardOpen(keyboardOpen)
       },
@@ -1095,22 +1132,38 @@ export function TerminalViewport({
         if (canvasHostRef.current && canvasHostRef.current.scrollTop !== 0) canvasHostRef.current.scrollTop = 0
       },
     })
+
+    return () => {
+      clearKeyboardCloseSettleTimer()
+      detach()
+    }
   }, [syncFitFreezeAndStageLock])
 
   const lockedStageHeight =
     isMobileLayout || hasBottomPanelOpen || mobileKeyboardOpen ? (lockedStageSize?.height ?? null) : null
 
   useIsomorphicLayoutEffect(() => {
+    const transientOverlayOpen = mobilePanelLocked || mobileKeyboardOpen
     const overlayOpen = hasBottomPanelOpen || mobileKeyboardOpen
-    managerRef.current?.setFitFrozen(overlayOpen || selectMode)
+    managerRef.current?.setFitFrozen((isMobileLayout ? transientOverlayOpen : overlayOpen) || selectMode)
     panControllerRef.current?.setActive(isMobileLayout || overlayOpen)
-  }, [isMobileLayout, hasBottomPanelOpen, selectMode, mobileKeyboardOpen, terminal.id, compact])
+  }, [isMobileLayout, mobilePanelLocked, hasBottomPanelOpen, selectMode, mobileKeyboardOpen, terminal.id, compact])
 
   useEffect(() => {
-    if ((isMobileLayout || hasBottomPanelOpen || mobileKeyboardOpen) && active && !touchSelectingRef.current) {
+    if (!active) return
+    if ((isMobileLayout || hasBottomPanelOpen || mobileKeyboardOpen) && !touchSelectingRef.current) {
       panControllerRef.current?.sync(false)
     }
-  }, [isMobileLayout, hasBottomPanelOpen, mobileKeyboardOpen, active, lockedStageHeight])
+    if (
+      lockedStageHeight !== null &&
+      !mobileKeyboardOpen &&
+      !mobilePanelLocked &&
+      !selectMode &&
+      (isMobileLayout || !hasBottomPanelOpen)
+    ) {
+      managerRef.current?.scheduleFit(false)
+    }
+  }, [isMobileLayout, mobilePanelLocked, hasBottomPanelOpen, mobileKeyboardOpen, selectMode, active, lockedStageHeight])
 
   const runSearch = useCallback(
     (direction: 'next' | 'prev', query: string, incremental = false): void => {
