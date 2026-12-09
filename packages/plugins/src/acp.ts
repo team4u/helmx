@@ -131,15 +131,15 @@ export interface CreateAcpPluginOptions {
   probeTimeoutMs?: number
 }
 
-const ACP_SEARCH_KEYWORDS = ['acp', 'external', 'agent', 'agy', 'grok', 'codex', 'claude', '外部代理']
+const ACP_SEARCH_KEYWORDS = ['acp', 'external', 'agent', 'agy', 'codex', 'claude', '外部代理']
 
 export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinition {
   return {
     id: ACP_PLUGIN_ID,
     name: { en: 'External ACP Agents', 'zh-CN': '外部 ACP 代理' },
     description: {
-      en: 'Explicit opt-in catalog and runtime driver for external ACP coding agents (agy, grok, generic) via subagent, SubagentWorkflow, and Swarm.',
-      'zh-CN': '显式配置的外部 ACP 编码代理目录与运行时驱动（支持 agy / grok / generic），单轨接入 subagent、工作流与 Swarm 协作。',
+      en: 'Explicit opt-in catalog and runtime driver for external ACP coding agents (generic, agy) via subagent, SubagentWorkflow, and Swarm.',
+      'zh-CN': '显式配置的外部 ACP 编码代理目录与运行时驱动（支持 generic / agy），单轨接入 subagent、工作流与 Swarm 协作。',
     },
     icon: 'cpu',
     version: '0.1.0',

@@ -397,7 +397,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     host: PluginHost,
     id: string,
     extra?: {
-      dialect?: 'agy' | 'grok' | 'generic'
+      dialect?: 'generic' | 'agy'
       defaultNodeId?: string
       defaultCwd?: string
       env?: Record<string, string>
@@ -911,22 +911,22 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(issuedTokens[issuedTokens.length - 1]!.disposed, true)
   })
 
-  test('probe discovers grok _meta.modelState with authenticate and agy without authenticate (honest helmx clientInfo)', async () => {
+  test('probe discovers generic _meta.modelState with on-demand authenticate and agy without authenticate (honest helmx clientInfo)', async () => {
     const { host, tmp } = await setupHost()
-    const grokTrace = join(tmp, 'grok-probe.json')
+    const genericTrace = join(tmp, 'generic-probe.json')
     const agyTrace = join(tmp, 'agy-probe.json')
 
-    const grokRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
-      dialect: 'grok',
+    const genericRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      dialect: 'generic',
       command: process.execPath,
       args: [FAKE_CLI_PATH],
-      env: { FAKE_ACP_STATE_FILE: grokTrace, FAKE_ACP_AUTH: '1', FAKE_ACP_GROK_META: '1' },
+      env: { FAKE_ACP_STATE_FILE: genericTrace, FAKE_ACP_AUTH: '1', FAKE_ACP_GROK_META: '1' },
     })) as Record<string, unknown>
-    assert.equal(grokRes['ok'], true)
-    assert.equal(grokRes['agentVersion'], '1.2.3')
-    const grokEvents = readTrace(grokTrace)
-    assert.ok(grokEvents.some((e) => e['event'] === 'authenticate'))
-    const initEvt = grokEvents.find((e) => e['event'] === 'initialize')!
+    assert.equal(genericRes['ok'], true)
+    assert.equal(genericRes['agentVersion'], '1.2.3')
+    const genericEvents = readTrace(genericTrace)
+    assert.ok(genericEvents.some((e) => e['event'] === 'authenticate'))
+    const initEvt = genericEvents.find((e) => e['event'] === 'initialize')!
     assert.equal((initEvt['clientInfo'] as Record<string, unknown>)['name'], 'helmx')
 
     const agyRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {

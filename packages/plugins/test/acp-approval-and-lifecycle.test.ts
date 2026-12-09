@@ -561,13 +561,13 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
 
     // Save two agents in reverse alphabetical order
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
-      id: 'grok',
-      name: 'Grok',
-      dialect: 'grok',
+      id: 'codex',
+      name: 'Codex',
+      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
-      selectedModels: [{ id: 'grok-4' }],
+      selectedModels: [{ id: 'gpt-5-codex' }],
     })
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'agy',
@@ -587,7 +587,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     const beforeExec = await runBeforeTurn(true)
     const sec1 = beforeExec.sections.find((s) => s.id === ACP_CATALOG_SECTION_ID)
     assert.ok(sec1 !== undefined)
-    assert.ok(sec1.text.indexOf('acp:agy') < sec1.text.indexOf('acp:grok'))
+    assert.ok(sec1.text.indexOf('acp:agy') < sec1.text.indexOf('acp:codex'))
 
     await env.host.runHookAround(
       'agent_spawn',

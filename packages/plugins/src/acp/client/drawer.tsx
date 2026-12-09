@@ -129,9 +129,8 @@ export function AcpAgentDrawer({
 
   const nodeOptions = buildNodeOptions(nodes, draft.defaultNodeId, locale)
   const dialectOptions = [
-    { value: 'agy', label: 'agy (Antigravity CLI)' },
-    { value: 'grok', label: 'grok (Grok CLI)' },
     { value: 'generic', label: 'generic (Standard ACP stdio)' },
+    { value: 'agy', label: 'agy (Antigravity CLI)' },
   ]
 
   const selectedModels = draft.candidateModels.filter((m) => draft.selectedModelIds.includes(m.id))
@@ -311,14 +310,14 @@ export function AcpAgentDrawer({
                       mono
                       value={draft.id}
                       disabled={!creating}
-                      placeholder="agy"
+                      placeholder="claude"
                       onChange={(e) => onPatchDraft({ id: e.target.value })}
                     />
                   </Field>
                   <Field label={t(ACP_FIELD_NAME)} required>
                     <Input
                       value={draft.name}
-                      placeholder="Antigravity CLI"
+                      placeholder="Claude Code"
                       onChange={(e) => onPatchDraft({ name: e.target.value })}
                     />
                   </Field>

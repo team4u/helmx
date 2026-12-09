@@ -23,7 +23,7 @@ export const ACP_CATALOG_SECTION_ID = 'acp.available_agents' as const
 export const ACP_CLIENT_NAME = 'helmx' as const
 export const ACP_CLIENT_VERSION = '0.1.0' as const
 
-export const ACP_DIALECTS = ['agy', 'grok', 'generic'] as const
+export const ACP_DIALECTS = ['generic', 'agy'] as const
 export type AcpDialect = (typeof ACP_DIALECTS)[number]
 
 export const ACP_APPROVAL_MODES = ['auto', 'ask'] as const
@@ -86,9 +86,9 @@ export interface AcpAgentConfig {
   defaultNodeId: string
   /** Optional default working directory on `defaultNodeId` (absolute path; applies only when resolved node === `defaultNodeId`). */
   defaultCwd?: string
-  /** Executable filename or path (`agy` default `'agy'`, `grok` default `'grok'`, `generic` required). */
+  /** Executable filename or path (`agy` default `'agy'`, `generic` required). */
   command: string
-  /** CLI arguments (`agy` default `['acp']`, `grok` default `['agent', 'stdio']`). */
+  /** CLI arguments (`agy` default `['acp']`, `generic` default `[]`). */
   args: string[]
   /** Non-sensitive environment variables. */
   env: Record<string, string>
@@ -250,7 +250,7 @@ export const ACP_PROBE_INPUT_SCHEMA = s.object({
   id: s.optional(s.string({ minLength: 1, description: 'Existing agent ID to probe (merges stored config and secrets)' })),
   nodeId: s.optional(s.string({ minLength: 1, description: 'Target compute node ID (defaults to agent defaultNodeId or local)' })),
   cwd: s.optional(s.string({ description: 'Optional working directory on the target node (absolute path; falls back to agent defaultCwd on matching node)' })),
-  dialect: s.optional(s.enum(ACP_DIALECTS, { description: 'ACP dialect (agy | grok | generic)' })),
+  dialect: s.optional(s.enum(ACP_DIALECTS, { description: 'ACP dialect (generic | agy)' })),
   command: s.optional(s.string({ minLength: 1, description: 'CLI executable name or path' })),
   args: s.optional(s.array(s.string(), { description: 'CLI arguments' })),
   env: s.optional(s.record(s.string(), { description: 'Non-sensitive environment variables' })),
@@ -276,7 +276,7 @@ export const ACP_PROBE_OUTPUT_SCHEMA = s.object({
 export const ACP_SAVE_INPUT_SCHEMA = s.object({
   id: s.string({ minLength: 1, maxLength: 32, description: 'Agent ID (lowercase alphanumeric, hyphen, underscore)' }),
   name: s.string({ minLength: 1, maxLength: 120, description: 'Human-readable agent display name' }),
-  dialect: s.enum(ACP_DIALECTS, { description: 'ACP dialect (agy | grok | generic)' }),
+  dialect: s.enum(ACP_DIALECTS, { description: 'ACP dialect (generic | agy)' }),
   enabled: s.optional(s.boolean({ description: 'Whether the agent is enabled for dispatch (defaults to true)' })),
   defaultNodeId: s.optional(s.string({ minLength: 1, description: 'Default compute node ID (defaults to local)' })),
   defaultCwd: s.optional(
@@ -401,13 +401,11 @@ export function secretEnvKey(agentId: string, varName: string): string {
 
 export function defaultCommandForDialect(dialect: AcpDialect): string {
   if (dialect === 'agy') return 'agy'
-  if (dialect === 'grok') return 'grok'
   return ''
 }
 
 export function defaultArgsForDialect(dialect: AcpDialect): string[] {
   if (dialect === 'agy') return ['acp']
-  if (dialect === 'grok') return ['agent', 'stdio']
   return []
 }
 
@@ -639,10 +637,7 @@ export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {
     const id = typeof rec['id'] === 'string' ? rec['id'].trim() : ''
     if (!ACP_AGENT_ID_PATTERN.test(id) || seen.has(id)) continue
     seen.add(id)
-    const dialect: AcpDialect =
-      rec['dialect'] === 'agy' || rec['dialect'] === 'grok' || rec['dialect'] === 'generic'
-        ? rec['dialect']
-        : 'generic'
+    const dialect: AcpDialect = rec['dialect'] === 'agy' ? 'agy' : 'generic'
     const name = typeof rec['name'] === 'string' && rec['name'].trim() !== '' ? rec['name'].trim() : id
     const defaultNodeId =
       typeof rec['defaultNodeId'] === 'string' && isValidNodeId(rec['defaultNodeId'].trim())

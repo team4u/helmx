@@ -6,7 +6,7 @@ managedByPlugin: builtin:acp
 
 # External ACP Coding Agents (`builtin:acp`)
 
-`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (`agy`, `grok`, `generic`) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and Swarm collaboration pipelines.
+`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (`generic`, `agy`) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and Swarm collaboration pipelines.
 
 ## Dispatching External ACP Agents
 

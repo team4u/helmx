@@ -357,9 +357,9 @@ describe('builtin:acp Web UI & bundle checks', () => {
       assert.equal((saveCall.input as Record<string, unknown>)['defaultCwd'], '/srv/remote-repo')
 
       // Client-side draft validation rejects relative defaultCwd and accepts empty / absolute paths
-      const badDraft = { ...createEmptyDraft(), id: 'agy', name: 'AGY', defaultCwd: './rel' }
+      const badDraft = { ...createEmptyDraft(), id: 'agy', name: 'AGY', command: 'agy', defaultCwd: './rel' }
       assert.equal(buildSavePayloadFromDraft(badDraft).ok, false)
-      const emptyDraft = { ...createEmptyDraft(), id: 'agy', name: 'AGY', defaultCwd: '   ' }
+      const emptyDraft = { ...createEmptyDraft(), id: 'agy', name: 'AGY', command: 'agy', defaultCwd: '   ' }
       const emptyBuilt = buildSavePayloadFromDraft(emptyDraft)
       assert.equal(emptyBuilt.ok, true)
       if (emptyBuilt.ok) assert.equal(emptyBuilt.payload['defaultCwd'], undefined)
@@ -545,7 +545,8 @@ describe('builtin:acp Web UI & bundle checks', () => {
     assert.equal(claudePreset.command, 'claude-agent-acp')
     assert.equal(codexPreset.command, 'codex-acp')
     assert.deepEqual(codexPreset.envRows, [{ key: 'NO_BROWSER', value: '1' }])
-    assert.equal(ACP_AGENT_PRESETS.length, 4)
+    assert.equal(ACP_AGENT_PRESETS.length, 3)
+    assert.equal(createEmptyDraft().dialect, 'generic')
 
     const baseDraft = { ...createEmptyDraft(), defaultNodeId: 'gpu-1', defaultCwd: '/srv/work' }
     const applied = applyPresetToDraft(baseDraft, codexPreset, ['codex'])
@@ -554,11 +555,11 @@ describe('builtin:acp Web UI & bundle checks', () => {
     assert.equal(applied.defaultCwd, '/srv/work')
     assert.equal(applied.dialect, 'generic')
     assert.equal(applied.command, 'codex-acp')
-    assert.deepEqual(applied.secretWriteRows, [{ key: 'OPENAI_API_KEY', value: '' }])
+    assert.deepEqual(applied.secretWriteRows, [])
     const built = buildSavePayloadFromDraft(applied)
     assert.equal(built.ok, true)
     if (built.ok) {
-      assert.equal(built.payload['secretEnv'], undefined, 'blank preset secret key must not be persisted')
+      assert.equal(built.payload['secretEnv'], undefined)
       assert.deepEqual(built.payload['env'], { NO_BROWSER: '1' })
     }
 
@@ -620,7 +621,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
       assert.ok(text.includes('npm i -g @agentclientprotocol/claude-agent-acp'))
       const inputs = [...drawerMounted.container.querySelectorAll<HTMLInputElement>('input')]
       assert.ok(inputs.some((i) => i.value === 'claude-agent-acp'))
-      assert.ok(inputs.some((i) => i.value === 'ANTHROPIC_API_KEY'))
 
       // Click Codex preset inside drawer's preset bar
       const presetBar = drawerMounted.container.querySelector('.acp-preset-bar')
@@ -637,7 +637,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
       const afterInputs = [...drawerMounted.container.querySelectorAll<HTMLInputElement>('input')]
       assert.ok(afterInputs.some((i) => i.value === 'codex-acp'))
       assert.ok(afterInputs.some((i) => i.value === 'NO_BROWSER'))
-      assert.ok(afterInputs.some((i) => i.value === 'OPENAI_API_KEY'))
     } finally {
       drawerMounted.unmount()
     }

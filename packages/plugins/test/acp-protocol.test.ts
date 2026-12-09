@@ -1,6 +1,6 @@
 /**
  * Unit tests for `builtin:acp` JSON-RPC 2.0 transport, 16 MiB frame ceiling,
- * dialects (`agy` / `grok` / `generic`), non-double-counted usage settlement,
+ * dialects (`generic` / `agy`), non-double-counted usage settlement,
  * model/thinking resolution, JSON Schema extraction, and byte-constant prompt catalog.
  */
 import assert from 'node:assert/strict'
@@ -168,7 +168,6 @@ describe('acp JSON-RPC 2.0 transport', () => {
 describe('acp dialects & usage settlement', () => {
   test('agy dialect: skips authenticate, injects --log-file & AGY_CLI_DISABLE_AUTO_UPDATE, extracts soft error', async () => {
     assert.equal(resolveDialectAuthMode('agy', [{ id: 'oauth' }]), 'none')
-    assert.equal(resolveDialectAuthMode('grok', [{ id: 'api-key' }]), 'eager')
     assert.equal(resolveDialectAuthMode('generic', [{ id: 'token' }]), 'on_demand')
     assert.equal(resolveDialectAuthMode('generic', []), 'none')
     assert.deepEqual(
@@ -391,11 +390,11 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
 
     const agentB: AcpAgentConfig = {
       ...sampleAgent,
-      id: 'grok',
-      name: 'Grok',
-      dialect: 'grok',
-      selectedModels: [{ id: 'grok-4' }],
-      defaultModelId: 'grok-4',
+      id: 'codex',
+      name: 'Codex',
+      dialect: 'generic',
+      selectedModels: [{ id: 'gpt-5-codex' }],
+      defaultModelId: 'gpt-5-codex',
       defaultThinkingLevel: undefined,
       lastProbe: { at: 111111, nodeId: 'local', ok: true },
     }
@@ -407,7 +406,7 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     ])
     assert.ok(first !== undefined)
     assert.equal(first, second)
-    assert.ok(first.indexOf('acp:agy') < first.indexOf('acp:grok'))
+    assert.ok(first.indexOf('acp:agy') < first.indexOf('acp:codex'))
     assert.ok(!first.includes('999999999'))
 
     // Remote agent with defaultCwd vs remote agent without defaultCwd

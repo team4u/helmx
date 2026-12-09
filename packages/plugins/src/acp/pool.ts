@@ -1669,10 +1669,6 @@ export class AcpProcessPool {
     open: () => Promise<T>
   }): Promise<T> {
     const authMode = resolveDialectAuthMode(opts.dialect, opts.authMethods)
-    if (authMode === 'eager') {
-      await this.authenticateTransport(opts.transport, opts.authMethods, opts.timeoutMs, opts.signal)
-      return opts.open()
-    }
     try {
       return await opts.open()
     } catch (err) {

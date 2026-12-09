@@ -10,10 +10,10 @@ export const ACP_SCREEN_ID = 'acp'
 export const ACP_AGENTS_DOC = 'agents'
 export const ACP_STATUS_DOC = 'status'
 
-export type AcpDialect = 'agy' | 'grok' | 'generic'
+export type AcpDialect = 'generic' | 'agy'
 export type AcpApprovalMode = 'auto' | 'ask'
 export type AcpFilter = 'all' | 'enabled' | 'disabled'
-export type AcpAgentPresetId = 'claude' | 'codex' | 'agy' | 'grok'
+export type AcpAgentPresetId = 'claude' | 'codex' | 'agy'
 
 export interface AcpAgentPreset {
   readonly presetId: AcpAgentPresetId
@@ -24,7 +24,6 @@ export interface AcpAgentPreset {
   readonly command: string
   readonly argsText: string
   readonly envRows: ReadonlyArray<EnvRowDraft>
-  readonly recommendedSecretKeys: ReadonlyArray<string>
   readonly installCommand?: string
   readonly hint: LocalizedText
   readonly featured?: boolean
@@ -40,11 +39,10 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     command: 'claude-agent-acp',
     argsText: '',
     envRows: [],
-    recommendedSecretKeys: ['ANTHROPIC_API_KEY'],
     installCommand: 'npm i -g @agentclientprotocol/claude-agent-acp',
     hint: {
-      en: 'Reuses local Claude login automatically; leave ANTHROPIC_API_KEY blank unless authenticating with an API key.',
-      'zh-CN': '自动复用本机 Claude 登录态；仅在无头服务器使用 API Key 时填写下方 ANTHROPIC_API_KEY（留空不保存）。',
+      en: 'Reuses local Claude login automatically; add ANTHROPIC_API_KEY below only if using an API key.',
+      'zh-CN': '自动复用本机 Claude 登录态；仅 API Key 模式需在下方添加 ANTHROPIC_API_KEY。',
     },
     featured: true,
   },
@@ -57,11 +55,10 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     command: 'codex-acp',
     argsText: '',
     envRows: [{ key: 'NO_BROWSER', value: '1' }],
-    recommendedSecretKeys: ['OPENAI_API_KEY'],
     installCommand: 'npm i -g @agentclientprotocol/codex-acp',
     hint: {
-      en: 'Reuses local Codex login automatically (NO_BROWSER=1 prevents headless OAuth hangs); leave OPENAI_API_KEY blank unless needed.',
-      'zh-CN': '自动复用本机 Codex 登录态（默认附带 NO_BROWSER=1 防止无头环境卡死）；按需填写下方 OPENAI_API_KEY（留空不保存）。',
+      en: 'Reuses local Codex login (~/.codex/auth.json) automatically; add OPENAI_API_KEY below only if using an API key.',
+      'zh-CN': '自动复用本机 Codex 登录态（~/.codex/auth.json）；仅 API Key 模式需在下方添加 OPENAI_API_KEY。',
     },
     featured: true,
   },
@@ -74,25 +71,9 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     command: 'agy',
     argsText: 'acp',
     envRows: [],
-    recommendedSecretKeys: [],
     hint: {
       en: 'Antigravity CLI over standard ACP stdio (auto-disables startup self-update and captures soft-error logs).',
       'zh-CN': 'Antigravity CLI 标准 ACP 协议（自动关闭启动期自更新并捕获软错误日志）。',
-    },
-  },
-  {
-    presetId: 'grok',
-    defaultId: 'grok',
-    label: 'Grok',
-    defaultName: 'Grok CLI',
-    dialect: 'grok',
-    command: 'grok',
-    argsText: 'acp',
-    envRows: [],
-    recommendedSecretKeys: ['XAI_API_KEY'],
-    hint: {
-      en: 'Grok CLI over ACP stdio; leave XAI_API_KEY blank if already provided in the target node environment.',
-      'zh-CN': 'Grok CLI 标准 ACP 协议；若目标节点环境变量已配置密钥，下方 XAI_API_KEY 可留空。',
     },
   },
 ]
@@ -223,13 +204,11 @@ export function isAbsolutePathInput(value: string): boolean {
 
 export function defaultCommandForDialect(dialect: AcpDialect): string {
   if (dialect === 'agy') return 'agy'
-  if (dialect === 'grok') return 'grok'
   return ''
 }
 
 export function defaultArgsTextForDialect(dialect: AcpDialect): string {
   if (dialect === 'agy') return 'acp'
-  if (dialect === 'grok') return 'agent stdio'
   return ''
 }
 
@@ -273,10 +252,7 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
     const name = asStr(item['name'])
     const command = asStr(item['command'])
     if (!id || !name || !command) continue
-    const dialect: AcpDialect =
-      item['dialect'] === 'agy' || item['dialect'] === 'grok' || item['dialect'] === 'generic'
-        ? item['dialect']
-        : 'generic'
+    const dialect: AcpDialect = item['dialect'] === 'agy' ? 'agy' : 'generic'
     const env: Record<string, string> = {}
     if (isRecord(item['env'])) {
       for (const [k, v] of Object.entries(item['env'])) {
@@ -384,12 +360,12 @@ export function createEmptyDraft(): AcpAgentDraft {
   return {
     id: '',
     name: '',
-    dialect: 'agy',
+    dialect: 'generic',
     enabled: true,
     defaultNodeId: 'local',
     defaultCwd: '',
-    command: defaultCommandForDialect('agy'),
-    argsText: defaultArgsTextForDialect('agy'),
+    command: '',
+    argsText: '',
     envRows: [],
     secretWriteRows: [],
     secretDeleteKeys: [],
@@ -416,7 +392,7 @@ export function applyPresetToDraft(
     command: preset.command,
     argsText: preset.argsText,
     envRows: preset.envRows.map((row) => ({ ...row })),
-    secretWriteRows: preset.recommendedSecretKeys.map((key) => ({ key, value: '' })),
+    secretWriteRows: [],
     secretDeleteKeys: [],
     candidateModels: [],
     selectedModelIds: [],

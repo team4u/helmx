@@ -1,5 +1,5 @@
 /**
- * Standard ACP dialect adapters (`agy` / `grok` / `generic`), model/thinking catalog extraction,
+ * Standard ACP dialect adapters (`generic` / `agy`), model/thinking catalog extraction,
  * official ACP usage settlement (non-double-counted), and `agy` `--log-file` soft-error extraction.
  *
  * Compliance guarantees:
@@ -63,7 +63,7 @@ export function buildInitializeParams(): Record<string, unknown> {
   }
 }
 
-export type AcpDialectAuthMode = 'none' | 'eager' | 'on_demand'
+export type AcpDialectAuthMode = 'none' | 'on_demand'
 
 const NON_INTERACTIVE_AUTH_PATTERN = /(api[-_]?key|token|bearer|env|secret|gateway)/i
 const INTERACTIVE_AUTH_PATTERN = /(chatgpt|chat[-_]?gpt|oauth|browser|web|login|interactive)/i
@@ -71,18 +71,16 @@ const INTERACTIVE_AUTH_PATTERN = /(chatgpt|chat[-_]?gpt|oauth|browser|web|login|
 /**
  * Determine authentication strategy by dialect:
  * - `agy`: manages auth out-of-band; never call ACP `authenticate`.
- * - `grok`: requires eager `authenticate` before `session/new`.
- * - `generic` (e.g. `claude-agent-acp`, `codex-acp`): follows standard ACP lazy auth —
- *   try `session/new` / `resume` / `load` directly first so existing local login / env
- *   credentials work without triggering interactive browser OAuth, and only invoke
- *   `authenticate` if the server rejects with `-32000`/`-32001` (auth required).
+ * - `generic` (standard ACP, including `claude-agent-acp`, `codex-acp`, etc.):
+ *   follows standard ACP lazy auth — try `session/new` / `resume` / `load` directly first
+ *   so existing local login / env credentials work without triggering interactive browser OAuth,
+ *   and only invoke `authenticate` if the server rejects with `-32000`/`-32001` (auth required).
  */
 export function resolveDialectAuthMode(
   dialect: AcpDialect,
   authMethods: ReadonlyArray<{ id: string }>,
 ): AcpDialectAuthMode {
   if (dialect === 'agy' || authMethods.length === 0) return 'none'
-  if (dialect === 'grok') return 'eager'
   return 'on_demand'
 }
 
