@@ -455,6 +455,9 @@ export class HelmxExternalStore {
     this.batchDepth = 1
     try {
       this.navActions.reconcileEscAbort()
+      // Two-pass settle: a reconcile that pruned the active primary tab returns a fallback target, and
+      // navigating to it mutates nav inside this same batch, so one more pass syncs the tab strip and scene
+      // for the new primary before the single Zustand commit. The bound only guards against oscillation.
       let safety = 0
       let prevForReconcile = startState
       while (safety < 4) {

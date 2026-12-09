@@ -215,30 +215,6 @@ export class StoreWorkspaceTabsController {
     this.preCatalogUnpinnedScreenKeys.clear()
   }
 
-  /** Forget the boot scene, hydration markers and known catalogs; the per-tab side tables included. */
-  private clearTrackedState(): void {
-    this.bootSceneSnapshot = undefined
-    this.pendingPrimaryOpen = null
-    this.deferredPrimaryOpen = null
-    this.hydratedFromStorage = false
-    this.hydratedConversationsReconciled = false
-    this.hydratedPluginsReconciled = false
-    this.hydratedProfilesReconciled = false
-    this.conversationsLoaded = false
-    this.pluginsLoaded = false
-    this.lastSyncedPrimary = null
-    this.knownConversationIds.clear()
-    this.knownConvIdsBeforeStandby.clear()
-    this.knownProfileIds.clear()
-    this.bootSceneTabKeys.clear()
-    this.sessionNavigatedKeys.clear()
-    this.hydratedAuthoritativeScreens.clear()
-    this.knownAuthoritativeItemIds.clear()
-    this.tabRightMemory.clear()
-    this.clearPerTabSideTables()
-    this.sceneDirty = false
-  }
-
   private tabKeyOf(target: ResolvedTarget): string {
     return targetToWorkspaceTabKey(target, this.deps.getGroupedUi().screens)
   }
@@ -1437,8 +1413,28 @@ export class StoreWorkspaceTabsController {
     this.reopenClosedTab()
   }
 
+  /** Storage-side logout reset: forget the boot scene, hydration markers, known catalogs and per-tab side tables. */
   resetOnLogoutStorage(): void {
-    this.clearTrackedState()
+    this.bootSceneSnapshot = undefined
+    this.pendingPrimaryOpen = null
+    this.deferredPrimaryOpen = null
+    this.hydratedFromStorage = false
+    this.hydratedConversationsReconciled = false
+    this.hydratedPluginsReconciled = false
+    this.hydratedProfilesReconciled = false
+    this.conversationsLoaded = false
+    this.pluginsLoaded = false
+    this.lastSyncedPrimary = null
+    this.knownConversationIds.clear()
+    this.knownConvIdsBeforeStandby.clear()
+    this.knownProfileIds.clear()
+    this.bootSceneTabKeys.clear()
+    this.sessionNavigatedKeys.clear()
+    this.hydratedAuthoritativeScreens.clear()
+    this.knownAuthoritativeItemIds.clear()
+    this.tabRightMemory.clear()
+    this.clearPerTabSideTables()
+    this.sceneDirty = false
   }
 
   /** Clears the reactive tab state plus the per-tab side tables (re-populatable between the two logout phases). */

@@ -1361,6 +1361,11 @@ function remapRecordKeys<V>(
   return out
 }
 
+/**
+ * Re-key multi-doc screen tabs against the (now loaded) screens catalog and report the old→new map so
+ * the caller can migrate per-tab side tables; run it before `reconcileWorkspaceTabsCatalog`, which
+ * no longer re-keys itself.
+ */
 export function rekeyPreCatalogScreenTabs(
   state: WorkspaceTabsControllerState,
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
@@ -1553,9 +1558,10 @@ export function reconcileWorkspaceTabsCatalog(
       : { ...state, recentlyClosed: prunedClosed }
   }
 
-  const { state: workingState } = rekeyPreCatalogScreenTabs(state, catalog.groupedUi.screens)
+  // `state` is already keyed against `catalog.groupedUi.screens`: callers run `rekeyPreCatalogScreenTabs`
+  // first so the rekeyed map migrates their per-tab side tables in the same transition.
   const validKeys = new Set(
-    workingState.strip.tabs
+    state.strip.tabs
       .filter(
         (tab) =>
           !isWorkspaceTabKeyPruned(tab.key, catalog) &&
@@ -1563,22 +1569,20 @@ export function reconcileWorkspaceTabsCatalog(
       )
       .map((tab) => tab.key),
   )
-  const prunedClosed = pruneClosedTabEntries(workingState.recentlyClosed, catalog, validKeys, softPrune)
+  const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, validKeys, softPrune)
 
   const soleFixedPruned =
-    workingState.strip.tabs.length === 1 &&
-    workingState.strip.tabs[0]!.fixed === true &&
-    !validKeys.has(workingState.strip.tabs[0]!.key)
-  let nextStrip = soleFixedPruned
-    ? EMPTY_STRIP
-    : pruneTabs(workingState.strip, validKeys, { keepDirty: false })
+    state.strip.tabs.length === 1 &&
+    state.strip.tabs[0]!.fixed === true &&
+    !validKeys.has(state.strip.tabs[0]!.key)
+  let nextStrip = soleFixedPruned ? EMPTY_STRIP : pruneTabs(state.strip, validKeys, { keepDirty: false })
   if (nextStrip.tabs.length === 0) {
     return finalizeControllerState(state, EMPTY_STRIP, {}, {}, {}, [], prunedClosed, hasFallbackProfile)
   }
 
-  const nextBaselines: Record<number, ConversationActivityBaseline> = { ...workingState.conversationBaselines }
-  const nextPersistedLabels: Record<string, string> = { ...workingState.persistedLabels }
-  let nextSuppressed = workingState.suppressedAutoPinKeys
+  const nextBaselines: Record<number, ConversationActivityBaseline> = { ...state.conversationBaselines }
+  const nextPersistedLabels: Record<string, string> = { ...state.persistedLabels }
+  let nextSuppressed = state.suppressedAutoPinKeys
 
   for (const tab of nextStrip.tabs) {
     if (tab.key.startsWith('c/')) {
@@ -1620,7 +1624,7 @@ export function reconcileWorkspaceTabsCatalog(
   return finalizeControllerState(
     state,
     refreshAllTabMetadata(nextStrip, catalog, nextPersistedLabels, dynamicMetaByKey),
-    workingState.targetByKey,
+    state.targetByKey,
     nextPersistedLabels,
     nextBaselines,
     nextSuppressed,
