@@ -1,30 +1,34 @@
 /**
- * Pure-function unit tests for client-chunk-graph: the entry static closure, reachable dynamic targets,
- * async unit partitioning (reference counting / shared-chunk transitive closure), and the prerequisite
- * dependency topological order. Synthetic metafile graphs pin the expected output of every step
- * (no esbuild, no IO).
+ * Pure-function unit tests for client-chunk-graph over synthetic esbuild metafile output graphs
+ * (as emitted by Pass 1 with `splitting: true`): entry static closure, entry/dynamic-unit/shared-chunk
+ * classification from esbuild's own `entryPoint` markers, and the prerequisite preload order.
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
-  collectDynamicImportTargets,
+  collectDynamicUnits,
+  collectSharedAsyncChunks,
   collectStaticImportClosure,
-  computeAsyncChunkPlan,
+  computeChunkPreloads,
+  findEntryOutput,
 } from '../src/client-chunk-graph.js'
 
 interface NodeSpec {
+  /** esbuild `entryPoint` (set for the main entry and every `import()` target output). */
+  entryPoint?: string
   /** Static import target paths (fed verbatim into imports[].path, normalized by basename inside the function). */
   static?: string[]
-  /** Dynamic import target paths. */
+  /** Dynamic import edges (recorded by the metafile but irrelevant to classification). */
   dynamic?: string[]
 }
 
-type MutableChunkGraph = Map<string, { imports: Array<{ path: string; kind: string; external?: boolean }> }>
+type MutableChunkGraph = Map<string, { entryPoint?: string; imports: Array<{ path: string; kind: string; external?: boolean }> }>
 
 function buildGraph(spec: Record<string, NodeSpec>): MutableChunkGraph {
   const graph: MutableChunkGraph = new Map()
   for (const [name, node] of Object.entries(spec)) {
     graph.set(name, {
+      ...(node.entryPoint !== undefined ? { entryPoint: node.entryPoint } : {}),
       imports: [
         ...(node.static ?? []).map((path) => ({ path, kind: 'import-statement' })),
         ...(node.dynamic ?? []).map((path) => ({ path, kind: 'dynamic-import' })),
@@ -34,98 +38,56 @@ function buildGraph(spec: Record<string, NodeSpec>): MutableChunkGraph {
   return graph
 }
 
-test('entry static closure: expands static imports depth-first, including only graph outputs (external/unknown paths stay out of the closure)', () => {
+test('entry static closure and entry output: depth-first static expansion; the output whose entryPoint equals the module ref is the entry', () => {
   const graph = buildGraph({
-    'entry.js': { static: ['./a.js', './b.js'], dynamic: [] },
+    'entry.js': { entryPoint: 'client.tsx', static: ['./a.js', './b.js'] },
     'a.js': { static: ['./nested/x.js'] },
     'b.js': { static: [] },
     'x.js': {},
   })
-  graph.get('entry.js')!.imports!.push({ path: 'react', kind: 'import-statement' })
+  graph.get('entry.js')!.imports.push({ path: 'react', kind: 'import-statement' })
+  assert.equal(findEntryOutput(graph, 'client.tsx'), 'entry.js')
+  assert.equal(findEntryOutput(graph, 'missing.tsx'), undefined)
   const closure = collectStaticImportClosure(graph, 'entry.js')
   assert.deepEqual([...closure], ['entry.js', 'a.js', 'x.js', 'b.js'])
 })
 
-test('reachable dynamic targets: dynamic imports inside the baseClosure and inside each dynamic target\'s static closure are all included; external dynamic imports do not count', () => {
+test('classification mirrors esbuild: every other entryPoint output is a dynamic unit; outputs without entryPoint outside the entry closure are shared chunks', () => {
   const graph = buildGraph({
-    'entry.js': { static: ['./b.js'], dynamic: ['./dyn1.js'] },
-    'b.js': { dynamic: ['./dyn2.js'] },
-    'dyn1.js': { static: ['./only1.js'] },
-    'dyn2.js': { static: ['./only2.js'] },
-    'only1.js': { dynamic: ['./dyn3.js'] },
-    'only2.js': {},
-    'dyn3.js': {},
-  })
-  // external dynamic imports (e.g. URLs already marked external) must not count
-  graph.get('only2.js')!.imports!.push({ path: 'https://example.com/x.js', kind: 'dynamic-import', external: true })
-  const baseClosure = collectStaticImportClosure(graph, 'entry.js')
-  const targets = collectDynamicImportTargets(graph, baseClosure)
-  assert.deepEqual([...targets], ['dyn1.js', 'dyn2.js', 'dyn3.js'])
-})
-
-test('no dynamic imports: the target set is empty (the fast-path decision input)', () => {
-  const graph = buildGraph({
-    'entry.js': { static: ['./a.js'] },
-    'a.js': {},
-  })
-  const baseClosure = collectStaticImportClosure(graph, 'entry.js')
-  assert.equal(collectDynamicImportTargets(graph, baseClosure).size, 0)
-})
-
-test('async unit partitioning: reference count >=2 promotes to a shared chunk, transitive dependencies are shared along; single-reference modules stay in their own units', () => {
-  const graph = buildGraph({
-    'entry.js': { static: ['./a.js', './b.js'], dynamic: ['./dyn1.js'] },
-    'a.js': { static: ['./x.js'] },
-    'b.js': { dynamic: ['./dyn2.js'] },
-    'x.js': {},
-    'dyn1.js': { static: ['./dir/sharedA.js', './only1.js'] },
-    'dyn2.js': { static: ['./dir/sharedA.js', './only2.js'] },
-    'sharedA.js': { static: ['./sharedB.js'] },
-    'sharedB.js': {},
-    'only1.js': { static: ['./lone.js'] },
-    'lone.js': {},
-    'only2.js': {},
-  })
-  const baseClosure = collectStaticImportClosure(graph, 'entry.js')
-  const dynamicTargets = collectDynamicImportTargets(graph, baseClosure)
-  assert.deepEqual([...dynamicTargets], ['dyn1.js', 'dyn2.js'])
-  const plan = computeAsyncChunkPlan(graph, baseClosure, dynamicTargets)
-  // sharedA is referenced by two units and promoted to shared; its dependency sharedB joins via the
-  // transitive closure even though it has a single referencing unit
-  assert.deepEqual([...plan.sharedAsyncChunks].sort(), ['sharedA.js', 'sharedB.js'])
-  // single-reference modules never join the shared set
-  assert.equal(plan.sharedAsyncChunks.has('only1.js'), false)
-  assert.equal(plan.sharedAsyncChunks.has('lone.js'), false)
-  assert.equal(plan.sharedAsyncChunks.has('only2.js'), false)
-})
-
-test('chunkDeps topological order: shared chunks come before their consumers, including transitively required shared chunks', () => {
-  const graph = buildGraph({
-    'entry.js': { static: [], dynamic: ['./dyn1.js', './dyn2.js'] },
-    'dyn1.js': { static: ['./sharedA.js'] },
-    'dyn2.js': { static: ['./sharedA.js'] },
-    'sharedA.js': { static: ['./sharedB.js'] },
-    'sharedB.js': {},
-  })
-  const baseClosure = collectStaticImportClosure(graph, 'entry.js')
-  const dynamicTargets = collectDynamicImportTargets(graph, baseClosure)
-  const plan = computeAsyncChunkPlan(graph, baseClosure, dynamicTargets)
-  // both units require the prerequisites [sharedB, sharedA] (sharedB is sharedA's dependency and evaluates first)
-  assert.deepEqual(plan.chunkDeps['dyn1.js'], ['sharedB.js', 'sharedA.js'])
-  assert.deepEqual(plan.chunkDeps['dyn2.js'], ['sharedB.js', 'sharedA.js'])
-})
-
-test('baseClosure members opt out of async partitioning: entry static dependencies are never promoted to shared even when referenced by dynamic units', () => {
-  const graph = buildGraph({
-    'entry.js': { static: ['./base.js'], dynamic: ['./dyn1.js', './dyn2.js'] },
+    'entry.js': { entryPoint: 'client.tsx', static: ['./base.js', 'chunk-RTX.js'], dynamic: ['./dyn1.js'] },
     'base.js': {},
-    'dyn1.js': { static: ['./base.js'] },
-    'dyn2.js': { static: ['./base.js'] },
+    'chunk-RTX.js': {},
+    'dyn1.js': { entryPoint: 'lazy/one.tsx', static: ['./chunk-S.js', 'chunk-RTX.js'], dynamic: ['./dyn2.js'] },
+    'dyn2.js': { entryPoint: 'lazy/nested/two.tsx', static: ['./chunk-S.js'] },
+    'chunk-S.js': { static: ['./chunk-T.js'] },
+    'chunk-T.js': {},
   })
   const baseClosure = collectStaticImportClosure(graph, 'entry.js')
-  const dynamicTargets = collectDynamicImportTargets(graph, baseClosure)
-  const plan = computeAsyncChunkPlan(graph, baseClosure, dynamicTargets)
-  assert.equal(plan.sharedAsyncChunks.size, 0, 'baseClosure members are carried by the main package and never promoted to shared')
-  assert.deepEqual(plan.chunkDeps['dyn1.js'], [])
-  assert.deepEqual(plan.chunkDeps['dyn2.js'], [])
+  assert.deepEqual(collectDynamicUnits(graph, 'entry.js'), new Set(['dyn1.js', 'dyn2.js']))
+  assert.deepEqual(collectSharedAsyncChunks(graph, baseClosure), new Set(['chunk-S.js', 'chunk-T.js']))
+})
+
+test('no dynamic imports: no units and no shared chunks (the fast-path decision input)', () => {
+  const graph = buildGraph({ 'entry.js': { entryPoint: 'client.tsx', static: ['./a.js'] }, 'a.js': {} })
+  const baseClosure = collectStaticImportClosure(graph, 'entry.js')
+  assert.equal(collectDynamicUnits(graph, 'entry.js').size, 0)
+  assert.equal(collectSharedAsyncChunks(graph, baseClosure).size, 0)
+})
+
+test('prerequisite preload order: shared chunks of a unit come dependencies-first; entry-carried and dynamic unit chunks are never preloaded', () => {
+  const graph = buildGraph({
+    'entry.js': { entryPoint: 'client.tsx', static: ['./base.js'], dynamic: ['./dyn1.js', './dyn2.js'] },
+    'base.js': {},
+    'dyn1.js': { entryPoint: 'a.tsx', static: ['./sharedA.js', './base.js'] },
+    'dyn2.js': { entryPoint: 'b.tsx', static: ['./sharedA.js', './dyn1.js'] },
+    'sharedA.js': { static: ['./sharedB.js', './base.js'] },
+    'sharedB.js': {},
+  })
+  const baseClosure = collectStaticImportClosure(graph, 'entry.js')
+  const units = collectDynamicUnits(graph, 'entry.js')
+  const shared = collectSharedAsyncChunks(graph, baseClosure)
+  assert.deepEqual(shared, new Set(['sharedA.js', 'sharedB.js']))
+  assert.deepEqual(computeChunkPreloads(graph, shared, 'dyn1.js'), ['sharedB.js', 'sharedA.js'])
+  assert.deepEqual(computeChunkPreloads(graph, shared, 'dyn2.js'), ['sharedB.js', 'sharedA.js'])
+  for (const unit of units) assert.ok(!computeChunkPreloads(graph, shared, unit).includes(unit))
 })

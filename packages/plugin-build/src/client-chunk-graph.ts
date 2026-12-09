@@ -1,10 +1,12 @@
 /**
- * Pure-function async chunk graph planner for plugin `client.tsx` compilation (no I/O, no esbuild dependency).
+ * Async chunk plan for plugin `client.tsx` code splitting (pure functions, no I/O, no esbuild dependency).
  *
- * Consumes Pass 1 metafile basename -> output metadata mapping (reading `imports` edges only) and computes
- * the module partitioning for code splitting plus prerequisite topological order. Extracted from
- * `client-compiler.ts` as pure functions so partitioning, reference counting, and topological sorting can
- * be unit-tested independently while preserving Set iteration order.
+ * Consumes the Pass 1 esbuild metafile (output basename -> output metadata). esbuild's splitter has
+ * already classified every output: the entry and every reachable `import()` target carry `entryPoint`,
+ * and each remaining output is a chunk shared by >= 2 importers. The only thing derived here is the
+ * prerequisite order per dynamic unit: Blob-URL chunks cannot resolve relative imports, so shared
+ * chunks must be preloaded through `__helmx_import_chunk` (dependencies first) before a unit's
+ * namespace proxies read `globalThis.__helmx_chunk_share`.
  */
 import { basename } from 'node:path';
 
@@ -15,8 +17,10 @@ export interface ChunkImportEdge {
   external?: boolean;
 }
 
-/** Chunk graph node: only static and dynamic import edges are inspected. */
+/** Chunk graph node: esbuild `entryPoint` plus static/dynamic import edges and named exports. */
 export interface ChunkGraphNode {
+  entryPoint?: string;
+  exports?: string[];
   imports?: ReadonlyArray<ChunkImportEdge>;
 }
 
@@ -35,17 +39,11 @@ function staticImportTargets(graph: ChunkGraph, file: string): string[] {
   return targets;
 }
 
-function expandStaticDfs(
-  graph: ChunkGraph,
-  seeds: Iterable<string>,
-  options: { includeSeeds: boolean; allow?: (basename: string) => boolean },
-): Set<string> {
-  const visited = new Set<string>(options.includeSeeds ? seeds : []);
-  const allow = options.allow;
+function expandStaticDfs(graph: ChunkGraph, seeds: Iterable<string>, options: { allow: (basename: string) => boolean }): Set<string> {
+  const visited = new Set<string>();
   const visit = (file: string): void => {
     for (const target of staticImportTargets(graph, file)) {
-      if (visited.has(target)) continue;
-      if (allow !== undefined && !allow(target)) continue;
+      if (visited.has(target) || !options.allow(target)) continue;
       visited.add(target);
       visit(target);
     }
@@ -55,124 +53,60 @@ function expandStaticDfs(
 }
 
 /**
- * Entry static import closure (includes the entry itself): depth-first traversal following static
+ * Entry static import closure (includes the entry): depth-first traversal following static
  * `import-statement` edges, keeping only basenames present in the output graph.
  */
 export function collectStaticImportClosure(graph: ChunkGraph, entry: string): Set<string> {
-  return expandStaticDfs(graph, [entry], { includeSeeds: true });
+  return new Set([entry, ...expandStaticDfs(graph, [entry], { allow: () => true })]);
+}
+
+/** Locates the entry output: esbuild records the entry module path (relative to `absWorkingDir`, POSIX) as `entryPoint`. */
+export function findEntryOutput(graph: ChunkGraph, moduleRef: string): string | undefined {
+  for (const [base, meta] of graph) {
+    if (meta.entryPoint === moduleRef) return base;
+  }
+  return undefined;
+}
+
+/** Dynamic units: every output esbuild marked as an entry point except the main entry (`import()` targets). */
+export function collectDynamicUnits(graph: ChunkGraph, entry: string): Set<string> {
+  const units = new Set<string>();
+  for (const [base, meta] of graph) {
+    if (base !== entry && meta.entryPoint !== undefined) units.add(base);
+  }
+  return units;
+}
+
+/** Shared async chunks: non-entry outputs outside the entry static closure (esbuild only emits these when shared by >= 2 dynamic units). */
+export function collectSharedAsyncChunks(graph: ChunkGraph, baseClosure: ReadonlySet<string>): Set<string> {
+  const shared = new Set<string>();
+  for (const [base, meta] of graph) {
+    if (meta.entryPoint === undefined && !baseClosure.has(base)) shared.add(base);
+  }
+  return shared;
 }
 
 /**
- * Reachable dynamic import targets: scans dynamic imports inside `baseClosure`, then breadth-first
- * traverses each target's static closure to discover transitive dynamic imports.
+ * Prerequisite preload order for one dynamic unit: the shared async chunks inside its transitive static
+ * closure, dependencies before consumers (post-order DFS).
  */
-export function collectDynamicImportTargets(
+export function computeChunkPreloads(
   graph: ChunkGraph,
-  baseClosure: ReadonlySet<string>,
-): Set<string> {
-  const dynamicTargets = new Set<string>();
-  const dynQueue: string[] = [];
-  const collectDynamicEdges = (file: string): void => {
-    const imports = graph.get(file)?.imports;
-    if (!imports) return;
-    for (const imp of imports) {
-      if (imp.kind !== 'dynamic-import' || imp.external) continue;
-      const b = basename(imp.path);
-      if (graph.has(b) && !dynamicTargets.has(b)) {
-        dynamicTargets.add(b);
-        dynQueue.push(b);
-      }
-    }
-  };
-  for (const file of baseClosure) collectDynamicEdges(file);
-  for (let dynHead = 0; dynHead < dynQueue.length; dynHead += 1) {
-    const root = dynQueue[dynHead]!;
-    const visited = new Set<string>([root]);
-    const staticQueue = [root];
-    for (let staticHead = 0; staticHead < staticQueue.length; staticHead += 1) {
-      const cur = staticQueue[staticHead]!;
-      collectDynamicEdges(cur);
-      for (const target of staticImportTargets(graph, cur)) {
-        if (!visited.has(target)) {
-          visited.add(target);
-          staticQueue.push(target);
-        }
-      }
-    }
-  }
-  return dynamicTargets;
-}
-
-/** Partitioning plan: shared async chunks plus prerequisite topological order per dynamic unit. */
-export interface AsyncChunkPlan {
-  /** Modules referenced by >= 2 async units (including transitive dependencies), registered via namespace bridge. */
-  sharedAsyncChunks: Set<string>;
-  /** Async unit -> ordered list of prerequisite shared chunks (dependencies precede consumers). */
-  chunkDeps: Record<string, string[]>;
-}
-
-function topoSortSharedChunks(graph: ChunkGraph, neededShared: ReadonlySet<string>): string[] {
-  const sorted: string[] = [];
+  sharedAsyncChunks: ReadonlySet<string>,
+  unit: string,
+): string[] {
+  const reachable = expandStaticDfs(graph, [unit], { allow: () => true });
+  const needed = new Set([...reachable].filter((b) => sharedAsyncChunks.has(b)));
+  const order: string[] = [];
   const visited = new Set<string>();
   const visit = (chunk: string): void => {
     if (visited.has(chunk)) return;
     visited.add(chunk);
     for (const dep of staticImportTargets(graph, chunk)) {
-      if (neededShared.has(dep)) visit(dep);
+      if (needed.has(dep)) visit(dep);
     }
-    sorted.push(chunk);
+    order.push(chunk);
   };
-  for (const chunk of neededShared) visit(chunk);
-  return sorted;
-}
-
-/**
- * Partition async units and topologically sort shared prerequisites:
- * 1. Compute each dynamic target's exclusive static closure (excluding `baseClosure` members);
- * 2. Reference-count across dynamic closures; promote modules referenced by >= 2 units to `sharedAsyncChunks`
- *    and transitively include their static dependencies;
- * 3. For each dynamic unit, topologically sort its required shared chunks via post-order DFS.
- */
-export function computeAsyncChunkPlan(
-  graph: ChunkGraph,
-  baseClosure: ReadonlySet<string>,
-  dynamicTargets: ReadonlySet<string>,
-): AsyncChunkPlan {
-  const dynStaticClosures = new Map<string, Set<string>>();
-  for (const target of dynamicTargets) {
-    dynStaticClosures.set(
-      target,
-      expandStaticDfs(graph, [target], {
-        includeSeeds: false,
-        allow: (b) => !baseClosure.has(b),
-      }),
-    );
-  }
-
-  const refCount = new Map<string, number>();
-  for (const closure of dynStaticClosures.values()) {
-    for (const chunk of closure) {
-      refCount.set(chunk, (refCount.get(chunk) ?? 0) + 1);
-    }
-  }
-  const initialShared = [...refCount.entries()]
-    .filter(([, count]) => count >= 2)
-    .map(([chunk]) => chunk);
-  const sharedAsyncChunks = expandStaticDfs(graph, initialShared, {
-    includeSeeds: true,
-    allow: (b) => !baseClosure.has(b),
-  });
-
-  const chunkDeps: Record<string, string[]> = {};
-  for (const target of dynamicTargets) {
-    const staticClosure = dynStaticClosures.get(target) ?? new Set<string>();
-    const initialNeeded = [...staticClosure].filter((c) => sharedAsyncChunks.has(c));
-    const neededShared = expandStaticDfs(graph, initialNeeded, {
-      includeSeeds: true,
-      allow: (b) => sharedAsyncChunks.has(b),
-    });
-    chunkDeps[target] = topoSortSharedChunks(graph, neededShared);
-  }
-
-  return { sharedAsyncChunks, chunkDeps };
+  for (const chunk of needed) visit(chunk);
+  return order;
 }
