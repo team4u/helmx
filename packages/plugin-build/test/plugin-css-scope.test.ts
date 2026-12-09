@@ -7,11 +7,12 @@
  *   and pass-through at-rules (`@font-face`, `@property`, `@page`, `@counter-style`);
  * - Per-plugin `@keyframes` / `@-webkit-keyframes` / `@-moz-keyframes` prefixing and `animation` /
  *   `animation-name` rewriting (including nested rules, quoted names, units, functions, keywords);
- * - Quote-aware comment stripping, top-level comma splitting with separate paren/bracket depth,
- *   and `pluginId` attribute/keyframe escaping.
+ * - Quote-aware comment stripping, top-level comma splitting, `pluginId` attribute/keyframe escaping,
+ *   fail-closed malformed input, and no source-text leak from dropped rules.
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { HelmxError } from '@helmx/protocol'
 import { PLUGIN_CSS_SCOPE_ATTR, PLUGIN_LAYER_NAME, scopePluginCss } from '../src/index.js'
 
 test('scopePluginCss: wraps in @layer plugin-ui, scopes selectors & @keyframes/animation names, and is idempotent', () => {
@@ -273,4 +274,39 @@ test('scopePluginCss: prevents + / ~ sibling combinators from escaping plugin ro
 
   // Idempotent on re-run.
   assert.equal(scopePluginCss(scoped, 'builtin:sib'), scoped)
+})
+
+test('scopePluginCss: malformed stylesheets fail closed, custom property blocks stay declarations, dropped rules never leak', () => {
+  const scope = ':where([data-plugin-id="ext:guard"])'
+  // 1. Broken CSS is rejected with a positioned diagnostic instead of emitting a half-scoped stylesheet.
+  for (const broken of ['.a { color: red color: blue; }', '.a { color: red', '.a { content: "unterminated; }']) {
+    assert.throws(
+      () => scopePluginCss(broken, 'ext:guard'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /stylesheet cannot be scoped/.test(err.message),
+      broken,
+    )
+  }
+
+  // 2. A custom property carrying a block is a declaration everywhere (also directly inside at-rules): never rewritten as a selector.
+  const customBlock = scopePluginCss('@media (max-width: 1px) { --blk: { animation: spin 1s; }; }\n.a { --blk: { animation: spin 1s; }; }', 'ext:guard')
+  assert.equal(
+    customBlock,
+    '@layer plugin-ui {\n@media (max-width: 1px) { --blk: { animation: spin 1s; }; }\n' +
+      `${scope} .a, ${scope}.a { --blk: { animation: spin 1s; }; }\n` +
+      '}',
+    'custom property blocks stay declarations everywhere and are never mistaken for selectors',
+  )
+
+  // 3. Leading @import/@charset after comments stay outside the layer, and a dropped rule's source text never leaks.
+  const droppedThenImport = scopePluginCss(' /* c */ @import url("./reset.css");\n:root + .leak { color: red; }\n  .keep { color: blue; }\n', 'ext:guard')
+  // The dropped rule leaves its blank line (like a source-text edit) but none of its text.
+  assert.equal(
+    droppedThenImport,
+    ' /* c */ @import url("./reset.css");@layer plugin-ui {\n\n\n  ' + `${scope} .keep, ${scope}.keep { color: blue; }\n` + '\n}',
+  )
+  // A dropped rule before a non-leading @charset keeps only the statements that actually stay.
+  assert.equal(
+    scopePluginCss(':root + .leak { } @import url(x); .keep { color: blue; }', 'ext:guard'),
+    '@layer plugin-ui {\n @import url(x); ' + `${scope} .keep, ${scope}.keep { color: blue; }` + '\n}',
+  )
 })

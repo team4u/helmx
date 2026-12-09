@@ -14,7 +14,14 @@
  * - `@keyframes` / `@-webkit-keyframes` / `@-moz-keyframes` names and matching
  *   `animation` / `animation-name` references are prefixed per plugin so
  *   identically named animations from different plugins never collide.
+ *
+ * Stylesheet structure (rules, nesting, at-rules, declarations) is read from the PostCSS AST; the
+ * code below is only domain policy: selector scoping/anchoring, top-level combinator detection and
+ * `animation` value token rewriting. Malformed CSS makes PostCSS throw, which fails the compile
+ * explicitly instead of emitting a half-scoped stylesheet.
  */
+import { HelmxError } from '@helmx/protocol';
+import postcss, { type AnyNode, type AtRule, type ChildNode, type Declaration, type Root, type Rule } from 'postcss';
 
 export const PLUGIN_CSS_SCOPE_ATTR = 'data-plugin-id' as const
 export const PLUGIN_LAYER_NAME = 'plugin-ui' as const
@@ -25,14 +32,7 @@ const KEYFRAMES_AT_RULES = new Set([
   '-moz-keyframes',
 ])
 
-const PASS_THROUGH_AT_RULES = new Set([
-  'font-face',
-  'property',
-  'page',
-  'counter-style',
-  'font-palette-values',
-])
-
+/** At-rules whose nested style rules stay in the plugin scope; every other at-rule (e.g. `@font-face`) passes through verbatim. */
 const RECURSIVE_AT_RULES = new Set([
   'media',
   'supports',
@@ -155,79 +155,6 @@ function stripCssComments(text: string): string {
   return out
 }
 
-/**
- * Scans forward from `start` to the first top-level occurrence of any character in `stopChars`,
- * skipping quoted strings and comments (and optionally nested `{ ... }` blocks).
- */
-function scanUntilDelimiter(
-  text: string,
-  start: number,
-  stopChars: string,
-  trackBraces = false,
-): { index: number; delimiter: string } {
-  let i = start
-  let braceDepth = 0
-  const len = text.length
-
-  while (i < len) {
-    const ch = text.charAt(i)
-    if (ch === '"' || ch === "'") {
-      i = advancePastQuotedString(text, i)
-      continue
-    }
-    const afterComment = advancePastComment(text, i)
-    if (afterComment !== i) {
-      i = afterComment
-      continue
-    }
-    if (trackBraces) {
-      if (ch === '{') {
-        braceDepth++
-        i++
-        continue
-      }
-      if (ch === '}') {
-        if (braceDepth > 0) braceDepth--
-        i++
-        continue
-      }
-    }
-    if (braceDepth === 0 && stopChars.includes(ch)) {
-      return { index: i, delimiter: ch }
-    }
-    i++
-  }
-
-  return { index: len, delimiter: '' }
-}
-
-/** Finds the matching `}` for the `{` at `openIndex`, respecting strings and comments. */
-function findMatchingBrace(css: string, openIndex: number): number {
-  let depth = 0
-  let i = openIndex
-  const len = css.length
-  while (i < len) {
-    const ch = css.charAt(i)
-    if (ch === '"' || ch === "'") {
-      i = advancePastQuotedString(css, i)
-      continue
-    }
-    const afterComment = advancePastComment(css, i)
-    if (afterComment !== i) {
-      i = afterComment
-      continue
-    }
-    if (ch === '{') {
-      depth++
-    } else if (ch === '}') {
-      depth--
-      if (depth === 0) return i
-    }
-    i++
-  }
-  return len - 1
-}
-
 function escapeCssAttrValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
 }
@@ -238,56 +165,6 @@ function buildKeyframePrefix(pluginId: string): string {
     return cp !== undefined ? `_${cp.toString(16)}_` : '_'
   })
   return `helmx-kf-${slug}-`
-}
-
-type SelectorBracketKind = 'paren' | 'bracket'
-
-// Parens and brackets are tracked separately (not as one shared depth) so a mismatched closer such
-// as `(]` cannot let a later top-level comma split inside an unclosed `:not(` / `:is(` function.
-const SELECTOR_OPENERS: Readonly<Record<string, SelectorBracketKind>> = { '(': 'paren', '[': 'bracket' }
-const SELECTOR_CLOSERS: Readonly<Record<string, SelectorBracketKind>> = { ')': 'paren', ']': 'bracket' }
-
-/** Splits a selector list by top-level commas, respecting quotes, parens, brackets, and comments. */
-function splitSelectorList(selectorText: string): string[] {
-  const parts: string[] = []
-  const depth: Record<SelectorBracketKind, number> = { paren: 0, bracket: 0 }
-  let start = 0
-  let i = 0
-  const len = selectorText.length
-
-  while (i < len) {
-    const ch = selectorText.charAt(i)
-    if (ch === '"' || ch === "'") {
-      i = advancePastQuotedString(selectorText, i)
-      continue
-    }
-    const afterComment = advancePastComment(selectorText, i)
-    if (afterComment !== i) {
-      i = afterComment
-      continue
-    }
-    const opener = SELECTOR_OPENERS[ch]
-    if (opener !== undefined) {
-      depth[opener]++
-      i++
-      continue
-    }
-    const closer = SELECTOR_CLOSERS[ch]
-    if (closer !== undefined) {
-      // A stray closer must not drive depth negative, or following top-level commas would stop splitting.
-      if (depth[closer] > 0) depth[closer]--
-      i++
-      continue
-    }
-    if (ch === ',' && depth.paren === 0 && depth.bracket === 0) {
-      parts.push(selectorText.slice(start, i))
-      start = i + 1
-    }
-    i++
-  }
-
-  parts.push(selectorText.slice(start))
-  return parts
 }
 
 type TopLevelCombinator = ' ' | '>' | '+' | '~' | null
@@ -308,7 +185,8 @@ function advancePastEscape(text: string, slashIndex: number): number {
  */
 function findFirstTopLevelCombinator(selector: string): TopLevelCombinator {
   const len = selector.length
-  const depth: Record<SelectorBracketKind, number> = { paren: 0, bracket: 0 }
+  let paren = 0
+  let bracket = 0
   let i = skipWhitespaceAndComments(selector, 0)
   let sawCompound = false
 
@@ -329,21 +207,32 @@ function findFirstTopLevelCombinator(selector: string): TopLevelCombinator {
       i = afterComment
       continue
     }
-    const opener = SELECTOR_OPENERS[ch]
-    if (opener !== undefined) {
+    if (ch === '(') {
       sawCompound = true
-      depth[opener]++
+      paren++
       i++
       continue
     }
-    const closer = SELECTOR_CLOSERS[ch]
-    if (closer !== undefined) {
+    if (ch === '[') {
       sawCompound = true
-      if (depth[closer] > 0) depth[closer]--
+      bracket++
       i++
       continue
     }
-    if (depth.paren === 0 && depth.bracket === 0) {
+    if (ch === ')') {
+      sawCompound = true
+      // A stray closer must not drive depth negative, or a following top-level whitespace would be missed.
+      if (paren > 0) paren--
+      i++
+      continue
+    }
+    if (ch === ']') {
+      sawCompound = true
+      if (bracket > 0) bracket--
+      i++
+      continue
+    }
+    if (paren === 0 && bracket === 0) {
       if (ch === '>' || ch === '+' || ch === '~') {
         return ch
       }
@@ -420,6 +309,11 @@ function scopeSingleSelector(rawSelector: string, scopeAttr: string): string {
   return `${scopeAttr} ${trimmed}, ${scopeAttr}${trimmed}`
 }
 
+/** Splits a selector list on top-level commas (PostCSS `list.comma`: quote/paren/escape aware, trimmed parts). */
+function splitSelectorList(selectorText: string): string[] {
+  return postcss.list.comma(selectorText)
+}
+
 /** Scopes nested style-rule selectors that introduce sibling combinators (`& + .b`, `+ .b`, `:root + .b`). */
 function scopeNestedSelectorList(
   prelude: string,
@@ -476,62 +370,19 @@ function scopeSelectorList(selectorText: string, scopeAttr: string): string {
 }
 
 function parseKeyframeName(
-  trimmedPrelude: string,
-): { atRule: string; rawName: string; unquotedName: string; quote: string | null } | null {
-  const match = trimmedPrelude.match(
+  atRuleName: string,
+  params: string,
+): { atRule: string; unquotedName: string; quote: string | null } | null {
+  const match = `@${atRuleName} ${params}`.match(
     /^(@(?:-webkit-|-moz-)?keyframes)\s+(?:"([^"]+)"|'([^']+)'|([a-zA-Z_-][a-zA-Z0-9_-]*))$/i,
   )
-  if (match === null) return null
-  const atRule = match[1]
-  if (atRule === undefined) return null
-  if (match[2] !== undefined) {
-    return { atRule, rawName: `"${match[2]}"`, unquotedName: match[2], quote: '"' }
-  }
-  if (match[3] !== undefined) {
-    return { atRule, rawName: `'${match[3]}'`, unquotedName: match[3], quote: "'" }
-  }
+  const atRule = match?.[1]
+  if (match === null || atRule === undefined) return null
+  if (match[2] !== undefined) return { atRule, unquotedName: match[2], quote: '"' }
+  if (match[3] !== undefined) return { atRule, unquotedName: match[3], quote: "'" }
   const ident = match[4]
   if (ident === undefined) return null
-  return { atRule, rawName: ident, unquotedName: ident, quote: null }
-}
-
-function collectKeyframes(css: string, kfPrefix: string, keyframeMap: Map<string, string>): void {
-  let i = 0
-  const len = css.length
-
-  while (i < len) {
-    i = skipWhitespaceAndComments(css, i)
-    if (i >= len) break
-
-    const preludeStart = i
-    const { index: delimIdx, delimiter } = scanUntilDelimiter(css, preludeStart, '{;')
-    if (delimiter === ';') {
-      i = delimIdx + 1
-      continue
-    }
-    if (delimiter !== '{') break
-
-    const closeIndex = findMatchingBrace(css, delimIdx)
-    const body = css.slice(delimIdx + 1, closeIndex)
-    const trimmedPrelude = stripCssComments(css.slice(preludeStart, delimIdx)).trim()
-
-    if (trimmedPrelude.startsWith('@')) {
-      const atName = (trimmedPrelude.match(/^@([a-zA-Z_-]+)/)?.[1] ?? '').toLowerCase()
-      if (KEYFRAMES_AT_RULES.has(atName)) {
-        const parsed = parseKeyframeName(trimmedPrelude)
-        if (parsed !== null) {
-          const scopedName = parsed.unquotedName.startsWith(kfPrefix)
-            ? parsed.unquotedName
-            : `${kfPrefix}${parsed.unquotedName}`
-          keyframeMap.set(parsed.unquotedName, scopedName)
-        }
-      } else if (RECURSIVE_AT_RULES.has(atName)) {
-        collectKeyframes(body, kfPrefix, keyframeMap)
-      }
-    }
-
-    i = closeIndex + 1
-  }
+  return { atRule, unquotedName: ident, quote: null }
 }
 
 /** Rewrites matching animation names inside an `animation` / `animation-name` declaration value. */
@@ -599,172 +450,76 @@ function rewriteAnimationValue(value: string, keyframeMap: ReadonlyMap<string, s
   return out
 }
 
-/** Rewrites `animation` / `animation-name` declarations and sibling-scoped nested rules inside a style rule body. */
-function rewriteStyleRuleBody(
-  body: string,
-  keyframeMap: ReadonlyMap<string, string>,
-  scopeAttr: string,
-): string {
-  if (!body.includes('{') && (keyframeMap.size === 0 || !/animation/i.test(body))) return body
-  let out = ''
-  let i = 0
-  const len = body.length
-
-  while (i < len) {
-    const wsStart = i
-    i = skipWhitespaceAndComments(body, i)
-    out += body.slice(wsStart, i)
-    if (i >= len) break
-
-    const stmtStart = i
-    const { index: delimIdx, delimiter } = scanUntilDelimiter(body, stmtStart, '{;')
-
-    if (delimiter === '{') {
-      const prelude = body.slice(stmtStart, delimIdx)
-      const closeIndex = findMatchingBrace(body, delimIdx)
-      const nestedBody = body.slice(delimIdx + 1, closeIndex)
-      if (prelude.trimStart().startsWith('--')) {
-        out += body.slice(stmtStart, closeIndex + 1)
-      } else if (stripCssComments(prelude).trimStart().startsWith('@')) {
-        out += `${prelude}{${rewriteStyleRuleBody(nestedBody, keyframeMap, scopeAttr)}}`
-      } else {
-        const scopedNested = scopeNestedSelectorList(prelude, scopeAttr)
-        if (!scopedNested.droppedAll) {
-          const rewrittenNestedBody = rewriteStyleRuleBody(nestedBody, keyframeMap, scopeAttr)
-          out += scopedNested.changed
-            ? `${scopedNested.text} {${rewrittenNestedBody}}`
-            : `${prelude}{${rewrittenNestedBody}}`
-        }
-      }
-      i = closeIndex + 1
-      continue
-    }
-
-    const stmtEnd = delimiter === ';' ? delimIdx + 1 : len
-    const declaration = body.slice(stmtStart, delimIdx)
-    const { index: colonOffset, delimiter: colonDelim } = scanUntilDelimiter(declaration, 0, ':', true)
-    if (colonDelim === ':') {
-      const rawProp = declaration.slice(0, colonOffset)
-      const propName = stripCssComments(rawProp).trim().toLowerCase()
-      if (ANIMATION_PROPERTIES.has(propName)) {
-        const valueSlice = declaration.slice(colonOffset + 1)
-        const suffix = delimiter === ';' ? ';' : ''
-        out += `${rawProp}:${rewriteAnimationValue(valueSlice, keyframeMap)}${suffix}`
-        i = stmtEnd
-        continue
-      }
-    }
-
-    out += body.slice(stmtStart, stmtEnd)
-    i = stmtEnd
+/** Ancestors between `node` and its root, nearest first. */
+function ancestors(node: ChildNode): AnyNode[] {
+  const chain: AnyNode[] = []
+  let current: AnyNode = node
+  while (current.parent !== undefined && current.parent.type !== 'root') {
+    current = current.parent as AnyNode
+    chain.push(current)
   }
-
-  return out
+  return chain
 }
 
-function scopeBlock(
-  css: string,
-  scopeAttr: string,
-  keyframeMap: ReadonlyMap<string, string>,
-): string {
-  let out = ''
-  let i = 0
-  const len = css.length
+/** True when `node` sits inside any at-rule that passes through verbatim (`@font-face`, `@keyframes`, unknown at-rules). */
+function insidePassThroughAtRule(node: ChildNode): boolean {
+  return ancestors(node).some((ancestor) => ancestor.type === 'atrule' && !RECURSIVE_AT_RULES.has(ancestor.name.toLowerCase()))
+}
 
-  while (i < len) {
-    const wsStart = i
-    i = skipWhitespaceAndComments(css, i)
-    out += css.slice(wsStart, i)
-    if (i >= len) break
-
-    const preludeStart = i
-    const { index: delimIdx, delimiter } = scanUntilDelimiter(css, preludeStart, '{;')
-    const prelude = css.slice(preludeStart, delimIdx)
-
-    if (delimiter === ';') {
-      out += `${prelude};`
-      i = delimIdx + 1
-      continue
-    }
-    if (delimiter !== '{') {
-      out += prelude
-      break
-    }
-
-    const closeIndex = findMatchingBrace(css, delimIdx)
-    const body = css.slice(delimIdx + 1, closeIndex)
-    const trimmedPrelude = stripCssComments(prelude).trim()
-
-    if (trimmedPrelude.startsWith('@')) {
-      const atNameMatch = trimmedPrelude.match(/^@([a-zA-Z_-]+)/)
-      const atName = (atNameMatch?.[1] ?? '').toLowerCase()
-      if (KEYFRAMES_AT_RULES.has(atName)) {
-        const parsed = parseKeyframeName(trimmedPrelude)
-        const scopedName = parsed !== null ? keyframeMap.get(parsed.unquotedName) : undefined
-        if (parsed !== null && scopedName !== undefined) {
-          const replacement = parsed.quote !== null ? `${parsed.quote}${scopedName}${parsed.quote}` : scopedName
-          out += `${parsed.atRule} ${replacement} {${body}}`
-        } else {
-          out += `${prelude}{${body}}`
-        }
-      } else if (PASS_THROUGH_AT_RULES.has(atName)) {
-        out += `${prelude}{${body}}`
-      } else if (RECURSIVE_AT_RULES.has(atName)) {
-        out += `${prelude}{${scopeBlock(body, scopeAttr, keyframeMap)}}`
-      } else {
-        out += `${prelude}{${body}}`
-      }
-    } else {
-      const scopedPrelude = scopeSelectorList(prelude, scopeAttr)
-      if (scopedPrelude !== '') {
-        const rewrittenBody = rewriteStyleRuleBody(body, keyframeMap, scopeAttr)
-        out += `${scopedPrelude} {${rewrittenBody}}`
-      }
-    }
-
-    i = closeIndex + 1
-  }
-
-  return out
+/** True when `node` is nested (directly or through at-rules) inside a style rule, i.e. uses nesting semantics. */
+function hasRuleAncestor(node: ChildNode): boolean {
+  return ancestors(node).some((ancestor) => ancestor.type === 'rule')
 }
 
 /**
- * Splits any leading `@charset` / `@import` statements (which per CSS spec
- * must appear outside `@layer`) from the remainder of the stylesheet.
+ * Drops `node` like a source-text edit: the whitespace that preceded it stays, the following sibling keeps
+ * its own leading whitespace (PostCSS's root-level removal would move ours onto it), and a statement that
+ * becomes last keeps its `;` (PostCSS emits it from the container's `semicolon` flag).
  */
-function splitLeadingPreludeStatements(css: string): { leading: string; rest: string } {
-  let i = 0
-  const len = css.length
-  let splitIndex = 0
-
-  while (i < len) {
-    i = skipWhitespaceAndComments(css, i)
-    if (i >= len || css.charAt(i) !== '@') break
-    const head = css.slice(i, i + 16).toLowerCase()
-    if (!head.startsWith('@charset') && !head.startsWith('@import')) break
-
-    const { index: delimIdx, delimiter } = scanUntilDelimiter(css, i, '{;')
-    if (delimiter === ';') {
-      i = delimIdx + 1
-      splitIndex = i
-      continue
-    }
-    return { leading: css.slice(0, splitIndex), rest: css.slice(splitIndex) }
+function removeKeepingLeadingWhitespace(node: ChildNode): void {
+  const parent = node.parent
+  const siblings = parent?.nodes
+  const next = siblings?.[siblings.indexOf(node) + 1]
+  const leading = node.raws.before ?? ''
+  const nextLeading = next?.raws.before ?? ''
+  node.remove()
+  if (next !== undefined) next.raws.before = leading + nextLeading
+  else if (parent !== undefined) parent.raws.after = leading + (parent.raws.after ?? '')
+  const lastStatement = [...(parent?.nodes ?? [])].reverse().find((child) => child.type !== 'comment')
+  if (parent !== undefined && lastStatement !== undefined && (lastStatement.type === 'decl' || (lastStatement.type === 'atrule' && lastStatement.nodes === undefined))) {
+    parent.raws.semicolon = true
   }
-
-  return { leading: css.slice(0, splitIndex), rest: css.slice(splitIndex) }
 }
 
-/** Checks whether the non-whitespace/non-comment content is already a single `@layer plugin-ui { ... }` wrapper. */
-function isWrappedInPluginLayer(css: string): boolean {
-  const i = skipWhitespaceAndComments(css, 0)
-  const rest = css.slice(i)
-  const match = rest.match(/^@layer\s+plugin-ui\s*\{/i)
-  if (match === null) return false
-  const openBrace = i + match[0].length - 1
-  const closeBrace = findMatchingBrace(css, openBrace)
-  const trailing = stripCssComments(css.slice(closeBrace + 1)).trim()
-  return trailing === ''
+/** Keyframe at-rules (outside pass-through at-rules) with their plugin-prefixed names. */
+interface ScopedKeyframes {
+  rule: AtRule;
+  unquotedName: string;
+  scopedName: string;
+  quote: string | null;
+}
+
+function collectKeyframeRules(root: Root, kfPrefix: string): ScopedKeyframes[] {
+  const collected: ScopedKeyframes[] = []
+  root.walkAtRules((atRule) => {
+    if (!KEYFRAMES_AT_RULES.has(atRule.name.toLowerCase()) || insidePassThroughAtRule(atRule)) return
+    const parsed = parseKeyframeName(atRule.name, atRule.params)
+    if (parsed === null) return
+    const scopedName = parsed.unquotedName.startsWith(kfPrefix) ? parsed.unquotedName : `${kfPrefix}${parsed.unquotedName}`
+    collected.push({ rule: atRule, unquotedName: parsed.unquotedName, scopedName, quote: parsed.quote })
+  })
+  return collected
+}
+
+/** Leading block-less `@charset` / `@import` statements (comments in between included), which must stay outside `@layer`. */
+function leadingStatements(root: Root): AtRule[] {
+  const leading: AtRule[] = []
+  for (const node of root.nodes) {
+    if (node.type === 'comment') continue
+    if (node.type !== 'atrule' || node.nodes !== undefined || !/^(charset|import)$/i.test(node.name)) break
+    leading.push(node)
+  }
+  return leading
 }
 
 /**
@@ -777,16 +532,86 @@ export function scopePluginCss(css: string, pluginId: string): string {
   if (css.trim() === '' || pluginId.trim() === '') return css
   const scopeAttr = `:where([${PLUGIN_CSS_SCOPE_ATTR}="${escapeCssAttrValue(pluginId)}"])`
   const kfPrefix = buildKeyframePrefix(pluginId)
-  const keyframeMap = new Map<string, string>()
-  collectKeyframes(css, kfPrefix, keyframeMap)
+  let root: Root
+  try {
+    root = postcss.parse(css)
+  } catch (err) {
+    throw new HelmxError(
+      'client_compile_failed',
+      `plugin ${pluginId} stylesheet cannot be scoped: ${err instanceof Error ? err.message : String(err)}`,
+      422,
+      { pluginId },
+    )
+  }
 
-  const { leading, rest } = splitLeadingPreludeStatements(css)
-  const scopedRest = scopeBlock(rest, scopeAttr, keyframeMap)
-  if (scopedRest.trim() === '') {
-    return leading
+  // Leading `@charset` / `@import` statements must stay outside `@layer` per CSS spec. Their source span and
+  // the "already wrapped" shape are captured before any mutation: dropped rules change `root.nodes`.
+  const leadingNodes = leadingStatements(root)
+  const leadingSet = new Set<unknown>(leadingNodes)
+  const leadingEnd = leadingNodes[leadingNodes.length - 1]?.source?.end?.offset ?? 0
+  const significant = root.nodes.filter((node) => node.type !== 'comment' && !leadingSet.has(node))
+  const wrapper = significant[0]
+  const alreadyWrapped =
+    significant.length === 1 &&
+    wrapper !== undefined &&
+    wrapper.type === 'atrule' &&
+    wrapper.name.toLowerCase() === 'layer' &&
+    wrapper.params === PLUGIN_LAYER_NAME
+
+  // Keyframe names are collected first so `animation` references textually preceding the rule still rewrite.
+  const keyframes = collectKeyframeRules(root, kfPrefix)
+  const keyframeMap = new Map(keyframes.map((entry) => [entry.unquotedName, entry.scopedName]))
+
+  const rules: Rule[] = []
+  root.walkRules((rule) => {
+    rules.push(rule)
+  })
+  for (const rule of rules) {
+    if (rule.root() !== root || insidePassThroughAtRule(rule)) continue
+    if (hasRuleAncestor(rule)) {
+      // Native nesting: only selectors that introduce sibling combinators need anchoring inside the scope.
+      const nested = scopeNestedSelectorList(rule.selector, scopeAttr)
+      if (nested.droppedAll) {
+        removeKeepingLeadingWhitespace(rule)
+      } else if (nested.changed) {
+        rule.selector = nested.text
+        rule.raws.between = ' '
+      }
+      continue
+    }
+    const scoped = scopeSelectorList(rule.selector, scopeAttr)
+    if (scoped === '') {
+      removeKeepingLeadingWhitespace(rule)
+      continue
+    }
+    rule.selector = scoped
+    rule.raws.between = ' '
   }
-  if (isWrappedInPluginLayer(scopedRest)) {
-    return `${leading}${scopedRest}`
+
+  const declarations: Declaration[] = []
+  root.walkDecls((decl) => {
+    declarations.push(decl)
+  })
+  for (const decl of declarations) {
+    if (decl.root() === root && hasRuleAncestor(decl) && !insidePassThroughAtRule(decl) && ANIMATION_PROPERTIES.has(decl.prop.toLowerCase())) {
+      // Keep the source value text (trailing whitespace / comments before `;`) byte-identical: PostCSS
+      // only reuses the raw value while it matches `value`, so both are rewritten together.
+      const raw = decl.raws.value;
+      decl.value = rewriteAnimationValue(decl.value, keyframeMap);
+      decl.raws.value = { value: decl.value, raw: rewriteAnimationValue(raw?.raw ?? decl.value, keyframeMap) };
+    }
   }
-  return `${leading}@layer ${PLUGIN_LAYER_NAME} {\n${scopedRest}\n}`
+
+  for (const { rule, scopedName, quote } of keyframes) {
+    rule.params = quote !== null ? `${quote}${scopedName}${quote}` : scopedName
+    rule.raws.afterName = ' '
+    rule.raws.between = ' '
+  }
+
+  // The rest is re-emitted from the AST (unmodified nodes keep their source text byte for byte).
+  const rest = root.toString().slice(leadingEnd)
+  const leading = css.slice(0, leadingEnd)
+  if (rest.trim() === '') return leading
+  if (alreadyWrapped) return leading + rest
+  return `${leading}@layer ${PLUGIN_LAYER_NAME} {\n${rest}\n}`;
 }

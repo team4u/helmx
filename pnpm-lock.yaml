@@ -493,6 +493,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      postcss:
+        specifier: 8.5.32
+        version: 8.5.32
     devDependencies:
       '@helmx/test-kit':
         specifier: workspace:*

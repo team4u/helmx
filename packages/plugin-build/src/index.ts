@@ -6,11 +6,13 @@
  * kernel `PluginHost` (`PluginHostOptions.buildProvider`) and the management port into
  * `KernelRuntime` (`pluginManagementProvider`, bound to `PluginHost.managementHost()`). Depends only
  * on `@helmx/protocol`, `@helmx/env-io` (shared atomic writes, backend TS loader, prebuilt client
- * reader), and `esbuild`, with zero reverse dependency on `kernel`, `hub`, or `web`.
+ * reader), `esbuild` (bundling) and `postcss` (stylesheet AST for build-time CSS scoping), with zero
+ * reverse dependency on `kernel`, `hub`, or `web`.
  *
  * Capabilities:
- * - `compileClientModule`: compiles `client.tsx` into browser ESM (shared dependency shims, CSS
- *   bundling + build-time scoping, controlled npm dependencies, code splitting, content-hash disk/memory cache, pre-gzip);
+ * - `compileClientModule`: compiles `client.tsx` into browser ESM (esbuild bundling: shared dependency shims,
+ *   CSS bundling + PostCSS build-time scoping, controlled npm dependencies, code splitting, content-hash
+ *   disk/memory cache, pre-gzip);
  * - `buildPluginClientBundleDir`: compiles client entry modules into a static `dist-client/` directory
  *   with `manifest.json`, `.mjs`/`.js` bundles, and optional `.gz` artifacts;
  * - `buildPluginStandaloneBundle`: bundles a plugin's backend (`index.mjs`), optional plaintext

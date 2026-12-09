@@ -19,7 +19,8 @@
   "dependencies": {
     "@helmx/env-io": "workspace:*",
     "@helmx/protocol": "workspace:*",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "postcss": "8.5.32"
   },
   "devDependencies": {
     "@helmx/test-kit": "workspace:*"
