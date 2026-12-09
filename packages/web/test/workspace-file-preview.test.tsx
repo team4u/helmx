@@ -1576,6 +1576,12 @@ describe('WorkspaceFilePreviewModal', () => {
     try {
       const chip = turnMount.host.querySelector<HTMLButtonElement>('button.turn-touched-file-chip')
       assert.ok(chip !== null, 'turn-level touched file chip renders without expanding step group')
+      const chipSvg = chip.querySelector('svg')
+      assert.ok(chipSvg !== null, 'chip renders a registered file icon')
+      assert.ok(
+        !chipSvg.classList.contains('lucide-circle'),
+        'must render registered file-diff icon instead of Circle fallback',
+      )
       assert.match(chip.textContent ?? '', /nginx\/nginx\.conf/)
       assert.match(chip.textContent ?? '', /\+2/)
       await act(async () => {

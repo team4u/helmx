@@ -85,7 +85,7 @@ function TurnTouchedFilesBar({ files }: { files: readonly TurnTouchedFile[] }) {
         const key = `${file.conversationId}:${file.path}`
         const isOpening = openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
         const hasDiffStats = file.addedLines !== undefined || file.removedLines !== undefined
-        const iconName = isOpening ? 'loader' : file.kind === 'write' ? 'file-plus' : 'file-pen'
+        const iconName = isOpening ? 'loader' : file.kind === 'write' ? 'file-text' : 'file-diff'
         const title = file.outsideCwd
           ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})`
           : file.path
