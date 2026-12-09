@@ -2,6 +2,13 @@
  * Keyed HTTP request deduplication, AbortController / epoch cancellation,
  * timed failed-doc retry suppression, asset-refresh generation tracking,
  * and lifecycle timers for HelmxExternalStore.
+ *
+ * Not a query cache: the Zustand store is the single read model (SSE is authoritative), so a
+ * request is only tracked while in flight and `release()` hands the key back before the store
+ * commits notify React listeners (listeners may immediately start the next request for the same
+ * key, e.g. search-jump pagination). `@tanstack/query-core` was evaluated for this role and
+ * rejected: it settles a query only after `queryFn` returns, so the key stays locked during the
+ * commit notification and the follow-up request is wrongly deduplicated.
  */
 import type { ArtifactsSyncWatermark } from './sync-watermarks.js'
 
@@ -95,9 +102,16 @@ export class StoreRequestManager {
     for (const key of [...this.failedDocs.keys()]) {
       if (key.startsWith(docPrefix)) this.failedDocs.delete(key)
     }
+    // Abort rather than forget: the late result would be discarded anyway, and a follow-up
+    // `ensurePluginDoc` must start a fresh request instead of deduping onto the invalidated one.
     for (const key of [...this.inFlight.keys()]) {
-      if (key.startsWith(docPrefix)) this.inFlight.delete(key)
+      if (key.startsWith(docPrefix)) this.abortRequestKey(key)
     }
+  }
+
+  /** Every tracked request owns a controller, so `inFlight` keys are the complete set. */
+  private abortEveryKey(): void {
+    for (const key of [...this.inFlight.keys()]) this.abortRequestKey(key)
   }
 
   abortRequestKey = (key: string): void => {
@@ -122,18 +136,8 @@ export class StoreRequestManager {
     }
   }
 
-  abortInFlightConversationRequests = (): void => {
-    const keys = new Set<string>([...this.inFlightControllers.keys(), ...this.inFlight.keys()])
-    for (const key of keys) {
-      if (key.startsWith('conversation:') || key.startsWith('history:') || key.startsWith('artifacts:')) {
-        this.abortRequestKey(key)
-      }
-    }
-  }
-
   abortAllInFlight = (): void => {
-    const keys = new Set<string>([...this.inFlightControllers.keys(), ...this.inFlight.keys()])
-    for (const key of keys) this.abortRequestKey(key)
+    this.abortEveryKey()
     this.assetsController?.abort()
     this.assetsController = null
   }
@@ -220,10 +224,10 @@ export class StoreRequestManager {
     return task
   }
 
+  /** A snapshot is a barrier for every keyed read (the asset refresh keeps running on its own generation). */
   resetOnSnapshot(): void {
     this.sessionEpoch++
-    this.abortInFlightConversationRequests()
-    this.inFlight.clear()
+    this.abortEveryKey()
     this.loadingDetailIds.clear()
     this.failedDocs.clear()
   }

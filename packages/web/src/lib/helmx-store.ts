@@ -281,7 +281,6 @@ export class HelmxExternalStore {
       getConversationSummary: this.getConversationSummary,
       getConversationArtifactsMap: this.getConversationArtifactsMap,
       getLoadErrorsMap: this.getLoadErrorsMap,
-      translate: this.translate,
       tt: (key, params) => this.tt(key, params),
       runInBatch: this.runInBatch,
       patchCatalog: (patch) => this.patchCatalog(patch),

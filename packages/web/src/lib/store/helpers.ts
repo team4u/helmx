@@ -2,7 +2,6 @@
  * Pure diffing, reconciliation, and equality utilities shared across store slices.
  */
 import type { ArtifactMetadata, AskSpec } from '@helmx/protocol/browser'
-import type { WebMessageKey } from '../../i18n/catalog.js'
 import type { BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
 import type { AuthSlice, StoreUpdater } from './types.js'
@@ -12,17 +11,6 @@ export const EMPTY_PENDING_ASKS: AskSpec[] = Object.freeze([]) as unknown as Ask
 export const EMPTY_BADGE_DOCS: ReadonlyArray<BackgroundBadgeDocRef> = Object.freeze([])
 export const EMPTY_PENDING_BADGE_DOCS: ReadonlySet<string> = new Set<string>()
 export const EMPTY_BACKGROUND_INDEX: ConversationBackgroundIndex = new Map()
-
-export const ASSET_LOAD_FAILURE_TITLES: ReadonlyArray<WebMessageKey> = [
-  'shell.assets.profilesLoadFailed',
-  'shell.assets.modelsLoadFailed',
-  'shell.assets.providersLoadFailed',
-  'shell.assets.credentialsLoadFailed',
-  'shell.assets.skillsLoadFailed',
-  'shell.assets.actionsLoadFailed',
-  'shell.assets.pluginConfigCatalogLoadFailed',
-  'shell.assets.templatesLoadFailed',
-]
 
 export function hasChangedRecordKeys<V>(prev: Record<number, V>, next: Record<number, V>): boolean {
   if (prev === next) return false

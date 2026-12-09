@@ -16,7 +16,14 @@ import {
   type UiStateStorageLike,
 } from '@helmx/ui'
 import { activeRightStageFrame, normalizeRightStageState } from '../../src/lib/right-stage-model.js'
-import { HelmxExternalStore, type AuthSlice, type CatalogSlice, type NavSlice, type PrefsSlice } from '../../src/lib/helmx-store.js'
+import {
+  HelmxExternalStore,
+  type AuthSlice,
+  type CatalogSlice,
+  type HelmxStoreActions,
+  type NavSlice,
+  type PrefsSlice,
+} from '../../src/lib/helmx-store.js'
 import { emptyLiveState, resetSseClientTimings } from '../../src/lib/live-state.js'
 import { resetSessionDocTimings } from '../../src/lib/session-docs.js'
 import { resetVersionWatchTimings } from '../../src/shell/version-watch-model.js'
@@ -103,71 +110,7 @@ domResetCallbacks?.add(disposeTestStores)
  * 动作函数不可覆写（真实 store 提供真实动作）——类型层显式排除，避免静默丢弃。 */
 export type TestStoreOverrides = Omit<
   Partial<HelmxStoreValue>,
-  | 'groupedUi'
-  | 'workspaceTabs'
-  | 'setTheme'
-  | 'setThemePreference'
-  | 'toggleTheme'
-  | 'setLocale'
-  | 'setLocalePreference'
-  | 'setQuietNotify'
-  | 'checkAuth'
-  | 'onAuthenticated'
-  | 'logout'
-  | 'refreshAssets'
-  | 'syncPlugins'
-  | 'refreshNodes'
-  | 'loadConversationDetail'
-  | 'loadEarlierEntries'
-  | 'backfillConversationEntry'
-  | 'loadConversationArtifacts'
-  | 'ensurePluginDoc'
-  | 'retryPluginDoc'
-  | 'subscribeSessionDoc'
-  | 'getSessionDocState'
-  | 'getPluginSessionDoc'
-  | 'retrySessionDoc'
-  | 'openTarget'
-  | 'closeTarget'
-  | 'activateWorkspaceTab'
-  | 'pinWorkspaceTab'
-  | 'closeWorkspaceTab'
-  | 'closeOtherWorkspaceTabs'
-  | 'closeWorkspaceTabsToRight'
-  | 'closeAllWorkspaceTabs'
-  | 'closeWorkspaceTabGroup'
-  | 'reopenClosedWorkspaceTab'
-  | 'reopenLastClosedWorkspaceTab'
-  | 'setFocusedPanel'
-  | 'setSidebarCollapsed'
-  | 'toggleSidebarCollapsed'
-  | 'setScreenParams'
-  | 'setWorkbenchOpen'
-  | 'setWorkbenchTab'
-  | 'openRightConversation'
-  | 'openRightWorkbench'
-  | 'collapseRightStage'
-  | 'expandRightStage'
-  | 'activateRightTab'
-  | 'pinRightTab'
-  | 'closeRightTab'
-  | 'closeOtherRightTabs'
-  | 'closeRightTabsToRight'
-  | 'promoteRightTargetToPrimary'
-  | 'openFilePreview'
-  | 'openArtifactPreview'
-  | 'closeRightStage'
-  | 'setRightMaximized'
-  | 'toggleRightMaximized'
-  | 'openSpace'
-  | 'setActiveModal'
-  | 'focusSearchAnchor'
-  | 'clearSearchFocusAnchor'
-  | 'dismissNotice'
-  | 'pauseNoticeTimer'
-  | 'resumeNoticeTimer'
-  | 'pushNotice'
-  | 'invokePluginAction'
+  'groupedUi' | 'workspaceTabs' | keyof HelmxStoreActions
 > & {
   modelDefaults?: CatalogSlice['modelDefaults']
   uiState?: UiStateStore

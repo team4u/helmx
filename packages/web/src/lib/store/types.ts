@@ -129,73 +129,15 @@ export interface ConversationBackgroundSlice {
   }
 }
 
+/**
+ * Every function-valued member of `HelmxStoreValue`: the action bundle is derived from the
+ * public value type so adding an action only touches `HelmxStoreValue` and the store.
+ */
 export type HelmxStoreActions = Pick<
   HelmxStoreValue,
-  | 'setTheme'
-  | 'setThemePreference'
-  | 'toggleTheme'
-  | 'setLocale'
-  | 'setLocalePreference'
-  | 'setQuietNotify'
-  | 'checkAuth'
-  | 'onAuthenticated'
-  | 'refreshAssets'
-  | 'syncPlugins'
-  | 'refreshNodes'
-  | 'loadConversationDetail'
-  | 'loadEarlierEntries'
-  | 'backfillConversationEntry'
-  | 'loadConversationArtifacts'
-  | 'ensurePluginDoc'
-  | 'retryPluginDoc'
-  | 'subscribeSessionDoc'
-  | 'getSessionDocState'
-  | 'getPluginSessionDoc'
-  | 'retrySessionDoc'
-  | 'openTarget'
-  | 'closeTarget'
-  | 'activateWorkspaceTab'
-  | 'pinWorkspaceTab'
-  | 'reorderWorkspaceTab'
-  | 'closeWorkspaceTab'
-  | 'closeOtherWorkspaceTabs'
-  | 'closeWorkspaceTabsToRight'
-  | 'closeAllWorkspaceTabs'
-  | 'closeWorkspaceTabGroup'
-  | 'reopenClosedWorkspaceTab'
-  | 'reopenLastClosedWorkspaceTab'
-  | 'setSidebarWorkingSet'
-  | 'setFocusedPanel'
-  | 'setSidebarCollapsed'
-  | 'toggleSidebarCollapsed'
-  | 'setScreenParams'
-  | 'setWorkbenchOpen'
-  | 'setWorkbenchTab'
-  | 'openRightConversation'
-  | 'openRightWorkbench'
-  | 'collapseRightStage'
-  | 'expandRightStage'
-  | 'activateRightTab'
-  | 'pinRightTab'
-  | 'reorderRightTab'
-  | 'closeRightTab'
-  | 'closeOtherRightTabs'
-  | 'closeRightTabsToRight'
-  | 'promoteRightTargetToPrimary'
-  | 'openFilePreview'
-  | 'openArtifactPreview'
-  | 'closeRightStage'
-  | 'setRightMaximized'
-  | 'toggleRightMaximized'
-  | 'openSpace'
-  | 'setActiveModal'
-  | 'focusSearchAnchor'
-  | 'clearSearchFocusAnchor'
-  | 'dismissNotice'
-  | 'pauseNoticeTimer'
-  | 'resumeNoticeTimer'
-  | 'pushNotice'
-  | 'invokePluginAction'
+  {
+    [K in keyof HelmxStoreValue]: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never
+  }[keyof HelmxStoreValue]
 >
 
 export type StoreDomainKey =

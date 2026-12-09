@@ -7,7 +7,6 @@ import type {
   ConversationDetail,
   ConversationEntry,
   ConversationSummary,
-  LocalizedText,
   NodeInfo,
   PluginSummary,
 } from '@helmx/protocol/browser'
@@ -26,9 +25,9 @@ import {
 import { reconcilePluginClientCache } from '../plugin-client.js'
 import { isAbortError, type StoreRequestManager } from '../request-manager.js'
 import { evictSessionDocSubscriptions, restoreSessionDocSubscriptions } from '../session-docs.js'
-import { defaultConversationDetailTurns, type ToastNotice } from '../types.js'
+import { defaultConversationDetailTurns, type HelmxStoreValue, type ToastNotice } from '../types.js'
 import { isConversationStatusActive } from '../sync-watermarks.js'
-import { ASSET_LOAD_FAILURE_TITLES, reconcileArtifactList } from './helpers.js'
+import { reconcileArtifactList } from './helpers.js'
 import type { CatalogSlice, StoreUpdater } from './types.js'
 
 const TURN_BOUNDARY_KINDS: ReadonlySet<string> = new Set([
@@ -82,13 +81,65 @@ function hasMeaningfulTimelineEntry(entries: ReadonlyArray<ConversationEntry>): 
   return false
 }
 
+/**
+ * Secondary catalog reads of `refreshAssets`. A failed read keeps the previously loaded slice,
+ * reports a titled notice, and (when `loadErrorKey` is set) records the message under that key
+ * so `modelsLoaded` stays false instead of presenting an empty catalog as loaded.
+ */
+const CATALOG_READS = [
+  catalogRead(
+    'shell.assets.modelsLoadFailed',
+    (signal) => assetsApi.listModels({ signal }),
+    (patch, catalog) => {
+      const { models, ...modelDefaults } = catalog
+      patch.models = models
+      patch.modelDefaults = modelDefaults
+    },
+    'assets:models',
+  ),
+  catalogRead('shell.assets.providersLoadFailed', (signal) => assetsApi.listProviders({ signal }), (patch, value) => {
+    patch.providers = value
+  }),
+  catalogRead('shell.assets.credentialsLoadFailed', (signal) => assetsApi.listCredentials({ signal }), (patch, value) => {
+    patch.credentials = value
+  }),
+  catalogRead('shell.assets.skillsLoadFailed', (signal) => assetsApi.listSkills({ signal }), (patch, value) => {
+    patch.skills = value
+  }),
+  catalogRead('shell.assets.actionsLoadFailed', (signal) => pluginsApi.listActions({ signal }), (patch, value) => {
+    patch.actions = value
+  }),
+  catalogRead('shell.assets.pluginConfigCatalogLoadFailed', (signal) => pluginsApi.configCatalog({ signal }), (patch, value) => {
+    if (Array.isArray(value)) patch.pluginConfigCatalog = value
+  }),
+  catalogRead('shell.assets.templatesLoadFailed', (signal) => assetsApi.listTemplates({ signal }), (patch, value) => {
+    if (Array.isArray(value)) patch.templates = value
+  }),
+]
+
+/** One secondary read: `run` resolves to a commit closure so the value type stays local to the entry. */
+function catalogRead<T>(
+  title: WebMessageKey,
+  fetch: (signal: AbortSignal) => Promise<T>,
+  apply: (patch: Partial<CatalogSlice>, value: T) => void,
+  loadErrorKey?: string,
+) {
+  return {
+    title,
+    loadErrorKey,
+    run: async (signal: AbortSignal) => {
+      const value = await fetch(signal)
+      return (patch: Partial<CatalogSlice>) => apply(patch, value)
+    },
+  }
+}
+
 export interface StoreRequestsHost {
   readonly requests: StoreRequestManager
   getLiveState(): LiveState
   getConversationSummary(id: number): ConversationSummary | undefined
   getConversationArtifactsMap(): Record<number, ArtifactMetadata[]>
   getLoadErrorsMap(): Record<string, string>
-  translate(text: LocalizedText): string
   tt(key: WebMessageKey, params?: Record<string, string | number>): string
   runInBatch<T>(fn: () => T): T
   patchCatalog(patch: Partial<CatalogSlice>): void
@@ -99,30 +150,21 @@ export interface StoreRequestsHost {
   pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
 }
 
-export interface StoreRequestActions {
-  refreshAssets: () => Promise<void>
-  syncPlugins: (next: PluginSummary[]) => void
-  refreshNodes: () => Promise<NodeInfo[] | undefined>
-  loadConversationDetail: (
-    id: number,
-    force?: boolean,
-    opts?: { silent?: boolean; limit?: number; turns?: number },
-  ) => Promise<ConversationDetail | undefined>
-  loadEarlierEntries: (id: number, opts?: { quiet?: boolean }) => Promise<void>
-  backfillConversationEntry: (conversationId: number, entry: ConversationEntry) => void
-  loadConversationArtifacts: (
-    id: number,
-    opts?: { silent?: boolean },
-  ) => Promise<ArtifactMetadata[] | undefined>
-  ensurePluginDoc: (
-    pluginId: string,
-    name: string,
-    options?: { force?: boolean },
-  ) => Promise<unknown>
-  retryPluginDoc: (pluginId: string, name: string) => Promise<unknown>
-  getPluginSessionDoc: (pluginId: string, docName: string, conversationId: number) => Promise<unknown>
-  invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number) => Promise<unknown>
-}
+/** The request slice of the public action bundle; signatures live once in `HelmxStoreValue`. */
+export type StoreRequestActions = Pick<
+  HelmxStoreValue,
+  | 'refreshAssets'
+  | 'syncPlugins'
+  | 'refreshNodes'
+  | 'loadConversationDetail'
+  | 'loadEarlierEntries'
+  | 'backfillConversationEntry'
+  | 'loadConversationArtifacts'
+  | 'ensurePluginDoc'
+  | 'retryPluginDoc'
+  | 'getPluginSessionDoc'
+  | 'invokePluginAction'
+>
 
 export function createStoreRequestActions(host: StoreRequestsHost): StoreRequestActions {
   const refreshAssets = async (): Promise<void> => {
@@ -130,89 +172,56 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     const signal = controller.signal
     const isStale = (): boolean => generation !== host.requests.assetGeneration || signal.aborted
 
+    // Profiles gate home landing on their own (`profilesLoaded`), so they settle ahead of the rest.
     const profilesTask = assetsApi.listProfiles({ signal }).then(
       (list) => {
         if (isStale()) return
         host.runInBatch(() => {
           host.patchCatalog({ profiles: list, profilesLoaded: true })
-          const loadErrors = host.getLoadErrorsMap()
-          if (Object.hasOwn(loadErrors, 'assets:profiles')) {
-            const nextErrors = { ...loadErrors }
-            delete nextErrors['assets:profiles']
-            host.setLoadErrors(nextErrors)
-          }
+          host.reportLoad('assets:profiles')
         })
       },
       (reason: unknown) => {
         if (isAbortError(reason) || isStale()) return
-        const nextMessage = errorText(reason)
+        const message = errorText(reason)
         host.runInBatch(() => {
           host.patchCatalog({ profilesLoaded: true })
-          const loadErrors = host.getLoadErrorsMap()
-          if (loadErrors['assets:profiles'] !== nextMessage) {
-            host.setLoadErrors({ ...loadErrors, 'assets:profiles': nextMessage })
-          }
-        })
-        host.pushNotice({
-          type: 'notification',
-          level: 'error',
-          title: host.tt(ASSET_LOAD_FAILURE_TITLES[0]!),
-          body: nextMessage,
+          host.reportLoad('assets:profiles', reason)
+          host.pushNotice({
+            type: 'notification',
+            level: 'error',
+            title: host.tt('shell.assets.profilesLoadFailed'),
+            body: message,
+          })
         })
       },
     )
 
-    const otherTasks = Promise.allSettled([
-      assetsApi.listModels({ signal }),
-      assetsApi.listProviders({ signal }),
-      assetsApi.listCredentials({ signal }),
-      assetsApi.listSkills({ signal }),
-      pluginsApi.listActions({ signal }),
-      pluginsApi.configCatalog({ signal }),
-      assetsApi.listTemplates({ signal }),
-    ]).then((results) => {
+    const otherTasks = Promise.allSettled(CATALOG_READS.map((read) => read.run(signal))).then((results) => {
       if (isStale()) return
-      const patch: Partial<CatalogSlice> = {}
-      const loadErrors = host.getLoadErrorsMap()
-      let nextErrors: Record<string, string> | undefined
-      if (results[0].status === 'fulfilled') {
-        const catalog = results[0].value
-        const { models, ...modelDefaults } = catalog
-        patch.models = models
-        patch.modelDefaults = modelDefaults
-        if (Object.hasOwn(loadErrors, 'assets:models')) {
-          nextErrors = { ...loadErrors }
-          delete nextErrors['assets:models']
-        }
-      } else if (!isAbortError(results[0].reason)) {
-        const nextMessage = errorText(results[0].reason)
-        if (loadErrors['assets:models'] !== nextMessage) {
-          nextErrors = { ...loadErrors, 'assets:models': nextMessage }
-        }
-      }
-      if (results[1].status === 'fulfilled') patch.providers = results[1].value
-      if (results[2].status === 'fulfilled') patch.credentials = results[2].value
-      if (results[3].status === 'fulfilled') patch.skills = results[3].value
-      if (results[4].status === 'fulfilled') patch.actions = results[4].value
-      if (results[5].status === 'fulfilled' && Array.isArray(results[5].value)) {
-        patch.pluginConfigCatalog = results[5].value
-      }
-      if (results[6].status === 'fulfilled' && Array.isArray(results[6].value)) {
-        patch.templates = results[6].value
-      }
       host.runInBatch(() => {
+        const patch: Partial<CatalogSlice> = {}
+        const loadErrors = host.getLoadErrorsMap()
+        let nextErrors: Record<string, string> | undefined
+        results.forEach((result, index) => {
+          const read = CATALOG_READS[index]!
+          if (result.status === 'fulfilled') {
+            result.value(patch)
+            if (read.loadErrorKey !== undefined && Object.hasOwn(loadErrors, read.loadErrorKey)) {
+              nextErrors ??= { ...loadErrors }
+              delete nextErrors[read.loadErrorKey]
+            }
+            return
+          }
+          if (isAbortError(result.reason)) return
+          const message = errorText(result.reason)
+          if (read.loadErrorKey !== undefined && loadErrors[read.loadErrorKey] !== message) {
+            nextErrors ??= { ...loadErrors, [read.loadErrorKey]: message }
+          }
+          host.pushNotice({ type: 'notification', level: 'error', title: host.tt(read.title), body: message })
+        })
         host.patchCatalog(patch)
         if (nextErrors !== undefined) host.setLoadErrors(nextErrors)
-      })
-      results.forEach((result, index) => {
-        if (result.status === 'rejected' && !isAbortError(result.reason)) {
-          host.pushNotice({
-            type: 'notification',
-            level: 'error',
-            title: host.tt(ASSET_LOAD_FAILURE_TITLES[index + 1]!),
-            body: errorText(result.reason),
-          })
-        }
       })
     })
 
@@ -257,29 +266,29 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
   }
 
   const refreshNodes = async (): Promise<NodeInfo[] | undefined> => {
-    const epoch = host.requests.sessionEpoch
     const nodesBeforeRequest = host.getLiveState().nodes
-    try {
-      const list = await nodesApi.list()
-      if (epoch !== host.requests.sessionEpoch) return undefined
-      const sorted = sortNodes(list)
-      host.updateLive((state) =>
-        state.nodes === nodesBeforeRequest || !state.nodesLoaded
-          ? { ...state, nodes: sorted, nodesLoaded: true }
-          : state,
-      )
-      return host.getLiveState().nodes
-    } catch (error) {
-      if (epoch === host.requests.sessionEpoch) {
+    await host.requests.runControlled<void>({
+      key: 'nodes',
+      exec: async ({ isStale }) => {
+        const sorted = sortNodes(await nodesApi.list())
+        if (isStale()) return undefined
+        // SSE `nodes.changed` may have delivered a fresher list meanwhile; keep it.
+        host.updateLive((state) =>
+          state.nodes === nodesBeforeRequest || !state.nodesLoaded
+            ? { ...state, nodes: sorted, nodesLoaded: true }
+            : state,
+        )
+      },
+      onError: (error) => {
         host.pushNotice({
           type: 'notification',
           level: 'error',
           title: host.tt('shell.assets.nodesLoadFailed'),
           body: errorText(error),
         })
-      }
-      return undefined
-    }
+      },
+    })
+    return host.getLiveState().nodes
   }
 
   const loadConversationDetail = async (
@@ -315,12 +324,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
         if (isStale()) return undefined
         release()
         host.runInBatch(() => {
-          const loadErrors = host.getLoadErrorsMap()
-          if (Object.hasOwn(loadErrors, key)) {
-            const nextErrors = { ...loadErrors }
-            delete nextErrors[key]
-            host.setLoadErrors(nextErrors)
-          }
+          host.reportLoad(key)
           host.updateLive((state) => mergeConversationDetail(state, detail))
         })
         return detail
@@ -452,12 +456,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
         if (isStale()) return undefined
         const reconciled = reconcileArtifactList(host.getConversationArtifactsMap()[id], list)
         host.runInBatch(() => {
-          const loadErrors = host.getLoadErrorsMap()
-          if (Object.hasOwn(loadErrors, key)) {
-            const nextErrors = { ...loadErrors }
-            delete nextErrors[key]
-            host.setLoadErrors(nextErrors)
-          }
+          host.reportLoad(key)
           host.setConversationArtifacts((prev) =>
             prev[id] === reconciled ? prev : { ...prev, [id]: reconciled },
           )
@@ -505,18 +504,13 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     } else if (host.requests.isDocFailureSuppressed(key)) {
       return undefined
     }
-    const existing = host.requests.inFlight.get(key)
-    if (existing) return existing
-
-    const epoch = host.requests.sessionEpoch
     const pluginVersion = host.requests.pluginEpoch.get(pluginId)
-    const task = pluginsApi
-      .getPublicDoc(pluginId, name)
-      .then((doc) => {
-        if (epoch !== host.requests.sessionEpoch || pluginVersion !== host.requests.pluginEpoch.get(pluginId)) {
-          return undefined
-        }
-        if (host.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
+    return host.requests.runControlled<unknown>({
+      key,
+      exec: async ({ signal, isStale }) => {
+        const doc = await pluginsApi.getPublicDoc(pluginId, name, { signal })
+        const pluginCurrent = !isStale() && pluginVersion === host.requests.pluginEpoch.get(pluginId)
+        if (pluginCurrent && host.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
           host.requests.clearDocFailure(key)
           host.runInBatch(() => {
             if (force || !Object.hasOwn(host.getLiveState().pluginDocs, docKey)) {
@@ -527,38 +521,27 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
                   : { ...state, pluginDocs: { ...state.pluginDocs, [docKey]: doc.value } },
               )
             }
-            const loadErrors = host.getLoadErrorsMap()
-            if (Object.hasOwn(loadErrors, key)) {
-              const nextErrors = { ...loadErrors }
-              delete nextErrors[key]
-              host.setLoadErrors(nextErrors)
-            }
+            host.reportLoad(key)
           })
         }
         return doc.value
-      })
-      .catch((error: unknown) => {
-        if (epoch === host.requests.sessionEpoch && pluginVersion === host.requests.pluginEpoch.get(pluginId)) {
-          host.requests.markDocFailed(key)
-          host.reportLoad(key, error)
-          host.pushNotice({
-            type: 'notification',
-            level: 'error',
-            title: host.tt('shell.assets.pluginStateLoadFailed'),
-            body: host.tt('shell.assets.pluginStateLoadFailedBody', {
-              pluginId,
-              name,
-              error: errorText(error),
-            }),
-          })
-        }
-        return undefined
-      })
-      .finally(() => {
-        if (host.requests.inFlight.get(key) === task) host.requests.inFlight.delete(key)
-      })
-    host.requests.inFlight.set(key, task)
-    return task
+      },
+      onError: (error) => {
+        if (pluginVersion !== host.requests.pluginEpoch.get(pluginId)) return
+        host.requests.markDocFailed(key)
+        host.reportLoad(key, error)
+        host.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: host.tt('shell.assets.pluginStateLoadFailed'),
+          body: host.tt('shell.assets.pluginStateLoadFailedBody', {
+            pluginId,
+            name,
+            error: errorText(error),
+          }),
+        })
+      },
+    })
   }
 
   const retryPluginDoc = (pluginId: string, name: string): Promise<unknown> =>
