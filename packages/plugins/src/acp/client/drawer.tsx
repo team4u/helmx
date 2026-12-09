@@ -23,11 +23,14 @@ import {
 } from '@helmx/ui'
 import { DirectoryInput, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
+  ACP_AGENT_PRESETS,
   buildNodeOptions,
   defaultArgsTextForDialect,
   defaultCommandForDialect,
+  findAcpAgentPreset,
   type AcpAgentConfig,
   type AcpAgentDraft,
+  type AcpAgentPresetId,
   type AcpApprovalMode,
   type AcpDialect,
   type AcpProbeResultDto,
@@ -63,6 +66,8 @@ import {
   ACP_FIELD_NODE,
   ACP_MANUAL_MODEL_PLACEHOLDER,
   ACP_NO_MODELS_HINT,
+  ACP_PRESETS_LABEL,
+  ACP_PRESET_INSTALL_LABEL,
   ACP_PROBE_BTN,
   ACP_SAVE,
   ACP_SECTION_ENV,
@@ -78,6 +83,8 @@ export interface AcpAgentDrawerProps {
   inline?: boolean
   creating: boolean
   editingAgent: AcpAgentConfig | undefined
+  activePresetId?: AcpAgentPresetId
+  onApplyPreset?: (presetId: AcpAgentPresetId) => void
   draft: AcpAgentDraft
   onPatchDraft: (patch: Partial<AcpAgentDraft>) => void
   nodes: HostNodesSlice | undefined
@@ -100,6 +107,8 @@ export function AcpAgentDrawer({
   inline,
   creating,
   editingAgent,
+  activePresetId,
+  onApplyPreset,
   draft,
   onPatchDraft,
   nodes,
@@ -189,6 +198,8 @@ export function AcpAgentDrawer({
     setManualModelId('')
   }
 
+  const activePreset = creating ? findAcpAgentPreset(activePresetId) : undefined
+
   return (
     <DetailDrawer
       open={open}
@@ -257,6 +268,39 @@ export function AcpAgentDrawer({
               <Callout tone="err">
                 <span>{formError ?? actionError}</span>
               </Callout>
+            )}
+
+            {creating && onApplyPreset && (
+              <Card variant="subtle">
+                <div className="acp-preset-bar">
+                  <span className="acp-exec-section-title">{t(ACP_PRESETS_LABEL)}</span>
+                  <div className="acp-preset-buttons">
+                    {ACP_AGENT_PRESETS.map((preset) => (
+                      <Button
+                        key={preset.presetId}
+                        variant={activePresetId === preset.presetId ? 'primary' : 'secondary'}
+                        size="sm"
+                        disabled={busy}
+                        aria-pressed={activePresetId === preset.presetId}
+                        onClick={() => onApplyPreset(preset.presetId)}
+                      >
+                        {preset.label}
+                      </Button>
+                    ))}
+                  </div>
+                  {activePreset && (
+                    <div className="acp-preset-hint">
+                      {activePreset.installCommand && (
+                        <span className="acp-preset-install">
+                          <span>{t(ACP_PRESET_INSTALL_LABEL)}:</span>
+                          <code className="mono">{activePreset.installCommand}</code>
+                        </span>
+                      )}
+                      <span>{t(activePreset.hint)}</span>
+                    </div>
+                  )}
+                </div>
+              </Card>
             )}
 
             <Card variant="subtle">

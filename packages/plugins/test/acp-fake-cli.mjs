@@ -12,6 +12,8 @@ const loadable = env['FAKE_ACP_LOADABLE'] === '1'
 const supportsImages = env['FAKE_ACP_IMAGES'] !== '0'
 const supportsMcpHttp = env['FAKE_ACP_MCP_HTTP'] !== '0'
 const requireAuth = env['FAKE_ACP_AUTH'] === '1'
+const codexAuthMode = env['FAKE_ACP_CODEX_AUTH'] === '1'
+const alreadyAuth = env['FAKE_ACP_ALREADY_AUTH'] === '1'
 const grokMeta = env['FAKE_ACP_GROK_META'] === '1'
 const stateFile = env['FAKE_ACP_STATE_FILE']
 
@@ -22,7 +24,7 @@ for (let i = 2; i < process.argv.length; i += 1) {
   }
 }
 
-let authenticated = !requireAuth
+let authenticated = codexAuthMode ? alreadyAuth : !requireAuth
 let currentModel = 'fake-model-1'
 let currentThinking = ''
 let sessionCounter = 0
@@ -107,7 +109,14 @@ async function handleRequest(id, method, params) {
       const result = {
         protocolVersion: 1,
         agentInfo: { name: 'fake-acp', version: '1.2.3' },
-        authMethods: requireAuth ? [{ id: 'api-key', name: 'API Key' }] : [],
+        authMethods: codexAuthMode
+          ? [
+              { id: 'chatgpt', name: 'ChatGPT Login' },
+              { id: 'codex-api-key', name: 'Codex API Key' },
+            ]
+          : requireAuth
+            ? [{ id: 'api-key', name: 'API Key' }]
+            : [],
         agentCapabilities: {
           loadSession: loadable,
           sessionCapabilities: {
@@ -141,13 +150,17 @@ async function handleRequest(id, method, params) {
 
     if (method === 'authenticate') {
       recordEvent({ event: 'authenticate', params })
+      if (codexAuthMode && params?.methodId === 'chatgpt') {
+        send({ jsonrpc: '2.0', id, error: { code: -32000, message: 'Interactive browser login disabled' } })
+        return
+      }
       authenticated = true
       send({ jsonrpc: '2.0', id, result: {} })
       return
     }
 
     if (!authenticated) {
-      send({ jsonrpc: '2.0', id, error: { code: -32001, message: 'Authentication required' } })
+      send({ jsonrpc: '2.0', id, error: { code: codexAuthMode ? -32000 : -32001, message: 'Authentication required' } })
       return
     }
 

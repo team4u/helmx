@@ -46,10 +46,14 @@ const { AcpExecutionInspectSlot } = await import('../src/acp/client/execution-sl
 const { isAcpExternalExecution } = await import('../src/acp/client/execution-models.ts')
 const {
   ACP_AGENTS_DOC,
+  ACP_AGENT_PRESETS,
   ACP_PLUGIN_ID,
   ACP_STATUS_DOC,
+  allocateUniqueAgentId,
+  applyPresetToDraft,
   buildSavePayloadFromDraft,
   createEmptyDraft,
+  findAcpAgentPreset,
 } = await import('../src/acp/client/models.ts')
 
 const ACP_CLIENT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../src/acp/client')
@@ -527,6 +531,115 @@ describe('builtin:acp Web UI & bundle checks', () => {
       assert.equal(inspectCalls, 2)
     } finally {
       mounted.unmount()
+    }
+  })
+
+  test('quick presets: EmptyState offers Claude Code & Codex shortcuts, drawer prefill preserves node/cwd and skips blank secret keys', async () => {
+    // Pure model checks: unique ID allocation + node/cwd preservation + blank secret omission
+    assert.equal(allocateUniqueAgentId('claude', []), 'claude')
+    assert.equal(allocateUniqueAgentId('claude', ['claude']), 'claude-2')
+    assert.equal(allocateUniqueAgentId('claude', ['claude', 'claude-2']), 'claude-3')
+
+    const claudePreset = findAcpAgentPreset('claude')!
+    const codexPreset = findAcpAgentPreset('codex')!
+    assert.equal(claudePreset.command, 'claude-agent-acp')
+    assert.equal(codexPreset.command, 'codex-acp')
+    assert.deepEqual(codexPreset.envRows, [{ key: 'NO_BROWSER', value: '1' }])
+    assert.equal(ACP_AGENT_PRESETS.length, 4)
+
+    const baseDraft = { ...createEmptyDraft(), defaultNodeId: 'gpu-1', defaultCwd: '/srv/work' }
+    const applied = applyPresetToDraft(baseDraft, codexPreset, ['codex'])
+    assert.equal(applied.id, 'codex-2')
+    assert.equal(applied.defaultNodeId, 'gpu-1')
+    assert.equal(applied.defaultCwd, '/srv/work')
+    assert.equal(applied.dialect, 'generic')
+    assert.equal(applied.command, 'codex-acp')
+    assert.deepEqual(applied.secretWriteRows, [{ key: 'OPENAI_API_KEY', value: '' }])
+    const built = buildSavePayloadFromDraft(applied)
+    assert.equal(built.ok, true)
+    if (built.ok) {
+      assert.equal(built.payload['secretEnv'], undefined, 'blank preset secret key must not be persisted')
+      assert.deepEqual(built.payload['env'], { NO_BROWSER: '1' })
+    }
+
+    // EmptyState UI renders Claude Code & Codex buttons; clicking Claude Code opens create drawer prefilled via preset param
+    let paramsState: Record<string, string> = {}
+    const harness = createAcpUiHarness({
+      docs: {
+        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: { version: 1, agents: [] },
+        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: { byAgent: {} },
+      },
+    })
+
+    const mounted = mountUi(
+      React.createElement(AcpAgentsScreen, {
+        screenId: 'acp',
+        params: paramsState,
+        inlineDrawer: true,
+        setParams: (patch: Record<string, string | undefined>) => {
+          const next = { ...paramsState }
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === undefined) delete next[k]
+            else next[k] = v
+          }
+          paramsState = next
+        },
+      }),
+      harness,
+    )
+    try {
+      const claudeEmptyBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === 'Claude Code',
+      )
+      const codexEmptyBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === 'Codex',
+      )
+      assert.ok(claudeEmptyBtn !== undefined)
+      assert.ok(codexEmptyBtn !== undefined)
+      await act(async () => {
+        claudeEmptyBtn.click()
+      })
+      assert.deepEqual(paramsState, { create: '1', preset: 'claude' })
+    } finally {
+      mounted.unmount()
+    }
+
+    // Create drawer opened with ?create=1&preset=claude shows install command, prefilled fields, and switches to Codex cleanly
+    const drawerMounted = mountUi(
+      React.createElement(AcpAgentsScreen, {
+        screenId: 'acp',
+        params: { create: '1', preset: 'claude' },
+        inlineDrawer: true,
+        setParams: () => {},
+      }),
+      harness,
+    )
+    try {
+      const text = drawerMounted.container.textContent ?? ''
+      assert.ok(text.includes('Quick Presets'))
+      assert.ok(text.includes('npm i -g @agentclientprotocol/claude-agent-acp'))
+      const inputs = [...drawerMounted.container.querySelectorAll<HTMLInputElement>('input')]
+      assert.ok(inputs.some((i) => i.value === 'claude-agent-acp'))
+      assert.ok(inputs.some((i) => i.value === 'ANTHROPIC_API_KEY'))
+
+      // Click Codex preset inside drawer's preset bar
+      const presetBar = drawerMounted.container.querySelector('.acp-preset-bar')
+      assert.ok(presetBar !== null)
+      const codexPresetBtn = [...presetBar.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === 'Codex',
+      )
+      assert.ok(codexPresetBtn !== undefined)
+      await act(async () => {
+        codexPresetBtn.click()
+      })
+      const afterText = drawerMounted.container.textContent ?? ''
+      assert.ok(afterText.includes('npm i -g @agentclientprotocol/codex-acp'))
+      const afterInputs = [...drawerMounted.container.querySelectorAll<HTMLInputElement>('input')]
+      assert.ok(afterInputs.some((i) => i.value === 'codex-acp'))
+      assert.ok(afterInputs.some((i) => i.value === 'NO_BROWSER'))
+      assert.ok(afterInputs.some((i) => i.value === 'OPENAI_API_KEY'))
+    } finally {
+      drawerMounted.unmount()
     }
   })
 })

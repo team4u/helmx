@@ -15,7 +15,11 @@ import {
   Switch,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
-import type { AcpAgentRow } from './models.ts'
+import {
+  ACP_AGENT_PRESETS,
+  type AcpAgentPresetId,
+  type AcpAgentRow,
+} from './models.ts'
 import {
   ACP_ADD_AGENT,
   ACP_APPROVAL_ASK,
@@ -36,7 +40,7 @@ export interface AcpAgentListProps {
   onSelect: (agentId: string) => void
   onToggleEnabled: (row: AcpAgentRow, nextEnabled: boolean) => void
   onRequestDelete: (row: AcpAgentRow) => void
-  onCreate: () => void
+  onCreate: (presetId?: AcpAgentPresetId) => void
   onResetFilters: () => void
 }
 
@@ -55,6 +59,7 @@ export function AcpAgentList({
   const t = usePluginTranslator()
 
   if (!hasAgents) {
+    const featuredPresets = ACP_AGENT_PRESETS.filter((p) => p.featured)
     return (
       <EmptyState
         prominent
@@ -63,9 +68,21 @@ export function AcpAgentList({
         hint={t(ACP_EMPTY_HINT)}
         hintSubtle
         action={
-          <Button variant="primary" size="sm" icon="plus" onClick={onCreate}>
-            {t(ACP_ADD_AGENT)}
-          </Button>
+          <div className="acp-empty-actions">
+            <Button variant="primary" size="sm" icon="plus" onClick={() => onCreate()}>
+              {t(ACP_ADD_AGENT)}
+            </Button>
+            {featuredPresets.map((preset) => (
+              <Button
+                key={preset.presetId}
+                variant="secondary"
+                size="sm"
+                onClick={() => onCreate(preset.presetId)}
+              >
+                {preset.label}
+              </Button>
+            ))}
+          </div>
         }
       />
     )

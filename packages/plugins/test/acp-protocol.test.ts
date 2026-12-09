@@ -24,11 +24,12 @@ import {
   buildInitializeParams,
   extractAgySoftErrorDetail,
   isAgentConfigDirtyForPool,
+  orderAuthMethodsForHeadless,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareDialectLaunch,
+  resolveDialectAuthMode,
   settleAcpUsage,
-  shouldAuthenticateDialect,
 } from '../src/acp/dialects.js'
 import { AcpJsonRpcTransport } from '../src/acp/protocol.js'
 import { cleanupDir, deferred, makeTempDir } from './helpers/plugin-test-env.js'
@@ -166,10 +167,64 @@ describe('acp JSON-RPC 2.0 transport', () => {
 
 describe('acp dialects & usage settlement', () => {
   test('agy dialect: skips authenticate, injects --log-file & AGY_CLI_DISABLE_AUTO_UPDATE, extracts soft error', async () => {
-    assert.equal(shouldAuthenticateDialect('agy', [{ id: 'oauth' }]), false)
-    assert.equal(shouldAuthenticateDialect('grok', [{ id: 'api-key' }]), true)
-    assert.equal(shouldAuthenticateDialect('generic', [{ id: 'token' }]), true)
-    assert.equal(shouldAuthenticateDialect('generic', []), false)
+    assert.equal(resolveDialectAuthMode('agy', [{ id: 'oauth' }]), 'none')
+    assert.equal(resolveDialectAuthMode('grok', [{ id: 'api-key' }]), 'eager')
+    assert.equal(resolveDialectAuthMode('generic', [{ id: 'token' }]), 'on_demand')
+    assert.equal(resolveDialectAuthMode('generic', []), 'none')
+    assert.deepEqual(
+      orderAuthMethodsForHeadless([
+        { id: 'chatgpt', name: 'ChatGPT Login' },
+        { id: 'custom-method', name: 'Custom' },
+        { id: 'codex-api-key', name: 'Codex API Key' },
+        { id: 'openai-api-key', name: 'OpenAI API Key' },
+      ]).map((m) => m.id),
+      ['codex-api-key', 'openai-api-key', 'custom-method', 'chatgpt'],
+    )
+
+    // Claude Agent ACP `id: 'effort'` + grouped ACP SessionConfigSelectOptions
+    const claudeCatalog = parseSessionOpenResult({
+      sessionId: 'sess_claude_1',
+      configOptions: [
+        {
+          id: 'model',
+          options: [
+            {
+              group: 'Anthropic',
+              options: [
+                { value: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5' },
+                { value: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'effort',
+          options: [
+            {
+              group: 'Levels',
+              options: [
+                { value: 'low', name: 'Low' },
+                { value: 'high', name: 'High' },
+                { value: 'max', name: 'Max' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+    assert.equal(claudeCatalog.thinkingConfigOptionId, 'effort')
+    assert.equal(claudeCatalog.modelConfigOptionId, 'model')
+    assert.deepEqual(
+      claudeCatalog.models.map((m) => ({
+        id: m.id,
+        thinkingOptionId: m.thinkingOptionId,
+        supportedThinkingValues: m.supportedThinkingValues,
+      })),
+      [
+        { id: 'claude-sonnet-4-5', thinkingOptionId: 'effort', supportedThinkingValues: ['low', 'high', 'max'] },
+        { id: 'claude-opus-4-6', thinkingOptionId: 'effort', supportedThinkingValues: ['low', 'high', 'max'] },
+      ],
+    )
 
     const tmp = await makeTempDir('acp-dialect-')
     try {

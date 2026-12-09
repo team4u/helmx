@@ -1255,4 +1255,46 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       }
     }
   })
+
+  test('generic dialect uses lazy on-demand auth: skips authenticate when logged in and prioritizes API key over chatgpt on -32000', async () => {
+    const { host, tmp } = await setupHost()
+
+    // 1. Pre-authenticated codex-like server advertises [chatgpt, codex-api-key] -> probe skips authenticate completely
+    const loggedInTrace = join(tmp, 'codex-logged-in.json')
+    const loggedInProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      nodeId: 'local',
+      dialect: 'generic',
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: {
+        FAKE_ACP_STATE_FILE: loggedInTrace,
+        FAKE_ACP_CODEX_AUTH: '1',
+        FAKE_ACP_ALREADY_AUTH: '1',
+      },
+    })) as Record<string, unknown>
+    assert.equal(loggedInProbe['ok'], true)
+    assert.equal(
+      readTrace(loggedInTrace).filter((e) => e['event'] === 'authenticate').length,
+      0,
+      'pre-authenticated generic agent must not invoke authenticate eagerly',
+    )
+
+    // 2. Unauthenticated codex-like server rejects session/new with -32000 -> authenticates with codex-api-key FIRST (never chatgpt)
+    const unauthTrace = join(tmp, 'codex-unauth.json')
+    const unauthProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      nodeId: 'local',
+      dialect: 'generic',
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: {
+        FAKE_ACP_STATE_FILE: unauthTrace,
+        FAKE_ACP_CODEX_AUTH: '1',
+        FAKE_ACP_ALREADY_AUTH: '0',
+      },
+    })) as Record<string, unknown>
+    assert.equal(unauthProbe['ok'], true)
+    const authEvents = readTrace(unauthTrace).filter((e) => e['event'] === 'authenticate')
+    assert.equal(authEvents.length, 1)
+    assert.equal((authEvents[0]!['params'] as Record<string, unknown>)['methodId'], 'codex-api-key')
+  })
 })

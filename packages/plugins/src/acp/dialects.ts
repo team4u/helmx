@@ -63,9 +63,43 @@ export function buildInitializeParams(): Record<string, unknown> {
   }
 }
 
-export function shouldAuthenticateDialect(dialect: AcpDialect, authMethods: ReadonlyArray<{ id: string }>): boolean {
-  if (dialect === 'agy') return false
-  return authMethods.length > 0
+export type AcpDialectAuthMode = 'none' | 'eager' | 'on_demand'
+
+const NON_INTERACTIVE_AUTH_PATTERN = /(api[-_]?key|token|bearer|env|secret|gateway)/i
+const INTERACTIVE_AUTH_PATTERN = /(chatgpt|chat[-_]?gpt|oauth|browser|web|login|interactive)/i
+
+/**
+ * Determine authentication strategy by dialect:
+ * - `agy`: manages auth out-of-band; never call ACP `authenticate`.
+ * - `grok`: requires eager `authenticate` before `session/new`.
+ * - `generic` (e.g. `claude-agent-acp`, `codex-acp`): follows standard ACP lazy auth —
+ *   try `session/new` / `resume` / `load` directly first so existing local login / env
+ *   credentials work without triggering interactive browser OAuth, and only invoke
+ *   `authenticate` if the server rejects with `-32000`/`-32001` (auth required).
+ */
+export function resolveDialectAuthMode(
+  dialect: AcpDialect,
+  authMethods: ReadonlyArray<{ id: string }>,
+): AcpDialectAuthMode {
+  if (dialect === 'agy' || authMethods.length === 0) return 'none'
+  if (dialect === 'grok') return 'eager'
+  return 'on_demand'
+}
+
+/**
+ * Prefer non-interactive API-key / token methods ahead of interactive browser OAuth
+ * (such as `chatgpt`) when authenticating from a headless Hub or remote node.
+ */
+export function orderAuthMethodsForHeadless<T extends { id: string; name?: string }>(
+  authMethods: ReadonlyArray<T>,
+): T[] {
+  const rank = (m: T): number => {
+    const label = `${m.id} ${m.name ?? ''}`
+    if (NON_INTERACTIVE_AUTH_PATTERN.test(label)) return 0
+    if (INTERACTIVE_AUTH_PATTERN.test(label)) return 2
+    return 1
+  }
+  return [...authMethods].sort((a, b) => rank(a) - rank(b))
 }
 
 export function prepareDialectLaunch(input: {
@@ -280,6 +314,19 @@ function parseRawModelArray(
   return sanitizeModelOptions(models)
 }
 
+function flattenConfigSelectOptions(raw: unknown): unknown[] {
+  if (!Array.isArray(raw)) return []
+  const out: unknown[] = []
+  for (const item of raw) {
+    if (isJsonObject(item) && Array.isArray(item['options'])) {
+      for (const nested of item['options']) out.push(nested)
+    } else {
+      out.push(item)
+    }
+  }
+  return out
+}
+
 function parseConfigOptions(rawOptions: unknown): {
   models: AcpModelOption[]
   modelConfigOptionId?: string
@@ -297,9 +344,15 @@ function parseConfigOptions(rawOptions: unknown): {
     if (!isJsonObject(opt)) continue
     const id = typeof opt['id'] === 'string' ? opt['id'] : ''
     const category = typeof opt['category'] === 'string' ? opt['category'] : ''
-    const options = Array.isArray(opt['options']) ? opt['options'] : []
+    const options = flattenConfigSelectOptions(opt['options'])
 
-    if (category === 'thought_level' || id === 'thought_level' || id === 'thinking_level' || id === 'reasoning_effort') {
+    if (
+      category === 'thought_level' ||
+      id === 'thought_level' ||
+      id === 'thinking_level' ||
+      id === 'reasoning_effort' ||
+      id === 'effort'
+    ) {
       thinkingConfigOptionId = id || 'thought_level'
       const vals: string[] = []
       for (const choice of options) {

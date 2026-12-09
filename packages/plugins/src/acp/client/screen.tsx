@@ -75,7 +75,7 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
             size="sm"
             icon="plus"
             disabled={actions.pending}
-            onClick={model.openCreateDrawer}
+            onClick={() => model.openCreateDrawer()}
           >
             <span className="pane-action-label">{t(ACP_ADD_AGENT)}</span>
           </Button>
@@ -147,6 +147,8 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
         inline={props.inlineDrawer}
         creating={model.creating}
         editingAgent={model.editingAgent}
+        activePresetId={model.activePresetId}
+        onApplyPreset={model.applyPreset}
         draft={model.draft}
         onPatchDraft={model.patchDraft}
         nodes={model.nodes}

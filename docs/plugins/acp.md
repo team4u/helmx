@@ -15,8 +15,9 @@
 ### 1. Web 界面配置代理
 
 1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」，也可在设置页的「ACP 代理」摘要卡片跳转。
-2. 点击顶栏「新建代理」打开右侧 `<DetailDrawer>`：
-   - 选择方言（`agy` / `grok` / `generic`，自动预填官方默认命令与参数）、默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；
+2. 点击顶栏「新建代理」（或空态页的 **Claude Code** / **Codex** 快捷入口）打开右侧 `<DetailDrawer>`：
+   - 可点击顶部的**快捷预设**（**Claude Code** `claude-agent-acp`、**Codex** `codex-acp`、**Antigravity** `agy acp`、**Grok** `grok acp`）一键预填命令、推荐环境变量（如 Codex 自动附带 `NO_BROWSER=1` 防无头环境卡死）与空白密钥键名（留空即复用本机登录态，无头服务器直接填入 API Key 即可），同时保留已选运行节点与工作目录；
+   - 选择方言（`agy` / `grok` / `generic`，其中 `generic` 采用按需惰性鉴权，优先复用本机登录态，仅在返回 `-32000`/`-32001` 时按非交互密钥优先尝试 `authenticate`，并兼容 `claude-agent-acp` 的 `effort` 思考档位）、默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；
    - 按需填写非敏感 `env` 与敏感 `secretEnv`（只写不回显，存 `ctx.host.secrets`）；
    - 选择审批模式：`auto`（普通工具权限自动放行）或 `ask`（转发至父会话 `AskDoc` 审批）；
    - 点击「探测模型」实时调用 `builtin:acp.probe` 拉取该节点 CLI 版本、恢复/图片/HTTP MCP 能力与可用模型列表；

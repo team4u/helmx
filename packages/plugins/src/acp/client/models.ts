@@ -2,7 +2,7 @@
  * Pure data models, doc parsers, draft helpers, and validation for `builtin:acp` client UI.
  * Zero component exports (Fast Refresh friendly); zero runtime `@helmx/protocol` imports.
  */
-import type { HelmxLocale, HostNodesSlice } from '@helmx/protocol/browser'
+import type { HelmxLocale, HostNodesSlice, LocalizedText } from '@helmx/protocol/browser'
 import type { SelectOption, StatusLightTone } from '@helmx/ui'
 
 export const ACP_PLUGIN_ID = 'builtin:acp'
@@ -13,6 +13,104 @@ export const ACP_STATUS_DOC = 'status'
 export type AcpDialect = 'agy' | 'grok' | 'generic'
 export type AcpApprovalMode = 'auto' | 'ask'
 export type AcpFilter = 'all' | 'enabled' | 'disabled'
+export type AcpAgentPresetId = 'claude' | 'codex' | 'agy' | 'grok'
+
+export interface AcpAgentPreset {
+  readonly presetId: AcpAgentPresetId
+  readonly defaultId: string
+  readonly label: string
+  readonly defaultName: string
+  readonly dialect: AcpDialect
+  readonly command: string
+  readonly argsText: string
+  readonly envRows: ReadonlyArray<EnvRowDraft>
+  readonly recommendedSecretKeys: ReadonlyArray<string>
+  readonly installCommand?: string
+  readonly hint: LocalizedText
+  readonly featured?: boolean
+}
+
+export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
+  {
+    presetId: 'claude',
+    defaultId: 'claude',
+    label: 'Claude Code',
+    defaultName: 'Claude Code',
+    dialect: 'generic',
+    command: 'claude-agent-acp',
+    argsText: '',
+    envRows: [],
+    recommendedSecretKeys: ['ANTHROPIC_API_KEY'],
+    installCommand: 'npm i -g @agentclientprotocol/claude-agent-acp',
+    hint: {
+      en: 'Reuses local Claude login automatically; leave ANTHROPIC_API_KEY blank unless authenticating with an API key.',
+      'zh-CN': '自动复用本机 Claude 登录态；仅在无头服务器使用 API Key 时填写下方 ANTHROPIC_API_KEY（留空不保存）。',
+    },
+    featured: true,
+  },
+  {
+    presetId: 'codex',
+    defaultId: 'codex',
+    label: 'Codex',
+    defaultName: 'Codex',
+    dialect: 'generic',
+    command: 'codex-acp',
+    argsText: '',
+    envRows: [{ key: 'NO_BROWSER', value: '1' }],
+    recommendedSecretKeys: ['OPENAI_API_KEY'],
+    installCommand: 'npm i -g @agentclientprotocol/codex-acp',
+    hint: {
+      en: 'Reuses local Codex login automatically (NO_BROWSER=1 prevents headless OAuth hangs); leave OPENAI_API_KEY blank unless needed.',
+      'zh-CN': '自动复用本机 Codex 登录态（默认附带 NO_BROWSER=1 防止无头环境卡死）；按需填写下方 OPENAI_API_KEY（留空不保存）。',
+    },
+    featured: true,
+  },
+  {
+    presetId: 'agy',
+    defaultId: 'agy',
+    label: 'Antigravity',
+    defaultName: 'Antigravity CLI',
+    dialect: 'agy',
+    command: 'agy',
+    argsText: 'acp',
+    envRows: [],
+    recommendedSecretKeys: [],
+    hint: {
+      en: 'Antigravity CLI over standard ACP stdio (auto-disables startup self-update and captures soft-error logs).',
+      'zh-CN': 'Antigravity CLI 标准 ACP 协议（自动关闭启动期自更新并捕获软错误日志）。',
+    },
+  },
+  {
+    presetId: 'grok',
+    defaultId: 'grok',
+    label: 'Grok',
+    defaultName: 'Grok CLI',
+    dialect: 'grok',
+    command: 'grok',
+    argsText: 'acp',
+    envRows: [],
+    recommendedSecretKeys: ['XAI_API_KEY'],
+    hint: {
+      en: 'Grok CLI over ACP stdio; leave XAI_API_KEY blank if already provided in the target node environment.',
+      'zh-CN': 'Grok CLI 标准 ACP 协议；若目标节点环境变量已配置密钥，下方 XAI_API_KEY 可留空。',
+    },
+  },
+]
+
+export function findAcpAgentPreset(presetId: string | undefined): AcpAgentPreset | undefined {
+  if (!presetId) return undefined
+  return ACP_AGENT_PRESETS.find((p) => p.presetId === presetId)
+}
+
+export function allocateUniqueAgentId(baseId: string, existingIds: ReadonlyArray<string>): string {
+  const taken = new Set(existingIds)
+  if (!taken.has(baseId)) return baseId
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${baseId}-${suffix}`
+    if (!taken.has(candidate)) return candidate
+  }
+  return baseId
+}
 
 export interface AcpModelOption {
   id: string
@@ -303,6 +401,37 @@ export function createEmptyDraft(): AcpAgentDraft {
     defaultModelId: '',
     defaultThinkingLevel: '',
   }
+}
+
+export function applyPresetToDraft(
+  base: AcpAgentDraft,
+  preset: AcpAgentPreset,
+  existingIds: ReadonlyArray<string>,
+): AcpAgentDraft {
+  return {
+    ...base,
+    id: allocateUniqueAgentId(preset.defaultId, existingIds),
+    name: preset.defaultName,
+    dialect: preset.dialect,
+    command: preset.command,
+    argsText: preset.argsText,
+    envRows: preset.envRows.map((row) => ({ ...row })),
+    secretWriteRows: preset.recommendedSecretKeys.map((key) => ({ key, value: '' })),
+    secretDeleteKeys: [],
+    candidateModels: [],
+    selectedModelIds: [],
+    defaultModelId: '',
+    defaultThinkingLevel: '',
+  }
+}
+
+export function createDraftFromPreset(
+  presetId: string | undefined,
+  existingIds: ReadonlyArray<string>,
+): AcpAgentDraft {
+  const preset = findAcpAgentPreset(presetId)
+  if (!preset) return createEmptyDraft()
+  return applyPresetToDraft(createEmptyDraft(), preset, existingIds)
 }
 
 export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {

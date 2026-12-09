@@ -57,11 +57,12 @@ import {
 import {
   buildInitializeParams,
   extractAgySoftErrorDetail,
+  orderAuthMethodsForHeadless,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareDialectLaunch,
+  resolveDialectAuthMode,
   settleAcpUsage,
-  shouldAuthenticateDialect,
   type ParsedInitializeInfo,
 } from './dialects.js'
 import { AcpJsonRpcTransport } from './protocol.js'
@@ -593,15 +594,19 @@ export class AcpProcessPool {
       const initInfo = parseInitializeResult(initRaw)
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
-      if (shouldAuthenticateDialect(dialect, initInfo.authMethods)) {
-        await this.authenticateTransport(transport, initInfo.authMethods, this.probeTimeoutMs, signal)
-      }
-
-      const sessionRaw = await transport.request(
-        'session/new',
-        { cwd, mcpServers: [] },
-        { timeoutMs: this.probeTimeoutMs, signal },
-      )
+      const sessionRaw = await this.requestSessionOpenWithAuth({
+        transport,
+        dialect,
+        authMethods: initInfo.authMethods,
+        timeoutMs: this.probeTimeoutMs,
+        signal,
+        open: () =>
+          transport!.request(
+            'session/new',
+            { cwd, mcpServers: [] },
+            { timeoutMs: this.probeTimeoutMs, signal },
+          ),
+      })
       const sessionCatalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
 
       return {
@@ -972,15 +977,19 @@ export class AcpProcessPool {
         opts.tokenHandle.dispose()
       }
 
-      if (shouldAuthenticateDialect(opts.agent.dialect, initInfo.authMethods)) {
-        await this.authenticateTransport(transport, initInfo.authMethods, ACP_PIPE_OPEN_TIMEOUT_MS, opts.signal)
-      }
-
-      const sessionRaw = await transport.request(
-        'session/new',
-        { cwd: opts.cwd, mcpServers: effectiveMcpServers },
-        { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
-      )
+      const sessionRaw = await this.requestSessionOpenWithAuth({
+        transport,
+        dialect: opts.agent.dialect,
+        authMethods: initInfo.authMethods,
+        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
+        signal: opts.signal,
+        open: () =>
+          transport!.request(
+            'session/new',
+            { cwd: opts.cwd, mcpServers: effectiveMcpServers },
+            { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
+          ),
+      })
       const catalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
       if (!catalog.sessionId) {
         throw new HelmxError(
@@ -1121,10 +1130,6 @@ export class AcpProcessPool {
         opts.tokenHandle.dispose()
       }
 
-      if (shouldAuthenticateDialect(opts.agent.dialect, initInfo.authMethods)) {
-        await this.authenticateTransport(transport, initInfo.authMethods, ACP_PIPE_OPEN_TIMEOUT_MS, opts.signal)
-      }
-
       if (!initInfo.resumable && !initInfo.loadable) {
         throw new HelmxError(
           'acp_session_unresumable',
@@ -1134,61 +1139,74 @@ export class AcpProcessPool {
         )
       }
 
-      let openResult: unknown
-      let resumed = false
-      let lastResumeErr: unknown
+      const openResult = await this.requestSessionOpenWithAuth({
+        transport,
+        dialect: opts.agent.dialect,
+        authMethods: initInfo.authMethods,
+        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
+        signal: opts.signal,
+        open: async () => {
+          let result: unknown
+          let resumed = false
+          let lastResumeErr: unknown
 
-      if (initInfo.resumable) {
-        try {
-          openResult = await transport.request(
-            'session/resume',
-            {
-              sessionId: opts.record.acpSessionId,
-              cwd: opts.record.cwd,
-              mcpServers: effectiveMcpServers,
-            },
-            { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
-          )
-          resumed = true
-        } catch (err) {
-          lastResumeErr = err
-        }
-      }
+          if (initInfo.resumable) {
+            try {
+              result = await transport!.request(
+                'session/resume',
+                {
+                  sessionId: opts.record.acpSessionId,
+                  cwd: opts.record.cwd,
+                  mcpServers: effectiveMcpServers,
+                },
+                { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
+              )
+              resumed = true
+            } catch (err) {
+              if (isAuthRequiredRpcError(err)) throw err
+              lastResumeErr = err
+            }
+          }
 
-      if (!resumed && initInfo.loadable) {
-        // Suppress historical replay `session/update` notifications while `session/load` is in flight.
-        let loading = true
-        transport.setHandlers({
-          onNotification: () => {
-            if (loading) return
-          },
-        })
-        try {
-          openResult = await transport.request(
-            'session/load',
-            {
-              sessionId: opts.record.acpSessionId,
-              cwd: opts.record.cwd,
-              mcpServers: effectiveMcpServers,
-            },
-            { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
-          )
-          resumed = true
-        } catch (err) {
-          lastResumeErr = err
-        } finally {
-          loading = false
-        }
-      }
+          if (!resumed && initInfo.loadable) {
+            // Suppress historical replay `session/update` notifications while `session/load` is in flight.
+            let loading = true
+            transport!.setHandlers({
+              onNotification: () => {
+                if (loading) return
+              },
+            })
+            try {
+              result = await transport!.request(
+                'session/load',
+                {
+                  sessionId: opts.record.acpSessionId,
+                  cwd: opts.record.cwd,
+                  mcpServers: effectiveMcpServers,
+                },
+                { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
+              )
+              resumed = true
+            } catch (err) {
+              if (isAuthRequiredRpcError(err)) throw err
+              lastResumeErr = err
+            } finally {
+              loading = false
+            }
+          }
 
-      if (!resumed) {
-        throw new HelmxError(
-          'acp_session_unresumable',
-          `Failed to resume ACP session '${opts.record.acpSessionId}' for execution '${opts.record.executionId}': ${this.ctx.host.redact(errorMessageOf(lastResumeErr))}`,
-          409,
-          { executionId: opts.record.executionId, acpSessionId: opts.record.acpSessionId },
-        )
-      }
+          if (!resumed) {
+            throw new HelmxError(
+              'acp_session_unresumable',
+              `Failed to resume ACP session '${opts.record.acpSessionId}' for execution '${opts.record.executionId}': ${this.ctx.host.redact(errorMessageOf(lastResumeErr))}`,
+              409,
+              { executionId: opts.record.executionId, acpSessionId: opts.record.acpSessionId },
+            )
+          }
+
+          return result
+        },
+      })
 
       const catalog = parseSessionOpenResult(openResult, initInfo.initModels)
       const effectiveSessionId = catalog.sessionId || opts.record.acpSessionId
@@ -1642,14 +1660,38 @@ export class AcpProcessPool {
   // Internal Helpers
   // -------------------------------------------------------------------------
 
+  private async requestSessionOpenWithAuth<T>(opts: {
+    transport: AcpJsonRpcTransport
+    dialect: AcpDialect
+    authMethods: ReadonlyArray<{ id: string; name?: string }>
+    timeoutMs: number
+    signal?: AbortSignal
+    open: () => Promise<T>
+  }): Promise<T> {
+    const authMode = resolveDialectAuthMode(opts.dialect, opts.authMethods)
+    if (authMode === 'eager') {
+      await this.authenticateTransport(opts.transport, opts.authMethods, opts.timeoutMs, opts.signal)
+      return opts.open()
+    }
+    try {
+      return await opts.open()
+    } catch (err) {
+      if (authMode === 'on_demand' && isAuthRequiredRpcError(err)) {
+        await this.authenticateTransport(opts.transport, opts.authMethods, opts.timeoutMs, opts.signal)
+        return opts.open()
+      }
+      throw err
+    }
+  }
+
   private async authenticateTransport(
     transport: AcpJsonRpcTransport,
-    authMethods: ReadonlyArray<{ id: string }>,
+    authMethods: ReadonlyArray<{ id: string; name?: string }>,
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<void> {
     let lastErr: unknown
-    for (const method of authMethods) {
+    for (const method of orderAuthMethodsForHeadless(authMethods)) {
       try {
         await transport.request('authenticate', { methodId: method.id }, { timeoutMs, signal })
         return
@@ -1861,4 +1903,12 @@ function isMethodNotFoundError(err: unknown): boolean {
   if (err.code !== 'acp_rpc_error') return false
   const details = err.details as { rpcCode?: unknown } | undefined
   return details?.rpcCode === -32601
+}
+
+function isAuthRequiredRpcError(err: unknown): boolean {
+  if (!(err instanceof HelmxError)) return false
+  if (err.code !== 'acp_rpc_error') return false
+  const details = err.details as { rpcCode?: unknown } | undefined
+  if (details?.rpcCode === -32000 || details?.rpcCode === -32001) return true
+  return /\bauth(?:entication|orization)?\s+required\b/i.test(err.message)
 }

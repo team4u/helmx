@@ -1,7 +1,7 @@
 /**
  * State & action controller hook for `AcpAgentsScreen` (pure `.ts` for Fast Refresh).
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   useHostNodes,
@@ -15,8 +15,11 @@ import {
   ACP_AGENTS_DOC,
   ACP_STATUS_DOC,
   agentToDraft,
+  applyPresetToDraft,
   buildSavePayloadFromDraft,
+  createDraftFromPreset,
   createEmptyDraft,
+  findAcpAgentPreset,
   mergeCandidateModels,
   parseAgentsDoc,
   parseArgsText,
@@ -24,6 +27,7 @@ import {
   synthesizeAgentRows,
   type AcpAgentConfig,
   type AcpAgentDraft,
+  type AcpAgentPresetId,
   type AcpAgentRow,
   type AcpFilter,
   type AcpProbeResultDto,
@@ -46,9 +50,14 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const [filter, setFilter] = useState<AcpFilter>('all')
   const [query, setQuery] = useState('')
   const [draft, setDraft] = useState<AcpAgentDraft>(() => createEmptyDraft())
+  const [activePresetId, setActivePresetId] = useState<AcpAgentPresetId | undefined>(undefined)
+  const [localPresetId, setLocalPresetId] = useState<AcpAgentPresetId | undefined>(undefined)
   const [formError, setFormError] = useState<string | null>(null)
   const [probeResult, setProbeResult] = useState<AcpProbeResultDto | null>(null)
   const [pendingDelete, setPendingDelete] = useState<AcpAgentRow | null>(null)
+
+  const agentsRef = useRef(agents)
+  agentsRef.current = agents
 
   const drawer = useScreenDrawer({
     param: 'edit',
@@ -58,6 +67,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
 
   const creating = drawer.creating
   const editingId = drawer.itemId
+  const presetParam = typeof props.params?.['preset'] === 'string' ? props.params['preset'] : undefined
   const editingAgent: AcpAgentConfig | undefined = useMemo(
     () => (editingId ? agents.find((a) => a.id === editingId) : undefined),
     [agents, editingId],
@@ -67,11 +77,17 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     setFormError(null)
     setProbeResult(null)
     if (creating) {
-      setDraft(createEmptyDraft())
+      const preset = findAcpAgentPreset(presetParam ?? localPresetId)
+      const existingIds = agentsRef.current.map((a) => a.id)
+      setActivePresetId(preset?.presetId)
+      setDraft(preset ? createDraftFromPreset(preset.presetId, existingIds) : createEmptyDraft())
     } else if (editingAgent) {
+      setActivePresetId(undefined)
       setDraft(agentToDraft(editingAgent))
+    } else {
+      setActivePresetId(undefined)
     }
-  }, [creating, editingAgent?.id, drawer.open])
+  }, [creating, editingAgent?.id, drawer.open, presetParam, localPresetId])
 
   const counts = useMemo(() => {
     let enabled = 0
@@ -106,6 +122,25 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   const patchDraft = (patch: Partial<AcpAgentDraft>): void => {
     setFormError(null)
     setDraft((prev) => ({ ...prev, ...patch }))
+  }
+
+  const applyPreset = (presetId: AcpAgentPresetId): void => {
+    const preset = findAcpAgentPreset(presetId)
+    if (!preset) return
+    setFormError(null)
+    setProbeResult(null)
+    setActivePresetId(preset.presetId)
+    setDraft((prev) => applyPresetToDraft(prev, preset, agentsRef.current.map((a) => a.id)))
+  }
+
+  const openCreateDrawer = (presetId?: AcpAgentPresetId): void => {
+    setLocalPresetId(presetId)
+    drawer.openCreate({ preset: presetId })
+  }
+
+  const closeDrawer = (): void => {
+    setLocalPresetId(undefined)
+    drawer.close({ preset: undefined })
   }
 
   const runProbe = async (): Promise<void> => {
@@ -154,7 +189,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       locale === 'zh-CN' ? 'ACP 代理配置已保存' : 'ACP agent saved',
       'info',
     )
-    drawer.close()
+    closeDrawer()
   }
 
   const toggleEnabled = async (row: AcpAgentRow, nextEnabled: boolean): Promise<void> => {
@@ -222,9 +257,14 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     creating,
     editingId,
     editingAgent,
-    openCreateDrawer: () => drawer.openCreate(),
-    openEditDrawer: (id: string) => drawer.openItem(id),
-    closeDrawer: () => drawer.close(),
+    openCreateDrawer,
+    openEditDrawer: (id: string) => {
+      setLocalPresetId(undefined)
+      drawer.openItem(id, { preset: undefined })
+    },
+    closeDrawer,
+    activePresetId,
+    applyPreset,
     draft,
     patchDraft,
     formError,

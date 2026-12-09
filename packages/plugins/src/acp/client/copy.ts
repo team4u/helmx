@@ -15,14 +15,16 @@ export const ACP_FILTER_DISABLED: LocalizedText = { en: 'Disabled', 'zh-CN': '�
 
 export const ACP_EMPTY_TITLE: LocalizedText = { en: 'No external ACP agents configured', 'zh-CN': '尚未配置外部 ACP 代理' }
 export const ACP_EMPTY_HINT: LocalizedText = {
-  en: 'Add an ACP CLI (agy, grok, or generic), probe available models on a node, and select a model whitelist to enable subagent delegation.',
-  'zh-CN': '添加一个 ACP CLI（agy / grok / generic），在目标节点探测可用模型并勾选白名单后，即可通过 subagent 与工作流派工。',
+  en: 'Pick a quick preset (Claude Code or Codex) or add any ACP CLI, probe available models on a node, and select a model whitelist to enable subagent delegation.',
+  'zh-CN': '可直接使用 Claude Code / Codex 预设或添加任意 ACP CLI，在目标节点探测可用模型并勾选白名单后，即可通过 subagent 与工作流派工。',
 }
 export const ACP_FILTER_EMPTY: LocalizedText = { en: 'No agents match the current filter', 'zh-CN': '没有匹配当前筛选条件的代理' }
 export const ACP_RESET_FILTERS: LocalizedText = { en: 'Reset filters', 'zh-CN': '重置筛选' }
 
 export const ACP_DRAWER_CREATE_TITLE: LocalizedText = { en: 'New ACP Agent', 'zh-CN': '新建 ACP 代理' }
 export const ACP_DRAWER_NOT_FOUND: LocalizedText = { en: 'Agent not found', 'zh-CN': '未找到对应代理' }
+export const ACP_PRESETS_LABEL: LocalizedText = { en: 'Quick Presets', 'zh-CN': '快捷预设' }
+export const ACP_PRESET_INSTALL_LABEL: LocalizedText = { en: 'Install', 'zh-CN': '安装命令' }
 
 export const ACP_FIELD_ID: LocalizedText = { en: 'Agent ID', 'zh-CN': '代理 ID' }
 export const ACP_FIELD_ID_HINT: LocalizedText = {
