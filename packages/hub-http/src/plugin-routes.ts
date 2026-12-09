@@ -1,8 +1,8 @@
 /**
  * Plugin HTTP routes: `/api/plugins` (host governance, management port operations — doctor /
- * reload / rescan / install / update / remove via `PluginManagementPort` — config, docs including
- * dedicated sessionDoc SSE, `client.mjs`, and dynamic `routes/` dispatch) and `/api/actions`
- * (action manifest and invocation).
+ * reload / rescan / install / update / remove via `PluginManagementPort` — config, docs, `client.mjs`,
+ * and dynamic `routes/` dispatch; the dedicated sessionDoc SSE stream is delegated to `session-doc-routes.ts`)
+ * and `/api/actions` (action manifest and invocation).
  *
  * Disable double-gate: re-checks plugin enabled status via summary before dispatch (409 if disabled)
  * and tracks handler execution in `liveTasks` (shared with actions/tools for disable blocking).
@@ -22,12 +22,10 @@ import {
   resolvePluginDoctorTarget,
   parseActionInvokeBody,
   parseDocNameParam,
-  parseIdParam,
   requireIdParam,
   ValidationError,
   type PluginHost,
   type SecretStash,
-  type SessionDocEventHub,
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { compressGzip, markStreamingJsonBody } from './gzip.js'
@@ -39,8 +37,7 @@ import {
   isScopedProcessToken,
 } from './process-auth.js'
 import { decodeSegment, findPluginRoute } from './route-match.js'
-import { snapshotDocOf } from './session-doc-routes.js'
-import { eventStreamResponse } from './sse.js'
+import { sessionDocEventsResponse, type SessionDocRoutesTarget } from './session-doc-routes.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
 import {
   assertPort,
@@ -90,7 +87,6 @@ export interface PluginRoutesTarget {
   readonly plugins: PluginRoutesHost
   /** External plugin management port (`undefined` in kernels assembled without a provider). */
   readonly pluginManagement?: PluginManagementPort
-  readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'openStream'>
   readonly stash?: PluginRoutesStash
 }
 
@@ -197,7 +193,7 @@ const dispatchPluginJsonRoutes = createCoreOperationRouter(PLUGIN_CORE_OPERATION
 
 export async function handlePluginsDomain(
   ctx: RouteContext,
-  kernel: PluginRoutesTarget,
+  kernel: PluginRoutesTarget & SessionDocRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   const { method, segments } = ctx
@@ -221,7 +217,7 @@ export async function handlePluginsDomain(
   }
   if (second !== undefined && third === 'docs' && fourth !== undefined && fifth === 'events' && segments.length === 5 && method === 'GET') {
     const pluginId = requireIdParam(second, 'pluginId')
-    return sessionDocEventsResponse(ctx, kernel, redactor, pluginId, decodeSegment(fourth))
+    return sessionDocEventsResponse(ctx, kernel, pluginId, decodeSegment(fourth))
   }
   if (second !== undefined && third === 'client.mjs' && (method === 'GET' || method === 'HEAD') && fourth === undefined) {
     const pluginId = requireIdParam(second, 'pluginId')
@@ -368,48 +364,6 @@ async function issueChannelTicketResponse(
     authKind: 'user',
   })
   return jsonOk(redactor, result)
-}
-
-/** Parses `?conversationId=N` query param as a positive safe integer (400 otherwise). */
-function parseConversationIdQuery(url: URL): number | undefined {
-  const raw = url.searchParams.get('conversationId')
-  return raw === null ? undefined : parseIdParam(raw, 'conversationId')
-}
-
-/**
- * Dedicated sessionDoc SSE: `GET /api/plugins/:id/docs/:name/events?conversationId=N`.
- * - Auth shares hub middleware; returns structured JSON 401 when unauthorized;
- * - Sync snapshot provider runs after registering the buffered subscription to prevent missed frames;
- * - Stream closes cleanly on `plugin.changed` (`enabled=false`) or `conversation.deleted` events;
- * - Returns 501 if `sessionDocEvents` port is unavailable (no polling/in-memory fallback); SSE framing,
- *   keepalive and byte budgets come from the shared transport adapter (`sse.ts`).
- */
-async function sessionDocEventsResponse(
-  ctx: RouteContext,
-  kernel: Pick<PluginRoutesTarget, 'plugins' | 'sessionDocEvents'>,
-  redactor: JsonRedactor | undefined,
-  pluginId: string,
-  rawName: string,
-): Promise<Response> {
-  const name = parseDocNameParam(rawName)
-  const conversationId = parseConversationIdQuery(ctx.url)
-  if (conversationId === undefined) {
-    throw new ValidationError('sessionDoc subscription requires ?conversationId=<positive integer>')
-  }
-  const port = kernel.sessionDocEvents
-  assertPort(
-    port,
-    'Current runtime does not support sessionDoc event streams (sessionDocEvents port missing)',
-  )
-  const target = { pluginId, name, conversationId }
-  const snapshot = () => {
-    const doc = snapshotDocOf(kernel.plugins, pluginId, name, conversationId)
-    return { seq: port.seq, doc }
-  }
-  if (ctx.request.signal.aborted) {
-    throw new HelmxError('aborted', 'request aborted before subscription was established', 499)
-  }
-  return eventStreamResponse((sink) => port.openStream(sink, { snapshot, target }), { request: ctx.request, ...ctx.sse })
 }
 
 /** GET/HEAD `/api/plugins/:id/client.mjs`: validates module/chunk/hash params and handles ETag/304 + gzip. */
