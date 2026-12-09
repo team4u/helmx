@@ -29,35 +29,35 @@ jobs:
             suite: all
             shard: ''
             build_cmd: pnpm build
-            test_cmd: node scripts/test-suites.mjs all --use-dist
+            test_cmd: pnpm test:all:run --use-dist
             run_static_checks: true
           - name: windows-latest (unit)
             os: windows-latest
             suite: unit
             shard: ''
             build_cmd: node scripts/build.mjs --for-typecheck
-            test_cmd: node scripts/test-suites.mjs unit --use-dist
+            test_cmd: pnpm test:unit:run --use-dist
             run_static_checks: true
           - name: windows-latest (integration 1/3)
             os: windows-latest
             suite: integration
             shard: '1/3'
             build_cmd: node scripts/build.mjs --skip-payload
-            test_cmd: node scripts/test-suites.mjs integration --use-dist --shard=1/3
+            test_cmd: pnpm test:integration:run --use-dist --shard=1/3
             run_static_checks: false
           - name: windows-latest (integration 2/3)
             os: windows-latest
             suite: integration
             shard: '2/3'
             build_cmd: node scripts/build.mjs --skip-payload
-            test_cmd: node scripts/test-suites.mjs integration --use-dist --shard=2/3
+            test_cmd: pnpm test:integration:run --use-dist --shard=2/3
             run_static_checks: false
           - name: windows-latest (integration 3/3)
             os: windows-latest
             suite: integration
             shard: '3/3'
             build_cmd: node scripts/build.mjs --skip-payload
-            test_cmd: node scripts/test-suites.mjs integration --use-dist --shard=3/3
+            test_cmd: pnpm test:integration:run --use-dist --shard=3/3
             run_static_checks: false
 
     steps:

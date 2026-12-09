@@ -173,7 +173,10 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
   assert.ok(ciYml.includes("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"))
   assert.ok(ciYml.includes('VITEST_USE_DIST: \'1\''), 'ci.yml must reuse built dist/ via VITEST_USE_DIST=1')
   for (const shardSpec of ['--shard=1/3', '--shard=2/3', '--shard=3/3']) {
-    assert.ok(ciYml.includes(shardSpec), `ci.yml must schedule Windows integration ${shardSpec}`)
+    assert.ok(
+      ciYml.includes(`pnpm test:integration:run --use-dist ${shardSpec}`),
+      `ci.yml must invoke Windows integration ${shardSpec} through pnpm so npm_execpath is set`,
+    )
   }
 
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
