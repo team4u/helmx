@@ -646,6 +646,20 @@ describe('builtin:terminal ring-buffer', () => {
     assert.ok(byteBounded.byteLength <= 512)
     assert.equal(byteBounded.getText().truncated, true)
   })
+
+  it('keeps the open cursor line out of the completed-line readers `wait` matches on', () => {
+    const buf = new TerminalRingBuffer()
+    assert.deepEqual(buf.getCompletedLines(), [])
+    buf.append('step one\n\n')
+    // A tmux read chunk ends mid-line: the cursor line is still being written.
+    buf.append('DONE SECRET_TOKEN_12')
+    assert.deepEqual(buf.getLines(), ['step one', '', 'DONE SECRET_TOKEN_12'])
+    assert.deepEqual(buf.getCompletedLines(), ['step one', ''])
+    assert.equal(buf.getCompletedText(5).content, 'step one\n')
+    buf.append('345\n')
+    assert.deepEqual(buf.getCompletedLines(2), ['', 'DONE SECRET_TOKEN_12345'])
+    assert.equal(buf.getCompletedText().truncated, false)
+  })
 })
 
 // ===========================================================================
@@ -5338,7 +5352,7 @@ describe('builtin:terminal review regression hardening', () => {
     const created = await manager.create({ nodeId: 'node-1', cwd: '/work' })
     // Truncate-first would leak `'X'*225 + ' SECRET_TOKE'` (a secret prefix); redact-first cannot.
     const line = `${'X'.repeat(225)} ${SECRET} DONE_MARKER`
-    provider.livePipe().pushStdout(`%output %0 ${line}\n`)
+    provider.livePipe().pushStdout(`%output %0 ${line}\\012\n`)
     // `wait` scans the ring buffer first; poll through the public API until the chunk has been consumed.
     let res: TerminalWaitResult | undefined
     await waitForCondition(async () => {
@@ -5351,6 +5365,55 @@ describe('builtin:terminal review regression hardening', () => {
     assert.ok(res!.matchedLine!.includes('[REDACTED]'))
     assert.equal(res!.matchedLine!.includes('SECRET_TOK'), false)
     assert.equal(res!.matchedLine!.includes(SECRET), false)
+    await manager.stop()
+  })
+
+  it('wait ignores the cursor line an output chunk cut mid-secret, then matches it redacted once terminated', async () => {
+    const SECRET = 'SECRET_TOKEN_54321'
+    const hooks: LifecycleHooks = {
+      nodeOnline: true,
+      setOptionExitCode: 0,
+      killExitCode: 0,
+      listExitCode: 0,
+      execDelayMs: 0,
+      remoteSessions: [],
+      spawned: [],
+      respawned: [],
+      killed: [],
+      setOptions: [],
+    }
+    const provider = createLifecycleProvider(hooks)
+    const docs = makeLaunchDocs()
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'aabbccddeeff',
+      launchDoc: docs.launchDoc,
+      sessionsDoc: docs.sessionsDoc,
+      redact: (text) => text.replaceAll(SECRET, '[REDACTED]'),
+      debounceMs: 10,
+      silenceMs: 60_000,
+    })
+    await manager.start()
+    const created = await manager.create({ nodeId: 'node-1', cwd: '/work' })
+    const termId = created.item.id
+    // One tmux read chunk ends inside the secret: the marker is already there, but the line has no terminator.
+    provider.livePipe().pushStdout(`%output %0 CHUNK_CONSUMED\\012E2E_AUTONOMY_DONE SECRET=${SECRET.slice(0, 10)}\n`)
+    const consumed = (await manager.wait({
+      id: termId,
+      matchText: 'CHUNK_CONSUMED',
+      timeoutMs: 2_000,
+      includeTailLines: 3,
+    })) as TerminalWaitResult
+    assert.equal(consumed.status, 'matched', 'the terminated line shipped in the same chunk proves it was consumed')
+    assert.equal(consumed.tail?.includes('E2E_AUTONOMY_DONE'), false, 'the open cursor line must not leak into tail')
+
+    const open = (await manager.wait({ id: termId, matchText: 'E2E_AUTONOMY_DONE', timeoutMs: 300 })) as TerminalWaitResult
+    assert.equal(open.status, 'timeout', 'an unterminated line is never a match candidate')
+
+    provider.livePipe().pushStdout(`%output %0 ${SECRET.slice(10)}\\012\n`)
+    const res = (await manager.wait({ id: termId, matchText: 'E2E_AUTONOMY_DONE', timeoutMs: 2_000 })) as TerminalWaitResult
+    assert.equal(res.status, 'matched')
+    assert.ok(res.matchedLine?.includes('[REDACTED]'), 'the completed line is redacted as a whole')
+    assert.equal(res.matchedLine?.includes('SECRET_TOK'), false)
     await manager.stop()
   })
 

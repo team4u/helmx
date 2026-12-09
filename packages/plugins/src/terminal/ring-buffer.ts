@@ -43,6 +43,23 @@ function byteLengthOf(text: string): number {
   return utf8Encoder.encode(text).length
 }
 
+/** Most recent `limit` lines (all of them when `limit` is omitted). */
+function tailLines(lines: readonly string[], limit?: number): string[] {
+  if (limit === undefined || limit >= lines.length) return lines as string[]
+  return lines.slice(Math.max(0, lines.length - Math.max(0, Math.floor(limit))))
+}
+
+/** Formatted tail text and truncation indicator. */
+function tailText(lines: readonly string[], limit: number | undefined, truncatedHistory: boolean): RingBufferTextResult {
+  const effectiveLimit = limit !== undefined ? Math.max(1, Math.floor(limit)) : lines.length
+  const slice = effectiveLimit < lines.length ? lines.slice(lines.length - effectiveLimit) : lines
+  return {
+    content: slice.join('\n'),
+    lines: slice.length,
+    truncated: truncatedHistory || effectiveLimit < lines.length,
+  }
+}
+
 function truncateLineFrontToBytes(line: string, maxBytes: number): string {
   if (byteLengthOf(line) <= maxBytes) return line
   const chars = Array.from(line)
@@ -159,9 +176,21 @@ export class TerminalRingBuffer {
 
   /** Return up to `limit` most recent lines (excluding trailing blank cursor line). */
   getLines(limit?: number): string[] {
-    const all = this.#nonEmptyTrimmedLines()
-    if (limit === undefined || limit >= all.length) return all
-    return all.slice(Math.max(0, all.length - Math.max(0, Math.floor(limit))))
+    return tailLines(this.#nonEmptyTrimmedLines(), limit)
+  }
+
+  /**
+   * Newline-terminated lines only. `\n` always opens a fresh slot, so the last slot is the cursor
+   * line (empty after a terminator, or still being written). An output chunk boundary may cut that
+   * line mid-secret and SecretStash redacts whole values only, so it is never offered as a match.
+   */
+  getCompletedLines(limit?: number): string[] {
+    return tailLines(this.#lines.slice(0, -1), limit)
+  }
+
+  /** Same as `getText()` over newline-terminated lines only. */
+  getCompletedText(limit?: number): RingBufferTextResult {
+    return tailText(this.#lines.slice(0, -1), limit, this.#truncatedHistory)
   }
 
   /** Return up to `count` bottom non-empty lines for heuristic prompt inspection. */
@@ -178,14 +207,7 @@ export class TerminalRingBuffer {
 
   /** Return formatted tail text and truncation indicator for `cached_tail` reads. */
   getText(limit?: number): RingBufferTextResult {
-    const all = this.#nonEmptyTrimmedLines()
-    const effectiveLimit = limit !== undefined ? Math.max(1, Math.floor(limit)) : all.length
-    const slice = effectiveLimit < all.length ? all.slice(all.length - effectiveLimit) : all
-    return {
-      content: slice.join('\n'),
-      lines: slice.length,
-      truncated: this.#truncatedHistory || effectiveLimit < all.length,
-    }
+    return tailText(this.#nonEmptyTrimmedLines(), limit, this.#truncatedHistory)
   }
 
   #nonEmptyTrimmedLines(): string[] {

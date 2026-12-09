@@ -782,7 +782,7 @@ export class TerminalManager {
       matchedLine?: string,
     ): TerminalWaitResult => {
       const rt = actor.getDetailedRuntime()
-      const tail = includeTailLines > 0 ? this.#redact(actor.getRingBufferText(includeTailLines).content) : undefined
+      const tail = includeTailLines > 0 ? this.#redact(actor.getRingBufferCompletedText(includeTailLines).content) : undefined
       return {
         id: session.id,
         status,
@@ -813,7 +813,7 @@ export class TerminalManager {
       matchText !== undefined ? findMatchingTextLine(lines, matchText, matchCaseSensitive, this.#redact) : undefined
 
     if (matchText !== undefined) {
-      const ringHit = matchLines(actor.getRingBufferLines(50))
+      const ringHit = matchLines(actor.getRingBufferCompletedLines(50))
       if (ringHit !== undefined) return buildResult('matched', 'match_text', ringHit)
       if (actor.isPipeAttached) {
         const screenHit = matchLines(await actor.captureVisibleScreenLines().catch(() => []))
@@ -895,7 +895,7 @@ export class TerminalManager {
         finish('cancelled')
         return
       }
-      const postRingHit = matchLines(actor.getRingBufferLines(50))
+      const postRingHit = matchLines(actor.getRingBufferCompletedLines(50))
       if (postRingHit !== undefined) {
         finish('matched', 'match_text', postRingHit)
         return

@@ -317,12 +317,13 @@ export class TerminalActor {
     }
   }
 
-  getRingBufferText(lines: number): { content: string; lines: number; truncated: boolean } {
-    return this.#ringBuffer.getText(lines)
+  /** `wait` snippet source: newline-terminated lines only (see `TerminalRingBuffer.getCompletedLines`). */
+  getRingBufferCompletedText(lines: number): { content: string; lines: number; truncated: boolean } {
+    return this.#ringBuffer.getCompletedText(lines)
   }
 
-  getRingBufferLines(limit?: number): string[] {
-    return this.#ringBuffer.getLines(limit)
+  getRingBufferCompletedLines(limit?: number): string[] {
+    return this.#ringBuffer.getCompletedLines(limit)
   }
 
   subscribeState(listener: () => void): () => void {
@@ -990,8 +991,12 @@ export class TerminalActor {
     this.#ringBuffer.append(data)
     this.#stateMachine.onOutputBytes(data)
     if (this.#outputListeners.size > 0) {
-      const chunkLines = stripAnsiAndControl(utf8Decoder.decode(data), false).split(/\r?\n/)
-      this.#notifyOutputListeners([...chunkLines, ...this.#ringBuffer.getLines(40)])
+      // Only terminated lines are match candidates: a chunk boundary can cut the line being written
+      // (and a registered secret inside it) in two, and SecretStash redacts whole values only.
+      const raw = stripAnsiAndControl(utf8Decoder.decode(data), false)
+      const chunkLines = raw.split(/\r?\n/)
+      if (raw.length > 0 && !raw.endsWith('\n')) chunkLines.pop()
+      this.#notifyOutputListeners([...chunkLines, ...this.#ringBuffer.getCompletedLines(40)])
     }
     this.#scheduleThrottledScreenInspect()
 
