@@ -52,6 +52,7 @@ import {
   createDomWysiwygLoader,
   createHarness,
   e,
+  enterNoteEdit,
   getNotesComponents,
   loadNotesComponents,
   noteLineMeta,
@@ -548,7 +549,8 @@ describe('notes-client-multidoc', () => {
     })
     const mountedAgain = await remountHarness.mount({ path: createdDoc.path })
     try {
-      assert.ok(buttonByText(mountedAgain.topbarActionsSlot, 'Edit') !== null)
+      assert.ok(mountedAgain.stageHost.querySelector('.helmx-md-host .ProseMirror') === null, 'remount must open in Reading mode')
+      assert.ok(mountedAgain.topbarActionsSlot.querySelector('button[aria-label="Note actions"]') !== null)
     } finally {
       mountedAgain.unmount()
     }
@@ -603,13 +605,18 @@ describe('notes-client-multidoc', () => {
         dirty: false,
       })
 
-      // Compact Reading docTopbarActions: Outline + Copy full note + Edit + ... NoteMenu (max 4 buttons)
+      // Compact Reading docTopbarActions: Outline + Copy full note + ... NoteMenu (max 3 buttons);
+      // Edit lives only inside the menu: the single entry that works for touch as well as desktop
       const topbarButtons = [...topbarActionsSlot.querySelectorAll('button')]
-      assert.ok(topbarButtons.length <= 4, `expected <= 4 topbar controls, got ${topbarButtons.length}`)
+      assert.ok(topbarButtons.length <= 3, `expected <= 3 topbar controls, got ${topbarButtons.length}`)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Document outline"]') !== null)
       const copyContentBtn = topbarActionsSlot.querySelector('button[aria-label="Copy full note"]') as HTMLButtonElement | null
       assert.ok(copyContentBtn !== null, 'Reading topbar must expose 1-click Copy full note button')
-      const editBtn = buttonByText(topbarActionsSlot, 'Edit')
+      assert.equal(
+        topbarButtons.some((b) => b.getAttribute('aria-label') === 'Edit'),
+        false,
+        'Reading topbar must not render a standalone Edit button',
+      )
       const moreBtn = topbarActionsSlot.querySelector('button[aria-label="Note actions"]') as HTMLButtonElement | null
       assert.ok(moreBtn !== null)
 
@@ -642,13 +649,14 @@ describe('notes-client-multidoc', () => {
         }
       }
 
-      // Open ... NoteMenu in Reading mode: check Ask AI, Version History, Copy full note, Copy path, Reload, New Note, Assistant, All Notes, Delete
+      // Open ... NoteMenu in Reading mode: check Ask AI, Edit, Version History, Copy full note, Copy path, Reload, New Note, Assistant, All Notes, Delete
       await openDropdownMenu(moreBtn)
       const readingMenuLabels = [...stageHost.querySelectorAll('[role="menuitem"]')].map(
         (el) => el.textContent ?? '',
       )
       for (const expected of [
         'Ask AI',
+        'Edit',
         'Version History',
         'Copy full note',
         'Copy path',
@@ -706,14 +714,12 @@ describe('notes-client-multidoc', () => {
 
       // Entering Edit mode calls onPinTab() and switches topbar to Done + Editing NoteMenu
       assert.equal(harness.logs.pinCount, 0)
-      await act(async () => {
-        editBtn.click()
-      })
+      await enterNoteEdit(topbarActionsSlot)
       await waitForProseMirror(stageHost)
       assert.equal(harness.logs.pinCount, 1, 'entering Edit mode must call pinHostTab()')
       assert.ok(buttonByText(topbarActionsSlot, 'Done') !== null)
 
-      // Open ... NoteMenu in Editing mode: Ask AI / New Note / All Notes are omitted
+      // Open ... NoteMenu in Editing mode: Ask AI / Edit / New Note / All Notes are omitted
       const editMoreBtn = topbarActionsSlot.querySelector('button[aria-label="Note actions"]') as HTMLButtonElement | null
       assert.ok(editMoreBtn !== null)
       await openDropdownMenu(editMoreBtn)
@@ -726,6 +732,7 @@ describe('notes-client-multidoc', () => {
       assert.ok(editingMenuLabels.some((l) => l.includes('Reload from disk')))
       assert.ok(editingMenuLabels.some((l) => l.includes('Delete')))
       assert.equal(editingMenuLabels.some((l) => l.includes('Ask AI')), false)
+      assert.equal(editingMenuLabels.some((l) => l.includes('Edit')), false)
 
       // Resolve pending index before delete
       await act(async () => {
@@ -793,9 +800,7 @@ describe('notes-client-multidoc', () => {
       assert.equal(await beforeClose(), true)
 
       // 2) Enter edit mode (WYSIWYG), make dirty, verify tabDirty=true
-      await act(async () => {
-        buttonByText(topbarActionsSlot, 'Edit').click()
-      })
+      await enterNoteEdit(topbarActionsSlot)
       await waitForProseMirror(stageHost)
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
       assert.ok(boldBtn !== null)
@@ -838,9 +843,7 @@ describe('notes-client-multidoc', () => {
     const mountedConflict = await conflictHarness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost, topbarActionsSlot } = mountedConflict
-      await act(async () => {
-        buttonByText(topbarActionsSlot, 'Edit').click()
-      })
+      await enterNoteEdit(topbarActionsSlot)
       await waitForProseMirror(stageHost)
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement | null
       assert.ok(boldBtn !== null)
@@ -981,7 +984,7 @@ describe('notes-client-multidoc', () => {
       })
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
       assert.equal(harness.logs.standbyCalls.length, 0)
-      assert.ok(buttonByText(mounted.topbarActionsSlot, 'Edit') !== null, 'E must not enter edit while hidden')
+      assert.ok(mounted.stageHost.querySelector('.helmx-md-host .ProseMirror') === null, 'E must not enter edit while hidden')
 
       // Activating the tab re-enables E shortcut -> enters edit mode & pins host tab
       await mounted.setActive(true)
@@ -1072,9 +1075,7 @@ describe('notes-client-multidoc', () => {
       assert.equal(harness.logs.pinCount, 1, 'double-clicking active preview note must pin host tab')
 
       // 2) Enter WYSIWYG edit mode, make dirty, hide via real <Activity mode="hidden"> -> auto-flushes save AND preserves live editor!
-      await act(async () => {
-        buttonByText(topbarActionsSlot, 'Edit').click()
-      })
+      await enterNoteEdit(topbarActionsSlot)
       await waitForProseMirror(stageHost)
       assert.equal(editorCounters.mounts, 1)
       assert.equal(editorCounters.destroys, 0)
@@ -1223,9 +1224,7 @@ describe('notes-client-multidoc', () => {
         assert.equal(revokedUrls.length, 0)
 
         // 4) Enter WYSIWYG edit mode (clean), hide via <KeepAliveBoundary active={false}> -> editor stays alive
-        await act(async () => {
-          buttonByText(topbarActionsSlot, 'Edit').click()
-        })
+        await enterNoteEdit(topbarActionsSlot)
         await waitForProseMirror(stageHost)
         assert.equal(editorCounters.mounts, 1)
         assert.equal(editorCounters.destroys, 0)
@@ -1296,9 +1295,7 @@ describe('notes-client-multidoc', () => {
     const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost, topbarActionsSlot } = mounted
-      await act(async () => {
-        buttonByText(topbarActionsSlot, 'Edit').click()
-      })
+      await enterNoteEdit(topbarActionsSlot)
       await waitForProseMirror(stageHost)
 
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement

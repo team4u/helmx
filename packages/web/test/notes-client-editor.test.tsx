@@ -23,6 +23,7 @@ import {
   createDomWysiwygLoader,
   createHarness,
   e,
+  enterNoteEdit,
   formatExpectedLocalMinute,
   formatExpectedShortDate,
   getNotesComponents,
@@ -122,9 +123,7 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
     try {
       const { stageHost } = mounted
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm = await waitForProseMirror(stageHost)
       assert.equal(EMOJI_RE.test(stageHost.textContent ?? ''), false, 'WYSIWYG editor must render zero Emoji')
       assert.ok(stageHost.querySelector('.helmx-md-toolbar-mode') === null, 'Notes editor must omit WYSIWYG/Source toggle')
@@ -223,9 +222,7 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost } = mounted
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
 
@@ -329,9 +326,7 @@ describe('notes-client-editor', () => {
     const mountedPlain = await harness.mount({ path: 'topics/plain.md' })
     try {
       const { stageHost } = mountedPlain
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       const plainTitleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
       assert.ok(plainTitleInput !== null && plainTitleInput.value === 'plain')
@@ -372,9 +367,7 @@ describe('notes-client-editor', () => {
       assert.equal(customNotes['topics/Renamed Plain Note.md']!.content.startsWith('---'), false)
 
       // 3. Adding a tag creates minimal `tags:` YAML; removing the last tag strips empty `---` back to 100% zero-YAML!
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       await act(async () => {
         ;(stageHost.querySelector('.notes-wysiwyg-tag-add-btn') as HTMLButtonElement).click()
@@ -417,9 +410,7 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost } = mounted
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm = await waitForProseMirror(stageHost)
       const linkInPm = [...pm.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
       assert.ok(linkInPm !== undefined)
@@ -506,9 +497,7 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost } = mounted
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await flushMacrotask()
       await act(async () => {})
 
@@ -697,9 +686,7 @@ describe('notes-client-editor', () => {
         assert.equal(revokedUrls.includes(activeBlobUrl), false, 'active StrictMode blob URL must remain live')
 
         // Enter WYSIWYG mode under <React.StrictMode>: image preview also resolves to the cached blob URL
-        await act(async () => {
-          buttonByText(stageHost, '编辑').click()
-        })
+        await enterNoteEdit(stageHost, '编辑')
         await waitForProseMirror(stageHost)
         await flushMacrotask()
         await act(async () => {})
@@ -806,9 +793,7 @@ describe('notes-client-editor', () => {
       ])
 
       // Entering Edit mode disables Ask AI and Reload from disk in unified TabStrip `...` menu
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       await openDropdownMenu(stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement)
       const editMenuItems = [...document.body.querySelectorAll('[role="menuitem"]')] as HTMLElement[]
@@ -918,13 +903,26 @@ describe('notes-client-editor', () => {
     try {
       const { stageHost } = mounted
 
-      // Reading mode keeps button labels clean (shortcut hints live in tooltips)
+      // Reading mode keeps button labels clean (shortcut hints live in tooltips) and exposes Edit
+      // only inside the unified TabStrip `...` menu (with its `E` keycap hint), never as a standalone button
       const newNoteBtn = buttonByText(stageHost, 'New Note')
-      const editBtn = buttonByText(stageHost, 'Edit')
       assert.equal(newNoteBtn.textContent?.trim(), 'New Note')
-      assert.equal(editBtn.textContent?.trim(), 'Edit')
       assert.ok(newNoteBtn.title.includes('(N)'))
-      assert.ok(editBtn.title.includes('(E)'))
+      assert.equal(
+        [...stageHost.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Edit'),
+        false,
+        'reading mode must not render a standalone Edit button',
+      )
+      const readingMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
+      await openDropdownMenu(readingMenuTrigger)
+      const readingEditItem = [...document.body.querySelectorAll('[role="menuitem"]')].find((el) =>
+        (el.textContent ?? '').startsWith('Edit'),
+      )
+      assert.ok(readingEditItem !== undefined, 'unified TabStrip `...` menu must expose Edit')
+      assert.ok(readingEditItem.querySelector('kbd.helmx-kbd-desktop-only')?.textContent === 'E', 'Edit menu item carries the desktop-only E keycap')
+      await act(async () => {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
 
       // 1. Pressing `a` in reading mode without selection opens Notes Assistant with whole-note ref
       await act(async () => {
@@ -1204,9 +1202,7 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'inbox/2026-04/20260412-1030-idea.md' })
     try {
       const { stageHost } = mounted
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm = await waitForProseMirror(stageHost)
       assert.equal(editorCounters.mounts, 1)
 
@@ -1319,9 +1315,7 @@ describe('notes-client-editor', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       await setWysiwygBody(stageHost, 'Auto flush before close!')
       const overviewTabClose = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
@@ -1382,9 +1376,7 @@ describe('notes-client-editor', () => {
       const { stageHost } = mounted
 
       // 1. Ctrl+Enter in WYSIWYG ProseMirror flushes dirty edit & returns to reading mode
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm = await waitForProseMirror(stageHost)
       await act(async () => {
         ;(stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement).click()
@@ -1396,9 +1388,7 @@ describe('notes-client-editor', () => {
       assert.equal(saveCount, 1)
 
       // 2. Cmd+Enter in WYSIWYG awaits an in-flight save + coalesced edits before returning to reading mode
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm2 = await waitForProseMirror(stageHost)
 
       const inFlightGate = createDeferred<void>()
@@ -1424,9 +1414,7 @@ describe('notes-client-editor', () => {
       assert.ok(noteStore['inbox/2026-04/20260412-1030-idea.md']!.content.includes('Inflight Step 2'))
 
       // 3. Ctrl+Enter in title input: stays in edit mode if body save fails, exits once save succeeds
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       failSave = true
@@ -1508,9 +1496,7 @@ describe('notes-client-editor', () => {
       const { stageHost } = mounted
 
       // Enter Edit mode and verify Done button title includes Esc
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm = await waitForProseMirror(stageHost)
       const doneBtn = buttonByText(stageHost, 'Done')
       assert.ok((doneBtn.getAttribute('title') ?? '').includes('Esc /'), 'Done tooltip must advertise Esc shortcut')
@@ -1618,9 +1604,7 @@ describe('notes-client-editor', () => {
       assert.equal(windowEscCount, 0, 'handled Esc must not leak unhandled to window global shortcuts')
 
       // 6) Clean Esc from Title input and WYSIWYG body both return to reading mode
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       await waitForProseMirror(stageHost)
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       await act(async () => {
@@ -1628,9 +1612,7 @@ describe('notes-client-editor', () => {
       })
       await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
 
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm2 = await waitForProseMirror(stageHost)
       await act(async () => {
         pm2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -1719,9 +1701,7 @@ describe('notes-client-editor', () => {
     const mounted = await harness.mount({ path: 'topics/fm-no-title.md' })
     try {
       const { stageHost } = mounted
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
+      await enterNoteEdit(stageHost)
       const pm = await waitForProseMirror(stageHost)
 
       // 1. Frontmatter without `title:` still renders full editable title & existing `#arch` tag

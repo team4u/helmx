@@ -65,7 +65,6 @@ import {
   notesDeleteSharedAssetsNotice,
   notesDiscardCloseTabsBody,
   notesDoneShortcutTitle,
-  notesEditShortcutTitle,
   notesNewNoteShortcutTitle,
   notesOpenTabsCountLabel,
   notesRemoteNodeOfflineHint,
@@ -342,6 +341,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={isEditing} onSelect={run(() => model.askAiForNote(item.key))}>
             {t(NOTES_COPY.askAi)}
           </DropdownMenuItem>
+          {!isEditing ? (
+            <DropdownMenuItem
+              icon="edit"
+              shortcut={<Kbd size="sm" desktopOnly>E</Kbd>}
+              onSelect={run(() => model.startEdit(item.key, 'body'))}
+            >
+              {t(NOTES_COPY.edit)}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem icon="history" onSelect={run(() => model.historyDrawer.openForTab(item.key))}>
             {t(NOTES_COPY.versionHistory)}
           </DropdownMenuItem>
@@ -375,7 +383,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         </>
       )
     },
-    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.reloadNote, model.requestDelete, handleCopyFullNote, t],
+    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.startEdit, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.reloadNote, model.requestDelete, handleCopyFullNote, t],
   )
 
   const autoSaveStatusLabel = docEditing
@@ -450,17 +458,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           disabled={disableWhenLoading && activeNote === undefined}
           onClick={() => void handleCopyFullNote(activeNoteTabKey)}
         />
-        <Button
-          variant="secondary"
-          size="sm"
-          icon="edit"
-          title={notesEditShortcutTitle(model.locale)}
-          aria-label={t(NOTES_COPY.edit)}
-          disabled={disableWhenLoading && activeNote === undefined}
-          onClick={() => model.startEdit(activeNoteTabKey, 'body')}
-        >
-          <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
-        </Button>
       </>
     )
 
@@ -574,9 +571,19 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         <DropdownMenuPortal container={portalContainer ?? undefined}>
           <DropdownMenuContent align="end" sideOffset={4}>
             {!docEditing ? (
-              <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={activeNote === undefined} onSelect={() => model.askAiForNote(activeNoteTabKey)}>
-                {t(NOTES_COPY.askAi)}
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={activeNote === undefined} onSelect={() => model.askAiForNote(activeNoteTabKey)}>
+                  {t(NOTES_COPY.askAi)}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  icon="edit"
+                  shortcut={<Kbd size="sm" desktopOnly>E</Kbd>}
+                  disabled={activeNote === undefined}
+                  onSelect={() => model.startEdit(activeNoteTabKey, 'body')}
+                >
+                  {t(NOTES_COPY.edit)}
+                </DropdownMenuItem>
+              </>
             ) : null}
             <DropdownMenuItem icon="history" disabled={activeNote === undefined} onSelect={() => model.historyDrawer.openForTab(activeNoteTabKey)}>
               {t(NOTES_COPY.versionHistory)}
