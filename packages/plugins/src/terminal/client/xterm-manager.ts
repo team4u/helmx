@@ -711,6 +711,7 @@ export interface XtermManagerOptions {
   onPasteFiles?: (files: File[]) => void
   onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onAgentCtrlVInsecureHint?: () => void
+  onAgentUndo?: () => void
   isAgentTerminal?: () => boolean
   onOpenSearch?: () => void
   onZoom?: (direction: TerminalZoomDirection) => void
@@ -938,6 +939,7 @@ export class XtermManager {
           onPasteFiles: options.onPasteFiles,
           onPasteError: options.onPasteError,
           onAgentCtrlVInsecureHint: options.onAgentCtrlVInsecureHint,
+          onAgentUndo: options.onAgentUndo,
           isAgentTerminal: options.isAgentTerminal,
           onOpenSearch: options.onOpenSearch,
           onZoom: options.onZoom,

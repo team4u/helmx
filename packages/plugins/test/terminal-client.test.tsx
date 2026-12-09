@@ -6701,6 +6701,130 @@ describe('builtin:terminal client frontend', () => {
     assert.deepEqual(pastedTexts, ['hello'])
   })
 
+  test('createTerminalKeyEventHandler routes agent Ctrl+Z and macOS Cmd+Z to undo without breaking shell Ctrl+Z, and TerminalViewport remaps agent \\x1a to \\x1f', async () => {
+    const fakeTerm = { hasSelection: () => false, getSelection: () => '', clearSelection: () => {} } as never
+    let undoCount = 0
+
+    // 1. Shell terminal preserves raw Ctrl+Z (\x1a) on all OSes for POSIX job control (fg/bg)
+    for (const isMac of [false, true]) {
+      const shellHandler = createTerminalKeyEventHandler({
+        getTerminal: () => fakeTerm,
+        isMac,
+        isAgentTerminal: () => false,
+        onAgentUndo: () => { undoCount += 1 },
+      })
+      const shellCtrlZ = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true })
+      assert.equal(shellHandler(shellCtrlZ), true, 'shell Ctrl+Z must pass straight through to PTY')
+      assert.equal(shellCtrlZ.defaultPrevented, false)
+    }
+    assert.equal(undoCount, 0)
+
+    // 2. Agent terminal on Linux/Windows: Ctrl+Z triggers undo and never lets xterm emit \x1a
+    const linuxAgentHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: false,
+      isAgentTerminal: () => true,
+      onAgentUndo: () => { undoCount += 1 },
+    })
+    const linuxCtrlZ = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true })
+    assert.equal(linuxAgentHandler(linuxCtrlZ), false)
+    assert.equal(linuxCtrlZ.defaultPrevented, true)
+    assert.equal(undoCount, 1)
+
+    // Ctrl+Shift+Z and Alt+Z are not hijacked as plain undo
+    const linuxShiftZ = new KeyboardEvent('keydown', { key: 'Z', ctrlKey: true, shiftKey: true, cancelable: true })
+    assert.equal(linuxAgentHandler(linuxShiftZ), true)
+    const linuxAltZ = new KeyboardEvent('keydown', { key: 'z', altKey: true, cancelable: true })
+    assert.equal(linuxAgentHandler(linuxAltZ), true)
+    assert.equal(undoCount, 1)
+
+    // 3. Agent terminal on macOS: BOTH Cmd+Z (native undo) and Ctrl+Z (would deadlock orphaned pgrp) route to undo
+    const macAgentHandler = createTerminalKeyEventHandler({
+      getTerminal: () => fakeTerm,
+      isMac: true,
+      isAgentTerminal: () => true,
+      onAgentUndo: () => { undoCount += 1 },
+    })
+    const macCmdZ = new KeyboardEvent('keydown', { key: 'z', metaKey: true, cancelable: true })
+    assert.equal(macAgentHandler(macCmdZ), false)
+    assert.equal(macCmdZ.defaultPrevented, true)
+    const macCtrlZ = new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true })
+    assert.equal(macAgentHandler(macCtrlZ), false)
+    assert.equal(macCtrlZ.defaultPrevented, true)
+    assert.equal(undoCount, 3)
+
+    // 4. End-to-end TerminalViewport: agent preset remaps mobile/sequence \x1a -> \x1f, shell preset preserves \x1a
+    for (const [presetId, expectedByte] of [
+      ['agy', '\x1f'],
+      ['shell', '\x1a'],
+    ] as const) {
+      const { ctors, tracker } = createFakeXtermCtors()
+      const sockets: FakeWebSocket[] = []
+      const controllerRef = React.createRef<TerminalViewportController>()
+      const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+      const mounted = await mountInHost(
+        React.createElement(TerminalViewport, {
+          terminal: {
+            id: `term_ctrlz_${presetId}`,
+            nodeId: 'local',
+            cwd: '/workspace/app',
+            title: presetId,
+            presetId,
+            generation: 1,
+            createdAt: 1000,
+            desiredState: 'open' as const,
+            processState: 'running' as const,
+            agentSignal: { kind: 'idle_hint' as const, source: 'tmux_meta' as const, confidence: 'high' as const, updatedAt: 1000 },
+            unreadAttention: false,
+            attachedClients: 1,
+            nodeOnline: true,
+          },
+          active: true,
+          controllerRef,
+          wsOptionsOverride: {
+            requestTicket: async () => `tkt-${presetId}`,
+            webSocketFactory: (url) => {
+              const ws = new FakeWebSocket(url)
+              sockets.push(ws)
+              return ws
+            },
+          },
+          xtermCtors: ctors,
+        }),
+        harness,
+      )
+      try {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        assert.equal(sockets.length, 1)
+        const ws = sockets[0]!
+        await act(async () => {
+          ws.emitOpen()
+          ws.emitJson({ type: 'ok' })
+          ws.emitJson({ type: 'status', phase: 'ready' })
+        })
+        ws.sent.length = 0
+
+        await act(async () => {
+          controllerRef.current?.sendSequence('\x1a')
+          tracker.terminals[0]?.emitUserInput('\x1a')
+        })
+        const dataFrames = ws.sent
+          .filter((m): m is string => typeof m === 'string')
+          .map((m) => JSON.parse(m) as { type?: string; data?: string })
+          .filter((m) => m.type === 'data')
+        assert.deepEqual(
+          dataFrames.map((m) => m.data),
+          [expectedByte, expectedByte],
+          `preset '${presetId}' must forward ${JSON.stringify(expectedByte)}`,
+        )
+      } finally {
+        await mounted.unmount()
+      }
+    }
+  })
+
   test('XtermManager capture-phase paste intercepts arbitrary files before xterm bubble stopPropagation and SendBox inserts uploaded paths safely', async () => {
     const fake = createFakeXtermCtors()
     const capturedFiles: File[][] = []

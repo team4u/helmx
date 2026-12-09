@@ -586,6 +586,7 @@ export interface TerminalKeyHandlerOptions {
   onPasteFiles?: (files: File[]) => void
   onPasteError?: (reason: 'insecure' | 'denied' | 'empty') => void
   onAgentCtrlVInsecureHint?: () => void
+  onAgentUndo?: () => void
   isAgentTerminal?: () => boolean
   onOpenSearch?: () => void
   onZoom?: (direction: TerminalZoomDirection) => void
@@ -794,6 +795,26 @@ export function createTerminalKeyEventHandler(
           options.onPasteError?.('denied')
         }
       })
+      return false
+    }
+
+    // 9. Agent CLI Ctrl+Z / macOS Cmd+Z undo routing (preserves raw `\x1a` in `shell` for job control):
+    //    Direct-command agent presets (`agy`/`claude`/`codex`) run as the tmux pane's root process
+    //    (orphaned process group with no parent shell). Sending raw `\x1a` triggers TUI suspend
+    //    (`SIGTSTP`), which POSIX silently discards for orphaned process groups, leaving the TUI
+    //    permanently deadlocked waiting for `SIGCONT`. Route Ctrl+Z (all OSes) and Cmd+Z (macOS)
+    //    to standard readline/TUI undo (`\x1f` / Ctrl+_) instead.
+    if (
+      options.onAgentUndo !== undefined &&
+      options.isAgentTerminal?.() === true &&
+      !e.shiftKey &&
+      !e.altKey &&
+      lowerKey === 'z' &&
+      ((e.ctrlKey && !e.metaKey) || (isMac && e.metaKey && !e.ctrlKey))
+    ) {
+      e.preventDefault()
+      e.stopPropagation()
+      options.onAgentUndo()
       return false
     }
 

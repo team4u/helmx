@@ -6305,4 +6305,95 @@ describe('SP-6a terminal backend refactor invariants', () => {
       await manager.stop()
     }
   })
+
+  it('TerminalActor.triggerRedraw sends SIGCONT to direct non-shell root pane PID to recover from orphaned-pgrp SIGTSTP, but skips shell panes', async () => {
+    const runRedrawScenario = async (preset: (typeof BUILTIN_TERMINAL_PRESETS)[number], panePid: number) => {
+      const execCalls: Array<{ command: string; args: readonly string[] }> = []
+      const sentCommands: string[] = []
+      const provider: TerminalPipeProvider = {
+        getNodeInfo: (nodeId) => ({ id: nodeId, online: true, platform: 'linux' }),
+        async exec(_nodeId, command, args) {
+          execCalls.push({ command, args: [...args] })
+          return { exitCode: 0, stdout: '', stderr: '' }
+        },
+        async openPipeProcess() {
+          let cmdNum = 100
+          return new FakePipeHandle((line, pipe) => {
+            sentCommands.push(line)
+            const n = cmdNum++
+            if (line.startsWith('display-message')) {
+              const fg = preset.command ?? 'zsh'
+              pipe.pushStdout(
+                `%begin 1700000000 ${n} 1\n%1\t0\t0\t0\t1\t120\t32\t0\t\t${fg}\tTitle\t\t${panePid}\n%end 1700000000 ${n} 1\n`,
+              )
+            } else {
+              pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+            }
+          })
+        },
+      }
+      const actor = new TerminalActor({
+        session: {
+          id: `redraw_${preset.id}`,
+          nodeId: 'local',
+          cwd: '/repo',
+          title: `Redraw ${preset.id}`,
+          presetId: preset.id,
+          tmuxSessionName: `term_redraw_${preset.id}`,
+          ownerId: 'aabbccddeeff',
+          generation: 1,
+          createdAt: Date.now(),
+          desiredState: 'open',
+        },
+        preset,
+        launch: preset.command ? { command: preset.command, args: [...(preset.args ?? [])] } : undefined,
+        capabilities: {
+          platform: 'linux',
+          supported: true,
+          tmuxAvailable: true,
+          tmuxVersion: 'tmux 3.5a',
+          supportsControlMode: true,
+          supportsExtendedKeys: true,
+          supportsAllowPassthrough: true,
+          supportsSubscription: true,
+          supportsPauseAfter: false,
+          supportsSendKeysHexUtf8: true,
+          installedBinaries: {},
+          probedAt: Date.now(),
+        },
+        provider,
+        debounceMs: 0,
+        onStateChange: () => undefined,
+        onClientCountChange: () => undefined,
+      })
+      try {
+        await actor.attach()
+        execCalls.length = 0
+        sentCommands.length = 0
+        await actor.triggerRedraw()
+        return { execCalls, sentCommands }
+      } finally {
+        actor.dispose()
+      }
+    }
+
+    const agyPreset = BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'agy')!
+    const shellPreset = BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'shell')!
+
+    const agyRes = await runRedrawScenario(agyPreset, 42424)
+    assert.ok(
+      agyRes.execCalls.some((c) => c.command === 'kill' && c.args[0] === '-CONT' && c.args[1] === '42424'),
+      'direct non-shell root pane redraw must send SIGCONT to pane PID',
+    )
+    assert.ok(
+      agyRes.sentCommands.some((c) => c.startsWith('refresh-client -C ')),
+      'redraw must still perform SIGWINCH resize dance',
+    )
+
+    const shellRes = await runRedrawScenario(shellPreset, 51515)
+    assert.ok(
+      !shellRes.execCalls.some((c) => c.command === 'kill' && c.args[0] === '-CONT'),
+      'shell pane redraw must not send SIGCONT',
+    )
+  })
 })

@@ -750,6 +750,9 @@ export function TerminalViewport({
         }
         finalData = stripTerminalQueryResponses(finalData)
         if (finalData.length === 0) return
+        if (finalData === '\x1a' && latestRef.current.terminalPresetId !== 'shell') {
+          finalData = '\x1f'
+        }
         if (!isSynthetic && !isNonKeyboardTerminalData(finalData)) {
           mobilePanBus.resetToCursor(resolvePanResetModeForInput(finalData))
         }
@@ -768,6 +771,13 @@ export function TerminalViewport({
       onPasteFiles: (files) => void actionsRef.current.handlePasteFilesToTerminal(files),
       isAgentTerminal: () => latestRef.current.terminalPresetId !== 'shell',
       onAgentCtrlVInsecureHint: () => ctx.notify(latestRef.current.t(TERMINAL_COPY.pasteAgentCtrlVInsecureHint), 'warning'),
+      onAgentUndo: () => {
+        if (wsClient.isInputLocked) {
+          actionsRef.current.revealTransientStatusNow()
+          return
+        }
+        wsClient.sendData('\x1f')
+      },
       onPasteError: (reason) => {
         if (reason === 'insecure') ctx.notify(latestRef.current.t(TERMINAL_COPY.pasteInsecureHint), 'warning')
         else if (reason === 'denied') ctx.notify(latestRef.current.t(TERMINAL_COPY.pasteDeniedHint), 'warning')
@@ -1180,12 +1190,13 @@ export function TerminalViewport({
     (seq: string): void => {
       const cleaned = stripTerminalQueryResponses(seq)
       if (cleaned.length === 0) return
+      const payload = cleaned === '\x1a' && latestRef.current.terminalPresetId !== 'shell' ? '\x1f' : cleaned
       if (wsClientRef.current?.isInputLocked) {
-        if (!isNonKeyboardTerminalData(cleaned)) revealTransientStatusNow()
+        if (!isNonKeyboardTerminalData(payload)) revealTransientStatusNow()
         return
       }
-      if (!isNonKeyboardTerminalData(cleaned)) mobilePanBus.resetToCursor(resolvePanResetModeForInput(cleaned))
-      wsClientRef.current?.sendData(cleaned)
+      if (!isNonKeyboardTerminalData(payload)) mobilePanBus.resetToCursor(resolvePanResetModeForInput(payload))
+      wsClientRef.current?.sendData(payload)
     },
     [mobilePanBus, revealTransientStatusNow],
   )

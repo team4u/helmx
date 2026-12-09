@@ -147,6 +147,7 @@ export class TerminalActor {
   readonly #provider: TerminalPipeProvider
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
+  readonly #hasDirectNonShellRoot: boolean
   #statusStrategy: TerminalStatusStrategy
   readonly #resizeDebounceMs: number
   readonly #now: () => number
@@ -196,6 +197,11 @@ export class TerminalActor {
     this.#capabilities = options.capabilities
     this.#provider = options.provider
     this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
+    const rootCommand = options.launch?.command ?? options.preset?.command
+    this.#hasDirectNonShellRoot =
+      typeof rootCommand === 'string' &&
+      rootCommand.trim().length > 0 &&
+      !isInteractiveShellCommand(rootCommand)
     this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
     this.#pendingIdleRecheckMs =
       options.pendingIdleMs !== undefined && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
@@ -946,9 +952,26 @@ export class TerminalActor {
     })
   }
 
-  /** Trigger a lossless redraw (`SIGWINCH`) and re-hydrate the requesting client(s). */
+  /** Trigger a lossless redraw (`SIGWINCH`, plus `SIGCONT` for direct non-shell roots) and re-hydrate client(s). */
   async triggerRedraw(client?: ClientAttachment): Promise<void> {
     if (this.#pipe === undefined) return
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (
+      this.#hasDirectNonShellRoot &&
+      this.#panePid !== undefined &&
+      node?.online &&
+      node.platform !== 'win32'
+    ) {
+      // Direct-command panes have no parent job-control shell (orphaned pgrp), so SIGTSTP leaves
+      // TUIs waiting forever for SIGCONT; sending SIGCONT wakes them cleanly without losing state.
+      await this.#provider
+        .exec(this.#session.nodeId, 'kill', ['-CONT', String(this.#panePid)], {
+          timeoutMs: 3_000,
+          detachable: true,
+        })
+        .catch(() => undefined)
+      if (this.#disposed || this.#pipe === undefined) return
+    }
     const cols = this.#cols
     const rows = this.#rows
     if (cols > 11) {
