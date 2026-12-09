@@ -215,6 +215,24 @@ export function createStoreNavActions(
     host.setTabRightStage(tabKey, nextStage, nextCollapsed, effectiveMaximized)
   }
 
+  /** Nav patch carrying a companion right stage placement (stage + collapse/maximize); `patchNav` ignores unchanged fields. */
+  const rightStageNavPatch = (placement: {
+    stage: RightStageState
+    collapsed: boolean
+    maximized: boolean
+  }): Partial<NavSlice> => ({
+    rightStage: placement.stage,
+    rightCollapsed: placement.collapsed,
+    rightMaximized: placement.maximized,
+  })
+
+  /** Placement of the live stage after frames were dropped from it: collapse and maximize both reset once it is empty. */
+  const placementAfterDroppingFrames = (nav: NavSlice, stage: RightStageState) => ({
+    stage,
+    collapsed: stage.tabs.length > 0 && nav.rightCollapsed,
+    maximized: stage.tabs.length > 0 && !nav.rightCollapsed && nav.rightMaximized,
+  })
+
   const resolveActiveStageConversationId = (): number | undefined => {
     const nav = host.getNavSlice()
     const focused = resolveFocusedPanel(nav.focusedPanel, nav.rightOpen)
@@ -266,11 +284,12 @@ export function createStoreNavActions(
     host.patchNav({ sidebarCollapsed: next })
   }
 
-  const revealPrimaryTargetFromSplit = (
+  /** Patch revealing the primary target from the split: an expanded inline right stage collapses (its tabs are kept), primary takes focus and an optional highlight is carried. */
+  const primaryRevealPatch = (
     nav: NavSlice,
-    shouldFocus = true,
+    shouldFocus: boolean,
     highlightedEntry?: NavSlice['highlightedEntry'],
-  ): void => {
+  ): Partial<NavSlice> => {
     const patch: Partial<NavSlice> = {}
     if (
       nav.rightStage.tabs.length > 0 &&
@@ -288,6 +307,15 @@ export function createStoreNavActions(
     if (highlightedEntry !== undefined) {
       patch.highlightedEntry = highlightedEntry
     }
+    return patch
+  }
+
+  const revealPrimaryTargetFromSplit = (
+    nav: NavSlice,
+    shouldFocus = true,
+    highlightedEntry?: NavSlice['highlightedEntry'],
+  ): void => {
+    const patch = primaryRevealPatch(nav, shouldFocus, highlightedEntry)
     if (Object.keys(patch).length > 0) {
       host.patchNav(patch)
     }
@@ -374,21 +402,20 @@ export function createStoreNavActions(
     applyRightStageUpdate(nav, activateRightStageTab(nav.rightStage, key), false)
   }
 
-  const pinRightTab = (key: string): void => {
+  /** Apply a collapse-preserving stage transform (pin / reorder): syncs the active tab's memory and patches nav. */
+  const commitRightStageInPlace = (transform: (stage: RightStageState) => RightStageState): void => {
     const nav = host.getNavSlice()
-    const nextStage = pinRightStageTab(nav.rightStage, key)
+    const nextStage = transform(nav.rightStage)
     if (nextStage === nav.rightStage) return
     syncCurrentTabRightStage(nav, nextStage, nav.rightCollapsed, nav.rightMaximized)
     host.patchNav({ rightStage: nextStage })
   }
 
-  const reorderRightTab = (fromKey: string, toIndex: number): void => {
-    const nav = host.getNavSlice()
-    const nextStage = reorderRightStageTab(nav.rightStage, fromKey, toIndex)
-    if (nextStage === nav.rightStage) return
-    syncCurrentTabRightStage(nav, nextStage, nav.rightCollapsed, nav.rightMaximized)
-    host.patchNav({ rightStage: nextStage })
-  }
+  const pinRightTab = (key: string): void =>
+    commitRightStageInPlace((stage) => pinRightStageTab(stage, key))
+
+  const reorderRightTab = (fromKey: string, toIndex: number): void =>
+    commitRightStageInPlace((stage) => reorderRightStageTab(stage, fromKey, toIndex))
 
   const closeRightTab = (key: string): void => {
     const nav = host.getNavSlice()
@@ -437,11 +464,7 @@ export function createStoreNavActions(
       nextRightStage = withoutPromoted
       nextRightCollapsed = withoutPromoted.tabs.length > 0 ? nav.rightCollapsed : false
       nextRightMaximized = withoutPromoted.tabs.length > 0 && !nextRightCollapsed ? nav.rightMaximized : false
-      if (nextRightStage.tabs.length > 0) {
-        host.setTabRightStage(incomingTabKey, nextRightStage, nextRightCollapsed, nextRightMaximized)
-      } else {
-        host.clearTabRightStage(incomingTabKey)
-      }
+      syncCurrentTabRightStage(nav, nextRightStage, nextRightCollapsed, nextRightMaximized)
     } else {
       const restored = restoreRightStageForPrimary(
         host.getTabRightStage(incomingTabKey),
@@ -578,16 +601,13 @@ export function createStoreNavActions(
   const pruneConversationFromRightStage = (conversationId: number): void => {
     host.pruneConversationFromTabRightMemory(conversationId)
     const nav = host.getNavSlice()
-    const nextStage = removeConversationFromRightStage(nav.rightStage, conversationId)
-    if (nextStage !== nav.rightStage) {
-      const nextCollapsed = nextStage.tabs.length === 0 ? false : nav.rightCollapsed
-      const nextMaximized = nextCollapsed ? false : nav.rightMaximized
-      syncCurrentTabRightStage(nav, nextStage, nextCollapsed, nextMaximized)
-      host.patchNav({
-        rightStage: nextStage,
-        rightCollapsed: nextCollapsed,
-        rightMaximized: nextMaximized,
-      })
+    const placement = placementAfterDroppingFrames(
+      nav,
+      removeConversationFromRightStage(nav.rightStage, conversationId),
+    )
+    if (placement.stage !== nav.rightStage) {
+      syncCurrentTabRightStage(nav, placement.stage, placement.collapsed, placement.maximized)
+      host.patchNav(rightStageNavPatch(placement))
     }
   }
 
@@ -671,41 +691,18 @@ export function createStoreNavActions(
     if (opts?.split) {
       if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
         if (resolvedReplaceTarget !== undefined) {
-          const fromKey = rightStageFrameKey(resolvedReplaceTarget)
-          const withoutFrom = closeRightStageTab(nav.rightStage, fromKey)
+          const withoutFrom = closeRightStageTab(nav.rightStage, rightStageFrameKey(resolvedReplaceTarget))
           if (withoutFrom !== nav.rightStage) {
-            const nextCollapsed = withoutFrom.tabs.length === 0 ? false : nav.rightCollapsed
-            const nextMaximized = nextCollapsed ? false : nav.rightMaximized
-            syncCurrentTabRightStage(nav, withoutFrom, nextCollapsed, nextMaximized)
-            const navAfterClose: NavSlice = {
-              ...nav,
-              rightStage: withoutFrom,
-              rightCollapsed: nextCollapsed,
-              rightMaximized: nextMaximized,
-            }
-            const dupPatch: Partial<NavSlice> = {
-              rightStage: withoutFrom,
-              rightCollapsed: nextCollapsed,
-              rightMaximized: nextMaximized,
-              focusedPanel: 'primary',
-            }
-            if (
-              navAfterClose.rightStage.tabs.length > 0 &&
-              !navAfterClose.rightCollapsed &&
-              (!isInlineRightStageViewport() || navAfterClose.rightMaximized)
-            ) {
-              syncCurrentTabRightStage(navAfterClose, navAfterClose.rightStage, true, false)
-              dupPatch.rightCollapsed = true
-              dupPatch.rightMaximized = false
-              dupPatch.workbenchParams = null
-            }
-            if (resolved.kind === 'conversation' && opts.highlightEntryId !== undefined) {
-              dupPatch.highlightedEntry = {
-                conversationId: resolved.conversationId,
-                entryId: opts.highlightEntryId,
-              }
-            }
-            host.patchNav(dupPatch)
+            const placement = placementAfterDroppingFrames(nav, withoutFrom)
+            syncCurrentTabRightStage(nav, placement.stage, placement.collapsed, placement.maximized)
+            const highlight =
+              resolved.kind === 'conversation' && opts.highlightEntryId !== undefined
+                ? { conversationId: resolved.conversationId, entryId: opts.highlightEntryId }
+                : undefined
+            host.patchNav({
+              ...rightStageNavPatch(placement),
+              ...primaryRevealPatch({ ...nav, ...rightStageNavPatch(placement) }, true, highlight),
+            })
             return
           }
         }
@@ -776,36 +773,16 @@ export function createStoreNavActions(
         if (isReplacingActiveSlot) {
           // Transfer the replaced tab's companion right stage cleanly to the incoming slot.
           host.clearTabRightStage(outgoingTabKey)
-          const migratedStage = excludePrimaryTargetFrame(nav.rightStage, resolved)
-          const migratedCollapsed = migratedStage.tabs.length > 0 ? nav.rightCollapsed : false
-          const migratedMaximized =
-            migratedStage.tabs.length > 0 && !migratedCollapsed ? nav.rightMaximized : false
-          if (migratedStage.tabs.length > 0) {
-            host.setTabRightStage(incomingTabKey, migratedStage, migratedCollapsed, migratedMaximized)
+          const migrated = placementAfterDroppingFrames(nav, excludePrimaryTargetFrame(nav.rightStage, resolved))
+          if (migrated.stage.tabs.length > 0) {
+            host.setTabRightStage(incomingTabKey, migrated.stage, migrated.collapsed, migrated.maximized)
           } else {
             host.clearTabRightStage(incomingTabKey)
           }
-          if (!isSameRightStageState(nav.rightStage, migratedStage)) {
-            patch.rightStage = migratedStage
-          }
-          if (nav.rightCollapsed !== migratedCollapsed) {
-            patch.rightCollapsed = migratedCollapsed
-          }
-          if (nav.rightMaximized !== migratedMaximized) {
-            patch.rightMaximized = migratedMaximized
-          }
+          Object.assign(patch, rightStageNavPatch(migrated))
         } else {
-          // Save outgoing tab's companion right stage for ALL 5 primary tab kinds.
-          if (nav.rightStage.tabs.length > 0) {
-            host.setTabRightStage(
-              outgoingTabKey,
-              nav.rightStage,
-              nav.rightCollapsed,
-              nav.rightCollapsed ? false : nav.rightMaximized,
-            )
-          } else {
-            host.clearTabRightStage(outgoingTabKey)
-          }
+          // Save the outgoing tab's companion right stage, then restore the incoming tab's (all 5 tab kinds).
+          syncCurrentTabRightStage(nav, nav.rightStage, nav.rightCollapsed)
 
           if (replaceFromKey !== undefined && replaceFromKey !== incomingTabKey) {
             const migratedFromBg = host.getTabRightStage(replaceFromKey)
@@ -820,39 +797,22 @@ export function createStoreNavActions(
             }
           }
 
-          // Restore incoming tab's companion right stage for ALL 5 primary tab kinds.
-          const restored = restoreRightStageForPrimary(
-            host.getTabRightStage(incomingTabKey),
-            resolved,
-            isInlineRightStageViewport(),
+          Object.assign(
+            patch,
+            rightStageNavPatch(
+              restoreRightStageForPrimary(
+                host.getTabRightStage(incomingTabKey),
+                resolved,
+                isInlineRightStageViewport(),
+              ),
+            ),
           )
-          if (!isSameRightStageState(nav.rightStage, restored.stage)) {
-            patch.rightStage = restored.stage
-          }
-          if (nav.rightCollapsed !== restored.collapsed) {
-            patch.rightCollapsed = restored.collapsed
-          }
-          if (nav.rightMaximized !== restored.maximized) {
-            patch.rightMaximized = restored.maximized
-          }
         }
       } else if (primaryChanged && nav.rightStage.tabs.length > 0) {
-        const dedupedStage = excludePrimaryTargetFrame(nav.rightStage, resolved)
-        if (!isSameRightStageState(nav.rightStage, dedupedStage)) {
-          const nextCollapsed = dedupedStage.tabs.length > 0 ? nav.rightCollapsed : false
-          const nextMaximized = dedupedStage.tabs.length > 0 && !nextCollapsed ? nav.rightMaximized : false
-          if (dedupedStage.tabs.length > 0) {
-            host.setTabRightStage(incomingTabKey, dedupedStage, nextCollapsed, nextMaximized)
-          } else {
-            host.clearTabRightStage(incomingTabKey)
-          }
-          patch.rightStage = dedupedStage
-          if (nav.rightCollapsed !== nextCollapsed) {
-            patch.rightCollapsed = nextCollapsed
-          }
-          if (nav.rightMaximized !== nextMaximized) {
-            patch.rightMaximized = nextMaximized
-          }
+        const deduped = placementAfterDroppingFrames(nav, excludePrimaryTargetFrame(nav.rightStage, resolved))
+        if (!isSameRightStageState(nav.rightStage, deduped.stage)) {
+          syncCurrentTabRightStage(nav, deduped.stage, deduped.collapsed, deduped.maximized)
+          Object.assign(patch, rightStageNavPatch(deduped))
         }
       }
     }
@@ -923,38 +883,20 @@ export function createStoreNavActions(
       host.patchNav({ rightStage: nextStage })
     } else {
       const nextPrimary = applyScreenParamsPatch(currentTarget, validEntries)
-      const outgoingTabKey = tabKeyOf(nav.primaryTarget)
       const incomingTabKey = tabKeyOf(nextPrimary)
-      if (outgoingTabKey !== incomingTabKey) {
-        if (nav.rightStage.tabs.length > 0) {
-          host.setTabRightStage(
-            outgoingTabKey,
-            nav.rightStage,
-            nav.rightCollapsed,
-            nav.rightCollapsed ? false : nav.rightMaximized,
-          )
-        } else {
-          host.clearTabRightStage(outgoingTabKey)
-        }
-        const restored = restoreRightStageForPrimary(
-          host.getTabRightStage(incomingTabKey),
-          nextPrimary,
-          isInlineRightStageViewport(),
-        )
-        const patch: Partial<NavSlice> = {
+      if (tabKeyOf(nav.primaryTarget) !== incomingTabKey) {
+        syncCurrentTabRightStage(nav, nav.rightStage, nav.rightCollapsed)
+        host.patchNav({
           primaryTarget: nextPrimary,
           workbenchParams: null,
-        }
-        if (!isSameRightStageState(nav.rightStage, restored.stage)) {
-          patch.rightStage = restored.stage
-        }
-        if (nav.rightCollapsed !== restored.collapsed) {
-          patch.rightCollapsed = restored.collapsed
-        }
-        if (nav.rightMaximized !== restored.maximized) {
-          patch.rightMaximized = restored.maximized
-        }
-        host.patchNav(patch)
+          ...rightStageNavPatch(
+            restoreRightStageForPrimary(
+              host.getTabRightStage(incomingTabKey),
+              nextPrimary,
+              isInlineRightStageViewport(),
+            ),
+          ),
+        })
       } else {
         applyPrimaryTarget(nextPrimary)
       }
@@ -971,16 +913,7 @@ export function createStoreNavActions(
     const samePrimarySlot = outgoingTabKey === incomingTabKey
 
     if (!samePrimarySlot) {
-      if (nav.rightStage.tabs.length > 0) {
-        host.setTabRightStage(
-          outgoingTabKey,
-          nav.rightStage,
-          nav.rightCollapsed,
-          nav.rightCollapsed ? false : nav.rightMaximized,
-        )
-      } else {
-        host.clearTabRightStage(outgoingTabKey)
-      }
+      syncCurrentTabRightStage(nav, nav.rightStage, nav.rightCollapsed)
     }
 
     let nextRightStage: RightStageState

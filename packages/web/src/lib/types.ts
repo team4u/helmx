@@ -228,7 +228,7 @@ function resolveCenterTargetString(center: CenterTargetKind, target: string): Re
  */
 export function resolveTargetString(
   rawTarget: string,
-  conversations: ConversationSummary[],
+  conversations: ReadonlyArray<ConversationSummary>,
 ): ResolvedTarget | null {
   const target = rawTarget.trim()
   if (target === 'overview') {

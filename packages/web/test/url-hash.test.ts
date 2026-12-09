@@ -489,7 +489,10 @@ test('契约: HelmxStoreProvider 初始状态取自 Hash、监听外部变更、
   const writeBack = source.slice(writeBackStart, writeBackEnd)
   assert.ok(writeBack.length > 0, 'write-back effect must exist with a stable code anchor')
   assert.ok(writeBack.includes('nextHash === window.location.hash'), 'compare against the address bar before writing back')
-  assert.ok(writeBack.includes('pushState') && writeBack.includes('replaceState'), '写回须区分 push/replace')
+  // push / replace / 对称 back 的判定收口在唯一的 writeLocationToHistory，写回 effect 只经它落盘
+  const historyWriter = source.slice(source.indexOf('const writeLocationToHistory'), source.indexOf('const clearPendingSymmetricBack'))
+  assert.ok(historyWriter.includes('pushState') && historyWriter.includes('replaceState'), '写回须区分 push/replace')
+  assert.ok(writeBack.includes('writeLocationToHistory('), '写回 effect 须经唯一的 history 写入函数')
   // setParams push 标记与 openTarget history 选项经唯一写回 effect 消费，组件不直接操作 history
   assert.ok(writeBack.includes('store.pendingHistoryMode'), '显式历史标记须由唯一写回 effect 消费')
   const navActionsSource = await readSource('../src/lib/store/nav-actions.ts')

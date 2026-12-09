@@ -1465,13 +1465,7 @@ export function syncWorkspacePrimaryTarget(
 ): WorkspaceTabsControllerState {
   if (isWorkspaceTargetPruned(target, catalog)) return state
   if (options?.replaceTabKey !== undefined) {
-    return replaceWorkspaceTab(state, options.replaceTabKey, target, catalog, {
-      ...(options.mode !== undefined ? { mode: options.mode } : {}),
-      ...(options.dynamicMetaByKey !== undefined ? { dynamicMetaByKey: options.dynamicMetaByKey } : {}),
-      ...(options.dirtyStandbyTabKeys !== undefined
-        ? { dirtyStandbyTabKeys: options.dirtyStandbyTabKeys }
-        : {}),
-    })
+    return replaceWorkspaceTab(state, options.replaceTabKey, target, catalog, options)
   }
 
   const key = targetToWorkspaceTabKey(target, catalog.groupedUi.screens)
