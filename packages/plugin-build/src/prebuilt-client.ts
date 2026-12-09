@@ -5,11 +5,8 @@
  * sharing the exact `__helmx_shared_*` and `__helmx_import_chunk` ABI of `compilePluginClientModule`.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
-import fsp from 'node:fs/promises';
+import { existsSync, lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
-import { gzip, gzipSync } from 'node:zlib';
 import {
   HelmxError,
   PREBUILT_CLIENT_MANIFEST_FILE,
@@ -17,7 +14,6 @@ import {
   assertModuleRefShape,
   assertPrebuiltClientManifest,
   compareCodeUnit,
-  prebuiltChunkFileName,
   type BuildPluginClientBundleDirOptions,
   type BuildPluginClientBundleDirResult,
   type PluginClientNpmRoot,
@@ -25,6 +21,7 @@ import {
   type PrebuiltClientModuleEntry,
 } from '@helmx/protocol';
 import { renameAtomically } from '@helmx/env-io';
+import { writeBundleFile, writePrebuiltModuleArtifacts } from './client-artifacts.js';
 import { compileClientBundle } from './client-bundler.js';
 import {
   assertEntryInsideRoot,
@@ -38,44 +35,6 @@ import {
 import { dedupePreserveOrder } from './plugin-manifest.js';
 
 export { nativeRealpathSync, normalizeContainmentPath };
-
-const gzipAsync = promisify(gzip);
-const ASYNC_GZIP_THRESHOLD_BYTES = 32 * 1024;
-
-export async function compressAsset(bytes: Buffer): Promise<Uint8Array> {
-  return bytes.byteLength >= ASYNC_GZIP_THRESHOLD_BYTES ? await gzipAsync(bytes) : gzipSync(bytes);
-}
-
-export async function writeBundleFile(filePath: string, content: string | Uint8Array): Promise<void> {
-  await fsp.writeFile(filePath, content, { mode: 0o644 });
-  if (process.platform !== 'win32') {
-    await fsp.chmod(filePath, 0o644);
-  }
-}
-
-/**
- * Writes `fileName` (and optionally its `.gz` sibling when `emitGzip` is true) into `dir`
- * and returns the total bytes written. Pre-compressed `gzipped` bytes are reused when available.
- */
-async function writeCodeArtifact(
-  dir: string,
-  fileName: string,
-  code: string,
-  emitGzip: boolean,
-  gzipped?: Uint8Array,
-): Promise<number> {
-  const codeBytes = Buffer.from(code, 'utf8');
-  if (!emitGzip) {
-    await writeBundleFile(join(dir, fileName), code);
-    return codeBytes.byteLength;
-  }
-  const gz = gzipped ?? (await compressAsset(codeBytes));
-  await Promise.all([
-    writeBundleFile(join(dir, fileName), code),
-    writeBundleFile(join(dir, `${fileName}.gz`), gz),
-  ]);
-  return codeBytes.byteLength + gz.byteLength;
-}
 
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -173,8 +132,8 @@ interface PrebuiltBuildContext {
 }
 
 /**
- * Compiles one entry module into the staging directory (entry `.mjs` + optional `.gz`, split chunks `.js` + optional `.gz`)
- * and returns its manifest entry together with the bytes written.
+ * Compiles one entry module into the staging directory (prebuilt layout: entry `.mjs`, split chunks,
+ * optional `.gz` siblings) and returns its manifest entry together with the bytes written.
  */
 async function compileAndWriteModule(
   ctx: PrebuiltBuildContext,
@@ -188,32 +147,17 @@ async function compileAndWriteModule(
     stagingDir: ctx.stagingOut,
     npmRoots: ctx.npmRoots,
   });
-  // Created only after a successful compile so a failing build leaves nothing behind to clean up.
-  mkdirSync(ctx.stagingOut, { recursive: true });
-
-  const contentHash = built.list.contentHash;
-  const entryFile = `${safeFileName(entry.moduleRef)}.${contentHash}.mjs`;
-  let bytes = await writeCodeArtifact(ctx.stagingOut, entryFile, built.mainJs, ctx.emitGzip);
-
-  const chunkNames = Object.keys(built.chunks).sort();
-  const chunkBytes = await Promise.all(
-    chunkNames.map((chunkName) => {
-      const chunk = built.chunks[chunkName]!;
-      const chunkFile = prebuiltChunkFileName(entryFile, chunkName, ctx.pluginId);
-      return writeCodeArtifact(ctx.stagingOut, chunkFile, chunk.code, ctx.emitGzip, chunk.gzipped);
-    }),
-  );
-  bytes += chunkBytes.reduce((sum, written) => sum + written, 0);
-
-  return {
-    manifestEntry: {
-      entryFile,
-      contentHash,
-      exports: [...built.entryExports],
-      ...(chunkNames.length > 0 ? { chunks: chunkNames } : {}),
-    },
-    bytes,
-  };
+  const { entry: manifestEntry, bytes } = await writePrebuiltModuleArtifacts({
+    dir: ctx.stagingOut,
+    pluginId: ctx.pluginId,
+    entryFile: `${safeFileName(entry.moduleRef)}.${built.list.contentHash}.mjs`,
+    contentHash: built.list.contentHash,
+    mainJs: built.mainJs,
+    exports: built.entryExports,
+    chunks: built.chunks,
+    emitGzip: ctx.emitGzip,
+  });
+  return { manifestEntry, bytes };
 }
 
 /**

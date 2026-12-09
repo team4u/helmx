@@ -1,26 +1,34 @@
 /**
  * Client compiler cache layer:
  * - bounded LRU in-memory mtime/size fast cache + disk `deps.json` sha256 revalidation;
- * - lazy async-chunk reader (`readCachedChunk`) and atomic artifact persistence with stale-hash pruning;
+ * - artifacts on disk use the standard prebuilt `dist-client` layout (per module directory with
+ *   `manifest.json`), read through the shared `@helmx/env-io` prebuilt reader and written atomically
+ *   with stale-file pruning;
  * - workspace built-in shared cache directory discovery (`resolveProviderCacheDir`).
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, type Stats } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
 import {
   HelmxError,
+  PREBUILT_CLIENT_MANIFEST_FILE,
+  PREBUILT_CLIENT_MANIFEST_VERSION,
+  assertPrebuiltClientManifest,
   isBuiltinNamespace,
   isJsonObject,
   type PluginClientBundle,
   type PluginClientNpmRoot,
+  type PrebuiltClientManifest,
 } from '@helmx/protocol';
-import { atomicWriteFileSync } from '@helmx/env-io';
+import { atomicWriteFileSync, readPrebuiltClientBundle } from '@helmx/env-io';
+import { writePrebuiltModuleArtifacts } from './client-artifacts.js';
 import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.js';
 
 /**
- * Dependency manifest (`deps.json`) schema version:
+ * Dependency manifest (`deps.json`) schema version. The file is the cache's invalidation record and commit
+ * point: it lists every compile input with its content hash; the artifacts it points at live next to it in
+ * the prebuilt layout and carry `exports` / chunk names in their own `manifest.json`.
  * v3: native esbuild CSS bundling; v4: controlled npm dependencies; v5: minify + pre-gzip;
  * v6: code splitting + async chunk bridge; v7: isolated `__helmx_chunk_share` namespace bridge;
  * v8: controlled npm declaration set recorded in cache credentials;
@@ -30,20 +38,21 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v12: build-time plugin CSS scoping under `@layer plugin-ui` and `:where([data-plugin-id="..."])`;
  * v13: add `ZoomPanStage` to `UI_SHARED_EXPORTS`;
  * v14: add `TabStrip`, `tab-strip-model` helpers, and `useScreenSidebarHosted` to `UI_SHARED_EXPORTS`;
- * v15: add MarkdownEditor and preloadMarkdownEditorRuntime to UI_SHARED_EXPORTS;
+ * v15: add MarkdownEditor and preloadMarkdownEditorRuntime to UI_SHARED_EXPORTS`;
  * v16: add `UiStateScope` and `usePersistedState` to `UI_SHARED_EXPORTS`;
  * v17: add `STATUS_LIGHT_PRIORITY` to `UI_SHARED_EXPORTS`;
  * v18: add `KeepAliveBoundary`, `useKeepAliveBoundary`, `useKeepAliveCleanup` to `UI_SHARED_EXPORTS`;
  * v19: add `formatShortcutDisplay` to `UI_SHARED_EXPORTS`;
  * v20: add `reorderTab` to `UI_SHARED_EXPORTS`;
  * v21: add `ToggleChip` and `ToggleChipGroup` to `UI_SHARED_EXPORTS`;
- * v22: add `SplitButton` to `UI_SHARED_EXPORTS`.
+ * v22: add `SplitButton` to `UI_SHARED_EXPORTS`;
+ * v23: artifacts move into the prebuilt `dist-client` layout (`exports` / `chunks` live in `manifest.json`).
  */
-export const DEPS_LIST_VERSION = 22;
+export const DEPS_LIST_VERSION = 23;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 
-/** Disk dependency manifest (`deps.json`) used to revalidate cache entries across restarts. */
+/** Disk dependency manifest (`deps.json`): the invalidation record of one cached module compile. */
 export interface DepsListFile {
   version: typeof DEPS_LIST_VERSION;
   module: string;
@@ -56,10 +65,6 @@ export interface DepsListFile {
   npmDependencies?: Array<{ root: string; path: string; sha256: string; mtimeMs?: number; size?: number }>;
   /** Declared controlled npm specifiers (prevents reusing stale bundles after removing declarations). */
   npmSpecifiers?: string[];
-  /** Entry named exports (including `__helmxClientCss` when CSS was bundled). */
-  exports?: string[];
-  /** Async/shared chunk filenames emitted alongside the entry. */
-  chunks?: string[];
 }
 
 export interface CachedDiskHit {
@@ -79,19 +84,6 @@ const memoryCompiledCache = new Map<string, MemoryCompiledEntry>();
 function isAbsentFsError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
-}
-
-function isSafeChunkName(chunkName: unknown): chunkName is string {
-  return (
-    typeof chunkName === 'string' &&
-    chunkName.length > 0 &&
-    chunkName !== '.' &&
-    chunkName !== '..' &&
-    !chunkName.includes('/') &&
-    !chunkName.includes('\\') &&
-    !chunkName.includes('..') &&
-    !chunkName.includes('\0')
-  );
 }
 
 function isValidStringArray(value: unknown): value is string[] {
@@ -192,35 +184,6 @@ export function recordMemoryCache(
   });
 }
 
-function readOptionalGzip(gzPath: string): Uint8Array | undefined {
-  try {
-    return readFileSync(gzPath);
-  } catch (err) {
-    if (isAbsentFsError(err)) return undefined;
-    throw err;
-  }
-}
-
-/** Reads a cached async/shared chunk and its optional `.gz` bytes from `stagingDir`. */
-export function readCachedChunk(
-  stagingDir: string,
-  baseName: string,
-  contentHash: string,
-  chunkName: string,
-): { code: string; gzipped?: Uint8Array } | undefined {
-  if (!CONTENT_HASH_PATTERN.test(contentHash) || !isSafeChunkName(chunkName)) return undefined;
-  const chunkPath = join(stagingDir, `${baseName}.${contentHash}.chunk.${chunkName}`);
-  if (!isInside(resolve(stagingDir), resolve(chunkPath))) return undefined;
-  try {
-    const code = readFileSync(chunkPath, 'utf8');
-    const gzipped = readOptionalGzip(join(stagingDir, `${baseName}.${contentHash}.chunk.${chunkName}.gz`));
-    return { code, gzipped };
-  } catch (err) {
-    if (isAbsentFsError(err)) return undefined;
-    throw err;
-  }
-}
-
 function readDepsListOrMiss(depsListPath: string): DepsListFile | undefined {
   let rawText: string;
   try {
@@ -269,8 +232,6 @@ function isDepsListStale(
     !Array.isArray(list.dependencies) ||
     (list.npmSpecifiers !== undefined && !isValidStringArray(list.npmSpecifiers)) ||
     (list.npmDependencies !== undefined && !Array.isArray(list.npmDependencies)) ||
-    (list.exports !== undefined && !isValidStringArray(list.exports)) ||
-    (list.chunks !== undefined && (!Array.isArray(list.chunks) || !list.chunks.every(isSafeChunkName))) ||
     JSON.stringify(list.npmSpecifiers ?? []) !== JSON.stringify(npmSpecifiersKey(npmRoots))
   );
 }
@@ -340,47 +301,49 @@ function npmDependenciesMatch(list: DepsListFile): boolean {
   return true;
 }
 
-/** Every declared async chunk file must exist: a missing chunk is a stale cache, not a late runtime 404. */
-function allChunksPresent(
-  stagingReal: string,
-  stagingDir: string,
-  baseName: string,
-  contentHash: string,
-  chunkNames: ReadonlyArray<string>,
-): boolean {
-  for (const chunkName of chunkNames) {
-    const chunkPath = join(stagingDir, `${baseName}.${contentHash}.chunk.${chunkName}`);
-    if (!isInside(stagingReal, resolve(chunkPath)) || statIfPresent(chunkPath) === undefined) return false;
-  }
-  return true;
+/** Per-module artifact directory (`<stagingDir>/<baseName>`): a standard prebuilt `dist-client` layout. */
+export function moduleArtifactDir(stagingDir: string, moduleRef: string): string {
+  return join(stagingDir, safeFileName(moduleRef));
 }
 
 /**
- * Lazy per-chunk reader: a main-module cache hit must not pre-read every async chunk, so the first
- * property access loads it; a chunk missing at that late point is a hard error rather than a cache miss.
+ * Reads a cached module's artifacts through the shared prebuilt reader. Any missing, escaping or
+ * inconsistent file is an ordinary stale-cache miss (rebuild), never a late runtime 404.
  */
-function lazyCachedChunk(
-  stagingDir: string,
-  baseName: string,
-  contentHash: string,
-  moduleRef: string,
-  chunkName: string,
-): () => { code: string; gzipped?: Uint8Array } {
-  let cached: { code: string; gzipped?: Uint8Array } | undefined;
-  return () => {
-    if (cached !== undefined) return cached;
-    const loaded = readCachedChunk(stagingDir, baseName, contentHash, chunkName);
-    if (loaded === undefined) {
-      throw new HelmxError(
-        'client_chunk_not_found',
-        `Cached client chunk ${chunkName} (${contentHash}) is missing for ${moduleRef}`,
-        404,
-        { module: moduleRef, contentHash, chunkName },
-      );
-    }
-    cached = loaded;
-    return cached;
-  };
+function readCachedModuleBundle(artifactDir: string, moduleRef: string, contentHash: string): PluginClientBundle | undefined {
+  let bundle: PluginClientBundle;
+  try {
+    bundle = readPrebuiltClientBundle(artifactDir, moduleRef, undefined, moduleRef);
+  } catch (err) {
+    // A cached manifest that no longer validates (bad shape, traversal chunk name) is garbage to rebuild,
+    // never an error surfaced to the plugin author.
+    if (err instanceof HelmxError && (err.code === 'prebuilt_client_invalid' || err.code === 'invalid_client_module')) return undefined;
+    throw err;
+  }
+  if (bundle.contentHash !== contentHash) return undefined;
+  if (bundle.chunks === undefined) return bundle;
+  // Chunks stay lazy, but a chunk deleted after this hit is a hard late error rather than a silent miss.
+  const chunks: Record<string, { code: string; gzipped?: Uint8Array }> = {};
+  for (const chunkName of Object.keys(bundle.chunks)) {
+    Object.defineProperty(chunks, chunkName, {
+      enumerable: true,
+      get: () => {
+        try {
+          return bundle.chunks![chunkName]!;
+        } catch (err) {
+          if (isAbsentFsError(err)) {
+            throw new HelmxError('client_chunk_not_found', `Cached client chunk ${chunkName} (${contentHash}) is missing for ${moduleRef}`, 404, {
+              module: moduleRef,
+              contentHash,
+              chunkName,
+            });
+          }
+          throw err;
+        }
+      },
+    });
+  }
+  return { ...bundle, chunks };
 }
 
 export function readCachedResult(
@@ -391,31 +354,10 @@ export function readCachedResult(
   npmRoots: ReadonlyArray<PluginClientNpmRoot>,
 ): CachedDiskHit | undefined {
   const list = readDepsListOrMiss(depsListPath);
-  if (list === undefined) return undefined;
-  if (isDepsListStale(list, moduleRef, rootReal, npmRoots)) return undefined;
-  if (!localDependenciesMatch(list, rootReal)) return undefined;
-  if (!npmDependenciesMatch(list)) return undefined;
-  const stagingReal = resolve(stagingDir);
-  const baseName = safeFileName(moduleRef);
-  const codePath = join(stagingDir, `${baseName}.${list.contentHash}.mjs`);
-  if (!isInside(stagingReal, resolve(codePath))) return undefined;
-  const chunkNames = list.chunks ?? [];
-  if (!allChunksPresent(stagingReal, stagingDir, baseName, list.contentHash, chunkNames)) return undefined;
-  const code = readTextIfPresent(codePath);
-  if (code === undefined) return undefined;
-  const gzipped = readOptionalGzip(join(stagingDir, `${baseName}.${list.contentHash}.mjs.gz`));
-  // Lazy getters avoid pre-reading all async chunks on a main-module cache hit.
-  const chunks: Record<string, { code: string; gzipped?: Uint8Array }> = {};
-  for (const chunkName of chunkNames) {
-    Object.defineProperty(chunks, chunkName, {
-      enumerable: true,
-      get: lazyCachedChunk(stagingDir, baseName, list.contentHash, moduleRef, chunkName),
-    });
-  }
-  return {
-    result: { code, contentHash: list.contentHash, gzipped, exports: list.exports ?? [], chunks },
-    list,
-  };
+  if (list === undefined || isDepsListStale(list, moduleRef, rootReal, npmRoots)) return undefined;
+  if (!localDependenciesMatch(list, rootReal) || !npmDependenciesMatch(list)) return undefined;
+  const result = readCachedModuleBundle(moduleArtifactDir(stagingDir, moduleRef), moduleRef, list.contentHash);
+  return result === undefined ? undefined : { result, list };
 }
 
 export function collectLocalDependencies(
@@ -454,7 +396,7 @@ export interface BuildDepsListOptions {
   dependencies: string[];
   npmDeps?: Array<{ root: string; files: string[] }>;
   npmRoots?: ReadonlyArray<PluginClientNpmRoot>;
-  entryExports?: string[];
+  /** Async/shared chunk names (hash input only; the artifact manifest records them). */
   chunks?: string[];
   hasCss?: boolean;
 }
@@ -467,7 +409,6 @@ export function buildDepsList(options: BuildDepsListOptions): DepsListFile {
     dependencies,
     npmDeps = [],
     npmRoots = [],
-    entryExports = [],
     chunks,
     hasCss = false,
   } = options;
@@ -507,58 +448,72 @@ export function buildDepsList(options: BuildDepsListOptions): DepsListFile {
     dependencies: entries,
     ...(npmEntries.length > 0 ? { npmDependencies: npmEntries } : {}),
     npmSpecifiers,
-    ...(entryExports.length > 0 ? { exports: entryExports } : {}),
-    ...(sortedChunks ? { chunks: sortedChunks } : {}),
   };
 }
 
-function pruneSupersededBundleFiles(stagingDir: string, baseName: string, currentHash: string): void {
-  const filePrefix = `${baseName}.`;
-  const currentPrefix = `${baseName}.${currentHash}.`;
-  const manifestName = `${baseName}.deps.json`;
+/**
+ * Deletes every other artifact of this module: files from the former flat layout next to `deps.json`,
+ * and stale files inside the module's artifact directory. `manifest.json` and `deps.json` are kept.
+ */
+function pruneSupersededArtifacts(stagingDir: string, artifactDir: string, baseName: string, keep: ReadonlySet<string>): void {
+  const flatPrefix = `${baseName}.`;
   for (const name of readdirSync(stagingDir)) {
-    if (!name.startsWith(filePrefix) || name === manifestName || name.startsWith(currentPrefix)) {
-      continue;
-    }
-    try {
-      unlinkSync(join(stagingDir, name));
-    } catch (err) {
-      if (!isAbsentFsError(err)) throw err;
-    }
+    if (!name.startsWith(flatPrefix) || name === `${baseName}.deps.json`) continue;
+    unlinkIfPresent(join(stagingDir, name));
+  }
+  for (const name of readdirSync(artifactDir)) {
+    if (name === PREBUILT_CLIENT_MANIFEST_FILE || keep.has(name)) continue;
+    unlinkIfPresent(join(artifactDir, name));
   }
 }
 
-/** Atomically persists entry JS, `.gz`, split chunks, and `deps.json`, then populates the memory cache. */
-export function persistCompiledBundle(params: {
+function unlinkIfPresent(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch (err) {
+    if (!isAbsentFsError(err)) throw err;
+  }
+}
+
+/**
+ * Atomically persists one module's artifacts in the prebuilt layout, then `manifest.json`, then `deps.json`
+ * (the commit point a lock-free reader validates first), prunes superseded files and fills the memory cache.
+ */
+export async function persistCompiledBundle(params: {
   stagingDir: string;
   baseName: string;
   depsListPath: string;
   memKey: string;
+  pluginId: string;
   rootReal: string;
   list: DepsListFile;
   mainJs: string;
   entryExports: string[];
-  chunks: Record<string, { code: string; gzipped?: Uint8Array }>;
-}): PluginClientBundle {
-  const { stagingDir, baseName, depsListPath, memKey, rootReal, list, mainJs, entryExports, chunks } = params;
+  chunks: Readonly<Record<string, { code: string; gzipped?: Uint8Array }>>;
+}): Promise<PluginClientBundle> {
+  const { stagingDir, baseName, depsListPath, memKey, pluginId, rootReal, list, mainJs, entryExports, chunks } = params;
   mkdirSync(stagingDir, { recursive: true });
-  atomicWriteFileSync(join(stagingDir, `${baseName}.${list.contentHash}.mjs`), mainJs);
-  const gzipped = gzipSync(Buffer.from(mainJs, 'utf8'));
-  atomicWriteFileSync(join(stagingDir, `${baseName}.${list.contentHash}.mjs.gz`), gzipped);
-  for (const [chunkName, chunkData] of Object.entries(chunks)) {
-    atomicWriteFileSync(join(stagingDir, `${baseName}.${list.contentHash}.chunk.${chunkName}`), chunkData.code);
-    if (chunkData.gzipped) {
-      atomicWriteFileSync(join(stagingDir, `${baseName}.${list.contentHash}.chunk.${chunkName}.gz`), chunkData.gzipped);
-    }
-  }
+  const artifactDir = moduleArtifactDir(stagingDir, list.module);
+  const { entry, files } = await writePrebuiltModuleArtifacts({
+    dir: artifactDir,
+    pluginId,
+    entryFile: `${baseName}.${list.contentHash}.mjs`,
+    contentHash: list.contentHash,
+    mainJs,
+    exports: entryExports,
+    chunks,
+    emitGzip: true,
+  });
+  atomicWriteFileSync(join(artifactDir, PREBUILT_CLIENT_MANIFEST_FILE), `${JSON.stringify(assertPrebuiltClientManifest({ version: PREBUILT_CLIENT_MANIFEST_VERSION, modules: { [list.module]: entry } } satisfies PrebuiltClientManifest, artifactDir))}\n`);
   atomicWriteFileSync(depsListPath, `${JSON.stringify(list)}\n`);
-  pruneSupersededBundleFiles(stagingDir, baseName, list.contentHash);
+  pruneSupersededArtifacts(stagingDir, artifactDir, baseName, new Set(files));
+  const gzipped = readFileSync(join(artifactDir, `${entry.entryFile}.gz`));
   const result: PluginClientBundle = {
     code: mainJs,
     contentHash: list.contentHash,
     gzipped,
     exports: entryExports,
-    chunks,
+    chunks: { ...chunks },
   };
   recordMemoryCache(memKey, rootReal, list, result);
   return result;

@@ -337,8 +337,7 @@ test('cache version invalidation: an old v5 manifest is not reused, forcing reco
   const suffix = createHash('sha1').update('test:css-cache-version').digest('hex').slice(0, 6)
   const stagingDir = join(dataDir, 'plugin-staging', `${safe}-${suffix}`)
   const { readdirSync } = await import('node:fs')
-  const files = readdirSync(stagingDir)
-  const depsFile = files.find((f) => f.endsWith('.deps.json'))
+  const depsFile = readdirSync(stagingDir).find((f) => f.endsWith('.deps.json'))
   assert.ok(depsFile, 'the dependency manifest must already be on disk')
   const realListPath = join(stagingDir, depsFile as string)
   const list = JSON.parse(await readFileP(realListPath, 'utf8')) as { version: number; contentHash: string }
@@ -347,9 +346,10 @@ test('cache version invalidation: an old v5 manifest is not reused, forcing reco
 
   // then poison the artifact into an "old-format pill": reusing the v5 manifest would return the pill
   // verbatim; the version check must force a recompile
-  const codeFile = files.find((f) => f.endsWith('.mjs'))
+  const artifactDir = join(stagingDir, depsFile!.slice(0, -'.deps.json'.length))
+  const codeFile = readdirSync(artifactDir).find((f) => f.endsWith('.mjs'))
   assert.ok(codeFile)
-  await writeFileP(join(stagingDir, codeFile as string), 'export const POISON = 1\n')
+  await writeFileP(join(artifactDir, codeFile as string), 'export const POISON = 1\n')
 
   const after = await compilePluginClientModule('test:css-cache-version', root, 'index.tsx', dataDir)
   assert.equal(after.contentHash, fresh.contentHash)

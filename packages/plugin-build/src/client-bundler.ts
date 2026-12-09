@@ -144,7 +144,6 @@ export async function compileClientBundle(params: {
       dependencies,
       npmDeps,
       npmRoots,
-      entryExports,
       hasCss,
     });
     return { mainJs, entryExports, list, chunks: {} };
@@ -159,7 +158,6 @@ export async function compileClientBundle(params: {
     dependencies,
     npmDeps,
     npmRoots,
-    entryExports,
     chunks: [...sharedAsyncChunks, ...dynamicTargets],
     hasCss,
   });

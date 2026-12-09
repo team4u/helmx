@@ -30,7 +30,6 @@ import {
 export { CLIENT_SHARED_EXTERNALS, CLIENT_SHARED_GLOBALS } from './client-containment.js';
 export {
   clearClientCompilerMemoryCache,
-  readCachedChunk,
   resolveDefaultBuiltinClientCacheDir,
   resolveProviderCacheDir,
 } from './client-cache.js';
@@ -128,11 +127,14 @@ async function compileUncached(
         stagingDir,
         npmRoots,
       });
-      return persistCompiledBundle({
+      // Artifacts share the prebuilt `dist-client` layout: the same manifest, file naming and reader as
+      // `dist-client/` builds, so source-compile mode and prebuilt mode are one artifact format.
+      return await persistCompiledBundle({
         stagingDir,
         baseName,
         depsListPath,
         memKey,
+        pluginId,
         rootReal,
         list: built.list,
         mainJs: built.mainJs,

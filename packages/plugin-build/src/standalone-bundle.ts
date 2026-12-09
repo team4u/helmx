@@ -47,14 +47,13 @@ import {
   normalizeClientDependencySpecs,
   normalizeManifestDependencies,
 } from './plugin-manifest.js';
+import { compressAsset, writeBundleFile } from './client-artifacts.js';
 import {
   buildPluginClientBundleDir,
-  compressAsset,
   discoverClientModules,
   isPrebuiltArtifactFileName,
   resolveOutDirReal,
   swapStagingIntoPlace,
-  writeBundleFile,
 } from './prebuilt-client.js';
 
 /** Default size warning threshold (512 KiB) for standalone plugin bundles. */

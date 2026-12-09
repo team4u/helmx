@@ -12,41 +12,40 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  HelmxError,
-  PREBUILT_CLIENT_MANIFEST_FILE,
-  assertPrebuiltClientManifest,
-  prebuiltChunkFileName,
-} from '@helmx/protocol';
-import { readCachedChunk, safeDirName, safeFileName } from './client-compiler.js';
+import { HelmxError, PREBUILT_CLIENT_MANIFEST_FILE, assertPrebuiltClientManifest } from '@helmx/protocol';
+import { readPrebuiltClientBundle } from '@helmx/env-io';
+import { moduleArtifactDir } from './client-cache.js';
+import { safeDirName } from './client-paths.js';
 
-function readPrebuiltChunkFromDir(
+/**
+ * Reads one chunk of a module from a prebuilt-layout directory (`dist-client/` or a cached source compile):
+ * the manifest must declare the module with the expected content hash and the chunk name; anything else
+ * (no manifest, other module, other hash) simply means "not here" so the caller can try the next root.
+ */
+function readChunkFromPrebuiltDir(
   prebuiltDir: string,
   moduleRef: string,
   contentHash: string,
   chunkName: string,
+  pluginId: string,
 ): string | undefined {
   const manifestPath = join(prebuiltDir, PREBUILT_CLIENT_MANIFEST_FILE);
   if (!existsSync(manifestPath)) return undefined;
   try {
-    const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as unknown;
-    const manifest = assertPrebuiltClientManifest(raw, prebuiltDir);
-    const entry = Object.hasOwn(manifest.modules, moduleRef) ? manifest.modules[moduleRef] : undefined;
-    if (!entry || entry.contentHash !== contentHash || !(entry.chunks ?? []).includes(chunkName)) {
-      return undefined;
-    }
-    const chunkPath = join(prebuiltDir, prebuiltChunkFileName(entry.entryFile, chunkName));
-    if (!existsSync(chunkPath)) return undefined;
-    return readFileSync(chunkPath, 'utf8');
-  } catch {
-    return undefined;
+    const manifest = assertPrebuiltClientManifest(JSON.parse(readFileSync(manifestPath, 'utf8')), prebuiltDir);
+    const entry = manifest.modules[moduleRef];
+    if (entry === undefined || entry.contentHash !== contentHash || !(entry.chunks ?? []).includes(chunkName)) return undefined;
+    return readPrebuiltClientBundle(prebuiltDir, moduleRef, chunkName, pluginId).code;
+  } catch (err) {
+    if (err instanceof HelmxError || err instanceof SyntaxError) return undefined;
+    throw err;
   }
 }
 
 /**
  * Installs the Node chunk bridge on `globalThis`:
- * - `__helmx_node_chunk_lookup`: resolves chunk JS code across `dirs` in order (supports both
- *   `plugin-staging` cache dirs and prebuilt `dist-client` dirs);
+ * - `__helmx_node_chunk_lookup`: resolves chunk JS code across `dirs` in order; each dir is either a
+ *   prebuilt `dist-client/` directory or a cache root holding `plugin-staging/<pluginId>/<moduleRef>/`;
  * - `__helmx_import_chunk`: evaluates prerequisite chunks in topological order before importing
  *   the requested chunk, deduplicating concurrent/repeated loads.
  */
@@ -60,14 +59,9 @@ export function installNodeChunkBridge(dirs: readonly string[]): void {
     chunkName: string,
   ): string | undefined => {
     for (const dir of roots) {
-      const staged = readCachedChunk(
-        join(dir, 'plugin-staging', safeDirName(pluginId)),
-        safeFileName(moduleRef),
-        contentHash,
-        chunkName,
-      );
-      if (staged !== undefined) return staged.code;
-      const prebuilt = readPrebuiltChunkFromDir(dir, moduleRef, contentHash, chunkName);
+      const staged = readChunkFromPrebuiltDir(moduleArtifactDir(join(dir, 'plugin-staging', safeDirName(pluginId)), moduleRef), moduleRef, contentHash, chunkName, pluginId);
+      if (staged !== undefined) return staged;
+      const prebuilt = readChunkFromPrebuiltDir(dir, moduleRef, contentHash, chunkName, pluginId);
       if (prebuilt !== undefined) return prebuilt;
     }
     return undefined;

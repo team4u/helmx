@@ -37,7 +37,6 @@ export { transformBackendTs } from './backend-ts-transform.js';
 export {
   compilePluginClientModule,
   clearClientCompilerMemoryCache,
-  readCachedChunk,
   resolveDefaultBuiltinClientCacheDir,
   safeDirName,
   safeFileName,

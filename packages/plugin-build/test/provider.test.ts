@@ -166,11 +166,17 @@ test('concurrent compilePluginClientModule calls safely share the cache director
     const files = readdirSync(stagingDir)
     assert.ok(!files.some((f) => f.includes('.tmp-')), `no temp files may be left behind: ${files.join(', ')}`)
     assert.ok(existsSync(join(stagingDir, `${baseName}.deps.json`)), `${pluginId} should have a deps.json`)
-    const manifest = JSON.parse(readFileSync(join(stagingDir, `${baseName}.deps.json`), 'utf8')) as {
+    const list = JSON.parse(readFileSync(join(stagingDir, `${baseName}.deps.json`), 'utf8')) as {
       contentHash: string
     }
-    assert.equal(manifest.contentHash, firstWave[0]!.contentHash)
-    assert.ok(existsSync(join(stagingDir, `${baseName}.${manifest.contentHash}.mjs`)))
+    assert.equal(list.contentHash, firstWave[0]!.contentHash)
+    // Artifacts share the prebuilt dist-client layout (same manifest.json, entry and chunk naming).
+    const artifactDir = join(stagingDir, baseName)
+    const artifactManifest = JSON.parse(readFileSync(join(artifactDir, 'manifest.json'), 'utf8')) as {
+      modules: Record<string, { contentHash: string }>
+    }
+    assert.equal(artifactManifest.modules['index.tsx']!.contentHash, list.contentHash)
+    assert.ok(existsSync(join(artifactDir, `${baseName}.${list.contentHash}.mjs`)))
   }
 
   // clear the in-memory cache and call concurrently again, verifying safe disk-cache reuse across
@@ -226,27 +232,40 @@ test('client-cache: recordMemoryCache skips on missing stat, readCachedResult va
   writeFileSync(depsPath, JSON.stringify({ ...validManifest, dependencies: [{ path: '../outside.ts', sha256: '00' }] }))
   assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
 
-  writeFileSync(depsPath, JSON.stringify({ ...validManifest, chunks: ['../evil.js'] }))
+  // Chunk names now live in the artifact manifest: a traversal chunk name there is likewise a miss.
+  const artifactDir = join(stagingDir, baseName)
+  const artifactManifestPath = join(artifactDir, 'manifest.json')
+  const validArtifactManifest = readFileSync(artifactManifestPath, 'utf8')
+  writeFileSync(artifactManifestPath, JSON.stringify({ ...JSON.parse(validArtifactManifest), modules: { 'index.tsx': { ...JSON.parse(validArtifactManifest).modules['index.tsx'], chunks: ['../evil.js'] } } }))
   assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
 
-  // Restore valid manifest, then delete the chunk file after readCachedResult returns lazy getters.
+  // Restore valid manifests, then delete the chunk file after readCachedResult returns lazy getters.
+  writeFileSync(artifactManifestPath, validArtifactManifest)
   writeFileSync(depsPath, JSON.stringify(validManifest))
   clearClientCompilerMemoryCache()
   const hit = readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', [])
   assert.ok(hit !== undefined)
   const chunkName = Object.keys(hit.result.chunks ?? {})[0]!
-  rmSync(join(stagingDir, `${baseName}.${first.contentHash}.chunk.${chunkName}`))
+  rmSync(join(artifactDir, `${baseName}.${first.contentHash}.chunk.${chunkName}`))
   assert.throws(
     () => hit.result.chunks![chunkName],
     (err: unknown) => err instanceof HelmxError && err.code === 'client_chunk_not_found',
   )
+  // A chunk missing at revalidation time is an ordinary cache miss (rebuild), not an error.
+  clearClientCompilerMemoryCache()
+  assert.equal(readCachedResult(stagingDir, depsPath, clientRoot, 'index.tsx', []), undefined)
 
-  // 3. Updating source prunes superseded bundle files from stagingDir.
+  // 3. Updating source prunes superseded artifacts: only the new entry/chunks remain beside manifest.json.
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const load = async () => (await import("./lazy.js")).ans + 1;\n')
   const second = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
   assert.notEqual(second.contentHash, first.contentHash)
-  const remaining = readdirSync(stagingDir).filter((f) => f.startsWith(`${baseName}.`) && f.endsWith('.mjs'))
+  const remaining = readdirSync(artifactDir).filter((f) => f.endsWith('.mjs'))
   assert.deepEqual(remaining, [`${baseName}.${second.contentHash}.mjs`], 'superseded .mjs bundle files must be pruned')
+  assert.deepEqual(
+    readdirSync(stagingDir).filter((f) => f !== `${baseName}.deps.json` && !f.endsWith('.compile.lock')).sort(),
+    [baseName],
+    'the module directory is the only artifact beside deps.json and the lock file',
+  )
 
   // 4. memoryCompiledCache LRU bound evicts oldest entries beyond 128.
   clearClientCompilerMemoryCache()
