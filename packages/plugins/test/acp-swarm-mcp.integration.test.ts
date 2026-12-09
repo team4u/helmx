@@ -30,6 +30,7 @@ import { test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
+import { HelmxError } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { makeFauxProvider } from './helpers/plugin-test-env.js'
 
@@ -460,12 +461,22 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
     assert.equal(preArchivePing.status, 200, 'hxr~ token should still be valid while member is active')
 
     // 7. Archive external member -> disposes ACP session and revokes hxr~ token immediately
-    await kernel.plugins.invokeAction(
-      'builtin:swarm',
-      'archive_worker',
-      { groupId: status.group.id, name: 'acp-coder' },
-      { conversationId: rootConvId },
-    )
+    //    The member's settle tail (group meta write + quiescence check) can outlive the coordinator's
+    //    report turn; while it settles archive_worker honestly rejects 409 swarm_worker_busy — wait it out.
+    const archived = await waitFor(async () => {
+      try {
+        return (await kernel.plugins.invokeAction(
+          'builtin:swarm',
+          'archive_worker',
+          { groupId: status.group.id, name: 'acp-coder' },
+          { conversationId: rootConvId },
+        )) as { archived: boolean }
+      } catch (err) {
+        if (err instanceof HelmxError && err.code === 'swarm_worker_busy') return undefined
+        throw err
+      }
+    }, { label: 'archive_worker after @acp-coder settles' })
+    assert.equal(archived.archived, true)
 
     const postArchivePing = await fetch(`${hub.url}/api/mcp`, {
       method: 'POST',
