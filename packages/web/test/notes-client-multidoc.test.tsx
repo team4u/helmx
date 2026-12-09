@@ -57,7 +57,7 @@ import {
   noteLineMeta,
   openDropdownMenu,
   setTextareaValue,
-  switchEditorMode,
+  setWysiwygBody,
   waitForProseMirror,
 } from './helpers/notes-client-harness.js'
 
@@ -155,10 +155,11 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
         logs.splitScreens.push(target)
       } else {
         const cleanOpts: OpenScreenOptions | undefined =
-          opts?.tabMode !== undefined || opts?.history !== undefined
+          opts?.tabMode !== undefined || opts?.history !== undefined || opts?.replaceTarget !== undefined
             ? {
                 ...(opts.tabMode !== undefined ? { tabMode: opts.tabMode } : {}),
                 ...(opts.history !== undefined ? { history: opts.history } : {}),
+                ...(opts.replaceTarget !== undefined ? { replaceTarget: opts.replaceTarget } : {}),
               }
             : undefined
         logs.openScreens.push({ target, ...(cleanOpts !== undefined ? { options: cleanOpts } : {}) })
@@ -990,12 +991,8 @@ describe('notes-client-multidoc', () => {
       await waitForProseMirror(mounted.stageHost)
       assert.equal(harness.logs.pinCount, 1)
 
-      // Make dirty, then hide tab (active: true -> false) -> auto-flushes save!
-      await switchEditorMode(mounted.stageHost, 'Source')
-      const textarea = mounted.stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(textarea, '# Vault Overview\n\nFlushed when hidden.')
-      })
+      // Make dirty in WYSIWYG, then hide tab (active: true -> false) -> auto-flushes save!
+      await setWysiwygBody(mounted.stageHost, '# Vault Overview\n\nFlushed when hidden.')
       await mounted.setActive(false)
       await waitForCondition(() => harness.logs.actions.some((a) => a.actionId === 'save'))
     } finally {
@@ -1256,6 +1253,92 @@ describe('notes-client-multidoc', () => {
     } finally {
       URL.createObjectURL = origCreateObjectURL
       URL.revokeObjectURL = origRevokeObjectURL
+    }
+  })
+
+  test('multiDocHosted filename title rename replaces workspace tab in-place via replaceTarget and surfaces 409 already_exists inline', async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const indexStore = structuredClone(SAMPLE_INDEX)
+
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }),
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexStore)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const title = String(input['title'] ?? '')
+          if (title === 'Linked Guide') {
+            throw Object.assign(new Error('already exists'), { code: 'already_exists', status: 409 })
+          }
+          const newPath = `topics/${title}.md`
+          const prev = noteStore[oldPath]!
+          delete noteStore[oldPath]
+          noteStore[newPath] = { ...prev, path: newPath, title }
+          indexStore.notes = indexStore.notes.map((n) => (n.path === oldPath ? { ...n, path: newPath, title } : n))
+          return {
+            oldPath,
+            path: newPath,
+            title,
+            updatedLinks: [],
+            sha256: prev.sha256,
+            modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
+            size: prev.content.length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, topbarActionsSlot } = mounted
+      await act(async () => {
+        buttonByText(topbarActionsSlot, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
+      assert.ok(titleInput !== null)
+
+      // 1) Duplicate filename -> inline 409 error without losing draft or navigating
+      await act(async () => {
+        setTextareaValue(titleInput, 'Linked Guide')
+      })
+      await act(async () => {
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(harness.logs.openScreens.length, 0)
+      const errEl = stageHost.querySelector('.notes-wysiwyg-title-error')
+      assert.ok(errEl !== null && (errEl.textContent ?? '').includes('already exists'))
+      assert.equal(titleInput.value, 'Linked Guide')
+
+      // 2) Valid title -> atomic notes.rename + in-place workspace tab replacement via replaceTarget
+      await act(async () => {
+        setTextareaValue(titleInput, 'System Architecture')
+      })
+      await act(async () => {
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.equal(harness.logs.openScreens.length, 1)
+      assert.deepEqual(harness.logs.openScreens[0], {
+        target: 'screen:builtin:notes/library?path=topics%2FSystem%20Architecture.md',
+        options: {
+          tabMode: 'pinned',
+          history: 'replace',
+          replaceTarget: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+        },
+      })
+    } finally {
+      mounted.unmount()
     }
   })
 })

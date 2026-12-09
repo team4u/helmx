@@ -17,8 +17,9 @@ Inside a `notes` profile conversation (cwd bound to the default Vault), manage M
 - `builtin:notes.read` (`helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>]`): read and parse a single Vault-relative `.md` note returning `vault`, `nodeId`, `path`, `target`, sole Markdown source `content` plus 1-based line pagination metadata (`totalLines`, `startLine`, `endLine`, `hasMore`), `title`, `tags`, `backlinks`, optional `sourceConversation`, and full-file `sha256` (`idempotent: true`). Omit `offset`/`limit` for verbatim full-file reads, or paginate long notes by 1-based raw line numbers (including YAML frontmatter).
 - `builtin:notes.grep` (`helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]`): search literal substring(s) (`query` or OR-matched `queries`, never regex) inside a single note and return exact 1-based raw line numbers with optional `before`/`after` context lines (`totalLines`, `matches`, `truncated`; `idempotent: true`). Use `search` to find which note, then `grep` + paginated `read` to jump straight to relevant sections.
 - `builtin:notes.edit` (`helmx notes edit <path> [--vault <id>] [--old-text <text>] [--new-text <text>] [--edits <json>] [--append <text>] [--expected-sha256 <sha>]`): apply targeted unique exact replacement (`oldText` + `newText`), atomic ordered batch replacements (`edits`, 1-50), or three-segment-aware body-end `append` (inserting before any trailing `### 原始记录` divider while preserving BOM and LF/CRLF) with built-in optimistic CAS protection; returns compact `{ vault, nodeId, path, target, sha256, modifiedAt, size, totalLines, appliedEdits }` without echoing full `content`.
-- `builtin:notes.create` (`helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]`): atomically create a brand-new `.md` note inside a local or remote Vault without overwriting existing files (auto-suffixes `-2`, `-3` on collision; empty `--folder` defaults to `inbox/YYYY-MM/` in the default Vault or the vault root in external vaults); returns `vault`, `nodeId`, `path`, and `target`.
-- `builtin:notes.save` (`helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction; returns `vault`, `nodeId`, `path`, `target`, and the normalized `content` actually written (a leading body H1 equal to the frontmatter `title` is removed) — always use it to replace your local copy.
+- `builtin:notes.create` (`helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>] [--tags <json>]`): atomically create a brand-new `.md` note inside a local or remote Vault without overwriting existing files (filename equals `<title>.md`, defaulting to `Untitled.md` with ` 2`/` 3` collision suffixes; zero YAML frontmatter unless `--tags` is provided; empty `--folder` defaults to `inbox/YYYY-MM/` in the default Vault or the vault root in external vaults); returns `vault`, `nodeId`, `path`, and `target`.
+- `builtin:notes.save` (`helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]`): atomically save a `.md` note with optional optimistic CAS (`expectedSha256`) and secret redaction; returns `vault`, `nodeId`, `path`, `target`, and the persisted `content`.
+- `builtin:notes.rename` (`helmx notes rename <path> [--title <title>] [--new-path <newPath>] [--vault <id>]`): atomically rename or move a `.md` note inside a Vault and automatically rewrite same-vault relative Markdown links pointing to it; returns `{ vault, nodeId, oldPath, path, title, target, updatedLinks }`.
 - `builtin:notes.delete` (`helmx notes delete <path> [--vault <id>] [--delete-orphan-assets] [--exclude-assets <json>]`): safely delete a single `.md` note inside a Vault, optionally deleting unreferenced orphan assets strictly under `assets/` (retaining shared assets or on incomplete scan, never touching non-`assets/` files).
 - `builtin:notes.capture_conversation` (`helmx notes capture [--conversation-id <id>] [--vault <id>] [--hint <text>] [--model <model>]`): silently distill a conversation (post-`/clear`, head+middle+tail budgeted) via AI completion into a concise Markdown note in `inbox/YYYY-MM/` (or external vault root) with `source: helmx://conversation/<id>` frontmatter provenance (`409 model_not_configured` if no model is configured).
 - `builtin:notes.history` (`helmx notes history <path> [--vault <id>] [--limit <n>]`): list read-only Git commit history for a single note across local or remote Vaults (`gitAvailable`, `canInitGit`, `autoCommit`, `isOwnRepo`, `entries`; `idempotent: true`).
@@ -34,7 +35,7 @@ All actions enforce strict Vault-relative POSIX path validation (`.md` notes for
 
 ## Vault Layout
 
-- `inbox/` — chronological quick captures (`inbox/YYYY-MM/YYYYMMDD-HHmm-<slug>.md`).
+- `inbox/` — chronological quick captures (`inbox/YYYY-MM/<title>.md`).
 - `topics/` — evergreen topic notes and reference summaries.
 - `projects/` — ongoing project notes, decisions, and specifications.
 - `assets/` — attachments and non-Markdown resources.
@@ -43,16 +44,13 @@ Ignore hidden directories such as `.git/` or `.obsidian/`.
 
 ## Quick Capture Rules (Anti-AI-Bloat)
 
-1. **Path & filename**: write quick captures to `inbox/YYYY-MM/YYYYMMDD-HHmm-<slug>.md` using a short readable slug (ASCII kebab-case or concise Chinese words, no spaces).
-2. **Safe YAML Frontmatter**: always double-quote string values and tag array entries so colons, quotes, or brackets never break parsing:
+1. **Filename = Title (single title source)**: name notes directly by their concise human-readable title (`inbox/YYYY-MM/<title>.md`, avoiding reserved filename characters `\/:*?"<>|`). Do NOT write `title` or `captured_at` into YAML frontmatter, and do NOT repeat the filename as a leading `# <title>` unless intentional.
+2. **Zero-YAML by Default**: keep plain notes pure Markdown with NO YAML frontmatter. Emit minimal YAML frontmatter ONLY when `tags` or `/capture` `source` metadata is needed, always double-quoting strings and array items:
    ```markdown
    ---
-   title: "简短明确的标题"
    tags: ["标签1", "标签2"]
-   captured_at: "2026-04-12T10:30:00+08:00"
    ---
    ```
-3. **Single title source (frontmatter `title` only)**: the frontmatter `title` is the ONLY title of a note. NEVER start the body with an H1 that repeats the title (the Notes write boundary silently drops such a leading `# <title>` line on `create` / `save` / `capture`); use H1 in the body only for genuinely different section titles. Notes without a frontmatter title keep their H1 untouched — do not inject a title into them either.
 4. **Preserve short notes faithfully**: if the user's input is `<= 40` characters (a quick thought, quote, reminder) or a pure code/command snippet, NEVER expand it into verbose boilerplate sections ("背景 / 核心要点 / 行动建议"). Keep it crisp and faithful, fixing only obvious typos if helpful.
 5. **Preserve raw input on long reorganizations**: when restructuring long spoken notes, clippings, or rambling thoughts into clear Markdown prose, append a trailing raw-record block in pure Markdown (NEVER raw HTML `<details>`):
    ```markdown

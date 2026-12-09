@@ -114,6 +114,8 @@ export interface MarkdownEditorProps {
   highlightTemplateSlots?: boolean
   enableTemplateSlotInserter?: boolean
   toolbarVisible?: boolean
+  /** Allow switching to Markdown Source mode (`true` by default; `false` hides the mode toggle for pure WYSIWYG surfaces). */
+  allowSourceMode?: boolean
   forceSourceFallback?: boolean
   headerSlot?: ReactNode
   belowEditorSlot?: ReactNode
@@ -279,6 +281,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       highlightTemplateSlots = false,
       enableTemplateSlotInserter = false,
       toolbarVisible,
+      allowSourceMode = true,
       forceSourceFallback = false,
       headerSlot,
       belowEditorSlot,
@@ -332,12 +335,15 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const canEdit = !disabled && !readOnly
 
     const [uncontrolledMode, setUncontrolledMode] = useState<MarkdownEditorMode>(() =>
-      forceSourceFallback ? 'source' : defaultMode,
+      forceSourceFallback ? 'source' : !allowSourceMode ? 'wysiwyg' : defaultMode,
     )
-    const requestedMode = controlledMode ?? uncontrolledMode
-    const effectiveMode: MarkdownEditorMode = forceSourceFallback ? 'source' : requestedMode
-
     const [fallbackError, setFallbackError] = useState<string | null>(null)
+    const requestedMode = controlledMode ?? uncontrolledMode
+    const effectiveMode: MarkdownEditorMode = forceSourceFallback
+      ? 'source'
+      : !allowSourceMode && fallbackError === null
+        ? 'wysiwyg'
+        : requestedMode
     const [editorLoading, setEditorLoading] = useState<boolean>(false)
     const [editorReadySeq, setEditorReadySeq] = useState<number>(0)
     const [activeState, setActiveState] = useState<MarkdownEditorActiveState>(INITIAL_ACTIVE_STATE)
@@ -413,12 +419,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const setMode = useCallback(
       (nextMode: MarkdownEditorMode): void => {
         if (forceSourceFallback && nextMode === 'wysiwyg') return
+        if (!allowSourceMode && nextMode === 'source') return
         if (controlledMode === undefined) {
           setUncontrolledMode(nextMode)
         }
         onModeChangeRef.current?.(nextMode)
       },
-      [controlledMode, forceSourceFallback],
+      [allowSourceMode, controlledMode, forceSourceFallback],
     )
 
     const unregisterKeepAlive = useCallback((): void => {
@@ -1481,16 +1488,18 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               </div>
             ) : null}
 
-            <div className="helmx-md-toolbar-mode">
-              <SegmentedControl
-                size="sm"
-                aria-label={t(MARKDOWN_EDITOR_COPY.modeSwitchLabel)}
-                value={effectiveMode}
-                items={modeItems}
-                disabled={disabled || forceSourceFallback}
-                onValueChange={handleModeSegmentedChange}
-              />
-            </div>
+            {allowSourceMode ? (
+              <div className="helmx-md-toolbar-mode">
+                <SegmentedControl
+                  size="sm"
+                  aria-label={t(MARKDOWN_EDITOR_COPY.modeSwitchLabel)}
+                  value={effectiveMode}
+                  items={modeItems}
+                  disabled={disabled || forceSourceFallback}
+                  onValueChange={handleModeSegmentedChange}
+                />
+              </div>
+            ) : null}
           </div>
         ) : enableTemplateSlotInserter ? (
           <TemplateSlotBuilderPopover

@@ -146,7 +146,7 @@ export interface StoreNavActions {
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
-      replaceTarget?: ResolvedTarget
+      replaceTarget?: string | ResolvedTarget
     },
   ) => void
   openSpace: (space: SidebarSpace) => void
@@ -661,11 +661,17 @@ export function createStoreNavActions(
     if (opts?.history !== undefined) host.setPendingHistoryMode(opts.history)
     if (resolved.kind !== 'agent') clearStandbyFocusRequest()
     const nav = host.getNavSlice()
+    const resolvedReplaceTarget =
+      opts?.replaceTarget === undefined
+        ? undefined
+        : typeof opts.replaceTarget === 'string'
+          ? (resolveTargetString(opts.replaceTarget, conversations) ?? undefined)
+          : opts.replaceTarget
     const patch: Partial<NavSlice> = {}
     if (opts?.split) {
       if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
-        if (opts.replaceTarget !== undefined) {
-          const fromKey = rightStageFrameKey(opts.replaceTarget)
+        if (resolvedReplaceTarget !== undefined) {
+          const fromKey = rightStageFrameKey(resolvedReplaceTarget)
           const withoutFrom = closeRightStageTab(nav.rightStage, fromKey)
           if (withoutFrom !== nav.rightStage) {
             const nextCollapsed = withoutFrom.tabs.length === 0 ? false : nav.rightCollapsed
@@ -720,8 +726,8 @@ export function createStoreNavActions(
           : undefined
       const frame: RightStageFrame =
         existingConv?.kind === 'conversation' ? existingConv : resolved
-      if (opts.replaceTarget !== undefined) {
-        const fromKey = rightStageFrameKey(opts.replaceTarget)
+      if (resolvedReplaceTarget !== undefined) {
+        const fromKey = rightStageFrameKey(resolvedReplaceTarget)
         nextStage = replaceRightStageTab(
           nav.rightStage,
           fromKey,
@@ -743,7 +749,9 @@ export function createStoreNavActions(
       const incomingTabKey = tabKeyOf(resolved)
       const primarySlotChanged = outgoingTabKey !== incomingTabKey
       const replaceFromKey =
-        opts?.replaceTarget !== undefined ? tabKeyOf(opts.replaceTarget) : undefined
+        resolvedReplaceTarget !== undefined
+          ? tabKeyOf(resolvedReplaceTarget)
+          : undefined
       if (opts?.focus !== false) {
         patch.focusedPanel = 'primary'
       }

@@ -33,6 +33,7 @@ export interface NoteGitHistoryEntry {
   timestamp: number
   author: string
   subject: string
+  path?: string
 }
 
 export interface NoteGitHistoryResult {

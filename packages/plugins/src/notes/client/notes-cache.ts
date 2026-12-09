@@ -39,6 +39,12 @@ export interface CachedVaultsSnapshot {
   readonly fetchedAt: number
 }
 
+interface PendingTabSeed {
+  shouldEdit: boolean
+  seedNote?: NoteReadResult
+  initialFocus?: 'title' | 'body' | null
+}
+
 interface NotesSharedCacheStore {
   vaults: NotesVaultInfo[] | null
   vaultsLoaded: boolean
@@ -51,8 +57,7 @@ interface NotesSharedCacheStore {
   indexByVault: Map<string, CachedVaultIndexEntry>
   indexInFlightByVault: Map<string, Promise<CachedVaultIndexEntry>>
   indexReqSeqByVault: Map<string, number>
-  pendingInitialEditByTabKey: Set<string>
-  pendingCreatedNoteByTabKey: Map<string, NoteReadResult>
+  pendingSeedByTabKey: Map<string, PendingTabSeed>
   lastMetaRev: number | null
   listeners: Set<() => void>
   version: number
@@ -73,8 +78,7 @@ function createStore(): NotesSharedCacheStore {
     indexByVault: new Map(),
     indexInFlightByVault: new Map(),
     indexReqSeqByVault: new Map(),
-    pendingInitialEditByTabKey: new Set(),
-    pendingCreatedNoteByTabKey: new Map(),
+    pendingSeedByTabKey: new Map(),
     lastMetaRev: null,
     listeners: new Set(),
     version: 0,
@@ -304,27 +308,31 @@ export function clearNotesVaultIndexOfflineState(vaultId: string): void {
   emit(store)
 }
 
-export function markPendingInitialEdit(tabKey: string, seedNote?: NoteReadResult): void {
+export function markPendingInitialEdit(
+  tabKey: string,
+  seedNote?: NoteReadResult,
+  options?: { editing?: boolean; initialFocus?: 'title' | 'body' | null },
+): void {
   if (tabKey === '') return
   const store = getStore()
-  store.pendingInitialEditByTabKey.add(tabKey)
-  if (seedNote !== undefined) {
-    store.pendingCreatedNoteByTabKey.set(tabKey, seedNote)
-  }
+  store.pendingSeedByTabKey.set(tabKey, {
+    shouldEdit: options?.editing ?? true,
+    ...(seedNote !== undefined ? { seedNote } : {}),
+    initialFocus: options?.initialFocus !== undefined ? options.initialFocus : 'title',
+  })
 }
 
 export function consumePendingInitialEdit(tabKey: string): {
   shouldEdit: boolean
   seedNote?: NoteReadResult
+  initialFocus?: 'title' | 'body' | null
 } {
   if (tabKey === '') return { shouldEdit: false }
   const store = getStore()
-  const shouldEdit = store.pendingInitialEditByTabKey.delete(tabKey)
-  const seedNote = store.pendingCreatedNoteByTabKey.get(tabKey)
-  if (seedNote !== undefined) {
-    store.pendingCreatedNoteByTabKey.delete(tabKey)
-  }
-  return seedNote !== undefined ? { shouldEdit, seedNote } : { shouldEdit }
+  const entry = store.pendingSeedByTabKey.get(tabKey)
+  if (entry === undefined) return { shouldEdit: false }
+  store.pendingSeedByTabKey.delete(tabKey)
+  return entry
 }
 
 export function resetNotesCacheForTests(): void {
@@ -342,8 +350,7 @@ export function resetNotesCacheForTests(): void {
   for (const [vaultId, seq] of store.indexReqSeqByVault.entries()) {
     store.indexReqSeqByVault.set(vaultId, seq + 1)
   }
-  store.pendingInitialEditByTabKey.clear()
-  store.pendingCreatedNoteByTabKey.clear()
+  store.pendingSeedByTabKey.clear()
   store.lastMetaRev = null
   emit(store)
 }

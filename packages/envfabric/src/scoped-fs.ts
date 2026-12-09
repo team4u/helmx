@@ -33,6 +33,8 @@ import {
   type ScopedFsReadTextOptions,
   type ScopedFsReadTextResult,
   type ScopedFsRemoveFileOptions,
+  type ScopedFsRenameFileOptions,
+  type ScopedFsRenameFileResult,
   type ScopedFsStat,
   type ScopedFsTarget,
   type ScopedFsWriteBinaryOptions,
@@ -1063,6 +1065,61 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
           }
           const removeRes = await env.remove(resolved.absPath, { recursive: false, force: false }, ctx)
           if (!removeRes.ok) throw mapFsError(removeRes.error, nodeId, normRel)
+        },
+        { signal: opts?.signal },
+      )
+    },
+
+    async renameFile(
+      fromRelPath: string,
+      toRelPath: string,
+      opts?: ScopedFsRenameFileOptions,
+    ): Promise<ScopedFsRenameFileResult> {
+      const normFrom = normalizeScopedRelPath(fromRelPath)
+      const normTo = normalizeScopedRelPath(toRelPath)
+      const rejectSymlink = opts?.rejectSymlink !== false
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+
+      return deps.withTargetLock(
+        { nodeId, path: canonRoot },
+        async () => {
+          assertOnline(opts?.signal)
+          const resolvedFrom = await resolveExistingContained(env, canonRoot, normFrom, shape, ctx, {
+            rejectSymlinkLeaf: rejectSymlink,
+          })
+          if (resolvedFrom.info.kind === 'directory') {
+            throw new HelmxError('is_directory', `cannot renameFile on directory '${normFrom}'`, 400, {
+              nodeId,
+              path: normFrom,
+            })
+          }
+          if (normFrom === normTo) {
+            return { size: resolvedFrom.info.size, mtimeMs: resolvedFrom.info.mtimeMs }
+          }
+
+          const dest = await prepareWriteTarget(
+            env,
+            canonRoot,
+            normTo,
+            shape,
+            ctx,
+            opts?.mkdirParents === true,
+          )
+          const caseOnlySameFile = normFrom.toLowerCase() === normTo.toLowerCase()
+          if (dest.existingInfo !== undefined && opts?.overwrite !== true && !caseOnlySameFile) {
+            throw new HelmxError('already_exists', `file already exists on node ${nodeId}: ${normTo}`, 409, {
+              nodeId,
+              path: normTo,
+            })
+          }
+
+          const renameRes = await env.renameFile(resolvedFrom.absPath, dest.absPath, ctx)
+          if (!renameRes.ok) throw mapFsError(renameRes.error, nodeId, normTo)
+          const afterInfo = await env.fileInfo(dest.absPath, ctx)
+          return {
+            size: afterInfo.ok ? afterInfo.value.size : resolvedFrom.info.size,
+            mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now(),
+          }
         },
         { signal: opts?.signal },
       )

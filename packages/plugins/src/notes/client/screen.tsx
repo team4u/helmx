@@ -406,12 +406,16 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         vaultLabels={model.vaultLabels}
         notePath={session?.path ?? parsedTab.relPath}
         sessionKey={tabKey}
+        mountId={session?.mountId ?? tabKey}
         activeNote={session?.note}
         noteLoading={session?.loading ?? false}
         noteError={session?.error}
         editing={session?.editing ?? false}
         isActiveTab={isActiveTab}
         draftContent={session?.draftContent ?? ''}
+        draftTitle={session?.draftTitle}
+        titleError={session?.titleError}
+        renamingTitle={session?.renamingTitle === true}
         isDirty={isNoteSessionDirty(session)}
         saving={session?.saving === true}
         saveConflict={session?.saveConflict ?? false}
@@ -429,6 +433,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onDoubleClickTitleToEdit={() => model.startEdit(tabKey, 'title')}
         onSearchNotes={model.searchNotesForLink}
         onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
+        onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}
+        onCommitTitleRename={(opts) => model.commitTitleRename(tabKey, opts)}
         onDraftChange={(value) => model.setDraftContent(tabKey, value)}
         onSaveEdit={() => void model.saveEdit(tabKey)}
         onCompleteEdit={() => void model.completeEdit(tabKey)}
@@ -576,11 +582,14 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       <KeepAliveBoundary active={activeNoteTabKey === ''}>
         <NoteStreamView {...streamProps} foldersTrigger={!showTabStrip ? foldersPopover : undefined} />
       </KeepAliveBoundary>
-      {model.keptAliveNotePaths.map((tabKey) => (
-        <KeepAliveBoundary key={tabKey} active={tabKey === activeNoteTabKey}>
-          {renderNoteReaderPane(tabKey, tabKey === activeNoteTabKey)}
-        </KeepAliveBoundary>
-      ))}
+      {model.keptAliveNotePaths.map((tabKey) => {
+        const keptSession = model.sessionsByPath[tabKey]
+        return (
+          <KeepAliveBoundary key={keptSession?.mountId ?? tabKey} active={tabKey === activeNoteTabKey}>
+            {renderNoteReaderPane(tabKey, tabKey === activeNoteTabKey)}
+          </KeepAliveBoundary>
+        )
+      })}
     </div>
   )
 

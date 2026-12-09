@@ -119,6 +119,7 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
         }
 
         const renderDomFromMarkdown = (md: string): void => {
+          pm.setAttribute('data-markdown', md)
           clearImgDisposers()
           pm.replaceChildren()
           const p = document.createElement('p')
@@ -207,8 +208,16 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
           }
         }
 
+        const onTestSetMarkdown = (ev: Event): void => {
+          const detail = (ev as CustomEvent<string>).detail
+          if (typeof detail === 'string') {
+            mutate(detail)
+          }
+        }
+
         pm.addEventListener('keydown', onKeyDown)
         pm.addEventListener('click', onClick)
+        pm.addEventListener('test:set-markdown', onTestSetMarkdown)
         opts.container.replaceChildren(pm)
 
         const mutate = (
@@ -228,6 +237,12 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
           renderDomFromMarkdown(currentMd)
           opts.onSelectionChange?.(currentState)
           opts.onUserMarkdownChange(currentMd)
+          opts.onCursorContextChange?.({
+            textBeforeCursor: currentMd,
+            isAtDocStart: currentMd.length === 0,
+            isAtDocEnd: true,
+            inStructuredBlock: false,
+          })
         }
 
         const noop = (): void => {}
@@ -317,6 +332,7 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
             clearImgDisposers()
             pm.removeEventListener('keydown', onKeyDown)
             pm.removeEventListener('click', onClick)
+            pm.removeEventListener('test:set-markdown', onTestSetMarkdown)
             pm.remove()
           },
         }
@@ -421,13 +437,17 @@ export async function waitForProseMirror(host: ParentNode): Promise<HTMLElement>
   assert.fail('Timed out waiting for Headless Milkdown .ProseMirror to mount')
 }
 
-export async function switchEditorMode(host: ParentNode, modeLabel: string): Promise<void> {
-  const modeWrap = host.querySelector('.helmx-md-toolbar-mode')
-  assert.ok(modeWrap !== null, 'expected .helmx-md-toolbar-mode')
-  const btn = buttonByText(modeWrap, modeLabel)
+export function getWysiwygBody(host: ParentNode): string {
+  const pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
+  assert.ok(pm !== null, 'expected .helmx-md-host .ProseMirror')
+  return pm.getAttribute('data-markdown') ?? ''
+}
+
+export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Promise<void> {
+  const pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
+  assert.ok(pm !== null, 'expected .helmx-md-host .ProseMirror')
   await act(async () => {
-    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    btn.click()
+    pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown }))
   })
   await act(async () => {})
 }
@@ -836,7 +856,7 @@ export function createHarness(options: {
     callAction: (actionId, input) => port.invokePluginAction('builtin:notes', actionId, input),
     fetchRoute,
     submitInput: async () => {},
-    openScreen: (target) => port.openTarget(target),
+    openScreen: (target, options) => port.openTarget(target, options),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
     openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
     openConversationDrawer: () => {},

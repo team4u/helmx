@@ -1206,29 +1206,33 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
     await mkdir(path.join(vaultDir, '.git'), { recursive: true })
 
-    const capOlderPath = path.join(vaultDir, 'inbox', '2026-04', '20260412-0930-k8s-tip.md')
-    const capNewerPath = path.join(vaultDir, 'inbox', '2026-04', '20260413-1100-blueprint-cap.md')
-    const docOlderPath = path.join(vaultDir, 'topics', 'sqlite-wal.md')
-    const docNewerPath = path.join(vaultDir, 'topics', 'blueprint-doc.md')
+    const capOlderRel = 'inbox/2026-04/Kubernetes 排障速记.md'
+    const capNewerRel = 'inbox/2026-04/Architecture Capture.md'
+    const docOlderRel = 'topics/SQLite WAL 性能调优.md'
+    const docNewerRel = 'topics/Architecture Document.md'
+    const capOlderPath = path.join(vaultDir, capOlderRel)
+    const capNewerPath = path.join(vaultDir, capNewerRel)
+    const docOlderPath = path.join(vaultDir, docOlderRel)
+    const docNewerPath = path.join(vaultDir, docNewerRel)
 
     await writeFile(
       capOlderPath,
-      '---\ntitle: "Kubernetes 排障速记"\ntags: ["运维", "k8s"]\ncaptured_at: "2026-04-12T09:30:00Z"\n---\n\n使用 kubectl describe pod 定位 CrashLoopBackOff。\n',
+      '---\ntags: ["运维", "k8s"]\n---\n\n使用 kubectl describe pod 定位 CrashLoopBackOff。\n',
       'utf-8',
     )
     await writeFile(
       capNewerPath,
-      `---\ntitle: "Architecture Capture (${noteSecret})"\ntags: ["arch"]\ncaptured_at: "2026-04-13T11:00:00Z"\n---\n\nShared blueprint keyword inside capture body with ${noteSecret}.\n`,
+      `---\ntags: ["arch"]\n---\n\nShared blueprint keyword inside capture body with ${noteSecret}.\n`,
       'utf-8',
     )
     await writeFile(
       docOlderPath,
-      '---\ntitle: "SQLite WAL 性能调优"\ntags: ["数据库", "sqlite"]\n---\n\n开启 WAL 模式和 busy_timeout 可显著降低锁竞争。\n',
+      '---\ntags: ["数据库", "sqlite"]\n---\n\n开启 WAL 模式和 busy_timeout 可显著降低锁竞争。\n',
       'utf-8',
     )
     await writeFile(
       docNewerPath,
-      '---\ntitle: "Architecture Document"\ntags: ["arch"]\n---\n\nShared blueprint keyword inside document body.\n',
+      '---\ntags: ["arch"]\n---\n\nShared blueprint keyword inside document body.\n',
       'utf-8',
     )
     await writeFile(path.join(vaultDir, '.git', 'hidden-note.md'), '# Kubernetes hidden\n', 'utf-8')
@@ -1254,15 +1258,15 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.equal(captureHit.title, 'Kubernetes 排障速记')
     assert.equal(captureHit.icon, 'file-text')
     assert.deepEqual(captureHit.badge, { en: 'Note', 'zh-CN': '笔记' })
-    assert.ok(typeof captureHit.subtitle === 'string' && captureHit.subtitle.includes('inbox/2026-04/20260412-0930-k8s-tip.md'))
+    assert.ok(typeof captureHit.subtitle === 'string' && captureHit.subtitle.includes(capOlderRel))
     assert.ok(captureHit.subtitle.includes('#运维'))
     assert.equal(
       captureHit.target,
-      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent('inbox/2026-04/20260412-0930-k8s-tip.md')}`,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(capOlderRel)}`,
     )
     const capParams = parseTargetQuery(captureHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
     assert.deepEqual([...capParams.keys()], ['path'])
-    assert.equal(capParams.get('path'), 'inbox/2026-04/20260412-0930-k8s-tip.md')
+    assert.equal(capParams.get('path'), capOlderRel)
 
     // Search topics note by tag -> unified deep link (?path=), icon, and badge
     const docHits = await provider.search({ query: 'sqlite', limit: 8 }, new AbortController().signal)
@@ -1271,15 +1275,15 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.equal(docHit.title, 'SQLite WAL 性能调优')
     assert.equal(docHit.icon, 'file-text')
     assert.deepEqual(docHit.badge, { en: 'Note', 'zh-CN': '笔记' })
-    assert.ok(typeof docHit.subtitle === 'string' && docHit.subtitle.includes('topics/sqlite-wal.md'))
+    assert.ok(typeof docHit.subtitle === 'string' && docHit.subtitle.includes(docOlderRel))
     assert.ok(docHit.subtitle.includes('#sqlite'))
     assert.equal(
       docHit.target,
-      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent('topics/sqlite-wal.md')}`,
+      `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(docOlderRel)}`,
     )
     const docParams = parseTargetQuery(docHit.target, `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}`)
     assert.deepEqual([...docParams.keys()], ['path'])
-    assert.equal(docParams.get('path'), 'topics/sqlite-wal.md')
+    assert.equal(docParams.get('path'), docOlderRel)
 
     // Unified search keywords match across all Vault folders (all 4 notes carry keyword '速记')
     const captureKeywordHits = await provider.search({ query: '速记', limit: 10 }, new AbortController().signal)
@@ -1288,7 +1292,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     // 2-char CJK body/tag search via NotesSearchIndex hybrid LIKE
     const cjkTwoCharHits = await provider.search({ query: '调优', limit: 8 }, new AbortController().signal)
     assert.equal(cjkTwoCharHits.length, 1)
-    assert.equal(cjkTwoCharHits[0]!.id, 'note:topics/sqlite-wal.md')
+    assert.equal(cjkTwoCharHits[0]!.id, `note:${docOlderRel}`)
 
     // Secret redaction: searching secret yields 0 hits and hits never contain secret
     assert.deepEqual(await provider.search({ query: noteSecret, limit: 8 }, new AbortController().signal), [])
@@ -1304,7 +1308,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     )
     assert.deepEqual(
       searchOnInbox.map((h) => h.id),
-      ['note:inbox/2026-04/20260413-1100-blueprint-cap.md', 'note:topics/blueprint-doc.md'],
+      [`note:${capNewerRel}`, `note:${docNewerRel}`],
     )
     assert.ok(searchOnInbox[0]!.score! > searchOnInbox[1]!.score!)
     assert.equal(JSON.stringify(searchOnInbox).includes(noteSecret), false)
@@ -1319,7 +1323,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     )
     assert.deepEqual(
       searchOnTopics.map((h) => h.id),
-      ['note:topics/blueprint-doc.md', 'note:inbox/2026-04/20260413-1100-blueprint-cap.md'],
+      [`note:${docNewerRel}`, `note:${capNewerRel}`],
     )
     assert.ok(searchOnTopics[0]!.score! > searchOnTopics[1]!.score!)
 
@@ -1337,7 +1341,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     // Hidden files and symlinks escaping Vault must never appear
     const k8sHits = await provider.search({ query: 'Kubernetes', limit: 10 }, new AbortController().signal)
     assert.equal(k8sHits.length, 1)
-    assert.equal(k8sHits[0]!.id, 'note:inbox/2026-04/20260412-0930-k8s-tip.md')
+    assert.equal(k8sHits[0]!.id, `note:${capOlderRel}`)
 
     // Limit & AbortSignal enforcement on search
     const limited = await provider.search({ query: 'notes', limit: 1 }, new AbortController().signal)
@@ -1355,10 +1359,10 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.deepEqual(
       suggestInbox.map((item) => item.id),
       [
-        'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
-        'note:inbox/2026-04/20260412-0930-k8s-tip.md',
-        'note:topics/blueprint-doc.md',
-        'note:topics/sqlite-wal.md',
+        `note:${capNewerRel}`,
+        `note:${capOlderRel}`,
+        `note:${docNewerRel}`,
+        `note:${docOlderRel}`,
       ],
     )
     assertStrictlyDescendingScores('notes.suggest.inbox', suggestInbox)
@@ -1375,10 +1379,10 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.deepEqual(
       suggestTopics.map((item) => item.id),
       [
-        'note:topics/blueprint-doc.md',
-        'note:topics/sqlite-wal.md',
-        'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
-        'note:inbox/2026-04/20260412-0930-k8s-tip.md',
+        `note:${docNewerRel}`,
+        `note:${docOlderRel}`,
+        `note:${capNewerRel}`,
+        `note:${capOlderRel}`,
       ],
     )
     assertStrictlyDescendingScores('notes.suggest.topics', suggestTopics)
@@ -1394,10 +1398,10 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.deepEqual(
       suggestDefault.map((item) => item.id),
       [
-        'note:topics/blueprint-doc.md',
-        'note:inbox/2026-04/20260413-1100-blueprint-cap.md',
-        'note:inbox/2026-04/20260412-0930-k8s-tip.md',
-        'note:topics/sqlite-wal.md',
+        `note:${docNewerRel}`,
+        `note:${capNewerRel}`,
+        `note:${capOlderRel}`,
+        `note:${docOlderRel}`,
       ],
     )
 
@@ -1431,10 +1435,10 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.deepEqual(
       httpSuggest.items.map((item) => `${item.itemId}:${item.contextMatch}`),
       [
-        'note:inbox/2026-04/20260413-1100-blueprint-cap.md:primary',
-        'note:inbox/2026-04/20260412-0930-k8s-tip.md:primary',
-        'note:topics/blueprint-doc.md:primary',
-        'note:topics/sqlite-wal.md:primary',
+        `note:${capNewerRel}:primary`,
+        `note:${capOlderRel}:primary`,
+        `note:${docNewerRel}:primary`,
+        `note:${docOlderRel}:primary`,
       ],
     )
     assert.equal(JSON.stringify(httpSuggest).includes(noteSecret), false)

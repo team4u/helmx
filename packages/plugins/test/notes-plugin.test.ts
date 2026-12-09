@@ -43,7 +43,12 @@ import {
   type NotesListAssetsResult,
   type WriteVaultAssetResult,
 } from '../src/notes/assets.js'
-import { normalizeNoteTitleSource, parseNoteMarkdown } from '../src/notes/frontmatter.js'
+import {
+  parseNoteMarkdown,
+  sanitizeNoteFilenameTitle,
+  validateNoteFilenameTitle,
+} from '../src/notes/frontmatter.js'
+import { rewriteRelativeNoteLinksInMarkdown } from '../src/notes/markdown-links.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
   NOTES_PLUGIN_ID,
@@ -58,6 +63,7 @@ import {
   type NoteDeleteResult,
   type NoteHistoryResult,
   type NoteReadResult,
+  type NoteRenameResult,
   type NoteRevisionResult,
   type NoteSaveResult,
   type NotesIndexResult,
@@ -91,41 +97,41 @@ import {
 } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred, openMinimalRuntime, sameRealPath, waitFor } from './helpers/plugin-test-env.js'
 
-test('frontmatter parser: parses double-quoted/unquoted colons, inline & multiline Chinese tags, and trailing raw record without throwing', () => {
+test('frontmatter parser: filename is sole title source while parsing tags, custom fields, and trailing raw record without throwing', () => {
   const richNote = [
-    '---', 'title: "架构评审: Helmx \"微内核\" 边界"', 'tags: ["架构", "笔记:速记", "Helmx"]',
-    'captured_at: "2026-04-12T10:30:00+08:00"', '---', '',
+    '---', 'tags: ["架构", "笔记:速记", "Helmx"]', '---', '',
     '先保留一条正文分隔线：', '', '---', '', '核心结论：保持机制与策略分离。', '',
     '---', '', '### 原始记录', '', '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。',
   ].join('\n')
-  const parsed = parseNoteMarkdown(richNote, 'inbox/2026-04/20260412-1030-arch.md')
-  assert.equal(parsed.title, '架构评审: Helmx "微内核" 边界')
+  const parsed = parseNoteMarkdown(richNote, 'inbox/2026-04/架构评审 Helmx 微内核边界.md')
+  assert.equal(parsed.title, '架构评审 Helmx 微内核边界')
   assert.deepEqual(parsed.tags, ['架构', '笔记:速记', 'Helmx'])
-  assert.equal(parsed.capturedAt, '2026-04-12T10:30:00+08:00')
   assert.ok(parsed.body.includes('核心结论：保持机制与策略分离。') && !parsed.body.includes('### 原始记录'))
   assert.equal(parsed.rawRecord, '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。')
   assert.ok(parsed.excerpt.length > 0)
 
   const parsedMulti = parseNoteMarkdown(
-    '---\ntitle: API: 认证与会话设计\ntags:\n  - 后端\n  - \'OAuth:PKCE\'\n  - "中文标签"\n  - 后端\n---\n\n# 忽略 H1，优先 frontmatter 标题\n\n正文第一段。',
-    'topics/auth.md',
+    '---\ntags:\n  - 后端\n  - \'OAuth:PKCE\'\n  - "中文标签"\n  - 后端\n---\n\n# 正文小节\n\n正文第一段。',
+    'topics/认证与会话设计.md',
   )
-  assert.equal(parsedMulti.title, 'API: 认证与会话设计')
+  assert.equal(parsedMulti.title, '认证与会话设计')
   assert.deepEqual(parsedMulti.tags, ['后端', 'OAuth:PKCE', '中文标签'])
   assert.equal(parsedMulti.rawRecord, undefined)
 
-  assert.equal(parseNoteMarkdown('---\ntitle: "unclosed\n\n# 真实标题\n\n内容', 'topics/fallback-name.md').title, '真实标题')
+  // Unclosed frontmatter still derives title cleanly from filename without throwing.
+  assert.equal(parseNoteMarkdown('---\ntags: "unclosed\n\n# 真实标题\n\n内容', 'topics/fallback-name.md').title, 'fallback-name')
 
-  const parsedPlain = parseNoteMarkdown('只有一句短笔记，没有标题。', 'inbox/2026-04/20260412-short-note.md')
-  assert.equal(parsedPlain.title, '20260412-short-note')
+  const parsedPlain = parseNoteMarkdown('只有一句短笔记，没有标题。', 'inbox/2026-04/短笔记.md')
+  assert.equal(parsedPlain.title, '短笔记')
   assert.equal(parsedPlain.body, '只有一句短笔记，没有标题。')
   assert.equal(parsedPlain.extraFields, undefined)
 
+  // External vaults' custom fields (including legacy title) remain preserved read-only in extraFields.
   const parsedClipping = parseNoteMarkdown(
-    '---\ntitle: "剪藏: 微内核设计"\nsource: "https://example.com/microkernel"\ntags: ["架构"]\nreviewers:\n  - alice\n  - bob\nsummary: |\n  第一点\n  第二点\n---\n\n剪藏正文。',
+    '---\nsource: "https://example.com/microkernel"\ntags: ["架构"]\nreviewers:\n  - alice\n  - bob\nsummary: |\n  第一点\n  第二点\n---\n\n剪藏正文。',
     'inbox/2026-04/clipping.md',
   )
-  assert.equal(parsedClipping.title, '剪藏: 微内核设计')
+  assert.equal(parsedClipping.title, 'clipping')
   assert.deepEqual(parsedClipping.tags, ['架构'])
   assert.deepEqual(parsedClipping.extraFields, [
     { key: 'source', value: 'https://example.com/microkernel' },
@@ -134,32 +140,35 @@ test('frontmatter parser: parses double-quoted/unquoted colons, inline & multili
   ])
 })
 
-test('normalizeNoteTitleSource: frontmatter title is the single title source (drop only the first exactly-equal H1, preserve everything else byte-for-byte)', () => {
-  const cases: ReadonlyArray<readonly [string, string, string]> = [
+test('filename title validation, sanitization, and relative Markdown link rewriting', () => {
+  assert.equal(validateNoteFilenameTitle('  架构评审 (v2)  '), '架构评审 (v2)')
+  for (const bad of ['', '   ', 'a/b', 'a\\b', 'a:b', 'a*b', 'a?b', 'a"b', 'a<b', 'a>b', 'a|b', '.', '..', '.hidden']) {
+    assertThrowsValidation(() => validateNoteFilenameTitle(bad), `expected validation_error for "${bad}"`)
+  }
+  assert.equal(sanitizeNoteFilenameTitle('Design Draft: v1 / API?'), 'Design Draft- v1 - API')
+  assert.equal(sanitizeNoteFilenameTitle('   '), 'Untitled')
+
+  const rewritten = rewriteRelativeNoteLinksInMarkdown(
     [
-      '---\ntitle: "架构评审"\ntags: ["架构"]\n---\n\n# 架构评审\n\n正文第一段。\n\n# 架构评审\n',
-      '---\ntitle: "架构评审"\ntags: ["架构"]\n---\n\n正文第一段。\n\n# 架构评审\n',
-      'drop only first matching H1',
-    ],
-    ['---\ntitle: "架构评审"\n---\n\n# 另一个主题\n\n正文。\n', '---\ntitle: "架构评审"\n---\n\n# 另一个主题\n\n正文。\n', 'preserve different H1'],
-    ["---\ntitle: '纯标题'\n---\n\n# 纯标题\n\n正文。\n", "---\ntitle: '纯标题'\n---\n\n正文。\n", 'single-quoted title'],
-    ['---\ntitle: ""\n---\n\n# 空标题\n\n正文。\n', '---\ntitle: ""\n---\n\n# 空标题\n\n正文。\n', 'empty title'],
-    ['---\ntags: ["x"]\n---\n\n# 无标题键\n\n正文。\n', '---\ntags: ["x"]\n---\n\n# 无标题键\n\n正文。\n', 'missing title key'],
-    ['# 纯 Markdown\n\n正文。\n', '# 纯 Markdown\n\n正文。\n', 'no frontmatter'],
-    ['---\ntitle: "架构"\n---\n\n# 架构评审\n\n正文。\n', '---\ntitle: "架构"\n---\n\n# 架构评审\n\n正文。\n', 'partial match preserved'],
-    ['---\ntitle: "架构评审"\n---\n\n# 架构评审（草稿）\n\n正文。\n', '---\ntitle: "架构评审"\n---\n\n# 架构评审（草稿）\n\n正文。\n', 'extra text preserved'],
-    ['---\ntitle: "标题"\n---\n\n   # 标题 ##   \n\n正文。\n', '---\ntitle: "标题"\n---\n\n正文。\n', 'closing hashes & <=3 spaces'],
-    ['---\ntitle: "标题"\n---\n\n    # 标题\n\n正文。\n', '---\ntitle: "标题"\n---\n\n    # 标题\n\n正文。\n', '4-space code block preserved'],
-    ['\uFEFF---\r\ntitle: "CRLF 标题"\r\n---\r\n\r\n# CRLF 标题\r\n\r\n正文。\r\n', '\uFEFF---\r\ntitle: "CRLF 标题"\r\n---\r\n\r\n正文。\r\n', 'BOM & CRLF preserved'],
-    ['---\ntitle: "标题"\n---\n\n先来一段。\n\n# 标题\n', '---\ntitle: "标题"\n---\n\n先来一段。\n\n# 标题\n', 'H1 after paragraph preserved'],
-    ['---\ntitle: "x"\n---\n\n# x', '---\ntitle: "x"\n---\n\n', 'H1 at EOF without newline'],
-  ]
-  for (const [input, expected, label] of cases) {
-    assert.equal(normalizeNoteTitleSource(input), expected, label)
-  }
-  for (const raw of ['', '---\n', '---\ntitle: "x"\n', '---\ntitle: "x"\n---', 'plain text without frontmatter']) {
-    assert.equal(normalizeNoteTitleSource(raw), raw)
-  }
+      'See [Old Title](./old-note.md#sec-1 "Hover") and [Sub](../topics/old-note.md).',
+      'Deep link: [Deep](screen:builtin:notes/library?path=topics%2Fold-note.md).',
+      'Other vault stays: [Other](screen:builtin:notes/library?vault=other&path=topics%2Fold-note.md).',
+      '```md',
+      '[Code](./old-note.md)',
+      '```',
+      'Inline `[Code](./old-note.md)` stays untouched.',
+    ].join('\n'),
+    'default',
+    'topics/index.md',
+    'topics/old-note.md',
+    'topics/新标题.md',
+  )
+  assert.equal(rewritten.updatedCount, 3)
+  assert.ok(rewritten.markdown.includes('[Old Title](新标题.md#sec-1 "Hover")'))
+  assert.ok(rewritten.markdown.includes('[Sub](新标题.md)'))
+  assert.ok(rewritten.markdown.includes('[Deep](screen:builtin:notes/library?path=topics%2F%E6%96%B0%E6%A0%87%E9%A2%98.md)'))
+  assert.ok(rewritten.markdown.includes('vault=other&path=topics%2Fold-note.md'))
+  assert.ok(rewritten.markdown.includes('[Code](./old-note.md)'))
 })
 
 test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 24 code points, and SYSTEM.md summary <= 100 code points', () => {
@@ -317,6 +326,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     ['edit', false, ['notes', 'edit'], [{ field: 'path', required: true }]],
     ['create', false, ['notes', 'create'], undefined],
     ['save', false, ['notes', 'save'], [{ field: 'path', required: true }]],
+    ['rename', false, ['notes', 'rename'], [{ field: 'path', required: true }]],
     ['delete', false, ['notes', 'delete'], [{ field: 'path', required: true }]],
     ['capture_conversation', false, ['notes', 'capture'], undefined],
     ['history', true, ['notes', 'history'], [{ field: 'path', required: true }]],
@@ -354,9 +364,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   for (const note of idx.notes) {
     assert.deepEqual(
       Object.keys(note).sort(),
-      note.capturedAt !== undefined
-        ? ['capturedAt', 'excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title']
-        : ['excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title'],
+      ['excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title'],
     )
   }
   assert.equal(idx.notes.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')), false)
@@ -367,7 +375,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
 
   // 2) read
   const readRes = await h.invoke<NoteReadResult>('read', { path: 'inbox/2026-04/20260412-1100-newer.md' })
-  assert.equal(readRes.title, '新速记: 重要')
+  assert.equal(readRes.title, '20260412-1100-newer')
   assert.equal('body' in readRes || 'rawRecord' in readRes, false)
   assert.ok(readRes.content.includes('核心想法。') && readRes.content.includes('口述原始记录。'))
   assert.equal(readRes.startLine, 1)
@@ -379,47 +387,30 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   await assertRejectsCode(() => h.invoke('read', { path: '.obsidian/secret.md' }), 'validation_error', 400)
   await assertRejectsCode(() => h.invoke('read', { path: 'topics/escape.md' }), 'notes_path_escape', 403)
 
-  // 3) save: CAS conflict, secret redaction, title-source normalization
+  // 3) save: CAS conflict, secret redaction, lossless body preservation
   const revBeforeSave = h.readRev()
   await assertRejectsCode(() => h.invoke('save', { path: 'inbox/2026-04/20260412-1100-newer.md', content: 'stale', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
 
   const saved = await h.invoke<NoteSaveResult>('save', {
     path: 'inbox/2026-04/20260412-1100-newer.md',
-    content: `---\ntitle: "新速记: 已修订"\ntags: ["产品"]\n---\n\n含机密 ${secretValue}\n`,
+    content: `---\ntags: ["产品"]\n---\n\n含机密 ${secretValue}\n`,
     expectedSha256: readRes.sha256,
   })
   assert.notEqual(saved.sha256, readRes.sha256)
   assert.equal((await readFile(path.join(h.vaultDir, 'inbox/2026-04/20260412-1100-newer.md'), 'utf-8')).includes(secretValue), false)
   assert.equal(h.readRev(), revBeforeSave + 1)
 
-  const savedDup = await h.invoke<NoteSaveResult>('save', {
+  const savedPlain = await h.invoke<NoteSaveResult>('save', {
     path: 'inbox/2026-04/20260412-1100-newer.md',
-    content: '---\ntitle: "重复标题"\n---\n\n# 重复标题\n\n正文保留。\n\n# 重复标题\n',
+    content: '# 保留正文标题\n\n正文保留。\n',
     expectedSha256: saved.sha256,
   })
-  assert.equal(savedDup.content, '---\ntitle: "重复标题"\n---\n\n正文保留。\n\n# 重复标题\n')
-  assert.equal(await readFile(path.join(h.vaultDir, 'inbox/2026-04/20260412-1100-newer.md'), 'utf-8'), savedDup.content)
-  const readDup = await h.invoke<NoteReadResult>('read', { path: 'inbox/2026-04/20260412-1100-newer.md' })
-  assert.equal(readDup.title, '重复标题')
-  assert.equal(parseNoteMarkdown(readDup.content, readDup.path).body, '正文保留。\n\n# 重复标题')
-
-  const savedNoFmTitle = await h.invoke<NoteSaveResult>('save', {
-    path: 'inbox/2026-04/20260412-1100-newer.md',
-    content: '# 没有 Frontmatter 标题\n\n正文。\n',
-    expectedSha256: savedDup.sha256,
-  })
-  assert.equal(savedNoFmTitle.content, '# 没有 Frontmatter 标题\n\n正文。\n')
-
-  const savedOtherH1 = await h.invoke<NoteSaveResult>('save', {
-    path: 'inbox/2026-04/20260412-1100-newer.md',
-    content: '---\ntitle: "甲"\n---\n\n# 乙\n\n正文。\n',
-    expectedSha256: savedNoFmTitle.sha256,
-  })
-  assert.equal(savedOtherH1.content, '---\ntitle: "甲"\n---\n\n# 乙\n\n正文。\n')
-  assert.equal(h.readRev(), revBeforeSave + 4)
+  assert.equal(savedPlain.content, '# 保留正文标题\n\n正文保留。\n')
+  assert.equal(await readFile(path.join(h.vaultDir, 'inbox/2026-04/20260412-1100-newer.md'), 'utf-8'), savedPlain.content)
+  assert.equal(h.readRev(), revBeforeSave + 2)
   await assertRejectsCode(() => h.invoke('save', { path: 'topics/escape.md', content: 'x' }), 'notes_path_escape', 403)
 
-  // 4) delete & create
+  // 4) delete & zero-YAML filename-titled create
   await assertRejectsCode(() => h.invoke('delete', { path: 'topics/escape.md' }), 'notes_path_escape', 403)
   assert.deepEqual(await h.invoke<NoteDeleteResult>('delete', { path: 'inbox/2026-04/20260410-0900-older.md' }), {
     path: 'inbox/2026-04/20260410-0900-older.md',
@@ -428,12 +419,14 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     retainedAssets: [],
   })
   assert.equal(existsSync(path.join(h.vaultDir, 'inbox/2026-04/20260410-0900-older.md')), false)
-  assert.equal(h.readRev(), revBeforeSave + 5)
+  assert.equal(h.readRev(), revBeforeSave + 3)
 
   const createdDefault = await h.invoke<NoteReadResult>('create')
-  assert.match(createdDefault.path, /^inbox\/\d{4}-\d{2}\/\d{8}-\d{4}-untitled\.md$/)
-  assert.ok(createdDefault.content.includes('title: ""') && createdDefault.capturedAt !== undefined && createdDefault.sha256.length === 64)
-  assert.equal(h.readRev(), revBeforeSave + 6)
+  assert.match(createdDefault.path, /^inbox\/\d{4}-\d{2}\/Untitled\.md$/)
+  assert.equal(createdDefault.title, 'Untitled')
+  assert.equal(createdDefault.content, '')
+  assert.equal(createdDefault.sha256.length, 64)
+  assert.equal(h.readRev(), revBeforeSave + 4)
 
   const createdCustom = await h.invoke<NoteReadResult>('create', {
     folder: 'topics/notes',
@@ -441,40 +434,40 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     tags: ['arch', 'arch', 'design'],
     content: `Initial body with ${secretValue}`,
   })
-  assert.match(createdCustom.path, /^topics\/notes\/\d{8}-\d{4}-Design-Draft-v1\.md$/)
-  assert.equal(createdCustom.title, 'Design Draft: v1')
+  assert.equal(createdCustom.path, 'topics/notes/Design Draft- v1.md')
+  assert.equal(createdCustom.title, 'Design Draft- v1')
   assert.deepEqual(createdCustom.tags, ['arch', 'design'])
+  assert.equal(createdCustom.content.includes('title:'), false)
+  assert.equal(createdCustom.content.includes('captured_at:'), false)
   assert.equal(createdCustom.content.includes(secretValue), false)
 
-  const createdDupH1 = await h.invoke<NoteReadResult>('create', {
+  const createdPlainZeroYaml = await h.invoke<NoteReadResult>('create', {
     folder: 'topics/notes',
-    title: 'Dup H1 Draft',
-    content: '# Dup H1 Draft\n\nBody stays.',
+    title: 'Zero YAML Draft',
+    content: 'Pure Markdown body.',
   })
-  assert.equal(createdDupH1.content, `---\ntitle: "Dup H1 Draft"\ncaptured_at: ${JSON.stringify(createdDupH1.capturedAt)}\n---\n\nBody stays.`)
-  assert.equal('body' in createdDupH1, false)
-  assert.equal(parseNoteMarkdown(createdDupH1.content, createdDupH1.path).body, 'Body stays.')
+  assert.equal(createdPlainZeroYaml.path, 'topics/notes/Zero YAML Draft.md')
+  assert.equal(createdPlainZeroYaml.title, 'Zero YAML Draft')
+  assert.equal(createdPlainZeroYaml.content, 'Pure Markdown body.')
+  assert.equal('body' in createdPlainZeroYaml, false)
 
-  // Direct ScopedNodeFs writer collision suffixing & CAS/missing-vault honesty
+  // Direct ScopedNodeFs writer collision suffixing (` 2`, ` 3`) & zero-YAML content
   const directDeps = { redact: (s: string) => s, now: () => new Date(2026, 11, 4, 9, 30, 0) }
   const vaultFs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
   const c1 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
   const c2 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
   const c3 = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Same Title' }, directDeps)
   assert.deepEqual([c1.path, c2.path, c3.path], [
-    'projects/20261204-0930-Same-Title.md',
-    'projects/20261204-0930-Same-Title-2.md',
-    'projects/20261204-0930-Same-Title-3.md',
+    'projects/Same Title.md',
+    'projects/Same Title 2.md',
+    'projects/Same Title 3.md',
   ])
+  assert.equal(c1.content, '')
 
-  const cDup = await createVaultNoteWithFs(vaultFs, { folder: 'projects', title: 'Local Dup', content: '# Local Dup\n\nBody.' }, directDeps)
-  assert.equal(parseNoteMarkdown(cDup.content, cDup.path).body, 'Body.')
-  assert.equal(cDup.content.includes('# Local Dup'), false)
-
-  const sDup = await saveVaultNoteWithFs(vaultFs, { path: cDup.path, content: '---\ntitle: "Local Dup"\n---\n\n# Local Dup\n\nSaved body.\n' }, directDeps)
-  assert.equal(sDup.content, '---\ntitle: "Local Dup"\n---\n\nSaved body.\n')
-  assert.equal(await readFile(path.join(h.vaultDir, cDup.path), 'utf-8'), sDup.content)
-  await assertRejectsCode(() => saveVaultNoteWithFs(vaultFs, { path: cDup.path, content: 'stale', expectedSha256: '0'.repeat(64) }, directDeps), 'conflict', 409)
+  const sBody = await saveVaultNoteWithFs(vaultFs, { path: c1.path, content: 'Saved body.\n' }, directDeps)
+  assert.equal(sBody.content, 'Saved body.\n')
+  assert.equal(await readFile(path.join(h.vaultDir, c1.path), 'utf-8'), sBody.content)
+  await assertRejectsCode(() => saveVaultNoteWithFs(vaultFs, { path: c1.path, content: 'stale', expectedSha256: '0'.repeat(64) }, directDeps), 'conflict', 409)
   const missingVaultFs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: path.join(h.dataDir, 'missing-vault-dir') })
   await assertRejectsCode(() => saveVaultNoteWithFs(missingVaultFs, { path: 'topics/new.md', content: '# New' }, directDeps), 'not_found', 404)
 
@@ -777,14 +770,14 @@ test('multi-vault: non-intrusive mount, overlap guard, equal-footing CRUD/assets
   const extItem = completed.items.find((i) => i.id === 'work-docs:README.md')!
   assert.ok(defaultItem && extItem && defaultItem.insertText === '' && defaultItem.icon === 'file-text')
   assert.deepEqual(defaultItem.reference, {
-    provider: NOTES_PLUGIN_ID, id: 'topics/README.md', label: 'Default Guide', hint: 'topics/README.md',
+    provider: NOTES_PLUGIN_ID, id: 'topics/README.md', label: 'README', hint: 'topics/README.md',
     icon: 'file-text', target: 'screen:builtin:notes/library?path=topics%2FREADME.md',
   })
   assert.deepEqual(extItem.reference, {
-    provider: NOTES_PLUGIN_ID, id: 'work-docs:README.md', label: 'Work Architecture', hint: 'Work Docs · README.md',
+    provider: NOTES_PLUGIN_ID, id: 'work-docs:README.md', label: 'README', hint: 'Work Docs · README.md',
     icon: 'file-text', target: 'screen:builtin:notes/library?vault=work-docs&path=README.md',
   })
-  assert.deepEqual((await h.invoke<{ items: ComposerCompletionItem[] }>('complete_notes', { query: 'Architecture' })).items.map((i) => i.id), ['work-docs:README.md'])
+  assert.deepEqual((await h.invoke<{ items: ComposerCompletionItem[] }>('complete_notes', { query: 'arch' })).items.map((i) => i.id), ['work-docs:README.md'])
 
   const resolver = h.kernel.plugins.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).find((e) => e.pluginId === NOTES_PLUGIN_ID)!.impl
   const convSummary = h.kernel.conversations.getConversation(restrictedConv.id)
@@ -884,8 +877,9 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
   const capturedRead = await h.invoke<NoteReadResult>('read', { path: captured.path })
   assert.equal(capturedRead.sourceConversation?.conversationId, conv.id)
   assert.equal(capturedRead.title, 'Redis latency notes')
-  assert.equal(parseNoteMarkdown(capturedRead.content, capturedRead.path).body, 'Redis caching reduces p99 latency by 60% when TTL is tuned carefully.')
-  assert.equal(capturedRead.content.includes('# Redis latency notes'), false)
+  assert.equal(capturedRead.content.includes('title:'), false)
+  assert.equal(capturedRead.content.includes('captured_at:'), false)
+  assert.ok(parseNoteMarkdown(capturedRead.content, capturedRead.path).body.includes('Redis caching reduces p99 latency by 60% when TTL is tuned carefully.'))
   assert.ok((await h.invoke<SearchNotesResult>('search', { query: 'p99 latency' })).hits.some((hit) => hit.path === captured.path))
 
   // 4) Git history / init_git / revision
@@ -954,7 +948,7 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
     assert.equal(winVault.nodeId, 'win-box')
     assert.equal(winVault.path, 'D:\\Docs')
     const winRead = await invoke<NoteReadResult>('read', { vault: 'win-docs', path: 'specs/win-note.md' })
-    assert.equal(winRead.title, 'Windows Remote Note')
+    assert.equal(winRead.title, 'win-note')
     assert.equal(winRead.vault, 'win-docs')
     assert.equal(winRead.nodeId, 'win-box')
     assert.equal(winRead.target, 'screen:builtin:notes/library?vault=win-docs&path=specs%2Fwin-note.md')
@@ -971,14 +965,15 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
     assert.equal(remoteIndex.nodeId, 'remote-box')
     assert.equal(remoteIndex.target, 'screen:builtin:notes/library?vault=remote-kb')
 
-    const created = await invoke<NoteReadResult>('create', { vault: 'remote-kb', folder: 'topics', title: 'Remote Runbook', content: '# Remote Runbook\n\nInitial runbook.' })
+    const created = await invoke<NoteReadResult>('create', { vault: 'remote-kb', folder: 'topics', title: 'Remote Runbook', content: 'Initial runbook.' })
+    assert.equal(created.path, 'topics/Remote Runbook.md')
     const expectedRemoteTarget = `screen:builtin:notes/library?vault=remote-kb&path=${encodeURIComponent(created.path)}`
     assert.equal(created.target, expectedRemoteTarget)
-    assert.equal(parseNoteMarkdown(created.content, created.path).body, 'Initial runbook.')
+    assert.equal(created.content, 'Initial runbook.')
 
-    const saved = await invoke<NoteSaveResult>('save', { vault: 'remote-kb', path: created.path, content: '---\ntitle: "Remote Runbook"\n---\n\n# Remote Runbook\n\nStep 2.\n', expectedSha256: created.sha256 })
+    const saved = await invoke<NoteSaveResult>('save', { vault: 'remote-kb', path: created.path, content: 'Step 2.\n', expectedSha256: created.sha256 })
     assert.equal(saved.target, expectedRemoteTarget)
-    assert.equal(saved.content, '---\ntitle: "Remote Runbook"\n---\n\nStep 2.\n')
+    assert.equal(saved.content, 'Step 2.\n')
     assert.equal(await readFile(path.join(remotePosixVault, created.path), 'utf-8'), saved.content)
 
     const edited = await invoke<EditNoteResult>('edit', { vault: 'remote-kb', path: created.path, append: 'Step 3.', expectedSha256: saved.sha256 })
@@ -1045,7 +1040,7 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
     assert.ok(ftsPreserved.hits.some((x) => x.vault === 'default') && ftsPreserved.hits.some((x) => x.vault === 'remote-kb' && x.path === 'topics/cluster.md'))
 
     // 8) Reconnect auto-syncs newly written remote file into FTS5 & Omnibox
-    await writeFile(path.join(remotePosixVault, 'topics/reconnected.md'), '---\ntitle: "Reconnected Sync Note"\n---\n\nArrived after reconnect.\n', 'utf-8')
+    await writeFile(path.join(remotePosixVault, 'topics/Reconnected Sync Note.md'), 'Arrived after reconnect.\n', 'utf-8')
     sim.setOnline('remote-box', true)
     await waitFor(
       async () => (await searchProvider.search({ query: 'Reconnected Sync', limit: 10 }, new AbortController().signal)).some((item) => item.title === 'Reconnected Sync Note'),
@@ -1217,7 +1212,7 @@ test('builtin:notes.read pagination, verbatim roundtrip invariant, empty file, o
 
   const page1 = await h.invoke<NoteReadResult>('read', { path: 'topics/crlf.md', offset: 1, limit: 5 })
   assert.deepEqual({ startLine: page1.startLine, endLine: page1.endLine, totalLines: page1.totalLines, hasMore: page1.hasMore, title: page1.title, tags: page1.tags, size: page1.size, sha256: page1.sha256 }, {
-    startLine: 1, endLine: 5, totalLines: 8, hasMore: true, title: 'CRLF Note', tags: ['crlf'], size: full.size, sha256: full.sha256,
+    startLine: 1, endLine: 5, totalLines: 8, hasMore: true, title: 'crlf', tags: ['crlf'], size: full.size, sha256: full.sha256,
   })
 
   const page2 = await h.invoke<NoteReadResult>('read', { path: 'topics/crlf.md', offset: 6, limit: 5 })
@@ -1479,4 +1474,65 @@ test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnost
     () => assertGuards('edit', { path: 'topics/editable.md', append: 'blocked in plan mode' }),
     (err: unknown) => err instanceof HelmxError && err.code === 'action_read_only_violation' && err.status === 403,
   )
+})
+
+test('builtin:notes.rename atomically renames note, rewrites same-vault relative links, syncs FTS5, enforces validation/409, and preserves Git --follow history/revision', async (t) => {
+  const h = await openNotesTestVault(t, {
+    prefix: 'helmx-notes-rename-',
+    files: {
+      'topics/Old Spec.md': 'Original specification body.\n',
+      'topics/Existing.md': 'Already exists here.\n',
+      'topics/Overview.md': 'See [Old Spec](./Old%20Spec.md#details) for architecture.\n',
+    },
+  })
+
+  // Commit initial baseline so we can verify Git --follow history + revision across rename.
+  await runGit(h.vaultDir, ['init'])
+  await runGit(h.vaultDir, ['config', 'user.name', 'Test'])
+  await runGit(h.vaultDir, ['config', 'user.email', 'test@example.com'])
+  await runGit(h.vaultDir, ['add', '.'])
+  await runGit(h.vaultDir, ['commit', '-m', 'Initial notes'])
+
+  const revBefore = h.readRev()
+  // Validation: illegal filename chars -> 400; duplicate target -> 409 already_exists
+  await assertRejectsCode(() => h.invoke('rename', { path: 'topics/Old Spec.md', title: 'Bad/Title' }), 'validation_error', 400)
+  await assertRejectsCode(() => h.invoke('rename', { path: 'topics/Old Spec.md', title: 'Existing' }), 'already_exists', 409)
+
+  // Atomic rename by title
+  const renamed = await h.invoke<NoteRenameResult>('rename', {
+    path: 'topics/Old Spec.md',
+    title: '架构规范',
+  })
+  assert.equal(renamed.oldPath, 'topics/Old Spec.md')
+  assert.equal(renamed.path, 'topics/架构规范.md')
+  assert.equal(renamed.title, '架构规范')
+  assert.deepEqual(renamed.updatedLinks, ['topics/Overview.md'])
+  assert.equal(existsSync(path.join(h.vaultDir, 'topics/Old Spec.md')), false)
+  assert.equal(existsSync(path.join(h.vaultDir, 'topics/架构规范.md')), true)
+  assert.ok(h.readRev() > revBefore)
+
+  // Referencing note link was rewritten while preserving label & #details anchor
+  const overviewContent = await readFile(path.join(h.vaultDir, 'topics/Overview.md'), 'utf-8')
+  assert.equal(overviewContent, 'See [Old Spec](架构规范.md#details) for architecture.\n')
+
+  // FTS5 index reflects new title (#1 rank) & drops old path
+  const newHits = await h.invoke<SearchNotesResult>('search', { query: '架构规范' })
+  assert.equal(newHits.hits[0]?.path, 'topics/架构规范.md')
+  assert.equal(newHits.hits.some((hit) => hit.path === 'topics/Old Spec.md'), false)
+  const oldHits = await h.invoke<SearchNotesResult>('search', { query: 'Old Spec' })
+  assert.equal(oldHits.hits.some((hit) => hit.path === 'topics/Old Spec.md'), false)
+
+  // Commit the rename and verify Git --follow history + readFileRevision reads pre-rename commit cleanly!
+  await runGit(h.vaultDir, ['add', '-A'])
+  await runGit(h.vaultDir, ['commit', '-m', 'Rename Old Spec to 架构规范'])
+
+  const hist = await h.invoke<NoteHistoryResult>('history', { path: 'topics/架构规范.md' })
+  assert.equal(hist.gitAvailable, true)
+  assert.equal(hist.entries.length, 2)
+  const initialRev = hist.entries[1]!.rev
+  const preRenameRevision = await h.invoke<NoteRevisionResult>('revision', {
+    path: 'topics/架构规范.md',
+    rev: initialRev,
+  })
+  assert.equal(preRenameRevision.content, 'Original specification body.\n')
 })

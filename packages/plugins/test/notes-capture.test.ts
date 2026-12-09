@@ -64,7 +64,7 @@ test('capture: parseCaptureArgs parses optional vault prefixes and hint text', (
   assert.throws(() => parseCaptureArgs('--vault ../escape 恶意'), /Invalid Vault ID/)
 })
 
-test('capture: buildCapturedNoteMarkdown strips AI fluff and round-trips cleanly with parseNoteMarkdown', () => {
+test('capture: buildCapturedNoteMarkdown strips AI fluff, omits title/captured_at, and round-trips cleanly with parseNoteMarkdown', () => {
   const md = buildCapturedNoteMarkdown({
     title: '微内核边界决策',
     conversationId: 88,
@@ -72,12 +72,13 @@ test('capture: buildCapturedNoteMarkdown strips AI fluff and round-trips cleanly
     summaryBody: '好的，以下是为你整理的结论：\n\n- 派生索引只落插件数据目录\n- 禁止改动 state.sqlite',
     rawTranscriptExcerpt: '**用户**：索引应该放哪里？\n\n**助手**：放在插件数据目录。',
     tags: ['架构', 'notes', '架构'],
-    capturedAt: '2026-12-04T21:00:00+08:00',
   })
 
-  const parsed = parseNoteMarkdown(md, 'inbox/2026-12/capture.md')
+  assert.equal(md.includes('title:'), false, 'captured note must not write title into YAML')
+  assert.equal(md.includes('captured_at:'), false, 'captured note must not write captured_at into YAML')
+
+  const parsed = parseNoteMarkdown(md, 'inbox/2026-12/微内核边界决策.md')
   assert.equal(parsed.title, '微内核边界决策')
-  assert.equal(parsed.capturedAt, '2026-12-04T21:00:00+08:00')
   assert.deepEqual(parsed.tags, ['架构', 'notes'])
   assert.ok(!parsed.body.startsWith('好的'))
   assert.ok(parsed.body.includes('派生索引只落插件数据目录'))

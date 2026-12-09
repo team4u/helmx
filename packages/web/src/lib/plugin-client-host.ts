@@ -197,10 +197,12 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         split?: boolean
         tabMode?: 'preview' | 'pinned'
         history?: 'push' | 'replace'
+        replaceTarget?: string
       } = {}
       if (effectiveSplit) openOpts.split = true
       if (options?.tabMode !== undefined) openOpts.tabMode = options.tabMode
       if (options?.history !== undefined) openOpts.history = options.history
+      if (options?.replaceTarget !== undefined) openOpts.replaceTarget = options.replaceTarget
       return store.actions.openTarget(
         target,
         Object.keys(openOpts).length > 0 ? openOpts : undefined,

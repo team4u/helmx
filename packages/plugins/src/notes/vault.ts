@@ -11,14 +11,22 @@ import {
   type CreateNoteInput,
   type NoteDeleteResult,
   type NoteReadResult,
+  type NoteRenameResult,
   type NoteRetainedAsset,
   type NoteSaveResult,
   type NotesIndexResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
+  type RenameNoteInput,
 } from './contracts.js'
-import { normalizeNoteTitleSource, parseNoteMarkdown } from './frontmatter.js'
+import {
+  deriveFilenameTitle,
+  parseNoteMarkdown,
+  sanitizeNoteFilenameTitle,
+  validateNoteFilenameTitle,
+} from './frontmatter.js'
+import { rewriteRelativeNoteLinksInMarkdown } from './markdown-links.js'
 
 const MAX_REL_PATH_LENGTH = 512
 const FS_CONCURRENT_READS = 8
@@ -47,6 +55,22 @@ export interface ReadVaultNoteOptions {
 
 export type RawNoteReadResult = Omit<NoteReadResult, 'vault' | 'nodeId' | 'target'>
 export type RawNoteSaveResult = Omit<NoteSaveResult, 'vault' | 'nodeId' | 'target'>
+export type RawNoteRenameResult = Omit<NoteRenameResult, 'vault' | 'nodeId' | 'target'> & {
+  updatedNotes: Array<{
+    path: string
+    content: string
+    sha256: string
+    modifiedAt: number
+    size: number
+  }>
+  renamedNote?: {
+    path: string
+    content: string
+    sha256: string
+    modifiedAt: number
+    size: number
+  }
+}
 
 export interface DeleteVaultNoteOptions {
   deleteOrphanAssets?: boolean
@@ -178,21 +202,6 @@ export function formatLocalIsoTimestamp(date: Date): string {
 
 const formatDefaultInboxFolder = (date: Date): string => `inbox/${date.getFullYear()}-${pad2(date.getMonth() + 1)}`
 
-const formatTimestampPrefix = (date: Date): string =>
-  `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}`
-
-function slugifyNoteFilename(rawTitle: string): string {
-  const cleaned = rawTitle
-    .trim()
-    .replace(/[\s<>:"/\\|?*\x00-\x1f]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .replace(/^[\-.]+|-+$/g, '')
-  if (cleaned === '') return 'untitled'
-  const chars = Array.from(cleaned)
-  const bounded = chars.length > 48 ? chars.slice(0, 48).join('').replace(/-+$/, '') : cleaned
-  return bounded === '' || bounded.startsWith('.') ? 'untitled' : bounded
-}
-
 export function mapScopedFsNoteError(err: unknown, relPath?: string): never {
   if (err instanceof HelmxError) {
     const details = { ...(err.details ?? {}), ...(relPath !== undefined ? { path: relPath } : {}) }
@@ -296,7 +305,6 @@ export async function scanVaultNotesWithFs(
       title: parsed.title,
       excerpt: parsed.excerpt,
       tags: parsed.tags,
-      ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
       modifiedAt: Math.round(read.mtimeMs),
       size: read.size,
       folder: slashIdx === -1 ? '' : entry.relPath.slice(0, slashIdx),
@@ -446,7 +454,6 @@ export async function readVaultNoteWithFs(
     endLine,
     hasMore,
     tags: parsed.tags,
-    ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
     ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
     modifiedAt: Math.round(read.mtimeMs),
     size: read.size,
@@ -460,9 +467,9 @@ export async function saveVaultNoteWithFs(
   deps: { redact: (text: string) => string; signal?: AbortSignal },
 ): Promise<RawNoteSaveResult> {
   const relPath = normalizeNoteRelPath(input.path)
-  const normalizedContent = normalizeNoteTitleSource(input.content)
-  assertNoteByteLimit(normalizedContent, relPath)
-  const safeContent = deps.redact(normalizedContent)
+  assertNoteByteLimit(input.content, relPath)
+  const safeContent = deps.redact(input.content)
+  assertNoteByteLimit(safeContent, relPath)
   let written
   try {
     written = await fs.writeTextCas(relPath, safeContent, {
@@ -494,19 +501,15 @@ export async function writeUniqueMarkdownNoteWithFs(
   },
   deps: { redact: (text: string) => string; signal?: AbortSignal },
 ): Promise<RawNoteReadResult> {
-  const fullContent = normalizeNoteTitleSource(options.fullContent)
-  assertNoteByteLimit(fullContent)
+  assertNoteByteLimit(options.fullContent)
   const folder = options.folder === '' ? '' : normalizeNoteFolderRelPath(options.folder)
-  const now = options.now ?? new Date()
-  const slug =
-    options.title.trim() === '' && options.emptySlugFallback !== undefined
-      ? options.emptySlugFallback
-      : slugifyNoteFilename(options.title)
-  const baseName = `${formatTimestampPrefix(now)}-${slug}`
-  const safeContent = deps.redact(fullContent)
+  const fallbackName = options.emptySlugFallback ?? 'Untitled'
+  const baseName = sanitizeNoteFilenameTitle(options.title, fallbackName)
+  const safeContent = deps.redact(options.fullContent)
+  assertNoteByteLimit(safeContent)
 
   for (let attempt = 1; attempt <= 1000; attempt += 1) {
-    const fileName = attempt === 1 ? `${baseName}.md` : `${baseName}-${attempt}.md`
+    const fileName = attempt === 1 ? `${baseName}.md` : `${baseName} ${attempt}.md`
     const relPath = normalizeNoteRelPath(folder === '' ? fileName : `${folder}/${fileName}`)
     try {
       const written = await fs.createExclusive(relPath, safeContent, {
@@ -525,7 +528,6 @@ export async function writeUniqueMarkdownNoteWithFs(
         endLine: totalLines,
         hasMore: false,
         tags: parsed.tags,
-        ...(parsed.capturedAt !== undefined ? { capturedAt: parsed.capturedAt } : {}),
         ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
         modifiedAt: Math.round(written.mtimeMs),
         size: written.size,
@@ -559,21 +561,151 @@ export async function createVaultNoteWithFs(
   const cleanTags = Array.isArray(input.tags)
     ? [...new Set(input.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean))]
     : []
-  const fmLines = [
-    '---',
-    `title: ${JSON.stringify(cleanTitle)}`,
-    ...(cleanTags.length > 0 ? [`tags: ${JSON.stringify(cleanTags)}`] : []),
-    `captured_at: ${JSON.stringify(formatLocalIsoTimestamp(now))}`,
-    '---',
-  ]
   const initialBody = typeof input.content === 'string' ? input.content : ''
-  const rawContent = initialBody === '' ? `${fmLines.join('\n')}\n\n` : `${fmLines.join('\n')}\n\n${initialBody}`
+  // Zero-YAML by default: only emit minimal frontmatter when tags are explicitly provided.
+  const rawContent =
+    cleanTags.length > 0
+      ? initialBody === ''
+        ? `---\ntags: ${JSON.stringify(cleanTags)}\n---\n\n`
+        : `---\ntags: ${JSON.stringify(cleanTags)}\n---\n\n${initialBody}`
+      : initialBody
 
   return writeUniqueMarkdownNoteWithFs(
     fs,
-    { folder: targetFolder, title: cleanTitle, fullContent: rawContent, now, emptySlugFallback: 'untitled' },
+    { folder: targetFolder, title: cleanTitle, fullContent: rawContent, now, emptySlugFallback: 'Untitled' },
     deps,
   )
+}
+
+export async function renameVaultNoteWithFs(
+  fs: ScopedNodeFs,
+  input: RenameNoteInput,
+  deps: {
+    vaultId: string
+    redact: (text: string) => string
+    signal?: AbortSignal
+  },
+): Promise<RawNoteRenameResult> {
+  const oldRelPath = normalizeNoteRelPath(input.path)
+  let newRelPath: string
+
+  if (typeof input.newPath === 'string' && input.newPath.trim() !== '') {
+    const normalized = normalizeNoteRelPath(input.newPath)
+    const leaf = normalized.slice(normalized.lastIndexOf('/') + 1)
+    validateNoteFilenameTitle(leaf)
+    newRelPath = normalized
+  } else if (typeof input.title === 'string') {
+    const cleanTitle = validateNoteFilenameTitle(input.title)
+    const slashIdx = oldRelPath.lastIndexOf('/')
+    const parentDir = slashIdx === -1 ? '' : oldRelPath.slice(0, slashIdx)
+    newRelPath = normalizeNoteRelPath(parentDir === '' ? `${cleanTitle}.md` : `${parentDir}/${cleanTitle}.md`)
+  } else {
+    throw new HelmxError('validation_error', "Either 'title' or 'newPath' must be provided to rename a note", 400, {
+      path: oldRelPath,
+    })
+  }
+
+  if (oldRelPath === newRelPath) {
+    const read = await fs.readText(oldRelPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal }).catch((err) =>
+      mapScopedFsNoteError(err, oldRelPath),
+    )
+    return {
+      oldPath: oldRelPath,
+      path: newRelPath,
+      title: deriveFilenameTitle(newRelPath),
+      modifiedAt: Math.round(read.mtimeMs),
+      size: read.size,
+      updatedLinks: [],
+      updatedNotes: [],
+    }
+  }
+
+  let moved
+  try {
+    moved = await fs.renameFile(oldRelPath, newRelPath, {
+      mkdirParents: true,
+      overwrite: false,
+      rejectSymlink: true,
+      signal: deps.signal,
+    })
+  } catch (err) {
+    mapScopedFsNoteError(err, newRelPath)
+  }
+
+  let renamedNote: RawNoteRenameResult['renamedNote']
+  try {
+    const readNew = await fs.readText(newRelPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
+    renamedNote = {
+      path: newRelPath,
+      content: readNew.content,
+      sha256: readNew.sha256,
+      modifiedAt: Math.round(readNew.mtimeMs),
+      size: readNew.size,
+    }
+  } catch {
+    // Best-effort read for search index sync.
+  }
+
+  // Rewrite relative Markdown links across the same vault that pointed to `oldRelPath`.
+  const updatedLinks: string[] = []
+  const updatedNotes: RawNoteRenameResult['updatedNotes'] = []
+  const treeResult = await scanMarkdownTree(fs, deps.signal)
+  if (treeResult !== null && !deps.signal?.aborted) {
+    const others = treeResult.entries.filter(
+      (entry) =>
+        entry.relPath !== newRelPath &&
+        entry.size <= NOTES_MAX_FILE_BYTES &&
+        isValidNoteRelPath(entry.relPath),
+    )
+    await runWithConcurrency(others, FS_CONCURRENT_READS, deps.signal, async (entry) => {
+      if (deps.signal?.aborted) return
+      let read
+      try {
+        read = await fs.readText(entry.relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
+      } catch {
+        return
+      }
+      const rewritten = rewriteRelativeNoteLinksInMarkdown(
+        read.content,
+        deps.vaultId,
+        entry.relPath,
+        oldRelPath,
+        newRelPath,
+      )
+      if (rewritten.updatedCount === 0 || rewritten.markdown === read.content) return
+      const safeNext = deps.redact(rewritten.markdown)
+      try {
+        const written = await fs.writeTextCas(entry.relPath, safeNext, {
+          expectedSha256: read.sha256,
+          maxBytes: NOTES_MAX_FILE_BYTES,
+          mkdirParents: false,
+          signal: deps.signal,
+        })
+        updatedLinks.push(entry.relPath)
+        updatedNotes.push({
+          path: entry.relPath,
+          content: safeNext,
+          sha256: written.sha256,
+          modifiedAt: Math.round(written.mtimeMs),
+          size: written.size,
+        })
+      } catch {
+        // Best-effort rewrite; concurrent edits to another note never fail the rename itself.
+      }
+    })
+  }
+
+  updatedLinks.sort((a, b) => a.localeCompare(b))
+  return {
+    oldPath: oldRelPath,
+    path: newRelPath,
+    title: deriveFilenameTitle(newRelPath),
+    modifiedAt: Math.round(moved.mtimeMs),
+    size: moved.size,
+    updatedLinks,
+    updatedNotes,
+    ...(renamedNote !== undefined ? { renamedNote } : {}),
+  }
 }
 
 export async function deleteVaultNoteWithFs(

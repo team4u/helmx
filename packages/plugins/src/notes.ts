@@ -54,6 +54,8 @@ import {
   READ_OUTPUT_SCHEMA,
   REMOVE_VAULT_INPUT_SCHEMA,
   REMOVE_VAULT_OUTPUT_SCHEMA,
+  RENAME_INPUT_SCHEMA,
+  RENAME_OUTPUT_SCHEMA,
   REVISION_INPUT_SCHEMA,
   REVISION_OUTPUT_SCHEMA,
   REWRITE_SELECTION_INPUT_SCHEMA,
@@ -84,6 +86,7 @@ import {
   type NoteHistoryInput,
   type NoteHistoryResult,
   type NoteReadResult,
+  type NoteRenameResult,
   type NoteRevisionInput,
   type NoteRevisionResult,
   type NoteSaveResult,
@@ -97,6 +100,7 @@ import {
   type ReadNoteInput,
   type RemoveVaultInput,
   type RemoveVaultResult,
+  type RenameNoteInput,
   type RewriteSelectionInput,
   type RewriteSelectionResult,
   type SaveNoteInput,
@@ -147,6 +151,7 @@ import {
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   readVaultNoteWithFs,
+  renameVaultNoteWithFs,
   saveVaultNoteWithFs,
   scanVaultNotesWithFs,
   splitNoteLines,
@@ -948,6 +953,49 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             },
             { ensureDefaultSubdirs: true, signal: context.signal },
           ),
+      })
+
+      registerNotesAction<RenameNoteInput, NoteRenameResult>({
+        id: 'rename',
+        description: 'Atomically rename or move a Markdown note inside a local or remote Notes Vault and rewrite same-vault relative links',
+        idempotent: false,
+        inputSchema: RENAME_INPUT_SCHEMA,
+        outputSchema: RENAME_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'rename'],
+          description: 'Rename or move a Markdown note and automatically update relative links',
+          positional: [{ field: 'path', required: true }],
+        },
+        handler: (input, context) =>
+          withResolvedVault(input.vault, async (target) => {
+            const result = await renameVaultNoteWithFs(target.fs, input, {
+              vaultId: target.id,
+              redact,
+              signal: context.signal,
+            })
+            if (result.oldPath !== result.path) {
+              indexSync.get().removeSingleNote(target.id, result.oldPath)
+              if (result.renamedNote !== undefined) {
+                indexSync.get().upsertSingleNote(target.id, result.renamedNote)
+              }
+              for (const updated of result.updatedNotes) {
+                indexSync.get().upsertSingleNote(target.id, updated)
+              }
+              autoCommit.schedule(target.id, [result.oldPath, result.path, ...result.updatedLinks])
+              bumpMetaRev()
+            }
+            return {
+              vault: target.id,
+              nodeId: target.nodeId,
+              oldPath: result.oldPath,
+              path: result.path,
+              title: result.title,
+              target: buildNoteDeepLinkTarget(result.path, target.id),
+              modifiedAt: result.modifiedAt,
+              size: result.size,
+              updatedLinks: result.updatedLinks,
+            }
+          }),
       })
 
       registerNotesAction<DeleteVaultNoteInput, NoteDeleteResult>({

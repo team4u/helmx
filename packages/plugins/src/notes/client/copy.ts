@@ -51,6 +51,7 @@ export const NOTES_COPY = {
   resetFilters: { en: 'Reset filters', 'zh-CN': '重置筛选' },
   edit: { en: 'Edit', 'zh-CN': '编辑' },
   newNote: { en: 'New Note', 'zh-CN': '新建笔记' },
+  defaultNewNoteTitle: { en: 'Untitled', 'zh-CN': '未命名' },
   done: { en: 'Done', 'zh-CN': '完成' },
   autoSaveSaving: { en: 'Saving...', 'zh-CN': '保存中…' },
   autoSaveSaved: { en: 'Saved', 'zh-CN': '已自动保存' },
@@ -64,7 +65,6 @@ export const NOTES_COPY = {
   rawRecordHeading: { en: 'Original record', 'zh-CN': '原始记录' },
   unsavedChanges: { en: 'Unsaved changes', 'zh-CN': '有未保存修改' },
   updatedAtLabel: { en: 'Updated', 'zh-CN': '更新于' },
-  capturedAtLabel: { en: 'Captured', 'zh-CN': '记录于' },
   saveConflictTitle: { en: 'Modified on disk', 'zh-CN': '文件已在磁盘上更新' },
   saveConflictBody: {
     en: 'This note changed since you opened it. Reload the latest version from disk before applying your edits.',
@@ -160,15 +160,26 @@ export const NOTES_COPY = {
 export const NOTES_EDITOR_COPY = {
   titleLabel: { en: 'Title', 'zh-CN': '标题' },
   titlePlaceholder: { en: 'Note title...', 'zh-CN': '输入笔记标题...' },
+  titleIllegalCharsError: {
+    en: 'Title cannot contain \\ / : * ? " < > |',
+    'zh-CN': '标题不能包含 \\ / : * ? " < > | 等文件名非法字符',
+  },
+  titleReservedDotError: {
+    en: 'Title cannot start with a dot (.)',
+    'zh-CN': '标题不能以点号（.）开头',
+  },
+  titleTooLongError: {
+    en: 'Title is too long for a filename (max 180 characters)',
+    'zh-CN': '标题过长（文件名最多 180 个字符）',
+  },
+  titleAlreadyExistsError: {
+    en: 'A note with this title already exists in this folder',
+    'zh-CN': '当前目录已存在同名笔记',
+  },
   tagsGroupLabel: { en: 'Note tags', 'zh-CN': '笔记标签' },
   addTag: { en: 'Add tag', 'zh-CN': '添加标签' },
   addTagPlaceholder: { en: 'Add tag...', 'zh-CN': '输入标签后回车...' },
   uploadingAttachment: { en: 'Uploading attachment...', 'zh-CN': '正在上传附件...' },
-  unclosedFrontmatterTitle: { en: 'Unclosed YAML frontmatter', 'zh-CN': 'YAML 元数据未闭合' },
-  unclosedFrontmatterBody: {
-    en: 'This note starts with `---` without a matching closing `---` line. Close the frontmatter block in Source mode before switching to WYSIWYG.',
-    'zh-CN': '当前笔记以 `---` 开头但缺少闭合的 `---` 行。请先在源码模式下补齐闭合分隔线，再切换到所见即所得模式。',
-  },
   rawRecordHeading: { en: 'Original record', 'zh-CN': '原始记录' },
   rawRecordReadOnly: { en: 'Read-only · preserved on save', 'zh-CN': '只读 · 保存时原样保留' },
 } as const satisfies Record<string, LocalizedText>

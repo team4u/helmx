@@ -539,6 +539,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
         'list_assets',
         'read',
         'remove_vault',
+        'rename',
         'revision',
         'rewrite_selection',
         'save',

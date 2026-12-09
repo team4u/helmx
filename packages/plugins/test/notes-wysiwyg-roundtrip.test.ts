@@ -23,9 +23,8 @@ import {
   buildCopyableNoteMarkdown,
   joinNoteSegments,
   splitNoteSegments,
-  updateFrontmatterTitle,
   upsertFrontmatterTags,
-  upsertFrontmatterTitle,
+  validateClientNoteTitle,
 } from '../src/notes/client/note-segments.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -118,15 +117,11 @@ test('note-segments: lossless split and join across BOM, CRLF/LF, comments, cust
     const parts = splitNoteSegments(fixture.raw)
     assert.equal(joinNoteSegments(parts), fixture.raw, `round-trip mismatch for "${fixture.name}"`)
     assert.equal(parts.hasUnclosedFrontmatter, fixture.unclosed === true, `unclosed mismatch for "${fixture.name}"`)
-    assert.equal(parts.hasFrontmatterTitle, fixture.expectedTitle !== undefined, `hasFrontmatterTitle mismatch for "${fixture.name}"`)
-    assert.equal(parts.frontmatterTitle, fixture.expectedTitle, `title mismatch for "${fixture.name}"`)
     assert.equal(parts.rawRecord !== undefined, fixture.hasRaw === true, `rawRecord mismatch for "${fixture.name}"`)
 
-    // Cross-check parity against backend frontmatter parser.
+    // Cross-check parity against backend frontmatter parser (filename is sole title source).
     const parsed = parseNoteMarkdown(fixture.raw, 'topics/sample.md')
-    if (fixture.expectedTitle !== undefined) {
-      assert.equal(parsed.title, fixture.expectedTitle)
-    }
+    assert.equal(parsed.title, 'sample')
     if (fixture.hasRaw) {
       assert.equal(parsed.rawRecord, parts.rawRecord)
     }
@@ -167,37 +162,14 @@ test('note-segments: joinNoteSegments never glues edited body onto --- frontmatt
   assert.equal(edited4, 'Updated line\n\n---\n### 原始记录\nTail')
 })
 
-test('note-segments: updateFrontmatterTitle updates top-level title in-place with JSON escaping and preserves all comments/fields/EOL', () => {
-  const crlfRaw = [
-    '---',
-    '# top comment',
-    'title: Old Title',
-    'nested:',
-    '  title: keep-nested-title',
-    'tags: ["a", "b"]',
-    '# bottom comment',
-    '---',
-    '',
-    'Body text',
-  ].join('\r\n')
-
-  const parts = splitNoteSegments(crlfRaw)
-  const updatedPrefix = updateFrontmatterTitle(parts.frontmatterPrefix, 'New "Quoted": 标题 \\ 1')
-  const joined = joinNoteSegments({ ...parts, frontmatterPrefix: updatedPrefix })
-
-  assert.ok(joined.includes('# top comment\r\n'))
-  assert.ok(joined.includes(`title: ${JSON.stringify('New "Quoted": 标题 \\ 1')}\r\n`))
-  assert.ok(joined.includes('  title: keep-nested-title\r\n'))
-  assert.ok(joined.includes('tags: ["a", "b"]\r\n'))
-  assert.ok(joined.includes('# bottom comment\r\n'))
-  assert.equal(parseNoteMarkdown(joined, 'topics/t.md').title, 'New "Quoted": 标题 \\ 1')
-
-  // Block scalar title replacement collapses cleanly to single quoted line.
-  const blockTitle = '---\ntitle: >\n  Line one\n  Line two\ntags: [x]\n---\n\nBody\n'
-  const blockParts = splitNoteSegments(blockTitle)
-  assert.equal(blockParts.frontmatterTitle, 'Line one Line two')
-  const blockUpdated = updateFrontmatterTitle(blockParts.frontmatterPrefix, 'Single Line')
-  assert.equal(blockUpdated, '---\ntitle: "Single Line"\ntags: [x]\n---\n\n')
+test('note-segments: validateClientNoteTitle enforces safe filename rules', () => {
+  assert.equal(validateClientNoteTitle('架构评审 (v2)'), null)
+  assert.equal(validateClientNoteTitle('   '), 'empty')
+  assert.equal(validateClientNoteTitle('bad/name'), 'illegal_chars')
+  assert.equal(validateClientNoteTitle('bad:name'), 'illegal_chars')
+  assert.equal(validateClientNoteTitle('.hidden'), 'reserved_dot')
+  assert.equal(validateClientNoteTitle('..'), 'reserved_dot')
+  assert.equal(validateClientNoteTitle('a'.repeat(181)), 'too_long')
 })
 
 test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui MarkdownEditor with zero private chunks and renders cleanly via renderToString', async () => {
@@ -266,9 +238,11 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui Markdo
       NoteWysiwygEditor: React.ComponentType<Record<string, unknown>>
     }
 
-    const noteSample = '---\ntitle: "SSR Test"\n---\n\nHello **world**.\n\n---\n\n### 原始记录\n\nOriginal\n'
+    const noteSample = 'Hello **world**.\n\n---\n\n### 原始记录\n\nOriginal\n'
     const htmlEn = ReactDOMServer.renderToString(
       React.createElement(mod.NoteWysiwygEditor, {
+        notePath: 'topics/SSR Test.md',
+        noteTitle: 'SSR Test',
         originalContent: noteSample,
         draftContent: noteSample,
         saving: false,
@@ -277,8 +251,7 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui Markdo
         onSave: () => {},
       }),
     )
-    assert.ok(htmlEn.includes('WYSIWYG'))
-    assert.ok(htmlEn.includes('Source'))
+    assert.equal(htmlEn.includes('helmx-md-toolbar-mode'), false, 'Notes editor must omit WYSIWYG/Source switcher')
     assert.ok(htmlEn.includes('SSR Test'))
     assert.ok(htmlEn.includes('Heading'))
     assert.ok(htmlEn.includes('Insert'))
@@ -295,6 +268,8 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui Markdo
         HelmxPluginClient.PluginClientHostContext.Provider,
         { value: zhHost },
         React.createElement(mod.NoteWysiwygEditor, {
+          notePath: 'topics/SSR Test.md',
+          noteTitle: 'SSR Test',
           originalContent: noteSample,
           draftContent: noteSample,
           saving: false,
@@ -305,33 +280,14 @@ test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui Markdo
       ),
     )
 
-    assert.ok(htmlZh.includes('所见即所得'))
-    assert.ok(htmlZh.includes('源码'))
+    assert.equal(htmlZh.includes('helmx-md-toolbar-mode'), false)
+    assert.equal(htmlZh.includes('源码'), false)
     assert.ok(htmlZh.includes('一级标题'))
     assert.ok(htmlZh.includes('插入'))
     assert.ok(htmlZh.includes('SSR Test'))
     assert.equal(htmlZh.includes('notes-wysiwyg-footer'), false)
     assert.equal(htmlZh.includes('<select'), false)
     assert.equal(htmlZh.includes('type="search"'), false)
-
-    // Unclosed frontmatter renders warning callout and starts in Source mode safely in SSR.
-    const unclosedSample = '---\ntitle: "Broken\n\nBody text'
-    const htmlUnclosed = ReactDOMServer.renderToString(
-      React.createElement(
-        HelmxPluginClient.PluginClientHostContext.Provider,
-        { value: zhHost },
-        React.createElement(mod.NoteWysiwygEditor, {
-          originalContent: unclosedSample,
-          draftContent: unclosedSample,
-          saving: false,
-          isDirty: false,
-          onDraftChange: () => {},
-          onSave: () => {},
-        }),
-      ),
-    )
-    assert.ok(htmlUnclosed.includes('YAML 元数据未闭合'))
-    assert.ok(htmlUnclosed.includes('<textarea'))
   } finally {
     for (const [key, prev] of savedGlobals.entries()) {
       if (prev === undefined) delete g[key]
@@ -350,42 +306,38 @@ test('SP-6c: consolidated notes client domain hooks expose clean module boundari
   assert.equal(typeof vaultMod.useNotesVaultsAndAssets, 'function')
 })
 
-test('note-segments: upsertFrontmatterTitle, upsertFrontmatterTags, and buildCopyableNoteMarkdown handle all note formats losslessly', () => {
-  // 1. Plain note -> upsertFrontmatterTitle prepends minimal YAML preserving EOL
-  const plainPrefix = upsertFrontmatterTitle('', 'New Plain Title', '\r\n')
-  assert.equal(plainPrefix, '---\r\ntitle: "New Plain Title"\r\n---\r\n\r\n')
+test('note-segments: upsertFrontmatterTags strips empty YAML to zero-YAML and buildCopyableNoteMarkdown uses filename title', () => {
+  // 1. Plain note -> adding tags creates minimal YAML; removing all tags strips empty --- back to zero-YAML!
+  const withTags = upsertFrontmatterTags('', ['quick', 'dev', 'quick'], '\r\n')
+  assert.equal(withTags, '---\r\ntags: ["quick","dev"]\r\n---\r\n\r\n')
+  assert.equal(upsertFrontmatterTags(withTags, [], '\r\n'), '')
+  assert.equal(upsertFrontmatterTags('', []), '')
 
-  // 2. Existing frontmatter without title -> inserts title while keeping comments & other fields verbatim
-  const fmNoTitle = '---\n# keep comment\ntags:\n  - dev\n  - notes\nsource: "https://helmx.dev"\n---\n\n'
-  const withTitle = upsertFrontmatterTitle(fmNoTitle, 'Added Title')
-  assert.equal(
-    withTitle,
-    '---\ntitle: "Added Title"\n# keep comment\ntags:\n  - dev\n  - notes\nsource: "https://helmx.dev"\n---\n\n',
-  )
-  assert.deepEqual(splitNoteSegments(`${withTitle}Body`).frontmatterTags, ['dev', 'notes'])
-
-  // 3. upsertFrontmatterTags updates block-list tags in-place, inserts into plain note, and removes empty tags cleanly
-  const updatedTags = upsertFrontmatterTags(withTitle, ['dev', 'ux', 'dev'])
+  // 2. Existing frontmatter with extra fields -> removing tags preserves remaining YAML fields verbatim
+  const fmWithSource = '---\n# keep comment\ntags:\n  - dev\n  - notes\nsource: "helmx://conversation/9"\n---\n\n'
+  assert.deepEqual(splitNoteSegments(`${fmWithSource}Body`).frontmatterTags, ['dev', 'notes'])
+  const updatedTags = upsertFrontmatterTags(fmWithSource, ['dev', 'ux'])
   assert.equal(
     updatedTags,
-    '---\ntitle: "Added Title"\n# keep comment\ntags: ["dev","ux"]\nsource: "https://helmx.dev"\n---\n\n',
+    '---\n# keep comment\ntags: ["dev","ux"]\nsource: "helmx://conversation/9"\n---\n\n',
   )
   const removedTags = upsertFrontmatterTags(updatedTags, [])
   assert.equal(
     removedTags,
-    '---\ntitle: "Added Title"\n# keep comment\nsource: "https://helmx.dev"\n---\n\n',
+    '---\n# keep comment\nsource: "helmx://conversation/9"\n---\n\n',
   )
-  assert.equal(upsertFrontmatterTags('', ['quick']), '---\ntags: ["quick"]\n---\n\n')
-  assert.equal(upsertFrontmatterTags('', []), '')
 
-  // 4. buildCopyableNoteMarkdown promotes frontmatter title to H1 and preserves raw record, leaving plain/H1 notes clean
-  const fmNote = '---\ntitle: "Design Spec"\ntags: ["arch"]\n---\n\nBody line.\n\n---\n\n### 原始记录\n\nRaw note.'
+  // 3. buildCopyableNoteMarkdown promotes filename noteTitle to H1 when body lacks H1, strips YAML, keeps raw record
+  const fmNote = '---\ntags: ["arch"]\n---\n\nBody line.\n\n---\n\n### 原始记录\n\nRaw note.'
   assert.equal(
-    buildCopyableNoteMarkdown(fmNote),
+    buildCopyableNoteMarkdown(fmNote, 'Design Spec'),
     '# Design Spec\n\nBody line.\n\n---\n\n### 原始记录\n\nRaw note.',
   )
-  const fmWithH1 = '---\ntitle: "Design Spec"\n---\n\n# Existing Heading\n\nBody line.'
-  assert.equal(buildCopyableNoteMarkdown(fmWithH1), '# Existing Heading\n\nBody line.')
-  const plainNote = '# Direct H1\n\nPlain body.'
-  assert.equal(buildCopyableNoteMarkdown(plainNote), plainNote)
+  const plainZeroYaml = 'Plain body without heading.'
+  assert.equal(
+    buildCopyableNoteMarkdown(plainZeroYaml, 'My Note'),
+    '# My Note\n\nPlain body without heading.',
+  )
+  const withH1 = '# Existing Heading\n\nBody line.'
+  assert.equal(buildCopyableNoteMarkdown(withH1, 'My Note'), '# Existing Heading\n\nBody line.')
 })

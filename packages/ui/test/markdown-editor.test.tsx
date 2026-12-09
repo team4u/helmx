@@ -1477,4 +1477,40 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     })
     assert.ok(latestMd.includes('![shot.png](../assets/shot.png)'))
   })
+
+  test('allowSourceMode={false} hides the WYSIWYG/Source toggle and keeps the editor in pure WYSIWYG', async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let modeChanges = 0
+
+    function PureWysiwygHarness() {
+      const [val, setVal] = React.useState('Hello **pure** WYSIWYG')
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          allowSourceMode={false}
+          defaultMode="source"
+          value={val}
+          onChange={setVal}
+          onModeChange={() => {
+            modeChanges += 1
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<PureWysiwygHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'pure wysiwyg mount')
+
+    assert.ok(host.querySelector('.helmx-md-toolbar-mode') === null, 'mode toggle must be hidden when allowSourceMode={false}')
+    assert.ok(host.querySelector('.helmx-md-source-textarea') === null)
+    assert.equal(editorRef.current?.getMode(), 'wysiwyg')
+
+    act(() => {
+      editorRef.current?.setMode('source')
+    })
+    assert.equal(editorRef.current?.getMode(), 'wysiwyg', 'setMode("source") must be a no-op when allowSourceMode={false}')
+    assert.ok(host.querySelector('.helmx-md-source-textarea') === null)
+    assert.equal(modeChanges, 0)
+  })
 })

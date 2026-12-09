@@ -65,6 +65,7 @@ export interface NoteBodySurfaceProps {
   vaultLabels?: Readonly<Record<string, string>>
   notePath: string
   sessionKey?: string
+  mountId?: string
   note: NoteReadResult | undefined
   loading: boolean
   error: string | undefined
@@ -72,6 +73,9 @@ export interface NoteBodySurfaceProps {
   isActiveTab?: boolean
   scrollContainerRef?: RefObject<HTMLElement | null>
   draftContent: string
+  draftTitle?: string
+  titleError?: string
+  renamingTitle?: boolean
   isDirty: boolean
   saving: boolean
   saveConflict: boolean
@@ -79,6 +83,8 @@ export interface NoteBodySurfaceProps {
   reloadSeq?: number
   initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
+  onTitleDraftChange?: (nextTitle: string) => void
+  onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (value: string) => void
   onSave: () => void
   onCompleteEdit?: () => void
@@ -104,6 +110,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     vaultLabels,
     notePath,
     sessionKey,
+    mountId,
     note,
     loading,
     error,
@@ -111,6 +118,9 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     isActiveTab = true,
     scrollContainerRef,
     draftContent,
+    draftTitle,
+    titleError,
+    renamingTitle = false,
     isDirty,
     saving,
     saveConflict,
@@ -118,6 +128,8 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     reloadSeq = 0,
     initialFocus = null,
     portalContainer,
+    onTitleDraftChange,
+    onCommitTitleRename,
     onDraftChange,
     onSave,
     onCompleteEdit,
@@ -354,10 +366,13 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           </Callout>
         ) : null}
         <NoteWysiwygEditor
-          key={sessionKey ?? note.path}
+          key={mountId ?? sessionKey ?? note.path}
           vaultId={vaultId}
           notePath={notePath}
           noteTitle={note.title}
+          draftTitle={draftTitle}
+          titleError={titleError}
+          renamingTitle={renamingTitle}
           originalContent={note.content}
           draftContent={draftContent}
           saving={saving}
@@ -365,6 +380,8 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           reloadSeq={reloadSeq}
           initialFocus={initialFocus}
           portalContainer={portalContainer}
+          onTitleDraftChange={onTitleDraftChange}
+          onCommitTitleRename={onCommitTitleRename}
           onDraftChange={onDraftChange}
           onSave={onSave}
           onCompleteEdit={onCompleteEdit}

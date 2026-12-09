@@ -19,11 +19,9 @@ import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-clien
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
   NOTES_DEFAULT_VAULT_ID,
-  formatCapturedTimestamp,
   formatModifiedTimestamp,
   formatNoteShortTimestamp,
   getParentFolder,
-  isDifferentCalendarDay,
   splitFolderSegments,
   type NoteReadResult,
 } from './models.ts'
@@ -39,12 +37,16 @@ export interface NoteReaderPaneProps {
   vaultLabels?: Readonly<Record<string, string>>
   notePath: string
   sessionKey?: string
+  mountId?: string
   activeNote: NoteReadResult | undefined
   noteLoading: boolean
   noteError: string | undefined
   editing: boolean
   isActiveTab?: boolean
   draftContent: string
+  draftTitle?: string
+  titleError?: string
+  renamingTitle?: boolean
   isDirty: boolean
   saving: boolean
   saveConflict: boolean
@@ -62,6 +64,8 @@ export interface NoteReaderPaneProps {
   onDoubleClickTitleToEdit?: () => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
+  onTitleDraftChange?: (nextTitle: string) => void
+  onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (value: string) => void
   onSaveEdit: () => void
   onCompleteEdit?: () => void
@@ -81,12 +85,16 @@ export function NoteReaderPane({
   vaultLabels,
   notePath,
   sessionKey,
+  mountId,
   activeNote,
   noteLoading,
   noteError,
   editing,
   isActiveTab = true,
   draftContent,
+  draftTitle,
+  titleError,
+  renamingTitle = false,
   isDirty,
   saving,
   saveConflict,
@@ -104,6 +112,8 @@ export function NoteReaderPane({
   onDoubleClickTitleToEdit,
   onSearchNotes,
   onRewriteSelection,
+  onTitleDraftChange,
+  onCommitTitleRename,
   onDraftChange,
   onSaveEdit,
   onCompleteEdit,
@@ -170,23 +180,8 @@ export function NoteReaderPane({
     activeNote !== undefined ? formatModifiedTimestamp(activeNote.modifiedAt, locale) : ''
   const shortModifiedTs =
     activeNote !== undefined ? formatNoteShortTimestamp(activeNote.modifiedAt) : ''
-  const fullCapturedTs =
-    activeNote !== undefined ? formatCapturedTimestamp(activeNote.capturedAt, locale) : ''
-  const capturedMs =
-    activeNote?.capturedAt !== undefined ? Date.parse(activeNote.capturedAt) : Number.NaN
-  const showSeparateCaptured =
-    activeNote !== undefined &&
-    isDifferentCalendarDay(capturedMs, activeNote.modifiedAt)
-  const shortCapturedTs = showSeparateCaptured ? formatNoteShortTimestamp(capturedMs) : ''
-
-  const timeTitleParts: string[] = []
-  if (fullModifiedTs !== '') {
-    timeTitleParts.push(`${t(NOTES_COPY.updatedAtLabel)} ${fullModifiedTs}`)
-  }
-  if (fullCapturedTs !== '') {
-    timeTitleParts.push(`${t(NOTES_COPY.capturedAtLabel)} ${fullCapturedTs}`)
-  }
-  const timeTitle = timeTitleParts.join(' · ')
+  const timeTitle =
+    fullModifiedTs !== '' ? `${t(NOTES_COPY.updatedAtLabel)} ${fullModifiedTs}` : ''
 
   const sourceConvId = activeNote?.sourceConversation?.conversationId
   const hasMetaRow =
@@ -243,15 +238,6 @@ export function NoteReaderPane({
                     </span>
                   ) : null}
 
-                  {shortCapturedTs !== '' ? (
-                    <span
-                      className="notes-reader-time notes-reader-time--captured nowrap shrink-0 tabular-nums"
-                      title={fullCapturedTs || undefined}
-                    >
-                      {`${t(NOTES_COPY.capturedAtLabel)} ${shortCapturedTs}`}
-                    </span>
-                  ) : null}
-
                   {sourceConvId !== undefined ? (
                     <button
                       type="button"
@@ -288,6 +274,7 @@ export function NoteReaderPane({
             vaultLabels={vaultLabels}
             notePath={notePath}
             sessionKey={sessionKey}
+            mountId={mountId}
             note={activeNote}
             loading={noteLoading}
             error={noteError}
@@ -295,6 +282,9 @@ export function NoteReaderPane({
             isActiveTab={isActiveTab}
             scrollContainerRef={readerBodyRef}
             draftContent={draftContent}
+            draftTitle={draftTitle}
+            titleError={titleError}
+            renamingTitle={renamingTitle}
             isDirty={isDirty}
             saving={saving}
             saveConflict={saveConflict}
@@ -302,6 +292,8 @@ export function NoteReaderPane({
             reloadSeq={reloadSeq}
             initialFocus={initialFocus}
             portalContainer={portalContainer}
+            onTitleDraftChange={onTitleDraftChange}
+            onCommitTitleRename={onCommitTitleRename}
             onDraftChange={onDraftChange}
             onSave={onSaveEdit}
             onCompleteEdit={onCompleteEdit}

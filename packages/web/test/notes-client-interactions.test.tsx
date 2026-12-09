@@ -36,8 +36,9 @@ import {
   setTextareaValue,
   openDropdownMenu,
   clickMenuItemByText,
+  getWysiwygBody,
+  setWysiwygBody,
   waitForProseMirror,
-  switchEditorMode,
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-interactions', () => {
@@ -825,10 +826,6 @@ describe('notes-client-interactions', () => {
       assert.ok(visibleIdeaSurface !== undefined, 'visible reader surface must exist for idea note')
       const readerMetaText = visibleIdeaSurface.querySelector('.notes-reader-meta')?.textContent ?? ''
       assert.ok(readerMetaText.includes(formatExpectedShortDate(MODIFIED_IDEA_MS)), 'reader shows compact modifiedAt')
-      assert.ok(
-        readerMetaText.includes(formatExpectedShortDate(Date.parse(CAPTURED_IDEA_ISO))),
-        'reader shows cross-day capturedAt separately',
-      )
       const readerTimeEl = visibleIdeaSurface.querySelector('.notes-reader-time') as HTMLElement | null
       assert.ok((readerTimeEl?.getAttribute('title') ?? '').includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)))
       assert.equal((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'raw record starts collapsed')
@@ -859,22 +856,18 @@ describe('notes-client-interactions', () => {
       })
       assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      // Edit -> Source -> Cmd/Ctrl+S -> 409 conflict -> Done retry succeeds with expectedSha256 & returns to reading mode
+      // Edit in pure WYSIWYG -> Cmd/Ctrl+S -> 409 conflict -> Done retry succeeds with expectedSha256 & returns to reading mode
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
-      await waitForProseMirror(stageHost)
+      const pm = await waitForProseMirror(stageHost)
+      assert.ok(stageHost.querySelector('.helmx-md-toolbar-mode') === null, 'Notes editor hides Source mode toggle')
       assert.ok(stageHost.querySelector('.notes-autosave-status') === null, 'WYSIWYG hydration must not mark draft dirty')
       assert.equal(buttonByText(stageHost, 'Done').disabled, false, 'Done button stays enabled when clean')
-      await switchEditorMode(stageHost, 'Source')
-      assert.ok(stageHost.querySelector('.notes-autosave-status') === null, 'zero-edit mode switch must keep isDirty false')
 
-      const editor = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      await setWysiwygBody(stageHost, '# Updated Architecture Idea\n\nEdited body.')
       await act(async () => {
-        setTextareaValue(editor, '# Updated Architecture Idea\n\nEdited body.')
-      })
-      await act(async () => {
-        editor.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
       })
       await flushMacrotask()
       await act(async () => {})
@@ -1164,16 +1157,15 @@ describe('notes-client-interactions', () => {
         'drag-and-drop must upload via POST /assets',
       )
 
-      // Switch to Source mode to inspect serialized Markdown: all 3 uploaded relative links present, ZERO `blob:` URLs!
-      await switchEditorMode(stageHost, 'Source')
-      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      assert.ok(sourceTextarea.value.includes('![diagram.png](../../assets/2026-12/20261203-120001-diagram.png)'))
-      assert.ok(sourceTextarea.value.includes('![pasted.png](../../assets/2026-12/20261203-120002-pasted.png)'))
-      assert.ok(sourceTextarea.value.includes('[manual.pdf](../../assets/2026-12/20261203-120003-manual.pdf)'))
-      assert.equal(sourceTextarea.value.includes('blob:'), false, 'Markdown source must NEVER contain blob: URLs')
+      // Inspect live WYSIWYG Markdown: all 3 uploaded relative links present, ZERO `blob:` URLs!
+      const liveMd = getWysiwygBody(stageHost)
+      assert.ok(liveMd.includes('![diagram.png](../../assets/2026-12/20261203-120001-diagram.png)'))
+      assert.ok(liveMd.includes('![pasted.png](../../assets/2026-12/20261203-120002-pasted.png)'))
+      assert.ok(liveMd.includes('[manual.pdf](../../assets/2026-12/20261203-120003-manual.pdf)'))
+      assert.equal(liveMd.includes('blob:'), false, 'Markdown source must NEVER contain blob: URLs')
 
       // 8. Upload failure notifies error via ctx.notify WITHOUT inserting any broken link
-      const valueBeforeError = sourceTextarea.value
+      const valueBeforeError = liveMd
       failNextUpload = true
       const tooBigFile = new File([new Uint8Array([1, 2, 3])], 'too-big.png', { type: 'image/png' })
       const badDrop = new Event('drop', { bubbles: true, cancelable: true })
@@ -1185,7 +1177,7 @@ describe('notes-client-interactions', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      assert.equal(sourceTextarea.value, valueBeforeError, 'failed upload must NOT insert broken link')
+      assert.equal(getWysiwygBody(stageHost), valueBeforeError, 'failed upload must NOT insert broken link')
       assert.ok(
         harness.logs.notices.some((n) => n.tone === 'error' && n.message.includes('20 MiB')),
         'failed upload must notify user via ctx.notify',
@@ -1324,8 +1316,6 @@ describe('notes-client-interactions', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      await switchEditorMode(stageHost, 'Source')
-      const editor = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
       setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
@@ -1344,12 +1334,10 @@ describe('notes-client-interactions', () => {
       assert.equal(buttonByText(stageHost, 'Done').disabled, false)
 
       // Dirty draft preserved across meta.rev increment & saves with original sha256
-      await act(async () => {
-        setTextareaValue(editor, 'My unsaved local draft text')
-      })
+      await setWysiwygBody(stageHost, 'My unsaved local draft text')
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] })
       await mounted.rerender()
-      assert.equal(editor.value, 'My unsaved local draft text')
+      assert.equal(getWysiwygBody(stageHost), 'My unsaved local draft text')
 
       await act(async () => {
         buttonByText(stageHost, 'Done').click()

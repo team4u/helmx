@@ -2,20 +2,84 @@
  * Deterministic, zero-dependency Markdown YAML frontmatter and trailing
  * `### 原始记录` parser for `builtin:notes`.
  */
+import { HelmxError } from '@helmx/protocol'
 import type { NoteMetadataField } from './contracts.js'
 
 export interface ParsedNoteMarkdown {
   title: string
   tags: string[]
-  capturedAt?: string
   extraFields?: NoteMetadataField[]
   body: string
   rawRecord?: string
   excerpt: string
 }
 
+export const ILLEGAL_NOTE_TITLE_CHARS_RE = /[<>:"/\\|?*\x00-\x1f\x7f]/
+const MAX_NOTE_FILENAME_BYTES = 200
 const RAW_RECORD_SPLIT_RE = /(?:^|\n)---[ \t]*\n{1,2}###[ \t]+原始记录[ \t]*(?:\n|$)/g
-const ATX_H1_LINE_RE = /^ {0,3}#[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/
+
+/** Derive the single-source note display title directly from its Vault-relative filename (without `.md`). */
+export function deriveFilenameTitle(relPath: string): string {
+  const base = relPath.slice(relPath.lastIndexOf('/') + 1)
+  return base.replace(/\.md$/i, '') || relPath
+}
+
+/**
+ * Strictly validates a user-provided note title to be used directly as a cross-OS `.md` filename.
+ * Rejects empty strings, hidden leading dots, trailing dots, control chars, and `\/:*?"<>|`.
+ */
+export function validateNoteFilenameTitle(rawTitle: string): string {
+  if (typeof rawTitle !== 'string') {
+    throw new HelmxError('validation_error', 'Note title must be a string', 400)
+  }
+  const trimmed = rawTitle.replace(/[\r\n]+/g, ' ').trim()
+  if (trimmed === '' || trimmed === '.' || trimmed === '..') {
+    throw new HelmxError('validation_error', 'Note title cannot be empty', 400, { title: rawTitle })
+  }
+  if (trimmed.startsWith('.') || trimmed.endsWith('.')) {
+    throw new HelmxError('validation_error', 'Note title cannot start or end with a dot (.)', 400, { title: rawTitle })
+  }
+  if (ILLEGAL_NOTE_TITLE_CHARS_RE.test(trimmed)) {
+    throw new HelmxError(
+      'validation_error',
+      'Note title cannot contain filename-reserved characters (\\ / : * ? " < > |)',
+      400,
+      { title: rawTitle },
+    )
+  }
+  const clean = trimmed.replace(/\.md$/i, '').trim()
+  if (clean === '' || clean.startsWith('.') || clean.endsWith('.')) {
+    throw new HelmxError('validation_error', 'Note title cannot be empty', 400, { title: rawTitle })
+  }
+  if (Buffer.byteLength(`${clean}.md`, 'utf8') > MAX_NOTE_FILENAME_BYTES) {
+    throw new HelmxError('validation_error', 'Note title is too long for a filename', 400, { title: rawTitle })
+  }
+  return clean
+}
+
+/**
+ * Best-effort sanitizer for automated titles (e.g. `create` / `/capture`) so any title produces a
+ * human-readable, cross-OS-safe `.md` filename without throwing on punctuation like `/` or `:`.
+ */
+export function sanitizeNoteFilenameTitle(rawTitle: string, fallback = 'Untitled'): string {
+  const cleaned = rawTitle
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\.md$/i, '')
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]+/g, '-')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .trim()
+  if (cleaned === '' || cleaned === '.' || cleaned === '..') return fallback
+  const chars = Array.from(cleaned)
+  let bounded = chars.length > 80 ? chars.slice(0, 80).join('').replace(/[.\s-]+$/g, '') : cleaned
+  while (bounded !== '' && Buffer.byteLength(`${bounded}.md`, 'utf8') > MAX_NOTE_FILENAME_BYTES) {
+    const arr = Array.from(bounded)
+    arr.pop()
+    bounded = arr.join('').replace(/[.\s-]+$/g, '')
+  }
+  return bounded === '' || bounded.startsWith('.') ? fallback : bounded
+}
 
 function unescapeDoubleQuoted(inner: string): string {
   try {
@@ -105,9 +169,7 @@ const dedupeStrings = (values: readonly string[]): string[] => [
 ]
 
 interface FrontmatterData {
-  title?: string
   tags: string[]
-  capturedAt?: string
   extraFields: NoteMetadataField[]
   rest: string
 }
@@ -161,20 +223,12 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
   const fmLines = lines.slice(0, closeLineIndex)
   const rest = lines.slice(closeLineIndex + 1).join('\n')
 
-  let title: string | undefined
-  let capturedAt: string | undefined
   const tags: string[] = []
   const extraFields: NoteMetadataField[] = []
   let activeListTarget: { kind: 'tags' } | { kind: 'extra'; field: NoteMetadataField } | undefined
 
-  const assignScalarField = (key: string, rawKey: string, value: string): void => {
-    if (key === 'title') {
-      if (value !== '') title = value
-    } else if (key === 'captured_at' || key === 'capturedat' || key === 'date') {
-      if (value !== '' && (key !== 'date' || capturedAt === undefined)) capturedAt = value
-    } else {
-      extraFields.push({ key: rawKey, value })
-    }
+  const assignScalarField = (_key: string, rawKey: string, value: string): void => {
+    extraFields.push({ key: rawKey, value })
   }
 
   for (let i = 0; i < fmLines.length; i += 1) {
@@ -209,8 +263,6 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
     if (key === 'tags') {
       if (rawValue === '') activeListTarget = { kind: 'tags' }
       else tags.push(...parseInlineArray(rawValue))
-    } else if (key === 'title' || key === 'captured_at' || key === 'capturedat' || key === 'date') {
-      assignScalarField(key, rawKey, parseScalar(rawValue))
     } else if (rawValue === '') {
       const field: NoteMetadataField = { key: rawKey }
       let hasList = false
@@ -255,71 +307,10 @@ function extractFrontmatter(normalizedText: string): FrontmatterData {
   }
 
   return {
-    ...(title !== undefined ? { title } : {}),
     tags: dedupeStrings(tags),
-    ...(capturedAt !== undefined ? { capturedAt } : {}),
     extraFields,
     rest,
   }
-}
-
-const lineEndIndex = (text: string, start: number): number => {
-  const idx = text.indexOf('\n', start)
-  return idx === -1 ? text.length : idx
-}
-
-const nextLineStart = (text: string, lineEnd: number): number =>
-  lineEnd >= text.length ? text.length : lineEnd + 1
-
-function locateFrontmatterBodyStart(text: string): number {
-  if (!text.startsWith('---')) return -1
-  const firstLineEnd = lineEndIndex(text, 0)
-  if (text.slice(0, firstLineEnd).trim() !== '---') return -1
-  let cursor = nextLineStart(text, firstLineEnd)
-  while (cursor < text.length) {
-    const lineEnd = lineEndIndex(text, cursor)
-    const trimmed = text.slice(cursor, lineEnd).trim()
-    if (trimmed === '---' || trimmed === '...') return nextLineStart(text, lineEnd)
-    if (lineEnd >= text.length) break
-    cursor = nextLineStart(text, lineEnd)
-  }
-  return -1
-}
-
-function skipBlankLines(text: string, start: number): number {
-  let cursor = start
-  while (cursor < text.length) {
-    const lineEnd = lineEndIndex(text, cursor)
-    if (text.slice(cursor, lineEnd).trim() !== '') return cursor
-    if (lineEnd >= text.length) return text.length
-    cursor = nextLineStart(text, lineEnd)
-  }
-  return cursor
-}
-
-export function normalizeNoteTitleSource(rawContent: string): string {
-  if (rawContent === '') return rawContent
-  const bom = rawContent.startsWith('\uFEFF') ? '\uFEFF' : ''
-  const text = bom === '' ? rawContent : rawContent.slice(1)
-  const bodyStart = locateFrontmatterBodyStart(text)
-  if (bodyStart === -1) return rawContent
-  const title = extractFrontmatter(text.replace(/\r\n?/g, '\n')).title?.trim()
-  if (!title) return rawContent
-
-  let cursor = bodyStart
-  while (cursor < text.length) {
-    const lineEnd = lineEndIndex(text, cursor)
-    const line = text.slice(cursor, lineEnd)
-    if (line.trim() === '') {
-      if (lineEnd >= text.length) return rawContent
-      cursor = nextLineStart(text, lineEnd)
-      continue
-    }
-    const match = ATX_H1_LINE_RE.exec(line.replace(/\r$/, ''))
-    if (match === null || match[1]!.trim() !== title) return rawContent
-    return bom + text.slice(0, cursor) + text.slice(skipBlankLines(text, nextLineStart(text, lineEnd)))
-  }
-  return rawContent
 }
 
 function splitRawRecord(bodyRaw: string): { body: string; rawRecord?: string } {
@@ -334,16 +325,6 @@ function splitRawRecord(bodyRaw: string): { body: string; rawRecord?: string } {
   const body = normalized.slice(0, lastMatch.index).trim()
   const rawRecord = normalized.slice(lastMatch.index + lastMatch.length).trim()
   return rawRecord !== '' ? { body, rawRecord } : { body }
-}
-
-function deriveFallbackTitle(body: string, relPath: string): string {
-  const headingMatch = /^#\s+(.+)$/m.exec(body)
-  if (headingMatch !== null) {
-    const heading = headingMatch[1]!.trim().replace(/\s+#+\s*$/, '').trim()
-    if (heading !== '') return heading
-  }
-  const base = relPath.slice(relPath.lastIndexOf('/') + 1)
-  return base.replace(/\.md$/i, '') || relPath
 }
 
 function buildExcerpt(body: string, title: string, maxLength = 160): string {
@@ -373,11 +354,10 @@ export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNo
   const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
   const fm = extractFrontmatter(cleaned.replace(/\r\n?/g, '\n'))
   const { body, rawRecord } = splitRawRecord(fm.rest)
-  const title = fm.title ?? deriveFallbackTitle(body, relPath)
+  const title = deriveFilenameTitle(relPath)
   return {
     title,
     tags: fm.tags,
-    ...(fm.capturedAt !== undefined ? { capturedAt: fm.capturedAt } : {}),
     ...(fm.extraFields.length > 0 ? { extraFields: fm.extraFields } : {}),
     body,
     ...(rawRecord !== undefined ? { rawRecord } : {}),

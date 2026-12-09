@@ -161,3 +161,82 @@ export function buildRelativeNoteMarkdownLink(
   const deepLink = buildNoteDeepLinkTarget(normToPath, normToVault)
   return `[${safeLabel}](${deepLink})`
 }
+
+function splitCodeMaskSegments(markdown: string): Array<{ text: string; isCode: boolean }> {
+  const masked = stripCodeRegions(markdown)
+  const out: Array<{ text: string; isCode: boolean }> = []
+  let i = 0
+  while (i < markdown.length) {
+    const start = i
+    const isCode = masked[i] !== markdown[i]
+    while (i < markdown.length && (masked[i] !== markdown[i]) === isCode) {
+      i += 1
+    }
+    out.push({ text: markdown.slice(start, i), isCode })
+  }
+  return out
+}
+
+/**
+ * Rewrites standard Markdown note links inside `markdown` (owned by `ownerRelPath` in
+ * `ownerVaultId`) that resolve to `(ownerVaultId, oldTargetRelPath)` so they point to
+ * `newTargetRelPath`, preserving link labels, `#anchor` fragments, optional titles,
+ * and leaving fenced/inline code regions completely untouched.
+ */
+export function rewriteRelativeNoteLinksInMarkdown(
+  markdown: string,
+  ownerVaultId: string,
+  ownerRelPath: string,
+  oldTargetRelPath: string,
+  newTargetRelPath: string,
+): { markdown: string; updatedCount: number } {
+  if (markdown === '' || oldTargetRelPath === newTargetRelPath) {
+    return { markdown, updatedCount: 0 }
+  }
+  const normVault = normalizeVaultIdParam(ownerVaultId)
+  const normOwner = normalizeNoteRelPath(ownerRelPath)
+  const normOld = normalizeNoteRelPath(oldTargetRelPath)
+  const normNew = normalizeNoteRelPath(newTargetRelPath)
+  const ownerDir = path.posix.dirname(normOwner)
+  const newRelHref = encodeMarkdownLinkPath(path.posix.relative(ownerDir, normNew))
+  const newDeepHref = buildNoteDeepLinkTarget(normNew, normVault)
+
+  let updatedCount = 0
+  const segments = splitCodeMaskSegments(markdown)
+  const rebuilt = segments
+    .map((seg) => {
+      if (seg.isCode) return seg.text
+      return seg.text.replace(/(!?)\[([^\]]*)\]\(([^)\r\n]+)\)/g, (full, bang: string, label: string, rawInner: string) => {
+        if (bang === '!') return full
+        const trimmedInner = rawInner.trim()
+        const rawTarget = stripMarkdownDestinationTitle(trimmedInner)
+        if (rawTarget === '') return full
+
+        // Preserve optional trailing Markdown link title (`href "title"`) and `#anchor` fragment.
+        const rawTargetStart = rawInner.indexOf(rawTarget)
+        const trailingSuffix = rawTargetStart === -1 ? '' : rawInner.slice(rawTargetStart + rawTarget.length)
+        const leadingPrefix = rawTargetStart <= 0 ? '' : rawInner.slice(0, rawTargetStart)
+        const hashIdx = rawTarget.indexOf('#')
+        const hashPart = hashIdx === -1 ? '' : rawTarget.slice(hashIdx)
+
+        if (rawTarget.startsWith(NOTE_DEEP_LINK_PREFIX)) {
+          const parsed = parseNoteDeepLinkTarget(rawTarget)
+          if (parsed !== null && parsed.toVault === normVault && parsed.toPath === normOld) {
+            updatedCount += 1
+            return `[${label}](${leadingPrefix}${newDeepHref}${hashPart}${trailingSuffix})`
+          }
+          return full
+        }
+
+        const resolved = resolveRelativeMarkdownNotePath(normOwner, rawTarget)
+        if (resolved === normOld) {
+          updatedCount += 1
+          return `[${label}](${leadingPrefix}${newRelHref}${hashPart}${trailingSuffix})`
+        }
+        return full
+      })
+    })
+    .join('')
+
+  return { markdown: rebuilt, updatedCount }
+}

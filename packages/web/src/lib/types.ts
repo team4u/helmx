@@ -519,7 +519,7 @@ export interface HelmxStoreValue {
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
-      replaceTarget?: ResolvedTarget
+      replaceTarget?: string | ResolvedTarget
     },
   ): void
   closeTarget(target: string | ResolvedTarget, opts?: { force?: boolean }): void

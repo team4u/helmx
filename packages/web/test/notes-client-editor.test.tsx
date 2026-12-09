@@ -33,8 +33,9 @@ import {
   setTextareaValue,
   openDropdownMenu,
   clickMenuItemByText,
+  getWysiwygBody,
+  setWysiwygBody,
   waitForProseMirror,
-  switchEditorMode,
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-editor', () => {
@@ -52,11 +53,10 @@ describe('notes-client-editor', () => {
     resetNotesCacheForTests()
   })
 
-  test('WYSIWYG editor integration: inline frontmatter title Input, single rawRecord preview, Mod+S single-fire save preserving extraFields & rawRecord, and unclosed YAML guard', async () => {
+  test('WYSIWYG editor integration: pure WYSIWYG (no Source toggle), filename title rename, single rawRecord preview, and Mod+S single-fire save preserving extraFields & rawRecord', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const richContent = [
       '---',
-      'title: "Quick Architecture Idea"',
       'tags: ["arch", "helmx"]',
       'source: "https://helmx.dev/design"',
       '---',
@@ -94,10 +94,26 @@ describe('notes-client-editor', () => {
           noteStore[p] = {
             ...noteStore[p]!,
             content,
-            title: 'Refined Architecture Idea',
             sha256: 'sha-idea-saved',
           }
           return { path: p, content, sha256: 'sha-idea-saved', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
+        }
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const title = String(input['title'] ?? '')
+          const newPath = `inbox/2026-04/${title}.md`
+          const prev = noteStore[oldPath]!
+          delete noteStore[oldPath]
+          noteStore[newPath] = { ...prev, path: newPath, title }
+          return {
+            oldPath,
+            path: newPath,
+            title,
+            updatedLinks: [],
+            sha256: prev.sha256,
+            modifiedAt: MODIFIED_IDEA_MS + 2000,
+            size: prev.content.length,
+          }
         }
         return {}
       },
@@ -111,6 +127,7 @@ describe('notes-client-editor', () => {
       })
       const pm = await waitForProseMirror(stageHost)
       assert.equal(EMOJI_RE.test(stageHost.textContent ?? ''), false, 'WYSIWYG editor must render zero Emoji')
+      assert.ok(stageHost.querySelector('.helmx-md-toolbar-mode') === null, 'Notes editor must omit WYSIWYG/Source toggle')
       assert.ok(stageHost.querySelector('.notes-autosave-status') === null, 'initial WYSIWYG mount must not be dirty')
       assert.equal(buttonByText(stageHost, 'Done').disabled, false, 'Done stays enabled even when clean')
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'editing mode must hide read-only doc header to avoid double titles')
@@ -133,30 +150,7 @@ describe('notes-client-editor', () => {
       })
       assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
-      // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false & hides inline title input in Source mode
-      await switchEditorMode(stageHost, 'Source')
-      assert.ok(stageHost.querySelector('textarea.notes-wysiwyg-title-input') === null, 'Source mode must hide WYSIWYG title input')
-      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      assert.equal(sourceTextarea.value, richContent)
-      assert.ok(stageHost.querySelector('.notes-autosave-status') === null)
-
-      // Unclosed YAML blocks switching back to WYSIWYG
-      await act(async () => {
-        setTextareaValue(sourceTextarea, '---\ntitle: "Broken YAML\n\nBody text')
-      })
-      await switchEditorMode(stageHost, 'WYSIWYG')
-      assert.ok(stageHost.querySelector('textarea.helmx-md-source-textarea') !== null)
-      assert.ok((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'))
-
-      // Restoring valid content clears warning and allows WYSIWYG again
-      await act(async () => {
-        setTextareaValue(sourceTextarea, richContent)
-      })
-      assert.equal((stageHost.textContent ?? '').includes('Unclosed YAML frontmatter'), false)
-      await switchEditorMode(stageHost, 'WYSIWYG')
-      const pmRestored = await waitForProseMirror(stageHost)
-
-      // Bold toolbar button + Heading button + frameless title Input + Mod+S single-fire save
+      // Bold toolbar button + Heading button + frameless filename title Input + Mod+S saves body & renames file atomically
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
       await act(async () => {
         boldBtn.click()
@@ -175,9 +169,11 @@ describe('notes-client-editor', () => {
       await act(async () => {
         setTextareaValue(titleInput, 'Refined Architecture Idea')
       })
+      // Typing in title does NOT call rename per keystroke
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'rename').length, 0)
 
       await act(async () => {
-        pmRestored.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
       })
       await flushMacrotask()
       await act(async () => {})
@@ -185,124 +181,84 @@ describe('notes-client-editor', () => {
       const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
       assert.equal(saveCalls.length, 1)
       const savedContent = String(saveCalls[0]!.input['content'] ?? '')
-      assert.ok(savedContent.includes('title: "Refined Architecture Idea"'))
+      assert.equal(savedContent.includes('title:'), false, 'save must never inject YAML title:')
       assert.ok(savedContent.includes('source: "https://helmx.dev/design"'))
       assert.ok(savedContent.includes('**Separate mechanism from policy cleanly.**'))
       assert.ok(savedContent.endsWith('---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'))
+
+      const renameCalls = harness.logs.actions.filter((a) => a.actionId === 'rename')
+      assert.equal(renameCalls.length, 1)
+      assert.deepEqual(renameCalls[0]!.input, {
+        path: 'inbox/2026-04/20260412-1030-idea.md',
+        title: 'Refined Architecture Idea',
+      })
+      assert.equal(mounted.getParams()['path'], 'inbox/2026-04/Refined Architecture Idea.md')
       assert.ok(
         (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'),
         'Mod+S saves immediately while remaining in edit mode',
       )
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'Mod+S must stay in edit mode')
-      assert.ok(pm !== null)
     } finally {
       mounted.unmount()
     }
   })
 
-  test('Server-normalized save content is adopted by the session draft so the next save never re-persists a duplicate title H1', async () => {
+  test('Title rename validation & conflict: illegal filename chars show inline alert without RPC, duplicate 409 shows conflict error and preserves draft', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
-    // Legacy-style note: frontmatter title + an identical leading H1 in the body.
-    const dupContent = '---\ntitle: "Dup Draft"\n---\n\n# Dup Draft\n\nBody before edit.'
-    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
-      ...structuredClone(SAMPLE_NOTES),
-      'topics/dup.md': {
-        path: 'topics/dup.md',
-        title: 'Dup Draft',
-        content: dupContent,
-        ...noteLineMeta(dupContent),
-        tags: [],
-        modifiedAt: MODIFIED_OVERVIEW_MS,
-        size: dupContent.length,
-        sha256: 'sha-dup-1',
-      },
-    }
-    const customIndex = {
-      ...structuredClone(SAMPLE_INDEX),
-      notes: [
-        ...structuredClone(SAMPLE_INDEX.notes),
-        { path: 'topics/dup.md', title: 'Dup Draft', excerpt: 'Body before edit.', tags: [], modifiedAt: MODIFIED_OVERVIEW_MS, size: dupContent.length, folder: 'topics' },
-      ],
-    }
-    let saveSeq = 0
+    const noteStore = structuredClone(SAMPLE_NOTES)
     const harness = createHarness({
       locale: 'en',
       hostedSidebar: true,
       autoSaveDelayMs: 60_000,
       onAction: (actionId, input) => {
-        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
         if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
-        if (actionId === 'save') {
-          const p = String(input['path'] ?? '')
-          const raw = String(input['content'] ?? '')
-          // Server-side title-source normalization: drop the first body H1 equal to the frontmatter title.
-          const fmTitle = /\ntitle: "([^"]*)"/.exec(raw)?.[1]
-          const normalized =
-            fmTitle !== undefined && fmTitle !== ''
-              ? raw.replace(/\n\n# [^\n]*\n\n/, (m) => (m.includes(`# ${fmTitle}`) ? '\n\n' : m))
-              : raw
-          const sha = `sha-dup-${++saveSeq}`
-          noteStore[p] = { ...noteStore[p]!, content: normalized, ...noteLineMeta(normalized), sha256: sha }
-          return { path: p, content: normalized, sha256: sha, modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000, size: normalized.length }
+        if (actionId === 'rename') {
+          throw Object.assign(new Error('already_exists'), { code: 'already_exists', status: 409 })
         }
         return {}
       },
     })
 
-    const mounted = await harness.mount({ path: 'topics/dup.md' })
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
       const { stageHost } = mounted
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      await switchEditorMode(stageHost, 'Source')
-      const editor = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
+
+      // 1. Illegal filename char `/` triggers inline validation alert without calling backend
       await act(async () => {
-        setTextareaValue(editor, '---\ntitle: "Dup Draft"\n---\n\n# Dup Draft\n\nBody after edit.')
+        setTextareaValue(titleInput, 'Bad/Title')
+      })
+      assert.equal(titleInput.getAttribute('aria-invalid'), 'true')
+      assert.ok((stageHost.querySelector('.notes-wysiwyg-title-error')?.textContent ?? '').includes('Title cannot contain'))
+      await act(async () => {
+        titleInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }))
+      })
+      await flushMacrotask()
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'rename').length, 0)
+
+      // 2. Valid title that collides with existing file -> 409 inline error, stays in edit mode
+      await act(async () => {
+        setTextareaValue(titleInput, 'linked')
       })
       await act(async () => {
-        editor.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+        titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
       })
       await flushMacrotask()
       await act(async () => {})
-
-      // Save #1 sent the raw draft (with the duplicate H1); the server normalized it.
-      const saves = harness.logs.actions.filter((a) => a.actionId === 'save')
-      assert.equal(saves.length, 1)
-      assert.ok(String(saves[0]!.input['content']).includes('# Dup Draft'), 'first save still carries the duplicate H1')
-
-      // The session adopted the server-normalized content: draft no longer contains the duplicate H1...
-      // (`Saved` label and the draft replacement land in the same patchSession, so waiting on the label is race-free.)
-      await waitForCondition(() => (stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
-      const draftAfterSave = (stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement).value
-      assert.equal(draftAfterSave, '---\ntitle: "Dup Draft"\n---\n\nBody after edit.', 'draft must be replaced by the normalized server content')
-      assert.equal((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'), true)
-
-      // ...so the next save never writes the duplicate H1 back.
-      await act(async () => {
-        setTextareaValue(stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement, '---\ntitle: "Dup Draft"\n---\n\nBody after edit. More.')
-      })
-      await act(async () => {
-        ;(stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement).dispatchEvent(
-          new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }),
-        )
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      const saves2 = harness.logs.actions.filter((a) => a.actionId === 'save')
-      assert.equal(saves2.length, 2)
-      assert.equal(
-        String(saves2[1]!.input['content']),
-        '---\ntitle: "Dup Draft"\n---\n\nBody after edit. More.',
-        'second save must not re-persist the duplicate H1',
-      )
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'rename').length, 1)
+      assert.ok((stageHost.querySelector('.notes-wysiwyg-title-error')?.textContent ?? '').includes('already exists'))
+      assert.ok(stageHost.querySelector('h1.notes-doc-title') === null)
     } finally {
       mounted.unmount()
     }
   })
 
-  test('Lossless edit boundary for notes without frontmatter title', async () => {
+  test('Zero-YAML plain notes: body-only edits stay 100% YAML-free, double-clicking title renames file via notes.rename, and adding/removing tags strips empty YAML back to zero-YAML', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const plainContent = 'Just a raw plain note without frontmatter or H1.'
     const customNotes: Record<string, typeof SAMPLE_NOTES[string]> = {
@@ -347,38 +303,29 @@ describe('notes-client-editor', () => {
           customNotes[p] = { ...customNotes[p]!, content, ...noteLineMeta(content), sha256: 'sha-saved-no-fm' }
           return { path: p, content, sha256: 'sha-saved-no-fm', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const title = String(input['title'] ?? '')
+          const newPath = `topics/${title}.md`
+          const prev = customNotes[oldPath]!
+          delete customNotes[oldPath]
+          customNotes[newPath] = { ...prev, path: newPath, title }
+          customIndex.notes = customIndex.notes.map((n) => (n.path === oldPath ? { ...n, path: newPath, title } : n))
+          return {
+            oldPath,
+            path: newPath,
+            title,
+            updatedLinks: [],
+            sha256: prev.sha256,
+            modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
+            size: prev.content.length,
+          }
+        }
         return {}
       },
     })
 
-    // 1. Note starting with `# Linked Guide` (no frontmatter): omits both title input & fallback title; saves without injecting YAML!
-    const mountedH1 = await harness.mount({ path: 'topics/linked.md' })
-    try {
-      const { stageHost } = mountedH1
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
-      await waitForProseMirror(stageHost)
-      assert.ok(stageHost.querySelector('textarea.notes-wysiwyg-title-input') === null)
-      assert.ok(stageHost.querySelector('.notes-wysiwyg-fallback-title') === null)
-
-      const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
-      await act(async () => {
-        boldBtn.click()
-      })
-      await act(async () => {
-        buttonByText(stageHost, 'Done').click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-      const savedH1 = String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '')
-      assert.equal(savedH1.startsWith('---'), false, 'must NOT inject YAML frontmatter when editing non-frontmatter note')
-    } finally {
-      mountedH1.unmount()
-    }
-
-    // 2. Plain note without frontmatter and without `# H1`: renders full-size editable title textarea (zero fallback-title);
-    //    body-only edits remain lossless without injecting YAML, while explicitly editing the title creates frontmatter `title:`!
+    // 1. Plain note: always shows editable filename title + inline tags row; body-only edit stays 100% zero-YAML!
     const mountedPlain = await harness.mount({ path: 'topics/plain.md' })
     try {
       const { stageHost } = mountedPlain
@@ -386,9 +333,8 @@ describe('notes-client-editor', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      assert.ok(stageHost.querySelector('.notes-wysiwyg-fallback-title') === null, 'small read-only fallback title must be removed')
       const plainTitleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
-      assert.ok(plainTitleInput !== null && plainTitleInput.value === 'plain', 'plain note must show editable title pre-filled with fallback title')
+      assert.ok(plainTitleInput !== null && plainTitleInput.value === 'plain')
 
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
       await act(async () => {
@@ -399,11 +345,10 @@ describe('notes-client-editor', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
-      const savedPlain = String(saveCalls[1]!.input['content'] ?? '')
+      const savedPlain = String(harness.logs.actions.find((a) => a.actionId === 'save')!.input['content'] ?? '')
       assert.equal(savedPlain.startsWith('---'), false, 'body-only edit must NOT inject YAML frontmatter into plain note')
 
-      // Explicitly editing the title of the plain note (via double-click on reading title) persists frontmatter `title:` cleanly
+      // 2. Double-clicking reading title focuses title input; editing + Done commits atomic `notes.rename` with zero YAML injected!
       const docTitleEl = stageHost.querySelector('h1.notes-doc-title') as HTMLElement | null
       assert.ok(docTitleEl !== null)
       await act(async () => {
@@ -420,9 +365,36 @@ describe('notes-client-editor', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      const saveCallsAfterRename = harness.logs.actions.filter((a) => a.actionId === 'save')
-      const savedRenamed = String(saveCallsAfterRename[2]!.input['content'] ?? '')
-      assert.ok(savedRenamed.startsWith('---\ntitle: "Renamed Plain Note"\n---\n\n'), 'editing title on plain note must write frontmatter title')
+      const renameCalls = harness.logs.actions.filter((a) => a.actionId === 'rename')
+      assert.equal(renameCalls.length, 1)
+      assert.deepEqual(renameCalls[0]!.input, { path: 'topics/plain.md', title: 'Renamed Plain Note' })
+      assert.equal(mountedPlain.getParams()['path'], 'topics/Renamed Plain Note.md')
+      assert.equal(customNotes['topics/Renamed Plain Note.md']!.content.startsWith('---'), false)
+
+      // 3. Adding a tag creates minimal `tags:` YAML; removing the last tag strips empty `---` back to 100% zero-YAML!
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      await act(async () => {
+        ;(stageHost.querySelector('.notes-wysiwyg-tag-add-btn') as HTMLButtonElement).click()
+      })
+      const tagInput = stageHost.querySelector('.notes-wysiwyg-tag-input') as HTMLInputElement
+      await act(async () => {
+        setInputValue(tagInput, 'temp')
+      })
+      await act(async () => {
+        tagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        ;(stageHost.querySelector('button[aria-label="Remove tag temp"]') as HTMLButtonElement).click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(customNotes['topics/Renamed Plain Note.md']!.content.startsWith('---'), false)
     } finally {
       mountedPlain.unmount()
     }
@@ -458,15 +430,9 @@ describe('notes-client-editor', () => {
       })
       assert.equal(mounted.getParams()['path'], 'topics/overview.md')
 
-      // 2. Make draft dirty, then Mod+Click -> opens linked note in a new tab WITHOUT losing dirty overview draft!
-      await switchEditorMode(stageHost, 'Source')
-      const textarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(textarea, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
-      })
-      await switchEditorMode(stageHost, 'WYSIWYG')
-      const pmDirty = await waitForProseMirror(stageHost)
-      const dirtyLink = [...pmDirty.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')!
+      // 2. Make draft dirty in WYSIWYG, then Mod+Click -> opens linked note in a new tab WITHOUT losing dirty overview draft!
+      await setWysiwygBody(stageHost, '# Vault Overview\n\nModified draft with [Linked Guide](./linked.md).')
+      const dirtyLink = [...pm.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')!
 
       await act(async () => {
         dirtyLink.dispatchEvent(new MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }))
@@ -550,7 +516,8 @@ describe('notes-client-editor', () => {
       assert.ok((stageHost.textContent ?? '').includes('Milkdown chunk load failed'))
 
       const fallbackTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      assert.equal(fallbackTextarea.value, SAMPLE_NOTES['topics/overview.md']!.content)
+      assert.ok(fallbackTextarea !== null)
+      assert.ok(fallbackTextarea.value.includes('Vault Overview'))
 
       await act(async () => {
         setTextareaValue(fallbackTextarea, '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
@@ -563,7 +530,7 @@ describe('notes-client-editor', () => {
 
       const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
       assert.equal(saveCalls.length, 1)
-      assert.equal(saveCalls[0]!.input['content'], '# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.')
+      assert.ok(String(saveCalls[0]!.input['content']).includes('# Fallback Edited Overview\n\nSaved cleanly from fallback source mode.'))
     } finally {
       mounted.unmount()
     }
@@ -1249,11 +1216,9 @@ describe('notes-client-editor', () => {
       })
       assert.ok((stageHost.textContent ?? '').includes('Raw ramble preserved.'))
 
-      // 1. Edit title + body -> debounced auto-save fires automatically, inputs NEVER disabled, Milkdown NOT remounted
+      // 1. Edit body -> debounced auto-save fires automatically, inputs NEVER disabled, Milkdown NOT remounted
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(titleInput, 'Auto Saved Title')
-      })
+      await setWysiwygBody(stageHost, 'Auto saved body v1')
       assert.equal(titleInput.disabled, false)
 
       await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 1)
@@ -1277,21 +1242,15 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 3)
       await act(async () => {})
 
-      // 2. Coalescing in-flight edits: hold save #4 with gate, type again while in flight -> save #5 uses save #4's sha!
+      // 2. Coalescing in-flight edits: hold save #4 with gate, edit again while in flight -> save #5 uses save #4's sha!
       const coalesceGate = createDeferred<void>()
       saveGate = coalesceGate
-      await switchEditorMode(stageHost, 'Source')
-      const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(sourceTextarea, '---\ntitle: "Coalesce V1"\n---\n\nV1')
-      })
+      await setWysiwygBody(stageHost, 'Coalesce V1')
       await waitForCondition(() => harness.logs.actions.filter((a) => a.actionId === 'save').length === 4)
       assert.ok((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saving'))
 
-      // Type V2 while save #4 is still in flight
-      await act(async () => {
-        setTextareaValue(sourceTextarea, '---\ntitle: "Coalesce V2"\n---\n\nV2')
-      })
+      // Edit V2 while save #4 is still in flight
+      await setWysiwygBody(stageHost, 'Coalesce V2')
       await act(async () => {
         coalesceGate.resolve()
       })
@@ -1303,9 +1262,7 @@ describe('notes-client-editor', () => {
       assert.ok(String(saves[4]!.input['content']).includes('Coalesce V2'))
 
       // 3. Switching away before debounce expires immediately flushes dirty edit, and closing dirty tab auto-flushes & closes without ConfirmDialog
-      await act(async () => {
-        setTextareaValue(sourceTextarea, '---\ntitle: "Flushed On Switch"\n---\n\nClean body')
-      })
+      await setWysiwygBody(stageHost, 'Flushed On Switch clean body')
       const listToggleBtn = stageHost.querySelector('.notes-list-tab-btn') as HTMLButtonElement
       assert.ok(listToggleBtn !== null, 'leading list toggle button must render when note tabs are open')
       await act(async () => {
@@ -1319,7 +1276,7 @@ describe('notes-client-editor', () => {
       )
 
       const ideaTabItem = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
-        (el.textContent ?? '').includes('Flushed On Switch'),
+        (el.textContent ?? '').includes('Quick Architecture Idea'),
       )!
       await act(async () => {
         ;(ideaTabItem.querySelector('.helmx-tab-strip-trigger') as HTMLButtonElement).click()
@@ -1328,9 +1285,7 @@ describe('notes-client-editor', () => {
 
       // 4. 409 conflict pauses auto-save retries and triggers ConfirmDialog if user tries to close conflicted dirty tab
       fail409 = true
-      await act(async () => {
-        setTextareaValue(sourceTextarea, '---\ntitle: "Conflict Draft"\n---\n\nConflict body')
-      })
+      await setWysiwygBody(stageHost, 'Conflict body')
       await waitForCondition(() => (stageHost.textContent ?? '').includes('Modified on disk'))
       await flushMacrotask(60)
       assert.equal(
@@ -1342,7 +1297,7 @@ describe('notes-client-editor', () => {
       await act(async () => {
         ;(
           [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
-            .find((el) => (el.textContent ?? '').includes('Flushed On Switch'))!
+            .find((el) => (el.textContent ?? '').includes('Quick Architecture Idea'))!
             .querySelector('.helmx-tab-strip-close') as HTMLButtonElement
         ).click()
       })
@@ -1368,11 +1323,7 @@ describe('notes-client-editor', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      await switchEditorMode(stageHost, 'Source')
-      const overviewTa = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(overviewTa, '# Vault Overview\n\nAuto flush before close!')
-      })
+      await setWysiwygBody(stageHost, 'Auto flush before close!')
       const overviewTabClose = [...stageHost.querySelectorAll('.helmx-tab-strip-item')]
         .find((el) => (el.textContent ?? '').includes('Vault Overview'))!
         .querySelector('.helmx-tab-strip-close') as HTMLButtonElement
@@ -1444,29 +1395,23 @@ describe('notes-client-editor', () => {
       await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
       assert.equal(saveCount, 1)
 
-      // 2. Cmd+Enter in Source textarea awaits an in-flight save + coalesced edits before returning to reading mode
+      // 2. Cmd+Enter in WYSIWYG awaits an in-flight save + coalesced edits before returning to reading mode
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
-      await waitForProseMirror(stageHost)
-      await switchEditorMode(stageHost, 'Source')
-      const sourceTa = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
+      const pm2 = await waitForProseMirror(stageHost)
 
       const inFlightGate = createDeferred<void>()
       holdSave = inFlightGate
-      await act(async () => {
-        setTextareaValue(sourceTa, '---\ntitle: "Inflight Step 1"\n---\n\nStep 1')
-      })
+      await setWysiwygBody(stageHost, 'Inflight Step 1')
       // Start manual Ctrl+S in flight
       await act(async () => {
-        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+        pm2.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
       })
       // Edit again and immediately press Cmd+Enter while save #2 is in flight
+      await setWysiwygBody(stageHost, 'Inflight Step 2')
       await act(async () => {
-        setTextareaValue(sourceTa, '---\ntitle: "Inflight Step 2"\n---\n\nStep 2')
-      })
-      await act(async () => {
-        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
+        pm2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
       })
       // Still in edit mode until in-flight save finishes
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null)
@@ -1478,16 +1423,14 @@ describe('notes-client-editor', () => {
       assert.equal(saveCount, 3, 'Cmd+Enter must wait for in-flight save + flush latest edit before exiting')
       assert.ok(noteStore['inbox/2026-04/20260412-1030-idea.md']!.content.includes('Inflight Step 2'))
 
-      // 3. Ctrl+Enter in title input: stays in edit mode if save fails, exits once save succeeds
+      // 3. Ctrl+Enter in title input: stays in edit mode if body save fails, exits once save succeeds
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       failSave = true
-      await act(async () => {
-        setTextareaValue(titleInput, 'Title Failure Check')
-      })
+      await setWysiwygBody(stageHost, 'Body failure check')
       await act(async () => {
         titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
       })
@@ -1597,32 +1540,29 @@ describe('notes-client-editor', () => {
         await act(async () => {})
       }
 
-      // 2) Switch to Source mode, open [[ link completer -> Esc closes completer ONLY and stays in edit mode
-      await switchEditorMode(stageHost, 'Source')
-      const sourceTa = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(sourceTa, '---\ntitle: "Esc Layered"\n---\n\nSee [[over')
-        sourceTa.setSelectionRange(sourceTa.value.length, sourceTa.value.length)
-        sourceTa.dispatchEvent(new Event('select', { bubbles: true }))
-      })
+      // 2) Open [[ link completer in WYSIWYG -> Esc closes completer ONLY and stays in edit mode
+      await setWysiwygBody(stageHost, 'See [[over')
       await waitForCondition(() => stageHost.querySelector('[data-notes-link-completer="true"]') !== null)
       await act(async () => {
-        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
       await flushMacrotask()
       await act(async () => {})
       assert.ok(stageHost.querySelector('[data-notes-link-completer="true"]') === null, 'Esc must close [[ link completer')
       assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'closing [[ completer via Esc must keep editing')
 
-      // 3) Open AI rewrite card via Mod+Shift+R -> Esc from non-input button inside card closes card ONLY, stays in edit mode
+      // 3) Open AI rewrite card via Mod+Shift+R on WYSIWYG selection -> Esc from non-input button inside card closes card ONLY, stays in edit mode
+      await setWysiwygBody(stageHost, 'Rewrite target sentence.')
+      const pNode = pm.querySelector('p')!
+      const textNode = pNode.firstChild!
+      const range = document.createRange()
+      range.setStart(textNode, 0)
+      range.setEnd(textNode, (textNode.textContent ?? '').length)
+      const sel = window.getSelection()!
+      sel.removeAllRanges()
+      sel.addRange(range)
       await act(async () => {
-        setTextareaValue(sourceTa, '---\ntitle: "Esc Layered"\n---\n\nRewrite target sentence.')
-        const start = sourceTa.value.indexOf('Rewrite target sentence.')
-        sourceTa.setSelectionRange(start, sourceTa.value.length)
-        sourceTa.dispatchEvent(new Event('select', { bubbles: true }))
-      })
-      await act(async () => {
-        sourceTa.dispatchEvent(
+        pm.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'R',
             ctrlKey: true,
@@ -1645,7 +1585,7 @@ describe('notes-client-editor', () => {
 
       // 4) IME composing Esc must NOT exit editing
       await act(async () => {
-        sourceTa.dispatchEvent(
+        pm.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'Escape',
             isComposing: true,
@@ -1661,7 +1601,7 @@ describe('notes-client-editor', () => {
       // 5) Save failure keeps user in edit mode on Esc; once save succeeds, Esc saves and returns to reading mode without leaking to window
       failSave = true
       await act(async () => {
-        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
       await flushMacrotask()
       await act(async () => {})
@@ -1671,7 +1611,7 @@ describe('notes-client-editor', () => {
       failSave = false
       windowEscCount = 0
       await act(async () => {
-        sourceTa.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
       await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
       assert.equal(saveCount, 1)
@@ -1754,6 +1694,24 @@ describe('notes-client-editor', () => {
           noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: 'sha-fm-no-title-2' }
           return { path: p, content, sha256: 'sha-fm-no-title-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const title = String(input['title'] ?? '')
+          const newPath = `topics/${title}.md`
+          const prev = noteStore[oldPath]!
+          delete noteStore[oldPath]
+          noteStore[newPath] = { ...prev, path: newPath, title }
+          customIndex.notes = customIndex.notes.map((n) => (n.path === oldPath ? { ...n, path: newPath, title } : n))
+          return {
+            oldPath,
+            path: newPath,
+            title,
+            updatedLinks: [],
+            sha256: prev.sha256,
+            modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
+            size: prev.content.length,
+          }
+        }
         return {}
       },
     })
@@ -1817,11 +1775,14 @@ describe('notes-client-editor', () => {
       await act(async () => {})
 
       const saved = String(harness.logs.actions.find((a) => a.actionId === 'save')?.input['content'] ?? '')
-      assert.ok(saved.includes('title: "Structured Notes UX"'))
+      assert.equal(saved.includes('title:'), false, 'title rename must not inject title: into YAML')
       assert.ok(saved.includes('tags: ["ux"]'))
       assert.ok(saved.includes('source: "manual"'))
       assert.ok(saved.includes('## Pasted Section'))
       assert.ok(saved.includes('**Direct**'))
+      const renameCall = harness.logs.actions.find((a) => a.actionId === 'rename')
+      assert.ok(renameCall !== undefined)
+      assert.deepEqual(renameCall.input, { path: 'topics/fm-no-title.md', title: 'Structured Notes UX' })
 
       // 4. After saving a note with YAML frontmatter, TabStrip `...` menu exposes both Copy full note and Copy raw source
       const copied: string[] = []
@@ -1850,8 +1811,8 @@ describe('notes-client-editor', () => {
         await flushMacrotask()
         await act(async () => {})
         assert.equal(copied.length, 2)
-        assert.ok(copied[1]!.includes('title: "Structured Notes UX"'))
         assert.ok(copied[1]!.includes('tags: ["ux"]'))
+        assert.ok(copied[1]!.includes('source: "manual"'))
       } finally {
         if (origClipboardDesc !== undefined) {
           Object.defineProperty(navigator, 'clipboard', origClipboardDesc)

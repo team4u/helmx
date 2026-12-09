@@ -904,6 +904,8 @@ export interface OpenScreenOptions {
   tabMode?: 'preview' | 'pinned'
   /** Browser history entry behavior (`'push'` default or `'replace'`). */
   history?: 'push' | 'replace'
+  /** Optional existing target string whose workspace tab should be replaced in place (e.g. after renaming a document). */
+  replaceTarget?: string
 }
 
 export interface CloseScreenOptions {

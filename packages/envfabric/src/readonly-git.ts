@@ -42,7 +42,7 @@ const DEFAULT_HISTORY_LIMIT = 30
 const MAX_HISTORY_LIMIT = 200
 const DEFAULT_REVISION_MAX_BYTES = 10 * 1024 * 1024
 const STRICT_HEX_SHA_RE = /^[0-9a-f]{7,40}$/
-const GIT_LOG_FORMAT = '%H%x1f%h%x1f%aI%x1f%at%x1f%an%x1f%s%x1e'
+const GIT_LOG_FORMAT = '%x1e%H%x1f%h%x1f%aI%x1f%at%x1f%an%x1f%s%x1f'
 
 /** The daemon's `git` could not be executed (missing binary / launcher failure). */
 const gitUnavailable = (nodeId: string): HelmxError =>
@@ -334,7 +334,17 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
         env,
         nodeId,
         repo.repoRoot,
-        ['log', '--follow', `--max-count=${effectiveLimit}`, `--format=${GIT_LOG_FORMAT}`, '--', repoRelPath],
+        [
+          '-c',
+          'core.quotepath=false',
+          'log',
+          '--follow',
+          '--name-only',
+          `--max-count=${effectiveLimit}`,
+          `--format=${GIT_LOG_FORMAT}`,
+          '--',
+          repoRelPath,
+        ],
         { maxStdoutBytes: 2 * 1024 * 1024, signal: opts?.signal },
       )
       if (looksLikeMissingGit(outcome)) {
@@ -357,21 +367,35 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
       }
 
       const entries: ReadOnlyGitHistoryEntry[] = []
-      for (const record of outcome.stdout.split('\x1e')) {
-        const cleaned = record.replace(/^\r?\n/, '')
+      for (const rawRecord of outcome.stdout.split('\x1e')) {
+        const cleaned = rawRecord.replace(/^\r?\n/, '')
         if (cleaned === '') continue
         const parts = cleaned.split('\x1f')
         if (parts.length < 6) continue
-        const [rev, shortRev, date, rawTimestamp, author, ...subjectParts] = parts
+        const [rev, shortRev, date, rawTimestamp, author, subject, nameBlock] = parts
         if (!rev || !shortRev) continue
         const unixSec = Number(rawTimestamp)
+        const fileLine = (nameBlock ?? '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find((l) => l !== '')
+        let vaultHistPath: string | undefined
+        if (fileLine !== undefined) {
+          if (repo.isOwnRepo) {
+            vaultHistPath = fileLine
+          } else {
+            const absHist = joinCanonicalRootAndRel(repo.repoRoot, fileLine, shape)
+            vaultHistPath = computeCrossOsPosixRelative(canonRoot, absHist, shape)
+          }
+        }
         entries.push({
           rev,
           shortRev,
           date: date ?? '',
           timestamp: Number.isFinite(unixSec) ? unixSec * 1000 : 0,
           author: author ?? '',
-          subject: subjectParts.join('\x1f').trim(),
+          subject: (subject ?? '').trim(),
+          ...(vaultHistPath !== undefined && vaultHistPath !== '' ? { path: vaultHistPath } : {}),
         })
       }
       return { gitAvailable: true, entries }
@@ -425,10 +449,52 @@ export function createReadOnlyGitHistory(deps: ReadOnlyGitHistoryHostDeps): Helm
         })
       }
 
-      const outcome = await execGit(env, nodeId, repo.repoRoot, ['show', `${cleanRev}:${repoRelPath}`], {
+      let targetRepoRelPath = repoRelPath
+      let outcome = await execGit(env, nodeId, repo.repoRoot, ['-c', 'core.quotepath=false', 'show', `${cleanRev}:${targetRepoRelPath}`], {
         maxStdoutBytes: maxBytes,
         signal: opts?.signal,
       })
+
+      // If the file was renamed after `cleanRev`, follow its rename history to locate its path at `cleanRev`.
+      if (
+        !outcome.exceededMaxBytes &&
+        !looksLikeMissingGit(outcome) &&
+        outcome.exitCode !== 0 &&
+        (outcome.stderr.includes('does not exist in') || outcome.stderr.includes('exists on disk, but not in'))
+      ) {
+        const followLog = await execGit(
+          env,
+          nodeId,
+          repo.repoRoot,
+          ['-c', 'core.quotepath=false', 'log', '--follow', '--name-only', '--format=%x1e%H%x1f', '--', repoRelPath],
+          { maxStdoutBytes: 2 * 1024 * 1024, signal: opts?.signal },
+        )
+        if (followLog.exitCode === 0) {
+          for (const rec of followLog.stdout.split('\x1e')) {
+            const sepIdx = rec.indexOf('\x1f')
+            if (sepIdx === -1) continue
+            const recRev = rec.slice(0, sepIdx).trim()
+            if (recRev === cleanRev || recRev.startsWith(cleanRev)) {
+              const histPath = rec
+                .slice(sepIdx + 1)
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .find((l) => l !== '')
+              if (histPath !== undefined && histPath !== targetRepoRelPath) {
+                targetRepoRelPath = histPath
+                outcome = await execGit(
+                  env,
+                  nodeId,
+                  repo.repoRoot,
+                  ['-c', 'core.quotepath=false', 'show', `${cleanRev}:${targetRepoRelPath}`],
+                  { maxStdoutBytes: maxBytes, signal: opts?.signal },
+                )
+              }
+              break
+            }
+          }
+        }
+      }
 
       if (outcome.exceededMaxBytes) {
         throw new HelmxError(

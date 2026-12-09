@@ -289,6 +289,18 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   assert.notEqual(updated.sha256, read1.sha256)
   assert.equal((await fs.readText('notes/hello.md')).content, 'version 2')
 
+  // renameFile: move to new folder, duplicate 409 already_exists, then rename back
+  await fs.createExclusive('notes/occupied.md', 'taken')
+  await assert.rejects(
+    () => fs.renameFile('notes/hello.md', 'notes/occupied.md'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
+  )
+  const renamed = await fs.renameFile('notes/hello.md', 'archive/renamed.md', { mkdirParents: true })
+  assert.equal(renamed.size, Buffer.byteLength('version 2', 'utf8'))
+  assert.equal((await fs.readText('archive/renamed.md')).content, 'version 2')
+  await fs.renameFile('archive/renamed.md', 'notes/hello.md')
+  await fs.removeFile('notes/occupied.md')
+
   // writeBinary + openBinaryStream chunked streaming (multiple 4 KiB chunks over a 20 KiB PNG-headed payload)
   const pngPayload = new Uint8Array(20 * 1024)
   pngPayload.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
@@ -558,6 +570,19 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
   assert.equal(rev1.content, 'v1\n')
   assert.equal(rev1.rev, c1.rev)
   assert.equal(rev1.path, 'note.md')
+
+  // Rename file + commit -> listFileHistory (--follow) & readFileRevision still read pre-rename rev!
+  const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: repoDir })
+  await fs.renameFile('note.md', 'renamed-note.md')
+  const c3 = await git.commitPaths('local', repoDir, ['note.md', 'renamed-note.md'], 'rename note')
+  assert.equal(c3.committed, true)
+  const followedHistory = await git.listFileHistory('local', repoDir, 'renamed-note.md')
+  assert.ok(followedHistory.entries.length >= 3)
+  const preRenameRev = await git.readFileRevision('local', repoDir, 'renamed-note.md', c1.rev!)
+  assert.equal(preRenameRev.content, 'v1\n')
+  // Rename back so subsequent checks below stay intact.
+  await fs.renameFile('renamed-note.md', 'note.md')
+  await git.commitPaths('local', repoDir, ['renamed-note.md', 'note.md'], 'restore note')
 
   // Strict hex SHA validation rejects refs/flags/short strings/uppercase
   for (const badRev of ['HEAD', 'main', 'abc123', 'ABCDEF1', '--help', '1234567..890abcd']) {

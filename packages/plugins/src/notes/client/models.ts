@@ -43,7 +43,6 @@ export interface NoteSummary {
   title: string
   excerpt: string
   tags: string[]
-  capturedAt?: string
   modifiedAt: number
   size: number
   folder: string
@@ -97,7 +96,6 @@ export interface NoteReadResult {
   endLine: number
   hasMore: boolean
   tags: string[]
-  capturedAt?: string
   extraFields?: NoteMetadataField[]
   backlinks?: NoteBacklink[]
   sourceConversation?: NoteSourceConversation
@@ -151,6 +149,18 @@ export interface NoteSaveResult {
   path: string
   target?: string
   content: string
+  sha256: string
+  modifiedAt: number
+  size: number
+}
+export interface NoteRenameResult {
+  vault?: string
+  nodeId?: string
+  oldPath: string
+  path: string
+  target?: string
+  title: string
+  updatedLinks: string[]
   sha256: string
   modifiedAt: number
   size: number
@@ -539,12 +549,6 @@ export function formatModifiedTimestamp(modifiedAt: number, _locale: HelmxLocale
   return formatEpochMs(modifiedAt)
 }
 
-export function formatCapturedTimestamp(capturedAt: string | undefined, _locale: HelmxLocale): string {
-  if (capturedAt === undefined) return ''
-  const parsed = Date.parse(capturedAt)
-  return Number.isFinite(parsed) ? formatEpochMs(parsed) : ''
-}
-
 export function formatNoteShortTimestamp(ms: number, nowMs: number = Date.now()): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   const d = new Date(ms)
@@ -552,13 +556,6 @@ export function formatNoteShortTimestamp(ms: number, nowMs: number = Date.now())
   const y = d.getFullYear()
   const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
   return y === ref.getFullYear() ? `${md} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : `${y}-${md}`
-}
-
-export function isDifferentCalendarDay(msA: number, msB: number): boolean {
-  if (!Number.isFinite(msA) || msA <= 0 || !Number.isFinite(msB) || msB <= 0) return false
-  const a = new Date(msA)
-  const b = new Date(msB)
-  return a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth() || a.getDate() !== b.getDate()
 }
 
 export function startsWithMarkdownH1(body: string): boolean {
@@ -580,5 +577,17 @@ export function isConflictError(err: unknown): boolean {
     rec.code === 'conflict' ||
     rec.status === 409 ||
     (typeof rec.message === 'string' && /\b409\b|conflict|modified on disk/i.test(rec.message))
+  )
+}
+
+export function isAlreadyExistsError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') {
+    return typeof err === 'string' && /already_exists|already exists/i.test(err)
+  }
+  const rec = err as { code?: unknown; message?: unknown; error?: { code?: unknown } }
+  return (
+    rec.code === 'already_exists' ||
+    rec.error?.code === 'already_exists' ||
+    (typeof rec.message === 'string' && /already_exists|already exists/i.test(rec.message))
   )
 }

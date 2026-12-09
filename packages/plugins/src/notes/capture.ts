@@ -5,7 +5,6 @@ import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protoc
 import { lastAssistantText } from '../entry-text.js'
 import type { NoteMetadataField } from './contracts.js'
 import { normalizeVaultIdParam } from './sources.js'
-import { formatLocalIsoTimestamp } from './vault.js'
 
 export interface NoteSourceConversation {
   conversationId: number
@@ -24,7 +23,6 @@ export interface BuildCapturedNoteMarkdownInput {
   summaryBody: string
   rawTranscriptExcerpt?: string
   tags?: readonly string[]
-  capturedAt?: string
 }
 
 export interface PreparedCaptureTranscript {
@@ -140,8 +138,6 @@ function stripAiFluff(text: string): string {
 
 export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput): string {
   const sourceUrl = formatSourceConversationUrl(input.conversationId, input.entryId)
-  const cleanTitle = input.title.replace(/[\r\n]+/g, ' ').trim() || `对话摘录 #${input.conversationId}`
-  const capturedAt = input.capturedAt?.trim() || formatLocalIsoTimestamp(new Date())
   const tags = dedupeCleanTags(input.tags)
   const body = stripAiFluff(input.summaryBody.replace(/\r\n?/g, '\n'))
   const rawExcerpt =
@@ -151,8 +147,6 @@ export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput)
 
   const fmLines = [
     '---',
-    `title: ${JSON.stringify(cleanTitle)}`,
-    `capturedAt: ${JSON.stringify(capturedAt)}`,
     ...(tags.length > 0 ? [`tags: ${JSON.stringify(tags)}`] : []),
     `source: ${JSON.stringify(sourceUrl)}`,
     '---',

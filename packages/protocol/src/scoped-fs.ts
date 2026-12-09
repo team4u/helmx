@@ -123,6 +123,23 @@ export interface ScopedFsRemoveFileOptions {
   signal?: AbortSignal
 }
 
+/** Options for `ScopedNodeFs.renameFile`. */
+export interface ScopedFsRenameFileOptions {
+  /** Create missing parent directories for `toRelPath`; defaults to `false`. */
+  mkdirParents?: boolean
+  /** Allow overwriting an existing file at `toRelPath`; defaults to `false` (`409 already_exists`). */
+  overwrite?: boolean
+  /** Reject renaming a symbolic link leaf (`403 path_escape`); defaults to `true`. */
+  rejectSymlink?: boolean
+  signal?: AbortSignal
+}
+
+/** Metadata returned after `ScopedNodeFs.renameFile`. */
+export interface ScopedFsRenameFileResult {
+  size: number
+  mtimeMs: number
+}
+
 /**
  * Generic cross-node scoped filesystem rooted at `(nodeId, rootPath)`:
  * - 0ms offline fail-fast (`409 node_offline`);
@@ -149,6 +166,8 @@ export interface ScopedNodeFs {
   openBinaryStream(relPath: string, opts?: ScopedFsOpenBinaryStreamOptions): Promise<ScopedFsBinaryStreamResult>
   /** Verify containment, reject symlink leaves by default, and remove a file inside `withTargetLock`. */
   removeFile(relPath: string, opts?: ScopedFsRemoveFileOptions): Promise<void>
+  /** Verify containment on both paths and atomically rename/move a file inside `withTargetLock`. */
+  renameFile(fromRelPath: string, toRelPath: string, opts?: ScopedFsRenameFileOptions): Promise<ScopedFsRenameFileResult>
   /** List immediate entries of a directory relative to the scoped root (defaults to root `''`). */
   listDir(relDirPath?: string, signal?: AbortSignal): Promise<ScopedFsDirEntry[]>
   /** Single-RPC bounded tree snapshot rooted at `canonicalRoot`. */
@@ -175,6 +194,8 @@ export interface ReadOnlyGitHistoryEntry {
   timestamp: number
   author: string
   subject: string
+  /** Vault-relative POSIX path of the file at this commit when resolved via `git log --follow`. */
+  path?: string
 }
 
 /** Commit history listing returned by `readOnlyGitHistory.listFileHistory`. */

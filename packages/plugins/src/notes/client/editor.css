@@ -59,6 +59,12 @@
   cursor: var(--cursor-text, text);
 }
 .notes-wysiwyg-title-input::placeholder { color: var(--fg-muted); }
+.notes-wysiwyg-title-input[aria-invalid='true'] { color: var(--err); }
+.notes-wysiwyg-title-error {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--err);
+}
 
 /* Keep leading H1 in plain (no-frontmatter) notes visually identical to reading mode title */
 .notes-wysiwyg-root .helmx-md-prosemirror > h1:first-child {

@@ -33,8 +33,8 @@ import {
   setTextareaValue,
   openDropdownMenu,
   clickMenuItemByText,
+  setWysiwygBody,
   waitForProseMirror,
-  switchEditorMode,
 } from './helpers/notes-client-harness.js'
 
 describe('notes-client-vault-attachments', () => {
@@ -111,7 +111,7 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
       assert.equal(seq, 1)
-      assert.deepEqual(createdPayloads[0], {})
+      assert.deepEqual(createdPayloads[0], { title: 'Untitled' })
       assert.equal(emptyMounted.getParams()['path'], 'inbox/2026-12/note-1.md')
     } finally {
       emptyMounted.unmount()
@@ -172,7 +172,7 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
       assert.equal(seq, 2)
-      assert.deepEqual(createdPayloads[1], { folder: 'projects' })
+      assert.deepEqual(createdPayloads[1], { folder: 'projects', title: 'Untitled' })
       assert.equal(folderMounted.getParams()['path'], 'projects/note-2.md')
     } finally {
       folderMounted.unmount()
@@ -185,7 +185,7 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
       assert.equal(seq, 3, 'StrictMode double-effect must NOT create duplicate notes for ?create=1')
-      assert.deepEqual(createdPayloads[2], { folder: 'topics/notes' })
+      assert.deepEqual(createdPayloads[2], { folder: 'topics/notes', title: 'Untitled' })
       assert.equal(strictMounted.getParams()['create'], undefined)
       assert.equal(strictMounted.getParams()['path'], 'topics/notes/note-3.md')
     } finally {
@@ -444,11 +444,7 @@ describe('notes-client-vault-attachments', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(activeSurface())
-      await switchEditorMode(activeSurface(), 'Source')
-      const taB = activeSurface().querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
-      await act(async () => {
-        setTextareaValue(taB, `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
-      })
+      await setWysiwygBody(activeSurface(), `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
 
       // Switch back to Tab A and enter Edit mode
       const tabA = [...stageHost.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
@@ -809,14 +805,8 @@ describe('notes-client-vault-attachments', () => {
       })
       const pm = await waitForProseMirror(stageHost)
       assert.ok(pm !== null)
-      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
-      assert.ok(titleInput !== null)
-      const titleSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
       const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-      await act(async () => {
-        titleSetter?.call(titleInput, 'Default Readme Updated')
-        titleInput.dispatchEvent(new Event('input', { bubbles: true }))
-      })
+      await setWysiwygBody(stageHost, 'Updated default body before switching vault.')
 
       // Open Vault Switcher at top of NotesSidebar & switch to 'Work Docs' -> flushes dirty tab & updates ?vault=work
       const switcherBtn = sidebarSlot.querySelector('.notes-vault-switcher-trigger') as HTMLButtonElement | null

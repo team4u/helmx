@@ -7,6 +7,8 @@ import type { NoteReadResult } from './models.ts'
 
 export interface NoteTabSession {
   key: string
+  /** Stable React key preserved across in-place filename renames so Milkdown never remounts. */
+  mountId: string
   vaultId: string
   path: string
   note: NoteReadResult | undefined
@@ -14,6 +16,10 @@ export interface NoteTabSession {
   error: string | undefined
   editing: boolean
   draftContent: string
+  /** Live title draft while editing; commits atomically via `notes.rename` on blur / Enter / Save / Done. */
+  draftTitle: string | undefined
+  renamingTitle: boolean
+  titleError: string | undefined
   saving: boolean
   completing: boolean
   saveConflict: boolean
@@ -23,11 +29,22 @@ export interface NoteTabSession {
   initialEditFocus: 'title' | 'body' | null
 }
 
-export function isNoteSessionDirty(session: NoteTabSession | undefined): boolean {
+export function isNoteContentDirty(session: NoteTabSession | undefined): boolean {
   return (
     session !== undefined &&
     session.editing &&
     session.note !== undefined &&
     session.draftContent !== session.note.content
   )
+}
+
+export function hasPendingTitleRename(session: NoteTabSession | undefined): boolean {
+  if (session === undefined || !session.editing || session.note === undefined) return false
+  if (session.draftTitle === undefined) return false
+  const trimmed = session.draftTitle.trim()
+  return trimmed !== '' && trimmed !== session.note.title
+}
+
+export function isNoteSessionDirty(session: NoteTabSession | undefined): boolean {
+  return isNoteContentDirty(session) || hasPendingTitleRename(session)
 }

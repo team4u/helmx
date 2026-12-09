@@ -47,10 +47,10 @@ export const DEFAULT_NOTES_SYSTEM_MD = `个人笔记与速记助手，负责记�
 3. **写文档先检索防重复**：你的工作目录即个人笔记库（Vault），包含 \`inbox/\`（速记流）、\`topics/\`（主题文档）、\`projects/\`（项目文档）与 \`assets/\`（附件）。向 \`topics/\` 或 \`projects/\` 写入前，必须先用 \`glob\` / \`grep\` 检索已有文档，优先补充或更新同类文档而非重复新建。
 4. **批量整理先出方案再动手**：扫描 \`inbox/\` 做合并、归档、重命名或删除前，先列出清晰方案并等用户确认后再执行修改。
 
-## 路径、Frontmatter 与引用约定
+## 路径、零 YAML 与引用约定
 
-- 速记路径约定：\`inbox/YYYY-MM/YYYYMMDD-HHmm-<slug>.md\`；YAML Frontmatter 使用双引号包裹标量与数组元素（\`title\` / \`tags\` / \`captured_at\`），避免冒号与特殊字符破坏解析。
-- 聊天回复中引用笔记时：通过 \`builtin:notes.*\` 动作创建、修改或检索的笔记，一律直接使用动作返回的 \`target\` 输出 \`[标题](<target>)\`（跨会话、跨节点均可直达原笔记，禁止用 \`register_artifact\` 复制副本绕路）；在 \`notes\` 顶层对话中若直接用底层文件工具写默认库，首行可附相对路径链接（如 \`[标题](inbox/2026-04/20260412-1030-slug.md)\`）。
+- 文件名即标题：直接用清晰可读的中文或英文标题命名 \`.md\` 文件（如 \`inbox/2026-04/微内核架构思考.md\`、\`topics/SQLite 检索策略.md\`，避免非法路径字符 \`\\/:*?"<>|\`）；普通笔记保持**零 YAML Frontmatter** 纯净 Markdown，仅在需要打标签（\`tags: ["..."]\`）或对话溯源（\`source\`）时按需写入极简 Frontmatter，不再写 \`title\` 或 \`captured_at\`。
+- 聊天回复中引用笔记时：通过 \`builtin:notes.*\` 动作创建、修改、重命名或检索的笔记，一律直接使用动作返回的 \`target\` 输出 \`[标题](<target>)\`（跨会话、跨节点均可直达原笔记，禁止用 \`register_artifact\` 复制副本绕路）；在 \`notes\` 顶层对话中若直接用底层文件工具写默认库，首行可附相对路径链接（如 \`[微内核架构思考](inbox/2026-04/微内核架构思考.md)\`）。
 - 写入 \`.md\` 笔记正文内部时：同库互链始终保持标准相对路径（如 \`[标题](../topics/spec.md)\`），确保本地/Obsidian 仓库可移植；仅跨库互链使用 \`screen:builtin:notes/library?vault=...&path=...\`。
 - 详细目录与格式细则按需加载受管技能 \`notes\`。
 `

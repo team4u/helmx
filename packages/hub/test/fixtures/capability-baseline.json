@@ -1603,6 +1603,16 @@
       ]
     },
     {
+      "qualifiedId": "builtin:notes:rename",
+      "visibility": "public",
+      "inputFields": [
+        "newPath",
+        "path",
+        "title",
+        "vault"
+      ]
+    },
+    {
       "qualifiedId": "builtin:notes:revision",
       "visibility": "public",
       "inputFields": [

@@ -77,6 +77,7 @@ function createEmptySession(tabKey: string): NoteTabSession {
   const { vaultId, relPath } = parseNoteTabKey(tabKey)
   return {
     key: tabKey,
+    mountId: tabKey,
     vaultId,
     path: relPath,
     note: undefined,
@@ -84,6 +85,9 @@ function createEmptySession(tabKey: string): NoteTabSession {
     error: undefined,
     editing: false,
     draftContent: '',
+    draftTitle: undefined,
+    renamingTitle: false,
+    titleError: undefined,
     saving: false,
     completing: false,
     saveConflict: false,
@@ -179,6 +183,11 @@ export interface NotesLibraryModel {
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
   completeEdit: (tabKey: string) => Promise<void>
   setDraftContent: (tabKey: string, value: string) => void
+  setDraftTitle: (tabKey: string, value: string) => void
+  commitTitleRename: (
+    tabKey: string,
+    options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null },
+  ) => Promise<string | null>
   saveEdit: (tabKey: string) => Promise<void>
   reloadNote: (tabKey: string) => void
   copyNoteContent: (tabKey: string, mode?: 'clean' | 'raw') => Promise<boolean>
@@ -407,6 +416,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     fetchNote: editorDomain.fetchNote,
     fetchIndex: vaultDomain.fetchIndex,
     flushSave: editorDomain.flushSave,
+    commitTitleRename: editorDomain.commitTitleRename,
     clearAutoSaveTimer: editorDomain.clearAutoSaveTimer,
     flushEditingTabIfDirty: editorDomain.flushEditingTabIfDirty,
     assetCache: vaultDomain.assetCache,
@@ -506,26 +516,31 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       const sess = sessionsRef.current[tabKey]
       if (sess !== undefined && (sess.note !== undefined || sess.loading || sess.error !== undefined)) return
       const pending = consumePendingInitialEdit(tabKey)
-      if (pending.shouldEdit && pending.seedNote !== undefined) {
+      if (pending.seedNote !== undefined) {
         const seeded = pending.seedNote
+        const shouldEdit = pending.shouldEdit
         patchSession(tabKey, () => ({
           key: tabKey,
+          mountId: tabKey,
           vaultId: parseNoteTabKey(tabKey).vaultId,
           path: seeded.path,
           note: seeded,
           loading: false,
           error: undefined,
-          editing: true,
+          editing: shouldEdit,
           draftContent: seeded.content,
+          draftTitle: shouldEdit ? seeded.title : undefined,
+          renamingTitle: false,
+          titleError: undefined,
           saving: false,
           completing: false,
           saveConflict: false,
           saveError: undefined,
           lastSavedAt: undefined,
           reloadSeq: 0,
-          initialEditFocus: 'title',
+          initialEditFocus: shouldEdit ? (pending.initialFocus ?? 'title') : null,
         }))
-        pinHostTab?.()
+        if (shouldEdit) pinHostTab?.()
         return
       }
       if (pending.shouldEdit) editorDomain.pendingEditAfterFetchRef.current.add(tabKey)
@@ -649,7 +664,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       const sess = sessionsRef.current[tabKey]
       const raw = sess?.editing ? sess.draftContent : sess?.note?.content
       if (raw === undefined) return false
-      const payload = mode === 'raw' ? raw : buildCopyableNoteMarkdown(raw, sess?.note?.title)
+      const effectiveTitle =
+        (sess?.editing ? sess.draftTitle?.trim() : undefined) ||
+        sess?.note?.title ||
+        getNoteBasenameTitle(parseNoteTabKey(tabKey).relPath)
+      const payload = mode === 'raw' ? raw : buildCopyableNoteMarkdown(raw, effectiveTitle)
       const ok = await copyToClipboard(payload)
       const notice = ok
         ? mode === 'raw'
@@ -811,6 +830,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     startEdit: editorDomain.startEdit,
     completeEdit: editorDomain.completeEdit,
     setDraftContent: editorDomain.setDraftContent,
+    setDraftTitle: editorDomain.setDraftTitle,
+    commitTitleRename: editorDomain.commitTitleRename,
     saveEdit: editorDomain.saveEdit,
     reloadNote: editorDomain.reloadNote,
     copyNoteContent,

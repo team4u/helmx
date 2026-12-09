@@ -10,7 +10,7 @@ import type {
   HelmxLocale,
   PluginClientContext,
 } from '@helmx/protocol/browser'
-import { openTab, pinTab, updateTabMeta, type TabStripState } from '@helmx/ui'
+import { openTab, pinTab, resolveLocalizedText, updateTabMeta, type TabStripState } from '@helmx/ui'
 import {
   NOTES_CLIENT_PLUGIN_ID,
   NOTES_CLIENT_PROFILE_ID,
@@ -19,6 +19,7 @@ import {
   formatClientNoteRefId,
   getNoteBasenameTitle,
   getParentFolder,
+  isAlreadyExistsError,
   isConflictError,
   makeNoteTabKey,
   normalizeFolderParam,
@@ -27,6 +28,7 @@ import {
   type NoteHistoryEntry,
   type NoteHistoryResult,
   type NoteReadResult,
+  type NoteRenameResult,
   type NoteRevisionResult,
   type NoteSaveResult,
   type NoteSummary,
@@ -36,14 +38,24 @@ import {
 } from './models.ts'
 import { extractAllNoteAssetPaths } from './asset-cache.ts'
 import {
+  NOTES_COPY,
+  NOTES_EDITOR_COPY,
   notesActionFailed,
   notesGitInitializedNotice,
   notesHistoryRestoredNotice,
   notesSavedNotice,
   notesVaultAutoCommitNotice,
 } from './copy.ts'
-import { splitNoteSegments } from './note-segments.ts'
-import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
+import {
+  splitNoteSegments,
+  validateClientNoteTitle,
+  type NoteTitleValidationError,
+} from './note-segments.ts'
+import {
+  hasPendingTitleRename,
+  isNoteContentDirty,
+  type NoteTabSession,
+} from './note-session.ts'
 import { invalidateNotesVaultIndex, markPendingInitialEdit } from './notes-cache.ts'
 import { formatSelectionQuote, locateSelectionLineRange } from './selection-quote.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
@@ -58,13 +70,57 @@ function countSavedNoteLines(content: string): number {
   return lines.length
 }
 
-function deriveSavedNoteTitle(content: string, notePath: string): string {
-  const segments = splitNoteSegments(content)
-  const fmTitle = segments.frontmatterTitle?.trim()
-  if (fmTitle) return fmTitle
-  const headingMatch = /^#\s+(.+)$/m.exec(segments.body)
-  const heading = headingMatch?.[1]?.trim().replace(/\s+#+\s*$/, '').trim()
-  return heading || getNoteBasenameTitle(notePath)
+function resolveTitleValidationMessage(
+  code: Exclude<NoteTitleValidationError, 'empty'>,
+  locale: HelmxLocale,
+): string {
+  switch (code) {
+    case 'illegal_chars':
+      return resolveLocalizedText(NOTES_EDITOR_COPY.titleIllegalCharsError, locale)
+    case 'reserved_dot':
+      return resolveLocalizedText(NOTES_EDITOR_COPY.titleReservedDotError, locale)
+    case 'too_long':
+      return resolveLocalizedText(NOTES_EDITOR_COPY.titleTooLongError, locale)
+  }
+}
+
+function migrateAssetPathMapKey(
+  map: Map<string, Set<string>>,
+  oldKey: string,
+  newKey: string,
+): void {
+  if (oldKey === newKey) return
+  const existing = map.get(oldKey)
+  if (existing === undefined) return
+  map.delete(oldKey)
+  const merged = map.get(newKey) ?? new Set<string>()
+  for (const item of existing) merged.add(item)
+  map.set(newKey, merged)
+}
+
+function replaceTabKeyInState(
+  prev: TabStripState,
+  oldKey: string,
+  newKey: string,
+  meta: { label: string; title: string; dirty?: boolean },
+): TabStripState {
+  const nextTabs = prev.tabs.map((tab) =>
+    tab.key === oldKey
+      ? {
+          ...tab,
+          key: newKey,
+          label: meta.label,
+          title: meta.title,
+          ...(meta.dirty !== undefined ? { dirty: meta.dirty } : {}),
+        }
+      : tab,
+  )
+  const nextMru = prev.mru.map((k) => (k === oldKey ? newKey : k))
+  return {
+    tabs: nextTabs,
+    activeKey: prev.activeKey === oldKey ? newKey : prev.activeKey,
+    mru: nextMru,
+  }
 }
 
 function sanitizeNoteLabel(title: string | undefined, relPath: string): string {
@@ -148,6 +204,11 @@ export interface NoteEditorSessionApi {
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
   completeEdit: (tabKey: string) => Promise<void>
   setDraftContent: (tabKey: string, value: string) => void
+  setDraftTitle: (tabKey: string, value: string) => void
+  commitTitleRename: (
+    tabKey: string,
+    options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null; skipNavigation?: boolean },
+  ) => Promise<string | null>
   saveEdit: (tabKey: string) => Promise<void>
   reloadNote: (tabKey: string) => void
   historyDrawer: NoteHistoryDrawerModel
@@ -194,6 +255,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
   // --- Autosave machinery ---
   const autoSaveTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const saveInFlightByPathRef = useRef<Map<string, Promise<boolean>>>(new Map())
+  const renameInFlightByPathRef = useRef<Map<string, Promise<string | null>>>(new Map())
   const selfSavesInFlightRef = useRef(0)
   const selfSaveAckTimestampsRef = useRef<number[]>([])
   const readReqSeqByPathRef = useRef<Map<string, number>>(new Map())
@@ -226,12 +288,12 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         if (inFlight !== undefined) {
           const ok = await inFlight
           if (!mountedRef.current || !ok) return false
-          if (!isNoteSessionDirty(sessionsRef.current[notePath])) return true
+          if (!isNoteContentDirty(sessionsRef.current[notePath])) return true
           continue
         }
         const cur = sessionsRef.current[notePath]
         if (cur?.note === undefined || !cur.editing) return false
-        if (!isNoteSessionDirty(cur)) return true
+        if (!isNoteContentDirty(cur)) return true
 
         const runPromise = (async (): Promise<boolean> => {
           try {
@@ -239,7 +301,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
               clearAutoSaveTimer(notePath)
               const latest = sessionsRef.current[notePath]
               if (latest?.note === undefined || !latest.editing) return false
-              if (!isNoteSessionDirty(latest)) return true
+              if (!isNoteContentDirty(latest)) return true
 
               const targetNote = latest.note
               const snapshotContent = latest.draftContent
@@ -271,9 +333,10 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                 selfSaveAckTimestampsRef.current.push(Date.now())
                 const savedContent = res.content
                 const savedSegments = splitNoteSegments(savedContent)
-                const nextTitle = deriveSavedNoteTitle(savedContent, targetNote.path)
+                const nextTitle = currentAfter.note.title || getNoteBasenameTitle(targetNote.path)
                 const lineCount = countSavedNoteLines(savedContent)
                 const stillDirty = currentAfter.editing && currentAfter.draftContent !== snapshotContent
+                const titleStillDirty = hasPendingTitleRename(currentAfter)
                 const updatedNote: NoteReadResult = {
                   ...currentAfter.note,
                   content: savedContent,
@@ -299,7 +362,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                   saveError: undefined,
                   lastSavedAt: Date.now(),
                 }))
-                updateTabState((prev) => updateTabMeta(prev, notePath, { dirty: stillDirty, label: nextTitle }))
+                updateTabState((prev) => updateTabMeta(prev, notePath, { dirty: stillDirty || titleStillDirty, label: nextTitle }))
                 if (!stillDirty || !currentAfter.editing) return true
               } catch (err) {
                 const conflict = isConflictError(err)
@@ -344,7 +407,8 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     (notePath: string, nextKey?: string): void => {
       if (notePath === '' || (nextKey !== undefined && nextKey === notePath)) return
       const sess = sessionsRef.current[notePath]
-      if (sess?.editing && isNoteSessionDirty(sess) && !sess.saveConflict && sess.saveError === undefined) {
+      if (!sess?.editing || sess.saveConflict || sess.saveError !== undefined) return
+      if (isNoteContentDirty(sess)) {
         void flushSave(notePath)
       }
     },
@@ -381,6 +445,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
               ? {
                   editing: true,
                   draftContent: res.content,
+                  draftTitle: res.title,
+                  renamingTitle: false,
+                  titleError: undefined,
                   saving: false,
                   completing: false,
                   saveConflict: false,
@@ -391,6 +458,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
               : opts.forceResetDraft === true
                 ? {
                     draftContent: res.content,
+                    draftTitle: res.title,
+                    renamingTitle: false,
+                    titleError: undefined,
                     saveConflict: false,
                     saveError: undefined,
                     lastSavedAt: undefined,
@@ -433,6 +503,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         const created = (await ctx.callAction('create', {
           ...vaultActionParam(targetVaultId),
           ...(targetFolder !== '' ? { folder: targetFolder } : {}),
+          title: resolveLocalizedText(NOTES_COPY.defaultNewNoteTitle, locale),
         })) as NoteReadResult
         if (!mountedRef.current) return
 
@@ -441,7 +512,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         expandDirAndAncestors(getParentFolder(created.path))
         invalidateNotesVaultIndex(targetVaultId)
         if (multiDocHosted) {
-          markPendingInitialEdit(createdTabKey, created)
+          markPendingInitialEdit(createdTabKey, created, { editing: true, initialFocus: 'title' })
           void fetchIndex({ silent: true, vaultId: targetVaultId, force: true })
           ctx.openScreen(buildClientNoteDeepLinkTarget(created.path, targetVaultId), {
             tabMode: 'pinned',
@@ -452,6 +523,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
           sessionUploadedAssetsByPathRef.current.delete(createdTabKey)
           patchSession(createdTabKey, () => ({
             key: createdTabKey,
+            mountId: createdTabKey,
             vaultId: targetVaultId,
             path: created.path,
             note: created,
@@ -459,6 +531,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
             error: undefined,
             editing: true,
             draftContent: created.content,
+            draftTitle: created.title,
+            renamingTitle: false,
+            titleError: undefined,
             saving: false,
             completing: false,
             saveConflict: false,
@@ -514,10 +589,14 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       stagedRemovedAssetsByPathRef.current.delete(notePath)
       sessionUploadedAssetsByPathRef.current.delete(notePath)
       const baseContent = sess.note.content
+      const baseTitle = sess.note.title
       patchSession(notePath, (existing) => ({
         ...existing,
         editing: true,
         draftContent: baseContent,
+        draftTitle: baseTitle,
+        renamingTitle: false,
+        titleError: undefined,
         saving: false,
         completing: false,
         saveConflict: false,
@@ -531,6 +610,219 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     [patchSession, pinHostTab, sessionUploadedAssetsByPathRef, sessionsRef, stagedRemovedAssetsByPathRef, updateTabState],
   )
 
+  const setDraftTitle = useCallback(
+    (notePath: string, value: string): void => {
+      const cur = sessionsRef.current[notePath]
+      if (cur === undefined) return
+      const validation = validateClientNoteTitle(value)
+      const nextTitleError =
+        validation !== null && validation !== 'empty'
+          ? resolveTitleValidationMessage(validation, locale)
+          : undefined
+      const nextSession: NoteTabSession = {
+        ...cur,
+        draftTitle: value,
+        titleError: nextTitleError,
+      }
+      const nextSessions = { ...sessionsRef.current, [notePath]: nextSession }
+      sessionsRef.current = nextSessions
+      if (mountedRef.current) setSessionsByPath(nextSessions)
+      const dirty = isNoteContentDirty(nextSession) || hasPendingTitleRename(nextSession)
+      updateTabState((prev) => updateTabMeta(prev, notePath, { dirty }))
+    },
+    [locale, mountedRef, sessionsRef, setSessionsByPath, updateTabState],
+  )
+
+  const commitTitleRename = useCallback(
+    async (
+      tabKey: string,
+      options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null; skipNavigation?: boolean },
+    ): Promise<string | null> => {
+      const existingInFlight = renameInFlightByPathRef.current.get(tabKey)
+      if (existingInFlight !== undefined) return existingInFlight
+
+      const cur = sessionsRef.current[tabKey]
+      if (cur?.note === undefined || !cur.editing) return tabKey
+      if (cur.draftTitle === undefined) return tabKey
+
+      const trimmed = cur.draftTitle.replace(/[\r\n]+/g, ' ').trim()
+      if (trimmed === '') {
+        patchSession(tabKey, (existing) => ({
+          ...existing,
+          draftTitle: existing.note?.title ?? existing.draftTitle,
+          titleError: undefined,
+        }))
+        updateTabState((prev) => updateTabMeta(prev, tabKey, { dirty: isNoteContentDirty(sessionsRef.current[tabKey]) }))
+        return tabKey
+      }
+      if (trimmed === cur.note.title) {
+        if (cur.titleError !== undefined || cur.draftTitle !== trimmed) {
+          patchSession(tabKey, (existing) => ({
+            ...existing,
+            draftTitle: trimmed,
+            titleError: undefined,
+          }))
+        }
+        return tabKey
+      }
+
+      const validation = validateClientNoteTitle(trimmed)
+      if (validation !== null && validation !== 'empty') {
+        patchSession(tabKey, (existing) => ({
+          ...existing,
+          titleError: resolveTitleValidationMessage(validation, locale),
+        }))
+        return null
+      }
+
+      const runPromise = (async (): Promise<string | null> => {
+        try {
+          if (isNoteContentDirty(sessionsRef.current[tabKey])) {
+            const saved = await flushSave(tabKey)
+            if (!mountedRef.current || !saved) return null
+          }
+
+          const latest = sessionsRef.current[tabKey]
+          if (latest?.note === undefined || !latest.editing) return null
+
+          patchSession(tabKey, (existing) => ({
+            ...existing,
+            renamingTitle: true,
+            titleError: undefined,
+          }))
+          selfSavesInFlightRef.current += 1
+          try {
+            const res = (await ctx.callAction('rename', {
+              ...vaultActionParam(latest.vaultId),
+              path: latest.note.path,
+              title: trimmed,
+            })) as NoteRenameResult
+
+            if (!mountedRef.current) return null
+            if (typeof res?.path !== 'string' || res.path.trim() === '') {
+              throw new Error('Rename returned an invalid note path')
+            }
+            selfSaveAckTimestampsRef.current.push(Date.now())
+
+            const currentAfter = sessionsRef.current[tabKey] ?? latest
+            const currentNote = currentAfter.note ?? latest.note
+            const updatedNote: NoteReadResult = {
+              ...currentNote,
+              path: res.path,
+              title: res.title,
+              sha256: res.sha256,
+              modifiedAt: res.modifiedAt,
+              size: res.size,
+            }
+            const newTabKey = makeNoteTabKey(latest.vaultId, res.path)
+            clearAutoSaveTimer(tabKey)
+            migrateAssetPathMapKey(stagedRemovedAssetsByPathRef.current, tabKey, newTabKey)
+            migrateAssetPathMapKey(sessionUploadedAssetsByPathRef.current, tabKey, newTabKey)
+
+            const keepEditing = options?.keepEditing ?? true
+            if (multiDocHosted) {
+              if (options?.skipNavigation !== true) {
+                markPendingInitialEdit(newTabKey, updatedNote, {
+                  editing: keepEditing,
+                  initialFocus: options?.nextFocus ?? null,
+                })
+              }
+              patchSession(tabKey, (existing) => ({
+                ...existing,
+                note: updatedNote,
+                editing: false,
+                draftContent: updatedNote.content,
+                draftTitle: undefined,
+                renamingTitle: false,
+                titleError: undefined,
+                saving: false,
+                completing: false,
+              }))
+              invalidateNotesVaultIndex(latest.vaultId)
+              void fetchIndex({ silent: true, vaultId: latest.vaultId, force: true })
+              if (options?.skipNavigation !== true) {
+                ctx.openScreen(buildClientNoteDeepLinkTarget(res.path, latest.vaultId), {
+                  tabMode: 'pinned',
+                  history: 'replace',
+                  replaceTarget: buildClientNoteDeepLinkTarget(latest.note.path, latest.vaultId),
+                })
+              }
+              return newTabKey
+            }
+
+            const stillDirty =
+              keepEditing && currentAfter.draftContent !== updatedNote.content
+            const migratedSession: NoteTabSession = {
+              ...currentAfter,
+              key: newTabKey,
+              path: res.path,
+              note: updatedNote,
+              editing: keepEditing,
+              draftTitle: keepEditing ? res.title : undefined,
+              renamingTitle: false,
+              titleError: undefined,
+              lastSavedAt: Date.now(),
+              ...(options?.nextFocus !== undefined ? { initialEditFocus: options.nextFocus } : {}),
+            }
+            const nextSessions = { ...sessionsRef.current }
+            if (newTabKey !== tabKey) {
+              delete nextSessions[tabKey]
+              readReqSeqByPathRef.current.delete(tabKey)
+            }
+            nextSessions[newTabKey] = migratedSession
+            sessionsRef.current = nextSessions
+            if (mountedRef.current) setSessionsByPath(nextSessions)
+
+            const nextTabs = replaceTabKeyInState(tabStateRef.current, tabKey, newTabKey, {
+              label: res.title,
+              title: res.path,
+              dirty: stillDirty,
+            })
+            applyTabStateAndSyncUrl(nextTabs)
+            invalidateNotesVaultIndex(latest.vaultId)
+            void fetchIndex({ silent: true, vaultId: latest.vaultId, force: true })
+            return newTabKey
+          } catch (err) {
+            if (!mountedRef.current) return null
+            const errMsg = isAlreadyExistsError(err)
+              ? resolveLocalizedText(NOTES_EDITOR_COPY.titleAlreadyExistsError, locale)
+              : notesActionFailed(err, locale)
+            patchSession(tabKey, (existing) => ({
+              ...existing,
+              renamingTitle: false,
+              titleError: errMsg,
+            }))
+            return null
+          } finally {
+            selfSavesInFlightRef.current = Math.max(0, selfSavesInFlightRef.current - 1)
+          }
+        } finally {
+          renameInFlightByPathRef.current.delete(tabKey)
+        }
+      })()
+
+      renameInFlightByPathRef.current.set(tabKey, runPromise)
+      return await runPromise
+    },
+    [
+      applyTabStateAndSyncUrl,
+      clearAutoSaveTimer,
+      ctx,
+      fetchIndex,
+      flushSave,
+      locale,
+      mountedRef,
+      multiDocHosted,
+      patchSession,
+      sessionUploadedAssetsByPathRef,
+      sessionsRef,
+      setSessionsByPath,
+      stagedRemovedAssetsByPathRef,
+      tabStateRef,
+      updateTabState,
+    ],
+  )
+
   const completeEdit = useCallback(
     async (notePath: string): Promise<void> => {
       const cur = sessionsRef.current[notePath]
@@ -538,6 +830,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       completingPathsRef.current.add(notePath)
       patchSession(notePath, (existing) => ({ ...existing, completing: true }))
 
+      let finalTabKey = notePath
       try {
         const ok = await flushSave(notePath)
         if (!mountedRef.current) return
@@ -546,51 +839,70 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
           return
         }
 
-        const stagedRemoved = consumeAssetPathsFromSessionMap(stagedRemovedAssetsByPathRef.current, notePath)
-        const uploaded = consumeAssetPathsFromSessionMap(sessionUploadedAssetsByPathRef.current, notePath)
-        const latest = sessionsRef.current[notePath]
-        const savedTitle = latest?.note?.title ?? resolveNoteLabel(notePath)
+        const afterSave = sessionsRef.current[notePath]
+        let renamedInMultiDoc = false
+        if (hasPendingTitleRename(afterSave)) {
+          const renamedKey = await commitTitleRename(notePath, { keepEditing: false, nextFocus: null })
+          if (!mountedRef.current) return
+          if (renamedKey === null) {
+            patchSession(notePath, (existing) => ({ ...existing, completing: false }))
+            return
+          }
+          finalTabKey = renamedKey
+          renamedInMultiDoc = multiDocHosted && renamedKey !== notePath
+        }
+
+        const stagedRemoved = consumeAssetPathsFromSessionMap(stagedRemovedAssetsByPathRef.current, finalTabKey)
+        const uploaded = consumeAssetPathsFromSessionMap(sessionUploadedAssetsByPathRef.current, finalTabKey)
+        const latest = sessionsRef.current[finalTabKey]
+        const savedTitle = latest?.note?.title ?? resolveNoteLabel(finalTabKey)
         const savedSegments = splitNoteSegments(latest?.note?.content ?? latest?.draftContent ?? '')
         const combinedSaved = savedSegments.rawRecord
           ? `${savedSegments.body}\n\n${savedSegments.rawRecord}`
           : savedSegments.body
-        const stillReferenced = new Set(extractAllNoteAssetPaths(parseNoteTabKey(notePath).relPath, combinedSaved))
+        const stillReferenced = new Set(extractAllNoteAssetPaths(parseNoteTabKey(finalTabKey).relPath, combinedSaved))
         const candidates = [...new Set([...stagedRemoved, ...uploaded])].filter((p) => !stillReferenced.has(p))
 
-        clearAutoSaveTimer(notePath)
-        patchSession(notePath, (existing) => ({
-          ...existing,
-          editing: false,
-          completing: false,
-          saving: false,
-          saveConflict: false,
-          saveError: undefined,
-          initialEditFocus: null,
-        }))
-        updateTabState((prev) => updateTabMeta(prev, notePath, { dirty: false, label: savedTitle }))
+        clearAutoSaveTimer(finalTabKey)
+        if (!renamedInMultiDoc) {
+          patchSession(finalTabKey, (existing) => ({
+            ...existing,
+            editing: false,
+            draftTitle: undefined,
+            renamingTitle: false,
+            titleError: undefined,
+            completing: false,
+            saving: false,
+            saveConflict: false,
+            saveError: undefined,
+            initialEditFocus: null,
+          }))
+          updateTabState((prev) => updateTabMeta(prev, finalTabKey, { dirty: false, label: savedTitle }))
+        }
 
-        const prunedCount = candidates.length > 0 ? await cleanupUnusedAssetsSilently(candidates, notePath) : 0
+        const prunedCount = candidates.length > 0 ? await cleanupUnusedAssetsSilently(candidates, finalTabKey) : 0
         if (prunedCount > 0 && mountedRef.current) ctx.notify(notesSavedNotice(savedTitle, locale, prunedCount), 'info')
         if (deferredIndexTimerRef.current !== null) {
           clearTimeout(deferredIndexTimerRef.current)
           deferredIndexTimerRef.current = null
         }
-        const savedVaultId = parseNoteTabKey(notePath).vaultId
+        const savedVaultId = parseNoteTabKey(finalTabKey).vaultId
         invalidateNotesVaultIndex(savedVaultId)
         await Promise.all([
-          fetchNote(notePath, { silent: true }),
+          ...(renamedInMultiDoc ? [] : [fetchNote(finalTabKey, { silent: true })]),
           fetchIndex({ silent: true, vaultId: savedVaultId, force: true }),
         ])
       } finally {
         completingPathsRef.current.delete(notePath)
-        if (mountedRef.current && sessionsRef.current[notePath]?.completing === true) {
-          patchSession(notePath, (existing) => ({ ...existing, completing: false }))
+        if (mountedRef.current && sessionsRef.current[finalTabKey]?.completing === true) {
+          patchSession(finalTabKey, (existing) => ({ ...existing, completing: false }))
         }
       }
     },
     [
       cleanupUnusedAssetsSilently,
       clearAutoSaveTimer,
+      commitTitleRename,
       ctx,
       deferredIndexTimerRef,
       fetchIndex,
@@ -598,6 +910,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       flushSave,
       locale,
       mountedRef,
+      multiDocHosted,
       patchSession,
       resolveNoteLabel,
       sessionUploadedAssetsByPathRef,
@@ -616,17 +929,25 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       sessionsRef.current = nextSessions
       if (mountedRef.current) setSessionsByPath(nextSessions)
 
-      const computedDirty = isNoteSessionDirty(nextSession)
+      const contentDirty = isNoteContentDirty(nextSession)
+      const computedDirty = contentDirty || hasPendingTitleRename(nextSession)
       updateTabState((prev) => updateTabMeta(prev, notePath, { dirty: computedDirty }))
-      if (computedDirty && nextSession.editing && !nextSession.saveConflict) scheduleAutoSave(notePath)
+      if (contentDirty && nextSession.editing && !nextSession.saveConflict) scheduleAutoSave(notePath)
       else clearAutoSaveTimer(notePath)
     },
     [clearAutoSaveTimer, mountedRef, scheduleAutoSave, sessionsRef, setSessionsByPath, updateTabState],
   )
 
-  const saveEdit = useCallback(async (notePath: string): Promise<void> => {
-    await flushSave(notePath)
-  }, [flushSave])
+  const saveEdit = useCallback(
+    async (notePath: string): Promise<void> => {
+      const ok = await flushSave(notePath)
+      if (!ok) return
+      if (hasPendingTitleRename(sessionsRef.current[notePath])) {
+        await commitTitleRename(notePath, { keepEditing: true, nextFocus: null })
+      }
+    },
+    [commitTitleRename, flushSave, sessionsRef],
+  )
 
   const reloadNote = useCallback(
     (notePath: string): void => {
@@ -991,6 +1312,8 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     startEdit,
     completeEdit,
     setDraftContent,
+    setDraftTitle,
+    commitTitleRename,
     saveEdit,
     reloadNote,
     historyDrawer,

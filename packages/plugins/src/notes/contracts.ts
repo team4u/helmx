@@ -68,7 +68,6 @@ export const NOTE_SUMMARY_SCHEMA = s.object({
   title: s.string({ description: 'Resolved note display title' }),
   excerpt: s.string({ description: 'Compact plain-text body preview' }),
   tags: s.array(s.string(), { description: 'Normalized frontmatter tags' }),
-  capturedAt: s.optional(s.string({ description: 'Optional ISO capture timestamp from frontmatter' })),
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
   size: s.integer({ description: 'File size in UTF-8 bytes' }),
   folder: s.string({ description: 'Parent relative directory path inside the Vault' }),
@@ -326,10 +325,9 @@ export const READ_OUTPUT_SCHEMA = s.object({
   }),
   hasMore: s.boolean({ description: 'Whether additional lines remain in the note after endLine' }),
   tags: s.array(s.string(), { description: 'Normalized frontmatter tags' }),
-  capturedAt: s.optional(s.string({ description: 'Optional ISO capture timestamp from frontmatter' })),
   extraFields: s.optional(
     s.array(NOTE_METADATA_FIELD_SCHEMA, {
-      description: 'Optional custom frontmatter metadata fields beyond title, tags, and capturedAt',
+      description: 'Optional custom frontmatter metadata fields beyond tags and source',
     }),
   ),
   backlinks: s.optional(
@@ -476,9 +474,6 @@ export const SAVE_INPUT_SCHEMA = s.object({
   ),
 })
 
-// Title source contract: the frontmatter `title` is the single source of truth. On every
-// write (`create`, `save`, `capture`), the first non-empty body H1 equal to that title is
-// removed; `save` responds with the normalized `content` so callers replace their local draft.
 export const SAVE_OUTPUT_SCHEMA = s.object({
   vault: s.string({ description: 'Vault ID containing the saved note' }),
   nodeId: s.string({ description: 'Compute node ID hosting this Vault' }),
@@ -487,8 +482,7 @@ export const SAVE_OUTPUT_SCHEMA = s.object({
     description: 'Declarative deep-link navigation target to open the saved note directly',
   }),
   content: s.string({
-    description:
-      'Normalized full Markdown actually persisted: the first body H1 is dropped when it equals the frontmatter title',
+    description: 'Full Markdown content actually persisted after secret redaction',
   }),
   sha256: s.string({ description: 'Updated SHA-256 content digest' }),
   modifiedAt: s.number({ description: 'Updated modified timestamp in epoch milliseconds' }),
@@ -503,11 +497,44 @@ export const CREATE_INPUT_SCHEMA = s.object({
         'Optional Vault-relative POSIX folder path (defaults to inbox/YYYY-MM in default vault, or vault root in external vaults)',
     }),
   ),
-  title: s.optional(s.string({ description: 'Optional initial note title stored in YAML frontmatter' })),
+  title: s.optional(s.string({ description: 'Optional initial note filename title (without .md extension)' })),
   content: s.optional(
-    s.string({ description: 'Optional initial Markdown body content placed below frontmatter' }),
+    s.string({ description: 'Optional initial Markdown body content (zero YAML frontmatter unless tags are provided)' }),
   ),
   tags: s.optional(s.array(s.string(), { description: 'Optional initial frontmatter tags' })),
+})
+
+export const RENAME_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  path: s.string({ minLength: 1, description: 'Current Vault-relative POSIX path of the note to rename or move' }),
+  title: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'New note title (filename without .md) within the same folder',
+    }),
+  ),
+  newPath: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Explicit destination Vault-relative POSIX .md path (overrides title when provided)',
+    }),
+  ),
+})
+
+export const RENAME_OUTPUT_SCHEMA = s.object({
+  vault: s.string({ description: 'Vault ID containing the renamed note' }),
+  nodeId: s.string({ description: 'Compute node ID hosting this Vault' }),
+  oldPath: s.string({ description: 'Previous Vault-relative POSIX path before rename' }),
+  path: s.string({ description: 'New Vault-relative POSIX path after rename' }),
+  title: s.string({ description: 'New note display title derived from the renamed filename' }),
+  target: s.string({
+    description: 'Declarative deep-link navigation target to open the renamed note directly',
+  }),
+  modifiedAt: s.number({ description: 'File modified timestamp in epoch milliseconds' }),
+  size: s.integer({ description: 'File size in UTF-8 bytes' }),
+  updatedLinks: s.array(s.string(), {
+    description: 'Other same-vault note paths whose relative Markdown links were automatically updated',
+  }),
 })
 
 const RETAINED_ASSET_REASON_SCHEMA = s.enum(
@@ -663,6 +690,7 @@ export const HISTORY_ENTRY_SCHEMA = s.object({
   timestamp: s.number({ description: 'Commit timestamp in epoch milliseconds' }),
   author: s.string({ description: 'Commit author name' }),
   subject: s.string({ description: 'Commit subject line' }),
+  path: s.optional(s.string({ description: 'Vault-relative POSIX path of the note at this commit SHA' })),
 })
 
 export const HISTORY_OUTPUT_SCHEMA = s.object({
@@ -781,6 +809,8 @@ export type NoteSourceConversation = Infer<typeof NOTE_SOURCE_CONVERSATION_SCHEM
 export type NoteReadResult = Infer<typeof READ_OUTPUT_SCHEMA>
 export type NoteSaveResult = Infer<typeof SAVE_OUTPUT_SCHEMA>
 export type CreateNoteInput = Infer<typeof CREATE_INPUT_SCHEMA>
+export type RenameNoteInput = Infer<typeof RENAME_INPUT_SCHEMA>
+export type NoteRenameResult = Infer<typeof RENAME_OUTPUT_SCHEMA>
 export type NoteRetainedAssetReason = Infer<typeof RETAINED_ASSET_REASON_SCHEMA>
 export type NoteRetainedAsset = Infer<typeof NOTE_RETAINED_ASSET_SCHEMA>
 export type NoteDeleteResult = Infer<typeof DELETE_OUTPUT_SCHEMA>

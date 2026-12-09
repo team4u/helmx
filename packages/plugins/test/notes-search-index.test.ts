@@ -195,40 +195,39 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
     const idx = new NotesSearchIndex(resolveNotesIndexDbPath(dataDir))
     try {
       idx.upsertSingleNote('default', {
-        path: 'topics/exact.md',
-        content: '---\ntitle: "缓存"\ntags: ["性能"]\n---\n\n关于系统优化的说明。',
+        path: 'topics/缓存.md',
+        content: '---\ntags: ["性能"]\n---\n\n关于系统优化的说明。',
         modifiedAt: 1_000,
         size: 60,
       })
       idx.upsertSingleNote('default', {
-        path: 'topics/prefix.md',
-        content: '---\ntitle: "缓存穿透防护方案"\ntags: ["高并发"]\n---\n\n使用布隆过滤器拦截非法请求。',
+        path: 'topics/缓存穿透防护方案.md',
+        content: '---\ntags: ["高并发"]\n---\n\n使用布隆过滤器拦截非法请求。',
         modifiedAt: 2_000,
         size: 90,
       })
       idx.upsertSingleNote('default', {
-        path: 'topics/title-contains.md',
-        content: '---\ntitle: "微服务架构中的缓存策略"\ntags: ["架构"]\n---\n\n结合本地与分布式策略。',
+        path: 'topics/微服务架构中的缓存策略.md',
+        content: '---\ntags: ["架构"]\n---\n\n结合本地与分布式策略。',
         modifiedAt: 3_000,
         size: 95,
       })
       idx.upsertSingleNote('default', {
-        path: 'topics/tag-hit.md',
-        content: '---\ntitle: "接口限流"\ntags: ["缓存", "网关"]\n---\n\n令牌桶算法实现细节。',
+        path: 'topics/接口限流.md',
+        content: '---\ntags: ["缓存", "网关"]\n---\n\n令牌桶算法实现细节。',
         modifiedAt: 4_000,
         size: 80,
       })
       idx.upsertSingleNote('default', {
-        path: '缓存/path-hit.md',
-        content: '---\ntitle: "容量评估"\ntags: ["运维"]\n---\n\n常规内存预算估算。',
+        path: '缓存/容量评估.md',
+        content: '---\ntags: ["运维"]\n---\n\n常规内存预算估算。',
         modifiedAt: 5_000,
         size: 70,
       })
       idx.upsertSingleNote('default', {
-        path: 'topics/body-only.md',
+        path: 'topics/鉴权网关设计.md',
         content: [
           '---',
-          'title: "鉴权网关设计"',
           'tags: ["安全"]',
           'source: "helmx://conversation/42"',
           '---',
@@ -240,9 +239,9 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
         size: 240,
       })
       idx.upsertSingleNote('work-docs', {
-        path: 'adr/microservice-auth.md',
+        path: 'adr/Microservice Auth ADR.md',
         content:
-          '---\ntitle: "Microservice Auth ADR"\ntags: ["security", "微服务"]\n---\n\nJWT token validation and 鉴权 gateway design for 微服务架构.',
+          '---\ntags: ["security", "微服务"]\n---\n\nJWT token validation and 鉴权 gateway design for 微服务架构.',
         modifiedAt: 7_000,
         size: 130,
       })
@@ -253,12 +252,12 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
       assert.deepEqual(
         cacheHits.map((h) => h.path),
         [
-          'topics/exact.md',
-          'topics/prefix.md',
-          'topics/title-contains.md',
-          'topics/tag-hit.md',
-          '缓存/path-hit.md',
-          'topics/body-only.md',
+          'topics/缓存.md',
+          'topics/缓存穿透防护方案.md',
+          'topics/微服务架构中的缓存策略.md',
+          'topics/接口限流.md',
+          '缓存/容量评估.md',
+          'topics/鉴权网关设计.md',
         ],
       )
 
@@ -266,20 +265,20 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
       const trigramHits = idx.search({ query: '微服务架构' })
       assert.deepEqual(
         trigramHits.map((h) => `${h.vault}:${h.path}`),
-        ['default:topics/title-contains.md', 'work-docs:adr/microservice-auth.md'],
+        ['default:topics/微服务架构中的缓存策略.md', 'work-docs:adr/Microservice Auth ADR.md'],
       )
 
       // 3. Mixed >=3 char + 2-char CJK AND query (`微服务架构 鉴权`).
       const mixedHits = idx.search({ query: '微服务架构 鉴权' })
       assert.deepEqual(
         mixedHits.map((h) => `${h.vault}:${h.path}`),
-        ['work-docs:adr/microservice-auth.md'],
+        ['work-docs:adr/Microservice Auth ADR.md'],
       )
 
       // 4. Vault filter & tag filter & sourceConversationId surfacing.
       const bodyOnlyHits = idx.search({ query: '鉴权', vault: 'default', tag: '安全' })
       assert.equal(bodyOnlyHits.length, 1)
-      assert.equal(bodyOnlyHits[0]!.path, 'topics/body-only.md')
+      assert.equal(bodyOnlyHits[0]!.path, 'topics/鉴权网关设计.md')
       assert.equal(bodyOnlyHits[0]!.sourceConversationId, 42)
 
       // 5. Snippet centered around match in long body (bounded ~140 chars).
@@ -292,7 +291,7 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
       const wildcardHit = idx.search({ query: '100%_' })
       assert.deepEqual(
         wildcardHit.map((h) => h.path),
-        ['topics/body-only.md'],
+        ['topics/鉴权网关设计.md'],
       )
       assert.equal(idx.search({ query: '%' }).length, 1)
 
@@ -301,18 +300,18 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
         idx.search({ query: '"broken" OR NOT (title:*) \0 --' })
       })
 
-      // 8. Path-only >=3 char query (`adr/microservice`).
-      const pathHits = idx.search({ query: 'adr/microservice' })
+      // 8. Path-only >=3 char query (`adr/Microservice`).
+      const pathHits = idx.search({ query: 'adr/Microservice' })
       assert.deepEqual(
         pathHits.map((h) => `${h.vault}:${h.path}`),
-        ['work-docs:adr/microservice-auth.md'],
+        ['work-docs:adr/Microservice Auth ADR.md'],
       )
 
       // 9. Empty query returns recent notes ordered by modifiedAt DESC.
       const recent = idx.search({ query: '', limit: 2 })
       assert.deepEqual(
         recent.map((h) => `${h.vault}:${h.path}`),
-        ['work-docs:adr/microservice-auth.md', 'default:topics/body-only.md'],
+        ['work-docs:adr/Microservice Auth ADR.md', 'default:topics/鉴权网关设计.md'],
       )
     } finally {
       idx.close()
@@ -405,8 +404,8 @@ test('search-index: incremental syncVault/syncAllVaults skips unchanged files, p
       assert.deepEqual(
         backlinks.map((b) => ({ vault: b.vault, path: b.path, title: b.title })),
         [
-          { vault: 'work-docs', path: 'specs/api.md', title: 'API Spec' },
-          { vault: 'default', path: 'topics/guide.md', title: 'Developer Guide' },
+          { vault: 'work-docs', path: 'specs/api.md', title: 'api' },
+          { vault: 'default', path: 'topics/guide.md', title: 'guide' },
         ],
       )
 

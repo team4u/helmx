@@ -9,7 +9,6 @@ import {
   type EditNoteResult,
   type NoteTextEdit,
 } from './contracts.js'
-import { normalizeNoteTitleSource } from './frontmatter.js'
 import { mapScopedFsNoteError, normalizeNoteRelPath, splitNoteLines } from './vault.js'
 
 const RAW_RECORD_SPLIT_RE = /(?:^|\n)---[ \t]*\n{1,2}###[ \t]+原始记录[ \t]*(?:\n|$)/g
@@ -315,9 +314,8 @@ export async function editVaultNoteWithFs(
             ? applyNoteReplacements(read.content, params.mode.edits, params.relPath)
             : { nextContent: appendToNoteBody(read.content, params.mode.append), appliedEdits: 1 }
 
-        const normalizedContent = normalizeNoteTitleSource(nextContent)
-        assertEditedSizeWithinLimit(normalizedContent, params.relPath)
-        const safeContent = deps.redact(normalizedContent)
+        assertEditedSizeWithinLimit(nextContent, params.relPath)
+        const safeContent = deps.redact(nextContent)
         assertEditedSizeWithinLimit(safeContent, params.relPath)
 
         try {

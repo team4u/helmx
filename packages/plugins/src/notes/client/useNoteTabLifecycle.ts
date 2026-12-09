@@ -33,7 +33,7 @@ import {
 import { extractAllNoteAssetPaths, resolveRelativeAssetPath, type VaultAssetBlobCache } from './asset-cache.ts'
 import { notesActionFailed, notesDeletedNotice } from './copy.ts'
 import { splitNoteSegments } from './note-segments.ts'
-import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
+import { hasPendingTitleRename, isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 import { invalidateNotesVaultIndex } from './notes-cache.ts'
 import { consumeAssetPathsFromSessionMap } from './useNotesVaultsAndAssets.ts'
 
@@ -91,6 +91,10 @@ export interface UseNoteTabLifecycleInput {
   fetchNote: (tabKey: string, opts?: { silent?: boolean; forceResetDraft?: boolean }) => Promise<void>
   fetchIndex: (opts?: { silent?: boolean; vaultId?: string; force?: boolean }) => Promise<void>
   flushSave: (notePath: string) => Promise<boolean>
+  commitTitleRename: (
+    tabKey: string,
+    options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null; skipNavigation?: boolean },
+  ) => Promise<string | null>
   clearAutoSaveTimer: (notePath: string) => void
   flushEditingTabIfDirty: (notePath: string, nextKey?: string) => void
   assetCache: VaultAssetBlobCache
@@ -146,6 +150,7 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
     fetchNote,
     fetchIndex,
     flushSave,
+    commitTitleRename,
     clearAutoSaveTimer,
     flushEditingTabIfDirty,
     assetCache,
@@ -304,11 +309,19 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
       let changed = false
       for (const closedPath of closedPaths) {
         const cur = nextSessions[closedPath]
-        if (cur !== undefined && (cur.editing || cur.draftContent !== (cur.note?.content ?? ''))) {
+        if (
+          cur !== undefined &&
+          (cur.editing ||
+            cur.draftContent !== (cur.note?.content ?? '') ||
+            cur.draftTitle !== undefined)
+        ) {
           nextSessions[closedPath] = {
             ...cur,
             editing: false,
             draftContent: cur.note?.content ?? '',
+            draftTitle: undefined,
+            renamingTitle: false,
+            titleError: undefined,
             saving: false,
             completing: false,
             saveConflict: false,
@@ -367,7 +380,17 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
         setPendingClose({ ...req, dirtyCount: dirtyKeys.length })
         return
       }
-      const results = await Promise.all(dirtyKeys.map((key) => flushSave(key)))
+      const results = await Promise.all(
+        dirtyKeys.map(async (key) => {
+          const ok = await flushSave(key)
+          if (!ok) return false
+          if (hasPendingTitleRename(sessionsRef.current[key])) {
+            const renamed = await commitTitleRename(key, { keepEditing: false, nextFocus: null, skipNavigation: true })
+            return renamed !== null
+          }
+          return true
+        }),
+      )
       if (!mountedRef.current) return
       const remainingDirty = dirtyKeys.filter((key, idx) => {
         if (!results[idx]) return true
@@ -377,7 +400,7 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
       if (remainingDirty.length === 0) executeTabClose(req)
       else setPendingClose({ ...req, dirtyCount: remainingDirty.length })
     },
-    [executeTabClose, flushSave, mountedRef, sessionsRef, tabStateRef],
+    [commitTitleRename, executeTabClose, flushSave, mountedRef, sessionsRef, tabStateRef],
   )
 
   const handleBeforeHostTabClose = useCallback(async (): Promise<boolean> => {
@@ -389,19 +412,29 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
       cleanupSingleClosedTab(tabKey)
       return true
     }
-    if (sess?.saveConflict || sess?.saveError !== undefined) {
+    if (sess?.saveConflict || sess?.saveError !== undefined || sess?.titleError !== undefined) {
       setPendingClose({ kind: 'single', key: tabKey, dirtyCount: 1 })
       return false
     }
     const ok = await flushSave(tabKey)
     if (!mountedRef.current) return true
+    if (ok && hasPendingTitleRename(sessionsRef.current[tabKey])) {
+      const renamed = await commitTitleRename(tabKey, { keepEditing: false, nextFocus: null, skipNavigation: true })
+      if (!mountedRef.current) return true
+      if (renamed !== null) {
+        cleanupSingleClosedTab(tabKey)
+        return true
+      }
+      setPendingClose({ kind: 'single', key: tabKey, dirtyCount: 1 })
+      return false
+    }
     if (ok && !isNoteSessionDirty(sessionsRef.current[tabKey])) {
       cleanupSingleClosedTab(tabKey)
       return true
     }
     setPendingClose({ kind: 'single', key: tabKey, dirtyCount: 1 })
     return false
-  }, [cleanupSingleClosedTab, flushSave, mountedRef, multiDocHosted, sessionsRef, tabStateRef])
+  }, [cleanupSingleClosedTab, commitTitleRename, flushSave, mountedRef, multiDocHosted, sessionsRef, tabStateRef])
 
   const collectDirtyKeys = useCallback(
     (targets: ReadonlyArray<{ key: string; dirty?: boolean }>): string[] =>
