@@ -1670,4 +1670,167 @@ describe('notes-client-interactions', () => {
     assert.equal(EMOJI_RE.test(html), false)
   })
 
+  test('Sidebar folder CRUD (create/rename/delete with 409 folder_not_empty non-.md guard) & file rename/move dialogs', async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const indexStore = structuredClone(SAMPLE_INDEX)
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    indexStore.tree.push({
+      name: 'reading',
+      path: 'reading',
+      kind: 'dir',
+      count: 0,
+      children: [],
+    })
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexStore)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'create_folder') {
+          const p = String(input['path'] ?? '')
+          indexStore.tree.push({ name: p, path: p, kind: 'dir', count: 0, children: [] })
+          return { path: p, created: true }
+        }
+        if (actionId === 'rename_folder') {
+          const oldPath = String(input['path'] ?? '')
+          const newPath = String(input['newPath'] ?? '')
+          for (const node of indexStore.tree) {
+            if (node.kind === 'dir' && node.path === oldPath) {
+              node.name = newPath
+              node.path = newPath
+              for (const child of node.children ?? []) {
+                child.path = `${newPath}${child.path.slice(oldPath.length)}`
+              }
+            }
+          }
+          const movedNotes: Array<{ oldPath: string; path: string }> = []
+          for (const n of indexStore.notes) {
+            if (n.path.startsWith(`${oldPath}/`)) {
+              const prevPath = n.path
+              n.path = `${newPath}${prevPath.slice(oldPath.length)}`
+              n.folder = newPath
+              movedNotes.push({ oldPath: prevPath, path: n.path })
+              const doc = noteStore[prevPath]
+              if (doc) {
+                delete noteStore[prevPath]
+                noteStore[n.path] = { ...doc, path: n.path }
+              }
+            }
+          }
+          return { oldPath, path: newPath, movedNotes, updatedLinks: [] }
+        }
+        if (actionId === 'delete_folder') {
+          const p = String(input['path'] ?? '')
+          const recursive = input['recursive'] === true
+          if (p === 'reading' && !recursive) {
+            throw Object.assign(new Error('folder not empty'), {
+              code: 'folder_not_empty',
+              status: 409,
+              details: { path: 'reading', noteCount: 0, otherFileCount: 2 },
+            })
+          }
+          indexStore.tree = indexStore.tree.filter((n) => n.path !== p)
+          return { path: p, deleted: true, deletedNotes: [], deletedOtherFiles: recursive ? 2 : 0, deletedAssets: [], retainedAssets: [] }
+        }
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const newPath = typeof input['newPath'] === 'string' ? input['newPath'] : `guides/${String(input['title'] ?? '')}.md`
+          const title = (newPath.split('/').at(-1) ?? newPath).replace(/\.md$/i, '')
+          const prev = noteStore[oldPath]!
+          delete noteStore[oldPath]
+          noteStore[newPath] = { ...prev, path: newPath, title }
+          return {
+            oldPath,
+            path: newPath,
+            title,
+            updatedLinks: [],
+            sha256: prev.sha256,
+            modifiedAt: MODIFIED_OVERVIEW_MS + 1000,
+            size: prev.content.length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, sidebarSlot } = mounted
+      assert.ok(sidebarSlot !== null)
+
+      // 1) Sidebar `+` New folder button validates reserved `assets` inline, then creates `archive`
+      const newFolderBtn = sidebarSlot.querySelector('button[aria-label="New folder"]') as HTMLButtonElement | null
+      assert.ok(newFolderBtn !== null)
+      await act(async () => {
+        newFolderBtn.click()
+      })
+      const folderInput = stageHost.querySelector('.helmx-modal input') as HTMLInputElement | null
+      assert.ok(folderInput !== null)
+      await act(async () => {
+        setInputValue(folderInput, 'assets')
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Create').click()
+      })
+      assert.ok((stageHost.textContent ?? '').includes('reserved'))
+      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create_folder').length, 0)
+
+      await act(async () => {
+        setInputValue(folderInput, 'archive')
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Create').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(
+        harness.logs.actions.find((a) => a.actionId === 'create_folder')?.input,
+        { path: 'archive' },
+      )
+
+      // 2) Directory `...` menu -> Rename/Move `topics` to `guides` migrates active tab in-place
+      const topicsMenuBtn = sidebarSlot.querySelector('button[aria-label="Folder actions for topics"]') as HTMLButtonElement | null
+      assert.ok(topicsMenuBtn !== null)
+      await openDropdownMenu(topicsMenuBtn)
+      await clickMenuItemByText(stageHost, 'Rename / Move')
+      const renameFolderInput = stageHost.querySelector('.helmx-modal input') as HTMLInputElement | null
+      assert.ok(renameFolderInput !== null && renameFolderInput.value === 'topics')
+      await act(async () => {
+        setInputValue(renameFolderInput, 'guides')
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(
+        harness.logs.actions.find((a) => a.actionId === 'rename_folder')?.input,
+        { path: 'topics', newPath: 'guides' },
+      )
+      assert.equal(mounted.getParams()['path'], 'guides/overview.md')
+
+      // 3) Delete empty-in-tree folder `reading` -> server 409 folder_not_empty opens ConfirmDialog with exact 2 non-note files!
+      const readingMenuBtn = sidebarSlot.querySelector('button[aria-label="Folder actions for reading"]') as HTMLButtonElement | null
+      assert.ok(readingMenuBtn !== null)
+      await openDropdownMenu(readingMenuBtn)
+      await clickMenuItemByText(stageHost, 'Delete folder')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('2 non-note file(s)'))
+      await act(async () => {
+        buttonByText(stageHost, 'Delete').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const deleteFolderCalls = harness.logs.actions.filter((a) => a.actionId === 'delete_folder')
+      assert.equal(deleteFolderCalls.length, 2)
+      assert.deepEqual(deleteFolderCalls[0]!.input, { path: 'reading' })
+      assert.deepEqual(deleteFolderCalls[1]!.input, { path: 'reading', recursive: true })
+    } finally {
+      mounted.unmount()
+    }
+  })
+
 })

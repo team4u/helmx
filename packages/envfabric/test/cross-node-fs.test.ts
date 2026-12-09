@@ -301,6 +301,39 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   await fs.renameFile('archive/renamed.md', 'notes/hello.md')
   await fs.removeFile('notes/occupied.md')
 
+  // createDir / renameDir / removeDir + scanTree({ includeDirs: true })
+  await fs.createDir('folders/empty-a', { recursive: true })
+  await fs.createDir('folders/empty-a', { recursive: true }) // idempotent when recursive
+  await assert.rejects(
+    () => fs.createDir('folders/empty-a', { recursive: false }),
+    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
+  )
+  await fs.createDir('folders/empty-b')
+  const withDirs = await fs.scanTree({ includeDirs: true, extensions: ['.md'] })
+  assert.ok(withDirs.dirs?.includes('folders'))
+  assert.ok(withDirs.dirs?.includes('folders/empty-a'))
+  assert.ok(withDirs.dirs?.includes('folders/empty-b'))
+
+  // Descendant cycle rejected (400), collision rejected (409), non-empty removeDir rejected (409)
+  await assert.rejects(
+    () => fs.renameDir('folders', 'folders/empty-a/nested'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
+  )
+  await assert.rejects(
+    () => fs.renameDir('folders/empty-a', 'folders/empty-b'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
+  )
+  await fs.createExclusive('folders/empty-a/inside.md', 'inside')
+  await fs.renameDir('folders/empty-a', 'folders/moved-a')
+  assert.equal((await fs.readText('folders/moved-a/inside.md')).content, 'inside')
+  await assert.rejects(
+    () => fs.removeDir('folders/moved-a', { recursive: false }),
+    (e: unknown) => e instanceof HelmxError && e.code === 'directory_not_empty' && e.status === 409,
+  )
+  await fs.removeDir('folders/empty-b', { recursive: false })
+  await fs.removeDir('folders', { recursive: true })
+  await fs.removeDir('archive', { recursive: false })
+
   // writeBinary + openBinaryStream chunked streaming (multiple 4 KiB chunks over a 20 KiB PNG-headed payload)
   const pngPayload = new Uint8Array(20 * 1024)
   pngPayload.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
@@ -344,6 +377,9 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
     () => fs.openBinaryStream('inner-link.md'), // noFollow rejects symlink leaf
     () => fs.removeFile('escape-file.txt'),
     () => fs.removeFile('inner-link.md'), // rejectSymlink defaults to true
+    () => fs.createDir('escape-dir/nested'),
+    () => fs.renameDir('escape-dir', 'escaped-renamed'),
+    () => fs.removeDir('escape-dir'),
   ]) {
     await assert.rejects(
       op,

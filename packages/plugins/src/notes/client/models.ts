@@ -161,9 +161,38 @@ export interface NoteRenameResult {
   target?: string
   title: string
   updatedLinks: string[]
-  sha256: string
+  sha256?: string
   modifiedAt: number
   size: number
+}
+export interface CreateFolderResult {
+  vault?: string
+  nodeId?: string
+  path: string
+  created: true
+}
+export interface RenameFolderResult {
+  vault?: string
+  nodeId?: string
+  oldPath: string
+  path: string
+  movedNotes: Array<{ oldPath: string; path: string }>
+  updatedLinks: string[]
+}
+export interface DeleteFolderResult {
+  vault?: string
+  nodeId?: string
+  path: string
+  deleted: true
+  deletedNotes: string[]
+  deletedOtherFiles: number
+  deletedAssets: string[]
+  retainedAssets: NoteRetainedAsset[]
+}
+export interface FolderNotEmptyDetails {
+  path: string
+  noteCount: number
+  otherFileCount: number
 }
 export interface NoteRetainedAsset {
   path: string
@@ -393,7 +422,11 @@ export function filterNoteTree(
       continue
     }
     const filteredChildren = filterNoteTree(node.children ?? [], q, summaryByPath)
-    if (filteredChildren.length > 0) {
+    if (
+      filteredChildren.length > 0 ||
+      node.name.toLowerCase().includes(lower) ||
+      node.path.toLowerCase().includes(lower)
+    ) {
       out.push({ ...node, count: countTreeFiles(filteredChildren), children: filteredChildren })
     }
   }
@@ -590,4 +623,60 @@ export function isAlreadyExistsError(err: unknown): boolean {
     rec.error?.code === 'already_exists' ||
     (typeof rec.message === 'string' && /already_exists|already exists/i.test(rec.message))
   )
+}
+
+export function parseFolderNotEmptyError(err: unknown): FolderNotEmptyDetails | null {
+  if (err === null || typeof err !== 'object') return null
+  const rec = err as {
+    code?: unknown
+    details?: Record<string, unknown>
+    error?: { code?: unknown; details?: Record<string, unknown> }
+    message?: unknown
+  }
+  const code = rec.code ?? rec.error?.code
+  const details = rec.details ?? rec.error?.details
+  const isNotEmpty =
+    code === 'folder_not_empty' ||
+    code === 'directory_not_empty' ||
+    (typeof rec.message === 'string' && /folder_not_empty|directory_not_empty|not empty/i.test(rec.message))
+  if (!isNotEmpty) return null
+  const p = typeof details?.['path'] === 'string' ? details['path'] : ''
+  const noteCount = typeof details?.['noteCount'] === 'number' && Number.isFinite(details['noteCount']) ? details['noteCount'] : 0
+  const otherFileCount =
+    typeof details?.['otherFileCount'] === 'number' && Number.isFinite(details['otherFileCount'])
+      ? details['otherFileCount']
+      : 0
+  return { path: p, noteCount, otherFileCount }
+}
+
+const RESERVED_FOLDER_SEGMENTS = new Set([
+  'assets',
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'vendor',
+  '__pycache__',
+  '.next',
+  'coverage',
+])
+const ILLEGAL_FOLDER_CHAR_RE = /[\\:*?"<>|\x00-\x1f\x7f]/
+
+export type ClientFolderValidationError = 'empty' | 'illegal_chars' | 'reserved_dot' | 'reserved_name' | 'too_long'
+
+export function validateClientFolderPath(raw: string): ClientFolderValidationError | null {
+  const cleaned = raw.trim().replace(/^\/+|\/+$/g, '')
+  if (cleaned === '') return 'empty'
+  if (cleaned.length > 240) return 'too_long'
+  const segments = cleaned.split('/')
+  for (const seg of segments) {
+    const trimmedSeg = seg.trim()
+    if (trimmedSeg === '' || trimmedSeg === '.' || trimmedSeg === '..' || trimmedSeg.startsWith('.')) {
+      return 'reserved_dot'
+    }
+    if (ILLEGAL_FOLDER_CHAR_RE.test(trimmedSeg)) return 'illegal_chars'
+    if (trimmedSeg.length > 180) return 'too_long'
+    if (RESERVED_FOLDER_SEGMENTS.has(trimmedSeg.toLowerCase())) return 'reserved_name'
+  }
+  return null
 }

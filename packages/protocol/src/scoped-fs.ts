@@ -140,6 +140,31 @@ export interface ScopedFsRenameFileResult {
   mtimeMs: number
 }
 
+/** Options for `ScopedNodeFs.createDir`. */
+export interface ScopedFsCreateDirOptions {
+  /** Create missing parent directories and succeed idempotently when the directory already exists; defaults to `false`. */
+  recursive?: boolean
+  signal?: AbortSignal
+}
+
+/** Options for `ScopedNodeFs.renameDir`. */
+export interface ScopedFsRenameDirOptions {
+  /** Create missing parent directories for `toRelPath`; defaults to `false`. */
+  mkdirParents?: boolean
+  /** Reject renaming a symbolic link leaf (`403 path_escape`); defaults to `true`. */
+  rejectSymlink?: boolean
+  signal?: AbortSignal
+}
+
+/** Options for `ScopedNodeFs.removeDir`. */
+export interface ScopedFsRemoveDirOptions {
+  /** Recursively remove a non-empty directory; defaults to `false` (`409 directory_not_empty` when non-empty). */
+  recursive?: boolean
+  /** Reject deleting a symbolic link leaf (`403 path_escape`); defaults to `true`. */
+  rejectSymlink?: boolean
+  signal?: AbortSignal
+}
+
 /**
  * Generic cross-node scoped filesystem rooted at `(nodeId, rootPath)`:
  * - 0ms offline fail-fast (`409 node_offline`);
@@ -168,6 +193,12 @@ export interface ScopedNodeFs {
   removeFile(relPath: string, opts?: ScopedFsRemoveFileOptions): Promise<void>
   /** Verify containment on both paths and atomically rename/move a file inside `withTargetLock`. */
   renameFile(fromRelPath: string, toRelPath: string, opts?: ScopedFsRenameFileOptions): Promise<ScopedFsRenameFileResult>
+  /** Verify containment and create a directory inside `withTargetLock` (`409 already_exists` unless `recursive: true` on existing dir). */
+  createDir(relPath: string, opts?: ScopedFsCreateDirOptions): Promise<void>
+  /** Verify containment on both paths, reject descendant cycles, and atomically rename/move a directory inside `withTargetLock`. */
+  renameDir(fromRelPath: string, toRelPath: string, opts?: ScopedFsRenameDirOptions): Promise<void>
+  /** Verify containment, reject symlink leaves by default, and remove a directory (`409 directory_not_empty` unless `recursive: true`). */
+  removeDir(relPath: string, opts?: ScopedFsRemoveDirOptions): Promise<void>
   /** List immediate entries of a directory relative to the scoped root (defaults to root `''`). */
   listDir(relDirPath?: string, signal?: AbortSignal): Promise<ScopedFsDirEntry[]>
   /** Single-RPC bounded tree snapshot rooted at `canonicalRoot`. */

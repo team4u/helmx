@@ -17,12 +17,30 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import type { KeyboardEvent, ReactNode } from 'react'
-import { Button, EmptyState, HelmxIcon, SearchBox, useArrowItemNavigation } from '@helmx/ui'
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+  EmptyState,
+  HelmxIcon,
+  IconButton,
+  SearchBox,
+  useArrowItemNavigation,
+} from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NotesVaultInfo, NoteTreeNode } from './models.ts'
+import { getNoteBasenameTitle, type NotesVaultInfo, type NoteTreeNode } from './models.ts'
 import { VaultSwitcher } from './VaultSwitcher.tsx'
-import { NOTES_COPY, notesToggleFolderLabel } from './copy.ts'
+import {
+  NOTES_COPY,
+  notesFolderActionsAria,
+  notesNoteActionsAria,
+  notesToggleFolderLabel,
+} from './copy.ts'
 
 export interface NotesSidebarProps {
   locale: HelmxLocale
@@ -34,6 +52,7 @@ export interface NotesSidebarProps {
   selectedPath: string
   query: string
   expandedDirs: ReadonlySet<string>
+  portalContainer?: HTMLElement | null
   onSelectVault: (vaultId: string) => void
   onOpenLinkFolder: () => void
   onOpenManageVaults: () => void
@@ -44,23 +63,74 @@ export interface NotesSidebarProps {
   onSelectNote: (notePath: string) => void
   onOpenNotePinned: (notePath: string) => void
   onResetFilters: () => void
+  onCreateNoteInFolder?: (folderPath: string) => void
+  onRequestCreateFolder?: (parentFolder: string) => void
+  onRequestRenameFolder?: (folderPath: string) => void
+  onRequestDeleteFolder?: (folderPath: string, noteCount: number) => void
+  onRequestRenameNote?: (notePath: string, title: string) => void
+  onRequestMoveNote?: (notePath: string, title: string) => void
+  onRequestDeleteNote?: (notePath: string, title: string) => void
   /** Optional callback fired only after navigation clicks (All Notes / folder / file), never on chevron toggle. */
+  onNavigate?: () => void
+}
+
+interface RenderTreeCallbacks {
+  locale: HelmxLocale
+  expandedDirs: ReadonlySet<string>
+  activeFolder: string
+  selectedPath: string
+  portalContainer?: HTMLElement | null
+  t: (entry: (typeof NOTES_COPY)[keyof typeof NOTES_COPY]) => string
+  onToggleDir: (dirPath: string) => void
+  onSelectFolder: (dirPath: string) => void
+  onSelectNote: (notePath: string) => void
+  onOpenNotePinned: (notePath: string) => void
+  onCreateNoteInFolder?: (folderPath: string) => void
+  onRequestCreateFolder?: (parentFolder: string) => void
+  onRequestRenameFolder?: (folderPath: string) => void
+  onRequestDeleteFolder?: (folderPath: string, noteCount: number) => void
+  onRequestRenameNote?: (notePath: string, title: string) => void
+  onRequestMoveNote?: (notePath: string, title: string) => void
+  onRequestDeleteNote?: (notePath: string, title: string) => void
   onNavigate?: () => void
 }
 
 function renderTreeNodes(
   nodes: readonly NoteTreeNode[],
   depth: number,
-  locale: HelmxLocale,
-  expandedDirs: ReadonlySet<string>,
-  activeFolder: string,
-  selectedPath: string,
-  onToggleDir: (dirPath: string) => void,
-  onSelectFolder: (dirPath: string) => void,
-  onSelectNote: (notePath: string) => void,
-  onOpenNotePinned: (notePath: string) => void,
-  onNavigate?: () => void,
+  cb: RenderTreeCallbacks,
 ): ReactNode {
+  const {
+    locale,
+    expandedDirs,
+    activeFolder,
+    selectedPath,
+    portalContainer,
+    t,
+    onToggleDir,
+    onSelectFolder,
+    onSelectNote,
+    onOpenNotePinned,
+    onCreateNoteInFolder,
+    onRequestCreateFolder,
+    onRequestRenameFolder,
+    onRequestDeleteFolder,
+    onRequestRenameNote,
+    onRequestMoveNote,
+    onRequestDeleteNote,
+    onNavigate,
+  } = cb
+
+  const hasDirMenu =
+    onCreateNoteInFolder !== undefined ||
+    onRequestCreateFolder !== undefined ||
+    onRequestRenameFolder !== undefined ||
+    onRequestDeleteFolder !== undefined
+  const hasFileMenu =
+    onRequestRenameNote !== undefined ||
+    onRequestMoveNote !== undefined ||
+    onRequestDeleteNote !== undefined
+
   return nodes.map((node) => {
     const indentPx = 2 + depth * 10
     if (node.kind === 'dir') {
@@ -109,22 +179,77 @@ function renderTreeNodes(
                 <span className="notes-tree-count shrink-0 text-muted tabular-nums">{node.count}</span>
               ) : null}
             </button>
+            {hasDirMenu ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="more-horizontal"
+                    className="notes-tree-more-btn shrink-0"
+                    tabIndex={-1}
+                    label={notesFolderActionsAria(node.name, locale)}
+                    onClick={(ev) => ev.stopPropagation()}
+                  />
+                </DropdownMenuTrigger>
+                <DropdownMenuPortal container={portalContainer ?? undefined}>
+                  <DropdownMenuContent align="end" sideOffset={4}>
+                    {onCreateNoteInFolder !== undefined ? (
+                      <DropdownMenuItem
+                        icon="plus"
+                        onSelect={() => {
+                          onNavigate?.()
+                          onCreateNoteInFolder(node.path)
+                        }}
+                      >
+                        {t(NOTES_COPY.newNoteInFolder)}
+                      </DropdownMenuItem>
+                    ) : null}
+                    {onRequestCreateFolder !== undefined ? (
+                      <DropdownMenuItem
+                        icon="folder"
+                        onSelect={() => {
+                          onNavigate?.()
+                          onRequestCreateFolder(node.path)
+                        }}
+                      >
+                        {t(NOTES_COPY.newSubfolder)}
+                      </DropdownMenuItem>
+                    ) : null}
+                    {onRequestRenameFolder !== undefined || onRequestDeleteFolder !== undefined ? (
+                      <DropdownMenuSeparator />
+                    ) : null}
+                    {onRequestRenameFolder !== undefined ? (
+                      <DropdownMenuItem
+                        icon="edit-3"
+                        onSelect={() => {
+                          onNavigate?.()
+                          onRequestRenameFolder(node.path)
+                        }}
+                      >
+                        {t(NOTES_COPY.renameFolder)}
+                      </DropdownMenuItem>
+                    ) : null}
+                    {onRequestDeleteFolder !== undefined ? (
+                      <DropdownMenuItem
+                        icon="trash-2"
+                        danger
+                        onSelect={() => {
+                          onNavigate?.()
+                          onRequestDeleteFolder(node.path, node.count ?? 0)
+                        }}
+                      >
+                        {t(NOTES_COPY.deleteFolder)}
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenuPortal>
+              </DropdownMenu>
+            ) : null}
           </div>
-          {expanded && node.children !== undefined ? (
+          {expanded && node.children !== undefined && node.children.length > 0 ? (
             <div className="notes-tree-children flex-col">
-              {renderTreeNodes(
-                node.children,
-                depth + 1,
-                locale,
-                expandedDirs,
-                activeFolder,
-                selectedPath,
-                onToggleDir,
-                onSelectFolder,
-                onSelectNote,
-                onOpenNotePinned,
-                onNavigate,
-              )}
+              {renderTreeNodes(node.children, depth + 1, cb)}
             </div>
           ) : null}
         </div>
@@ -132,30 +257,91 @@ function renderTreeNodes(
     }
 
     const fileSelected = node.path === selectedPath
+    const displayTitle = node.title ?? getNoteBasenameTitle(node.path)
     return (
-      <button
+      <div
         key={node.path}
-        type="button"
-        className={`notes-tree-row notes-nav-item notes-tree-file flex-row w-full min-w-0${fileSelected ? ' is-selected' : ''}`}
-        data-sidebar-nav-close="true"
-        aria-current={fileSelected ? 'page' : undefined}
-        style={{ paddingLeft: `${indentPx + 24}px` }}
-        title={node.path}
-        onClick={(ev) => {
-          if (ev.metaKey || ev.ctrlKey) {
-            onOpenNotePinned(node.path)
-          } else {
-            onSelectNote(node.path)
-          }
-          onNavigate?.()
-        }}
-        onDoubleClick={() => {
-          onOpenNotePinned(node.path)
-          onNavigate?.()
-        }}
+        className={`notes-tree-file-row flex-row min-w-0${fileSelected ? ' is-selected' : ''}`}
       >
-        <span className="notes-tree-label flex-1 truncate">{node.title ?? node.name}</span>
-      </button>
+        <button
+          type="button"
+          className={`notes-tree-row notes-nav-item notes-tree-file flex-row flex-1 min-w-0${fileSelected ? ' is-selected' : ''}`}
+          data-sidebar-nav-close="true"
+          aria-current={fileSelected ? 'page' : undefined}
+          style={{ paddingLeft: `${indentPx + 24}px` }}
+          title={node.path}
+          onClick={(ev) => {
+            if (ev.metaKey || ev.ctrlKey) {
+              onOpenNotePinned(node.path)
+            } else {
+              onSelectNote(node.path)
+            }
+            onNavigate?.()
+          }}
+          onDoubleClick={() => {
+            onOpenNotePinned(node.path)
+            onNavigate?.()
+          }}
+        >
+          <span className="notes-tree-label flex-1 truncate">{node.title ?? node.name}</span>
+        </button>
+        {hasFileMenu ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="more-horizontal"
+                className="notes-tree-more-btn shrink-0"
+                tabIndex={-1}
+                label={notesNoteActionsAria(displayTitle, locale)}
+                onClick={(ev) => ev.stopPropagation()}
+              />
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal container={portalContainer ?? undefined}>
+              <DropdownMenuContent align="end" sideOffset={4}>
+                {onRequestRenameNote !== undefined ? (
+                  <DropdownMenuItem
+                    icon="edit-3"
+                    onSelect={() => {
+                      onNavigate?.()
+                      onRequestRenameNote(node.path, displayTitle)
+                    }}
+                  >
+                    {t(NOTES_COPY.renameNote)}
+                  </DropdownMenuItem>
+                ) : null}
+                {onRequestMoveNote !== undefined ? (
+                  <DropdownMenuItem
+                    icon="folder"
+                    onSelect={() => {
+                      onNavigate?.()
+                      onRequestMoveNote(node.path, displayTitle)
+                    }}
+                  >
+                    {t(NOTES_COPY.moveNote)}
+                  </DropdownMenuItem>
+                ) : null}
+                {onRequestDeleteNote !== undefined ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      icon="trash-2"
+                      danger
+                      onSelect={() => {
+                        onNavigate?.()
+                        onRequestDeleteNote(node.path, displayTitle)
+                      }}
+                    >
+                      {t(NOTES_COPY.delete)}
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenu>
+        ) : null}
+      </div>
     )
   })
 }
@@ -170,6 +356,7 @@ export function NotesSidebar({
   selectedPath,
   query,
   expandedDirs,
+  portalContainer,
   onSelectVault,
   onOpenLinkFolder,
   onOpenManageVaults,
@@ -180,6 +367,13 @@ export function NotesSidebar({
   onSelectNote,
   onOpenNotePinned,
   onResetFilters,
+  onCreateNoteInFolder,
+  onRequestCreateFolder,
+  onRequestRenameFolder,
+  onRequestDeleteFolder,
+  onRequestRenameNote,
+  onRequestMoveNote,
+  onRequestDeleteNote,
   onNavigate,
 }: NotesSidebarProps): ReactNode {
   const t = usePluginTranslator()
@@ -244,41 +438,63 @@ export function NotesSidebar({
           </button>
         </div>
 
-        {totalNoteCount === 0 ? (
-          <EmptyState
-            compact
-            icon="book-open"
-            title={t(NOTES_COPY.emptyVaultTitle)}
-            hint={t(NOTES_COPY.emptyVaultHint)}
-          />
-        ) : tree.length === 0 ? (
+        {query.trim() !== '' && tree.length === 0 ? (
           <EmptyState
             compact
             icon="search"
             title={t(NOTES_COPY.emptyFilterTitle)}
             action={
-              query.trim() !== '' ? (
-                <Button variant="secondary" size="xs" onClick={onResetFilters}>
-                  {t(NOTES_COPY.resetFilters)}
-                </Button>
-              ) : undefined
+              <Button variant="secondary" size="xs" onClick={onResetFilters}>
+                {t(NOTES_COPY.resetFilters)}
+              </Button>
             }
           />
         ) : (
           <div className="notes-sidebar-group flex-col">
-            <div className="notes-sidebar-heading text-muted">{t(NOTES_COPY.sectionFolders)}</div>
-            {renderTreeNodes(
-              tree,
-              0,
-              locale,
-              expandedDirs,
-              folder,
-              selectedPath,
-              onToggleDir,
-              onSelectFolder,
-              onSelectNote,
-              onOpenNotePinned,
-              onNavigate,
+            <div className="notes-sidebar-heading-row flex-row">
+              <div className="notes-sidebar-heading text-muted flex-1">{t(NOTES_COPY.sectionFolders)}</div>
+              {onRequestCreateFolder !== undefined ? (
+                <IconButton
+                  variant="ghost"
+                  size="xs"
+                  icon="plus"
+                  className="notes-sidebar-new-folder-btn shrink-0"
+                  label={t(NOTES_COPY.newFolder)}
+                  onClick={() => {
+                    onNavigate?.()
+                    onRequestCreateFolder('')
+                  }}
+                />
+              ) : null}
+            </div>
+            {tree.length === 0 && totalNoteCount === 0 ? (
+              <EmptyState
+                compact
+                icon="book-open"
+                title={t(NOTES_COPY.emptyVaultTitle)}
+                hint={t(NOTES_COPY.emptyVaultHint)}
+              />
+            ) : (
+              renderTreeNodes(tree, 0, {
+                locale,
+                expandedDirs,
+                activeFolder: folder,
+                selectedPath,
+                portalContainer,
+                t,
+                onToggleDir,
+                onSelectFolder,
+                onSelectNote,
+                onOpenNotePinned,
+                onCreateNoteInFolder,
+                onRequestCreateFolder,
+                onRequestRenameFolder,
+                onRequestDeleteFolder,
+                onRequestRenameNote,
+                onRequestMoveNote,
+                onRequestDeleteNote,
+                onNavigate,
+              })
             )}
           </div>
         )}

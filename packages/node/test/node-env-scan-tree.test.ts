@@ -14,6 +14,7 @@ import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js'
 test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skips symlinks, validates boundary', async (t) => {
   const root = useTempDir(t, 'helmx-node-scan-tree-')
   await mkdir(path.join(root, 'notes', 'daily'), { recursive: true })
+  await mkdir(path.join(root, 'empty-folder', 'nested'), { recursive: true })
   await mkdir(path.join(root, 'ignored-dir'), { recursive: true })
   await mkdir(path.join(root, '.hidden-dir'), { recursive: true })
 
@@ -33,6 +34,7 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
     path: root,
     ignoreDirs: ['ignored-dir'],
     extensions: ['.md'],
+    includeDirs: true,
   })
   assert.ok(res.ok)
   assert.equal(res.value.truncated, false)
@@ -40,6 +42,7 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
     res.value.entries.map((e) => e.relPath),
     ['index.md', 'notes/daily/2026.md'],
   )
+  assert.deepEqual(res.value.dirs, ['empty-folder', 'notes', 'empty-folder/nested', 'notes/daily'])
 
   const capped = await server.envScanTree!({
     path: root,

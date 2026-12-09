@@ -582,6 +582,89 @@ export const DELETE_OUTPUT_SCHEMA = s.object({
   }),
 })
 
+export const CREATE_FOLDER_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  path: s.string({
+    minLength: 1,
+    description: 'Vault-relative POSIX folder path to create (e.g. "projects/alpha")',
+  }),
+})
+
+export const CREATE_FOLDER_OUTPUT_SCHEMA = s.object({
+  vault: s.string({ description: 'Vault ID containing the created folder' }),
+  nodeId: s.string({ description: 'Compute node ID hosting this Vault' }),
+  path: s.string({ description: 'Normalized Vault-relative POSIX folder path' }),
+  created: s.literal(true, { description: 'Always true when the folder is created' }),
+})
+
+export const RENAME_FOLDER_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  path: s.string({
+    minLength: 1,
+    description: 'Current Vault-relative POSIX folder path to rename or move',
+  }),
+  newPath: s.string({
+    minLength: 1,
+    description: 'Destination Vault-relative POSIX folder path',
+  }),
+})
+
+export const RENAMED_NOTE_PATH_PAIR_SCHEMA = s.object({
+  oldPath: s.string({ description: 'Previous Vault-relative POSIX note path' }),
+  path: s.string({ description: 'New Vault-relative POSIX note path after folder rename' }),
+})
+
+export const RENAME_FOLDER_OUTPUT_SCHEMA = s.object({
+  vault: s.string({ description: 'Vault ID containing the renamed folder' }),
+  nodeId: s.string({ description: 'Compute node ID hosting this Vault' }),
+  oldPath: s.string({ description: 'Previous Vault-relative POSIX folder path' }),
+  path: s.string({ description: 'New Vault-relative POSIX folder path' }),
+  movedNotes: s.array(RENAMED_NOTE_PATH_PAIR_SCHEMA, {
+    description: 'All Markdown notes moved alongside the folder',
+  }),
+  updatedLinks: s.array(s.string(), {
+    description: 'Same-vault note paths whose relative Markdown or asset links were automatically updated',
+  }),
+})
+
+export const DELETE_FOLDER_INPUT_SCHEMA = s.object({
+  vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  path: s.string({
+    minLength: 1,
+    description: 'Vault-relative POSIX folder path to delete',
+  }),
+  recursive: s.optional(
+    s.boolean({
+      description: 'When true, recursively delete a non-empty folder and all entries inside; defaults to false (409 folder_not_empty when non-empty)',
+    }),
+  ),
+  deleteOrphanAssets: s.optional(
+    s.boolean({
+      description: 'When true alongside recursive deletion, also delete attachments under assets/ referenced exclusively by deleted notes',
+    }),
+  ),
+})
+
+export const DELETE_FOLDER_OUTPUT_SCHEMA = s.object({
+  vault: s.string({ description: 'Vault ID containing the deleted folder' }),
+  nodeId: s.string({ description: 'Compute node ID hosting this Vault' }),
+  path: s.string({ description: 'Deleted Vault-relative POSIX folder path' }),
+  deleted: s.literal(true, { description: 'Always true on successful deletion' }),
+  deletedNotes: s.array(s.string(), {
+    description: 'Markdown note paths deleted inside this folder',
+  }),
+  deletedOtherFiles: s.integer({
+    minimum: 0,
+    description: 'Number of non-Markdown files removed inside this folder',
+  }),
+  deletedAssets: s.array(s.string(), {
+    description: 'Orphan asset paths under assets/ removed alongside deleted notes',
+  }),
+  retainedAssets: s.array(NOTE_RETAINED_ASSET_SCHEMA, {
+    description: 'Referenced assets kept on disk alongside the retention reason',
+  }),
+})
+
 export const SEARCH_INPUT_SCHEMA = s.object({
   query: s.string({ description: 'Search query text matching note title, tags, path, or body content' }),
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
@@ -815,6 +898,12 @@ export type NoteRetainedAssetReason = Infer<typeof RETAINED_ASSET_REASON_SCHEMA>
 export type NoteRetainedAsset = Infer<typeof NOTE_RETAINED_ASSET_SCHEMA>
 export type NoteDeleteResult = Infer<typeof DELETE_OUTPUT_SCHEMA>
 export type DeleteVaultNoteInput = Infer<typeof DELETE_INPUT_SCHEMA>
+export type CreateFolderInput = Infer<typeof CREATE_FOLDER_INPUT_SCHEMA>
+export type CreateFolderResult = Infer<typeof CREATE_FOLDER_OUTPUT_SCHEMA>
+export type RenameFolderInput = Infer<typeof RENAME_FOLDER_INPUT_SCHEMA>
+export type RenameFolderResult = Infer<typeof RENAME_FOLDER_OUTPUT_SCHEMA>
+export type DeleteFolderInput = Infer<typeof DELETE_FOLDER_INPUT_SCHEMA>
+export type DeleteFolderResult = Infer<typeof DELETE_FOLDER_OUTPUT_SCHEMA>
 export type SearchNotesInput = Infer<typeof SEARCH_INPUT_SCHEMA>
 export type SearchNoteHit = Infer<typeof SEARCH_NOTE_HIT_SCHEMA>
 export type SearchNotesResult = Infer<typeof SEARCH_OUTPUT_SCHEMA>

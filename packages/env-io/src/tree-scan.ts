@@ -76,6 +76,7 @@ export async function scanLocalDirectoryTree(
     (opts.ignoreDirs ?? []).filter((d) => typeof d === 'string' && d.length > 0),
   )
   const extSet = normalizeExtensionSet(opts.extensions)
+  const includeDirs = opts.includeDirs === true
 
   let rootStats: Stats
   try {
@@ -91,6 +92,7 @@ export async function scanLocalDirectoryTree(
   }
 
   const entries: EnvScanTreeEntry[] = []
+  const dirs: string[] | undefined = includeDirs ? [] : undefined
   let truncated = false
   const queue: Array<{ absDir: string; relPrefix: string }> = [{ absDir: rootDir, relPrefix: '' }]
   let head = 0
@@ -145,6 +147,13 @@ export async function scanLocalDirectoryTree(
 
       if (isDir) {
         if (ignoreDirSet.has(name)) continue
+        if (dirs !== undefined) {
+          if (dirs.length >= maxEntries) {
+            truncated = true
+            break
+          }
+          dirs.push(relPath)
+        }
         queue.push({ absDir: absEntry, relPrefix: relPath })
         continue
       }
@@ -175,7 +184,14 @@ export async function scanLocalDirectoryTree(
     }
   }
 
-  return { ok: true, value: { entries, truncated } }
+  return {
+    ok: true,
+    value: {
+      entries,
+      ...(dirs === undefined ? {} : { dirs }),
+      truncated,
+    },
+  }
 }
 
 export interface ValidatedScanTreeOptions {
@@ -183,10 +199,18 @@ export interface ValidatedScanTreeOptions {
   readonly ignoreDirs?: string[]
   readonly ignoreHidden: boolean
   readonly extensions?: string[]
+  readonly includeDirs: boolean
   readonly maxEntries: number
 }
 
-const ALLOWED_SCAN_TREE_KEYS = new Set(['path', 'ignoreDirs', 'ignoreHidden', 'extensions', 'maxEntries'])
+const ALLOWED_SCAN_TREE_KEYS = new Set([
+  'path',
+  'ignoreDirs',
+  'ignoreHidden',
+  'extensions',
+  'includeDirs',
+  'maxEntries',
+])
 
 export function validateScanTreeOptions(
   rootPath: unknown,
@@ -235,6 +259,11 @@ export function validateScanTreeOptions(
     }
     extensions = [...(rawExtensions as string[])]
   }
+  const rawIncludeDirs = record?.['includeDirs']
+  if (rawIncludeDirs !== undefined && typeof rawIncludeDirs !== 'boolean') {
+    return { ok: false, message: `${prefix}includeDirs must be a boolean` }
+  }
+  const includeDirs = rawIncludeDirs === true
   const rawMax = record?.['maxEntries'] ?? DEFAULT_TREE_SCAN_MAX_ENTRIES
   if (typeof rawMax !== 'number' || !Number.isSafeInteger(rawMax) || rawMax < 1 || rawMax > MAX_TREE_SCAN_ENTRIES) {
     return { ok: false, message: `${prefix}maxEntries must be a safe integer between 1 and ${MAX_TREE_SCAN_ENTRIES}` }
@@ -246,6 +275,7 @@ export function validateScanTreeOptions(
       ...(ignoreDirs === undefined ? {} : { ignoreDirs }),
       ignoreHidden,
       ...(extensions === undefined ? {} : { extensions }),
+      includeDirs,
       maxEntries: rawMax,
     },
   }

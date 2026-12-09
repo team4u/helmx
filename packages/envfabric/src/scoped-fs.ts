@@ -27,12 +27,15 @@ import {
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
   type ScopedFsBinaryStreamResult,
+  type ScopedFsCreateDirOptions,
   type ScopedFsCreateExclusiveOptions,
   type ScopedFsDirEntry,
   type ScopedFsOpenBinaryStreamOptions,
   type ScopedFsReadTextOptions,
   type ScopedFsReadTextResult,
+  type ScopedFsRemoveDirOptions,
   type ScopedFsRemoveFileOptions,
+  type ScopedFsRenameDirOptions,
   type ScopedFsRenameFileOptions,
   type ScopedFsRenameFileResult,
   type ScopedFsStat,
@@ -492,18 +495,17 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
   }
 
   /**
-   * Prepare and verify containment for a write target (file may or may not exist yet).
-   * Checks every existing ancestor segment (preventing parent symlink escapes), creates missing
-   * parent directories when `mkdirParents` is true, and verifies any existing leaf stays contained.
+   * Verify containment of every ancestor segment for `relPath` (creating missing parent
+   * directories when `mkdirParents` is true) and return the normalized leaf absolute path.
    */
-  const prepareWriteTarget = async (
+  const prepareParentDir = async (
     env: ExecutionEnv,
     canonRoot: string,
     relPath: string,
     shape: 'posix' | 'win32',
     ctx: Context,
     mkdirParents: boolean,
-  ): Promise<{ absPath: string; existingInfo?: { kind: 'file' | 'directory' | 'symlink'; size: number; mtimeMs: number } }> => {
+  ): Promise<string> => {
     const segments = relPath.split('/')
     const rules = pathRulesForShape(shape)
     let cursor = canonRoot
@@ -559,8 +561,23 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       }
     }
 
-    // Check leaf.
-    const absPath = stripNonRootTrailingSep(rules.join(cursor, segments[segments.length - 1]!), shape)
+    return stripNonRootTrailingSep(rules.join(cursor, segments[segments.length - 1]!), shape)
+  }
+
+  /**
+   * Prepare and verify containment for a write target (file may or may not exist yet).
+   * Checks every existing ancestor segment (preventing parent symlink escapes), creates missing
+   * parent directories when `mkdirParents` is true, and verifies any existing leaf stays contained.
+   */
+  const prepareWriteTarget = async (
+    env: ExecutionEnv,
+    canonRoot: string,
+    relPath: string,
+    shape: 'posix' | 'win32',
+    ctx: Context,
+    mkdirParents: boolean,
+  ): Promise<{ absPath: string; existingInfo?: { kind: 'file' | 'directory' | 'symlink'; size: number; mtimeMs: number } }> => {
+    const absPath = await prepareParentDir(env, canonRoot, relPath, shape, ctx, mkdirParents)
     const leafInfoRes = await env.fileInfo(absPath, ctx)
     if (!leafInfoRes.ok) {
       if (leafInfoRes.error.code === 'not_found') {
@@ -1120,6 +1137,161 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
             size: afterInfo.ok ? afterInfo.value.size : resolvedFrom.info.size,
             mtimeMs: afterInfo.ok ? afterInfo.value.mtimeMs : Date.now(),
           }
+        },
+        { signal: opts?.signal },
+      )
+    },
+
+    async createDir(relPath: string, opts?: ScopedFsCreateDirOptions): Promise<void> {
+      const normRel = normalizeScopedRelPath(relPath)
+      const recursive = opts?.recursive === true
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+      const lockAbs = joinCanonicalRootAndRel(canonRoot, normRel, shape)
+
+      await deps.withTargetLock(
+        { nodeId, path: lockAbs },
+        async () => {
+          assertOnline(opts?.signal)
+          const absPath = await prepareParentDir(env, canonRoot, normRel, shape, ctx, recursive)
+          const leafInfo = await env.fileInfo(absPath, ctx)
+          if (leafInfo.ok) {
+            const leafCanon = await env.canonicalPath(absPath, ctx)
+            if (!leafCanon.ok) {
+              throw pathEscapeError(nodeId, normRel, `dangling symbolic link rejected for '${normRel}'`)
+            }
+            if (!isCanonicalInsideRoot(canonRoot, leafCanon.value, shape, false)) {
+              throw pathEscapeError(nodeId, normRel)
+            }
+            if (leafInfo.value.kind === 'directory' && recursive) {
+              return
+            }
+            throw new HelmxError('already_exists', `path already exists on node ${nodeId}: ${normRel}`, 409, {
+              nodeId,
+              path: normRel,
+            })
+          }
+          if (leafInfo.error.code !== 'not_found') {
+            throw mapFsError(leafInfo.error, nodeId, normRel)
+          }
+
+          const mkRes = await env.createDir(absPath, { recursive: false }, ctx)
+          if (!mkRes.ok) throw mapFsError(mkRes.error, nodeId, normRel)
+          const createdCanon = await env.canonicalPath(absPath, ctx)
+          if (!createdCanon.ok) throw mapFsError(createdCanon.error, nodeId, normRel)
+          if (!isCanonicalInsideRoot(canonRoot, createdCanon.value, shape, false)) {
+            throw pathEscapeError(nodeId, normRel)
+          }
+        },
+        { signal: opts?.signal },
+      )
+    },
+
+    async renameDir(
+      fromRelPath: string,
+      toRelPath: string,
+      opts?: ScopedFsRenameDirOptions,
+    ): Promise<void> {
+      const normFrom = normalizeScopedRelPath(fromRelPath)
+      const normTo = normalizeScopedRelPath(toRelPath)
+      const rejectSymlink = opts?.rejectSymlink !== false
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+
+      const descendantCheckFrom = shape === 'win32' ? normFrom.toLowerCase() : normFrom
+      const descendantCheckTo = shape === 'win32' ? normTo.toLowerCase() : normTo
+      if (descendantCheckTo.startsWith(`${descendantCheckFrom}/`)) {
+        throw new HelmxError(
+          'validation_error',
+          `cannot move directory '${normFrom}' into its own descendant '${normTo}'`,
+          400,
+          { nodeId, from: normFrom, to: normTo },
+        )
+      }
+
+      await deps.withTargetLock(
+        { nodeId, path: canonRoot },
+        async () => {
+          assertOnline(opts?.signal)
+          const resolvedFrom = await resolveExistingContained(env, canonRoot, normFrom, shape, ctx, {
+            rejectSymlinkLeaf: rejectSymlink,
+          })
+          if (resolvedFrom.info.kind !== 'directory') {
+            throw new HelmxError('not_a_directory', `cannot renameDir on non-directory '${normFrom}'`, 400, {
+              nodeId,
+              path: normFrom,
+            })
+          }
+          if (normFrom === normTo) return
+
+          const destAbsPath = await prepareParentDir(
+            env,
+            canonRoot,
+            normTo,
+            shape,
+            ctx,
+            opts?.mkdirParents === true,
+          )
+          const destInfo = await env.fileInfo(destAbsPath, ctx)
+          if (destInfo.ok) {
+            const destCanon = await env.canonicalPath(destAbsPath, ctx)
+            const sameUnderlyingDir =
+              destCanon.ok &&
+              normFrom.toLowerCase() === normTo.toLowerCase() &&
+              (shape === 'win32'
+                ? destCanon.value.toLowerCase() === resolvedFrom.canonPath.toLowerCase()
+                : destCanon.value === resolvedFrom.canonPath)
+            if (!sameUnderlyingDir) {
+              throw new HelmxError('already_exists', `directory or file already exists on node ${nodeId}: ${normTo}`, 409, {
+                nodeId,
+                path: normTo,
+              })
+            }
+          } else if (destInfo.error.code !== 'not_found') {
+            throw mapFsError(destInfo.error, nodeId, normTo)
+          }
+
+          const renameRes = await env.renameFile(resolvedFrom.absPath, destAbsPath, ctx)
+          if (!renameRes.ok) throw mapFsError(renameRes.error, nodeId, normTo)
+        },
+        { signal: opts?.signal },
+      )
+    },
+
+    async removeDir(relPath: string, opts?: ScopedFsRemoveDirOptions): Promise<void> {
+      const normRel = normalizeScopedRelPath(relPath)
+      const rejectSymlink = opts?.rejectSymlink !== false
+      const recursive = opts?.recursive === true
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+      const lockAbs = joinCanonicalRootAndRel(canonRoot, normRel, shape)
+
+      await deps.withTargetLock(
+        { nodeId, path: lockAbs },
+        async () => {
+          assertOnline(opts?.signal)
+          const resolved = await resolveExistingContained(env, canonRoot, normRel, shape, ctx, {
+            rejectSymlinkLeaf: rejectSymlink,
+          })
+          if (resolved.info.kind !== 'directory') {
+            throw new HelmxError('not_a_directory', `cannot removeDir on non-directory '${normRel}'`, 400, {
+              nodeId,
+              path: normRel,
+            })
+          }
+          if (!recursive) {
+            const listed = await env.listDir(resolved.absPath, ctx)
+            if (!listed.ok) throw mapFsError(listed.error, nodeId, normRel)
+            const nonDot = listed.value.filter((entry) => entry.name && entry.name !== '.' && entry.name !== '..')
+            if (nonDot.length > 0) {
+              throw new HelmxError('directory_not_empty', `directory is not empty on node ${nodeId}: ${normRel}`, 409, {
+                nodeId,
+                path: normRel,
+                entryCount: nonDot.length,
+              })
+            }
+          }
+          // `env.remove` uses `fs.rm`, which requires `recursive: true` even for empty directories
+          // (emptiness has already been strictly enforced above inside `withTargetLock` when `!recursive`).
+          const removeRes = await env.remove(resolved.absPath, { recursive: true, force: false }, ctx)
+          if (!removeRes.ok) throw mapFsError(removeRes.error, nodeId, normRel)
         },
         { signal: opts?.signal },
       )

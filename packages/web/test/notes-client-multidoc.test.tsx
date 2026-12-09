@@ -1341,4 +1341,88 @@ describe('notes-client-multidoc', () => {
       mounted.unmount()
     }
   })
+
+  test('multiDocHosted Document Tab `...` menu Move to... creates folder on the fly, invokes rename(newPath), and replaces workspace tab via replaceTarget', async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const indexStore = structuredClone(SAMPLE_INDEX)
+
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      autoSaveDelayMs: 60_000,
+      editorLoader: createDomWysiwygLoader({ mounts: 0, destroys: 0 }),
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexStore)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'create_folder') {
+          const p = String(input['path'] ?? '')
+          indexStore.tree.push({ name: p, path: p, kind: 'dir', count: 0, children: [] })
+          return { path: p, created: true }
+        }
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const newPath = String(input['newPath'] ?? '')
+          const prev = noteStore[oldPath]!
+          delete noteStore[oldPath]
+          noteStore[newPath] = { ...prev, path: newPath }
+          return {
+            oldPath,
+            path: newPath,
+            title: prev.title,
+            updatedLinks: [],
+            sha256: prev.sha256,
+            modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
+            size: prev.content.length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/overview.md' })
+    try {
+      const { stageHost, topbarActionsSlot } = mounted
+      const menuBtn = topbarActionsSlot.querySelector('button[aria-label="Note actions"]') as HTMLButtonElement | null
+      assert.ok(menuBtn !== null)
+      await openDropdownMenu(menuBtn)
+      await clickMenuItemByText(stageHost, 'Move to...')
+
+      // Click "+ New folder" inside MoveNoteDialog, type `projects/q4`, click Move
+      await act(async () => {
+        buttonByText(stageHost, 'New folder').click()
+      })
+      const newFolderInput = stageHost.querySelector('.helmx-modal input[placeholder="e.g. projects/alpha"]') as HTMLInputElement | null
+      assert.ok(newFolderInput !== null)
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(newFolderInput, 'projects/q4')
+        newFolderInput.dispatchEvent(new Event('input', { bubbles: true }))
+        newFolderInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Move').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      assert.deepEqual(
+        harness.logs.actions.find((a) => a.actionId === 'create_folder')?.input,
+        { path: 'projects/q4' },
+      )
+      assert.deepEqual(
+        harness.logs.actions.find((a) => a.actionId === 'rename')?.input,
+        { path: 'topics/overview.md', newPath: 'projects/q4/overview.md' },
+      )
+      assert.deepEqual(harness.logs.openScreens[0], {
+        target: 'screen:builtin:notes/library?path=projects%2Fq4%2Foverview.md',
+        options: {
+          tabMode: 'pinned',
+          history: 'replace',
+          replaceTarget: 'screen:builtin:notes/library?path=topics%2Foverview.md',
+        },
+      })
+    } finally {
+      mounted.unmount()
+    }
+  })
 })

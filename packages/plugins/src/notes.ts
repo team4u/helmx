@@ -30,7 +30,11 @@ import {
   CAPTURE_CONVERSATION_OUTPUT_SCHEMA,
   COMPLETE_NOTES_INPUT_SCHEMA,
   COMPLETE_NOTES_OUTPUT_SCHEMA,
+  CREATE_FOLDER_INPUT_SCHEMA,
+  CREATE_FOLDER_OUTPUT_SCHEMA,
   CREATE_INPUT_SCHEMA,
+  DELETE_FOLDER_INPUT_SCHEMA,
+  DELETE_FOLDER_OUTPUT_SCHEMA,
   DELETE_INPUT_SCHEMA,
   DELETE_OUTPUT_SCHEMA,
   EDIT_INPUT_SCHEMA,
@@ -54,6 +58,8 @@ import {
   READ_OUTPUT_SCHEMA,
   REMOVE_VAULT_INPUT_SCHEMA,
   REMOVE_VAULT_OUTPUT_SCHEMA,
+  RENAME_FOLDER_INPUT_SCHEMA,
+  RENAME_FOLDER_OUTPUT_SCHEMA,
   RENAME_INPUT_SCHEMA,
   RENAME_OUTPUT_SCHEMA,
   REVISION_INPUT_SCHEMA,
@@ -72,7 +78,11 @@ import {
   type CaptureConversationInput,
   type CaptureConversationResult,
   type CompleteNotesInput,
+  type CreateFolderInput,
+  type CreateFolderResult,
   type CreateNoteInput,
+  type DeleteFolderInput,
+  type DeleteFolderResult,
   type DeleteVaultNoteInput,
   type EditNoteInput,
   type EditNoteResult,
@@ -100,6 +110,8 @@ import {
   type ReadNoteInput,
   type RemoveVaultInput,
   type RemoveVaultResult,
+  type RenameFolderInput,
+  type RenameFolderResult,
   type RenameNoteInput,
   type RewriteSelectionInput,
   type RewriteSelectionResult,
@@ -146,11 +158,14 @@ import {
 } from './notes/sources.js'
 import {
   buildVaultTree,
+  createVaultFolderWithFs,
   createVaultNoteWithFs,
+  deleteVaultFolderWithFs,
   deleteVaultNoteWithFs,
   normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   readVaultNoteWithFs,
+  renameVaultFolderWithFs,
   renameVaultNoteWithFs,
   saveVaultNoteWithFs,
   scanVaultNotesWithFs,
@@ -707,6 +722,9 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               const filteredNotes = scanned.notes.filter(
                 (n) => n.folder === folderFilter || n.folder.startsWith(`${folderFilter}/`),
               )
+              const filteredDirs = scanned.dirs.filter(
+                (d) => d === folderFilter || d.startsWith(`${folderFilter}/`),
+              )
               const tagCounts = new Map<string, number>()
               for (const note of filteredNotes) {
                 for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
@@ -720,7 +738,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
                 vaultDir: scanned.vaultDir,
                 target: buildVaultDeepLinkTarget(target.id),
                 notes: filteredNotes,
-                tree: buildVaultTree(filteredNotes),
+                tree: buildVaultTree(filteredNotes, filteredDirs),
                 tags: filteredTags,
               }
             }
@@ -1027,6 +1045,126 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             autoCommit.schedule(target.id, [result.path])
             bumpMetaRev()
             return result
+          }),
+      })
+
+      registerNotesAction<CreateFolderInput, CreateFolderResult>({
+        id: 'create_folder',
+        description: 'Create a new folder inside a local or remote Notes Vault (rejects reserved/hidden directories and duplicates)',
+        idempotent: false,
+        inputSchema: CREATE_FOLDER_INPUT_SCHEMA,
+        outputSchema: CREATE_FOLDER_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'create-folder'],
+          description: 'Create a new folder inside a Notes Vault',
+          positional: [{ field: 'path', required: true }],
+        },
+        handler: (input, context) =>
+          withResolvedVault(input.vault, async (target) => {
+            const result = await createVaultFolderWithFs(target.fs, input.path, context.signal)
+            bumpMetaRev()
+            return {
+              vault: target.id,
+              nodeId: target.nodeId,
+              path: result.path,
+              created: true as const,
+            }
+          }),
+      })
+
+      registerNotesAction<RenameFolderInput, RenameFolderResult>({
+        id: 'rename_folder',
+        description: 'Atomically rename or move a folder inside a local or remote Notes Vault and rewrite incoming/outgoing relative links and asset paths',
+        idempotent: false,
+        inputSchema: RENAME_FOLDER_INPUT_SCHEMA,
+        outputSchema: RENAME_FOLDER_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'rename-folder'],
+          description: 'Rename or move a folder inside a Notes Vault and automatically update relative links',
+          positional: [{ field: 'path', required: true }],
+        },
+        handler: (input, context) =>
+          withResolvedVault(input.vault, async (target) => {
+            const result = await renameVaultFolderWithFs(target.fs, input, {
+              vaultId: target.id,
+              redact,
+              signal: context.signal,
+            })
+            if (result.oldPath !== result.path) {
+              for (const pair of result.movedNotes) {
+                indexSync.get().removeSingleNote(target.id, pair.oldPath)
+              }
+              for (const doc of result.movedNoteDocs) {
+                indexSync.get().upsertSingleNote(target.id, doc)
+              }
+              for (const updated of result.updatedNotes) {
+                indexSync.get().upsertSingleNote(target.id, updated)
+              }
+              const commitPaths = [
+                ...result.movedNotes.flatMap((pair) => [pair.oldPath, pair.path]),
+                ...result.updatedLinks,
+              ]
+              if (commitPaths.length > 0) {
+                autoCommit.schedule(target.id, commitPaths)
+              }
+              bumpMetaRev()
+            }
+            return {
+              vault: target.id,
+              nodeId: target.nodeId,
+              oldPath: result.oldPath,
+              path: result.path,
+              movedNotes: result.movedNotes,
+              updatedLinks: result.updatedLinks,
+            }
+          }),
+      })
+
+      registerNotesAction<DeleteFolderInput, DeleteFolderResult>({
+        id: 'delete_folder',
+        description: 'Delete an empty folder (or recursively delete a non-empty folder with explicit --recursive and optional orphan asset cleanup)',
+        idempotent: false,
+        inputSchema: DELETE_FOLDER_INPUT_SCHEMA,
+        outputSchema: DELETE_FOLDER_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'delete-folder'],
+          description: 'Delete a folder from a Notes Vault (empty by default; pass --recursive for non-empty folders)',
+          positional: [{ field: 'path', required: true }],
+        },
+        handler: (input, context) =>
+          withResolvedVault(input.vault, async (target) => {
+            const result = await deleteVaultFolderWithFs(
+              target.fs,
+              input.path,
+              {
+                withTargetLock,
+                deleteAsset: (assetRelPath) =>
+                  deleteVaultAssetWithinVaultLockWithFs(target.fs, assetRelPath, context.signal),
+                normalizeAssetPath: normalizeAssetRelPath,
+                signal: context.signal,
+              },
+              {
+                recursive: input.recursive,
+                deleteOrphanAssets: input.deleteOrphanAssets,
+              },
+            )
+            for (const deletedPath of result.deletedNotes) {
+              indexSync.get().removeSingleNote(target.id, deletedPath)
+            }
+            if (result.deletedNotes.length > 0) {
+              autoCommit.schedule(target.id, result.deletedNotes)
+            }
+            bumpMetaRev()
+            return {
+              vault: target.id,
+              nodeId: target.nodeId,
+              path: result.path,
+              deleted: true as const,
+              deletedNotes: result.deletedNotes,
+              deletedOtherFiles: result.deletedOtherFiles,
+              deletedAssets: result.deletedAssets,
+              retainedAssets: result.retainedAssets,
+            }
           }),
       })
 

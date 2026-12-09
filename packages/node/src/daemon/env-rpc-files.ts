@@ -220,13 +220,14 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
         rejectUnknownKeys: true,
       });
       if (!validated.ok) return invalidInput(validated.message);
-      const { rootPath, ignoreDirs, ignoreHidden, extensions, maxEntries } = validated.value;
+      const { rootPath, ignoreDirs, ignoreHidden, extensions, includeDirs, maxEntries } = validated.value;
       const resolved = await envFor().absolutePath(rootPath);
       if (!resolved.ok) return rpcFail(resolved.error);
       const scanned = await scanLocalDirectoryTree(resolved.value, {
         ...(ignoreDirs === undefined ? {} : { ignoreDirs }),
         ignoreHidden,
         ...(extensions === undefined ? {} : { extensions }),
+        ...(includeDirs ? { includeDirs: true } : {}),
         maxEntries,
       });
       if (scanned.ok) return { ok: true, value: scanned.value };

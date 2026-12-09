@@ -328,6 +328,8 @@ export interface EnvScanTreeOptions {
   ignoreHidden?: boolean
   /** Optional case-insensitive file extension allowlist (e.g. `['.md', '.txt']`). */
   extensions?: string[]
+  /** When `true`, also collect all visible non-ignored directory relative paths into `dirs` (including empty folders). */
+  includeDirs?: boolean
   /** Maximum matching file entries to return (defaults to `5000`). */
   maxEntries?: number
 }
@@ -351,7 +353,9 @@ export interface EnvScanTreeEntry {
 /** Result of a bounded directory tree snapshot (`envScanTree` / `scanTree`). */
 export interface EnvScanTreeResult {
   entries: EnvScanTreeEntry[]
-  /** True when the scan hit `maxEntries` and remaining files were omitted. */
+  /** POSIX `/`-normalized relative paths of all visible non-ignored directories (populated when `includeDirs: true`). */
+  dirs?: string[]
+  /** True when the scan hit `maxEntries` and remaining files/directories were omitted. */
   truncated: boolean
 }
 

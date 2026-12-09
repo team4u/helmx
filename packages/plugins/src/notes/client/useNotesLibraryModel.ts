@@ -43,11 +43,15 @@ import {
   parseNoteTabKey,
   parsePersistedVaultId,
   readMetaRev,
+  type CreateFolderResult,
+  type DeleteFolderResult,
+  type NoteRenameResult,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
   type NotesIndexResult,
   type NotesVaultInfo,
+  type RenameFolderResult,
 } from './models.ts'
 import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
@@ -58,6 +62,7 @@ import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 import { consumePendingInitialEdit, invalidateNotesCacheForMetaRev } from './notes-cache.ts'
 import { useNotesVaultsAndAssets } from './useNotesVaultsAndAssets.ts'
 import { useNoteEditorSession, type NoteHistoryDrawerModel } from './useNoteEditorSession.ts'
+import { useNotesFolderActions } from './useNotesFolderActions.ts'
 import {
   useNoteTabLifecycle,
   type PendingDeleteAssetsState,
@@ -136,6 +141,7 @@ export interface NotesLibraryModel {
   filteredNotes: NoteSummary[]
   globalSearchMatchCount: number
   filteredTree: NoteTreeNode[]
+  allFolders: string[]
   expandedDirs: ReadonlySet<string>
   creating: boolean
   deleting: boolean
@@ -194,6 +200,16 @@ export interface NotesLibraryModel {
   copyNotePath: (notePath: string) => Promise<void>
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
+  createFolder: (folderPath: string) => Promise<CreateFolderResult>
+  renameFolder: (oldFolderPath: string, newFolderPath: string) => Promise<RenameFolderResult>
+  deleteFolder: (
+    folderPath: string,
+    options?: { recursive?: boolean; deleteOrphanAssets?: boolean },
+  ) => Promise<DeleteFolderResult>
+  moveOrRenameNoteByPath: (
+    notePath: string,
+    options: { title?: string; newFolder?: string },
+  ) => Promise<NoteRenameResult>
   handleMarkdownLinkClick: (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>) => void
   getResolveImageForNote: (tabKey: string) => NonNullable<MarkdownViewProps['resolveImage']>
   downloadAsset: (assetPath: string, filename?: string, vaultId?: string) => Promise<void>
@@ -425,6 +441,32 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     downloadAsset: vaultDomain.downloadAsset,
     stagedRemovedAssetsByPathRef: vaultDomain.stagedRemovedAssetsByPathRef,
     sessionUploadedAssetsByPathRef: vaultDomain.sessionUploadedAssetsByPathRef,
+  })
+
+  const folderDomain = useNotesFolderActions({
+    ctx,
+    locale,
+    multiDocHosted,
+    ...(closeHostTab !== undefined ? { closeHostTab } : {}),
+    mountedRef,
+    activeVaultIdRef,
+    folder,
+    tabStateRef,
+    sessionsRef,
+    setSessionsByPath,
+    patchSession,
+    applyTabStateAndSyncUrl,
+    updateParams,
+    expandDirAndAncestors: vaultDomain.expandDirAndAncestors,
+    fetchIndex: vaultDomain.fetchIndex,
+    flushSave: editorDomain.flushSave,
+    clearAutoSaveTimer: editorDomain.clearAutoSaveTimer,
+    selfSavesInFlightRef: editorDomain.selfSavesInFlightRef,
+    selfSaveAckTimestampsRef: editorDomain.selfSaveAckTimestampsRef,
+    readReqSeqByPathRef: editorDomain.readReqSeqByPathRef,
+    stagedRemovedAssetsByPathRef: vaultDomain.stagedRemovedAssetsByPathRef,
+    sessionUploadedAssetsByPathRef: vaultDomain.sessionUploadedAssetsByPathRef,
+    assetCache: vaultDomain.assetCache,
   })
 
   // --- Keep-alive, beforeunload & cross-domain sync effects ---
@@ -729,6 +771,11 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     [vaultDomain.index, vaultDomain.query, vaultDomain.summaryByPath],
   )
 
+  const allFolders = useMemo(
+    () => collectAllDirPaths(vaultDomain.index?.tree ?? []),
+    [vaultDomain.index],
+  )
+
   const effectiveExpandedDirs = useMemo<ReadonlySet<string>>(
     () => (vaultDomain.query.trim() !== '' ? new Set(collectAllDirPaths(vaultDomain.index?.tree ?? [])) : vaultDomain.expandedDirs),
     [vaultDomain.expandedDirs, vaultDomain.index, vaultDomain.query],
@@ -783,6 +830,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     filteredNotes,
     globalSearchMatchCount,
     filteredTree,
+    allFolders,
     expandedDirs: effectiveExpandedDirs,
     creating: editorDomain.creating,
     deleting: tabDomain.deleting,
@@ -838,6 +886,10 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     copyNotePath,
     requestDelete: tabDomain.requestDelete,
     confirmDelete: tabDomain.confirmDelete,
+    createFolder: folderDomain.createFolder,
+    renameFolder: folderDomain.renameFolder,
+    deleteFolder: folderDomain.deleteFolder,
+    moveOrRenameNoteByPath: folderDomain.moveOrRenameNoteByPath,
     handleMarkdownLinkClick: tabDomain.handleMarkdownLinkClick,
     getResolveImageForNote: vaultDomain.getResolveImageForNote,
     downloadAsset: vaultDomain.downloadAsset,

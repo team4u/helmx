@@ -103,6 +103,7 @@ const RPC_SCAN_TREE_RESULT_VALIDATOR = compileValidator(
   s.object(
     {
       entries: s.array(RPC_SCAN_TREE_ENTRY_SCHEMA),
+      dirs: s.optional(s.array(s.string({ minLength: 1, pattern: '^[^\\x00]+$' }))),
       truncated: s.boolean(),
     },
     { additionalProperties: true },
@@ -117,6 +118,7 @@ function validateScanTreeInputs(
   ignoreDirs?: string[]
   ignoreHidden: boolean
   extensions?: string[]
+  includeDirs: boolean
   maxEntries: number
 } {
   const res = validateScanTreeOptions(rootPath, opts, { rootFieldName: 'rootPath' })
@@ -144,7 +146,9 @@ function validateRpcScanTreeResult(nodeId: string, value: unknown): EnvScanTreeR
       mtimeMs: e.mtimeMs,
     })
   }
-  return { entries, truncated: value.truncated }
+  const dirs =
+    value.dirs === undefined ? undefined : value.dirs.map((d) => d.replace(/\\/g, '/'))
+  return { entries, ...(dirs === undefined ? {} : { dirs }), truncated: value.truncated }
 }
 
 /** Race a remote RPC promise against an optional AbortSignal and hard timeout. */
@@ -203,6 +207,7 @@ async function fallbackScanTreeViaListDir(
     ignoreDirs?: string[]
     ignoreHidden: boolean
     extensions?: string[]
+    includeDirs: boolean
     maxEntries: number
   },
   signal?: AbortSignal,
@@ -229,6 +234,7 @@ async function fallbackScanTreeViaListDir(
   }
 
   const entries: EnvScanTreeEntry[] = []
+  const dirs: string[] | undefined = opts.includeDirs ? [] : undefined
   let truncated = false
   let frontier: Array<{ absDir: string; relPrefix: string }> = []
 
@@ -249,6 +255,13 @@ async function fallbackScanTreeViaListDir(
       const relPath = relPrefix === '' ? name : `${relPrefix}/${name}`
       if (item.kind === 'directory') {
         if (ignoreDirSet.has(name)) continue
+        if (dirs !== undefined) {
+          if (dirs.length >= opts.maxEntries) {
+            truncated = true
+            return
+          }
+          dirs.push(relPath)
+        }
         nextDirs.push({ absDir: rules.join(parentAbs, name), relPrefix: relPath })
         continue
       }
@@ -292,7 +305,7 @@ async function fallbackScanTreeViaListDir(
     frontier = nextLevelDirs
   }
 
-  return { entries, truncated }
+  return { entries, ...(dirs === undefined ? {} : { dirs }), truncated }
 }
 
 function isBirpcMissingMethodError(error: unknown): boolean {
@@ -348,6 +361,7 @@ export async function scanNodeTree(
       ...(validated.ignoreDirs === undefined ? {} : { ignoreDirs: validated.ignoreDirs }),
       ignoreHidden: validated.ignoreHidden,
       ...(validated.extensions === undefined ? {} : { extensions: validated.extensions }),
+      ...(validated.includeDirs ? { includeDirs: true } : {}),
       maxEntries: validated.maxEntries,
       ...(signal === undefined ? {} : { signal }),
     })
@@ -375,6 +389,7 @@ export async function scanNodeTree(
         ...(validated.ignoreDirs === undefined ? {} : { ignoreDirs: validated.ignoreDirs }),
         ignoreHidden: validated.ignoreHidden,
         ...(validated.extensions === undefined ? {} : { extensions: validated.extensions }),
+        ...(validated.includeDirs ? { includeDirs: true } : {}),
         maxEntries: validated.maxEntries,
       }),
       nodeId,
@@ -411,7 +426,7 @@ export async function scanNodeTree(
       typeof errObj?.message === 'string' && errObj.message !== ''
         ? errObj.message
         : `envScanTree failed (${code})`
-    if (code === 'not_supported') {
+    if (code === 'not_supported' || (validated.includeDirs && code === 'invalid' && message.includes('includeDirs'))) {
       return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
     }
     throw mapScanFailureToHelmxError(
@@ -432,5 +447,9 @@ export async function scanNodeTree(
     )
   }
 
-  return validateRpcScanTreeResult(nodeId, envelope.value)
+  const parsed = validateRpcScanTreeResult(nodeId, envelope.value)
+  if (validated.includeDirs && parsed.dirs === undefined) {
+    return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
+  }
+  return parsed
 }

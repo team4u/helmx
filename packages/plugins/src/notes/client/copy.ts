@@ -155,6 +155,57 @@ export const NOTES_COPY = {
     en: 'Rewrite selected text with AI (Cmd/Ctrl+Shift+R)',
     'zh-CN': 'AI 改写所选段落 (Cmd/Ctrl+Shift+R)',
   },
+  newFolder: { en: 'New folder', 'zh-CN': '新建目录' },
+  newSubfolder: { en: 'New subfolder', 'zh-CN': '新建子目录' },
+  newNoteInFolder: { en: 'New note here', 'zh-CN': '在此新建笔记' },
+  renameFolder: { en: 'Rename / Move', 'zh-CN': '重命名 / 移动' },
+  deleteFolder: { en: 'Delete folder', 'zh-CN': '删除目录' },
+  renameNote: { en: 'Rename', 'zh-CN': '重命名' },
+  moveNote: { en: 'Move to...', 'zh-CN': '移动到…' },
+  createFolderTitle: { en: 'New Folder', 'zh-CN': '新建目录' },
+  renameFolderTitle: { en: 'Rename or Move Folder', 'zh-CN': '重命名或移动目录' },
+  renameNoteTitle: { en: 'Rename Note', 'zh-CN': '重命名笔记' },
+  moveNoteTitle: { en: 'Move Note to Folder', 'zh-CN': '移动笔记到目录' },
+  folderPathLabel: { en: 'Folder path', 'zh-CN': '目录路径' },
+  folderNameLabel: { en: 'Folder name', 'zh-CN': '目录名称' },
+  folderPathPlaceholder: { en: 'e.g. projects/alpha', 'zh-CN': '例如 projects/alpha' },
+  folderNamePlaceholder: { en: 'Folder name', 'zh-CN': '输入目录名' },
+  vaultRootFolder: { en: 'Vault root (/)', 'zh-CN': '笔记库根目录 (/)' },
+  searchFoldersPlaceholder: { en: 'Search folders...', 'zh-CN': '搜索目录…' },
+  noMatchingFolders: { en: 'No matching folders', 'zh-CN': '没有匹配的目录' },
+  currentFolderBadge: { en: 'Current', 'zh-CN': '当前' },
+  create: { en: 'Create', 'zh-CN': '创建' },
+  move: { en: 'Move', 'zh-CN': '移动' },
+  confirmRename: { en: 'Save', 'zh-CN': '保存' },
+  folderIllegalCharsError: {
+    en: 'Folder name cannot contain \\ : * ? " < > |',
+    'zh-CN': '目录名不能包含 \\ : * ? " < > | 等非法字符',
+  },
+  folderReservedDotError: {
+    en: 'Folder segments cannot be empty or start with a dot (.)',
+    'zh-CN': '目录段不能为空，且不能以点号（.）开头',
+  },
+  folderReservedNameError: {
+    en: 'This folder name is reserved (e.g. assets, node_modules)',
+    'zh-CN': '该目录名为系统保留目录（如 assets、node_modules）',
+  },
+  folderTooLongError: {
+    en: 'Folder path is too long',
+    'zh-CN': '目录路径过长',
+  },
+  folderDescendantCycleError: {
+    en: 'Cannot move a folder into its own subfolder',
+    'zh-CN': '不能将目录移动到其自身的子目录中',
+  },
+  folderAlreadyExistsError: {
+    en: 'A folder or file already exists at that path',
+    'zh-CN': '目标路径已存在同名目录或文件',
+  },
+  confirmDeleteFolderTitle: { en: 'Delete folder?', 'zh-CN': '确认删除目录？' },
+  deleteFolderOrphanAssetsLabel: {
+    en: 'Also delete orphan attachments referenced only by notes in this folder',
+    'zh-CN': '同时清理仅被此目录内笔记引用的关联附件',
+  },
 } as const satisfies Record<string, LocalizedText>
 
 export const NOTES_EDITOR_COPY = {
@@ -325,3 +376,84 @@ export const notesDoneShortcutTitle = (locale: HelmxLocale): string => {
   const shortcut = formatShortcutDisplay('Mod+Enter')
   return loc(locale, `Save and return to reading (Esc / ${shortcut})`, `保存并返回阅读模式 (Esc / ${shortcut})`)
 }
+
+export const notesFolderActionsAria = (name: string, locale: HelmxLocale): string =>
+  loc(locale, `Folder actions for ${name}`, `目录「${name}」操作`)
+
+export const notesNoteActionsAria = (title: string, locale: HelmxLocale): string =>
+  loc(locale, `Note actions for ${title}`, `笔记「${title}」操作`)
+
+export const notesFolderCreatedNotice = (folderPath: string, locale: HelmxLocale): string =>
+  loc(locale, `Created folder "${folderPath}"`, `已创建目录「${folderPath}」`)
+
+export const notesFolderRenamedNotice = (oldPath: string, newPath: string, locale: HelmxLocale): string =>
+  loc(locale, `Renamed folder "${oldPath}" to "${newPath}"`, `已将目录「${oldPath}」重命名为「${newPath}」`)
+
+export const notesFolderDeletedNotice = (
+  folderPath: string,
+  noteCount: number,
+  locale: HelmxLocale,
+  deletedAssetCount = 0,
+): string => {
+  if (noteCount === 0) return loc(locale, `Deleted folder "${folderPath}"`, `已删除目录「${folderPath}」`)
+  return deletedAssetCount > 0
+    ? loc(
+        locale,
+        `Deleted folder "${folderPath}" (${noteCount} note(s), ${deletedAssetCount} orphan attachment(s))`,
+        `已删除目录「${folderPath}」（含 ${noteCount} 篇笔记、清理 ${deletedAssetCount} 个关联附件）`,
+      )
+    : loc(
+        locale,
+        `Deleted folder "${folderPath}" (${noteCount} note(s))`,
+        `已删除目录「${folderPath}」（含 ${noteCount} 篇笔记）`,
+      )
+}
+
+export const notesNoteMovedNotice = (title: string, destFolder: string, locale: HelmxLocale): string =>
+  destFolder === ''
+    ? loc(locale, `Moved "${title}" to vault root`, `已将「${title}」移至根目录`)
+    : loc(locale, `Moved "${title}" to "${destFolder}"`, `已将「${title}」移至「${destFolder}」`)
+
+export const notesNoteRenamedNotice = (title: string, locale: HelmxLocale): string =>
+  loc(locale, `Renamed note to "${title}"`, `已将笔记重命名为「${title}」`)
+
+export const notesConfirmDeleteFolderBody = (
+  folderPath: string,
+  noteCount: number,
+  otherFileCount: number,
+  locale: HelmxLocale,
+): string => {
+  if (noteCount > 0 && otherFileCount > 0) {
+    return loc(
+      locale,
+      `Permanently delete folder "${folderPath}", its ${noteCount} note(s), and ${otherFileCount} other file(s)? This cannot be undone.`,
+      `确认永久删除目录「${folderPath}」、其中的 ${noteCount} 篇笔记以及 ${otherFileCount} 个其他文件？此操作不可撤销。`,
+    )
+  }
+  if (noteCount > 0) {
+    return loc(
+      locale,
+      `Permanently delete folder "${folderPath}" and all ${noteCount} note(s) inside (plus any other files in this folder)? This cannot be undone.`,
+      `确认永久删除目录「${folderPath}」及其中的 ${noteCount} 篇笔记（以及该目录下的其他文件）？此操作不可撤销。`,
+    )
+  }
+  if (otherFileCount > 0) {
+    return loc(
+      locale,
+      `Folder "${folderPath}" contains ${otherFileCount} non-note file(s) on disk. Permanently delete this folder and all its contents? This cannot be undone.`,
+      `目录「${folderPath}」在磁盘上包含 ${otherFileCount} 个非笔记文件。确认永久删除该目录及其全部内容？此操作不可撤销。`,
+    )
+  }
+  return loc(
+    locale,
+    `Permanently delete folder "${folderPath}" and all its contents? This cannot be undone.`,
+    `确认永久删除目录「${folderPath}」及其全部内容？此操作不可撤销。`,
+  )
+}
+
+export const notesFolderRenameDirtyBlockedError = (locale: HelmxLocale): string =>
+  loc(
+    locale,
+    'Could not save unsaved edits inside this folder before renaming. Resolve save conflicts first.',
+    '重命名前无法保存该目录内未保存的编辑内容，请先处理保存冲突。',
+  )

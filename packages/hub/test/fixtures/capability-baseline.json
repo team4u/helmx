@@ -1498,6 +1498,14 @@
       ]
     },
     {
+      "qualifiedId": "builtin:notes:create_folder",
+      "visibility": "public",
+      "inputFields": [
+        "path",
+        "vault"
+      ]
+    },
+    {
       "qualifiedId": "builtin:notes:delete",
       "visibility": "public",
       "inputFields": [
@@ -1513,6 +1521,16 @@
       "inputFields": [
         "force",
         "path",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:delete_folder",
+      "visibility": "public",
+      "inputFields": [
+        "deleteOrphanAssets",
+        "path",
+        "recursive",
         "vault"
       ]
     },
@@ -1609,6 +1627,15 @@
         "newPath",
         "path",
         "title",
+        "vault"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:notes:rename_folder",
+      "visibility": "public",
+      "inputFields": [
+        "newPath",
+        "path",
         "vault"
       ]
     },

@@ -124,6 +124,9 @@ function createControlledScopedNodeFs(
     openBinaryStream: (relPath, opts) => run('openBinaryStream', () => fs.openBinaryStream(relPath, opts)),
     removeFile: (relPath, opts) => run('removeFile', () => fs.removeFile(relPath, opts)),
     renameFile: (fromRelPath, toRelPath, opts) => run('renameFile', () => fs.renameFile(fromRelPath, toRelPath, opts)),
+    createDir: (relPath, opts) => run('createDir', () => fs.createDir(relPath, opts)),
+    renameDir: (fromRelPath, toRelPath, opts) => run('renameDir', () => fs.renameDir(fromRelPath, toRelPath, opts)),
+    removeDir: (relPath, opts) => run('removeDir', () => fs.removeDir(relPath, opts)),
     listDir: (relDirPath, signal) => run('listDir', () => fs.listDir(relDirPath, signal)),
     scanTree: (opts, signal) => run('scanTree', () => fs.scanTree(opts, signal)),
   };

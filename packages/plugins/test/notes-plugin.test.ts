@@ -336,6 +336,9 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     ['list_assets', true, ['notes', 'assets'], undefined],
     ['import_asset', false, ['notes', 'import-asset'], [{ field: 'sourcePath', required: true }]],
     ['delete_asset', false, ['notes', 'delete-asset'], [{ field: 'path', required: true }]],
+    ['create_folder', false, ['notes', 'create-folder'], [{ field: 'path', required: true }]],
+    ['rename_folder', false, ['notes', 'rename-folder'], [{ field: 'path', required: true }]],
+    ['delete_folder', false, ['notes', 'delete-folder'], [{ field: 'path', required: true }]],
   ] as const
   assert.deepEqual(manifests.map((m) => m.id).sort(), expectedActions.map(([id]) => id).sort())
   assert.equal(h.kernel.plugins.getManifest(NOTES_PLUGIN_ID).tools.length, 0)
@@ -368,9 +371,16 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     )
   }
   assert.equal(idx.notes.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')), false)
-  assert.deepEqual(idx.tree.map((n) => ({ name: n.name, path: n.path, count: n.count })), [{ name: 'inbox', path: 'inbox', count: 2 }, { name: 'topics', path: 'topics', count: 1 }])
+  assert.deepEqual(
+    idx.tree.map((n) => ({ name: n.name, path: n.path, count: n.count })),
+    [
+      { name: 'inbox', path: 'inbox', count: 2 },
+      { name: 'projects', path: 'projects', count: 0 },
+      { name: 'topics', path: 'topics', count: 1 },
+    ],
+  )
   assert.deepEqual(idx.tree[0]!.children?.[0]?.children?.map((c) => c.path), ['inbox/2026-04/20260410-0900-older.md', 'inbox/2026-04/20260412-1100-newer.md'])
-  assert.equal(idx.tree[1]!.children?.[0]?.path, 'topics/design.md')
+  assert.equal(idx.tree[2]!.children?.[0]?.path, 'topics/design.md')
   assert.deepEqual(idx.tags, [{ tag: '产品', count: 2 }, { tag: '想法', count: 2 }, { tag: '架构', count: 1 }])
 
   // 2) read
@@ -1535,4 +1545,130 @@ test('builtin:notes.rename atomically renames note, rewrites same-vault relative
     rev: initialRev,
   })
   assert.equal(preRenameRevision.content, 'Original specification body.\n')
+})
+
+test('Folder lifecycle (create_folder/rename_folder/delete_folder), empty folders in index, and bidirectional outgoing/incoming link & asset rewriting on cross-folder move', async (t) => {
+  const h = await openNotesTestVault(t, {
+    prefix: 'helmx-notes-folders-',
+    files: {
+      'inbox/2026-12/Draft.md': [
+        'See [Spec](../../topics/Spec.md#arch) and image ![Shot](../../assets/2026-12/shot.png).',
+        '',
+        '<img src="../../assets/2026-12/shot.png" alt="html-shot" />',
+        '',
+        '```md',
+        '![CodeExample](../../assets/2026-12/shot.png)',
+        '```',
+      ].join('\n'),
+      'topics/Spec.md': 'Origin [Draft](../inbox/2026-12/Draft.md) and shared ![Shared](../assets/2026-12/shared.png).\n',
+      'projects/alpha/Plan.md': 'Alpha plan ![OnlyAlpha](../../assets/2026-12/only-alpha.png) and ![Shared](../../assets/2026-12/shared.png) and [Spec](../../topics/Spec.md).\n',
+    },
+  })
+
+  // Seed binary assets on disk
+  await mkdir(path.join(h.vaultDir, 'assets', '2026-12'), { recursive: true })
+  await writeFile(path.join(h.vaultDir, 'assets', '2026-12', 'shot.png'), new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+  await writeFile(path.join(h.vaultDir, 'assets', '2026-12', 'only-alpha.png'), new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+  await writeFile(path.join(h.vaultDir, 'assets', '2026-12', 'shared.png'), new Uint8Array([0x89, 0x50, 0x4e, 0x47]))
+
+  // 1. create_folder rejects reserved `assets`, hidden `.git`, and duplicates; empty folders appear in `index.tree`
+  await assertRejectsCode(() => h.invoke('create_folder', { path: 'assets' }), 'validation_error', 400)
+  await assertRejectsCode(() => h.invoke('create_folder', { path: 'projects/assets' }), 'validation_error', 400)
+  await assertRejectsCode(() => h.invoke('create_folder', { path: '.hidden' }), 'validation_error', 400)
+  const createdFolder = await h.invoke<{ path: string; created: true }>('create_folder', { path: 'reading/empty-shelf' })
+  assert.equal(createdFolder.path, 'reading/empty-shelf')
+  assert.equal(createdFolder.created, true)
+  await assertRejectsCode(() => h.invoke('create_folder', { path: 'reading/empty-shelf' }), 'already_exists', 409)
+
+  const indexed = await h.invoke<NotesIndexResult>('index')
+  const readingNode = indexed.tree.find((n) => n.kind === 'dir' && n.path === 'reading')
+  assert.ok(readingNode !== undefined && readingNode.count === 0)
+  assert.ok(readingNode.children?.some((c) => c.kind === 'dir' && c.path === 'reading/empty-shelf' && c.count === 0))
+
+  // 2. Cross-folder note move via `rename(newPath)` rewrites BOTH incoming links AND outgoing `.md` + `assets/` links (leaving code blocks intact)
+  const movedDraft = await h.invoke<NoteRenameResult>('rename', {
+    path: 'inbox/2026-12/Draft.md',
+    newPath: 'topics/Draft.md',
+  })
+  assert.equal(movedDraft.path, 'topics/Draft.md')
+  assert.deepEqual(movedDraft.updatedLinks, ['topics/Spec.md'])
+
+  const movedDraftContent = await readFile(path.join(h.vaultDir, 'topics/Draft.md'), 'utf-8')
+  assert.ok(movedDraftContent.includes('[Spec](Spec.md#arch)'), `expected rewritten outgoing note link, got: ${movedDraftContent}`)
+  assert.ok(movedDraftContent.includes('![Shot](../assets/2026-12/shot.png)'), `expected rewritten markdown image asset link, got: ${movedDraftContent}`)
+  assert.ok(movedDraftContent.includes('<img src="../assets/2026-12/shot.png"'), `expected rewritten html image asset link, got: ${movedDraftContent}`)
+  assert.ok(movedDraftContent.includes('![CodeExample](../../assets/2026-12/shot.png)'), 'code block must remain untouched')
+
+  const specAfterDraftMove = await readFile(path.join(h.vaultDir, 'topics/Spec.md'), 'utf-8')
+  assert.ok(specAfterDraftMove.includes('[Draft](Draft.md)'))
+
+  // 3. rename_folder rejects descendant cycle & reserved target; moving depth 2 -> depth 3 rewrites outgoing & incoming links + syncs FTS5
+  await assertRejectsCode(() => h.invoke('rename_folder', { path: 'projects/alpha', newPath: 'projects/alpha/sub' }), 'validation_error', 400)
+  await assertRejectsCode(() => h.invoke('rename_folder', { path: 'projects/alpha', newPath: 'assets' }), 'validation_error', 400)
+  await h.invoke('save', { path: 'topics/Spec.md', content: `${specAfterDraftMove}See [Plan](../projects/alpha/Plan.md).\n` })
+
+  const renamedFolder = await h.invoke<{
+    oldPath: string
+    path: string
+    movedNotes: Array<{ oldPath: string; path: string }>
+    updatedLinks: string[]
+  }>('rename_folder', {
+    path: 'projects/alpha',
+    newPath: 'archive/2026/alpha-final',
+  })
+  assert.equal(renamedFolder.oldPath, 'projects/alpha')
+  assert.equal(renamedFolder.path, 'archive/2026/alpha-final')
+  assert.deepEqual(renamedFolder.movedNotes, [
+    { oldPath: 'projects/alpha/Plan.md', path: 'archive/2026/alpha-final/Plan.md' },
+  ])
+  assert.deepEqual(renamedFolder.updatedLinks, ['archive/2026/alpha-final/Plan.md', 'topics/Spec.md'])
+
+  const movedPlanContent = await readFile(path.join(h.vaultDir, 'archive/2026/alpha-final/Plan.md'), 'utf-8')
+  assert.ok(movedPlanContent.includes('![OnlyAlpha](../../../assets/2026-12/only-alpha.png)'))
+  assert.ok(movedPlanContent.includes('[Spec](../../../topics/Spec.md)'))
+  const specAfterFolderRename = await readFile(path.join(h.vaultDir, 'topics/Spec.md'), 'utf-8')
+  assert.ok(specAfterFolderRename.includes('[Plan](../archive/2026/alpha-final/Plan.md)'))
+
+  const planSearch = await h.invoke<SearchNotesResult>('search', { query: 'Alpha plan' })
+  assert.equal(planSearch.hits[0]?.path, 'archive/2026/alpha-final/Plan.md')
+
+  // 4. delete_folder: empty succeeds; folder with non-.md file rejects 409 folder_not_empty with accurate counts; recursive cleans orphan assets while keeping shared
+  const deletedEmpty = await h.invoke<{ path: string; deleted: true; deletedNotes: string[]; deletedOtherFiles: number }>('delete_folder', {
+    path: 'reading/empty-shelf',
+  })
+  assert.equal(deletedEmpty.deleted, true)
+  assert.deepEqual(deletedEmpty.deletedNotes, [])
+  assert.equal(deletedEmpty.deletedOtherFiles, 0)
+
+  await writeFile(path.join(h.vaultDir, 'reading', 'manual.pdf'), 'pdf-bytes', 'utf-8')
+  await assert.rejects(
+    () => h.invoke('delete_folder', { path: 'reading' }),
+    (err: unknown) => {
+      if (!(err instanceof HelmxError) || err.code !== 'folder_not_empty' || err.status !== 409) return false
+      const details = err.details as Record<string, unknown> | undefined
+      return details?.['noteCount'] === 0 && details?.['otherFileCount'] === 1
+    },
+  )
+  assert.equal(existsSync(path.join(h.vaultDir, 'reading', 'manual.pdf')), true)
+
+  const deletedRecursive = await h.invoke<{
+    deleted: true
+    deletedNotes: string[]
+    deletedOtherFiles: number
+    deletedAssets: string[]
+    retainedAssets: Array<{ path: string; reason: string }>
+  }>('delete_folder', {
+    path: 'archive/2026/alpha-final',
+    recursive: true,
+    deleteOrphanAssets: true,
+  })
+  assert.equal(deletedRecursive.deleted, true)
+  assert.deepEqual(deletedRecursive.deletedNotes, ['archive/2026/alpha-final/Plan.md'])
+  assert.deepEqual(deletedRecursive.deletedAssets, ['assets/2026-12/only-alpha.png'])
+  assert.equal(
+    deletedRecursive.retainedAssets.some((a) => a.path === 'assets/2026-12/shared.png' && a.reason === 'referenced_by_other_notes'),
+    true,
+  )
+  assert.equal(existsSync(path.join(h.vaultDir, 'assets/2026-12/only-alpha.png')), false)
+  assert.equal(existsSync(path.join(h.vaultDir, 'assets/2026-12/shared.png')), true)
 })

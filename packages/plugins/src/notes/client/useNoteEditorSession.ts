@@ -710,7 +710,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
               ...currentNote,
               path: res.path,
               title: res.title,
-              sha256: res.sha256,
+              sha256: res.sha256 ?? currentNote.sha256,
               modifiedAt: res.modifiedAt,
               size: res.size,
             }
