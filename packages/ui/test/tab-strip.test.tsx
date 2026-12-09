@@ -998,7 +998,6 @@ test('TabStrip mobile compact trigger: ←firstFixed back button, active label/d
           activeKey: 'n2',
           variant: 'panel',
           ariaLabel: 'Notes tabs',
-          mruKeys: ['n2', 'n1'],
           onActivate: (k) => events.push(`activate:${k}`),
           onClose: (k) => events.push(`close:${k}`),
           onPin: (k) => events.push(`pin:${k}`),
@@ -1042,7 +1041,7 @@ test('TabStrip mobile compact trigger: ←firstFixed back button, active label/d
     })
     assert.deepEqual(events, ['activate:recent'])
 
-    // Clicking compact trigger opens <TabSwitcherDialog> (with MRU ordering & working close/activate).
+    // Clicking compact trigger opens <TabSwitcherDialog> (with stable tab ordering & working close/activate).
     await act(async () => {
       triggerBtn.click()
     })
@@ -1065,7 +1064,7 @@ test('TabStrip mobile compact trigger: ←firstFixed back button, active label/d
     const rowKeys = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')).map((el) =>
       el.getAttribute('data-tab-key'),
     )
-    assert.deepEqual(rowKeys, ['n2', 'n1', 'recent'], 'mruKeys surfaces MRU tabs first in compact switcher')
+    assert.deepEqual(rowKeys, ['recent', 'n1', 'n2'], 'compact switcher preserves stable horizontal tab order')
 
     // Activate 'n1' from dialog -> fires onActivate and closes dialog.
     const n1Btn = dialog.querySelector<HTMLButtonElement>('.helmx-tab-switcher-row[data-tab-key="n1"] .helmx-tab-switcher-item')!

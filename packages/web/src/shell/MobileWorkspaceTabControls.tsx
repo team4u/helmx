@@ -6,9 +6,10 @@
  *   `ScreenTopbarTrailingContext.Provider` once around the primary pane content so every
  *   primary `ScreenFrame`, `ConversationPaneActions` (`!isSplit`), and `AgentStandbyPane`
  *   (`!isSplit`) renders it automatically without prop-drilling or leaking into split panes;
- * - Mounts a single `<TabSwitcherDialog>` with MRU-first ordering (active first, then
- *   `strip.mru`), background highest-priority `StatusLight`, `>= 6` search without mobile
- *   `autoFocus`, `+ New Topic`, `Reopen last closed`, `Close others`, and `Close all`.
+ * - Mounts a single `<TabSwitcherDialog>` with stable `strip.tabs` ordering (and
+ *   canonical category grouping when `>= 4` tabs span `>= 2` groups), background
+ *   highest-priority `StatusLight`, `>= 6` search without mobile `autoFocus`,
+ *   `+ New Topic`, `Reopen last closed`, `Close others`, and `Close all`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
@@ -38,7 +39,6 @@ import {
 import { isSameResolvedTarget, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import {
-  buildMobileTabSwitcherMruKeys,
   buildWorkspaceTabGroups,
   resolveBackgroundTabsStatusLight,
   resolvePrimaryNewTopicProfileId,
@@ -222,11 +222,6 @@ export function MobileWorkspaceTabControls({
     [workspaceTabs.strip.tabs],
   )
 
-  const mruKeys = useMemo(
-    () => buildMobileTabSwitcherMruKeys(workspaceTabs.strip),
-    [workspaceTabs.strip],
-  )
-
   const subtitleCatalog = useMemo<WorkspaceTabsCatalog>(
     () => ({
       conversations,
@@ -254,7 +249,7 @@ export function MobileWorkspaceTabControls({
   )
 
   const tabGroups = useMemo<TabSwitcherGroup[]>(() => {
-    const buckets = buildWorkspaceTabGroups(workspaceTabs.strip.tabs, mruKeys, subtitleCatalog)
+    const buckets = buildWorkspaceTabGroups(workspaceTabs.strip.tabs, subtitleCatalog)
     return buckets.map((bucket) => {
       const canOpenDirectory =
         bucket.directoryTarget !== undefined &&
@@ -275,7 +270,6 @@ export function MobileWorkspaceTabControls({
     })
   }, [
     workspaceTabs.strip.tabs,
-    mruKeys,
     subtitleCatalog,
     primaryTarget,
     openTarget,
@@ -386,7 +380,6 @@ export function MobileWorkspaceTabControls({
           title={t('shell.tabs.switcherTitle')}
           items={workspaceTabs.strip.tabs}
           activeKey={workspaceTabs.strip.activeKey}
-          mruKeys={mruKeys}
           onActivate={activateWorkspaceTab}
           onClose={handleSwitcherCloseTab}
           onPin={pinWorkspaceTab}

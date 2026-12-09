@@ -1867,7 +1867,7 @@ export function resolveBackgroundTabsStatusLight(
   return best
 }
 
-export function buildMobileTabSwitcherMruKeys(strip: TabStripState): string[] {
+export function buildWorkspaceTabMruKeys(strip: TabStripState): string[] {
   const openKeys = new Set(strip.tabs.map((tab) => tab.key))
   const ordered: string[] = []
   const seen = new Set<string>()
@@ -1949,43 +1949,55 @@ export function resolveWorkspaceTabGroup(
   return { id: 'views', label: catalog.t('shell.tabs.groupViews'), icon: 'layout-grid' }
 }
 
+function resolveWorkspaceTabGroupOrder(
+  groupId: string,
+  screenOrderById: ReadonlyMap<string, number>,
+): { categoryRank: number; subRank: number } {
+  if (groupId === 'conversations') return { categoryRank: 0, subRank: 0 }
+  if (groupId === 'views') return { categoryRank: 2, subRank: 0 }
+  if (groupId === 'settings') return { categoryRank: 3, subRank: 0 }
+  return {
+    categoryRank: 1,
+    subRank: screenOrderById.get(groupId) ?? Number.MAX_SAFE_INTEGER,
+  }
+}
+
 export function buildWorkspaceTabGroups(
   tabs: ReadonlyArray<TabStripItem>,
-  mruKeys: ReadonlyArray<string>,
   catalog: Pick<WorkspaceTabsCatalog, 'groupedUi' | 'locale' | 't'>,
 ): WorkspaceTabGroupBucket[] {
   if (tabs.length === 0) return []
-  const rankByKey = new Map<string, number>()
-  mruKeys.forEach((k, i) => {
-    if (!rankByKey.has(k)) rankByKey.set(k, i)
-  })
-  const baseOffset = rankByKey.size
-  tabs.forEach((tab, i) => {
-    if (!rankByKey.has(tab.key)) rankByKey.set(tab.key, baseOffset + i)
+  const screenOrderById = new Map<string, number>()
+  catalog.groupedUi.screens.forEach((entry, index) => {
+    const id = screenBaseKey(entry.pluginId, entry.spec.id)
+    if (!screenOrderById.has(id)) screenOrderById.set(id, index)
   })
 
-  const buckets = new Map<string, { bucket: WorkspaceTabGroupBucket; minRank: number; firstSeen: number }>()
-  tabs.forEach((tab, index) => {
+  const buckets = new Map<
+    string,
+    { bucket: WorkspaceTabGroupBucket; categoryRank: number; subRank: number }
+  >()
+  for (const tab of tabs) {
     const descriptor = resolveWorkspaceTabGroup(tab.key, catalog)
-    const rank = rankByKey.get(tab.key) ?? baseOffset + index
     const existing = buckets.get(descriptor.id)
     if (existing !== undefined) {
       existing.bucket.itemKeys.push(tab.key)
-      if (rank < existing.minRank) existing.minRank = rank
     } else {
+      const { categoryRank, subRank } = resolveWorkspaceTabGroupOrder(descriptor.id, screenOrderById)
       buckets.set(descriptor.id, {
         bucket: { ...descriptor, itemKeys: [tab.key] },
-        minRank: rank,
-        firstSeen: index,
+        categoryRank,
+        subRank,
       })
     }
-  })
-
-  const entries = Array.from(buckets.values())
-  for (const entry of entries) {
-    entry.bucket.itemKeys.sort(
-      (a, b) => (rankByKey.get(a) ?? Number.MAX_SAFE_INTEGER) - (rankByKey.get(b) ?? Number.MAX_SAFE_INTEGER),
-    )
   }
-  return entries.sort((a, b) => a.minRank - b.minRank || a.firstSeen - b.firstSeen).map((e) => e.bucket)
+
+  return Array.from(buckets.values())
+    .sort(
+      (a, b) =>
+        a.categoryRank - b.categoryRank ||
+        a.subRank - b.subRank ||
+        a.bucket.id.localeCompare(b.bucket.id),
+    )
+    .map((entry) => entry.bucket)
 }

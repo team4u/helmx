@@ -1,6 +1,6 @@
 /**
  * Mobile workspace tab controls (`MobileWorkspaceTabControls`), `[N]` `<TabCountButton>`,
- * MRU `<TabSwitcherDialog>`, mobile preview-tab protection (`<= 860px`), and mobile
+ * stable-order `<TabSwitcherDialog>`, mobile preview-tab protection (`<= 860px`), and mobile
  * conversation topbar decluttering (`<= 680px`) tests.
  */
 import './helpers/register-happy-dom.js'
@@ -15,7 +15,8 @@ import { makeTestStore } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
-  buildMobileTabSwitcherMruKeys,
+  buildWorkspaceTabGroups,
+  buildWorkspaceTabMruKeys,
   resolveBackgroundTabsStatusLight,
   resolveWorkspaceTabSubtitle,
   type WorkspaceTabsCatalog,
@@ -191,7 +192,7 @@ describe('mobile-workspace-tabs', () => {
     )
     assert.equal(bgNone, null, 'no background tabs yields null status')
 
-    const mru = buildMobileTabSwitcherMruKeys({
+    const mru = buildWorkspaceTabMruKeys({
       tabs: [
         { key: 'c/1', label: '1' },
         { key: 'c/2', label: '2' },
@@ -212,6 +213,36 @@ describe('mobile-workspace-tabs', () => {
       locale: 'en',
       t: createWebTranslator('en'),
     }
+
+    // buildWorkspaceTabGroups uses deterministic category order (conversations -> multi-doc screens -> views -> settings)
+    // and preserves strip.tabs order inside every group even when settings/notes were opened first.
+    const groupsOutOfOrder = buildWorkspaceTabGroups(
+      [
+        { key: 'settings:models', label: 'Models' },
+        { key: 'overview', label: 'Overview' },
+        { key: 'screen:builtin:notes/library?path=b.md&vault=default', label: 'b.md' },
+        { key: 'c/2', label: 'Chat 2' },
+        { key: 'screen:builtin:notes/library?path=a.md&vault=default', label: 'a.md' },
+        { key: 'c/1', label: 'Chat 1' },
+      ],
+      catalog,
+    )
+    assert.deepEqual(
+      groupsOutOfOrder.map((g) => ({ id: g.id, itemKeys: g.itemKeys })),
+      [
+        { id: 'conversations', itemKeys: ['c/2', 'c/1'] },
+        {
+          id: 'screen:builtin:notes/library',
+          itemKeys: [
+            'screen:builtin:notes/library?path=b.md&vault=default',
+            'screen:builtin:notes/library?path=a.md&vault=default',
+          ],
+        },
+        { id: 'views', itemKeys: ['overview'] },
+        { id: 'settings', itemKeys: ['settings:models'] },
+      ],
+      'tab groups use canonical category order and preserve strip.tabs item order',
+    )
     assert.equal(resolveWorkspaceTabSubtitle('c/1', catalog), 'Coder')
     assert.equal(
       resolveWorkspaceTabSubtitle('screen:builtin:notes/library?path=inbox%2Fwelcome.md&vault=default', catalog),
@@ -265,7 +296,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(tabs.every((t) => t.preview !== true), 'all tabs opened on mobile are pinned')
   })
 
-  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens MRU TabSwitcherDialog (>= 6 search without autoFocus)', async () => {
+  test('[N] button renders in primary ScreenFrame & AgentStandbyPane on mobile, surfaces background status, and opens stable-order TabSwitcherDialog (>= 6 search without autoFocus)', async () => {
     setViewportWidth(390, true)
     const conversations = [1, 2, 3, 4, 5, 6].map((id) =>
       makeConv(id, {
@@ -308,7 +339,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(statusDot !== null, 'background blocked status light surfaces on [N]')
     assert.equal(statusDot.getAttribute('data-tone'), 'blocked', 'blocked takes priority over working')
 
-    // Click [N] to open TabSwitcherDialog (< 6 tabs -> no search box, MRU order: c/1 active, then c/3, c/2)
+    // Click [N] to open TabSwitcherDialog (< 6 tabs -> no search box, stable tab order: c/1, c/2, c/3)
     await act(async () => {
       countBtn.click()
     })
@@ -320,16 +351,37 @@ describe('mobile-workspace-tabs', () => {
     const rowKeys = [...switcher.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')].map((el) =>
       el.getAttribute('data-tab-key'),
     )
-    assert.deepEqual(rowKeys, ['c/1', 'c/3', 'c/2'], 'MRU-first order with active tab first')
+    assert.deepEqual(rowKeys, ['c/1', 'c/2', 'c/3'], 'stable strip.tabs order without MRU reshuffling')
     assert.ok(switcher.querySelector('.mobile-tab-switcher-new-topic') !== null, '+ New topic action rendered')
 
-    // Activate c/3 from switcher -> switches active tab and closes dialog
+    // Activate c/3 from switcher -> switches active tab, closes dialog, and reopening keeps c/3 in place
     await act(async () => {
       switcher.querySelector<HTMLButtonElement>('[data-tab-key="c/3"] .helmx-tab-switcher-item')!.click()
     })
     await flushMacrotask(0)
     assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')
     assert.ok(host!.querySelector('.mobile-workspace-tab-switcher') === null, 'activating tab closes switcher')
+
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>('.pane-topbar .pane-actions .helmx-tab-count-btn')!.click()
+    })
+    await flushMacrotask(0)
+    const reopenedSwitcher = host!.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    assert.deepEqual(
+      [...reopenedSwitcher.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')].map((el) =>
+        el.getAttribute('data-tab-key'),
+      ),
+      ['c/1', 'c/2', 'c/3'],
+      'activating c/3 does not jump it to the top when reopening [N]',
+    )
+    assert.equal(
+      reopenedSwitcher.querySelector('.helmx-tab-switcher-row[data-active="true"]')?.getAttribute('data-tab-key'),
+      'c/3',
+    )
+    await act(async () => {
+      window.dispatchEvent(new Event('popstate'))
+    })
+    await flushMacrotask(0)
 
     // Open 3 more tabs to reach 6 total -> search box appears WITHOUT mobile autoFocus
     await act(async () => {
@@ -608,7 +660,7 @@ describe('mobile-workspace-tabs', () => {
     assert.equal(countBtn.getAttribute('aria-pressed'), 'false')
   })
 
-  test('Mobile slot deduplication & adaptive grouped [N] switcher: base dir turns into child doc, settings replace in-place, grouped MRU headers, directory shortcut, and guarded group close', async () => {
+  test('Mobile slot deduplication & adaptive grouped [N] switcher: base dir turns into child doc, settings replace in-place, canonical stable group headers, directory shortcut, and guarded group close', async () => {
     setViewportWidth(390, true)
     const store = makeTestStore({
       localePreference: 'en',
@@ -661,11 +713,14 @@ describe('mobile-workspace-tabs', () => {
     })
     store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
 
+    // Activate settings:skills before opening [N] -> Settings must NOT jump above Conversations or Notes!
+    store.actions.activateWorkspaceTab('settings:skills')
+
     mount(
       <HostStoreProviders value={store}>
         <TooltipProvider>
           <MobileWorkspaceTabControls inlineDialog>
-            <ScreenFrame title="Chat Beta">
+            <ScreenFrame title="Skills">
               <div>Body</div>
             </ScreenFrame>
           </MobileWorkspaceTabControls>
@@ -683,7 +738,14 @@ describe('mobile-workspace-tabs', () => {
     assert.deepEqual(
       groups.map((el) => el.getAttribute('data-group-id')),
       ['conversations', 'screen:builtin:notes/library', 'settings'],
-      'groups are ordered by MRU activity (active Conversations first, recent Notes second, Settings third)',
+      'groups stay in canonical category order even when Settings is active',
+    )
+    assert.deepEqual(
+      Array.from(host!.querySelectorAll<HTMLElement>('[data-group-id="conversations"] .helmx-tab-switcher-row')).map(
+        (el) => el.getAttribute('data-tab-key'),
+      ),
+      ['c/1', 'c/2'],
+      'tabs inside Conversations group stay in stable strip.tabs order',
     )
 
     // Notes subtitle is deduplicated to parent dir only ('docs', without repeating 'Notes Library · ')

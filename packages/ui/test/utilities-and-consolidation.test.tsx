@@ -5,7 +5,7 @@ import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { UI_SHARED_EXPORTS } from '@helmx/protocol'
 import * as HelmxUi from '../src/index.js'
-import { buildTabDisplayGroups, orderTabsByMru } from '../src/primitives/tab-group-model.js'
+import { buildTabDisplayGroups } from '../src/primitives/tab-group-model.js'
 
 describe('@helmx/ui SP-5 Utilities.css expansion and primitive consolidation', () => {
   test('Utilities.css defines the SP-5 pure CSS layout/truncation utilities without adding React Row/Surface exports', () => {
@@ -31,23 +31,22 @@ describe('@helmx/ui SP-5 Utilities.css expansion and primitive consolidation', (
     }
   })
 
-  test('tab-group-model orders tabs by MRU and groups cross-domain tabs when threshold is met', () => {
+  test('tab-group-model groups cross-domain tabs when threshold is met and preserves stable item order', () => {
     const items = [
       { key: 'a', label: 'A' },
       { key: 'b', label: 'B' },
       { key: 'c', label: 'C' },
       { key: 'd', label: 'D' },
     ]
-    const ordered = orderTabsByMru(items, ['c', 'a'])
-    assert.deepEqual(ordered.map((x) => x.key), ['c', 'a', 'b', 'd'])
 
     const grouped = buildTabDisplayGroups(
       items,
       [
-        { id: 'g1', label: 'Chats', itemKeys: ['a', 'b'] },
-        { id: 'g2', label: 'Screens', itemKeys: ['c', 'd'] },
+        { id: 'g1', label: 'Chats', itemKeys: ['b', 'a'] },
+        { id: 'g2', label: 'Screens', itemKeys: ['d', 'c'] },
       ],
       4,
+      { preserveItemOrder: true },
     )
     assert.equal(grouped.length, 2)
     assert.deepEqual(grouped[0]!.items.map((x) => x.key), ['a', 'b'])

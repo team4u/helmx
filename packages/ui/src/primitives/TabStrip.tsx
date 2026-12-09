@@ -97,8 +97,6 @@ export interface TabStripProps {
   afterList?: ReactNode
   /** Right-aligned compact actions slot (e.g. Edit/Save/Delete or panel controls). */
   trailing?: ReactNode
-  /** Optional MRU key ordering forwarded to the compact mobile `<TabSwitcherDialog>`. */
-  mruKeys?: ReadonlyArray<string>
   /** Optional read-only semantic groups rendered inside the `[▾ N]` overflow popover when >= threshold & >= 2 groups. */
   overflowGroups?: ReadonlyArray<TabStripOverflowGroup>
   /** Minimum open tab count required to show group headers in the `[▾ N]` overflow popover (default `4`). */
@@ -289,7 +287,6 @@ export function TabStrip({
   leading,
   afterList,
   trailing,
-  mruKeys,
   overflowGroups,
   overflowGroupThreshold = 4,
   compactSections,
@@ -626,6 +623,7 @@ export function TabStrip({
 
   const resolvedOverflowGroups = useMemo(() => {
     const grouped = buildTabDisplayGroups(items, overflowGroups, overflowGroupThreshold, {
+      preserveItemOrder: true,
       makeUngrouped: (leftover) => ({
         id: '__ungrouped',
         label: resolvedLabels.allTabs,
@@ -883,7 +881,6 @@ export function TabStrip({
             title={resolvedLabels.allTabs}
             items={items}
             activeKey={activeKey}
-            mruKeys={mruKeys}
             onActivate={onActivate}
             onClose={onClose}
             onPin={onPin}

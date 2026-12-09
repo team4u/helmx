@@ -3,7 +3,7 @@
  * - `<TabCountButton>`: SSR + DOM rendering, 0 / 1..99 / 99+ formatting,
  *   top-right decorative StatusLight corner dot, active state (`aria-pressed` + `.is-active`),
  *   accessible label/title, onClick, and ref forwarding;
- * - `<TabSwitcherDialog>`: SSR inline safety, MRU-first sorting, `<SearchBox surface="frameless">`
+ * - `<TabSwitcherDialog>`: SSR inline safety, stable tab ordering, active-row center scroll on open, `<SearchBox surface="frameless">`
  *   threshold (`>= 6` default & custom `searchThreshold`), zero `<input type="search">`,
  *   NEVER auto-focuses search on coarse/mobile viewports, focuses search on desktop,
  *   restores opener focus on close (`useDialogFocusReturn`), zero nested `<button>`,
@@ -173,7 +173,6 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and he
       title: 'Workspace Tabs',
       items,
       activeKey: 't2',
-      mruKeys: ['t2', 't1'],
       onActivate: () => {},
       onClose: () => {},
       onPin: () => {},
@@ -242,7 +241,7 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and he
   )
 })
 
-test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, desktop autoFocus, filtering, keyboard nav, close/pin without nested buttons, and focus return', async () => {
+test('TabSwitcherDialog DOM: stable order, active center scroll on open, search >= 6, mobile no-autoFocus, desktop autoFocus, filtering, keyboard nav, close/pin without nested buttons, and focus return', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -281,7 +280,6 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
         title: 'Open Tabs',
         items,
         activeKey: 'b',
-        mruKeys: ['d', 'b', 'a'],
         onActivate: (key) => events.push(`activate:${key}`),
         onClose: (key) => events.push(`close:${key}`),
         onPin: (key) => events.push(`pin:${key}`),
@@ -306,10 +304,27 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     openerBtn.focus()
     assert.ok(document.activeElement === openerBtn)
 
+    const scrollCalls: Array<{ key: string | null; block: unknown }> = []
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, arg?: boolean | ScrollIntoViewOptions) {
+      scrollCalls.push({
+        key: this.getAttribute('data-tab-key'),
+        block: typeof arg === 'object' && arg !== null ? arg.block : arg,
+      })
+    }
+
+    try {
     await renderOpen(true)
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 30))
+    })
 
     const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
     assert.ok(dialog !== null, 'dialog renders when open')
+    assert.ok(
+      scrollCalls.some((call) => call.key === 'b' && call.block === 'center'),
+      'opening switcher centers the active tab row into view',
+    )
 
     const searchInput = dialog.querySelector<HTMLInputElement>('.helmx-tab-switcher-search input')!
     assert.ok(searchInput !== null, 'search renders when items.length >= 6')
@@ -322,11 +337,11 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
       assert.ok(btn.querySelector('button') === null, 'TabSwitcherDialog must have zero nested <button>')
     }
 
-    // MRU ordering: d, b, a first, then unranked remaining items in original order (recent, c, e).
+    // Stable tab ordering matches `items` order directly (never reshuffles on activation).
     const orderedKeys = Array.from(dialog.querySelectorAll<HTMLElement>('.helmx-tab-switcher-row')).map((el) =>
       el.getAttribute('data-tab-key'),
     )
-    assert.deepEqual(orderedKeys, ['d', 'b', 'a', 'recent', 'c', 'e'])
+    assert.deepEqual(orderedKeys, ['recent', 'a', 'b', 'c', 'd', 'e'])
 
     // Fixed tab has no close button; non-fixed tabs have close button; preview tab has pin button.
     assert.ok(dialog.querySelector('button[aria-label="Close Recent"]') === null)
@@ -357,12 +372,12 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     })
     assert.deepEqual(events, ['pin:a', 'close:a', 'reopen'])
 
-    // Keyboard nav from dialog container: initial highlight is active tab 'b' (index 1); ArrowDown -> 'a' (index 2), End -> 'e' (index 5), Home -> 'd' (index 0), Enter activates 'd' and closes.
+    // Keyboard nav from dialog container: initial highlight is active tab 'b' (index 2); ArrowDown -> 'c' (index 3), End -> 'e' (index 5), Home -> 'recent' (index 0), Enter activates 'recent' and closes.
     assert.equal(dialog.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'), 'b')
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
-    assert.equal(dialog.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'), 'a')
+    assert.equal(dialog.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'), 'c')
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
     })
@@ -370,11 +385,11 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
     })
-    assert.equal(dialog.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'), 'd')
+    assert.equal(dialog.querySelector('.helmx-tab-switcher-row[data-highlighted="true"]')?.getAttribute('data-tab-key'), 'recent')
     await act(async () => {
       dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     })
-    assert.deepEqual(events, ['pin:a', 'close:a', 'reopen', 'activate:d', 'openChange:false'])
+    assert.deepEqual(events, ['pin:a', 'close:a', 'reopen', 'activate:recent', 'openChange:false'])
 
     // Closing dialog restores focus to opener button (useDialogFocusReturn).
     await renderOpen(false)
@@ -418,6 +433,9 @@ test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, deskto
     })
     assert.equal(desktopDialog.querySelectorAll('.helmx-tab-switcher-row').length, 0)
     assert.ok(desktopDialog.querySelector('.empty-state-compact') !== null, 'renders EmptyState compact when no tabs match')
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView
+    }
   } finally {
     restoreViewport()
     act(() => root.unmount())
@@ -862,7 +880,6 @@ test('TabSwitcherDialog adaptive semantic groups: threshold gating, deduplicated
           onOpenChange: (next) => events.push(`open:${next}`),
           items,
           activeKey: 'c/1',
-          mruKeys: ['c/1', 'c/2', 'n/1', 'n/2', 's/1'],
           groups,
           groupThreshold: 4,
           searchThreshold: 5,

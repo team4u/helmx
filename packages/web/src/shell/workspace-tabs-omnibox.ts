@@ -1,9 +1,11 @@
 /**
  * Pure Workspace Tabs contributor helpers for Omnibox (zero React/DOM deps).
  *
- * Shares 100% of its MRU ordering, semantic grouping (`buildWorkspaceTabGroups`),
- * subtitle deduplication, and pruning predicates with `<WorkspaceTabBar>` and
- * `<MobileWorkspaceTabControls>` — zero plugin-ID hardcoding.
+ * Shares 100% of its semantic grouping (`buildWorkspaceTabGroups`), subtitle
+ * deduplication, and pruning predicates with `<WorkspaceTabBar>` and
+ * `<MobileWorkspaceTabControls>` — zero plugin-ID hardcoding. Emits open tabs
+ * in stable `strip.tabs` order while stamping `workspaceTabMruRank` so Omnibox
+ * `all` quick-switching and search scoring keep MRU recency.
  */
 import type { StatusLightTone } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
@@ -12,8 +14,8 @@ import type { OmniboxDomainBuildContext } from '../omnibox/domain-module.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem, OmniboxItemAffinity, OmniboxTabGroupBucket } from '../omnibox/types.js'
 import {
-  buildMobileTabSwitcherMruKeys,
   buildWorkspaceTabGroups,
+  buildWorkspaceTabMruKeys,
   isWorkspaceTabKeyPruned,
   parseWorkspaceTabKeyToTarget,
   resolveWorkspaceTabGroup,
@@ -124,30 +126,20 @@ export function buildWorkspaceOpenTabItems(ctx: OmniboxDomainBuildContext): Omni
   }
 
   const catalog = buildCatalog(ctx)
-  const mruKeys = buildMobileTabSwitcherMruKeys(workspaceTabs.strip)
-  const tabByKey = new Map(workspaceTabs.strip.tabs.map((tab) => [tab.key, tab] as const))
+  const mruKeys = buildWorkspaceTabMruKeys(workspaceTabs.strip)
+  const mruRankByKey = new Map<string, number>()
+  mruKeys.forEach((key, index) => {
+    if (!mruRankByKey.has(key)) mruRankByKey.set(key, index)
+  })
+  const fallbackRankBase = mruRankByKey.size
   const convById = new Map(ctx.conversations.map((c) => [c.id, c] as const))
-  const orderedKeys: string[] = []
-  const seen = new Set<string>()
-  for (const key of mruKeys) {
-    if (tabByKey.has(key) && !seen.has(key)) {
-      seen.add(key)
-      orderedKeys.push(key)
-    }
-  }
-  for (const tab of workspaceTabs.strip.tabs) {
-    if (!seen.has(tab.key)) {
-      seen.add(tab.key)
-      orderedKeys.push(tab.key)
-    }
-  }
 
   const activeKey = workspaceTabs.strip.activeKey
   const items: OmniboxItem[] = []
 
-  orderedKeys.forEach((key, mruRank) => {
-    const tab = tabByKey.get(key)
-    if (tab === undefined) return
+  workspaceTabs.strip.tabs.forEach((tab, tabIndex) => {
+    const key = tab.key
+    const mruRank = mruRankByKey.get(key) ?? fallbackRankBase + tabIndex
     const target = resolveWorkspaceTabTarget(workspaceTabs, key)
     const conv = findConversationForTarget(target, convById)
     const group = resolveWorkspaceTabGroup(key, catalog)
@@ -289,8 +281,7 @@ export function buildWorkspaceOmniboxTabGroups(
   }
 
   const catalog = buildCatalog(ctx)
-  const mruKeys = buildMobileTabSwitcherMruKeys(workspaceTabs.strip)
-  const buckets = buildWorkspaceTabGroups(workspaceTabs.strip.tabs, mruKeys, catalog)
+  const buckets = buildWorkspaceTabGroups(workspaceTabs.strip.tabs, catalog)
   const currentPrimary = ctx.primaryTarget
 
   return buckets.map((bucket) => {

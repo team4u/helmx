@@ -7,7 +7,7 @@
  *   `useDialogFocusReturn`, focus trap, Escape dismissal, and overlay layering);
  * - Renders a mobile-friendly bottom sheet under `<= 680px` and a compact
  *   centered dialog on desktop (zero custom touch-drag physics);
- * - Optional MRU-first ordering via `mruKeys`;
+ * - Preserves stable `items` tab order and centers the active row into view on open;
  * - Instant client-side filtering via `<SearchBox surface="frameless" />` when
  *   `items.length >= searchThreshold` (default `6`), NEVER auto-focusing the
  *   search input on coarse touch / mobile viewports so the virtual keyboard
@@ -46,7 +46,7 @@ import {
 } from './DropdownMenu.js'
 import { EmptyState } from './FeedbackPrimitives.js'
 import { SearchBox } from './SearchBox.js'
-import { buildTabDisplayGroups, hasRenderableMenuItems, orderTabsByMru } from './tab-group-model.js'
+import { buildTabDisplayGroups, hasRenderableMenuItems } from './tab-group-model.js'
 import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import type { TabStripItem } from './tab-strip-model.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
@@ -122,8 +122,6 @@ export interface TabSwitcherDialogProps {
   items: ReadonlyArray<TabStripItem>
   /** Currently active tab key. */
   activeKey: string
-  /** Optional most-recently-used key order; keys listed here surface first. */
-  mruKeys?: ReadonlyArray<string>
   /** Invoked when a tab row is activated (also closes the dialog). */
   onActivate: (key: string) => void
   /** Optional close handler for non-fixed tabs (keeps the switcher open for multi-close). */
@@ -199,7 +197,6 @@ export function TabSwitcherDialog({
   title,
   items,
   activeKey,
-  mruKeys,
   onActivate,
   onClose,
   onPin,
@@ -226,11 +223,46 @@ export function TabSwitcherDialog({
   onOpenChangeRef.current = onOpenChange
   const [query, setQuery] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
+  const activeRowNodeRef = useRef<HTMLDivElement | null>(null)
+  const scrolledActiveOnOpenRef = useRef(false)
+  const openScrollRafRef = useRef<number | null>(null)
+
+  const scheduleCenterActiveRow = (node: HTMLDivElement): void => {
+    scrolledActiveOnOpenRef.current = true
+    if (typeof requestAnimationFrame === 'function') {
+      if (openScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(openScrollRafRef.current)
+      }
+      openScrollRafRef.current = requestAnimationFrame(() => {
+        openScrollRafRef.current = null
+        if (node.isConnected) {
+          node.scrollIntoView?.({ block: 'center' })
+        }
+      })
+    } else if (node.isConnected) {
+      node.scrollIntoView?.({ block: 'center' })
+    }
+  }
 
   useEffect(() => {
     if (!open) {
       setQuery('')
       setMenuOpen(false)
+      scrolledActiveOnOpenRef.current = false
+      if (openScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(openScrollRafRef.current)
+        openScrollRafRef.current = null
+      }
+      return
+    }
+    if (!scrolledActiveOnOpenRef.current && activeRowNodeRef.current !== null) {
+      scheduleCenterActiveRow(activeRowNodeRef.current)
+    }
+    return () => {
+      if (openScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(openScrollRafRef.current)
+        openScrollRafRef.current = null
+      }
     }
   }, [open])
 
@@ -273,8 +305,6 @@ export function TabSwitcherDialog({
   const totalCount = items.length + extraSectionsTotalItems
   const showSearch = totalCount >= searchThreshold
 
-  const orderedItems = useMemo(() => orderTabsByMru(items, mruKeys), [items, mruKeys])
-
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
   const isSearching = normalizedQuery !== ''
 
@@ -286,7 +316,7 @@ export function TabSwitcherDialog({
         ? getGroupedItemSubtitle(item)
         : resolvePlainSubtitle(item)
 
-    const rawGroups = buildTabDisplayGroups(orderedItems, groups, groupThreshold, {
+    const rawGroups = buildTabDisplayGroups(items, groups, groupThreshold, {
       preserveItemOrder: true,
       makeUngrouped: (leftover) => ({
         id: '__ungrouped',
@@ -333,7 +363,7 @@ export function TabSwitcherDialog({
     }
 
     const next: Array<{ item: TabStripItem; subtitle: ReactNode }> = []
-    for (const item of orderedItems) {
+    for (const item of items) {
       const subtitle = resolvePlainSubtitle(item)
       if (normalizedQuery === '' || matchesQuery(item, subtitle, normalizedQuery)) {
         next.push({ item, subtitle })
@@ -350,7 +380,7 @@ export function TabSwitcherDialog({
       entries: next,
     }
   }, [
-    orderedItems,
+    items,
     groups,
     groupThreshold,
     getItemSubtitle,
@@ -481,10 +511,21 @@ export function TabSwitcherDialog({
     const closable = !isFixed && onClose !== undefined
     const hasSubtitle = hasRenderable(subtitle)
 
+    const listItemRef = listNav.getItemRef(index)
+    const setRowRef = (node: HTMLDivElement | null): void => {
+      listItemRef(node)
+      if (isActive) {
+        activeRowNodeRef.current = node
+        if (node !== null && open && !scrolledActiveOnOpenRef.current) {
+          scheduleCenterActiveRow(node)
+        }
+      }
+    }
+
     return (
       <div
         key={item.key}
-        ref={listNav.getItemRef(index)}
+        ref={setRowRef}
         role="listitem"
         className={joinClass(
           'helmx-tab-switcher-row',

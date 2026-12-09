@@ -19,28 +19,6 @@ export interface BuildTabDisplayGroupsOptions<G extends TabGroupDescriptor> {
   readonly makeUngrouped?: (leftover: TabStripItem[]) => G
 }
 
-/** Order tabs with MRU keys surfaced first while preserving original relative order for remaining keys. */
-export function orderTabsByMru(
-  items: ReadonlyArray<TabStripItem>,
-  mruKeys?: ReadonlyArray<string>,
-): TabStripItem[] {
-  if (mruKeys === undefined || mruKeys.length === 0 || items.length <= 1) return [...items]
-  const rank = new Map<string, number>()
-  for (let i = 0; i < mruKeys.length; i += 1) {
-    const key = mruKeys[i]!
-    if (!rank.has(key)) rank.set(key, i)
-  }
-  if (rank.size === 0) return [...items]
-  return [...items].sort((a, b) => {
-    const ra = rank.get(a.key)
-    const rb = rank.get(b.key)
-    if (ra !== undefined && rb !== undefined) return ra - rb
-    if (ra !== undefined) return -1
-    if (rb !== undefined) return 1
-    return 0
-  })
-}
-
 /** Partition `items` into semantic groups only when `items.length >= threshold` and >= 2 groups are non-empty. */
 export function buildTabDisplayGroups<G extends TabGroupDescriptor>(
   items: ReadonlyArray<TabStripItem>,

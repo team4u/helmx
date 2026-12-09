@@ -44,7 +44,6 @@ import {
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
 import {
-  buildMobileTabSwitcherMruKeys,
   buildWorkspaceTabGroups,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroup,
@@ -124,8 +123,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   }, [workspaceTabs.recentlyClosed, workspaceTabs.strip.tabs])
 
   const overflowGroups = useMemo<TabStripOverflowGroup[]>(() => {
-    const mruOrder = buildMobileTabSwitcherMruKeys(workspaceTabs.strip)
-    return buildWorkspaceTabGroups(workspaceTabs.strip.tabs, mruOrder, {
+    return buildWorkspaceTabGroups(workspaceTabs.strip.tabs, {
       groupedUi,
       locale,
       t,
@@ -134,7 +132,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       label: bucket.label,
       itemKeys: bucket.itemKeys,
     }))
-  }, [workspaceTabs.strip, groupedUi, locale, t])
+  }, [workspaceTabs.strip.tabs, groupedUi, locale, t])
 
   const renderMenuItems = useCallback(
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
@@ -206,7 +204,6 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       ariaLabel={t('shell.tabs.ariaLabel')}
       items={workspaceTabs.strip.tabs}
       activeKey={workspaceTabs.strip.activeKey}
-      mruKeys={workspaceTabs.strip.mru}
       overflowGroups={overflowGroups}
       onActivate={activateWorkspaceTab}
       onReorder={reorderWorkspaceTab}

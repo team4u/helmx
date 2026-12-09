@@ -1386,15 +1386,21 @@ describe('omnibox-modal', () => {
       input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     })
     const tabRows = getRows()
-    // 3 open tabs + 1 recently closed tab (`c/3`)
-    assert.equal(tabRows.some((r) => r.getAttribute('data-workspace-tab-key') === 'c/3'), true)
+    // 3 open tabs in stable strip.tabs order + 1 recently closed tab (`c/3`)
+    assert.deepEqual(
+      tabRows.map((r) => r.getAttribute('data-workspace-tab-key')),
+      ['c/1', 'c/2', 'overview', 'c/3'],
+    )
 
-    // Move down to row 1 (`overview`) and press macOS Option+W (`key: '∑', code: 'KeyW', altKey: true`)
+    // Move down to row 2 (`overview`, background tab) and press macOS Option+W (`key: '∑', code: 'KeyW', altKey: true`)
     await act(async () => {
       input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
     })
-    const secondKey = getRows()[1]?.getAttribute('data-workspace-tab-key')
-    assert.ok(secondKey !== null && secondKey !== 'c/2')
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    })
+    const targetKey = getRows()[2]?.getAttribute('data-workspace-tab-key')
+    assert.equal(targetKey, 'overview')
     const optionW = new KeyboardEvent('keydown', {
       key: '∑',
       code: 'KeyW',
@@ -1408,12 +1414,12 @@ describe('omnibox-modal', () => {
     assert.equal(optionW.defaultPrevented, true, 'Option+W must preventDefault to block ∑ input injection')
     assert.equal(closeCount, 0, 'closing a clean tab via Alt+W must keep Omnibox open')
     assert.equal(
-      store.getWorkspaceTabs().strip.tabs.some((t) => t.key === secondKey),
+      store.getWorkspaceTabs().strip.tabs.some((t) => t.key === targetKey),
       false,
       'clean open tab should be closed in place',
     )
-    // Selection stays clamped at row 1 (neighbor) instead of jumping back to row 0!
-    assert.equal(getRows()[1]?.getAttribute('aria-selected'), 'true')
+    // Selection stays clamped at row 2 (neighbor) instead of jumping back to row 0!
+    assert.equal(getRows()[2]?.getAttribute('aria-selected'), 'true')
 
     // Clicking a specific `Recently closed` row (`c/3`) reopens it pinned and closes Omnibox
     const closedRow = getRows().find((r) => r.getAttribute('data-omnibox-id') === 'closed-tab:c/3')

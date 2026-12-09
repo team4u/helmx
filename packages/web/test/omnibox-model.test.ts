@@ -1655,7 +1655,7 @@ describe('omnibox-model', () => {
     const recentSection = allEmpty.sections.find((s) => s.key === 'recent')
     assert.equal(recentSection?.items.some((i) => i.workspaceTabKey === 'c/11'), false)
 
-    // 2) Tabs empty state: 5 open tabs across 3 semantic groups -> grouped MRU sections + deduplicated subtitles + Recently closed
+    // 2) Tabs empty state: 5 open tabs across 3 semantic groups -> canonical stable group sections + deduplicated subtitles + Recently closed
     const tabsEmpty = buildOmniboxView({
       query: '',
       scope: 'tabs',
@@ -1674,9 +1674,20 @@ describe('omnibox-model', () => {
     })
     const openSections = tabsEmpty.sections.filter((s) => s.key === 'open-tabs')
     assert.equal(openSections.length, 3, '5 tabs across Conversations, Notes, and Settings must group into 3 sections')
-    assert.equal(openSections[0]?.sectionId, 'open-tabs:conversations')
+    assert.deepEqual(
+      openSections.map((s) => s.sectionId),
+      ['open-tabs:conversations', 'open-tabs:screen:builtin:notes/library', 'open-tabs:settings'],
+    )
+    assert.deepEqual(
+      openSections[0]?.items.map((i) => i.workspaceTabKey),
+      ['c/10', 'c/11'],
+    )
     const notesGroupSec = openSections.find((s) => s.sectionId === 'open-tabs:screen:builtin:notes/library')
     assert.ok(notesGroupSec !== undefined)
+    assert.deepEqual(
+      notesGroupSec.items.map((i) => i.workspaceTabKey),
+      [openKeyNoteA, openKeyNoteB],
+    )
     assert.equal(notesGroupSec.directoryAction?.target.kind, 'screen')
     // Deduplicated subtitle omits redundant "Notes · " prefix inside the Notes group
     assert.equal(notesGroupSec.items[0]?.subtitle, 'docs')

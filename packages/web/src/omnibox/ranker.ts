@@ -61,7 +61,7 @@ const DEFAULT_ASYNC_SECTION_ORDER: ReadonlyArray<'resources' | 'messages'> = [
 export interface BuildOmniboxViewInput {
   query: string
   scope: OmniboxScope
-  /** Synchronous 0ms open workspace tabs ordered by MRU (active first). */
+  /** Synchronous 0ms open workspace tabs in stable `strip.tabs` order (carrying `workspaceTabMruRank`). */
   openTabItems?: ReadonlyArray<OmniboxItem>
   /** Synchronous 0ms recently closed persistable workspace tabs (most recent first). */
   closedTabItems?: ReadonlyArray<OmniboxItem>
@@ -318,6 +318,15 @@ function resolveSectionOrder<T extends OmniboxSectionOrderKey>(
   return out
 }
 
+function orderOpenTabsByMru(items: ReadonlyArray<OmniboxItem>): OmniboxItem[] {
+  if (items.length <= 1) return [...items]
+  return [...items].sort(
+    (a, b) =>
+      (a.workspaceTabMruRank ?? Number.MAX_SAFE_INTEGER) -
+      (b.workspaceTabMruRank ?? Number.MAX_SAFE_INTEGER),
+  )
+}
+
 function buildGroupedOpenTabSections(
   openTabItems: ReadonlyArray<OmniboxItem>,
   tabGroups: ReadonlyArray<OmniboxTabGroupBucket> | undefined,
@@ -567,7 +576,7 @@ function buildEmptyStateView(
     const usedSurfaceTabKeys = new Set<string>()
     const allSurfaceContextual: OmniboxItem[] = []
     for (const item of deduplicateById([
-      ...surfaceOpenTabs.filter((tab) => tab.workspaceTabActive !== true),
+      ...orderOpenTabsByMru(surfaceOpenTabs).filter((tab) => tab.workspaceTabActive !== true),
       ...matchedSuggest,
       ...curatedEmpty,
       ...surfacePages,
@@ -659,7 +668,7 @@ function buildEmptyStateView(
   }
 
   const visibleEmptyOpenTabs = takeUnique(
-    openTabItems.filter((item) => item.workspaceTabActive !== true),
+    orderOpenTabsByMru(openTabItems).filter((item) => item.workspaceTabActive !== true),
     EMPTY_STATE_OPEN_TABS_LIMIT,
   )
   const contextDedup = takeUnique(input.contextItems)
