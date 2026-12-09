@@ -31,6 +31,7 @@ import {
   createTerminalHostPort as createHarness,
   mountTerminalTestUi as mountInHost,
   registerTerminalCssStub,
+  setNativeControlValue,
 } from './helpers/terminal-test-harness.js'
 
 registerTerminalCssStub()
@@ -8348,6 +8349,141 @@ describe('builtin:terminal client frontend', () => {
     } finally {
       mgr.dispose()
       el.remove()
+      resetWebglLeaseRegistryForTest()
+    }
+  })
+
+  test('TerminalViewport preserves desktop SendBox draft across toggle button, Escape close, and consumes insertToSendBox without replay', async () => {
+    const { ctors } = createFakeXtermCtors()
+    const sockets: FakeWebSocket[] = []
+    const harness = createHarness({ locale: 'zh-CN' })
+    const controllerRef = React.createRef<TerminalViewportController>()
+    const mounted = await mountInHost(
+      React.createElement(TerminalViewport, {
+        terminal: {
+          id: 'term_draft_persist',
+          nodeId: 'local',
+          cwd: '/workspace/app',
+          title: 'shell @ app',
+          presetId: 'shell',
+          generation: 1,
+          createdAt: 1000,
+          desiredState: 'open',
+          processState: 'running',
+          agentSignal: {
+            kind: 'unknown',
+            source: 'none',
+            confidence: 'low',
+            updatedAt: 1000,
+          },
+          unreadAttention: false,
+          attachedClients: 1,
+          nodeOnline: true,
+        },
+        active: true,
+        controllerRef,
+        wsOptionsOverride: {
+          requestTicket: async () => 'tkt-draft',
+          webSocketFactory: (url: string) => {
+            const ws = new FakeWebSocket(url)
+            sockets.push(ws)
+            return ws
+          },
+          reconnectDelaysMs: [50, 100],
+        },
+        xtermCtors: ctors,
+      }),
+      harness,
+    )
+
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+      const ws = sockets[0]!
+      await act(async () => {
+        ws.emitOpen()
+        ws.emitJson({ type: 'ok' })
+      })
+
+      // 1. Open desktop SendBox and type draft text
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      const ta1 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta1 !== null)
+      await act(async () => {
+        setNativeControlValue(ta1, 'git commit -m "keep my long draft"')
+      })
+      assert.equal(ta1.value, 'git commit -m "keep my long draft"')
+
+      // 2. Close via toggleSendBox() and reopen -> draft is still preserved
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      const ta2 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta2 !== null)
+      assert.equal(ta2.value, 'git commit -m "keep my long draft"')
+
+      // 3. Close via Escape key and reopen -> draft is still preserved
+      await act(async () => {
+        ta2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      const ta3 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta3 !== null)
+      assert.equal(ta3.value, 'git commit -m "keep my long draft"')
+
+      // 4. insertToSendBox appends once and is consumed so closing/reopening does NOT replay it
+      await act(async () => {
+        controllerRef.current?.insertToSendBox(' --amend')
+      })
+      assert.equal(ta3.value, 'git commit -m "keep my long draft" --amend')
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      const ta4 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta4 !== null)
+      assert.equal(ta4.value, 'git commit -m "keep my long draft" --amend')
+
+      // 5. Sending clears the draft so closing/reopening afterward starts empty
+      await act(async () => {
+        ta4.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.equal(ta4.value, '')
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      await act(async () => {
+        controllerRef.current?.toggleSendBox()
+      })
+      const ta5 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta5 !== null)
+      assert.equal(ta5.value, '')
+    } finally {
+      await mounted.unmount()
       resetWebglLeaseRegistryForTest()
     }
   })
