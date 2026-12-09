@@ -101,7 +101,7 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
       resetConversation: async (id: number) => makeConversation(id),
       compactConversation: async (id: number) => ({ taskId: 1, conversation: makeConversation(id) }),
       forkConversation: async (id: number) => makeConversation(id + 100),
-      search: async () => [],
+      search: async () => ({ hits: [], hasMore: false }),
     },
     asks: {
       listAsks: () => [],

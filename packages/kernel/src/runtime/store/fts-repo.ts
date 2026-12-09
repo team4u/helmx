@@ -5,7 +5,12 @@
  * concurrent write-delta overlay folding, and redacted trigram/short-term search queries.
  */
 
-import { HelmxError, type SearchHit } from '@helmx/protocol'
+import {
+  HelmxError,
+  type ConversationOwnership,
+  type ConversationSearchResponse,
+  type SearchHit,
+} from '@helmx/protocol'
 import type { SqliteExecutor } from '@earendil-works/chord/sqlite'
 import {
   buildFtsSearchSql,
@@ -91,6 +96,9 @@ export interface FtsRepoDeps {
   redact(text: string): string
   isDeleted(conversationId: number): boolean
   getLiveTitle(conversationId: number): string | undefined
+  getLiveSearchMeta?(
+    conversationId: number,
+  ): { title: string; profileId: string; ownedBy: ConversationOwnership; updatedAt: number } | undefined
   markFtsRebuiltInTx(tx: SqliteExecutor): Promise<void>
   onFtsRebuilt(): void
 }
@@ -191,13 +199,13 @@ export class FtsRepo {
   }
 
   /** Full-text search index (rebuildable derived index; never touches `pi_` table semantics). */
-  async search(query: string, options?: SearchOptions): Promise<SearchHit[]> {
+  async search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
     const validated = validateSearchOptions(options)
     // Wait for queued writes to drain completely (throws on errors) so queries observe persisted latest state.
     await this.queue.flushPublic()
     const parsed = parseSearchTerms(query)
     const sqlQuery = buildFtsSearchSql(parsed, validated)
-    if (sqlQuery === undefined) return []
+    if (sqlQuery === undefined) return { hits: [], hasMore: false }
     const rows = await this.queue.db.all<{
       conversation_id: number
       entry_id: unknown
@@ -223,9 +231,18 @@ export class FtsRepo {
       const key = `${r.conversation_id}\0${r.entry_id}`
       if (seen.has(key)) continue
       seen.add(key)
-      const rawTitle = this.deps.getLiveTitle(r.conversation_id) ?? r.title
+      const liveMeta = this.deps.getLiveSearchMeta?.(r.conversation_id)
+      const rawTitle = liveMeta?.title ?? this.deps.getLiveTitle(r.conversation_id) ?? r.title
       const title = this.deps.redact(rawTitle)
       const safeBody = this.deps.redact(r.body)
+      const metaFields =
+        liveMeta !== undefined
+          ? {
+              profileId: liveMeta.profileId,
+              ownedBy: liveMeta.ownedBy,
+              updatedAt: liveMeta.updatedAt,
+            }
+          : {}
       const { snippet, highlights } = buildSearchSnippet(safeBody, parsed.terms)
       if (highlights.length > 0) {
         bodyMatchedConvs.add(r.conversation_id)
@@ -235,6 +252,7 @@ export class FtsRepo {
             conversationId: r.conversation_id,
             entryId: r.entry_id,
             ...(title !== '' ? { title } : {}),
+            ...metaFields,
             snippet,
             highlights,
           },
@@ -247,19 +265,24 @@ export class FtsRepo {
           hit: {
             conversationId: r.conversation_id,
             ...(title !== '' ? { title } : {}),
+            ...metaFields,
             snippet,
             highlights,
           },
         })
       }
     }
+    const targetCount = sqlQuery.offset + sqlQuery.limit + 1
     const out: SearchHit[] = []
     for (const candidate of candidates) {
       if (!candidate.isBodyMatch && bodyMatchedConvs.has(candidate.hit.conversationId)) continue
       out.push(candidate.hit)
-      if (out.length >= sqlQuery.limit) break
+      if (out.length >= targetCount) break
     }
-    return out
+    return {
+      hits: out.slice(sqlQuery.offset, sqlQuery.offset + sqlQuery.limit),
+      hasMore: out.length > sqlQuery.offset + sqlQuery.limit,
+    }
   }
 
   /**

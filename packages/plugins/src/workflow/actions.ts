@@ -7,6 +7,7 @@
 import {
   HelmxError,
   SCHEMA_PRIMITIVES,
+  matchesSearchQuery,
   s,
   type HelmxPluginContext,
   type Infer,
@@ -111,11 +112,21 @@ const RUNS_INPUT_SCHEMA = s.object({
   status: s.optional(
     s.enum(['running', 'completed', 'failed', 'aborted'] as const, { description: 'Filter by run status' }),
   ),
+  q: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional case-insensitive whitespace-tokenized AND filter matching id, name, savedName, presetId, presetName, error, or status',
+    }),
+  ),
   limit: s.optional(s.integer({ minimum: 1, maximum: 200, description: 'Maximum number of runs to return' })),
+  offset: s.optional(
+    s.integer({ minimum: 0, maximum: 10_000, description: 'Number of matching runs to skip for pagination (default 0)' }),
+  ),
 })
 
 const RUNS_OUTPUT_SCHEMA = s.object({
   runs: s.array(s.anyObject()),
+  hasMore: s.boolean({ description: 'Whether additional matching runs exist beyond offset + runs.length' }),
 })
 
 const RUN_ACTION_INPUT_SCHEMA = s.object({
@@ -443,7 +454,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     outputSchema: RUNS_OUTPUT_SCHEMA,
     cli: { command: ['workflows', 'runs'], description: 'List workflow run records' },
     async handler(input, context) {
-      const { conversationId, savedName, presetId, standalone, status, limit } = input
+      const { conversationId, savedName, presetId, standalone, status, q, limit, offset: rawOffset } = input
       assertConversationIdConsistent(conversationId, context.conversationId)
       if (standalone === true && (conversationId !== undefined || context.conversationId !== undefined)) {
         throw new HelmxError(
@@ -473,10 +484,17 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       if (status !== undefined) {
         runs = runs.filter((r) => r.status === status)
       }
-      if (limit !== undefined) {
-        runs = runs.slice(0, limit)
+      if (q !== undefined && q.trim() !== '') {
+        runs = runs.filter((r) =>
+          matchesSearchQuery([r.id, r.name, r.savedName, r.presetId, r.presetName, r.error, r.status], q),
+        )
       }
-      return { runs }
+      const offset = rawOffset ?? 0
+      if (limit !== undefined) {
+        const hasMore = offset + limit < runs.length
+        return { runs: runs.slice(offset, offset + limit), hasMore }
+      }
+      return { runs: offset > 0 ? runs.slice(offset) : runs, hasMore: false }
     },
   })
 

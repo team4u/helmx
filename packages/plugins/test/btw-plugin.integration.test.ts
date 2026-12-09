@@ -93,7 +93,7 @@ async function openBtwIntegrationEnv(): Promise<BtwIntegrationEnv> {
   await app.kernel.plugins.register({
     id: 'test:btw-observer',
     definePlugin(ctx) {
-      hostSearchFn = (query) => ctx.host.searchConversations(query)
+      hostSearchFn = async (query) => (await ctx.host.searchConversations(query)).hits
       hostSpawnFn = (parentConversationId) =>
         ctx.host.spawnAgent({
           parentConversationId,

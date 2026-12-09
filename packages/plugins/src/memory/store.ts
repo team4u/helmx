@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import { HelmxError, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
+import { HelmxError, splitSearchTerms, type ConversationSummary, type HelmxHostApi } from '@helmx/protocol'
 
 type MemoryFileHost = Pick<HelmxHostApi, 'profiles' | 'withFileLock' | 'atomicWriteFile' | 'redact'>
 
@@ -48,10 +48,20 @@ export interface MemoryTopicDetail extends MemoryTopicSummary {
   content: string
 }
 
+export interface MemorySearchOptions {
+  readonly limit?: number
+}
+
 export interface MemorySearchMatch {
+  profileId?: string
   target: string
   description?: string
   matches: Array<{ line: number; preview: string }>
+}
+
+export interface MemorySearchResult {
+  results: MemorySearchMatch[]
+  hasMore: boolean
 }
 
 export interface MemorySnapshot {
@@ -522,57 +532,105 @@ export class MemoryStore {
     })
   }
 
-  /** Case-insensitive keyword search across `MEMORY.md` and all `memory/<topic>.md` files. */
-  async searchMemory(profileId: string, query: string): Promise<MemorySearchMatch[]> {
+  /**
+   * Case-insensitive multi-term AND keyword search across `MEMORY.md` and all `memory/<topic>.md` files.
+   * Supports whitespace-separated terms and quoted phrases (all terms must appear in the file or its description).
+   */
+  async searchMemory(
+    profileId: string,
+    query: string,
+    options?: MemorySearchOptions,
+  ): Promise<MemorySearchMatch[]> {
+    const { results } = await this.searchMemoryPage(profileId, query, options)
+    return results
+  }
+
+  /** Paginated/capped variant of {@link searchMemory} returning `{ results, hasMore }`. */
+  async searchMemoryPage(
+    profileId: string,
+    query: string,
+    options?: MemorySearchOptions,
+  ): Promise<MemorySearchResult> {
     const trimmed = typeof query === 'string' ? query.trim() : ''
-    if (trimmed === '') {
+    const terms = splitSearchTerms(trimmed).map((t) => t.toLowerCase()).filter(Boolean)
+    if (trimmed === '' || terms.length === 0) {
       throw new HelmxError('validation_error', 'search query must be a non-empty string', 400, {})
     }
-    const needle = trimmed.toLowerCase()
+    const maxResults =
+      options?.limit !== undefined
+        ? Math.max(1, Math.min(200, Math.floor(options.limit)))
+        : 30
     const scanText = (
       text: string,
       description?: string,
     ): Array<{ line: number; preview: string }> => {
-      const hits: Array<{ line: number; preview: string }> = []
-      if (description && description.toLowerCase().includes(needle)) {
-        const preview = collapseTopicDescription(this.host.redact(description)).slice(0, 200)
-        hits.push({ line: 0, preview })
+      const combinedLower = `${description ?? ''}\n${text}`.toLowerCase()
+      if (!terms.every((term) => combinedLower.includes(term))) {
+        return []
+      }
+      const hits: Array<{ line: number; preview: string; score: number }> = []
+      if (description) {
+        const descLower = description.toLowerCase()
+        const descMatches = terms.filter((term) => descLower.includes(term)).length
+        if (descMatches > 0) {
+          const preview = collapseTopicDescription(this.host.redact(description)).slice(0, 200)
+          hits.push({ line: 0, preview, score: descMatches })
+        }
       }
       const lines = text.split(/\r?\n/)
-      for (let i = 0; i < lines.length && hits.length < 5; i += 1) {
+      for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i]!
-        if (!line.toLowerCase().includes(needle)) continue
+        const lineLower = line.toLowerCase()
+        let matched = 0
+        for (const term of terms) {
+          if (lineLower.includes(term)) matched += 1
+        }
+        if (matched === 0) continue
         const redacted = collapseTopicDescription(this.host.redact(line))
         hits.push({
           line: i + 1,
           preview: redacted.length > 200 ? `${redacted.slice(0, 199)}…` : redacted,
+          score: matched,
         })
       }
-      return hits
+      hits.sort((a, b) => b.score - a.score || a.line - b.line)
+      return hits.slice(0, 5).map(({ line, preview }) => ({ line, preview }))
     }
 
     const results: MemorySearchMatch[] = []
+    let hasMore = false
+    const pushMatch = (match: MemorySearchMatch): boolean => {
+      if (results.length >= maxResults) {
+        hasMore = true
+        return false
+      }
+      results.push(match)
+      return true
+    }
+
     try {
       const core = await readMemoryFile(await this.memoryPath(profileId))
       const coreHits = scanText(core)
-      if (coreHits.length > 0) results.push({ target: 'MEMORY.md', matches: coreHits })
+      if (coreHits.length > 0) pushMatch({ target: 'MEMORY.md', matches: coreHits })
     } catch (error) {
       if (!(error instanceof HelmxError && error.code === 'not_found')) throw error
     }
 
-    const topics = await this.readTopicsInternal(profileId)
-    for (const entry of topics) {
-      if (results.length >= 30) break
-      const hits = scanText(entry.detail.content, entry.detail.description)
-      if (hits.length > 0) {
-        results.push({
-          target: entry.detail.topic,
-          description: entry.detail.description,
-          matches: hits,
-        })
+    if (!hasMore) {
+      const topics = await this.readTopicsInternal(profileId)
+      for (const entry of topics) {
+        const hits = scanText(entry.detail.content, entry.detail.description)
+        if (hits.length > 0) {
+          const kept = pushMatch({
+            target: entry.detail.topic,
+            description: entry.detail.description,
+            matches: hits,
+          })
+          if (!kept) break
+        }
       }
     }
-    return results
+    return { results, hasMore }
   }
 
   /**

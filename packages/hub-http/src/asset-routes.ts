@@ -13,6 +13,7 @@
  */
 import {
   compileValidator,
+  filterSkillSummaries,
   formatValidationIssues,
   HelmxError,
   s,
@@ -227,14 +228,17 @@ function invokeCoreOperation(
 }
 
 const dispatchSkillJsonRoutes = createCoreOperationRouter(SKILL_CORE_OPERATIONS, (kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>) => ({
-    'skills.list': () => kernel.skills.list(),
+    'skills.list': async (input) =>
+      filterSkillSummaries(await kernel.skills.list(), input.q as string | undefined),
 
-    'skills.catalog': (input) => {
+    'skills.catalog': async (input) => {
       assertPort(kernel.scopedSkills, 'scoped skill catalog service is not available', 'unsupported')
-      return kernel.scopedSkills.listCatalog({
+      const catalog = await kernel.scopedSkills.listCatalog({
         nodeId: input.nodeId as string,
         ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
       })
+      const q = input.q as string | undefined
+      return q !== undefined ? { ...catalog, skills: filterSkillSummaries(catalog.skills, q) } : catalog
     },
 
     'skills.read': (input) =>

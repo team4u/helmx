@@ -132,7 +132,7 @@ test('direct input with managed token and stash secret is redacted end-to-end ac
     assert.equal(input.meta.key, placeholder)
 
     // 4) FTS searches redacted text rather than plaintext.
-    const hits = await env.kernel.conversations.search('[REDACTED]')
+    const { hits } = await env.kernel.conversations.search('[REDACTED]')
     assert.ok(hits.length >= 1, 'redacted text should be searchable via FTS')
     for (const hit of hits) {
       assert.ok(!JSON.stringify(hit).includes(env.managedToken), 'FTS hits must never expose plaintext')

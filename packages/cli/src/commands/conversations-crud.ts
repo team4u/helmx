@@ -87,6 +87,12 @@ const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
   'top-level': 'filter top-level conversations only (pass --top-level=false to include child conversations)',
   all: 'list all conversations (including subagent/derived children and automated sessions)',
   parent: 'list only direct child conversations of this conversation',
+  q: 'filter by case-insensitive whitespace-tokenized keywords matching title, cwd, profileId, or tags',
+  node: 'filter by compute node ID (exact match)',
+  cwd: 'filter by workspace directory (exact match or directory prefix)',
+  sort: 'sort order: id (default, newest created) or updatedAt (most recently updated)',
+  limit: 'maximum number of conversations to return (1-500)',
+  offset: 'number of conversations to skip after filtering and sorting (0-100000)',
 }
 
 export function coerceOptionalConversationId(raw: string, _pos: unknown, ctx: CommandContext): number {

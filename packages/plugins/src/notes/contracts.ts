@@ -237,6 +237,12 @@ export const COMPLETE_NOTES_OUTPUT_SCHEMA = s.object({
 
 export const INDEX_INPUT_SCHEMA = s.object({
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
+  folder: s.optional(
+    s.string({
+      description:
+        'Optional Vault-relative POSIX folder prefix to restrict returned notes, tree, and tag counts (e.g. "inbox" or "projects/alpha")',
+    }),
+  ),
 })
 
 export const INDEX_OUTPUT_SCHEMA = s.object({
@@ -553,11 +559,29 @@ export const SEARCH_INPUT_SCHEMA = s.object({
   query: s.string({ description: 'Search query text matching note title, tags, path, or body content' }),
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
   tag: s.optional(s.string({ minLength: 1, description: 'Optional tag filter applied to indexed notes' })),
+  folder: s.optional(
+    s.string({
+      description: 'Optional Vault-relative POSIX folder prefix filter (e.g. "inbox" or "projects/alpha")',
+    }),
+  ),
+  sourceConversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description: 'Optional originating conversation ID filter matching captured notes frontmatter source',
+    }),
+  ),
   limit: s.optional(
     s.integer({
       minimum: 1,
       maximum: 100,
       description: 'Optional maximum number of search hits to return (defaults to 20)',
+    }),
+  ),
+  offset: s.optional(
+    s.integer({
+      minimum: 0,
+      maximum: 10_000,
+      description: 'Optional number of ranked hits to skip for pagination (defaults to 0)',
     }),
   ),
 })
@@ -586,6 +610,9 @@ export const SEARCH_NOTE_HIT_SCHEMA = s.object({
 export const SEARCH_OUTPUT_SCHEMA = s.object({
   hits: s.array(SEARCH_NOTE_HIT_SCHEMA, {
     description: 'Ranked full-text search hits across mounted Notes Vaults',
+  }),
+  hasMore: s.boolean({
+    description: 'Whether additional matching notes exist beyond offset + hits.length',
   }),
 })
 

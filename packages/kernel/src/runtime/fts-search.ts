@@ -26,6 +26,7 @@ import {
 
 export const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 100
+const MAX_SEARCH_OFFSET = 10_000
 const DEFAULT_MAX_PER_CONVERSATION = 2
 const MAX_SEARCH_PER_CONVERSATION = 20
 export const MAX_SEARCH_TERMS = 32
@@ -38,6 +39,8 @@ const MAX_ANCHOR_HITS_PER_TERM = 16
 export interface SearchOptions extends ConversationSearchOptions {
   /** Maximum total hits returned (positive integer `1..100`; defaults to 20). */
   limit?: number
+  /** Number of ranked hits to skip for pagination (non-negative integer `0..10000`; defaults to 0). */
+  offset?: number
   /** Maximum hits returned from any single conversation (positive integer `1..20`; defaults to 2). */
   maxPerConversation?: number
   /** Restrict hits to a single conversation ID (positive safe integer). */
@@ -48,6 +51,12 @@ export interface SearchOptions extends ConversationSearchOptions {
   ownedBy?: ConversationOwnership
   /** When true, restrict hits to top-level conversations (`parent_conversation_id IS NULL`). */
   topLevelOnly?: boolean
+  /** Restrict hits to conversations carrying this exact tag. */
+  tag?: string
+  /** Restrict hits to conversations updated at or after this epoch ms timestamp. */
+  updatedAfter?: number
+  /** Restrict hits to conversations updated at or before this epoch ms timestamp. */
+  updatedBefore?: number
 }
 
 /** Strict boundary validation for conversation search options (shared across HTTP, host API, and store). */
@@ -84,6 +93,41 @@ export function validateSearchOptions(options?: SearchOptions): SearchOptions | 
       topLevelOnly: options.topLevelOnly,
     })
   }
+  if (options.tag !== undefined && (typeof options.tag !== 'string' || options.tag.length === 0)) {
+    throw new HelmxError('validation_error', 'tag must be a non-empty string', 400, {
+      tag: options.tag,
+    })
+  }
+  if (
+    options.updatedAfter !== undefined &&
+    (typeof options.updatedAfter !== 'number' ||
+      !Number.isSafeInteger(options.updatedAfter) ||
+      options.updatedAfter < 0)
+  ) {
+    throw new HelmxError('validation_error', 'updatedAfter must be a non-negative safe integer', 400, {
+      updatedAfter: options.updatedAfter,
+    })
+  }
+  if (
+    options.updatedBefore !== undefined &&
+    (typeof options.updatedBefore !== 'number' ||
+      !Number.isSafeInteger(options.updatedBefore) ||
+      options.updatedBefore < 0)
+  ) {
+    throw new HelmxError('validation_error', 'updatedBefore must be a non-negative safe integer', 400, {
+      updatedBefore: options.updatedBefore,
+    })
+  }
+  if (
+    options.updatedAfter !== undefined &&
+    options.updatedBefore !== undefined &&
+    options.updatedAfter > options.updatedBefore
+  ) {
+    throw new HelmxError('validation_error', 'updatedAfter must be less than or equal to updatedBefore', 400, {
+      updatedAfter: options.updatedAfter,
+      updatedBefore: options.updatedBefore,
+    })
+  }
   if (
     options.limit !== undefined &&
     (typeof options.limit !== 'number' ||
@@ -96,6 +140,20 @@ export function validateSearchOptions(options?: SearchOptions): SearchOptions | 
       `limit must be an integer between 1 and ${MAX_SEARCH_LIMIT}`,
       400,
       { limit: options.limit, min: 1, max: MAX_SEARCH_LIMIT },
+    )
+  }
+  if (
+    options.offset !== undefined &&
+    (typeof options.offset !== 'number' ||
+      !Number.isSafeInteger(options.offset) ||
+      options.offset < 0 ||
+      options.offset > MAX_SEARCH_OFFSET)
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `offset must be an integer between 0 and ${MAX_SEARCH_OFFSET}`,
+      400,
+      { offset: options.offset, min: 0, max: MAX_SEARCH_OFFSET },
     )
   }
   if (
@@ -129,6 +187,8 @@ export interface FtsSqlQuery {
   params: Array<string | number>
   /** Normalized final hit limit to enforce after collapsing duplicate title-only rows. */
   limit: number
+  /** Normalized non-negative hit offset to skip after collapsing duplicate title-only rows. */
+  offset: number
 }
 
 /** Match SQLite built-in `lower()` behavior (ASCII A-Z only; leaves non-ASCII unchanged). */
@@ -201,16 +261,22 @@ export function buildFtsSearchSql(
   const validated = validateSearchOptions(options)
   if (parsed.terms.length === 0) return undefined
   const limit = validated?.limit ?? DEFAULT_SEARCH_LIMIT
+  const offset = validated?.offset ?? 0
   const maxPerConv = validated?.maxPerConversation ?? DEFAULT_MAX_PER_CONVERSATION
-  // Over-fetch slightly so collapsing duplicate title-only hits per conversation never under-fills `limit`.
-  const fetchLimit = limit + Math.min(limit, DEFAULT_SEARCH_LIMIT)
+  // Fetch enough rows for `offset + limit + 1` (to compute `hasMore`) plus extra margin so
+  // collapsing duplicate title-only hits per conversation never under-fills the page.
+  const targetCount = offset + limit + 1
+  const fetchLimit = targetCount + Math.min(targetCount, 200)
 
   // Only join `helmx_conversations` when metadata filters are requested; standalone FTS queries without
   // metadata filters stay unjoined so derived-index rows without conversation mirror rows remain searchable.
   const needsConvJoin =
     validated?.profileId !== undefined ||
     validated?.ownedBy !== undefined ||
-    validated?.topLevelOnly === true
+    validated?.topLevelOnly === true ||
+    validated?.tag !== undefined ||
+    validated?.updatedAfter !== undefined ||
+    validated?.updatedBefore !== undefined
   const joinClause = needsConvJoin
     ? 'JOIN helmx_conversations c ON c.id = helmx_conversation_fts.conversation_id'
     : ''
@@ -230,6 +296,18 @@ export function buildFtsSearchSql(
   }
   if (validated?.topLevelOnly === true) {
     convClauses.push('AND c.parent_conversation_id IS NULL')
+  }
+  if (validated?.tag !== undefined) {
+    convClauses.push('AND EXISTS (SELECT 1 FROM json_each(c.tags) je WHERE je.value = ?)')
+    convParams.push(validated.tag)
+  }
+  if (validated?.updatedAfter !== undefined) {
+    convClauses.push('AND c.updated_at >= ?')
+    convParams.push(validated.updatedAfter)
+  }
+  if (validated?.updatedBefore !== undefined) {
+    convClauses.push('AND c.updated_at <= ?')
+    convParams.push(validated.updatedBefore)
   }
 
   if (parsed.trigramTerms.length > 0) {
@@ -283,7 +361,7 @@ export function buildFtsSearchSql(
       JOIN helmx_conversation_fts f ON f.rowid = t.rid
       ORDER BY t.score ASC, t.rid DESC
     `
-    return { sql, params, limit }
+    return { sql, params, limit, offset }
   }
 
   // All query terms have < 3 code points: trigram MATCH cannot match them, so scan honestly with
@@ -340,7 +418,7 @@ export function buildFtsSearchSql(
     JOIN helmx_conversation_fts f ON f.rowid = t.rid
     ORDER BY t.title_hits DESC, t.body_hits DESC, t.rid DESC
   `
-  return { sql, params, limit }
+  return { sql, params, limit, offset }
 }
 
 /**

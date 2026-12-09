@@ -290,7 +290,10 @@ function makeKernel(): KernelHttpTarget {
       },
       async search(q: string, options?: ConversationSearchOptions) {
         searchCalls.push({ q, options })
-        return [{ conversationId: 1, entryId: 1, title: 'Sample', snippet: `hit:${q}`, highlights: [{ start: 4, end: 4 + q.length }] }]
+        return {
+          hits: [{ conversationId: 1, entryId: 1, title: 'Sample', snippet: `hit:${q}`, highlights: [{ start: 4, end: 4 + q.length }] }],
+          hasMore: false,
+        }
       },
     },
     asks: {
@@ -1978,10 +1981,12 @@ test('search?q= passes through; filter query params validate strictly and forwar
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/search?q=hello')
   assert.equal(res.status, 200)
-  assert.ok(Array.isArray(res.body))
-  assert.deepEqual(res.body, [
-    { conversationId: 1, entryId: 1, title: 'Sample', snippet: 'hit:hello', highlights: [{ start: 4, end: 9 }] },
-  ])
+  assert.deepEqual(res.body, {
+    hits: [
+      { conversationId: 1, entryId: 1, title: 'Sample', snippet: 'hit:hello', highlights: [{ start: 4, end: 9 }] },
+    ],
+    hasMore: false,
+  })
   assert.deepEqual(searchCalls.at(-1), { q: 'hello', options: undefined })
 
   const filtered = await call(
@@ -2296,10 +2301,13 @@ test('outbound JSON recursive redaction: catches quoted/multiline secrets withou
   stash.addRedaction(trickySecret)
   const placeholder = '[REDACTED]'
   // search result contains both raw secret and nested marker structures
-  ;(kernel.conversations as { search: (q: string) => Promise<unknown[]> }).search = async () => [
-    { conversationId: 1, snippet: `prefix ${trickySecret} middle [marker]${placeholder} end` },
-    { nested: { list: [trickySecret, { deep: trickySecret }] } },
-  ]
+  ;(kernel.conversations as { search: (q: string) => Promise<unknown> }).search = async () => ({
+    hits: [
+      { conversationId: 1, snippet: `prefix ${trickySecret} middle [marker]${placeholder} end` },
+      { nested: { list: [trickySecret, { deep: trickySecret }] } },
+    ],
+    hasMore: false,
+  })
   const handler = createHubHandler(kernel)
   const res = await call(handler, 'GET', '/api/search?q=leak')
   assert.equal(res.status, 200)
@@ -2313,7 +2321,7 @@ test('error.details also redacted', async () => {
   const kernel = makeKernel()
   const secret = 'err-detail-secret-123'
   stash.addRedaction(secret)
-  ;(kernel.conversations as { search: (q: string) => Promise<unknown[]> }).search = async () => {
+  ;(kernel.conversations as { search: (q: string) => Promise<unknown> }).search = async () => {
     throw new HelmxError('search_failed', 'search failed', 500, { trace: secret })
   }
   const handler = createHubHandler(kernel)

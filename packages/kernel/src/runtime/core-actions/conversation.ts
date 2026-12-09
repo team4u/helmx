@@ -73,13 +73,18 @@ export function registerConversationCoreActions(
   registerCoreActionsFromOperations(pluginHost, CONVERSATION_CORE_OPERATIONS, {
     'conversations.search': (input) => {
       const options = {
+        ...(input.conversationId !== undefined ? { conversationId: input.conversationId as number } : {}),
         ...(input.limit !== undefined ? { limit: input.limit as number } : {}),
+        ...(input.offset !== undefined ? { offset: input.offset as number } : {}),
         ...(input.maxPerConversation !== undefined
           ? { maxPerConversation: input.maxPerConversation as number }
           : {}),
         ...(input.profileId !== undefined ? { profileId: input.profileId as string } : {}),
         ...(input.ownedBy !== undefined ? { ownedBy: input.ownedBy as ConversationOwnership } : {}),
         ...(input.topLevelOnly !== undefined ? { topLevelOnly: input.topLevelOnly as boolean } : {}),
+        ...(input.tag !== undefined ? { tag: input.tag as string } : {}),
+        ...(input.updatedAfter !== undefined ? { updatedAfter: input.updatedAfter as number } : {}),
+        ...(input.updatedBefore !== undefined ? { updatedBefore: input.updatedBefore as number } : {}),
       }
       return runtime.conversations.search(
         input.q as string,

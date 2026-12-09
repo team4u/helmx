@@ -3,7 +3,7 @@
  * so client-side fast-fail validation never drifts from server-side boundaries.
  */
 import { MODEL_REF_PATTERN } from './assets.js'
-import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS } from './conversation.js'
+import { CONVERSATION_LIST_SORTS, CONVERSATION_STATUSES, MODEL_THINKING_LEVELS } from './conversation.js'
 
 export const FORWARD_ID_PATTERN = '^fwd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 export const FORWARD_ID_REGEX = new RegExp(FORWARD_ID_PATTERN)
@@ -54,6 +54,25 @@ export function validateConversationListFilterInput(
   if (next['status'] !== undefined) next['status'] = checkEnum(next['status'], CONVERSATION_STATUSES, 'status', fail)
   if (next['ownedBy'] !== undefined) {
     next['ownedBy'] = checkEnum(next['ownedBy'], CONVERSATION_OWNERSHIPS, 'owned-by', fail)
+  }
+  if (next['sort'] !== undefined) {
+    next['sort'] = checkEnum(next['sort'], CONVERSATION_LIST_SORTS, 'sort', fail)
+  }
+  const q = next['q']
+  if (q !== undefined && (typeof q !== 'string' || q.trim() === '')) {
+    fail('--q must be a non-empty string', 'invalid_flag_value')
+  }
+  const cwd = next['cwd']
+  if (cwd !== undefined && (typeof cwd !== 'string' || cwd.trim() === '')) {
+    fail('--cwd must be a non-empty string', 'invalid_flag_value')
+  }
+  const limit = next['limit']
+  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 500)) {
+    fail(`--limit must be an integer between 1 and 500, got "${String(limit)}"`, 'invalid_flag_value')
+  }
+  const offset = next['offset']
+  if (offset !== undefined && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000)) {
+    fail(`--offset must be an integer between 0 and 100000, got "${String(offset)}"`, 'invalid_flag_value')
   }
   if (input['all'] === false) delete next['all']
   return next

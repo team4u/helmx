@@ -307,9 +307,15 @@
       "http": "GET /api/conversations",
       "queryParams": [
         "all",
+        "cwd",
+        "limit",
+        "nodeId",
+        "offset",
         "ownedBy",
         "parent",
         "profileId",
+        "q",
+        "sort",
         "status",
         "tag",
         "topLevelOnly"
@@ -318,9 +324,15 @@
       "cliPositionals": [],
       "inputFields": [
         "all",
+        "cwd",
+        "limit",
+        "nodeId",
+        "offset",
         "ownedBy",
         "parentConversationId",
         "profileId",
+        "q",
+        "sort",
         "status",
         "tag",
         "topLevelOnly"
@@ -372,24 +384,34 @@
       "key": "conversations.search",
       "http": "GET /api/search",
       "queryParams": [
+        "conversationId",
         "limit",
         "maxPerConversation",
+        "offset",
         "ownedBy",
         "profileId",
         "q",
-        "topLevelOnly"
+        "tag",
+        "topLevelOnly",
+        "updatedAfter",
+        "updatedBefore"
       ],
       "cliCommand": "search",
       "cliPositionals": [
         "q:req"
       ],
       "inputFields": [
+        "conversationId",
         "limit",
         "maxPerConversation",
+        "offset",
         "ownedBy",
         "profileId",
         "q",
-        "topLevelOnly"
+        "tag",
+        "topLevelOnly",
+        "updatedAfter",
+        "updatedBefore"
       ]
     },
     {
@@ -525,10 +547,14 @@
     {
       "key": "models.list",
       "http": "GET /api/models",
-      "queryParams": [],
+      "queryParams": [
+        "q"
+      ],
       "cliCommand": "models list",
       "cliPositionals": [],
-      "inputFields": []
+      "inputFields": [
+        "q"
+      ]
     },
     {
       "key": "models.providers",
@@ -1008,13 +1034,15 @@
       "http": "GET /api/skills/scoped/catalog",
       "queryParams": [
         "cwd",
-        "nodeId"
+        "nodeId",
+        "q"
       ],
       "cliCommand": "skills list",
       "cliPositionals": [],
       "inputFields": [
         "cwd",
-        "nodeId"
+        "nodeId",
+        "q"
       ]
     },
     {
@@ -1082,10 +1110,14 @@
     {
       "key": "skills.list",
       "http": "GET /api/skills",
-      "queryParams": [],
+      "queryParams": [
+        "q"
+      ],
       "cliCommand": "skills list",
       "cliPositionals": [],
-      "inputFields": []
+      "inputFields": [
+        "q"
+      ]
     },
     {
       "key": "skills.read",
@@ -1388,6 +1420,8 @@
       "qualifiedId": "builtin:memory:search",
       "visibility": "public",
       "inputFields": [
+        "allProfiles",
+        "limit",
         "profileId",
         "query"
       ]
@@ -1531,6 +1565,7 @@
       "qualifiedId": "builtin:notes:index",
       "visibility": "public",
       "inputFields": [
+        "folder",
         "vault"
       ]
     },
@@ -1603,8 +1638,11 @@
       "qualifiedId": "builtin:notes:search",
       "visibility": "public",
       "inputFields": [
+        "folder",
         "limit",
+        "offset",
         "query",
+        "sourceConversationId",
         "tag",
         "vault"
       ]
@@ -1812,8 +1850,11 @@
       "qualifiedId": "builtin:swarm:board_read",
       "visibility": "public",
       "inputFields": [
+        "from",
         "groupId",
+        "kind",
         "limit",
+        "q",
         "seqs",
         "sinceSeq"
       ]
@@ -2349,7 +2390,9 @@
       "inputFields": [
         "conversationId",
         "limit",
+        "offset",
         "presetId",
+        "q",
         "savedName",
         "standalone",
         "status"
@@ -2592,9 +2635,15 @@
       "visibility": "public",
       "inputFields": [
         "all",
+        "cwd",
+        "limit",
+        "nodeId",
+        "offset",
         "ownedBy",
         "parentConversationId",
         "profileId",
+        "q",
+        "sort",
         "status",
         "tag",
         "topLevelOnly"
@@ -2634,12 +2683,17 @@
       "qualifiedId": "core:conversations:search",
       "visibility": "public",
       "inputFields": [
+        "conversationId",
         "limit",
         "maxPerConversation",
+        "offset",
         "ownedBy",
         "profileId",
         "q",
-        "topLevelOnly"
+        "tag",
+        "topLevelOnly",
+        "updatedAfter",
+        "updatedBefore"
       ]
     },
     {
@@ -2718,7 +2772,9 @@
     {
       "qualifiedId": "core:models:list",
       "visibility": "public",
-      "inputFields": []
+      "inputFields": [
+        "q"
+      ]
     },
     {
       "qualifiedId": "core:models:providers",
@@ -2941,7 +2997,8 @@
       "visibility": "public",
       "inputFields": [
         "cwd",
-        "nodeId"
+        "nodeId",
+        "q"
       ]
     },
     {
@@ -2990,7 +3047,9 @@
     {
       "qualifiedId": "core:skills:list",
       "visibility": "public",
-      "inputFields": []
+      "inputFields": [
+        "q"
+      ]
     },
     {
       "qualifiedId": "core:skills:read",

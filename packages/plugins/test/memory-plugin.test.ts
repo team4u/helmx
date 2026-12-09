@@ -523,8 +523,47 @@ test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / �
     assert.ok(ciTopic.content.includes('- Run pnpm verify\n- Windows needs CRLF clean'))
 
     await invokeMem(host, 'set', { profileId: 'assistant', text: '# Memory\nPort 3202 in core too.' })
-    const searchRes = await invokeMem<{ results: Array<{ target: string }> }>(host, 'search', { profileId: 'assistant', query: '3202' })
+    const searchRes = await invokeMem<{ results: Array<{ target: string }>; hasMore: boolean }>(host, 'search', { profileId: 'assistant', query: '3202' })
     assert.deepEqual(searchRes.results.map((r) => r.target), ['MEMORY.md', 'deploy-topology'])
+    assert.equal(searchRes.hasMore, false)
+
+    // Multi-term AND across description + body, limit + hasMore, and cross-profile allProfiles search.
+    const multiAndRes = await invokeMem<{ results: Array<{ target: string }>; hasMore: boolean }>(host, 'search', {
+      profileId: 'assistant',
+      query: 'GPU 3202',
+    })
+    assert.deepEqual(multiAndRes.results.map((r) => r.target), ['deploy-topology'])
+    const limitedRes = await invokeMem<{ results: Array<{ target: string }>; hasMore: boolean }>(host, 'search', {
+      profileId: 'assistant',
+      query: '3202',
+      limit: 1,
+    })
+    assert.equal(limitedRes.results.length, 1)
+    assert.equal(limitedRes.hasMore, true)
+
+    await invokeMem(host, 'set', { profileId: 'coder', text: '# Coder Memory\nPort 3202 coder endpoint.' })
+    const crossProfileRes = await invokeMem<{
+      profileId?: string
+      results: Array<{ profileId?: string; target: string }>
+      hasMore: boolean
+    }>(host, 'search', { allProfiles: true, query: '3202' })
+    assert.equal(crossProfileRes.profileId, undefined)
+    assert.equal(crossProfileRes.hasMore, false)
+    assert.deepEqual(
+      crossProfileRes.results.map((r) => `${r.profileId}:${r.target}`),
+      ['assistant:MEMORY.md', 'assistant:deploy-topology', 'coder:MEMORY.md'],
+    )
+    const crossLimited = await invokeMem<{
+      results: Array<{ profileId?: string; target: string }>
+      hasMore: boolean
+    }>(host, 'search', { allProfiles: true, query: '3202', limit: 2 })
+    assert.equal(crossLimited.results.length, 2)
+    assert.equal(crossLimited.hasMore, true)
+    await expectErr(
+      () => invokeMem(host, 'search', { profileId: 'assistant', allProfiles: true, query: '3202' }),
+      'validation_error',
+      400,
+    )
 
     const topicsSec = (await runBeforeTurnSections(host, 'assistant')).sections.find((s) => s.id === 'memory.topics')
     assert.ok(topicsSec && topicsSec.text.includes('- `deploy-topology`: Hub 3202 与 GPU 节点') && !topicsSec.text.includes('chars'))

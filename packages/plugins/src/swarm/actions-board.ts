@@ -1,4 +1,4 @@
-import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, matchesSearchQuery, type HelmxPluginContext } from '@helmx/protocol'
 import {
   MAX_BOARD_POST_BODY_CHARS, assertBoardPostKind, assertGroupId, groupClosedError, groupNotFoundError, isPosIntId,
   parseSwarmMemberPrincipal, swarmError,
@@ -142,11 +142,23 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
     callerPrincipal?: string,
   ): Promise<{ groupId: string; headSeq: number; posts: BoardPost[] }> => {
     const group = resolveReadableGroup(input.groupId, conversationId, callerPrincipal)
-    const allPosts = await groups.ensurePostsLoaded(group.id)
+    let posts = await groups.ensurePostsLoaded(group.id)
+    if (input.from !== undefined) {
+      posts = posts.filter((p) => p.from === input.from)
+    }
+    if (input.kind !== undefined) {
+      const kind = assertBoardPostKind(input.kind)
+      posts = posts.filter((p) => p.kind === kind)
+    }
+    if (input.q !== undefined && input.q.trim() !== '') {
+      posts = posts.filter((p) =>
+        matchesSearchQuery([p.body, p.from, p.kind, ...p.to], input.q),
+      )
+    }
     if (input.seqs !== undefined) {
       if (!Array.isArray(input.seqs) || !input.seqs.every(isPosIntId)) throw new HelmxError('validation_error', 'seqs 必须是正整数数组', 400, {})
       const wanted = new Set(input.seqs)
-      return { groupId: group.id, headSeq: group.headSeq, posts: allPosts.filter((p) => wanted.has(p.seq)) }
+      return { groupId: group.id, headSeq: group.headSeq, posts: posts.filter((p) => wanted.has(p.seq)) }
     }
     const limit = input.limit ?? 50
     if (typeof limit !== 'number' || !Number.isInteger(limit) || limit <= 0 || limit > 200) {
@@ -156,9 +168,9 @@ export function createBoardHandlers(ctx: HelmxPluginContext, coordinator: SwarmC
       if (typeof input.sinceSeq !== 'number' || !Number.isInteger(input.sinceSeq) || input.sinceSeq < 0) {
         throw new HelmxError('validation_error', `sinceSeq 必须是非负整数（收到：${String(input.sinceSeq)}）`, 400, {})
       }
-      return { groupId: group.id, headSeq: group.headSeq, posts: allPosts.filter((p) => p.seq > input.sinceSeq!).slice(0, limit) }
+      return { groupId: group.id, headSeq: group.headSeq, posts: posts.filter((p) => p.seq > input.sinceSeq!).slice(0, limit) }
     }
-    return { groupId: group.id, headSeq: group.headSeq, posts: allPosts.slice(-limit) }
+    return { groupId: group.id, headSeq: group.headSeq, posts: posts.slice(-limit) }
   }
 
   const boardStatus = async (

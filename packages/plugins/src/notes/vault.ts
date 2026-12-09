@@ -120,7 +120,7 @@ export function normalizeNoteFolderRelPath(rawFolder: string): string {
   return validateVaultRelPathSegments(rawFolder, 'folder')
 }
 
-function buildVaultTree(notes: readonly NoteSummary[]): NoteTreeNode[] {
+export function buildVaultTree(notes: readonly NoteSummary[]): NoteTreeNode[] {
   interface MutableDir {
     name: string
     path: string

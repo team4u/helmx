@@ -191,6 +191,10 @@ export interface ConversationPatch {
   clearError?: boolean
 }
 
+/** Supported sort orders for `GET /api/conversations` and `core:conversations.list`. */
+export const CONVERSATION_LIST_SORTS = ['id', 'updatedAt'] as const
+export type ConversationListSort = (typeof CONVERSATION_LIST_SORTS)[number]
+
 /** Conversation list filter (shared by the `GET /api/conversations` query and `host.listConversations`).
  * Provided fields combine with AND; absent fields are unrestricted.
  * The HTTP entry defaults to `topLevelOnly: true` when `parent`/`all` is not
@@ -207,6 +211,18 @@ export interface ConversationListFilter {
   parentConversationId?: number
   /** Top-level conversations only (no parentConversationId); defaults to false in-process. */
   topLevelOnly?: boolean
+  /** Case-insensitive whitespace-tokenized AND filter matching title, cwd, profileId, or tags. */
+  q?: string
+  /** Filter by bound compute node ID (exact match; conversations with unset nodeId match 'local'). */
+  nodeId?: string
+  /** Filter by workspace directory path (exact match or directory prefix). */
+  cwd?: string
+  /** Sort order: `'id'` (default, newest created first) or `'updatedAt'` (most recently updated first). */
+  sort?: ConversationListSort
+  /** Optional maximum number of conversations to return (`1..500`; omit to return all matching). */
+  limit?: number
+  /** Optional number of conversations to skip after filtering and sorting (`0..100000`, default 0). */
+  offset?: number
 }
 
 /** Host-stamped provenance for human inputs submitted via a declared Human Channel plugin. */

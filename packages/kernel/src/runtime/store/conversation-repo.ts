@@ -139,6 +139,20 @@ export class ConversationRepo {
     return this.convs.get(id)?.title
   }
 
+  /** Read lightweight live search metadata without cloning the full `ConvMeta` snapshot (used by FTS search). */
+  getLiveSearchMeta(
+    id: number,
+  ): { title: string; profileId: string; ownedBy: ConversationOwnership; updatedAt: number } | undefined {
+    const meta = this.convs.get(id)
+    if (meta === undefined) return undefined
+    return {
+      title: meta.title,
+      profileId: meta.profileId,
+      ownedBy: meta.ownedBy === 'helmx' ? 'helmx' : 'human',
+      updatedAt: meta.updatedAt,
+    }
+  }
+
   /** Update the in-memory `lastEntryId` watermark for a conversation without emitting a SQLite write. */
   setLastEntryId(id: number, lastEntryId: number): void {
     if (!Number.isSafeInteger(lastEntryId) || lastEntryId < 0) {

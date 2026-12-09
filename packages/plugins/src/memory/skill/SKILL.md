@@ -27,7 +27,7 @@ Use `builtin:memory` to maintain durable cross-conversation preferences and doma
 - **DO NOT store**: ephemeral task checklists, transient debug state, facts already in repo docs/git, or secrets/credentials.
 - **Read & search via `run_action`** (compatible with both normal mode and read-only `/plan` mode, and across remote nodes):
   - `builtin:memory.get` (`{ profileId?, topic? }`) — read L0 `MEMORY.md` + `topics[]` summary list, or read a specific L1 topic body (`topic`). (CLI: `helmx memory get --current [--topic <slug>] --json`)
-  - `builtin:memory.search` (`{ profileId?, query }`) — case-insensitive keyword search across `MEMORY.md` and all `memory/<topic>.md`. (CLI: `helmx memory search --current --query "<str>" --json`)
+  - `builtin:memory.search` (`{ profileId?, allProfiles?, query, limit? }`) — case-insensitive multi-term AND search across `MEMORY.md` and all `memory/<topic>.md`, returning `{ profileId?, query, results, hasMore }`. Set `allProfiles: true` (mutually exclusive with `profileId`) to search across all Profiles. (CLI: `helmx memory search --current --query "<str>" [--all-profiles] [--limit <n>] --json`)
   - `builtin:memory.set` (`{ profileId?, topic?, description?, text, mode?: "replace" | "append" }`) — write L0 `MEMORY.md` or an L1 topic. (CLI: `helmx memory set --current [--topic <slug>] [--description "<str>"] --text "<str>"`)
   - `builtin:memory.delete` (`{ profileId?, topic }`) — delete an L1 topic file. (CLI: `helmx memory delete --current --topic <slug>`)
   - `builtin:memory.configure` (`{ profileId?, enabled, text? }`) — toggle per-Profile memory on/off, optionally replacing `MEMORY.md`. (CLI: `helmx memory configure --current --enabled <true|false>`)

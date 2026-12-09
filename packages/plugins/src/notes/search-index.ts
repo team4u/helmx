@@ -23,13 +23,14 @@ import {
 import { parseNoteMarkdown } from './frontmatter.js'
 import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
 import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
-import { normalizeNoteRelPath } from './vault.js'
+import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
 export const NOTES_INDEX_SCHEMA_VERSION = 1 as const
 
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 100
+const MAX_SEARCH_OFFSET = 10_000
 const MAX_SEARCH_TERMS = 32
 const MAX_SEARCH_QUERY_CHARS = 1000
 const SNIPPET_MAX_CHARS = 140
@@ -104,7 +105,15 @@ export interface NotesSearchQuery {
   vault?: string
   vaultIds?: ReadonlyArray<string>
   tag?: string
+  folder?: string
+  sourceConversationId?: number
   limit?: number
+  offset?: number
+}
+
+export interface NotesSearchPageResult {
+  hits: NotesSearchHit[]
+  hasMore: boolean
 }
 
 export interface NotesSearchHit {
@@ -802,8 +811,16 @@ export class NotesSearchIndex {
   }
 
   search(options: NotesSearchQuery): NotesSearchHit[] {
+    return this.searchPage(options).hits
+  }
+
+  searchPage(options: NotesSearchQuery): NotesSearchPageResult {
     this.assertOpen()
     const limit = normalizeLimit(options.limit)
+    const offset =
+      options.offset !== undefined && Number.isFinite(options.offset)
+        ? Math.max(0, Math.min(MAX_SEARCH_OFFSET, Math.floor(options.offset)))
+        : 0
     const vaultFilter =
       options.vault !== undefined && options.vault.trim() !== ''
         ? normalizeVaultIdParam(options.vault)
@@ -812,6 +829,26 @@ export class NotesSearchIndex {
       typeof options.tag === 'string' && options.tag.trim() !== ''
         ? options.tag.trim().toLowerCase()
         : undefined
+    const folderFilter =
+      options.folder !== undefined && options.folder.trim() !== ''
+        ? normalizeNoteFolderRelPath(options.folder)
+        : undefined
+    let sourceConversationIdFilter: number | undefined
+    if (options.sourceConversationId !== undefined) {
+      if (
+        typeof options.sourceConversationId !== 'number' ||
+        !Number.isSafeInteger(options.sourceConversationId) ||
+        options.sourceConversationId < 1
+      ) {
+        throw new HelmxError(
+          'validation_error',
+          'sourceConversationId must be a positive safe integer',
+          400,
+          { sourceConversationId: options.sourceConversationId },
+        )
+      }
+      sourceConversationIdFilter = options.sourceConversationId
+    }
 
     const { cleanedQuery, terms, trigramTerms, shortTerms } = parseQueryTerms(options.query ?? '')
 
@@ -822,13 +859,21 @@ export class NotesSearchIndex {
       filterParams.push(vaultFilter)
     } else if (options.vaultIds !== undefined) {
       const normalizedIds = [...new Set(options.vaultIds.map((id) => normalizeVaultIdParam(id)))]
-      if (normalizedIds.length === 0) return []
+      if (normalizedIds.length === 0) return { hits: [], hasMore: false }
       filterClauses.push(`AND nf.vault_id IN (${normalizedIds.map(() => '?').join(', ')})`)
       filterParams.push(...normalizedIds)
     }
     if (tagFilter !== undefined) {
       filterClauses.push('AND EXISTS (SELECT 1 FROM json_each(nf.tags_json) je WHERE lower(je.value) = ?)')
       filterParams.push(tagFilter)
+    }
+    if (folderFilter !== undefined && folderFilter !== '') {
+      filterClauses.push("AND nf.rel_path LIKE ? ESCAPE '\\'")
+      filterParams.push(`${escapeLikePattern(folderFilter)}/%`)
+    }
+    if (sourceConversationIdFilter !== undefined) {
+      filterClauses.push('AND nf.source_conv_id = ?')
+      filterParams.push(sourceConversationIdFilter)
     }
     const filterSql = filterClauses.join(' ')
 
@@ -837,9 +882,9 @@ export class NotesSearchIndex {
         .prepare(
           `SELECT nf.vault_id, nf.rel_path, nf.title, nf.tags_json, nf.excerpt, nf.modified_at, nf.source_conv_id
            FROM note_files nf WHERE 1 = 1 ${filterSql}
-           ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ?`,
+           ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`,
         )
-        .all(...filterParams, limit) as Array<{
+        .all(...filterParams, limit + 1, offset) as Array<{
         vault_id: string
         rel_path: string
         title: string
@@ -849,21 +894,26 @@ export class NotesSearchIndex {
         source_conv_id: number | null
       }>
 
-      return rows.map((row, idx) => ({
-        vault: row.vault_id,
-        path: row.rel_path,
-        title: row.title,
-        tags: parseTagsJson(row.tags_json),
-        excerpt: row.excerpt,
-        snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS),
-        modifiedAt: row.modified_at,
-        score: Math.max(1, 100 - idx),
-        ...(row.source_conv_id !== null ? { sourceConversationId: row.source_conv_id } : {}),
-      }))
+      const hasMore = rows.length > limit
+      const pageRows = hasMore ? rows.slice(0, limit) : rows
+      return {
+        hits: pageRows.map((row, idx) => ({
+          vault: row.vault_id,
+          path: row.rel_path,
+          title: row.title,
+          tags: parseTagsJson(row.tags_json),
+          excerpt: row.excerpt,
+          snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS),
+          modifiedAt: row.modified_at,
+          score: Math.max(1, 100 - (offset + idx)),
+          ...(row.source_conv_id !== null ? { sourceConversationId: row.source_conv_id } : {}),
+        })),
+        hasMore,
+      }
     }
 
     const candidatesByKey = new Map<string, SearchCandidateRow>()
-    const fetchCap = Math.max(CANDIDATE_OVERFETCH_LIMIT, limit * 5)
+    const fetchCap = Math.max(CANDIDATE_OVERFETCH_LIMIT, (offset + limit + 1) * 5)
     const addCandidates = (rows: SearchCandidateRow[], keepExisting = false): void => {
       for (const row of rows) {
         const key = `${row.vault_id}\0${row.rel_path}`
@@ -939,7 +989,10 @@ export class NotesSearchIndex {
         a.path.localeCompare(b.path) ||
         a.vault.localeCompare(b.vault),
     )
-    return scored.slice(0, limit)
+    return {
+      hits: scored.slice(offset, offset + limit),
+      hasMore: scored.length > offset + limit,
+    }
   }
 
   getBacklinks(vaultId: string, relPath: string): NoteBacklinkItem[] {

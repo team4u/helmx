@@ -800,3 +800,57 @@ test('meta.inputSchema default：入口与嵌套统一补齐、可选子对象�
     await host.dispose()
   }
 })
+
+test('builtin:workflow.runs supports q keyword filter and offset/limit/hasMore pagination', async () => {
+  const host = await makeStartedHost()
+  try {
+    await host.invokeAction('builtin:workflow', 'run', {
+      script: `${META('alpha-deploy')}return 'ok-1'`,
+      label: 'deploy canary',
+      wait: true,
+    })
+    await host.invokeAction('builtin:workflow', 'run', {
+      script: `${META('beta-audit')}return 'ok-2'`,
+      label: 'security audit',
+      wait: true,
+    })
+    await host.invokeAction('builtin:workflow', 'run', {
+      script: `${META('gamma-deploy')}return 'ok-3'`,
+      label: 'deploy prod',
+      wait: true,
+    })
+
+    const filtered = (await host.invokeAction('builtin:workflow', 'runs', {
+      standalone: true,
+      q: 'deploy',
+    })) as { runs: WorkflowRunSummary[]; hasMore: boolean }
+    assert.equal(filtered.runs.length, 2)
+    assert.equal(filtered.hasMore, false)
+
+    const filteredExact = (await host.invokeAction('builtin:workflow', 'runs', {
+      standalone: true,
+      q: 'deploy prod',
+    })) as { runs: WorkflowRunSummary[]; hasMore: boolean }
+    assert.equal(filteredExact.runs.length, 1)
+    assert.equal(filteredExact.runs[0]?.name, 'deploy prod')
+
+    const page1 = (await host.invokeAction('builtin:workflow', 'runs', {
+      standalone: true,
+      limit: 2,
+      offset: 0,
+    })) as { runs: WorkflowRunSummary[]; hasMore: boolean }
+    assert.equal(page1.runs.length, 2)
+    assert.equal(page1.hasMore, true)
+
+    const page2 = (await host.invokeAction('builtin:workflow', 'runs', {
+      standalone: true,
+      limit: 2,
+      offset: 2,
+    })) as { runs: WorkflowRunSummary[]; hasMore: boolean }
+    assert.equal(page2.runs.length, 1)
+    assert.equal(page2.hasMore, false)
+    assert.notEqual(page2.runs[0]?.id, page1.runs[0]?.id)
+  } finally {
+    await host.dispose()
+  }
+})

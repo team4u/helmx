@@ -725,7 +725,7 @@ describe('real PluginHost integration', () => {
       const entry = detail.entries.find((e) => e.kind === 'helmx.input')
       assert.equal((entry?.data as { origin?: string; meta?: { normalized?: boolean } } | undefined)?.origin, 'human')
       assert.equal((entry?.data as { origin?: string; meta?: { normalized?: boolean } } | undefined)?.meta?.normalized, true)
-      const hits = await kernel.conversations.search('normalized')
+      const { hits } = await kernel.conversations.search('normalized')
       assert.ok(hits.length >= 1)
     } finally {
       await kernel.close()

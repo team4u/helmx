@@ -338,13 +338,17 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const httpOne = await apiCall(kernel, 'GET', '/api/search?q=quantumtoken&maxPerConversation=1')
       assert.equal(httpOne.status, 200)
       assert.equal(
-        (httpOne.body as Array<{ conversationId: number }>).filter((h) => h.conversationId === convA.id).length,
+        (httpOne.body as { hits: Array<{ conversationId: number }>; hasMore: boolean }).hits.filter(
+          (h) => h.conversationId === convA.id,
+        ).length,
         1,
       )
       const httpThree = await apiCall(kernel, 'GET', '/api/search?q=quantumtoken&maxPerConversation=3')
       assert.equal(httpThree.status, 200)
       assert.equal(
-        (httpThree.body as Array<{ conversationId: number }>).filter((h) => h.conversationId === convA.id).length,
+        (httpThree.body as { hits: Array<{ conversationId: number }>; hasMore: boolean }).hits.filter(
+          (h) => h.conversationId === convA.id,
+        ).length,
         3,
       )
       for (const badVal of ['0', '21', '-1', 'abc']) {
@@ -353,22 +357,54 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         assert.equal(badRes.code, 'validation_error')
       }
 
-      // Same search via run_action (core:conversations.search)
+      // Same search via run_action (core:conversations.search) with pagination & metadata enrichment
       const searchToolRes = await invokeRunActionTool(
         kernel,
         {
           actionId: 'core:conversations.search',
-          input: { q: 'quantumtoken', maxPerConversation: 2, topLevelOnly: true },
+          input: { q: 'quantumtoken', conversationId: convA.id, maxPerConversation: 2, topLevelOnly: true },
         },
         1,
       )
       assert.equal(searchToolRes.isError, undefined)
-      const toolHits = JSON.parse(searchToolRes.text) as Array<{ conversationId: number; entryId?: number }>
+      const toolSearchBody = JSON.parse(searchToolRes.text) as {
+        hits: Array<{ conversationId: number; entryId?: number; profileId?: string; ownedBy?: string; updatedAt?: number }>
+        hasMore: boolean
+      }
+      const toolHits = toolSearchBody.hits
       assert.equal(toolHits.filter((h) => h.conversationId === convA.id).length, 2)
+      assert.equal(toolSearchBody.hasMore, false)
       for (const hit of toolHits) {
         assert.equal(typeof hit.entryId, 'number')
         assert.ok(Number.isSafeInteger(hit.entryId) && hit.entryId! > 0)
+        assert.equal(typeof hit.profileId, 'string')
+        assert.equal(hit.ownedBy, 'human')
+        assert.equal(typeof hit.updatedAt, 'number')
       }
+
+      // Offset pagination + hasMore on core:conversations.search
+      const searchPage1 = await postCoreAction(kernel, 'conversations', 'search', {
+        q: 'quantumtoken',
+        conversationId: convA.id,
+        maxPerConversation: 3,
+        limit: 1,
+        offset: 0,
+      })
+      assert.equal(searchPage1.status, 200)
+      assert.equal(searchPage1.body.hits.length, 1)
+      assert.equal(searchPage1.body.hasMore, true)
+
+      const searchPage2 = await postCoreAction(kernel, 'conversations', 'search', {
+        q: 'quantumtoken',
+        conversationId: convA.id,
+        maxPerConversation: 3,
+        limit: 2,
+        offset: 1,
+      })
+      assert.equal(searchPage2.status, 200)
+      assert.equal(searchPage2.body.hits.length, 2)
+      assert.equal(searchPage2.body.hasMore, false)
+      assert.notEqual(searchPage2.body.hits[0].entryId, searchPage1.body.hits[0].entryId)
 
       // Invalid maxPerConversation: 21 rejected by schema
       const badActionSearch = await postCoreAction(kernel, 'conversations', 'search', {
@@ -409,7 +445,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         q: 'quantumtoken message 2',
       })
       assert.equal(userSearchRes.status, 200)
-      const userHits = userSearchRes.body as Array<{ conversationId: number; entryId?: number }>
+      const userHits = (userSearchRes.body as { hits: Array<{ conversationId: number; entryId?: number }> }).hits
       const userHit = userHits.find((h) => h.conversationId === convA.id)
       assert.ok(userHit !== undefined)
       assert.equal(typeof userHit.entryId, 'number')
@@ -427,7 +463,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         q: 'quantumreply two',
       })
       assert.equal(assistantSearchRes.status, 200)
-      const assistantHits = assistantSearchRes.body as Array<{ conversationId: number; entryId?: number }>
+      const assistantHits = (assistantSearchRes.body as { hits: Array<{ conversationId: number; entryId?: number }> }).hits
       const assistantHit = assistantHits.find((h) => h.conversationId === convA.id)
       assert.ok(assistantHit !== undefined)
       assert.equal(typeof assistantHit.entryId, 'number')
@@ -485,6 +521,40 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const badStatus = await postCoreAction(kernel, 'conversations', 'list', { all: true, status: 'paused' })
       assert.equal(badStatus.status, 400)
       assert.equal(badStatus.code, 'validation_error')
+
+      // New list query filters: q (multi-term AND across title/cwd/profileId/tags), nodeId, cwd prefix, sort, limit, offset.
+      const listByQ = await postCoreAction(kernel, 'conversations', 'list', { all: true, q: 'Child Helmx' })
+      assert.equal(listByQ.status, 200)
+      assert.deepEqual(
+        (listByQ.body as ConversationSummary[]).map((c) => c.id),
+        [childHelmx.id],
+      )
+      const listByNode = await postCoreAction(kernel, 'conversations', 'list', { all: true, nodeId: 'local' })
+      assert.equal(listByNode.status, 200)
+      assert.ok((listByNode.body as ConversationSummary[]).some((c) => c.id === convA.id))
+      const listByCwd = await postCoreAction(kernel, 'conversations', 'list', { all: true, cwd: convA.cwd })
+      assert.equal(listByCwd.status, 200)
+      assert.ok((listByCwd.body as ConversationSummary[]).some((c) => c.id === convA.id))
+      const listPaged1 = await postCoreAction(kernel, 'conversations', 'list', {
+        all: true,
+        sort: 'updatedAt',
+        limit: 1,
+        offset: 0,
+      })
+      const listPaged2 = await postCoreAction(kernel, 'conversations', 'list', {
+        all: true,
+        sort: 'updatedAt',
+        limit: 1,
+        offset: 1,
+      })
+      assert.equal(listPaged1.status, 200)
+      assert.equal(listPaged2.status, 200)
+      assert.equal((listPaged1.body as ConversationSummary[]).length, 1)
+      assert.equal((listPaged2.body as ConversationSummary[]).length, 1)
+      assert.notEqual(
+        (listPaged1.body as ConversationSummary[])[0]!.id,
+        (listPaged2.body as ConversationSummary[])[0]!.id,
+      )
 
       // core:conversations.fork
       const forkRes = await postCoreAction(kernel, 'conversations', 'fork', {
@@ -552,9 +622,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       // Verify queued user & assistant entries are searchable with integer entryId -> readable via core:conversations.entry
       const queuedUserSearch = await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_two' })
       assert.equal(queuedUserSearch.status, 200)
-      const queuedUserHit = (queuedUserSearch.body as Array<{ conversationId: number; entryId?: number }>).find(
-        (h) => h.conversationId === conv.id,
-      )
+      const queuedUserHit = (
+        queuedUserSearch.body as { hits: Array<{ conversationId: number; entryId?: number }> }
+      ).hits.find((h) => h.conversationId === conv.id)
       assert.ok(queuedUserHit !== undefined && typeof queuedUserHit.entryId === 'number' && queuedUserHit.entryId > 0)
       const queuedUserEntry = await postCoreAction(kernel, 'conversations', 'entry', {
         conversationId: conv.id,
@@ -566,9 +636,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
 
       const queuedAssistantSearch = await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_beta' })
       assert.equal(queuedAssistantSearch.status, 200)
-      const queuedAssistantHit = (queuedAssistantSearch.body as Array<{ conversationId: number; entryId?: number }>).find(
-        (h) => h.conversationId === conv.id,
-      )
+      const queuedAssistantHit = (
+        queuedAssistantSearch.body as { hits: Array<{ conversationId: number; entryId?: number }> }
+      ).hits.find((h) => h.conversationId === conv.id)
       assert.ok(queuedAssistantHit !== undefined && typeof queuedAssistantHit.entryId === 'number' && queuedAssistantHit.entryId > 0)
       const queuedAssistantEntry = await postCoreAction(kernel, 'conversations', 'entry', {
         conversationId: conv.id,
@@ -585,21 +655,23 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       await kernel.conversations.waitForIdle(conv.id)
 
       assert.equal(
-        ((await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_two' })).body as unknown[]).length,
+        ((await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_two' })).body as { hits: unknown[] })
+          .hits.length,
         0,
         'rewound user entry must be removed from FTS',
       )
       assert.equal(
-        ((await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_beta' })).body as unknown[]).length,
+        ((await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_beta' })).body as { hits: unknown[] })
+          .hits.length,
         0,
         'rewound assistant entry must be removed from FTS',
       )
 
       const rewrittenSearch = await postCoreAction(kernel, 'conversations', 'search', { q: 'needle_three' })
       assert.equal(rewrittenSearch.status, 200)
-      const rewrittenHit = (rewrittenSearch.body as Array<{ conversationId: number; entryId?: number }>).find(
-        (h) => h.conversationId === conv.id,
-      )
+      const rewrittenHit = (
+        rewrittenSearch.body as { hits: Array<{ conversationId: number; entryId?: number }> }
+      ).hits.find((h) => h.conversationId === conv.id)
       assert.ok(rewrittenHit !== undefined && typeof rewrittenHit.entryId === 'number' && rewrittenHit.entryId > queuedUserHit.entryId!)
       const rewrittenEntry = await postCoreAction(kernel, 'conversations', 'entry', {
         conversationId: conv.id,
@@ -872,6 +944,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       assert.equal(modelsList.status, 200)
       assert.ok(Array.isArray(modelsList.body.models))
 
+      const filteredModels = await postCoreAction(kernel, 'models', 'list', { q: 'faux' })
+      assert.equal(filteredModels.status, 200)
+      assert.ok((filteredModels.body.models as Array<{ provider: string }>).length >= 1)
+      assert.ok(
+        (filteredModels.body.models as Array<{ provider: string; modelId: string }>).every((m) =>
+          `${m.provider}/${m.modelId}`.toLowerCase().includes('faux'),
+        ),
+      )
+      const noModels = await postCoreAction(kernel, 'models', 'list', { q: 'nonexistent-model-xyz' })
+      assert.equal(noModels.status, 200)
+      assert.deepEqual(noModels.body.models, [])
+      assert.deepEqual(noModels.body.thinkingLevels, {})
+
       const providersRes = await postCoreAction(kernel, 'models', 'providers', {})
       assert.equal(providersRes.status, 200)
       assert.ok(Array.isArray(providersRes.body))
@@ -1143,10 +1228,21 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       assert.equal(skillsList.status, 200)
       assert.ok((skillsList.body as Array<{ id: string }>).some((s) => s.id === 'demo-skill'))
 
+      const skillsFiltered = await postCoreAction(kernel, 'skills', 'list', { q: 'demo skill' })
+      assert.equal(skillsFiltered.status, 200)
+      assert.deepEqual((skillsFiltered.body as Array<{ id: string }>).map((s) => s.id), ['demo-skill'])
+
       const skillsCatalog = await postCoreAction(kernel, 'skills', 'catalog', { nodeId: 'local' })
       assert.equal(skillsCatalog.status, 200)
       assert.equal(skillsCatalog.body.nodeId, 'local')
       assert.ok((skillsCatalog.body.skills as Array<{ id: string }>).some((s) => s.id === 'demo-skill'))
+
+      const skillsCatalogFiltered = await postCoreAction(kernel, 'skills', 'catalog', {
+        nodeId: 'local',
+        q: 'demo-skill',
+      })
+      assert.equal(skillsCatalogFiltered.status, 200)
+      assert.deepEqual((skillsCatalogFiltered.body.skills as Array<{ id: string }>).map((s) => s.id), ['demo-skill'])
 
       const badCatalog = await postCoreAction(kernel, 'skills', 'catalog', { nodeId: '  ' })
       assert.equal(badCatalog.status, 400)

@@ -4,7 +4,7 @@
  * Responsibilities:
  * - Check conversation access authorization for artifacts:
  *   - attachment mounting (`isArtifactAuthorized`): self, ancestor conversation chain, or fork source lineage (max depth 32 to prevent cycles);
- *   - read-only inspection (`isArtifactReadable`): self, ancestor/fork-source chain, or derived delegation descendant chain (max depth 32);
+ *   - read-only inspection (`isArtifactReadable`): full agent-human parity for any live (non-deleted) conversation's artifact, plus lineage fallback for tombstoned ancestor/fork-source artifacts retained for live forks (max depth 32);
  * - Resolve and validate attachment artifact IDs (existence, authorization, lightweight ref, metadata);
  * - Assemble model-visible attachment prompt block `[Attached Files]` (with node-independent CLI pull instructions);
  * - Assemble model-visible multimodal content when image attachments are present (plain text / text block + ImageContent base64).
@@ -90,8 +90,18 @@ export class ConversationAttachments {
     return this.isAccessibleAncestorOrSelf(conversationId, artifactConversationId)
   }
 
-  /** Read-only artifact authorization: current conversation, its ancestor/fork-source chain, or its derived delegation descendant chain (parents can inspect child artifacts, while fork sources cannot inspect peer fork artifacts). */
+  /**
+   * Read-only artifact authorization: full agent-human parity allows any conversation to inspect artifacts
+   * belonging to any live (non-deleted) conversation; tombstoned conversations' retained artifacts remain
+   * readable only along their live fork/delegation lineage.
+   */
   isArtifactReadable(conversationId: number, artifactConversationId: number): boolean {
+    if (
+      !this.host.store.isDeleted(artifactConversationId) &&
+      this.host.store.getConv(artifactConversationId) !== undefined
+    ) {
+      return true
+    }
     return (
       this.isAccessibleAncestorOrSelf(conversationId, artifactConversationId) ||
       this.isParentAncestorOrSelf(artifactConversationId, conversationId)

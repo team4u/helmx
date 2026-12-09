@@ -10,7 +10,12 @@ import { Type, type Static } from 'typebox'
 import { NODE_ID_PATTERN, NODE_ID_REGEX } from './agent-exec.js'
 import type { ProfileStarterPrompt, PromptTemplate, ProviderConfig } from './assets.js'
 import { MODEL_REF_PATTERN, PROMPT_MODEL_SCOPES, TEMPLATE_ID_PATTERN } from './assets.js'
-import { CONVERSATION_STATUSES, MODEL_THINKING_LEVELS, type ConversationListFilter } from './conversation.js'
+import {
+  CONVERSATION_LIST_SORTS,
+  CONVERSATION_STATUSES,
+  MODEL_THINKING_LEVELS,
+  type ConversationListFilter,
+} from './conversation.js'
 import { MAX_CONTEXT_REFERENCES_PER_INPUT } from './context-reference.js'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
 import { ENV_EXEC_MAX_TIMEOUT_MS, type EnvExecRequest, type NodeUpgradeInput } from './env-rpc.js'
@@ -244,11 +249,16 @@ const ConversationBulkDeleteSchema = Type.Object(
 const ConversationSearchQuerySchema = Type.Object(
   {
     q: NonWhitespaceString,
+    conversationId: Type.Optional(SafePositiveInt),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000 })),
     maxPerConversation: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
     profileId: Type.Optional(NonWhitespaceString),
     ownedBy: Type.Optional(Type.Enum(['human', 'helmx'] as const)),
     topLevelOnly: Type.Optional(Type.Boolean()),
+    tag: Type.Optional(NonEmptyString),
+    updatedAfter: Type.Optional(SafeNonNegativeInt),
+    updatedBefore: Type.Optional(SafeNonNegativeInt),
   },
   { additionalProperties: false },
 )
@@ -323,6 +333,44 @@ const ConversationListQuerySchema = Type.Object(
       Type.Boolean({
         description:
           'List all conversations including child and helmx-owned sessions (mutually exclusive with parentConversationId and topLevelOnly: true)',
+      }),
+    ),
+    q: Type.Optional(
+      Type.String({
+        pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source,
+        description:
+          'Optional case-insensitive whitespace-tokenized AND filter matching title, cwd, profileId, or tags',
+      }),
+    ),
+    nodeId: Type.Optional(
+      Type.String({
+        pattern: NODE_ID_PATTERN,
+        description: 'Optional compute node ID filter (exact match; unset conversation nodeId defaults to local)',
+      }),
+    ),
+    cwd: Type.Optional(
+      Type.String({
+        pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source,
+        description: 'Optional workspace directory filter (exact match or directory prefix)',
+      }),
+    ),
+    sort: Type.Optional(
+      Type.Enum(CONVERSATION_LIST_SORTS, {
+        description: "Sort order: 'id' (default, newest created first) or 'updatedAt' (most recently updated first)",
+      }),
+    ),
+    limit: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        maximum: 500,
+        description: 'Optional maximum number of conversations to return (1..500; omit to return all matching)',
+      }),
+    ),
+    offset: Type.Optional(
+      Type.Integer({
+        minimum: 0,
+        maximum: 100_000,
+        description: 'Optional number of conversations to skip after filtering and sorting (0..100000, default 0)',
       }),
     ),
   },

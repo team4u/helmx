@@ -490,46 +490,55 @@ test('search,models,plugins,actions list,status', async (t) => {
   const hub = await startMockHub(
     {
       'GET /api/search?q=hello%20world': () => ({
-        body: [
-          {
-            conversationId: 1,
-            entryId: 2,
-            title: 'Greeting',
-            snippet: 'hello world snippet',
-            highlights: [
-              { start: 0, end: 5 },
-              { start: 6, end: 11 },
-            ],
-          },
-        ],
+        body: {
+          hits: [
+            {
+              conversationId: 1,
+              entryId: 2,
+              title: 'Greeting',
+              snippet: 'hello world snippet',
+              highlights: [
+                { start: 0, end: 5 },
+                { start: 6, end: 11 },
+              ],
+            },
+          ],
+          hasMore: false,
+        },
       }),
       'GET /api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10': () => ({
-        body: [
-          {
-            conversationId: 2,
-            entryId: 5,
-            title: 'Worker',
-            snippet: 'hello world worker',
-            highlights: [{ start: 0, end: 11 }],
-          },
-        ],
+        body: {
+          hits: [
+            {
+              conversationId: 2,
+              entryId: 5,
+              title: 'Worker',
+              snippet: 'hello world worker',
+              highlights: [{ start: 0, end: 11 }],
+            },
+          ],
+          hasMore: false,
+        },
       }),
       'GET /api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10&maxPerConversation=3': () => ({
-        body: [
-          {
-            conversationId: 2,
-            entryId: 5,
-            title: 'Worker',
-            snippet: 'hello world worker',
-            highlights: [{ start: 0, end: 11 }],
-          },
-        ],
+        body: {
+          hits: [
+            {
+              conversationId: 2,
+              entryId: 5,
+              title: 'Worker',
+              snippet: 'hello world worker',
+              highlights: [{ start: 0, end: 11 }],
+            },
+          ],
+          hasMore: false,
+        },
       }),
       'GET /api/search?q=hello&ownedBy=human&limit=5': () => ({
-        body: [],
+        body: { hits: [], hasMore: false },
       }),
       'GET /api/search?q=hello&maxPerConversation=20': () => ({
-        body: [],
+        body: { hits: [], hasMore: false },
       }),
       'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt', available: true }, { provider: 'anthropic', modelId: 'sonnet', available: true }], thinkingLevels: {} } }),
       'GET /api/models/providers': () => ({ body: [{ id: 'deepseek', name: 'DeepSeek', modelCount: 2, authMethods: [{ type: 'api_key', label: 'API Key' }] }] }),
@@ -570,9 +579,13 @@ test('search,models,plugins,actions list,status', async (t) => {
   const s = await runCliCaptured(['search', 'hello', 'world', '--json'], env)
   assert.equal(s.code, 0, s.err)
   assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello%20world')
-  const parsedSearchJson = JSON.parse(s.out) as Array<{ entryId?: unknown; highlights?: unknown }>
-  assert.equal(parsedSearchJson[0]?.entryId, 2)
-  assert.deepEqual(parsedSearchJson[0]?.highlights, [
+  const parsedSearchJson = JSON.parse(s.out) as {
+    hits: Array<{ entryId?: unknown; highlights?: unknown }>
+    hasMore: boolean
+  }
+  assert.equal(parsedSearchJson.hasMore, false)
+  assert.equal(parsedSearchJson.hits[0]?.entryId, 2)
+  assert.deepEqual(parsedSearchJson.hits[0]?.highlights, [
     { start: 0, end: 5 },
     { start: 6, end: 11 },
   ])
@@ -591,7 +604,7 @@ test('search,models,plugins,actions list,status', async (t) => {
     hub.recorded.hits.at(-1)?.path,
     '/api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10',
   )
-  assert.equal(JSON.parse(sFiltered.out)[0]?.conversationId, 2)
+  assert.equal(JSON.parse(sFiltered.out).hits[0]?.conversationId, 2)
 
   const sHumanOwned = await runCliCaptured(['search', 'hello', '--owned-by', 'human', '--limit', '5', '--json'], env)
   assert.equal(sHumanOwned.code, 0, sHumanOwned.err)
@@ -837,7 +850,7 @@ test('strict decimal numeric flags and command-aware --json/--help value preserv
   const hub = await startMockHub(
     {
       'POST /api/conversations': (body) => ({ body: { id: 42, ...(body as Record<string, unknown>) } }),
-      'GET /api/search?q=q&limit=25': () => ({ body: [] }),
+      'GET /api/search?q=q&limit=25': () => ({ body: { hits: [], hasMore: false } }),
     },
     { autoRegisterCleanup: t },
   )

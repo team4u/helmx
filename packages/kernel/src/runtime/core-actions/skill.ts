@@ -3,7 +3,7 @@
  * `SKILL_CORE_OPERATIONS` retains the public `core:skills.kits_*` identities. Their `delegate` metadata
  * binds execution to plugin actions, so these operations need no kernel handler.
  */
-import { SKILL_CORE_OPERATIONS } from '@helmx/protocol'
+import { SKILL_CORE_OPERATIONS, filterSkillSummaries } from '@helmx/protocol'
 import { parseSkillSaveBody } from '../../shared/request-validation.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { readSkillForOperation } from '../scoped-skills.js'
@@ -12,13 +12,17 @@ import type { CoreActionRegistrar } from './shared.js'
 
 export function registerSkillCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: CoreActionRegistrar): void {
   registerCoreActionsFromOperations(pluginHost, SKILL_CORE_OPERATIONS, {
-    'skills.list': async () => runtime.skills.list(),
+    'skills.list': async (input) =>
+      filterSkillSummaries(await runtime.skills.list(), input.q as string | undefined),
 
-    'skills.catalog': (input) =>
-      runtime.scopedSkills.listCatalog({
+    'skills.catalog': async (input) => {
+      const catalog = await runtime.scopedSkills.listCatalog({
         nodeId: input.nodeId as string,
         ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
-      }),
+      })
+      const q = input.q as string | undefined
+      return q !== undefined ? { ...catalog, skills: filterSkillSummaries(catalog.skills, q) } : catalog
+    },
 
     'skills.read': (input) =>
       readSkillForOperation(runtime.skills, runtime.scopedSkills, {

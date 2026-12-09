@@ -226,7 +226,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       // Reopening after close returns must observe the flushed writes (close didn't exit early).
       const reopened = await reopen()
       assert.ok(reopened.store.getConv(10))
-      const hits = await reopened.store.search('body')
+      const { hits } = await reopened.store.search('body')
       assert.equal(hits.length, 1)
     }, { parentDir: dir, prefix: 'close-' })
   })
@@ -279,7 +279,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     store.indexFts(5, 1, 'old-title', 'hello world alpha')
     store.indexFts(5, 1, 'old-title', 'hello world alpha')
     store.indexFts(5, 2, 'old-title', 'beta gamma')
-    let hits = await store.search('hello') // search internally awaits flushPublic first
+    let { hits } = await store.search('hello') // search internally awaits flushPublic first
     assert.equal(hits.length, 1, 'same entry must have at most one index row')
     assert.equal(hits[0]?.entryId, 1)
     // Title change updates all FTS rows for that conversation (not just one).
@@ -290,7 +290,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     )
     assert.equal(titleRows.length, 2)
     for (const r of titleRows) assert.equal(r.title, 'new-title')
-    hits = await store.search('beta')
+    ;({ hits } = await store.search('beta'))
     assert.equal(hits.length, 1)
     assert.equal(hits[0]?.entryId, 2)
     await store.close()
@@ -320,8 +320,8 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       const reopened = await openStoreAt(base)
       try {
         assert.equal(reopened.store.getConv(50)?.title, 'original-title')
-        assert.equal((await reopened.store.search('original-title')).length, 1)
-        assert.equal((await reopened.store.search('broken-new-title')).length, 0)
+        assert.equal((await reopened.store.search('original-title')).hits.length, 1)
+        assert.equal((await reopened.store.search('broken-new-title')).hits.length, 0)
       } finally {
         await reopened.store.close()
         await reopened.database.close()
@@ -346,7 +346,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       /injected/,
     )
     // Rollback preserves previous index (derived index is never dropped on rebuild failure).
-    const hits = await store.search('original')
+    const { hits } = await store.search('original')
     assert.equal(hits.length, 1)
     await store.close()
     await database.close()
@@ -389,7 +389,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     assert.equal(reopened.store.getConv(11), undefined)
     assert.ok(reopened.store.isDeleted(11))
     assert.equal(reopened.store.listAsks().filter((a) => a.conversationId === 11).length, 0)
-    assert.equal((await reopened.store.search('findme')).length, 0)
+    assert.equal((await reopened.store.search('findme')).hits.length, 0)
     await reopened.store.close()
     await reopened.database.close()
     await rm(base, { recursive: true, force: true })
@@ -759,23 +759,23 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       )
 
       // 3+ char Chinese substring match via trigram MATCH (fails under legacy unicode61).
-      const connPoolHits = await store.search('连接池')
+      const { hits: connPoolHits } = await store.search('连接池')
       assert.equal(connPoolHits.length, 1)
       assert.equal(connPoolHits[0]?.conversationId, 1)
       assert.equal(connPoolHits[0]?.title, '数据库架构设计')
       assertValidHighlights(connPoolHits[0]!, ['连接池'])
 
       // 2-char & 1-char Chinese / ASCII short queries via honest instr(lower(...)) scan.
-      const loginHits = await store.search('登录')
+      const { hits: loginHits } = await store.search('登录')
       assert.equal(loginHits.length, 2)
       for (const hit of loginHits) assertValidHighlights(hit, ['登录'])
 
-      const singleCn = await store.search('白')
+      const { hits: singleCn } = await store.search('白')
       assert.equal(singleCn.length, 1)
       assert.equal(singleCn[0]?.conversationId, 2)
       assertValidHighlights(singleCn[0]!, ['白'])
 
-      const shortEn = await store.search('ai')
+      const { hits: shortEn } = await store.search('ai')
       assert.equal(shortEn.length, 1)
       assert.equal(shortEn[0]?.conversationId, 3)
       assert.equal(shortEn[0]?.title, 'AI 鉴权笔记')
@@ -784,21 +784,21 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.deepEqual(shortEn[0]?.highlights, [])
 
       // Mixed query (>=3 char + <3 char): MUST enforce the <3 term (regression: trigram MATCH silently ignores <3 phrases).
-      const mixedMatch = await store.search('数据库 登录')
+      const { hits: mixedMatch } = await store.search('数据库 登录')
       assert.equal(mixedMatch.length, 1)
       assert.equal(mixedMatch[0]?.conversationId, 1)
       assert.equal(mixedMatch[0]?.entryId, 2)
       assertValidHighlights(mixedMatch[0]!, ['数据库', '登录'])
 
-      const mixedMiss = await store.search('数据库 绝无')
+      const { hits: mixedMiss } = await store.search('数据库 绝无')
       assert.equal(mixedMiss.length, 0, 'absent 2-char term in mixed query must not be silently ignored')
 
       // Multi-word AND semantics: entries matching only one word must be excluded.
-      const multiAnd = await store.search('连接池 白屏')
+      const { hits: multiAnd } = await store.search('连接池 白屏')
       assert.equal(multiAnd.length, 0)
 
       // Cross-column AND: first term in title + second term in body.
-      const crossCol = await store.search('架构 重试')
+      const { hits: crossCol } = await store.search('架构 重试')
       assert.equal(crossCol.length, 1)
       assert.equal(crossCol[0]?.conversationId, 1)
       assert.equal(crossCol[0]?.entryId, 2)
@@ -806,7 +806,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       // Special FTS5 syntax characters, LIKE wildcards, and NUL bytes must never throw or inject.
       for (const q of ['foo_bar', '100%', 'a*b', '[REDACTED]', 'NOT', 'title:foo']) {
-        const hits = await store.search(q)
+        const { hits } = await store.search(q)
         assert.equal(hits.length, 1, `literal query ${q} should match entry 4`)
         assert.equal(hits[0]?.conversationId, 4)
         assertValidHighlights(hits[0]!, [q])
@@ -815,21 +815,21 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.upsertConv(conv(6, { title: 'Phrase Search' }))
       store.indexFts(6, 1, 'Phrase Search', 'Configure rate limit backoff for upstream gateway')
       store.indexFts(6, 2, 'Phrase Search', 'Rate of requests exceeds the configured limit')
-      const phraseHits = await store.search('"rate limit"')
+      const { hits: phraseHits } = await store.search('"rate limit"')
       assert.equal(phraseHits.length, 1, 'quoted phrase must match contiguous words only')
       assert.equal(phraseHits[0]?.conversationId, 6)
       assert.equal(phraseHits[0]?.entryId, 1)
       assertValidHighlights(phraseHits[0]!, ['rate limit'])
-      const phrasePlusWord = await store.search('"rate limit" gateway')
+      const { hits: phrasePlusWord } = await store.search('"rate limit" gateway')
       assert.equal(phrasePlusWord.length, 1)
       assert.equal(phrasePlusWord[0]?.entryId, 1)
       assertValidHighlights(phrasePlusWord[0]!, ['rate limit', 'gateway'])
       // Unclosed quote remains literal (never throws or drops terms).
-      const unclosedQuote = await store.search('"quoted')
+      const { hits: unclosedQuote } = await store.search('"quoted')
       assert.equal(unclosedQuote.length, 1)
       assert.equal(unclosedQuote[0]?.conversationId, 4)
-      assert.deepEqual(await store.search('   \u0000  '), [])
-      const nulSplit = await store.search('foo_bar\u0000100%')
+      assert.deepEqual(await store.search('   \u0000  '), { hits: [], hasMore: false })
+      const { hits: nulSplit } = await store.search('foo_bar\u0000100%')
       assert.equal(nulSplit.length, 1)
       assert.equal(nulSplit[0]?.conversationId, 4)
 
@@ -838,7 +838,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.upsertConv(conv(5, { title: 'Long Multi-Term' }))
       store.indexFts(5, 1, 'Long Multi-Term', fifteenTerms.join(' '))
       store.indexFts(5, 2, 'Long Multi-Term', fifteenTerms.slice(0, 14).join(' '))
-      const allFifteenHits = await store.search(fifteenTerms.join(' '))
+      const { hits: allFifteenHits } = await store.search(fifteenTerms.join(' '))
       assert.equal(allFifteenHits.length, 1, '15th term must be enforced honestly (entry missing term 15 excluded)')
       assert.equal(allFifteenHits[0]?.entryId, 1)
 
@@ -859,7 +859,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assert.ok(longToken.length > 256 && longToken.length <= MAX_SEARCH_QUERY_CHARS)
       store.upsertConv(conv(6, { title: 'URL Trace' }))
       store.indexFts(6, 101, 'URL Trace', `prefix filler ${'context '.repeat(30)}${longToken} trailing text`)
-      const longTokenHits = await store.search(longToken)
+      const { hits: longTokenHits } = await store.search(longToken)
       assert.equal(longTokenHits.length, 1)
       assert.equal(longTokenHits[0]?.entryId, 101, 'long-token body match must retain locatable entryId')
       assertValidHighlights(longTokenHits[0]!, [longToken])
@@ -885,7 +885,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.indexFts(2, 1, 'Misc Notes', 'Mentioned kubernetes once while reviewing logs.')
       store.indexFts(3, 1, 'Cluster Ops', 'Upgrading kubernetes control plane nodes.')
 
-      const hits = await store.search('kubernetes')
+      const { hits } = await store.search('kubernetes')
       // Conv #1 has 5 matches but default cap limits it to 2, allowing conv #2 and #3 to surface.
       assert.equal(hits.filter((h) => h.conversationId === 1).length, 2, 'default per-conversation cap must limit conv #1 to 2 hits')
       assert.equal(hits.length, 4)
@@ -899,7 +899,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       }
 
       // Custom cap / limit options.
-      const singlePerConv = await store.search('kubernetes', { limit: 10, maxPerConversation: 1 })
+      const { hits: singlePerConv } = await store.search('kubernetes', { limit: 10, maxPerConversation: 1 })
       assert.equal(singlePerConv.length, 3)
       assert.equal(new Set(singlePerConv.map((h) => h.conversationId)).size, 3)
 
@@ -910,7 +910,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.indexFts(11, 1, '配置中心', '查看默认参数列表。')
       store.indexFts(11, 2, '配置中心', '好的收到。')
       store.indexFts(11, 3, '配置中心', 'ok')
-      const shortRanked = await store.search('配置')
+      const { hits: shortRanked } = await store.search('配置')
       assert.equal(shortRanked.length, 2, 'multiple title-only messages in conv 11 must collapse to one conversation-level hit')
       assert.equal(shortRanked[0]?.conversationId, 11, 'short-query title hit must rank ahead of body-only hit')
       assert.equal(shortRanked[0]?.entryId, undefined, 'title-only hit must omit entryId rather than pointing at an unrelated message')
@@ -934,7 +934,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.upsertConv(conv(14, { title: '专属架构专题纯标题' }))
       store.indexFts(14, 1, '专属架构专题纯标题', '纯闲聊消息一')
       store.indexFts(14, 2, '专属架构专题纯标题', '纯闲聊消息二')
-      const titleVsBody = await store.search('专属架构专题')
+      const { hits: titleVsBody } = await store.search('专属架构专题')
       const c13Hits = titleVsBody.filter((h) => h.conversationId === 13)
       assert.equal(c13Hits.length, 1, 'conv 13 should keep only its real body hit and drop redundant title-only rows')
       assert.equal(c13Hits[0]?.entryId, 4, 'long body hit must beat shorter title-only "ok" rows in same conversation')
@@ -947,7 +947,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       // 3. XSS / HTML safety: plain text preserved verbatim, zero injected tags, exact UTF-16 highlights.
       store.upsertConv(conv(12, { title: '' }))
       store.indexFts(12, 1, '', 'Use <script>alert(1)</script> and <mark>数据库</mark> safely.')
-      const xssHits = await store.search('数据库')
+      const { hits: xssHits } = await store.search('数据库')
       assert.equal(xssHits.length, 1)
       assert.equal(xssHits[0]?.title, undefined, 'empty title must be omitted rather than empty string')
       assert.equal(xssHits[0]?.snippet, 'Use <script>alert(1)</script> and <mark>数据库</mark> safely.')
@@ -980,11 +980,11 @@ describe('HelmxStore durability layer (real SQLite)', () => {
     const base = await mkdtemp(join(dir, 'fts-filter-'))
     const { store, database } = await openStoreAt(base)
     try {
-      // Seed conversations with diverse profileId, ownedBy, and parentConversationId.
-      store.upsertConv(conv(1, { title: '部署规划', profileId: 'assistant', ownedBy: 'human' }))
-      store.upsertConv(conv(2, { title: '部署子任务', profileId: 'assistant', ownedBy: 'helmx', parentConversationId: 1 }))
-      store.upsertConv(conv(3, { title: '运维部署', profileId: 'ops', ownedBy: 'helmx' }))
-      store.upsertConv(conv(4, { title: '人工运维', profileId: 'ops', ownedBy: 'human', parentConversationId: 3 }))
+      // Seed conversations with diverse profileId, ownedBy, parentConversationId, tags, and updatedAt.
+      store.upsertConv(conv(1, { title: '部署规划', profileId: 'assistant', ownedBy: 'human', tags: ['prod', 'release'], updatedAt: 1000 }))
+      store.upsertConv(conv(2, { title: '部署子任务', profileId: 'assistant', ownedBy: 'helmx', parentConversationId: 1, tags: ['ci'], updatedAt: 2000 }))
+      store.upsertConv(conv(3, { title: '运维部署', profileId: 'ops', ownedBy: 'helmx', tags: ['prod'], updatedAt: 3000 }))
+      store.upsertConv(conv(4, { title: '人工运维', profileId: 'ops', ownedBy: 'human', parentConversationId: 3, tags: ['incident'], updatedAt: 4000 }))
 
       // Index rows for conversations 1..4 plus an orphan standalone FTS row (conv 99 has no helmx_conversations row).
       store.indexFts(1, 1, '部署规划', '部署 pipeline 优化与灰度上线。')
@@ -995,16 +995,25 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       // Unfiltered (and topLevelOnly: false) queries must stay unjoined so standalone FTS rows remain visible.
       const unfilteredTrigram = await store.search('pipeline')
+      assert.equal(unfilteredTrigram.hasMore, false)
       assert.deepEqual(
-        unfilteredTrigram.map((h) => h.conversationId).sort((a, b) => a - b),
+        unfilteredTrigram.hits.map((h) => h.conversationId).sort((a, b) => a - b),
         [1, 2, 3, 4, 99],
       )
-      const unfilteredShort = await store.search('部署')
+      // Live conversation hits carry profileId / ownedBy / updatedAt; orphan row omits them cleanly.
+      const conv1Hit = unfilteredTrigram.hits.find((h) => h.conversationId === 1)!
+      assert.equal(conv1Hit.profileId, 'assistant')
+      assert.equal(conv1Hit.ownedBy, 'human')
+      assert.equal(conv1Hit.updatedAt, 1000)
+      const orphanHit = unfilteredTrigram.hits.find((h) => h.conversationId === 99)!
+      assert.equal(orphanHit.profileId, undefined)
+
+      const { hits: unfilteredShort } = await store.search('部署')
       assert.deepEqual(
         unfilteredShort.map((h) => h.conversationId).sort((a, b) => a - b),
         [1, 2, 3, 4, 99],
       )
-      const explicitFalseTopLevel = await store.search('pipeline', { topLevelOnly: false })
+      const { hits: explicitFalseTopLevel } = await store.search('pipeline', { topLevelOnly: false })
       assert.deepEqual(
         explicitFalseTopLevel.map((h) => h.conversationId).sort((a, b) => a - b),
         [1, 2, 3, 4, 99],
@@ -1012,7 +1021,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       // profileId filter across trigram (>=3), short (<3), and mixed (>=3 + <3) queries.
       for (const q of ['pipeline', '部署', 'pipeline 部署']) {
-        const opsHits = await store.search(q, { profileId: 'ops' })
+        const { hits: opsHits } = await store.search(q, { profileId: 'ops' })
         assert.deepEqual(
           opsHits.map((h) => h.conversationId).sort((a, b) => a - b),
           [3, 4],
@@ -1022,13 +1031,13 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       // ownedBy filter across trigram and short queries.
       for (const q of ['pipeline', '部署']) {
-        const humanHits = await store.search(q, { ownedBy: 'human' })
+        const { hits: humanHits } = await store.search(q, { ownedBy: 'human' })
         assert.deepEqual(
           humanHits.map((h) => h.conversationId).sort((a, b) => a - b),
           [1, 4],
           `ownedBy=human failed for query "${q}"`,
         )
-        const autoHits = await store.search(q, { ownedBy: 'helmx' })
+        const { hits: autoHits } = await store.search(q, { ownedBy: 'helmx' })
         assert.deepEqual(
           autoHits.map((h) => h.conversationId).sort((a, b) => a - b),
           [2, 3],
@@ -1038,13 +1047,40 @@ describe('HelmxStore durability layer (real SQLite)', () => {
 
       // topLevelOnly: true excludes child conversations (2 and 4) and orphan row (99).
       for (const q of ['pipeline', '部署', 'pipeline 部署']) {
-        const topHits = await store.search(q, { topLevelOnly: true })
+        const { hits: topHits } = await store.search(q, { topLevelOnly: true })
         assert.deepEqual(
           topHits.map((h) => h.conversationId).sort((a, b) => a - b),
           [1, 3],
           `topLevelOnly failed for query "${q}"`,
         )
       }
+
+      // tag & updatedAfter/updatedBefore filters.
+      const { hits: prodTagged } = await store.search('pipeline', { tag: 'prod' })
+      assert.deepEqual(
+        prodTagged.map((h) => h.conversationId).sort((a, b) => a - b),
+        [1, 3],
+      )
+      const { hits: timeWindow } = await store.search('部署', { updatedAfter: 2000, updatedBefore: 3000 })
+      assert.deepEqual(
+        timeWindow.map((h) => h.conversationId).sort((a, b) => a - b),
+        [2, 3],
+      )
+
+      // Offset pagination + hasMore.
+      const page1 = await store.search('pipeline', { limit: 2, offset: 0 })
+      assert.equal(page1.hits.length, 2)
+      assert.equal(page1.hasMore, true)
+      const page2 = await store.search('pipeline', { limit: 2, offset: 2 })
+      assert.equal(page2.hits.length, 2)
+      assert.equal(page2.hasMore, true)
+      const page3 = await store.search('pipeline', { limit: 2, offset: 4 })
+      assert.equal(page3.hits.length, 1)
+      assert.equal(page3.hasMore, false)
+      assert.deepEqual(
+        [...page1.hits, ...page2.hits, ...page3.hits].map((h) => h.conversationId).sort((a, b) => a - b),
+        [1, 2, 3, 4, 99],
+      )
 
       // Combined filters + limit.
       const combined = await store.search('pipeline 部署', {
@@ -1053,20 +1089,22 @@ describe('HelmxStore durability layer (real SQLite)', () => {
         topLevelOnly: true,
         limit: 1,
       })
-      assert.deepEqual(combined.map((h) => h.conversationId), [1])
+      assert.deepEqual(combined.hits.map((h) => h.conversationId), [1])
+      assert.equal(combined.hasMore, false)
 
       const limited = await store.search('pipeline', { limit: 2 })
-      assert.equal(limited.length, 2)
+      assert.equal(limited.hits.length, 2)
+      assert.equal(limited.hasMore, true)
 
       // Ownership update via setConvOwnership is immediately visible after search pre-flush.
       store.setConvOwnership(1, 'helmx')
-      const afterOwnershipFlip = await store.search('pipeline', { ownedBy: 'helmx', topLevelOnly: true })
+      const { hits: afterOwnershipFlip } = await store.search('pipeline', { ownedBy: 'helmx', topLevelOnly: true })
       assert.deepEqual(
         afterOwnershipFlip.map((h) => h.conversationId).sort((a, b) => a - b),
         [1, 3],
       )
 
-      const maxPerConvBoundary = await store.search('pipeline', { maxPerConversation: 20 })
+      const { hits: maxPerConvBoundary } = await store.search('pipeline', { maxPerConversation: 20 })
       assert.ok(maxPerConvBoundary.length >= 1)
 
       // Invalid SearchOptions fail explicitly with 400 validation_error (even on whitespace query).
@@ -1075,10 +1113,17 @@ describe('HelmxStore durability layer (real SQLite)', () => {
         { profileId: '   ' },
         { ownedBy: 'bot' },
         { topLevelOnly: 'yes' },
+        { tag: '' },
+        { updatedAfter: -1 },
+        { updatedBefore: -1 },
+        { updatedAfter: 2000, updatedBefore: 1000 },
         { limit: 0 },
         { limit: -1 },
         { limit: 1.5 },
         { limit: 101 },
+        { offset: -1 },
+        { offset: 1.5 },
+        { offset: 10_001 },
         { maxPerConversation: 0 },
         { maxPerConversation: -1 },
         { maxPerConversation: 1.5 },
@@ -1149,7 +1194,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       // Steady-state reopen: needsFtsRebuild is false (no redundant rebuild).
       const steady = await openStoreAt(base)
       assert.equal(steady.store.needsFtsRebuild, false)
-      const hits = await steady.store.search('连接池')
+      const { hits } = await steady.store.search('连接池')
       assert.equal(hits.length, 1)
       await steady.store.close()
       await steady.database.close()
@@ -1192,18 +1237,18 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       replayRelease.resolve()
       await rebuild1
 
-      const liveHits = await store.search('中文增量')
+      const { hits: liveHits } = await store.search('中文增量')
       assert.equal(liveHits.length, 1, 'concurrent indexFts during replay must not be lost')
       assert.equal(liveHits[0]?.conversationId, 20)
       assert.equal(liveHits[0]?.entryId, 99)
 
-      const renamedHits = await store.search('alpha')
+      const { hits: renamedHits } = await store.search('alpha')
       assert.equal(renamedHits.length, 1)
       assert.equal(renamedHits[0]?.title, 'renamed-during-rebuild', 'concurrent title update must be reflected')
 
-      assert.equal((await store.search('ghostconv')).length, 0, 'deleted conversation must never be resurrected by rebuild')
-      assert.equal((await store.search('rewoundentry')).length, 0, 'removed entry must never be resurrected by rebuild')
-      assert.equal((await store.search('keptentry')).length, 1)
+      assert.equal((await store.search('ghostconv')).hits.length, 0, 'deleted conversation must never be resurrected by rebuild')
+      assert.equal((await store.search('rewoundentry')).hits.length, 0, 'removed entry must never be resurrected by rebuild')
+      assert.equal((await store.search('keptentry')).hits.length, 1)
 
       // Overlapping rebuild calls serialize strictly rather than interleaving overlays.
       const order: string[] = []
@@ -1225,8 +1270,8 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       gate1.resolve()
       await Promise.all([first, second])
       assert.deepEqual(order, ['r1-start', 'r1-end', 'r2-start', 'r2-end'])
-      assert.equal((await store.search('secondpass')).length, 1)
-      assert.equal((await store.search('firstpass')).length, 0)
+      assert.equal((await store.search('secondpass')).hits.length, 1)
+      assert.equal((await store.search('firstpass')).hits.length, 0)
     } finally {
       await store.close()
       await database.close()
@@ -1357,20 +1402,20 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.indexFts(77, 42, 'Alpha Project', 'second delta payload')
 
       // Cross-title-and-body multi-term AND query works intact and returns positive integer entryId.
-      const initialHits = await store.search('Alpha needle')
+      const { hits: initialHits } = await store.search('Alpha needle')
       assert.equal(initialHits.length, 1)
       assert.equal(initialHits[0]!.conversationId, 77)
       assert.equal(initialHits[0]!.entryId, 1)
 
       // Title update rewrites FTS rows via helmx_fts_map rowids.
       store.upsertConv(conv(77, { title: 'Omega Project' }))
-      assert.equal((await store.search('Alpha needle')).length, 0)
-      assert.equal((await store.search('Omega needle')).length, 1)
+      assert.equal((await store.search('Alpha needle')).hits.length, 0)
+      assert.equal((await store.search('Omega needle')).hits.length, 1)
 
       // Point removal deletes only the targeted INTEGER entry_id.
       store.removeFtsEntries(77, [42])
-      assert.equal((await store.search('delta')).length, 0)
-      const afterRemoveHits = await store.search('Omega needle')
+      assert.equal((await store.search('delta')).hits.length, 0)
+      const { hits: afterRemoveHits } = await store.search('Omega needle')
       assert.equal(afterRemoveHits.length, 1)
       assert.equal(afterRemoveHits[0]!.entryId, 1)
 
@@ -1413,7 +1458,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       store.deleteConv(77)
       assert.equal(store.listAsksByConversation(77).length, 0)
       assert.equal(store.getPluginSessionDoc('builtin:workflow', 'runs', 77), undefined)
-      assert.equal((await store.search('Omega')).length, 0)
+      assert.equal((await store.search('Omega')).hits.length, 0)
       await store.flushPublic()
     } finally {
       await store.close()
@@ -1470,7 +1515,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
         const entryIdCol = mapCols.find((c) => c.name === 'entry_id')
         assert.equal(entryIdCol?.type.toUpperCase(), 'INTEGER')
         assert.equal(entryIdCol?.notnull, 1)
-        assert.equal((await upgraded.store.search('legacy')).length, 0, 'stale v3 string rows must be wiped')
+        assert.equal((await upgraded.store.search('legacy')).hits.length, 0, 'stale v3 string rows must be wiped')
       } finally {
         await upgraded.store.close()
         await upgraded.database.close()
@@ -1484,7 +1529,7 @@ describe('HelmxStore durability layer (real SQLite)', () => {
           index(1, 10, 'Legacy v3 Conv', 'rebuilt integer entry payload')
         })
         assert.equal(retry.store.needsFtsRebuild, false)
-        const hits = await retry.store.search('rebuilt integer')
+        const { hits } = await retry.store.search('rebuilt integer')
         assert.equal(hits.length, 1)
         assert.equal(hits[0]?.entryId, 10)
         assert.equal(typeof hits[0]?.entryId, 'number')

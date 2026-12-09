@@ -334,14 +334,14 @@ test('小分页投影、FTS 索引重建与新回合失败缓存失效', async (
   assert.ok(!allPaged.includes('ftsq2 page second round old issue') && !allPaged.includes('ftsb page second round old answer'))
   assert.ok(allPaged.includes('ftsq1') && allPaged.includes('ftsq3') && allPaged.includes('ftsq4'))
 
-  assert.ok((await env.kernel.conversations.search('ftsq3')).some((h) => h.conversationId === conv.id))
-  assert.equal((await env.kernel.conversations.search('ftsq2')).filter((h) => h.conversationId === conv.id).length, 0)
-  assert.equal((await env.kernel.conversations.search('ftsb')).filter((h) => h.conversationId === conv.id).length, 0)
+  assert.ok((await env.kernel.conversations.search('ftsq3')).hits.some((h) => h.conversationId === conv.id))
+  assert.equal((await env.kernel.conversations.search('ftsq2')).hits.filter((h) => h.conversationId === conv.id).length, 0)
+  assert.equal((await env.kernel.conversations.search('ftsb')).hits.filter((h) => h.conversationId === conv.id).length, 0)
 
   await env.kernel.conversations.rebuildFts()
-  assert.equal((await env.kernel.conversations.search('ftsb')).filter((h) => h.conversationId === conv.id).length, 0)
-  assert.ok((await env.kernel.conversations.search('ftsq3')).some((h) => h.conversationId === conv.id))
-  assert.ok((await env.kernel.conversations.search('ftsc')).some((h) => h.conversationId === conv.id))
+  assert.equal((await env.kernel.conversations.search('ftsb')).hits.filter((h) => h.conversationId === conv.id).length, 0)
+  assert.ok((await env.kernel.conversations.search('ftsq3')).hits.some((h) => h.conversationId === conv.id))
+  assert.ok((await env.kernel.conversations.search('ftsc')).hits.some((h) => h.conversationId === conv.id))
 
   // 2. 新回答失败时 getLastAssistantText 不返回被覆盖的旧答案
   env.faux.setResponses([

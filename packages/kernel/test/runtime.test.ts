@@ -176,7 +176,7 @@ describe('busy origins and followUp', () => {
       const conv = kernel.conversations.getConversation(1)
       assert.equal(conv.status, 'done')
       // FTS indexes both inputs with integer entryIds
-      const hits = await kernel.conversations.search('second')
+      const { hits } = await kernel.conversations.search('second')
       assert.ok(hits.length >= 1)
       assert.equal(typeof hits[0]?.entryId, 'number')
       assert.ok(Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
@@ -218,7 +218,7 @@ describe('restart recovery', () => {
         await kernel3.close()
       }
       // FTS remains searchable across restarts
-      const hits = await kernel2.conversations.search('pre-restart question')
+      const { hits } = await kernel2.conversations.search('pre-restart question')
       assert.ok(hits.length >= 1)
       assert.equal(typeof hits[0]?.entryId, 'number')
       assert.ok(Number.isSafeInteger(hits[0]?.entryId) && hits[0]!.entryId! > 0)
@@ -350,19 +350,19 @@ describe('KernelRuntime start and close concurrency', () => {
     // 3. Reopen KernelRuntime: must recreate trigram table and rebuild FTS once from pi history.
     const k2 = await openRuntime(dir)
     try {
-      const triHits = await k2.conversations.search('连接池')
+      const { hits: triHits } = await k2.conversations.search('连接池')
       assert.ok(triHits.some((h) => h.conversationId === convId), 'rebuilt trigram index must match 3+ char Chinese substring')
       const firstHit = triHits.find((h) => h.conversationId === convId)!
       assert.equal(firstHit.title, '数据库排障指南')
       assert.ok(Array.isArray(firstHit.highlights) && firstHit.highlights.length >= 1)
       assert.equal(firstHit.snippet.slice(firstHit.highlights[0]!.start, firstHit.highlights[0]!.end), '连接池')
 
-      const shortHits = await k2.conversations.search('登录')
+      const { hits: shortHits } = await k2.conversations.search('登录')
       assert.ok(shortHits.some((h) => h.conversationId === convId), '2-char Chinese query must match after startup rebuild')
 
-      const mixedHits = await k2.conversations.search('数据库 登录')
+      const { hits: mixedHits } = await k2.conversations.search('数据库 登录')
       assert.ok(mixedHits.some((h) => h.conversationId === convId), 'mixed 3-char + 2-char AND query must match')
-      assert.equal((await k2.conversations.search('数据库 绝无')).length, 0, 'mixed AND must reject absent 2-char term')
+      assert.equal((await k2.conversations.search('数据库 绝无')).hits.length, 0, 'mixed AND must reject absent 2-char term')
 
       // Internal pi.system prompts must never be indexed by rebuildFts.
       const inspectDb = new DatabaseSync(dbPath, { readOnly: true })
@@ -404,7 +404,7 @@ describe('KernelRuntime start and close concurrency', () => {
 
     const k3 = await openRuntime(dir)
     try {
-      const probeHits = await k3.conversations.search('sentinel_no_repeat_rebuild_marker')
+      const { hits: probeHits } = await k3.conversations.search('sentinel_no_repeat_rebuild_marker')
       assert.equal(probeHits.length, 1, 'steady-state restart must NOT redundantly wipe and rebuild FTS')
       assert.equal(probeHits[0]?.entryId, 999999)
     } finally {
@@ -457,7 +457,7 @@ describe('KernelRuntime start and close concurrency', () => {
 
     const k4 = await openRuntime(dir)
     try {
-      const recoveredHits = await k4.conversations.search('连接池')
+      const { hits: recoveredHits } = await k4.conversations.search('连接池')
       assert.ok(recoveredHits.some((h) => h.conversationId === convId), 'startup must rebuild FTS from existing pi history')
     } finally {
       await k4.close()

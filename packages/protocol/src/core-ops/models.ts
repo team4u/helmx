@@ -23,8 +23,16 @@ export const MODEL_CORE_OPERATIONS = [
     key: 'models.list',
     domain: 'models',
     id: 'list',
-    description: 'List the available model catalog, thinking levels, and current defaults',
-    inputSchema: CORE_EMPTY_INPUT_SCHEMA,
+    description:
+      'List the available model catalog, thinking levels, and current defaults (supports optional keyword filter q)',
+    inputSchema: s.object({
+      q: s.optional(
+        s.string({
+          minLength: 1,
+          description: 'Optional case-insensitive whitespace-tokenized AND filter matching provider or modelId',
+        }),
+      ),
+    }),
     outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
       ...CORE_HTTP_ROUTES['models.list'],

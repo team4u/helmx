@@ -127,16 +127,26 @@ export interface SearchHighlightRange {
   end: number
 }
 
-/** Filter and pagination options for `GET /api/search` and `ctx.host.searchConversations`. */
+/** Filter and pagination options for `GET /api/search`, `core:conversations.search`, and `ctx.host.searchConversations`. */
 export interface ConversationSearchOptions {
+  /** Restrict hits to a single conversation ID (positive safe integer). */
+  conversationId?: number
   /** Restrict hits to conversations bound to this Profile ID. */
   profileId?: string
   /** Restrict hits by conversation ownership (`'human' | 'helmx'`). */
   ownedBy?: ConversationOwnership
   /** When true, restrict hits to top-level conversations (`parentConversationId` is unset). */
   topLevelOnly?: boolean
+  /** Restrict hits to conversations carrying this exact tag. */
+  tag?: string
+  /** Restrict hits to conversations updated at or after this epoch ms timestamp. */
+  updatedAfter?: number
+  /** Restrict hits to conversations updated at or before this epoch ms timestamp. */
+  updatedBefore?: number
   /** Maximum total hits returned (positive integer; HTTP boundary enforces `1..100`, default 20). */
   limit?: number
+  /** Number of ranked hits to skip for pagination (non-negative integer `0..10000`, default 0). */
+  offset?: number
   /** Maximum hits returned from any single conversation (positive integer `1..20`; default 2). */
   maxPerConversation?: number
 }
@@ -151,12 +161,24 @@ export interface SearchHit {
   entryId?: number
   snippet: string
   title?: string
+  /** Bound Profile ID of the matching conversation (populated when conversation metadata is present). */
+  profileId?: string
+  /** Ownership of the matching conversation (`'human' | 'helmx'`; populated when conversation metadata is present). */
+  ownedBy?: ConversationOwnership
+  /** Last-updated epoch ms timestamp of the matching conversation (populated when conversation metadata is present). */
+  updatedAt?: number
   /**
    * Sorted, non-overlapping UTF-16 `[start, end)` highlight spans inside `snippet` (plain text, zero HTML).
    * Always populated by the kernel search engine (`[]` when only `title` matched so clients do not fabricate snippet highlights);
    * may be omitted by minimal stubs.
    */
   highlights?: SearchHighlightRange[]
+}
+
+/** Paginated response of `GET /api/search?q=...`, `core:conversations.search`, and `ctx.host.searchConversations`. */
+export interface ConversationSearchResponse {
+  hits: SearchHit[]
+  hasMore: boolean
 }
 
 /** Single source of truth for static core CLI command paths (bidirectionally locked with @helmx/cli coreCommands() and the built-in skill SKILL.md). */

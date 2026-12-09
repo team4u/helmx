@@ -60,7 +60,11 @@ import type {
   TargetPathRef,
 } from './scoped-fs.js'
 import type { HostEventEmitPayload, HostEventMap } from './events.js'
-import type { ConversationSearchOptions, ConversationWithdrawResponse, SearchHit } from './http.js'
+import type {
+  ConversationSearchOptions,
+  ConversationSearchResponse,
+  ConversationWithdrawResponse,
+} from './http.js'
 import type { PluginUiContribution, PluginUiRegistry } from './ui.js'
 import type { AgentNamespacedMeta } from './meta.js'
 import type { ExecutionText, LocalizedText } from './locale.js'
@@ -976,10 +980,11 @@ export interface HelmxHostConversationApi {
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
   /**
    * Full-text search across conversation titles and message bodies (same FTS5 engine as `GET /api/search`).
-   * Supports optional metadata filtering (`profileId`, `ownedBy`, `topLevelOnly`) and result caps (`limit`, `maxPerConversation`).
+   * Supports optional metadata filtering (`conversationId`, `profileId`, `ownedBy`, `topLevelOnly`, `tag`,
+   * `updatedAfter`, `updatedBefore`) and pagination (`limit`, `offset`, `maxPerConversation`).
    * Throws 501 `not_supported` when the host has not wired search.
    */
-  searchConversations(query: string, options?: ConversationSearchOptions): Promise<SearchHit[]>
+  searchConversations(query: string, options?: ConversationSearchOptions): Promise<ConversationSearchResponse>
   /** 读取单个会话摘要；不存在时抛 HelmxError。 */
   getConversation(id: number): ConversationSummary
   /** 会话详情（时间线条目 + 元数据；limit 1..500 与 turns 1..50 互斥，view='compact' 保留元数据/耗时并裁掉长正文与 details，cursor 分页）。 */
@@ -1183,7 +1188,7 @@ export interface HelmxHostAssetApi {
     input: { name: string; bytes: Uint8Array; mimeType?: string },
   ): Promise<ArtifactMetadata>
   /**
-   * 授权读取单个产物元数据与原始字节（须属于目标会话或其祖先链，上限 32 跳）：
+   * 授权读取单个产物元数据与原始字节（全平权只读：任意存活会话的产物均可读；墓碑会话的保留产物仅沿存活分叉/祖先链可读）：
    * 产物不存在抛 404 not_found、越权抛 403 artifact_forbidden、盘上文件缺失抛
    * 404 artifact_file_missing；走元数据形状门禁与三层 realpath 防逃逸，返回
    * 独立拷贝的 Uint8Array（不暴露宿主磁盘路径、不共享 Buffer 池）。

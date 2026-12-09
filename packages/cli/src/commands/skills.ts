@@ -672,18 +672,31 @@ export function skillsCommands(): CommandSpec[] {
     customHandlers: {
       'skills list': {
         description:
-          'List available skills: Hub global catalog (GET /api/skills); --current or --node [--cwd] scope to a node and optional workspace (GET /api/skills/scoped/catalog)',
-        flags: SKILL_SCOPE_FLAGS,
+          'List available skills: Hub global catalog (GET /api/skills); --current or --node [--cwd] scope to a node and optional workspace (GET /api/skills/scoped/catalog); supports --q keyword filter',
+        flags: [
+          {
+            name: 'q',
+            type: 'string',
+            help: 'filter skills by case-insensitive keywords matching id, name, description, source, or managedByPlugin',
+          },
+          ...SKILL_SCOPE_FLAGS,
+        ],
         async run(ctx: CommandContext) {
           assertNoExtraPositionals(ctx.positionals, 0)
+          const q = flagValue<string>(ctx.flags, 'q')
+          if (q !== undefined && q.trim() === '') {
+            throw new CliError('--q must be a non-empty string', 'invalid_flag_value')
+          }
           const hub = await ctx.hub()
           const scope = await resolveSkillScope(ctx.flags, ctx.env, hub)
           if (scope === undefined) {
-            printResult(ctx, await hub.get<SkillSummary[]>('/api/skills'))
+            const qs = q !== undefined ? `?q=${encodeURIComponent(q)}` : ''
+            printResult(ctx, await hub.get<SkillSummary[]>(`/api/skills${qs}`))
             return
           }
           const params = new URLSearchParams({ nodeId: scope.nodeId })
           if (scope.cwd !== undefined) params.set('cwd', scope.cwd)
+          if (q !== undefined) params.set('q', q)
           const result = parseSkillCatalogResult(await hub.get(`/api/skills/scoped/catalog?${params.toString()}`))
           if (ctx.json) {
             printResult(ctx, result)

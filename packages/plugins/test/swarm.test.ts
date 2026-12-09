@@ -4116,3 +4116,71 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
     /Note: wake=false/,
   )
 })
+
+test('swarm board_read filters posts by q, from, and kind before applying sinceSeq and limit', async () => {
+  const { createBoardHandlers } = await import('../src/swarm/actions-board.js')
+  const group: CollabGroupRecord = {
+    id: 'grp_filter_read',
+    title: 'Filter Test',
+    coordinatorConversationId: 10,
+    status: 'active',
+    createdAt: 1000,
+    updatedAt: 1000,
+    headSeq: 4,
+    coordinatorNotifiedSeq: 0,
+    coordinatorPendingSeq: 0,
+    members: [
+      {
+        name: 'author',
+        conversationId: 11,
+        profileId: 'coder',
+        access: 'readwrite',
+        isolation: 'inherit',
+        nodeId: 'local',
+        cwd: '/tmp/work',
+        lifecycle: 'active',
+        readCursorSeq: 0,
+        pendingWakeupSeq: 0,
+        createdAt: 1000,
+      },
+      {
+        name: 'verifier',
+        conversationId: 12,
+        profileId: 'reviewer',
+        access: 'readonly',
+        isolation: 'inherit',
+        nodeId: 'local',
+        cwd: '/tmp/work',
+        lifecycle: 'active',
+        readCursorSeq: 0,
+        pendingWakeupSeq: 0,
+        createdAt: 1000,
+      },
+    ],
+  }
+  const posts: BoardPost[] = [
+    makePost(1, { groupId: group.id, from: 'coordinator', to: ['author'], kind: 'brief', body: 'Build login flow' }),
+    makePost(2, { groupId: group.id, from: 'author', to: ['verifier'], kind: 'handoff', body: 'Login flow ready for review' }),
+    makePost(3, { groupId: group.id, from: 'verifier', to: ['coordinator'], kind: 'blocker', body: 'Deploy blocker on oauth callback' }),
+    makePost(4, { groupId: group.id, from: 'verifier', to: ['author'], kind: 'review', body: 'Login callback looks good now' }),
+  ]
+  const handlers = createBoardHandlers(
+    { host: { redact: (t: string) => t } } as never,
+    {
+      groups: {
+        getGroup: (id: string) => (id === group.id ? group : undefined),
+        findGroupByParticipant: () => group,
+        ensurePostsLoaded: async () => posts,
+      },
+    } as never,
+  )
+
+  const byKind = await handlers.boardRead({ groupId: group.id, kind: 'blocker' }, 10)
+  assert.deepEqual(byKind.posts.map((p) => p.seq), [3])
+
+  const byFromAndQ = await handlers.boardRead({ groupId: group.id, from: 'verifier', q: 'login callback' }, 10)
+  assert.deepEqual(byFromAndQ.posts.map((p) => p.seq), [4])
+
+  const byQWithSince = await handlers.boardRead({ groupId: group.id, q: 'login', sinceSeq: 1, limit: 1 }, 10)
+  assert.deepEqual(byQWithSince.posts.map((p) => p.seq), [2])
+})

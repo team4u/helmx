@@ -143,17 +143,34 @@ const MEMORY_SET_OUTPUT_SCHEMA = s.object({
 const MEMORY_DELETE_INPUT_SCHEMA = s.object({ profileId: OPT_PROFILE_ID, topic: SCHEMA_PRIMITIVES.nonEmptyString })
 const MEMORY_DELETE_OUTPUT_SCHEMA = s.object({ profileId: s.string(), deleted: s.boolean(), topic: s.string() })
 
-const MEMORY_SEARCH_INPUT_SCHEMA = s.object({ profileId: OPT_PROFILE_ID, query: SCHEMA_PRIMITIVES.nonEmptyString })
+const MEMORY_SEARCH_INPUT_SCHEMA = s.object({
+  profileId: OPT_PROFILE_ID,
+  allProfiles: s.optional(
+    s.boolean({
+      description: 'When true, search memories across all Profiles (mutually exclusive with profileId)',
+    }),
+  ),
+  query: SCHEMA_PRIMITIVES.nonEmptyString,
+  limit: s.optional(
+    s.integer({
+      minimum: 1,
+      maximum: 200,
+      description: 'Maximum number of matching memory files to return (defaults to 30, max 200)',
+    }),
+  ),
+})
 const MEMORY_SEARCH_OUTPUT_SCHEMA = s.object({
-  profileId: s.string(),
+  profileId: s.optional(s.string()),
   query: s.string(),
   results: s.array(
     s.object({
+      profileId: s.optional(s.string()),
       target: s.string(),
       description: s.optional(s.string()),
       matches: s.array(s.object({ line: s.number(), preview: s.string() })),
     }),
   ),
+  hasMore: s.boolean(),
 })
 
 const MEMORY_CONFIGURE_INPUT_SCHEMA = s.object({ profileId: OPT_PROFILE_ID, enabled: s.boolean(), text: s.optional(s.string()) })
@@ -370,14 +387,54 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof MEMORY_SEARCH_INPUT_SCHEMA>, Infer<typeof MEMORY_SEARCH_OUTPUT_SCHEMA>>({
         id: 'search',
-        description: 'Search memory files',
+        description:
+          'Search memory files with case-insensitive multi-term AND matching (supports optional allProfiles and limit)',
         exposeToPrompt: false,
         idempotent: true,
         inputSchema: MEMORY_SEARCH_INPUT_SCHEMA,
         outputSchema: MEMORY_SEARCH_OUTPUT_SCHEMA,
         async handler(input, context) {
+          if (input.allProfiles === true && input.profileId !== undefined) {
+            throw new HelmxError(
+              'validation_error',
+              'allProfiles and profileId are mutually exclusive',
+              400,
+            )
+          }
+          const maxResults = input.limit ?? 30
+          if (input.allProfiles === true) {
+            const profiles = (await ctx.host.profiles.list()).slice().sort((a, b) => a.id.localeCompare(b.id))
+            const combined: Array<{
+              profileId: string
+              target: string
+              description?: string
+              matches: Array<{ line: number; preview: string }>
+            }> = []
+            let hasMore = false
+            for (const profile of profiles) {
+              const remaining = maxResults - combined.length
+              if (remaining <= 0) {
+                const probe = await store.searchMemoryPage(profile.id, input.query, { limit: 1 })
+                if (probe.results.length > 0) {
+                  hasMore = true
+                  break
+                }
+                continue
+              }
+              const page = await store.searchMemoryPage(profile.id, input.query, { limit: remaining })
+              for (const item of page.results) {
+                combined.push({ ...item, profileId: profile.id })
+              }
+              if (page.hasMore) {
+                hasMore = true
+                break
+              }
+            }
+            return { query: input.query.trim(), results: combined, hasMore }
+          }
           const profileId = await resolveAndRequire(input.profileId, context)
-          return { profileId, query: input.query.trim(), results: await store.searchMemory(profileId, input.query) }
+          const page = await store.searchMemoryPage(profileId, input.query, { limit: maxResults })
+          return { profileId, query: input.query.trim(), results: page.results, hasMore: page.hasMore }
         },
       })
 

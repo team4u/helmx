@@ -270,10 +270,10 @@ test('GET /api/omnibox/search: aggregates FTS5 + multiple helmx.search providers
   })
 
   // /api/search stays completely pure (FTS hits only, zero plugin items)
-  const pureRes = await apiJson<unknown[]>(kernel, 'GET', '/api/search?q=nebula')
+  const pureRes = await apiJson<{ hits: unknown[]; hasMore: boolean }>(kernel, 'GET', '/api/search?q=nebula')
   assert.equal(pureRes.status, 200)
-  assert.ok(Array.isArray(pureRes.body))
-  assert.ok(pureRes.body.length >= 1)
+  assert.ok(Array.isArray(pureRes.body.hits))
+  assert.ok(pureRes.body.hits.length >= 1)
 
   // /api/omnibox/search combines both FTS messages and active plugin providers
   const omniRes = await apiJson<OmniboxSearchResponse>(
@@ -442,14 +442,17 @@ test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-
     {
       conversations: {
         async search() {
-          return [
-            {
-              conversationId: 7,
-              title: `Conv ${SECRET}`,
-              snippet: `Leaked ${SECRET} value`,
-              highlights: [{ start: 0, end: 6 }],
-            },
-          ]
+          return {
+            hits: [
+              {
+                conversationId: 7,
+                title: `Conv ${SECRET}`,
+                snippet: `Leaked ${SECRET} value`,
+                highlights: [{ start: 0, end: 6 }],
+              },
+            ],
+            hasMore: false,
+          }
         },
       },
       plugins: {
@@ -505,7 +508,7 @@ test('GET /api/omnibox/search: validates query params strictly and rejects unsup
 
 test('HTTP routes return honest 501 not_supported when listConfigCatalog or consumeCapability is unwired', async () => {
   const minimalStub = {
-    conversations: { search: () => [] },
+    conversations: { search: () => ({ hits: [], hasMore: false }) },
     plugins: { list: () => [] },
   }
   const catalogRes = await handleApi(new Request('http://hub/api/plugins/config-catalog'), minimalStub as never)
@@ -598,16 +601,22 @@ test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, 
       async search(query: string, opts?: Record<string, unknown>) {
         ftsCalls.push({ query, options: opts })
         if (opts?.conversationId === 42) {
-          return [
-            { conversationId: 42, entryId: 10, title: 'Active Conv', snippet: 'current conv hit 1' },
-            { conversationId: 42, entryId: 11, title: 'Active Conv', snippet: 'current conv hit 2' },
-          ]
+          return {
+            hits: [
+              { conversationId: 42, entryId: 10, title: 'Active Conv', snippet: 'current conv hit 1' },
+              { conversationId: 42, entryId: 11, title: 'Active Conv', snippet: 'current conv hit 2' },
+            ],
+            hasMore: false,
+          }
         }
-        return [
-          { conversationId: 99, entryId: 1, title: 'Global Conv', snippet: 'global hit 1' },
-          { conversationId: 42, entryId: 10, title: 'Active Conv', snippet: 'current conv hit 1' }, // duplicate
-          { conversationId: 100, entryId: 2, title: 'Global Conv 2', snippet: 'global hit 2' },
-        ]
+        return {
+          hits: [
+            { conversationId: 99, entryId: 1, title: 'Global Conv', snippet: 'global hit 1' },
+            { conversationId: 42, entryId: 10, title: 'Active Conv', snippet: 'current conv hit 1' }, // duplicate
+            { conversationId: 100, entryId: 2, title: 'Global Conv 2', snippet: 'global hit 2' },
+          ],
+          hasMore: false,
+        }
       },
     },
     plugins: {
@@ -773,7 +782,7 @@ test('GET /api/omnibox/search: guarantees current-conversation FTS recall even w
   assert.ok(convOnly.body.messages.length >= 1)
   assert.ok(convOnly.body.messages.every((m) => m.conversationId === targetConv.id))
 
-  const shortConvOnly = await kernel.conversations.search('量子', { conversationId: targetConv.id, limit: 10 })
+  const { hits: shortConvOnly } = await kernel.conversations.search('量子', { conversationId: targetConv.id, limit: 10 })
   assert.ok(shortConvOnly.length >= 1)
   assert.ok(shortConvOnly.every((m) => m.conversationId === targetConv.id))
 
@@ -1032,7 +1041,7 @@ test('runOmniboxSearch: validates and redacts plugin secondaryAction, dropping m
   const redact = (text: string) => text.replaceAll(SECRET, '[REDACTED]')
   const res = await runOmniboxSearch(
     {
-      conversations: { search: async () => [] },
+      conversations: { search: async () => ({ hits: [], hasMore: false }) },
       plugins: {
         consumeCapability: () => [
           {

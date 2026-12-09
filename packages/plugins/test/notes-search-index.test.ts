@@ -534,6 +534,57 @@ test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserve
       assert.equal(preservedHits.length, 0)
       assert.equal(preservedTitleHits.length, 1)
       assert.equal(preservedTitleHits[0]?.path, 'offline.md')
+
+      // searchPage: folder prefix, sourceConversationId filter, and offset + hasMore pagination.
+      const captured = '---\ntitle: "Captured Note"\nsource: "helmx://conversation/42"\n---\n\nFTS5 captured note body.'
+      idx.upsertSingleNote('default', {
+        path: 'inbox/2026-12/captured.md',
+        title: 'Captured Note',
+        tags: ['capture'],
+        content: captured,
+        modifiedAt: 1005,
+        size: Buffer.byteLength(captured, 'utf8'),
+      })
+      const secondNote = '---\ntitle: "Topic Note"\n---\n\nFTS5 topic note body.'
+      idx.upsertSingleNote('default', {
+        path: 'topics/second.md',
+        title: 'Topic Note',
+        tags: ['arch'],
+        content: secondNote,
+        modifiedAt: 1004,
+        size: Buffer.byteLength(secondNote, 'utf8'),
+      })
+      const thirdNote = '---\ntitle: "Project Note"\n---\n\nOther project content.'
+      idx.upsertSingleNote('default', {
+        path: 'projects/third.md',
+        title: 'Project Note',
+        tags: [],
+        content: thirdNote,
+        modifiedAt: 1003,
+        size: Buffer.byteLength(thirdNote, 'utf8'),
+      })
+      const bySource = idx.searchPage({ query: '', sourceConversationId: 42 })
+      assert.equal(bySource.hasMore, false)
+      assert.deepEqual(bySource.hits.map((h) => h.path), ['inbox/2026-12/captured.md'])
+
+      const byFolder = idx.searchPage({ query: 'FTS5', folder: 'inbox' })
+      assert.equal(byFolder.hasMore, false)
+      assert.deepEqual(byFolder.hits.map((h) => h.path), ['inbox/2026-12/captured.md'])
+
+      const ftsPage1 = idx.searchPage({ vault: 'default', query: 'FTS5', limit: 1, offset: 0 })
+      const ftsPage2 = idx.searchPage({ vault: 'default', query: 'FTS5', limit: 1, offset: 1 })
+      assert.equal(ftsPage1.hits.length, 1)
+      assert.equal(ftsPage1.hasMore, true)
+      assert.equal(ftsPage2.hits.length, 1)
+      assert.equal(ftsPage2.hasMore, false)
+      assert.notEqual(ftsPage1.hits[0]?.path, ftsPage2.hits[0]?.path)
+
+      const emptyPage1 = idx.searchPage({ vault: 'default', query: '', limit: 2, offset: 0 })
+      const emptyPage2 = idx.searchPage({ vault: 'default', query: '', limit: 2, offset: 2 })
+      assert.equal(emptyPage1.hits.length, 2)
+      assert.equal(emptyPage1.hasMore, true)
+      assert.equal(emptyPage2.hits.length, 1)
+      assert.equal(emptyPage2.hasMore, false)
     } finally {
       idx.close()
     }

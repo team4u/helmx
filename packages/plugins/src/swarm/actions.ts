@@ -207,7 +207,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'board_read', cli: ['board-read', 'Read posts from the swarm collaboration board'],
-    description: 'Read swarm collaboration board posts by sinceSeq or exact seqs.',
+    description: 'Read swarm collaboration board posts by sinceSeq, exact seqs, or optional q / from / kind filters.',
     idempotent: true, scope: HISTORY_PARTICIPANT_SCOPE,
     inputSchema: Schemas.boardReadInputSchema, outputSchema: Schemas.boardReadOutputSchema,
     handler: (input, c) => boardRead(input, c.conversationId, readCallerPrincipal(c)),

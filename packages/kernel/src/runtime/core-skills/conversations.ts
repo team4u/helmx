@@ -32,20 +32,20 @@ Inside Agent turns, call structured internal actions via \`run_action\` instead 
 Follow a progressive funnel so you retrieve exact evidence without flooding context:
 
 1. **Full-text search (\`core:conversations.search\`)**
-   - Input: \`{ q, limit?, maxPerConversation?, profileId?, ownedBy?, topLevelOnly? }\`
-   - Searches across conversations via FTS5.
-   - Use \`maxPerConversation\` (\`1..20\`) to keep a single long thread from drowning out hits from other roles or conversations, and \`limit\` (\`1..100\`) to bound total hits.
-   - Narrow scope when known with \`profileId\`, \`ownedBy\` (\`"human" | "helmx"\`), or \`topLevelOnly: true\`.
+   - Input: \`{ q, conversationId?, limit?, offset?, maxPerConversation?, profileId?, ownedBy?, topLevelOnly?, tag?, updatedAfter?, updatedBefore? }\`
+   - Searches across conversations via FTS5 and returns \`{ hits, hasMore }\` (each hit includes \`conversationId\`, optional \`entryId\`, \`title\`, \`profileId\`, \`ownedBy\`, \`updatedAt\`, \`snippet\`, \`highlights\`).
+   - Pass \`conversationId\` to search within a single long conversation without paging through every turn; use \`offset\` when \`hasMore\` is true; use \`maxPerConversation\` (\`1..20\`) to keep one thread from crowding out others.
+   - Narrow scope when known with \`profileId\`, \`ownedBy\` (\`"human" | "helmx"\`), \`topLevelOnly: true\`, \`tag\`, or \`updatedAfter\` / \`updatedBefore\` (epoch ms).
 2. **Browse or filter roster (\`core:conversations.list\`)**
-   - Input: \`{ profileId?, status?, tag?, ownedBy?, parentConversationId?, topLevelOnly?, all? }\`
-   - Enumerates conversations when you need to find recent threads by role, status (\`working | blocked | done | idle | error\`), tag, ownership, or parent conversation.
-   - Mirrors \`GET /api/conversations\` defaults (top-level human conversations unless \`all\`, \`parentConversationId\`, \`tag\`, or \`ownedBy\` is specified).
+   - Input: \`{ profileId?, status?, tag?, ownedBy?, parentConversationId?, topLevelOnly?, all?, q?, nodeId?, cwd?, sort?, limit?, offset? }\`
+   - Enumerates conversations when you need to find recent threads (including empty/title-only conversations) by keywords (\`q\` matches title, cwd, profileId, tags), role, status (\`working | blocked | done | idle | error\`), tag, ownership, parent, node, or workspace prefix (\`cwd\`).
+   - Use \`sort: "updatedAt"\` with \`limit\` / \`offset\` to browse recently active conversations without flooding context. Mirrors \`GET /api/conversations\` defaults (top-level human conversations unless \`all\`, \`parentConversationId\`, \`tag\`, or \`ownedBy\` is specified).
 3. **Inspect conversation timeline (\`core:conversations.get\`)**
    - Input: \`{ conversationId, limit?, turns?, cursor?, view? }\`
    - Fetches conversation metadata plus paginated recent timeline entries (\`limit\` \`1..500\` or turn-aligned \`turns\` \`1..50\`, mutually exclusive; pass the returned opaque \`nextCursor\` as \`cursor\` to walk older history). Set \`view: "compact"\` when scanning tool calls, \`durationMs\`, timestamps, or \`[Artifact] id=...\` markers across many entries to avoid output spills; omit or use \`"full"\` for standard detail pages.
 4. **Read full hit entry (\`core:conversations.entry\`) & list artifacts (\`core:conversations.artifacts_list\`)**
    - \`core:conversations.entry\`: \`{ conversationId, entryId }\` — fetches the complete, untruncated content of a specific timeline entry returned by \`search\` or \`get\`.
-   - \`core:conversations.artifacts_list\`: \`{ conversationId }\` — lists artifact metadata (\`id\`, \`kind\`, \`name\`, \`mimeType\`, \`size\`, \`createdAt\`) for the conversation. To inspect or download an artifact, always use its \`id\` with \`read_artifact\` (paginate/search text) or \`helmx artifacts get <id> [--output <path>]\` in \`bash\` — never look up its internal \`path\` on local disk.
+   - \`core:conversations.artifacts_list\`: \`{ conversationId }\` — lists artifact metadata (\`id\`, \`kind\`, \`name\`, \`mimeType\`, \`size\`, \`createdAt\`) for any conversation. To inspect or search a text artifact from any live conversation, call \`read_artifact({ id, offset?, limit?, query? })\` directly; for binary downloads use \`helmx artifacts get <id> [--output <path>]\` in \`bash\` — never look up its internal \`path\` on local disk.
 
 ## Conversation Lifecycle Actions (\`core:conversations.*\`)
 

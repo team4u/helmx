@@ -13,9 +13,9 @@ import {
   isHelmxLocale,
   isOmniboxSurfaceKind,
   isPlainObject,
+  type ConversationSearchResponse,
   type OmniboxSearchResponse,
   type OmniboxSuggestResponse,
-  type SearchHit,
 } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
@@ -26,6 +26,7 @@ import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, printResult, resolveConversationTarget } from './shared.js'
 
 const MAX_SEARCH_LIMIT = 100
+const MAX_SEARCH_OFFSET = 10_000
 const MAX_SEARCH_PER_CONVERSATION = 20
 const MAX_SURFACE_ID_LENGTH = 128
 const MAX_SURFACE_ENTITY_ID_LENGTH = 256
@@ -46,16 +47,32 @@ const SEARCH_OPERATIONS: readonly SearchOperation[] = CONVERSATION_CORE_OPERATIO
 const SEARCH_SPEC = SEARCH_OPERATIONS[0]!
 
 const SEARCH_FLAG_HELP: Readonly<Record<string, string>> = {
+  conversation: 'filter to a single conversation ID',
   profile: 'filter by profileId',
   'owned-by': 'filter by ownership (human|helmx)',
   'top-level': 'search only top-level conversations',
+  tag: 'filter by exact conversation tag',
+  'updated-after': 'filter conversations updated at or after this epoch ms timestamp',
+  'updated-before': 'filter conversations updated at or before this epoch ms timestamp',
   limit: 'maximum number of hits to return (1-100)',
+  offset: 'number of ranked hits to skip for pagination (0-10000)',
   'max-per-conversation': 'maximum number of hits per conversation (1-20)',
 }
 
 /** Protocol-derived search flags in help-table order; only the help text is CLI-local. */
 const SEARCH_FLAGS: readonly FlagSpec[] = (
-  ['profile', 'owned-by', 'top-level', 'limit', 'max-per-conversation'] as const
+  [
+    'conversation',
+    'profile',
+    'owned-by',
+    'top-level',
+    'tag',
+    'updated-after',
+    'updated-before',
+    'limit',
+    'offset',
+    'max-per-conversation',
+  ] as const
 ).map((name) => schemaFlag(SEARCH_SPEC, name, { help: SEARCH_FLAG_HELP[name] }))
 
 const OMNIBOX_SEARCH_SPEC = OMNIBOX_CORE_OPERATIONS.find((op) => op.key === 'omnibox.search')!
@@ -273,7 +290,7 @@ export function searchCommands(): CommandSpec[] {
       customHandlers: {
         search: {
           description:
-            'Full-text search across conversations (GET /api/search?q=; supports --profile, --owned-by, --top-level, --limit, --max-per-conversation)',
+            'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
           flags: SEARCH_FLAGS,
           positional: '<query>',
           async run(ctx: CommandContext) {
@@ -282,6 +299,16 @@ export function searchCommands(): CommandSpec[] {
               throw new CliError('missing <query> positional argument', 'missing_query')
             }
             const params: string[] = [`q=${encodeURIComponent(query)}`]
+            const conversation = flagValue<number>(ctx.flags, 'conversation')
+            if (conversation !== undefined) {
+              if (!Number.isSafeInteger(conversation) || conversation <= 0) {
+                throw new CliError(
+                  `--conversation must be a positive integer conversation ID, got "${conversation}"`,
+                  'invalid_flag_value',
+                )
+              }
+              params.push(`conversationId=${conversation}`)
+            }
             const profile = flagValue<string>(ctx.flags, 'profile')
             if (profile !== undefined) {
               if (profile.trim() === '') {
@@ -299,6 +326,39 @@ export function searchCommands(): CommandSpec[] {
             if (ctx.flags.get('top-level') === true) {
               params.push('topLevelOnly=1')
             }
+            const tag = flagValue<string>(ctx.flags, 'tag')
+            if (tag !== undefined) {
+              if (tag.length === 0) {
+                throw new CliError('--tag must be a non-empty string', 'invalid_flag_value')
+              }
+              params.push(`tag=${encodeURIComponent(tag)}`)
+            }
+            const updatedAfter = flagValue<number>(ctx.flags, 'updated-after')
+            if (updatedAfter !== undefined) {
+              if (!Number.isSafeInteger(updatedAfter) || updatedAfter < 0) {
+                throw new CliError(
+                  `--updated-after must be a non-negative integer epoch ms, got "${updatedAfter}"`,
+                  'invalid_flag_value',
+                )
+              }
+              params.push(`updatedAfter=${updatedAfter}`)
+            }
+            const updatedBefore = flagValue<number>(ctx.flags, 'updated-before')
+            if (updatedBefore !== undefined) {
+              if (!Number.isSafeInteger(updatedBefore) || updatedBefore < 0) {
+                throw new CliError(
+                  `--updated-before must be a non-negative integer epoch ms, got "${updatedBefore}"`,
+                  'invalid_flag_value',
+                )
+              }
+              params.push(`updatedBefore=${updatedBefore}`)
+            }
+            if (updatedAfter !== undefined && updatedBefore !== undefined && updatedAfter > updatedBefore) {
+              throw new CliError(
+                '--updated-after must be less than or equal to --updated-before',
+                'invalid_flag_value',
+              )
+            }
             const limit = flagValue<number>(ctx.flags, 'limit')
             if (limit !== undefined) {
               if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) {
@@ -308,6 +368,16 @@ export function searchCommands(): CommandSpec[] {
                 )
               }
               params.push(`limit=${limit}`)
+            }
+            const offset = flagValue<number>(ctx.flags, 'offset')
+            if (offset !== undefined) {
+              if (!Number.isSafeInteger(offset) || offset < 0 || offset > MAX_SEARCH_OFFSET) {
+                throw new CliError(
+                  `--offset must be an integer between 0 and ${MAX_SEARCH_OFFSET}, got "${offset}"`,
+                  'invalid_flag_value',
+                )
+              }
+              params.push(`offset=${offset}`)
             }
             const maxPerConversation = flagValue<number>(ctx.flags, 'max-per-conversation')
             if (maxPerConversation !== undefined) {
@@ -324,21 +394,26 @@ export function searchCommands(): CommandSpec[] {
               params.push(`maxPerConversation=${maxPerConversation}`)
             }
             const hub = await ctx.hub()
-            const hits = await hub.get<SearchHit[]>(`/api/search?${params.join('&')}`)
+            const res = await hub.get<ConversationSearchResponse>(`/api/search?${params.join('&')}`)
             if (ctx.json) {
-              printResult(ctx, hits)
+              printResult(ctx, res)
               return
             }
             // Human table omits raw UTF-16 highlight offset arrays while keeping plain-text title & snippet readable.
             printResult(
               ctx,
-              hits.map((hit) => ({
+              res.hits.map((hit) => ({
                 conversationId: hit.conversationId,
                 ...(hit.entryId !== undefined ? { entryId: hit.entryId } : {}),
+                ...(hit.profileId !== undefined ? { profile: hit.profileId } : {}),
                 ...(hit.title !== undefined ? { title: hit.title } : {}),
                 snippet: hit.snippet,
               })),
             )
+            if (res.hasMore) {
+              const nextOffset = (offset ?? 0) + res.hits.length
+              ctx.io.err(`More results available; re-run with --offset ${nextOffset}\n`)
+            }
           },
         },
       },

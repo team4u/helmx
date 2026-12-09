@@ -197,7 +197,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   },
   conversationSearchQuery: {
     command: ['search'],
-    aliases: { profileId: 'profile', topLevelOnly: 'top-level' },
+    aliases: { conversationId: 'conversation', profileId: 'profile', topLevelOnly: 'top-level' },
     positionals: { q: '<query>' },
   },
   omniboxSearchQuery: {
@@ -223,7 +223,7 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   },
   conversationListQuery: {
     command: ['conversations', 'list'],
-    aliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level' },
+    aliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level', nodeId: 'node' },
   },
   profileCreate: {
     command: ['profiles', 'create'],

@@ -636,8 +636,9 @@ export async function runOmniboxSearch(
     searchOpts: SearchOptions,
   ): Promise<{ hits: SearchHit[]; unavailable: boolean }> => {
     try {
-      const rawHits = await Promise.resolve().then(() => deps.conversations.search(query, searchOpts))
-      if (!Array.isArray(rawHits)) {
+      const raw = await Promise.resolve().then(() => deps.conversations.search(query, searchOpts))
+      const rawHits = raw !== null && typeof raw === 'object' && Array.isArray(raw.hits) ? raw.hits : undefined
+      if (rawHits === undefined) {
         return { hits: [], unavailable: true }
       }
       return {

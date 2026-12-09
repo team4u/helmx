@@ -6,7 +6,7 @@
  * update mirrors synchronously and enqueue SQLite persistence onto the shared FIFO queue (`write-queue.ts`).
  */
 
-import type { ConversationOwnership, SearchHit } from '@helmx/protocol'
+import type { ConversationOwnership, ConversationSearchResponse } from '@helmx/protocol'
 import type { NodeSqliteDatabase } from '@earendil-works/chord/sqlite/node'
 import type { KernelDiagnosticSink } from './diagnostics.js'
 import type { SearchOptions } from './fts-search.js'
@@ -73,6 +73,7 @@ export class HelmxStore {
       redact: (text) => this.ftsRedact(text),
       isDeleted: (id) => this.tombstoneRepo.isDeleted(id),
       getLiveTitle: (id) => this.convRepo.getLiveTitle(id),
+      getLiveSearchMeta: (id) => this.convRepo.getLiveSearchMeta(id),
       markFtsRebuiltInTx: (tx) => this.seqRepo.markFtsRebuiltInTx(tx),
       onFtsRebuilt: () => this.seqRepo.markFtsSchemaCurrent(),
     })
@@ -298,7 +299,7 @@ export class HelmxStore {
     this.ftsRepo.index(conversationId, entryId, title, body)
   }
 
-  search(query: string, options?: SearchOptions): Promise<SearchHit[]> {
+  search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
     return this.ftsRepo.search(query, options)
   }
 

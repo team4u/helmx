@@ -895,7 +895,7 @@ test('core:* actions are never dynamically mounted by CLI, never conflict with s
   const hub = await startActionsHub(
     [coreSearch, coreConvList, pluginAction],
     {
-      'GET /api/search?q=hello': () => ({ body: [] }),
+      'GET /api/search?q=hello': () => ({ body: { hits: [], hasMore: false } }),
     },
     t,
   )

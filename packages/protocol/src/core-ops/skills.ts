@@ -14,7 +14,6 @@ import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
 import { SKILL_KITS_ACTION_EXPORT, SKILL_KITS_ACTION_RECORD, SKILL_KITS_ACTION_STATUS, SKILL_KITS_PLUGIN_ID } from '../skill-kits.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
-  CORE_EMPTY_INPUT_SCHEMA,
   CORE_ID_SCHEMA,
   CORE_NODE_ID_SCHEMA,
   CORE_OK_OUTPUT_SCHEMA,
@@ -133,8 +132,16 @@ export const SKILL_CORE_OPERATIONS = [
     key: 'skills.list',
     domain: 'skills',
     id: 'list',
-    description: 'List installed skills (in-session agents can also use load_skill)',
-    inputSchema: CORE_EMPTY_INPUT_SCHEMA,
+    description: 'List installed skills (supports optional keyword filter q; in-session agents can also use load_skill)',
+    inputSchema: s.object({
+      q: s.optional(
+        s.string({
+          minLength: 1,
+          description:
+            'Optional case-insensitive whitespace-tokenized AND filter matching id, name, description, source, or managedByPlugin',
+        }),
+      ),
+    }),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
       ...CORE_HTTP_ROUTES['skills.list'],
@@ -153,10 +160,17 @@ export const SKILL_CORE_OPERATIONS = [
     domain: 'skills',
     id: 'catalog',
     description:
-      'List merged skill catalog for an explicit target node and optional workspace cwd (Hub > Hub agents > node machine > workspace)',
+      'List merged skill catalog for an explicit target node and optional workspace cwd (Hub > Hub agents > node machine > workspace; supports optional keyword filter q)',
     inputSchema: s.object({
       nodeId: NON_EMPTY,
       cwd: s.optional(NON_EMPTY),
+      q: s.optional(
+        s.string({
+          minLength: 1,
+          description:
+            'Optional case-insensitive whitespace-tokenized AND filter matching id, name, description, source, or managedByPlugin',
+        }),
+      ),
     }),
     outputSchema: s.object({
       nodeId: s.string(),

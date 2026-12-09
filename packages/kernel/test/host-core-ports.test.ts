@@ -823,15 +823,14 @@ describe('host public mechanism suite', () => {
       readPng.bytes[0] = 0x00
       assert.equal((await realHost!.readArtifact(conv.id, imageMeta.id)).bytes[0], 0x89)
 
-      // Attachment & readArtifact authorization: sibling-conversation artifact and unknown/invalid IDs rejected.
+      // Read-only parity vs attachment mounting: live sibling conversation artifacts are readable via readArtifact,
+      // while mounting foreign artifacts as attachments remains strictly forbidden (403 artifact_forbidden).
       const siblingMeta = await realHost!.createArtifact(other.id, {
         name: 'private.txt',
         bytes: new TextEncoder().encode('sibling only'),
       })
-      await assert.rejects(
-        () => realHost!.readArtifact(conv.id, siblingMeta.id),
-        (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
-      )
+      const siblingRead = await realHost!.readArtifact(conv.id, siblingMeta.id)
+      assert.equal(Buffer.from(siblingRead.bytes).toString('utf8'), 'sibling only')
       await assert.rejects(
         () => realHost!.readArtifact(conv.id, 'no-such-artifact'),
         (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'not_found',
@@ -879,8 +878,8 @@ describe('host public mechanism suite', () => {
         `model transcript carried the attachment manifest (timeline: ${timelineText.slice(0, 2000)})`,
       )
 
-      // Fork-source lineage authorization: peer fork inherits source ownership ('human'), exposes forkedFrom,
-      // and can read source's artifact without parentConversationId, while source cannot read peer fork artifacts.
+      // Fork-source lineage & read parity: peer fork inherits source ownership ('human'), exposes forkedFrom,
+      // can read & mount source's artifact; live peer fork artifacts are readable via readArtifact but cannot be mounted on source.
       const childConv = await realHost!.forkConversation(conv.id, { title: 'child reader' })
       assert.equal(childConv.parentConversationId, undefined)
       assert.equal(childConv.ownedBy, 'human')
@@ -891,8 +890,10 @@ describe('host public mechanism suite', () => {
         name: 'peer-only.txt',
         bytes: new TextEncoder().encode('peer secret'),
       })
+      const peerReadBySource = await realHost!.readArtifact(conv.id, peerOwnMeta.id)
+      assert.equal(Buffer.from(peerReadBySource.bytes).toString('utf8'), 'peer secret')
       await assert.rejects(
-        () => realHost!.readArtifact(conv.id, peerOwnMeta.id),
+        () => runtime.conversations.submitInput(conv.id, 'x', { attachments: [peerOwnMeta.id] }),
         (err: unknown) => err instanceof HelmxError && err.status === 403 && err.code === 'artifact_forbidden',
       )
 
@@ -1057,8 +1058,9 @@ describe('host public mechanism suite', () => {
       await runtime.conversations.waitForIdle(assistantConv.id)
 
       const allSearchHits = await realHost!.searchConversations('shared_search_needle')
+      assert.equal(allSearchHits.hasMore, false)
       assert.deepEqual(
-        allSearchHits.map((h) => h.conversationId).sort((a, b) => a - b),
+        allSearchHits.hits.map((h) => h.conversationId).sort((a, b) => a - b),
         [conv.id, childConv.id, assistantConv.id].sort((a, b) => a - b),
       )
       const courierTopHuman = await realHost!.searchConversations('shared_search_needle', {
@@ -1067,9 +1069,12 @@ describe('host public mechanism suite', () => {
         topLevelOnly: true,
         limit: 5,
       })
-      assert.deepEqual(courierTopHuman.map((h) => h.conversationId), [conv.id])
+      assert.deepEqual(courierTopHuman.hits.map((h) => h.conversationId), [conv.id])
+      assert.equal(courierTopHuman.hits[0]?.profileId, 'courier')
+      assert.equal(courierTopHuman.hits[0]?.ownedBy, 'human')
+      assert.equal(typeof courierTopHuman.hits[0]?.updatedAt, 'number')
       const helmxOnlyHits = await realHost!.searchConversations('shared_search_needle', { ownedBy: 'helmx' })
-      assert.deepEqual(helmxOnlyHits.map((h) => h.conversationId), [childConv.id])
+      assert.deepEqual(helmxOnlyHits.hits.map((h) => h.conversationId), [childConv.id])
       await assert.rejects(
         () => realHost!.searchConversations('shared_search_needle', { limit: 101 }),
         (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',

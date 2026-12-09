@@ -9,8 +9,8 @@
  * unbounded `readBinaryFile` buffering; size/mutation checks reject `artifact_too_large` and `file_changed`.
  *
  * `read_artifact`: paginated reads (`<= 32 KiB`, default 16 KiB, guaranteed forward progress on UTF-8 boundaries)
- * and bounded literal substring search (`query`) of text artifacts; restricted to artifacts readable by the
- * current conversation (self, ancestor chain, or derived descendant chain) — never accepts arbitrary file paths;
+ * and bounded literal substring search (`query`) of text artifacts; readable across any live conversation
+ * (full agent-human parity) plus retained fork-source artifacts — never accepts arbitrary file paths;
  * explicitly rejects binary artifacts with `artifact_not_text`. Honesty: only missing artifacts (`FileNotFoundError`)
  * map to `artifact_not_found`; storage failures surface the redacted underlying error (`artifact_read_failed`) rather
  * than masquerading as missing.
@@ -529,7 +529,7 @@ async function checkTextArtifact(
 
 /**
  * `read_artifact` tool: paginated reads (`<= 32 KiB`, default 16 KiB, UTF-8 safe) and literal substring search (`query`)
- * of readable text artifacts (self, ancestor chain, or derived descendant chain).
+ * of readable text artifacts (any live conversation or retained fork-source lineage).
  */
 export function createReadArtifactTool(
   deps: HelmxToolDeps,

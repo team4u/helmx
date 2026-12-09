@@ -141,8 +141,10 @@ import {
   validateVaultLabel,
 } from './notes/sources.js'
 import {
+  buildVaultTree,
   createVaultNoteWithFs,
   deleteVaultNoteWithFs,
+  normalizeNoteFolderRelPath,
   normalizeNoteRelPath,
   readVaultNoteWithFs,
   saveVaultNoteWithFs,
@@ -671,6 +673,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         },
         handler: (input, context) =>
           withResolvedVault(input?.vault, async (target) => {
+            const folderFilter =
+              input?.folder !== undefined && input.folder.trim() !== ''
+                ? normalizeNoteFolderRelPath(input.folder)
+                : undefined
             const scanned = await scanVaultNotesWithFs(target.fs, { signal: context.signal })
             if (!context.signal?.aborted) {
               try {
@@ -690,6 +696,27 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
                 indexSync.markSynced(target.id)
               } catch {
                 // Never fail index response if background FTS update encounters a transient issue.
+              }
+            }
+            if (folderFilter !== undefined && folderFilter !== '') {
+              const filteredNotes = scanned.notes.filter(
+                (n) => n.folder === folderFilter || n.folder.startsWith(`${folderFilter}/`),
+              )
+              const tagCounts = new Map<string, number>()
+              for (const note of filteredNotes) {
+                for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+              }
+              const filteredTags = [...tagCounts.entries()]
+                .map(([tag, count]) => ({ tag, count }))
+                .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+              return {
+                vault: target.id,
+                nodeId: target.nodeId,
+                vaultDir: scanned.vaultDir,
+                target: buildVaultDeepLinkTarget(target.id),
+                notes: filteredNotes,
+                tree: buildVaultTree(filteredNotes),
+                tags: filteredTags,
               }
             }
             return {
@@ -717,20 +744,28 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         },
         async handler(input, context) {
           const rawQuery = typeof input.query === 'string' ? input.query.trim() : ''
-          if (rawQuery !== '' && redact(rawQuery) !== rawQuery) return { hits: [] }
+          if (rawQuery !== '' && redact(rawQuery) !== rawQuery) return { hits: [], hasMore: false }
           if (input.vault !== undefined && input.vault.trim() !== '') {
             await registry.resolveVaultTarget(input.vault)
           }
           const vaults = await indexSync.syncAllVaults(context.signal)
-          if (context.signal?.aborted) return { hits: [] }
+          if (context.signal?.aborted) return { hits: [], hasMore: false }
           const vaultNodeMap = new Map(vaults.map((v) => [v.id, v.nodeId]))
-          const hits = indexSync.get().search({
+          const page = indexSync.get().searchPage({
             query: rawQuery,
             ...(input.vault !== undefined ? { vault: input.vault } : {}),
             ...(input.tag !== undefined ? { tag: input.tag } : {}),
+            ...(input.folder !== undefined ? { folder: input.folder } : {}),
+            ...(input.sourceConversationId !== undefined
+              ? { sourceConversationId: input.sourceConversationId }
+              : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            ...(input.offset !== undefined ? { offset: input.offset } : {}),
           })
-          return { hits: hits.map((hit) => redactSearchHit(hit, redact, vaultNodeMap.get(hit.vault) ?? 'local')) }
+          return {
+            hits: page.hits.map((hit) => redactSearchHit(hit, redact, vaultNodeMap.get(hit.vault) ?? 'local')),
+            hasMore: page.hasMore,
+          }
         },
       })
 

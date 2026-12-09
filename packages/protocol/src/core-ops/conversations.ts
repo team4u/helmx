@@ -46,16 +46,21 @@ export const CONVERSATION_CORE_OPERATIONS = [
     key: 'conversations.search',
     domain: 'conversations',
     id: 'search',
-    description: 'Full-text FTS5 search across conversation titles and message bodies',
+    description:
+      'Full-text FTS5 search across conversation titles and message bodies (supports optional conversationId, profileId, ownedBy, topLevelOnly, tag, updatedAfter, updatedBefore, limit, offset, maxPerConversation; returns { hits, hasMore })',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationSearchQuery),
-    outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
+    outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
     http: {
       ...CORE_HTTP_ROUTES['conversations.search'],
     },
     cli: {
       command: ['search'],
       positional: [{ field: 'q', required: true, label: 'query' }],
-      flagAliases: { profileId: 'profile', topLevelOnly: 'top-level' },
+      flagAliases: {
+        conversationId: 'conversation',
+        profileId: 'profile',
+        topLevelOnly: 'top-level',
+      },
     },
     action: {
       idempotent: true,
@@ -67,7 +72,7 @@ export const CONVERSATION_CORE_OPERATIONS = [
     domain: 'conversations',
     id: 'list',
     description:
-      'List conversations with optional filters (defaults to top-level human conversations unless all/parentConversationId/tag/ownedBy/topLevelOnly=false is specified)',
+      'List conversations with optional filters (defaults to top-level human conversations unless all/parentConversationId/tag/ownedBy/topLevelOnly=false is specified; supports optional q, nodeId, cwd, sort, limit, offset)',
     inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.conversationListQuery),
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: {
@@ -77,8 +82,13 @@ export const CONVERSATION_CORE_OPERATIONS = [
     cli: {
       command: ['conversations', 'list'],
       description:
-        'List conversations (top-level human conversations by default; --owned-by helmx lists automated sessions, --all includes everything, --parent filters direct children)',
-      flagAliases: { profileId: 'profile', parentConversationId: 'parent', topLevelOnly: 'top-level' },
+        'List conversations (top-level human conversations by default; --owned-by helmx lists automated sessions, --all includes everything, --parent filters direct children; supports --q, --node, --cwd, --sort, --limit, --offset)',
+      flagAliases: {
+        profileId: 'profile',
+        parentConversationId: 'parent',
+        topLevelOnly: 'top-level',
+        nodeId: 'node',
+      },
     },
     action: {
       idempotent: true,

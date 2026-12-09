@@ -163,6 +163,24 @@ export const boardReadInputSchema = s.object({
   groupId: s.optional(groupIdSchema),
   sinceSeq: s.optional(s.integer({ minimum: 0 })),
   seqs: s.optional(s.array(s.integer({ minimum: 1 }))),
+  q: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional case-insensitive whitespace-tokenized AND filter matching body, from, kind, or targets',
+    }),
+  ),
+  from: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: 64,
+      description: 'Optional exact sender filter (e.g. coordinator, human, or member name)',
+    }),
+  ),
+  kind: s.optional(
+    s.enum(BOARD_POST_KINDS, {
+      description: 'Optional post kind filter (brief, handoff, review, comment, blocker, done, stall)',
+    }),
+  ),
   limit: s.optional(s.integer({ minimum: 1, maximum: 200 })),
 })
 

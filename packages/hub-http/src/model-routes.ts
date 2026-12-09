@@ -9,6 +9,7 @@ import {
   CREDENTIAL_CORE_OPERATIONS,
   MODEL_CORE_OPERATIONS,
   PROVIDER_CORE_OPERATIONS,
+  filterModelCatalog,
   type ProviderConfig,
 } from '@helmx/protocol'
 import {
@@ -43,7 +44,8 @@ export interface ModelRoutesTarget {
 // ---------------------------------------------------------------------------
 
 const dispatchModelsRoutes = createCoreOperationRouter(MODEL_CORE_OPERATIONS, (kernel: Pick<ModelRoutesTarget, 'models'>) => ({
-    'models.list': () => kernel.models.listModels(),
+    'models.list': async (input) =>
+      filterModelCatalog(await kernel.models.listModels(), input.q as string | undefined),
 
     'models.providers': () => kernel.models.listModelProviders(),
 

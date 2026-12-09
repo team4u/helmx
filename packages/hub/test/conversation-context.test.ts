@@ -468,14 +468,14 @@ test('附件授权：本会话与父会话允许挂载、跨会话越权 403、�
   assert.equal(viaParent[0]!.metadata.conversationId, parent.id)
 
   // Parent cannot mount child's artifact as attachment (attachments stay self + ancestor only),
-  // whereas read_artifact / isArtifactReadable allows parent to inspect derived child/descendant artifacts.
+  // whereas read_artifact / isArtifactReadable allows full read-only parity across live conversations.
   await assert.rejects(
     env.kernel.conversations.resolveAuthorizedAttachments(parent.id, [ownId]),
     (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
   )
   assert.equal(env.kernel.conversations.isArtifactReadable(parent.id, ownId ? child.id : 0), true)
   assert.equal(env.kernel.conversations.isArtifactReadable(child.id, parent.id), true)
-  assert.equal(env.kernel.conversations.isArtifactReadable(other.id, child.id), false)
+  assert.equal(env.kernel.conversations.isArtifactReadable(other.id, child.id), true)
 
   let parentReadChildResult = ''
   env.faux.setResponses([
@@ -497,25 +497,25 @@ test('附件授权：本会话与父会话允许挂载、跨会话越权 403、�
   await env.kernel.conversations.waitForIdle(parent.id)
   assert.ok(parentReadChildResult.includes('own'), `parent must read child artifact via read_artifact: ${parentReadChildResult}`)
 
-  let siblingDeniedResult = ''
+  let siblingReadResult = ''
   env.faux.setResponses([
     () => fauxAssistantMessage([fauxToolCall('read_artifact', { id: ownId })], { stopReason: 'toolUse' }),
     (context) => {
       const toolMsg = context.messages.find((m) => m.role === 'toolResult') as
         | { content?: string | Array<{ type?: string; text?: string }> }
         | undefined
-      siblingDeniedResult =
+      siblingReadResult =
         typeof toolMsg?.content === 'string'
           ? toolMsg.content
           : Array.isArray(toolMsg?.content)
             ? toolMsg.content.filter((b) => b.type === 'text').map((b) => b.text ?? '').join('\n')
             : ''
-      return fauxAssistantMessage('denied sibling')
+      return fauxAssistantMessage('read sibling ok')
     },
   ])
-  await env.kernel.conversations.submitInput(other.id, 'try reading unrelated artifact')
+  await env.kernel.conversations.submitInput(other.id, 'read live peer artifact')
   await env.kernel.conversations.waitForIdle(other.id)
-  assert.ok(siblingDeniedResult.includes('artifact_forbidden'), `unrelated conversation must still get artifact_forbidden: ${siblingDeniedResult}`)
+  assert.ok(siblingReadResult.includes('own'), `unrelated live conversation must read peer text artifact via read_artifact: ${siblingReadResult}`)
 
   await assert.rejects(
     env.kernel.conversations.resolveAuthorizedAttachments(child.id, [otherId]),
@@ -707,7 +707,7 @@ test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 
   assert.equal(fork2.parentConversationId, undefined)
   const fork2Art = await uploadArtifact(fork2.id, 'fork2.txt', new TextEncoder().encode('fork2-payload'))
 
-  // 3. Asymmetric fork-source artifact authorization (before delete)
+  // 3. Asymmetric fork-source attachment mount authorization + live read-only parity (before delete)
   assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, source.id), true)
   assert.equal(env.kernel.conversations.isArtifactAuthorized(fork1.id, source.id), true)
   assert.equal(env.kernel.conversations.isArtifactReadable(fork2.id, source.id), true)
@@ -715,29 +715,37 @@ test('peer fork：子会话分叉独立顶层且清空标签/用户路由归属 
   assert.equal(env.kernel.conversations.isArtifactReadable(fork2.id, fork1.id), true)
   assert.equal(env.kernel.conversations.isArtifactAuthorized(fork2.id, fork1.id), true)
 
-  assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork1.id), false)
   assert.equal(env.kernel.conversations.isArtifactAuthorized(source.id, fork1.id), false)
-  assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork2.id), false)
-  assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, fork2.id), false)
+  assert.equal(env.kernel.conversations.isArtifactAuthorized(source.id, fork2.id), false)
+  assert.equal(env.kernel.conversations.isArtifactAuthorized(fork1.id, fork2.id), false)
+  assert.equal(env.kernel.conversations.isArtifactReadable(source.id, fork1.id), true)
+  assert.equal(env.kernel.conversations.isArtifactReadable(fork1.id, fork2.id), true)
 
-  await assert.rejects(
-    env.kernel.conversations.readAuthorizedArtifact(source.id, fork1Art),
-    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+  assert.equal(
+    Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(source.id, fork1Art)).bytes).toString('utf8'),
+    'fork1-payload',
   )
   await assert.rejects(
     env.kernel.conversations.resolveAuthorizedAttachments(source.id, [fork1Art]),
     (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
   )
   await assert.rejects(
-    env.kernel.conversations.readAuthorizedArtifact(fork1.id, fork2Art),
+    env.kernel.conversations.resolveAuthorizedAttachments(fork1.id, [fork2Art]),
     (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
   )
 
-  // 4. Delete source: fork1, fork1b, and fork2 survive and continue reading/mounting sourceArt (and HTTP GET content returns 200)
+  // 4. Delete source: fork1, fork1b, and fork2 survive and continue reading/mounting sourceArt (and HTTP GET content returns 200),
+  //    while an unrelated live conversation cannot read the tombstoned source's retained artifact.
+  const unrelatedConv = await env.kernel.conversations.createConversation({ title: 'unrelated bystander' })
   await env.kernel.conversations.deleteConversation(source.id)
   assert.equal(env.kernel.conversations.getConversation(fork1.id).id, fork1.id)
   assert.equal(env.kernel.conversations.getConversation(fork1b.id).id, fork1b.id)
   assert.equal(env.kernel.conversations.getConversation(fork2.id).id, fork2.id)
+  assert.equal(env.kernel.conversations.isArtifactReadable(unrelatedConv.id, source.id), false)
+  await assert.rejects(
+    env.kernel.conversations.readAuthorizedArtifact(unrelatedConv.id, sourceArt),
+    (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+  )
 
   assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork1.id, sourceArt)).bytes).toString('utf8'), 'source-payload')
   assert.equal(Buffer.from((await env.kernel.conversations.readAuthorizedArtifact(fork2.id, sourceArt)).bytes).toString('utf8'), 'source-payload')

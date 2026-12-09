@@ -25,17 +25,17 @@ import type {
   ConversationOwnership,
   ConversationPatch,
   ConversationPromoteQueuedResponse,
+  ConversationSearchResponse,
   ConversationSubmissionInfo,
   ConversationSummary,
   ConversationWithdrawResponse,
   GuardedMutationExpectation,
   HubActivityCounts,
   PluginContextResolver,
-  SearchHit,
   HelmxAgentReportOptions,
   Profile,
 } from '@helmx/protocol'
-import { HelmxError, parseModelTierRef } from '@helmx/protocol'
+import { HelmxError, parseModelTierRef, splitSearchTerms } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
 import type { ExecutionTargetPort } from './execution-ports.js'
 import type { ArtifactService as SvcArtifactService, SecretStash } from '../services/index.js'
@@ -567,7 +567,15 @@ export class ConversationService {
   }
 
   listConversations(filter?: ConversationListFilter): ConversationSummary[] {
-    return this.store
+    const queryTerms =
+      filter?.q !== undefined && filter.q.trim() !== ''
+        ? splitSearchTerms(filter.q.trim()).map((t) => t.toLowerCase())
+        : undefined
+    const cwdPrefix =
+      filter?.cwd !== undefined && filter.cwd.trim() !== ''
+        ? filter.cwd.trim().replace(/[\\/]+$/, '') || filter.cwd.trim()
+        : undefined
+    const items = this.store
       .listConvs()
       .map((meta) => this.summaryWithOwnership(meta.id))
       .filter((s) => (filter?.profileId ? s.profileId === filter.profileId : true))
@@ -580,6 +588,29 @@ export class ConversationService {
           : true,
       )
       .filter((s) => (filter?.topLevelOnly ? s.parentConversationId === undefined : true))
+      .filter((s) => (filter?.nodeId ? (s.nodeId || 'local') === filter.nodeId : true))
+      .filter((s) => {
+        if (cwdPrefix === undefined) return true
+        const convCwd = s.cwd.replace(/[\\/]+$/, '') || s.cwd
+        return (
+          convCwd === cwdPrefix ||
+          convCwd.startsWith(`${cwdPrefix}/`) ||
+          convCwd.startsWith(`${cwdPrefix}\\`)
+        )
+      })
+      .filter((s) => {
+        if (queryTerms === undefined || queryTerms.length === 0) return true
+        const haystack = `${s.title}\n${s.cwd}\n${s.profileId}\n${s.tags.join('\n')}`.toLowerCase()
+        return queryTerms.every((term) => haystack.includes(term))
+      })
+    if (filter?.sort === 'updatedAt') {
+      items.sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id)
+    }
+    const offset = filter?.offset ?? 0
+    if (filter?.limit !== undefined) {
+      return items.slice(offset, offset + filter.limit)
+    }
+    return offset > 0 ? items.slice(offset) : items
   }
 
   getConversation(id: number): ConversationSummary {
@@ -1024,7 +1055,7 @@ export class ConversationService {
     return this.tracker.getLastAssistantText(id) ?? ''
   }
 
-  async search(query: string, options?: SearchOptions): Promise<SearchHit[]> {
+  async search(query: string, options?: SearchOptions): Promise<ConversationSearchResponse> {
     const normalized = normalizeConversationSearchInput(query, options)
     return this.store.search(normalized.query, normalized.options)
   }

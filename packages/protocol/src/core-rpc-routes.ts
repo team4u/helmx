@@ -56,10 +56,10 @@ import type {
   ConversationPromoteQueuedResponse,
   ConversationRuntimeModelRequest,
   ConversationSearchOptions,
+  ConversationSearchResponse,
   ConversationWithdrawRequest,
   ConversationWithdrawResponse,
   CredentialSummary,
-  SearchHit,
   SkillSaveRequest,
 } from './http.js'
 import type { NodeForwardSession } from './node-forward.js'
@@ -158,7 +158,19 @@ export const CORE_HTTP_ROUTES = {
   'conversations.search': {
     method: 'GET',
     path: '/api/search',
-    queryParams: ['q', 'limit', 'maxPerConversation', 'profileId', 'ownedBy', 'topLevelOnly'] as const,
+    queryParams: [
+      'q',
+      'conversationId',
+      'limit',
+      'offset',
+      'maxPerConversation',
+      'profileId',
+      'ownedBy',
+      'topLevelOnly',
+      'tag',
+      'updatedAfter',
+      'updatedBefore',
+    ] as const,
     bodyMode: 'none',
   },
   'conversations.list': {
@@ -172,6 +184,12 @@ export const CORE_HTTP_ROUTES = {
       parent: 'parentConversationId',
       topLevelOnly: 'topLevelOnly',
       all: 'all',
+      q: 'q',
+      nodeId: 'nodeId',
+      cwd: 'cwd',
+      sort: 'sort',
+      limit: 'limit',
+      offset: 'offset',
     } as const,
     bodyMode: 'none',
   },
@@ -277,6 +295,7 @@ export const CORE_HTTP_ROUTES = {
   'models.list': {
     method: 'GET',
     path: '/api/models',
+    queryParams: ['q'] as const,
     bodyMode: 'none',
   },
   'models.providers': {
@@ -533,12 +552,13 @@ export const CORE_HTTP_ROUTES = {
   'skills.list': {
     method: 'GET',
     path: '/api/skills',
+    queryParams: ['q'] as const,
     bodyMode: 'none',
   },
   'skills.catalog': {
     method: 'GET',
     path: '/api/skills/scoped/catalog',
-    queryParams: ['nodeId', 'cwd'] as const,
+    queryParams: ['nodeId', 'cwd', 'q'] as const,
     bodyMode: 'none',
   },
   'skills.read': {
@@ -675,7 +695,7 @@ export interface CoreRpcContract {
   // conversations (18)
   'conversations.search': {
     input: { q: string } & ConversationSearchOptions
-    output: SearchHit[]
+    output: ConversationSearchResponse
   }
   'conversations.list': {
     input: ConversationListFilter & { all?: boolean }
@@ -762,7 +782,7 @@ export interface CoreRpcContract {
 
   // models (6)
   'models.list': {
-    input: Record<string, never>
+    input: { q?: string }
     output: ModelCatalog
   }
   'models.providers': {
@@ -948,11 +968,11 @@ export interface CoreRpcContract {
 
   // skills (8)
   'skills.list': {
-    input: Record<string, never>
+    input: { q?: string }
     output: SkillSummary[]
   }
   'skills.catalog': {
-    input: { nodeId: string; cwd?: string }
+    input: { nodeId: string; cwd?: string; q?: string }
     output: ScopedSkillCatalog
   }
   'skills.read': {

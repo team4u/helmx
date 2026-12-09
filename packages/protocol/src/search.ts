@@ -4,6 +4,7 @@
  *
  * Exported jointly by `@helmx/protocol` and `@helmx/protocol/browser`.
  */
+import type { ModelCatalog, SkillSummary } from './assets.js'
 import type { SearchHit } from './http.js'
 import type { HelmxLocale, LocalizedText } from './locale.js'
 import type { MaybePromise } from './plugin-dto.js'
@@ -197,4 +198,45 @@ export function splitSearchTerms(raw: string): string[] {
     i = end
   }
   return terms
+}
+
+/** Case-insensitive whitespace-tokenized AND match against a list of optional text fields. */
+export function matchesSearchQuery(
+  fields: ReadonlyArray<string | undefined>,
+  query: string | undefined,
+): boolean {
+  if (query === undefined) return true
+  const terms = splitSearchTerms(query).map((t) => t.toLowerCase())
+  if (terms.length === 0) return true
+  const haystack = fields.filter((f): f is string => typeof f === 'string' && f.length > 0).join('\n').toLowerCase()
+  return terms.every((term) => haystack.includes(term))
+}
+
+/** Filter a `ModelCatalog` by optional keyword query `q` (matches provider, modelId, or `provider/modelId`). */
+export function filterModelCatalog(catalog: ModelCatalog, query: string | undefined): ModelCatalog {
+  if (query === undefined || splitSearchTerms(query).length === 0) return catalog
+  const models = catalog.models.filter((entry) =>
+    matchesSearchQuery([entry.provider, entry.modelId, `${entry.provider}/${entry.modelId}`], query),
+  )
+  const matchedRefs = new Set(models.map((entry) => `${entry.provider}/${entry.modelId}`))
+  const thinkingLevels: Record<string, string[]> = {}
+  for (const [ref, levels] of Object.entries(catalog.thinkingLevels)) {
+    if (matchedRefs.has(ref)) thinkingLevels[ref] = levels
+  }
+  return {
+    ...catalog,
+    models,
+    thinkingLevels,
+  }
+}
+
+/** Filter a `SkillSummary[]` list by optional keyword query `q` (matches id, name, description, source, managedByPlugin). */
+export function filterSkillSummaries<T extends Pick<SkillSummary, 'id' | 'name' | 'description' | 'source' | 'managedByPlugin'>>(
+  skills: readonly T[],
+  query: string | undefined,
+): T[] {
+  if (query === undefined || splitSearchTerms(query).length === 0) return [...skills]
+  return skills.filter((skill) =>
+    matchesSearchQuery([skill.id, skill.name, skill.description, skill.source, skill.managedByPlugin], query),
+  )
 }

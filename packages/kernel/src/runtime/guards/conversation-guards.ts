@@ -11,10 +11,12 @@
  * - Search query/option validation and list filter normalization shared across HTTP and core actions.
  */
 import {
+  CONVERSATION_LIST_SORTS,
   CONVERSATION_STATUSES,
   HelmxError,
   isConversationStatus,
   type ConversationListFilter,
+  type ConversationListSort,
   type ConversationOwnership,
   type ConversationSummary,
   type PluginActionContext,
@@ -42,6 +44,12 @@ export interface ConversationListQueryInput {
   readonly parentConversationId?: number
   readonly topLevelOnly?: boolean
   readonly all?: boolean
+  readonly q?: string
+  readonly nodeId?: string
+  readonly cwd?: string
+  readonly sort?: string
+  readonly limit?: number
+  readonly offset?: number
 }
 
 /** Assert valid `'human' | 'helmx'` ownership value when explicitly provided. */
@@ -205,7 +213,11 @@ export function normalizeConversationSearchInput(
     ...(validated.profileId !== undefined ? { profileId: validated.profileId } : {}),
     ...(validated.ownedBy !== undefined ? { ownedBy: validated.ownedBy } : {}),
     ...(validated.topLevelOnly !== undefined ? { topLevelOnly: validated.topLevelOnly } : {}),
+    ...(validated.tag !== undefined ? { tag: validated.tag } : {}),
+    ...(validated.updatedAfter !== undefined ? { updatedAfter: validated.updatedAfter } : {}),
+    ...(validated.updatedBefore !== undefined ? { updatedBefore: validated.updatedBefore } : {}),
     ...(validated.limit !== undefined ? { limit: validated.limit } : {}),
+    ...(validated.offset !== undefined ? { offset: validated.offset } : {}),
     ...(validated.maxPerConversation !== undefined
       ? { maxPerConversation: validated.maxPerConversation }
       : {}),
@@ -251,6 +263,37 @@ export function normalizeConversationListFilter(
   if (input.topLevelOnly === true && input.all === true) {
     throw new HelmxError('validation_error', 'topLevelOnly and all are mutually exclusive', 400)
   }
+  if (input.q !== undefined && (typeof input.q !== 'string' || input.q.trim() === '')) {
+    throw new HelmxError('validation_error', 'q must be a non-empty string', 400)
+  }
+  if (input.nodeId !== undefined && (typeof input.nodeId !== 'string' || input.nodeId.trim() === '')) {
+    throw new HelmxError('validation_error', 'nodeId must be a non-empty string', 400)
+  }
+  if (input.cwd !== undefined && (typeof input.cwd !== 'string' || input.cwd.trim() === '')) {
+    throw new HelmxError('validation_error', 'cwd must be a non-empty string', 400)
+  }
+  let sort: ConversationListSort | undefined
+  if (input.sort !== undefined) {
+    if (!(CONVERSATION_LIST_SORTS as readonly string[]).includes(input.sort)) {
+      throw new HelmxError('validation_error', `sort must be ${CONVERSATION_LIST_SORTS.join('|')}`, 400)
+    }
+    sort = input.sort as ConversationListSort
+  }
+  if (
+    input.limit !== undefined &&
+    (typeof input.limit !== 'number' || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 500)
+  ) {
+    throw new HelmxError('validation_error', 'limit must be an integer between 1 and 500', 400)
+  }
+  if (
+    input.offset !== undefined &&
+    (typeof input.offset !== 'number' ||
+      !Number.isSafeInteger(input.offset) ||
+      input.offset < 0 ||
+      input.offset > 100_000)
+  ) {
+    throw new HelmxError('validation_error', 'offset must be an integer between 0 and 100000', 400)
+  }
 
   const effectiveTopLevelOnly =
     input.topLevelOnly !== undefined
@@ -277,5 +320,11 @@ export function normalizeConversationListFilter(
       ? { parentConversationId: input.parentConversationId }
       : {}),
     ...(effectiveTopLevelOnly === true ? { topLevelOnly: true } : {}),
+    ...(input.q !== undefined ? { q: input.q } : {}),
+    ...(input.nodeId !== undefined ? { nodeId: input.nodeId } : {}),
+    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(sort !== undefined ? { sort } : {}),
+    ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    ...(input.offset !== undefined ? { offset: input.offset } : {}),
   }
 }

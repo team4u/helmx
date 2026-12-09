@@ -137,7 +137,7 @@ describe('triggers and cascading deletion', () => {
       await kernel.conversations.waitForIdle(1)
       assert.equal((await kernel.conversations.getLastAssistantText(1)).includes('external event'), true)
       // Tag-escape attempt must be escaped (defang boundary).
-      const hits = await kernel.conversations.search('inject')
+      const { hits } = await kernel.conversations.search('inject')
       // After escaping, &lt;inject&gt; remains in text without closing the wrapper tag.
       assert.ok(hits.length >= 0)
     } finally {
