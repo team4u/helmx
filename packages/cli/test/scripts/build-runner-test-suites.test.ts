@@ -12,6 +12,11 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
 import {
+  COLD_SLOW_TEST_PRIORITY,
+  parseShardSpec,
+  selectShardFiles,
+} from '../../../../scripts/lib/slow-test-weights.mjs'
+import {
   assertSuitePartitionInvariant,
   resolveSuiteSelection,
 } from '../../../../scripts/test-suites.mjs'
@@ -64,12 +69,54 @@ test('test-suites: assertSuitePartitionInvariant and resolveSuiteSelection enfor
   assert.deepEqual(unitSel.files, unitFiles)
   assert.equal(unitSel.forceIsolate, false)
   assert.equal(unitSel.useDist, false)
+  assert.equal(unitSel.shard, null)
   assert.deepEqual(unitSel.passthrough, [])
 
   const integrationSel = resolveSuiteSelection(['integration', '--force-process-isolation', '--use-dist'], repoRoot)
   assert.deepEqual(integrationSel.files, integrationFiles)
   assert.equal(integrationSel.forceIsolate, true)
   assert.equal(integrationSel.useDist, true)
+  assert.equal(integrationSel.shard, null)
+
+  // Deterministic LPT sharding: 3-way integration split must be disjoint, complete, and balanced.
+  const shard1 = resolveSuiteSelection(['integration', '--use-dist', '--shard=1/3'], repoRoot)
+  const shard2 = resolveSuiteSelection(['integration', '--use-dist', '--shard', '2/3'], repoRoot)
+  const shard3 = resolveSuiteSelection(['integration', '--use-dist', '--shard=3/3'], repoRoot)
+  assert.deepEqual(shard1.shard, { index: 1, count: 3 })
+  assert.equal(shard1.label, 'integration[shard 1/3]')
+  assert.deepEqual(shard1.vitestArgs, shard1.files)
+  const combinedShards = [...shard1.files, ...shard2.files, ...shard3.files].sort()
+  assert.deepEqual(combinedShards, [...integrationFiles].sort(), 'shards must cover integrationFiles completely with zero overlap')
+  assert.equal(new Set(combinedShards).size, integrationFiles.length)
+  // LPT balancing equalizes total weight (heavy files count more, so file counts may differ slightly).
+  const weightOf = (file: string) => {
+    const prio = COLD_SLOW_TEST_PRIORITY.get(file)
+    return prio === undefined ? 1 : Math.max(2, Math.round(prio / 10))
+  }
+  const shardWeights = [shard1, shard2, shard3].map((s) => s.files.reduce((sum, f) => sum + weightOf(f), 0))
+  assert.ok(
+    Math.max(...shardWeights) - Math.min(...shardWeights) <= 2,
+    `shard total weights should stay balanced, got ${shardWeights.join('/')} (files ${shard1.files.length}/${shard2.files.length}/${shard3.files.length})`,
+  )
+  // Heavy files must be distributed across all 3 shards rather than clustered in shard 1.
+  const heavySet = new Set(COLD_SLOW_TEST_PRIORITY.keys())
+  for (const s of [shard1, shard2, shard3]) {
+    const heavyCount = s.files.filter((f) => heavySet.has(f)).length
+    assert.ok(heavyCount >= 3, `${s.label} should receive a fair share of heavy tests, got ${heavyCount}`)
+  }
+
+  // `--shard=1/1` on `all` keeps the compact `packages` selector to avoid Windows 32 KiB argv limits.
+  const allSingleShard = resolveSuiteSelection(['all', '--shard=1/1'], repoRoot)
+  assert.deepEqual(allSingleShard.vitestArgs, ['packages'])
+  assert.deepEqual(allSingleShard.files, allFiles)
+
+  assert.throws(() => parseShardSpec('0/3'), /invalid --shard bounds/)
+  assert.throws(() => parseShardSpec('4/3'), /invalid --shard bounds/)
+  assert.throws(() => parseShardSpec('1/0'), /invalid --shard bounds/)
+  assert.throws(() => parseShardSpec('abc'), /invalid --shard value/)
+  assert.throws(() => selectShardFiles(['a.test.ts'], { index: 1, count: 2 }), /exceeds matched test file count/)
+  assert.throws(() => resolveSuiteSelection(['integration', '--shard'], repoRoot), /usage: --shard/)
+  assert.throws(() => resolveSuiteSelection(['integration', '--shard=4/3'], repoRoot), /invalid --shard bounds/)
 
   const allSel = resolveSuiteSelection(['--', 'all', '--', '--bail=1'], repoRoot)
   assert.equal(allSel.mode, 'all')
@@ -124,6 +171,10 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
   assert.ok(ciYml.includes('workflow_dispatch:'), 'ci.yml must allow manual workflow_dispatch runs')
   assert.ok(ciYml.includes('pnpm build && pnpm test:isolated'), 'ci.yml must run pnpm build && pnpm test:isolated')
   assert.ok(ciYml.includes("github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"))
+  assert.ok(ciYml.includes('VITEST_USE_DIST: \'1\''), 'ci.yml must reuse built dist/ via VITEST_USE_DIST=1')
+  for (const shardSpec of ['--shard=1/3', '--shard=2/3', '--shard=3/3']) {
+    assert.ok(ciYml.includes(shardSpec), `ci.yml must schedule Windows integration ${shardSpec}`)
+  }
 
   const env: NodeJS.ProcessEnv = { ...process.env, TEST_CONCURRENCY: '1' }
   for (const badArgs of [
@@ -131,6 +182,9 @@ test('test-suites: package routing, CI wiring, exit-2 argument rejection, and in
     ['--package', '../scripts'],
     ['--files', '../outside.test.ts'],
     ['--files'],
+    ['integration', '--shard=0/3'],
+    ['integration', '--shard=4/3'],
+    ['integration', '--shard=bad'],
   ]) {
     const res = spawnSync(process.execPath, [testSuitesScript, ...badArgs], {
       cwd: repoRoot,

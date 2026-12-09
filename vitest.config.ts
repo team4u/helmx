@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { defineConfig } from 'vitest/config'
 import { BaseSequencer, type TestSpecification } from 'vitest/node'
+import { COLD_SLOW_TEST_PRIORITY } from './scripts/lib/slow-test-weights.mjs'
 import { resolveTestConcurrency } from './scripts/lib/test-concurrency.mjs'
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url))
@@ -76,33 +77,6 @@ const BACKEND_DIST_PKGS = [
 const BACKEND_DIST_PKG_SET = new Set<string>(BACKEND_DIST_PKGS)
 const BACKEND_DIST_PKG_PATTERN = new RegExp(`^@helmx/(?:${BACKEND_DIST_PKGS.join('|')})(?:/.*)?$`)
 const BACKEND_DIST_PATH_PATTERN = new RegExp(`[/\\\\]packages[/\\\\](?:${BACKEND_DIST_PKGS.join('|')})[/\\\\]dist[/\\\\]`)
-
-const COLD_SLOW_TEST_PRIORITY: ReadonlyMap<string, number> = new Map([
-  // Top slow `dom` files (start at t=0 of the dom group so they never create a barrier tail)
-  ['packages/plugins/test/terminal-client.test.tsx', 100],
-  ['packages/web/test/conversation-drawer-nav.test.tsx', 95],
-  ['packages/web/test/conversation-right-stage-desktop.test.tsx', 94],
-  ['packages/web/test/helmx-store-shortcuts-e2e.test.tsx', 93],
-  ['packages/web/test/agent-standby.test.tsx', 92],
-  ['packages/web/test/template-slot-composer.test.tsx', 91],
-  ['packages/web/test/conversation-window-keepalive.test.tsx', 90],
-  ['packages/web/test/notes-client-editor.test.tsx', 89],
-  ['packages/web/test/notes-client-interactions.test.tsx', 88],
-  ['packages/plugins/test/workflow-library-screen.test.ts', 87],
-  // Top slow `node` files
-  ['packages/plugins/test/terminal-core.test.ts', 100],
-  ['packages/hub/test/terminal-e2e.integration.test.ts', 95],
-  ['packages/cli/test/scripts/check-changed.test.ts', 94],
-  ['packages/plugins/test/swarm-worktree.integration.test.ts', 93],
-  ['packages/plugins/test/plugin-client.test.ts', 92],
-  ['packages/payload/test/payload.test.ts', 91],
-  ['packages/cli/test/scripts/cli-plugin-sdk-types.test.ts', 90],
-  ['packages/hub/test/env-app.integration.test.ts', 89],
-  ['packages/hub/test/core.integration.test.ts', 88],
-  ['packages/cli/test/cli-scaffold-app.test.ts', 87],
-  ['packages/cli/test/scripts/build-runner-test-suites.test.ts', 86],
-  ['packages/cli/test/cli-plugin-dx.test.ts', 85],
-])
 
 class SlowFirstSequencer extends BaseSequencer {
   override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {

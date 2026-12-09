@@ -1,3 +1,5 @@
+import type { ShardSpec } from './lib/slow-test-weights.mjs'
+
 export interface SuitePartition {
   unitFiles: string[]
   integrationFiles: string[]
@@ -12,6 +14,7 @@ export interface SuiteSelection {
   passthrough: string[]
   forceIsolate: boolean
   useDist: boolean
+  shard: ShardSpec | null
 }
 
 export declare function enumerateEntryFiles(root: string, entry: string): string[]

@@ -9,6 +9,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseShardSpec, selectShardFiles } from './lib/slow-test-weights.mjs';
 import { createDiagLogger } from './lib/test-runtime.mjs';
 import { SUITES, TEST_SUFFIXES } from './lib/test-tiers.mjs';
 import { testFilesOfPackage } from './lib/workspace-meta.mjs';
@@ -71,12 +72,14 @@ export function assertSuitePartitionInvariant(root = repoRoot) {
  * Parse CLI arguments and resolve the selected test files and Vitest passthrough flags.
  * @param {string[]} rawArgs
  * @param {string} [root]
- * @returns {{ mode: 'unit' | 'integration' | 'all' | 'package' | 'files', label: string, files: string[], vitestArgs: string[], passthrough: string[], forceIsolate: boolean, useDist: boolean }}
+ * @returns {{ mode: 'unit' | 'integration' | 'all' | 'package' | 'files', label: string, files: string[], vitestArgs: string[], passthrough: string[], forceIsolate: boolean, useDist: boolean, shard: { index: number, count: number } | null }}
  */
 export function resolveSuiteSelection(rawArgs, root = repoRoot) {
   const args = rawArgs[0] === '--' ? rawArgs.slice(1) : [...rawArgs];
   let forceIsolate = false;
   let useDist = false;
+  /** @type {{ index: number, count: number } | null} */
+  let shard = null;
   /** @type {string[]} */
   const positional = [];
   /** @type {string[]} */
@@ -97,10 +100,39 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       forceIsolate = true;
     } else if (a === '--use-dist') {
       useDist = true;
+    } else if (a === '--shard') {
+      const next = args[i + 1];
+      if (!next) {
+        throw new Error('usage: --shard <index>/<count> (e.g. --shard=1/3)');
+      }
+      shard = parseShardSpec(next);
+      i += 1;
+    } else if (a.startsWith('--shard=')) {
+      shard = parseShardSpec(a.slice('--shard='.length));
     } else {
       positional.push(a);
     }
   }
+
+  /**
+   * Apply optional deterministic LPT sharding to a resolved selection.
+   * @param {{ mode: 'unit' | 'integration' | 'all' | 'package' | 'files', label: string, files: string[], vitestArgs: string[], passthrough: string[] }} base
+   */
+  const finalize = (base) => {
+    if (!shard) {
+      return { ...base, forceIsolate, useDist, shard: null };
+    }
+    const shardedFiles = selectShardFiles(base.files, shard);
+    return {
+      ...base,
+      label: `${base.label}[shard ${shard.index}/${shard.count}]`,
+      files: shardedFiles,
+      vitestArgs: shard.count === 1 ? base.vitestArgs : shardedFiles,
+      forceIsolate,
+      useDist,
+      shard,
+    };
+  };
 
   const mode = positional[0];
 
@@ -125,15 +157,13 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       return rel;
     });
     const uniqueFiles = [...new Set(normalized)].sort();
-    return {
+    return finalize({
       mode: 'files',
       label: `files(${uniqueFiles.length})`,
       files: uniqueFiles,
       vitestArgs: uniqueFiles,
       passthrough: extraFlags,
-      forceIsolate,
-      useDist,
-    };
+    });
   }
 
   if (mode === '--package') {
@@ -152,49 +182,43 @@ export function resolveSuiteSelection(rawArgs, root = repoRoot) {
       throw new Error(`unknown or test-empty package directory: ${pkg}`);
     }
     const extraFlags = [...positional.slice(2), ...passthrough];
-    return {
+    return finalize({
       mode: 'package',
       label: `package(${pkg})`,
       files,
       vitestArgs: files,
       passthrough: extraFlags,
-      forceIsolate,
-      useDist,
-    };
+    });
   }
 
   if (mode === 'unit' || mode === 'integration' || mode === 'all') {
     const { unitFiles, integrationFiles, allFiles } = assertSuitePartitionInvariant(root);
     const extraFlags = [...positional.slice(1), ...passthrough];
     if (mode === 'unit') {
-      return { mode: 'unit', label: 'unit', files: unitFiles, vitestArgs: unitFiles, passthrough: extraFlags, forceIsolate, useDist };
+      return finalize({ mode: 'unit', label: 'unit', files: unitFiles, vitestArgs: unitFiles, passthrough: extraFlags });
     }
     if (mode === 'integration') {
-      return {
+      return finalize({
         mode: 'integration',
         label: 'integration',
         files: integrationFiles,
         vitestArgs: integrationFiles,
         passthrough: extraFlags,
-        forceIsolate,
-        useDist,
-      };
+      });
     }
     // Avoid passing 600+ explicit file paths on the command line (Windows CreateProcess 32 KiB limit);
     // `packages` matches every workspace test file while excluding `.helmx/test-scratch/**`.
-    return {
+    return finalize({
       mode: 'all',
       label: 'all(unit+integration)',
       files: allFiles,
       vitestArgs: ['packages'],
       passthrough: extraFlags,
-      forceIsolate,
-      useDist,
-    };
+    });
   }
 
   throw new Error(
-    'usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [--force-process-isolation] [-- <vitest-args...>]',
+    'usage: node scripts/test-suites.mjs <unit|integration|all|--package <pkgDir>|--files <path...>> [--force-process-isolation] [--use-dist] [--shard=<index>/<count>] [-- <vitest-args...>]',
   );
 }
 
