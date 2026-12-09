@@ -12,7 +12,9 @@ import {
   type HelmxPluginContext,
   type PluginDocHandle,
   type PluginKvHandle,
+  type ScopedProcessTokenHandle,
 } from '@helmx/protocol'
+import { synthesizeExternalProfileAllowActions } from '../external-mcp-allowlist.js'
 import {
   createKeyedQueue,
   getConversationOrUndefined,
@@ -63,13 +65,13 @@ import {
   type ParsedInitializeInfo,
 } from './dialects.js'
 import { AcpJsonRpcTransport } from './protocol.js'
+import {
+  buildMcpHttpSpec,
+  resolveOptionalHubUrlForNode,
+  type AcpMcpServerHttpSpec,
+} from './mcp-config.js'
 
-export interface AcpMcpServerHttpSpec {
-  type: 'http'
-  name: string
-  url: string
-  headers: Array<{ name: string; value: string }>
-}
+export type { AcpMcpServerHttpSpec }
 
 export interface AcpPoolOptions {
   ctx: HelmxPluginContext
@@ -100,6 +102,8 @@ export interface AcpSessionSlot {
   lastActiveAt: number
   dedicated: boolean
   activeTurnAbort?: AbortController
+  tokenHandle?: ScopedProcessTokenHandle
+  allowActionsKey?: string
 }
 
 export interface AcpTurnRunOptions {
@@ -753,7 +757,20 @@ export class AcpProcessPool {
           slot = undefined
         }
 
+        const subagentMcp = await this.resolveSubagentMcpPlan(request.parentConversationId, nodeId)
+        if (slot && slot.allowActionsKey !== undefined && slot.allowActionsKey !== subagentMcp.allowActionsKey) {
+          if (slot.initInfo.resumable || slot.initInfo.loadable) {
+            this.destroySlot(slot)
+            slot = undefined
+          } else if (slot.tokenHandle !== undefined) {
+            slot.tokenHandle.dispose()
+            slot.tokenHandle = undefined
+            slot.allowActionsKey = ''
+          }
+        }
+
         if (!slot) {
+          const minted = this.mintSubagentMcpSpec(executionId, nodeId, subagentMcp)
           if (existingRecord !== undefined) {
             slot = await this.openColdResumedSlot({
               agent,
@@ -761,7 +778,9 @@ export class AcpProcessPool {
               modelOption,
               thinkingLevel,
               dedicated: false,
-              mcpServers: [],
+              mcpServers: minted.mcpServers,
+              ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
+              allowActionsKey: subagentMcp.allowActionsKey,
               signal: request.signal,
             })
           } else {
@@ -774,7 +793,9 @@ export class AcpProcessPool {
               modelOption,
               thinkingLevel,
               dedicated: false,
-              mcpServers: [],
+              mcpServers: minted.mcpServers,
+              ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
+              allowActionsKey: subagentMcp.allowActionsKey,
               signal: request.signal,
             })
           }
@@ -875,6 +896,8 @@ export class AcpProcessPool {
     dedicated: boolean
     mcpServers: AcpMcpServerHttpSpec[]
     requireMcpHttp?: boolean
+    tokenHandle?: ScopedProcessTokenHandle
+    allowActionsKey?: string
     signal?: AbortSignal
   }): Promise<AcpSessionSlot> {
     this.ensureCapacityForAgent(opts.agent)
@@ -934,13 +957,20 @@ export class AcpProcessPool {
         )
       }
 
+      const useMcp = opts.mcpServers.length > 0 && initInfo.supportsMcpHttp
+      const effectiveMcpServers = useMcp ? opts.mcpServers : []
+      let boundTokenHandle = useMcp ? opts.tokenHandle : undefined
+      if (!useMcp && opts.tokenHandle !== undefined) {
+        opts.tokenHandle.dispose()
+      }
+
       if (shouldAuthenticateDialect(opts.agent.dialect, initInfo.authMethods)) {
         await this.authenticateTransport(transport, initInfo.authMethods, ACP_PIPE_OPEN_TIMEOUT_MS, opts.signal)
       }
 
       const sessionRaw = await transport.request(
         'session/new',
-        { cwd: opts.cwd, mcpServers: opts.mcpServers },
+        { cwd: opts.cwd, mcpServers: effectiveMcpServers },
         { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
       )
       const catalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
@@ -968,13 +998,16 @@ export class AcpProcessPool {
         status: 'idle',
         lastActiveAt: Date.now(),
         dedicated: opts.dedicated,
+        ...(boundTokenHandle !== undefined ? { tokenHandle: boundTokenHandle } : {}),
+        ...(opts.allowActionsKey !== undefined ? { allowActionsKey: useMcp ? opts.allowActionsKey : '' } : {}),
       }
+      boundTokenHandle = undefined
 
       transport.setHandlers({
         onClose: () => {
           if (this.slots.get(slot.executionId) === slot) {
             this.slots.delete(slot.executionId)
-            slot.cleanupLogFile?.()
+            this.releaseSlotResources(slot)
             this.publishStatus()
           }
         },
@@ -988,6 +1021,7 @@ export class AcpProcessPool {
       return slot
     } catch (err) {
       releaseOpening()
+      opts.tokenHandle?.dispose()
       transport?.close()
       launch.cleanupLogFile?.()
       throw err
@@ -1002,6 +1036,8 @@ export class AcpProcessPool {
     dedicated: boolean
     mcpServers: AcpMcpServerHttpSpec[]
     requireMcpHttp?: boolean
+    tokenHandle?: ScopedProcessTokenHandle
+    allowActionsKey?: string
     signal?: AbortSignal
   }): Promise<AcpSessionSlot> {
     if (!opts.record.acpSessionId) {
@@ -1070,6 +1106,13 @@ export class AcpProcessPool {
         )
       }
 
+      const useMcp = opts.mcpServers.length > 0 && initInfo.supportsMcpHttp
+      const effectiveMcpServers = useMcp ? opts.mcpServers : []
+      let boundTokenHandle = useMcp ? opts.tokenHandle : undefined
+      if (!useMcp && opts.tokenHandle !== undefined) {
+        opts.tokenHandle.dispose()
+      }
+
       if (shouldAuthenticateDialect(opts.agent.dialect, initInfo.authMethods)) {
         await this.authenticateTransport(transport, initInfo.authMethods, ACP_PIPE_OPEN_TIMEOUT_MS, opts.signal)
       }
@@ -1094,7 +1137,7 @@ export class AcpProcessPool {
             {
               sessionId: opts.record.acpSessionId,
               cwd: opts.record.cwd,
-              mcpServers: opts.mcpServers,
+              mcpServers: effectiveMcpServers,
             },
             { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
           )
@@ -1118,7 +1161,7 @@ export class AcpProcessPool {
             {
               sessionId: opts.record.acpSessionId,
               cwd: opts.record.cwd,
-              mcpServers: opts.mcpServers,
+              mcpServers: effectiveMcpServers,
             },
             { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
           )
@@ -1158,13 +1201,16 @@ export class AcpProcessPool {
         status: 'idle',
         lastActiveAt: Date.now(),
         dedicated: opts.dedicated,
+        ...(boundTokenHandle !== undefined ? { tokenHandle: boundTokenHandle } : {}),
+        ...(opts.allowActionsKey !== undefined ? { allowActionsKey: useMcp ? opts.allowActionsKey : '' } : {}),
       }
+      boundTokenHandle = undefined
 
       transport.setHandlers({
         onClose: () => {
           if (this.slots.get(slot.executionId) === slot) {
             this.slots.delete(slot.executionId)
-            slot.cleanupLogFile?.()
+            this.releaseSlotResources(slot)
             this.publishStatus()
           }
         },
@@ -1179,6 +1225,7 @@ export class AcpProcessPool {
       return slot
     } catch (err) {
       releaseOpening()
+      opts.tokenHandle?.dispose()
       transport?.close()
       launch.cleanupLogFile?.()
       throw err
@@ -1450,7 +1497,7 @@ export class AcpProcessPool {
       onClose: (err) => {
         if (this.slots.get(slot.executionId) === slot) {
           this.slots.delete(slot.executionId)
-          slot.cleanupLogFile?.()
+          this.releaseSlotResources(slot)
           this.publishStatus()
         }
         if (!timedOut && !aborted) {
@@ -1564,7 +1611,7 @@ export class AcpProcessPool {
           onClose: () => {
             if (this.slots.get(slot.executionId) === slot) {
               this.slots.delete(slot.executionId)
-              slot.cleanupLogFile?.()
+              this.releaseSlotResources(slot)
               this.publishStatus()
             }
           },
@@ -1693,10 +1740,81 @@ export class AcpProcessPool {
     if (changed) this.publishStatus()
   }
 
+  private async resolveSubagentMcpPlan(
+    parentConversationId: number,
+    nodeId: string,
+  ): Promise<{ hubUrl?: string; allowActions: string[]; allowActionsKey: string }> {
+    if (
+      typeof this.ctx.host.issueScopedProcessToken !== 'function' ||
+      typeof this.ctx.host.profiles?.get !== 'function' ||
+      typeof this.ctx.host.skills?.list !== 'function' ||
+      typeof this.ctx.host.listPlugins !== 'function' ||
+      typeof this.ctx.host.listActions !== 'function'
+    ) {
+      return { allowActions: [], allowActionsKey: '' }
+    }
+    const parentConv = getConversationOrUndefined(this.ctx.host, parentConversationId)
+    const profileId = parentConv?.profileId ?? 'assistant'
+    let profile
+    let allowActions: string[]
+    try {
+      profile = await this.ctx.host.profiles.get(profileId)
+      if (!profile) {
+        return { allowActions: [], allowActionsKey: '' }
+      }
+      allowActions = await synthesizeExternalProfileAllowActions(this.ctx, {
+        profile,
+        conversationId: parentConversationId,
+      })
+    } catch (err) {
+      if (err instanceof HelmxError && err.code === 'unsupported' && err.status === 501) {
+        return { allowActions: [], allowActionsKey: '' }
+      }
+      throw err
+    }
+    if (allowActions.length === 0) {
+      return { allowActions: [], allowActionsKey: '' }
+    }
+    const hubUrl = resolveOptionalHubUrlForNode(this.ctx, nodeId)
+    if (hubUrl === undefined) {
+      return { allowActions: [], allowActionsKey: '' }
+    }
+    return {
+      hubUrl,
+      allowActions,
+      allowActionsKey: `${hubUrl}\0${allowActions.join('\n')}`,
+    }
+  }
+
+  private mintSubagentMcpSpec(
+    executionId: string,
+    nodeId: string,
+    plan: { hubUrl?: string; allowActions: string[] },
+  ): { mcpServers: AcpMcpServerHttpSpec[]; tokenHandle?: ScopedProcessTokenHandle } {
+    if (plan.hubUrl === undefined || plan.allowActions.length === 0) {
+      return { mcpServers: [] }
+    }
+    const tokenHandle = this.ctx.host.issueScopedProcessToken({
+      nodeId,
+      principal: `plugin:builtin:acp:exec:${executionId}`,
+      allowActions: plan.allowActions,
+    })
+    return {
+      mcpServers: [buildMcpHttpSpec(plan.hubUrl, tokenHandle.token)],
+      tokenHandle,
+    }
+  }
+
+  private releaseSlotResources(slot: AcpSessionSlot): void {
+    slot.tokenHandle?.dispose()
+    slot.tokenHandle = undefined
+    slot.cleanupLogFile?.()
+  }
+
   destroySlot(slot: AcpSessionSlot): void {
     this.slots.delete(slot.executionId)
     slot.transport.close()
-    slot.cleanupLogFile?.()
+    this.releaseSlotResources(slot)
   }
 
   publishStatus(): void {

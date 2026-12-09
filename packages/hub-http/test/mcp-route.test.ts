@@ -544,12 +544,16 @@ test('/api/mcp: > 12 permitted actions fold into single helmx_action meta-tool (
   )
 
   try {
-    // 1. tools/list returns single helmx_action meta-tool
+    // 1. tools/list returns single helmx_action meta-tool with dynamic permitted plugin summary
     const listRes = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     const listJson = (await listRes.json()) as {
-      result: { tools: Array<{ name: string }> }
+      result: { tools: Array<{ name: string; description: string }> }
     }
     assert.deepEqual(listJson.result.tools.map((t) => t.name), [MCP_META_TOOL_NAME])
+    assert.ok(
+      listJson.result.tools[0]!.description.includes(`Permitted plugins (${totalActions} actions): ext:many (${totalActions})`),
+      `expected dynamic permitted plugins summary in description, got: ${listJson.result.tools[0]!.description}`,
+    )
 
     // 2. discover: true with query filter
     const discoverRes = await env.postMcp({
@@ -653,6 +657,81 @@ test('/api/mcp: > 12 permitted actions fold into single helmx_action meta-tool (
     assert.equal(execExcludedJson.result.isError, true)
 
     wideScoped.dispose()
+  } finally {
+    await env.close()
+  }
+})
+
+test('/api/mcp: hybrid projection keeps 1..12 exposeAsTool actions direct alongside helmx_action, and caps plugin summary', async () => {
+  const env = await makeMcpHarness([
+    {
+      id: 'ext:board',
+      definePlugin(ctx) {
+        ctx.action({
+          id: 'post',
+          description: 'Post to board',
+          exposeAsTool: { name: 'board_post', description: 'Post to board' },
+          inputSchema: { type: 'object', properties: { msg: { type: 'string' } }, additionalProperties: false },
+          outputSchema: ANY_OBJ,
+          handler: (input: { msg?: string }) => ({ posted: input.msg ?? '' }),
+        })
+        ctx.action({
+          id: 'read',
+          description: 'Read board',
+          idempotent: true,
+          exposeAsTool: { name: 'board_read', description: 'Read board' },
+          inputSchema: EMPTY_OBJ,
+          outputSchema: ANY_OBJ,
+          handler: () => ({ items: [] }),
+        })
+      },
+    },
+    {
+      id: 'ext:notes',
+      definePlugin(ctx) {
+        for (let i = 1; i <= 14; i += 1) {
+          ctx.action({
+            id: `note_op_${i}`,
+            description: `Note op ${i}`,
+            idempotent: i % 2 === 0,
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ op: i }),
+          })
+        }
+      },
+    },
+  ])
+
+  try {
+    // 16 total actions (> 12), 2 exposeAsTool actions (within 1..12) -> direct board_post + board_read + helmx_action
+    const listRes = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ name: string; description: string }> }
+    }
+    const names = listJson.result.tools.map((t) => t.name)
+    assert.deepEqual(names, ['board_post', 'board_read', MCP_META_TOOL_NAME])
+    const metaDesc = listJson.result.tools.find((t) => t.name === MCP_META_TOOL_NAME)!.description
+    assert.ok(metaDesc.includes('Permitted plugins (16 actions): ext:board (2), ext:notes (14)'))
+
+    // Both direct exposeAsTool call AND helmx_action call succeed
+    const directRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'board_post', arguments: { msg: 'direct-ok' } },
+    })
+    const directJson = (await directRes.json()) as { result: { content: Array<{ text: string }> } }
+    assert.deepEqual(JSON.parse(directJson.result.content[0]!.text), { posted: 'direct-ok' })
+
+    const metaRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: MCP_META_TOOL_NAME, arguments: { actionId: 'ext:notes.note_op_4', input: {} } },
+    })
+    const metaJson = (await metaRes.json()) as { result: { content: Array<{ text: string }> } }
+    assert.deepEqual(JSON.parse(metaJson.result.content[0]!.text), { op: 4 })
   } finally {
     await env.close()
   }

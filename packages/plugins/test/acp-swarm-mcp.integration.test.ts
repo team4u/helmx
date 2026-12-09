@@ -404,6 +404,7 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
     assert.ok(toolNames.includes('swarm_board_read'), `tools/list must include swarm_board_read: ${toolNames.join(',')}`)
     assert.ok(toolNames.includes('swarm_board_status'), `tools/list must include swarm_board_status: ${toolNames.join(',')}`)
     assert.ok(toolNames.includes('swarm_inspect_worker'), `tools/list must include swarm_inspect_worker: ${toolNames.join(',')}`)
+    assert.ok(toolNames.includes('helmx_action'), `default assistant Swarm worker (>12 active plugin actions) must also expose helmx_action: ${toolNames.join(',')}`)
     // Security hard blacklist: never expose asks.answer/cancel, credentials.*, or ui-only actions
     assert.equal(toolNames.some((n) => n.includes('asks_answer') || n.includes('asks.answer')), false)
     assert.equal(toolNames.some((n) => n.includes('credentials')), false)
@@ -475,6 +476,98 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
       body: JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'ping' }),
     })
     assert.equal(postArchivePing.status, 401, 'Revoked hxr~ token must be rejected with 401 after archive/dispose')
+  } finally {
+    await stack.close()
+  }
+})
+
+test('Phase 1 E2E MCP: default assistant subagent(acp:fake) mounts /api/mcp, exposes builtin:notes via helmx_action, revokes on park, and rotates on cold resume', async () => {
+  const stack = await openRealHubStack('helmx-acp-p1-mcp-')
+  const stateFile = join(stack.rootDir, 'p1-mcp-state.json')
+  try {
+    const { kernel, hub, faux, rootConvId } = stack
+
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'fake-sub-mcp',
+      name: 'Fake ACP Subagent MCP',
+      dialect: 'generic',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_MCP_SUBAGENT: '1',
+      },
+      approvalMode: 'auto',
+      selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+      defaultModelId: 'fake-model-1',
+    })
+
+    // Turn 1: parent assistant (skills: undefined -> all active business plugins enabled) spawns ACP subagent
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('subagent', {
+              label: 'MCP notes check',
+              agentType: 'acp:fake-sub-mcp',
+              model: 'fake-model-1',
+              background: false,
+              prompt: 'Discover and call builtin:notes via MCP.',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Subagent MCP turn 1 done.'),
+    ])
+    await kernel.conversations.submitInput(rootConvId, 'Run ACP subagent with MCP')
+    await kernel.conversations.waitForIdle(rootConvId)
+
+    const events1 = readStateEvents(stateFile)
+    const mcpFlow1 = events1.find((e) => e['event'] === 'mcp_subagent_flow')
+    assert.ok(mcpFlow1 !== undefined, `Expected mcp_subagent_flow event in ${JSON.stringify(events1)}`)
+    assert.equal(mcpFlow1['url'], `${hub.url}/api/mcp`)
+    assert.equal(mcpFlow1['initStatus'], 200)
+    assert.equal(mcpFlow1['listStatus'], 200)
+    assert.equal(mcpFlow1['discoverStatus'], 200)
+    assert.equal(mcpFlow1['invokeStatus'], 200)
+
+    const token1 = String(mcpFlow1['authHeader'] ?? '')
+    assert.ok(token1.startsWith('Bearer hxr~'))
+
+    const tools = (mcpFlow1['tools'] ?? []) as Array<{ name: string; description: string }>
+    assert.deepEqual(tools.map((t) => t.name), ['helmx_action'])
+    assert.ok(
+      tools[0]!.description.includes('builtin:notes ('),
+      `helmx_action description must summarize permitted builtin:notes plugin, got: ${tools[0]!.description}`,
+    )
+    assert.equal(tools[0]!.description.includes('builtin:swarm'), false)
+    assert.equal(tools[0]!.description.includes('builtin:workflow'), false)
+    assert.equal(tools[0]!.description.includes('builtin:acp'), false)
+
+    const discoverText = String(mcpFlow1['discoverText'] ?? '')
+    assert.ok(discoverText.includes('builtin:notes.vaults'), `Expected notes actions in discover output: ${discoverText}`)
+    assert.ok(discoverText.includes('builtin:notes.create'), `Expected notes.create in discover output: ${discoverText}`)
+    const invokePayload = mcpFlow1['invokeResult'] as { result?: { isError?: boolean; content?: Array<{ text: string }> } }
+    assert.equal(invokePayload?.result?.isError, undefined, `Expected builtin:notes.vaults call to succeed: ${JSON.stringify(invokePayload)}`)
+
+    // Token1 is valid while warm process is alive
+    const preParkPing = await fetch(`${hub.url}/api/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: token1 },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'ping' }),
+    })
+    assert.equal(preParkPing.status, 200)
+
+    // Park revokes token1 immediately
+    await kernel.plugins.invokeAction('builtin:acp', 'park', { agentId: 'fake-sub-mcp' })
+    const postParkPing = await fetch(`${hub.url}/api/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: token1 },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'ping' }),
+    })
+    assert.equal(postParkPing.status, 401, 'Subagent hxr~ token must be revoked on park')
   } finally {
     await stack.close()
   }

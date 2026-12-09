@@ -3,8 +3,6 @@
  * Discovers drivers strictly via `ctx.consume(SWARM_MEMBER_DRIVER_CAPABILITY_ID)` with zero runtime-specific hardcoding.
  */
 import {
-  isPluginSummaryActive,
-  isSkillAvailable,
   type HelmxPluginContext,
   type Profile,
 } from '@helmx/protocol'
@@ -15,6 +13,11 @@ import {
   type SwarmMemberDriverLiveSnapshot,
   type SwarmMemberDriverSettledEvent,
 } from '../contracts.js'
+import {
+  DEFAULT_EXCLUDED_EXTERNAL_MCP_PLUGINS,
+  MAX_EXTERNAL_MCP_ALLOW_ACTIONS,
+  synthesizeExternalProfileAllowActions,
+} from '../external-mcp-allowlist.js'
 import {
   isExternalMember,
   swarmError,
@@ -30,74 +33,35 @@ export const SWARM_EXTERNAL_WORKER_BASE_ACTIONS = [
   `${SWARM_PLUGIN_ID}.inspect_worker`,
 ] as const
 
-const MAX_EXTERNAL_ALLOW_ACTIONS = 128
-
-const PERMANENTLY_EXCLUDED_ACTION_IDS = new Set<string>([
-  'core:asks.answer',
-  'core:asks.cancel',
-])
-
-function isBlacklistedExternalAction(pluginId: string, actionId: string): boolean {
-  const fullId = `${pluginId}.${actionId}`
-  if (PERMANENTLY_EXCLUDED_ACTION_IDS.has(fullId)) return true
-  if (pluginId === 'core:credentials' || pluginId === 'core:auth') return true
-  if (actionId === 'asks.answer' || actionId === 'asks.cancel') return true
-  if (actionId.startsWith('credentials.') || fullId.includes('.credentials.')) return true
-  return false
-}
-
 /**
  * Synthesize the exact scoped-token `allowActions` whitelist for an external Swarm member:
- * 4 Swarm worker board actions ∪ public actions of plugins referenced by target `Profile.skills` (`managedByPlugin`),
- * permanently excluding `ui`/`internal`/`credentials`/`asks.answer`/`asks.cancel` and non-worker `builtin:swarm.*` actions.
+ * 4 Swarm worker board actions ∪ public actions of plugins referenced by target `Profile.skills`
+ * (`undefined` = all active skill-bearing plugins, `[]` = none, `[...]` = explicit allowlist),
+ * excluding orchestration/governance plugins, permanent blacklist, and Plan Mode read-only violations.
  */
 export async function synthesizeExternalAllowActions(
-  ctx: Pick<HelmxPluginContext, 'host'>,
+  ctx: Pick<HelmxPluginContext, 'host' | 'consume'>,
   profile: Profile,
+  conversationId?: number,
 ): Promise<string[]> {
-  const allowed = new Set<string>(SWARM_EXTERNAL_WORKER_BASE_ACTIONS)
-  // Least-privilege opt-in: only expand beyond the 4 core Swarm board actions when the Profile
-  // explicitly declares a `skills` allowlist (default `skills: undefined` keeps the narrow 4-tool
-  // flat MCP projection so external workers directly see `swarm_board_post` without leaking 90+ actions).
-  if (!Array.isArray(profile.skills) || profile.skills.length === 0) {
-    return [...SWARM_EXTERNAL_WORKER_BASE_ACTIONS]
-  }
-  const allSkills = await ctx.host.skills.list()
-  const activePluginIds = new Set(ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id))
-  const skillPluginIds = new Set<string>()
-  for (const skill of allSkills) {
-    if (!skill.managedByPlugin || skill.managedByPlugin === SWARM_PLUGIN_ID) continue
-    if (isSkillAvailable(skill, profile, activePluginIds)) {
-      skillPluginIds.add(skill.managedByPlugin)
-    }
-  }
-
-  const extras: string[] = []
-  if (skillPluginIds.size > 0) {
-    for (const action of ctx.host.listActions()) {
-      if (!skillPluginIds.has(action.pluginId)) continue
-      if (action.visibility === 'ui' || action.visibility === 'internal') continue
-      if (isBlacklistedExternalAction(action.pluginId, action.id)) continue
-      const fullId = `${action.pluginId}.${action.id}`
-      if (!allowed.has(fullId)) {
-        allowed.add(fullId)
-        extras.push(fullId)
-      }
-    }
-  }
-  extras.sort()
-  const combined = [...SWARM_EXTERNAL_WORKER_BASE_ACTIONS, ...extras]
-  return combined.length > MAX_EXTERNAL_ALLOW_ACTIONS ? combined.slice(0, MAX_EXTERNAL_ALLOW_ACTIONS) : combined
+  return synthesizeExternalProfileAllowActions(ctx, {
+    profile,
+    ...(conversationId !== undefined ? { conversationId } : {}),
+    baseActions: SWARM_EXTERNAL_WORKER_BASE_ACTIONS,
+    excludePluginIds: DEFAULT_EXCLUDED_EXTERNAL_MCP_PLUGINS,
+    maxActions: MAX_EXTERNAL_MCP_ALLOW_ACTIONS,
+  })
 }
 
 /** Synthesize `allowActions` by `profileId` (used on cold-resume wakeups / nudges; falls back to base 4 Swarm actions if profile was deleted). */
 export async function synthesizeExternalAllowActionsByProfileId(
-  ctx: Pick<HelmxPluginContext, 'host'>,
+  ctx: Pick<HelmxPluginContext, 'host' | 'consume'>,
   profileId: string,
+  conversationId?: number,
 ): Promise<string[]> {
   const profile = await ctx.host.profiles.get(profileId)
   if (!profile) return [...SWARM_EXTERNAL_WORKER_BASE_ACTIONS]
-  return synthesizeExternalAllowActions(ctx, profile)
+  return synthesizeExternalAllowActions(ctx, profile, conversationId)
 }
 
 export interface SwarmDriverBridge {

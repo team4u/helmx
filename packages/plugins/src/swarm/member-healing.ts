@@ -388,7 +388,11 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         if (isExternalMember(currentMember) && currentMember.executionId !== undefined) {
           const driver = coord.drivers.requireDriver(currentMember.agentType!)
           const principal = formatSwarmMemberPrincipal(input.groupId, input.memberName)
-          const allowActions = await synthesizeExternalAllowActionsByProfileId(ports.ctx, currentMember.profileId)
+          const allowActions = await synthesizeExternalAllowActionsByProfileId(
+            ports.ctx,
+            currentMember.profileId,
+            currentGroup.coordinatorConversationId,
+          )
           await driver.deliverInput(currentMember.executionId, prompt, {
             requestId,
             ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),

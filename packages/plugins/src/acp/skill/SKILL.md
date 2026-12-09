@@ -17,6 +17,7 @@ Do NOT look for separate `acp.run` or `acp.send` actions — always dispatch thr
 - **Follow-up / cold resume**: call `subagent({ resume: "<executionId>", agentType: "acp:<id>", prompt })`. Do not change `nodeId` or `cwd` on resume (`409 resume_cwd_conflict`).
 - **Model selection**: pass an exact model ID listed in `<available_acp_agents>`. Never pass Helmx `tier/*` references to ACP agents (`400 acp_model_not_allowed`).
 - **Heterogeneous Swarm workers**: pass `agentType: "acp:<id>"` (with optional `nodeId` / `cwd` when overriding defaults) when recruiting an external worker into a Swarm collaboration group (requires the target ACP agent to advertise HTTP MCP `mcpCapabilities.http: true`).
+- **Automatic Helmx MCP (`/api/mcp`) & `helmx_action`**: both `subagent` and Swarm automatically mount Helmx's `/api/mcp` server with a scoped in-memory `hxr~` token whenever the target ACP agent supports HTTP MCP and a reachable Hub URL exists. Permitted actions are synthesized from the parent/member `Profile.skills` (`undefined` = all active business/third-party plugins such as `builtin:notes`, `[]` = none, `[...]` = explicit allowlist; orchestration/governance plugins and Plan Mode write violations are excluded). When permitted actions exceed 12, non-`exposeAsTool` actions fold into the `helmx_action` meta-tool (its description lists the permitted plugins): call `{ discover: true, pluginId?, query? }` -> `{ actionId, describe: true }` (optional) -> `{ actionId, input }`.
 
 ## Public Actions (`run_action`, Action-First)
 

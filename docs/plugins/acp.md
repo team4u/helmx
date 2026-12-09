@@ -4,7 +4,7 @@
 
 ## 为什么好用 / 适用场景
 
-- **单轨接入既有编排，零平行派工界面**：通过 `onAgentSpawn`（`agentType: 'acp:<id>'`）与 `helmx.swarm-member-driver` 能力直接接入 `builtin:workflow`、`builtin:worktree` 与 `builtin:swarm`，原生复用自动后台唤醒、隔离 Git Worktree、验收门禁 `gate`、结构化输出 `schema`、热/冷 `resume`、`<ExecutionCard>`、工作树 Diff 与 Swarm 编排面板。
+- **单轨接入既有编排，零平行派工界面**：通过 `onAgentSpawn`（`agentType: 'acp:<id>'`）与 `helmx.swarm-member-driver` 能力直接接入 `builtin:workflow`、`builtin:worktree` 与 `builtin:swarm`，原生复用自动后台唤醒、隔离 Git Worktree、验收门禁 `gate`、结构化输出 `schema`、热/冷 `resume`、`<ExecutionCard>`、工作树 Diff 与 Swarm 编排面板；同时为 `subagent` 与 Swarm 外部成员统一按父/角色 `Profile.skills` 自动挂载 `/api/mcp`（含 `builtin:notes`、`builtin:memory` 等默认激活业务插件与未来第三方插件）。
 - **外部代理满血原生执行**：外部 ACP CLI 直接在目标 `(nodeId, cwd)`（本机或远端 `@helmx/node` 经 `openPipeProcess` `/ws/node-pipe`）中使用自身原生工具读写代码与执行命令。
 - **显式 Opt-In、默认空白零打扰**：默认配置 `agents: []`，不扫描 `$PATH`；已启用代理数为 `0` 时 `before_turn` 零提示词注入；配置并启用代理后注入严格字节恒定的 `<available_acp_agents>` 目录（不含动态运行态字段，避免击穿主会话 Prompt Prefix Cache）。
 - **Swarm 异构外部成员 + Streamable HTTP `/api/mcp`**：支持在 Swarm 协作组中通过 `swarm_dispatch_worker({ agentType: 'acp:<id>' })` 招募外部 ACP 代理作为正式成员；Hub 为每个外部成员签发内存态独立 `hxr~` 受限过程令牌并经标准 ACP `session/new.mcpServers` 注入 `/api/mcp`，成员可直接通过 MCP 发黑板帖、读写协作板并自动唤醒主控或对等成员，归档或结单时立即吊销令牌。
@@ -73,11 +73,16 @@ helmx acp remove --id agy
 - **交互提问永远不自动放行**：标准 ACP `elicitation` 表单请求以及 `agy` 方言的 `interaction_*` 提问请求，无论 `approvalMode` 为 `'auto'` 还是 `'ask'`，一律挂起并经 `ctx.host.createAsk` 在父会话弹出带 CAS 保护的问答表单。
 - **工具权限二选一**：`approvalMode: 'auto'` 自动放行普通权限请求并记入轨迹；`approvalMode: 'ask'` 单轨转父会话 `AskDoc` 审批。
 
-### 3. Phase 2：Swarm 外部成员驱动与 `/api/mcp` 受限令牌
+### 3. `/api/mcp` 受限令牌、两级工具折叠与 Swarm 异构驱动
 
-- **每成员独立 `hxr~` 受限令牌**：通过 `ctx.host.issueScopedProcessToken` 在 Hub 内存签发绑定不可伪造 `callerPrincipal`（`plugin:builtin:swarm:<groupId>:<memberName>`）与精确 `allowActions` 白名单（Swarm 4 个黑板/检视动作 ∪ 角色 `Profile.skills` 关联 `managedByPlugin` 公开动作）的 `hxr~` 令牌，仅经内存 `session/new.mcpServers` 注入 `Authorization: Bearer hxr~...`，绝不落盘。
-- **两级动态 MCP 投影与硬安全黑名单**：`/api/mcp` 永久屏蔽 `visibility: 'ui' | 'internal'`、`credentials.*`、`core:asks.answer` / `core:asks.cancel` 与 `action: false` 操作；授权动作 `<= 12` 个时平铺为具名工具（如 `swarm_board_post`），`> 12` 个时折叠为单工具 `helmx_action`。
-- **远端 `hubUrl` 诚实门禁与重启轮换**：派往远端 `@helmx/node` 时若未配置可达 `hubUrl`，显式报 `409 acp_remote_hub_url_unconfigured`（绝不回退 `127.0.0.1`）；代理不支持 HTTP MCP 时报 `400 acp_mcp_http_unsupported`；Hub 重启后冷恢复时重签 `hxr~` 令牌并随 `session/resume.mcpServers` 刷新；归档或结单时立即销毁会话并吊销令牌。
+- **每会话独立 `hxr~` 受限令牌（`subagent` 与 Swarm 共用）**：通过 `ctx.host.issueScopedProcessToken` 在 Hub 内存签发绑定不可伪造 `callerPrincipal` 与精确 `allowActions` 白名单的 `hxr~` 令牌，经标准 ACP `session/new.mcpServers` / `session/resume.mcpServers` 注入 `Authorization: Bearer hxr~...`，绝不落盘。
+  - 权限来源按 `Profile.skills` 真语义合成：`skills: undefined`（默认助手 `assistant`）开放全部已激活业务/第三方插件（如 `builtin:notes`、`builtin:memory` 等），`skills: []` 不扩展，`skills: [...]` 按白名单开放；自动排除编排/父会话治理插件（`swarm`、`workflow`、`acp`、`plan`、`worktree`，Swarm 成员额外授予 4 个核心黑板动作），并在父会话处于只读 Plan Mode（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）时自动剔除非幂等写动作。
+  - 普通 `subagent` 槽位在 `park`、空闲淘汰、进程退出、会话删除或插件停用时立即吊销令牌，冷恢复或父会话权限变化时自动轮换；目标 CLI 不支持 HTTP MCP 或远端节点未上报 `hubUrl` 时保持纯编码执行不挂载 MCP（绝不回退 `127.0.0.1`）。
+- **两级动态 MCP 投影、`helmx_action` 三步用法与硬安全黑名单**：`/api/mcp` 永久屏蔽 `visibility: 'ui' | 'internal'`、`credentials.*`、`core:asks.answer` / `core:asks.cancel` 与 `action: false` 操作。
+  - 授权动作 `<= 12` 个时，全部直铺为具名 MCP 工具；
+  - 授权动作 `> 12` 个时，若存在 `1..12` 个声明了 `exposeAsTool` 的高频工具（如 Swarm 成员的 4 个 `swarm_board_*` 工具），则保留其直铺，同时挂载元工具 **`helmx_action`**；其余情形折叠为单个 `helmx_action`。
+  - `helmx_action` 的工具描述会动态列出本次已授权的插件清单及动作数（如 `Permitted plugins (26 actions): builtin:notes (11), builtin:memory (4), ...`），外部代理按三步调用：① `{ "discover": true, "pluginId": "builtin:notes" }`（或 `query` 关键字）发现动作 ID 与参数摘要；② 按需 `{ "actionId": "builtin:notes.create_note", "describe": true }` 查看完整 Schema；③ `{ "actionId": "builtin:notes.create_note", "input": { ... } }` 执行。
+- **Swarm 远端 `hubUrl` 诚实门禁与重启轮换**：Swarm 外部成员派往远端 `@helmx/node` 时若未上报可达 `hubUrl`，显式报 `409 acp_remote_hub_url_unconfigured`（绝不回退 `127.0.0.1`）；代理不支持 HTTP MCP 时报 `400 acp_mcp_http_unsupported`；Hub 重启冷恢复时重签 `hxr~` 令牌并随 `session/resume.mcpServers` 刷新；归档或结单时立即销毁会话并吊销令牌。
 
 ### 4. 机密边界与全局脱敏
 

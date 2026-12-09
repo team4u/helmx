@@ -103,7 +103,11 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       if (isExternalMember(member) && member.executionId !== undefined) {
         const driver = coord.drivers.requireDriver(member.agentType!)
         const principal = formatSwarmMemberPrincipal(groupId, memberName)
-        const allowActions = await synthesizeExternalAllowActionsByProfileId(ports.ctx, member.profileId)
+        const allowActions = await synthesizeExternalAllowActionsByProfileId(
+          ports.ctx,
+          member.profileId,
+          group.coordinatorConversationId,
+        )
         await driver.deliverInput(member.executionId, envelope, {
           requestId,
           ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),

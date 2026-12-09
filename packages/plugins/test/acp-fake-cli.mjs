@@ -464,6 +464,76 @@ async function handleRequest(id, method, params) {
         return
       }
 
+      if (env['FAKE_ACP_MCP_SUBAGENT'] === '1') {
+        const sess = activeSessions.get(params.sessionId)
+        const httpServer = (sess?.mcpServers ?? []).find((s) => s && s.type === 'http')
+        if (!httpServer || !httpServer.url) {
+          throw new Error('Missing HTTP mcpServer in subagent session/new or session/resume')
+        }
+        const headers = { 'content-type': 'application/json' }
+        for (const h of httpServer.headers ?? []) {
+          if (h && typeof h.name === 'string' && typeof h.value === 'string') {
+            headers[h.name] = h.value
+          }
+        }
+        const mcpCall = async (rpcId, rpcMethod, rpcParams) => {
+          const res = await fetch(httpServer.url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              jsonrpc: '2.0',
+              ...(rpcId !== undefined ? { id: rpcId } : {}),
+              method: rpcMethod,
+              ...(rpcParams !== undefined ? { params: rpcParams } : {}),
+            }),
+          })
+          const text = await res.text()
+          return { status: res.status, json: text ? JSON.parse(text) : null }
+        }
+
+        const initRes = await mcpCall(1, 'initialize', {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'fake-acp-cli', version: '1.2.3' },
+        })
+        await mcpCall(undefined, 'notifications/initialized', {})
+        const listRes = await mcpCall(2, 'tools/list', {})
+        const tools = listRes.json?.result?.tools ?? []
+        const discoverRes = await mcpCall(3, 'tools/call', {
+          name: 'helmx_action',
+          arguments: { discover: true, pluginId: 'builtin:notes' },
+        })
+        const invokeRes = await mcpCall(4, 'tools/call', {
+          name: 'helmx_action',
+          arguments: { actionId: 'builtin:notes.vaults', input: {} },
+        })
+        recordEvent({
+          event: 'mcp_subagent_flow',
+          sessionId: params.sessionId,
+          turnCount,
+          url: httpServer.url,
+          authHeader: headers['Authorization'] ?? headers['authorization'] ?? '',
+          initStatus: initRes.status,
+          listStatus: listRes.status,
+          tools: tools.map((t) => ({ name: t.name, description: t.description })),
+          discoverStatus: discoverRes.status,
+          discoverText: discoverRes.json?.result?.content?.[0]?.text ?? '',
+          invokeStatus: invokeRes.status,
+          invokeResult: invokeRes.json,
+        })
+        const summaryText = `subagent_mcp_ok turn=${turnCount} tools=${tools.map((t) => t.name).join(',')}`
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: summaryText } },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 15 } },
+        })
+        return
+      }
+
       if (env['FAKE_ACP_DELAY_MS']) {
         const ms = Number(env['FAKE_ACP_DELAY_MS'])
         await new Promise((r) => setTimeout(r, ms))

@@ -1259,3 +1259,81 @@ test('swarm-external-driver: remote defaultNodeId + defaultCwd flows into resolv
     (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
   )
 })
+
+test('swarm-external-driver: Profile.skills undefined defaults to all active skill plugins, skills: [] disables extras, and Plan Mode strips non-idempotent extras', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-skills-'))
+  let planModeActive = false
+  const driver = new MockSwarmMemberDriver('ext:')
+  const fakeCtx = {
+    pluginId: SWARM_PLUGIN_ID,
+    consume: (capId: string) =>
+      capId === 'helmx.conversation-action-guard'
+        ? [
+            {
+              pluginId: 'builtin:plan',
+              impl: {
+                assertActionAllowed: (req: { idempotent: boolean; pluginId: string; actionId: string }) => {
+                  if (planModeActive && !req.idempotent) {
+                    throw new HelmxError('action_read_only_violation', `blocked ${req.pluginId}.${req.actionId}`, 403)
+                  }
+                },
+              },
+            },
+          ]
+        : [],
+    host: {
+      skills: {
+        list: async () => [
+          { id: 'notes', name: 'Notes', description: 'Notes', managedByPlugin: 'builtin:notes' },
+          { id: 'swarm', name: 'Swarm', description: 'Swarm', managedByPlugin: SWARM_PLUGIN_ID },
+          { id: 'workflow', name: 'Workflow', description: 'Workflow', managedByPlugin: 'builtin:workflow' },
+          { id: 'worktree', name: 'Worktree', description: 'Worktree', managedByPlugin: WORKTREE_PLUGIN_ID },
+          { id: 'plan', name: 'Plan', description: 'Plan', managedByPlugin: 'builtin:plan' },
+          { id: 'acp', name: 'ACP', description: 'ACP', managedByPlugin: 'builtin:acp' },
+        ],
+      },
+      listPlugins: () => [
+        { id: 'builtin:notes', enabled: true, status: 'active' },
+        { id: SWARM_PLUGIN_ID, enabled: true, status: 'active' },
+        { id: 'builtin:workflow', enabled: true, status: 'active' },
+        { id: WORKTREE_PLUGIN_ID, enabled: true, status: 'active' },
+        { id: 'builtin:plan', enabled: true, status: 'active' },
+        { id: 'builtin:acp', enabled: true, status: 'active' },
+      ],
+      listActions: () => [
+        { pluginId: 'builtin:notes', id: 'list', description: 'List notes', visibility: 'public', idempotent: true, inputSchema: {}, outputSchema: {} },
+        { pluginId: 'builtin:notes', id: 'save', description: 'Save note', visibility: 'public', idempotent: false, inputSchema: {}, outputSchema: {} },
+        { pluginId: 'builtin:workflow', id: 'run', description: 'Run workflow', visibility: 'public', inputSchema: {}, outputSchema: {} },
+        { pluginId: WORKTREE_PLUGIN_ID, id: 'cleanup_worktree', description: 'Cleanup', visibility: 'public', inputSchema: {}, outputSchema: {} },
+        { pluginId: 'builtin:plan', id: 'set_mode', description: 'Set plan mode', visibility: 'public', inputSchema: {}, outputSchema: {} },
+        { pluginId: 'builtin:acp', id: 'save', description: 'Save ACP', visibility: 'public', inputSchema: {}, outputSchema: {} },
+      ],
+    },
+  } as never
+  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+  assert.ok(driver.supportsAgentType('ext:x'))
+
+  const { synthesizeExternalAllowActions } = await import('../src/swarm/driver-bridge.js')
+
+  // 1. Default profile (skills: undefined) -> includes notes actions, excludes orchestration/governance plugins
+  const defaultActions = await synthesizeExternalAllowActions(fakeCtx, { id: 'assistant', name: 'Assistant' } as Profile, 1)
+  assert.ok(defaultActions.includes('builtin:notes.list'))
+  assert.ok(defaultActions.includes('builtin:notes.save'))
+  assert.equal(defaultActions.includes('builtin:workflow.run'), false)
+  assert.equal(defaultActions.includes(`${WORKTREE_PLUGIN_ID}.cleanup_worktree`), false)
+  assert.equal(defaultActions.includes('builtin:plan.set_mode'), false)
+  assert.equal(defaultActions.includes('builtin:acp.save'), false)
+
+  // 2. Explicit empty skills: [] -> only the 4 core Swarm base actions
+  const disabledActions = await synthesizeExternalAllowActions(fakeCtx, { id: 'minimal', name: 'Minimal', skills: [] } as Profile, 1)
+  assert.deepEqual(disabledActions, [...SWARM_EXTERNAL_WORKER_BASE_ACTIONS])
+
+  // 3. Plan Mode active on conversation -> strips non-idempotent notes.save while keeping idempotent notes.list + Swarm base actions
+  planModeActive = true
+  const planActions = await synthesizeExternalAllowActions(fakeCtx, { id: 'assistant', name: 'Assistant' } as Profile, 1)
+  assert.ok(planActions.includes('builtin:notes.list'))
+  assert.equal(planActions.includes('builtin:notes.save'), false)
+  for (const base of SWARM_EXTERNAL_WORKER_BASE_ACTIONS) {
+    assert.ok(planActions.includes(base))
+  }
+})

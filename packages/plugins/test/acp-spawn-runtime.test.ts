@@ -143,6 +143,8 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     restrictToCwd?: string
     strictRemoteCwd?: boolean
     remoteHubUrl?: string
+    parentProfile?: { id: string; name: string; skills?: string[] }
+    isPlanMode?: () => boolean
     artifacts?: Map<string, { name: string; mimeType: string; bytes: Uint8Array }>
     gateResult?: { ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }
     pluginOpts?: Parameters<typeof createAcpPlugin>[0]
@@ -170,9 +172,20 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
 
     const hostBackend = {
       ...baseFixture,
+      profiles: {
+        ...baseFixture.profiles,
+        get: async (id: string) =>
+          overrides?.parentProfile && id === overrides.parentProfile.id
+            ? overrides.parentProfile
+            : undefined,
+      },
       skills: {
         ...baseFixture.skills,
         ensureSkill: async () => {},
+        list: async () => [
+          { id: 'notes', name: 'Notes', description: 'Notes', managedByPlugin: 'builtin:notes' },
+          { id: 'workflow', name: 'Workflow', description: 'Workflow', managedByPlugin: 'builtin:workflow' },
+        ],
       },
       secrets: {
         get: async (_pluginId: string, key: string) => secretsMap.get(key),
@@ -311,6 +324,63 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     }
 
     await host.register(wrappedDef, { enabled: true })
+    if (overrides?.parentProfile) {
+      await host.register(
+        {
+          id: 'builtin:notes',
+          definePlugin(ctx) {
+            ctx.action({
+              id: 'list_vaults',
+              description: 'List vaults',
+              idempotent: true,
+              inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              outputSchema: { type: 'object', properties: {}, additionalProperties: true },
+              handler: () => ({ vaults: [] }),
+            })
+            ctx.action({
+              id: 'create_note',
+              description: 'Create note',
+              idempotent: false,
+              inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              outputSchema: { type: 'object', properties: {}, additionalProperties: true },
+              handler: () => ({ created: true }),
+            })
+          },
+        },
+        { enabled: true },
+      )
+      await host.register(
+        {
+          id: 'builtin:workflow',
+          definePlugin(ctx) {
+            ctx.action({
+              id: 'run',
+              description: 'Run workflow',
+              idempotent: false,
+              inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              outputSchema: { type: 'object', properties: {}, additionalProperties: true },
+              handler: () => ({ ok: true }),
+            })
+          },
+        },
+        { enabled: true },
+      )
+    }
+    if (overrides?.isPlanMode) {
+      const checkPlanMode = overrides.isPlanMode
+      await host.register({
+        id: 'test:plan-guard',
+        definePlugin(ctx) {
+          ctx.provide('helmx.conversation-action-guard', {
+            assertActionAllowed: (req: { idempotent: boolean; pluginId: string; actionId: string }) => {
+              if (checkPlanMode() && !req.idempotent) {
+                throw new HelmxError('action_read_only_violation', `blocked ${req.pluginId}.${req.actionId}`, 403)
+              }
+            },
+          })
+        },
+      })
+    }
     await host.start()
     await host.reconcile()
 
@@ -1029,5 +1099,76 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       ),
       (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
     )
+  })
+
+  test('subagent MCP: injects hxr~ token for default assistant, enforces Plan Mode + warm-resume rotation, and gracefully skips unsupported HTTP MCP', async () => {
+    let planMode = false
+    const { host, tmp, issuedTokens } = await setupHost({
+      parentProfile: { id: 'assistant', name: 'Assistant' },
+      isPlanMode: () => planMode,
+    })
+    const traceFile = join(tmp, 'sub-mcp-trace.json')
+    await saveFakeAgent(host, 'sub-mcp', {
+      env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_RESUMABLE: '1' },
+    })
+    await saveFakeAgent(host, 'sub-no-http', {
+      env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '0' },
+    })
+
+    // 1. Default assistant (skills: undefined) receives /api/mcp with builtin:notes.* (excluding builtin:workflow.run)
+    let execId = ''
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'turn 1 with mcp',
+        agentType: 'acp:sub-mcp',
+        onResolved: (info) => {
+          execId = info.executionId!
+        },
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.equal(issuedTokens.length, 1)
+    assert.equal(issuedTokens[0]!.disposed, false)
+    assert.deepEqual(issuedTokens[0]!.allowActions, ['builtin:notes.create_note', 'builtin:notes.list_vaults'])
+    const newEvt = readTrace(traceFile).find((e) => e['event'] === 'session/new')!
+    assert.equal((newEvt['mcpServers'] as unknown[]).length, 1)
+
+    // 2. Parent enters Plan Mode -> warm resume detects allowActions shrinkage, disposes old token, rotates via session/resume with read-only allowActions
+    planMode = true
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'turn 2 in plan mode',
+        agentType: 'acp:sub-mcp',
+        resume: execId,
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.equal(issuedTokens.length, 2)
+    assert.equal(issuedTokens[0]!.disposed, true, 'old write-capable token must be disposed on Plan Mode rotation')
+    assert.equal(issuedTokens[1]!.disposed, false)
+    assert.deepEqual(issuedTokens[1]!.allowActions, ['builtin:notes.list_vaults'])
+    const resumeEvt = readTrace(traceFile).find((e) => e['event'] === 'session/resume')!
+    assert.equal((resumeEvt['mcpServers'] as unknown[]).length, 1)
+
+    // 3. Park disposes active subagent token
+    await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'sub-mcp' })
+    assert.equal(issuedTokens[1]!.disposed, true)
+
+    // 4. Agent with mcpCapabilities.http: false gracefully runs with mcpServers: [] and immediately disposes minted token
+    await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'run without http mcp',
+        agentType: 'acp:sub-no-http',
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+    assert.equal(issuedTokens.length, 3)
+    assert.equal(issuedTokens[2]!.disposed, true, 'unused token must be disposed when agent lacks mcpCapabilities.http')
   })
 })

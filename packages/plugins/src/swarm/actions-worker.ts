@@ -346,7 +346,7 @@ export function createWorkerHandlers(
           }
 
           const principal = formatSwarmMemberPrincipal(admission.groupId, memberName)
-          const allowActions = await synthesizeExternalAllowActions(ctx, profileRecord)
+          const allowActions = await synthesizeExternalAllowActions(ctx, profileRecord, admission.coordinatorConversationId)
           const systemSection = activeSwarmGroupWorkerSection(admission.groupId, memberName, access, isolation, false)
           const spawned = await externalDriver.spawn({
             groupId: admission.groupId,

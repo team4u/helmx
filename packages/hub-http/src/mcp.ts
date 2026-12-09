@@ -51,6 +51,7 @@ import { routeNotFound, type RouteContext } from './route-context.js'
 
 export const MCP_DIRECT_TOOL_LIMIT = 12
 export const MCP_META_TOOL_NAME = 'helmx_action'
+const MAX_META_DESCRIPTION_PLUGINS = 20
 
 const DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26'
 const SUPPORTED_MCP_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05'])
@@ -160,43 +161,96 @@ function normalizeMcpInputSchema(schema: JsonSchema): JsonSchema {
   }
 }
 
-const HELMX_ACTION_META_TOOL: McpToolDescriptor = {
-  name: MCP_META_TOOL_NAME,
-  description:
-    'Discover, inspect, or invoke permitted Helmx core:* and plugin actions. Call with { discover: true, pluginId?, query? } to list available actions, { actionId: "pluginId.actionId", describe: true } to inspect full input/output schemas, or { actionId: "pluginId.actionId", input: { ... } } to execute.',
-  inputSchema: {
-    type: 'object',
-    properties: {
-      actionId: {
-        type: 'string',
-        description: 'Action ID in pluginId.actionId format (required unless discover: true)',
-      },
-      input: {
-        type: 'object',
-        description: 'Action input object',
-      },
-      describe: {
-        type: 'boolean',
-        description: 'Return full inputSchema and outputSchema without executing',
-      },
-      discover: {
-        type: 'boolean',
-        description: 'Discover permitted actions without executing',
-      },
-      pluginId: {
-        type: 'string',
-        description: 'Filter for discover: true (exact pluginId or namespace prefix ending with ":")',
-      },
-      query: {
-        type: 'string',
-        description: 'Case-insensitive substring filter for discover: true (matches actionId, toolName, or description)',
-      },
+const HELMX_ACTION_META_INPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  properties: {
+    actionId: {
+      type: 'string',
+      description: 'Action ID in pluginId.actionId format (required unless discover: true)',
     },
-    additionalProperties: false,
+    input: {
+      type: 'object',
+      description: 'Action input object',
+    },
+    describe: {
+      type: 'boolean',
+      description: 'Return full inputSchema and outputSchema without executing',
+    },
+    discover: {
+      type: 'boolean',
+      description: 'Discover permitted actions without executing',
+    },
+    pluginId: {
+      type: 'string',
+      description: 'Filter for discover: true (exact pluginId or namespace prefix ending with ":")',
+    },
+    query: {
+      type: 'string',
+      description: 'Case-insensitive substring filter for discover: true (matches actionId, toolName, or description)',
+    },
   },
-  annotations: {
-    readOnlyHint: false,
-  },
+  additionalProperties: false,
+}
+
+function buildHelmxActionMetaTool(permitted: readonly ActionManifest[]): McpToolDescriptor {
+  const counts = new Map<string, number>()
+  for (const action of permitted) {
+    counts.set(action.pluginId, (counts.get(action.pluginId) ?? 0) + 1)
+  }
+  const sortedPlugins = [...counts.entries()].sort(([a], [b]) => compareCodeUnit(a, b))
+  const shown = sortedPlugins
+    .slice(0, MAX_META_DESCRIPTION_PLUGINS)
+    .map(([pluginId, count]) => `${pluginId} (${count})`)
+  const remaining = sortedPlugins.length - shown.length
+  const summarySuffix =
+    shown.length > 0
+      ? ` Permitted plugins (${permitted.length} actions): ${shown.join(', ')}${remaining > 0 ? `, +${remaining} more` : ''}.`
+      : ''
+
+  return {
+    name: MCP_META_TOOL_NAME,
+    description:
+      'Discover, inspect, or invoke permitted Helmx core:* and plugin actions. ' +
+      'Call { discover: true, pluginId?, query? } to list available actions and parameter summaries, ' +
+      '{ actionId: "pluginId.actionId", describe: true } to inspect full input/output schemas, ' +
+      `or { actionId: "pluginId.actionId", input: { ... } } to execute.${summarySuffix}`,
+    inputSchema: HELMX_ACTION_META_INPUT_SCHEMA,
+    annotations: {
+      readOnlyHint: false,
+    },
+  }
+}
+
+/**
+ * Pure mechanism-level MCP tool projection (zero plugin-ID special cases):
+ * - When `permitted.length <= 12`, expose all permitted actions directly as named MCP tools;
+ * - When `permitted.length > 12`, keep `exposeAsTool`-marked actions direct when their count
+ *   is within `1..12` (mirroring kernel `exposeAsTool` + `run_action`), and expose `helmx_action`
+ *   with a bounded permitted-plugin summary for on-demand discovery and invocation.
+ */
+function resolveMcpToolProjection(permitted: readonly ActionManifest[]): {
+  directToolMap: Map<string, ActionManifest>
+  includeMeta: boolean
+} {
+  if (permitted.length <= MCP_DIRECT_TOOL_LIMIT) {
+    return {
+      directToolMap: buildDirectMcpToolMap(permitted),
+      includeMeta: false,
+    }
+  }
+  const exposed = permitted.filter(
+    (m) =>
+      m.exposeAsTool === true &&
+      typeof m.toolName === 'string' &&
+      m.toolName.length > 0 &&
+      m.toolName !== MCP_META_TOOL_NAME,
+  )
+  const directActions =
+    exposed.length > 0 && exposed.length <= MCP_DIRECT_TOOL_LIMIT ? exposed : []
+  return {
+    directToolMap: buildDirectMcpToolMap(directActions),
+    includeMeta: true,
+  }
 }
 
 /**
@@ -486,22 +540,20 @@ export async function handleMcpDomain(
 
   if (method === 'tools/list') {
     const permitted = await listPermittedMcpActions(ctx, kernel)
-    let tools: McpToolDescriptor[]
-    if (permitted.length <= MCP_DIRECT_TOOL_LIMIT) {
-      const toolMap = buildDirectMcpToolMap(permitted)
-      tools = []
-      for (const [name, manifest] of toolMap) {
-        tools.push({
-          name,
-          description: manifest.description,
-          inputSchema: normalizeMcpInputSchema(manifest.inputSchema),
-          annotations: {
-            readOnlyHint: manifest.idempotent === true,
-          },
-        })
-      }
-    } else {
-      tools = [HELMX_ACTION_META_TOOL]
+    const { directToolMap, includeMeta } = resolveMcpToolProjection(permitted)
+    const tools: McpToolDescriptor[] = []
+    for (const [name, manifest] of directToolMap) {
+      tools.push({
+        name,
+        description: manifest.description,
+        inputSchema: normalizeMcpInputSchema(manifest.inputSchema),
+        annotations: {
+          readOnlyHint: manifest.idempotent === true,
+        },
+      })
+    }
+    if (includeMeta) {
+      tools.push(buildHelmxActionMetaTool(permitted))
     }
     return jsonRpcResult(redactor, id, { tools })
   }
@@ -517,17 +569,14 @@ export async function handleMcpDomain(
     const args = (rawArgs as Record<string, unknown> | undefined) ?? {}
     const toolName = params['name']
     const permitted = await listPermittedMcpActions(ctx, kernel)
+    const { directToolMap, includeMeta } = resolveMcpToolProjection(permitted)
 
-    if (permitted.length > MCP_DIRECT_TOOL_LIMIT) {
-      if (toolName !== MCP_META_TOOL_NAME) {
-        return jsonRpcError(redactor, id, JSONRPC_INVALID_PARAMS, `Unknown tool: ${toolName}`)
-      }
+    if (includeMeta && toolName === MCP_META_TOOL_NAME) {
       const callResult = await handleHelmxActionMetaTool(ctx, kernel, permitted, args)
       return jsonRpcResult(redactor, id, callResult)
     }
 
-    const toolMap = buildDirectMcpToolMap(permitted)
-    const manifest = toolMap.get(toolName)
+    const manifest = directToolMap.get(toolName)
     if (manifest === undefined) {
       return jsonRpcError(redactor, id, JSONRPC_INVALID_PARAMS, `Unknown tool: ${toolName}`)
     }

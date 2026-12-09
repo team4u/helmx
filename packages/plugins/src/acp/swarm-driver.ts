@@ -6,7 +6,6 @@
  * per-member `/api/mcp` HTTP MCP servers into dedicated ACP sessions with cold-resume token rotation.
  */
 import {
-  DEFAULT_NODE_ID,
   HelmxError,
   errorMessageOf,
   type HelmxPluginContext,
@@ -40,7 +39,8 @@ import {
   type AcpAgentConfig,
   type AcpExecutionRecord,
 } from './contracts.js'
-import type { AcpMcpServerHttpSpec, AcpProcessPool, AcpSessionSlot } from './pool.js'
+import { buildMcpHttpSpec, requireHubUrlForNode } from './mcp-config.js'
+import type { AcpProcessPool, AcpSessionSlot } from './pool.js'
 
 export {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
@@ -679,34 +679,7 @@ export class AcpSwarmMemberDriver {
   }
 
   private resolveHubUrlForNode(nodeId: string): string {
-    const direct = this.ctx.host.nodeIpc.getNodeHubUrl?.(nodeId)?.trim()
-    if (direct && direct !== '') return direct
-
-    if (nodeId !== DEFAULT_NODE_ID) {
-      throw new HelmxError(
-        'acp_remote_hub_url_unconfigured',
-        `Remote compute node '${nodeId}' has no reachable Hub URL reported; cannot inject /api/mcp for external ACP Swarm member (never falling back to 127.0.0.1)`,
-        409,
-        { nodeId },
-      )
-    }
-
-    const nodes = this.ctx.host.nodeIpc.listNodes?.()
-    const localNode = nodes?.find((n) => n.id === DEFAULT_NODE_ID)
-    if (localNode?.hubUrl && localNode.hubUrl.trim() !== '') {
-      return localNode.hubUrl.trim()
-    }
-    if (localNode?.hubAccess) {
-      const loopback = localNode.hubAccess.endpoints.find((e) => e.kind === 'loopback')
-      if (loopback?.url) return loopback.url
-      if (localNode.hubAccess.endpoints[0]?.url) return localNode.hubAccess.endpoints[0].url
-      if (localNode.hubAccess.listenPort > 0) {
-        return `http://127.0.0.1:${localNode.hubAccess.listenPort}`
-      }
-    }
-    const envPort = process.env['HELMX_PORT']
-    const port = envPort && /^\d+$/.test(envPort) ? envPort : '3202'
-    return `http://127.0.0.1:${port}`
+    return requireHubUrlForNode(this.ctx, nodeId)
   }
 
   private issueScopedToken(scope: ProcessTokenScope): ScopedProcessTokenHandle {
@@ -794,16 +767,6 @@ function toLiveSnapshot(state: LiveSwarmMemberState): SwarmMemberDriverLiveSnaps
     runDurationMs: state.runDurationMs,
     ...(state.runStartedAt !== undefined ? { runStartedAt: state.runStartedAt } : {}),
     ...(state.pendingAskSince !== undefined ? { pendingAskSince: state.pendingAskSince } : {}),
-  }
-}
-
-function buildMcpHttpSpec(hubUrl: string, token: string): AcpMcpServerHttpSpec {
-  const base = hubUrl.replace(/\/+$/, '')
-  return {
-    type: 'http',
-    name: 'helmx',
-    url: `${base}/api/mcp`,
-    headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
   }
 }
 
