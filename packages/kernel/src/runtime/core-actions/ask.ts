@@ -1,52 +1,55 @@
 /**
- * `core:asks`: AskDoc listing, answering (cross-conversation with self-approval guard), and cancellation.
- * Driven by `@helmx/protocol` `ASK_CORE_OPERATIONS` via `registerCoreActionsFromOperations`.
+ * `core:asks` commands: AskDoc listing, answering (cross-conversation with self-approval guard) and
+ * cancellation — the one execution behind `core:asks.*` actions and the `/api/asks` routes.
  */
-import { ASK_CORE_OPERATIONS, type AskAnswers, type AskStatus } from '@helmx/protocol'
+import { ASK_CORE_OPERATIONS, type AskStatus } from '@helmx/protocol'
+import { parseAskAnswerBody } from '../../shared/request-validation.js'
+import type { AskService } from '../asks.js'
 import { assertNotSelfConversationId } from '../guards/index.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
-import { registerCoreActionsFromOperations } from './from-operations.js'
+import { registerCoreActionsFromOperations, type CoreOperationCommands } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'
 
-export function registerAskCoreActions(
-  runtime: CoreActionsRuntimeHost,
-  pluginHost: CoreActionRegistrar,
-): void {
-  registerCoreActionsFromOperations(pluginHost, ASK_CORE_OPERATIONS, {
+export type AskCommandsDeps = {
+  readonly asks: Pick<AskService, 'listAsks' | 'getAsk' | 'answerAsk' | 'cancelAsk'>
+}
+
+export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<typeof ASK_CORE_OPERATIONS> {
+  const { asks } = deps
+  return {
     'asks.list': (input) => {
       const conversationId = input.conversationId as number | undefined
-      const status = input.status as string | undefined
-      if (conversationId === undefined && status === undefined) {
-        return runtime.asks.listAsks()
-      }
-      return runtime.asks.listAsks({
+      const status = input.status as AskStatus | undefined
+      if (conversationId === undefined && status === undefined) return asks.listAsks()
+      return asks.listAsks({
         ...(conversationId !== undefined ? { conversationId } : {}),
-        ...(status !== undefined ? { status: status as AskStatus } : {}),
+        ...(status !== undefined ? { status } : {}),
       })
     },
 
     'asks.cancel': async (input) => {
-      await runtime.asks.cancelAsk(input.id as string)
+      await asks.cancelAsk(input.id as string)
       return { ok: true }
     },
 
-    'asks.answer': async (input, context) => {
-      const askId = input.id as string
-      if (context.conversationId !== undefined) {
-        const ask = runtime.asks.getAsk(askId)
+    'asks.answer': async (input, caller) => {
+      const { id, ...body } = input
+      if (caller.conversationId !== undefined) {
+        const ask = asks.getAsk(id as string)
         if (ask !== undefined) {
-          assertNotSelfConversationId(context.conversationId, ask.conversationId, 'core:asks.answer', {
+          assertNotSelfConversationId(caller.conversationId, ask.conversationId, 'core:asks.answer', {
             actionId: 'answer',
-            askId,
+            askId: id,
           })
         }
       }
-      await runtime.asks.answerAsk(
-        askId,
-        { ...(input.answers as AskAnswers) },
-        input.expectedStateSeq as number | undefined,
-      )
+      const { answers, expectedStateSeq } = parseAskAnswerBody(body)
+      await asks.answerAsk(id as string, answers, expectedStateSeq)
       return { ok: true }
     },
-  })
+  }
+}
+
+export function registerAskCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: CoreActionRegistrar): void {
+  registerCoreActionsFromOperations(pluginHost, ASK_CORE_OPERATIONS, createAskCommands(runtime))
 }

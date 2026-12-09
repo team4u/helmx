@@ -27,30 +27,13 @@ import {
   parseModelThinkingLevelsConfig,
   validateModelThinkingLevels,
   validateModelThinkingUpdate,
-  getModelDefaults,
-  modelDefaultsFromCatalog,
-  normalizeModelRefreshInput,
-  updateModelDefaults,
-  type ModelDefaultsPatch,
-  type ModelDefaultsPort,
   type ModelDefaultsSnapshot,
 } from './model-config-helpers.js'
 import { ModelTiersCoordinator, type ModelTiersCapabilityHost } from './model-tiers-coordinator.js'
 import { RuntimeProviderTracker } from './model-runtime-providers.js'
 import { buildModels, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
 
-export type {
-  ModelDefaultsPatch,
-  ModelDefaultsPort,
-  ModelDefaultsSnapshot,
-  ResolvedModelRef,
-}
-export {
-  getModelDefaults,
-  modelDefaultsFromCatalog,
-  normalizeModelRefreshInput,
-  updateModelDefaults,
-}
+export type { ModelDefaultsSnapshot, ResolvedModelRef }
 
 export interface ModelRegistryOptions {
   /** Platform data source for catalog rebuilds (gateway manifest + API keys); hot-swap/tier/alignment stay here. */
@@ -616,15 +599,5 @@ export class ModelRegistry {
   /** Teardown preflight: throws `409 plugin_has_live_tasks` while any runtime provider owned by `pluginId` is active. */
   assertRuntimeProvidersIdle(pluginId: string): void {
     this.runtimeTracker.assertIdle(pluginId)
-  }
-
-  /** Read the current global/per-model defaults snapshot (single source for HTTP and `core:models.default`). */
-  async getDefaults(): Promise<ModelDefaultsSnapshot> {
-    return getModelDefaults(this)
-  }
-
-  /** Validate, apply, and echo back updated global/per-model defaults (single source for HTTP and `core:models.default`). */
-  async updateDefaults(input: ModelDefaultsPatch): Promise<ModelDefaultsSnapshot> {
-    return updateModelDefaults(this, input)
   }
 }

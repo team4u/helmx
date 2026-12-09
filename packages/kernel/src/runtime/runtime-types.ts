@@ -50,13 +50,10 @@ export interface RuntimeServicesHost {
 export interface CoreActionsRuntimeHost {
   readonly artifacts: Pick<SvcArtifactService, 'list'>
   readonly asks: AskService
-  /** Kernel-owned in-memory process token authority (backing `ctx.host.issueScopedProcessToken`). */
-  readonly processTokens: Pick<ProcessTokenAuthority, 'createScopedProcessToken'>
   readonly conversations: ConversationService
   readonly models: ModelRegistry
   readonly nodeForward: NodeForwardService
   readonly nodes: NodeManager
-  readonly ownership: RuntimeOwnershipManager
   readonly pluginManagement: PluginManagementPort | undefined
   readonly profiles: ProfileCatalogPort
   readonly skills: SkillStorePort

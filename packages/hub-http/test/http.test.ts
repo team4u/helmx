@@ -184,6 +184,7 @@ function makeKernel(): KernelHttpTarget {
       async execEnv() { throw new Error('this HTTP fixture does not execute node commands') },
     },
     conversations: {
+      alignProfileConversations: async () => {},
       listConversations(filter?: {
         profileId?: string
         tag?: string
@@ -320,17 +321,22 @@ function makeKernel(): KernelHttpTarget {
     models: {
       listModels: async () => ({ models: [{ provider: 'faux', modelId: 'model', available: true }], thinkingLevels: {} }),
       listModelProviders: () => [{ id: 'faux', name: 'Faux', modelCount: 1, authMethods: [{ type: 'api_key', label: 'API Key' }] }],
-      refreshModels: undefined,
+      assertModelEnabled: () => {},
+      async refreshModels() {
+        return { providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] }
+      },
+      setDefaultModel: async () => {},
+      setModelThinkingDefault: async () => {},
+      setDisabledModels: async () => ({ models: [], thinkingLevels: {} }),
+      reloadModels: async () => {},
     },
   } as unknown as KernelHttpTarget
 }
 
-/** Builds a mock kernel with injectable refreshModels (to test 501 when unset). */
-function makeKernelWithRefresh(refreshImpl?: KernelHttpTarget['models']['refreshModels']): KernelHttpTarget {
+/** Builds a mock kernel with a recording `refreshModels` implementation. */
+function makeKernelWithRefresh(refreshImpl: KernelHttpTarget['models']['refreshModels']): KernelHttpTarget {
   const kernel = makeKernel()
-  if (refreshImpl !== undefined) {
-    ;(kernel.models as { refreshModels?: unknown }).refreshModels = refreshImpl
-  }
+  ;(kernel.models as { refreshModels: unknown }).refreshModels = refreshImpl
   return kernel
 }
 
@@ -1394,18 +1400,10 @@ test('profiles detail read failure throws explicitly rather than returning blank
   assert.equal(result.body.system, undefined)
 })
 
-test('profiles POST/PUT rejects disabled model binding pre-flight (409 model_disabled); non-blocking when port absent', async () => {
-  // Fixture kernel omitting assertModelEnabled port: save stays unblocked (optional port semantics).
-  {
-    const { handler } = makeHandlers()
-    const created = await call(handler, 'POST', '/api/profiles', {
-      body: { id: 'no-port-profile', name: 'no port', model: 'faux/model' },
-    })
-    assert.equal(created.status, 201)
-  }
-  // When port is provided: both POST and PUT reject disabled models with 409 without persisting.
+test('profiles POST/PUT reject disabled model binding pre-flight (409 model_disabled) without persisting', async () => {
+  // The kernel model registry always wires assertModelEnabled; the fixture installs the disabled-model policy.
   const kernel = makeKernel()
-  ;(kernel.models as { assertModelEnabled?: (provider: string, modelId: string) => void }).assertModelEnabled = (provider, modelId) => {
+  ;(kernel.models as { assertModelEnabled: (provider: string, modelId: string) => void }).assertModelEnabled = (provider, modelId) => {
     if (provider === 'faux' && modelId === 'disabled-model') {
       throw new HelmxError('model_disabled', `model ${provider}/${modelId} is disabled`, 409)
     }
@@ -1687,7 +1685,7 @@ test('models returns catalog object (models array + thinkingLevels)', async () =
   assert.ok(Array.isArray(res.body.models))
 })
 
-test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force pass through; invalid fields 400; unimplemented 501', async () => {
+test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force pass through; invalid fields 400', async () => {
   // 1) Mock implementation provided: empty body / {} / single provider / multi-provider + force passthrough.
   const calls: Array<{ providers?: string[]; force?: boolean } | undefined> = []
   const refreshResult = {
@@ -1732,12 +1730,6 @@ test('POST /api/models/refresh: empty/{} refreshes all, provider/providers/force
 
   const badJson = await call(handler, 'POST', '/api/models/refresh', { raw: '{oops' })
   assert.equal(badJson.status, 400)
-
-  // 2) Mock omits implementation: 501 not_implemented.
-  const bare = makeHandlers(makeKernelWithRefresh())
-  const notImpl = await call(bare.handler, 'POST', '/api/models/refresh', { body: {} })
-  assert.equal(notImpl.status, 501)
-  assert.equal(notImpl.body.error.code, 'not_implemented')
 })
 
 // ---------------------------------------------------------------------------
@@ -1976,7 +1968,7 @@ test('artifacts permission error is not disguised as missing file (non-ENOENT st
 // Search / Workflows
 // ---------------------------------------------------------------------------
 
-test('search?q= passes through; filter query params validate strictly and forward to kernel', async () => {
+test('search?q= passes through; filter query params reject at the route schema and never reach the kernel', async () => {
   searchCalls.length = 0
   const { handler } = makeHandlers()
   const res = await call(handler, 'GET', '/api/search?q=hello')
@@ -2015,10 +2007,10 @@ test('search?q= passes through; filter query params validate strictly and forwar
   })
 
   const callCountBeforeBad = searchCalls.length
+  // Term-count / length caps on `q` live in `ConversationService.search` (exercised against the real runtime in
+  // `kernel/test/core-actions.test.ts`); everything else is rejected by the route schema.
   const badUrls = [
     '/api/search?q=',
-    `/api/search?q=${encodeURIComponent(Array.from({ length: 33 }, (_, i) => `t${i}`).join(' '))}`,
-    `/api/search?q=${'a'.repeat(1001)}`,
     '/api/search?q=hello&profileId=',
     '/api/search?q=hello&profileId=%20%20',
     '/api/search?q=hello&ownedBy=bot',

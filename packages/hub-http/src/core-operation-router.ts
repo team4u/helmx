@@ -4,7 +4,9 @@
  * Guarantees static-before-param precedence, per-route percent-decoded path parameter validation,
  * query coercion (including alias mapping), `bodyMode` (`required | optional | none`), optional
  * pre-merge `http.bodySchema` validation, SecretStash redaction control (`redactResponse: false`),
- * and mapped-type exhaustiveness.
+ * and mapped-type exhaustiveness. Handler-backed operations bind the kernel's core-operation
+ * commands (`bindCoreOperationCommands`), the same execution `core:*` actions run; this layer keeps
+ * only path/query/body shaping, status codes and redaction.
  */
 import {
   HelmxError,
@@ -32,7 +34,11 @@ import {
   requireIdParam,
   resolveHttpCreateForkOwnership,
   ValidationError,
+  type CoreOperationCaller,
+  type CoreOperationCommand,
+  type CoreOperationCommands,
 } from '@helmx/kernel'
+import type { CoreHandlerOperationKey } from '@helmx/protocol'
 
 const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
   'conversations.send',
@@ -106,6 +112,33 @@ export interface CoreOperationHttpHandlerObject<TInput = Record<string, unknown>
 export type CoreOperationHttpHandler<TInput = Record<string, unknown>, TResult = unknown> =
   | CoreOperationHttpHandlerObject<TInput, TResult>
   | CoreOperationHttpHandlerFn<TInput, TResult>
+
+/** Normalized caller for core routes: the verified HTTP credential kind plus the scoped process token's conversation. */
+export function httpOperationCaller(ctx: CoreOperationHttpHandlerContext): CoreOperationCaller {
+  const process = ctx.route.authKind === 'process'
+  return {
+    ...(process && ctx.route.processScope !== undefined
+      ? { conversationId: ctx.route.processScope.conversationId }
+      : {}),
+    agentOrigin: process,
+    forkDefaultsToHuman: !process,
+    signal: ctx.route.request.signal,
+  }
+}
+
+/**
+ * Bind kernel core-operation commands to HTTP handlers: the same command table `core:*` actions execute,
+ * invoked with the HTTP caller. HTTP-only shaping (status, strict query policy) is layered on top per route.
+ */
+export function bindCoreOperationCommands<const TOps extends readonly CoreOperationSpec[]>(
+  commands: CoreOperationCommands<TOps>,
+): { readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationHttpHandler } {
+  const bound: Record<string, CoreOperationHttpHandler> = {}
+  for (const [key, command] of Object.entries(commands) as [string, CoreOperationCommand][]) {
+    bound[key] = (input, ctx) => command(input, httpOperationCaller(ctx))
+  }
+  return bound as { readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationHttpHandler }
+}
 
 export type CoreOperationHttpHandlers<TOps extends readonly CoreOperationSpec[]> = {
   readonly [K in TOps[number]['key']]: CoreOperationHttpHandler
@@ -467,8 +500,10 @@ export function createCoreOperationRouter<const TOps extends readonly CoreOperat
         }
       }
       const queryObj = extractQueryParams(route.spec, ctx.url)
-      const merged: Record<string, unknown> = { ...bodyForSchema, ...queryObj, ...pathObj }
-      assertBodySchema(route.spec.inputSchema, merged, `${route.spec.key} request`)
+      assertBodySchema(route.spec.inputSchema, { ...bodyForSchema, ...queryObj, ...pathObj }, `${route.spec.key} request`)
+      // The command input keeps the pre-merge control fields (`expectedStateSeq`, `ownedBy`) the HTTP body
+      // schema excluded, so HTTP and `core:*` actions hand the same shape to the shared kernel command.
+      const merged: Record<string, unknown> = { ...bodyObj, ...queryObj, ...pathObj }
 
       const handlerCtx: CoreOperationHttpHandlerContext = {
         route: ctx,

@@ -2,11 +2,13 @@
  * HTTP routing tests for node port forwarding: drives `handleApi` directly without a real daemon
  * (see `node-forward.test.ts` for real end-to-end byte forwarding).
  * Covers: POST validation (missing fields / bad port / bad host / unknown fields), creation success,
- * GET list/detail (including 404), DELETE stop (idempotent 404), and events NDJSON.
+ * GET list/detail (including 404), DELETE stop (idempotent 404), and events NDJSON (missing sessions on the
+ * JSON routes surface as thrown `not_found`, which hub.ts maps to 404 like every other core route).
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { withTimeout } from '@helmx/test-kit'
+import { HelmxError } from '@helmx/protocol'
 import { handleApi, type CoreRoutesTarget } from '@helmx/hub-http'
 import { createEnvFabric, NodeForwardService, type NodeForwardEvent, type NodeForwardSession } from '@helmx/envfabric'
 
@@ -64,6 +66,7 @@ function makeKernel(over: {
   } as unknown as CoreRoutesTarget
 }
 
+/** POST helper: a `HelmxError` thrown before any response exists is mapped to its status (hub.ts does this uniformly). */
 const post = async (kernel: CoreRoutesTarget, path: string, body?: unknown): Promise<{ status: number; json: unknown }> => {
   try {
     const response = await handleApi(new Request(`http://hub${path}`, {
@@ -114,10 +117,13 @@ test('GET list/detail and DELETE stop (including 404 cases)', async () => {
   assert.equal(detail.status, 200)
   const stopped = await handleApi(new Request('http://hub/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555', { method: 'DELETE' }), kernel)
   assert.equal(stopped.status, 200)
-  const gone = await handleApi(new Request('http://hub/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555'), kernel)
-  assert.equal(gone.status, 404)
-  const delAgain = await handleApi(new Request('http://hub/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555', { method: 'DELETE' }), kernel)
-  assert.equal(delAgain.status, 404)
+  // An absent session is a thrown `not_found` (404 through hub.ts) on both the detail and the stop route.
+  for (const method of ['GET', 'DELETE']) {
+    await assert.rejects(
+      handleApi(new Request('http://hub/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555', { method }), kernel),
+      (error: unknown) => error instanceof HelmxError && error.status === 404 && error.code === 'not_found',
+    )
+  }
   // Invalid forwardId format: throws ValidationError directly (mapped to 400 by hub.ts).
   await assert.rejects(
     handleApi(new Request('http://hub/api/nodes/forward/not-a-uuid'), kernel),

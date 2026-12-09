@@ -6,14 +6,14 @@
  * Artifact content reads delegate to `ArtifactService.readBufferForMetadata` (metadata shape gate +
  * three-layer realpath symlink-escape guard + truthful 404 on ENOENT + isolated Uint8Array copy).
  *
- * Companion Skill Kit routes (`/api/skills/kits*`, `skills.kits_*` in `SKILL_CORE_OPERATIONS`) carry no policy
- * here: like the other core operations they are served by their `core:skills.*` action through the generic action
- * invoker. The kernel delegates those actions to the `builtin:skill-kits` plugin (protocol `delegate`), so a
- * disabled plugin rejects explicitly with `409 plugin_disabled`; this adapter knows nothing about the plugin.
+ * `/api/skills` list/catalog/read/save/delete execute the kernel `core:skills` commands (the same execution
+ * behind `core:skills.*` actions). Companion Skill Kit routes (`/api/skills/kits*`, `skills.kits_*`) carry no
+ * policy here: they are served by their `core:skills.*` action through the generic action invoker. The kernel
+ * delegates those actions to the `builtin:skill-kits` plugin (protocol `delegate`), so a disabled plugin rejects
+ * explicitly with `409 plugin_disabled`; this adapter knows nothing about the plugin.
  */
 import {
   compileValidator,
-  filterSkillSummaries,
   formatValidationIssues,
   HelmxError,
   s,
@@ -24,27 +24,22 @@ import {
 } from '@helmx/protocol'
 import {
   MAX_ARTIFACT_BYTES,
-  readSkillForOperation,
-  parseSkillSaveBody,
   requireIdParam,
   ValidationError,
+  createSkillCommands,
   type ArtifactService,
-  type SkillStorePort,
   type ConversationService,
-  type ScopedSkillService,
+  type SkillCommandsDeps,
 } from '@helmx/kernel'
-import { createCoreOperationRouter } from './core-operation-router.js'
+import { bindCoreOperationCommands, createCoreOperationRouter } from './core-operation-router.js'
 import { buildContentDisposition, jsonOk, readBinaryBodyWithLimit, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { PluginRoutesHost } from './plugin-routes.js'
 import { assertPort, dispatchOrNotFound, routeNotFound, type RouteContext } from './route-context.js'
 
-export interface AssetRoutesTarget {
+export interface AssetRoutesTarget extends SkillCommandsDeps {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
-  readonly skills: Pick<SkillStorePort, 'list' | 'readFile'> &
-    Partial<Pick<SkillStorePort, 'saveCustomSkill' | 'deleteCustomSkill'>>
-  readonly scopedSkills?: Pick<ScopedSkillService, 'listCatalog' | 'readScoped'>
   /** Generic plugin action invoker for operations served by their `core:*` action (`skills.kits_*`); unwired -> explicit 501. */
   readonly plugins?: Pick<PluginRoutesHost, 'invokeAction'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
@@ -227,40 +222,10 @@ function invokeCoreOperation(
   return invoker.invokeAction(`core:${domain}`, actionId, input, undefined, { surface: 'http' })
 }
 
-const dispatchSkillJsonRoutes = createCoreOperationRouter(SKILL_CORE_OPERATIONS, (kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>) => ({
-    'skills.list': async (input) =>
-      filterSkillSummaries(await kernel.skills.list(), input.q as string | undefined),
-
-    'skills.catalog': async (input) => {
-      assertPort(kernel.scopedSkills, 'scoped skill catalog service is not available', 'unsupported')
-      const catalog = await kernel.scopedSkills.listCatalog({
-        nodeId: input.nodeId as string,
-        ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
-      })
-      const q = input.q as string | undefined
-      return q !== undefined ? { ...catalog, skills: filterSkillSummaries(catalog.skills, q) } : catalog
-    },
-
-    'skills.read': (input) =>
-      readSkillForOperation(kernel.skills, kernel.scopedSkills, {
-        id: input.id as string,
-        ...(input.path !== undefined ? { path: input.path as string } : {}),
-        ...(input.nodeId !== undefined ? { nodeId: input.nodeId as string } : {}),
-        ...(input.cwd !== undefined ? { cwd: input.cwd as string } : {}),
-      }),
-
-    'skills.save': (input, ctx) => {
-      assertPort(kernel.skills.saveCustomSkill, 'current runtime does not support saving custom skills')
-      const parsed = parseSkillSaveBody(ctx.body)
-      return kernel.skills.saveCustomSkill(input.id as string, parsed)
-    },
-
-    'skills.delete': async (input) => {
-      assertPort(kernel.skills.deleteCustomSkill, 'current runtime does not support deleting custom skills')
-      await kernel.skills.deleteCustomSkill(input.id as string)
-      return { ok: true }
-    },
-
+const dispatchSkillJsonRoutes = createCoreOperationRouter(
+  SKILL_CORE_OPERATIONS,
+  (kernel: Pick<AssetRoutesTarget, 'skills' | 'scopedSkills' | 'plugins'>) => ({
+    ...bindCoreOperationCommands(createSkillCommands(kernel)),
     // Companion kit operations are served by their original `core:skills.kits_*` actions (kernel-delegated to
     // the plugin); the typed casts only mirror the route-validated shapes those actions declare.
     'skills.kits_status': (input) =>
@@ -274,7 +239,8 @@ const dispatchSkillJsonRoutes = createCoreOperationRouter(SKILL_CORE_OPERATIONS,
 
     'skills.kits_export': (input) =>
       invokeCoreOperation(kernel, 'skills', 'kits_export', input as unknown as SkillKitExportInput),
-  }))
+  }),
+)
 
 export async function handleSkillsDomain(
   ctx: RouteContext,

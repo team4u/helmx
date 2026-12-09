@@ -27,6 +27,7 @@ import {
 import { createPluginManagement } from '@helmx/plugin-build'
 import { handleApi } from '@helmx/hub-http'
 import { actionCliCommand } from '../src/runtime/action-prompts.js'
+import { getModelDefaults, updateModelDefaults } from '../src/runtime/model-config-helpers.js'
 import { systemSectionsOf } from '../src/runtime/hook-projection.js'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
@@ -355,6 +356,19 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         const badRes = await apiCall(kernel, 'GET', `/api/search?q=quantumtoken&maxPerConversation=${badVal}`)
         assert.equal(badRes.status, 400)
         assert.equal(badRes.code, 'validation_error')
+      }
+      // `ConversationService.search` (the one execution behind GET /api/search and core:conversations.search)
+      // bounds the query itself: at most 32 terms and 1000 characters.
+      for (const badQuery of [
+        Array.from({ length: 33 }, (_, i) => `t${i}`).join(' '),
+        'a'.repeat(1001),
+      ]) {
+        const tooLong = await apiCall(kernel, 'GET', `/api/search?q=${encodeURIComponent(badQuery)}`)
+        assert.equal(tooLong.status, 400)
+        assert.equal(tooLong.code, 'validation_error')
+        const tooLongAction = await postCoreAction(kernel, 'conversations', 'search', { q: badQuery })
+        assert.equal(tooLongAction.status, 400)
+        assert.equal(tooLongAction.code, 'validation_error')
       }
 
       // Same search via run_action (core:conversations.search) with pagination & metadata enrichment
@@ -1806,9 +1820,8 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
   })
 
   it('core:conversations mutations without expectedStateSeq forward an absent commit guard and succeed like unguarded calls', async () => {
-    // `core-actions/conversation.ts` forwards `{ assertBeforeCommit: undefined }` unconditionally instead of forking
-    // each handler on whether a CAS watermark was asserted, so ConversationService must keep treating an explicit
-    // `undefined` guard exactly like an omitted argument (same contract `runtime-host-backend` relies on).
+    // `core-actions/conversation.ts` (and `runtime-host-backend`) may forward an explicit `undefined` guard, so
+    // ConversationService must keep treating it exactly like an omitted argument.
     const dir = join(root, 'conv-absent-commit-guard')
     const kernel = await openRuntime(dir)
     const absentGuard = { assertBeforeCommit: undefined }
@@ -1909,8 +1922,9 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         assert.equal(httpBad.code, 'validation_error')
         assert.equal(actionBad.status, 400)
         assert.equal(actionBad.code, 'validation_error')
+        // HTTP and the action already share `updateModelDefaults`; the helper is the single validation point.
         await assert.rejects(
-          () => kernel.models.updateDefaults(badBody),
+          () => updateModelDefaults(kernel.models, badBody),
           (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
         )
       }
@@ -1922,7 +1936,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       assert.equal(actionSetDefaults.status, 200)
       const httpGetDefaults = await apiCall(kernel, 'GET', '/api/models/default')
       const actionGetDefaults = await postCoreAction(kernel, 'models', 'default_get', {})
-      const directDefaults = await kernel.models.getDefaults()
+      const directDefaults = await getModelDefaults(kernel.models)
       assert.equal(httpGetDefaults.status, 200)
       assert.equal(actionGetDefaults.status, 200)
       assert.deepEqual(httpGetDefaults.body, directDefaults)

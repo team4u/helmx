@@ -1,9 +1,9 @@
 /**
  * Conversation domain guards and query normalizers:
  *
- * Single source of truth shared by HTTP routes (`@helmx/hub-http` `conversation-routes.ts`),
- * kernel `ConversationService` (`runtime/conversation-service.ts`), and `core:conversations.*`
- * actions (`runtime/core-actions/`):
+ * Single source of truth shared by the `core:conversations` / `core:asks` commands
+ * (`runtime/core-actions/`, the one execution behind both `core:*` actions and HTTP routes) and
+ * kernel `ConversationService` (`runtime/conversation-service.ts`):
  * - Optional CAS `expectedStateSeq` verification shared across human and agent callers;
  * - Self-mutation guard: forbids a conversation from invoking destructive `continue`/`abort`/`reset`/
  *   `delete`/`bulk_delete` or self-approving `asks.answer` on itself (`409 self_mutation_forbidden`);
@@ -19,12 +19,10 @@ import {
   type ConversationListSort,
   type ConversationOwnership,
   type ConversationSummary,
-  type PluginActionContext,
 } from '@helmx/protocol'
 import { parseSearchTerms, validateSearchOptions, type SearchOptions } from '../fts-search.js'
 
 export interface ConversationGuardDeps {
-  readonly ownership?: { getOwnership(conversationId: number): ConversationOwnership }
   readonly conversations: {
     listConversations?(filter?: ConversationListFilter): ConversationSummary[]
     getConversation(conversationId: number): ConversationSummary
@@ -85,20 +83,6 @@ export function assertNotSelfConversationId(
   }
 }
 
-/** Forbid a session from invoking destructive `continue`/`abort`/`reset`/`delete`/`bulk_delete` on itself (`409 self_mutation_forbidden`). */
-export function assertNotSelfConversationMutation(
-  context: PluginActionContext,
-  targetConversationId: number,
-  actionId: string,
-): void {
-  assertNotSelfConversationId(
-    context.conversationId,
-    targetConversationId,
-    `core:conversations.${actionId}`,
-    { actionId },
-  )
-}
-
 /** Validate optional `expectedStateSeq` CAS watermark shape at boundary (`400 validation_error`). */
 function assertOptionalExpectedStateSeq(expectedStateSeq: number | undefined): void {
   if (
@@ -143,7 +127,6 @@ export function assertConversationExpectedStateSeq(
  */
 export function resolveConversationMutationAccess(
   deps: Pick<ConversationGuardDeps, 'conversations'>,
-  _context: PluginActionContext,
   targetConversationId: number,
   options?: { checkSubtree?: boolean; expectedStateSeq?: number },
 ): ConversationMutationAccess {
@@ -164,35 +147,19 @@ export function resolveConversationMutationAccess(
 }
 
 /**
- * Resolve ownership for conversation creation/forking invoked from an action context:
- * validates explicit `'human' | 'helmx'` when supplied, or returns `undefined` so `createConversation`
- * defaults to `'human'` (or inherits parent ownership) and `forkConversation` inherits source ownership.
+ * Explicit `ownedBy` for conversation creation/forking: validates `'human' | 'helmx'` when supplied, or
+ * returns `undefined` so the caller default applies (`createConversation` defaults to `'human'` or inherits
+ * parent ownership; `forkConversation` inherits the source unless the human HTTP route defaults to `'human'`).
  */
-function resolveDerivedConversationOwnership(
+export function resolveExplicitConversationOwnership(
   explicitOwnedBy: ConversationOwnership | undefined,
 ): ConversationOwnership | undefined {
   return explicitOwnedBy !== undefined ? assertValidConversationOwnership(explicitOwnedBy) : undefined
 }
 
-export function resolveCreateConversationOwnership(
-  _deps: Pick<ConversationGuardDeps, 'ownership'>,
-  _context: PluginActionContext,
-  explicitOwnedBy?: ConversationOwnership,
-): ConversationOwnership | undefined {
-  return resolveDerivedConversationOwnership(explicitOwnedBy)
-}
-
-export function resolveForkConversationOwnership(
-  _deps: Pick<ConversationGuardDeps, 'ownership'>,
-  _context: PluginActionContext,
-  explicitOwnedBy?: ConversationOwnership,
-): ConversationOwnership | undefined {
-  return resolveDerivedConversationOwnership(explicitOwnedBy)
-}
-
 /**
- * Single-source boundary validation for conversation full-text search (shared across HTTP
- * `GET /api/search`, `core:conversations.search`, and `ConversationService.search`).
+ * Boundary validation for conversation full-text search, run by `ConversationService.search` — the one
+ * execution behind `GET /api/search` and `core:conversations.search`.
  */
 export function normalizeConversationSearchInput(
   query: unknown,
@@ -229,7 +196,7 @@ export function normalizeConversationSearchInput(
 }
 
 /**
- * Single-source conversation list filter normalization (shared across HTTP `GET /api/conversations`
+ * Conversation list filter normalization for the `conversations.list` command (behind `GET /api/conversations`
  * and `core:conversations.list`): enforces mutually exclusive query flags and low-noise defaults
  * (top-level `human` conversations unless `parentConversationId`, `all`, `tag`, `ownedBy`, or
  * `topLevelOnly=false` is explicitly provided).

@@ -10,22 +10,36 @@ export {
   type KernelRuntimeOptions,
 } from './runtime/index.js';
 // Hub listen endpoint discovery + the transport-facing kernel surface consumed by `@helmx/hub-http`
-// (Web Standard HTTP routing lives there; the kernel only exposes its structural ports' building blocks:
-// request validation shared with `core:*` actions, redaction, and the domain guards the routes delegate to).
+// (Web Standard HTTP routing lives there; the kernel exposes the core-operation command tables the routes
+// bind, plus the request validation and redaction helpers those routes still need).
 export { formatUrlHost, type HubListenInfo } from './runtime/index.js';
 export * from './shared/request-validation.js';
 export { stripUndefinedProperties, type StripUndefinedOptions } from './shared/json.js';
-export { readSkillForOperation } from './runtime/scoped-skills.js';
 export { parseSearchTerms, type ParsedSearchQuery } from './runtime/fts-search.js';
-export { getModelDefaults, normalizeModelRefreshInput, updateModelDefaults, type ModelDefaultsPatch } from './runtime/model-registry.js';
+export { normalizeConversationListFilter } from './runtime/guards/index.js';
+export { readSanitizedPluginConfig, resolvePluginDoctorTarget } from './runtime/guards/index.js';
 export {
-  assertConversationExpectedStateSeq,
-  assertNotSelfConversationId,
-  normalizeConversationListFilter,
-  normalizeConversationSearchInput,
-  readSanitizedPluginConfig,
-  resolvePluginDoctorTarget,
-} from './runtime/guards/index.js';
+  createAskCommands,
+  createConversationCommands,
+  createModelCommands,
+  createNodeCommands,
+  createPluginCommands,
+  createProfileCommands,
+  createProfileReplaceCommand,
+  createSkillCommands,
+  createTemplateCommands,
+  type AskCommandsDeps,
+  type ConversationCommandsDeps,
+  type CoreOperationCaller,
+  type CoreOperationCommand,
+  type CoreOperationCommands,
+  type ModelCommandsDeps,
+  type NodeCommandsDeps,
+  type PluginCommandsDeps,
+  type ProfileCommandsDeps,
+  type SkillCommandsDeps,
+  type TemplateCommandsDeps,
+} from './runtime/core-actions/index.js';
 export {
   EventHub,
   SessionDocEventHub,

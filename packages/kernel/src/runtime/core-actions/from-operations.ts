@@ -1,30 +1,35 @@
 /**
- * Generic `core:*` action registrar driven by `CoreOperationSpec[]`.
+ * Generic `core:*` action registrar driven by `CoreOperationSpec[]` and the per-domain command tables.
  *
  * Filters out operations where `spec.action === false`, preserves declared operation order, binds
  * `core:<domain>` ownership and `spec.action.inputSchema ?? spec.inputSchema`, and enforces compile-time
- * mapped-type exhaustiveness over handler-backed operation keys. Kernel handlers are wrapped so returned
- * DTOs are normalized to strict JSON (undefined keys omitted) before the registry clones them. Delegated
- * operations (`spec.delegate`, plugin-owned policy) register their original `core:*` identity / schemas / CLI
- * metadata without any kernel handler: execution is delegated to the plugin action by the action registry,
- * which also gates the identity on the delegate plugin's lifecycle.
+ * mapped-type exhaustiveness over handler-backed operation keys. Commands are wrapped so returned DTOs are
+ * normalized to strict JSON (undefined keys omitted) before the registry clones them. Delegated operations
+ * (`spec.delegate`, plugin-owned policy) register their original `core:*` identity / schemas / CLI metadata
+ * without any kernel command: execution is delegated to the plugin action by the action registry, which also
+ * gates the identity on the delegate plugin's lifecycle.
  */
 import type {
   CoreHandlerOperationKey,
   CoreOperationActionSpec,
   CoreOperationSpec,
-  PluginActionContext,
 } from '@helmx/protocol'
+import { actionCaller, type CoreOperationCaller } from './caller.js'
 import { toStrictJsonValue, type CoreActionRegistrar } from './shared.js'
 
-export type CoreActionOperationHandlerFn<TIn = Record<string, unknown>, TOut = unknown> = (
+/**
+ * One kernel execution of a handler-backed core operation, shared by the `core:*` action transport and the
+ * HTTP core routes; `input` already satisfies the operation's action input schema (`conversationId`, optional
+ * CAS `expectedStateSeq` and action controls included).
+ */
+export type CoreOperationCommand<TIn = Record<string, unknown>, TOut = unknown> = (
   input: TIn,
-  context: PluginActionContext,
+  caller: CoreOperationCaller,
 ) => Promise<TOut> | TOut
 
-/** Kernel handlers are required only for handler-backed operations; delegated ones need none. */
-export type CoreActionOperationHandlers<TOps extends readonly CoreOperationSpec[]> = {
-  readonly [K in CoreHandlerOperationKey<TOps>]: CoreActionOperationHandlerFn
+/** Commands are required only for handler-backed operations; delegated ones need none. */
+export type CoreOperationCommands<TOps extends readonly CoreOperationSpec[]> = {
+  readonly [K in CoreHandlerOperationKey<TOps>]: CoreOperationCommand
 }
 
 function isActionableSpec(
@@ -33,13 +38,13 @@ function isActionableSpec(
   return spec.action !== false
 }
 
-/** Register all actionable `CoreOperationSpec` entries onto `pluginHost` via `registerCoreAction`. */
+/** Register every actionable `CoreOperationSpec` onto `pluginHost`, executing its command as the action caller. */
 export function registerCoreActionsFromOperations<const TOps extends readonly CoreOperationSpec[]>(
   pluginHost: CoreActionRegistrar,
   operations: TOps,
-  handlers: CoreActionOperationHandlers<TOps>,
+  commands: CoreOperationCommands<TOps>,
 ): void {
-  const handlerRecord = handlers as Record<string, CoreActionOperationHandlerFn | undefined>
+  const commandRecord = commands as Record<string, CoreOperationCommand | undefined>
   for (const spec of operations) {
     if (!isActionableSpec(spec)) continue
     const actionSpec = spec.action
@@ -61,15 +66,15 @@ export function registerCoreActionsFromOperations<const TOps extends readonly Co
       pluginHost.registerCoreAction(`core:${spec.domain}`, metadata, { delegate: spec.delegate })
       continue
     }
-    const handler = handlerRecord[spec.key]
-    if (handler === undefined) {
-      throw new Error(`Missing core action handler for operation ${spec.key}`)
+    const command = commandRecord[spec.key]
+    if (command === undefined) {
+      throw new Error(`Missing core action command for operation ${spec.key}`)
     }
-    // The registry validates `input` against `inputSchema` before invoking the handler.
+    // The registry validates `input` against `inputSchema` before invoking the command.
     pluginHost.registerCoreAction(`core:${spec.domain}`, {
       ...metadata,
-      handler: async (input: unknown, context: PluginActionContext): Promise<unknown> =>
-        toStrictJsonValue(await handler(input as Record<string, unknown>, context)),
+      handler: async (input: unknown, context): Promise<unknown> =>
+        toStrictJsonValue(await command(input as Record<string, unknown>, actionCaller(context))),
     })
   }
 }

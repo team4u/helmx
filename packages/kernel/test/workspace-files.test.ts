@@ -334,58 +334,6 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(htmlAttach.headers.get('content-security-policy'), null)
   })
 
-  it('returns 501 not_implemented when conversations.readConversationFile is absent', async () => {
-    const stubKernel = {
-      dataDir,
-      auth: kernel.auth,
-      events: kernel.events,
-      profiles: kernel.profiles,
-      skills: kernel.skills,
-      credentials: kernel.credentials,
-      providers: kernel.providers,
-      artifacts: kernel.artifacts,
-      plugins: kernel.plugins,
-      conversations: {
-        listConversations: () => [],
-        getConversationDetail: () => { throw new HelmxError('not_found', 'missing', 404) },
-        createConversation: () => { throw new Error('unused') },
-        updateConversation: () => { throw new Error('unused') },
-        deleteConversation: () => {},
-        deleteConversations: (ids: readonly number[]) => ({ deleted: [...ids], failures: [] }),
-        submitInput: () => ({ submissionId: 'x' }),
-        waitForInput: () => { throw new Error('unused') },
-        abortConversation: () => {},
-        resetConversation: () => { throw new Error('unused') },
-        compactConversation: () => { throw new Error('unused') },
-        forkConversation: () => { throw new Error('unused') },
-        search: () => [],
-      },
-      asks: {
-        listAsks: () => [],
-        answerAsk: () => { throw new Error('unused') },
-        cancelAsk: () => { throw new Error('unused') },
-      },
-      models: {
-        listModels: () => ({ models: [], thinkingLevels: {} }),
-        listModelProviders: () => [],
-      },
-      nodes: {
-        listNodes: () => [],
-        issueNodeToken: () => { throw new Error('unused') },
-        removeNode: () => {},
-        execEnv: () => { throw new Error('unused') },
-      },
-    } as unknown as KernelHttpTarget
-    const stubHandler = createHubHandler(stubKernel)
-    const res = await stubHandler(
-      new Request('http://127.0.0.1:3202/api/conversations/1/files/content?path=a.txt', {
-        headers: { authorization: `Bearer ${token}` },
-      }),
-    )
-    assert.equal(res.status, 501)
-    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'not_implemented')
-  })
-
   it('supports X-Helmx-File-Scope: node for outside-cwd, non-ASCII, tilde, CORS, and process restrictToCwd guard', async () => {
     const outsideDir = join(root, '节点外目录')
     const outsideFile = join(outsideDir, '配置.toml')
