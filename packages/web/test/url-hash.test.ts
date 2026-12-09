@@ -595,6 +595,13 @@ test('screen params: isSameResolvedTarget 浅比较 params，仅 params 变化�
   assert.equal(shouldPushLocationHistory(withParams, otherScreen), true)
   assert.equal(shouldPushLocationHistory(withParams, { ...base, primaryTarget: screen(undefined) }), false)
   assert.equal(shouldPushLocationHistory(withParams, conversation(2)), true)
+  // 编码斜杠落在 pluginId 还是 screenId 是两个坐标（`views/a%2Fb/c` 与 `views/a/b%2Fc`），槽位判定不得把它们拼成同一坐标
+  const slashInPlugin: typeof withParams = { ...base, primaryTarget: { kind: 'screen', pluginId: 'a/b', screenId: 'c' } }
+  const slashInScreen: typeof withParams = { ...base, primaryTarget: { kind: 'screen', pluginId: 'a', screenId: 'b/c' } }
+  assert.equal(formatLocationHash(slashInPlugin), '#/views/a%2Fb/c')
+  assert.equal(formatLocationHash(slashInScreen), '#/views/a/b%2Fc')
+  assert.equal(shouldPushLocationHistory(slashInPlugin, slashInScreen), true)
+  assert.equal(shouldPushLocationHistory(slashInScreen, slashInPlugin), true)
   // isSameLocationState 整体感知 params 差异
   assert.equal(isSameLocationState(withParams, changedParams), false)
 })

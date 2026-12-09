@@ -576,7 +576,8 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
 /**
  * Coordinate identity of a primary target. Two targets sharing a slot differ only "inside" the same
  * coordinate: `sp.*` params of one screen, filters of the overview, the draft env of one agent
- * standby, or the drawer of one center.
+ * standby, or the drawer of one center. Screen coordinates encode both segments so an encoded
+ * slash in `pluginId` vs `screenId` (`views/a%2Fb/c` vs `views/a/b%2Fc`) never collapses into one slot.
  */
 const primarySlotKey = (target: ResolvedTarget | null): string => {
   if (target === null) return ''
@@ -586,7 +587,7 @@ const primarySlotKey = (target: ResolvedTarget | null): string => {
     case 'agent':
       return `a/${target.profileId}`
     case 'screen':
-      return `views/${target.pluginId}/${target.screenId}`
+      return `views/${encodeSegment(target.pluginId)}/${encodeSegment(target.screenId)}`
     case 'overview':
       return 'overview'
     default:
