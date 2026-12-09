@@ -167,6 +167,8 @@
   transition: border-color 120ms ease;
 }
 .composer-box:focus-within { border-color: var(--fg-muted); }
+/* 浅色下 --fg-muted 在白底上过重，聚焦边框改用 --border-focus（暗色保持不变）。 */
+:root[data-theme='light'] .composer-box:focus-within { border-color: var(--border-focus); }
 
 .composer-env-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 4px 12px 6px; font-size: 11.5px; color: var(--fg-muted); }
 .composer-env-item { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--fg-muted); }
