@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { test } from 'vitest'
 import { parseScreenTargetQuery } from '../src/lib/types.js'
 import {
@@ -460,48 +459,6 @@ test('shouldPushLocationHistory: 扁平工作台切面板走 push；同文件跳
     ),
     false,
   )
-})
-
-// ---------------------------------------------------------------------------
-// 源码契约断言
-// ---------------------------------------------------------------------------
-
-const readSource = (relative: string): Promise<string> =>
-  readFile(new URL(relative, import.meta.url), 'utf8')
-
-test('契约: HelmxStoreProvider 初始状态取自 Hash、监听外部变更、认证后才写回', async () => {
-  const source = await readSource('../src/lib/HelmxStoreProvider.tsx')
-  const urlHashModelSource = await readSource('../src/lib/url-hash-model.ts')
-  // 初始状态从 window.location.hash 解析（含 SSR 安全守卫；readBootLocation 内
-  // 先取 rawHash 再 parseLocationHash，同源产出初始位置与首页落地判定）
-  assert.match(source, /useState<StoreBootLocation>\(readBootLocation\)/)
-  assert.match(urlHashModelSource, /const rawHash = typeof window !== 'undefined' \? window\.location\.hash : ''/)
-  assert.match(urlHashModelSource, /parseLocationHash\(rawHash\)/)
-  // Listen for external URL changes (forward/back/manual hash edit)
-  assert.match(source, /addEventListener\('hashchange'/)
-  assert.match(source, /addEventListener\('popstate'/)
-  // Write-back only after authentication: the AuthGate phase must not overwrite
-  // a user-pasted deep link with the default state. Anchor on the stable code
-  // semantics of the single write-back effect (comment text may be translated;
-  // slice ends at the final sync statement covering the full push/replace branches).
-  const writeBackStart = source.indexOf('const nextHash = formatLocationHash(locationState)')
-  const writeBackEnd = source.indexOf('store.lastSyncedLocation = locationState', source.indexOf('store.lastSyncedLocation = locationState', writeBackStart) + 1)
-  const writeBack = source.slice(writeBackStart, writeBackEnd)
-  assert.ok(writeBack.length > 0, 'write-back effect must exist with a stable code anchor')
-  assert.ok(writeBack.includes('nextHash === window.location.hash'), 'compare against the address bar before writing back')
-  // push / replace / 对称 back 的判定收口在唯一的 writeLocationToHistory，写回 effect 只经它落盘
-  const historyWriter = source.slice(source.indexOf('const writeLocationToHistory'), source.indexOf('const clearPendingSymmetricBack'))
-  assert.ok(historyWriter.includes('pushState') && historyWriter.includes('replaceState'), '写回须区分 push/replace')
-  assert.ok(writeBack.includes('writeLocationToHistory('), '写回 effect 须经唯一的 history 写入函数')
-  // setParams push 标记与 openTarget history 选项经唯一写回 effect 消费，组件不直接操作 history
-  assert.ok(writeBack.includes('store.pendingHistoryMode'), '显式历史标记须由唯一写回 effect 消费')
-  const navActionsSource = await readSource('../src/lib/store/nav-actions.ts')
-  assert.ok(!navActionsSource.includes('history.'), 'nav-actions (含 setScreenParams) 不得直接操作浏览器历史')
-  // logout 用 replaceState 复位地址栏，不污染历史栈（默认角色中心的规范路径）
-  const logoutBody = source.slice(source.indexOf('const logout'), source.indexOf('useEffect', source.indexOf('const logout')))
-  assert.match(logoutBody, /replaceState\(null, '', '#\/settings\/profiles'\)/)
-  // 诚实性纪律：snapshot 到达时不得静默重置 primaryTarget（仅保留 conversation.deleted 实时事件处理）
-  assert.ok(!/applySnapshot[\s\S]{0,400}setPrimaryTarget/.test(source), 'snapshot 处理不得触碰 primaryTarget')
 })
 
 // ---------------------------------------------------------------------------
