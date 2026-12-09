@@ -26,6 +26,7 @@ import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
+  PREVIEW_TOOLBAR_SLOT,
   PROFILE_STARTER_LABEL_MAX_LENGTH,
   HelmxError,
   parseSkillFrontmatter,
@@ -358,6 +359,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     ['grep', true, ['notes', 'grep'], [{ field: 'path', required: true }, { field: 'query', required: false }]],
     ['edit', false, ['notes', 'edit'], [{ field: 'path', required: true }]],
     ['create', false, ['notes', 'create'], undefined],
+    ['import', false, ['notes', 'import'], [{ field: 'sourcePath', required: false }]],
     ['save', false, ['notes', 'save'], [{ field: 'path', required: true }]],
     ['rename', false, ['notes', 'rename'], [{ field: 'path', required: true }]],
     ['delete', false, ['notes', 'delete'], [{ field: 'path', required: true }]],
@@ -876,6 +878,10 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
   const captureSlot = uiList.find((u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-capture-menu-item')?.spec as Record<string, unknown>
   assert.equal(captureSlot['target'], COMPOSER_MENU_SLOT)
   assert.deepEqual(captureSlot['client'], { module: 'client.tsx', export: 'ComposerCaptureMenuItem' })
+
+  const previewSaveSlot = uiList.find((u) => u.surface === 'plugin.slot' && (u.spec as Record<string, unknown>)['id'] === 'notes-preview-save-button')?.spec as Record<string, unknown>
+  assert.equal(previewSaveSlot['target'], PREVIEW_TOOLBAR_SLOT)
+  assert.deepEqual(previewSaveSlot['client'], { module: 'client.tsx', export: 'PreviewSaveToNotesButton' })
 
   const libraryScreen = uiList.find((u) => u.surface === 'screen' && (u.spec as Record<string, unknown>)['id'] === 'library')?.spec as Record<string, unknown>
   assert.deepEqual(libraryScreen['workspaceTabs'], { keyParams: ['vault', 'path'], requiredKeyParams: ['path'], itemIcon: 'file-text', titleParam: 'path' })

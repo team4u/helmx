@@ -435,7 +435,11 @@ export const COMPOSER_DOCK_SLOT = 'builtin:composer/dock' as const
  * Read-only badge/link pills (e.g. task number + column link) are contributed via ctx.ui.slot; heavy actions belong in the plugin's own screen/drawer. */
 export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
 
-/** Single source of truth of the 8 host-reserved sub-slot target identifiers. */
+/** Namespace reserved by the host artifact and workspace-file preview toolbar (modal and right-stage surface); does not imply a builtin:preview plugin exists.
+ * Contribution components receive PreviewToolbarSlotProps and render compact sm (28px) action buttons next to copy/download. */
+export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
+
+/** Single source of truth of the 9 host-reserved sub-slot target identifiers. */
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -445,6 +449,7 @@ export const HOST_SLOT_TARGETS = [
   COMPOSER_MENU_SLOT,
   COMPOSER_DOCK_SLOT,
   OVERVIEW_CARD_META_SLOT,
+  PREVIEW_TOOLBAR_SLOT,
 ] as const
 
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
@@ -459,7 +464,7 @@ export interface HostSlotCatalogEntry {
   readonly description: string
 }
 
-/** Single read-only protocol catalog of the 8 real host-mounted sub-slots. */
+/** Single read-only protocol catalog of the 9 real host-mounted sub-slots. */
 export const HOST_SLOT_CATALOG = Object.freeze([
   Object.freeze({
     target: PROFILE_DETAIL_SECTION_SLOT,
@@ -533,6 +538,15 @@ export const HOST_SLOT_CATALOG = Object.freeze([
     conversationContext: 'required',
     description: 'Read-only metadata pill area on conversation overview cards',
   }),
+  Object.freeze({
+    target: PREVIEW_TOOLBAR_SLOT,
+    ownerPluginId: 'builtin:preview',
+    slotName: 'toolbar',
+    mode: 'list',
+    propsType: 'PreviewToolbarSlotProps',
+    conversationContext: 'optional',
+    description: 'Compact toolbar actions inside artifact and workspace-file previews (modal and right-stage surface)',
+  }),
 ] as const satisfies readonly HostSlotCatalogEntry[])
 
 type _AssertAllHostSlotsCataloged =
@@ -578,6 +592,39 @@ export interface OverviewCardMetaSlotProps {
   rootConversation: ConversationSummary
   /** All conversation IDs in this tree (root included). */
   memberIds: ReadonlyArray<number>
+}
+
+/** Backing source currently displayed inside a host file or artifact preview. */
+export type PreviewToolbarSlotSource =
+  | {
+      readonly kind: 'artifact'
+      readonly artifactId: string
+      readonly conversationId?: number
+    }
+  | {
+      readonly kind: 'workspace-file'
+      readonly conversationId: number
+      readonly path: string
+      readonly resolvedPath?: string
+      readonly nodeId?: string
+    }
+
+/** Props passed to plugin client.tsx components for the target: PREVIEW_TOOLBAR_SLOT sub-slot. */
+export interface PreviewToolbarSlotProps {
+  /** Backing preview source (artifact or workspace file). */
+  readonly source: PreviewToolbarSlotSource
+  /** Display filename (basename for workspace files, metadata name or ID for artifacts). */
+  readonly name: string
+  /** Resolved MIME type (empty string when unknown). */
+  readonly mime: string
+  /** Whether the previewed file is treated as Markdown. */
+  readonly markdown: boolean
+  /** Whether the preview payload has finished loading without error. */
+  readonly loaded: boolean
+  /** Whether the text payload exceeded the inline preview text limit (1 MiB). */
+  readonly textExceeded?: boolean
+  /** Surface presentation (`modal` for PreviewModalShell, `surface` for PreviewSurfaceShell). */
+  readonly surface: 'modal' | 'surface'
 }
 
 /** commandPalette `target` wire limit; the registration boundary already rejects violations, this is the read-side guard. */

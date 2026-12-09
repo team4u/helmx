@@ -535,6 +535,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
         'edit',
         'grep',
         'history',
+        'import',
         'import_asset',
         'index',
         'init_git',
@@ -573,12 +574,20 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'capture_conversation')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'init_git')?.idempotent, false)
+    assert.equal(notesManifest.actions.find((a) => a.id === 'import')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'import_asset')?.idempotent, false)
     assert.equal(notesManifest.actions.find((a) => a.id === 'delete_asset')?.idempotent, false)
     assert.equal(notesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'library')
     assert.equal(notesManifest.ui.find((u) => u.surface === 'composer.completer')?.spec.id, 'note-references')
-    assert.equal(notesManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.id, 'notes-capture-menu-item')
-    assert.equal(notesManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target, 'builtin:composer/menu')
+    assert.deepEqual(
+      notesManifest.ui
+        .filter((u) => u.surface === 'plugin.slot')
+        .map((u) => [u.spec.id, u.spec.target]),
+      [
+        ['notes-capture-menu-item', 'builtin:composer/menu'],
+        ['notes-preview-save-button', 'builtin:preview/toolbar'],
+      ],
+    )
     assert.equal(notesManifest.ui.filter((u) => u.surface === 'sidebar.item').length, 2)
     assert.deepEqual(
       notesManifest.ui

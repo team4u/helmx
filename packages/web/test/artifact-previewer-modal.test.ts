@@ -12,8 +12,14 @@ import { test, onTestFinished } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol'
+import {
+  PREVIEW_TOOLBAR_SLOT,
+  type ArtifactMetadata,
+  type ConversationSummary,
+  type PreviewToolbarSlotProps,
+} from '@helmx/protocol'
 import { ArtifactPreviewModal } from '../src/conversation/ArtifactPreviewModal.js'
+import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { makeTestStore } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -185,17 +191,12 @@ test('Markdown 富文本预览复用会话大纲：显示章节数量并精确�
   const root = mount(host, store, 'art-outline', 7)
   await flush()
 
-  const seg = document.querySelector<HTMLElement>('.helmx-tabs-segmented.helmx-tabs-sm')
   assert.ok(
-    seg !== null,
-    'Markdown 产物预览视图切换器必须使用 size="sm"',
+    document.querySelector('.helmx-tabs-segmented') === null,
+    'Markdown 预览不再显示富文本/源码标签页切换器',
   )
   const trigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
   assert.ok(trigger !== null, 'Markdown 预览应显示大纲按钮')
-  assert.ok(
-    (seg.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-    '大纲按钮在 DOM 顺序中必须位于视图切换器之后',
-  )
   assert.match(trigger.textContent ?? '', /3/, '大纲角标应显示章节数量')
 
   await act(async () => { trigger.click() })
@@ -215,39 +216,8 @@ test('Markdown 富文本预览复用会话大纲：显示章节数量并精确�
     assert.ok(lastScrolled !== undefined, '点击章节应触发滚动')
     assert.equal(lastScrolled.tagName.toLowerCase(), 'h2')
     assert.equal(lastScrolled.dataset.headingIndex, '1')
-
-    const sourceTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) =>
-      el.textContent?.includes('Source'),
-    )
-    assert.ok(sourceTab !== undefined, 'Markdown 预览应提供源码切换按钮')
-    await act(async () => {
-      sourceTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
-      sourceTab.click()
-    })
-    await flush()
-
-    const sourceSeg = document.querySelector<HTMLElement>('.helmx-tabs-segmented')
-    const sourceTrigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
-    assert.ok(sourceSeg !== null && sourceTrigger !== null, '切至源码视图后大纲按钮保持常驻')
-    assert.ok(
-      (sourceSeg.compareDocumentPosition(sourceTrigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      '源码视图下大纲按钮仍在视图切换器之后',
-    )
-
-    const line5 = document.querySelector<HTMLElement>('.code-line[data-line="5"]')
-    assert.ok(line5 !== null, '源码视图应渲染行号容器 .code-line[data-line="5"]')
-
-    await act(async () => { sourceTrigger.click() })
-    await flush()
-    const sourceInstallOption = [...document.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')].find(
-      (option) => (option.textContent ?? '').includes('安装'),
-    )
-    assert.ok(sourceInstallOption !== undefined, '源码视图大纲应包含安装章节')
-    await act(async () => { sourceInstallOption.click() })
-    await flush()
-
-    const lastSourceScrolled = scrolled.at(-1)
-    assert.ok(lastSourceScrolled === line5, '源码视图点击「安装」应滚动定位至 .code-line[data-line="5"]')
+    assert.ok(document.querySelector('.artifact-markdown-preview') !== null, 'Markdown 始终以富文本渲染')
+    assert.ok(document.querySelector('.preview-modal-code') === null, '不渲染源码代码块视图')
   } finally {
     HTMLElement.prototype.scrollIntoView = originalScrollIntoView
   }
@@ -317,8 +287,8 @@ test('ArtifactPreviewModal switches UI copy between en and zh-CN', async () => {
   assert.ok(dialog !== null)
   assert.equal(dialog.getAttribute('aria-label'), '产物预览：notes.md')
   assert.ok(document.querySelector('button[aria-label="关闭预览"]') !== null, 'close button localized to zh-CN')
-  assert.match(document.body.textContent ?? '', /富文本/)
-  assert.match(document.body.textContent ?? '', /源码/)
+  assert.ok(document.querySelector('.helmx-tabs-segmented') === null, 'no source/rich segmented switcher rendered')
+  assert.match(document.body.textContent ?? '', /复制/)
   assert.match(document.body.textContent ?? '', /下载/)
 
   await act(async () => {
@@ -328,7 +298,8 @@ test('ArtifactPreviewModal switches UI copy between en and zh-CN', async () => {
   await flush()
   assert.equal(document.querySelector('[role="dialog"]')?.getAttribute('aria-label'), 'Artifact preview: notes.md')
   assert.ok(document.querySelector('button[aria-label="Close preview"]') !== null, 'close button localized back to en')
-  assert.match(document.body.textContent ?? '', /Rich text/)
+  assert.match(document.body.textContent ?? '', /Copy/)
+  assert.match(document.body.textContent ?? '', /Download/)
 
   act(() => { root.unmount() })
   localStorage.removeItem('helmx:locale')
@@ -568,7 +539,7 @@ test('PreviewModalShell 分流文档工具条与纯媒体顶栏、锁定标题�
     const titleEl = document.querySelector<HTMLElement>('.preview-modal .preview-modal-title')
     assert.ok(header !== null && toolbar !== null && titleRow !== null && titleEl !== null)
     assert.ok(header.querySelector('.helmx-modal-header-tools') === null, 'Markdown 预览顶栏不应塞入额外工具按钮')
-    assert.ok(toolbar.querySelector('.helmx-tabs-segmented') !== null, '视图切换应位于次级工具条')
+    assert.ok(toolbar.querySelector('.helmx-tabs-segmented') === null, '不再渲染富文本/源码视图切换器')
     assert.ok(toolbar.querySelector('.conversation-outline-trigger') !== null, '大纲入口应位于次级工具条')
     assert.ok(toolbar.querySelector('.preview-toolbar-action-btn') !== null, '复制/下载操作应位于次级工具条')
 
@@ -638,6 +609,79 @@ test('PreviewModalShell 分流文档工具条与纯媒体顶栏、锁定标题�
   } finally {
     globalThis.fetch = origFetch
     act(() => { retryRoot.unmount() })
+    resetBody()
+  }
+})
+
+test('ArtifactPreviewModal mounts PREVIEW_TOOLBAR_SLOT with PreviewToolbarSlotProps and removes it cleanly when plugin is disabled', async () => {
+  installObjectUrlShim()
+  const md = makeArtifact('art-slot-md', new TextEncoder().encode('# Hello\n\nBody'), 'hello.md', 'text/markdown')
+  installArtifactFetch([md])
+
+  const received: PreviewToolbarSlotProps[] = []
+  seedPluginClientModule('demo-notes', 'preview-action.tsx', {
+    SaveStub: (props: PreviewToolbarSlotProps) => {
+      received.push(props)
+      return props.markdown && props.loaded
+        ? e('button', { type: 'button', 'data-preview-slot-probe': props.source.kind }, `Save ${props.name}`)
+        : null
+    },
+  })
+
+  const slotContribution = {
+    pluginId: 'demo-notes',
+    surface: 'plugin.slot' as const,
+    spec: {
+      id: 'preview-save-stub',
+      target: PREVIEW_TOOLBAR_SLOT,
+      client: { module: 'preview-action.tsx', export: 'SaveStub' },
+    },
+  }
+
+  const store = makeTestStore({
+    conversations: [convSummary(7)],
+    conversationArtifacts: { 7: [artifactMeta(md, 7)] },
+    plugins: [
+      {
+        id: 'demo-notes',
+        name: 'Demo Notes',
+        version: '0.0.0',
+        enabled: true,
+        hooks: [],
+        actions: [],
+        tools: [],
+        clientHashes: { 'preview-action.tsx': 'seeded' },
+      },
+    ],
+    uiContributions: [slotContribution],
+  })
+
+  resetBody()
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = mount(host, store, 'art-slot-md', 7)
+  try {
+    await flush()
+    const btn = document.querySelector<HTMLButtonElement>('[data-preview-slot-probe="artifact"]')
+    assert.ok(btn !== null, 'PREVIEW_TOOLBAR_SLOT contribution renders inside ArtifactPreviewModal toolbar')
+    assert.equal(btn.textContent, 'Save hello.md')
+    const lastProps = received.at(-1)
+    assert.deepEqual(lastProps?.source, { kind: 'artifact', artifactId: 'art-slot-md', conversationId: 7 })
+    assert.equal(lastProps?.markdown, true)
+    assert.equal(lastProps?.loaded, true)
+    assert.equal(lastProps?.surface, 'modal')
+
+    // Disable plugin -> contribution disappears immediately with zero residue
+    await act(async () => {
+      store.updateLive((state) => ({ ...state, uiContributions: [] }))
+    })
+    await flush()
+    assert.ok(
+      document.querySelector('[data-preview-slot-probe]') === null,
+      'disabling plugin removes PREVIEW_TOOLBAR_SLOT button immediately',
+    )
+  } finally {
+    act(() => { root.unmount() })
     resetBody()
   }
 })

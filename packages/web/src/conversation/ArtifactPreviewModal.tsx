@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import type { ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { FilePreviewBody } from './FilePreviewBody.js'
@@ -31,6 +32,23 @@ export function ArtifactPreviewModal({
   const { t } = useWebLocale()
   const preview = useArtifactPreview({ artifactId, conversationId })
 
+  const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
+    () => ({
+      source: {
+        kind: 'artifact',
+        artifactId,
+        ...(conversationId !== undefined ? { conversationId } : {}),
+      },
+      name: preview.name,
+      mime: preview.mime,
+      markdown: preview.markdown,
+      loaded: preview.state.phase === 'loaded',
+      textExceeded: preview.textState === 'exceeded',
+      surface: 'modal',
+    }),
+    [artifactId, conversationId, preview.name, preview.mime, preview.markdown, preview.state.phase, preview.textState],
+  )
+
   return (
     <PreviewModalShell
       title={preview.name}
@@ -53,12 +71,11 @@ export function ArtifactPreviewModal({
       copyText={preview.markdown ? preview.text : undefined}
       preferToolbar={preview.markdown}
       modalBodyRef={preview.modalBodyRef}
+      toolbarSlotProps={toolbarSlotProps}
       toolbarStart={
-        preview.markdown ? (
+        preview.markdown && preview.markdownOutline.length > 0 ? (
           <PreviewMarkdownControls
             markdown={preview.markdown}
-            view={preview.view}
-            onViewChange={preview.setView}
             text={preview.text}
             outlineCount={preview.markdownOutline.length}
             activeHeadingIndex={preview.activeMarkdownHeading}
@@ -76,7 +93,7 @@ export function ArtifactPreviewModal({
           textState={preview.textState}
           isTextLike={preview.isTextLike}
           markdown={preview.markdown}
-          view={preview.view}
+          view="rich"
           language={preview.language}
           conversationId={conversationId}
           markdownPreviewRef={preview.markdownPreviewRef}

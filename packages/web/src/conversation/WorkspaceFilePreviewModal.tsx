@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Badge, IconButton, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { FilePreviewBody } from './FilePreviewBody.js'
@@ -44,6 +45,35 @@ export function WorkspaceFilePreviewModal({
     onWindowModeChange,
   })
 
+  const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
+    () => ({
+      source: {
+        kind: 'workspace-file',
+        conversationId,
+        path,
+        ...(preview.resolvedPath !== undefined ? { resolvedPath: preview.resolvedPath } : {}),
+        ...(preview.nodeId !== undefined ? { nodeId: preview.nodeId } : {}),
+      },
+      name: preview.fileName,
+      mime: preview.mime,
+      markdown: preview.markdown,
+      loaded: preview.state.phase === 'loaded',
+      textExceeded: preview.textState === 'exceeded',
+      surface: 'modal',
+    }),
+    [
+      conversationId,
+      path,
+      preview.resolvedPath,
+      preview.nodeId,
+      preview.fileName,
+      preview.mime,
+      preview.markdown,
+      preview.state.phase,
+      preview.textState,
+    ],
+  )
+
   return (
     <PreviewModalShell
       title={path}
@@ -65,6 +95,7 @@ export function WorkspaceFilePreviewModal({
       copyText={preview.text}
       preferToolbar={preview.isTextLike}
       modalBodyRef={preview.modalBodyRef}
+      toolbarSlotProps={toolbarSlotProps}
       headerBadges={
         !preview.insideCwd ||
         (preview.nodeId !== undefined && preview.nodeId !== 'local') ||
@@ -95,11 +126,9 @@ export function WorkspaceFilePreviewModal({
         ) : undefined
       }
       toolbarStart={
-        preview.markdown ? (
+        preview.markdown && preview.markdownOutline.length > 0 ? (
           <PreviewMarkdownControls
             markdown={preview.markdown}
-            view={preview.view}
-            onViewChange={preview.setView}
             text={preview.text}
             outlineCount={preview.markdownOutline.length}
             activeHeadingIndex={preview.activeMarkdownHeading}

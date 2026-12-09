@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
+import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { Badge, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { FilePreviewBody } from './FilePreviewBody.js'
@@ -34,6 +35,35 @@ export function WorkspaceFileSurface({
     active,
   })
 
+  const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
+    () => ({
+      source: {
+        kind: 'workspace-file',
+        conversationId,
+        path,
+        ...(preview.resolvedPath !== undefined ? { resolvedPath: preview.resolvedPath } : {}),
+        ...(preview.nodeId !== undefined ? { nodeId: preview.nodeId } : {}),
+      },
+      name: preview.fileName,
+      mime: preview.mime,
+      markdown: preview.markdown,
+      loaded: preview.state.phase === 'loaded',
+      textExceeded: preview.textState === 'exceeded',
+      surface: 'surface',
+    }),
+    [
+      conversationId,
+      path,
+      preview.resolvedPath,
+      preview.nodeId,
+      preview.fileName,
+      preview.mime,
+      preview.markdown,
+      preview.state.phase,
+      preview.textState,
+    ],
+  )
+
   return (
     <PreviewSurfaceShell
       surfaceKind="file"
@@ -50,10 +80,9 @@ export function WorkspaceFileSurface({
       onRetry={preview.handleManualRefresh}
       retrying={preview.refreshing}
       modalBodyRef={preview.modalBodyRef}
+      toolbarSlotProps={toolbarSlotProps}
       markdownControls={{
         markdown: preview.markdown,
-        view: preview.view,
-        onViewChange: preview.setView,
         text: preview.text,
         outlineCount: preview.markdownOutline.length,
         activeHeadingIndex: preview.activeMarkdownHeading,

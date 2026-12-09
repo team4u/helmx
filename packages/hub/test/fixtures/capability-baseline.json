@@ -1570,6 +1570,20 @@
       ]
     },
     {
+      "qualifiedId": "builtin:notes:import",
+      "visibility": "public",
+      "inputFields": [
+        "artifactId",
+        "conversationId",
+        "folder",
+        "nodeId",
+        "sourcePath",
+        "tags",
+        "title",
+        "vault"
+      ]
+    },
+    {
       "qualifiedId": "builtin:notes:import_asset",
       "visibility": "public",
       "inputFields": [
@@ -3209,6 +3223,7 @@
     "builtin:notes:commandPalette:view-inbox",
     "builtin:notes:composer.completer:note-references",
     "builtin:notes:plugin.slot:notes-capture-menu-item",
+    "builtin:notes:plugin.slot:notes-preview-save-button",
     "builtin:notes:screen:library",
     "builtin:notes:sidebar.item:notes-assistant",
     "builtin:notes:sidebar.item:notes-library",

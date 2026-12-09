@@ -11,6 +11,7 @@ import {
   HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
+  PREVIEW_TOOLBAR_SLOT,
   type ComposerCompletionItem,
   type ConversationEntry,
   type PluginActionSpec,
@@ -43,6 +44,8 @@ import {
   GREP_OUTPUT_SCHEMA,
   HISTORY_INPUT_SCHEMA,
   HISTORY_OUTPUT_SCHEMA,
+  IMPORT_NOTE_INPUT_SCHEMA,
+  IMPORT_NOTE_OUTPUT_SCHEMA,
   INDEX_INPUT_SCHEMA,
   INDEX_OUTPUT_SCHEMA,
   INIT_GIT_INPUT_SCHEMA,
@@ -88,6 +91,8 @@ import {
   type EditNoteResult,
   type GrepNoteInput,
   type GrepNoteResult,
+  type ImportNoteInput,
+  type ImportNoteResult,
   type IndexNotesInput,
   type InitGitInput,
   type InitGitResult,
@@ -174,6 +179,7 @@ import {
 } from './notes/vault.js'
 import { editVaultNoteWithFs } from './notes/edit.js'
 import { grepVaultNoteWithFs } from './notes/grep.js'
+import { importVaultNoteWithFs, readImportNoteSource } from './notes/import-note.js'
 import {
   extractRawMarkdownHeadings,
   formatRemainingSectionsOutline,
@@ -937,6 +943,59 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             },
             { ensureDefaultSubdirs: true, signal: context.signal },
           ),
+      })
+
+      registerNotesAction<ImportNoteInput, ImportNoteResult>({
+        id: 'import',
+        description: 'Import a local/remote file or artifact into a Notes Vault',
+        idempotent: false,
+        inputSchema: IMPORT_NOTE_INPUT_SCHEMA,
+        outputSchema: IMPORT_NOTE_OUTPUT_SCHEMA,
+        cli: {
+          command: ['notes', 'import'],
+          description: 'Import an existing Markdown/text file or conversation artifact directly into a Notes Vault',
+          positional: [{ field: 'sourcePath', required: false }],
+        },
+        async handler(input, context) {
+          const source = await readImportNoteSource(ctx.host, input, {
+            ...(context.conversationId !== undefined ? { conversationId: context.conversationId } : {}),
+            ...(context.signal !== undefined ? { signal: context.signal } : {}),
+          })
+          return withResolvedVault(
+            input.vault,
+            async (target) => {
+              const { note, sourceConversation } = await importVaultNoteWithFs(target.fs, source, input, {
+                redact,
+                defaultToRoot: !target.isDefault,
+                signal: context.signal,
+              })
+              syncIndexAfterUpsert(target.id, {
+                path: note.path,
+                title: note.title,
+                tags: note.tags,
+                content: note.content,
+                sha256: note.sha256,
+                modifiedAt: note.modifiedAt,
+                size: note.size,
+              })
+              return {
+                vault: target.id,
+                nodeId: target.nodeId,
+                path: note.path,
+                title: note.title,
+                target: buildNoteDeepLinkTarget(note.path, target.id),
+                tags: note.tags,
+                sourceKind: source.sourceKind,
+                ...(sourceConversation !== undefined ? { sourceConversation } : {}),
+                sha256: note.sha256,
+                modifiedAt: note.modifiedAt,
+                size: note.size,
+                totalLines: note.totalLines,
+              }
+            },
+            { ensureDefaultSubdirs: true, signal: context.signal },
+          )
+        },
       })
 
       registerNotesAction<SaveNoteInput, NoteSaveResult>({
@@ -1712,6 +1771,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         target: COMPOSER_MENU_SLOT,
         order: 25,
         client: { module: 'client.tsx', export: 'ComposerCaptureMenuItem' },
+      })
+      ctx.ui.slot({
+        id: 'notes-preview-save-button',
+        target: PREVIEW_TOOLBAR_SLOT,
+        order: 20,
+        client: { module: 'client.tsx', export: 'PreviewSaveToNotesButton' },
       })
       for (const cmd of NOTES_UI_COMMANDS) ctx.ui.command(cmd)
     },

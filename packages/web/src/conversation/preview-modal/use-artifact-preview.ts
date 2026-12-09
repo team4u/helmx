@@ -6,9 +6,9 @@
  *   (`useRefreshablePreviewBlobLoad`);
  * - Artifact metadata lookup + on-demand `loadConversationArtifacts` via stable ref;
  * - Reactive MIME fallback so deep-link metadata arrival decodes text without re-fetching;
- * - Preview kind derivation, Markdown Rich/Source view & outline sync, and browser download.
+ * - Preview kind derivation, rich Markdown rendering & outline sync, and browser download.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
 import type { ArtifactMetadata } from '@helmx/protocol/browser'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { artifactsApi } from '../../lib/api.js'
@@ -35,8 +35,6 @@ export interface UseArtifactPreviewResult {
   readonly meta: ArtifactMetadata | undefined
   readonly name: string
   readonly mime: string
-  readonly view: 'rich' | 'source'
-  readonly setView: (view: 'rich' | 'source') => void
   readonly text: string | null
   readonly textState: FilePreviewTextState
   readonly isTextLike: boolean
@@ -62,14 +60,9 @@ export function useArtifactPreview({
     artifactId,
     (signal) => artifactsApi.fetchBlob(artifactId, true, signal),
   )
-  const [view, setView] = useState<'rich' | 'source'>('rich')
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
   const artifactsLoaded = conversationId !== undefined && convArtifacts !== undefined
-
-  useEffect(() => {
-    setView('rich')
-  }, [artifactId])
 
   // Call via ref so shallow store updates (or test re-renders) never re-trigger metadata loading.
   const loadArtifactsRef = useRef(loadConversationArtifacts)
@@ -96,7 +89,7 @@ export function useArtifactPreview({
 
   const { markdownOutline, activeMarkdownHeading, jumpToMarkdownHeading } = useMarkdownOutlineSync({
     markdown,
-    view,
+    view: 'rich',
     text,
     modalBodyRef,
     markdownPreviewRef,
@@ -125,8 +118,6 @@ export function useArtifactPreview({
     meta,
     name,
     mime,
-    view,
-    setView,
     text,
     textState,
     isTextLike,

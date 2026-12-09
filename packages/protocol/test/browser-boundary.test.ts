@@ -65,6 +65,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'COMPOSER_MENU_SLOT',
     'COMPOSER_DOCK_SLOT',
     'OVERVIEW_CARD_META_SLOT',
+    'PREVIEW_TOOLBAR_SLOT',
     'HOST_SLOT_TARGETS',
     'HOST_SLOT_CATALOG',
     'matchesConversationScope',
