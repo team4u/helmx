@@ -965,6 +965,13 @@ export function attachTouchInertiaScroll(options: TouchScrollOptions): () => voi
       }
     }
     if (scrollDirection !== 'vertical') {
+      if (scrollDirection === 'horizontal') {
+        cancelLongPress()
+        // Consume native horizontal gesture on the `touch-action: none` canvas (without stopPropagation)
+        // so host drawer swipe still bubbles, while preventing mobile Chromium from starting a phantom
+        // horizontal fling whose TapSuppressionController eats the first tap (~400ms) in the sidebar.
+        if (e.cancelable) e.preventDefault()
+      }
       lastTouchTime = now
       return
     }

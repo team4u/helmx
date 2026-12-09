@@ -3101,13 +3101,31 @@ describe('builtin:terminal client frontend', () => {
     })
 
     try {
-      // 3a. touchstart alone MUST NOT eagerly call onPanStart; horizontal drag locks horizontal with ZERO wheel/pan
-      screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
-      assert.equal(panStartCalls, 0)
-      screen.dispatchEvent(makeTouchEvent('touchmove', [{ clientX: 80, clientY: 52 }]))
-      assert.equal(panStartCalls, 0)
-      assert.equal(wheelEvents, 0)
-      screen.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 80, clientY: 52 }]))
+      // 3a. touchstart alone MUST NOT eagerly call onPanStart; tiny jitter (<= 6px) leaves default
+      //     untouched so taps still emit click, while horizontal drag locks horizontal with
+      //     preventDefault() (preventing mobile Chromium phantom fling tap-suppression after
+      //     swiping open the sidebar) WITHOUT stopPropagation() so host drawer swipe still bubbles.
+      let bubbledHostMoves = 0
+      const onHostTouchMove = () => {
+        bubbledHostMoves += 1
+      }
+      document.body.addEventListener('touchmove', onHostTouchMove)
+      try {
+        screen.dispatchEvent(makeTouchEvent('touchstart', [{ clientX: 50, clientY: 50 }]))
+        assert.equal(panStartCalls, 0)
+        const jitterEv = makeTouchEvent('touchmove', [{ clientX: 54, clientY: 50 }])
+        screen.dispatchEvent(jitterEv)
+        assert.equal(jitterEv.defaultPrevented, false)
+        const horizEv = makeTouchEvent('touchmove', [{ clientX: 80, clientY: 52 }])
+        screen.dispatchEvent(horizEv)
+        assert.equal(horizEv.defaultPrevented, true)
+        assert.equal(bubbledHostMoves, 2)
+        assert.equal(panStartCalls, 0)
+        assert.equal(wheelEvents, 0)
+        screen.dispatchEvent(makeTouchEvent('touchend', [], [{ clientX: 80, clientY: 52 }]))
+      } finally {
+        document.body.removeEventListener('touchmove', onHostTouchMove)
+      }
 
       // 3b. Long-press -> drag down past container bounds (y = 9999 onto keybarOutside):
       //     capture-phase touchmove MUST block child .xterm-screen touchmove AND emit zero wheel/pan!
