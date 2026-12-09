@@ -64,6 +64,7 @@ import {
   recordRecentOpenedAt,
   resolvePresetIcon,
   resolveTerminalStatusPresentation,
+  type TerminalCreateResult,
   type TerminalListItem,
   type TerminalOverviewStatusFilter,
   type TerminalPreset,
@@ -665,9 +666,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         const res = (await ctx.callAction('duplicate', {
           id: item.id,
           requestId: `dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        })) as { item?: { id?: string }; terminal?: { id?: string }; id?: string }
-        const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
-        if (createdId !== '') handleCreated(createdId)
+        })) as TerminalCreateResult
+        handleCreated(res.item.id)
       } catch (err) {
         ctx.notify(formatErrorMessage(err), 'error')
       }

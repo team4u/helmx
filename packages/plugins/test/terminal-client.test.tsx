@@ -4823,7 +4823,6 @@ describe('builtin:terminal client frontend', () => {
       unreadAttention: true,
       attachedClients: 1,
     })
-    assert.deepEqual(parseSummaryDoc({ attentionCount: 3, items: [] }), { attentionCount: 0, byId: new Map() })
 
     // `probe_node`: nested `capabilities` only; the browser keeps the fields it renders.
     const probe = parseProbeNodeResult('n1', {

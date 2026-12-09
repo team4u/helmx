@@ -488,7 +488,8 @@ export function parsePresetModelsResult(presetId: string, raw: unknown): Termina
 
 /**
  * One list assembly for every browser surface: live `summary` (SSE) wins over stale runtime details
- * for discrete state, runtime details fill the rest, and the node slice decides `offline`.
+ * for discrete state and runtime details fill the rest. `offline` follows the latest `list` runtime
+ * detail's `nodeOnline` when present, else the caller's node slice (`local` counts as online).
  */
 export function synthesizeTerminalList(
   sessions: readonly TerminalSession[],
