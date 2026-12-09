@@ -3,7 +3,7 @@
  * Deterministic Fake ACP JSON-RPC 2.0 CLI over stdio for `builtin:acp` tests.
  * Zero external network calls, zero real accounts; behavior controlled via env vars.
  */
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const env = process.env
@@ -530,6 +530,63 @@ async function handleRequest(id, method, params) {
           jsonrpc: '2.0',
           id,
           result: { stopReason: 'end_turn', usage: { inputTokens: 30, outputTokens: 15 } },
+        })
+        return
+      }
+
+      if (env['FAKE_ACP_LIVE_GATE_FILE']) {
+        const gateFile = env['FAKE_ACP_LIVE_GATE_FILE']
+        const secretTag = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: `Live thinking${secretTag}` },
+          },
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc_live_1',
+            title: `Inspect repo${secretTag}`,
+            kind: 'read',
+            status: 'running',
+            rawInput: { token: env['MY_SECRET_KEY'] ?? 'none', file: 'src/index.ts' },
+          },
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `Partial answer${secretTag}` },
+          },
+        })
+        while (!existsSync(gateFile)) {
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        const gateContent = readFileSync(gateFile, 'utf8').trim()
+        if (gateContent.startsWith('FAIL')) {
+          send({
+            jsonrpc: '2.0',
+            id,
+            error: { code: -32000, message: `Upstream boom${secretTag}` },
+          })
+          return
+        }
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc_live_1',
+            status: 'completed',
+            rawOutput: { lines: 42 },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 12, outputTokens: 8 } },
         })
         return
       }

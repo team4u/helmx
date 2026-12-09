@@ -371,7 +371,8 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
         }
       : undefined
 
-  const hasActions = node.worktree !== undefined || (showResume && run !== undefined)
+  const externalExecutionId = convId === undefined ? effectiveNode.executionId : undefined
+  const hasActions = node.worktree !== undefined || externalExecutionId !== undefined || (showResume && run !== undefined)
 
   const expandedBody =
     bodyOpen && hasExpandableBody ? (
@@ -541,6 +542,20 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
                 nodeId={inspectNodeId}
                 taskLabel={node.label}
                 parentConversationId={parentConversationId}
+              />
+            ) : null}
+            {externalExecutionId !== undefined ? (
+              <PluginSlot
+                name="external-execution-inspect"
+                inline
+                slotProps={{
+                  executionId: externalExecutionId,
+                  ...(effectiveNode.agentType !== undefined ? { agentType: effectiveNode.agentType } : {}),
+                  label: resolvedTitle.text,
+                  ...(inspectNodeId !== undefined ? { nodeId: inspectNodeId } : {}),
+                  status,
+                  surface: 'card',
+                }}
               />
             ) : null}
             {showResume && run !== undefined ? (

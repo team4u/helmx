@@ -15,7 +15,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, test } from 'vitest'
@@ -401,6 +401,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       defaultNodeId?: string
       defaultCwd?: string
       env?: Record<string, string>
+      secretEnv?: Record<string, string>
       approvalMode?: 'auto' | 'ask'
     },
   ) {
@@ -414,6 +415,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       command: process.execPath,
       args: [FAKE_CLI_PATH],
       env: extra?.env ?? {},
+      ...(extra?.secretEnv !== undefined ? { secretEnv: extra.secretEnv } : {}),
       approvalMode: extra?.approvalMode ?? 'auto',
       selectedModels: [
         {
@@ -1177,5 +1179,80 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     )
     assert.equal(issuedTokens.length, 3)
     assert.equal(issuedTokens[2]!.disposed, true, 'unused token must be disposed when agent lacks mcpCapabilities.http')
+  })
+
+  test('inspect: reads live in-flight trajectory with secret redaction, exposes thinkingLevel and redacted lastError on failure', async () => {
+    const { host, tmp } = await setupHost()
+    const gateFile = join(tmp, 'live-inspect-gate.txt')
+    const secretVal = 'sk-live-secret-99887766'
+    await saveFakeAgent(host, 'live-inspect', {
+      env: { FAKE_ACP_LIVE_GATE_FILE: gateFile },
+      secretEnv: { MY_SECRET_KEY: secretVal },
+    })
+
+    let execId = ''
+    let settled = false
+    const spawnPromise = host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'run live streaming turn',
+        agentType: 'acp:live-inspect',
+        effort: 'high',
+        onResolved: (info) => {
+          execId = info.executionId ?? ''
+        },
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )
+
+    try {
+      // Wait until executionId is resolved and live updates have arrived in slot.liveRecord
+      await waitFor(async () => {
+        if (!execId) return false
+        try {
+          const snap = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
+          return (
+            snap['status'] === 'running' &&
+            Array.isArray(snap['toolCalls']) &&
+            (snap['toolCalls'] as unknown[]).length > 0 &&
+            typeof snap['outputPreview'] === 'string' &&
+            (snap['outputPreview'] as string).includes('Partial answer')
+          )
+        } catch {
+          return false
+        }
+      }, { timeoutMs: 5000 })
+
+      const liveSnap = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
+      assert.equal(liveSnap['status'], 'running')
+      assert.equal(liveSnap['thinkingLevel'], 'high')
+      const liveJson = JSON.stringify(liveSnap)
+      assert.equal(liveJson.includes(secretVal), false, `live inspect must redact secrets: ${liveJson}`)
+      assert.ok(String(liveSnap['thoughtSummary'] ?? '').includes('Live thinking'))
+      assert.ok(String(liveSnap['thoughtSummary'] ?? '').includes('[REDACTED]'))
+      assert.ok(String(liveSnap['outputPreview'] ?? '').includes('[REDACTED]'))
+      const liveTool = (liveSnap['toolCalls'] as Array<Record<string, unknown>>)[0]!
+      assert.equal(liveTool['toolCallId'], 'tc_live_1')
+      assert.equal(liveTool['status'], 'running')
+      assert.ok(String(liveTool['inputPreview'] ?? '').includes('src/index.ts'))
+      assert.ok(String(liveTool['inputPreview'] ?? '').includes('[REDACTED]'))
+
+      // Release gate with failure and verify lastError is persisted, exposed, and redacted
+      writeFileSync(gateFile, 'FAIL', 'utf8')
+      settled = true
+      await assert.rejects(spawnPromise)
+
+      const failedSnap = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
+      assert.equal(failedSnap['thinkingLevel'], 'high')
+      assert.ok(typeof failedSnap['lastError'] === 'string' && failedSnap['lastError'].includes('Upstream boom'))
+      assert.ok(String(failedSnap['lastError']).includes('[REDACTED]'))
+      assert.equal(JSON.stringify(failedSnap).includes(secretVal), false, 'failed inspect must redact secrets')
+    } finally {
+      if (!settled) {
+        writeFileSync(gateFile, 'FAIL', 'utf8')
+        await spawnPromise.catch(() => {})
+      }
+    }
   })
 })

@@ -181,4 +181,27 @@ test('resolveWorkflowRunForTool / resolveSubagentExecutionMeta / isBackgroundWor
   assert.equal(meta.nodeId, 'node-a')
   assert.equal(meta.effectiveCwd, '/wt dir/sub')
   assert.deepEqual(m.resolveSubagentExecutionMeta({ callId: 'call-p' }, 2, [prefRun]), {})
+
+  // Background external run without execution metadata in presentationMeta falls back to run.nodes[0]
+  const bgExternalRun = workflowRun('wf_bg_acp', 1, 'running', 10, 'call-bg-acp')
+  bgExternalRun.nodes = [
+    {
+      id: 'subagent',
+      kind: 'agent',
+      status: 'running',
+      agentType: 'acp:agy',
+      executionId: 'acp_bg_99',
+      nodeId: 'gpu-1',
+      effectiveCwd: '/srv/wt/bg',
+    },
+  ]
+  const bgMeta = m.resolveSubagentExecutionMeta(
+    { callId: 'call-bg-acp', presentationMeta: { ok: true, background: true, runId: 'wf_bg_acp' } },
+    1,
+    [bgExternalRun],
+  )
+  assert.equal(bgMeta.agentType, 'acp:agy')
+  assert.equal(bgMeta.executionId, 'acp_bg_99')
+  assert.equal(bgMeta.nodeId, 'gpu-1')
+  assert.equal(bgMeta.effectiveCwd, '/srv/wt/bg')
 })

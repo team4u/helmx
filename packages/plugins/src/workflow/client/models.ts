@@ -421,6 +421,7 @@ export interface SubagentTimelineCallLike {
 export interface SubagentExecutionMeta {
   run?: WorkflowRunSummary
   worktree?: { path: string; branch: string; id?: string; baseCommit?: string }
+  agentType?: string
   executionId?: string
   nodeId?: string
   effectiveCwd?: string
@@ -465,13 +466,19 @@ export function resolveSubagentExecutionMeta(
   if (run === undefined && info?.runId?.startsWith('wf_')) {
     run = runs.find((r) => r.conversationId === parentConversationId && r.id === info.runId)
   }
+  const runNode = run?.nodes?.[0]
   const worktree = run?.nodes?.find((n) => n.worktree !== undefined)?.worktree ?? info?.worktree
+  const agentType = runNode?.agentType
+  const executionId = runNode?.executionId ?? info?.executionId
+  const nodeId = runNode?.nodeId ?? info?.nodeId
+  const effectiveCwd = runNode?.effectiveCwd ?? info?.effectiveCwd
   return {
     ...(run !== undefined ? { run } : {}),
     ...(worktree !== undefined ? { worktree } : {}),
-    ...(info?.executionId !== undefined ? { executionId: info.executionId } : {}),
-    ...(info?.nodeId !== undefined ? { nodeId: info.nodeId } : {}),
-    ...(info?.effectiveCwd !== undefined ? { effectiveCwd: info.effectiveCwd } : {}),
+    ...(agentType !== undefined ? { agentType } : {}),
+    ...(executionId !== undefined ? { executionId } : {}),
+    ...(nodeId !== undefined ? { nodeId } : {}),
+    ...(effectiveCwd !== undefined ? { effectiveCwd } : {}),
   }
 }
 

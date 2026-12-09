@@ -42,6 +42,8 @@ registerTerminalCssStub()
 
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
+const { AcpExecutionInspectSlot } = await import('../src/acp/client/execution-slot.tsx')
+const { isAcpExternalExecution } = await import('../src/acp/client/execution-models.ts')
 const {
   ACP_AGENTS_DOC,
   ACP_PLUGIN_ID,
@@ -225,9 +227,9 @@ describe('builtin:acp Web UI & bundle checks', () => {
         pluginId: ACP_PLUGIN_ID,
         clientRoot: ACP_CLIENT_DIR,
         outDir,
-        modules: ['screen.tsx', 'settings.tsx'],
+        modules: ['screen.tsx', 'settings.tsx', 'execution-slot.tsx'],
       })
-      assert.equal(Object.keys(built.manifest.modules).length, 2)
+      assert.equal(Object.keys(built.manifest.modules).length, 3)
     } finally {
       await cleanupDir(outDir)
     }
@@ -406,6 +408,123 @@ describe('builtin:acp Web UI & bundle checks', () => {
         openBtn.click()
       })
       assert.deepEqual(harness.openScreenCalls, ['screen:builtin:acp/acp'])
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('AcpExecutionInspectSlot claims only ACP executions, lazy-mounts drawer, and renders full trajectory', async () => {
+    assert.equal(isAcpExternalExecution('acp:agy', 'acp_123'), true)
+    assert.equal(isAcpExternalExecution(undefined, 'acp_456'), true)
+    assert.equal(isAcpExternalExecution('other:runner', 'other_1'), false)
+    assert.equal(isAcpExternalExecution('other:runner', 'acp_999'), false)
+    assert.equal(isAcpExternalExecution('acp:agy', ''), false)
+
+    // Non-ACP execution renders nothing
+    const ignoredHarness = createAcpUiHarness()
+    const ignored = mountUi(
+      React.createElement(AcpExecutionInspectSlot, {
+        executionId: 'ext_1',
+        agentType: 'other:runner',
+        inlineDrawer: true,
+      }),
+      ignoredHarness,
+    )
+    try {
+      assert.equal(ignored.container.querySelectorAll('button').length, 0)
+    } finally {
+      ignored.unmount()
+    }
+
+    // ACP execution lazy-mounts drawer on click, calls inspect, and renders all trajectory sections
+    let inspectCalls = 0
+    const harness = createAcpUiHarness({
+      onAction: async (actionId, input) => {
+        if (actionId === 'inspect') {
+          inspectCalls += 1
+          assert.deepEqual(input, { executionId: 'acp_exec_42' })
+          return {
+            executionId: 'acp_exec_42',
+            agentId: 'agy',
+            nodeId: 'gpu-1',
+            cwd: '/srv/repo',
+            model: 'gemini-3-pro',
+            thinkingLevel: 'high',
+            status: 'completed',
+            toolCalls: [
+              {
+                toolCallId: 'tc_1',
+                title: 'Read package.json',
+                kind: 'read',
+                status: 'completed',
+                inputPreview: '{"path":"package.json"}',
+                outputPreview: '{"name":"helmx"}',
+              },
+            ],
+            thoughtSummary: 'Checked dependencies before patching.',
+            outputPreview: 'Applied fix cleanly.',
+            usage: { inputTokens: 120, outputTokens: 45, cacheReadTokens: 30, totalTokens: 195 },
+            lastError: 'Non-fatal diagnostic warning',
+            updatedAt: 1_760_000_000_000,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = mountUi(
+      React.createElement(AcpExecutionInspectSlot, {
+        executionId: 'acp_exec_42',
+        agentType: 'acp:agy',
+        label: 'Fix build',
+        nodeId: 'gpu-1',
+        surface: 'card',
+        inlineDrawer: true,
+      }),
+      harness,
+    )
+
+    try {
+      // Before click: drawer is NOT mounted and inspect has NOT been called
+      assert.equal(inspectCalls, 0)
+      assert.equal(mounted.container.textContent?.includes('Checked dependencies'), false)
+
+      const triggerBtn = mounted.container.querySelector('button')
+      assert.ok(triggerBtn !== null)
+      assert.ok(triggerBtn.classList.contains('acp-compact-slot-btn'))
+
+      await act(async () => {
+        triggerBtn.click()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      assert.equal(inspectCalls, 1)
+      const text = mounted.container.textContent ?? ''
+      assert.ok(text.includes('Fix build'))
+      assert.ok(text.includes('acp:agy'))
+      assert.ok(text.includes('acp_exec_42'))
+      assert.ok(text.includes('/srv/repo'))
+      assert.ok(text.includes('gemini-3-pro'))
+      assert.ok(text.includes('high'))
+      assert.ok(text.includes('Read package.json'))
+      assert.ok(text.includes('package.json'))
+      assert.ok(text.includes('helmx'))
+      assert.ok(text.includes('Checked dependencies before patching.'))
+      assert.ok(text.includes('Applied fix cleanly.'))
+      assert.ok(text.includes('Non-fatal diagnostic warning'))
+      assert.ok(text.includes('in 120'))
+
+      // Refresh button triggers a second inspect call
+      const refreshBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').includes('Refresh'),
+      )
+      assert.ok(refreshBtn !== undefined)
+      await act(async () => {
+        refreshBtn.click()
+        await Promise.resolve()
+      })
+      assert.equal(inspectCalls, 2)
     } finally {
       mounted.unmount()
     }

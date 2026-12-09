@@ -241,8 +241,15 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
     worktreeBranch !== undefined ? worktreeBadgeTitle(worktreeBranch, execMeta?.worktree?.path, locale) : undefined
   const traceNodeId =
     execMeta?.nodeId ?? (childSummary?.nodeId && childSummary.nodeId !== '' ? childSummary.nodeId : undefined)
+  const inputRec = asPlainRecord(props.input)
+  const inputAgentType =
+    typeof inputRec?.['agentType'] === 'string' && inputRec['agentType'].trim() !== ''
+      ? inputRec['agentType'].trim()
+      : undefined
+  const externalExecutionId = childId === undefined ? (execMeta?.executionId ?? execInfo?.executionId) : undefined
+  const externalAgentType = execMeta?.agentType ?? inputAgentType
+
   const subagentModelSpec = useMemo(() => {
-    const inputRec = asPlainRecord(props.input)
     const inputModel = typeof inputRec?.['model'] === 'string' ? inputRec['model'].trim() : undefined
     const inputEffort = typeof inputRec?.['effort'] === 'string' ? inputRec['effort'].trim() : undefined
     const runNode = backgroundRun?.nodes?.[0]
@@ -254,7 +261,7 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
       },
       childSummary,
     )
-  }, [props.input, backgroundRun?.nodes, childSummary])
+  }, [inputRec, backgroundRun?.nodes, childSummary])
 
   const hasSecondary = Boolean(idTag) || Boolean(childSummary?.profileId) || subagentModelSpec !== undefined || worktreeBranch !== undefined
 
@@ -290,22 +297,42 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
       ) : undefined}
       status={<StatusLight status={executionLightStatus(status)} label={displayStatusLabel} />}
       trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
-      actions={execMeta?.worktree !== undefined ? (
-        <TimelineRowAction>
-          <PluginSlot
-            name="worktree-trace-inspect"
-            inline
-            slotProps={{
-              worktree: {
-                path: execMeta.worktree.path,
-                branch: execMeta.worktree.branch,
-                ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
-              },
-              ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
-              parentConversationId: viewerConversationId,
-            }}
-          />
-        </TimelineRowAction>
+      actions={execMeta?.worktree !== undefined || externalExecutionId !== undefined ? (
+        <>
+          {execMeta?.worktree !== undefined ? (
+            <TimelineRowAction>
+              <PluginSlot
+                name="worktree-trace-inspect"
+                inline
+                slotProps={{
+                  worktree: {
+                    path: execMeta.worktree.path,
+                    branch: execMeta.worktree.branch,
+                    ...(execMeta.worktree.id !== undefined ? { id: execMeta.worktree.id } : {}),
+                  },
+                  ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
+                  parentConversationId: viewerConversationId,
+                }}
+              />
+            </TimelineRowAction>
+          ) : null}
+          {externalExecutionId !== undefined ? (
+            <TimelineRowAction>
+              <PluginSlot
+                name="external-execution-inspect"
+                inline
+                slotProps={{
+                  executionId: externalExecutionId,
+                  ...(externalAgentType !== undefined ? { agentType: externalAgentType } : {}),
+                  label: resolvedTitle.text,
+                  ...(traceNodeId !== undefined ? { nodeId: traceNodeId } : {}),
+                  status,
+                  surface: 'trace',
+                }}
+              />
+            </TimelineRowAction>
+          ) : null}
+        </>
       ) : undefined}
     />
   )
@@ -488,8 +515,21 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
   const view = useMemo(() => parseBackgroundReportEntry(props.entry), [props.entry])
   const [open, setOpen] = useState(() => isBackgroundReportDefaultOpen(view))
   const bodyId = useId()
+  const viewerConversationId = props.conversationId ?? ctx.conversationId
+  const { runs } = useWorkflowRunsDoc(viewerConversationId)
 
   const convId = view.invalid ? undefined : view.executionConversationId
+  const backgroundRun = useMemo(() => {
+    if (view.invalid || convId !== undefined) return undefined
+    return runs.find((r) => r.id === view.runId)
+  }, [view, convId, runs])
+  const externalNode = !view.invalid && view.kind === 'subagent_report' && convId === undefined
+    ? backgroundRun?.nodes?.[0]
+    : undefined
+  const externalExecutionId = externalNode?.executionId
+  const externalAgentType = externalNode?.agentType
+  const externalNodeId = externalNode?.nodeId
+
   const reportName = view.invalid ? undefined : view.name
   const isFailure = !view.invalid && (view.status === 'failed' || view.status === 'aborted')
   const title = view.invalid
@@ -504,6 +544,13 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
       ? `${title} #${convId}`
       : title
 
+  const navigation = convId !== undefined
+    ? {
+        label: `${rowTitle} — ${traceOpenChildLabel(convId, locale)}`,
+        onClick: () => ctx.openConversationDrawer(convId),
+      }
+    : undefined
+
   return (
     <div>
       <TimelineRow
@@ -514,14 +561,31 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
         summary={preview}
         secondary={reportName && convId !== undefined ? <span className="wf-trace-id">#{convId}</span> : undefined}
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
-        navigation={convId !== undefined ? {
-          label: `${rowTitle} — ${traceOpenChildLabel(convId, locale)}`,
-          onClick: () => ctx.openConversationDrawer(convId),
-        } : undefined}
+        navigation={navigation}
         status={view.invalid ? (
           <StatusLight status="failed" label={t(COPY.reportInvalidBadge)} />
         ) : <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />}
-        actions={<TimelineRowAction><CopyButton text={view.rawText} /></TimelineRowAction>}
+        actions={(
+          <>
+            {externalExecutionId !== undefined ? (
+              <TimelineRowAction>
+                <PluginSlot
+                  name="external-execution-inspect"
+                  inline
+                  slotProps={{
+                    executionId: externalExecutionId,
+                    ...(externalAgentType !== undefined ? { agentType: externalAgentType } : {}),
+                    label: rowTitle,
+                    ...(externalNodeId !== undefined ? { nodeId: externalNodeId } : {}),
+                    ...(view.invalid ? {} : { status: view.status }),
+                    surface: 'trace',
+                  }}
+                />
+              </TimelineRowAction>
+            ) : null}
+            <TimelineRowAction><CopyButton text={view.rawText} /></TimelineRowAction>
+          </>
+        )}
       />
 
       <div id={bodyId} hidden={!open}>

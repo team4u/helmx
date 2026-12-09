@@ -3067,6 +3067,7 @@
   ],
   "uiContributions": [
     "builtin:acp:commandPalette:acp-create",
+    "builtin:acp:plugin.slot:workflow-external-execution-inspect",
     "builtin:acp:screen:acp",
     "builtin:acp:settings.panel:acp-settings",
     "builtin:acp:sidebar.item:acp-agents",

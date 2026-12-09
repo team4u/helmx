@@ -369,11 +369,13 @@ export const ACP_INSPECT_OUTPUT_SCHEMA = s.object({
   nodeId: SCHEMA_PRIMITIVES.nonEmptyString,
   cwd: SCHEMA_PRIMITIVES.nonEmptyString,
   model: SCHEMA_PRIMITIVES.nonEmptyString,
+  thinkingLevel: s.optional(s.string()),
   status: s.enum(['running', 'awaiting_ask', 'idle', 'completed', 'failed', 'aborted']),
   toolCalls: s.array(ACP_TOOL_CALL_SCHEMA),
   thoughtSummary: s.optional(s.string()),
   outputPreview: s.string(),
   usage: s.optional(ACP_USAGE_SCHEMA),
+  lastError: s.optional(s.string()),
   updatedAt: s.number(),
 })
 

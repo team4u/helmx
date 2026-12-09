@@ -102,6 +102,7 @@ export interface AcpSessionSlot {
   lastActiveAt: number
   dedicated: boolean
   activeTurnAbort?: AbortController
+  liveRecord?: AcpExecutionRecord
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
 }
@@ -413,11 +414,12 @@ export class AcpProcessPool {
   }
 
   inspectExecution(executionId: string): AcpInspectOutput {
-    const rec = this.executionsKv.get(executionId)
-    if (!rec) {
+    const slot = this.slots.get(executionId)
+    const rawRec = slot?.liveRecord ?? this.executionsKv.get(executionId)
+    if (!rawRec) {
       throw new HelmxError('not_found', `ACP execution '${executionId}' not found`, 404, { executionId })
     }
-    const slot = this.slots.get(executionId)
+    const rec = this.sanitizeExecutionRecord(rawRec)
     const status = slot ? slot.status : rec.status
     return {
       executionId: rec.executionId,
@@ -425,16 +427,18 @@ export class AcpProcessPool {
       nodeId: rec.nodeId,
       cwd: rec.cwd,
       model: rec.model,
+      ...(rec.thinkingLevel !== undefined ? { thinkingLevel: rec.thinkingLevel } : {}),
       status,
       toolCalls: rec.toolCalls,
       ...(rec.thoughtSummary !== undefined ? { thoughtSummary: rec.thoughtSummary } : {}),
       outputPreview: rec.outputPreview,
       ...(rec.usage !== undefined ? { usage: rec.usage } : {}),
+      ...(rec.lastError !== undefined ? { lastError: rec.lastError } : {}),
       updatedAt: rec.updatedAt,
     }
   }
 
-  async persistExecutionRecord(record: AcpExecutionRecord): Promise<void> {
+  private sanitizeExecutionRecord(record: AcpExecutionRecord): AcpExecutionRecord {
     const redacted: AcpExecutionRecord = {
       executionId: record.executionId,
       agentId: record.agentId,
@@ -464,7 +468,11 @@ export class AcpProcessPool {
         ...(tc.outputPreview !== undefined ? { outputPreview: this.ctx.host.redact(tc.outputPreview) } : {}),
       })),
     }
-    this.executionsKv.set(record.executionId, boundExecutionRecord(redacted))
+    return boundExecutionRecord(redacted)
+  }
+
+  async persistExecutionRecord(record: AcpExecutionRecord): Promise<void> {
+    this.executionsKv.set(record.executionId, this.sanitizeExecutionRecord(record))
     // Keep total KV entries bounded by ACP_EXECUTION_MAX_ENTRIES.
     const all = listAllKvEntries(this.executionsKv)
     if (all.length > ACP_EXECUTION_MAX_ENTRIES) {
@@ -1294,6 +1302,7 @@ export class AcpProcessPool {
     const { slot, agent, record } = opts
     const turnAbort = new AbortController()
     slot.activeTurnAbort = turnAbort
+    slot.liveRecord = record
     slot.status = 'running'
     slot.lastActiveAt = Date.now()
     this.publishStatus()
@@ -1603,6 +1612,7 @@ export class AcpProcessPool {
       await this.persistExecutionRecord(record)
       throw err
     } finally {
+      slot.liveRecord = undefined
       opts.signal?.removeEventListener('abort', onExternalAbort)
       turnAbort.signal.removeEventListener('abort', onExternalAbort)
       // Restore passive close handler once turn settles.
@@ -1806,6 +1816,7 @@ export class AcpProcessPool {
   }
 
   private releaseSlotResources(slot: AcpSessionSlot): void {
+    slot.liveRecord = undefined
     slot.tokenHandle?.dispose()
     slot.tokenHandle = undefined
     slot.cleanupLogFile?.()

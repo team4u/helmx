@@ -77,6 +77,7 @@ import { isAgentConfigDirtyForPool } from './acp/dialects.js'
 import { AcpProcessPool } from './acp/pool.js'
 import {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
+  WORKFLOW_PLUGIN_ID,
   type SwarmMemberDriverCapability,
   type SwarmMemberDriverDefaultTarget,
 } from './contracts.js'
@@ -664,6 +665,13 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         icon: 'cpu',
         target: `screen:${ACP_PLUGIN_ID}/${ACP_SCREEN_ID}?create=1`,
         keywords: [...ACP_SEARCH_KEYWORDS, 'create', 'new', '新建'],
+      })
+
+      ctx.ui.slot({
+        id: 'workflow-external-execution-inspect',
+        target: `${WORKFLOW_PLUGIN_ID}/external-execution-inspect`,
+        priority: 100,
+        client: { module: 'execution-slot.tsx', export: 'AcpExecutionInspectSlot' },
       })
     },
   }
