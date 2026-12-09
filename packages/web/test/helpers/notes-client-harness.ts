@@ -772,7 +772,7 @@ export function createHarness(options: {
   const plugins: PluginSummary[] = [
     {
       id: 'builtin:notes',
-      name: { en: 'Notes', 'zh-CN': '笔记与速记' },
+      name: { en: 'Notes', 'zh-CN': '笔记' },
       version: '0.1.0',
       enabled: true,
       builtin: true,

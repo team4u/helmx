@@ -12,6 +12,7 @@ export interface ParsedNoteMarkdown {
   body: string
   rawRecord?: string
   excerpt: string
+  preview: string
 }
 
 export const ILLEGAL_NOTE_TITLE_CHARS_RE = /[<>:"/\\|?*\x00-\x1f\x7f]/
@@ -350,6 +351,109 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
   return joined.length <= maxLength ? joined : `${joined.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
 }
 
+const PREVIEW_MAX_CHARS = 720
+const PREVIEW_MAX_LINES = 14
+
+function cleanPreviewLine(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^[-*+]\s+\[([xX])\]\s+/, '[x] ')
+    .replace(/^[-*+]\s+\[\s\]\s+/, '[ ] ')
+    .replace(/^[-*+]\s+/, '• ')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*([^*\n]+)\*/g, '$1')
+    .replace(/[ \t]+/g, ' ')
+    .trim()
+}
+
+function buildPreview(
+  body: string,
+  title: string,
+  maxChars = PREVIEW_MAX_CHARS,
+  maxLines = PREVIEW_MAX_LINES,
+): string {
+  if (body === '') return ''
+  const rawLines = body.replace(/\r\n?/g, '\n').split('\n')
+
+  // Drop leading blank lines and any duplicate H1 matching the note title.
+  let start = 0
+  while (start < rawLines.length && rawLines[start]!.trim() === '') start += 1
+  if (start >= rawLines.length) return ''
+  const firstHeading = /^#\s+(.+)$/.exec(rawLines[start]!.trim())
+  if (firstHeading !== null && firstHeading[1]!.trim() === title.trim()) {
+    start += 1
+  }
+
+  const out: string[] = []
+  let inCodeFence = false
+  let prevBlank = true
+  let totalChars = 0
+  let truncated = false
+
+  for (let i = start; i < rawLines.length; i += 1) {
+    const raw = rawLines[i]!
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence
+      continue
+    }
+    if (!inCodeFence && (trimmed === '' || /^(?:---|\*\*\*|___)$/.test(trimmed))) {
+      if (!prevBlank && out.length > 0) {
+        prevBlank = true
+      }
+      continue
+    }
+
+    const cleaned = inCodeFence ? raw.trimEnd() : cleanPreviewLine(trimmed)
+    if (cleaned === '') continue
+
+    // Preserve a single blank line between paragraphs when space remains.
+    if (prevBlank && out.length > 0) {
+      if (out.length >= maxLines || totalChars + 1 >= maxChars) {
+        truncated = true
+        break
+      }
+      out.push('')
+      totalChars += 1
+    }
+    prevBlank = false
+
+    if (out.length >= maxLines) {
+      truncated = true
+      break
+    }
+
+    const sepLen = out.length > 0 && out[out.length - 1] !== '' ? 1 : 0
+    const remaining = maxChars - totalChars - sepLen
+    if (remaining <= 0) {
+      truncated = true
+      break
+    }
+    if (cleaned.length > remaining) {
+      out.push(`${cleaned.slice(0, Math.max(1, remaining - 1)).trimEnd()}…`)
+      return out.join('\n').trim()
+    }
+
+    out.push(cleaned)
+    totalChars += sepLen + cleaned.length
+  }
+
+  while (out.length > 0 && out[out.length - 1] === '') out.pop()
+  if (out.length === 0) return ''
+  if (truncated) {
+    const last = out[out.length - 1]!
+    if (!last.endsWith('…')) {
+      out[out.length - 1] = `${last.trimEnd()}…`
+    }
+  }
+  return out.join('\n')
+}
+
 export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNoteMarkdown {
   const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
   const fm = extractFrontmatter(cleaned.replace(/\r\n?/g, '\n'))
@@ -362,5 +466,6 @@ export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNo
     body,
     ...(rawRecord !== undefined ? { rawRecord } : {}),
     excerpt: buildExcerpt(body, title),
+    preview: buildPreview(body, title),
   }
 }

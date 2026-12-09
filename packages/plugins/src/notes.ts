@@ -245,7 +245,7 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
     argField: 'hint',
     surfaces: ['conversation'],
     actionId: 'capture_conversation',
-    keywords: ['capture', 'note', 'notes', 'distill', 'save', '沉淀', '速记', '笔记', '提炼'],
+    keywords: ['capture', 'note', 'notes', 'distill', 'save', '沉淀', '笔记', '提炼'],
   },
   {
     id: 'open-library',
@@ -256,7 +256,7 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
     },
     icon: 'book-open',
     target: NOTES_SCREEN_TARGET,
-    keywords: ['notes', 'vault', '笔记', '速记'],
+    keywords: ['notes', 'vault', '笔记'],
   },
   {
     id: 'create-note',
@@ -290,7 +290,7 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
     },
     icon: 'notebook-pen',
     target: `${NOTES_SCREEN_TARGET}?folder=inbox`,
-    keywords: ['notes', 'captures', 'inbox', 'quick', '笔记', '速记', '收件箱'],
+    keywords: ['notes', 'captures', 'inbox', 'quick', '笔记', '收件箱'],
     screenIds: [NOTES_SCREEN_ID],
   },
   {
@@ -298,11 +298,11 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
     title: { en: 'Open Notes Assistant', 'zh-CN': '打开笔记助手' },
     description: {
       en: 'Open the Notes Assistant conversation to capture or organize notes.',
-      'zh-CN': '打开笔记与速记助手会话，快速记录或整理笔记。',
+      'zh-CN': '打开笔记助手会话，随时记录或整理笔记。',
     },
     icon: 'notebook-pen',
     target: `conversation:profile:${NOTES_PROFILE_ID}`,
-    keywords: ['notes', 'assistant', 'chat', 'capture', '笔记', '笔记助手', '速记'],
+    keywords: ['notes', 'assistant', 'chat', 'capture', '笔记', '笔记助手'],
     screenIds: [NOTES_SCREEN_ID],
   },
 ]
@@ -324,10 +324,10 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
   const assets = resolvePluginClientAssets(NOTES_PLUGIN_ID, 'notes', 'notes_plugin_client_missing')
   return {
     id: NOTES_PLUGIN_ID,
-    name: { en: 'Notes', 'zh-CN': '笔记与速记' },
+    name: { en: 'Notes', 'zh-CN': '笔记' },
     description: {
-      en: 'Built-in personal Notes & Quick Captures assistant with cross-node Markdown Vaults, full-text FTS5 search, backlinks, Git history, and AI-native conversation capture.',
-      'zh-CN': '内置个人笔记与速记助手，支持跨节点 Markdown 笔记库、全文 FTS5 检索、反向链接、Git 版本历史与 AI 原生对话沉淀。',
+      en: 'Built-in personal Notes assistant with cross-node Markdown Vaults, full-text FTS5 search, backlinks, Git history, and AI-native conversation capture.',
+      'zh-CN': '内置个人笔记助手，支持跨节点 Markdown 笔记库、全文 FTS5 检索、反向链接、Git 版本历史与 AI 原生对话沉淀。',
     },
     icon: 'notebook-pen',
     version: '0.3.0',
@@ -1677,7 +1677,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
       })
       ctx.ui.sidebarItem({
         id: 'notes-assistant',
-        label: { en: 'Notes', 'zh-CN': '笔记与速记' },
+        label: { en: 'Notes', 'zh-CN': '笔记' },
         icon: 'notebook-pen',
         target: `conversation:profile:${NOTES_PROFILE_ID}`,
         order: 10,
@@ -1698,7 +1698,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder or tags, and read or edit Markdown notes.',
           'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录或标签筛选，并阅读或编辑 Markdown 文档。',
         },
-        keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '速记', '知识库'],
+        keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '知识库'],
         workspaceTabs: {
           keyParams: ['vault', 'path'],
           requiredKeyParams: ['path'],

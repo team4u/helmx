@@ -99,13 +99,13 @@ import { assertRejectsCode, deferred, openMinimalRuntime, sameRealPath, waitFor 
 
 test('frontmatter parser: filename is sole title source while parsing tags, custom fields, and trailing raw record without throwing', () => {
   const richNote = [
-    '---', 'tags: ["架构", "笔记:速记", "Helmx"]', '---', '',
+    '---', 'tags: ["架构", "笔记:记录", "Helmx"]', '---', '',
     '先保留一条正文分隔线：', '', '---', '', '核心结论：保持机制与策略分离。', '',
     '---', '', '### 原始记录', '', '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。',
   ].join('\n')
   const parsed = parseNoteMarkdown(richNote, 'inbox/2026-04/架构评审 Helmx 微内核边界.md')
   assert.equal(parsed.title, '架构评审 Helmx 微内核边界')
-  assert.deepEqual(parsed.tags, ['架构', '笔记:速记', 'Helmx'])
+  assert.deepEqual(parsed.tags, ['架构', '笔记:记录', 'Helmx'])
   assert.ok(parsed.body.includes('核心结论：保持机制与策略分离。') && !parsed.body.includes('### 原始记录'))
   assert.equal(parsed.rawRecord, '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。')
   assert.ok(parsed.excerpt.length > 0)
@@ -124,7 +124,40 @@ test('frontmatter parser: filename is sole title source while parsing tags, cust
   const parsedPlain = parseNoteMarkdown('只有一句短笔记，没有标题。', 'inbox/2026-04/短笔记.md')
   assert.equal(parsedPlain.title, '短笔记')
   assert.equal(parsedPlain.body, '只有一句短笔记，没有标题。')
+  assert.equal(parsedPlain.preview, '只有一句短笔记，没有标题。')
   assert.equal(parsedPlain.extraFields, undefined)
+
+  // Multi-line card preview keeps paragraphs, bullet/task lists, and code lines while stripping duplicate H1 & raw record.
+  const structuredNote = [
+    '# 周会要点',
+    '',
+    '第一段：**重点** 与 [说明文档](./spec.md)。',
+    '',
+    '- 第一条清单',
+    '- [x] 已完成事项',
+    '',
+    '```bash',
+    'pnpm verify',
+    '```',
+    '',
+    '---',
+    '',
+    '### 原始记录',
+    '',
+    '口述原始内容不应进入预览。',
+  ].join('\n')
+  const parsedStructured = parseNoteMarkdown(structuredNote, 'inbox/2026-04/周会要点.md')
+  assert.equal(
+    parsedStructured.preview,
+    ['第一段：重点 与 说明文档。', '', '• 第一条清单', '[x] 已完成事项', '', 'pnpm verify'].join('\n'),
+  )
+  assert.equal(parsedStructured.preview.includes('口述原始内容'), false)
+
+  // Long note preview caps line count cleanly with trailing ellipsis.
+  const longLines = Array.from({ length: 24 }, (_, idx) => `第 ${idx + 1} 行正文内容`).join('\n')
+  const parsedLong = parseNoteMarkdown(longLines, 'topics/长文.md')
+  assert.ok(parsedLong.preview.endsWith('…'))
+  assert.ok(parsedLong.preview.split('\n').length <= 14)
 
   // External vaults' custom fields (including legacy title) remain preserved read-only in extraFields.
   const parsedClipping = parseNoteMarkdown(
@@ -296,8 +329,8 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
     files: {
       'assets/diagram.png': 'not-markdown',
       '.obsidian/secret.md': '# Hidden\n',
-      'inbox/2026-04/20260410-0900-older.md': '---\ntitle: "旧速记"\ntags: ["想法"]\ncaptured_at: "2026-04-10T09:00:00Z"\n---\n\n早期灵感。\n',
-      'inbox/2026-04/20260412-1100-newer.md': '---\ntitle: "新速记: 重要"\ntags: ["想法", "产品"]\ncaptured_at: "2026-04-12T11:00:00Z"\n---\n\n核心想法。\n\n---\n\n### 原始记录\n\n口述原始记录。\n',
+      'inbox/2026-04/20260410-0900-older.md': '---\ntitle: "旧笔记"\ntags: ["想法"]\ncaptured_at: "2026-04-10T09:00:00Z"\n---\n\n早期灵感。\n',
+      'inbox/2026-04/20260412-1100-newer.md': '---\ntitle: "新笔记: 重要"\ntags: ["想法", "产品"]\ncaptured_at: "2026-04-12T11:00:00Z"\n---\n\n核心想法。\n\n---\n\n### 原始记录\n\n口述原始记录。\n',
       'topics/design.md': '---\ntitle: "设计原则"\ntags: ["产品", "架构"]\n---\n\n# 设计原则\n\n保持极简。\n',
     },
   })
@@ -367,7 +400,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   for (const note of idx.notes) {
     assert.deepEqual(
       Object.keys(note).sort(),
-      ['excerpt', 'folder', 'modifiedAt', 'path', 'size', 'tags', 'title'],
+      ['excerpt', 'folder', 'modifiedAt', 'path', 'preview', 'size', 'tags', 'title'],
     )
   }
   assert.equal(idx.notes.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')), false)
@@ -522,7 +555,7 @@ test('onTurnSettled & two-phase disable guard: bumps meta.rev only for notes tur
   const gate = deferred<void>()
   let started = false
   h.faux.setResponses([async () => { started = true; await gate.promise; return fauxAssistantMessage('done after gate') }])
-  await h.kernel.conversations.submitInput(notesConv.id, '正在整理速记')
+  await h.kernel.conversations.submitInput(notesConv.id, '正在整理笔记')
   await waitFor(() => started, { message: 'notes turn entered working state' })
   try {
     const liveErr = (await assertRejectsCode(() => h.kernel.plugins.disable(NOTES_PLUGIN_ID, { force: true }), 'plugin_has_live_tasks', 409)) as HelmxError
@@ -994,7 +1027,7 @@ test('remote-node vaults: cross-node CRUD/CAS, streaming GET /assets, Git histor
     assert.equal(matchedHit.target, expectedRemoteTarget)
     assert.ok((await invoke<{ items: ComposerCompletionItem[] }>('complete_notes', { query: 'Remote Runbook' })).items.some((i) => i.reference?.target === expectedRemoteTarget))
 
-    const localCreated = await invoke<NoteReadResult>('create', { title: '本地速记', content: '默认库直链校验' })
+    const localCreated = await invoke<NoteReadResult>('create', { title: '本地笔记', content: '默认库直链校验' })
     assert.equal(localCreated.target, `screen:builtin:notes/library?path=${encodeURIComponent(localCreated.path)}`)
     assert.equal((await invoke<NotesIndexResult>('index')).target, 'screen:builtin:notes/library')
     await assertRejectsCode(() => invoke('save', { vault: 'remote-kb', path: created.path, content: 'Stale', expectedSha256: created.sha256 }), 'conflict', 409)

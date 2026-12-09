@@ -17,12 +17,12 @@ import {
 describe('navigation-target pure codec', () => {
   test('parses valid explicit-scheme navigation targets across plugins, conversations, agents, and artifacts', () => {
     assert.deepEqual(
-      parseNavigationTarget('screen:builtin:notes/library?vault=archive&path=inbox%2F2026-12%2F%E9%80%9F%E8%AE%B0%201.md'),
+      parseNavigationTarget('screen:builtin:notes/library?vault=archive&path=inbox%2F2026-12%2F%E7%AC%94%E8%AE%B0%201.md'),
       {
         kind: 'screen',
         pluginId: 'builtin:notes',
         screenId: 'library',
-        params: { vault: 'archive', path: 'inbox/2026-12/速记 1.md' },
+        params: { vault: 'archive', path: 'inbox/2026-12/笔记 1.md' },
       },
     )
     assert.deepEqual(

@@ -1833,4 +1833,154 @@ describe('notes-client-interactions', () => {
     }
   })
 
+  test('NoteStreamView cards render multi-line preview and expose right-side `...` dropdown (rename, move, delete)', async () => {
+    const indexStore = structuredClone(SAMPLE_INDEX)
+    const noteStore: Record<string, (typeof SAMPLE_NOTES)[string]> = structuredClone(SAMPLE_NOTES)
+    indexStore.notes = indexStore.notes.map((n) =>
+      n.path === 'inbox/2026-04/20260412-1030-idea.md'
+        ? { ...n, preview: 'Line one summary\n\n• Bullet item A\n• Bullet item B' }
+        : n,
+    )
+    const harness = createHarness({
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(indexStore)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'list_assets') return { assets: [], complete: true }
+        if (actionId === 'rename') {
+          const oldPath = String(input['path'] ?? '')
+          const titleInput = typeof input['title'] === 'string' ? input['title'].trim() : ''
+          const newPathInput = typeof input['newPath'] === 'string' ? input['newPath'].trim() : ''
+          const targetPath =
+            newPathInput !== ''
+              ? newPathInput
+              : `${oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''}${titleInput}.md`
+          const nextTitle = titleInput !== '' ? titleInput : (targetPath.split('/').at(-1) ?? targetPath).replace(/\.md$/i, '')
+          const nextFolder = targetPath.includes('/') ? targetPath.slice(0, targetPath.lastIndexOf('/')) : ''
+          const prevDoc = noteStore[oldPath]
+          if (prevDoc !== undefined) {
+            delete noteStore[oldPath]
+            noteStore[targetPath] = { ...prevDoc, path: targetPath, title: nextTitle }
+          }
+          indexStore.notes = indexStore.notes.map((n) =>
+            n.path === oldPath ? { ...n, path: targetPath, title: nextTitle, folder: nextFolder } : n,
+          )
+          return {
+            vault: 'default',
+            oldPath,
+            path: targetPath,
+            title: nextTitle,
+            target: `screen:builtin:notes/library?path=${encodeURIComponent(targetPath)}`,
+            updatedLinks: [],
+            sha256: prevDoc?.sha256 ?? 'sha-renamed',
+            modifiedAt: MODIFIED_IDEA_MS + 1000,
+            size: prevDoc?.size ?? 42,
+          }
+        }
+        if (actionId === 'delete') {
+          const p = String(input['path'] ?? '')
+          delete noteStore[p]
+          indexStore.notes = indexStore.notes.filter((n) => n.path !== p)
+          return { path: p, deleted: true, deletedAssets: [], retainedAssets: [] }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({})
+    try {
+      const { stageHost } = mounted
+
+      // 1) Card prefers multi-line `preview` over single-line `excerpt`, and falls back to `excerpt` when absent
+      const ideaCard = [...stageHost.querySelectorAll('.notes-card')].find((el) =>
+        (el.textContent ?? '').includes('Quick Architecture Idea'),
+      ) as HTMLElement | undefined
+      assert.ok(ideaCard !== undefined)
+      const ideaPreview = ideaCard.querySelector('.notes-card-excerpt')
+      assert.ok(ideaPreview !== null)
+      assert.equal(ideaPreview.textContent, 'Line one summary\n\n• Bullet item A\n• Bullet item B')
+
+      const overviewCard = [...stageHost.querySelectorAll('.notes-card')].find((el) =>
+        (el.textContent ?? '').includes('Vault Overview'),
+      ) as HTMLElement | undefined
+      assert.ok(overviewCard !== undefined)
+      const overviewPreview = overviewCard.querySelector('.notes-card-excerpt')
+      assert.ok(overviewPreview !== null && (overviewPreview.textContent ?? '').includes('Read the linked guide'))
+
+      // 2) Right-side `...` button is a sibling of `.notes-card-main` (not nested) and keyboard-reachable
+      const ideaMainBtn = ideaCard.querySelector('.notes-card-main') as HTMLButtonElement | null
+      const ideaMoreBtn = ideaCard.querySelector('.notes-card-more-btn') as HTMLButtonElement | null
+      assert.ok(ideaMainBtn !== null && ideaMoreBtn !== null)
+      assert.equal(ideaMainBtn.contains(ideaMoreBtn), false, '`...` trigger must not be nested inside card main button')
+      assert.notEqual(ideaMoreBtn.getAttribute('tabindex'), '-1', '`...` trigger must remain keyboard-reachable')
+
+      // 3) Opening `...` menu must NOT open the note detail view, and Rename works end-to-end
+      await openDropdownMenu(ideaMoreBtn)
+      assert.equal(mounted.getParams()['path'], undefined, 'opening card `...` menu must not navigate into note')
+      await clickMenuItemByText(stageHost, 'Rename')
+      const renameInput = stageHost.querySelector('.helmx-modal input') as HTMLInputElement | null
+      assert.ok(renameInput !== null && renameInput.value === 'Quick Architecture Idea')
+      await act(async () => {
+        setInputValue(renameInput, 'Refined Idea')
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Save').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'rename')?.input, {
+        path: 'inbox/2026-04/20260412-1030-idea.md',
+        title: 'Refined Idea',
+      })
+
+      // 4) Move to... from card `...` menu opens move modal and calls rename(newPath)
+      const movedCard = [...stageHost.querySelectorAll('.notes-card')].find((el) =>
+        (el.textContent ?? '').includes('Refined Idea'),
+      ) as HTMLElement | undefined
+      assert.ok(movedCard !== undefined)
+      const movedMoreBtn = movedCard.querySelector('.notes-card-more-btn') as HTMLButtonElement
+      await openDropdownMenu(movedMoreBtn)
+      await clickMenuItemByText(stageHost, 'Move to...')
+      const topicsOption = [...stageHost.querySelectorAll('.notes-move-folder-option')].find((el) =>
+        (el.textContent ?? '').includes('topics'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(topicsOption !== undefined)
+      await act(async () => {
+        topicsOption.click()
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Move').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const renameCalls = harness.logs.actions.filter((a) => a.actionId === 'rename')
+      assert.equal(renameCalls.length, 2)
+      assert.deepEqual(renameCalls[1]!.input, {
+        path: 'inbox/2026-04/Refined Idea.md',
+        newPath: 'topics/Refined Idea.md',
+      })
+
+      // 5) Delete from card `...` menu opens ConfirmDialog and deletes note on confirm
+      const deleteCard = [...stageHost.querySelectorAll('.notes-card')].find((el) =>
+        (el.textContent ?? '').includes('Refined Idea'),
+      ) as HTMLElement | undefined
+      assert.ok(deleteCard !== undefined)
+      const deleteMoreBtn = deleteCard.querySelector('.notes-card-more-btn') as HTMLButtonElement
+      await openDropdownMenu(deleteMoreBtn)
+      await clickMenuItemByText(stageHost, 'Delete')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.textContent ?? '').includes('Delete note?'))
+      await act(async () => {
+        buttonByText(stageHost, 'Delete').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'delete')?.input, {
+        path: 'topics/Refined Idea.md',
+      })
+    } finally {
+      mounted.unmount()
+    }
+  })
+
 })

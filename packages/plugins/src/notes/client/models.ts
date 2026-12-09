@@ -42,6 +42,7 @@ export interface NoteSummary {
   path: string
   title: string
   excerpt: string
+  preview?: string
   tags: string[]
   modifiedAt: number
   size: number
@@ -381,7 +382,7 @@ export function computeScopedTagCounts(notes: readonly NoteSummary[]): NoteTagCo
 export function matchesSearchQuery(note: NoteSummary, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
   if (q === '') return true
-  const haystack = [note.title, note.path, note.excerpt, ...note.tags].join('\n').toLowerCase()
+  const haystack = [note.title, note.path, note.excerpt, note.preview ?? '', ...note.tags].join('\n').toLowerCase()
   return q.split(/\s+/).filter(Boolean).every((tok) => haystack.includes(tok))
 }
 

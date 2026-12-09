@@ -540,6 +540,10 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     onRescueSearchInAllNotes: model.rescueSearchInAllNotes,
     onCreateNote: () => void model.createNote(),
     onOpenAssistant: model.openAssistant,
+    onRequestRenameNote: (notePath: string, title: string) => setRenameNoteTarget({ path: notePath, title }),
+    onRequestMoveNote: (notePath: string, title: string) => setMoveNoteTarget({ path: notePath, title }),
+    onRequestDeleteNote: (notePath: string, title: string) =>
+      model.requestDelete({ path: notePath, title, vaultId: model.activeVaultId }),
   }
 
   const listTopbarActions = (

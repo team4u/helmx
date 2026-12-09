@@ -98,7 +98,7 @@ function createMultiDocHarness(options: MultiDocHarnessOptions) {
     plugins: [
       {
         id: 'builtin:notes',
-        name: { en: 'Notes', 'zh-CN': '笔记与速记' },
+        name: { en: 'Notes', 'zh-CN': '笔记' },
         version: '0.3.0',
         enabled: true,
         builtin: true,

@@ -1458,7 +1458,7 @@ describe('omnibox-model', () => {
     }
     const screenOnlyCmd: CommandSpec = {
       id: 'view-captures',
-      title: { en: 'View Captures', 'zh-CN': '查看速记' },
+      title: { en: 'View Captures', 'zh-CN': '查看笔记' },
       screenIds: ['library'],
       target: 'screen:builtin:notes/library?tab=captures',
     }

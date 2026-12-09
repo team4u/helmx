@@ -20,7 +20,6 @@ const NOTE_OMNIBOX_KEYWORDS: ReadonlySet<string> = new Set([
   'capture',
   'inbox',
   '笔记',
-  '速记',
   '笔记库',
 ])
 

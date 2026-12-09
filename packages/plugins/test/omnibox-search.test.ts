@@ -1206,7 +1206,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     await mkdir(path.join(vaultDir, 'topics'), { recursive: true })
     await mkdir(path.join(vaultDir, '.git'), { recursive: true })
 
-    const capOlderRel = 'inbox/2026-04/Kubernetes 排障速记.md'
+    const capOlderRel = 'inbox/2026-04/Kubernetes 排障笔记.md'
     const capNewerRel = 'inbox/2026-04/Architecture Capture.md'
     const docOlderRel = 'topics/SQLite WAL 性能调优.md'
     const docNewerRel = 'topics/Architecture Document.md'
@@ -1255,7 +1255,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.equal(captureHits.length, 1)
     const captureHit = captureHits[0]!
     assert.equal(captureHit.kind, 'resource')
-    assert.equal(captureHit.title, 'Kubernetes 排障速记')
+    assert.equal(captureHit.title, 'Kubernetes 排障笔记')
     assert.equal(captureHit.icon, 'file-text')
     assert.deepEqual(captureHit.badge, { en: 'Note', 'zh-CN': '笔记' })
     assert.ok(typeof captureHit.subtitle === 'string' && captureHit.subtitle.includes(capOlderRel))
@@ -1285,8 +1285,8 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.deepEqual([...docParams.keys()], ['path'])
     assert.equal(docParams.get('path'), docOlderRel)
 
-    // Unified search keywords match across all Vault folders (all 4 notes carry keyword '速记')
-    const captureKeywordHits = await provider.search({ query: '速记', limit: 10 }, new AbortController().signal)
+    // Unified search keywords match across all Vault folders (all 4 notes carry keyword '笔记')
+    const captureKeywordHits = await provider.search({ query: '笔记', limit: 10 }, new AbortController().signal)
     assert.equal(captureKeywordHits.length, 4)
 
     // 2-char CJK body/tag search via NotesSearchIndex hybrid LIKE

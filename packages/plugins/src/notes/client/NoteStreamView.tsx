@@ -7,6 +7,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   HelmxIcon,
   IconButton,
@@ -30,7 +36,12 @@ import {
   type NoteSummary,
   type NoteTagCount,
 } from './models.ts'
-import { NOTES_COPY, notesLoadMoreLabel, notesSearchAllMatchesLabel } from './copy.ts'
+import {
+  NOTES_COPY,
+  notesLoadMoreLabel,
+  notesNoteActionsAria,
+  notesSearchAllMatchesLabel,
+} from './copy.ts'
 
 export interface NoteStreamViewProps {
   locale: HelmxLocale
@@ -53,6 +64,9 @@ export interface NoteStreamViewProps {
   onRescueSearchInAllNotes: () => void
   onCreateNote: () => void
   onOpenAssistant: () => void
+  onRequestRenameNote?: (notePath: string, title: string) => void
+  onRequestMoveNote?: (notePath: string, title: string) => void
+  onRequestDeleteNote?: (notePath: string, title: string) => void
 }
 
 const MAX_VISIBLE_CARD_TAGS = 3
@@ -78,6 +92,9 @@ export function NoteStreamView({
   onRescueSearchInAllNotes,
   onCreateNote,
   onOpenAssistant,
+  onRequestRenameNote,
+  onRequestMoveNote,
+  onRequestDeleteNote,
 }: NoteStreamViewProps): ReactNode {
   const t = usePluginTranslator()
   const [visibleCount, setVisibleCount] = useState(NOTES_STREAM_BATCH_SIZE)
@@ -202,6 +219,11 @@ export function NoteStreamView({
       )
     }
 
+    const hasNoteMenu =
+      onRequestRenameNote !== undefined ||
+      onRequestMoveNote !== undefined ||
+      onRequestDeleteNote !== undefined
+
     return (
       <>
         <div className="notes-card-stream flex-col" role="list">
@@ -211,6 +233,7 @@ export function NoteStreamView({
             const relFolder = formatRelativeFolderLabel(item.folder, folder)
             const visibleTags = item.tags.slice(0, MAX_VISIBLE_CARD_TAGS)
             const extraTagCount = Math.max(0, item.tags.length - MAX_VISIBLE_CARD_TAGS)
+            const previewText = item.preview !== undefined && item.preview !== '' ? item.preview : item.excerpt
             return (
               <article key={item.path} className="notes-card flex-col" role="listitem">
                 <button
@@ -218,7 +241,7 @@ export function NoteStreamView({
                   className="notes-card-main flex-col w-full"
                   onClick={() => onOpenNotePinned(item.path)}
                 >
-                  <div className="notes-card-head flex-between min-w-0">
+                  <div className={`notes-card-head flex-between min-w-0${hasNoteMenu ? ' has-actions' : ''}`}>
                     <span className="notes-card-title truncate min-w-0">{item.title}</span>
                     {shortTs !== '' ? (
                       <span className="notes-card-time nowrap shrink-0 text-muted tabular-nums" title={fullTs || undefined}>
@@ -226,8 +249,56 @@ export function NoteStreamView({
                       </span>
                     ) : null}
                   </div>
-                  {item.excerpt !== '' ? <p className="notes-card-excerpt line-clamp-2">{item.excerpt}</p> : null}
+                  {previewText !== '' ? <p className="notes-card-excerpt">{previewText}</p> : null}
                 </button>
+                {hasNoteMenu ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <IconButton
+                        variant="ghost"
+                        size="xs"
+                        icon="more-horizontal"
+                        className="notes-card-more-btn"
+                        label={notesNoteActionsAria(item.title, locale)}
+                        onClick={(ev) => ev.stopPropagation()}
+                      />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal container={portalContainer ?? undefined}>
+                      <DropdownMenuContent align="end" sideOffset={4}>
+                        {onRequestRenameNote !== undefined ? (
+                          <DropdownMenuItem
+                            icon="edit-3"
+                            onSelect={() => onRequestRenameNote(item.path, item.title)}
+                          >
+                            {t(NOTES_COPY.renameNote)}
+                          </DropdownMenuItem>
+                        ) : null}
+                        {onRequestMoveNote !== undefined ? (
+                          <DropdownMenuItem
+                            icon="folder"
+                            onSelect={() => onRequestMoveNote(item.path, item.title)}
+                          >
+                            {t(NOTES_COPY.moveNote)}
+                          </DropdownMenuItem>
+                        ) : null}
+                        {onRequestDeleteNote !== undefined ? (
+                          <>
+                            {onRequestRenameNote !== undefined || onRequestMoveNote !== undefined ? (
+                              <DropdownMenuSeparator />
+                            ) : null}
+                            <DropdownMenuItem
+                              icon="trash-2"
+                              danger
+                              onSelect={() => onRequestDeleteNote(item.path, item.title)}
+                            >
+                              {t(NOTES_COPY.delete)}
+                            </DropdownMenuItem>
+                          </>
+                        ) : null}
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenu>
+                ) : null}
                 {relFolder !== '' || visibleTags.length > 0 ? (
                   <div className="notes-card-meta flex-row flex-wrap">
                     {relFolder !== '' ? (

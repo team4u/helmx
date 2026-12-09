@@ -74,8 +74,8 @@ const notesProfile: Profile = {
       prompt: '提炼以下内容要点存入 inbox（出处：{{出处=无}}）：\n{{原文内容}}',
     },
     {
-      label: '整理速记',
-      prompt: '扫描 inbox 最近 {{范围:7天|14天|30天}} 的速记，围绕 {{关注方向=全部主题}} 给出合并归档建议。',
+      label: '整理笔记',
+      prompt: '扫描 inbox 最近 {{范围:7天|14天|30天}} 的笔记，围绕 {{关注方向=全部主题}} 给出合并归档建议。',
     },
     {
       label: '双槽联动',
@@ -418,7 +418,7 @@ describe('TemplateSlotComposer & starter integration', () => {
         e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'notes' })),
       )
 
-      // Activate `整理速记`: slot 0 is enum (`范围:7天|14天|30天`), slot 1 is default (`关注方向=全部主题`).
+      // Activate `整理笔记`: slot 0 is enum (`范围:7天|14天|30天`), slot 1 is default (`关注方向=全部主题`).
       const organizeBtn = mounted.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')[2]!
       await act(async () => {
         organizeBtn.click()
@@ -473,12 +473,12 @@ describe('TemplateSlotComposer & starter integration', () => {
       const unwrappedTa = await waitForComposerEditor(mounted.host)
       assert.equal(
         readComposerText(unwrappedTa),
-        '扫描 inbox 最近 7天 的速记，围绕 架构演进 给出合并归档建议。',
+        '扫描 inbox 最近 7天 的笔记，围绕 架构演进 给出合并归档建议。',
         'modified Esc preserves filled text inside plain composer',
       )
       assert.ok(document.activeElement === unwrappedTa, 'focus moves to plain composer after unwrap')
 
-      // Clear plain composer, re-activate `整理速记`, test enum option click + Edit as text / Clear buttons.
+      // Clear plain composer, re-activate `整理笔记`, test enum option click + Edit as text / Clear buttons.
       await act(async () => {
         setComposerText(unwrappedTa, '')
       })
@@ -497,7 +497,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const key = standbyDraftKey({ panel: 'primary', profileId: 'notes' })
       assert.equal(
         getStandbyDraft(key).text,
-        '扫描 inbox 最近 14天 的速记，围绕 全部主题 给出合并归档建议。',
+        '扫描 inbox 最近 14天 的笔记，围绕 全部主题 给出合并归档建议。',
         'selecting enum option synchronously derives updated draft text',
       )
 
@@ -508,7 +508,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       })
       assert.ok(mounted.host.querySelector('[data-template-slot-composer]') === null)
       const editedTa = await waitForComposerEditor(mounted.host)
-      assert.equal(readComposerText(editedTa), '扫描 inbox 最近 14天 的速记，围绕 全部主题 给出合并归档建议。')
+      assert.equal(readComposerText(editedTa), '扫描 inbox 最近 14天 的笔记，围绕 全部主题 给出合并归档建议。')
 
       // Clear plain composer, re-activate, then click Clear button -> clears both templateSession and text.
       await act(async () => {
@@ -565,7 +565,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       const menuItems = [...startersGroup.querySelectorAll<HTMLElement>('[role="menuitem"]')]
       assert.equal(menuItems.length, 4)
 
-      // Select `整理速记` starter from `+` menu -> opens TemplateSlotComposer!
+      // Select `整理笔记` starter from `+` menu -> opens TemplateSlotComposer!
       await act(async () => {
         menuItems[2]!.click()
       })
@@ -604,7 +604,7 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.equal(submits[0]!.payload.whenBusy, 'followUp')
       assert.equal(
         submits[0]!.payload.text,
-        '扫描 inbox 最近 7天 的速记，围绕 前端体验 给出合并归档建议。',
+        '扫描 inbox 最近 7天 的笔记，围绕 前端体验 给出合并归档建议。',
       )
     } finally {
       conversationsApi.submitInput = origSubmit

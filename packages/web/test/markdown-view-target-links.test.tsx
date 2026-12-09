@@ -125,7 +125,7 @@ describe('MarkdownView declarative navigation target links', () => {
         HostStoreProviders,
         { value: store },
         e(MarkdownView, {
-          text: `已记录到远端笔记库：[速记标题](${noteTarget})`,
+          text: `已记录到远端笔记库：[笔记标题](${noteTarget})`,
           conversationId: 7,
         }),
       ),
@@ -134,7 +134,7 @@ describe('MarkdownView declarative navigation target links', () => {
     try {
       const link = mounted.host.querySelector<HTMLAnchorElement>('a.helmx-target-link')
       assert.ok(link !== null, 'screen: deep link must render as a clickable <a>, not stripped to <span>')
-      assert.equal(link.textContent, '速记标题')
+      assert.equal(link.textContent, '笔记标题')
 
       const href = link.getAttribute('href')
       assert.ok(href !== null && href.startsWith('#/views/builtin:notes/library?'), `expected canonical hash href, got ${href}`)

@@ -4,7 +4,7 @@ description: Use when capturing quick thoughts or conversations into inbox/, sea
 managedByPlugin: builtin:notes
 ---
 
-# Personal Notes & Quick Captures
+# Personal Notes
 
 Inside a `notes` profile conversation (cwd bound to the default Vault), manage Markdown files directly with standard file tools (`glob`, `grep`, `read`, `write`, `edit`). From any session, workflow, or terminal CLI (including conversations bound to other workspaces), you can also access the default Vault AND any mounted external local or remote node folder vaults via structured `builtin:notes.*` actions (`run_action`) or `helmx notes *`:
 

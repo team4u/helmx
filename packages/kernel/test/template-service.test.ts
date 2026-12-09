@@ -286,7 +286,7 @@ describe('TemplateService & extended ProfileStarterPrompt', () => {
     for (const [idx, callerConvId] of [autoConv.id, childHumanConv.id, humanConv.id].entries()) {
       const tplId = `quick-note-${idx}`
       const okSave = await apiCall(kernel, 'POST', '/api/actions/core%3Atemplates/save', {
-        input: { id: tplId, label: `速记 ${idx}`, prompt: '记录 {{内容}}' },
+        input: { id: tplId, label: `笔记 ${idx}`, prompt: '记录 {{内容}}' },
         conversationId: callerConvId,
       })
       assert.equal(okSave.status, 200, `core:templates.save must succeed in conv #${callerConvId}`)

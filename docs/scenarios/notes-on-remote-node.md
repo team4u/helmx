@@ -40,7 +40,7 @@
 
 ## 背后是谁在配合
 
-笔记（多笔记本、跨节点文件访问、离线时保留索引）和计算节点。手册：[笔记与速记](../plugins/notes.md) · [跨机器节点、端口映射与运维](../guides/remote-nodes-and-ops.md)
+笔记（多笔记本、跨节点文件访问、离线时保留索引）和计算节点。手册：[笔记](../plugins/notes.md) · [跨机器节点、端口映射与运维](../guides/remote-nodes-and-ops.md)
 
 ## 容易卡住的地方
 

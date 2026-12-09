@@ -396,6 +396,7 @@ export async function scanVaultNotesWithFs(
       path: entry.relPath,
       title: parsed.title,
       excerpt: parsed.excerpt,
+      ...(parsed.preview !== '' ? { preview: parsed.preview } : {}),
       tags: parsed.tags,
       modifiedAt: Math.round(read.mtimeMs),
       size: read.size,
