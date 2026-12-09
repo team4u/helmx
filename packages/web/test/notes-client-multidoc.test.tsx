@@ -1425,4 +1425,34 @@ describe('notes-client-multidoc', () => {
       mounted.unmount()
     }
   })
+
+  test('offers a Close tab action alongside Retry when reading a deleted or missing note fails', async () => {
+    const harness = createMultiDocHarness({
+      locale: 'en',
+      onAction: async (actionId) => {
+        if (actionId === 'read') {
+          throw new Error('Note not found: topics/deleted.md')
+        }
+        return undefined
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/deleted.md' })
+    const { stageHost } = mounted
+    try {
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(
+        stageHost.textContent?.includes('Note not found: topics/deleted.md'),
+        'renders read error message',
+      )
+      const closeBtn = buttonByText(stageHost, 'Close tab')
+      await act(async () => {
+        closeBtn.click()
+      })
+      assert.equal(harness.logs.closeTabCalls.length, 1, 'Close tab closes the stale host tab')
+    } finally {
+      mounted.unmount()
+    }
+  })
 })

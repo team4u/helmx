@@ -8708,4 +8708,111 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       await mounted.unmount()
     }
   })
+
+  test('TerminalWorkspaceScreen renders LoadingState before docs arrive and honest not-found EmptyState (never TerminalOverviewStage) for missing ?id= with Close Tab action', async () => {
+    const closeTabCalls: Array<{ force?: boolean } | undefined> = []
+
+    // 1. Before docs hydrate: missing paramId shows LoadingState instead of flashing not-found or overview.
+    const loadingHarness = createHarness({
+      locale: 'en',
+      docs: {},
+    })
+    const loadingMounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id: 'term-ghost' },
+        inlineDrawer: true,
+      }),
+      loadingHarness,
+      {
+        hosted: true,
+        multiDocHosted: true,
+        active: true,
+        onCloseTab: (opts) => closeTabCalls.push(opts),
+      },
+    )
+    try {
+      assert.ok(
+        loadingMounted.container.querySelector('.term-overview-stage') === null,
+        'missing ?id= must never masquerade as overview stage',
+      )
+      assert.ok(
+        loadingMounted.container.textContent?.includes('Loading terminals') ||
+          loadingMounted.container.textContent?.includes('正在加载终端'),
+        'pre-doc missing ?id= renders LoadingState',
+      )
+    } finally {
+      await loadingMounted.unmount()
+    }
+
+    // 2. Once docs have loaded and term-ghost is absent: renders honest not-found EmptyState with Close Tab button.
+    const missingHarness = createHarness({
+      locale: 'en',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [
+            {
+              id: 'term-live',
+              nodeId: 'local',
+              cwd: '/work',
+              title: 'Live Shell',
+              presetId: 'shell',
+              generation: 1,
+              createdAt: 1000,
+              desiredState: 'open',
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          attentionCount: 0,
+          attentionTone: 'neutral',
+          hasWorking: false,
+          terminals: [
+            {
+              id: 'term-live',
+              title: 'Live Shell',
+              processState: 'running',
+              signalKind: 'idle_hint',
+              unreadAttention: false,
+              attachedClients: 0,
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+    })
+    const missingMounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        params: { id: 'term-ghost' },
+        inlineDrawer: true,
+      }),
+      missingHarness,
+      {
+        hosted: true,
+        multiDocHosted: true,
+        active: true,
+        onCloseTab: (opts) => closeTabCalls.push(opts),
+      },
+    )
+    try {
+      assert.ok(
+        missingMounted.container.querySelector('.term-overview-stage') === null,
+        'missing ?id= must NOT render TerminalOverviewStage even when other terminals exist',
+      )
+      assert.ok(
+        missingMounted.container.textContent?.includes('Terminal not found or closed') ||
+          missingMounted.container.textContent?.includes('终端不存在或已关闭'),
+        'missing ?id= renders honest not-found EmptyState',
+      )
+      const closeBtn = [...missingMounted.container.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Close Tab') || b.textContent?.includes('关闭标签'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(closeBtn !== undefined, 'multiDocHosted missing terminal offers Close Tab button')
+      await act(async () => {
+        closeBtn.click()
+      })
+      assert.deepEqual(closeTabCalls, [{ force: true }])
+    } finally {
+      await missingMounted.unmount()
+    }
+  })
 })

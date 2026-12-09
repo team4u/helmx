@@ -161,6 +161,15 @@ export interface ScreenWorkspaceTabItemStatusSpec {
   itemsField?: string
   /** Optional key in `workspaceTabs.keyParams` matched against `item.id` (defaults to `keyParams[0]`). */
   keyParam?: string
+  /**
+   * Opt-in authoritative existence contract: when `true`, the doc array MUST represent the
+   * complete live instance set (populated synchronously before `service.start()` completes;
+   * offline or un-reconciled instances remain listed with an offline/starting status rather
+   * than emitting an empty placeholder array). The host automatically prunes non-dirty
+   * document tabs, right-stage frames, and `recentlyClosed` entries whose item is missing
+   * on initial scene reconciliation or removed in subsequent doc updates.
+   */
+  pruneMissing?: boolean
 }
 
 /** Declarative multi-document workspace tab flattening spec for a plugin screen. */

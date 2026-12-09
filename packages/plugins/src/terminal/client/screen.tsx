@@ -17,6 +17,7 @@ import {
   HelmxIcon,
   IconButton,
   Input,
+  LoadingState,
   ModalDialog,
   Popover,
   PopoverContent,
@@ -25,6 +26,7 @@ import {
   Screen,
   ScreenToolbar,
   SearchBox,
+  Stack,
   StatusLight,
   TabCount,
   Tabs,
@@ -548,7 +550,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     return tabHost.multiDocHosted ? undefined : terminals[0]
   }, [paramId, terminals, tabHost.multiDocHosted])
 
-  const isOverviewMode = activeTerminal === undefined && terminals.length > 0
+  const isMissingTerminal = paramId !== '' && activeTerminal === undefined
+  const isDocsLoaded = rawSessions !== undefined || rawSummary !== undefined
+  const isOverviewMode = !isMissingTerminal && activeTerminal === undefined && terminals.length > 0
   const activeTerminalId = activeTerminal?.id
 
   const touchRecentTerminal = useCallback(
@@ -1034,6 +1038,38 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               wsOptionsOverride={props.wsOptionsOverride}
               xtermCtors={props.xtermCtors}
             />
+          ) : isMissingTerminal ? (
+            <div className="term-empty-stage">
+              {!isDocsLoaded ? (
+                <LoadingState label={t(TERMINAL_COPY.loading)} />
+              ) : (
+                <EmptyState
+                  icon="terminal"
+                  title={t(TERMINAL_COPY.terminalNotFoundTitle)}
+                  hint={t(TERMINAL_COPY.terminalNotFoundDesc)}
+                  action={
+                    <Stack direction="horizontal" gap="sm" wrap>
+                      {tabHost.multiDocHosted && tabHost.closeTab !== undefined ? (
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          icon="x"
+                          onClick={() => tabHost.closeTab?.({ force: true })}
+                        >
+                          {t(TERMINAL_COPY.closeTab)}
+                        </Button>
+                      ) : null}
+                      <Button variant="secondary" size="md" icon="layout-grid" onClick={handleOpenOverview}>
+                        {t(TERMINAL_COPY.backToOverview)}
+                      </Button>
+                      <Button variant="primary" size="md" icon="plus" onClick={() => handleOpenCreateDrawer()}>
+                        {t(TERMINAL_COPY.newTerminal)}
+                      </Button>
+                    </Stack>
+                  }
+                />
+              )}
+            </div>
           ) : terminals.length === 0 ? (
             <div className="term-empty-stage">
               <EmptyState

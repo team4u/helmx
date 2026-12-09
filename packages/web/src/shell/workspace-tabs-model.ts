@@ -112,8 +112,35 @@ export interface WorkspaceTabsCatalog {
   pluginDocs?: Readonly<Record<string, unknown>>
   viewedScreenTargets?: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
   profiles: ReadonlyArray<Profile>
+  /** True once profiles loaded cleanly (without an `assets:profiles` load error). */
+  profilesReady?: boolean
   locale: HelmxLocale
   t: WebMessageTranslator
+}
+
+/** Authoritative live item ID snapshot extracted from a `pruneMissing: true` `itemStatus` doc. */
+export interface AuthoritativeScreenItems {
+  readonly docKey: string
+  readonly matchKey: string
+  readonly ids: ReadonlySet<string>
+}
+
+/**
+ * Instance-level soft-pruning context (separate from hard structural pruning such as
+ * disabled plugins or deleted conversations):
+ * - Never auto-prunes dirty tabs (`tab.dirty` or `dirtyKeys` standby drafts);
+ * - Uses first-frame hydration reconciliation (`hydratedScreenCoords` / `hydratedProfiles`)
+ *   plus live removal transitions (`removedScreenItemIds` / `deletedProfileIds`) so newly
+ *   created instances whose HTTP response outraces SSE doc updates are never falsely pruned.
+ */
+export interface WorkspaceTabSoftPruneContext {
+  readonly hydratedScreenCoords?: ReadonlySet<string>
+  readonly removedScreenItemIds?: ReadonlyMap<string, ReadonlySet<string>>
+  readonly authoritativeScreenItems?: ReadonlyMap<string, AuthoritativeScreenItems>
+  readonly hydratedProfiles?: boolean
+  readonly deletedProfileIds?: ReadonlySet<string>
+  readonly dirtyKeys?: ReadonlySet<string>
+  readonly protectedHydrationKeys?: ReadonlySet<string>
 }
 
 export interface ClosedWorkspaceTabEntry {
@@ -521,13 +548,46 @@ export function collectScreenItemStatusDocKeys(
   return keys
 }
 
+export function collectAuthoritativeScreenItemIds(
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  pluginDocs: Readonly<Record<string, unknown>> | undefined,
+): Map<string, AuthoritativeScreenItems> {
+  const result = new Map<string, AuthoritativeScreenItems>()
+  if (pluginDocs === undefined) return result
+  for (const entry of screens) {
+    const wsSpec = entry.spec.workspaceTabs
+    const itemStatus = wsSpec?.itemStatus
+    if (wsSpec === undefined || itemStatus === undefined || itemStatus.pruneMissing !== true || itemStatus.doc === '') {
+      continue
+    }
+    const docKey = `${entry.pluginId}/${itemStatus.doc}`
+    if (!Object.hasOwn(pluginDocs, docKey)) continue
+    const rawDoc = pluginDocs[docKey]
+    if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
+    const itemsField = itemStatus.itemsField ?? 'items'
+    const rawItems = (rawDoc as Record<string, unknown>)[itemsField]
+    if (!Array.isArray(rawItems)) continue
+    const matchKey = itemStatus.keyParam ?? wsSpec.keyParams[0]
+    if (matchKey === undefined || matchKey === '') continue
+    const ids = new Set<string>()
+    for (const item of rawItems) {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+      const rawId = (item as Record<string, unknown>)['id']
+      const idStr = typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
+      if (idStr !== '') ids.add(idStr)
+    }
+    result.set(`${entry.pluginId}/${entry.spec.id}`, { docKey, matchKey, ids })
+  }
+  return result
+}
+
 export function collectMissingWorkspaceTabStatusDocs(
   tabs: ReadonlyArray<TabStripItem>,
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   pluginDocs: Readonly<Record<string, unknown>> | undefined,
   sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>> = [],
+  extraKeys?: Iterable<string>,
 ): Array<{ pluginId: string; doc: string }> {
-  if (tabs.length === 0) return []
   const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
   for (const entry of screens) {
     if (entry.spec.workspaceTabs?.itemStatus !== undefined) {
@@ -542,16 +602,24 @@ export function collectMissingWorkspaceTabStatusDocs(
     seen.add(docKey)
     if (pluginDocs === undefined || !Object.hasOwn(pluginDocs, docKey)) missing.push({ pluginId, doc })
   }
-  for (const tab of tabs) {
-    const parsed = parseScreenTabKey(tab.key)
-    if (parsed === null) continue
+  const considerTabKey = (key: string, includeSidebarBadge: boolean): void => {
+    const parsed = parseScreenTabKey(key)
+    if (parsed === null) return
     const matched = screenByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
     const itemStatusDoc = matched?.spec.workspaceTabs?.itemStatus?.doc
     if (matched !== undefined && itemStatusDoc !== undefined) {
       considerDoc(matched.pluginId, itemStatusDoc)
-    } else if (!hasParams(parsed.params) && sidebarItems.length > 0) {
+    } else if (includeSidebarBadge && !hasParams(parsed.params) && sidebarItems.length > 0) {
       const badgeRef = findSidebarBadgeForScreen(parsed.pluginId, parsed.screenId, sidebarItems)
       if (badgeRef !== undefined) considerDoc(badgeRef.pluginId, badgeRef.badge.doc)
+    }
+  }
+  for (const tab of tabs) {
+    considerTabKey(tab.key, true)
+  }
+  if (extraKeys !== undefined) {
+    for (const key of extraKeys) {
+      considerTabKey(key, false)
     }
   }
   return missing
@@ -789,6 +857,73 @@ export function isPluginRightStageFramePruned(
   return false
 }
 
+export function isWorkspaceTabKeySoftPruned(
+  key: string,
+  catalog: WorkspaceTabsCatalog,
+  softPrune: WorkspaceTabSoftPruneContext | undefined,
+  options?: { isClosedEntry?: boolean; isTabDirty?: boolean },
+): boolean {
+  if (softPrune === undefined) return false
+  const isClosedEntry = options?.isClosedEntry === true
+  if (!isClosedEntry && (options?.isTabDirty === true || softPrune.dirtyKeys?.has(key) === true)) {
+    return false
+  }
+
+  if (key.startsWith('screen:')) {
+    const parsed = parseScreenTabKey(key)
+    if (parsed === null || !hasParams(parsed.params)) return false
+    const coord = `${parsed.pluginId}/${parsed.screenId}`
+    const auth = softPrune.authoritativeScreenItems?.get(coord)
+    if (auth === undefined) return false
+    const itemId = parsed.params?.[auth.matchKey]
+    if (typeof itemId !== 'string' || itemId === '') return false
+    if (auth.ids.has(itemId)) return false
+    if (isClosedEntry) return true
+    if (softPrune.removedScreenItemIds?.get(coord)?.has(itemId) === true) return true
+    if (
+      softPrune.hydratedScreenCoords?.has(coord) === true &&
+      softPrune.protectedHydrationKeys?.has(key) !== true
+    ) {
+      return true
+    }
+    return false
+  }
+
+  if (key.startsWith('agent:')) {
+    const profileId = key.slice('agent:'.length)
+    if (profileId === '' || catalog.profilesReady !== true) return false
+    if (catalog.profiles.some((p) => p.id === profileId)) return false
+    if (isClosedEntry) return true
+    if (softPrune.deletedProfileIds?.has(profileId) === true) return true
+    if (
+      softPrune.hydratedProfiles === true &&
+      softPrune.protectedHydrationKeys?.has(key) !== true
+    ) {
+      return true
+    }
+    return false
+  }
+
+  return false
+}
+
+export function isRightStageFrameSoftPruned(
+  frame: RightStageFrame,
+  catalog: WorkspaceTabsCatalog,
+  softPrune: WorkspaceTabSoftPruneContext | undefined,
+  options?: { isClosedEntry?: boolean },
+): boolean {
+  if (softPrune === undefined) return false
+  if (frame.kind === 'screen') {
+    const key = targetToWorkspaceTabKey(frame, catalog.groupedUi.screens)
+    return isWorkspaceTabKeySoftPruned(key, catalog, softPrune, options)
+  }
+  if (frame.kind === 'agent') {
+    return isWorkspaceTabKeySoftPruned(`agent:${frame.profileId}`, catalog, softPrune, options)
+  }
+  return false
+}
+
 export function isRightStageFramePruned(frame: RightStageFrame, catalog: WorkspaceTabsCatalog): boolean {
   if (frame.kind === 'conversation' || frame.kind === 'file') {
     return isConversationPruned(frame.conversationId, catalog)
@@ -858,16 +993,26 @@ function pruneClosedTabEntries(
   entries: ReadonlyArray<ClosedWorkspaceTabEntry>,
   catalog: WorkspaceTabsCatalog,
   openKeys?: ReadonlySet<string>,
+  softPrune?: WorkspaceTabSoftPruneContext,
 ): ClosedWorkspaceTabEntry[] {
   const next: ClosedWorkspaceTabEntry[] = []
   for (const entry of entries) {
-    if (openKeys?.has(entry.key) || isWorkspaceTabKeyPruned(entry.key, catalog)) continue
+    if (
+      openKeys?.has(entry.key) ||
+      isWorkspaceTabKeyPruned(entry.key, catalog) ||
+      isWorkspaceTabKeySoftPruned(entry.key, catalog, softPrune, { isClosedEntry: true })
+    ) {
+      continue
+    }
     if (entry.right === undefined) {
       next.push(entry)
       continue
     }
-    const prunedStage = pruneRightStageFrames(entry.right.stage, (frame) =>
-      isRightStageFramePruned(frame, catalog),
+    const prunedStage = pruneRightStageFrames(
+      entry.right.stage,
+      (frame) =>
+        isRightStageFramePruned(frame, catalog) ||
+        isRightStageFrameSoftPruned(frame, catalog, softPrune, { isClosedEntry: true }),
     )
     if (prunedStage.tabs.length === 0) {
       next.push({ key: entry.key, target: entry.target, label: entry.label })
@@ -1403,11 +1548,12 @@ export function reconcileWorkspaceTabsCatalog(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,
   dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
+  softPrune?: WorkspaceTabSoftPruneContext,
 ): WorkspaceTabsControllerState {
   const hasFallbackProfile = catalogHasFallbackProfile(catalog)
   if (state.strip.tabs.length === 0) {
     if (state.recentlyClosed.length === 0) return state
-    const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog)
+    const prunedClosed = pruneClosedTabEntries(state.recentlyClosed, catalog, undefined, softPrune)
     return sameClosedTabs(state.recentlyClosed, prunedClosed)
       ? state
       : { ...state, recentlyClosed: prunedClosed }
@@ -1416,10 +1562,14 @@ export function reconcileWorkspaceTabsCatalog(
   const { state: workingState } = rekeyPreCatalogScreenTabs(state, catalog.groupedUi.screens)
   const validKeys = new Set(
     workingState.strip.tabs
-      .filter((tab) => !isWorkspaceTabKeyPruned(tab.key, catalog))
+      .filter(
+        (tab) =>
+          !isWorkspaceTabKeyPruned(tab.key, catalog) &&
+          !isWorkspaceTabKeySoftPruned(tab.key, catalog, softPrune, { isTabDirty: tab.dirty === true }),
+      )
       .map((tab) => tab.key),
   )
-  const prunedClosed = pruneClosedTabEntries(workingState.recentlyClosed, catalog, validKeys)
+  const prunedClosed = pruneClosedTabEntries(workingState.recentlyClosed, catalog, validKeys, softPrune)
 
   const soleFixedPruned =
     workingState.strip.tabs.length === 1 &&

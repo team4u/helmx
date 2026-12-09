@@ -340,7 +340,8 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/workspaceTabs/itemStatus/doc', 'workspaceTabs.itemStatus.doc must be a valid doc name (/^[a-zA-Z0-9._-]+$/)'],
   ['/workspaceTabs/itemStatus/itemsField', 'workspaceTabs.itemStatus.itemsField must be a valid field identifier (/^[a-zA-Z0-9._-]+$/)'],
   ['/workspaceTabs/itemStatus/keyParam', 'workspaceTabs.itemStatus.keyParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
-  ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam? }'],
+  ['/workspaceTabs/itemStatus/pruneMissing', 'workspaceTabs.itemStatus.pruneMissing must be a boolean'],
+  ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam?, pruneMissing? }'],
   ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
 ];
 

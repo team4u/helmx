@@ -446,12 +446,21 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
 
   const requestCloseTab = useCallback(
     (key: string): void => {
+      if (multiDocHosted) {
+        if (key === tabStateRef.current.activeKey) {
+          closeHostTab?.({ force: !isNoteSessionDirty(sessionsRef.current[key]) })
+        } else {
+          const parsed = parseNoteTabKey(key)
+          ctx.closeScreen?.(buildClientNoteDeepLinkTarget(parsed.relPath, parsed.vaultId))
+        }
+        return
+      }
       const tab = tabStateRef.current.tabs.find((t) => t.key === key)
       if (tab === undefined || tab.fixed === true) return
       const dirtyKeys = collectDirtyKeys([tab])
       void closeWithAutoFlush({ kind: 'single', key, dirtyCount: dirtyKeys.length }, dirtyKeys)
     },
-    [closeWithAutoFlush, collectDirtyKeys, tabStateRef],
+    [closeHostTab, closeWithAutoFlush, collectDirtyKeys, ctx, multiDocHosted, sessionsRef, tabStateRef],
   )
 
   const requestCloseOtherTabs = useCallback(

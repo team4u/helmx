@@ -89,6 +89,7 @@ export interface NoteBodySurfaceProps {
   onSave: () => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
+  onCloseTab?: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
@@ -134,6 +135,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     onSave,
     onCompleteEdit,
     onRetryRead,
+    onCloseTab,
     onReloadFromDisk,
     onLinkClick,
     onOpenNoteTarget,
@@ -331,9 +333,16 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
         <Callout tone="err">
           <Stack gap="xs" align="start">
             <div className="break-word">{error}</div>
-            <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetryRead}>
-              {t(NOTES_COPY.retry)}
-            </Button>
+            <Stack direction="horizontal" gap="xs" wrap>
+              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onRetryRead}>
+                {t(NOTES_COPY.retry)}
+              </Button>
+              {onCloseTab !== undefined ? (
+                <Button variant="secondary" size="xs" icon="x" onClick={onCloseTab}>
+                  {t(NOTES_COPY.closeTab)}
+                </Button>
+              ) : null}
+            </Stack>
           </Stack>
         </Callout>
       </div>

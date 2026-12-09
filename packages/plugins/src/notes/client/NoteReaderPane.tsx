@@ -70,6 +70,7 @@ export interface NoteReaderPaneProps {
   onSaveEdit: () => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
+  onCloseTab?: () => void
   onReloadFromDisk: () => void
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   resolveImage?: MarkdownViewProps['resolveImage']
@@ -118,6 +119,7 @@ export function NoteReaderPane({
   onSaveEdit,
   onCompleteEdit,
   onRetryRead,
+  onCloseTab,
   onReloadFromDisk,
   onLinkClick,
   resolveImage,
@@ -298,6 +300,7 @@ export function NoteReaderPane({
             onSave={onSaveEdit}
             onCompleteEdit={onCompleteEdit}
             onRetryRead={onRetryRead}
+            onCloseTab={onCloseTab}
             onReloadFromDisk={onReloadFromDisk}
             onLinkClick={onLinkClick}
             onOpenNoteTarget={onOpenNoteTarget}

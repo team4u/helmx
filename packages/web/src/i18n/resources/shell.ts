@@ -495,6 +495,10 @@ export const shellMessages = {
     'zh-CN': '该视图不存在或所属插件已停用（{pluginId}/{screenId}）。请在设置中确认对应插件已启用。',
   },
   'shell.screen.viewLabel': { en: 'View {id}', 'zh-CN': '视图 {id}' },
+  'shell.tabs.autoClosedMissing': {
+    en: 'Closed "{label}" — instance no longer exists',
+    'zh-CN': '已关闭「{label}」（对应实例已不存在）',
+  },
 
   // Store-level notices, asset failures & auth connection errors
   'shell.notify.unsupportedTitle': {

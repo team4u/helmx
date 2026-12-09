@@ -508,6 +508,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onSaveEdit={() => void model.saveEdit(tabKey)}
         onCompleteEdit={() => void model.completeEdit(tabKey)}
         onRetryRead={() => model.reloadNote(tabKey)}
+        onCloseTab={() => model.requestCloseTab(tabKey)}
         onReloadFromDisk={() => model.reloadNote(tabKey)}
         onLinkClick={(href, event) => model.handleMarkdownLinkClick(tabKey, href, event)}
         resolveImage={model.getResolveImageForNote(tabKey)}

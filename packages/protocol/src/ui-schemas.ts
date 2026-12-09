@@ -89,6 +89,7 @@ const ScreenWorkspaceTabItemStatusSchema = Type.Object(
     doc: CompleterDocNameSchema,
     itemsField: Type.Optional(CompleterItemsFieldSchema),
     keyParam: Type.Optional(ScreenParamKeySchema),
+    pruneMissing: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 )

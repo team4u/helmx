@@ -36,6 +36,7 @@ import {
   activateWorkspaceTab,
   applyWorkspaceTabDynamicMeta,
   closeWorkspaceTabSet,
+  collectAuthoritativeScreenItemIds,
   collectMissingWorkspaceTabStatusDocs,
   collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
@@ -43,7 +44,9 @@ import {
   hasPersistedWorkspaceTabsChanged,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
+  isRightStageFrameSoftPruned,
   isWorkspaceTabKeyPruned,
+  isWorkspaceTabKeySoftPruned,
   isWorkspaceTargetPruned,
   pinWorkspaceTab,
   reconcileWorkspaceTabsCatalog,
@@ -56,6 +59,7 @@ import {
   seedSinglePreviewWorkspaceTab,
   syncWorkspacePrimaryTarget,
   targetToWorkspaceTabKey,
+  type WorkspaceTabSoftPruneContext,
   type WorkspaceTabsCatalog,
   type WorkspaceTabsControllerState,
 } from '../../shell/workspace-tabs-model.js'
@@ -79,6 +83,7 @@ import {
   resolveTargetString,
   type GroupedUiSpecs,
   type ResolvedTarget,
+  type ToastNotice,
 } from '../types.js'
 import {
   hydrateTabRightMemoryFromScene,
@@ -120,6 +125,8 @@ export interface StoreWorkspaceTabsDeps {
   readonly getPluginDocsMap?: () => Readonly<Record<string, unknown>>
   readonly ensurePluginDoc?: (pluginId: string, docName: string) => void
   readonly getProfilesSlice: () => ProfilesSlice
+  readonly getLoadErrorsMap?: () => Readonly<Record<string, string>>
+  readonly pushNotice?: (notice: Omit<ToastNotice, 'id' | 'createdAt'>) => void
   readonly getLocale: () => HelmxLocale
   readonly openTarget: (
     target: string | ResolvedTarget,
@@ -142,15 +149,21 @@ export class StoreWorkspaceTabsController {
   private readonly closeGuardsByKey = new Map<string, ScreenBeforeTabCloseHandler>()
   private readonly inFlightCloseGuardKeys = new Set<string>()
   private readonly preCatalogUnpinnedScreenKeys = new Set<string>()
+  private readonly bootSceneTabKeys = new Set<string>()
+  private readonly sessionNavigatedKeys = new Set<string>()
+  private readonly hydratedAuthoritativeScreens = new Set<string>()
+  private readonly knownAuthoritativeItemIds = new Map<string, Set<string>>()
   private disposed = false
   private hydratedFromStorage = false
   private hydratedConversationsReconciled = false
   private hydratedPluginsReconciled = false
+  private hydratedProfilesReconciled = false
   private conversationsLoaded = false
   private pluginsLoaded = false
   private lastSyncedPrimary: ResolvedTarget | null = null
   private knownConversationIds = new Set<number>()
   private knownConvIdsBeforeStandby = new Set<number>()
+  private knownProfileIds = new Set<string>()
   private pendingPrimaryOpen: PrimaryTabOpenIntent | null = null
   private deferredPrimaryOpen: { key: string; intent: PrimaryTabOpenIntent } | null = null
   private composerDirtyUnsubscribe: (() => void) | null = null
@@ -187,6 +200,11 @@ export class StoreWorkspaceTabsController {
     this.closeGuardsByKey.clear()
     this.inFlightCloseGuardKeys.clear()
     this.preCatalogUnpinnedScreenKeys.clear()
+    this.bootSceneTabKeys.clear()
+    this.sessionNavigatedKeys.clear()
+    this.hydratedAuthoritativeScreens.clear()
+    this.knownAuthoritativeItemIds.clear()
+    this.knownProfileIds.clear()
   }
 
   private tabKeyOf(target: ResolvedTarget): string {
@@ -394,6 +412,10 @@ export class StoreWorkspaceTabsController {
     const rawPlugins = this.deps.getPlugins()
     const profilesSlice = this.deps.getProfilesSlice()
     const rawProfiles = profilesSlice.profiles
+    const loadErrors = this.deps.getLoadErrorsMap?.()
+    const profilesReady =
+      profilesSlice.profilesLoaded &&
+      (loadErrors === undefined || !Object.hasOwn(loadErrors, 'assets:profiles'))
     const conversations = Array.isArray(rawConversations) ? rawConversations : []
     const plugins = Array.isArray(rawPlugins) ? rawPlugins : []
     const profiles = Array.isArray(rawProfiles) ? rawProfiles : []
@@ -421,6 +443,7 @@ export class StoreWorkspaceTabsController {
       ...(this.deps.getPluginDocsMap !== undefined ? { pluginDocs: this.deps.getPluginDocsMap() } : {}),
       ...(viewedScreenTargets.length > 0 ? { viewedScreenTargets } : {}),
       profiles,
+      profilesReady,
       locale,
       t: createWebTranslator(locale),
     }
@@ -514,6 +537,128 @@ export class StoreWorkspaceTabsController {
     this.emitWorkspaceTabsState(next)
   }
 
+  private buildSoftPruneContext(
+    catalog: WorkspaceTabsCatalog,
+    dirtyKeys: ReadonlySet<string>,
+  ): WorkspaceTabSoftPruneContext {
+    const authoritativeScreenItems = collectAuthoritativeScreenItemIds(
+      catalog.groupedUi.screens,
+      catalog.pluginDocs,
+    )
+
+    // Reset tracking for any screen coord whose doc disappeared (e.g. plugin disabled or reloaded).
+    for (const coord of [...this.hydratedAuthoritativeScreens]) {
+      if (!authoritativeScreenItems.has(coord)) {
+        this.hydratedAuthoritativeScreens.delete(coord)
+        this.knownAuthoritativeItemIds.delete(coord)
+      }
+    }
+
+    const hydratedScreenCoords = new Set<string>()
+    const removedScreenItemIds = new Map<string, Set<string>>()
+    for (const [coord, info] of authoritativeScreenItems.entries()) {
+      if (!this.hydratedAuthoritativeScreens.has(coord)) {
+        this.hydratedAuthoritativeScreens.add(coord)
+        this.knownAuthoritativeItemIds.set(coord, new Set(info.ids))
+        hydratedScreenCoords.add(coord)
+      } else {
+        const prevIds = this.knownAuthoritativeItemIds.get(coord)
+        if (prevIds !== undefined) {
+          const removed = new Set<string>()
+          for (const prevId of prevIds) {
+            if (!info.ids.has(prevId)) removed.add(prevId)
+          }
+          if (removed.size > 0) removedScreenItemIds.set(coord, removed)
+        }
+        this.knownAuthoritativeItemIds.set(coord, new Set(info.ids))
+      }
+    }
+
+    let hydratedProfiles = false
+    const deletedProfileIds = new Set<string>()
+    if (catalog.profilesReady === true) {
+      const currentProfileIds = new Set(catalog.profiles.map((p) => p.id))
+      if (!this.hydratedProfilesReconciled) {
+        this.hydratedProfilesReconciled = true
+        this.knownProfileIds = currentProfileIds
+        hydratedProfiles = true
+      } else {
+        for (const prevId of this.knownProfileIds) {
+          if (!currentProfileIds.has(prevId)) deletedProfileIds.add(prevId)
+        }
+        this.knownProfileIds = currentProfileIds
+      }
+    }
+
+    const protectedHydrationKeys = new Set(this.sessionNavigatedKeys)
+    // Clear session-navigated keys once their backing source has hydrated so future live deletions prune normally.
+    for (const key of this.sessionNavigatedKeys) {
+      if (key.startsWith('agent:') && hydratedProfiles) {
+        this.sessionNavigatedKeys.delete(key)
+      } else if (key.startsWith('screen:')) {
+        const idx = key.indexOf('?')
+        const base = idx === -1 ? key : key.slice(0, idx)
+        const coord = base.slice('screen:'.length)
+        if (hydratedScreenCoords.has(coord)) {
+          this.sessionNavigatedKeys.delete(key)
+        }
+      }
+    }
+
+    return {
+      authoritativeScreenItems,
+      ...(hydratedScreenCoords.size > 0 ? { hydratedScreenCoords } : {}),
+      ...(removedScreenItemIds.size > 0 ? { removedScreenItemIds } : {}),
+      ...(hydratedProfiles ? { hydratedProfiles } : {}),
+      ...(deletedProfileIds.size > 0 ? { deletedProfileIds } : {}),
+      ...(dirtyKeys.size > 0 ? { dirtyKeys } : {}),
+      ...(protectedHydrationKeys.size > 0 ? { protectedHydrationKeys } : {}),
+    }
+  }
+
+  private resolveSolePrunedTabFallback(
+    primaryTarget: ResolvedTarget,
+    catalog: WorkspaceTabsCatalog,
+  ): ResolvedTarget | null {
+    if (
+      primaryTarget.kind === 'screen' &&
+      primaryTarget.params !== undefined &&
+      Object.keys(primaryTarget.params).length > 0
+    ) {
+      const baseScreenTarget: ResolvedTarget = {
+        kind: 'screen',
+        pluginId: primaryTarget.pluginId,
+        screenId: primaryTarget.screenId,
+      }
+      if (!isWorkspaceTargetPruned(baseScreenTarget, catalog)) {
+        return baseScreenTarget
+      }
+    }
+
+    const { profilesLoaded, assetsLoaded } = this.deps.getProfilesSlice()
+    const standbyProfileId = resolvePrimaryNewTopicProfileId({
+      primaryTarget,
+      conversations: catalog.conversations,
+      profiles: catalog.profiles,
+      plugins: catalog.plugins,
+    })
+    if (standbyProfileId !== null) {
+      const standbyFallback: ResolvedTarget = { kind: 'agent', profileId: standbyProfileId }
+      if (!isSameResolvedTarget(standbyFallback, primaryTarget)) {
+        return standbyFallback
+      }
+    }
+
+    const fallback = defaultSpaceTarget('conversations', {
+      conversations: catalog.conversations as ConversationSummary[],
+      profiles: catalog.profiles as Profile[],
+      plugins: catalog.plugins,
+      assetsLoaded: profilesLoaded || assetsLoaded,
+      grouped: this.deps.getGroupedUi(),
+    })
+    return fallback !== null && !isSameResolvedTarget(fallback, primaryTarget) ? fallback : null
+  }
+
   private reconcileSceneCatalog(
     catalog: WorkspaceTabsCatalog,
     flags: {
@@ -522,6 +667,7 @@ export class StoreWorkspaceTabsController {
       readonly groupedUiChanged: boolean
       readonly authChanged: boolean
     },
+    softPrune?: WorkspaceTabSoftPruneContext,
   ): boolean {
     let changed = false
 
@@ -557,10 +703,19 @@ export class StoreWorkspaceTabsController {
         flags.pluginsChanged ||
         flags.groupedUiChanged ||
         flags.authChanged)
+    const shouldCheckSoftPrune =
+      softPrune !== undefined &&
+      ((softPrune.hydratedScreenCoords?.size ?? 0) > 0 ||
+        (softPrune.removedScreenItemIds?.size ?? 0) > 0 ||
+        softPrune.hydratedProfiles === true ||
+        (softPrune.deletedProfileIds?.size ?? 0) > 0)
 
-    if (shouldCheckConversations || shouldCheckPlugins) {
+    if (shouldCheckConversations || shouldCheckPlugins || shouldCheckSoftPrune) {
       const shouldPruneMemoryFrame = (frame: RightStageFrame): boolean => {
         if (shouldCheckPlugins && isPluginRightStageFramePruned(frame, catalog)) return true
+        if (shouldCheckSoftPrune && isRightStageFrameSoftPruned(frame, catalog, softPrune)) {
+          return true
+        }
         if (shouldCheckConversations) {
           if (firstConvReconcile) return isRightStageFramePruned(frame, catalog)
           if (deletedConvIds.size > 0) {
@@ -583,7 +738,11 @@ export class StoreWorkspaceTabsController {
               const id = Number(tabKey.slice(2))
               return firstConvReconcile ? isWorkspaceTabKeyPruned(tabKey, catalog) : deletedConvIds.has(id)
             }
-            return shouldCheckPlugins && isWorkspaceTabKeyPruned(tabKey, catalog)
+            if (shouldCheckPlugins && isWorkspaceTabKeyPruned(tabKey, catalog)) return true
+            if (shouldCheckSoftPrune && isWorkspaceTabKeySoftPruned(tabKey, catalog, softPrune)) {
+              return true
+            }
+            return false
           },
           shouldPruneFrame: shouldPruneMemoryFrame,
         })
@@ -626,6 +785,8 @@ export class StoreWorkspaceTabsController {
       prev.nav.rightStage !== current.nav.rightStage ||
       prev.nav.rightCollapsed !== current.nav.rightCollapsed
     const rightMaximizedChanged = prev.nav.rightMaximized !== current.nav.rightMaximized
+    const profilesErrorChanged =
+      prev.loadErrors['assets:profiles'] !== current.loadErrors['assets:profiles']
     const domainChanged =
       prev.nav.primaryTarget !== current.nav.primaryTarget ||
       prev.homeLandingPending !== current.homeLandingPending ||
@@ -634,6 +795,7 @@ export class StoreWorkspaceTabsController {
       pluginsChanged ||
       groupedUiChanged ||
       prev.profilesSlice !== current.profilesSlice ||
+      profilesErrorChanged ||
       prev.prefs.locale !== current.prefs.locale ||
       prev.prefs.localePreference !== current.prefs.localePreference ||
       authChanged ||
@@ -668,6 +830,7 @@ export class StoreWorkspaceTabsController {
     this.reconciling = true
     let missingStatusDocs: Array<{ pluginId: string; doc: string }> = []
     let fallbackTarget: ResolvedTarget | null = null
+    let autoClosedNoticeTitle: string | null = null
     try {
       const catalog = this.buildCatalog()
       const initialState = this.getState()
@@ -677,6 +840,9 @@ export class StoreWorkspaceTabsController {
       if (!this.hydratedFromStorage) {
         this.hydratedFromStorage = true
         const loaded = hydrateWorkspaceTabsFromScene(this.bootSceneSnapshot, catalog)
+        for (const tab of loaded.strip.tabs) {
+          this.bootSceneTabKeys.add(tab.key)
+        }
         if (loaded.strip.tabs.length > 0 || loaded.recentlyClosed.length > 0) {
           next = loaded
         }
@@ -686,6 +852,12 @@ export class StoreWorkspaceTabsController {
       if (preRekey.rekeyed.size > 0) {
         next = preRekey.state
         for (const [oldKey, newKey] of preRekey.rekeyed.entries()) {
+          if (this.bootSceneTabKeys.delete(oldKey)) {
+            this.bootSceneTabKeys.add(newKey)
+          }
+          if (this.sessionNavigatedKeys.delete(oldKey)) {
+            this.sessionNavigatedKeys.add(newKey)
+          }
           const savedRight = this.tabRightMemory.get(oldKey)
           if (savedRight !== undefined) {
             if (!this.tabRightMemory.has(newKey)) {
@@ -729,14 +901,20 @@ export class StoreWorkspaceTabsController {
         this.lastSyncedPrimary = null
         this.pendingPrimaryOpen = null
         this.deferredPrimaryOpen = null
-        next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey)
+        const dirtyKeys = this.collectDirtyStandbyTabKeys(next)
+        const softPrune = this.buildSoftPruneContext(catalog, dirtyKeys)
+        next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey, softPrune)
         next = this.applyAutoPinDirty(next)
-        this.reconcileSceneCatalog(catalog, {
-          conversationsChanged,
-          pluginsChanged,
-          groupedUiChanged,
-          authChanged,
-        })
+        this.reconcileSceneCatalog(
+          catalog,
+          {
+            conversationsChanged,
+            pluginsChanged,
+            groupedUiChanged,
+            authChanged,
+          },
+          softPrune,
+        )
         if (next !== initialState) {
           this.deps.setWorkspaceTabs(next)
         }
@@ -750,6 +928,24 @@ export class StoreWorkspaceTabsController {
       const prevPrimary = this.lastSyncedPrimary
       const primaryChanged =
         prevPrimary === null || !isSameResolvedTarget(prevPrimary, primaryTarget)
+
+      // Track newly navigated keys (and fresh deep-link boot URLs absent from persisted bootScene)
+      // while their backing authoritative source has not yet hydrated, so initial hydration never
+      // clobbers a brand-new or deep-linked target.
+      if (primaryChanged) {
+        const isFreshNavigation = prevPrimary !== null || !this.bootSceneTabKeys.has(primaryKey)
+        if (isFreshNavigation) {
+          if (primaryKey.startsWith('agent:') && !this.hydratedProfilesReconciled) {
+            this.sessionNavigatedKeys.add(primaryKey)
+          } else if (primaryKey.startsWith('screen:')) {
+            const qIdx = primaryKey.indexOf('?')
+            const coord = (qIdx === -1 ? primaryKey : primaryKey.slice(0, qIdx)).slice('screen:'.length)
+            if (!this.hydratedAuthoritativeScreens.has(coord)) {
+              this.sessionNavigatedKeys.add(primaryKey)
+            }
+          }
+        }
+      }
 
       if (this.deferredPrimaryOpen !== null && this.deferredPrimaryOpen.key !== primaryKey) {
         this.deferredPrimaryOpen = null
@@ -845,19 +1041,32 @@ export class StoreWorkspaceTabsController {
         primaryTarget.kind === 'conversation' &&
         this.knownConversationIds.has(primaryTarget.conversationId)
 
-      if (
-        this.reconcileSceneCatalog(catalog, {
-          conversationsChanged,
-          pluginsChanged,
-          groupedUiChanged,
-          authChanged,
+      const softPrune = this.buildSoftPruneContext(catalog, dirtyStandbyTabKeys)
+      const prePrunePrimaryTab = next.strip.tabs.find((t) => t.key === primaryKey)
+      const primarySoftPruned =
+        prePrunePrimaryTab !== undefined &&
+        !isWorkspaceTabKeyPruned(primaryKey, catalog) &&
+        isWorkspaceTabKeySoftPruned(primaryKey, catalog, softPrune, {
+          isTabDirty: prePrunePrimaryTab.dirty === true,
         })
+
+      if (
+        this.reconcileSceneCatalog(
+          catalog,
+          {
+            conversationsChanged,
+            pluginsChanged,
+            groupedUiChanged,
+            authChanged,
+          },
+          softPrune,
+        )
       ) {
         sceneChanged = true
       }
 
       const prevState = this.getState()
-      next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey)
+      next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey, softPrune)
       next = this.applyAutoPinDirty(next)
 
       if (next !== prevState) {
@@ -872,11 +1081,22 @@ export class StoreWorkspaceTabsController {
       }
 
       if (this.deps.ensurePluginDoc !== undefined) {
+        const extraDocKeys: string[] = []
+        for (const entry of next.recentlyClosed) {
+          extraDocKeys.push(entry.key)
+        }
+        const liveNav = this.deps.getNavSlice()
+        for (const frame of liveNav.rightStage.tabs) {
+          if (frame.kind === 'screen') {
+            extraDocKeys.push(targetToWorkspaceTabKey(frame, catalog.groupedUi.screens))
+          }
+        }
         missingStatusDocs = collectMissingWorkspaceTabStatusDocs(
           next.strip.tabs,
           catalog.groupedUi.screens,
           catalog.pluginDocs,
           catalog.groupedUi.sidebarItems,
+          extraDocKeys,
         )
       }
 
@@ -887,16 +1107,33 @@ export class StoreWorkspaceTabsController {
       const nextHasPrimaryTab = next.strip.tabs.some((t) => t.key === primaryKey)
       const primaryWasJustPruned =
         !primaryChanged && prevHadPrimaryTab && !nextHasPrimaryTab && !isUnseenInitialConvDeepLink
-      if (primaryWasJustPruned && next.strip.activeKey !== '') {
-        const neighbor = resolveWorkspaceTabTarget(next, next.strip.activeKey)
-        if (neighbor !== null && !isSameResolvedTarget(neighbor, primaryTarget)) {
-          fallbackTarget = neighbor
+      const primaryRestoredAndSoftPruned =
+        primarySoftPruned && !nextHasPrimaryTab && (prevHadPrimaryTab || this.bootSceneTabKeys.has(primaryKey))
+      if (primaryWasJustPruned || primaryRestoredAndSoftPruned) {
+        if (next.strip.activeKey !== '') {
+          const neighbor = resolveWorkspaceTabTarget(next, next.strip.activeKey)
+          if (neighbor !== null && !isSameResolvedTarget(neighbor, primaryTarget)) {
+            fallbackTarget = neighbor
+          }
+        } else {
+          fallbackTarget = this.resolveSolePrunedTabFallback(primaryTarget, catalog)
+        }
+        if (primarySoftPruned && prePrunePrimaryTab !== undefined && this.deps.pushNotice !== undefined) {
+          const label = prePrunePrimaryTab.label || primaryKey
+          autoClosedNoticeTitle = catalog.t('shell.tabs.autoClosedMissing', { label })
         }
       }
 
       return fallbackTarget
     } finally {
       this.reconciling = false
+      if (autoClosedNoticeTitle !== null && this.deps.pushNotice !== undefined) {
+        this.deps.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: autoClosedNoticeTitle,
+        })
+      }
       if (missingStatusDocs.length > 0 && this.deps.ensurePluginDoc !== undefined) {
         for (const ref of missingStatusDocs) {
           this.deps.ensurePluginDoc(ref.pluginId, ref.doc)
@@ -1197,11 +1434,17 @@ export class StoreWorkspaceTabsController {
     this.hydratedFromStorage = false
     this.hydratedConversationsReconciled = false
     this.hydratedPluginsReconciled = false
+    this.hydratedProfilesReconciled = false
     this.conversationsLoaded = false
     this.pluginsLoaded = false
     this.lastSyncedPrimary = null
     this.knownConversationIds.clear()
     this.knownConvIdsBeforeStandby.clear()
+    this.knownProfileIds.clear()
+    this.bootSceneTabKeys.clear()
+    this.sessionNavigatedKeys.clear()
+    this.hydratedAuthoritativeScreens.clear()
+    this.knownAuthoritativeItemIds.clear()
     this.tabRightMemory.clear()
     this.dynamicMetaByKey.clear()
     this.closeGuardsByKey.clear()

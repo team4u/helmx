@@ -313,6 +313,8 @@ export class HelmxExternalStore {
         void this.requestActions.ensurePluginDoc(pluginId, docName)
       },
       getProfilesSlice: this.getProfilesSlice,
+      getLoadErrorsMap: this.getLoadErrorsMap,
+      pushNotice: this.pushNotice,
       getLocale: this.getLocale,
       openTarget: (target, opts) => this.navActions.openTarget(target, opts),
       runInBatch: this.runInBatch,

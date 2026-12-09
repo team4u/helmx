@@ -113,7 +113,7 @@ test('valid specs pass across all early and late UI surfaces', () => {
           requiredKeyParams: ['id'],
           itemIcon: 'terminal',
           titleParam: 'id',
-          itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id' },
+          itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id', pruneMissing: true },
         },
       },
     ],
@@ -254,6 +254,7 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
       'workspaceTabs.itemIcon',
     ]),
     ['screen', { id: 'bad-is-extra', workspaceTabs: { keyParams: ['id'], itemStatus: { doc: 'summary', extra: true } } }, 'workspaceTabs.itemStatus'],
+    ['screen', { id: 'bad-is-prune', workspaceTabs: { keyParams: ['id'], itemStatus: { doc: 'summary', pruneMissing: 'yes' } } }, 'workspaceTabs.itemStatus.pruneMissing'],
     [
       'screen',
       { id: 'bad-is-kp', workspaceTabs: { keyParams: ['vault'], itemStatus: { doc: 'summary', keyParam: 'id' } } },

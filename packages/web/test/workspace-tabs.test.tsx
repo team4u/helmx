@@ -62,12 +62,15 @@ import {
 import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import {
+  WORKSPACE_SCENE_ADDRESS,
   hydrateWorkspaceTabsFromScene,
   loadWorkspaceScene,
   parseWorkspaceSceneSnapshot,
   saveWorkspaceScene,
   serializeWorkspaceSceneSnapshot,
 } from '../src/lib/workspace-scene-model.js'
+import { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import { emptyLiveState } from '../src/lib/live-state.js'
 import { UiStateStore, type ScreenTabMetaUpdate, type StatusLightTone } from '@helmx/ui'
 import { flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
 import {
@@ -86,7 +89,7 @@ const { TooltipProvider } = await import('@helmx/ui')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { ScreenSidebarSlotProvider } = await import('../src/shell/ScreenSidebarSlotProvider.js')
-import { formatLocationHash } from '../src/lib/url-hash-model.js'
+import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
@@ -3767,6 +3770,349 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       )
       assert.equal(store.getNavSlice().rightStage.previewKey, 'file:1:README.md')
     } finally {
+      store.dispose()
+    }
+  })
+
+  test('workspaceTabs.itemStatus.pruneMissing auto-prunes disappeared tabs, rightStage, tabRightMemory, and recentlyClosed while protecting newly created tabs, dirty tabs, and sole-tab base fallback', () => {
+    const PRUNE_UI: typeof NOTES_UI = [
+      {
+        pluginId: 'ext:term',
+        surface: 'screen',
+        spec: {
+          id: 'workspace',
+          label: { en: 'Terminals', 'zh-CN': '终端' },
+          icon: 'terminal',
+          workspaceTabs: {
+            keyParams: ['id'],
+            requiredKeyParams: ['id'],
+            itemIcon: 'terminal',
+            titleParam: 'id',
+            itemStatus: {
+              doc: 'summary',
+              itemsField: 'terminals',
+              keyParam: 'id',
+              pruneMissing: true,
+            },
+          },
+        },
+      },
+      {
+        pluginId: 'ext:statusonly',
+        surface: 'screen',
+        spec: {
+          id: 'board',
+          label: { en: 'Board', 'zh-CN': '看板' },
+          icon: 'layers',
+          workspaceTabs: {
+            keyParams: ['id'],
+            requiredKeyParams: ['id'],
+            titleParam: 'id',
+            itemStatus: {
+              doc: 'summary',
+              itemsField: 'items',
+              keyParam: 'id',
+              // pruneMissing omitted (default false)
+            },
+          },
+        },
+      },
+    ]
+
+    const conv1 = makeConv(1, { title: 'Main Chat' })
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [conv1],
+      plugins: [makePlugin('ext:term'), makePlugin('ext:statusonly')],
+      uiContributions: PRUNE_UI,
+      profiles: DEFAULT_PROFILES,
+      pluginDocs: {
+        'ext:term/summary': {
+          terminals: [
+            { id: 't-bg', title: 'Background Shell', statusTone: 'idle' },
+            { id: 't-active', title: 'Active Shell', statusTone: 'working' },
+            { id: 't-dirty', title: 'Dirty Shell', statusTone: 'idle' },
+            { id: 't-closed', title: 'Closed Shell', statusTone: 'idle' },
+            { id: 't-right', title: 'Right Split Shell', statusTone: 'idle' },
+          ],
+        },
+        'ext:statusonly/summary': {
+          items: [{ id: 'card-1', title: 'Card 1', statusTone: 'working' }],
+        },
+      },
+    })
+
+    const pushTermSummary = (terminals: ReadonlyArray<Record<string, unknown>>): void => {
+      store.updateLive((s) => ({
+        ...s,
+        pluginDocs: {
+          ...s.pluginDocs,
+          'ext:term/summary': { terminals },
+        },
+      }))
+    }
+
+    try {
+      // Open peer tabs across pruneMissing=true and pruneMissing=false screens, plus a right-stage terminal frame and a recentlyClosed entry.
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { id: 't-bg' } }, { tabMode: 'pinned' })
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { id: 't-dirty' } }, { tabMode: 'pinned' })
+      store.setWorkspaceTabDynamicMeta('screen:ext:term/workspace?id=t-dirty', { dirty: true })
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { id: 't-closed' } }, { tabMode: 'pinned' })
+      store.actions.closeWorkspaceTab('screen:ext:term/workspace?id=t-closed')
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:statusonly', screenId: 'board', params: { id: 'card-1' } }, { tabMode: 'pinned' })
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { id: 't-active' } }, { tabMode: 'pinned' })
+      store.actions.openTarget(
+        { kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { id: 't-right' } },
+        { split: true },
+      )
+      assert.equal(store.getWorkspaceTabs().recentlyClosed.some((e) => e.key === 'screen:ext:term/workspace?id=t-closed'), true)
+      assert.equal(store.getNavSlice().rightStage.tabs.length, 1)
+
+      // 1. HTTP-vs-SSE creation race: opening brand-new t-new BEFORE SSE adds it to summary must NOT prune t-new.
+      store.actions.openTarget({ kind: 'screen', pluginId: 'ext:term', screenId: 'workspace', params: { id: 't-new' } }, { tabMode: 'pinned' })
+      assert.ok(
+        store.getWorkspaceTabs().strip.tabs.some((t) => t.key === 'screen:ext:term/workspace?id=t-new'),
+        'newly created tab opened before SSE doc update must stay open',
+      )
+
+      // 2. Non-pruneMissing screen stays open even when item disappears from its status doc.
+      store.updateLive((s) => ({
+        ...s,
+        pluginDocs: { ...s.pluginDocs, 'ext:statusonly/summary': { items: [] } },
+      }))
+      assert.ok(
+        store.getWorkspaceTabs().strip.tabs.some((t) => t.key === 'screen:ext:statusonly/board?id=card-1'),
+        'screens without pruneMissing: true must never auto-prune missing items',
+      )
+
+      // 3. Remove t-bg, t-dirty, t-closed, and t-right from authoritative summary while t-new is active:
+      //    - background t-bg pruned silently (no notice)
+      //    - dirty t-dirty preserved
+      //    - recentlyClosed t-closed pruned
+      //    - rightStage t-right pruned
+      //    - t-new arrives in SSE snapshot and stays open
+      store.actions.activateWorkspaceTab('screen:ext:term/workspace?id=t-active')
+      const noticesBeforeBg = store.getNotices().length
+      pushTermSummary([
+        { id: 't-active', title: 'Active Shell', statusTone: 'working' },
+        { id: 't-new', title: 'New Shell', statusTone: 'idle' },
+      ])
+      const keysAfterBg = store.getWorkspaceTabs().strip.tabs.map((t) => t.key)
+      assert.equal(keysAfterBg.includes('screen:ext:term/workspace?id=t-bg'), false, 'background missing tab auto-pruned')
+      assert.equal(keysAfterBg.includes('screen:ext:term/workspace?id=t-dirty'), true, 'dirty tab exempt from soft-pruning')
+      assert.equal(keysAfterBg.includes('screen:ext:term/workspace?id=t-new'), true, 't-new remains open')
+      assert.equal(
+        store.getWorkspaceTabs().recentlyClosed.some((e) => e.key === 'screen:ext:term/workspace?id=t-closed'),
+        false,
+        'missing item pruned from recentlyClosed',
+      )
+      assert.equal(store.getNavSlice().rightStage.tabs.length, 0, 'missing right-stage screen frame pruned')
+      assert.equal(store.getNotices().length, noticesBeforeBg, 'background pruning emits no toast noise')
+
+      // 4. Remove currently active t-active externally -> redirects to MRU neighbor and emits compact info toast.
+      pushTermSummary([{ id: 't-new', title: 'New Shell', statusTone: 'idle' }])
+      assert.equal(
+        store.getWorkspaceTabs().strip.tabs.some((t) => t.key === 'screen:ext:term/workspace?id=t-active'),
+        false,
+      )
+      assert.notDeepEqual(store.getPrimaryTarget(), {
+        kind: 'screen',
+        pluginId: 'ext:term',
+        screenId: 'workspace',
+        params: { id: 't-active' },
+      })
+      const activePruneNotice = store.getNotices().at(-1)
+      assert.equal(activePruneNotice?.level, 'info')
+      assert.ok(activePruneNotice?.title.includes('Active Shell'))
+
+      // 5. Sole remaining active tab pruned -> falls back to base screen directory (screen:ext:term/workspace), not stuck on dead ?id=.
+      store.setWorkspaceTabDynamicMeta('screen:ext:term/workspace?id=t-dirty', { dirty: false })
+      store.actions.activateWorkspaceTab('screen:ext:term/workspace?id=t-new')
+      store.actions.closeOtherWorkspaceTabs('screen:ext:term/workspace?id=t-new', { force: true })
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['screen:ext:term/workspace?id=t-new'])
+
+      pushTermSummary([])
+      assert.deepEqual(
+        store.getPrimaryTarget(),
+        { kind: 'screen', pluginId: 'ext:term', screenId: 'workspace' },
+        'sole pruned multi-doc tab falls back to its own base directory screen',
+      )
+      assert.deepEqual(store.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['screen:ext:term/workspace'])
+    } finally {
+      store.dispose()
+    }
+  })
+
+  test('cold-boot WorkspaceScene hydration prunes persisted dead tabs on first authoritative doc arrival while preserving fresh bogus deep links', () => {
+    const TERM_UI: typeof NOTES_UI = [
+      {
+        pluginId: 'ext:term',
+        surface: 'screen',
+        spec: {
+          id: 'workspace',
+          label: { en: 'Terminals', 'zh-CN': '终端' },
+          icon: 'terminal',
+          workspaceTabs: {
+            keyParams: ['id'],
+            requiredKeyParams: ['id'],
+            titleParam: 'id',
+            itemStatus: { doc: 'summary', itemsField: 'terminals', keyParam: 'id', pruneMissing: true },
+          },
+        },
+      },
+    ]
+
+    // Part A: Persisted active + background dead terminal tabs restored from WorkspaceScene -> pruned once summary loads.
+    clearWindowUiStateStorage()
+    const uiStateA = new UiStateStore({ autoBindUnload: false })
+    uiStateA.set(
+      WORKSPACE_SCENE_ADDRESS,
+      {
+        version: 1,
+        activeKey: 'screen:ext:term/workspace?id=dead-active',
+        tabs: [
+          { key: 'c/1', label: 'Main Chat', targetToken: 'c/1' },
+          { key: 'screen:ext:term/workspace?id=dead-bg', label: 'Old BG', targetToken: 'views/ext:term/workspace?sp.id=dead-bg' },
+          { key: 'screen:ext:term/workspace?id=dead-active', label: 'Old Active', targetToken: 'views/ext:term/workspace?sp.id=dead-active' },
+        ],
+        mru: [
+          'screen:ext:term/workspace?id=dead-active',
+          'c/1',
+          'screen:ext:term/workspace?id=dead-bg',
+        ],
+        recentlyClosed: [
+          { key: 'screen:ext:term/workspace?id=dead-closed', label: 'Old Closed', targetToken: 'views/ext:term/workspace?sp.id=dead-closed' },
+        ],
+      },
+      { tier: 'session', debounceMs: 0 },
+    )
+
+    const storeA = new HelmxExternalStore(
+      parseLocationHash('#/views/ext:term/workspace?sp.id=dead-active'),
+      { uiState: uiStateA, needsHomeLanding: false },
+    )
+    const internalA = storeA as unknown as {
+      patchAuth: (patch: Record<string, unknown>) => void
+      patchCatalog: (patch: Record<string, unknown>) => void
+    }
+    try {
+      storeA.runInBatch(() => {
+        internalA.patchAuth({ authReady: true, authConfigured: true, authenticated: true, sseConnected: true, kernelBootId: 'boot-1' })
+        internalA.patchCatalog({ profiles: DEFAULT_PROFILES, profilesLoaded: true, assetsLoaded: true })
+        storeA.updateLive(() => ({
+          ...emptyLiveState(),
+          conversations: [makeConv(1, { title: 'Main Chat' })],
+          plugins: [makePlugin('ext:term')],
+          uiContributions: TERM_UI,
+          nodesLoaded: true,
+        }))
+      })
+      // Before summary arrives, restored dead tabs remain visible (no premature pruning).
+      assert.deepEqual(
+        storeA.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/1', 'screen:ext:term/workspace?id=dead-bg', 'screen:ext:term/workspace?id=dead-active'],
+      )
+
+      // Once authoritative summary loads without dead-bg / dead-active / dead-closed, all three are pruned and focus lands on MRU c/1.
+      storeA.updateLive((s) => ({
+        ...s,
+        pluginDocs: { 'ext:term/summary': { terminals: [{ id: 'live-1', title: 'Live' }] } },
+      }))
+      assert.deepEqual(storeA.getWorkspaceTabs().strip.tabs.map((t) => t.key), ['c/1'])
+      assert.deepEqual(storeA.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+      assert.equal(storeA.getWorkspaceTabs().recentlyClosed.length, 0)
+    } finally {
+      storeA.dispose()
+    }
+
+    // Part B: Fresh deep-link URL not in bootScene stays open so the screen can show its honest not-found EmptyState.
+    clearWindowUiStateStorage()
+    const uiStateB = new UiStateStore({ autoBindUnload: false })
+    const storeB = new HelmxExternalStore(
+      parseLocationHash('#/views/ext:term/workspace?sp.id=typo-id'),
+      { uiState: uiStateB, needsHomeLanding: false },
+    )
+    const internalB = storeB as unknown as {
+      patchAuth: (patch: Record<string, unknown>) => void
+      patchCatalog: (patch: Record<string, unknown>) => void
+    }
+    try {
+      storeB.runInBatch(() => {
+        internalB.patchAuth({ authReady: true, authConfigured: true, authenticated: true, sseConnected: true, kernelBootId: 'boot-2' })
+        internalB.patchCatalog({ profiles: DEFAULT_PROFILES, profilesLoaded: true, assetsLoaded: true })
+        storeB.updateLive(() => ({
+          ...emptyLiveState(),
+          conversations: [makeConv(1, { title: 'Main Chat' })],
+          plugins: [makePlugin('ext:term')],
+          uiContributions: TERM_UI,
+          pluginDocs: { 'ext:term/summary': { terminals: [{ id: 'live-1', title: 'Live' }] } },
+          nodesLoaded: true,
+        }))
+      })
+      assert.deepEqual(storeB.getPrimaryTarget(), {
+        kind: 'screen',
+        pluginId: 'ext:term',
+        screenId: 'workspace',
+        params: { id: 'typo-id' },
+      })
+      assert.deepEqual(
+        storeB.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['screen:ext:term/workspace?id=typo-id'],
+      )
+    } finally {
+      storeB.dispose()
+    }
+  })
+
+  test('deleted profile auto-prunes clean agent:<profileId> tabs while protecting dirty standby drafts and ignoring assets:profiles load failures', () => {
+    resetStandbyDrafts()
+    const store = makeTestStore({
+      locale: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Main Chat' })],
+      profiles: [
+        ...DEFAULT_PROFILES,
+        { id: 'coder', name: 'Coder', description: '', skills: [] },
+      ],
+    })
+    const internal = store as unknown as {
+      patchCatalog: (patch: Record<string, unknown>) => void
+      setLoadErrors: (errors: Record<string, string>) => void
+    }
+    try {
+      // Open pinned agent:coder (clean) and agent:assistant (with unsaved standby draft).
+      store.actions.openTarget({ kind: 'agent', profileId: 'coder' }, { tabMode: 'pinned' })
+      store.actions.openTarget({ kind: 'agent', profileId: 'assistant' }, { tabMode: 'pinned' })
+      updateStandbyDraft(standbyDraftKey({ panel: 'primary', profileId: 'assistant' }), { text: 'unsaved draft' })
+      store.actions.activateWorkspaceTab('c/1')
+
+      // 1. Network error on /api/profiles sets loadErrors['assets:profiles'] with empty profiles -> MUST NOT wipe standby tabs!
+      store.runInBatch(() => {
+        internal.setLoadErrors({ 'assets:profiles': '500 Internal Server Error' })
+        internal.patchCatalog({ profiles: [], profilesLoaded: true })
+      })
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/1', 'agent:coder', 'agent:assistant'],
+        'failed profile load must never prune agent standby tabs',
+      )
+
+      // 2. Clean reload without `coder` and `assistant`: clean `agent:coder` is pruned, dirty `agent:assistant` is preserved!
+      store.runInBatch(() => {
+        internal.setLoadErrors({})
+        internal.patchCatalog({
+          profiles: [{ id: 'reviewer', name: 'Reviewer', systemPrompt: '' }],
+          profilesLoaded: true,
+        })
+      })
+      assert.deepEqual(
+        store.getWorkspaceTabs().strip.tabs.map((t) => t.key),
+        ['c/1', 'agent:assistant'],
+        'clean deleted profile pruned while dirty standby draft preserved',
+      )
+    } finally {
+      resetStandbyDrafts()
       store.dispose()
     }
   })

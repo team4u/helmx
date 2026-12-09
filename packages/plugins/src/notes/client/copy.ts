@@ -22,6 +22,7 @@ export const NOTES_COPY = {
   loadingIndex: { en: 'Loading Notes Library...', 'zh-CN': '正在加载笔记库...' },
   loadingNote: { en: 'Loading note...', 'zh-CN': '正在读取笔记...' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
+  closeTab: { en: 'Close tab', 'zh-CN': '关闭标签' },
   allTags: { en: 'All', 'zh-CN': '全部' },
   tagFilterLabel: { en: 'Filter notes by tag', 'zh-CN': '按标签筛选笔记' },
   tagFilterButton: { en: 'Tags', 'zh-CN': '标签' },
