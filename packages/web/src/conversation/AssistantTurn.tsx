@@ -1,10 +1,13 @@
 import { memo, useContext, useMemo, useState } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import { CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
+import { Button, CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
+import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, TraceRow } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
+import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
+import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
 import { isAssistantTurnBusy, assistantModelFullLabel, assistantModelShortLabel, type AssistantModelIdentity, type AssistantTurn, type ProcessShortcutCommand } from './timeline-model.js'
 import {
   formatDurationMs,
@@ -64,6 +67,87 @@ export const AssistantTurnView = memo(function AssistantTurnView(props: Assistan
   return <ToolActivityProvider><AssistantTurnContent {...props} /></ToolActivityProvider>
 })
 
+const MAX_VISIBLE_TOUCHED_FILES = 6
+
+function TurnTouchedFilesBar({ files }: { files: readonly TurnTouchedFile[] }) {
+  const { t } = useWebLocale()
+  const { openArtifactPreview } = useStoreActions()
+  const { openFile, openingKey } = useWorkspaceFileOpener()
+  const [expanded, setExpanded] = useState(false)
+  if (files.length === 0) return null
+
+  const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
+  const visible = expanded ? files : files.slice(0, MAX_VISIBLE_TOUCHED_FILES)
+
+  return (
+    <div className="turn-touched-files" aria-label={t('conv.turn.modifiedFilesAria')}>
+      {visible.map((file) => {
+        const key = `${file.conversationId}:${file.path}`
+        const isOpening = openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
+        const hasDiffStats = file.addedLines !== undefined || file.removedLines !== undefined
+        const iconName = isOpening ? 'loader' : file.kind === 'write' ? 'file-plus' : 'file-pen'
+        const title = file.outsideCwd
+          ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})`
+          : file.path
+        return (
+          <button
+            key={key}
+            type="button"
+            className="turn-touched-file-chip"
+            aria-busy={isOpening || undefined}
+            title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: title })}
+            onClick={() => {
+              if (file.artifactId !== undefined) {
+                openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId })
+                return
+              }
+              void openFile({
+                conversationId: file.conversationId,
+                path: file.path,
+                ...(file.startLine !== undefined ? { startLine: file.startLine } : {}),
+              })
+            }}
+          >
+            <HelmxIcon name={iconName} size={11} className={isOpening ? 'spin' : undefined} aria-hidden="true" />
+            <span className="turn-touched-file-path mono">{file.displayPath}</span>
+            {hasDiffStats ? (
+              <span className="turn-touched-file-stats mono tabular-nums">
+                {file.addedLines !== undefined && file.addedLines > 0 ? (
+                  <span className="trace-row-stats-add">+{file.addedLines}</span>
+                ) : null}
+                {file.removedLines !== undefined && file.removedLines > 0 ? (
+                  <span className="trace-row-stats-remove">−{file.removedLines}</span>
+                ) : null}
+              </span>
+            ) : file.kind === 'write' && file.lineCount !== undefined ? (
+              <span className="turn-touched-file-stats mono tabular-nums">
+                {t('conv.stats.linesCount', { count: file.lineCount })}
+              </span>
+            ) : null}
+          </button>
+        )
+      })}
+      {hiddenCount > 0 ? (
+        <Button
+          variant="inline"
+          size="xs"
+          onClick={() => setExpanded(true)}
+        >
+          {t('conv.turn.moreModifiedFiles', { count: hiddenCount })}
+        </Button>
+      ) : expanded && files.length > MAX_VISIBLE_TOUCHED_FILES ? (
+        <Button
+          variant="inline"
+          size="xs"
+          onClick={() => setExpanded(false)}
+        >
+          {t('common.collapse')}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
 function AssistantTurnContent({
   turn,
   conversation,
@@ -76,8 +160,18 @@ function AssistantTurnContent({
 }: AssistantTurnViewProps) {
   const { t } = useWebLocale()
   const activeToolCallIds = useContext(ToolActivityContext)?.activeToolCallIds
+  const treeWorkspaces = useConversationTreeWorkspaces(conversation.id)
   const [forking, setForking] = useState(false)
   const [regenerating, setRegenerating] = useState(false)
+  const touchedFiles = useMemo(
+    () =>
+      extractTurnTouchedFiles(turn, {
+        conversationId: conversation.id,
+        conversationCwd: conversation.cwd,
+        treeWorkspaces,
+      }),
+    [turn, conversation.id, conversation.cwd, treeWorkspaces],
+  )
   // 流式正文提示：live 回合的最后一个文本段是仍在增长的真 live 文本（流式增量
   // 总并入末段），传 streaming 启用 MarkdownView 流式渲染路径；已结算回合与
   // 其他静态 Markdown 不启用。
@@ -324,6 +418,7 @@ function AssistantTurnContent({
           />
         )
       })}
+      <TurnTouchedFilesBar files={touchedFiles} />
       {showBlockedStopwatch ? (
         <span
           className="msg-origin-tag msg-live-indicator msg-live-indicator-warn"

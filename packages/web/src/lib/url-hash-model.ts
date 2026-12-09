@@ -1,4 +1,4 @@
-import { pathRulesForShape } from '@helmx/protocol/browser'
+import { normalizeTargetPath, pathRulesForShape, targetPathShape } from '@helmx/protocol/browser'
 import {
   isOpeningCenterDrawer,
   isSameRightStageFrame,
@@ -76,9 +76,31 @@ const MODAL_KEY_TO_KIND = {
 
 function normalizeHashWorkspacePath(raw: string): string | null {
   const trimmed = raw.trim()
-  if (trimmed === '' || trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes('\0')) {
-    return null
+  if (trimmed === '' || trimmed.includes('\0')) return null
+  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    if (trimmed === '~') return null
+    const rest = trimmed.slice(2).replace(/\\/g, '/')
+    if (rest === '' || rest.endsWith('/')) return null
+    const normRest = pathRulesForShape('posix').normalize(rest)
+    if (normRest === '' || normRest === '.' || normRest === '..' || normRest.startsWith('../') || normRest.startsWith('/') || normRest.endsWith('/')) {
+      return null
+    }
+    return `~/${normRest}`
   }
+  const shape = targetPathShape(trimmed)
+  if (shape === 'win32') {
+    const normR = normalizeTargetPath(trimmed, 'win32')
+    if (!normR.ok) return null
+    const norm = normR.path
+    if (/^[A-Za-z]:\\$/.test(norm) || norm === '\\' || norm.endsWith('\\')) return null
+    return norm
+  }
+  if (shape === 'posix') {
+    const norm = pathRulesForShape('posix').normalize(trimmed)
+    if (norm === '' || norm === '/' || norm.endsWith('/')) return null
+    return norm
+  }
+  if (trimmed.includes('\\')) return null
   const normalized = pathRulesForShape('posix').normalize(trimmed)
   if (
     normalized === '' ||

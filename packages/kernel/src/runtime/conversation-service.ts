@@ -42,7 +42,11 @@ import type { ArtifactService as SvcArtifactService, SecretStash } from '../serv
 import { createKeyedMutex } from '@helmx/env-io'
 import type { ProfileReader } from '../platform-ports.js'
 import { completeConversationTextHelper } from './conversation-text.js'
-import { readWorkspaceFile, type ConversationFileContent } from './workspace-files.js'
+import {
+  readWorkspaceFile,
+  type ConversationFileContent,
+  type ConversationFileReadScope,
+} from './workspace-files.js'
 import type { ConversationTracker } from './conversations.js'
 import type { EventHub } from './events.js'
 import { requireConv } from './conversation-require.js'
@@ -152,7 +156,13 @@ interface ConversationServiceOptions {
   readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
 }
 
-export type { ConversationFileContent, SubmitInputOptions }
+export interface ReadConversationFileOptions {
+  readonly scope?: ConversationFileReadScope
+  readonly authKind?: 'user' | 'process'
+  readonly signal?: AbortSignal
+}
+
+export type { ConversationFileContent, ConversationFileReadScope, SubmitInputOptions }
 
 export class ConversationService {
   /** Composition options: shared deps are read through `this.o` instead of being duplicated as fields. */
@@ -425,7 +435,8 @@ export class ConversationService {
       lastRunFailureFirst: (id) => this.tracker.lastRunFailureFirst(id),
       loadSkillForConversation: this.o.toolDeps.loadSkillForConversation,
       getConversationSummary: (id) => this.getConversation(id),
-      readConversationFile: (id, rawPath, signal) => this.readConversationFile(id, rawPath, signal),
+      readConversationFile: (id, rawPath, signal) =>
+        this.readConversationFile(id, rawPath, { scope: 'workspace', ...(signal !== undefined ? { signal } : {}) }),
       resolvePluginContextResolver: this.o.resolvePluginContextResolver,
       redact: (t) => this.o.stash.redact(t),
     })
@@ -1063,16 +1074,32 @@ export class ConversationService {
   async readConversationFile(
     id: number,
     path: string,
-    signal?: AbortSignal,
+    options?: ReadConversationFileOptions,
   ): Promise<ConversationFileContent> {
     const summary = this.getConversation(id)
+    let effectiveScope: ConversationFileReadScope = options?.scope ?? 'workspace'
+    if (effectiveScope === 'node' && options?.authKind === 'process') {
+      try {
+        if ((await this.o.profiles.get(summary.profileId))?.restrictToCwd === true) {
+          effectiveScope = 'workspace'
+        }
+      } catch (error) {
+        throw new HelmxError(
+          'profile_read_failed',
+          `cannot verify restrictToCwd for profile '${summary.profileId}' of conversation ${id}: ${error instanceof Error ? error.message : String(error)}`,
+          500,
+          { conversationId: id, profileId: summary.profileId },
+        )
+      }
+    }
     return readWorkspaceFile({
       nodeId: summary.nodeId ?? 'local',
       cwd: summary.cwd,
       rawPath: path,
+      scope: effectiveScope,
       envFabric: this.o.envFabric,
       redact: (text) => this.stash.redact(text),
-      signal,
+      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
     })
   }
 

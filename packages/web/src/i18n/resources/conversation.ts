@@ -580,11 +580,16 @@ export const conversationMessages = {
   'conv.workspaceFile.previewAria': { en: 'Workspace file preview: {path}', 'zh-CN': '工作区文件预览：{path}' },
   'conv.workspaceFile.loading': { en: 'Loading file…', 'zh-CN': '正在加载文件…' },
   'conv.workspaceFile.loadFailed': { en: 'File failed to load: {message}', 'zh-CN': '文件加载失败：{message}' },
+  'conv.workspaceFile.openFailed': { en: 'Cannot open file', 'zh-CN': '无法打开文件' },
+  'conv.workspaceFile.outsideCwdBadge': { en: 'Outside cwd', 'zh-CN': '工作区外' },
   'conv.workspaceFile.refresh': { en: 'Refresh file', 'zh-CN': '刷新文件' },
   'conv.workspaceFile.refreshFailed': { en: 'Failed to refresh file', 'zh-CN': '刷新文件失败' },
   'conv.workspaceFile.staleBadge': { en: 'Sync failed', 'zh-CN': '同步失败' },
   'conv.workspaceFile.lineSingle': { en: 'L{line}', 'zh-CN': '第 {line} 行' },
   'conv.workspaceFile.lineRange': { en: 'L{start}-{end}', 'zh-CN': '第 {start}-{end} 行' },
+  'conv.turn.modifiedFilesAria': { en: 'Modified files in this turn', 'zh-CN': '本轮修改的文件' },
+  'conv.turn.moreModifiedFiles': { en: '+{count} more', 'zh-CN': '+{count} 个文件' },
+  'conv.bash.commandFilesAria': { en: 'Files referenced in command', 'zh-CN': '命令中提到的文件' },
 
   // --- Workbench drawer & model ---------------------------------------------------------------------------
   'conv.workbench.artifactsTab': { en: 'Artifacts', 'zh-CN': '产物' },

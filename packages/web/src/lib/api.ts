@@ -187,6 +187,24 @@ export interface ConversationListFilter {
   parent?: number
 }
 
+export type WorkspaceFileReadScope = 'workspace' | 'node'
+
+export interface WorkspaceFileFetchResult {
+  readonly blob: Blob
+  readonly resolvedPath?: string
+  readonly insideCwd?: boolean
+  readonly workspacePath?: string
+}
+
+function decodeOptionalHeaderPath(value: string | null): string | undefined {
+  if (value === null || value === '') return undefined
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 export const conversationsApi = {
   list(filter?: ConversationListFilter, opts?: { signal?: AbortSignal }) {
     return coreRpc.call(
@@ -292,21 +310,49 @@ export const conversationsApi = {
     })
     return (await res.json()) as ArtifactMetadata
   },
+  async fetchWorkspaceFile(
+    conversationId: number,
+    path: string,
+    opts?: { inline?: boolean; scope?: WorkspaceFileReadScope; signal?: AbortSignal },
+  ): Promise<WorkspaceFileFetchResult> {
+    const inline = opts?.inline !== false
+    const scope = opts?.scope ?? 'workspace'
+    const res = await coreRpc.requestRaw(
+      'GET',
+      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
+      {
+        ...(scope === 'node' ? { headers: { 'X-Helmx-File-Scope': 'node' } } : {}),
+        ...(opts?.signal !== undefined ? { signal: opts.signal } : {}),
+      },
+    )
+    const resolvedPath = decodeOptionalHeaderPath(res.headers.get('x-helmx-resolved-path'))
+    const workspacePath = decodeOptionalHeaderPath(res.headers.get('x-helmx-workspace-path'))
+    const insideRaw = res.headers.get('x-helmx-inside-cwd')
+    const insideCwd = insideRaw === '1' ? true : insideRaw === '0' ? false : undefined
+    const blob = await res.blob()
+    return {
+      blob,
+      ...(resolvedPath !== undefined ? { resolvedPath } : {}),
+      ...(insideCwd !== undefined ? { insideCwd } : {}),
+      ...(workspacePath !== undefined ? { workspacePath } : {}),
+    }
+  },
   async fetchWorkspaceFileBlob(
     conversationId: number,
     path: string,
     inline = true,
     signal?: AbortSignal,
+    scope: WorkspaceFileReadScope = 'workspace',
   ): Promise<Blob> {
-    const res = await coreRpc.requestRaw(
-      'GET',
-      `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}${inline ? '&inline=1' : ''}`,
-      signal !== undefined ? { signal } : undefined,
-    )
-    return await res.blob()
+    const result = await this.fetchWorkspaceFile(conversationId, path, {
+      inline,
+      scope,
+      ...(signal !== undefined ? { signal } : {}),
+    })
+    return result.blob
   },
   async downloadWorkspaceFileToBrowser(conversationId: number, path: string, filename: string): Promise<void> {
-    triggerBlobDownload(await this.fetchWorkspaceFileBlob(conversationId, path, false), filename)
+    triggerBlobDownload(await this.fetchWorkspaceFileBlob(conversationId, path, false, undefined, 'node'), filename)
   },
 }
 

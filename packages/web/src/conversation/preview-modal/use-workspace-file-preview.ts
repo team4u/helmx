@@ -17,6 +17,8 @@ import {
 } from '../use-file-preview.js'
 import { deriveFilePreviewKind } from './preview-kind-model.js'
 import { useRefreshablePreviewBlobLoad } from './use-preview-blob-load.js'
+import { consumeWorkspaceFilePrefetch } from './workspace-file-prefetch.js'
+import { isOutsideCwdPath } from '../workspace-file-url.js'
 import {
   hasWorkspaceConversationSettled,
   shouldTriggerFocusRevalidate,
@@ -41,6 +43,9 @@ export interface UseWorkspaceFilePreviewResult {
   readonly setView: (view: 'rich' | 'source') => void
   readonly fileName: string
   readonly workspaceBaseDir: string | undefined
+  readonly resolvedPath: string | undefined
+  readonly insideCwd: boolean
+  readonly nodeId: string | undefined
   readonly mime: string
   readonly text: string | null
   readonly textState: FilePreviewTextState
@@ -71,9 +76,33 @@ export function useWorkspaceFilePreview({
   const { t } = useWebLocale()
   const isActive = active !== false
   const resetKey = `${conversationId}:${path}`
+  const [fileMetaState, setFileMetaState] = useState<{
+    key: string
+    resolvedPath?: string
+    insideCwd?: boolean
+  }>({ key: resetKey })
+  const loadWorkspaceFile = useCallback(
+    async (signal: AbortSignal): Promise<Blob> => {
+      const prefetched = consumeWorkspaceFilePrefetch(conversationId, path)
+      const result =
+        prefetched ??
+        (await conversationsApi.fetchWorkspaceFile(conversationId, path, {
+          inline: true,
+          scope: 'node',
+          signal,
+        }))
+      setFileMetaState({
+        key: resetKey,
+        ...(result.resolvedPath !== undefined ? { resolvedPath: result.resolvedPath } : {}),
+        ...(result.insideCwd !== undefined ? { insideCwd: result.insideCwd } : {}),
+      })
+      return result.blob
+    },
+    [conversationId, path, resetKey],
+  )
   const { state, refreshing, refreshError, revalidate } = useRefreshablePreviewBlobLoad(
     resetKey,
-    (signal) => conversationsApi.fetchWorkspaceFileBlob(conversationId, path, true, signal),
+    loadWorkspaceFile,
   )
   const [view, setView] = useState<'rich' | 'source'>(() => (startLine !== undefined ? 'source' : 'rich'))
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
@@ -174,9 +203,14 @@ export function useWorkspaceFilePreview({
     })
   }, [revalidate, pushNotice, t])
 
-  const slashIdx = path.lastIndexOf('/')
-  const fileName = slashIdx === -1 ? path : path.slice(slashIdx + 1)
-  const workspaceBaseDir = slashIdx > 0 ? path.slice(0, slashIdx) : undefined
+  const activeMeta = fileMetaState.key === resetKey ? fileMetaState : undefined
+  const insideCwd = activeMeta?.insideCwd ?? !isOutsideCwdPath(path)
+  const resolvedPath = activeMeta?.resolvedPath
+  const nodeId = watchedSummary?.nodeId
+  const basePath = !insideCwd && resolvedPath !== undefined ? resolvedPath : path
+  const sepIdx = Math.max(basePath.lastIndexOf('/'), basePath.lastIndexOf('\\'))
+  const fileName = sepIdx === -1 ? basePath : basePath.slice(sepIdx + 1)
+  const workspaceBaseDir = sepIdx > 0 ? basePath.slice(0, sepIdx) : sepIdx === 0 ? basePath[0] : undefined
   const fileMeta = useMemo(() => ({ name: fileName }), [fileName])
   const mime = state.phase === 'loaded' ? state.blob.type : ''
   const { text, textState } = useFilePreviewText(state.phase === 'loaded' ? state.blob : undefined, fileMeta, mime, resetKey)
@@ -217,6 +251,9 @@ export function useWorkspaceFilePreview({
     setView,
     fileName,
     workspaceBaseDir,
+    resolvedPath,
+    insideCwd,
+    nodeId,
     mime,
     text,
     textState,

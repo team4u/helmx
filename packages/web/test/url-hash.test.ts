@@ -875,12 +875,32 @@ test('workspace-file 模态：往返编解码、行号范围与非法路径拦�
   }
   assert.deepEqual(roundtrip(noLine), noLine)
 
-  // 非法参数：缺 conv、缺 path、路径越界或绝对路径均拒绝（activeModal 为 null）
+  // 跨 cwd 节点路径（绝对 POSIX、~/`、Windows 盘符）往返无损
+  const absPosix: WorkspaceLocationState = {
+    ...conversation(7),
+    activeModal: { kind: 'workspace-file', conversationId: 7, path: '/etc/nginx/nginx.conf', startLine: 10 },
+  }
+  assert.deepEqual(roundtrip(absPosix), absPosix)
+
+  const tildeState: WorkspaceLocationState = {
+    ...conversation(7),
+    activeModal: { kind: 'workspace-file', conversationId: 7, path: '~/.config/app.toml' },
+  }
+  assert.deepEqual(roundtrip(tildeState), tildeState)
+
+  const winAbsState: WorkspaceLocationState = {
+    ...conversation(7),
+    activeModal: { kind: 'workspace-file', conversationId: 7, path: 'C:\\Users\\me\\config.toml' },
+  }
+  assert.deepEqual(roundtrip(winAbsState), winAbsState)
+
+  // 非法参数：缺 conv、缺 path、相对 .. 逃逸、裸根目录 / ~ / . 均拒绝（activeModal 为 null）
   assert.equal(parseLocationHash('#/c/7?modal=file&path=README.md').activeModal, null)
   assert.equal(parseLocationHash('#/c/7?modal=file&conv=0&path=README.md').activeModal, null)
   assert.equal(parseLocationHash('#/c/7?modal=file&conv=7').activeModal, null)
   assert.equal(parseLocationHash('#/c/7?modal=file&conv=7&path=../../etc/passwd').activeModal, null)
-  assert.equal(parseLocationHash('#/c/7?modal=file&conv=7&path=/etc/passwd').activeModal, null)
+  assert.equal(parseLocationHash('#/c/7?modal=file&conv=7&path=/').activeModal, null)
+  assert.equal(parseLocationHash('#/c/7?modal=file&conv=7&path=~').activeModal, null)
   assert.equal(parseLocationHash('#/c/7?modal=file&conv=7&path=.').activeModal, null)
 
   // 非法 line 忽略但保留文件预览

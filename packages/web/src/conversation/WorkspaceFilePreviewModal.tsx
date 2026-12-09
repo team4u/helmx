@@ -66,8 +66,21 @@ export function WorkspaceFilePreviewModal({
       preferToolbar={preview.isTextLike}
       modalBodyRef={preview.modalBodyRef}
       headerBadges={
-        preview.lineBadge !== null || preview.staleVisible ? (
+        !preview.insideCwd ||
+        (preview.nodeId !== undefined && preview.nodeId !== 'local') ||
+        preview.lineBadge !== null ||
+        preview.staleVisible ? (
           <>
+            {!preview.insideCwd ? (
+              <Badge tone="warn" title={preview.resolvedPath ?? path}>
+                {t('conv.workspaceFile.outsideCwdBadge')}
+              </Badge>
+            ) : null}
+            {preview.nodeId !== undefined && preview.nodeId !== 'local' ? (
+              <Badge tone="neutral" mono>
+                {preview.nodeId}
+              </Badge>
+            ) : null}
             {preview.lineBadge !== null ? (
               <Badge tone="neutral" mono className="tabular-nums">
                 {preview.lineBadge}

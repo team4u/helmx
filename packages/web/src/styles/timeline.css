@@ -329,6 +329,56 @@
 .msg-ai-footer { gap: 8px; align-self: flex-start; }
 .msg-human-footer { justify-content: flex-end; gap: 6px; align-self: flex-end; }
 
+.turn-touched-files,
+.trace-bash-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+.trace-bash-files { margin-top: 6px; }
+.turn-touched-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--control-h-xs);
+  max-width: 100%;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-secondary);
+  font-size: var(--control-font-xs);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.turn-touched-file-chip > svg { flex-shrink: 0; color: var(--fg-muted); }
+.turn-touched-file-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+.turn-touched-file-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+}
+.turn-touched-file-chip:active { background: var(--bg-active); }
+.turn-touched-file-chip[aria-busy='true'] { opacity: 0.72; }
+@media (hover: hover) {
+  .turn-touched-file-chip:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
+  .turn-touched-file-chip:hover > svg { color: var(--accent); }
+}
+
 .msg-time-meta {
   font-size: 11px;
   line-height: 1.2;

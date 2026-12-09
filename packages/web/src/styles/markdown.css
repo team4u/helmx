@@ -43,6 +43,49 @@
 }
 .msg-ai-body a.attachment-chip.helmx-target-link:active { background: var(--bg-active); }
 .msg-ai-body .helmx-target-link--unavailable { opacity: 0.48; cursor: not-allowed; }
+.msg-ai-body .md-code-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px 0 3px;
+  margin: 0 1px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: inherit;
+  font: inherit;
+  line-height: 1.45;
+  vertical-align: baseline;
+  cursor: pointer;
+  max-width: 100%;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.msg-ai-body .md-code-file-link > svg { flex-shrink: 0; color: var(--fg-muted); }
+.msg-ai-body .md-code-file-link > code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-size: 0.88em;
+  color: var(--prose-strong);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in srgb, var(--prose-link) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.msg-ai-body .md-code-file-link:active { background: var(--bg-active); }
+@media (hover: hover) {
+  .msg-ai-body .md-code-file-link:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+  .msg-ai-body .md-code-file-link:hover > svg { color: var(--prose-link); }
+  .msg-ai-body .md-code-file-link:hover > code {
+    color: var(--prose-link);
+    text-decoration-style: solid;
+    text-decoration-color: var(--prose-link);
+  }
+}
 .msg-ai-body :is(h1, h2, h3, h4, h5, h6, sup a[id], section.footnotes li[id]) { scroll-margin-top: 16px; }
 
 /* GFM 脚注 */

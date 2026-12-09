@@ -29,10 +29,12 @@ import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
   isDisallowedFileUrl,
+  parseInlineCodeFileRef,
   resolveWorkspaceFileRef,
   type ResolvedWorkspaceFileTarget,
   type WorkspaceFileRef,
 } from './workspace-file-url.js'
+import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
 import {
   allocateHeadingSlug,
   encodeHeadingSlugSeed,
@@ -75,6 +77,7 @@ const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/
 
 const DeferWorkspaceMediaContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
+const InsideCodeBlockContext = createContext(false)
 
 export type { MarkdownViewProps }
 
@@ -205,7 +208,7 @@ function resolveInlineLinkDescriptor(
     return { kind: 'navTarget', target: navTarget, rawHref: href!.trim() }
   }
   if (wsCtx !== undefined) {
-    const fileRef = resolveWorkspaceFileRef(href, wsCtx)
+    const fileRef = resolveWorkspaceFileRef(href, { ...wsCtx, scope: 'node' })
     if (fileRef !== null) return { kind: 'workspaceFile', fileRef }
   }
   if (isDisallowedFileUrl(href)) return { kind: 'disallowed' }
@@ -654,6 +657,58 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   )
 })
 
+function extractPlainCodeText(children: ReactNode): string | null {
+  if (typeof children === 'string') return children
+  if (Array.isArray(children) && children.every((item) => typeof item === 'string')) {
+    return children.join('')
+  }
+  return null
+}
+
+function InlineCodeNode({
+  className,
+  children,
+  wsCtx,
+  onOpenFile,
+}: {
+  className?: string
+  children: ReactNode
+  wsCtx: Parameters<typeof parseInlineCodeFileRef>[1] | undefined
+  onOpenFile: (fileRef: ResolvedWorkspaceFileTarget) => void
+}): ReactNode {
+  const { t } = useWebLocale()
+  const insideCodeBlock = useContext(InsideCodeBlockContext)
+  const insideLink = useContext(InsideMarkdownLinkContext)
+  const defer = useContext(DeferWorkspaceMediaContext)
+
+  if (
+    insideCodeBlock ||
+    insideLink ||
+    defer ||
+    wsCtx === undefined ||
+    (typeof className === 'string' && className.includes('language-'))
+  ) {
+    return <code className={className}>{children}</code>
+  }
+
+  const rawText = extractPlainCodeText(children)
+  if (rawText === null) return <code className={className}>{children}</code>
+  const fileRef = parseInlineCodeFileRef(rawText, wsCtx)
+  if (fileRef === null) return <code className={className}>{children}</code>
+
+  return (
+    <button
+      type="button"
+      className="md-code-file-link"
+      title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
+      onClick={() => onOpenFile(fileRef)}
+    >
+      <HelmxIcon name="file-text" size={11} aria-hidden="true" />
+      <code className={className}>{children}</code>
+    </button>
+  )
+}
+
 export const MarkdownView = memo(function MarkdownView({
   text,
   conversationId,
@@ -666,7 +721,8 @@ export const MarkdownView = memo(function MarkdownView({
   inlineTokenPlugins = NO_INLINE_TOKEN_PLUGINS,
   renderInlineToken,
 }: MarkdownViewProps): ReactNode {
-  const { openArtifactPreview, openFilePreview } = useStoreActions()
+  const { openArtifactPreview } = useStoreActions()
+  const openFile = useOpenWorkspaceFile()
   const summary = useConversationSummary(conversationId)
   const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
   const { t } = useWebLocale()
@@ -689,18 +745,25 @@ export const MarkdownView = memo(function MarkdownView({
     const openArtifact = (artifactId: string) =>
       openArtifactPreview({ artifactId, ...(conversationId !== undefined ? { conversationId } : {}) })
 
-    const openWorkspace = (fileRef: ResolvedWorkspaceFileTarget) =>
-      openFilePreview({
+    const openWorkspace = (fileRef: ResolvedWorkspaceFileTarget) => {
+      void openFile({
         conversationId: fileRef.conversationId,
         path: fileRef.path,
         ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
         ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
       })
+    }
 
     return {
       pre: ({ children, node }) => {
         const block = extractCodeBlock(node)
-        if (block === null) return <pre className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
+        if (block === null) {
+          return (
+            <InsideCodeBlockContext.Provider value={true}>
+              <pre className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
+            </InsideCodeBlockContext.Provider>
+          )
+        }
         const estimatedHeight = Math.min(420, Math.max(72, block.code.split('\n').length * 20 + 40))
         return (
           <LazyMount
@@ -721,7 +784,11 @@ export const MarkdownView = memo(function MarkdownView({
           </LazyMount>
         )
       },
-      code: ({ className, children }) => <code className={className}>{children}</code>,
+      code: ({ className, children }) => (
+        <InlineCodeNode className={className} wsCtx={wsCtx} onOpenFile={openWorkspace}>
+          {children}
+        </InlineCodeNode>
+      ),
       blockquote: ({ children, ...rest }) => {
         const rawAlert = (rest as Record<string, unknown>)['data-alert']
         if (!isGithubAlertType(rawAlert)) return <blockquote>{children}</blockquote>
@@ -840,7 +907,7 @@ export const MarkdownView = memo(function MarkdownView({
           )
         }
         if (wsCtx !== undefined) {
-          const fileRef = resolveWorkspaceFileRef(src, wsCtx)
+          const fileRef = resolveWorkspaceFileRef(src, { ...wsCtx, scope: 'workspace' })
           if (fileRef !== null) {
             return <WorkspaceMediaGate conversationId={fileRef.conversationId} fileRef={fileRef} alt={alt} title={title} />
           }
@@ -864,7 +931,7 @@ export const MarkdownView = memo(function MarkdownView({
         )
       },
     }
-  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFilePreview, t, hasResolveImage])
+  }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage])
 
   const wholeDocumentPlugins = useMemo<Options['remarkPlugins']>(
     () => buildRemarkPlugins(breaks === true, inlineTokenPlugins),

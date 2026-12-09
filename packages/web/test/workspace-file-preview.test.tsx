@@ -19,8 +19,39 @@ import { setStoredToken } from '../src/lib/api.js'
 
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
+const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
+const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
+const { clearWorkspaceFilePrefetch } = await import('../src/conversation/preview-modal/workspace-file-prefetch.js')
+const {
+  extractBashCommandFileRefs,
+  parseInlineCodeFileRef,
+  parseWorkspaceFileRef,
+} = await import('../src/conversation/workspace-file-url.js')
+const { extractTurnTouchedFiles } = await import('../src/conversation/turn-touched-files.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
+
+function installFilePreviewFetchStub(
+  handler?: (url: string, headers: Headers) => Response | Promise<Response>,
+): { calls: Array<{ url: string; scope: string | null }>; restore: () => void } {
+  clearWorkspaceFilePrefetch()
+  const origFetch = globalThis.fetch
+  const calls: Array<{ url: string; scope: string | null }> = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const headers = new Headers(init?.headers)
+    calls.push({ url, scope: headers.get('x-helmx-file-scope') })
+    if (handler !== undefined) return await handler(url, headers)
+    return new Response(new Blob(['ok\n'], { type: 'text/plain; charset=utf-8' }), { status: 200 })
+  }) as typeof fetch
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = origFetch
+      clearWorkspaceFilePrefetch()
+    },
+  }
+}
 
 const e = React.createElement
 
@@ -128,6 +159,7 @@ function spyActiveModal(store: HelmxExternalStore, opened: ActiveModal[]): void 
 
 describe('MarkdownView workspace file links and inline images', () => {
   test('clicking a relative workspace link opens workspace-file modal with line range', async () => {
+    const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [conv(12, '/repo')],
@@ -158,7 +190,10 @@ describe('MarkdownView workspace file links and inline images', () => {
 
       await act(async () => {
         chip.click()
+        await flush()
       })
+      assert.equal(fetchStub.calls.length, 1)
+      assert.equal(fetchStub.calls[0]!.scope, 'node')
       assert.deepEqual(opened, [
         {
           kind: 'workspace-file',
@@ -170,11 +205,13 @@ describe('MarkdownView workspace file links and inline images', () => {
       ])
     } finally {
       mounted.unmount()
+      fetchStub.restore()
       resetBody()
     }
   })
 
-  test('clicking a bare absolute link inside conversationCwd opens workspace-file modal while outside paths stay safe', async () => {
+  test('clicking bare absolute links inside and outside conversationCwd opens node-scoped preview without raw <a>', async () => {
+    const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [conv(15, '/root/code/helm')],
@@ -197,20 +234,16 @@ describe('MarkdownView workspace file links and inline images', () => {
     )
 
     try {
-      const chip = mounted.host.querySelector<HTMLButtonElement>('button.attachment-chip')
-      assert.ok(chip !== null, 'cwd-contained bare absolute link renders as attachment-chip')
-      assert.match(chip.textContent ?? '', /SKILL\.md/)
+      const chips = [...mounted.host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
+      assert.equal(chips.length, 3, 'both cwd-contained and outside-cwd absolute links render as preview chips')
+      assert.ok(mounted.host.querySelector('a') === null, 'no raw <a> emitted for local node file links')
 
-      const outsidePosix = mounted.host.querySelector<HTMLAnchorElement>('a[href="/etc/passwd"]')
-      assert.ok(outsidePosix !== null, 'outside POSIX path keeps default <a>')
-
-      const disallowedWin = mounted.host.querySelector('.msg-md-disallowed-file')
-      assert.ok(disallowedWin !== null, 'outside Windows drive path renders disallowed span')
-      assert.equal(disallowedWin.textContent, 'WinOutside')
-
-      await act(async () => {
-        chip.click()
-      })
+      for (const chip of chips) {
+        await act(async () => {
+          chip.click()
+          await flush()
+        })
+      }
       assert.deepEqual(opened, [
         {
           kind: 'workspace-file',
@@ -218,22 +251,33 @@ describe('MarkdownView workspace file links and inline images', () => {
           path: 'packages/plugins/src/profile/skill/SKILL.md',
           startLine: 12,
         },
+        {
+          kind: 'workspace-file',
+          conversationId: 15,
+          path: '/etc/passwd',
+        },
+        {
+          kind: 'workspace-file',
+          conversationId: 15,
+          path: 'C:\\secret.txt',
+        },
       ])
     } finally {
       mounted.unmount()
+      fetchStub.restore()
       resetBody()
     }
   })
 
-  test('non-streaming relative image fetches with auth header and renders thumbnail; disallowed file:// emits no <a> or fetch', async () => {
-    const requests: Array<{ url: string; auth: string | null }> = []
+  test('non-streaming relative image fetches with auth header and renders thumbnail; outside file:// image never auto-fetches while link previews on click', async () => {
+    const requests: Array<{ url: string; auth: string | null; scope: string | null }> = []
     const origFetch = globalThis.fetch
     const shim = installObjectUrlShim()
     setStoredToken('secret-token-42')
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const headers = new Headers(init?.headers)
-      requests.push({ url, auth: headers.get('Authorization') })
+      requests.push({ url, auth: headers.get('Authorization'), scope: headers.get('x-helmx-file-scope') })
       return new Response(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }), { status: 200 })
     }) as typeof fetch
 
@@ -264,9 +308,10 @@ describe('MarkdownView workspace file links and inline images', () => {
 
     try {
       await flush()
-      assert.equal(requests.length, 1, 'only workspace-relative image triggers fetch')
+      assert.equal(requests.length, 1, 'only workspace-relative image triggers auto fetch (never outside file:// image)')
       assert.equal(requests[0]!.url, '/api/conversations/9/files/content?path=docs%2Farch.png&inline=1')
       assert.equal(requests[0]!.auth, 'Bearer secret-token-42')
+      assert.equal(requests[0]!.scope, null, 'auto-loaded workspace image uses strict workspace scope without node header')
 
       const thumb = mounted.host.querySelector<HTMLButtonElement>('button.attachment-image-thumb')
       assert.ok(thumb !== null, 'image thumbnail renders after blob load')
@@ -274,9 +319,9 @@ describe('MarkdownView workspace file links and inline images', () => {
       assert.ok(thumbImg !== null)
       assert.match(thumbImg.getAttribute('src') ?? '', /^blob:ws-test-/)
 
-      const disallowed = mounted.host.querySelector('.msg-md-disallowed-file')
-      assert.ok(disallowed !== null, 'disallowed file:// link renders span')
-      assert.equal(disallowed.textContent, 'Outside')
+      const outsideChip = mounted.host.querySelector<HTMLButtonElement>('button.attachment-chip')
+      assert.ok(outsideChip !== null, 'outside file:// link renders as click-to-preview button')
+      assert.equal(outsideChip.textContent, 'Outside')
       assert.ok(mounted.host.querySelector('a[href^="file:"]') === null, 'must never emit <a href="file:...">')
       assert.ok(mounted.host.querySelector('img[src^="file:"]') === null, 'must never emit <img src="file:...">')
 
@@ -353,7 +398,8 @@ describe('MarkdownView workspace file links and inline images', () => {
     }
   })
 
-  test('resolves same-tree worktree absolute paths from parent & reviewer sibling while rejecting unrelated trees', async () => {
+  test('resolves same-tree worktree absolute paths to sibling workspace while outside paths fall back to viewer node scope', async () => {
+    const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [
@@ -376,14 +422,16 @@ describe('MarkdownView workspace file links and inline images', () => {
     )
     try {
       const chips = [...fromParent.host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-      assert.equal(chips.length, 1, 'only same-tree worktree link renders as attachment-chip')
+      assert.equal(chips.length, 2, 'both same-tree worktree and node-scoped absolute path render as chips')
       assert.match(chips[0]!.textContent ?? '', /conversations\.ts:137/)
-
-      const unrelated = fromParent.host.querySelector<HTMLAnchorElement>('a[href*="helm-other"]')
-      assert.ok(unrelated !== null, 'unrelated tree link stays a plain <a>')
 
       await act(async () => {
         chips[0]!.click()
+        await flush()
+      })
+      await act(async () => {
+        chips[1]!.click()
+        await flush()
       })
       assert.deepEqual(opened, [
         {
@@ -391,6 +439,12 @@ describe('MarkdownView workspace file links and inline images', () => {
           conversationId: 2,
           path: 'packages/cli/src/commands/conversations.ts',
           startLine: 137,
+        },
+        {
+          kind: 'workspace-file',
+          conversationId: 1,
+          path: '/root/code/.helmx-worktrees/helm-other/src/other.ts',
+          startLine: 12,
         },
       ])
     } finally {
@@ -404,9 +458,10 @@ describe('MarkdownView workspace file links and inline images', () => {
     )
     try {
       const chips = [...fromReviewer.host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-      assert.equal(chips.length, 1)
+      assert.equal(chips.length, 2)
       await act(async () => {
         chips[0]!.click()
+        await flush()
       })
       assert.deepEqual(opened, [
         {
@@ -418,6 +473,7 @@ describe('MarkdownView workspace file links and inline images', () => {
       ])
     } finally {
       fromReviewer.unmount()
+      fetchStub.restore()
       resetBody()
     }
   })
@@ -470,6 +526,7 @@ describe('MarkdownView workspace file links and inline images', () => {
   })
 
   test('isolates MarkdownView from status/updatedAt churn while refreshing on workspace topology changes', async () => {
+    const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [
@@ -502,7 +559,7 @@ describe('MarkdownView workspace file links and inline images', () => {
 
     try {
       assert.equal(renderCount, 1)
-      assert.equal(mounted.host.querySelectorAll('button.attachment-chip').length, 0)
+      assert.equal(mounted.host.querySelectorAll('button.attachment-chip').length, 1)
 
       // High-frequency status / updatedAt updates on child #2 must NOT re-render MarkdownView for #1.
       await act(async () => {
@@ -515,7 +572,7 @@ describe('MarkdownView workspace file links and inline images', () => {
       })
       assert.equal(renderCount, 1, 'status/updatedAt update does not trigger MarkdownView re-render')
 
-      // Adding child #4 with a new worktree cwd DOES update workspaceTopology and enable the preview chip.
+      // Adding child #4 with a new worktree cwd DOES update workspaceTopology and re-attributes the preview chip to #4.
       await act(async () => {
         store.updateLive((prev) => ({
           ...prev,
@@ -531,17 +588,20 @@ describe('MarkdownView workspace file links and inline images', () => {
       assert.ok(chip !== null, 'new child worktree link becomes clickable attachment-chip')
       await act(async () => {
         chip.click()
+        await flush()
       })
       assert.deepEqual(opened, [
         { kind: 'workspace-file', conversationId: 4, path: 'src/foo.ts', startLine: 9 },
       ])
     } finally {
       mounted.unmount()
+      fetchStub.restore()
       resetBody()
     }
   })
 
-  test('renders colon line ranges, file:// URLs, and Windows backslash links as workspace chips while blocking outside/unsafe links', async () => {
+  test('renders colon line ranges, file:// URLs, and Windows backslash links as clickable node chips', async () => {
+    const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const store = makeTestStore({
       conversations: [conv(21, '/repo'), conv(22, 'C:\\repo')],
@@ -566,6 +626,7 @@ describe('MarkdownView workspace file links and inline images', () => {
       for (const chip of chips) {
         await act(async () => {
           chip.click()
+          await flush()
         })
       }
       assert.deepEqual(opened, [
@@ -591,21 +652,24 @@ describe('MarkdownView workspace file links and inline images', () => {
     )
     try {
       const chips = [...winMount.host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
-      assert.equal(chips.length, 1)
+      assert.equal(chips.length, 2)
       assert.match(chips[0]!.textContent ?? '', /WinBackslash/)
-      const disallowed = winMount.host.querySelector('.msg-md-disallowed-file')
-      assert.ok(disallowed !== null, 'outside Windows backslash link renders disallowed span')
-      assert.equal(disallowed.textContent, 'WinOutside')
+      assert.match(chips[1]!.textContent ?? '', /WinOutside/)
       assert.ok(winMount.host.querySelector('a') === null, 'no <a> rendered for Windows local paths')
 
-      await act(async () => {
-        chips[0]!.click()
-      })
+      for (const chip of chips) {
+        await act(async () => {
+          chip.click()
+          await flush()
+        })
+      }
       assert.deepEqual(opened, [
         { kind: 'workspace-file', conversationId: 22, path: 'src/app.ts', startLine: 7 },
+        { kind: 'workspace-file', conversationId: 22, path: 'C:\\secret.txt' },
       ])
     } finally {
       winMount.unmount()
+      fetchStub.restore()
       resetBody()
     }
   })
@@ -679,6 +743,9 @@ describe('WorkspaceFilePreviewModal', () => {
           { status: 200 },
         )
       }
+      if (url.includes('path=docs%2Fapi.md') || url.includes('path=README.md')) {
+        return new Response(new Blob(['# Target\n'], { type: 'text/markdown' }), { status: 200 })
+      }
       return new Response('not found', { status: 404 })
     }) as typeof fetch
 
@@ -715,9 +782,11 @@ describe('WorkspaceFilePreviewModal', () => {
 
       await act(async () => {
         apiChip.click()
+        await flush()
       })
       await act(async () => {
         rootChip.click()
+        await flush()
       })
       assert.deepEqual(opened, [
         { kind: 'workspace-file', conversationId: 3, path: 'docs/api.md', startLine: 3 },
@@ -1203,6 +1272,363 @@ describe('WorkspaceFilePreviewModal', () => {
       mounted.unmount()
       shim.restore()
       globalThis.fetch = origFetch
+      resetBody()
+    }
+  })
+
+  test('supports standard CommonMark [label](<path>) links (spaces, UTF-8, ~/, file://, line ranges)', async () => {
+    const fetchStub = installFilePreviewFetchStub()
+    const opened: ActiveModal[] = []
+    const store = makeTestStore({
+      conversations: [conv(30, '/repo')],
+    })
+    spyActiveModal(store, opened)
+
+    resetBody()
+    const mounted = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(MarkdownView, {
+          text: [
+            '[Space](<src/my file.ts#L10-L20>)',
+            '[Chinese](</Users/me/文档/笔记.md>)',
+            '[Home](<~/.config/my app.toml>)',
+            '[FileUri](<file:///etc/hosts>)',
+          ].join(' · '),
+          conversationId: 30,
+        }),
+      ),
+    )
+
+    try {
+      const chips = [...mounted.host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
+      assert.equal(chips.length, 4)
+      for (const chip of chips) {
+        await act(async () => {
+          chip.click()
+          await flush()
+        })
+      }
+      assert.deepEqual(opened, [
+        { kind: 'workspace-file', conversationId: 30, path: 'src/my file.ts', startLine: 10, endLine: 20 },
+        { kind: 'workspace-file', conversationId: 30, path: '/Users/me/文档/笔记.md' },
+        { kind: 'workspace-file', conversationId: 30, path: '~/.config/my app.toml' },
+        { kind: 'workspace-file', conversationId: 30, path: '/etc/hosts' },
+      ])
+      // Direct angle-bracket wrapping in href is also cleanly unwrapped
+      assert.deepEqual(parseWorkspaceFileRef('<src/my file.ts>', { conversationCwd: '/repo', scope: 'node' }), {
+        path: 'src/my file.ts',
+      })
+      assert.deepEqual(parseWorkspaceFileRef('%3C/etc/hosts%3E', { conversationCwd: '/repo', scope: 'node' }), {
+        path: '/etc/hosts',
+      })
+    } finally {
+      mounted.unmount()
+      fetchStub.restore()
+      resetBody()
+    }
+  })
+
+  test('auto-lights high-confidence inline code file paths, rejects false positives, and defers streaming tail', async () => {
+    const fetchStub = installFilePreviewFetchStub()
+    const opened: ActiveModal[] = []
+    const store = makeTestStore({
+      conversations: [conv(31, '/repo')],
+    })
+    spyActiveModal(store, opened)
+
+    const text = [
+      'Updated `~/.config/app.toml`, `/etc/nginx/nginx.conf:42`, `packages/web/src/App.tsx`, and `README.md`.',
+      '',
+      'Ignore `console.log`, `res.json`, `process.env`, `/api/v1/users`, `../lib/api.js`, `cat /etc/hosts`, `@helmx/protocol/browser`.',
+    ].join('\n')
+
+    resetBody()
+    const streamingMount = mount(
+      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Editing `~/.config/app.to`', conversationId: 31, streaming: true })),
+    )
+    try {
+      assert.equal(
+        streamingMount.host.querySelectorAll('button.md-code-file-link').length,
+        0,
+        'streaming tail block defers inline code path lighting until settled',
+      )
+    } finally {
+      streamingMount.unmount()
+      resetBody()
+    }
+
+    const settledMount = mount(
+      e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 31, streaming: false })),
+    )
+    try {
+      const codeButtons = [...settledMount.host.querySelectorAll<HTMLButtonElement>('button.md-code-file-link')]
+      assert.deepEqual(
+        codeButtons.map((b) => b.textContent),
+        ['~/.config/app.toml', '/etc/nginx/nginx.conf:42', 'packages/web/src/App.tsx', 'README.md'],
+      )
+      await act(async () => {
+        codeButtons[1]!.click()
+        await flush()
+      })
+      assert.deepEqual(opened, [
+        { kind: 'workspace-file', conversationId: 31, path: '/etc/nginx/nginx.conf', startLine: 42 },
+      ])
+    } finally {
+      settledMount.unmount()
+      fetchStub.restore()
+      resetBody()
+    }
+
+    // Direct unit checks on false positives
+    const opts = { conversationId: 31, conversationCwd: '/repo' }
+    assert.equal(parseInlineCodeFileRef('console.log', opts), null)
+    assert.equal(parseInlineCodeFileRef('res.json', opts), null)
+    assert.equal(parseInlineCodeFileRef('process.env', opts), null)
+    assert.equal(parseInlineCodeFileRef('/api/v1/users', opts), null)
+    assert.equal(parseInlineCodeFileRef('../lib/api.js', opts), null)
+    assert.equal(parseInlineCodeFileRef('@helmx/protocol/browser', opts), null)
+    assert.equal(parseInlineCodeFileRef('cat /etc/hosts', opts), null)
+  })
+
+  test('prefetch-then-open toasts in place on 404 without opening error tab, and reuses prefetched blob once on success with Outside cwd badge', async () => {
+    const notices: Array<{ level: string; title: string; body?: string }> = []
+    const opened: ActiveModal[] = []
+    const store = makeTestStore({
+      conversations: [conv(32, '/repo', { nodeId: 'mac-mini' })],
+    })
+    spyActiveModal(store, opened)
+    ;(store.actions as unknown as { pushNotice: (n: { level: string; title: string; body?: string }) => void }).pushNotice = (n) => {
+      notices.push(n)
+    }
+
+    // 1. Missing file (404): toast in place, NEVER opens preview modal / right-stage error tab
+    const missingStub = installFilePreviewFetchStub(async () =>
+      new Response(JSON.stringify({ error: { code: 'file_not_found', message: 'file not found: ~/.config/missing.toml' } }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    resetBody()
+    const missingMount = mount(
+      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Check `~/.config/missing.toml`', conversationId: 32 })),
+    )
+    try {
+      const btn = missingMount.host.querySelector<HTMLButtonElement>('button.md-code-file-link')
+      assert.ok(btn !== null)
+      await act(async () => {
+        btn.click()
+        await flush()
+      })
+      assert.equal(opened.length, 0, '404 must NOT open a blank error preview')
+      assert.equal(notices.length, 1)
+      assert.equal(notices[0]!.level, 'error')
+      assert.match(notices[0]!.body ?? '', /missing\.toml/)
+    } finally {
+      missingMount.unmount()
+      missingStub.restore()
+      resetBody()
+    }
+
+    // 2. Existing outside-cwd file: single fetch primes cache, canonicalizes path, modal mounts with zero second fetch and shows Outside cwd + node badges
+    const shim = installObjectUrlShim()
+    const okStub = installFilePreviewFetchStub(async () =>
+      new Response(new Blob(['port = 8080\n'], { type: 'text/plain; charset=utf-8' }), {
+        status: 200,
+        headers: {
+          'x-helmx-resolved-path': encodeURIComponent('/Users/me/.config/app.toml'),
+          'x-helmx-inside-cwd': '0',
+        },
+      }),
+    )
+    const okMount = mount(
+      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Edit `~/.config/app.toml`', conversationId: 32 })),
+    )
+    try {
+      const btn = okMount.host.querySelector<HTMLButtonElement>('button.md-code-file-link')
+      assert.ok(btn !== null)
+      await act(async () => {
+        btn.click()
+        await flush()
+      })
+      assert.equal(okStub.calls.length, 1)
+      assert.deepEqual(opened, [
+        { kind: 'workspace-file', conversationId: 32, path: '/Users/me/.config/app.toml' },
+      ])
+
+      const modalMount = mount(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(WorkspaceFilePreviewModal, {
+            conversationId: 32,
+            path: '/Users/me/.config/app.toml',
+            onClose: () => {},
+            inline: true,
+          }),
+        ),
+      )
+      try {
+        await flush()
+        assert.equal(okStub.calls.length, 1, 'modal consumes primed prefetch slot with zero duplicate HTTP request')
+        const bodyText = document.body.textContent ?? ''
+        assert.match(bodyText, /port = 8080/)
+        assert.match(bodyText, /mac-mini/)
+        assert.match(bodyText, /Outside cwd|工作区外/)
+      } finally {
+        modalMount.unmount()
+      }
+    } finally {
+      okMount.unmount()
+      shim.restore()
+      okStub.restore()
+      resetBody()
+    }
+  })
+
+  test('renders turn-level modified files bar on AssistantTurnView and bash command file chips on BashToolBody', async () => {
+    const fetchStub = installFilePreviewFetchStub()
+    const opened: ActiveModal[] = []
+    const conversation = conv(40, '/repo')
+    const store = makeTestStore({
+      conversations: [conversation],
+    })
+    spyActiveModal(store, opened)
+
+    const turn = {
+      kind: 'assistant' as const,
+      key: 'turn-40',
+      entryIds: ['e1'],
+      live: false,
+      segments: [
+        {
+          kind: 'step-group' as const,
+          key: 'sg-1',
+          stepCount: 3,
+          steps: [
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-edit',
+                toolName: 'edit',
+                status: 'done' as const,
+                isError: false,
+                input: { path: '/etc/nginx/nginx.conf' },
+                presentationMeta: {
+                  path: '/etc/nginx/nginx.conf',
+                  nodeId: 'local',
+                  replaced: true,
+                  diff: {
+                    rows: [{ kind: 'add', newLine: 18, text: 'listen 8080;' }],
+                    addedLines: 2,
+                    removedLines: 1,
+                    firstChangedLine: 18,
+                    truncated: false,
+                  },
+                },
+              },
+            },
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-running',
+                toolName: 'write',
+                status: 'running' as const,
+                isError: false,
+                input: { path: 'pending.ts', content: 'x' },
+              },
+            },
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-failed',
+                toolName: 'write',
+                status: 'error' as const,
+                isError: true,
+                input: { path: 'failed.ts', content: 'x' },
+              },
+            },
+          ],
+        },
+        { kind: 'text' as const, key: 'txt-1', text: 'Done updating config.' },
+      ],
+    }
+
+    const extracted = extractTurnTouchedFiles(turn, { conversationId: 40, conversationCwd: '/repo' })
+    assert.equal(extracted.length, 1, 'ignores running and failed mutations')
+    assert.equal(extracted[0]!.path, '/etc/nginx/nginx.conf')
+    assert.equal(extracted[0]!.outsideCwd, true)
+    assert.equal(extracted[0]!.startLine, 18)
+
+    resetBody()
+    const turnMount = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(AssistantTurnView, {
+          turn,
+          conversation,
+          onForkFromHere: async () => {},
+        }),
+      ),
+    )
+    try {
+      const chip = turnMount.host.querySelector<HTMLButtonElement>('button.turn-touched-file-chip')
+      assert.ok(chip !== null, 'turn-level touched file chip renders without expanding step group')
+      assert.match(chip.textContent ?? '', /nginx\/nginx\.conf/)
+      assert.match(chip.textContent ?? '', /\+2/)
+      await act(async () => {
+        chip.click()
+        await flush()
+      })
+      assert.deepEqual(opened, [
+        { kind: 'workspace-file', conversationId: 40, path: '/etc/nginx/nginx.conf', startLine: 18 },
+      ])
+    } finally {
+      turnMount.unmount()
+      resetBody()
+    }
+
+    // Bash command path extraction & BashToolBody chip rendering
+    opened.length = 0
+    const bashCmd = "sed -i 's/old/new/' ~/.config/app.toml && tee /etc/nginx/nginx.conf < scripts/gen.sh"
+    const bashRefs = extractBashCommandFileRefs(bashCmd, { conversationId: 40, conversationCwd: '/repo' })
+    assert.deepEqual(
+      bashRefs.map((r) => r.path),
+      ['~/.config/app.toml', '/etc/nginx/nginx.conf', 'scripts/gen.sh'],
+    )
+
+    const bashMount = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(ToolExpandedBody, {
+          conversationId: 40,
+          tool: {
+            key: 't-bash',
+            toolName: 'bash',
+            status: 'done',
+            isError: false,
+            input: { command: bashCmd },
+            resultText: 'a/packages/noise.ts\nnode_modules/x/index.js\n',
+          },
+        }),
+      ),
+    )
+    try {
+      const bashChips = [...bashMount.host.querySelectorAll<HTMLButtonElement>('.trace-bash-files button.turn-touched-file-chip')]
+      assert.equal(bashChips.length, 3, 'renders chips from bash command only, ignoring noisy stdout')
+      await act(async () => {
+        bashChips[0]!.click()
+        await flush()
+      })
+      assert.deepEqual(opened, [
+        { kind: 'workspace-file', conversationId: 40, path: '~/.config/app.toml' },
+      ])
+    } finally {
+      bashMount.unmount()
+      fetchStub.restore()
       resetBody()
     }
   })

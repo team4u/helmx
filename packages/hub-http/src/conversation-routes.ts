@@ -347,15 +347,30 @@ export async function handleConversationsDomain(
     if (rawPath === null || rawPath.trim() === '') {
       throw new ValidationError('path query parameter cannot be empty')
     }
+    const rawScopeHeader = ctx.request.headers.get('x-helmx-file-scope')?.trim().toLowerCase()
+    if (rawScopeHeader !== undefined && rawScopeHeader !== '' && rawScopeHeader !== 'workspace' && rawScopeHeader !== 'node') {
+      throw new ValidationError("x-helmx-file-scope header must be 'workspace' or 'node'")
+    }
+    const scope = rawScopeHeader === 'node' ? 'node' : 'workspace'
     const inline = parseOptionalBooleanFlag(ctx.url, 'inline') === true
     assertPort(kernel.conversations.readConversationFile, 'current runtime does not support reading conversation workspace files')
-    const result = await kernel.conversations.readConversationFile(id, rawPath, ctx.request.signal)
+    const result = await kernel.conversations.readConversationFile(id, rawPath, {
+      scope,
+      ...(ctx.authKind !== undefined ? { authKind: ctx.authKind } : {}),
+      signal: ctx.request.signal,
+    })
     const headers: Record<string, string> = {
       'content-type': result.mimeType,
       'content-length': String(result.bytes.byteLength),
       'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff',
       'content-disposition': buildContentDisposition(result.name, inline),
+      'x-helmx-resolved-path': encodeURIComponent(result.resolvedPath),
+      'x-helmx-inside-cwd': result.insideCwd ? '1' : '0',
+      'access-control-expose-headers': 'x-helmx-resolved-path,x-helmx-inside-cwd,x-helmx-workspace-path',
+    }
+    if (result.insideCwd && result.workspacePath !== undefined) {
+      headers['x-helmx-workspace-path'] = encodeURIComponent(result.workspacePath)
     }
     if (inline && (result.mimeType.startsWith('text/html') || result.mimeType.startsWith('image/svg+xml'))) {
       headers['content-security-policy'] = 'sandbox'

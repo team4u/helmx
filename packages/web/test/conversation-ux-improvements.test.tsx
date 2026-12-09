@@ -401,38 +401,56 @@ describe('WebUI conversation UX improvements', () => {
       assert.deepEqual(copiedTexts, ['full output\n'])
 
       const pathLinks = host.querySelectorAll('button.trace-path-link')
-      assert.equal(pathLinks.length, 2, 'only workspace paths (/repo/src/app.ts & src/index.ts) are clickable')
+      assert.equal(pathLinks.length, 3, 'all workspace and outside-cwd node paths (/repo/src/app.ts, /outside/secret.txt & src/index.ts) are clickable')
       assert.ok(host.textContent?.includes('/outside/secret.txt'))
 
-      await act(async () => {
-        ;(pathLinks[0] as HTMLButtonElement).click()
-        await flushMicrotasks()
-      })
-      assert.equal(store.getSnapshot().activeModal, null)
-      assert.deepEqual(store.getSnapshot().rightStage.tabs, [
-        {
-          kind: 'file',
-          conversationId: 1,
-          path: 'src/app.ts',
-          startLine: 11,
-        },
-      ])
-      assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/app.ts')
+      const origFetch = globalThis.fetch
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input)
+        const isIndex = url.includes('src%2Findex.ts')
+        const rel = isIndex ? 'src/index.ts' : 'src/app.ts'
+        return new Response(new Blob(['export const a = 1\n'], { type: 'text/plain; charset=utf-8' }), {
+          status: 200,
+          headers: {
+            'x-helmx-resolved-path': encodeURIComponent(`/repo/${rel}`),
+            'x-helmx-inside-cwd': '1',
+            'x-helmx-workspace-path': encodeURIComponent(rel),
+          },
+        })
+      }) as typeof fetch
+      try {
+        await act(async () => {
+          ;(pathLinks[0] as HTMLButtonElement).click()
+          await flushMicrotasks()
+        })
+        assert.equal(store.getSnapshot().activeModal, null)
+        assert.deepEqual(store.getSnapshot().rightStage.tabs, [
+          {
+            kind: 'file',
+            conversationId: 1,
+            path: 'src/app.ts',
+            startLine: 11,
+          },
+        ])
+        assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/app.ts')
 
-      await act(async () => {
-        ;(pathLinks[1] as HTMLButtonElement).click()
-        await flushMicrotasks()
-      })
-      assert.equal(store.getSnapshot().activeModal, null)
-      assert.deepEqual(store.getSnapshot().rightStage.tabs, [
-        {
-          kind: 'file',
-          conversationId: 1,
-          path: 'src/index.ts',
-          startLine: 42,
-        },
-      ])
-      assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/index.ts')
+        await act(async () => {
+          ;(pathLinks[2] as HTMLButtonElement).click()
+          await flushMicrotasks()
+        })
+        assert.equal(store.getSnapshot().activeModal, null)
+        assert.deepEqual(store.getSnapshot().rightStage.tabs, [
+          {
+            kind: 'file',
+            conversationId: 1,
+            path: 'src/index.ts',
+            startLine: 42,
+          },
+        ])
+        assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/index.ts')
+      } finally {
+        globalThis.fetch = origFetch
+      }
     } finally {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
     }
@@ -1500,10 +1518,25 @@ describe('WebUI conversation UX improvements', () => {
       assert.equal(skillChip.textContent?.trim(), 'Git Commit (git-commit)')
       assert.equal(body1.textContent?.trim(), 'Git Commit (git-commit)\n请检查改动')
 
-      // Clicking core:workspace ref calls openFilePreview with parsed line range
-      await act(async () => {
-        refChips[0]!.click()
-      })
+      // Clicking core:workspace ref prefetches and calls openFilePreview with parsed line range
+      const origFetch = globalThis.fetch
+      globalThis.fetch = (async () =>
+        new Response(new Blob(['export {}\n'], { type: 'text/plain; charset=utf-8' }), {
+          status: 200,
+          headers: {
+            'x-helmx-resolved-path': encodeURIComponent('/repo/src/app.ts'),
+            'x-helmx-inside-cwd': '1',
+            'x-helmx-workspace-path': encodeURIComponent('src/app.ts'),
+          },
+        })) as typeof fetch
+      try {
+        await act(async () => {
+          refChips[0]!.click()
+          await flushMicrotasks()
+        })
+      } finally {
+        globalThis.fetch = origFetch
+      }
       assert.deepEqual(previewRequests[0], {
         conversationId: 77,
         path: 'src/app.ts',

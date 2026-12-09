@@ -21,6 +21,7 @@ import {
 } from './context-references.js'
 import { SKILL_INVOCATION_TOKEN_KIND, remarkLeadingSkillInvocations } from './markdown-model.js'
 import { MarkdownView } from './MarkdownView.js'
+import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
 import { TimelineQueuedHead } from './TimelineQueuedHead.js'
 import {
@@ -92,7 +93,8 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openFilePreview, openTarget, pushNotice } = useStoreActions()
+  const { openTarget, pushNotice } = useStoreActions()
+  const openFile = useOpenWorkspaceFile()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
   const [forking, setForking] = useState(false)
@@ -297,7 +299,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                 const onClick =
                   workspaceTarget !== null
                     ? () => {
-                        openFilePreview({
+                        void openFile({
                           conversationId: conversation.id,
                           path: workspaceTarget.path,
                           ...(workspaceTarget.startLine !== undefined ? { startLine: workspaceTarget.startLine } : {}),

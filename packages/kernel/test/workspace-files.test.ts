@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { createPlatform } from '@helmx/platform'
 import http from 'node:http'
 import { afterAll, beforeAll, describe, it } from 'vitest'
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { HelmxError } from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
@@ -386,6 +386,136 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
     assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'not_implemented')
   })
 
+  it('supports X-Helmx-File-Scope: node for outside-cwd, non-ASCII, tilde, CORS, and process restrictToCwd guard', async () => {
+    const outsideDir = join(root, '节点外目录')
+    const outsideFile = join(outsideDir, '配置.toml')
+    await mkdir(outsideDir, { recursive: true })
+    await writeFile(outsideFile, 'mode = "node"\n', 'utf8')
+
+    // Default scope (without X-Helmx-File-Scope: node) rejects outside-cwd absolute path
+    const blockedRes = await requestFile(convId, `?path=${encodeURIComponent(outsideFile)}`)
+    assert.equal(blockedRes.status, 403)
+
+    // Invalid scope header is rejected with 400
+    const badScopeRes = await handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${convId}/files/content?path=${encodeURIComponent(outsideFile)}`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-helmx-file-scope': 'everything',
+        },
+      }),
+    )
+    assert.equal(badScopeRes.status, 400)
+
+    // CORS preflight allows x-helmx-file-scope
+    const preflight = await handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${convId}/files/content?path=a.txt`, {
+        method: 'OPTIONS',
+        headers: { origin: 'http://localhost:3201' },
+      }),
+    )
+    assert.equal(preflight.status, 204)
+    assert.match(preflight.headers.get('access-control-allow-headers') ?? '', /x-helmx-file-scope/i)
+
+    // Node scope succeeds on non-ASCII outside-cwd path and percent-encodes X-Helmx-Resolved-Path
+    const nodeRes = await handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${convId}/files/content?path=${encodeURIComponent(outsideFile)}&inline=1`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          origin: 'http://localhost:3201',
+          'x-helmx-file-scope': 'node',
+        },
+      }),
+    )
+    assert.equal(nodeRes.status, 200)
+    assert.equal(await nodeRes.text(), 'mode = "node"\n')
+    assert.equal(nodeRes.headers.get('x-helmx-inside-cwd'), '0')
+    assert.equal(nodeRes.headers.get('x-helmx-workspace-path'), null)
+    const encodedResolved = nodeRes.headers.get('x-helmx-resolved-path')
+    assert.ok(encodedResolved !== null)
+    assert.equal(decodeURIComponent(encodedResolved), await realpath(outsideFile))
+    assert.match(nodeRes.headers.get('access-control-expose-headers') ?? '', /x-helmx-resolved-path/i)
+
+    // Node scope for inside-cwd path reports insideCwd=1 and normalized X-Helmx-Workspace-Path
+    const insideAbs = join(workspaceDir, 'inside-node-check.md')
+    await writeFile(insideAbs, '# inside\n', 'utf8')
+    const insideRes = await handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${convId}/files/content?path=${encodeURIComponent(insideAbs)}&inline=1`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-helmx-file-scope': 'node',
+        },
+      }),
+    )
+    assert.equal(insideRes.status, 200)
+    assert.equal(insideRes.headers.get('x-helmx-inside-cwd'), '1')
+    assert.equal(decodeURIComponent(insideRes.headers.get('x-helmx-workspace-path') ?? ''), 'inside-node-check.md')
+
+    // Bare `~` directory fails cleanly with 400 not_a_regular_file
+    const tildeDirRes = await handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${convId}/files/content?path=~`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-helmx-file-scope': 'node',
+        },
+      }),
+    )
+    assert.equal(tildeDirRes.status, 400)
+    assert.equal(((await tildeDirRes.json()) as { error: { code: string } }).error.code, 'not_a_regular_file')
+
+    // Process token on a profile with restrictToCwd=true is still restricted to cwd even with X-Helmx-File-Scope: node
+    await kernel.profiles.save({
+      id: 'strict-reader',
+      name: 'Strict Reader',
+      cwd: workspaceDir,
+      restrictToCwd: true,
+    })
+    const strictConv = await kernel.conversations.createConversation({
+      title: 'strict-conv',
+      profileId: 'strict-reader',
+      cwd: workspaceDir,
+    })
+    const procTokenHandle = kernel.processTokens.createProcessToken()
+    try {
+      const restrictedProcRes = await handler(
+        new Request(`http://127.0.0.1:3202/api/conversations/${strictConv.id}/files/content?path=${encodeURIComponent(outsideFile)}`, {
+          headers: {
+            authorization: `Bearer ${procTokenHandle.token}`,
+            'x-helmx-file-scope': 'node',
+          },
+        }),
+      )
+      assert.equal(restrictedProcRes.status, 403)
+      assert.equal(((await restrictedProcRes.json()) as { error: { code: string } }).error.code, 'path_outside_workspace')
+    } finally {
+      procTokenHandle.dispose()
+    }
+
+    // Human user token can still preview outside-cwd file on that conversation
+    const humanStrictRes = await handler(
+      new Request(`http://127.0.0.1:3202/api/conversations/${strictConv.id}/files/content?path=${encodeURIComponent(outsideFile)}`, {
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-helmx-file-scope': 'node',
+        },
+      }),
+    )
+    assert.equal(humanStrictRes.status, 200)
+
+    if (process.platform === 'linux') {
+      const procSelfRes = await handler(
+        new Request(`http://127.0.0.1:3202/api/conversations/${convId}/files/content?path=${encodeURIComponent('/proc/self/environ')}`, {
+          headers: {
+            authorization: `Bearer ${token}`,
+            'x-helmx-file-scope': 'node',
+          },
+        }),
+      )
+      assert.equal(procSelfRes.status, 403)
+      assert.equal(((await procSelfRes.json()) as { error: { code: string } }).error.code, 'permission_denied')
+    }
+  })
+
   it('reads remote node workspace files over EnvFabric and rejects offline nodes with 409 node_offline', async () => {
     const remoteWs = join(root, 'remote-ws')
     const remoteData = join(root, 'remote-node-data')
@@ -437,6 +567,22 @@ describe('workspace file reader & HTTP GET /api/conversations/:id/files/content'
       const escapeSymlink = await requestFile(remoteConv.id, '?path=escape-remote.txt')
       assert.equal(escapeSymlink.status, 403)
       assert.equal(((await escapeSymlink.json()) as { error: { code: string } }).error.code, 'path_outside_workspace')
+
+      // With X-Helmx-File-Scope: node, outside-cwd file on the remote node is readable over EnvFabric
+      const remoteNodeOutsideRes = await handler(
+        new Request(
+          `http://127.0.0.1:3202/api/conversations/${remoteConv.id}/files/content?path=${encodeURIComponent(remoteOutside)}&inline=1`,
+          {
+            headers: {
+              authorization: `Bearer ${token}`,
+              'x-helmx-file-scope': 'node',
+            },
+          },
+        ),
+      )
+      assert.equal(remoteNodeOutsideRes.status, 200)
+      assert.equal(await remoteNodeOutsideRes.text(), 'remote-outside-secret')
+      assert.equal(remoteNodeOutsideRes.headers.get('x-helmx-inside-cwd'), '0')
 
       // Close daemon -> offline node must fail with 409 node_offline, never fall back to local
       await daemon.close()
