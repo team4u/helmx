@@ -14,7 +14,6 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import {
-  bindSessionDocRuntime,
   patchSessionDocTimings,
   resetSessionDocSubscriptions,
   resetSessionDocTimings,
@@ -22,6 +21,7 @@ import {
 } from '../src/lib/session-docs.js'
 import { usePluginSessionDocValue, usePluginSessionDocDiagnostics, usePluginSessionDocState, type PluginDocState } from '@helmx/plugin-client'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
+import { stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore } from './helpers/store.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { TestStoreProvider } from './helpers/host-store.js'
@@ -122,7 +122,7 @@ describe("session-docs-hooks", () => {
 
   test('StrictMode 挂载-卸载-重挂载：订阅恢复且引用稳定（不无限重渲染）', async () => {
     resetSessionDocSubscriptions()
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       return new Response(
         new ReadableStream<Uint8Array>({
           start(controller) {
@@ -146,7 +146,7 @@ describe("session-docs-hooks", () => {
     resetSessionDocSubscriptions()
     let streamOpens = 0
     let capturedUrl = ''
-    const restore = bindSessionDocRuntime(async (input: RequestInfo | URL) => {
+    const restore = stubFetch(async (input: RequestInfo | URL) => {
       streamOpens++
       capturedUrl = String(input)
       return new Response(
@@ -183,7 +183,7 @@ describe("session-docs-hooks", () => {
 
   test('delete 帧初值契约：单值 hook 一致暴露 initial', async () => {
     resetSessionDocSubscriptions()
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       return new Response(
         new ReadableStream<Uint8Array>({
           start(controller) {
@@ -206,7 +206,7 @@ describe("session-docs-hooks", () => {
   test('订阅请求携带 Bearer（鉴权回归）', async () => {
     resetSessionDocSubscriptions()
     let capturedAuth: string | undefined
-    const restore = bindSessionDocRuntime(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const restore = stubFetch(async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedAuth = (init?.headers as Record<string, string>)?.Authorization
       return new Response(
         new ReadableStream<Uint8Array>({
@@ -219,7 +219,7 @@ describe("session-docs-hooks", () => {
         }),
         { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
       )
-    }, () => 'probe-token')
+    }, 'probe-token')
     const { reads, harness } = mountProbes(makeTestStore())
     for (let i = 0; i < 30 && reads().value === undefined; i++) await act(async () => {})
     assert.equal(reads().value, 1)
@@ -231,7 +231,7 @@ describe("session-docs-hooks", () => {
   test('usePluginSessionDocState：三态 loading -> error -> retry() -> ready 端到端链路', async () => {
     resetSessionDocSubscriptions()
     let attempt = 0
-    const restore = bindSessionDocRuntime(async () => {
+    const restore = stubFetch(async () => {
       attempt += 1
       if (attempt === 1) {
         return new Response(JSON.stringify({ error: { message: 'session doc unavailable' } }), {
@@ -250,7 +250,7 @@ describe("session-docs-hooks", () => {
         }),
         { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
       )
-    }, () => 'probe-token')
+    }, 'probe-token')
     let latest: PluginDocState<{ ok: boolean }> | undefined
     const readLatest = (): PluginDocState<{ ok: boolean }> | undefined => latest
     function StateProbe(): React.ReactNode {
