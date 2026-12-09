@@ -18,8 +18,8 @@ import {
 
 /** Live snapshot input for openSpace's space jump-back target verdict. */
 export interface SpaceTargetInput {
-  conversations: ConversationSummary[]
-  profiles: Profile[]
+  conversations: ReadonlyArray<ConversationSummary>
+  profiles: ReadonlyArray<Profile>
   plugins: ReadonlyArray<{ id: string } & PluginActivityLike>
   /** Whether static assets finished loading this round (before that, profile existence cannot be falsified; treat as available). */
   assetsLoaded: boolean
@@ -65,7 +65,7 @@ export function collectQuickEntryScreenKeys(
     sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
     screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   },
-  conversations: ConversationSummary[],
+  conversations: ReadonlyArray<ConversationSummary>,
   plugins?: ReadonlyArray<{ id: string } & PluginActivityLike>,
 ): Set<string> {
   const isPluginActive = (pluginId: string): boolean => {

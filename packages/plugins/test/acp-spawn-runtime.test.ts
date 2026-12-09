@@ -36,8 +36,10 @@ import {
   type SwarmMemberDriverSettledEvent,
 } from '../src/contracts.js'
 import {
+  ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   createAcpPlugin,
+  type AcpExecutionRecord,
 } from '../src/acp.js'
 import {
   MemoryConfigStore,
@@ -155,6 +157,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     const configStore = new MemoryConfigStore()
     const kvStore = new MemoryKvStore()
     const secretsMap = new Map<string, string>()
+    const secretFailures = new Set<string>()
     const activeRedactions = new Set<string>()
     const issuedTokens: Array<{ token: string; principal: string; allowActions: readonly string[]; disposed: boolean }> = []
     let tokenSeq = 0
@@ -188,7 +191,10 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
         ],
       },
       secrets: {
-        get: async (_pluginId: string, key: string) => secretsMap.get(key),
+        get: async (_pluginId: string, key: string) => {
+          if (secretFailures.has(key)) throw new HelmxError('internal', `secret store unavailable for ${key}`)
+          return secretsMap.get(key)
+        },
         set: async (_pluginId: string, key: string, value: string) => {
           secretsMap.set(key, value)
         },
@@ -390,7 +396,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       await cleanupDir(tmp)
     })
 
-    return { host, tmp, pipes, gateCalls, issuedTokens, secretsMap, activeRedactions }
+    return { host, tmp, pipes, gateCalls, issuedTokens, secretsMap, secretFailures, activeRedactions, kvStore }
   }
 
   async function saveFakeAgent(
@@ -403,6 +409,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       env?: Record<string, string>
       secretEnv?: Record<string, string>
       approvalMode?: 'auto' | 'ask'
+      maxConcurrentSessions?: number
     },
   ) {
     return host.invokeAction(ACP_PLUGIN_ID, 'save', {
@@ -411,6 +418,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       enabled: true,
       defaultNodeId: extra?.defaultNodeId ?? 'local',
       ...(extra?.defaultCwd !== undefined ? { defaultCwd: extra.defaultCwd } : {}),
+      ...(extra?.maxConcurrentSessions !== undefined ? { maxConcurrentSessions: extra.maxConcurrentSessions } : {}),
       command: process.execPath,
       args: extra?.args ?? [FAKE_CLI_PATH],
       env: extra?.env ?? {},
@@ -643,6 +651,72 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       ),
       (err: unknown) => err instanceof HelmxError && err.code === 'acp_session_unresumable',
     )
+  })
+
+  test('cold resume falls back to session/load when session/resume fails and never loads an agent without load support', async () => {
+    const { host, tmp } = await setupHost()
+    const fallbackTrace = join(tmp, 'load-fallback.json')
+    const resumeOnlyTrace = join(tmp, 'resume-only.json')
+    await saveFakeAgent(host, 'resume-fails', {
+      env: { FAKE_ACP_STATE_FILE: fallbackTrace, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1', FAKE_ACP_FAIL_RESUME: '1' },
+    })
+    await saveFakeAgent(host, 'resume-only-fails', {
+      env: { FAKE_ACP_STATE_FILE: resumeOnlyTrace, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '0', FAKE_ACP_FAIL_RESUME: '1' },
+    })
+
+    const executionIds: Record<string, string> = {}
+    for (const id of ['resume-fails', 'resume-only-fails']) {
+      await host.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: 1,
+          prompt: `init ${id}`,
+          agentType: `acp:${id}`,
+          onResolved: (info) => {
+            executionIds[id] = info.executionId!
+          },
+        } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      )
+      await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: id })
+    }
+
+    // Rejected session/resume on a resumable+loadable agent -> session/load fallback with replay filtered
+    const reply = (await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'after failed resume',
+        agentType: 'acp:resume-fails',
+        resume: executionIds['resume-fails']!,
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )) as string
+    assert.ok(reply.includes('after failed resume') && !reply.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), reply)
+    const coldStartRpcs = readTrace(fallbackTrace)
+      .map((e) => e['event'])
+      .filter((event) => event === 'session/resume' || event === 'session/load')
+    assert.deepEqual(coldStartRpcs, ['session/resume', 'session/load'])
+
+    // Rejected session/resume on a resume-only agent -> 409 acp_session_unresumable carrying the resume error, no session/load
+    await assert.rejects(
+      host.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: 1,
+          prompt: 'cannot resume',
+          agentType: 'acp:resume-only-fails',
+          resume: executionIds['resume-only-fails']!,
+        } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      ),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'acp_session_unresumable' &&
+        err.status === 409 &&
+        err.message.includes('session expired'),
+    )
+    assert.equal(readTrace(resumeOnlyTrace).some((e) => e['event'] === 'session/load'), false)
   })
 
   test('request.schema returns parsed JS value with 1-shot corrective retry & request.gate executes once', async () => {
@@ -1174,6 +1248,85 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     )
     assert.equal(issuedTokens.length, 3)
     assert.equal(issuedTokens[2]!.disposed, true, 'unused token must be disposed when agent lacks mcpCapabilities.http')
+  })
+
+  test('slot open failures dispose the minted hxr~ token and release the capacity reservation: initialize rejected, secret store down, 429, cold resume without persisted session', async () => {
+    const { host, tmp, issuedTokens, secretFailures, kvStore } = await setupHost({
+      parentProfile: { id: 'assistant', name: 'Assistant' },
+    })
+    const traceFile = join(tmp, 'open-failure.json')
+    // maxConcurrentSessions: 1 turns a leaked `openingByAgent` reservation into a 429 on the retry below
+    const env = { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1' }
+    const spawn = (prompt: string, extra?: Partial<AgentSpawnRequest>) =>
+      host.runHookAround(
+        'agent_spawn',
+        { parentConversationId: 1, prompt, agentType: 'acp:open-fail', ...extra } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      )
+    const latestToken = () => issuedTokens[issuedTokens.length - 1]!
+
+    // 1. initialize rejected -> 502 acp_rpc_error, token disposed, no session opened
+    await saveFakeAgent(host, 'open-fail', { env: { ...env, FAKE_ACP_FAIL_INIT: '1' }, maxConcurrentSessions: 1 })
+    await assert.rejects(
+      spawn('init rejected'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'acp_rpc_error' && err.status === 502,
+    )
+    assert.equal(issuedTokens.length, 1)
+    assert.equal(latestToken().disposed, true, 'minted token must be disposed when initialize is rejected')
+    assert.equal(readTrace(traceFile).some((e) => e['event'] === 'session/new'), false)
+
+    // 2. Secret store failure before launch -> token disposed, reservation released
+    await saveFakeAgent(host, 'open-fail', { env, maxConcurrentSessions: 1, secretEnv: { API_KEY: 'sk-fail' } })
+    secretFailures.add('env:open-fail:API_KEY')
+    await assert.rejects(spawn('secrets down'), (err: unknown) => err instanceof HelmxError && err.code === 'internal')
+    assert.equal(issuedTokens.length, 2)
+    assert.equal(latestToken().disposed, true, 'minted token must be disposed when secrets cannot be loaded')
+    secretFailures.clear()
+
+    // Both failures released their reservation: with maxConcurrentSessions: 1 the next open still succeeds
+    assert.ok(((await spawn('retry after failures')) as string).includes('retry after failures'))
+    assert.equal(latestToken().disposed, false)
+
+    // 3. Capacity exhausted (429 before any launch) -> token disposed while the busy slot keeps its own
+    await saveFakeAgent(host, 'open-fail', { env: { ...env, FAKE_ACP_HANG_MS: '400' }, maxConcurrentSessions: 1 })
+    const occupying = spawn('occupy the only slot')
+    await waitFor(
+      () => readTrace(traceFile).some((e) => e['event'] === 'session/prompt' && e['promptText'] === 'occupy the only slot'),
+      { timeoutMs: 5000 },
+    )
+    const busyToken = latestToken()
+    await assert.rejects(
+      spawn('over capacity'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_capacity_exhausted' && err.status === 429,
+    )
+    assert.equal(latestToken().disposed, true, 'minted token must be disposed when capacity rejects the open')
+    assert.equal(busyToken.disposed, false)
+    await occupying
+
+    // 4. Cold resume of a record without a persisted acpSessionId -> 409 before any capacity check, token disposed
+    kvStore.put(
+      ACP_PLUGIN_ID,
+      ACP_EXECUTIONS_KV,
+      'acp_no_session',
+      JSON.stringify({
+        executionId: 'acp_no_session',
+        agentId: 'open-fail',
+        parentConversationId: 1,
+        nodeId: 'local',
+        cwd: tmp,
+        model: 'fake-model-1',
+        status: 'completed',
+        toolCalls: [],
+        outputPreview: '',
+        createdAt: 1,
+        updatedAt: Date.now(),
+      } satisfies AcpExecutionRecord),
+    )
+    await assert.rejects(
+      spawn('resume without session', { resume: 'acp_no_session' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'acp_session_unresumable' && err.status === 409,
+    )
+    assert.equal(latestToken().disposed, true, 'minted token must be disposed when the record has no persisted session')
   })
 
   test('inspect: reads live in-flight trajectory with secret redaction, exposes thinkingLevel and redacted lastError on failure', async () => {

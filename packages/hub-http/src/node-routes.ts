@@ -1,15 +1,15 @@
 /**
  * Node domain routes: /api/nodes (list/issue/remove/upgrade/port-forwarding) and
  * POST /api/env/exec (cross-node command execution, NDJSON streaming or single JSON response).
+ * The JSON operations execute the kernel `core:nodes` commands (the same execution behind
+ * `core:nodes.*` actions); `nodes.issue`, the foreground forward routes and `/api/env/exec` are HTTP-only.
  */
 import {
   HelmxError,
   NODE_CORE_OPERATIONS,
-  isStrictSemver,
   isValidForwardId,
   isValidNodeId,
   REQUEST_SCHEMAS,
-  stripSemverVPrefix,
   redactJsonValue,
   isAbsoluteTargetPath,
   type EnvExecStreamFrame,
@@ -20,13 +20,20 @@ import {
   requireHttpUrl,
   requireUtf16LengthAtMost,
   ValidationError,
-  type SecretStash,
+  createNodeCommands,
+  ForwardSessionNotFoundError,
+  type NodeCommandsDeps,
   type NodeManager,
+  type SecretStash,
 } from '@helmx/kernel'
 import type { NodeForwardService } from '@helmx/envfabric'
 import { jsonOk, errorResponse, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
-import { createCoreOperationRouter } from './core-operation-router.js'
+import {
+  bindCoreOperationCommands,
+  createCoreOperationRouter,
+  type CoreOperationHttpHandler,
+} from './core-operation-router.js'
 import { decodeSegment } from './route-match.js'
 import {
   assertPort,
@@ -37,13 +44,13 @@ import {
   type RouteContext,
 } from './route-context.js'
 
-export interface NodeRoutesTarget {
-  readonly nodes: Pick<NodeManager, 'listNodes' | 'removeNode' | 'execEnv'> & {
-    issueNodeToken(nodeId: string, opts?: { hubUrl?: string }): Promise<NodeIssuedToken>
-  } & Partial<Pick<NodeManager, 'getHubAccess' | 'checkNodeUpgrade' | 'upgradeNode' | 'retryNodeAutoUpgrade' | 'listNodeDirectories'>>
-  readonly nodeForward?: Partial<
-    Pick<NodeForwardService, 'start' | 'stop' | 'get' | 'list' | 'onEvent' | 'onStopped' | 'acquireLease'>
-  >
+export interface NodeRoutesTarget extends NodeCommandsDeps {
+  readonly nodes: NodeCommandsDeps['nodes'] &
+    Pick<NodeManager, 'execEnv'> & {
+      issueNodeToken(nodeId: string, opts?: { hubUrl?: string }): Promise<NodeIssuedToken>
+    }
+  readonly nodeForward: NodeCommandsDeps['nodeForward'] &
+    Partial<Pick<NodeForwardService, 'start' | 'onEvent' | 'onStopped' | 'acquireLease'>>
   readonly stash?: Pick<SecretStash, 'redact'> & Partial<Pick<SecretStash, 'createStreamingRedactor'>>
 }
 
@@ -63,23 +70,26 @@ function requireNodeForwardPort<K extends keyof NonNullable<NodeRoutesTarget['no
     Required<Pick<NonNullable<NodeRoutesTarget['nodeForward']>, K>>
 }
 
-const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (kernel: Pick<NodeRoutesTarget, 'nodes' | 'nodeForward'>) => ({
-    'nodes.list': () => kernel.nodes.listNodes(),
+/** The forward detail/stop routes answer a missing session with their historical id-free 404 body (actions keep the kernel message). */
+function forwardNotFoundAsResponse(handler: CoreOperationHttpHandler): CoreOperationHttpHandler {
+  return async (input, ctx) => {
+    try {
+      return await (typeof handler === 'function' ? handler : handler.handle)(input, ctx)
+    } catch (error) {
+      if (error instanceof ForwardSessionNotFoundError) {
+        return errorResponse(ctx.redactor, 404, 'not_found', 'forwarding session not found or already stopped')
+      }
+      throw error
+    }
+  }
+}
 
-    'nodes.endpoints': () => {
-      assertPort(kernel.nodes.getHubAccess, 'current runtime does not support hub access endpoint listing')
-      return kernel.nodes.getHubAccess()
-    },
-
-    'nodes.dirs': (input, { route }) => {
-      assertPort(kernel.nodes.listNodeDirectories, 'current runtime does not support node directory listing')
-      return kernel.nodes.listNodeDirectories(input.id as string, {
-        ...(typeof input.path === 'string' ? { path: input.path } : {}),
-        ...(input.includeFiles === true ? { includeFiles: true } : {}),
-        signal: route.request.signal,
-      })
-    },
-
+const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (kernel: NodeRoutesTarget) => {
+  const commands = bindCoreOperationCommands(createNodeCommands(kernel))
+  return {
+    ...commands,
+    'nodes.forward_inspect': forwardNotFoundAsResponse(commands['nodes.forward_inspect']),
+    'nodes.forward_stop': forwardNotFoundAsResponse(commands['nodes.forward_stop']),
     'nodes.issue': {
       validate: (input) => {
         if (input.hubUrl !== undefined) {
@@ -98,86 +108,12 @@ const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (
         }
       },
     },
-
-    'nodes.remove': async (input) => {
-      await kernel.nodes.removeNode(input.id as string)
-      return { ok: true }
-    },
-
-    'nodes.upgrade_check': {
-      validate: (input) => ({
-        id: input.id,
-        ...(input.registryUrl !== undefined
-          ? { registryUrl: requireHttpUrl(input.registryUrl, 'registryUrl') }
-          : {}),
-      }),
-      handle: (input) => {
-        assertPort(kernel.nodes.checkNodeUpgrade, 'current runtime does not support node upgrade check')
-        const query = input.registryUrl !== undefined ? { registryUrl: input.registryUrl as string } : {}
-        return kernel.nodes.checkNodeUpgrade(input.id as string, query)
-      },
-    },
-
-    'nodes.upgrade': {
-      validate: (input) => {
-        const out: { id: string; targetVersion?: string; registryUrl?: string; force?: boolean } = {
-          id: input.id as string,
-        }
-        if (input.targetVersion !== undefined) {
-          const target = input.targetVersion as string
-          if (target.trim() === '') {
-            throw new ValidationError('targetVersion must be a non-empty version (omit to upgrade to latest)')
-          }
-          out.targetVersion = requireVersionField(target)
-        }
-        if (input.registryUrl !== undefined) {
-          out.registryUrl = requireHttpUrl(input.registryUrl, 'registryUrl')
-        }
-        if (input.force !== undefined) {
-          out.force = input.force as boolean
-        }
-        return out
-      },
-      handle: (input) => {
-        assertPort(kernel.nodes.upgradeNode, 'current runtime does not support node upgrade')
-        const opts: { targetVersion?: string; registryUrl?: string; force?: boolean } = {}
-        if (input.targetVersion !== undefined) opts.targetVersion = input.targetVersion as string
-        if (input.registryUrl !== undefined) opts.registryUrl = input.registryUrl as string
-        if (input.force !== undefined) opts.force = input.force as boolean
-        return kernel.nodes.upgradeNode(input.id as string, opts)
-      },
-    },
-
-    'nodes.auto_upgrade_retry': (input) => {
-      assertPort(kernel.nodes.retryNodeAutoUpgrade, 'current runtime does not support automatic node upgrade retry')
-      return { ok: true, autoUpgrade: kernel.nodes.retryNodeAutoUpgrade(input.id as string) }
-    },
-
-    'nodes.forwards': () => requireNodeForwardPort(kernel, 'list').list(),
-
-    'nodes.forward_inspect': (input, { redactor }) => {
-      const session = requireNodeForwardPort(kernel, 'get').get(input.id as string)
-      if (session === undefined) {
-        return errorResponse(redactor, 404, 'not_found', 'forwarding session not found or already stopped')
-      }
-      return session
-    },
-
-    'nodes.forward_stop': async (input, { redactor }) => {
-      const forward = requireNodeForwardPort(kernel, 'stop')
-      const forwardId = input.id as string
-      // Idempotency expressed via 404: stopping an absent forward returns 404 (prevents duplicate exit errors).
-      if (forward.get !== undefined && forward.get(forwardId) === undefined) {
-        return errorResponse(redactor, 404, 'not_found', 'forwarding session not found or already stopped')
-      }
-      await forward.stop(forwardId)
-      return { ok: true }
-    },
-  }))
+  }
+})
 
 export async function handleNodeDomain(
   ctx: RouteContext,
-  kernel: Pick<NodeRoutesTarget, 'nodes' | 'nodeForward'>,
+  kernel: NodeRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   const { method, segments } = ctx
@@ -216,15 +152,6 @@ function requireNodeSegment(raw: string): string {
     throw new ValidationError('nodeId must match /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/ (starts with an alphanumeric character, may contain . _ -)')
   }
   return decoded
-}
-
-/** Boundary validation for targetVersion: optional single v/V prefix after trim, remainder must be strict SemVer (single implementation in @helmx/protocol/semver). */
-function requireVersionField(raw: string): string {
-  const bare = stripSemverVPrefix(raw)
-  if (!isStrictSemver(bare)) {
-    throw new ValidationError('targetVersion must be strict SemVer (optional single v prefix, e.g. 1.2.3 or v1.2.3)')
-  }
-  return raw
 }
 
 /**

@@ -653,28 +653,16 @@ export function excludePrimaryTargetFrame(
   return pruneRightStageFrames(stage, (frame) => isDuplicateOfPrimaryTarget(frame, primaryTarget))
 }
 
+/** Whether the frame is a conversation tab or a companion (`workbench` / `file` / `artifact`) bound to `conversationId`. */
+function isConversationCompanionFrame(frame: RightStageFrame, conversationId: number): boolean {
+  return 'conversationId' in frame && frame.conversationId === conversationId
+}
+
 export function removeConversationFromRightStage(
   stage: RightStageState,
   conversationId: number,
 ): RightStageState {
-  return pruneRightStageFrames(stage, (frame) => {
-    if (frame.kind === 'conversation') return frame.conversationId === conversationId
-    if (frame.kind === 'workbench' || frame.kind === 'file' || frame.kind === 'artifact') {
-      return frame.conversationId === conversationId
-    }
-    return false
-  })
-}
-
-/**
- * Prune disabled or invalid plugin-backed frames (`screen`, `workbench` `plugin:<id>/<panel>`,
- * or plugin-managed `agent` frames) from a right-stage tab group.
- */
-export function pruneDisabledPluginFromRightStage(
-  stage: RightStageState,
-  isDisabledOrInvalid: (frame: RightStageFrame) => boolean,
-): RightStageState {
-  return pruneRightStageFrames(stage, isDisabledOrInvalid)
+  return pruneRightStageFrames(stage, (frame) => isConversationCompanionFrame(frame, conversationId))
 }
 
 export function activeRightStageFrame(stage: RightStageState): RightStageFrame | undefined {
@@ -740,12 +728,7 @@ export function collectRightStageConversationIds(stage: RightStageState): number
   const ids: number[] = []
   const seen = new Set<number>()
   for (const frame of stage.tabs) {
-    let id: number | undefined
-    if (frame.kind === 'conversation' || frame.kind === 'file') {
-      id = frame.conversationId
-    } else if (frame.kind === 'workbench' || frame.kind === 'artifact') {
-      id = frame.conversationId
-    }
+    const id = 'conversationId' in frame ? frame.conversationId : undefined
     if (id !== undefined && !seen.has(id)) {
       seen.add(id)
       ids.push(id)
@@ -821,9 +804,7 @@ export function shouldPushRightStageFrameHistory(
   const prev = prevFrame != null ? normalizeRightStageFrame(prevFrame) : undefined
   const next = nextFrame != null ? normalizeRightStageFrame(nextFrame) : undefined
   if (prev === undefined && next === undefined) return false
-  if (prev === undefined && next !== undefined) return true
-  if (prev !== undefined && next === undefined) return false
-  if (prev === undefined || next === undefined) return false
+  if (prev === undefined || next === undefined) return next !== undefined
   if (isSameRightStageFrame(prev, next)) return false
   if (!isSameRightStageFrameIdentity(prev, next)) return true
   if (isOpeningCenterDrawer(prev, next)) return true
@@ -835,16 +816,6 @@ export interface RememberedTabRightStage {
   readonly stage: RightStageState
   readonly collapsed: boolean
   readonly maximized: boolean
-}
-
-export function cloneRightStageState(stage: RightStageState): RightStageState {
-  const normalized = normalizeRightStageState(stage)
-  return {
-    tabs: [...normalized.tabs],
-    activeKey: normalized.activeKey,
-    mru: [...normalized.mru],
-    ...(normalized.previewKey !== undefined ? { previewKey: normalized.previewKey } : {}),
-  }
 }
 
 export function isSameRememberedTabRightStage(
@@ -873,7 +844,7 @@ export function setRememberedTabRightStage(
   maximized = false,
   maxEntries = MAX_REMEMBERED_TAB_RIGHT_STAGES,
 ): void {
-  const normalized = cloneRightStageState(stage)
+  const normalized = normalizeRightStageState(stage)
   if (normalized.tabs.length === 0) {
     memory.delete(tabKey)
     return
@@ -897,7 +868,7 @@ export function getRememberedTabRightStage(
   memory.delete(tabKey)
   memory.set(tabKey, existing)
   return {
-    stage: cloneRightStageState(existing.stage),
+    stage: normalizeRightStageState(existing.stage),
     collapsed: existing.collapsed,
     maximized: existing.maximized,
   }
@@ -907,22 +878,10 @@ export function pruneConversationFromRightStageMemory(
   memory: Map<string, RememberedTabRightStage>,
   deletedConversationId: number,
 ): boolean {
-  let changed = memory.delete(`c/${deletedConversationId}`)
-  for (const [key, entry] of Array.from(memory.entries())) {
-    const pruned = removeConversationFromRightStage(entry.stage, deletedConversationId)
-    if (pruned.tabs.length === 0) {
-      memory.delete(key)
-      changed = true
-    } else if (!isSameRightStageState(pruned, entry.stage)) {
-      memory.set(key, {
-        stage: pruned,
-        collapsed: entry.collapsed,
-        maximized: entry.collapsed ? false : entry.maximized,
-      })
-      changed = true
-    }
-  }
-  return changed
+  return pruneRightStageMemory(memory, {
+    shouldPruneTabKey: (tabKey) => tabKey === `c/${deletedConversationId}`,
+    shouldPruneFrame: (frame) => isConversationCompanionFrame(frame, deletedConversationId),
+  })
 }
 
 export function pruneRightStageMemory(

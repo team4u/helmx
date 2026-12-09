@@ -443,7 +443,6 @@ export function useNotesFolderActions(input: UseNotesFolderActionsInput): NotesF
                   ...currentSession.note,
                   path: newPath,
                   title: newTitle,
-                  ...(res.sha256 !== undefined ? { sha256: res.sha256 } : {}),
                   modifiedAt: res.modifiedAt,
                   size: res.size,
                 }

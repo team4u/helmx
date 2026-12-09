@@ -26,7 +26,7 @@ import {
 import { registerBrowserNotificationNavigator } from './browser-notification.js'
 import { applyDocumentLocale } from './theme-preferences.js'
 import { modalConversationId } from './types.js'
-import { formatLocationHash, SYMMETRIC_BACK_FALLBACK_MS, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory } from './url-hash-model.js'
+import { formatLocationHash, SYMMETRIC_BACK_FALLBACK_MS, isSameLocationState, parseLocationHash, readBootLocation, shouldPushLocationHistory, type WorkspaceLocationState } from './url-hash-model.js'
 import { useGlobalShortcuts } from './use-global-shortcuts.js'
 import { useSseEvents } from './use-sse-events.js'
 import { useUnreadSync } from './use-unread-sync.js'
@@ -157,6 +157,27 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
 
   const pendingSymmetricBackRef = useRef<PendingSymmetricBack | null>(null)
 
+  /**
+   * Write `next` to the address bar honouring `store.pendingHistoryMode` (`push` / `replace` / decide by
+   * `shouldPushLocationHistory`). When `allowSymmetricBack` and the hash equals the browser's previous
+   * entry, nothing is written and that hash is returned so the caller can `history.back()` instead.
+   */
+  const writeLocationToHistory = useCallback(
+    (from: WorkspaceLocationState, next: WorkspaceLocationState, allowSymmetricBack: boolean): string | null => {
+      const nextHash = formatLocationHash(next)
+      const override = store.pendingHistoryMode
+      if (override === 'push' || (override === null && shouldPushLocationHistory(from, next))) {
+        window.history.pushState(makeHistoryState(window.location.hash), '', nextHash)
+      } else if (allowSymmetricBack && override === null && readHistoryPrevHash() === nextHash) {
+        return nextHash
+      } else {
+        window.history.replaceState(override === 'replace' ? null : window.history.state, '', nextHash)
+      }
+      return null
+    },
+    [store],
+  )
+
   const clearPendingSymmetricBack = useCallback(() => {
     const pending = pendingSymmetricBackRef.current
     if (pending !== null) {
@@ -167,19 +188,13 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
 
   const flushLatestLocationToHistory = useCallback(() => {
     const latest = store.getLocationState()
-    const latestHash = formatLocationHash(latest)
-    if (window.location.hash !== latestHash) {
-      const pendingOverride = store.pendingHistoryMode
-      const currentUrlState = parseLocationHash(window.location.hash)
-      if (pendingOverride === 'push' || (pendingOverride === null && shouldPushLocationHistory(currentUrlState, latest))) {
-        window.history.pushState(makeHistoryState(window.location.hash), '', latestHash)
-      } else {
-        window.history.replaceState(pendingOverride === 'replace' ? null : window.history.state, '', latestHash)
-      }
+    if (window.location.hash !== formatLocationHash(latest)) {
+      // A pending symmetric back already missed its window: never arm another one, just write.
+      writeLocationToHistory(parseLocationHash(window.location.hash), latest, false)
     }
     store.pendingHistoryMode = null
     store.lastSyncedLocation = latest
-  }, [store])
+  }, [store, writeLocationToHistory])
 
   useEffect(() => clearPendingSymmetricBack, [clearPendingSymmetricBack])
 
@@ -246,15 +261,7 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
       store.pendingHistoryMode = null
       return
     }
-    const override = store.pendingHistoryMode
-    let symmetricBackHash: string | null = null
-    if (override === 'push' || (override === null && shouldPushLocationHistory(store.lastSyncedLocation, locationState))) {
-      window.history.pushState(makeHistoryState(window.location.hash), '', nextHash)
-    } else if (override === null && readHistoryPrevHash() === nextHash) {
-      symmetricBackHash = nextHash
-    } else {
-      window.history.replaceState(override === 'replace' ? null : window.history.state, '', nextHash)
-    }
+    const symmetricBackHash = writeLocationToHistory(store.lastSyncedLocation, locationState, true)
     store.pendingHistoryMode = null
     store.lastSyncedLocation = locationState
     if (symmetricBackHash !== null) {
@@ -271,7 +278,7 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
       }, SYMMETRIC_BACK_FALLBACK_MS)
       window.history.back()
     }
-  }, [authenticated, flushLatestLocationToHistory, locationState, store])
+  }, [authenticated, flushLatestLocationToHistory, locationState, store, writeLocationToHistory])
 
   useGlobalShortcuts(store)
 

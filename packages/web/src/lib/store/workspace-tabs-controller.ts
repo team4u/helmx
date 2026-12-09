@@ -19,7 +19,6 @@ import type {
   ConversationSummary,
   HelmxLocale,
   PluginSummary,
-  Profile,
 } from '@helmx/protocol/browser'
 import {
   getComposerDirtySummary,
@@ -66,7 +65,7 @@ import {
 import {
   getRememberedTabRightStage,
   pruneConversationFromRightStageMemory,
-  pruneDisabledPluginFromRightStage,
+  pruneRightStageFrames,
   pruneRightStageMemory,
   removeConversationFromRightStage,
   setRememberedTabRightStage,
@@ -196,15 +195,24 @@ export class StoreWorkspaceTabsController {
     this.standbyDirtyUnsubscribe = null
     this.pendingPrimaryOpen = null
     this.deferredPrimaryOpen = null
-    this.dynamicMetaByKey.clear()
-    this.closeGuardsByKey.clear()
-    this.inFlightCloseGuardKeys.clear()
-    this.preCatalogUnpinnedScreenKeys.clear()
+    this.clearPerTabSideTables()
     this.bootSceneTabKeys.clear()
     this.sessionNavigatedKeys.clear()
     this.hydratedAuthoritativeScreens.clear()
     this.knownAuthoritativeItemIds.clear()
     this.knownProfileIds.clear()
+  }
+
+  /**
+   * Drop the per-tab side tables. Shared by `dispose` and both logout phases: `UiStateStore.clearAll()`
+   * and `resetStandbyDrafts()` notify subscribers synchronously between the two phases, so the second
+   * one cannot rely on the first having kept these empty.
+   */
+  private clearPerTabSideTables(): void {
+    this.dynamicMetaByKey.clear()
+    this.closeGuardsByKey.clear()
+    this.inFlightCloseGuardKeys.clear()
+    this.preCatalogUnpinnedScreenKeys.clear()
   }
 
   private tabKeyOf(target: ResolvedTarget): string {
@@ -325,23 +333,7 @@ export class StoreWorkspaceTabsController {
       let changed = pruneConversationFromRightStageMemory(this.tabRightMemory, conversationId)
 
       const nav = this.deps.getNavSlice()
-      const prunedLive = removeConversationFromRightStage(nav.rightStage, conversationId)
-      if (prunedLive !== nav.rightStage) {
-        const nextCollapsed = prunedLive.tabs.length === 0 ? false : nav.rightCollapsed
-        const nextMaximized = nextCollapsed ? false : nav.rightMaximized
-        this.deps.patchNav({
-          rightStage: prunedLive,
-          rightCollapsed: nextCollapsed,
-          rightMaximized: nextMaximized,
-        })
-        const activeKey = this.tabKeyOf(nav.primaryTarget)
-        setRememberedTabRightStage(
-          this.tabRightMemory,
-          activeKey,
-          prunedLive,
-          nextCollapsed,
-          nextMaximized,
-        )
+      if (this.pruneLiveRightStage(nav, removeConversationFromRightStage(nav.rightStage, conversationId))) {
         changed = true
       }
 
@@ -407,6 +399,25 @@ export class StoreWorkspaceTabsController {
     })
   }
 
+  /**
+   * Commit a pruned live right stage into nav and the active tab's companion memory
+   * (collapse resets when the stage empties); returns whether anything changed.
+   */
+  private pruneLiveRightStage(nav: NavSlice, prunedLive: RightStageState): boolean {
+    if (prunedLive === nav.rightStage) return false
+    const nextCollapsed = prunedLive.tabs.length === 0 ? false : nav.rightCollapsed
+    const nextMaximized = nextCollapsed ? false : nav.rightMaximized
+    this.deps.patchNav({ rightStage: prunedLive, rightCollapsed: nextCollapsed, rightMaximized: nextMaximized })
+    setRememberedTabRightStage(
+      this.tabRightMemory,
+      this.tabKeyOf(nav.primaryTarget),
+      prunedLive,
+      nextCollapsed,
+      nextMaximized,
+    )
+    return true
+  }
+
   private buildCatalog(): WorkspaceTabsCatalog {
     const rawConversations = this.deps.getConversations()
     const rawPlugins = this.deps.getPlugins()
@@ -470,32 +481,21 @@ export class StoreWorkspaceTabsController {
     extraTarget?: ResolvedTarget,
   ): ReadonlySet<string> {
     const dirty = new Set<string>()
-    for (const tab of state.strip.tabs) {
-      if (!tab.key.startsWith('agent:')) continue
-      const target = resolveWorkspaceTabTarget(state, tab.key)
-      if (target?.kind !== 'agent') continue
+    const recordIfDirty = (target: Extract<ResolvedTarget, { kind: 'agent' }>): void => {
       const draftKey = standbyDraftKey({
         panel: 'primary',
         profileId: target.profileId,
         nodeId: target.nodeId,
         cwd: target.cwd,
       })
-      if (isStandbyDraftDirty(draftKey)) {
-        dirty.add(tab.key)
-      }
+      if (isStandbyDraftDirty(draftKey)) dirty.add(`agent:${target.profileId}`)
     }
-    if (extraTarget?.kind === 'agent') {
-      const key = `agent:${extraTarget.profileId}`
-      const draftKey = standbyDraftKey({
-        panel: 'primary',
-        profileId: extraTarget.profileId,
-        nodeId: extraTarget.nodeId,
-        cwd: extraTarget.cwd,
-      })
-      if (isStandbyDraftDirty(draftKey)) {
-        dirty.add(key)
-      }
+    for (const tab of state.strip.tabs) {
+      if (!tab.key.startsWith('agent:')) continue
+      const target = resolveWorkspaceTabTarget(state, tab.key)
+      if (target?.kind === 'agent') recordIfDirty(target)
     }
+    if (extraTarget?.kind === 'agent') recordIfDirty(extraTarget)
     return dirty
   }
 
@@ -635,28 +635,38 @@ export class StoreWorkspaceTabsController {
       }
     }
 
+    const standbyFallback = this.resolveStandbyTarget(primaryTarget, catalog)
+    if (standbyFallback !== null && !isSameResolvedTarget(standbyFallback, primaryTarget)) {
+      return standbyFallback
+    }
+
+    const fallback = defaultSpaceTarget('conversations', this.buildSpaceTargetInput(catalog))
+    return fallback !== null && !isSameResolvedTarget(fallback, primaryTarget) ? fallback : null
+  }
+
+  private buildSpaceTargetInput(catalog: WorkspaceTabsCatalog): SpaceTargetInput {
     const { profilesLoaded, assetsLoaded } = this.deps.getProfilesSlice()
-    const standbyProfileId = resolvePrimaryNewTopicProfileId({
+    return {
+      conversations: catalog.conversations,
+      profiles: catalog.profiles,
+      plugins: catalog.plugins,
+      assetsLoaded: profilesLoaded || assetsLoaded,
+      grouped: this.deps.getGroupedUi(),
+    }
+  }
+
+  /** Standby page of the profile a new topic from `primaryTarget` would use (`null` without a selectable profile). */
+  private resolveStandbyTarget(
+    primaryTarget: ResolvedTarget,
+    catalog: WorkspaceTabsCatalog,
+  ): ResolvedTarget | null {
+    const profileId = resolvePrimaryNewTopicProfileId({
       primaryTarget,
       conversations: catalog.conversations,
       profiles: catalog.profiles,
       plugins: catalog.plugins,
     })
-    if (standbyProfileId !== null) {
-      const standbyFallback: ResolvedTarget = { kind: 'agent', profileId: standbyProfileId }
-      if (!isSameResolvedTarget(standbyFallback, primaryTarget)) {
-        return standbyFallback
-      }
-    }
-
-    const fallback = defaultSpaceTarget('conversations', {
-      conversations: catalog.conversations as ConversationSummary[],
-      profiles: catalog.profiles as Profile[],
-      plugins: catalog.plugins,
-      assetsLoaded: profilesLoaded || assetsLoaded,
-      grouped: this.deps.getGroupedUi(),
-    })
-    return fallback !== null && !isSameResolvedTarget(fallback, primaryTarget) ? fallback : null
+    return profileId !== null ? { kind: 'agent', profileId } : null
   }
 
   private reconcileSceneCatalog(
@@ -751,23 +761,12 @@ export class StoreWorkspaceTabsController {
       }
 
       const nav = this.deps.getNavSlice()
-      const prunedLive = pruneDisabledPluginFromRightStage(nav.rightStage, shouldPruneMemoryFrame)
-      if (prunedLive !== nav.rightStage) {
-        const nextCollapsed = prunedLive.tabs.length === 0 ? false : nav.rightCollapsed
-        const nextMaximized = nextCollapsed ? false : nav.rightMaximized
-        this.deps.patchNav({
-          rightStage: prunedLive,
-          rightCollapsed: nextCollapsed,
-          rightMaximized: nextMaximized,
-        })
-        const activeKey = this.tabKeyOf(nav.primaryTarget)
-        setRememberedTabRightStage(
-          this.tabRightMemory,
-          activeKey,
-          prunedLive,
-          nextCollapsed,
-          nextMaximized,
+      if (
+        this.pruneLiveRightStage(
+          nav,
+          pruneRightStageFrames(nav.rightStage, shouldPruneMemoryFrame),
         )
+      ) {
         changed = true
       }
     }
@@ -1160,15 +1159,8 @@ export class StoreWorkspaceTabsController {
       return
     }
 
-    const { profilesLoaded, assetsLoaded } = this.deps.getProfilesSlice()
-    const standbyProfileId = resolvePrimaryNewTopicProfileId({
-      primaryTarget,
-      conversations: catalog.conversations,
-      profiles: catalog.profiles,
-      plugins: catalog.plugins,
-    })
-    if (standbyProfileId !== null) {
-      const standbyFallback: ResolvedTarget = { kind: 'agent', profileId: standbyProfileId }
+    const standbyFallback = this.resolveStandbyTarget(primaryTarget, catalog)
+    if (standbyFallback !== null) {
       if (isSameResolvedTarget(standbyFallback, primaryTarget)) {
         const seeded = seedSinglePreviewWorkspaceTab(primaryTarget, catalog, {
           recentlyClosed: next.recentlyClosed,
@@ -1182,13 +1174,7 @@ export class StoreWorkspaceTabsController {
       return
     }
 
-    const fallback = defaultSpaceTarget('conversations', {
-      conversations: catalog.conversations as ConversationSummary[],
-      profiles: catalog.profiles as Profile[],
-      plugins: catalog.plugins,
-      assetsLoaded: profilesLoaded || assetsLoaded,
-      grouped: this.deps.getGroupedUi(),
-    })
+    const fallback = defaultSpaceTarget('conversations', this.buildSpaceTargetInput(catalog))
     if (fallback !== null && !isSameResolvedTarget(fallback, primaryTarget)) {
       this.emitWorkspaceTabsState(next)
       this.deps.openTarget(fallback, navOpts)
@@ -1427,6 +1413,7 @@ export class StoreWorkspaceTabsController {
     this.reopenClosedTab()
   }
 
+  /** Storage-side logout reset: forget the boot scene, hydration markers, known catalogs and per-tab side tables. */
   resetOnLogoutStorage(): void {
     this.bootSceneSnapshot = undefined
     this.pendingPrimaryOpen = null
@@ -1446,13 +1433,11 @@ export class StoreWorkspaceTabsController {
     this.hydratedAuthoritativeScreens.clear()
     this.knownAuthoritativeItemIds.clear()
     this.tabRightMemory.clear()
-    this.dynamicMetaByKey.clear()
-    this.closeGuardsByKey.clear()
-    this.inFlightCloseGuardKeys.clear()
-    this.preCatalogUnpinnedScreenKeys.clear()
+    this.clearPerTabSideTables()
     this.sceneDirty = false
   }
 
+  /** Clears the reactive tab state plus the per-tab side tables (re-populatable between the two logout phases). */
   resetOnLogoutState(): void {
     const prev = this.getState()
     const hadState =
@@ -1461,10 +1446,7 @@ export class StoreWorkspaceTabsController {
       prev.recentlyClosed.length > 0 ||
       Object.keys(prev.targetByKey).length > 0
     this.tabRightMemory.clear()
-    this.dynamicMetaByKey.clear()
-    this.closeGuardsByKey.clear()
-    this.inFlightCloseGuardKeys.clear()
-    this.preCatalogUnpinnedScreenKeys.clear()
+    this.clearPerTabSideTables()
     this.sceneDirty = false
     if (hadState) {
       this.deps.setWorkspaceTabs(createEmptyWorkspaceTabsState())

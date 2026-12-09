@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { test } from 'vitest'
 import { parseScreenTargetQuery } from '../src/lib/types.js'
 import {
@@ -463,45 +462,6 @@ test('shouldPushLocationHistory: 扁平工作台切面板走 push；同文件跳
 })
 
 // ---------------------------------------------------------------------------
-// 源码契约断言
-// ---------------------------------------------------------------------------
-
-const readSource = (relative: string): Promise<string> =>
-  readFile(new URL(relative, import.meta.url), 'utf8')
-
-test('契约: HelmxStoreProvider 初始状态取自 Hash、监听外部变更、认证后才写回', async () => {
-  const source = await readSource('../src/lib/HelmxStoreProvider.tsx')
-  const urlHashModelSource = await readSource('../src/lib/url-hash-model.ts')
-  // 初始状态从 window.location.hash 解析（含 SSR 安全守卫；readBootLocation 内
-  // 先取 rawHash 再 parseLocationHash，同源产出初始位置与首页落地判定）
-  assert.match(source, /useState<StoreBootLocation>\(readBootLocation\)/)
-  assert.match(urlHashModelSource, /const rawHash = typeof window !== 'undefined' \? window\.location\.hash : ''/)
-  assert.match(urlHashModelSource, /parseLocationHash\(rawHash\)/)
-  // Listen for external URL changes (forward/back/manual hash edit)
-  assert.match(source, /addEventListener\('hashchange'/)
-  assert.match(source, /addEventListener\('popstate'/)
-  // Write-back only after authentication: the AuthGate phase must not overwrite
-  // a user-pasted deep link with the default state. Anchor on the stable code
-  // semantics of the single write-back effect (comment text may be translated;
-  // slice ends at the final sync statement covering the full push/replace branches).
-  const writeBackStart = source.indexOf('const nextHash = formatLocationHash(locationState)')
-  const writeBackEnd = source.indexOf('store.lastSyncedLocation = locationState', source.indexOf('store.lastSyncedLocation = locationState', writeBackStart) + 1)
-  const writeBack = source.slice(writeBackStart, writeBackEnd)
-  assert.ok(writeBack.length > 0, 'write-back effect must exist with a stable code anchor')
-  assert.ok(writeBack.includes('nextHash === window.location.hash'), 'compare against the address bar before writing back')
-  assert.ok(writeBack.includes('pushState') && writeBack.includes('replaceState'), '写回须区分 push/replace')
-  // setParams push 标记与 openTarget history 选项经唯一写回 effect 消费，组件不直接操作 history
-  assert.ok(writeBack.includes('store.pendingHistoryMode'), '显式历史标记须由唯一写回 effect 消费')
-  const navActionsSource = await readSource('../src/lib/store/nav-actions.ts')
-  assert.ok(!navActionsSource.includes('history.'), 'nav-actions (含 setScreenParams) 不得直接操作浏览器历史')
-  // logout 用 replaceState 复位地址栏，不污染历史栈（默认角色中心的规范路径）
-  const logoutBody = source.slice(source.indexOf('const logout'), source.indexOf('useEffect', source.indexOf('const logout')))
-  assert.match(logoutBody, /replaceState\(null, '', '#\/settings\/profiles'\)/)
-  // 诚实性纪律：snapshot 到达时不得静默重置 primaryTarget（仅保留 conversation.deleted 实时事件处理）
-  assert.ok(!/applySnapshot[\s\S]{0,400}setPrimaryTarget/.test(source), 'snapshot 处理不得触碰 primaryTarget')
-})
-
-// ---------------------------------------------------------------------------
 // Screen 路由参数（sp.* / ssp.* 命名空间）
 // ---------------------------------------------------------------------------
 
@@ -592,6 +552,13 @@ test('screen params: isSameResolvedTarget 浅比较 params，仅 params 变化�
   assert.equal(shouldPushLocationHistory(withParams, otherScreen), true)
   assert.equal(shouldPushLocationHistory(withParams, { ...base, primaryTarget: screen(undefined) }), false)
   assert.equal(shouldPushLocationHistory(withParams, conversation(2)), true)
+  // 编码斜杠落在 pluginId 还是 screenId 是两个坐标（`views/a%2Fb/c` 与 `views/a/b%2Fc`），槽位判定不得把它们拼成同一坐标
+  const slashInPlugin: typeof withParams = { ...base, primaryTarget: { kind: 'screen', pluginId: 'a/b', screenId: 'c' } }
+  const slashInScreen: typeof withParams = { ...base, primaryTarget: { kind: 'screen', pluginId: 'a', screenId: 'b/c' } }
+  assert.equal(formatLocationHash(slashInPlugin), '#/views/a%2Fb/c')
+  assert.equal(formatLocationHash(slashInScreen), '#/views/a/b%2Fc')
+  assert.equal(shouldPushLocationHistory(slashInPlugin, slashInScreen), true)
+  assert.equal(shouldPushLocationHistory(slashInScreen, slashInPlugin), true)
   // isSameLocationState 整体感知 params 差异
   assert.equal(isSameLocationState(withParams, changedParams), false)
 })

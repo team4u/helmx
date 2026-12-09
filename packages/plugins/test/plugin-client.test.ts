@@ -18,7 +18,7 @@ import { gunzipSync } from 'node:zlib'
 import { createPluginDoctorHost, PluginHost, type PluginHostBackend, ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
 
-import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
+import { AccountService, CredentialService, ProfileService, ProviderService, SkillService, TemplateService } from '@helmx/platform'
 import { doctorPluginDir, scanExternalPlugins, buildPluginClientBundleDir, clearClientCompilerMemoryCache, createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir, safeDirName, safeFileName } from '@helmx/plugin-build'
 import { createMermaidPlugin } from '../src/mermaid.js'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
@@ -80,44 +80,71 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
     processTokens,
     events: new TestEventHub(),
     profiles: new ProfileService(join(dataDir, 'profiles.json')),
+    templates: new TemplateService(dataDir),
     skills: new SkillService(dataDir),
     credentials: new CredentialService(dataDir),
     providers: new ProviderService(dataDir),
     artifacts: undefined as never,
     plugins: pluginHost,
+    stash: { redact: (text: string) => text },
+    scopedSkills: {
+      listCatalog: async (input: { nodeId: string }) => ({ nodeId: input.nodeId, skills: [], shadowedNodeSkillIds: [] }),
+      readScoped: async () => ({ text: '' }),
+    },
     conversations: {
+      alignProfileConversations: async () => {},
       listConversations: () => [],
+      getConversation: (id: number) => makeConversation(id),
       getConversationDetail: async (id: number) => {
         throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
       },
+      getConversationEntry: async () => { throw new HelmxError('not_found', 'entry 不存在', 404) },
       createConversation: async () => makeConversation(1),
       updateConversation: async (id: number) => makeConversation(id),
+      setConversationRuntimeModel: async (id: number) => makeConversation(id),
       deleteConversation: async () => {},
       deleteConversations: async (ids: readonly number[]) => ({ deleted: [...ids], failures: [] }),
       submitInput: async () => ({ submissionId: 'sub' }),
       continueConversation: async () => ({ submissionId: 'sub' }),
       waitForInput: async (id: number) => ({ conversationId: id, submissionId: 'sub', text: '', entry: { id: 'e', kind: 'pi.assistant' } }),
+      withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
+      promoteQueuedInput: async () => ({ status: 'promoted' }),
       abortConversation: async () => {},
       resetConversation: async (id: number) => makeConversation(id),
       compactConversation: async (id: number) => ({ taskId: 1, conversation: makeConversation(id) }),
       forkConversation: async (id: number) => makeConversation(id + 100),
+      readConversationFile: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
       search: async () => ({ hits: [], hasMore: false }),
     },
     asks: {
       listAsks: () => [],
+      getAsk: () => undefined,
       answerAsk: async () => ({}) as never,
       cancelAsk: async () => ({}) as never,
     },
     models: {
       listModels: async () => ({ models: [], thinkingLevels: {} }),
       listModelProviders: () => [],
+      assertModelEnabled: () => {},
+      refreshModels: async () => ({ providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] }),
+      setDisabledModels: async () => ({ models: [], thinkingLevels: {} }),
+      setDefaultModel: async () => {},
+      setModelThinkingDefault: async () => {},
+      reloadModels: async () => {},
     },
     nodes: {
+      envFabric: undefined as never,
       listNodes: async () => [],
+      getHubAccess: () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
+      listNodeDirectories: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
+      checkNodeUpgrade: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
+      upgradeNode: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
+      retryNodeAutoUpgrade: () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
       issueNodeToken: async () => ({ nodeId: 'local', token: 'local:t', createdAt: 1 }),
       removeNode: async () => {},
       execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
     },
+    nodeForward: { list: () => [], get: () => undefined, stop: async () => {} },
   }
   return kernel
 }

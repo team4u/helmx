@@ -19,23 +19,14 @@
 import { findTemplateSlotOccurrences } from '@helmx/protocol/browser'
 import {
   Editor,
-  commands,
   commandsCtx,
-  config,
   defaultValueCtx,
-  editorState,
   editorViewCtx,
   editorViewOptionsCtx,
-  init,
-  keymap,
-  parser,
   parserCtx,
-  pasteRule,
   remarkPluginsCtx,
   remarkStringifyOptionsCtx,
   rootCtx,
-  schema,
-  serializer,
   serializerCtx,
   type CmdKey,
 } from '@milkdown/core'
@@ -82,7 +73,6 @@ import type {
   MarkdownHardBreakStyle,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
-  RoundTripTestResult,
 } from './types.js'
 import {
   createCodeBlockNodeView,
@@ -1568,137 +1558,3 @@ const _assertRuntimeContract: MarkdownEditorRuntime = {
   createMarkdownWysiwygEditor,
 }
 void _assertRuntimeContract
-
-export async function inspectRoundTripMarkdownForTest(
-  markdown: string,
-  options: { promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle } = {},
-): Promise<RoundTripTestResult> {
-  const promptSafe = options.promptSafe === true
-  const hardBreakStyle: MarkdownHardBreakStyle = options.hardBreakStyle ?? 'backslash'
-  const preserveTrailingNewline = markdown.endsWith('\n')
-
-  const g = globalThis as Record<string, unknown>
-  const needsEventShim = typeof g.addEventListener !== 'function'
-  const prevAdd = g.addEventListener
-  const prevRemove = g.removeEventListener
-  const prevDispatch = g.dispatchEvent
-
-  if (needsEventShim) {
-    const target = new EventTarget()
-    g.addEventListener = target.addEventListener.bind(target)
-    g.removeEventListener = target.removeEventListener.bind(target)
-    g.dispatchEvent = target.dispatchEvent.bind(target)
-  }
-
-  let userCleanups: Array<unknown> = []
-  let internalCleanups: Array<unknown> = []
-
-  try {
-    const pre = preProcessMarkdownForParse(markdown, { promptSafe, hardBreakStyle })
-    const remarkSlotRestorePlugin = () => (tree: unknown) => {
-      if (pre.slotRestoreMap.size > 0 && tree && typeof tree === 'object') {
-        restoreSlotsInMdast(tree as MdastLikeNode, pre.slotRestoreMap, pre.noncePrefix)
-      }
-    }
-
-    const headlessEditor = Editor.make()
-    const ctx = headlessEditor.ctx
-    const internalPlugins = [
-      schema,
-      parser,
-      serializer,
-      commands,
-      keymap,
-      pasteRule,
-      editorState,
-      init(headlessEditor),
-      config((innerCtx) => {
-        innerCtx.set(remarkStringifyOptionsCtx, { ...REMARK_STRINGIFY_OPTIONS })
-        innerCtx.update(remarkPluginsCtx, (prev) => {
-          type Item = (typeof prev)[number]
-          const extra: Item[] = [
-            ...(promptSafe
-              ? [{ plugin: remarkDisableRawHtml as unknown as Item['plugin'], options: {} }]
-              : []),
-            { plugin: remarkSlotRestorePlugin as unknown as Item['plugin'], options: {} },
-          ]
-          return [...prev, ...extra]
-        })
-      }),
-    ]
-    const userPlugins = [
-      ...commonmark,
-      ...gfm,
-      ...(hardBreakStyle === 'newline'
-        ? [
-            config((innerCtx) => {
-              innerCtx.update(hardbreakSchema.key, (prev) => (c) => {
-                const base = prev(c)
-                return {
-                  ...base,
-                  toMarkdown: {
-                    match: (node) => node.type.name === 'hardbreak',
-                    runner: (state) => {
-                      state.addNode('text', undefined, '\n')
-                    },
-                  },
-                }
-              })
-            }),
-          ]
-        : []),
-    ]
-
-    const internalHandlers = internalPlugins.map((plugin) => plugin(ctx))
-    const userHandlers = userPlugins.map((plugin) => plugin(ctx))
-
-    ;[internalCleanups, userCleanups] = await Promise.all([
-      Promise.all(internalHandlers.map((handler) => Promise.resolve(handler()))),
-      Promise.all(userHandlers.map((handler) => Promise.resolve(handler()))),
-    ])
-
-    const mdParser = ctx.get(parserCtx)
-    const mdSerializer = ctx.get(serializerCtx)
-    const doc = mdParser(pre.markdown)
-    const nodeTypes: string[] = []
-    doc.descendants((node) => {
-      nodeTypes.push(node.type.name)
-      return true
-    })
-    if (isDocVisuallyEmpty(doc) && !preserveTrailingNewline) {
-      return { markdown: '', nodeTypes }
-    }
-    const serialized = mdSerializer(doc)
-    return {
-      markdown: postProcessSerializedMarkdown(serialized, {
-        promptSafe,
-        hardBreakStyle,
-        preserveTrailingNewline,
-      }),
-      nodeTypes,
-    }
-  } finally {
-    await Promise.all(
-      userCleanups.map((cleanup) => (typeof cleanup === 'function' ? Promise.resolve(cleanup()) : undefined)),
-    )
-    await Promise.all(
-      internalCleanups.map((cleanup) => (typeof cleanup === 'function' ? Promise.resolve(cleanup()) : undefined)),
-    )
-    if (needsEventShim) {
-      if (prevAdd === undefined) delete g.addEventListener
-      else g.addEventListener = prevAdd
-      if (prevRemove === undefined) delete g.removeEventListener
-      else g.removeEventListener = prevRemove
-      if (prevDispatch === undefined) delete g.dispatchEvent
-      else g.dispatchEvent = prevDispatch
-    }
-  }
-}
-
-export async function roundTripMarkdownForTest(
-  markdown: string,
-  options: { promptSafe?: boolean; hardBreakStyle?: MarkdownHardBreakStyle } = {},
-): Promise<string> {
-  const result = await inspectRoundTripMarkdownForTest(markdown, options)
-  return result.markdown
-}

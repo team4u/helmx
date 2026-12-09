@@ -106,6 +106,10 @@ async function handleRequest(id, method, params) {
   try {
     if (method === 'initialize') {
       recordEvent({ event: 'initialize', clientInfo: params?.clientInfo, argv: process.argv.slice(2), disableAutoUpdate: env['AGY_CLI_DISABLE_AUTO_UPDATE'] })
+      if (env['FAKE_ACP_FAIL_INIT'] === '1') {
+        send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'initialize rejected' } })
+        return
+      }
       const result = {
         protocolVersion: 1,
         agentInfo: { name: 'fake-acp', version: '1.2.3' },

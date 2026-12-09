@@ -1,4 +1,8 @@
-/** `core:plugins`: read-only plugin inspection plus host-governance mutations on the live `PluginHost`. */
+/**
+ * `core:plugins`: read-only plugin inspection plus host-governance mutations on the live `PluginHost`.
+ * Action-only: the `/api/plugins*` management routes keep their own handlers in `@helmx/hub-http`
+ * `plugin-routes.ts`, so this domain exports no shared command table.
+ */
 import { PLUGIN_CORE_OPERATIONS } from '@helmx/protocol'
 import { parseDocNameParam } from '../../shared/request-validation.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
@@ -8,6 +12,7 @@ import { requirePluginManagement } from './plugin-management.js'
 import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'
 
+/** `core:plugins` is action-only (the `/api/plugins*` management routes live in `@helmx/hub-http` `plugin-routes.ts`). */
 export function registerPluginCoreActions(
   runtime: CoreActionsRuntimeHost,
   registrar: CoreActionRegistrar,

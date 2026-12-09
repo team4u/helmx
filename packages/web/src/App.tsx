@@ -42,6 +42,7 @@ import {
   useActiveModal,
   useAuthConnection,
   useGroupedUi,
+  useHasWorkspaceTabs,
   useHomeLandingPending,
   useLocationTargets,
   useRightStage,
@@ -400,6 +401,11 @@ function HelmxShellInner({
     modalWindowRegistry.getSnapshot,
   )
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [mobileTabSwitcherOpen, setMobileTabSwitcherOpen] = useState(false)
+  const mobileTabSwitcherOpenRef = useRef(false)
+  mobileTabSwitcherOpenRef.current = mobileTabSwitcherOpen
+  const mobileTabSwitcherOpenedBySwipeRef = useRef(false)
+  const hasWorkspaceTabs = useHasWorkspaceTabs()
   const [showConnectionBanner, setShowConnectionBanner] = useState(false)
   const shellRef = useRef<HTMLDivElement | null>(null)
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null)
@@ -439,19 +445,63 @@ function HelmxShellInner({
     saveModalDockRatio(ratio)
   }, [])
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
-  const openMobileSidebar = useCallback(() => setSidebarOpen(true), [])
+  const canOpenMobileTabSwitcher = isDrawerViewport && !homeLandingPending && hasWorkspaceTabs
+  const openMobileSidebar = useCallback(() => {
+    setMobileTabSwitcherOpen(false)
+    setSidebarOpen(true)
+  }, [])
   const closeMobileSidebar = useCallback(() => setSidebarOpen(false), [])
   const closeMobileSidebarFromNavigation = useCallback(() => {
     skipDrawerFocusRestoreRef.current = true
     setSidebarOpen(false)
   }, [])
-  const toggleMobileSidebar = useCallback(() => setSidebarOpen((open) => !open), [])
+  const toggleMobileSidebar = useCallback(() => {
+    setSidebarOpen((open) => {
+      if (!open) setMobileTabSwitcherOpen(false)
+      return !open
+    })
+  }, [])
+  const handleMobileTabSwitcherOpenChange = useCallback((open: boolean) => {
+    if (!open) {
+      setMobileTabSwitcherOpen(false)
+      return
+    }
+    mobileTabSwitcherOpenedBySwipeRef.current = false
+    setSidebarOpen(false)
+    setMobileTabSwitcherOpen(true)
+  }, [])
+  const openMobileTabSwitcherBySwipe = useCallback(() => {
+    mobileTabSwitcherOpenedBySwipeRef.current = true
+    setSidebarOpen(false)
+    setMobileTabSwitcherOpen(true)
+  }, [])
+  const closeMobileTabSwitcherBySwipe = useCallback(() => {
+    setMobileTabSwitcherOpen(false)
+  }, [])
+  const handleMobileTabSwitcherCloseAutoFocus = useCallback((event: Event) => {
+    if (!mobileTabSwitcherOpenedBySwipeRef.current) return
+    mobileTabSwitcherOpenedBySwipeRef.current = false
+    event.preventDefault()
+    if (mobileTabSwitcherOpenRef.current) return
+    const active = document.activeElement
+    const focusLostOrInsideSwitcher =
+      active === null ||
+      active === document.body ||
+      (active instanceof Element && active.closest('.mobile-workspace-tab-switcher') !== null)
+    if (focusLostOrInsideSwitcher) {
+      mainStageRef.current?.focus({ preventScroll: true })
+    }
+  }, [])
   useMobileDrawerSwipe({
     containerRef: shellRef,
     enabled: authReady && !authError && authenticated && isDrawerViewport && activeModal === null && !showOverlayRightStage,
     sidebarOpen,
-    onOpen: openMobileSidebar,
-    onClose: closeMobileSidebar,
+    tabSwitcherOpen: mobileTabSwitcherOpen,
+    canOpenTabSwitcher: canOpenMobileTabSwitcher,
+    onOpenSidebar: openMobileSidebar,
+    onCloseSidebar: closeMobileSidebar,
+    onOpenTabSwitcher: openMobileTabSwitcherBySwipe,
+    onCloseTabSwitcher: closeMobileTabSwitcherBySwipe,
   })
   const [splitRatio, setSplitRatio] = useState<number>(() =>
     hasStoredSplitRatio() ? loadSplitRatio() : resolveInitialRightStageRatio(rightStage, groupedUi),
@@ -506,6 +556,7 @@ function HelmxShellInner({
   useEffect(() => {
     if (activeModal !== null || showOverlayRightStage) {
       setSidebarOpen(false)
+      setMobileTabSwitcherOpen(false)
     }
   }, [activeModal, showOverlayRightStage])
 
@@ -514,6 +565,12 @@ function HelmxShellInner({
       setSidebarOpen(false)
     }
   }, [isDrawerViewport, sidebarOpen])
+
+  useEffect(() => {
+    if (!canOpenMobileTabSwitcher && mobileTabSwitcherOpen) {
+      setMobileTabSwitcherOpen(false)
+    }
+  }, [canOpenMobileTabSwitcher, mobileTabSwitcherOpen])
 
   // Close-time focus return to the hamburger, shared by the synchronous close effect and the
   // deferred Radix onCloseAutoFocus. Navigation closes opt out entirely (the navigation target
@@ -678,7 +735,12 @@ function HelmxShellInner({
               onPointerDownCapture={focusPrimary}
               onFocusCapture={focusPrimary}
             >
-              <MobileWorkspaceTabControls>
+              <MobileWorkspaceTabControls
+                open={mobileTabSwitcherOpen}
+                onOpenChange={handleMobileTabSwitcherOpenChange}
+                portalContainer={shellEl}
+                onCloseAutoFocus={handleMobileTabSwitcherCloseAutoFocus}
+              >
                 <Suspense fallback={<div className="screen-loading"><LoadingState label={t('conv.shell.loadingView')} iconSize={13} /></div>}>
                   {homeLandingPending ? (
                     <div className="home-landing-skeleton" role="status" aria-label={t('conv.shell.loadingWorkspace')}>

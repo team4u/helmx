@@ -3,8 +3,9 @@
  * `@helmx/hub-http`): one source of truth so CLI / Action / HTTP inputs accept exactly the same bodies.
  *
  * Mechanical type/shape/unknown-field rules consume `@helmx/protocol`'s `REQUEST_SCHEMAS` via
- * `compileValidator` & `formatValidationIssues`; shared pagination rules consume `core-input-rules.ts`;
- * complex cross-field semantics, UTF-16 code-unit caps, trim rules, and path absoluteness remain explicit.
+ * `compileValidator` & `formatValidationIssues`; complex cross-field semantics, UTF-16 code-unit caps, trim
+ * rules, and path absoluteness remain explicit. Conversation bodies are parsed by the kernel command tables
+ * (`runtime/core-actions/`) that both HTTP routes and `core:*` actions execute.
  */
 import type { Static, TSchema } from 'typebox'
 import {
@@ -15,7 +16,6 @@ import {
   isAbsoluteTargetPath,
   REQUEST_SCHEMAS,
   REQUEST_SCHEMA_PATTERNS,
-  validateConversationPaginationInput,
   validateProfileStarters,
   type ContextReference,
   type ConversationInit,
@@ -160,12 +160,6 @@ export function extractOptionalExpectedStateSeq(body: Record<string, unknown>): 
   return value !== undefined ? { rest, expectedStateSeq: value } : { rest }
 }
 
-export function parseGuardedStateSeqBody(body: Record<string, unknown>): { expectedStateSeq?: number } {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  if (Object.keys(rest).length > 0) throw new ValidationError('request body only allows optional expectedStateSeq')
-  return expectedStateSeq !== undefined ? { expectedStateSeq } : {}
-}
-
 export function resolveHttpCreateForkOwnership(
   body: Record<string, unknown>,
 ): { rest: Record<string, unknown>; ownedBy?: 'human' | 'helmx' } {
@@ -176,12 +170,8 @@ export function resolveHttpCreateForkOwnership(
   return value !== undefined ? { rest, ownedBy: value } : { rest }
 }
 
-export function parseConversationPatchWithGuard(body: Record<string, unknown>): {
-  patch: ConversationPatch
-  expectedStateSeq?: number
-} {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationPatch, rest, 'conversation patch body')
+export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationPatch, body, 'conversation patch body')
   const patch: ConversationPatch = extractConversationCommon(parsed)
   if (parsed.model !== undefined) {
     if (parsed.model !== '' && !REQUEST_SCHEMA_PATTERNS.modelRef.test(parsed.model)) {
@@ -194,11 +184,7 @@ export function parseConversationPatchWithGuard(body: Record<string, unknown>): 
   if (parsed.pinned !== undefined) patch.pinned = parsed.pinned
   if (parsed.clearError !== undefined) patch.clearError = parsed.clearError
   if (Object.keys(patch).length === 0) throw new ValidationError('PATCH body must contain at least one updatable field')
-  return { patch, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) }
-}
-
-export function parseConversationPatch(body: Record<string, unknown>): ConversationPatch {
-  return parseConversationPatchWithGuard(body).patch
+  return patch
 }
 
 export type ConversationRuntimeModelTarget = {
@@ -207,12 +193,8 @@ export type ConversationRuntimeModelTarget = {
   resetOnRunEnd?: boolean
 } | null
 
-export function parseConversationRuntimeModelWithGuard(body: Record<string, unknown>): {
-  target: ConversationRuntimeModelTarget
-  expectedStateSeq?: number
-} {
-  const { rest, expectedStateSeq } = extractOptionalExpectedStateSeq(body)
-  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationRuntimeModel, rest, 'runtime model body')
+export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
+  const parsed = parseBodyWithSchema(REQUEST_SCHEMAS.conversationRuntimeModel, body, 'runtime model body')
   const target: ConversationRuntimeModelTarget =
     parsed.clear === true
       ? null
@@ -221,11 +203,7 @@ export function parseConversationRuntimeModelWithGuard(body: Record<string, unkn
           ...(parsed.thinkingLevel !== undefined ? { thinkingLevel: parsed.thinkingLevel } : {}),
           ...(parsed.resetOnRunEnd !== undefined ? { resetOnRunEnd: parsed.resetOnRunEnd } : {}),
         }
-  return { target, ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}) }
-}
-
-export function parseConversationRuntimeModelBody(body: Record<string, unknown>): ConversationRuntimeModelTarget {
-  return parseConversationRuntimeModelWithGuard(body).target
+  return target
 }
 
 export function parseSkillSaveBody(body: Record<string, unknown>): {
@@ -452,31 +430,8 @@ export function parseActionInvokeBody(body: Record<string, unknown>): {
 }
 
 // ---------------------------------------------------------------------------
-// Query parsing (GET /api/conversations/:id) & param validation
+// Param validation
 // ---------------------------------------------------------------------------
-
-const parseStrictIntParam = (raw: string | null): number | string | undefined =>
-  raw === null ? undefined : /^\d+$/.test(raw) ? Number(raw) : raw
-
-/** Conversation detail pagination params: limit (1..500) and turns (1..50) are mutually exclusive; cursor must be non-empty. */
-export function parseDetailPagination(url: URL): { limit?: number; turns?: number; cursor?: string } {
-  const { limit, turns } = validateConversationPaginationInput(
-    {
-      limit: parseStrictIntParam(url.searchParams.get('limit')),
-      turns: parseStrictIntParam(url.searchParams.get('turns')),
-    },
-    (msg) => {
-      throw new ValidationError(msg.replaceAll('--', ''))
-    },
-  )
-  const cursor = url.searchParams.get('cursor') ?? undefined
-  if (cursor !== undefined && cursor.length === 0) throw new ValidationError('cursor must be a non-empty string')
-  return {
-    ...(limit !== undefined ? { limit } : {}),
-    ...(turns !== undefined ? { turns } : {}),
-    ...(cursor !== undefined ? { cursor } : {}),
-  }
-}
 
 /** Plugin public doc name (GET /api/plugins/:id/docs/:name): identifier constraint matches doc declaration. */
 export function parseDocNameParam(raw: string): string {

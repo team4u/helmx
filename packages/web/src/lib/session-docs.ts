@@ -8,8 +8,9 @@
  * `@helmx/protocol/browser` 的 `encodeSessionDocSubParam`）：
  * - ref-count：首个订阅者触发建流（初始值由首帧 `action: 'snapshot'` 下发），
  *   订阅集合不变时不重建流，活跃集合归零时立即关闭流并清缓存；
- * - 鉴权：所有出站请求统一携带 `Authorization: Bearer`（token 经 api.ts
- *   `getStoredToken` 读取）；测试经 `bindSessionDocRuntime` 注入 fetch/token；
+ * - 鉴权：与全局 `/api/events` 同源——出站请求携带 `Authorization: Bearer`（token 经
+ *   api.ts `getStoredToken` 读取），401 用 `captureAuthTokenSnapshot` / `isCurrentAuthSnapshot`
+ *   区分 token 轮换后的旧纪元响应（重连）与当前身份失效（`helmx:unauthorized`）；
  * - 连接代际：全局 `generation` + 流 `connEpoch`，abort / retry / 重连 /
  *   集合变更 / reset 均推进代际，旧连接迟到帧或迟到响应一律丢弃；
  * - 多路隔离与帧序：按 `(pluginId, name, conversationId)` 独立维护 `lastSeq`
@@ -25,7 +26,7 @@ import {
   type PublicPluginSessionDoc,
   type SessionDocMultiplexFrame,
 } from '@helmx/protocol/browser'
-import { getAuthTokenEpoch, getStoredToken, notifyUnauthorizedResponse } from './api.js'
+import { captureAuthTokenSnapshot, isCurrentAuthSnapshot, notifyUnauthorizedResponse } from './api.js'
 import { readSseChunkWithDeadline, SseParser } from './live-state.js'
 
 export interface SessionDocKey {
@@ -287,11 +288,7 @@ function handleUnauthorizedStream(items: readonly SubscribedEntryItem[], signatu
       notify(item.entry)
     }
   }
-  if (unauthorizedHandler !== undefined) {
-    unauthorizedHandler()
-  } else {
-    notifyUnauthorizedResponse({ status: 401 })
-  }
+  notifyUnauthorizedResponse({ status: 401 })
 }
 
 type ProbeSubsetResult =
@@ -313,12 +310,11 @@ async function probeMultiplexSubset(
   isStreamActive: () => boolean,
 ): Promise<ProbeSubsetResult> {
   if (!isStreamActive()) return { kind: 'aborted' }
-  const token = tokenProvider()
-  const authEpoch = getAuthTokenEpoch()
+  const auth = captureAuthTokenSnapshot()
   let res: Response
   try {
-    res = await resolvedFetch(buildMultiplexUrl(subset), {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    res = await fetch(buildMultiplexUrl(subset), {
+      headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {},
       signal,
     })
   } catch (error) {
@@ -331,9 +327,7 @@ async function probeMultiplexSubset(
   }
   if (res.status === 401) {
     void res.body?.cancel().catch(() => {})
-    if (tokenProvider() !== token || getAuthTokenEpoch() !== authEpoch) {
-      return { kind: 'transient', message: 'Auth token changed; reconnecting' }
-    }
+    if (!isCurrentAuthSnapshot(auth)) return { kind: 'transient', message: 'Auth token changed; reconnecting' }
     return { kind: 'unauthorized' }
   }
   if (res.status >= 400 && res.status < 500 && res.status !== 429) {
@@ -426,10 +420,9 @@ function connectMultiplexStream(
     controller.signal.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const token = tokenProvider()
-      const authEpoch = getAuthTokenEpoch()
-      const res = await resolvedFetch(url, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      const auth = captureAuthTokenSnapshot()
+      const res = await fetch(url, {
+        headers: auth.token ? { Authorization: `Bearer ${auth.token}` } : {},
         signal: controller.signal,
       })
       if (!isStreamActive()) {
@@ -438,7 +431,7 @@ function connectMultiplexStream(
       }
       if (res.status === 401) {
         void res.body?.cancel().catch(() => {})
-        if (tokenProvider() === token && getAuthTokenEpoch() === authEpoch) {
+        if (isCurrentAuthSnapshot(auth)) {
           handleUnauthorizedStream(items, signature)
           return
         }
@@ -809,42 +802,4 @@ export function retrySessionDoc(key: SessionDocKey): void {
   notify(entry)
   abortMultiplexStream()
   syncMultiplexStream(generation)
-}
-
-// ---------------------------------------------------------------------------
-// fetch / token 访问隔离：token 默认直接读 api.ts getStoredToken（api.ts 不
-// 依赖本模块，无循环 import）；fetch 默认走 globalThis.fetch（惰性解析）。
-// 单测经 bindSessionDocRuntime 注入替身，返回恢复函数还原上一实现，
-// 作用域隔离（一个测试/宿主的解绑不破坏其它使用方）。
-// ---------------------------------------------------------------------------
-
-type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-
-let fetchImpl: FetchLike | undefined
-let tokenProvider: () => string | null = getStoredToken
-let unauthorizedHandler: (() => void) | undefined
-
-/** 注入 fetch/token/401 处理替身（任一参数可省略表示保持不变）；返回恢复上一实现的函数。 */
-export function bindSessionDocRuntime(
-  fetch?: FetchLike,
-  token?: () => string | null,
-  opts?: { onUnauthorized?: () => void },
-): () => void {
-  const prevFetch = fetchImpl
-  const prevToken = tokenProvider
-  const prevUnauthorized = unauthorizedHandler
-  if (fetch !== undefined) fetchImpl = fetch
-  if (token !== undefined) tokenProvider = token
-  if (opts !== undefined && 'onUnauthorized' in opts) unauthorizedHandler = opts.onUnauthorized
-  return () => {
-    fetchImpl = prevFetch
-    tokenProvider = prevToken
-    unauthorizedHandler = prevUnauthorized
-  }
-}
-
-const resolvedFetch: FetchLike = (input, init) => {
-  const impl = fetchImpl ?? (globalThis as { fetch?: FetchLike }).fetch
-  if (impl === undefined) throw new Error('No fetch implementation in this environment')
-  return impl(input, init)
 }

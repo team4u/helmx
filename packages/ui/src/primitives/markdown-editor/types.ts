@@ -169,8 +169,3 @@ export interface MarkdownEditorLoader {
   load: () => Promise<MarkdownEditorRuntime>
   reset: () => void
 }
-
-export interface RoundTripTestResult {
-  markdown: string
-  nodeTypes: string[]
-}

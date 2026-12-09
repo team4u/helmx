@@ -866,15 +866,13 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
     if (actionId === 'probe_node') {
       return {
         nodeId: (input as { nodeId?: string })?.nodeId ?? 'local',
-        supported: true,
-        tmuxAvailable: true,
-        tmuxVersion: 'tmux 3.5a',
-        platform: 'linux',
+        online: true,
+        capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
         presets: [
-          { id: 'shell', available: true },
-          { id: 'agy', available: true, probeBinary: 'agy' },
-          { id: 'claude', available: false, probeBinary: 'claude' },
-          { id: 'codex', available: false, probeBinary: 'codex' },
+          { id: 'shell', name: 'Shell', available: true, builtin: true },
+          { id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true },
+          { id: 'claude', name: 'Claude Code', probeBinary: 'claude', available: false, builtin: true },
+          { id: 'codex', name: 'Codex', probeBinary: 'codex', available: false, builtin: true },
         ],
       }
     }
@@ -892,7 +890,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
         ],
       }
     }
-    if (actionId === 'create') return { id: 'term-new-1' }
+    if (actionId === 'create') return { item: { id: 'term-new-1' }, deduplicated: false }
     if (actionId === 'list') return { items: [] }
     return { ok: true }
   }

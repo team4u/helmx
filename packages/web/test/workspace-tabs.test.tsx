@@ -2563,7 +2563,8 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
     const rekeyed = rekeyPreCatalogScreenTabs(state, screens)
     assert.equal(rekeyed.rekeyed.get('screen:builtin:notes/library'), docKey)
     assert.equal(rekeyed.state.strip.activeKey, docKey)
-    state = reconcileWorkspaceTabsCatalog(state, catalog)
+    // 真实事件顺序：先 rekey（并迁移侧表），再以重键后的状态对目录做 reconcile
+    state = reconcileWorkspaceTabsCatalog(rekeyed.state, catalog)
     assert.deepEqual(state.strip.tabs.map((t) => t.key), [docKey])
     assert.equal(state.strip.activeKey, docKey)
 

@@ -202,9 +202,10 @@ export interface ModelDefaultsPatch {
   readonly modelThinkingLevels?: Record<string, string>
 }
 
+/** Registry surface the defaults helpers need (`ModelRegistry` satisfies it). */
 export interface ModelDefaultsPort {
   listModels(): Promise<ModelCatalog>
-  setDefaultModel?(
+  setDefaultModel(
     modelRef?: string,
     thinkingLevel?: string,
     compactionModelRef?: string,
@@ -212,7 +213,6 @@ export interface ModelDefaultsPort {
     modelThinkingLevels?: Record<string, string>,
     modelThinkingUpdate?: { model: string; level: string },
   ): Promise<void>
-  setModelThinkingDefault?(modelRef: string, level: string): Promise<void>
 }
 
 /** Project canonical defaults snapshot fields from a `ModelCatalog`. */
@@ -235,7 +235,7 @@ export function modelDefaultsFromCatalog(
   }
 }
 
-/** Read current model defaults snapshot from any `ModelDefaultsPort`. */
+/** Read current model defaults snapshot from the catalog. */
 export async function getModelDefaults(
   models: Pick<ModelDefaultsPort, 'listModels'>,
 ): Promise<ModelDefaultsSnapshot> {
@@ -243,11 +243,11 @@ export async function getModelDefaults(
 }
 
 /**
- * Single-source model defaults mutation shared by `PUT /api/models/default` and `core:models.default`:
+ * Model defaults mutation behind `PUT /api/models/default` and `core:models.default` (one command):
  * - Enforces cross-field pairing (`modelThinking` + `modelThinkingLevel` must arrive together);
  * - Rejects combining bulk `modelThinkingLevels` with a single `modelThinking` pair;
  * - Rejects empty patches (at least one updatable field required);
- * - Persists via `setDefaultModel` (or `setModelThinkingDefault` fallback on partial ports) and returns the updated snapshot.
+ * - Persists via `setDefaultModel` and returns the updated snapshot.
  */
 export async function updateModelDefaults(
   models: ModelDefaultsPort,
@@ -281,34 +281,14 @@ export async function updateModelDefaults(
       400,
     )
   }
-  if (models.setDefaultModel === undefined && (hasRegularFields || hasModelThinkingLevels)) {
-    throw new HelmxError(
-      'not_implemented',
-      'current runtime does not support setting the default model',
-      501,
-    )
-  }
-  const modelThinkingUpdate = hasModelThinking
-    ? { model: input.modelThinking!, level: input.modelThinkingLevel! }
-    : undefined
-  if (models.setDefaultModel !== undefined) {
-    await models.setDefaultModel(
-      input.model,
-      input.thinkingLevel,
-      input.compactionModel,
-      input.compactionThinkingLevel,
-      input.modelThinkingLevels,
-      modelThinkingUpdate,
-    )
-  } else if (modelThinkingUpdate !== undefined && models.setModelThinkingDefault !== undefined) {
-    await models.setModelThinkingDefault(modelThinkingUpdate.model, modelThinkingUpdate.level)
-  } else {
-    throw new HelmxError(
-      'not_implemented',
-      'current runtime does not support setting model defaults',
-      501,
-    )
-  }
+  await models.setDefaultModel(
+    input.model,
+    input.thinkingLevel,
+    input.compactionModel,
+    input.compactionThinkingLevel,
+    input.modelThinkingLevels,
+    hasModelThinking ? { model: input.modelThinking!, level: input.modelThinkingLevel! } : undefined,
+  )
   return getModelDefaults(models)
 }
 

@@ -76,15 +76,18 @@ function stubFetch(options: {
   snapshotPayload: object
   profilesResponse?: () => Promise<unknown>
   modelsResponse?: () => Promise<unknown>
+  /** 挂起它即可把认证钉在未完成态（验证写回只在认证后发生）。 */
+  authResponse?: () => Promise<unknown>
 }): FetchStub {
   const originalFetch = globalThis.fetch
   const encoder = new TextEncoder()
   const profilesResponse = options.profilesResponse ?? (async () => [{ id: 'assistant', name: 'Assistant' }])
   const modelsResponse = options.modelsResponse ?? (async () => [])
+  const authResponse = options.authResponse ?? (async () => ({ configured: true, authenticated: true }))
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input)
     if (path === '/api/auth/status') {
-      return jsonResponse({ configured: true, authenticated: true })
+      return jsonResponse(await authResponse())
     }
     if (path === '/api/events') {
       return new Response(hangingEventStream((send) => {
@@ -253,6 +256,49 @@ test('显式主屏目标不触发落地：保持角色中心与原 URL', async (
     await app.settle()
     assert.equal(app.probe().target, 'settings/profiles', '显式目标是导航意图，绝不覆盖')
     assert.equal(window.location.hash, '#/settings/profiles', 'URL 保持不变（写回与当前 hash 一致，不产生写入）')
+  } finally {
+    app.unmount()
+  }
+})
+
+test('地址栏写回只在认证后发生：认证前非规范深链原样保留，认证后 replace 规范化且不新增历史项', async (t) => {
+  let releaseAuth!: (status: unknown) => void
+  const authStatus = new Promise<unknown>((resolve) => { releaseAuth = resolve })
+  const stub = stubFetch({ snapshotPayload: snapshotOf([CONV_ROOT]), authResponse: () => authStatus })
+  t.onTestFinished(() => stub.restore())
+  // 尾斜杠是非规范写法：解析为角色中心，规范化写回会改成 #/settings/profiles，可观测"是否已写回"
+  window.history.replaceState(null, '', '#/settings/profiles/')
+  const app = mountApp()
+  const historyLengthAtBoot = window.history.length
+  try {
+    await app.settle()
+    assert.equal(app.probe().authenticated, false)
+    assert.equal(window.location.hash, '#/settings/profiles/', '未认证阶段不写回地址栏（粘贴的深链原样保留）')
+    await act(async () => { releaseAuth({ configured: true, authenticated: true }) })
+    await app.waitFor(allReady)
+    await app.waitFor(() => window.location.hash === '#/settings/profiles')
+    assert.equal(app.probe().target, 'settings/profiles', '显式主屏目标是导航意图，认证后仍不触发落地')
+    assert.equal(window.history.length, historyLengthAtBoot, '规范化写回走 replace，不新增历史项')
+  } finally {
+    app.unmount()
+  }
+})
+
+test('登出（helmx:unauthorized）把地址栏复位到角色中心且不新增历史项，之后不再写回', async (t) => {
+  const stub = stubFetch({ snapshotPayload: snapshotOf([CONV_ROOT]) })
+  t.onTestFinished(() => stub.restore())
+  window.history.replaceState(null, '', '#/c/1')
+  const app = mountApp()
+  try {
+    await app.waitFor(allReady)
+    await app.settle()
+    assert.equal(window.location.hash, '#/c/1')
+    const historyLengthBeforeLogout = window.history.length
+    await act(async () => { window.dispatchEvent(new Event('helmx:unauthorized')) })
+    await app.settle()
+    assert.equal(app.probe().authenticated, false)
+    assert.equal(window.location.hash, '#/settings/profiles', '登出复位到默认角色中心')
+    assert.equal(window.history.length, historyLengthBeforeLogout, '复位不污染历史栈')
   } finally {
     app.unmount()
   }

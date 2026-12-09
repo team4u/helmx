@@ -42,7 +42,7 @@ import {
   usePersistedState,
   type HelmxIconName,
 } from '@helmx/ui'
-import { usePluginContext, usePluginDoc, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { formatErrorMessage, type TerminalPreset } from './types.ts'
 import {
   DEFAULT_AGENT_KEYBINDINGS,
@@ -50,7 +50,6 @@ import {
   MAX_KEYBINDING_STEPS,
   SHORTCUT_ICON_OPTIONS,
   TERMINAL_INPUT_COPY,
-  TERMINAL_PREFERENCES_DOC,
   buildMacroStepsFromChord,
   buildMacroStepsFromCommand,
   clampDelayMs,
@@ -62,7 +61,6 @@ import {
   isShortcutSummaryRedundant,
   keyboardEventToKeyStep,
   parseDesktopShortcutPinned,
-  parsePreferencesDoc,
   partitionKeybindingsByPreset,
   suggestMacroLabel,
   type KeybindingQuickTemplate,
@@ -75,6 +73,7 @@ import {
   type TerminalKeybindingTarget,
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
+import { useTerminalPreferences } from './live-docs.ts'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
 
 export type TerminalShortcutsDrawerTab = 'macros' | 'keybar'
@@ -177,11 +176,7 @@ export function DesktopShortcutPopover({
   onPinnedChange,
 }: DesktopShortcutPopoverProps): ReactNode {
   const t = usePluginTranslator()
-  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
-  const prefs = useMemo(
-    () => preferencesOverride ?? parsePreferencesDoc(rawPrefs),
-    [preferencesOverride, rawPrefs],
-  )
+  const prefs = useTerminalPreferences(preferencesOverride)
   const [internalOpen, setInternalOpen] = useState(false)
   const popoverOpen = openProp ?? internalOpen
   const setPopoverOpen = useCallback(
@@ -456,11 +451,7 @@ export function DesktopMacroStrip({
   onUnpin,
 }: DesktopMacroStripProps): ReactNode {
   const t = usePluginTranslator()
-  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
-  const prefs = useMemo(
-    () => preferencesOverride ?? parsePreferencesDoc(rawPrefs),
-    [preferencesOverride, rawPrefs],
-  )
+  const prefs = useTerminalPreferences(preferencesOverride)
   const { runningId, runnerRef } = useKeybindingRunnerState(onSendSequence, disabled)
 
   const orderedBindings = useMemo(() => {
@@ -577,11 +568,7 @@ export function TerminalShortcutsDrawer({
 }: TerminalShortcutsDrawerProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
-  const rawPrefs = usePluginDoc(TERMINAL_PREFERENCES_DOC)
-  const prefs = useMemo(
-    () => preferencesOverride ?? parsePreferencesDoc(rawPrefs),
-    [preferencesOverride, rawPrefs],
-  )
+  const prefs = useTerminalPreferences(preferencesOverride)
 
   const [activeTab, setActiveTab] = useState<TerminalShortcutsDrawerTab>(initialTab)
   const [listSearch, setListSearch] = useState('')
