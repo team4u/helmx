@@ -936,10 +936,10 @@ describe('swarm-client-panel-interactions', () => {
         const name = item.querySelector('.helmx-exec-card-title')?.textContent ?? ''
         elapsedByName.set(name, item.querySelector<HTMLElement>('.sw-panel-member-elapsed'))
       }
-      assert.equal(elapsedByName.get('@blocker-w')?.textContent, '等待审批 25s · 累计 1m30s')
+      assert.equal(elapsedByName.get('@blocker-w')?.textContent, '等待审批 25s')
       assert.equal(elapsedByName.get('@blocker-w')?.classList.contains('sw-panel-member-elapsed-warn'), true)
       assert.equal(elapsedByName.get('@first-turn')?.textContent, '12s', '首轮去重不重复显示本轮与累计')
-      assert.equal(elapsedByName.get('@multi-turn')?.textContent, '本轮 12s · 累计 57s')
+      assert.equal(elapsedByName.get('@multi-turn')?.textContent, '12s', '多轮运行行内保持紧凑主时钟，累计明细留在 tooltip')
       assert.equal(elapsedByName.get('@done-w')?.textContent, '42.5s')
       assert.equal(elapsedByName.get('@idle-zero'), null, '空闲且累计为 0 的成员诚实省略耗时')
 

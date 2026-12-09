@@ -246,6 +246,14 @@ export function resolvePanelHeadlineText(view: BoardViewDoc, locale: HelmxLocale
   return headline.text
 }
 
+const MANAGED_SPAWN_BRANCH_PREFIX = 'helmx/spawn-'
+
+export function formatMemberWorktreeBranch(branch: string): string {
+  return branch.startsWith(MANAGED_SPAWN_BRANCH_PREFIX)
+    ? branch.slice(MANAGED_SPAWN_BRANCH_PREFIX.length) || branch
+    : branch
+}
+
 export function panelWorktreeSummary(
   snap: { branch?: string; commitsAhead?: number; dirtyCount: number; additions?: number; deletions?: number },
   locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
@@ -255,6 +263,24 @@ export function panelWorktreeSummary(
   if (snap.commitsAhead !== undefined) parts.push(T(locale, `+${snap.commitsAhead} commits`, `领先 ${snap.commitsAhead} 提交`))
   parts.push(T(locale, `${snap.dirtyCount} uncommitted`, `未提交 ${snap.dirtyCount}`))
   if (snap.additions !== undefined && snap.deletions !== undefined) {
+    parts.push(`+${snap.additions} −${snap.deletions}`)
+  }
+  return parts.join(' · ')
+}
+
+export function panelMemberWorktreeSummary(
+  snap: { branch?: string; commitsAhead?: number; dirtyCount: number; additions?: number; deletions?: number },
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const parts: string[] = []
+  if (snap.branch) parts.push(formatMemberWorktreeBranch(snap.branch))
+  if (snap.commitsAhead !== undefined && snap.commitsAhead > 0) {
+    parts.push(T(locale, `+${snap.commitsAhead} commits`, `领先 ${snap.commitsAhead} 提交`))
+  }
+  if (snap.dirtyCount > 0) {
+    parts.push(T(locale, `${snap.dirtyCount} uncommitted`, `未提交 ${snap.dirtyCount}`))
+  }
+  if (snap.additions !== undefined && snap.deletions !== undefined && (snap.additions > 0 || snap.deletions > 0)) {
     parts.push(`+${snap.additions} −${snap.deletions}`)
   }
   return parts.join(' · ')
@@ -322,8 +348,6 @@ export const swReceiptTruncatedPosts = (count: number, locale: HelmxLocale = DEF
 
 // Timing labels & tooltip breakdowns
 export const timingWaitingLabel = (d: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Awaiting approval ${d}`, `等待审批 ${d}`)
-export const timingWaitingWithTotalLabel = (w: string, total: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Awaiting approval ${w} · total ${total}`, `等待审批 ${w} · 累计 ${total}`)
-export const timingTurnWithTotalLabel = (turn: string, total: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Turn ${turn} · total ${total}`, `本轮 ${turn} · 累计 ${total}`)
 export const timingTooltipEndToEnd = (d: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `End-to-end: ${d}`, `端到端总耗时：${d}`)
 export const timingTooltipMembersTotal = (d: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Total member runtime: ${d}`, `全员累计运行：${d}`)
 export const timingTooltipCreatedAt = (ts: string, l: HelmxLocale = DEFAULT_HELMX_LOCALE): string => T(l, `Created: ${ts}`, `创建时间：${ts}`)

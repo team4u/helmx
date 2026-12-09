@@ -188,12 +188,13 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+  overflow: hidden;
   font-size: 11.5px;
   color: var(--fg-muted);
   white-space: nowrap;
 }
 .overview-card-sub-profile,
-.overview-card-sub-node { flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.overview-card-sub-node { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
 .overview-card-sub-time { flex-shrink: 0; color: var(--fg-secondary); }
 .overview-card-sub-time-warn { color: var(--warn); }
 .overview-card-sub-summary { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

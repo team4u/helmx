@@ -9,11 +9,22 @@
  */
 
 .helmx-model-badge {
-  max-width: 220px;
+  max-width: min(220px, 100%);
   gap: 3px;
 }
 
+/* Badge wraps its children in a bare `<span>`; promote that wrapper to inline-flex so only the
+ * model name ellipsizes while `· thinkingLevel` stays intact with the 3px gap. */
+.helmx-model-badge > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .helmx-model-badge-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -258,12 +269,21 @@ button.helmx-exec-card-main:focus-visible {
 
 .helmx-exec-card-meta {
   display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+}
+
+.helmx-exec-card-meta-items {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
+  flex: 1 1 0;
   min-width: 0;
-  font-size: 11px;
-  color: var(--fg-muted);
 }
 
 /* 文字行从标题的左边起排：有 chevron 时（split 的独立折叠钮，或 main 内的 chevron）元信息 / 实时行与标题同一条左边；展开详情与嵌套子卡不受影响 */
@@ -281,6 +301,12 @@ button.helmx-exec-card-main:focus-visible {
   background: none;
   color: var(--fg-muted);
 }
+.helmx-exec-card-meta .badge:not(.helmx-model-badge) {
+  flex: none;
+  height: 18px;
+  padding-inline: 5px;
+  font-size: 10.5px;
+}
 
 .helmx-exec-card-id-mobile,
 .helmx-exec-card-timing-mobile {
@@ -288,8 +314,11 @@ button.helmx-exec-card-main:focus-visible {
 }
 
 .helmx-exec-card-timing-mobile {
+  flex: none;
+  align-self: flex-start;
   margin-inline-start: auto;
   font-size: 11px;
+  line-height: 1.4;
   color: var(--fg-muted);
   white-space: nowrap;
 }
@@ -348,8 +377,9 @@ button.helmx-exec-card-main:focus-visible {
     display: inline-flex;
     align-items: center;
   }
-  /* 元信息恒为一行：分支名让位省略，耗时永不掉行；项间距拉开成组 */
-  .helmx-exec-card-meta { flex-wrap: nowrap; gap: 4px 8px; }
+  /* 左侧元信息区自然折行（模型与分支互不挤压），右侧耗时钉在首行末尾永不掉行 */
+  .helmx-exec-card-meta { flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
+  .helmx-exec-card-meta-items { gap: 4px 8px; }
   /* 实时行与时间线摘要同为 12px 内容行 */
   .helmx-exec-card-live { font-size: 12px; }
   .helmx-exec-card-body { gap: 6px; }

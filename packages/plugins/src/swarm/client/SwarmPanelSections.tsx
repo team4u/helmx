@@ -106,9 +106,12 @@ export function SwarmMembersSection({
                     <>
                       <ModelBadge model={row.model} thinkingLevel={row.thinkingLevel} />
                       {row.worktree ? (
-                        <span className="sw-panel-member-worktree truncate text-xs" title={`${row.worktree.worktreeId}${row.worktree.branch ? ` · ${row.worktree.branch}` : ''}`}>
+                        <span
+                          className="sw-panel-member-worktree truncate text-xs"
+                          title={[row.worktree.worktreeId, C.panelWorktreeSummary(row.worktree, locale)].filter(Boolean).join(' · ')}
+                        >
                           <HelmxIcon name="git-branch" size={11} />
-                          <span className="truncate">{C.panelWorktreeSummary(row.worktree, locale)}</span>
+                          <span className="truncate">{C.panelMemberWorktreeSummary(row.worktree, locale)}</span>
                         </span>
                       ) : null}
                     </>

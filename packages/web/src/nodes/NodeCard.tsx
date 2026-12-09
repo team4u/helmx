@@ -82,9 +82,9 @@ export function NodeCard({
       footer={
         hasRuntimeMeta ? (
           <>
-            <Stack direction="horizontal" gap="xs" align="center" className="node-card-runtime-meta min-w-0">
+            <Stack direction="horizontal" gap="xs" align="center" className="node-card-runtime-meta flex-1 min-w-0">
               {platformArch !== '--' && (
-                <Badge tone="neutral" mono title={t('nodes.platformTitle')}>
+                <Badge tone="neutral" mono className="shrink-0" title={t('nodes.platformTitle')}>
                   {platformArch}
                 </Badge>
               )}
@@ -95,7 +95,7 @@ export function NodeCard({
               )}
             </Stack>
             {uptime !== '--' && (
-              <span className="text-subtle tabular-nums nowrap" title={t('nodes.uptimeTitle', { uptime })}>
+              <span className="text-subtle tabular-nums nowrap shrink-0" title={t('nodes.uptimeTitle', { uptime })}>
                 {uptime}
               </span>
             )}

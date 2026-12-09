@@ -384,7 +384,7 @@ describe('swarm-client-model', () => {
       NOW,
       'zh-CN',
     )
-    assert.equal(multiTurn?.label, '本轮 12s · 累计 57s')
+    assert.equal(multiTurn?.label, '12s', '行内只显主时钟防挤压模型名，累计明细留在 tooltip')
     assert.match(multiTurn?.tooltip ?? '', /累计运行：57s/)
     assert.match(multiTurn?.tooltip ?? '', /本轮运行：12s/)
     assert.match(multiTurn?.tooltip ?? '', /已完成轮次：2/)
@@ -404,7 +404,8 @@ describe('swarm-client-model', () => {
       NOW,
       'zh-CN',
     )
-    assert.equal(blockedWithTotal?.label, '等待审批 25s · 累计 1m30s')
+    assert.equal(blockedWithTotal?.label, '等待审批 25s')
+    assert.match(blockedWithTotal?.tooltip ?? '', /累计运行：1m30s/)
     assert.equal(blockedWithTotal?.tone, 'warn')
 
     const blockedNoPriorRun = resolvePanelMemberTimingView(
@@ -852,5 +853,34 @@ describe('swarm-client-model', () => {
       undefined,
     )
     assert.equal(toolFactsFromInput.wake, false)
+  })
+
+  test('成员卡 worktree 紧凑摘要剥离 helmx/spawn- 前缀并隐藏零值噪音，看板审计摘要保留完整事实', async () => {
+    const { panelMemberWorktreeSummary, panelWorktreeSummary } = await import(
+      new URL('../../plugins/src/swarm/client/copy.ts', import.meta.url).href
+    )
+
+    assert.equal(
+      panelMemberWorktreeSummary({ branch: 'helmx/spawn-db6daa38', commitsAhead: 0, dirtyCount: 0 }, 'zh-CN'),
+      'db6daa38',
+      '托管分支收敛为短号，0 领先与 0 未提交不在成员卡重复占宽',
+    )
+    assert.equal(
+      panelMemberWorktreeSummary(
+        { branch: 'helmx/spawn-db6daa38', commitsAhead: 2, dirtyCount: 0, additions: 42, deletions: 8 },
+        'zh-CN',
+      ),
+      'db6daa38 · 领先 2 提交 · +42 −8',
+    )
+    assert.equal(
+      panelMemberWorktreeSummary({ branch: 'helmx/author', commitsAhead: 1, dirtyCount: 3 }, 'en'),
+      'helmx/author · +1 commits · 3 uncommitted',
+      '自定义分支名保留全名，非零提交与未提交保留展示',
+    )
+    assert.equal(
+      panelWorktreeSummary({ branch: 'helmx/spawn-db6daa38', commitsAhead: 2, dirtyCount: 0 }, 'zh-CN'),
+      'helmx/spawn-db6daa38 · 领先 2 提交 · 未提交 0',
+      '看板交接帖审计行与 tooltip 保留完整分支名与未提交 0 事实',
+    )
   })
 })

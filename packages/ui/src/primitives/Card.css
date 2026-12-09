@@ -156,6 +156,7 @@
 
 .helmx-select-card > .helmx-card-footer {
   margin-top: auto;
+  flex-wrap: nowrap;
 }
 
 .helmx-select-card.is-disabled {

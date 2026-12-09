@@ -131,6 +131,7 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
     <div>
       <TimelineRow
         title={title} icon={audience === 'coordinator' ? 'network' : 'bell'}
+        stacked={speakerDetails !== undefined}
         error={posts.some((p) => p.kind === 'blocker')} badges={counts} secondary={speakerDetails}
         summary={leadPost ? postDigestLine(leadPost.body, 120) : ''} trailing={trailing || undefined}
         disclosure={{ open, controls: bodyId, label: C.swReceiptToggleLabel(actorText ? `${title} · ${actorText}` : title, open, locale), onToggle: () => setOpen((v) => !v) }}

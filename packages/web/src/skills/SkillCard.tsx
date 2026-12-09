@@ -97,7 +97,7 @@ export function SkillCard({
             variant="secondary"
             size="xs"
             icon={copied ? 'check' : 'copy'}
-            className="mono"
+            className="mono min-w-0"
             title={t('skills.card.copyCommandTitle', { command: slashCommand })}
             aria-label={t('skills.card.copyCommandTitle', { command: slashCommand })}
             onClick={(e) => void handleCopyCommand(e)}
@@ -109,7 +109,7 @@ export function SkillCard({
             <Badge
               tone="neutral"
               icon="file-text"
-              className="tabular-nums"
+              className="tabular-nums shrink-0"
               title={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}
             >
               <span aria-label={t('skills.card.referenceFiles', { count: refSummary.referenceCount })}>

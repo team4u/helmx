@@ -133,7 +133,7 @@ export function ProfileCard({
       }
       footer={
         <>
-          <span className="text-subtle tabular-nums">
+          <span className="text-subtle tabular-nums truncate">
             {activity.conversationCount > 0
               ? t('profiles.card.linkedConversations', { count: activity.conversationCount })
               : t('profiles.card.noLinkedConversations')}
@@ -141,6 +141,7 @@ export function ProfileCard({
           <Button
             size="xs"
             icon="message-square"
+            className="shrink-0"
             disabled={activity.managingPluginDisabled}
             title={
               activity.managingPluginDisabled

@@ -65,6 +65,7 @@ describe('swarm-client-interactions', () => {
       const dispatchBody = dispatchMount.host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')
       assert.equal(dispatchBody !== null, true, '有跳转目标的行为真实按钮')
       assert.equal(dispatchBody!.closest('.helmx-timeline-row')!.hasAttribute('data-error'), false, '成功行不挂错误态')
+      assert.equal(dispatchBody!.closest('.helmx-timeline-row')!.hasAttribute('data-stacked'), false, '无模型元数据的轻量行保持单行不堆叠')
       const dispatchLink = dispatchMount.host.querySelector('.helmx-timeline-row-link')
       assert.ok(dispatchLink?.classList.contains('lucide-external-link') === true, '成员目标行右侧为 external-link 跳转提示')
       const nameParts = (dispatchBody!.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
@@ -76,6 +77,24 @@ describe('swarm-client-interactions', () => {
       assert.equal(spy.workbenchCalls.length, 0, '成员行不打开工作台')
     } finally {
       dispatchMount.unmount()
+    }
+
+    const dispatchWithModelMount = await h.mount(
+      spy,
+      e(h.components.SwarmToolView, toolViewProps({
+        toolName: 'swarm_dispatch_worker',
+        input: { name: 'author', prompt: 'Fix layout', model: 'zhipu/glm-5.1', effort: 'high' },
+        result: 'Dispatched @author (#51).',
+        presentationMeta: { workerConversationId: 51, groupId: 'grp-live', memberName: 'author', seq: 2, model: 'zhipu/glm-5.1', effort: 'high' },
+        durationMs: 1200,
+      })),
+    )
+    try {
+      const row = dispatchWithModelMount.host.querySelector('.helmx-timeline-row')!
+      assert.equal(row.hasAttribute('data-stacked'), true, '携带模型元数据时启用 stacked 防止窄屏隐藏模型')
+      assert.equal(row.querySelector('.helmx-model-badge')?.textContent, 'glm-5.1·high')
+    } finally {
+      dispatchWithModelMount.unmount()
     }
 
     const jsonOnlyMount = await h.mount(

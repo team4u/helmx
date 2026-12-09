@@ -218,12 +218,16 @@ export function ExecutionCard({
                 !hasMeta ? 'helmx-exec-card-meta-narrow-only' : undefined,
               )}
             >
-              {idTag ? (
-                <span className="helmx-exec-card-id-mobile mono tabular-nums" title={idTag}>
-                  {idTag}
-                </span>
+              {hasMeta || Boolean(idTag) ? (
+                <div className="helmx-exec-card-meta-items">
+                  {idTag ? (
+                    <span className="helmx-exec-card-id-mobile mono tabular-nums" title={idTag}>
+                      {idTag}
+                    </span>
+                  ) : null}
+                  {meta}
+                </div>
               ) : null}
-              {meta}
               {hasTiming ? (
                 <span className="helmx-exec-card-timing-mobile tabular-nums">{timing}</span>
               ) : null}

@@ -172,13 +172,13 @@ export function resolvePanelMemberTimingView(
   if (!isSettled && timing.isBlocked && timing.waitingMs !== undefined) {
     const w = formatStopwatchMs(timing.waitingMs)
     if (w) {
-      label = timing.totalRunMs && timing.totalRunMs > 0 ? C.timingWaitingWithTotalLabel(w, formatStopwatchMs(timing.totalRunMs), locale) : C.timingWaitingLabel(w, locale)
+      label = C.timingWaitingLabel(w, locale)
       tone = 'warn'
     }
   } else if (!isSettled && (timing.isBlocked || timing.isRunning) && timing.currentRunMs !== undefined) {
     const cur = formatStopwatchMs(timing.currentRunMs)
     if (cur) {
-      label = timing.settledRunMs > 0 ? C.timingTurnWithTotalLabel(cur, formatStopwatchMs(timing.totalRunMs ?? timing.settledRunMs + timing.currentRunMs), locale) : cur
+      label = cur
       tone = 'live'
     }
   } else if (timing.settledRunMs > 0) {

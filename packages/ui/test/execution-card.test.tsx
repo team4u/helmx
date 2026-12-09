@@ -231,6 +231,13 @@ test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons 
   assert.equal(ruleDecls(css, chevronIndent)['padding-inline-start'], 'calc(12px + var(--exec-card-gap))', 'meta / live start at the title left edge when main carries a chevron')
   assert.equal(ruleDecls(css, splitIndent)['padding-inline-start'], 'calc(var(--exec-card-action-target) + var(--exec-card-gap))', 'meta / live start at the title left edge behind the split disclosure target')
   assert.ok(css.indexOf(chevronIndent) < css.indexOf(splitIndent), 'split indent rule follows the chevron rule (same specificity: the later one wins)')
+  // ModelBadge promotes Badge's inner `<span>` to inline-flex so only the model name ellipsizes while
+  // `· thinkingLevel` stays intact with the 3px gap.
+  const modelBadgeInner = ruleDecls(css, '.helmx-model-badge > span')
+  assert.ok(
+    modelBadgeInner['display'] === 'inline-flex' && modelBadgeInner['gap'] === '3px' && modelBadgeInner['min-width'] === '0',
+    'ModelBadge inner wrapper is inline-flex with 3px gap so thinking level never disappears',
+  )
   // The model badge in the meta row is metadata text, not a button: the pill geometry is removed.
   const metaModelBadge = ruleDecls(css, '.helmx-exec-card-meta .helmx-model-badge')
   assert.ok(
@@ -238,11 +245,22 @@ test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons 
     'meta model badge loses the pill (no fixed height, padding, border or background)',
   )
   assert.equal(metaModelBadge['color'], 'var(--fg-muted)', 'meta model badge reads as muted metadata text')
-  // Narrow pane: the meta row stays one line (branch yields with an ellipsis, timing never drops),
+  const metaItems = ruleDecls(css, '.helmx-exec-card-meta-items')
+  assert.ok(
+    metaItems['flex-wrap'] === 'wrap' && metaItems['flex'] === '1 1 0' && metaItems['min-width'] === '0',
+    'left meta items wrap cleanly without squeezing ModelBadge against sibling worktree or badges',
+  )
+  assert.match(
+    css,
+    /\n\.helmx-exec-card-timing-mobile \{[\s\S]*?flex: none;[\s\S]*?align-self: flex-start;/,
+    'mobile timing stays pinned at the top-right of line 1 and never shrinks or drops',
+  )
+  // Narrow pane: meta keeps a two-zone row (wrapping left items + top-right timing),
   // live becomes a 12px content line and the body items group a little tighter.
   const narrow = /@container \(max-width: 420px\) \{([\s\S]*?)\n\}/.exec(css)?.[1]
   assert.ok(narrow !== undefined, 'narrow-pane container block exists')
-  assert.match(narrow, /\.helmx-exec-card-meta \{ flex-wrap: nowrap; gap: 4px 8px; \}/, 'narrow meta row never wraps')
+  assert.match(narrow, /\.helmx-exec-card-meta \{ flex-wrap: nowrap; align-items: flex-start; gap: 8px; \}/, 'narrow meta outer row keeps timing pinned beside wrapping items')
+  assert.match(narrow, /\.helmx-exec-card-meta-items \{ gap: 4px 8px; \}/, 'narrow meta items space cleanly at 8px')
   assert.match(narrow, /\.helmx-exec-card-live \{ font-size: 12px; \}/, 'narrow live line matches the timeline summary size')
   assert.match(narrow, /\.helmx-exec-card-body \{ gap: 6px; \}/, 'narrow body items are grouped at 6px')
   assert.match(css, /@media \(pointer: coarse\) \{[\s\S]*?\.helmx-exec-card-chevron \{ opacity: 1; \}/, 'touch keeps the chevron fully opaque (no hover lift on touch screens)')
