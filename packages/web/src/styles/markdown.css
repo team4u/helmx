@@ -280,6 +280,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   margin: 0;
   padding: 10px 12px;
   overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   background: var(--code-bg);
@@ -422,7 +423,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .preview-modal-audio { width: 100%; }
 .preview-modal-video { width: 100%; max-height: 64vh; }
 .preview-modal-pdf { width: 100%; height: 64vh; border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.preview-modal-code { overflow: auto; min-height: 200px; }
+.preview-modal-code { flex: 0 0 auto; min-width: 0; }
 
 /* Frontmatter 元数据卡片 */
 .md-frontmatter-card { margin-bottom: 14px; }
