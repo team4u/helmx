@@ -63,23 +63,34 @@ import {
   type WorkspaceTabsControllerState,
 } from '../../shell/workspace-tabs-model.js'
 import {
-  getRememberedTabRightStage,
+  closeRightStageTab,
+  EMPTY_RIGHT_STAGE,
+  excludePrimaryTargetFrame,
+  isDuplicateOfPrimaryTarget,
+  isSameRightStageState,
+  openRightStageTab,
   pruneConversationFromRightStageMemory,
   pruneRightStageFrames,
   pruneRightStageMemory,
   removeConversationFromRightStage,
+  restoreRememberedRightStage,
+  rightStageFrameKey,
+  rightStagePlacementAfterDroppingFrames,
   setRememberedTabRightStage,
   type RememberedTabRightStage,
   type RightStageFrame,
   type RightStageState,
+  type RightStageTabMode,
 } from '../right-stage-model.js'
 import {
   defaultSpaceTarget,
   type SpaceTargetInput,
 } from '../space-navigation.js'
 import {
+  isInlineRightStageViewport,
   isSameResolvedTarget,
   resolveTargetString,
+  type ActiveModal,
   type GroupedUiSpecs,
   type ResolvedTarget,
   type ToastNotice,
@@ -100,10 +111,41 @@ import type {
 } from './types.js'
 import type { HelmxZustandState } from './zustand-state.js'
 
+/** Strip intent waiting for a target the catalog does not know yet (pending tab: late SSE delivery). */
 export interface PrimaryTabOpenIntent {
   mode?: 'preview' | 'pinned'
   replaceTabKey?: string
 }
+
+/**
+ * One primary navigation as a single scene transition: user clicks, browser history, home landing, SSE
+ * fallbacks, `sp.*` param changes and right-stage promotion all enter through `openPrimary` with this intent.
+ */
+export interface PrimaryOpenIntent {
+  /** Strip intent for the incoming tab (omitted → the target family's default preview/pinned rule). */
+  readonly mode?: 'preview' | 'pinned'
+  /** Open tab whose slot the incoming target takes over (`replaceTarget`). */
+  readonly replaceTarget?: ResolvedTarget
+  /** Focus the primary panel (default `true`). */
+  readonly focus?: boolean
+  readonly highlightedEntry?: NavSlice['highlightedEntry']
+  /** Right-stage promotion: the frame leaves the stage and its remainder stays with the outgoing tab. */
+  readonly promotedRightFrameKey?: string
+  /** Browser history entry: an absent `rightFrame` keeps the remembered stage collapsed; the modal rides along. */
+  readonly external?: { readonly rightFrame: RightStageFrame | null; readonly activeModal: ActiveModal }
+  /** Home landing restores the persisted scene's own companion placement verbatim. */
+  readonly placement?: RememberedTabRightStage
+  /** Catalog-invalidation fallbacks keep the live split untouched instead of swapping per-tab stages. */
+  readonly keepRightStage?: boolean
+}
+
+const EMPTY_PLACEMENT: RememberedTabRightStage = { stage: EMPTY_RIGHT_STAGE, collapsed: false, maximized: false }
+
+const rightStageNavPatch = (placement: RememberedTabRightStage): Partial<NavSlice> => ({
+  rightStage: placement.stage,
+  rightCollapsed: placement.collapsed,
+  rightMaximized: placement.maximized,
+})
 
 export interface StoreWorkspaceTabsDeps {
   readonly uiState: UiStateStore
@@ -131,6 +173,7 @@ export interface StoreWorkspaceTabsDeps {
     target: string | ResolvedTarget,
     opts?: {
       split?: boolean
+      focus?: boolean
       highlightEntryId?: string
       history?: 'push' | 'replace'
       tabMode?: 'preview' | 'pinned'
@@ -159,12 +202,12 @@ export class StoreWorkspaceTabsController {
   private hydratedProfilesReconciled = false
   private conversationsLoaded = false
   private pluginsLoaded = false
-  private lastSyncedPrimary: ResolvedTarget | null = null
   private knownConversationIds = new Set<number>()
-  private knownConvIdsBeforeStandby = new Set<number>()
+  /** Conversations known when the standby page was entered (frozen while on standby); `null` until first taken. */
+  private knownConvIdsBeforeStandby: Set<number> | null = null
   private knownProfileIds = new Set<string>()
-  private pendingPrimaryOpen: PrimaryTabOpenIntent | null = null
-  private deferredPrimaryOpen: { key: string; intent: PrimaryTabOpenIntent } | null = null
+  /** Pending tab: strip intent for a target the catalog does not know yet, applied by the reconcile that sees it. */
+  private pendingOpen: { key: string; intent: PrimaryTabOpenIntent } | null = null
   private composerDirtyUnsubscribe: (() => void) | null = null
   private standbyDirtyUnsubscribe: (() => void) | null = null
   private reconciling = false
@@ -193,8 +236,7 @@ export class StoreWorkspaceTabsController {
     this.composerDirtyUnsubscribe = null
     this.standbyDirtyUnsubscribe?.()
     this.standbyDirtyUnsubscribe = null
-    this.pendingPrimaryOpen = null
-    this.deferredPrimaryOpen = null
+    this.pendingOpen = null
     this.clearPerTabSideTables()
     this.bootSceneTabKeys.clear()
     this.sessionNavigatedKeys.clear()
@@ -254,36 +296,50 @@ export class StoreWorkspaceTabsController {
     }
   }
 
-  preparePrimaryTabOpen(opts: PrimaryTabOpenIntent): void {
-    this.pendingPrimaryOpen = opts
-  }
-
   // -------------------------------------------------------------------------
-  // Unified Scene Memory Accessors (Single Owner)
+  // Unified Scene Memory (Single Owner)
   // -------------------------------------------------------------------------
+  //
+  // The live `nav.rightStage` IS the active primary tab's companion stage; `tabRightMemory` only remembers
+  // the stages of non-active tabs. A primary transition moves the outgoing live stage into memory and the
+  // incoming remembered stage into nav, so no right-stage action ever writes the active tab back.
 
-  getTabRightStage = (tabKey: string): RememberedTabRightStage | undefined =>
-    getRememberedTabRightStage(this.tabRightMemory, tabKey)
-
-  setTabRightStage = (
-    tabKey: string,
-    stage: RightStageState,
-    collapsed = false,
-    maximized = false,
-  ): void => {
-    setRememberedTabRightStage(this.tabRightMemory, tabKey, stage, collapsed, maximized)
-    this.sceneDirty = true
-  }
-
-  clearTabRightStage = (tabKey: string): void => {
-    if (this.tabRightMemory.delete(tabKey)) {
-      this.sceneDirty = true
+  private liveRightStageEntry(nav: NavSlice): RememberedTabRightStage | undefined {
+    if (nav.rightStage.tabs.length === 0) return undefined
+    return {
+      stage: nav.rightStage,
+      collapsed: nav.rightCollapsed,
+      maximized: nav.rightCollapsed ? false : nav.rightMaximized,
     }
   }
 
-  pruneConversationFromTabRightMemory = (conversationId: number): void => {
-    if (pruneConversationFromRightStageMemory(this.tabRightMemory, conversationId)) {
+  /** Remember (or forget) a non-active tab's companion stage. */
+  private rememberTabRightStage(tabKey: string, entry: RememberedTabRightStage | undefined): void {
+    if (entry === undefined) {
+      this.tabRightMemory.delete(tabKey)
+      return
+    }
+    setRememberedTabRightStage(this.tabRightMemory, tabKey, entry.stage, entry.collapsed, entry.maximized)
+    this.sceneDirty = true
+  }
+
+  /** Take the incoming tab's remembered stage out of memory (it moves into nav) and restore it for `target`. */
+  private takeRememberedRightStage(tabKey: string, target: ResolvedTarget): RememberedTabRightStage {
+    const remembered = this.tabRightMemory.get(tabKey)
+    this.tabRightMemory.delete(tabKey)
+    return restoreRememberedRightStage(remembered, target, isInlineRightStageViewport()) ?? EMPTY_PLACEMENT
+  }
+
+  /** Drop a conversation from every companion stage: non-active memory and the live stage of the active tab. */
+  pruneConversationFromRightStages = (conversationId: number): void => {
+    let changed = pruneConversationFromRightStageMemory(this.tabRightMemory, conversationId)
+    const nav = this.deps.getNavSlice()
+    if (this.pruneLiveRightStage(nav, removeConversationFromRightStage(nav.rightStage, conversationId))) {
+      changed = true
+    }
+    if (changed) {
       this.sceneDirty = true
+      this.persistScene()
     }
   }
 
@@ -320,6 +376,201 @@ export class StoreWorkspaceTabsController {
     })
   }
 
+  /** The single entry for every primary navigation; see `PrimaryOpenIntent`. */
+  openPrimary = (target: ResolvedTarget, intent: PrimaryOpenIntent): void => {
+    this.applyPrimaryOpen(target, intent, this.buildCatalog(), { fresh: true })
+  }
+
+  /**
+   * One primary transition: resolve the strip intent against the catalog, sync the strip, and swap the
+   * companion stage, committing tabs + nav + persistence inside one batch so nothing re-enters through a
+   * later reconcile pass.
+   */
+  private applyPrimaryOpen(
+    target: ResolvedTarget,
+    intent: PrimaryOpenIntent,
+    catalog: WorkspaceTabsCatalog,
+    options: { fresh: boolean },
+  ): void {
+    const nav = this.deps.getNavSlice()
+    const prevPrimary = nav.primaryTarget
+    const outgoingTabKey = this.tabKeyOf(prevPrimary)
+    const incomingTabKey = this.tabKeyOf(target)
+    const sameSlot = outgoingTabKey === incomingTabKey
+    const primaryChanged = !isSameResolvedTarget(prevPrimary, target)
+    const state = this.getState()
+    const pruned = isWorkspaceTargetPruned(target, catalog)
+
+    // A standby tab whose first conversation just committed takes that conversation in place (pinned).
+    let replaceTabKey = intent.replaceTarget !== undefined ? this.tabKeyOf(intent.replaceTarget) : undefined
+    let mode = intent.mode
+    if (
+      replaceTabKey === undefined &&
+      primaryChanged &&
+      prevPrimary.kind === 'agent' &&
+      target.kind === 'conversation'
+    ) {
+      const matched = catalog.conversations.find((c) => c.id === target.conversationId)
+      const isNewProfileConversation =
+        !this.knownConvIdsBeforeStandby?.has(target.conversationId) &&
+        (matched === undefined || matched.profileId === prevPrimary.profileId)
+      if (isNewProfileConversation) {
+        replaceTabKey = `agent:${prevPrimary.profileId}`
+        mode = 'pinned'
+      }
+    }
+    if (target.kind !== 'agent' || primaryChanged || this.knownConvIdsBeforeStandby === null) {
+      this.knownConvIdsBeforeStandby = new Set(catalog.conversations.map((c) => c.id))
+    }
+
+    // A freshly navigated agent/screen tab is protected from soft-pruning until its source hydrates.
+    if (primaryChanged || options.fresh) {
+      if (incomingTabKey.startsWith('agent:') && !this.hydratedProfilesReconciled) {
+        this.sessionNavigatedKeys.add(incomingTabKey)
+      } else if (incomingTabKey.startsWith('screen:')) {
+        const qIdx = incomingTabKey.indexOf('?')
+        const coord = (qIdx === -1 ? incomingTabKey : incomingTabKey.slice(0, qIdx)).slice('screen:'.length)
+        if (!this.hydratedAuthoritativeScreens.has(coord)) {
+          this.sessionNavigatedKeys.add(incomingTabKey)
+        }
+      }
+    }
+
+    const dirtyStandbyTabKeys = this.collectDirtyStandbyTabKeys(state, target)
+    const prevHadPrimaryTab = state.strip.tabs.some((t) => t.key === incomingTabKey)
+    let next = state
+    if (pruned) {
+      // Pending tab: the target renders as primary now; its strip intent waits for the catalog (late SSE).
+      if (primaryChanged && (replaceTabKey !== undefined || mode !== undefined)) {
+        this.pendingOpen = {
+          key: incomingTabKey,
+          intent: {
+            ...(mode !== undefined ? { mode } : {}),
+            ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
+          },
+        }
+      }
+    } else {
+      this.pendingOpen = null
+      if (
+        primaryChanged ||
+        state.strip.activeKey === '' ||
+        state.strip.activeKey !== incomingTabKey ||
+        mode === 'pinned'
+      ) {
+        if (mode === 'pinned') {
+          this.preCatalogUnpinnedScreenKeys.delete(incomingTabKey)
+        } else if (catalog.groupedUi.screens.length === 0 && target.kind === 'screen' && !prevHadPrimaryTab) {
+          this.preCatalogUnpinnedScreenKeys.add(incomingTabKey)
+        }
+        next = syncWorkspacePrimaryTarget(state, target, catalog, {
+          ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
+          ...(mode !== undefined ? { mode } : {}),
+          dynamicMetaByKey: this.dynamicMetaByKey,
+          dirtyStandbyTabKeys,
+        })
+      }
+    }
+
+    const placement = intent.keepRightStage
+      ? null
+      : (intent.placement ??
+        this.resolvePrimaryPlacement(nav, target, intent, { sameSlot, primaryChanged, replaceTabKey }))
+
+    this.deps.runInBatch(() => {
+      if (next !== state) this.deps.setWorkspaceTabs(next)
+      this.deps.patchNav({
+        primaryTarget: target,
+        ...(placement !== null ? rightStageNavPatch(placement) : {}),
+        ...(intent.focus !== false ? { focusedPanel: 'primary' as const } : {}),
+        ...(intent.highlightedEntry !== undefined ? { highlightedEntry: intent.highlightedEntry } : {}),
+        // Browser history keeps transient workbench params; every other primary change drops them.
+        ...(primaryChanged && intent.external === undefined ? { workbenchParams: null } : {}),
+        ...(intent.external !== undefined ? { activeModal: intent.external.activeModal } : {}),
+      })
+      this.persistScene()
+    })
+  }
+
+  /**
+   * Companion placement for a primary transition; `null` leaves the live stage untouched (same slot, same
+   * target). On a slot change the outgoing live stage is remembered and the incoming tab's stage restored.
+   */
+  private resolvePrimaryPlacement(
+    nav: NavSlice,
+    target: ResolvedTarget,
+    intent: PrimaryOpenIntent,
+    context: { sameSlot: boolean; primaryChanged: boolean; replaceTabKey: string | undefined },
+  ): RememberedTabRightStage | null {
+    const { sameSlot, primaryChanged, replaceTabKey } = context
+    const outgoingTabKey = this.tabKeyOf(nav.primaryTarget)
+    const incomingTabKey = this.tabKeyOf(target)
+    const live = this.liveRightStageEntry(nav)
+
+    if (intent.promotedRightFrameKey !== undefined) {
+      const remainder = closeRightStageTab(nav.rightStage, intent.promotedRightFrameKey)
+      if (sameSlot) {
+        return remainder.tabs.length > 0
+          ? {
+              stage: remainder,
+              collapsed: nav.rightCollapsed,
+              maximized: nav.rightCollapsed ? false : nav.rightMaximized,
+            }
+          : EMPTY_PLACEMENT
+      }
+      this.rememberTabRightStage(
+        outgoingTabKey,
+        remainder.tabs.length > 0 ? { stage: remainder, collapsed: false, maximized: false } : undefined,
+      )
+      return this.takeRememberedRightStage(incomingTabKey, target)
+    }
+
+    if (intent.external !== undefined) {
+      const { rightFrame } = intent.external
+      if (!sameSlot) this.rememberTabRightStage(outgoingTabKey, live)
+      const base: RightStageState = sameSlot
+        ? nav.rightStage
+        : (this.tabRightMemory.get(incomingTabKey)?.stage ?? EMPTY_RIGHT_STAGE)
+      this.tabRightMemory.delete(incomingTabKey)
+      if (rightFrame === null || isDuplicateOfPrimaryTarget(rightFrame, target)) {
+        // Non-destructive URL sync: a URL without `?right=` never deletes a saved stage; it stays collapsed
+        // so one click expands it back.
+        const preserved = excludePrimaryTargetFrame(base, target)
+        return preserved.tabs.length > 0 ? { stage: preserved, collapsed: true, maximized: false } : EMPTY_PLACEMENT
+      }
+      const baseStage = excludePrimaryTargetFrame(base, target)
+      const key = rightStageFrameKey(rightFrame)
+      const mode: RightStageTabMode = baseStage.previewKey === key ? 'preview' : 'pinned'
+      return { stage: openRightStageTab(baseStage, rightFrame, { mode }), collapsed: false, maximized: false }
+    }
+
+    if (sameSlot) {
+      if (!primaryChanged || nav.rightStage.tabs.length === 0) return null
+      const deduped = excludePrimaryTargetFrame(nav.rightStage, target)
+      return isSameRightStageState(nav.rightStage, deduped)
+        ? null
+        : rightStagePlacementAfterDroppingFrames(nav, deduped)
+    }
+
+    if (replaceTabKey === outgoingTabKey) {
+      // The outgoing tab is replaced in place: its live stage (minus the duplicate) transfers to the incoming slot.
+      const migrated = excludePrimaryTargetFrame(nav.rightStage, target)
+      this.tabRightMemory.delete(outgoingTabKey)
+      return migrated.tabs.length > 0 ? rightStagePlacementAfterDroppingFrames(nav, migrated) : EMPTY_PLACEMENT
+    }
+
+    this.rememberTabRightStage(outgoingTabKey, live)
+    if (replaceTabKey !== undefined && replaceTabKey !== incomingTabKey) {
+      // A background tab's slot is replaced: its remembered stage migrates to the incoming tab.
+      const migrated = this.tabRightMemory.get(replaceTabKey)
+      this.tabRightMemory.delete(replaceTabKey)
+      if (migrated !== undefined && !this.tabRightMemory.has(incomingTabKey)) {
+        this.tabRightMemory.set(incomingTabKey, migrated)
+      }
+    }
+    return this.takeRememberedRightStage(incomingTabKey, target)
+  }
+
   /**
    * Prune a deleted conversation from all scene structures (live rightStage, tabRightMemory,
    * recentlyClosed + closed companion right stages) and evict its `conv:<id>` scope
@@ -329,13 +580,7 @@ export class StoreWorkspaceTabsController {
     this.deps.runInBatch(() => {
       this.deps.uiState.evictScope(`conv:${conversationId}`)
       this.knownConversationIds.delete(conversationId)
-
-      let changed = pruneConversationFromRightStageMemory(this.tabRightMemory, conversationId)
-
-      const nav = this.deps.getNavSlice()
-      if (this.pruneLiveRightStage(nav, removeConversationFromRightStage(nav.rightStage, conversationId))) {
-        changed = true
-      }
+      this.pruneConversationFromRightStages(conversationId)
 
       const currentState = this.getState()
       let closedChanged = false
@@ -369,10 +614,7 @@ export class StoreWorkspaceTabsController {
           ...currentState,
           recentlyClosed: nextRecentlyClosed,
         })
-        changed = true
-      }
-
-      if (changed) {
+        this.sceneDirty = true
         this.persistScene()
       }
     })
@@ -382,39 +624,27 @@ export class StoreWorkspaceTabsController {
     if (!this.deps.getAuthenticated() || this.deps.getHomeLandingPending()) return
     this.sceneDirty = false
     const nav = this.deps.getNavSlice()
-    const activeRight: RememberedTabRightStage | undefined =
-      nav.rightStage.tabs.length > 0
-        ? {
-            stage: nav.rightStage,
-            collapsed: nav.rightCollapsed,
-            maximized: nav.rightCollapsed ? false : nav.rightMaximized,
-          }
-        : undefined
     saveWorkspaceScene(this.deps.uiState, {
       workspaceTabs: this.getState(),
       tabRightMemory: this.tabRightMemory,
       activePrimaryTarget: nav.primaryTarget,
-      activeRightStage: activeRight,
+      activeRightStage: this.liveRightStageEntry(nav),
       screens: this.deps.getGroupedUi().screens,
     })
   }
 
   /**
-   * Commit a pruned live right stage into nav and the active tab's companion memory
-   * (collapse resets when the stage empties); returns whether anything changed.
+   * Commit a pruned live right stage into nav (collapse resets when the stage empties); returns whether
+   * anything changed. The live stage belongs to the active tab, so no memory write is involved.
    */
   private pruneLiveRightStage(nav: NavSlice, prunedLive: RightStageState): boolean {
     if (prunedLive === nav.rightStage) return false
     const nextCollapsed = prunedLive.tabs.length === 0 ? false : nav.rightCollapsed
-    const nextMaximized = nextCollapsed ? false : nav.rightMaximized
-    this.deps.patchNav({ rightStage: prunedLive, rightCollapsed: nextCollapsed, rightMaximized: nextMaximized })
-    setRememberedTabRightStage(
-      this.tabRightMemory,
-      this.tabKeyOf(nav.primaryTarget),
-      prunedLive,
-      nextCollapsed,
-      nextMaximized,
-    )
+    this.deps.patchNav({
+      rightStage: prunedLive,
+      rightCollapsed: nextCollapsed,
+      rightMaximized: nextCollapsed ? false : nav.rightMaximized,
+    })
     return true
   }
 
@@ -460,19 +690,14 @@ export class StoreWorkspaceTabsController {
     }
   }
 
+  /** All companion stages keyed by tab: non-active memory plus the active tab's live stage. */
   private snapshotRightByKey(): Map<string, RememberedTabRightStage> {
-    const map = new Map<string, RememberedTabRightStage>(this.tabRightMemory)
     const nav = this.deps.getNavSlice()
+    const map = new Map<string, RememberedTabRightStage>(this.tabRightMemory)
     const activeKey = this.tabKeyOf(nav.primaryTarget)
-    if (nav.rightStage.tabs.length > 0) {
-      map.set(activeKey, {
-        stage: nav.rightStage,
-        collapsed: nav.rightCollapsed,
-        maximized: nav.rightCollapsed ? false : nav.rightMaximized,
-      })
-    } else {
-      map.delete(activeKey)
-    }
+    const live = this.liveRightStageEntry(nav)
+    if (live === undefined) map.delete(activeKey)
+    else map.set(activeKey, live)
     return map
   }
 
@@ -774,8 +999,15 @@ export class StoreWorkspaceTabsController {
     return changed
   }
 
-  reconcileFromStates(prev: HelmxZustandState, current: HelmxZustandState): ResolvedTarget | null {
-    if (this.reconciling) return null
+  /**
+   * Catalog reconciliation — the one place that infers from state: hydrates the persisted strip once, re-keys
+   * and demotes pre-catalog screen tabs, prunes deleted conversations / disabled plugins / missing screen
+   * items across the strip, companion stages and `recentlyClosed`, lands a pending tab whose target the
+   * catalog just learned, and — when the active tab itself vanished — applies the fallback navigation in
+   * this same pass. Primary navigation never flows back through here.
+   */
+  reconcileFromStates(prev: HelmxZustandState, current: HelmxZustandState): void {
+    if (this.reconciling) return
     const conversationsChanged = prev.live.conversations !== current.live.conversations
     const pluginsChanged = prev.live.plugins !== current.live.plugins
     const groupedUiChanged = prev.groupedUi !== current.groupedUi
@@ -818,23 +1050,22 @@ export class StoreWorkspaceTabsController {
       }
     }
 
-    if (!this.sceneDirty && !domainChanged && !hasRelevantPluginDocChange) {
-      return null
-    }
+    if (!this.sceneDirty && !domainChanged && !hasRelevantPluginDocChange) return
     if (!this.deps.getAuthenticated()) {
-      this.pendingPrimaryOpen = null
-      return null
+      this.pendingOpen = null
+      return
     }
 
     this.reconciling = true
     let missingStatusDocs: Array<{ pluginId: string; doc: string }> = []
-    let fallbackTarget: ResolvedTarget | null = null
     let autoClosedNoticeTitle: string | null = null
     try {
       const catalog = this.buildCatalog()
       const initialState = this.getState()
       let next = initialState
       let sceneChanged = this.sceneDirty
+      // The live stage is the active tab's own storage: a direct change only needs the scene re-persisted.
+      if (rightStageChanged || rightMaximizedChanged) sceneChanged = true
 
       if (!this.hydratedFromStorage) {
         this.hydratedFromStorage = true
@@ -896,145 +1127,53 @@ export class StoreWorkspaceTabsController {
         }
       }
 
+      // Hydration / re-key / demote yield the strip the rest of this pass builds on: stage it into the batch
+      // state so the primary transitions below read it.
+      if (next !== initialState) {
+        this.deps.setWorkspaceTabs(next)
+      }
+
       if (this.deps.getHomeLandingPending()) {
-        this.lastSyncedPrimary = null
-        this.pendingPrimaryOpen = null
-        this.deferredPrimaryOpen = null
+        this.pendingOpen = null
         const dirtyKeys = this.collectDirtyStandbyTabKeys(next)
         const softPrune = this.buildSoftPruneContext(catalog, dirtyKeys)
         next = reconcileWorkspaceTabsCatalog(next, catalog, this.dynamicMetaByKey, softPrune)
         next = this.applyAutoPinDirty(next)
         this.reconcileSceneCatalog(
           catalog,
-          {
-            conversationsChanged,
-            pluginsChanged,
-            groupedUiChanged,
-            authChanged,
-          },
+          { conversationsChanged, pluginsChanged, groupedUiChanged, authChanged },
           softPrune,
         )
         if (next !== initialState) {
           this.deps.setWorkspaceTabs(next)
         }
         // Never overwrite persisted scene with the placeholder boot location before home landing settles.
-        return null
+        return
       }
 
       const primaryTarget = this.deps.getPrimaryTarget()
       const primaryKey = targetToWorkspaceTabKey(primaryTarget, catalog.groupedUi.screens)
-      const prevHadPrimaryTab = next.strip.tabs.some((t) => t.key === primaryKey)
-      const prevPrimary = this.lastSyncedPrimary
-      const primaryChanged =
-        prevPrimary === null || !isSameResolvedTarget(prevPrimary, primaryTarget)
-
-      // Track newly navigated keys (and fresh deep-link boot URLs absent from persisted bootScene)
-      // while their backing authoritative source has not yet hydrated, so initial hydration never
-      // clobbers a brand-new or deep-linked target.
-      if (primaryChanged) {
-        const isFreshNavigation = prevPrimary !== null || !this.bootSceneTabKeys.has(primaryKey)
-        if (isFreshNavigation) {
-          if (primaryKey.startsWith('agent:') && !this.hydratedProfilesReconciled) {
-            this.sessionNavigatedKeys.add(primaryKey)
-          } else if (primaryKey.startsWith('screen:')) {
-            const qIdx = primaryKey.indexOf('?')
-            const coord = (qIdx === -1 ? primaryKey : primaryKey.slice(0, qIdx)).slice('screen:'.length)
-            if (!this.hydratedAuthoritativeScreens.has(coord)) {
-              this.sessionNavigatedKeys.add(primaryKey)
-            }
-          }
-        }
-      }
-
-      if (this.deferredPrimaryOpen !== null && this.deferredPrimaryOpen.key !== primaryKey) {
-        this.deferredPrimaryOpen = null
-      }
-
-      const pending = this.pendingPrimaryOpen
-      this.pendingPrimaryOpen = null
-      const activeIntent: PrimaryTabOpenIntent | null =
-        pending ?? (this.deferredPrimaryOpen?.key === primaryKey ? this.deferredPrimaryOpen.intent : null)
-
-      let replaceTabKey = activeIntent?.replaceTabKey
-      let pendingMode = activeIntent?.mode
-      if (
-        replaceTabKey === undefined &&
-        primaryChanged &&
-        prevPrimary !== null &&
-        prevPrimary.kind === 'agent' &&
-        primaryTarget.kind === 'conversation'
-      ) {
-        const matchedConv = catalog.conversations.find(
-          (c) => c.id === primaryTarget.conversationId,
-        )
-        const isNewProfileConversation =
-          !this.knownConvIdsBeforeStandby.has(primaryTarget.conversationId) &&
-          (matchedConv === undefined || matchedConv.profileId === prevPrimary.profileId)
-        if (isNewProfileConversation) {
-          replaceTabKey = `agent:${prevPrimary.profileId}`
-          pendingMode = 'pinned'
-        }
-      }
-
-      if (primaryTarget.kind !== 'agent' || primaryChanged) {
-        this.knownConvIdsBeforeStandby = new Set(catalog.conversations.map((c) => c.id))
-      }
-
       const primaryPruned = isWorkspaceTargetPruned(primaryTarget, catalog)
+      // A primary navigated in this very batch must never be "fallen back" from below (the user just chose it).
+      const primaryChangedInBatch = !isSameResolvedTarget(prev.nav.primaryTarget, current.nav.primaryTarget)
+
+      // Pending tab: the target the catalog did not know yet is now known → land its full strip intent here.
+      if (this.pendingOpen !== null) {
+        const pending = this.pendingOpen
+        this.pendingOpen = null
+        if (pending.key === primaryKey && !primaryPruned) {
+          this.applyPrimaryOpen(primaryTarget, { ...pending.intent, focus: false }, catalog, { fresh: false })
+          next = this.getState()
+        }
+      } else if (!primaryPruned && next.strip.activeKey !== primaryKey) {
+        // Primaries that never passed through `openPrimary` (cold boot, post-login hydration): settle the
+        // strip only; focus and the live stage stay where the boot put them.
+        this.applyPrimaryOpen(primaryTarget, { focus: false }, catalog, { fresh: !this.bootSceneTabKeys.has(primaryKey) })
+        next = this.getState()
+      }
+
+      const prevHadPrimaryTab = next.strip.tabs.some((t) => t.key === primaryKey)
       const dirtyStandbyTabKeys = this.collectDirtyStandbyTabKeys(next, primaryTarget)
-
-      if (primaryPruned) {
-        if (primaryChanged && (replaceTabKey !== undefined || pendingMode !== undefined)) {
-          this.deferredPrimaryOpen = {
-            key: primaryKey,
-            intent: {
-              ...(pendingMode !== undefined ? { mode: pendingMode } : {}),
-              ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
-            },
-          }
-        }
-      } else {
-        this.deferredPrimaryOpen = null
-        if (
-          primaryChanged ||
-          next.strip.activeKey === '' ||
-          next.strip.activeKey !== primaryKey ||
-          pendingMode === 'pinned'
-        ) {
-          if (pendingMode === 'pinned') {
-            this.preCatalogUnpinnedScreenKeys.delete(primaryKey)
-          } else if (
-            catalog.groupedUi.screens.length === 0 &&
-            primaryTarget.kind === 'screen' &&
-            !prevHadPrimaryTab
-          ) {
-            this.preCatalogUnpinnedScreenKeys.add(primaryKey)
-          }
-          next = syncWorkspacePrimaryTarget(next, primaryTarget, catalog, {
-            ...(replaceTabKey !== undefined ? { replaceTabKey } : {}),
-            ...(pendingMode !== undefined ? { mode: pendingMode } : {}),
-            dynamicMetaByKey: this.dynamicMetaByKey,
-            dirtyStandbyTabKeys,
-          })
-        }
-      }
-
-      this.lastSyncedPrimary = primaryTarget
-
-      // Sync active tab's live rightStage into tabRightMemory when rightStage/rightMaximized updated directly (e.g. test hydration).
-      if (rightStageChanged || rightMaximizedChanged) {
-        const liveNav = this.deps.getNavSlice()
-        const liveKey = targetToWorkspaceTabKey(liveNav.primaryTarget, catalog.groupedUi.screens)
-        setRememberedTabRightStage(
-          this.tabRightMemory,
-          liveKey,
-          liveNav.rightStage,
-          liveNav.rightCollapsed,
-          liveNav.rightCollapsed ? false : liveNav.rightMaximized,
-        )
-        sceneChanged = true
-      }
-
       const wasConversationsReconciled = this.hydratedConversationsReconciled
       const primaryWasKnownConv =
         primaryTarget.kind === 'conversation' &&
@@ -1052,12 +1191,7 @@ export class StoreWorkspaceTabsController {
       if (
         this.reconcileSceneCatalog(
           catalog,
-          {
-            conversationsChanged,
-            pluginsChanged,
-            groupedUiChanged,
-            authChanged,
-          },
+          { conversationsChanged, pluginsChanged, groupedUiChanged, authChanged },
           softPrune,
         )
       ) {
@@ -1105,10 +1239,12 @@ export class StoreWorkspaceTabsController {
         !primaryWasKnownConv
       const nextHasPrimaryTab = next.strip.tabs.some((t) => t.key === primaryKey)
       const primaryWasJustPruned =
-        !primaryChanged && prevHadPrimaryTab && !nextHasPrimaryTab && !isUnseenInitialConvDeepLink
+        !primaryChangedInBatch && prevHadPrimaryTab && !nextHasPrimaryTab && !isUnseenInitialConvDeepLink
       const primaryRestoredAndSoftPruned =
         primarySoftPruned && !nextHasPrimaryTab && (prevHadPrimaryTab || this.bootSceneTabKeys.has(primaryKey))
       if (primaryWasJustPruned || primaryRestoredAndSoftPruned) {
+        // The active tab vanished: land the fallback in this same pass (neighbor → sole-tab fallback).
+        let fallbackTarget: ResolvedTarget | null = null
         if (next.strip.activeKey !== '') {
           const neighbor = resolveWorkspaceTabTarget(next, next.strip.activeKey)
           if (neighbor !== null && !isSameResolvedTarget(neighbor, primaryTarget)) {
@@ -1121,9 +1257,10 @@ export class StoreWorkspaceTabsController {
           const label = prePrunePrimaryTab.label || primaryKey
           autoClosedNoticeTitle = catalog.t('shell.tabs.autoClosedMissing', { label })
         }
+        if (fallbackTarget !== null) {
+          this.deps.openTarget(fallbackTarget, { history: 'replace', focus: false })
+        }
       }
-
-      return fallbackTarget
     } finally {
       this.reconciling = false
       if (autoClosedNoticeTitle !== null && this.deps.pushNotice !== undefined) {
@@ -1416,17 +1553,15 @@ export class StoreWorkspaceTabsController {
   /** Storage-side logout reset: forget the boot scene, hydration markers, known catalogs and per-tab side tables. */
   resetOnLogoutStorage(): void {
     this.bootSceneSnapshot = undefined
-    this.pendingPrimaryOpen = null
-    this.deferredPrimaryOpen = null
+    this.pendingOpen = null
     this.hydratedFromStorage = false
     this.hydratedConversationsReconciled = false
     this.hydratedPluginsReconciled = false
     this.hydratedProfilesReconciled = false
     this.conversationsLoaded = false
     this.pluginsLoaded = false
-    this.lastSyncedPrimary = null
     this.knownConversationIds.clear()
-    this.knownConvIdsBeforeStandby.clear()
+    this.knownConvIdsBeforeStandby = null
     this.knownProfileIds.clear()
     this.bootSceneTabKeys.clear()
     this.sessionNavigatedKeys.clear()

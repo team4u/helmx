@@ -41,6 +41,7 @@ import {
   normalizeRightStageState,
   openRightStageTab,
   pruneRightStageFrames,
+  restoreRememberedRightStage,
   rightStageFrameKey,
   setRememberedTabRightStage,
   type RememberedTabRightStage,
@@ -731,7 +732,8 @@ export function resolveBootSceneFromUrl(
     rightMaximized = false
   }
 
-  setRememberedTabRightStage(tabRightMemory, activeTabKey, rightStage, rightCollapsed, rightMaximized)
+  // The active tab's stage lives in nav (`rightStage`), never in the memory of non-active tabs.
+  tabRightMemory.delete(activeTabKey)
 
   return {
     primaryTarget,
@@ -773,30 +775,26 @@ export function resolveHomeLandingFromScene(
     if (catalog.pluginsLoaded && !isSpaceTargetAvailable(target, spaceInput)) return null
   }
 
-  let rightStage = EMPTY_RIGHT_STAGE
-  let rightCollapsed = false
-  let rightMaximized = false
-
   const hydratedRight = hydrateTabRightStage(activeTab.right)
-  if (hydratedRight !== undefined) {
-    const stage = excludePrimaryTargetFrame(
-      pruneRightStageFrames(hydratedRight.stage, (frame) =>
-        isRightStageFramePruned(frame, catalog),
-      ),
-      target,
-    )
-    if (stage.tabs.length > 0) {
-      rightStage = stage
-      rightCollapsed = options.inlineDesktop ? hydratedRight.collapsed : true
-      rightMaximized = options.inlineDesktop && !rightCollapsed ? hydratedRight.maximized : false
-    }
-  }
+  const restored =
+    hydratedRight === undefined
+      ? null
+      : restoreRememberedRightStage(
+          {
+            ...hydratedRight,
+            stage: pruneRightStageFrames(hydratedRight.stage, (frame) =>
+              isRightStageFramePruned(frame, catalog),
+            ),
+          },
+          target,
+          options.inlineDesktop,
+        )
 
   return {
     tabKey: activeTab.key,
     target,
-    rightStage,
-    rightCollapsed,
-    rightMaximized,
+    rightStage: restored?.stage ?? EMPTY_RIGHT_STAGE,
+    rightCollapsed: restored?.collapsed ?? false,
+    rightMaximized: restored?.maximized ?? false,
   }
 }

@@ -832,6 +832,37 @@ export function isSameRememberedTabRightStage(
 }
 
 /**
+ * Placement of a live stage after frames were dropped from it: collapse and maximize both reset once it is empty.
+ */
+export function rightStagePlacementAfterDroppingFrames(
+  live: { rightCollapsed: boolean; rightMaximized: boolean },
+  stage: RightStageState,
+): RememberedTabRightStage {
+  return {
+    stage,
+    collapsed: stage.tabs.length > 0 && live.rightCollapsed,
+    maximized: stage.tabs.length > 0 && !live.rightCollapsed && live.rightMaximized,
+  }
+}
+
+/**
+ * Companion placement a primary tab returns to: its remembered stage minus the frame duplicating the primary,
+ * remembered collapse honored on inline desktop only (narrow overlay stages always start collapsed so mobile
+ * never pops an unexpected modal). `null` when nothing is left to show.
+ */
+export function restoreRememberedRightStage(
+  remembered: RememberedTabRightStage | undefined,
+  primaryTarget: ResolvedTarget,
+  inlineDesktop: boolean,
+): RememberedTabRightStage | null {
+  if (remembered === undefined || remembered.stage.tabs.length === 0) return null
+  const stage = excludePrimaryTargetFrame(remembered.stage, primaryTarget)
+  if (stage.tabs.length === 0) return null
+  const collapsed = inlineDesktop ? remembered.collapsed : true
+  return { stage, collapsed, maximized: inlineDesktop && !collapsed && remembered.maximized }
+}
+
+/**
  * Remember any primary workspace tab's companion right-stage tab group, collapsed flag,
  * and maximized state in a bounded LRU map keyed by canonical `tabKey`.
  * Empty stages delete the entry so closed stages stay closed on return.

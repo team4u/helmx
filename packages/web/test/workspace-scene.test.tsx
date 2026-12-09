@@ -1336,6 +1336,6 @@ describe('WorkspaceScene DOM integration: providers, PluginClientLoader scope lo
     const bootRes = resolveBootSceneFromUrl(bootLoc, parsed, { inlineDesktop: true })
     assert.equal(bootRes.rightStage.activeKey, 'wb:primary:artifacts')
     assert.equal(bootRes.rightCollapsed, true, 'URL without ?right= preserves saved doc tab right stage collapsed')
-    assert.equal(bootRes.tabRightMemory.get(docKey)?.stage.activeKey, 'wb:primary:artifacts')
+    assert.equal(bootRes.tabRightMemory.has(docKey), false, 'the active tab\'s stage lives in nav; memory only keeps non-active tabs')
   })
 })
