@@ -274,9 +274,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
   },
 ] as const
 
-export const MARKDOWN_TOOLBAR_ITEMS: ReadonlyArray<MarkdownToolbarItemSpec> =
-  MARKDOWN_TOOLBAR_GROUPS.flatMap((group) => group.items)
-
 // ---- Code block language catalog & search filter ----
 
 export interface CodeLanguageOption {
