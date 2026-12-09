@@ -55,6 +55,7 @@ import type {
 import { applyEventFrame, applySnapshot, applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { useConversationBackgroundSlice } from '../src/lib/store-context.js'
 import type { HelmxExternalStore, HelmxStoreActions } from '../src/lib/helmx-store.js'
+import { getStoredToken, setStoredToken } from '../src/lib/api.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 
@@ -753,6 +754,93 @@ describe('plugin-host-bridge', () => {
     })
     assert.equal(readHostModels()?.models.length, 1, 'subsequent /api/models failure preserves previously loaded models')
     assert.equal(store.getLoadError('assets:models'), 'models backend down')
+  })
+
+  test('refreshNodes contract: dedup, logout abort, failure resolves undefined, and an SSE-led list survives a late HTTP response', async (t) => {
+    const localNode: NodeInfo = { id: 'local', kind: 'local', online: true }
+    const gpuNode: NodeInfo = { id: 'gpu-1', kind: 'byom', online: true }
+    const macNode: NodeInfo = { id: 'mac', kind: 'byom', online: true }
+    const json = (body: unknown, status = 200): Response =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+    const ids = (): Array<string | undefined> => store.getNodes().map((n) => n.id)
+    const originalFetch = globalThis.fetch
+    const tokenBefore = getStoredToken()
+    t.onTestFinished(() => {
+      globalThis.fetch = originalFetch
+      setStoredToken(tokenBefore)
+    })
+
+    interface HeldNodesCall {
+      signal: AbortSignal | null | undefined
+      resolve: (res: Response) => void
+    }
+    let fetches = 0
+    let held: HeldNodesCall | null = null
+    const holdNodesFetch = (): void => {
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        assert.equal(String(input), '/api/nodes')
+        fetches += 1
+        return new Promise<Response>((resolve) => {
+          held = { signal: init?.signal, resolve }
+        })
+      }) as typeof fetch
+    }
+    const nextHeld = async (): Promise<HeldNodesCall> => {
+      while (held === null) await new Promise((r) => setTimeout(r, 1))
+      const call = held
+      held = null
+      return call
+    }
+
+    holdNodesFetch()
+    const store = makeTestStore()
+    const snapshot = (seq: number, nodes: NodeInfo[]): HelmxSnapshot => ({
+      bootId: 'boot-1',
+      seq,
+      conversations: [],
+      pendingAsks: [],
+      plugins: [],
+      ui: [],
+      nodes,
+    })
+    store.updateLive((prev) => applySnapshot(prev, snapshot(1, [])))
+
+    // 1. Concurrent callers share one request and resolve with the committed (sorted) list.
+    const first = store.actions.refreshNodes()
+    const second = store.actions.refreshNodes()
+    const heldFirst = await nextHeld()
+    assert.equal(fetches, 1, 'concurrent refreshNodes must dedup onto one /api/nodes request')
+    heldFirst.resolve(json([gpuNode, localNode]))
+    assert.deepEqual(await first, [localNode, gpuNode])
+    assert.equal(await second, await first, 'the deduped caller receives the same list')
+    assert.deepEqual(ids(), ['local', 'gpu-1'])
+
+    // 2. SSE leads: a node.changed delivered mid-flight wins over the late HTTP response.
+    const late = store.actions.refreshNodes()
+    const heldLate = await nextHeld()
+    store.updateLive((prev) => applyEventFrame(prev, { seq: 2, event: { type: 'node.changed', node: macNode } }))
+    heldLate.resolve(json([localNode]))
+    assert.deepEqual(await late, [localNode, gpuNode, macNode], 'resolves with the authoritative (SSE-led) list')
+    assert.deepEqual(ids(), ['local', 'gpu-1', 'mac'], 'late HTTP response must not overwrite the SSE-led list')
+
+    // 3. Failure resolves undefined (never the cached list), keeps the list and reports a notice, not a loadError.
+    globalThis.fetch = (async () => json({ error: { code: 'internal_error', message: 'nodes down' } }, 500)) as typeof fetch
+    assert.equal(await store.actions.refreshNodes(), undefined)
+    assert.deepEqual(ids(), ['local', 'gpu-1', 'mac'])
+    assert.ok(store.getNotices().some((n) => n.level === 'error' && n.body === 'nodes down'))
+    assert.deepEqual(store.getLoadErrorsMap(), {})
+
+    // 4. Logout aborts the read; a response that lands afterwards resolves undefined instead of session B's nodes.
+    holdNodesFetch()
+    const stale = store.actions.refreshNodes()
+    const heldStale = await nextHeld()
+    store.prepareLogoutHistoryReset()
+    store.finishLogoutStateReset()
+    assert.equal(heldStale.signal?.aborted, true, 'logout must abort the in-flight /api/nodes request')
+    store.updateLive((prev) => applySnapshot(prev, { ...snapshot(1, [{ id: 'b-node', kind: 'byom', online: true }]), bootId: 'boot-b' }))
+    heldStale.resolve(json([localNode]))
+    assert.equal(await stale, undefined, 'session A caller must not receive session B nodes')
+    assert.deepEqual(ids(), ['b-node'], 'late session A response must not overwrite session B nodes')
   })
 
   test('checkAuth latest-request-wins: stale resolutions, stale rejections, onAuthenticated, logout, and dispose cannot regress auth state', async (t) => {

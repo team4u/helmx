@@ -216,7 +216,8 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
           if (isAbortError(result.reason)) return
           const message = errorText(result.reason)
           if (read.loadErrorKey !== undefined && loadErrors[read.loadErrorKey] !== message) {
-            nextErrors ??= { ...loadErrors, [read.loadErrorKey]: message }
+            nextErrors ??= { ...loadErrors }
+            nextErrors[read.loadErrorKey] = message
           }
           host.pushNotice({ type: 'notification', level: 'error', title: host.tt(read.title), body: message })
         })
@@ -265,19 +266,21 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     })
   }
 
+  /** Resolves with the authoritative list only on a successful commit; `undefined` on failure, abort or stale finish. */
   const refreshNodes = async (): Promise<NodeInfo[] | undefined> => {
     const nodesBeforeRequest = host.getLiveState().nodes
-    await host.requests.runControlled<void>({
+    return host.requests.runControlled<NodeInfo[]>({
       key: 'nodes',
-      exec: async ({ isStale }) => {
-        const sorted = sortNodes(await nodesApi.list())
+      exec: async ({ signal, isStale }) => {
+        const sorted = sortNodes(await nodesApi.list({ signal }))
         if (isStale()) return undefined
-        // SSE `nodes.changed` may have delivered a fresher list meanwhile; keep it.
+        // SSE `node.changed` may have delivered a fresher list meanwhile; keep it.
         host.updateLive((state) =>
           state.nodes === nodesBeforeRequest || !state.nodesLoaded
             ? { ...state, nodes: sorted, nodesLoaded: true }
             : state,
         )
+        return host.getLiveState().nodes
       },
       onError: (error) => {
         host.pushNotice({
@@ -288,7 +291,6 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
         })
       },
     })
-    return host.getLiveState().nodes
   }
 
   const loadConversationDetail = async (
