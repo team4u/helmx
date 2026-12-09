@@ -23,7 +23,7 @@
 }
 
 .status-dot-done {
-  background: var(--ok);
+  background: var(--ok-dot, var(--ok));
 }
 
 .status-dot-error {

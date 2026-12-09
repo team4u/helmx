@@ -142,6 +142,8 @@
   --ok: #147638;
   --ok-bg: #e4f6ec;
   --ok-border: rgba(20, 118, 56, 0.24);
+  /* 6px 绿色状态灯在浅色底上比正文 --ok 略提亮，避免小圆点发暗，同时保持文字/徽章对比度 */
+  --ok-dot: #16a34a;
 
   --warn: #a14a07;
   --warn-bg: #fbf0df;
@@ -263,6 +265,7 @@
   --ok: #44e994;
   --ok-bg: #1e3a2b;
   --ok-border: rgba(68, 233, 148, 0.28);
+  --ok-dot: var(--ok);
 
   --warn: #f2b544;
   --warn-bg: #3f3220;
