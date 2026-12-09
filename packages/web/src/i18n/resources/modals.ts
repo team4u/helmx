@@ -152,6 +152,9 @@ export const modalsMessages = {
     'zh-CN': '当前界面「{label}」暂无匹配项，按 Backspace 搜全局',
   },
   'modals.omnibox.viewAll': { en: 'View all {count} · Tab', 'zh-CN': '查看全部 {count} 项 · Tab' },
+  'modals.omnibox.loadMore': { en: 'Load more results', 'zh-CN': '加载更多结果' },
+  'modals.omnibox.filterInOverview': { en: 'Filter in overview', 'zh-CN': '在总览中筛选' },
+  'modals.omnibox.footerRecallQuery': { en: 'last query', 'zh-CN': '上次搜索' },
   'modals.omnibox.matchedModel': { en: 'Model: {model}', 'zh-CN': '匹配模型：{model}' },
   'modals.omnibox.failedPlugins': {
     en: 'Some plugin search providers are unavailable: {plugins}',

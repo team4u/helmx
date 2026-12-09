@@ -5,7 +5,11 @@
  *
  * Single matching engine: domain modules NEVER write custom matchers.
  */
-import type { OmniboxContextMatch, OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import {
+  splitSearchTerms,
+  type OmniboxContextMatch,
+  type OmniboxSurfaceContext,
+} from '@helmx/protocol/browser'
 import {
   OMNIBOX_SCOPES,
   type HighlightSegment,
@@ -153,7 +157,7 @@ export function affinityRank(affinity: OmniboxAffinityLevel): 0 | 1 | 2 {
 }
 
 export function tokenizeOmniboxQuery(query: string): string[] {
-  return query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  return splitSearchTerms(query).map((term) => term.toLowerCase())
 }
 
 export function parsePositiveIntStrict(raw: string): number | null {
@@ -257,7 +261,7 @@ function escapeRegExp(value: string): string {
 
 export function findQueryTokenRanges(text: string, query: string): SearchHighlightSpan[] {
   if (text === '') return []
-  const rawTokens = query.trim().split(/\s+/).filter(Boolean)
+  const rawTokens = splitSearchTerms(query)
   if (rawTokens.length === 0) return []
 
   const seenLower = new Set<string>()
@@ -505,9 +509,10 @@ function scoreConversationItem(
   }
 
   if (parsed.numericId !== null && conv.id === parsed.numericId) return makeMatch(990, 0, [])
+  const matchLower = parsed.tokens.length === 1 ? parsed.tokens[0]! : parsed.searchLower
   const titleSpans = findQueryTokenRanges(item.title, parsed.searchText)
-  if (titleLower === parsed.searchLower) return makeMatch(980, 0, titleSpans)
-  if (titleLower.startsWith(parsed.searchLower)) return makeMatch(900 + totalBonus, 1, titleSpans)
+  if (titleLower === matchLower) return makeMatch(980, 0, titleSpans)
+  if (titleLower.startsWith(matchLower)) return makeMatch(900 + totalBonus, 1, titleSpans)
   const base = parsed.tokens.every((tok) => titleLower.includes(tok)) ? 760 : 620
   return makeMatch(base + totalBonus, 2, titleSpans)
 }
@@ -532,6 +537,7 @@ export function scoreOmniboxItem(
 
   const { searchText, searchLower, tokens } = parsed
   if (tokens.length === 0) return makeMatch(500 + totalBonus, 2, [])
+  const matchLower = tokens.length === 1 ? tokens[0]! : searchLower
 
   const primaryRaw = item.searchTerms.primary.filter((s) => s.trim() !== '')
   const primaryLower = primaryRaw.map((s) => s.toLowerCase())
@@ -542,29 +548,29 @@ export function scoreOmniboxItem(
   const titleSpans = () => findQueryTokenRanges(item.title, searchText)
 
   // Tier 0: Exact canonical token or exact primary title (intentionally omits bonuses)
-  if (exactTokensLower.includes(searchLower)) return makeMatch(1000, 0, titleSpans(), matchedModel)
-  if (primaryLower.includes(searchLower)) return makeMatch(980, 0, titleSpans(), matchedModel)
+  if (exactTokensLower.includes(matchLower)) return makeMatch(1000, 0, titleSpans(), matchedModel)
+  if (primaryLower.includes(matchLower)) return makeMatch(980, 0, titleSpans(), matchedModel)
 
   // Tier 1a: Prefix match on primary title / any locale primary / exactToken
   const displayLower = item.title.toLowerCase()
-  if (displayLower.startsWith(searchLower)) {
+  if (displayLower.startsWith(matchLower)) {
     return makeMatch(
       920 + totalBonus,
       1,
-      [{ start: 0, end: Math.min(item.title.length, searchText.length) }],
+      [{ start: 0, end: Math.min(item.title.length, matchLower.length) }],
       matchedModel,
     )
   }
   if (
-    primaryLower.some((p) => p.startsWith(searchLower)) ||
-    exactTokensLower.some((e) => e.startsWith(searchLower))
+    primaryLower.some((p) => p.startsWith(matchLower)) ||
+    exactTokensLower.some((e) => e.startsWith(matchLower))
   ) {
     return makeMatch(890 + totalBonus, 1, titleSpans(), matchedModel)
   }
 
   // Tier 1b: Word-initial acronym match (`pf` -> `port-forward`, `md` -> `models/defaults`)
   if (tokens.length === 1) {
-    const displayAcronym = matchWordInitialAcronym(item.title, searchLower)
+    const displayAcronym = matchWordInitialAcronym(item.title, matchLower)
     if (displayAcronym !== null) {
       return makeMatch(
         (displayAcronym.exact ? 875 : 845) + totalBonus,
@@ -578,7 +584,7 @@ export function scoreOmniboxItem(
       ...(item.searchTerms.exactTokens ?? []),
       ...(item.searchTerms.aliases ?? []),
     ]) {
-      const acronym = matchWordInitialAcronym(candidate, searchLower)
+      const acronym = matchWordInitialAcronym(candidate, matchLower)
       if (acronym !== null) {
         return makeMatch((acronym.exact ? 855 : 825) + totalBonus, 1, titleSpans(), matchedModel)
       }
@@ -608,12 +614,12 @@ export function scoreOmniboxItem(
 
   // Tier 3: Compact ordered fuzzy subsequence on primary titles / exactTokens (single-token only)
   if (tokens.length === 1) {
-    const displayFuzzy = matchFuzzySubsequence(item.title, searchLower)
+    const displayFuzzy = matchFuzzySubsequence(item.title, matchLower)
     if (displayFuzzy !== null) {
       return makeMatch(displayFuzzy.score + totalBonus, 3, displayFuzzy.spans, matchedModel)
     }
     for (const candidate of [...primaryRaw, ...(item.searchTerms.exactTokens ?? [])]) {
-      const fuzzy = matchFuzzySubsequence(candidate, searchLower)
+      const fuzzy = matchFuzzySubsequence(candidate, matchLower)
       if (fuzzy !== null) {
         return makeMatch(Math.max(400, fuzzy.score - 20) + totalBonus, 3, [], matchedModel)
       }

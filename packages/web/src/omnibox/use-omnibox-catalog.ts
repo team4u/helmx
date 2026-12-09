@@ -53,6 +53,7 @@ import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
 import { buildAsyncPluginResourceItems } from './plugin-resources.js'
+import { clearOmniboxQueryHistory, recordOmniboxQueryHistory } from './query-history.js'
 import { buildOmniboxView } from './ranker.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import {
@@ -72,6 +73,7 @@ export interface UseOmniboxCatalogOptions {
   query: string
   scope: OmniboxScope
   contextOnly: boolean
+  expanded?: boolean
   asyncMessages: ReadonlyArray<OmniboxMessageHit>
   asyncPluginHits: ReadonlyArray<OmniboxPluginHit>
   asyncSuggestHits: ReadonlyArray<OmniboxPluginHit>
@@ -97,6 +99,7 @@ export interface OmniboxCatalog {
   sections: OmniboxSection[]
   rows: OmniboxItem[]
   scopeCounts: OmniboxScopeCounts
+  hasMoreLocal: boolean
   previewCmd: OmniboxPreviewCommand | null
   setPreviewCmd: (next: OmniboxPreviewCommand | null) => void
   openShortcutsModal: () => void
@@ -111,6 +114,7 @@ export function useOmniboxCatalog({
   query,
   scope,
   contextOnly,
+  expanded = false,
   asyncMessages,
   asyncPluginHits,
   asyncSuggestHits,
@@ -148,7 +152,10 @@ export function useOmniboxCatalog({
 
   const background = backgroundSnapshot.byConversation
   useEffect(() => {
-    if (!authenticated) return
+    if (!authenticated) {
+      clearOmniboxQueryHistory()
+      return
+    }
     for (const ref of badgeDocs) {
       if (pendingBadgeDocs.has(`${ref.pluginId}/${ref.doc}`)) {
         void actions.ensurePluginDoc(ref.pluginId, ref.doc)
@@ -334,6 +341,7 @@ export function useOmniboxCatalog({
         query,
         scope,
         contextOnly,
+        expanded,
         activeSurface,
         activeSurfaceSpec: domainCatalog.activeSurfaceSpec,
         openTabItems: domainCatalog.openTabItems,
@@ -354,11 +362,13 @@ export function useOmniboxCatalog({
         },
         formatSurfaceSectionTitle: (label) => t('modals.omnibox.surfaceSectionTitle', { label }),
         formatFilterToSurfaceLabel: (label) => t('modals.omnibox.filterToSurface', { label }),
+        formatOverviewFilterLabel: () => t('modals.omnibox.filterInOverview'),
       }),
     [
       query,
       scope,
       contextOnly,
+      expanded,
       activeSurface,
       domainCatalog,
       asyncPluginItems,
@@ -376,6 +386,9 @@ export function useOmniboxCatalog({
           ? item.secondaryAction.intent
           : item.intent
 
+      if (query.trim() !== '') {
+        recordOmniboxQueryHistory(query)
+      }
       if (item.recentEligible === true) {
         setFrecencyEntries((prev) => recordFrecencyUse(prev, item.id))
       }
@@ -434,7 +447,7 @@ export function useOmniboxCatalog({
         intent.run()
       }
     },
-    [actions, activePanel, close],
+    [actions, activePanel, close, query],
   )
 
   // Dismiss Omnibox cleanly when a dirty-tab close guard vetoes and activates that tab.
@@ -503,6 +516,7 @@ export function useOmniboxCatalog({
     sections: view.sections,
     rows: view.rows,
     scopeCounts: view.scopeCounts,
+    hasMoreLocal: view.hasMoreLocal,
     previewCmd,
     setPreviewCmd,
     openShortcutsModal,

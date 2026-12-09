@@ -38,5 +38,7 @@ export {
   runOmniboxSuggest,
   matchProviderSurfaceAffinity,
   parseSurfaceParams,
+  OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN,
+  OMNIBOX_MAX_ITEMS_PER_PLUGIN,
   OMNIBOX_PRIMARY_PROVIDER_LIMIT,
 } from './omnibox-search.js'

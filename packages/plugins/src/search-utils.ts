@@ -2,6 +2,7 @@
  * Shared lightweight matching, scoring, and text normalization helpers for
  * built-in plugin `helmx.search` capability providers.
  */
+import { splitSearchTerms } from '@helmx/protocol'
 
 export interface SearchableTextFields {
   /** Primary identifiers or display names (highest match weight). */
@@ -24,6 +25,8 @@ export interface RankSearchOptions<T, R> {
   toResult: (item: T, score: number) => R
 }
 
+const WORD_SEPARATOR_RE = /[\s\-_/:.&()[\]{},·]+/
+
 /** Collapse whitespace/newlines to a single line and truncate cleanly for compact search subtitles. */
 export function compactOneLine(text: string | undefined, maxLength = 140): string | undefined {
   if (typeof text !== 'string') return undefined
@@ -44,23 +47,125 @@ export function descendingSuggestScore(index: number, base = 100): number {
   return Math.max(1, Math.min(100, base - index))
 }
 
-function normalizeText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim().toLowerCase()
+function collapseRaw(value: string): string {
+  return value.replace(/\s+/g, ' ').trim()
 }
 
-function normalizeList(values: ReadonlyArray<string | undefined> | undefined): string[] {
+function normalizeText(value: string): string {
+  return collapseRaw(value).toLowerCase()
+}
+
+function normalizeRawList(values: ReadonlyArray<string | undefined> | undefined): string[] {
   if (values === undefined || values.length === 0) return []
   const out: string[] = []
   for (const raw of values) {
     if (typeof raw !== 'string') continue
-    const norm = normalizeText(raw)
-    if (norm.length > 0) out.push(norm)
+    const clean = collapseRaw(raw)
+    if (clean.length > 0) out.push(clean)
   }
   return out
 }
 
+function normalizeList(values: ReadonlyArray<string | undefined> | undefined): string[] {
+  return normalizeRawList(values).map((text) => text.toLowerCase())
+}
+
+/**
+ * Word-initial acronym match (`pf` -> `port-forward`, `cd` -> `CanaryDeploy`).
+ * Returns `exact: true` when the query covers all word initials, or `null` when unmatched.
+ */
+function matchWordInitialAcronym(text: string, queryLower: string): { exact: boolean } | null {
+  if (queryLower.length < 2 || !/^[a-z0-9]+$/.test(queryLower)) return null
+  let initials = ''
+  let atBoundary = true
+  let prevWasLower = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!
+    if (WORD_SEPARATOR_RE.test(ch)) {
+      atBoundary = true
+      prevWasLower = false
+      continue
+    }
+    const isUpper = ch >= 'A' && ch <= 'Z'
+    const isLower = ch >= 'a' && ch <= 'z'
+    if (atBoundary || (isUpper && prevWasLower)) {
+      initials += ch.toLowerCase()
+      atBoundary = false
+    }
+    prevWasLower = isLower
+  }
+  if (initials.length < queryLower.length || !initials.startsWith(queryLower)) return null
+  return { exact: initials.length === queryLower.length }
+}
+
+/**
+ * Compact ordered fuzzy subsequence match with word-boundary quality checks so scattered
+ * unrelated characters never pollute results. Returns score in `49..55`, or `undefined`.
+ */
+function matchCompactSubsequenceScore(text: string, queryLower: string): number | undefined {
+  if (queryLower.length < 2 || /\s/.test(queryLower)) return undefined
+  const lower = text.toLowerCase()
+  const positions: number[] = []
+  let cursor = 0
+  let boundaryHits = 0
+  let consecutiveBonus = 0
+
+  for (let qi = 0; qi < queryLower.length; qi += 1) {
+    const target = queryLower[qi]!
+    let found = -1
+    let firstInterior = -1
+    for (let i = cursor; i < lower.length; i += 1) {
+      if (lower[i] !== target) continue
+      const isBoundary =
+        i === 0 || WORD_SEPARATOR_RE.test(text[i - 1]!) || (text[i]! >= 'A' && text[i]! <= 'Z')
+      if (isBoundary) {
+        found = i
+        boundaryHits += 1
+        break
+      }
+      if (firstInterior === -1) firstInterior = i
+    }
+    if (found === -1) found = firstInterior
+    if (found === -1) return undefined
+    if (positions.length > 0 && found === positions[positions.length - 1]! + 1) {
+      consecutiveBonus += 1
+    }
+    positions.push(found)
+    cursor = found + 1
+  }
+
+  const spanLen = positions[positions.length - 1]! - positions[0]! + 1
+  if (spanLen > queryLower.length * 3 + 4) return undefined
+  if (boundaryHits === 0 && consecutiveBonus < queryLower.length - 1) return undefined
+
+  const tightness = Math.max(0, 4 - Math.floor((spanLen - queryLower.length) / 2))
+  return Math.min(55, 49 + tightness + (boundaryHits >= 2 ? 2 : 0))
+}
+
+function matchPrimaryAcronymScore(primaryRaw: readonly string[], token: string): number | undefined {
+  let best: number | undefined
+  for (const text of primaryRaw) {
+    const acronym = matchWordInitialAcronym(text, token)
+    if (acronym === null) continue
+    const score = acronym.exact ? 72 : 68
+    if (best === undefined || score > best) best = score
+    if (best === 72) break
+  }
+  return best
+}
+
+function matchPrimaryFuzzyScore(primaryRaw: readonly string[], token: string): number | undefined {
+  let best: number | undefined
+  for (const text of primaryRaw) {
+    const score = matchCompactSubsequenceScore(text, token)
+    if (score !== undefined && (best === undefined || score > best)) best = score
+  }
+  return best
+}
+
 function tokenScore(
   token: string,
+  primaryRaw: readonly string[],
   primary: readonly string[],
   secondary: readonly string[],
   keywords: readonly string[],
@@ -74,12 +179,16 @@ function tokenScore(
   for (const text of primary) {
     if (text.includes(token)) return { score: 74, keywordOnly: false }
   }
+  const acronymScore = matchPrimaryAcronymScore(primaryRaw, token)
+  if (acronymScore !== undefined) return { score: acronymScore, keywordOnly: false }
   for (const text of secondary) {
     if (text.startsWith(token)) return { score: 64, keywordOnly: false }
   }
   for (const text of secondary) {
     if (text.includes(token)) return { score: 54, keywordOnly: false }
   }
+  const fuzzyScore = matchPrimaryFuzzyScore(primaryRaw, token)
+  if (fuzzyScore !== undefined) return { score: fuzzyScore, keywordOnly: false }
   for (const text of keywords) {
     if (text === token) return { score: 44, keywordOnly: true }
   }
@@ -94,52 +203,62 @@ function tokenScore(
 
 /**
  * Score a candidate's text fields against a search query.
+ * Supports paired `"exact phrase"` tokens, word-initial acronyms, and compact ordered
+ * subsequence matching on primary fields.
  * Returns a finite score in `1..100` on match, or `undefined` when unmatched.
  */
 export function scoreSearchFields(query: string, fields: SearchableTextFields): number | undefined {
-  const q = normalizeText(query)
-  if (q.length === 0) return undefined
+  const rawTerms = splitSearchTerms(query)
+  if (rawTerms.length === 0) return undefined
+  const tokens = rawTerms.map((term) => term.toLowerCase())
+  const fullPhrase = tokens.length === 1 ? tokens[0]! : normalizeText(query)
 
-  const primary = normalizeList(fields.primary)
+  const primaryRaw = normalizeRawList(fields.primary)
+  const primary = primaryRaw.map((text) => text.toLowerCase())
   const secondary = normalizeList(fields.secondary)
   const keywords = normalizeList(fields.keywords)
 
   // Fast full-query phrase checks (highest fidelity).
   for (const text of primary) {
-    if (text === q) return 100
+    if (text === fullPhrase) return 100
   }
   for (const text of primary) {
-    if (text.startsWith(q)) return 90
+    if (text.startsWith(fullPhrase)) return 90
   }
   for (const text of primary) {
-    if (text.includes(q)) return 78
+    if (text.includes(fullPhrase)) return 78
+  }
+  if (tokens.length === 1) {
+    const acronymScore = matchPrimaryAcronymScore(primaryRaw, fullPhrase)
+    if (acronymScore !== undefined) return acronymScore
   }
   for (const text of secondary) {
-    if (text.startsWith(q)) return 66
+    if (text.startsWith(fullPhrase)) return 66
   }
   for (const text of secondary) {
-    if (text.includes(q)) return 56
+    if (text.includes(fullPhrase)) return 56
   }
 
-  const tokens = q.split(' ')
   if (tokens.length === 1) {
+    const fuzzyScore = matchPrimaryFuzzyScore(primaryRaw, fullPhrase)
+    if (fuzzyScore !== undefined) return fuzzyScore
     for (const text of keywords) {
-      if (text === q) return 48
+      if (text === fullPhrase) return 48
     }
     for (const text of keywords) {
-      if (text.startsWith(q)) return 42
+      if (text.startsWith(fullPhrase)) return 42
     }
     for (const text of keywords) {
-      if (text.includes(q)) return 36
+      if (text.includes(fullPhrase)) return 36
     }
     return undefined
   }
 
-  // Multi-token AND match across primary, secondary, and category keywords.
+  // Multi-token AND match across primary (incl. acronym/subsequence), secondary, and keywords.
   let sum = 0
   let allKeywordOnly = true
   for (const token of tokens) {
-    const match = tokenScore(token, primary, secondary, keywords)
+    const match = tokenScore(token, primaryRaw, primary, secondary, keywords)
     if (match === undefined) return undefined
     sum += match.score
     if (!match.keywordOnly) allKeywordOnly = false
@@ -157,13 +276,12 @@ export function rankSearchCandidates<T, R>(options: RankSearchOptions<T, R>): R[
   if (signal?.aborted) return []
   const maxResults = normalizeSearchLimit(limit)
   if (maxResults === 0) return []
-  const q = normalizeText(query)
-  if (q.length === 0) return []
+  if (splitSearchTerms(query).length === 0) return []
 
   const matched: Array<{ item: T; score: number; key: string }> = []
   for (const item of items) {
     if (signal?.aborted) return []
-    const baseScore = scoreSearchFields(q, fields(item))
+    const baseScore = scoreSearchFields(query, fields(item))
     if (baseScore !== undefined) {
       const boost = scoreBoost !== undefined ? scoreBoost(item) : 0
       const score =

@@ -3,7 +3,7 @@
  * (`contextOnly`) filtering, Top-K sectioning, Sync-Upper / Async-Lower isolation,
  * empty-state curation, and single-entity setting-intent swapping (zero React / DOM deps).
  */
-import type { OmniboxSurfaceContext } from '@helmx/protocol/browser'
+import { splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { computeFrecencyBonus, indexFrecencyEntries, type FrecencyEntry } from './frecency.js'
@@ -38,9 +38,11 @@ export const ALL_SCOPE_QUOTAS = {
 } as const
 
 export const DEDICATED_SCOPE_SYNC_LIMIT = 24
-export const DEDICATED_SCOPE_ASYNC_LIMIT = 12
+export const DEDICATED_SCOPE_ASYNC_LIMIT = 24
 export const CONTEXT_ONLY_SYNC_LIMIT = 24
 export const CONTEXT_ONLY_ASYNC_LIMIT = 24
+export const EXPANDED_SCOPE_SYNC_LIMIT = 100
+export const EXPANDED_SCOPE_ASYNC_LIMIT = 100
 export const EMPTY_STATE_OPEN_TABS_LIMIT = 4
 export const EMPTY_STATE_RECENT_PAGES_LIMIT = 3
 export const EMPTY_STATE_SURFACE_CONTEXT_LIMIT = 6
@@ -87,6 +89,8 @@ export interface BuildOmniboxViewInput {
   activeSurfaceSpec?: OmniboxActiveSurfaceSpec
   /** Context Pill filter toggle (automatically suspended by leading `>` or `#` prefix). */
   contextOnly?: boolean
+  /** When true, raises dedicated-scope and `contextOnly` display caps from 24 to 100. */
+  expanded?: boolean
   /** Bounded frecency history for ranking boost + empty-state recent pages/settings recall. */
   frecencyEntries?: ReadonlyArray<FrecencyEntry>
   /** Current timestamp in ms (injectable for deterministic tests). */
@@ -97,6 +101,8 @@ export interface BuildOmniboxViewInput {
   formatSurfaceSectionTitle?: (label: string) => string
   /** Formatter for the inline Context Pill toggle button on `surface-context` header. */
   formatFilterToSurfaceLabel?: (label: string) => string
+  /** Label for the dedicated Conversations scope jump action to `#/overview?sp.q=<query>`. */
+  formatOverviewFilterLabel?: () => string
 }
 
 export interface BuildOmniboxViewResult {
@@ -106,6 +112,8 @@ export interface BuildOmniboxViewResult {
   sections: OmniboxSection[]
   rows: OmniboxItem[]
   scopeCounts: OmniboxScopeCounts
+  /** True when at least one section in the current view truncated available items below its full pool. */
+  hasMoreLocal: boolean
 }
 
 interface ScoredItem {
@@ -235,6 +243,7 @@ function pushSimpleSection(
   options?: {
     totalCount?: number
     viewAllScope?: DedicatedOmniboxScope
+    directoryAction?: OmniboxSection['directoryAction']
     decoration?: Pick<OmniboxSection, 'title' | 'filterToSurfaceAction'>
   },
 ): void {
@@ -245,6 +254,7 @@ function pushSimpleSection(
     items,
     totalCount: options?.totalCount ?? items.length,
     ...(options?.viewAllScope !== undefined ? { viewAllScope: options.viewAllScope } : {}),
+    ...(options?.directoryAction !== undefined ? { directoryAction: options.directoryAction } : {}),
     ...options?.decoration,
   })
 }
@@ -457,17 +467,31 @@ function appendDedicatedScopeSections(
     messages: ReadonlyArray<OmniboxItem>
   },
   limits: { sync: number; async: number; useSlicedTotalCount: boolean },
-): void {
-  const pushScored = (key: OmniboxSection['key'], list: ReadonlyArray<ScoredItem>) => {
+  overviewDirectoryAction?: OmniboxSection['directoryAction'],
+): boolean {
+  let truncated = false
+  const pushScored = (
+    key: OmniboxSection['key'],
+    list: ReadonlyArray<ScoredItem>,
+    directoryAction?: OmniboxSection['directoryAction'],
+  ) => {
     const items = list.slice(0, limits.sync).map((s) => s.item)
+    if (list.length > items.length) truncated = true
     pushSimpleSection(sections, key, 'sync', items, {
       totalCount: limits.useSlicedTotalCount ? items.length : list.length,
+      ...(directoryAction !== undefined ? { directoryAction } : {}),
     })
   }
-  const pushAsync = (key: OmniboxSection['key'], list: ReadonlyArray<OmniboxItem>) => {
+  const pushAsync = (
+    key: OmniboxSection['key'],
+    list: ReadonlyArray<OmniboxItem>,
+    directoryAction?: OmniboxSection['directoryAction'],
+  ) => {
     const items = list.slice(0, limits.async)
+    if (list.length > items.length) truncated = true
     pushSimpleSection(sections, key, 'async', items, {
       totalCount: limits.useSlicedTotalCount ? items.length : list.length,
+      ...(directoryAction !== undefined ? { directoryAction } : {}),
     })
   }
 
@@ -482,9 +506,12 @@ function appendDedicatedScopeSections(
     pushScored('commands', pools.commands)
     pushAsync('resources', pools.asyncCommands)
   } else {
-    pushScored('conversations', pools.conversations)
-    pushAsync('messages', pools.messages)
+    const convAction = pools.conversations.length > 0 ? overviewDirectoryAction : undefined
+    const msgAction = pools.conversations.length === 0 ? overviewDirectoryAction : undefined
+    pushScored('conversations', pools.conversations, convAction)
+    pushAsync('messages', pools.messages, msgAction)
   }
+  return truncated
 }
 
 function finalizeView(
@@ -492,6 +519,7 @@ function finalizeView(
   effectiveContextOnly: boolean,
   sections: OmniboxSection[],
   scopeCounts: OmniboxScopeCounts,
+  hasMoreLocal = false,
 ): BuildOmniboxViewResult {
   return {
     parsed,
@@ -500,6 +528,7 @@ function finalizeView(
     sections,
     rows: sections.flatMap((s) => s.items),
     scopeCounts,
+    hasMoreLocal,
   }
 }
 
@@ -517,6 +546,8 @@ function buildEmptyStateView(
     activeSurface,
   )
   const suggestItems = sortedSuggestEntries.map((entry) => entry.item)
+  const syncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : DEDICATED_SCOPE_SYNC_LIMIT
+  const contextSyncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : CONTEXT_ONLY_SYNC_LIMIT
 
   if (effectiveContextOnly && activeSurface !== undefined) {
     const onSurface = (item: OmniboxItem) =>
@@ -565,7 +596,7 @@ function buildEmptyStateView(
     ])
     const allContextualSlice = allSurfaceContextual.slice(
       0,
-      Math.max(0, CONTEXT_ONLY_SYNC_LIMIT - surfaceContextCmds.length),
+      Math.max(0, contextSyncLimit - surfaceContextCmds.length),
     )
 
     const scopeCounts: OmniboxScopeCounts = {
@@ -577,7 +608,9 @@ function buildEmptyStateView(
     }
 
     const sections: OmniboxSection[] = []
+    let hasMoreLocal = false
     if (parsed.effectiveScope === 'all') {
+      hasMoreLocal = allSurfaceContextual.length > allContextualSlice.length
       pushSimpleSection(sections, 'context', 'sync', surfaceContextCmds)
       pushSimpleSection(sections, 'surface-context', 'sync', allContextualSlice, {
         decoration: buildSurfaceSectionDecoration(input, false),
@@ -587,23 +620,19 @@ function buildEmptyStateView(
       pushSimpleSection(sections, 'closed-tabs', 'sync', surfaceClosedTabs)
     } else if (parsed.effectiveScope === 'pages') {
       const swapOpts = { inPagesScope: true, hasSettingIntent: false }
-      pushSimpleSection(
-        sections,
-        'pages',
-        'sync',
-        pagesPool.map((item) => applyIntentSwap(item, swapOpts)).slice(0, CONTEXT_ONLY_SYNC_LIMIT),
-      )
+      const sliced = pagesPool.map((item) => applyIntentSwap(item, swapOpts)).slice(0, contextSyncLimit)
+      hasMoreLocal = pagesPool.length > sliced.length
+      pushSimpleSection(sections, 'pages', 'sync', sliced)
     } else if (parsed.effectiveScope === 'commands') {
-      pushSimpleSection(sections, 'commands', 'sync', commandsPool.slice(0, CONTEXT_ONLY_SYNC_LIMIT))
+      const sliced = commandsPool.slice(0, contextSyncLimit)
+      hasMoreLocal = commandsPool.length > sliced.length
+      pushSimpleSection(sections, 'commands', 'sync', sliced)
     } else {
-      pushSimpleSection(
-        sections,
-        'conversations',
-        'sync',
-        conversationsPool.slice(0, CONTEXT_ONLY_SYNC_LIMIT),
-      )
+      const sliced = conversationsPool.slice(0, contextSyncLimit)
+      hasMoreLocal = conversationsPool.length > sliced.length
+      pushSimpleSection(sections, 'conversations', 'sync', sliced)
     }
-    return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts)
+    return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
   }
 
   const pageById = new Map(input.pageItems.map((item) => [item.id, item]))
@@ -658,6 +687,7 @@ function buildEmptyStateView(
   }
 
   const sections: OmniboxSection[] = []
+  let hasMoreLocal = false
   if (parsed.effectiveScope === 'all') {
     pushSimpleSection(sections, 'open-tabs', 'sync', visibleEmptyOpenTabs, {
       totalCount: openTabItems.length,
@@ -675,27 +705,33 @@ function buildEmptyStateView(
   } else if (parsed.effectiveScope === 'pages') {
     const swapOpts = { inPagesScope: true, hasSettingIntent: false }
     const swappedPages = input.pageItems.map((item) => applyIntentSwap(item, swapOpts))
-    const prioritized = deduplicateById([
+    const prioritizedAll = deduplicateById([
       ...recentPageItems.map((item) => applyIntentSwap(item, swapOpts)),
       ...swappedPages.filter((item) => item.emptyStateVisible === true),
       ...swappedPages,
-    ]).slice(0, DEDICATED_SCOPE_SYNC_LIMIT)
+    ])
+    const prioritized = prioritizedAll.slice(0, syncLimit)
+    hasMoreLocal = prioritizedAll.length > prioritized.length
     pushSimpleSection(sections, 'pages', 'sync', prioritized, { totalCount: input.pageItems.length })
   } else if (parsed.effectiveScope === 'commands') {
-    pushSimpleSection(sections, 'commands', 'sync', allCommandItems.slice(0, DEDICATED_SCOPE_SYNC_LIMIT), {
+    const sliced = allCommandItems.slice(0, syncLimit)
+    hasMoreLocal = allCommandItems.length > sliced.length
+    pushSimpleSection(sections, 'commands', 'sync', sliced, {
       totalCount: allCommandItems.length,
     })
   } else {
-    const convBrowse = deduplicateById([
+    const convAll = deduplicateById([
       ...input.recentConversationItems,
       ...input.conversationItems,
-    ]).slice(0, DEDICATED_SCOPE_SYNC_LIMIT)
+    ])
+    const convBrowse = convAll.slice(0, syncLimit)
+    hasMoreLocal = convAll.length > convBrowse.length
     pushSimpleSection(sections, 'conversations', 'sync', convBrowse, {
       totalCount: input.conversationItems.length,
     })
   }
 
-  return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts)
+  return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
 }
 
 export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxViewResult {
@@ -843,7 +879,22 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     DEFAULT_ASYNC_SECTION_ORDER,
   )
 
-  // Context Pill (`contextOnly`) mode: strictly active-surface items, up to 24 sync + 24 async, NO fake total count.
+  const contextSyncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : CONTEXT_ONLY_SYNC_LIMIT
+  const contextAsyncLimit = input.expanded === true ? EXPANDED_SCOPE_ASYNC_LIMIT : CONTEXT_ONLY_ASYNC_LIMIT
+  const dedicatedSyncLimit = input.expanded === true ? EXPANDED_SCOPE_SYNC_LIMIT : DEDICATED_SCOPE_SYNC_LIMIT
+  const dedicatedAsyncLimit = input.expanded === true ? EXPANDED_SCOPE_ASYNC_LIMIT : DEDICATED_SCOPE_ASYNC_LIMIT
+  const overviewFilterQuery = splitSearchTerms(parsed.searchText).join(' ').trim()
+  const overviewDirectoryAction: OmniboxSection['directoryAction'] =
+    overviewFilterQuery !== '' &&
+    parsed.exactConversationId === null &&
+    input.formatOverviewFilterLabel !== undefined
+      ? {
+          label: input.formatOverviewFilterLabel(),
+          target: { kind: 'overview', params: { q: overviewFilterQuery } },
+        }
+      : undefined
+
+  // Context Pill (`contextOnly`) mode: strictly active-surface items, up to 24 (or 100 expanded) sync + async, NO fake total count.
   if (effectiveContextOnly && activeSurface !== undefined) {
     const keepAffinity = <T extends { affinity: OmniboxAffinityLevel }>(list: ReadonlyArray<T>) =>
       list.filter((entry) => entry.affinity !== 'none')
@@ -877,6 +928,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     }
 
     const sections: OmniboxSection[] = []
+    let hasMoreLocal = false
     if (parsed.effectiveScope === 'all') {
       const usedIds = new Set<string>()
       const usedTabKeys = new Set<string>()
@@ -902,23 +954,25 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         }
       }
       combinedSync.sort(compareScoredSync)
+      const visibleSync = combinedSync.slice(0, contextSyncLimit)
+      if (combinedSync.length > visibleSync.length) hasMoreLocal = true
       pushSimpleSection(
         sections,
         'surface-context',
         'sync',
-        combinedSync.slice(0, CONTEXT_ONLY_SYNC_LIMIT).map((entry) => entry.item),
+        visibleSync.map((entry) => entry.item),
         { decoration: buildSurfaceSectionDecoration(input, false) },
       )
 
       for (const asyncKey of asyncSectionOrder) {
         const pool = asyncKey === 'resources' ? filteredPlugins : filteredMessages
-        const visible = pool
-          .filter((item) => !isItemUsed(item, usedIds, usedTabKeys))
-          .slice(0, CONTEXT_ONLY_ASYNC_LIMIT)
+        const available = pool.filter((item) => !isItemUsed(item, usedIds, usedTabKeys))
+        const visible = available.slice(0, contextAsyncLimit)
+        if (available.length > visible.length) hasMoreLocal = true
         pushSimpleSection(sections, asyncKey, 'async', visible)
       }
     } else {
-      appendDedicatedScopeSections(
+      hasMoreLocal = appendDedicatedScopeSections(
         sections,
         parsed.effectiveScope,
         {
@@ -932,10 +986,11 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
           asyncCommands: filteredAsyncCommands,
           messages: filteredMessages,
         },
-        { sync: CONTEXT_ONLY_SYNC_LIMIT, async: CONTEXT_ONLY_ASYNC_LIMIT, useSlicedTotalCount: true },
+        { sync: contextSyncLimit, async: contextAsyncLimit, useSlicedTotalCount: true },
+        overviewDirectoryAction,
       )
     }
-    return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts)
+    return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
   }
 
   // Normal mode (`effectiveContextOnly === false`)
@@ -961,6 +1016,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
   }
 
   const sections: OmniboxSection[] = []
+  let hasMoreLocal = false
   if (parsed.effectiveScope === 'all') {
     const usedIds = new Set<string>()
     const usedTabKeys = new Set<string>()
@@ -1134,7 +1190,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       })
     }
   } else {
-    appendDedicatedScopeSections(
+    hasMoreLocal = appendDedicatedScopeSections(
       sections,
       parsed.effectiveScope,
       {
@@ -1149,14 +1205,15 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         messages: dedupMessages,
       },
       {
-        sync: DEDICATED_SCOPE_SYNC_LIMIT,
-        async: DEDICATED_SCOPE_ASYNC_LIMIT,
+        sync: dedicatedSyncLimit,
+        async: dedicatedAsyncLimit,
         useSlicedTotalCount: false,
       },
+      overviewDirectoryAction,
     )
   }
 
-  return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts)
+  return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
 }
 
 export function resolveSelectedIndex(

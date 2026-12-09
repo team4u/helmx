@@ -165,3 +165,36 @@ export interface PluginConfigCatalogEntry {
   enabled: boolean
   fields: PluginManifestConfigField[]
 }
+
+/**
+ * Splits a search query into terms while honoring paired `"exact phrase"` quotes at token
+ * boundaries. Unclosed quotes, mid-token quotes, `:`, `@`, and `-` remain literal so plugin IDs
+ * (`builtin:notes`), CLI flags (`--current`), and model names (`gpt-5`) search verbatim.
+ */
+export function splitSearchTerms(raw: string): string[] {
+  const text = raw.replace(/\0/g, ' ').trim()
+  if (text.length === 0) return []
+
+  const terms: string[] = []
+  let i = 0
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i]!)) i += 1
+    if (i >= text.length) break
+
+    if (text[i] === '"') {
+      const closeIdx = text.indexOf('"', i + 1)
+      if (closeIdx !== -1 && (closeIdx + 1 === text.length || /\s/.test(text[closeIdx + 1]!))) {
+        const phrase = text.slice(i + 1, closeIdx).replace(/\s+/g, ' ').trim()
+        if (phrase.length > 0) terms.push(phrase)
+        i = closeIdx + 1
+        continue
+      }
+    }
+
+    let end = i
+    while (end < text.length && !/\s/.test(text[end]!)) end += 1
+    if (end > i) terms.push(text.slice(i, end))
+    i = end
+  }
+  return terms
+}

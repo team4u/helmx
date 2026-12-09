@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogOverlay,
@@ -23,10 +24,17 @@ import {
   OmniboxScopeBar,
 } from './OmniboxChrome.js'
 import { OmniboxList } from './OmniboxList.js'
+import { getOmniboxQueryHistory } from './query-history.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import type { OmniboxScope } from './types.js'
 import { useOmniboxCatalog } from './use-omnibox-catalog.js'
-import { useOmniboxSearch } from './use-omnibox-search.js'
+import {
+  OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT,
+  OMNIBOX_DEFAULT_MESSAGES_THRESHOLD,
+  OMNIBOX_DEFAULT_PLUGIN_THRESHOLD,
+  OMNIBOX_PRIMARY_PLUGIN_THRESHOLD,
+  useOmniboxSearch,
+} from './use-omnibox-search.js'
 import { useOmniboxSelection } from './use-omnibox-selection.js'
 
 export interface OmniboxModalProps {
@@ -54,11 +62,14 @@ export function OmniboxModal({
   const plugins = usePlugins()
   const [scope, setScope] = useState<OmniboxScope>('all')
   const [contextOnly, setContextOnly] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
   const [modalEl, setModalEl] = useState<HTMLDivElement | null>(null)
 
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const historyIdxRef = useRef(-1)
+  const draftBeforeHistoryRef = useRef('')
   const attachInputRef = useCallback((el: HTMLInputElement | null) => {
     inputRef.current = el
     setInputEl(el)
@@ -119,6 +130,7 @@ export function OmniboxModal({
     conversationId: activeConversationId,
     surface: activeSurface,
     contextOnly,
+    expanded,
     enabledPluginsKey,
     ...(suggestNow !== undefined ? { suggestNow } : {}),
   })
@@ -129,6 +141,7 @@ export function OmniboxModal({
     query: search.query,
     scope,
     contextOnly,
+    expanded,
     asyncMessages: search.messages,
     asyncPluginHits: search.pluginItems,
     asyncSuggestHits: search.suggestItems,
@@ -166,6 +179,8 @@ export function OmniboxModal({
 
   const handleQueryChange = useCallback(
     (next: string) => {
+      historyIdxRef.current = -1
+      setExpanded(false)
       setQuery(next)
       resetSelection()
     },
@@ -175,7 +190,9 @@ export function OmniboxModal({
   const handleSelectScope = useCallback(
     (nextScope: OmniboxScope) => {
       setScope(nextScope)
+      setExpanded(false)
       if (parsed.prefixMode !== null) {
+        historyIdxRef.current = -1
         setQuery(stripOmniboxPrefix(search.query))
       }
       resetSelection()
@@ -186,7 +203,9 @@ export function OmniboxModal({
 
   const handleEnableContextOnly = useCallback(() => {
     setContextOnly(true)
+    setExpanded(false)
     if (parsed.prefixMode !== null) {
+      historyIdxRef.current = -1
       setQuery(stripOmniboxPrefix(search.query))
     }
     resetSelection()
@@ -195,9 +214,15 @@ export function OmniboxModal({
 
   const handleClearContextOnly = useCallback(() => {
     setContextOnly(false)
+    setExpanded(false)
     resetSelection()
     inputRef.current?.focus()
   }, [resetSelection])
+
+  const handleLoadMore = useCallback(() => {
+    setExpanded(true)
+    inputRef.current?.focus()
+  }, [])
 
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (search.composingRef.current || isImeComposing(e)) return
@@ -240,6 +265,41 @@ export function OmniboxModal({
       e.preventDefault()
       const nextScope = resolveNextOmniboxScope(effectiveScope, e.shiftKey ? -1 : 1)
       handleSelectScope(nextScope)
+      return
+    }
+    if (
+      e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.shiftKey &&
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+    ) {
+      const history = getOmniboxQueryHistory()
+      if (history.length === 0) return
+      e.preventDefault()
+      if (e.key === 'ArrowUp') {
+        if (historyIdxRef.current === -1) {
+          draftBeforeHistoryRef.current = search.query
+          historyIdxRef.current = 0
+        } else {
+          historyIdxRef.current = Math.min(history.length - 1, historyIdxRef.current + 1)
+        }
+        setExpanded(false)
+        setQuery(history[historyIdxRef.current]!)
+        resetSelection()
+      } else if (historyIdxRef.current !== -1) {
+        if (historyIdxRef.current === 0) {
+          historyIdxRef.current = -1
+          setExpanded(false)
+          setQuery(draftBeforeHistoryRef.current)
+          resetSelection()
+        } else {
+          historyIdxRef.current -= 1
+          setExpanded(false)
+          setQuery(history[historyIdxRef.current]!)
+          resetSelection()
+        }
+      }
       return
     }
     if (e.key === 'ArrowDown') {
@@ -290,6 +350,7 @@ export function OmniboxModal({
     if (action === 'reset-scope') {
       event.preventDefault()
       setScope('all')
+      setExpanded(false)
       resetSelection()
       inputRef.current?.focus()
     }
@@ -325,6 +386,62 @@ export function OmniboxModal({
         : undefined,
     [previewCmd, scopedPluginCommands],
   )
+
+  const canLoadMoreRemote = useMemo(() => {
+    if (
+      expanded ||
+      (effectiveScope === 'all' && !effectiveContextOnly) ||
+      effectiveScope === 'tabs' ||
+      remoteQuery === '' ||
+      !search.settledForCurrentSearch ||
+      search.requestFailed
+    ) {
+      return false
+    }
+    const msgThreshold = effectiveContextOnly
+      ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
+      : OMNIBOX_DEFAULT_MESSAGES_THRESHOLD
+    if (
+      (effectiveScope === 'conversations' || effectiveContextOnly) &&
+      search.messages.length >= msgThreshold
+    ) {
+      return true
+    }
+    if (effectiveScope === 'pages' || effectiveScope === 'commands' || effectiveContextOnly) {
+      const countsByPlugin = new Map<string, { count: number; primary: boolean }>()
+      for (const hit of search.pluginItems) {
+        const prev = countsByPlugin.get(hit.pluginId)
+        countsByPlugin.set(hit.pluginId, {
+          count: (prev?.count ?? 0) + 1,
+          primary: prev?.primary === true || hit.contextMatch === 'primary',
+        })
+      }
+      for (const { count, primary } of countsByPlugin.values()) {
+        const threshold = effectiveContextOnly
+          ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
+          : primary
+            ? OMNIBOX_PRIMARY_PLUGIN_THRESHOLD
+            : OMNIBOX_DEFAULT_PLUGIN_THRESHOLD
+        if (count >= threshold) return true
+      }
+    }
+    return false
+  }, [
+    expanded,
+    effectiveScope,
+    effectiveContextOnly,
+    remoteQuery,
+    search.settledForCurrentSearch,
+    search.requestFailed,
+    search.messages.length,
+    search.pluginItems,
+  ])
+
+  const showLoadMore =
+    !expanded &&
+    (effectiveScope !== 'all' || effectiveContextOnly) &&
+    (catalog.hasMoreLocal || canLoadMoreRemote)
+  const canRecallQuery = search.query === '' && getOmniboxQueryHistory().length > 0
 
   const selectedRow = selectedIdx >= 0 ? rows[selectedIdx] : undefined
   const activeDescendantId =
@@ -452,12 +569,27 @@ export function OmniboxModal({
                 onJumpScope={handleSelectScope}
                 onEnableContextOnly={handleEnableContextOnly}
               />
+
+              {showLoadMore && (
+                <div className="omnibox-load-more">
+                  <Button
+                    type="button"
+                    variant="inline"
+                    size="xs"
+                    data-omnibox-load-more="true"
+                    onClick={handleLoadMore}
+                  >
+                    {t('modals.omnibox.loadMore')}
+                  </Button>
+                </div>
+              )}
             </div>
 
             <OmniboxFooter
               secondaryActionLabel={selectedRow?.secondaryAction?.label}
               canCloseTab={selectedRow?.workspaceTabClosable === true}
               canArrowSwitchScope={search.query === '' && previewCmd === null}
+              canRecallQuery={canRecallQuery}
               onOpenShortcuts={catalog.openShortcutsModal}
             />
           </DialogContent>

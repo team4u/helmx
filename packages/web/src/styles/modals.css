@@ -151,6 +151,7 @@
 .palette-listbox .nav-item + .palette-group-header,
 .palette-group-header + .palette-group-header { margin-top: 4px; }
 .loading-state.palette-empty { justify-content: center; padding: 18px 12px; }
+.omnibox-load-more { display: flex; justify-content: center; padding: 6px 8px 4px; flex-shrink: 0; }
 .palette-status-notice { margin: 2px 2px 4px; font-size: 12px; }
 
 .palette-preview {

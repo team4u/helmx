@@ -57,10 +57,18 @@ import {
 } from '../src/omnibox/matcher.js'
 import { buildAsyncPluginResourceItems } from '../src/omnibox/plugin-resources.js'
 import {
+  clearOmniboxQueryHistory,
+  getOmniboxQueryHistory,
+  MAX_OMNIBOX_QUERY_HISTORY,
+  recordOmniboxQueryHistory,
+} from '../src/omnibox/query-history.js'
+import {
   ALL_SCOPE_QUOTAS,
   buildOmniboxView,
   CONTEXT_ONLY_ASYNC_LIMIT,
   CONTEXT_ONLY_SYNC_LIMIT,
+  DEDICATED_SCOPE_SYNC_LIMIT,
+  EXPANDED_SCOPE_SYNC_LIMIT,
 } from '../src/omnibox/ranker.js'
 import {
   isSurfaceSuggestEligible,
@@ -1857,5 +1865,75 @@ describe('omnibox-model', () => {
       },
     })
     assert.equal(items[1]?.secondaryAction, undefined)
+  })
+
+  test('quoted exact phrase parsing, dedicated-scope Load More expansion, overview jump action, and in-memory query history', () => {
+    // 1. Paired quotes parse as a single contiguous phrase token without hijacking colons/hyphens
+    const parsedPhrase = parseOmniboxQuery('"port forward" builtin:notes', 'all')
+    assert.deepEqual(parsedPhrase.tokens, ['port forward', 'builtin:notes'])
+    const unclosedPhrase = parseOmniboxQuery('"port forward', 'all')
+    assert.deepEqual(unclosedPhrase.tokens, ['"port', 'forward'])
+
+    const phraseHl = resolveTitleHighlightSegments('Open Port Forward Rules', undefined, '"port forward"')
+    assert.deepEqual(
+      phraseHl.filter((s) => s.highlighted).map((s) => s.text),
+      ['Port Forward'],
+    )
+
+    // 2. Dedicated scope signals hasMoreLocal when pool exceeds 24, expands up to 100, and exposes Overview jump
+    const manyConvs = Array.from({ length: 35 }, (_, idx) =>
+      makeConv(idx + 1, { title: `Deploy checklist ${idx + 1}` }),
+    )
+    const convItems = buildLocalConversationItems(manyConvs, tEn)
+
+    const initialView = buildOmniboxView({
+      query: 'Deploy',
+      scope: 'conversations',
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems: [],
+      commandItems: [],
+      conversationItems: convItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+      formatOverviewFilterLabel: () => 'Filter in overview',
+    })
+    assert.equal(initialView.sections[0]?.items.length, DEDICATED_SCOPE_SYNC_LIMIT)
+    assert.equal(initialView.hasMoreLocal, true)
+    assert.deepEqual(initialView.sections[0]?.directoryAction, {
+      label: 'Filter in overview',
+      target: { kind: 'overview', params: { q: 'Deploy' } },
+    })
+
+    const expandedView = buildOmniboxView({
+      query: 'Deploy',
+      scope: 'conversations',
+      expanded: true,
+      contextItems: [],
+      recentConversationItems: [],
+      pageItems: [],
+      commandItems: [],
+      conversationItems: convItems,
+      asyncPluginItems: [],
+      asyncMessageItems: [],
+      formatOverviewFilterLabel: () => 'Filter in overview',
+    })
+    assert.equal(expandedView.sections[0]?.items.length, Math.min(35, EXPANDED_SCOPE_SYNC_LIMIT))
+    assert.equal(expandedView.hasMoreLocal, false)
+
+    // 3. Strictly in-memory bounded MRU query history
+    clearOmniboxQueryHistory()
+    assert.deepEqual(getOmniboxQueryHistory(), [])
+    recordOmniboxQueryHistory('   ')
+    assert.deepEqual(getOmniboxQueryHistory(), [])
+    for (let i = 1; i <= MAX_OMNIBOX_QUERY_HISTORY + 2; i += 1) {
+      recordOmniboxQueryHistory(`query-${i}`)
+    }
+    assert.equal(getOmniboxQueryHistory().length, MAX_OMNIBOX_QUERY_HISTORY)
+    assert.equal(getOmniboxQueryHistory()[0], `query-${MAX_OMNIBOX_QUERY_HISTORY + 2}`)
+    recordOmniboxQueryHistory('query-4')
+    assert.equal(getOmniboxQueryHistory()[0], 'query-4')
+    clearOmniboxQueryHistory()
+    assert.deepEqual(getOmniboxQueryHistory(), [])
   })
 })

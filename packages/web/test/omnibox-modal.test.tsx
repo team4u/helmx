@@ -31,6 +31,7 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { readHostStyles } = await import('./helpers/host-styles.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
 const { clearOmniboxSuggestCache } = await import('../src/omnibox/use-omnibox-search.js')
+const { clearOmniboxQueryHistory } = await import('../src/omnibox/query-history.js')
 const { useSearchFocusAnchor, SEARCH_FOCUS_HIGHLIGHT_CLASS } = await import('../src/lib/use-search-focus-anchor.js')
 const { formatLocationHash } = await import('../src/lib/url-hash-model.js')
 const { OMNIBOX_FRECENCY_STORAGE_KEY } = await import('../src/omnibox/frecency.js')
@@ -94,6 +95,7 @@ describe('omnibox-modal', () => {
   beforeEach(() => {
     resetHappyDom()
     clearOmniboxSuggestCache()
+    clearOmniboxQueryHistory()
     window.localStorage.removeItem(OMNIBOX_FRECENCY_STORAGE_KEY)
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -103,6 +105,7 @@ describe('omnibox-modal', () => {
   afterEach(async () => {
     globalThis.fetch = originalFetch
     clearOmniboxSuggestCache()
+    clearOmniboxQueryHistory()
     await act(async () => {
       root.unmount()
     })
@@ -1544,5 +1547,125 @@ describe('omnibox-modal', () => {
       document.querySelector('[data-omnibox-scope="all"][data-state="active"], [data-omnibox-scope="all"].is-active') !== null,
       'Tab should still cycle scope when query is non-empty',
     )
+  })
+
+  test('dedicated Conversations scope supports Load more (limit=100), Overview jump, and in-memory Alt+Up/Down query recall', async () => {
+    const requestedUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      const parsedUrl = new URL(url, 'http://localhost')
+      const limit = Number(parsedUrl.searchParams.get('limit') ?? '20')
+      const count = limit >= 100 ? 30 : 20
+      const messages = Array.from({ length: count }, (_, idx) => ({
+        conversationId: 200 + idx,
+        entryId: idx + 1,
+        title: `Incident ${idx + 1}`,
+        snippet: `Matched rate limit backoff entry ${idx + 1}`,
+      }))
+      return new Response(
+        JSON.stringify({ query: parsedUrl.searchParams.get('q') ?? '', messages, pluginItems: [] } satisfies OmniboxSearchResponse),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const openedTargets: Array<{ target: unknown; opts?: unknown }> = []
+    let closeCount = 0
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      conversations: [makeConversation(1, { title: 'Rate limit triage' })],
+    })
+    const origOpenTarget = store.actions.openTarget
+    ;(store.actions as unknown as { openTarget: (t: unknown, o?: unknown) => void }).openTarget = (target, opts) => {
+      openedTargets.push({ target, opts })
+      origOpenTarget(target as never, opts as never)
+    }
+
+    const renderModal = async () => {
+      await act(async () => {
+        root.render(
+          <HostStoreProviders value={store}>
+            <OmniboxModal onClose={() => { closeCount += 1 }} searchDebounceMs={20} />
+          </HostStoreProviders>,
+        )
+      })
+      await settle()
+    }
+
+    await renderModal()
+    const input = getInput()
+    await act(async () => {
+      typeIntoControl(input, '"rate limit"')
+    })
+    await settle(40)
+
+    // Switch to Conversations scope -> sees 20 remote hits + Load more + Filter in overview
+    const convScopeTab = document.querySelector<HTMLButtonElement>('[data-omnibox-scope="conversations"]')
+    assert.ok(convScopeTab !== null)
+    await act(async () => {
+      convScopeTab.click()
+    })
+    await settle(20)
+
+    const loadMoreBtn = document.querySelector<HTMLButtonElement>('[data-omnibox-load-more="true"]')
+    assert.ok(loadMoreBtn !== null, 'Load more button should appear when remote messages hit default threshold')
+    await act(async () => {
+      loadMoreBtn.click()
+    })
+    await settle(40)
+
+    assert.ok(
+      requestedUrls.some((url) => url.includes('limit=100')),
+      `Load more must request limit=100, got: ${requestedUrls.join(', ')}`,
+    )
+    assert.equal(
+      document.querySelectorAll('[data-omnibox-kind="message"]').length,
+      30,
+      'Load more should render all 30 expanded message hits',
+    )
+    assert.ok(document.querySelector('[data-omnibox-load-more="true"]') === null)
+
+    // Click "Filter in overview" directory action -> navigates to #/overview?sp.q=rate+limit
+    const overviewBtn = document.querySelector<HTMLButtonElement>('[data-omnibox-directory-btn="true"]')
+    assert.ok(overviewBtn !== null, 'Conversations scope should expose Filter in overview button')
+    await act(async () => {
+      overviewBtn.click()
+    })
+    assert.deepEqual(openedTargets.at(-1)?.target, { kind: 'overview', params: { q: 'rate limit' } })
+    assert.equal(closeCount, 1)
+
+    // Execute a row with a non-empty query -> records strictly in-memory (zero localStorage/sessionStorage write)
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await renderModal()
+    const input2 = getInput()
+    await act(async () => {
+      typeIntoControl(input2, 'triage')
+    })
+    await settle(40)
+    await act(async () => {
+      input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.equal(window.localStorage.getItem(OMNIBOX_FRECENCY_STORAGE_KEY)?.includes('triage') ?? false, false)
+    assert.equal(window.sessionStorage.length, 0)
+
+    // Reopen fresh OmniboxModal -> opens cleanly empty, Alt+ArrowUp recalls 'triage', Alt+ArrowDown restores ''
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await renderModal()
+    const input3 = getInput()
+    assert.equal(input3.value, '', 'reopened omnibox must start empty to preserve 0ms empty state')
+    await act(async () => {
+      input3.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(input3.value, 'triage', 'Alt+ArrowUp must recall last executed query from memory')
+    await act(async () => {
+      input3.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(input3.value, '', 'Alt+ArrowDown must restore empty draft')
   })
 })

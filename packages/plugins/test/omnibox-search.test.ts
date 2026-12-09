@@ -197,6 +197,29 @@ test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and o
   assert.ok(secPrefix !== undefined && secSub !== undefined && kwExact !== undefined)
   assert.ok(exact > prefix && prefix > sub && sub > secPrefix && secPrefix > secSub && secSub > kwExact)
 
+  // Word-initial acronym (kebab-case & camelCase), compact subsequence, and quoted phrase matching
+  const acronymExact = scoreSearchFields('pf', { primary: ['port-forward'] })
+  const acronymCamel = scoreSearchFields('cd', { primary: ['CanaryDeploy'] })
+  const acronymPrefix = scoreSearchFields('cd', { primary: ['CanaryDeployProd'] })
+  const fuzzyCompact = scoreSearchFields('rls', { primary: ['release'] })
+  const fuzzyScattered = scoreSearchFields('xzq', { primary: ['alpha_x_middle_padding_z_trailing_padding_q'] })
+  assert.ok(acronymExact !== undefined && acronymCamel !== undefined && acronymPrefix !== undefined)
+  assert.ok(acronymExact > acronymPrefix && acronymPrefix > secPrefix)
+  assert.ok(sub > acronymExact)
+  assert.ok(fuzzyCompact !== undefined && fuzzyCompact < secSub && fuzzyCompact > kwExact)
+  assert.equal(fuzzyScattered, undefined, 'scattered non-compact chars must not match')
+
+  // Paired double quotes match exact contiguous phrases while rejecting split words
+  assert.ok(scoreSearchFields('"canary deploy"', { primary: ['Canary Deploy Pipeline'] }) !== undefined)
+  assert.equal(scoreSearchFields('"canary deploy"', { primary: ['Canary Release Deploy'] }), undefined)
+
+  // Multi-token AND match across keyword + primary acronym + secondary
+  const multiAcronym = scoreSearchFields('pf staging', {
+    primary: ['port-forward'],
+    secondary: ['Forward staging postgres'],
+  })
+  assert.ok(multiAcronym !== undefined && multiAcronym > 50)
+
   // Multi-token AND match across keyword + primary + secondary
   const multi = scoreSearchFields('cron nightly prod', {
     primary: ['nightly-backup'],

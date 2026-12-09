@@ -44,10 +44,10 @@ import type { ConversationService } from './conversation-service.js'
 import { DEFAULT_SEARCH_LIMIT, type SearchOptions } from './fts-search.js'
 
 export const OMNIBOX_DEFAULT_LIMIT = DEFAULT_SEARCH_LIMIT
-export const OMNIBOX_MAX_ITEMS_PER_PLUGIN = 8
+export const OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN = 8
 export const OMNIBOX_PRIMARY_PROVIDER_LIMIT = 12
 export const OMNIBOX_CONTEXT_ONLY_DEFAULT_LIMIT = 16
-export const OMNIBOX_CONTEXT_ONLY_MAX_ITEMS_PER_PLUGIN = 24
+export const OMNIBOX_MAX_ITEMS_PER_PLUGIN = 50
 export const OMNIBOX_DEFAULT_PROVIDER_TIMEOUT_MS = 200
 
 const OMNIBOX_CURRENT_CONVERSATION_FTS_LIMIT = 4
@@ -621,11 +621,14 @@ export async function runOmniboxSearch(
   for (const entry of providers) {
     const affinity = matchProviderSurfaceAffinity(entry, surface)
     if (contextOnly && affinity === 'none') continue
-    const limit = contextOnly
-      ? Math.min(requestedLimit ?? OMNIBOX_CONTEXT_ONLY_DEFAULT_LIMIT, OMNIBOX_CONTEXT_ONLY_MAX_ITEMS_PER_PLUGIN)
-      : affinity === 'primary'
-        ? Math.min(requestedLimit ?? OMNIBOX_PRIMARY_PROVIDER_LIMIT, OMNIBOX_PRIMARY_PROVIDER_LIMIT)
-        : Math.min(requestedLimit ?? OMNIBOX_MAX_ITEMS_PER_PLUGIN, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
+    const limit =
+      requestedLimit !== undefined
+        ? Math.min(requestedLimit, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
+        : contextOnly
+          ? OMNIBOX_CONTEXT_ONLY_DEFAULT_LIMIT
+          : affinity === 'primary'
+            ? OMNIBOX_PRIMARY_PROVIDER_LIMIT
+            : OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN
     scheduledProviders.push({ entry, affinity, limit })
   }
 
@@ -774,7 +777,7 @@ export async function runOmniboxSuggest(
     const limit =
       affinity === 'primary'
         ? Math.min(requestedLimit ?? OMNIBOX_PRIMARY_PROVIDER_LIMIT, OMNIBOX_PRIMARY_PROVIDER_LIMIT)
-        : Math.min(requestedLimit ?? OMNIBOX_MAX_ITEMS_PER_PLUGIN, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
+        : Math.min(requestedLimit ?? OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN, OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN)
     scheduledProviders.push({ entry, affinity, limit })
   }
 

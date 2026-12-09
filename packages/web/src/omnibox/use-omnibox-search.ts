@@ -23,8 +23,11 @@ import { isSurfaceSuggestEligible, serializeSurfaceCacheKey } from './surface-pr
 export const OMNIBOX_SUGGEST_CACHE_TTL_MS = 30_000
 export const OMNIBOX_SUGGEST_CACHE_MAX_ENTRIES = 16
 
-const DEFAULT_REMOTE_LIMIT = 12
-const CONTEXT_ONLY_REMOTE_LIMIT = 24
+export const OMNIBOX_DEFAULT_MESSAGES_THRESHOLD = 20
+export const OMNIBOX_DEFAULT_PLUGIN_THRESHOLD = 8
+export const OMNIBOX_PRIMARY_PLUGIN_THRESHOLD = 12
+export const OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT = 24
+export const OMNIBOX_EXPANDED_REMOTE_LIMIT = 100
 const DEFAULT_SUGGEST_LIMIT = 12
 
 const EMPTY_MESSAGES: OmniboxMessageHit[] = []
@@ -46,6 +49,7 @@ interface SearchSnapshot {
   searching: boolean
   settledQuery: string
   settledContextOnly: boolean
+  settledExpanded: boolean
   settledModeKey: string
 }
 
@@ -66,6 +70,7 @@ const INITIAL_SEARCH: SearchSnapshot = {
   searching: false,
   settledQuery: '',
   settledContextOnly: false,
+  settledExpanded: false,
   settledModeKey: '',
 }
 
@@ -115,6 +120,8 @@ export interface UseOmniboxSearchOptions {
   conversationId: number | undefined
   surface: OmniboxSurfaceContext
   contextOnly: boolean
+  /** When true, fetches up to `OMNIBOX_EXPANDED_REMOTE_LIMIT` (100) with zero debounce and carries current results while loading. */
+  expanded?: boolean
   /** Deterministic signature of currently enabled plugin IDs so plugin enable/disable invalidates SWR cache immediately. */
   enabledPluginsKey?: string
   /** Injectable wall-clock reader for deterministic SWR tests (defaults to `Date.now`). */
@@ -150,6 +157,7 @@ export function useOmniboxSearch({
   conversationId,
   surface,
   contextOnly,
+  expanded = false,
   enabledPluginsKey = '',
   suggestNow = Date.now,
 }: UseOmniboxSearchOptions): OmniboxSearchState {
@@ -303,6 +311,11 @@ export function useOmniboxSearch({
       settledModeRef.current === currentModeKey &&
       settledQueryRef.current !== '' &&
       remoteQuery.startsWith(settledQueryRef.current)
+    const isExpandSameQuery =
+      expanded &&
+      settledModeRef.current === currentModeKey &&
+      settledQueryRef.current === remoteQuery
+    const delayMs = isExpandSameQuery ? 0 : searchDebounceMs
 
     setSearchSnap((prev) =>
       canCarryPrefix
@@ -321,9 +334,14 @@ export function useOmniboxSearch({
     const timer = setTimeout(() => {
       const controller = new AbortController()
       searchAbortRef.current = controller
+      const limit = expanded
+        ? OMNIBOX_EXPANDED_REMOTE_LIMIT
+        : effectiveContextOnly
+          ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
+          : undefined
       omniboxApi
         .search(remoteQuery, {
-          limit: effectiveContextOnly ? CONTEXT_ONLY_REMOTE_LIMIT : DEFAULT_REMOTE_LIMIT,
+          ...(limit !== undefined ? { limit } : {}),
           locale,
           ...(conversationId !== undefined ? { conversationId } : {}),
           surface: currentSurface,
@@ -343,6 +361,7 @@ export function useOmniboxSearch({
             searching: false,
             settledQuery: remoteQuery,
             settledContextOnly: effectiveContextOnly,
+            settledExpanded: expanded,
             settledModeKey: currentModeKey,
           })
         })
@@ -355,17 +374,18 @@ export function useOmniboxSearch({
             requestFailed: true,
             settledQuery: remoteQuery,
             settledContextOnly: effectiveContextOnly,
+            settledExpanded: expanded,
             settledModeKey: currentModeKey,
           })
         })
-    }, searchDebounceMs)
+    }, delayMs)
 
     return () => {
       clearTimeout(timer)
       searchAbortRef.current?.abort()
       searchAbortRef.current = null
     }
-  }, [remoteQuery, isComposing, searchDebounceMs, locale, conversationId, currentModeKey, effectiveContextOnly])
+  }, [remoteQuery, isComposing, searchDebounceMs, locale, conversationId, currentModeKey, effectiveContextOnly, expanded])
 
   // Synchronously gate returned async search & SWR suggest results so edits/surface switches never flash stale rows.
   const canShowSettledSearch =
@@ -376,7 +396,8 @@ export function useOmniboxSearch({
   const settledForCurrentSearch =
     remoteQuery !== '' &&
     searchSnap.settledModeKey === currentModeKey &&
-    searchSnap.settledQuery === remoteQuery
+    searchSnap.settledQuery === remoteQuery &&
+    searchSnap.settledExpanded === expanded
   const eligibleSuggest = isEmptyQuery && isSurfaceSuggestEligible(surface)
   const canShowSuggest = eligibleSuggest && suggestSnap.settledKey === suggestCacheKey
 

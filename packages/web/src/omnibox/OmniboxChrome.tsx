@@ -196,6 +196,7 @@ export interface OmniboxFooterProps {
   secondaryActionLabel?: string
   canCloseTab?: boolean
   canArrowSwitchScope?: boolean
+  canRecallQuery?: boolean
   onOpenShortcuts: () => void
 }
 
@@ -203,6 +204,7 @@ export function OmniboxFooter({
   secondaryActionLabel,
   canCloseTab = false,
   canArrowSwitchScope = false,
+  canRecallQuery = false,
   onOpenShortcuts,
 }: OmniboxFooterProps): React.JSX.Element {
   const { t } = useWebLocale()
@@ -215,6 +217,9 @@ export function OmniboxFooter({
       : []),
     ...(secondaryActionLabel !== undefined
       ? [{ key: 'secondary', kbd: formatShortcutDisplay('Alt+Enter'), label: secondaryActionLabel }]
+      : []),
+    ...(canRecallQuery
+      ? [{ key: 'recall', kbd: formatShortcutDisplay('Alt+↑'), label: t('modals.omnibox.footerRecallQuery') }]
       : []),
     {
       key: 'scope',

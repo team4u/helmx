@@ -18,6 +18,7 @@
 
 import {
   HelmxError,
+  splitSearchTerms,
   type ConversationOwnership,
   type ConversationSearchOptions,
   type SearchHighlightRange,
@@ -156,7 +157,7 @@ export function parseSearchTerms(query: string): ParsedSearchQuery {
   const terms: string[] = []
   const trigramTerms: string[] = []
   const shortTerms: string[] = []
-  for (const raw of cleaned.split(/\s+/)) {
+  for (const raw of splitSearchTerms(cleaned)) {
     if (raw.length === 0) continue
     const key = raw.toLowerCase()
     if (seen.has(key)) continue

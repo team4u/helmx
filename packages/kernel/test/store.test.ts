@@ -805,12 +805,29 @@ describe('HelmxStore durability layer (real SQLite)', () => {
       assertValidHighlights(crossCol[0]!, ['重试'])
 
       // Special FTS5 syntax characters, LIKE wildcards, and NUL bytes must never throw or inject.
-      for (const q of ['foo_bar', '100%', '"quoted"', 'a*b', '[REDACTED]', 'NOT', 'title:foo']) {
+      for (const q of ['foo_bar', '100%', 'a*b', '[REDACTED]', 'NOT', 'title:foo']) {
         const hits = await store.search(q)
         assert.equal(hits.length, 1, `literal query ${q} should match entry 4`)
         assert.equal(hits[0]?.conversationId, 4)
         assertValidHighlights(hits[0]!, [q])
       }
+      // Paired double quotes enforce contiguous exact-phrase matching while keeping unclosed quotes literal.
+      store.upsertConv(conv(6, { title: 'Phrase Search' }))
+      store.indexFts(6, 1, 'Phrase Search', 'Configure rate limit backoff for upstream gateway')
+      store.indexFts(6, 2, 'Phrase Search', 'Rate of requests exceeds the configured limit')
+      const phraseHits = await store.search('"rate limit"')
+      assert.equal(phraseHits.length, 1, 'quoted phrase must match contiguous words only')
+      assert.equal(phraseHits[0]?.conversationId, 6)
+      assert.equal(phraseHits[0]?.entryId, 1)
+      assertValidHighlights(phraseHits[0]!, ['rate limit'])
+      const phrasePlusWord = await store.search('"rate limit" gateway')
+      assert.equal(phrasePlusWord.length, 1)
+      assert.equal(phrasePlusWord[0]?.entryId, 1)
+      assertValidHighlights(phrasePlusWord[0]!, ['rate limit', 'gateway'])
+      // Unclosed quote remains literal (never throws or drops terms).
+      const unclosedQuote = await store.search('"quoted')
+      assert.equal(unclosedQuote.length, 1)
+      assert.equal(unclosedQuote[0]?.conversationId, 4)
       assert.deepEqual(await store.search('   \u0000  '), [])
       const nulSplit = await store.search('foo_bar\u0000100%')
       assert.equal(nulSplit.length, 1)

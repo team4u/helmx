@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
-import { HelmxError, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
+import { HelmxError, splitSearchTerms, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
 import { extractSourceConversationFromFields } from './capture.js'
 import {
@@ -220,7 +220,7 @@ function parseQueryTerms(rawQuery: string): {
   const terms: string[] = []
   const trigramTerms: string[] = []
   const shortTerms: string[] = []
-  for (const token of cleanedQuery.split(/\s+/)) {
+  for (const token of splitSearchTerms(cleanedQuery)) {
     if (token === '') continue
     const key = token.toLowerCase()
     if (seen.has(key)) continue

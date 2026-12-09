@@ -5,6 +5,7 @@ import * as ReactDomClient from 'react-dom/client'
 import * as ReactJsxRuntime from 'react/jsx-runtime'
 import * as HelmxPluginClient from '@helmx/plugin-client'
 import * as HelmxUi from '@helmx/ui'
+import { clearOmniboxQueryHistory } from '../omnibox/query-history.js'
 import { collectRightStageConversationIds } from './right-stage-model.js'
 import { HelmxExternalStore, type StoreBootLocation } from './helmx-store.js'
 import { PluginClientHostBridge } from './plugin-host-bridge.js'
@@ -184,6 +185,7 @@ function HelmxStoreEffects({ store, boot }: { store: HelmxExternalStore; boot: S
 
   const logout = useCallback(() => {
     clearPendingSymmetricBack()
+    clearOmniboxQueryHistory()
     store.prepareLogoutHistoryReset()
     resetUnreadSync()
     // Resets the address bar to the default deep link (replaceState keeps the

@@ -26,6 +26,8 @@ import {
 import { errorToResponse, handleApi } from '@helmx/hub-http'
 import {
   KernelRuntime,
+  OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN,
+  OMNIBOX_MAX_ITEMS_PER_PLUGIN,
   OMNIBOX_PRIMARY_PROVIDER_LIMIT,
   matchProviderSurfaceAffinity,
   runOmniboxSearch,
@@ -399,6 +401,7 @@ test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-
   ]
 
   // Case 1: FTS fails -> messagesUnavailable: true, messages: [], healthy plugin items still returned
+  // Omitting `limit` enforces the compact default per-plugin cap (8) even when provider returns >10 valid items.
   const res = await runOmniboxSearch(
     {
       conversations: {
@@ -412,7 +415,7 @@ test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-
         },
       },
     },
-    { q: 'test', limit: 20 },
+    { q: 'test' },
     { redact, providerTimeoutMs: 30 },
   )
 
@@ -421,8 +424,8 @@ test('runOmniboxSearch: timeout/error isolation, shape validation, per-plugin 8-
   assert.deepEqual(res.messages, [])
   assert.deepEqual(res.failedPlugins, ['p:bad-return', 'p:slow', 'p:throws'])
 
-  // Per-plugin cap enforced at 8 even though limit=20 and provider returned >10 valid items
-  assert.equal(res.pluginItems.length, 8)
+  // Default per-plugin cap enforced at 8 when limit is omitted
+  assert.equal(res.pluginItems.length, OMNIBOX_DEFAULT_ITEMS_PER_PLUGIN)
   const secretHit = res.pluginItems.find((item) => item.itemId === 'item-secret')!
   assert.ok(secretHit !== undefined)
   assert.equal(secretHit.score, 0, 'negative finite score must clamp to 0')
@@ -578,11 +581,11 @@ test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, 
       impl: {
         search(input) {
           seenQueries.push({ pluginId: 'ext:primary', input })
-          return Array.from({ length: 28 }, (_, idx) => ({
+          return Array.from({ length: 60 }, (_, idx) => ({
             id: `p-${idx}`,
             title: `Primary ${idx}`,
             target: `screen:ext:primary/item/${idx}`,
-            score: 40 - idx,
+            score: 100 - idx,
           }))
         },
       },
@@ -614,9 +617,9 @@ test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, 
     },
   }
 
+  // Default call (omitted limit): primary cap 12, domain cap 8, neutral cap 8 -> 28 total
   const normal = await runOmniboxSearch(deps, {
     q: 'needle',
-    limit: 20,
     conversationId: 42,
     surface: 'screen',
     pluginId: 'ext:primary',
@@ -674,15 +677,25 @@ test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, 
   assert.equal(ctxOnlyScreen.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, 16)
   assert.equal(ctxOnlyScreen.pluginItems.filter((i) => i.pluginId === 'ext:domain').length, 15)
 
-  // contextOnly with limit=50 caps boosted provider limit at 24
+  // Explicit high limit (limit=40) lifts per-plugin cap monotonically up to OMNIBOX_MAX_ITEMS_PER_PLUGIN (50)
+  const expanded = await runOmniboxSearch(deps, {
+    q: 'needle',
+    limit: 40,
+    surface: 'screen',
+    pluginId: 'ext:primary',
+  })
+  assert.equal(expanded.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, 40)
+  assert.equal(expanded.pluginItems.filter((i) => i.pluginId === 'ext:domain').length, 15)
+
+  // contextOnly with limit=100 caps per-plugin results at OMNIBOX_MAX_ITEMS_PER_PLUGIN (50)
   const ctxOnlyMax = await runOmniboxSearch(deps, {
     q: 'needle',
-    limit: 50,
+    limit: 100,
     surface: 'screen',
     pluginId: 'ext:primary',
     contextOnly: true,
   })
-  assert.equal(ctxOnlyMax.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, 24)
+  assert.equal(ctxOnlyMax.pluginItems.filter((i) => i.pluginId === 'ext:primary').length, OMNIBOX_MAX_ITEMS_PER_PLUGIN)
 
   // 4. contextOnly on conversation surface with conversationId: runs ONLY conversation-scoped FTS
   ftsCalls.length = 0
