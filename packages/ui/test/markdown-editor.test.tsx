@@ -1,9 +1,11 @@
 /**
- * Comprehensive unit, pure-Node Milkdown round-trip, SSR `renderToString`, and
- * `happy-dom` interaction tests for `@helmx/ui` `<MarkdownEditor />`:
+ * Comprehensive unit, SSR `renderToString`, and `happy-dom` interaction tests for
+ * `@helmx/ui` `<MarkdownEditor />`:
  * - All 4 Markdown serialization & editing traps (GitHub Alerts, lossless `{{...}}`
  *   template slots across all 5 syntaxes + URLs/emails, `promptSafe` editable XML
- *   tags & unescaped `[label]`, trailing newline fidelity & `hardBreakStyle: 'newline'`);
+ *   tags & unescaped `[label]`, trailing newline fidelity & `hardBreakStyle: 'newline'`),
+ *   round-tripped through real instances of the production lazy WYSIWYG runtime so the
+ *   covered remark / slot-restore / hardbreak wiring is exactly what `<MarkdownEditor />` mounts;
  * - Loader deduplication, `preloadMarkdownEditorRuntime`, and retry recovery;
  * - SSR `renderToString` across `document`, `field`, and `composer` variants (`en` + `zh-CN`);
  * - `<Field>` context wiring, controlled `value` reset (`setMarkdown`), mode switching,
@@ -35,12 +37,10 @@ import {
   type MarkdownEditorHandle,
   type MarkdownEditorKeyContext,
   type MarkdownEditorRuntime,
+  type MarkdownHardBreakStyle,
+  type MarkdownWysiwygEditorInstance,
 } from '../src/index.js'
 import { extractCodeHighlightSpans } from '../src/primitives/markdown-editor/code-highlight.js'
-import {
-  inspectRoundTripMarkdownForTest,
-  roundTripMarkdownForTest,
-} from '../src/primitives/markdown-editor/runtime.js'
 import {
   hasSemanticRichHtml,
   isSingleHttpUrl,
@@ -84,6 +84,45 @@ async function waitForCondition(
   throw new Error(`Timed out waiting for ${label}`)
 }
 
+interface RuntimeProbeOptions {
+  promptSafe?: boolean
+  hardBreakStyle?: MarkdownHardBreakStyle
+}
+
+/**
+ * Mounts a real WYSIWYG instance through the production lazy runtime, runs `probe`,
+ * then destroys it. Each call is a fresh parse (never `setMarkdown`), mirroring how
+ * `<MarkdownEditor />` hydrates `initialMarkdown` on first mount.
+ */
+async function withWysiwygRuntime<T>(
+  markdown: string,
+  options: RuntimeProbeOptions,
+  probe: (editor: MarkdownWysiwygEditorInstance, mount: HTMLElement) => T | Promise<T>,
+): Promise<T> {
+  const runtime = await preloadMarkdownEditorRuntime()
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const editor = await runtime.createMarkdownWysiwygEditor({
+    container,
+    initialMarkdown: markdown,
+    promptSafe: options.promptSafe,
+    hardBreakStyle: options.hardBreakStyle,
+    onUserMarkdownChange: () => {},
+  })
+  try {
+    return await probe(editor, container)
+  } finally {
+    editor.destroy()
+    container.remove()
+  }
+}
+
+const roundTrip = (markdown: string, options: RuntimeProbeOptions = {}): Promise<string> =>
+  withWysiwygRuntime(markdown, options, (editor) => editor.getMarkdown())
+
+/** Milkdown's `html` atom is the only node whose `toDOM` emits `span[data-type="html"]`. */
+const countHtmlAtoms = (mount: HTMLElement): number => mount.querySelectorAll('[data-type="html"]').length
+
 afterEach(() => {
   while (mountedRoots.length > 0) {
     const entry = mountedRoots.pop()!
@@ -95,7 +134,7 @@ afterEach(() => {
   resetHappyDom()
 })
 
-describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
+describe('MarkdownEditor round-trip through the production WYSIWYG runtime & helpers', () => {
   test('preserves CommonMark, GFM tables, task lists, relative links, mermaid fences, and GitHub Alerts', async () => {
     const sample = [
       '# Heading 1',
@@ -138,7 +177,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
       '---',
     ].join('\n')
 
-    const out = await roundTripMarkdownForTest(sample)
+    const out = await roundTrip(sample)
     for (const kind of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
       assert.ok(out.includes(`> [!${kind}]`), `missing > [!${kind}]`)
     }
@@ -152,7 +191,7 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
     assert.ok(out.includes('- [x] Completed item'))
     assert.match(out, /\|\s*Name\s*\|\s*Count\s*\|/)
 
-    const secondPass = await roundTripMarkdownForTest(out)
+    const secondPass = await roundTrip(out)
     assert.equal(secondPass, out)
 
     assert.equal(postProcessSerializedMarkdown('> > \\[!TIP\\]\n> > nested'), '> > [!TIP]\n> > nested')
@@ -167,19 +206,22 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
       'Keep inline code `{{dir\\@directory?}}` untouched.',
     ].join('\n\n')
 
-    const res = await inspectRoundTripMarkdownForTest(templateSample)
-    assert.equal(res.markdown, templateSample)
+    assert.equal(await roundTrip(templateSample), templateSample)
   })
 
   test('promptSafe mode keeps XML-like tags as editable text (zero html atom nodes) and keeps standalone [label] unescaped', async () => {
     const listPrompt = '<instructions>\n1. X\n</instructions>'
-    const listRes = await inspectRoundTripMarkdownForTest(listPrompt, { promptSafe: true })
-    assert.equal(listRes.nodeTypes.includes('html'), false, 'must not create atom:true html ProseMirror nodes')
-    assert.ok(listRes.nodeTypes.includes('ordered_list'))
+    const listRes = await withWysiwygRuntime(listPrompt, { promptSafe: true }, (editor, mount) => ({
+      markdown: editor.getMarkdown(),
+      htmlAtoms: countHtmlAtoms(mount),
+      orderedLists: mount.querySelectorAll('.helmx-md-prosemirror ol').length,
+    }))
+    assert.equal(listRes.htmlAtoms, 0, 'must not create atom:true html ProseMirror nodes')
+    assert.equal(listRes.orderedLists, 1, '<instructions> block parses as a real ordered list')
     assert.equal(listRes.markdown.includes('\\<'), false, 'must not escape <instructions> with backslash')
     assert.ok(listRes.markdown.startsWith('<instructions>\n'))
     assert.ok(listRes.markdown.endsWith('\n</instructions>'))
-    assert.equal(await roundTripMarkdownForTest(listRes.markdown, { promptSafe: true }), listRes.markdown)
+    assert.equal(await roundTrip(listRes.markdown, { promptSafe: true }), listRes.markdown)
 
     const inlinePrompt = [
       '<role>',
@@ -194,18 +236,21 @@ describe('MarkdownEditor pure Node round-trip & runtime helpers', () => {
       '```',
     ].join('\n')
 
-    const inlineRes = await inspectRoundTripMarkdownForTest(inlinePrompt, { promptSafe: true })
-    assert.equal(inlineRes.nodeTypes.includes('html'), false)
+    const inlineRes = await withWysiwygRuntime(inlinePrompt, { promptSafe: true }, (editor, mount) => ({
+      markdown: editor.getMarkdown(),
+      htmlAtoms: countHtmlAtoms(mount),
+    }))
+    assert.equal(inlineRes.htmlAtoms, 0)
     assert.equal(inlineRes.markdown, inlinePrompt)
   })
 
   test('preserves trailing newline state and supports clean single-line breaks in newline hardBreakStyle', async () => {
-    assert.equal(await roundTripMarkdownForTest(''), '')
-    assert.equal(await roundTripMarkdownForTest('hello **world**'), 'hello **world**')
-    assert.equal(await roundTripMarkdownForTest('hello **world**\n'), 'hello **world**\n')
+    assert.equal(await roundTrip(''), '')
+    assert.equal(await roundTrip('hello **world**'), 'hello **world**')
+    assert.equal(await roundTrip('hello **world**\n'), 'hello **world**\n')
 
     const logSnippet = 'ERROR: connection refused\n  at connect (net.ts:12:4)\n  at main (index.ts:3:1)'
-    const logOut = await roundTripMarkdownForTest(logSnippet, {
+    const logOut = await roundTrip(logSnippet, {
       hardBreakStyle: 'newline',
       promptSafe: true,
     })

@@ -1,9 +1,40 @@
 /**
  * Pure client-side data models, folder/tag/search filtering, relative Markdown
  * link resolution, and formatting helpers for `builtin:notes` (`NotesLibraryScreen`).
+ * Action result shapes are re-exported from the server contracts so the client can never
+ * drift from the schema-inferred single source; `import type` / `export type` are erased at
+ * bundle time and never widen the client containment root.
  * Zero React/DOM dependencies; Fast Refresh friendly.
  */
 import type { HelmxLocale } from '@helmx/protocol/browser'
+import type { NoteSummary, NoteTagCount, NoteTreeNode, NotesVaultInfo } from '../contracts.js'
+
+export type {
+  NotesVaultInfo,
+  NotesVaultsResult,
+  NoteSummary,
+  NoteTreeNode,
+  NoteTagCount,
+  NotesIndexResult,
+  NoteMetadataField,
+  NoteBacklink,
+  NoteSourceConversation,
+  NoteReadResult,
+  SearchNoteHit as NoteSearchHit,
+  SearchNotesResult as NotesSearchResult,
+  NoteHistoryEntryItem as NoteHistoryEntry,
+  NoteHistoryResult,
+  NoteRevisionResult,
+  RewriteSelectionResult,
+  NoteSaveResult,
+  NoteRenameResult,
+  CreateFolderResult,
+  RenameFolderResult,
+  DeleteFolderResult,
+  NoteRetainedAsset,
+  NoteDeleteResult,
+} from '../contracts.js'
+export type { NoteAssetSummary as NoteAssetListItem, NotesListAssetsResult } from '../assets.js'
 
 export const NOTES_CLIENT_PLUGIN_ID = 'builtin:notes' as const
 export const NOTES_CLIENT_PROFILE_ID = 'notes' as const
@@ -22,220 +53,27 @@ export interface NotesVaultSource {
   path: string
   autoCommit?: boolean
 }
+
 export interface NotesSourcesDoc {
   vaults?: NotesVaultSource[]
 }
-export interface NotesVaultInfo {
-  id: string
-  label: string
-  nodeId: string
-  path: string
-  isDefault: boolean
-  exists: boolean
-  online: boolean
-  autoCommit: boolean
+
+export interface NotesMetaDoc {
+  rev?: number
 }
-export interface NotesVaultsResult {
-  vaults: NotesVaultInfo[]
-}
-export interface NoteSummary {
-  path: string
-  title: string
-  excerpt: string
-  preview?: string
-  tags: string[]
-  modifiedAt: number
-  size: number
-  folder: string
-}
-export interface NoteTreeNode {
-  name: string
-  path: string
-  kind: 'dir' | 'file'
-  count?: number
-  title?: string
-  modifiedAt?: number
-  children?: NoteTreeNode[]
-}
-export interface NoteTagCount {
-  tag: string
-  count: number
-}
-export interface NotesIndexResult {
-  vault?: string
-  nodeId?: string
-  vaultDir: string
-  target?: string
-  notes: NoteSummary[]
-  tree: NoteTreeNode[]
-  tags: NoteTagCount[]
-}
-export interface NoteMetadataField {
-  key: string
-  value?: string
-  items?: string[]
-}
-export interface NoteBacklink {
-  vault: string
-  path: string
-  title: string
-  excerpt?: string
-}
-export interface NoteSourceConversation {
-  conversationId: number
-  entryId?: number
-}
-export interface NoteReadResult {
-  vault?: string
-  nodeId?: string
-  path: string
-  target?: string
-  title: string
-  content: string
-  totalLines: number
-  startLine: number
-  endLine: number
-  hasMore: boolean
-  tags: string[]
-  extraFields?: NoteMetadataField[]
-  backlinks?: NoteBacklink[]
-  sourceConversation?: NoteSourceConversation
-  modifiedAt: number
-  size: number
-  sha256: string
-}
-export interface NoteSearchHit {
-  vault: string
-  nodeId?: string
-  path: string
-  target?: string
-  title: string
-  tags: string[]
-  excerpt: string
-  snippet: string
-  modifiedAt: number
-  score: number
-  sourceConversationId?: number
-}
-export interface NotesSearchResult {
-  hits: NoteSearchHit[]
-}
-export interface NoteHistoryEntry {
-  rev: string
-  shortRev: string
-  date: string
-  timestamp: number
-  author: string
-  subject: string
-}
-export interface NoteHistoryResult {
-  gitAvailable: boolean
-  canInitGit: boolean
-  autoCommit: boolean
-  isOwnRepo: boolean
-  entries: NoteHistoryEntry[]
-}
-export interface NoteRevisionResult {
-  rev: string
-  path: string
-  content: string
-}
-export interface RewriteSelectionResult {
-  proposedText: string
-  model?: string
-}
-export interface NoteSaveResult {
-  vault?: string
-  nodeId?: string
-  path: string
-  target?: string
-  content: string
-  sha256: string
-  modifiedAt: number
-  size: number
-}
-export interface NoteRenameResult {
-  vault?: string
-  nodeId?: string
-  oldPath: string
-  path: string
-  target?: string
-  title: string
-  updatedLinks: string[]
-  sha256?: string
-  modifiedAt: number
-  size: number
-}
-export interface CreateFolderResult {
-  vault?: string
-  nodeId?: string
-  path: string
-  created: true
-}
-export interface RenameFolderResult {
-  vault?: string
-  nodeId?: string
-  oldPath: string
-  path: string
-  movedNotes: Array<{ oldPath: string; path: string }>
-  updatedLinks: string[]
-}
-export interface DeleteFolderResult {
-  vault?: string
-  nodeId?: string
-  path: string
-  deleted: true
-  deletedNotes: string[]
-  deletedOtherFiles: number
-  deletedAssets: string[]
-  retainedAssets: NoteRetainedAsset[]
-}
+
 export interface FolderNotEmptyDetails {
   path: string
   noteCount: number
   otherFileCount: number
 }
-export interface NoteRetainedAsset {
-  path: string
-  reason:
-    | 'referenced_by_other_notes'
-    | 'reference_scan_incomplete'
-    | 'excluded'
-    | 'not_found'
-    | 'delete_failed'
-  referencedBy?: string[]
-}
-export interface NoteDeleteResult {
-  path: string
-  deleted: true
-  deletedAssets: string[]
-  retainedAssets: NoteRetainedAsset[]
-}
-export interface NoteAssetListItem {
-  path: string
-  name: string
-  mime: string
-  inlineSafe: boolean
-  size: number
-  modifiedAt: number
-  existsOnDisk?: boolean
-  referencedBy?: string[]
-}
-export interface NotesListAssetsResult {
-  vaultDir: string
-  assets: NoteAssetListItem[]
-  referenceScanComplete?: boolean
-}
-export interface NotesMetaDoc {
-  rev?: number
-}
+
 export interface FolderSegment {
   label: string
   path: string
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0')
-const ANY_H1_LINE_RE = /^[ ]{0,3}#[ \t]+\S/
 
 export function readMetaRev(doc: unknown): number {
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return 0
@@ -592,12 +430,6 @@ export function formatNoteShortTimestamp(ms: number, nowMs: number = Date.now())
   const y = d.getFullYear()
   const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
   return y === ref.getFullYear() ? `${md} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : `${y}-${md}`
-}
-
-export function startsWithMarkdownH1(body: string): boolean {
-  if (body === '') return false
-  const firstNonEmpty = body.split('\n').find((line) => line.trim() !== '')
-  return firstNonEmpty !== undefined && ANY_H1_LINE_RE.test(firstNonEmpty.replace(/\r$/, ''))
 }
 
 export function formatRelativeFolderLabel(noteFolder: string, activeFolder: string): string {
