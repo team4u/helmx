@@ -426,7 +426,7 @@ export async function scanNodeTree(
       typeof errObj?.message === 'string' && errObj.message !== ''
         ? errObj.message
         : `envScanTree failed (${code})`
-    if (code === 'not_supported' || (validated.includeDirs && code === 'invalid' && message.includes('includeDirs'))) {
+    if (code === 'not_supported') {
       return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
     }
     throw mapScanFailureToHelmxError(
@@ -447,9 +447,5 @@ export async function scanNodeTree(
     )
   }
 
-  const parsed = validateRpcScanTreeResult(nodeId, envelope.value)
-  if (validated.includeDirs && parsed.dirs === undefined) {
-    return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
-  }
-  return parsed
+  return validateRpcScanTreeResult(nodeId, envelope.value)
 }
