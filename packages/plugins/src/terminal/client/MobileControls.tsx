@@ -48,7 +48,6 @@ import {
   hasActiveMobileModifier,
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
-  parseMobileBottomPanel,
   parseMobileDeckTab,
   partitionKeybindingsByPreset,
   resolveMobileToolbarItem,
@@ -364,6 +363,8 @@ export interface MobileControlsProps {
   sendDisabled?: boolean
   onBlockedAttempt?: () => void
   visibility?: KeybarVisibilityOverride
+  isVisible?: boolean
+  defaultSendBoxOpen?: boolean
   osKeyboardOpen?: boolean
   onSendSequence: (sequence: string) => void
   onOpenSelectMode?: () => void
@@ -387,11 +388,19 @@ const REPEAT_INTERVAL_MS = 75
 const REPEAT_CANCEL_PX = 12
 const SINGLE_ROW_KEY_THRESHOLD = 7
 
+type MobileOverlayDeck = 'none' | 'shortcuts' | 'virtual-keyboard'
+
+function parsePersistedSendBoxOverride(raw: unknown): boolean | null | undefined {
+  return typeof raw === 'boolean' || raw === null ? raw : undefined
+}
+
 export function MobileControls({
   disabled = false,
   sendDisabled,
   onBlockedAttempt,
   visibility = 'auto',
+  isVisible = true,
+  defaultSendBoxOpen = true,
   onSendSequence,
   onOpenSelectMode,
   ctrlMode: ctrlModeProp,
@@ -414,11 +423,17 @@ export function MobileControls({
   keepAliveBoundaryRef.current = keepAliveBoundary
   const prefs = useTerminalPreferences(preferencesProp)
 
-  const [activePanel, setActivePanel] = usePersistedState<MobileBottomPanel>(
-    'mobile-bottom-panel',
-    'none',
-    { tier: 'session', parse: parseMobileBottomPanel },
+  const sendBoxScopeKey = terminalId ? `term:${terminalId}` : undefined
+  const [sendBoxOverride, setSendBoxOverride] = usePersistedState<boolean | null>(
+    'mobile-sendbox-enabled',
+    null,
+    {
+      tier: 'session',
+      scopeKey: sendBoxScopeKey,
+      parse: parsePersistedSendBoxOverride,
+    },
   )
+  const [openDeck, setOpenDeck] = useState<MobileOverlayDeck>('none')
   const [deckTab, setDeckTab] = usePersistedState<MobileDeckTab>('mobile-deck-tab', 'shortcuts', {
     tier: 'session',
     parse: parseMobileDeckTab,
@@ -507,7 +522,20 @@ export function MobileControls({
     if (disabled) runnerRef.current?.cancel()
   }, [disabled])
 
-  const effectivePanel: MobileBottomPanel = visibility === 'hide' ? 'none' : activePanel
+  const prevTerminalIdRef = useRef(terminalId)
+  useEffect(() => {
+    if (prevTerminalIdRef.current === terminalId) return
+    prevTerminalIdRef.current = terminalId
+    setOpenDeck('none')
+    setAutoFocusSendBox(false)
+    setPendingSendBoxInsert(null)
+  }, [terminalId])
+
+  const sendBoxEnabled = sendBoxOverride ?? defaultSendBoxOpen
+  const activePanel: MobileBottomPanel =
+    openDeck !== 'none' ? openDeck : sendBoxEnabled ? 'sendbox' : 'none'
+  const isRendered = visibility !== 'hide' && isVisible
+  const effectivePanel: MobileBottomPanel = isRendered ? activePanel : 'none'
   const shouldLockXterm =
     effectivePanel === 'virtual-keyboard' ||
     effectivePanel === 'sendbox' ||
@@ -644,8 +672,9 @@ export function MobileControls({
           seq: insertSeqRef.current,
           text: extractKeybindingSendBoxText(binding),
         })
+        setOpenDeck('none')
+        setSendBoxOverride(true)
         setAutoFocusSendBox(true)
-        setActivePanel('sendbox')
         return
       }
       const runner = runnerRef.current
@@ -655,9 +684,12 @@ export function MobileControls({
         return
       }
       void runner.run(binding)
-      if (options?.fromDeck && !shortcutDeckPinned) setActivePanel('none')
+      if (options?.fromDeck && !shortcutDeckPinned) {
+        setAutoFocusSendBox(false)
+        setOpenDeck('none')
+      }
     },
-    [disabled, setActivePanel, shortcutDeckPinned],
+    [disabled, setSendBoxOverride, shortcutDeckPinned],
   )
 
   const handleRunDeckKeybinding = useCallback(
@@ -680,30 +712,42 @@ export function MobileControls({
 
   const togglePanel = (target: Exclude<MobileBottomPanel, 'none'>): void => {
     if (target === 'sendbox') {
-      setAutoFocusSendBox(activePanel !== 'sendbox')
-      setActivePanel((prev) => (prev === 'sendbox' ? 'none' : 'sendbox'))
+      if (openDeck !== 'none') {
+        setOpenDeck('none')
+        setSendBoxOverride(true)
+        setAutoFocusSendBox(true)
+        return
+      }
+      const nextOpen = !sendBoxEnabled
+      setAutoFocusSendBox(nextOpen)
+      setSendBoxOverride(nextOpen)
       return
     }
     setAutoFocusSendBox(false)
     if (target === 'virtual-keyboard') {
-      if (activePanel === 'virtual-keyboard') setActivePanel('none')
+      if (openDeck === 'virtual-keyboard') setOpenDeck('none')
       else {
         setDeckTab('keyboard')
-        setActivePanel('virtual-keyboard')
+        setOpenDeck('virtual-keyboard')
       }
       return
     }
-    if (activePanel === 'shortcuts' || activePanel === 'virtual-keyboard') setActivePanel('none')
+    if (openDeck === 'shortcuts' || openDeck === 'virtual-keyboard') setOpenDeck('none')
     else {
       if (deckTab === 'keyboard') setDeckTab('shortcuts')
-      setActivePanel('shortcuts')
+      setOpenDeck('shortcuts')
     }
   }
 
   const handleDeckTabChange = (nextTab: MobileDeckTab): void => {
     setDeckTab(nextTab)
-    setActivePanel(nextTab === 'keyboard' ? 'virtual-keyboard' : 'shortcuts')
+    setOpenDeck(nextTab === 'keyboard' ? 'virtual-keyboard' : 'shortcuts')
   }
+
+  const handleCloseDeck = useCallback((): void => {
+    setAutoFocusSendBox(false)
+    setOpenDeck('none')
+  }, [])
 
   const resolvedToolbarItems = useMemo<ResolvedMobileToolbarItem[]>(() => {
     const out: ResolvedMobileToolbarItem[] = []
@@ -742,7 +786,7 @@ export function MobileControls({
     }
   }, [isGridExpanded, resolvedToolbarItems.length, visibility])
 
-  if (visibility === 'hide') return null
+  if (!isRendered) return null
 
   const renderToolbarItem = (item: ResolvedMobileToolbarItem): ReactNode => {
     if (item.specialAction) {
@@ -921,7 +965,7 @@ export function MobileControls({
       className={`term-mobile-controls term-mobile-controls--${visibility}${hasDeckOpen ? ' term-mobile-controls--vk-open' : ''}${sendBoxOpen ? ' term-mobile-controls--sendbox-open' : ''}`}
       data-testid="terminal-mobile-controls"
       data-visibility={visibility}
-      data-active-panel={activePanel}
+      data-active-panel={effectivePanel}
       data-expanded={isGridExpanded ? 'true' : 'false'}
     >
       {sendBoxOpen ? (
@@ -936,7 +980,10 @@ export function MobileControls({
           onModifierIntercept={onSendSequence}
           onConsumeOnceModifiers={consumeOnceModifiers}
           onClearModifiers={clearAllModifiers}
-          onClose={() => setActivePanel('none')}
+          onClose={() => {
+            setAutoFocusSendBox(false)
+            setSendBoxOverride(false)
+          }}
           autoFocus={autoFocusSendBox}
           pendingInsert={pendingSendBoxInsert}
           onConsumePendingInsert={handleConsumePendingSendBoxInsert}
@@ -990,7 +1037,7 @@ export function MobileControls({
           onRunKeybinding={handleRunDeckKeybinding}
           onOpenManage={onOpenKeybindingManager}
           onOpenToolbarManager={onOpenToolbarManager}
-          onClose={() => setActivePanel('none')}
+          onClose={handleCloseDeck}
           activeTab={effectiveDeckTab}
           onTabChange={handleDeckTabChange}
           modifiers={effectiveModifiers}
@@ -1009,7 +1056,7 @@ export function MobileControls({
               onInput={onSendSequence}
               onBackspace={() => sendModifiableSequence('\x7f', false)}
               onEnter={() => sendModifiableSequence('\r', false)}
-              onClose={() => setActivePanel('none')}
+              onClose={handleCloseDeck}
             />
           }
         />

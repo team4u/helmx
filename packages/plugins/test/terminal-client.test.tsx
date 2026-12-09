@@ -659,9 +659,14 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(standbyOpts.references?.[0]?.id, 'term-1')
       assert.ok((standbyOpts.appendText ?? '').includes('line-1: hello from tmux'))
 
-      // MobileControls: Esc key sends \x1b, toggle virtual keyboard & press 'c' with Ctrl latch
+      // MobileControls: desktop auto-hides bottom keybar; toggling keybar on shows it without locking xterm
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-controls"]') === null)
+      await act(async () => {
+        controllerRef.current?.toggleKeybar()
+      })
       const mobileRoot = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
       assert.ok(mobileRoot !== null)
+      assert.equal(mobileRoot.getAttribute('data-active-panel'), 'none')
       const escBtn = [...mobileRoot.querySelectorAll('button')].find((b) => b.textContent === 'Esc')
       assert.ok(escBtn !== undefined)
       await act(async () => {
@@ -790,8 +795,15 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.equal(liveTerm.focusCount, focusBeforeTap + 1)
 
-      // 2. Open mobile SendBox -> hard-locks & blurs xterm textarea; SendBox textarea is auto-focused;
+      // 2. Desktop hides mobile controls by default (`visibility="auto"`); enable keybar explicitly
+      //    (desktop keybar starts with SendBox closed so physical keyboard remains unlocked), then open
+      //    SendBox -> hard-locks & blurs xterm textarea; SendBox textarea is auto-focused;
       //    tapping terminal canvas blurs SendBox textarea and NEVER calls xterm focus()
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-controls"]') === null)
+      await act(async () => {
+        controllerRef.current?.toggleKeybar()
+      })
+      assert.equal(helperTa.readOnly, false)
       const mobileRoot = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
       assert.ok(mobileRoot !== null)
       const sendBoxToggle = mobileRoot.querySelector(
@@ -855,11 +867,24 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.equal(liveTerm.focusCount, focusDuringSendBox)
 
-      // 4. Close Bottom Deck -> activePanel === 'none' unlocks xterm textarea & restores canvas focus
+      // 4. Close Bottom Deck -> restores previously open SendBox WITHOUT focusing it (xterm stays locked);
+      //    explicitly toggling SendBox off returns activePanel to 'none' and unlocks xterm textarea
       await act(async () => {
         deckToggle.click()
       })
       assert.ok(mounted.container.querySelector('[data-testid="terminal-virtual-keyboard"]') === null)
+      const restoredSendBox = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(restoredSendBox !== null)
+      assert.ok(document.activeElement !== restoredSendBox)
+      assert.equal(helperTa.readOnly, true)
+      assert.equal(helperTa.inputMode, 'none')
+
+      await act(async () => {
+        sendBoxToggle.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') === null)
       assert.equal(helperTa.readOnly, false)
       assert.equal(helperTa.inputMode, 'text')
       await act(async () => {
@@ -3985,6 +4010,14 @@ describe('builtin:terminal client frontend', () => {
       )
 
       // 3-modifier (`Alt` / `Shift` / `Ctrl`) passthrough into xterm `onData` & one-shot consumption
+      // Enable desktop bottom keybar explicitly (auto-hidden on desktop by default)
+      await act(async () => {
+        harness.uiStore.set(
+          { owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'terminal-keybar-visibility' },
+          'show',
+          { tier: 'local' },
+        )
+      })
       const fakeTerm = tracker.terminals[0]
       assert.ok(fakeTerm !== undefined)
 
@@ -5679,6 +5712,21 @@ describe('builtin:terminal client frontend', () => {
     })
 
     ensureHappyDom({ react: React })
+    const origMatchMedia = window.matchMedia
+    const origInnerWidthDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    window.matchMedia = ((query: string): MediaQueryList =>
+      ({
+        matches: query.includes('max-width: 860px') || query.includes('pointer: coarse'),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }) as unknown as MediaQueryList) as typeof window.matchMedia
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
+
     const sockets: FakeWebSocket[] = []
     const wsOptionsOverride = {
       requestTicket: async () => 'tkt-sw',
@@ -5716,11 +5764,44 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(xtermContainer !== null)
       assert.equal(xtermContainer.getAttribute('data-swipe-allow'), 'true')
 
-      // 1. Explicitly open SendBox via keybar toggle -> textarea is focused.
+      // 1. Mobile terminal opens with SendBox active by default, but MUST NOT auto-focus (avoids popping soft keyboard).
+      const initialSendBoxInput = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(initialSendBoxInput !== null)
+      assert.ok(document.activeElement !== initialSendBoxInput)
+
+      // 1b. Opening shortcut deck and clicking a shortcut restores SendBox WITHOUT focusing textarea.
+      const deckToggle1 = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
+      )
+      assert.ok(deckToggle1 !== null)
+      await act(async () => {
+        deckToggle1.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
+      const deckShiftTab = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-shortcut-deck-item-kb-shift-tab"]',
+      )
+      assert.ok(deckShiftTab !== null)
+      await act(async () => {
+        deckShiftTab.click()
+      })
+      const restoredInput1 = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(restoredInput1 !== null)
+      assert.ok(document.activeElement !== restoredInput1)
+
+      // 1c. Explicitly toggling SendBox off then back on via keybar toggle focuses textarea.
       const toggle1 = mounted.container.querySelector<HTMLButtonElement>(
         '[data-testid="terminal-keybar-sendbox-toggle"]',
       )
       assert.ok(toggle1 !== null)
+      await act(async () => {
+        toggle1.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
       await act(async () => {
         toggle1.click()
       })
@@ -5730,9 +5811,12 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(sendBoxInput1 !== null)
       assert.ok(document.activeElement === sendBoxInput1)
 
-      // 2. Switch to another terminal while `mobile-bottom-panel` stays persisted as `'sendbox'`:
-      //    SendBox stays visible, but MUST NOT auto-focus (avoids popping the mobile soft keyboard).
-      sendBoxInput1.blur()
+      // 2. Explicitly disabling SendBox on term-sw-1 does NOT affect a new terminal (term-sw-2):
+      //    term-sw-2 opens with default SendBox visible and MUST NOT auto-focus.
+      await act(async () => {
+        toggle1.click()
+      })
+      assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox-input"]') === null)
       await mounted.rerender(renderScreen('term-sw-2'))
       await act(async () => {
         await new Promise((r) => setTimeout(r, 15))
@@ -5788,20 +5872,12 @@ describe('builtin:terminal client frontend', () => {
         sockets[sockets.length - 1]!.emitOpen()
         sockets[sockets.length - 1]!.emitJson({ type: 'ok' })
       })
-      const toggle = kaMounted.container.querySelector<HTMLButtonElement>(
-        '[data-testid="terminal-keybar-sendbox-toggle"]',
-      )
-      assert.ok(toggle !== null)
-      await act(async () => {
-        toggle.click()
-      })
       const kaInput = kaMounted.container.querySelector<HTMLTextAreaElement>(
         '[data-testid="terminal-sendbox-input"]',
       )
       assert.ok(kaInput !== null)
-      assert.ok(document.activeElement === kaInput)
+      assert.ok(document.activeElement !== kaInput)
 
-      kaInput.blur()
       await kaMounted.rerender(renderKept(false))
       await kaMounted.rerender(renderKept(true))
       const kaInputAfterWake = kaMounted.container.querySelector<HTMLTextAreaElement>(
@@ -5810,6 +5886,8 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(kaInputAfterWake !== null)
       assert.ok(document.activeElement !== kaInputAfterWake)
     } finally {
+      window.matchMedia = origMatchMedia
+      if (origInnerWidthDesc) Object.defineProperty(window, 'innerWidth', origInnerWidthDesc)
       await kaMounted.unmount().catch(() => {})
       resetWebglLeaseRegistryForTest()
     }
@@ -8246,6 +8324,11 @@ describe('builtin:terminal client frontend', () => {
     }
 
     const harness = createHarness({ locale: 'zh-CN' })
+    harness.uiStore.set(
+      { owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'terminal-keybar-visibility' },
+      'show',
+      { tier: 'local' },
+    )
     const renderViewport = (active: boolean) =>
       React.createElement(
         KeepAliveBoundary,
@@ -9225,42 +9308,14 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     }
 
     try {
-      // --- Scenario A: Persisted SendBox open on mobile mount -> locks height, pans on keyboard, restores after lagged layout ---
+      // --- Scenario A: Default mobile SendBox open on mount -> locks height, pans on keyboard, restores after lagged layout ---
       const mockVvA = makeMockVv(844)
       Object.defineProperty(window, 'visualViewport', { value: mockVvA, configurable: true })
       Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true })
 
-      // First mount a terminal and toggle SendBox on so `mobile-bottom-panel = 'sendbox'` is persisted in shared UI store
       const sharedHarness = createHarness({ locale: 'zh-CN' })
-      const seedSockets: FakeWebSocket[] = []
-      const { ctors: seedCtors } = buildProposingCtors()
-      const seeded = await mountInHost(
-        React.createElement(TerminalViewport, {
-          terminal: terminalItem,
-          active: true,
-          wsOptionsOverride: {
-            requestTicket: async () => 'ticket-seed',
-            webSocketFactory: () => {
-              const ws = new FakeWebSocket()
-              seedSockets.push(ws)
-              return ws
-            },
-            heartbeatIntervalMs: 0,
-          },
-          xtermCtors: seedCtors,
-        }),
-        sharedHarness,
-      )
-      const seedSendBoxBtn = seeded.container.querySelector<HTMLButtonElement>(
-        '[data-testid="terminal-keybar-sendbox-toggle"]',
-      )!
-      assert.ok(seedSendBoxBtn !== null)
-      await act(async () => {
-        seedSendBoxBtn.click()
-      })
-      await seeded.unmount()
 
-      // Mount a fresh TerminalViewport with SendBox ALREADY persisted open in session store
+      // Mount a fresh TerminalViewport on mobile: SendBox opens by default without focusing
       observerMap.clear()
       const socketsA: FakeWebSocket[] = []
       const { ctors: ctorsA, tracker: trackerA } = buildProposingCtors()

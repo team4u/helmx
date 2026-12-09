@@ -146,15 +146,6 @@ export interface TerminalViewportController {
   sendSequence: (sequence: string) => void
 }
 
-function detectMobileKeybarDefault(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  try {
-    return window.matchMedia('(max-width: 860px)').matches || window.matchMedia('(pointer: coarse)').matches
-  } catch {
-    return false
-  }
-}
-
 export interface TerminalViewportProps {
   terminal: TerminalListItem
   active: boolean
@@ -312,8 +303,9 @@ export function TerminalViewport({
   const syntheticDispatchDepthRef = useRef(0)
   const syntheticDataBatchRef = useRef<string[] | null>(null)
 
+  const keybarChecked = keybarVisibility === 'show' || (keybarVisibility === 'auto' && isMobileLayout)
   const baseXtermNativeKeyboardDisabled =
-    !active || selectMode || (keybarVisibility !== 'hide' && mobileActivePanel !== 'none')
+    !active || selectMode || (keybarChecked && mobileActivePanel !== 'none')
   const xtermNativeKeyboardDisabled = baseXtermNativeKeyboardDisabled || touchSelecting
   const isViewportVisible = active && pageVisible
 
@@ -355,9 +347,6 @@ export function TerminalViewport({
     onRuntimeUpdate,
     onOpenShortcutsPopover,
   }
-
-  const keybarChecked =
-    keybarVisibility === 'show' ? true : keybarVisibility === 'hide' ? false : detectMobileKeybarDefault()
 
   const revealTransientStatusNow = useCallback((): void => setTransientGraceElapsed(true), [])
 
@@ -922,7 +911,7 @@ export function TerminalViewport({
 
   useEffect(() => {
     syncXtermTextareaMobileLock(managerRef.current?.getTerminal() ?? null, xtermNativeKeyboardDisabled)
-  }, [xtermNativeKeyboardDisabled, mobileActivePanel, keybarVisibility, terminal.id, compact])
+  }, [xtermNativeKeyboardDisabled, mobileActivePanel, keybarChecked, terminal.id, compact])
 
   useEffect(() => {
     const ws = wsClientRef.current
@@ -984,7 +973,10 @@ export function TerminalViewport({
     // On mobile, SendBox is a persistent input bar whose locked stage height prevents shrinkage;
     // freeze xterm fitting only for transient tall overlays (OS keyboard, bottom deck) or select mode
     // so recovering full rows after keyboard dismiss is never blocked while SendBox stays open.
-    const freezeFit = (isMobile ? transientOverlayOpen : overlayOpen) || selectModeRef.current
+    // On desktop cold-mount before an unlocked height baseline exists, also avoid freezing initial fit.
+    const freezeFit =
+      (isMobile || lockedStageSizeRef.current === null ? transientOverlayOpen : overlayOpen) ||
+      selectModeRef.current
     managerRef.current?.setFitFrozen(freezeFit)
     panControllerRef.current?.setActive(isMobile || overlayOpen)
     if (overlayOpen && lockedStageSizeRef.current === null) {
@@ -1145,9 +1137,11 @@ export function TerminalViewport({
   useIsomorphicLayoutEffect(() => {
     const transientOverlayOpen = mobilePanelLocked || mobileKeyboardOpen
     const overlayOpen = hasBottomPanelOpen || mobileKeyboardOpen
-    managerRef.current?.setFitFrozen((isMobileLayout ? transientOverlayOpen : overlayOpen) || selectMode)
+    managerRef.current?.setFitFrozen(
+      (isMobileLayout || lockedStageSize === null ? transientOverlayOpen : overlayOpen) || selectMode,
+    )
     panControllerRef.current?.setActive(isMobileLayout || overlayOpen)
-  }, [isMobileLayout, mobilePanelLocked, hasBottomPanelOpen, selectMode, mobileKeyboardOpen, terminal.id, compact])
+  }, [isMobileLayout, lockedStageSize, mobilePanelLocked, hasBottomPanelOpen, selectMode, mobileKeyboardOpen, terminal.id, compact])
 
   useEffect(() => {
     if (!active) return
@@ -1520,6 +1514,8 @@ export function TerminalViewport({
         sendDisabled={inputLocked}
         onBlockedAttempt={revealTransientStatusNow}
         visibility={keybarVisibility}
+        isVisible={keybarChecked}
+        defaultSendBoxOpen={isMobileLayout}
         osKeyboardOpen={mobileKeyboardOpen}
         terminalId={terminal.id}
         activePresetId={terminal.presetId}

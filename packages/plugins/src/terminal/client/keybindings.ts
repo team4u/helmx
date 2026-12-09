@@ -511,10 +511,6 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
   return { keybindings, mobileToolbarIds, updatedAt: readFiniteNum(rec, 'updatedAt', 0) }
 }
 
-export function parseMobileBottomPanel(raw: unknown): MobileBottomPanel | undefined {
-  return raw === 'none' || raw === 'sendbox' || raw === 'virtual-keyboard' || raw === 'shortcuts' ? raw : undefined
-}
-
 export function parseMobileDeckTab(raw: unknown): MobileDeckTab | undefined {
   return raw === 'shortcuts' || raw === 'fn' || raw === 'keyboard' ? raw : undefined
 }

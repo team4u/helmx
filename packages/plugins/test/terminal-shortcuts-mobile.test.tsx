@@ -317,9 +317,18 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       const root = mounted.container.querySelector('[data-testid="terminal-mobile-controls"]')
       assert.ok(root !== null)
       assert.equal(EMOJI_RE.test(root.textContent ?? ''), false)
-      assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
       assert.equal(root.getAttribute('data-expanded'), 'true')
-      assert.equal(ta.readOnly, false)
+      assert.equal(ta.readOnly, true)
+      assert.equal(ta.inputMode, 'none')
+      const initialSendBoxInput = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(initialSendBoxInput !== null)
+      assert.ok(
+        document.activeElement !== initialSendBoxInput,
+        'default SendBox on new terminal must NOT auto-focus (avoids popping soft keyboard)',
+      )
 
       // Balanced 7x2 CSS Grid by default (exact 14-key Quiet Surface order) with zero permanent gear clutter
       const keysWrap = root.querySelector('[data-testid="terminal-mobile-keybar-keys"]')
@@ -592,15 +601,23 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         deckShiftTab.click()
       })
       assert.deepEqual(sent, ['\x1b[Z'])
-      assert.equal(root.getAttribute('data-active-panel'), 'none')
-      // Closing deck restores expanded balanced grid preference automatically!
+      assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
+      // Closing deck restores default SendBox WITHOUT focusing (no soft keyboard pop) & preserves expanded grid!
       assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
-      assert.equal(ta.readOnly, false)
-      assert.equal(ta.inputMode, 'text')
+      const restoredSendBoxInput = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(restoredSendBoxInput !== null)
+      assert.ok(
+        document.activeElement !== restoredSendBoxInput,
+        'restoring SendBox after deck shortcut must NOT auto-focus textarea',
+      )
+      assert.equal(ta.readOnly, true)
+      assert.equal(ta.inputMode, 'none')
       sent.length = 0
 
-      // Re-open `shortcuts` and switch directly to `sendbox` -> closes deck, keeps xterm hard-locked, notifies onPanelOpenChange(false)
+      // Re-open `shortcuts` and switch directly to `sendbox` -> closes deck, focuses SendBox, keeps xterm hard-locked, notifies onPanelOpenChange(false)
       await act(async () => {
         shortcutsToggle.click()
       })
@@ -608,7 +625,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.readOnly, true)
       assert.equal(ta.inputMode, 'none')
 
-      // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, keeps xterm hard-locked & preserves expanded keybar
+      // 3. Switch directly from `shortcuts` to `sendbox` -> closes deck, focuses SendBox, keeps xterm hard-locked & preserves expanded keybar
       const sendBoxToggle = root.querySelector(
         '[data-testid="terminal-keybar-sendbox-toggle"]',
       ) as HTMLButtonElement | null
@@ -620,13 +637,17 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(root.getAttribute('data-expanded'), 'true')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
       assert.ok(mounted.container.querySelector('[data-testid="terminal-sendbox"]') !== null)
+      assert.ok(
+        document.activeElement === mounted.container.querySelector('[data-testid="terminal-sendbox-input"]'),
+        'explicitly tapping SendBox toggle focuses textarea',
+      )
       assert.equal(ta.readOnly, true)
       assert.equal(ta.getAttribute('inputmode'), 'none')
       assert.equal(ta.inputMode, 'none')
       assert.deepEqual(lockTransitions, [true, false, true, false])
       assert.equal(panelTransitions.at(-1), 'sendbox')
 
-      // 4. Close SendBox -> activePanel returns to 'none' and unlocks xterm textarea
+      // 4. Close SendBox explicitly -> activePanel returns to 'none' and unlocks xterm textarea
       await act(async () => {
         sendBoxToggle.click()
       })
@@ -646,7 +667,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.equal(ta.inputMode, 'none')
       assert.ok(termBlurred > blurBeforeDeck)
 
-      // 6. Close `shortcuts` -> unlocks xterm textarea
+      // 6. Close `shortcuts` when user explicitly disabled SendBox -> stays in `'none'` and unlocks xterm textarea
       await act(async () => {
         shortcutsToggle.click()
       })
@@ -2533,8 +2554,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await act(async () => {
         yesEnterBtn.click()
       })
-      assert.equal(root.getAttribute('data-active-panel'), 'none')
+      assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
       assert.ok(mounted.container.querySelector('[data-testid="terminal-mobile-shortcut-deck"]') === null)
+      assert.ok(
+        document.activeElement !== mounted.container.querySelector('[data-testid="terminal-sendbox-input"]'),
+        'auto-closing deck after running shortcut must restore SendBox without focusing',
+      )
       assert.equal(shortcutsToggle.getAttribute('data-running'), 'true')
 
       await waitForCondition(() => sent.length >= 2 && shortcutsToggle.getAttribute('data-running') === null)
@@ -2591,7 +2616,8 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await mounted.unmount()
     }
 
-    // 4. Remount with the same UiStateStore -> Pin preference stays persisted as true
+    // 4. Remount with the same UiStateStore -> transient deck starts closed (restoring SendBox),
+    //    and re-opening deck proves Pin preference stayed persisted as true
     const remounted = await mountInHost(
       React.createElement(MobileControls, {
         terminalId: 'term-pin-test',
@@ -2602,6 +2628,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     )
     try {
       const root = remounted.container.querySelector('[data-testid="terminal-mobile-controls"]')!
+      assert.equal(root.getAttribute('data-active-panel'), 'sendbox')
+      const reopenToggle = root.querySelector(
+        '[data-testid="terminal-keybar-shortcuts-toggle"]',
+      ) as HTMLButtonElement
+      await act(async () => {
+        reopenToggle.click()
+      })
       const pinBtn = root.querySelector(
         '[data-testid="terminal-shortcut-deck-pin"]',
       ) as HTMLButtonElement | null
@@ -2945,15 +2978,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       )
       assert.ok(toggleSendBoxBtn !== undefined)
 
-      // Open mobile SendBox -> reloaded draft is already there
-      await act(async () => {
-        toggleSendBoxBtn.click()
-      })
+      // Mobile SendBox opens by default on mount -> reloaded draft is already there without focusing
       const ta1 = mobileMount.container.querySelector<HTMLTextAreaElement>(
         '[data-testid="terminal-sendbox-input"]',
       )
       assert.ok(ta1 !== null)
       assert.equal(ta1.value, 'pnpm test:unit\n# line 2')
+      assert.ok(document.activeElement !== ta1)
 
       // Edit to single-line command, close SendBox, reopen SendBox -> preserved
       await act(async () => {
