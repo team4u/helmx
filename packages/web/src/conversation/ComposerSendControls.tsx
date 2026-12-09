@@ -1,12 +1,10 @@
 import type { WhenBusy } from '@helmx/protocol/browser'
 import {
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRoot,
-  DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
   Kbd,
+  SplitButton,
   Tooltip,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -109,62 +107,48 @@ export function ComposerSendControls({
               aria-label={t('composer.sendControls.stopExecution')}
             />
           </Tooltip>
-          <DropdownMenuRoot>
-            <div className="composer-split-send">
-              <button
-                type="button"
-                className="composer-split-main composer-steer-action"
-                disabled={busyDisabled}
-                onClick={() => void send('steer')}
-                title={t('composer.sendControls.steerHintEnter')}
-                aria-label={
-                  uploading > 0
-                    ? t('composer.sendControls.uploading', { count: uploading })
-                    : t('composer.sendControls.steer')
-                }
-              >
-                <HelmxIcon
-                  name={inFlight ? 'loader' : 'corner-down-right'}
-                  size={14}
-                  className={inFlight ? 'spin-slow' : undefined}
-                />
-                <span className="composer-action-label">{t('composer.sendControls.steerShort')}</span>
-              </button>
-              <div className="composer-split-divider" />
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="composer-split-trigger"
-                  disabled={busyDisabled}
-                  aria-label={t('composer.sendControls.chooseStrategy')}
-                  title={t('composer.sendControls.chooseStrategyTitle')}
-                >
-                  <HelmxIcon name="chevron-down" size={12} />
-                </button>
-              </DropdownMenuTrigger>
-            </div>
-            <DropdownMenuContent portalled align="end" side="top" sideOffset={6} className="composer-busy-dropdown-content">
-              <DropdownMenuItem
-                icon="corner-down-right"
-                description={t('composer.sendControls.steerHint')}
-                shortcut={<Kbd size="sm" desktopOnly>Enter</Kbd>}
-                onClick={() => void send('steer')}
-              >
-                {t('composer.sendControls.steer')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                className="composer-queue-button"
-                icon="clock"
-                description={t('composer.sendControls.queueHint')}
-                shortcut={<Kbd size="sm" desktopOnly>{modEnterShortcut}</Kbd>}
-                onClick={() => void send('followUp')}
-                title={t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
-                aria-label={t('composer.sendControls.queueSend')}
-              >
-                {t('composer.sendControls.queueSend')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenuRoot>
+          <SplitButton
+            variant="contrast"
+            size="md"
+            pill
+            icon="corner-down-right"
+            label={<span className="composer-action-label">{t('composer.sendControls.steerShort')}</span>}
+            mainLabel={
+              uploading > 0
+                ? t('composer.sendControls.uploading', { count: uploading })
+                : t('composer.sendControls.steer')
+            }
+            mainTitle={t('composer.sendControls.steerHintEnter')}
+            triggerLabel={t('composer.sendControls.chooseStrategy')}
+            triggerTitle={t('composer.sendControls.chooseStrategyTitle')}
+            pending={inFlight}
+            disabled={busyDisabled}
+            onAction={() => void send('steer')}
+            className="composer-split-send"
+            mainClassName="composer-split-main composer-steer-action"
+            triggerClassName="composer-split-trigger"
+            menuClassName="composer-busy-dropdown-content"
+          >
+            <DropdownMenuItem
+              icon="corner-down-right"
+              description={t('composer.sendControls.steerHint')}
+              shortcut={<Kbd size="sm" desktopOnly>Enter</Kbd>}
+              onSelect={() => void send('steer')}
+            >
+              {t('composer.sendControls.steer')}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="composer-queue-button"
+              icon="clock"
+              description={t('composer.sendControls.queueHint')}
+              shortcut={<Kbd size="sm" desktopOnly>{modEnterShortcut}</Kbd>}
+              onSelect={() => void send('followUp')}
+              title={t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
+              aria-label={t('composer.sendControls.queueSend')}
+            >
+              {t('composer.sendControls.queueSend')}
+            </DropdownMenuItem>
+          </SplitButton>
         </div>
       )}
     </span>

@@ -1,0 +1,222 @@
+/* ==========================================================================
+ * SplitButton 原语（主操作 + 1px 分隔线 + 附着式下拉菜单触发器）
+ * 正交变体：secondary / primary / contrast；高度档位：md (32px) / sm (28px)；
+ * 支持 pill 胶囊圆角、带文案与紧凑纯图标（icon-only 主次 >2:1 宽度比例）。
+ * ========================================================================== */
+
+.helmx-split-btn {
+  display: inline-flex;
+  align-items: stretch;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+/* 高度与圆角档位 */
+.helmx-split-btn--md {
+  height: var(--control-h-md);
+  min-height: var(--control-h-md);
+  border-radius: var(--control-radius-md);
+  font-size: var(--control-font-sm);
+}
+
+.helmx-split-btn--sm {
+  height: var(--control-h-sm);
+  min-height: var(--control-h-sm);
+  border-radius: var(--control-radius-sm);
+  font-size: var(--control-font-sm);
+}
+
+.helmx-split-btn--pill {
+  border-radius: var(--radius-pill);
+}
+
+/* 视觉变体 */
+.helmx-split-btn--secondary {
+  background: var(--bg-elevated);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.helmx-split-btn--primary {
+  background: var(--accent);
+  color: var(--fg-on-solid);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.helmx-split-btn--contrast {
+  background: var(--fg);
+  color: var(--fg-on-solid);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.helmx-split-btn--secondary[data-disabled] {
+  opacity: 0.48;
+  box-shadow: none;
+}
+
+.helmx-split-btn--primary[data-disabled] {
+  opacity: 0.48;
+  box-shadow: none;
+}
+
+.helmx-split-btn--contrast[data-disabled],
+.helmx-split-btn--contrast:has(.helmx-split-btn-main:disabled) {
+  opacity: 0.55;
+  background: var(--bg-muted);
+  color: var(--fg-subtle);
+  box-shadow: none;
+}
+
+/* 主按钮与下拉触发器共用基础样式 */
+.helmx-split-btn-main,
+.helmx-split-btn-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.helmx-split-btn-main > svg,
+.helmx-split-btn-trigger > svg {
+  flex-shrink: 0;
+}
+
+.helmx-split-btn-main {
+  gap: 5px;
+  padding: 0 10px 0 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.helmx-split-btn-trigger {
+  width: 24px;
+}
+
+.helmx-split-btn--sm .helmx-split-btn-main {
+  padding: 0 8px 0 10px;
+}
+
+.helmx-split-btn--sm .helmx-split-btn-trigger {
+  width: 22px;
+}
+
+/* 紧凑纯图标模式：主按钮适度拉宽（>2:1 比例）防止误触下拉 */
+.helmx-split-btn--icon-only.helmx-split-btn--sm .helmx-split-btn-main {
+  width: 38px;
+  padding: 0;
+}
+
+.helmx-split-btn--icon-only.helmx-split-btn--sm .helmx-split-btn-trigger {
+  width: 18px;
+}
+
+.helmx-split-btn--icon-only.helmx-split-btn--md .helmx-split-btn-main {
+  width: 42px;
+  padding: 0;
+}
+
+.helmx-split-btn--icon-only.helmx-split-btn--md .helmx-split-btn-trigger {
+  width: 20px;
+}
+
+.helmx-split-btn-main:disabled,
+.helmx-split-btn-trigger:disabled {
+  cursor: not-allowed;
+}
+
+/* 分隔线 */
+.helmx-split-btn-divider {
+  width: 1px;
+  height: 16px;
+  align-self: center;
+  flex-shrink: 0;
+}
+
+.helmx-split-btn--sm .helmx-split-btn-divider {
+  height: 14px;
+}
+
+.helmx-split-btn--secondary .helmx-split-btn-divider {
+  background: var(--border);
+}
+
+.helmx-split-btn--primary .helmx-split-btn-divider {
+  background: color-mix(in srgb, var(--fg-on-solid) 24%, transparent);
+}
+
+.helmx-split-btn--contrast .helmx-split-btn-divider {
+  background: color-mix(in srgb, var(--fg-on-solid) 20%, transparent);
+}
+
+.helmx-split-btn--contrast[data-disabled] .helmx-split-btn-divider,
+.helmx-split-btn--contrast:has(.helmx-split-btn-main:disabled) .helmx-split-btn-divider {
+  background: var(--border);
+}
+
+/* 菜单展开态与键盘焦点 */
+.helmx-split-btn--secondary .helmx-split-btn-trigger[data-state='open'] {
+  background: var(--bg-muted);
+}
+
+.helmx-split-btn--primary .helmx-split-btn-trigger[data-state='open'],
+.helmx-split-btn--contrast .helmx-split-btn-trigger[data-state='open'] {
+  background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent);
+}
+
+.helmx-split-btn-main:focus-visible:not(:disabled),
+.helmx-split-btn-trigger:focus-visible:not(:disabled) {
+  outline: none;
+}
+
+.helmx-split-btn--secondary .helmx-split-btn-main:focus-visible:not(:disabled),
+.helmx-split-btn--secondary .helmx-split-btn-trigger:focus-visible:not(:disabled) {
+  background: var(--bg-subtle);
+}
+
+.helmx-split-btn--primary .helmx-split-btn-main:focus-visible:not(:disabled),
+.helmx-split-btn--primary .helmx-split-btn-trigger:focus-visible:not(:disabled),
+.helmx-split-btn--contrast .helmx-split-btn-main:focus-visible:not(:disabled),
+.helmx-split-btn--contrast .helmx-split-btn-trigger:focus-visible:not(:disabled) {
+  background: color-mix(in srgb, var(--fg-on-solid) 16%, transparent);
+}
+
+.helmx-split-btn-menu {
+  min-width: 220px;
+}
+
+@media (hover: hover) {
+  .helmx-split-btn--secondary .helmx-split-btn-main:hover:not(:disabled),
+  .helmx-split-btn--secondary .helmx-split-btn-trigger:hover:not(:disabled) {
+    background: var(--bg-subtle);
+  }
+  .helmx-split-btn--primary .helmx-split-btn-main:hover:not(:disabled),
+  .helmx-split-btn--contrast .helmx-split-btn-main:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--fg-on-solid) 14%, transparent);
+  }
+  .helmx-split-btn--primary .helmx-split-btn-trigger:hover:not(:disabled),
+  .helmx-split-btn--contrast .helmx-split-btn-trigger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent);
+  }
+}
+
+@container (max-width: 340px) {
+  .helmx-split-btn:not(.helmx-split-btn--icon-only) .helmx-split-btn-main {
+    padding: 0 8px;
+  }
+  .helmx-split-btn:not(.helmx-split-btn--icon-only) .helmx-split-btn-trigger {
+    width: 22px;
+  }
+}

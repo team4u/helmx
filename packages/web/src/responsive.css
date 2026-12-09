@@ -78,8 +78,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .trace-diff-num { padding: 0 3px; font-size: 10px; }
 }
 @container (max-width: 340px) {
-  .composer-split-send .composer-split-main { padding: 0 8px; }
-  .composer-split-trigger { width: 22px; }
   .composer-action-label { display: none; }
 }
 @media (max-height: 450px) {

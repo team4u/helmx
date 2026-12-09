@@ -4,6 +4,7 @@
  * cleanly above primitives without `!important`. */
 
 @import './primitives/Button.css' layer(ui-primitives);
+@import './primitives/SplitButton.css' layer(ui-primitives);
 @import './primitives/Badge.css' layer(ui-primitives);
 @import './primitives/ToggleChip.css' layer(ui-primitives);
 @import './primitives/StatusLight.css' layer(ui-primitives);

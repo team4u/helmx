@@ -155,6 +155,10 @@
   color: var(--fg);
   box-shadow: none;
 }
+.btn-ghost:not(.is-active)[data-state='open'] {
+  background: var(--bg-muted);
+  color: var(--fg);
+}
 
 /* 尺寸阶梯修饰类（sm = 28px / xs = 22px，严格等高对齐） */
 .btn-sm {

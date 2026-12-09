@@ -1489,17 +1489,19 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(addMenuBtn !== null)
       assert.ok(fileInput !== null)
       assert.equal(fileInput.getAttribute('accept'), null)
-      // Plus trigger matches Conversation Composer's 18px plus icon and split send renders its text label
+      // Plus trigger matches Conversation Composer's 18px plus icon and compact split send stays icon-only (sm)
       const plusSvg = addMenuBtn.querySelector('svg')
       assert.equal(plusSvg?.getAttribute('width'), '18')
+      const splitRoot = mounted.container.querySelector<HTMLElement>(
+        '[data-testid="terminal-sendbox-split-send"]',
+      )
       const sendBtn = mounted.container.querySelector<HTMLButtonElement>(
         '[data-testid="terminal-sendbox-send"]',
       )
-      assert.ok(sendBtn !== null)
-      assert.equal(
-        sendBtn.querySelector('.term-sendbox-split-label')?.textContent?.trim(),
-        '发送',
-      )
+      assert.ok(splitRoot !== null && sendBtn !== null)
+      assert.ok(splitRoot.classList.contains('helmx-split-btn--sm'))
+      assert.ok(splitRoot.classList.contains('helmx-split-btn--icon-only'))
+      assert.equal(sendBtn.textContent?.trim(), '')
 
       let textareaFocusCalls = 0
       const origTextareaFocus = textarea.focus.bind(textarea)

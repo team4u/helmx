@@ -323,6 +323,8 @@ export {
 export type { StatusLightTone } from './primitives/status-light-model.js'
 export { Button, IconButton } from './primitives/Button.js'
 export type { ButtonProps, ButtonSize, ButtonVariant, IconButtonProps } from './primitives/Button.js'
+export { SplitButton } from './primitives/SplitButton.js'
+export type { SplitButtonProps, SplitButtonSize, SplitButtonVariant } from './primitives/SplitButton.js'
 export { Badge } from './primitives/InlineTags.js'
 export type { BadgeProps, BadgeTone } from './primitives/InlineTags.js'
 export { ToggleChip, ToggleChipGroup } from './primitives/ToggleChip.js'

@@ -54,6 +54,7 @@ The ambiguous \`'default'\` variant is **removed** from \`Button\`, \`IconButton
 
 - **Async actions**: Always pass \`pending\` (pairs cleanly with \`usePluginAction\`).
 - **Icon-only buttons**: Always use \`<IconButton>\` with a non-empty \`label\` (or \`aria-label\`)—never an unlabeled \`<Button>\`.
+- **Split primary + dropdown actions**: Always use \`<SplitButton variant="secondary|primary|contrast" size="sm|md" pill? ...>\` instead of hand-rolling split send/dispatch capsules; omit \`label\` for compact icon-only split buttons (built-in >2:1 main-to-chevron ratio), and pass \`preventFocusOnPress\` alongside adjacent text inputs.
 - **Responsive topbar labels**: Wrap topbar action labels in \`<span className="pane-action-label">\` so narrow panes collapse cleanly to centered icons with zero ghost gap.
 
 ### \`SearchBox\`, \`Input\`, and \`ModelPickerControl\`

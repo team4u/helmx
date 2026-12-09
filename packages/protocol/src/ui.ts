@@ -1308,6 +1308,7 @@ export const UI_SHARED_EXPORTS = [
   'isKnownStatusLightStatus',
   'Button',
   'IconButton',
+  'SplitButton',
   'Badge',
   'ToggleChip',
   'ToggleChipGroup',

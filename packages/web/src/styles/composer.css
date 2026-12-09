@@ -350,15 +350,12 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
   gap: 5px;
 }
 .composer-toolbar .composer-model-has-next-turn .composer-model-button { color: var(--fg); }
-.composer-toolbar .composer-model-button[data-state='open'],
-.composer-plus-trigger[data-state='open'] { background: var(--bg-muted); color: var(--fg); }
+.composer-toolbar .composer-model-button[data-state='open'] { background: var(--bg-muted); color: var(--fg); }
 @media (hover: hover) {
   .composer-toolbar .composer-model-button:hover:not(:disabled) { background: var(--bg-muted); color: var(--fg); }
   .composer-model-next-turn-clear:hover:not(:disabled) { color: var(--fg); background: var(--bg-hover); }
   .composer-plus-menu-slash-trigger:hover { background: var(--bg-hover); color: var(--fg); }
   .composer-toolbar .btn-send.btn-primary:hover:not(:disabled) { background: var(--fg-secondary); color: var(--fg-on-solid); border-color: transparent; }
-  .composer-split-main.composer-steer-action:hover:not(:disabled) { background: color-mix(in srgb, var(--fg-on-solid) 14%, transparent); }
-  .composer-split-trigger:hover:not(:disabled) { background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent); }
 }
 .composer-model-button > svg { flex-shrink: 0; }
 .composer-model-label { line-height: normal; }
@@ -472,61 +469,8 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
 .composer-toolbar .btn-send.btn-primary { background: var(--fg); border-color: transparent; color: var(--fg-on-solid); }
 .composer-toolbar .btn-send.btn-primary:disabled { opacity: 1; background: var(--bg-muted); color: var(--fg-subtle); }
 
-/* 忙态停止钮与分体发送按钮 */
+/* 忙态停止钮与分体发送按钮（分体视觉由 @helmx/ui <SplitButton> 统一承载） */
 .composer-busy-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.composer-split-send {
-  display: inline-flex;
-  align-items: stretch;
-  height: 32px;
-  min-height: 32px;
-  background: var(--fg);
-  color: var(--fg-on-solid);
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-  flex-shrink: 0;
-  transition: opacity 120ms ease, background 120ms ease;
-}
-.composer-split-send:has(.composer-split-main:disabled) { opacity: 0.55; background: var(--bg-muted); color: var(--fg-subtle); box-shadow: none; }
-.composer-split-main.composer-steer-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 100%;
-  padding: 0 10px 0 12px;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  border-top-left-radius: var(--radius-pill);
-  border-bottom-left-radius: var(--radius-pill);
-  transition: background 100ms ease;
-}
-.composer-split-divider { width: 1px; height: 16px; align-self: center; background: color-mix(in srgb, var(--fg-on-solid) 20%, transparent); flex-shrink: 0; }
-.composer-split-send:has(.composer-split-main:disabled) .composer-split-divider { background: var(--border); }
-.composer-split-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  border-top-right-radius: var(--radius-pill);
-  border-bottom-right-radius: var(--radius-pill);
-  transition: background 100ms ease;
-}
-.composer-split-trigger[data-state="open"] { background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent); }
-.composer-split-main.composer-steer-action:disabled,
-.composer-split-trigger:disabled { cursor: not-allowed; }
 .composer-busy-dropdown-content { min-width: 240px; }
 .composer-starter-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .composer-starter-model-badge { font-size: 10.5px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

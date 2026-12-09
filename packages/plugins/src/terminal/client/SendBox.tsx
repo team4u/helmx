@@ -35,6 +35,7 @@ import {
   PopoverHeader,
   PopoverItem,
   PopoverPortal,
+  SplitButton,
   useListKeyboardNav,
   usePersistedState,
 } from '@helmx/ui'
@@ -857,10 +858,10 @@ export function SendBox({
                 <DropdownMenuTrigger asChild>
                   <IconButton
                     variant="ghost"
-                    size="md"
+                    size="sm"
                     icon={
                       uploadingAttachments ? (
-                        <HelmxIcon name="loader" size={16} />
+                        <HelmxIcon name="loader" size={14} />
                       ) : (
                         <HelmxIcon name="plus" size={18} />
                       )
@@ -911,7 +912,7 @@ export function SendBox({
             ) : onUploadAttachments ? (
               <IconButton
                 variant="ghost"
-                size="md"
+                size="sm"
                 icon={uploadingAttachments ? 'loader' : 'paperclip'}
                 label={t(TERMINAL_INPUT_COPY.sendBoxAttachFile)}
                 disabled={disabled || uploadingAttachments}
@@ -924,7 +925,7 @@ export function SendBox({
             ) : terminalId ? (
               <IconButton
                 variant="ghost"
-                size="md"
+                size="sm"
                 icon="at-sign"
                 label={t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}
                 disabled={disabled}
@@ -968,81 +969,52 @@ export function SendBox({
               data-testid="terminal-sendbox-input"
             />
 
-            <DropdownMenu>
-              <div
-                className="term-sendbox-split-send"
-                data-disabled={dispatchDisabled ? '' : undefined}
-                data-testid="terminal-sendbox-split-send"
+            <SplitButton
+              variant="contrast"
+              size="sm"
+              icon="arrow-up"
+              mainLabel={t(TERMINAL_INPUT_COPY.sendBoxSend)}
+              mainTitle={`${t(TERMINAL_INPUT_COPY.sendBoxSend)} (Enter)`}
+              triggerLabel={t(TERMINAL_INPUT_COPY.sendBoxSendOptions)}
+              triggerTitle={t(TERMINAL_INPUT_COPY.sendBoxSendOptions)}
+              disabled={dispatchDisabled}
+              pending={sending}
+              preventFocusOnPress
+              onAction={() => void executeDispatch(true)}
+              testId="terminal-sendbox-split-send"
+              mainTestId="terminal-sendbox-send"
+              mainClassName="term-sendbox-split-main"
+              triggerTestId="terminal-sendbox-send-menu"
+              menuTestId="terminal-sendbox-send-dropdown"
+              menuClassName="term-sendbox-split-menu"
+              onCloseAutoFocus={(e) => {
+                if (!textareaRef.current || disabled) return
+                e.preventDefault()
+                textareaRef.current.focus()
+              }}
+            >
+              <DropdownMenuItem
+                icon="arrow-up"
+                description={t(TERMINAL_INPUT_COPY.sendBoxSendDesc)}
+                shortcut={
+                  <Kbd size="sm" desktopOnly>
+                    Enter
+                  </Kbd>
+                }
+                data-testid="terminal-sendbox-menu-send"
+                onSelect={() => void executeDispatch(true)}
               >
-                <button
-                  type="button"
-                  className="term-sendbox-split-main"
-                  disabled={dispatchDisabled}
-                  aria-label={t(TERMINAL_INPUT_COPY.sendBoxSend)}
-                  title={`${t(TERMINAL_INPUT_COPY.sendBoxSend)} (Enter)`}
-                  data-testid="terminal-sendbox-send"
-                  onPointerDown={(e) => e.preventDefault()}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => void executeDispatch(true)}
-                >
-                  <HelmxIcon
-                    name={sending ? 'loader' : 'arrow-up'}
-                    size={14}
-                    className={sending ? 'term-shortcut-running-spin' : undefined}
-                  />
-                  <span className="term-sendbox-split-label">{t(TERMINAL_INPUT_COPY.sendBoxSend)}</span>
-                </button>
-                <div className="term-sendbox-split-divider" />
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="term-sendbox-split-trigger"
-                    disabled={dispatchDisabled}
-                    aria-label={t(TERMINAL_INPUT_COPY.sendBoxSendOptions)}
-                    title={t(TERMINAL_INPUT_COPY.sendBoxSendOptions)}
-                    data-testid="terminal-sendbox-send-menu"
-                    onMouseDown={(e) => e.preventDefault()}
-                  >
-                    <HelmxIcon name="chevron-down" size={12} />
-                  </button>
-                </DropdownMenuTrigger>
-              </div>
-              <DropdownMenuContent
-                portalled
-                align="end"
-                side="top"
-                sideOffset={8}
-                className="term-sendbox-split-menu"
-                data-testid="terminal-sendbox-send-dropdown"
-                onCloseAutoFocus={(e) => {
-                  if (!textareaRef.current || disabled) return
-                  e.preventDefault()
-                  textareaRef.current.focus()
-                }}
+                {t(TERMINAL_INPUT_COPY.sendBoxSend)}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                icon="corner-down-right"
+                description={t(TERMINAL_INPUT_COPY.sendBoxInsertDesc)}
+                data-testid="terminal-sendbox-menu-insert"
+                onSelect={() => void executeDispatch(false)}
               >
-                <DropdownMenuItem
-                  icon="arrow-up"
-                  description={t(TERMINAL_INPUT_COPY.sendBoxSendDesc)}
-                  shortcut={
-                    <Kbd size="sm" desktopOnly>
-                      Enter
-                    </Kbd>
-                  }
-                  data-testid="terminal-sendbox-menu-send"
-                  onSelect={() => void executeDispatch(true)}
-                >
-                  {t(TERMINAL_INPUT_COPY.sendBoxSend)}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  icon="corner-down-right"
-                  description={t(TERMINAL_INPUT_COPY.sendBoxInsertDesc)}
-                  data-testid="terminal-sendbox-menu-insert"
-                  onSelect={() => void executeDispatch(false)}
-                >
-                  {t(TERMINAL_INPUT_COPY.sendBoxInsert)}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                {t(TERMINAL_INPUT_COPY.sendBoxInsert)}
+              </DropdownMenuItem>
+            </SplitButton>
           </div>
         </div>
       </div>

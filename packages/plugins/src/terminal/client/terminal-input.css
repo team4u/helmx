@@ -27,6 +27,7 @@
 .term-sendbox-inner {
   pointer-events: auto;
   position: relative;
+  container-type: inline-size;
   max-width: 780px;
   width: 100%;
   margin: 0 auto;
@@ -82,28 +83,19 @@
   display: flex;
   align-items: flex-end;
   gap: 6px;
-  padding: 5px 5px 5px 6px;
+  padding: 4px 4px 4px 6px;
   box-sizing: border-box;
 }
 
-.term-sendbox-attach-btn {
-  flex-shrink: 0;
-  border-radius: var(--radius-sm);
-}
-
-.term-sendbox-attach-btn[data-state='open'] {
-  background: var(--bg-muted);
-  color: var(--fg);
-}
-
+.term-sendbox-attach-btn { flex-shrink: 0; }
 .term-sendbox-add-popover { min-width: 224px; }
 
 .term-sendbox-textarea {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 30px;
+  min-height: 28px;
   max-height: 120px;
-  padding: 5px 2px;
+  padding: 4px 2px;
   border: none;
   outline: none;
   background: transparent;
@@ -119,104 +111,7 @@
 .term-sendbox-textarea::placeholder { color: var(--fg-subtle); }
 .term-sendbox-textarea:disabled { opacity: 0.6; }
 
-.term-sendbox-split-send {
-  display: inline-flex;
-  align-items: stretch;
-  height: var(--control-h-md);
-  min-height: var(--control-h-md);
-  background: var(--fg);
-  color: var(--fg-on-solid);
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-  flex-shrink: 0;
-  transition: opacity var(--dur-fast) ease, background var(--dur-fast) ease;
-}
-
-.term-sendbox-split-send:has(.term-sendbox-split-main:disabled),
-.term-sendbox-split-send[data-disabled] {
-  opacity: 0.55;
-  background: var(--bg-muted);
-  color: var(--fg-subtle);
-}
-
-.term-sendbox-split-main,
-.term-sendbox-split-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  transition: background 100ms ease;
-}
-
-.term-sendbox-split-main {
-  gap: 5px;
-  padding: 0 10px 0 12px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  border-top-left-radius: var(--radius-pill);
-  border-bottom-left-radius: var(--radius-pill);
-}
-
-.term-sendbox-split-trigger {
-  width: 24px;
-  border-top-right-radius: var(--radius-pill);
-  border-bottom-right-radius: var(--radius-pill);
-}
-
-.term-sendbox-split-main:disabled,
-.term-sendbox-split-trigger:disabled { cursor: not-allowed; }
-
-.term-sendbox-split-trigger[data-state='open'] {
-  background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent);
-}
-
-.term-sendbox-split-divider {
-  width: 1px;
-  height: 16px;
-  align-self: center;
-  background: color-mix(in srgb, var(--fg-on-solid) 20%, transparent);
-  flex-shrink: 0;
-}
-
-.term-sendbox-split-send:has(.term-sendbox-split-main:disabled) .term-sendbox-split-divider,
-.term-sendbox-split-send[data-disabled] .term-sendbox-split-divider { background: var(--border); }
-
-.term-sendbox-split-menu { min-width: 240px; }
-
-@media (pointer: coarse) {
-  .term-sendbox-attach-btn {
-    min-width: 34px;
-    min-height: 34px;
-  }
-  .term-sendbox-split-send {
-    height: 34px;
-    min-height: 34px;
-  }
-  .term-sendbox-split-main {
-    padding: 0 12px 0 14px;
-  }
-  .term-sendbox-split-trigger {
-    width: 26px;
-  }
-}
-
-@media (max-width: 340px) {
-  .term-sendbox-split-label { display: none; }
-  .term-sendbox-split-main {
-    min-width: 40px;
-    padding: 0 10px;
-  }
-  .term-sendbox-split-trigger {
-    width: 22px;
-  }
-}
+.term-sendbox-split-menu { min-width: 220px; }
 
 .term-sendbox-mentions {
   width: min(420px, var(--radix-popover-trigger-width, 420px));
@@ -937,12 +832,6 @@
  * -------------------------------------------------------------------------- */
 
 @media (hover: hover) {
-  .term-sendbox-split-main:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--fg-on-solid) 14%, transparent);
-  }
-  .term-sendbox-split-trigger:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent);
-  }
   .term-keycap:hover:not(:disabled),
   .term-shortcut-deck-item:hover:not(:disabled),
   .term-deck-fn-key:hover:not(:disabled),
