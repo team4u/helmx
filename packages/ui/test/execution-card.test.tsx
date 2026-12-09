@@ -132,18 +132,27 @@ test('ExecutionCard: split disclosure + navigation renders two sibling buttons (
     assert.ok(disclosureBtn && mainBtn && actionBtn)
     assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(disclosureBtn.getAttribute('aria-controls'), 'body-18')
+    const header = host.querySelector<HTMLElement>('.helmx-exec-card-header')!
+    const headerClasses = [...header.children].map((el) => el.classList[0])
+    assert.deepEqual(
+      headerClasses,
+      ['helmx-exec-card-disclosure', 'helmx-exec-card-main', 'helmx-exec-card-actions', 'helmx-exec-card-status'],
+      'status light sits rightmost after actions so all card lights align on one vertical rail',
+    )
     const trail = mainBtn.querySelector<HTMLElement>('.helmx-exec-card-trail')!
     assert.ok(trail !== null)
     const trailClasses = [...trail.children].map((el) => el.classList[0])
-    assert.deepEqual(trailClasses, ['helmx-exec-card-status', 'lucide'], 'status precedes external-link icon inside right trail')
+    assert.deepEqual(trailClasses, ['lucide'], 'external-link affordance stays inside main trail')
 
+    const statusEl = host.querySelector<HTMLElement>('.helmx-exec-card-status')!
     await act(async () => {
       disclosureBtn.click()
       mainBtn.click()
       actionBtn.click()
+      statusEl.click()
     })
     assert.equal(toggles, 1)
-    assert.equal(opens, 1)
+    assert.equal(opens, 2, 'clicking rightmost status light delegates to primary navigation without a dead zone')
     assert.equal(diffClicks, 1)
   } finally {
     await unmount()
@@ -185,7 +194,12 @@ test('ExecutionCard CSS: header right rhythm — light → ↗ → action icons 
     'split disclosure keeps the 6px gap to the main trigger',
   )
   assert.equal(ruleDecls(css, '.helmx-exec-card-trail')['gap'], 'var(--exec-card-trailing-gap)', 'timing / light / ↗ share the right rhythm')
-  assert.equal(ruleDecls(css, '.helmx-exec-card-status')['padding-inline'], undefined, 'light carries no extra inline padding (edge-to-edge equals the trailing gap)')
+  assert.equal(ruleDecls(css, '.helmx-exec-card-status')['margin-inline-start'], 'var(--exec-card-trailing-gap)', 'rightmost light keeps the trailing gap from main')
+  assert.equal(
+    ruleDecls(css, ".helmx-exec-card-actions:has(button, a, [role='button']) + .helmx-exec-card-status")['margin-inline-start'],
+    'calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad))',
+    'light subtracts last action padding so icon-edge to dot-edge equals the trailing gap',
+  )
   const actions = ruleDecls(css, '.helmx-exec-card-actions')
   assert.equal(
     actions['margin-inline-start'],

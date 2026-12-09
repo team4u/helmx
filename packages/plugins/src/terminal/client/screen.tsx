@@ -13,6 +13,12 @@ import {
   Badge,
   Button,
   ConfirmDialog,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   HelmxIcon,
   IconButton,
@@ -275,6 +281,7 @@ function TerminalSidebar({
                     <HelmxIcon name={nodeId === 'local' ? 'laptop' : 'server'} size={12} />
                     <span className="term-node-group-name">{nodeLabel}</span>
                     {!isOnline ? <Badge tone="warn">{t(TERMINAL_COPY.nodeOffline)}</Badge> : null}
+                    <span className="term-node-group-count">{groupItems.length}</span>
                     {collapsedTone !== null ? (
                       <span
                         className="term-node-group-attention"
@@ -288,7 +295,6 @@ function TerminalSidebar({
                         />
                       </span>
                     ) : null}
-                    <span className="term-node-group-count">{groupItems.length}</span>
                   </button>
                   <IconButton
                     variant="ghost"
@@ -348,42 +354,54 @@ function TerminalSidebar({
                               data-sidebar-nav-close="false"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {item.processState === 'exited' ? (
-                                <IconButton
-                                  variant="ghost"
-                                  size="xs"
-                                  icon="rotate-cw"
-                                  label={t(TERMINAL_COPY.restart)}
-                                  tabIndex={-1}
-                                  data-testid={`terminal-sidebar-restart-${item.id}`}
-                                  onClick={() => onRequestRestart(item)}
-                                />
-                              ) : null}
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="copy"
-                                label={t(TERMINAL_COPY.newFromTerminal)}
-                                tabIndex={-1}
-                                data-testid={`terminal-sidebar-new-from-${item.id}`}
-                                onClick={() => onRequestNewFromTerminal(item)}
-                              />
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="edit-3"
-                                label={t(TERMINAL_COPY.rename)}
-                                tabIndex={-1}
-                                onClick={() => onRequestRename(item)}
-                              />
-                              <IconButton
-                                variant="ghost"
-                                size="xs"
-                                icon="x"
-                                label={t(TERMINAL_COPY.closeTerminal)}
-                                tabIndex={-1}
-                                onClick={() => onRequestClose(item)}
-                              />
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <IconButton
+                                    variant="ghost"
+                                    size="xs"
+                                    icon="more-horizontal"
+                                    label={t(TERMINAL_COPY.moreActions)}
+                                    tabIndex={-1}
+                                    data-testid={`terminal-sidebar-actions-${item.id}`}
+                                  />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuPortal>
+                                  <DropdownMenuContent align="end" sideOffset={4}>
+                                    {item.processState === 'exited' ? (
+                                      <DropdownMenuItem
+                                        icon="rotate-cw"
+                                        data-testid={`terminal-sidebar-restart-${item.id}`}
+                                        onSelect={() => onRequestRestart(item)}
+                                      >
+                                        {t(TERMINAL_COPY.restart)}
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    <DropdownMenuItem
+                                      icon="copy"
+                                      data-testid={`terminal-sidebar-new-from-${item.id}`}
+                                      onSelect={() => onRequestNewFromTerminal(item)}
+                                    >
+                                      {t(TERMINAL_COPY.newFromTerminal)}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      icon="edit-3"
+                                      data-testid={`terminal-sidebar-rename-${item.id}`}
+                                      onSelect={() => onRequestRename(item)}
+                                    >
+                                      {t(TERMINAL_COPY.rename)}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem
+                                      icon="x"
+                                      danger
+                                      data-testid={`terminal-sidebar-close-${item.id}`}
+                                      onSelect={() => onRequestClose(item)}
+                                    >
+                                      {t(TERMINAL_COPY.closeTerminal)}
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenuPortal>
+                              </DropdownMenu>
                             </div>
                           </div>
                         </div>

@@ -144,21 +144,45 @@ export function OmniboxRow({
         </span>
       </span>
 
-      {(item.statusBadge !== undefined ||
-        item.metaText !== undefined ||
-        hasConvStatusLight ||
-        hasTabStatusLight ||
-        hasTabDirtyDot ||
-        item.shortcut !== undefined ||
-        item.secondaryAction !== undefined ||
-        canCloseTab) && (
-        <span className="nav-item-meta omnibox-row-meta">
-          {item.statusBadge !== undefined && (
-            <Badge tone={item.statusBadge.tone ?? 'neutral'}>{item.statusBadge.label}</Badge>
-          )}
-          {item.metaText !== undefined && (
-            <span className="mono tabular-nums">{item.metaText}</span>
-          )}
+      <span className="nav-item-meta omnibox-row-meta">
+        {item.statusBadge !== undefined && (
+          <Badge tone={item.statusBadge.tone ?? 'neutral'}>{item.statusBadge.label}</Badge>
+        )}
+        {item.metaText !== undefined && (
+          <span className="mono tabular-nums">{item.metaText}</span>
+        )}
+        {item.shortcut !== undefined && <Kbd desktopOnly>{item.shortcut}</Kbd>}
+        {item.secondaryAction !== undefined && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="omnibox-secondary-btn"
+            icon={
+              item.secondaryAction.icon !== undefined ? (
+                <HelmxIcon name={item.secondaryAction.icon} size={12} />
+              ) : undefined
+            }
+            title={`${item.secondaryAction.label} (${formatShortcutDisplay('Alt+Enter')})`}
+            aria-label={item.secondaryAction.label}
+            onClick={handleSecondaryClick}
+          >
+            {item.secondaryAction.label}
+          </Button>
+        )}
+        {canCloseTab && (
+          <IconButton
+            icon="x"
+            size="xs"
+            variant="ghost"
+            className="omnibox-close-tab-btn"
+            data-omnibox-close-tab={item.workspaceTabKey}
+            label={t('modals.omnibox.closeTabAria', { label: item.title })}
+            title={`${t('shell.tabs.close')} (${formatShortcutDisplay('Alt+W')})`}
+            onClick={handleCloseTabClick}
+          />
+        )}
+        <span className="omnibox-status-slot">
           {hasConvStatusLight && item.conv !== undefined && (
             <ConversationStatusLight conv={item.conv} background={convBackground} />
           )}
@@ -173,39 +197,8 @@ export function OmniboxRow({
           {hasTabDirtyDot && (
             <span className="omnibox-tab-dirty-dot" aria-hidden="true" />
           )}
-          {item.shortcut !== undefined && <Kbd desktopOnly>{item.shortcut}</Kbd>}
-          {item.secondaryAction !== undefined && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="omnibox-secondary-btn"
-              icon={
-                item.secondaryAction.icon !== undefined ? (
-                  <HelmxIcon name={item.secondaryAction.icon} size={12} />
-                ) : undefined
-              }
-              title={`${item.secondaryAction.label} (${formatShortcutDisplay('Alt+Enter')})`}
-              aria-label={item.secondaryAction.label}
-              onClick={handleSecondaryClick}
-            >
-              {item.secondaryAction.label}
-            </Button>
-          )}
-          {canCloseTab && (
-            <IconButton
-              icon="x"
-              size="xs"
-              variant="ghost"
-              className="omnibox-close-tab-btn"
-              data-omnibox-close-tab={item.workspaceTabKey}
-              label={t('modals.omnibox.closeTabAria', { label: item.title })}
-              title={`${t('shell.tabs.close')} (${formatShortcutDisplay('Alt+W')})`}
-              onClick={handleCloseTabClick}
-            />
-          )}
         </span>
-      )}
+      </span>
     </div>
   )
 }

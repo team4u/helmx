@@ -101,6 +101,7 @@
 }
 
 .omnibox-row-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.omnibox-status-slot { width: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 
 .omnibox-secondary-btn,
 .omnibox-close-tab-btn {

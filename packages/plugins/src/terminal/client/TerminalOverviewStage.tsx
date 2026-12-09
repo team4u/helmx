@@ -12,6 +12,12 @@ import {
   Badge,
   Button,
   CardGrid,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   HelmxIcon,
   IconButton,
@@ -287,42 +293,55 @@ export function TerminalOverviewStage({
                     ) : undefined
                   }
                   actions={
-                    <>
-                      {item.processState === 'exited' && onRequestRestart ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
                         <IconButton
                           variant="ghost"
                           size="xs"
-                          icon="rotate-cw"
-                          label={t(TERMINAL_COPY.restart)}
-                          data-testid={`terminal-overview-restart-${item.id}`}
-                          onClick={() => onRequestRestart(item)}
+                          icon="more-horizontal"
+                          label={t(TERMINAL_COPY.moreActions)}
+                          data-testid={`terminal-overview-actions-${item.id}`}
                         />
-                      ) : null}
-                      {onRequestNewFromTerminal ? (
-                        <IconButton
-                          variant="ghost"
-                          size="xs"
-                          icon="copy"
-                          label={t(TERMINAL_COPY.newFromTerminal)}
-                          data-testid={`terminal-overview-new-from-${item.id}`}
-                          onClick={() => onRequestNewFromTerminal(item)}
-                        />
-                      ) : null}
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        icon="edit-3"
-                        label={t(TERMINAL_COPY.rename)}
-                        onClick={() => onRequestRename(item)}
-                      />
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        icon="x"
-                        label={t(TERMINAL_COPY.closeTerminal)}
-                        onClick={() => onRequestClose(item)}
-                      />
-                    </>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuPortal>
+                        <DropdownMenuContent align="end" sideOffset={4}>
+                          {item.processState === 'exited' && onRequestRestart ? (
+                            <DropdownMenuItem
+                              icon="rotate-cw"
+                              data-testid={`terminal-overview-restart-${item.id}`}
+                              onSelect={() => onRequestRestart(item)}
+                            >
+                              {t(TERMINAL_COPY.restart)}
+                            </DropdownMenuItem>
+                          ) : null}
+                          {onRequestNewFromTerminal ? (
+                            <DropdownMenuItem
+                              icon="copy"
+                              data-testid={`terminal-overview-new-from-${item.id}`}
+                              onSelect={() => onRequestNewFromTerminal(item)}
+                            >
+                              {t(TERMINAL_COPY.newFromTerminal)}
+                            </DropdownMenuItem>
+                          ) : null}
+                          <DropdownMenuItem
+                            icon="edit-3"
+                            data-testid={`terminal-overview-rename-${item.id}`}
+                            onSelect={() => onRequestRename(item)}
+                          >
+                            {t(TERMINAL_COPY.rename)}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            icon="x"
+                            danger
+                            data-testid={`terminal-overview-close-${item.id}`}
+                            onSelect={() => onRequestClose(item)}
+                          >
+                            {t(TERMINAL_COPY.closeTerminal)}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenuPortal>
+                    </DropdownMenu>
                   }
                   subtitle={
                     <span className="term-overview-card-subtitle mono" title={subtitleText}>

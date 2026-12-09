@@ -68,7 +68,7 @@ describe('swarm-client-interactions', () => {
       const dispatchLink = dispatchMount.host.querySelector('.helmx-timeline-row-link')
       assert.ok(dispatchLink?.classList.contains('lucide-external-link') === true, '成员目标行右侧为 external-link 跳转提示')
       const nameParts = (dispatchBody!.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
-      assert.deepEqual(nameParts, ['Dispatch member', '@author · Implement token refresh in isolated worktree and post handoff when done', '#1Done', '4.2s'], '可访问名称含标题、完整摘要、#seq 徽标、状态灯与耗时')
+      assert.deepEqual(nameParts, ['Dispatch member', '@author · Implement token refresh in isolated worktree and post handoff when done', '#1', 'Done', '4.2s'], '可访问名称含标题、完整摘要、#seq 徽标、状态灯与耗时')
       await act(async () => {
         dispatchBody!.click()
       })

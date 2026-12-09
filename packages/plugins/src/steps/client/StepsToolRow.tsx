@@ -74,12 +74,8 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
       error={isError}
       summary={summary}
       disclosure={props.disclosure}
-      status={(
-        <>
-          {badgeText !== undefined && badgeTone !== undefined ? <Badge tone={badgeTone} mono>{badgeText}</Badge> : null}
-          <StatusLight tone={lightTone} label={lightLabel} />
-        </>
-      )}
+      status={badgeText !== undefined && badgeTone !== undefined ? <Badge tone={badgeTone} mono>{badgeText}</Badge> : undefined}
+      statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
       trailing={durationText || undefined}
     />
   )

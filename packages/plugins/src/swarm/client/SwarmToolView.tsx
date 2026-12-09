@@ -140,13 +140,15 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
       error={isError} badges={dispatchStandbyBadge} summary={displaySummary}
       secondary={facts.model !== undefined ? <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} /> : undefined}
       disclosure={props.disclosure} navigation={navigation}
-      status={(
-        <>
-          {externalRuntimeBadge ? <Badge tone="accent" mono>{externalRuntimeBadge}</Badge> : null}
-          {seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : null}
-          <StatusLight tone={lightTone} label={lightLabel} />
-        </>
-      )}
+      status={
+        externalRuntimeBadge || seqBadge ? (
+          <>
+            {externalRuntimeBadge ? <Badge tone="accent" mono>{externalRuntimeBadge}</Badge> : null}
+            {seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : null}
+          </>
+        ) : undefined
+      }
+      statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
       trailing={elapsedMs !== undefined ? formatDurationMs(elapsedMs) : undefined}
     />
   )

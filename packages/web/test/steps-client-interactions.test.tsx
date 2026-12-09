@@ -618,9 +618,11 @@ describe('steps-client-interactions', () => {
     )
     try {
       const statusSelector = '.helmx-timeline-row-result .helmx-timeline-row-status'
+      const lightSelector = '.helmx-timeline-row-light'
       const inFlight = mount.host.querySelector(statusSelector)
-      assert.ok(inFlight?.querySelector('.helmx-status-light-done') !== null, '调用成功即亮绿灯，不因清单含 failed 步骤变红')
-      assert.ok(inFlight?.querySelector('.helmx-status-light-failed') === null, '清单进行中不亮失败灯')
+      const inFlightLight = mount.host.querySelector(lightSelector)
+      assert.ok(inFlightLight?.querySelector('.helmx-status-light-done') !== null, '调用成功即亮绿灯，不因清单含 failed 步骤变红')
+      assert.ok(inFlightLight?.querySelector('.helmx-status-light-failed') === null, '清单进行中不亮失败灯')
       const inFlightBadge = inFlight?.querySelector('.badge')
       assert.ok(inFlightBadge?.textContent === '2/4', '进度徽标照常计数')
       assert.ok(inFlightBadge?.classList.contains('badge-accent') === true, '清单进行中徽标为进行色')
@@ -644,8 +646,9 @@ describe('steps-client-interactions', () => {
         }),
       )
       const settled = mount.host.querySelector(statusSelector)
-      assert.ok(settled?.querySelector('.helmx-status-light-done') !== null, '全部终态但含失败时，调用仍是成功')
-      assert.ok(settled?.querySelector('.helmx-status-light-failed') === null)
+      const settledLight = mount.host.querySelector(lightSelector)
+      assert.ok(settledLight?.querySelector('.helmx-status-light-done') !== null, '全部终态但含失败时，调用仍是成功')
+      assert.ok(settledLight?.querySelector('.helmx-status-light-failed') === null)
       const settledBadge = settled?.querySelector('.badge')
       assert.ok(settledBadge?.textContent === '1/2')
       assert.ok(settledBadge?.classList.contains('badge-neutral') === true, '含失败的终态清单徽标不表态')

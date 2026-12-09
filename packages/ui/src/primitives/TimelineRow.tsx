@@ -12,13 +12,15 @@
  * and summary share one left edge; the status light and the open ↗ stay pinned to the first line);
  * desktop stays single-line either way.
  *
- * Right rhythm (CSS): status light → `navigation` ↗ → `actions` icons are spaced edge-to-edge
- * (`--timeline-row-trailing-gap`, 8px desktop / 10px touch), so `actions` must stay icon-only
- * 12px buttons; the ↗ affordance shares the ghost action icon color.
+ * Right rhythm (CSS): result (`trailing` + `status` badges) → `navigation` ↗ → `actions` icons →
+ * rightmost `statusLight` are spaced edge-to-edge (`--timeline-row-trailing-gap`, 8px desktop /
+ * 10px touch), so `actions` must stay icon-only 12px buttons and every row's status light stays
+ * pinned on one vertical rail; the ↗ affordance shares the ghost action icon color.
  */
-import { useId, type ReactNode } from 'react'
+import { useId, type MouseEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
+import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import { Tooltip } from './Tooltip.js'
 
 export interface TimelineRowDisclosure {
@@ -46,8 +48,10 @@ export interface TimelineRowProps {
   badges?: ReactNode
   /** Secondary metadata beside the title (IDs, profiles). Hidden in <= 450px panes to keep a single line. */
   secondary?: ReactNode
-  /** Result line: status lights and progress badges. Always complete. */
+  /** Result badges or diff stats (outcome, counts, `-3 +12`). Always complete; stays left of `navigation` / `actions`. */
   status?: ReactNode
+  /** Rightmost 6px `<StatusLight>` indicator, pinned after `actions` on one shared vertical rail. */
+  statusLight?: ReactNode
   /**
    * Info-dense rows (model / branch / conversation IDs plus a message preview): in `<= 450px`
    * panes keep `secondary` and give it and the summary their own full-width lines under the
@@ -81,22 +85,30 @@ export function TimelineRowAction({ children, className }: TimelineRowActionProp
 }
 
 export function TimelineRow({
-  title, icon, spinning, error, summary, badges, secondary, status, stacked, trailing, actions,
+  title, icon, spinning, error, summary, badges, secondary, status, statusLight, stacked, trailing, actions,
   disclosure, navigation, tooltip, 'data-process-toggle': processToggle,
 }: TimelineRowProps): ReactNode {
   const baseId = useId()
   const titleId = `${baseId}-title`
   const summaryId = `${baseId}-summary`
   const statusId = `${baseId}-status`
+  const lightId = `${baseId}-light`
   const trailingId = `${baseId}-trailing`
   // 可访问名称引用真实节点（含 Badge / StatusLight 自身的 aria-label 与耗时），调用方无需重复拼字符串。
   const labelledBy = [
     titleId,
     summary ? summaryId : undefined,
     status != null ? statusId : undefined,
+    statusLight != null ? lightId : undefined,
     trailing != null ? trailingId : undefined,
   ].filter(Boolean).join(' ')
   const split = disclosure !== undefined && navigation !== undefined
+  const primaryAction = navigation?.onClick ?? disclosure?.onToggle
+  const handleRowSurfaceClick = (event: MouseEvent<HTMLDivElement>): void => {
+    if (primaryAction === undefined) return
+    if (!shouldTriggerSurfaceClick(event)) return
+    primaryAction()
+  }
   const chevron = disclosure !== undefined ? (
     <HelmxIcon name={disclosure.open ? 'chevron-down' : 'chevron-right'} size={11} className="helmx-timeline-row-chevron" />
   ) : null
@@ -166,6 +178,7 @@ export function TimelineRow({
         data-error={error ? '' : undefined}
         data-split={split ? '' : undefined}
         data-stacked={stacked ? '' : undefined}
+        onClick={primaryAction !== undefined ? handleRowSurfaceClick : undefined}
       >
         {split ? (
           <button
@@ -184,7 +197,20 @@ export function TimelineRow({
         {tooltip && (navigation !== undefined || disclosure !== undefined) ? (
           <Tooltip content={tooltip} className="helmx-timeline-row-tooltip">{main}</Tooltip>
         ) : main}
-        {actions != null ? <div className="helmx-timeline-row-actions">{actions}</div> : null}
+        {actions != null ? (
+          <div
+            className="helmx-timeline-row-actions"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {actions}
+          </div>
+        ) : null}
+        {statusLight != null ? (
+          <span className="helmx-timeline-row-light" id={lightId}>
+            {statusLight}
+          </span>
+        ) : null}
       </div>
     </div>
   )

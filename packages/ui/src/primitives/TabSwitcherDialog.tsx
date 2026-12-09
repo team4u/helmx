@@ -458,6 +458,8 @@ export function TabSwitcherDialog({
     ? labels.openTabsCount(items.length)
     : String(items.length)
 
+  const hasAnyClosable = onClose !== undefined && items.some((entry) => entry.fixed !== true)
+
   const renderTabRow = (
     item: TabStripItem,
     subtitle: ReactNode,
@@ -521,32 +523,40 @@ export function TabSwitcherDialog({
             {hasSubtitle && <span className="helmx-tab-switcher-subtitle">{subtitle}</span>}
           </span>
           {/* 当前标签只靠行高亮 + aria-current 表达，右侧不再叠加对勾。 */}
-          {hasIndicator && (
-            <span className="helmx-tab-switcher-trailing">
-              <TabIndicatorSlot
-                statusTone={item.statusTone}
-                statusLabel={item.statusLabel}
-                statusClassName="helmx-tab-switcher-status"
-                dirty={isDirty}
-                dirtyClassName="helmx-tab-switcher-dirty"
-              />
-            </span>
-          )}
         </button>
 
-        {(canPin || closable) && (
+        {canPin && (
+          <IconButton
+            icon="check"
+            size="sm"
+            variant="ghost"
+            label={`${pinLabel} ${item.label}`}
+            className="helmx-tab-switcher-action-btn"
+            onClick={() => onPin(item.key)}
+          />
+        )}
+
+        {hasIndicator && (
+          <span
+            className="helmx-tab-switcher-trailing"
+            onClick={() => {
+              onActivate(item.key)
+              onOpenChange(false)
+            }}
+          >
+            <TabIndicatorSlot
+              statusTone={item.statusTone}
+              statusLabel={item.statusLabel}
+              statusClassName="helmx-tab-switcher-status"
+              dirty={isDirty}
+              dirtyClassName="helmx-tab-switcher-dirty"
+            />
+          </span>
+        )}
+
+        {hasAnyClosable && (
           <div className="helmx-tab-switcher-row-actions">
-            {canPin && (
-              <IconButton
-                icon="check"
-                size="sm"
-                variant="ghost"
-                label={`${pinLabel} ${item.label}`}
-                className="helmx-tab-switcher-action-btn"
-                onClick={() => onPin(item.key)}
-              />
-            )}
-            {closable && (
+            {closable ? (
               <IconButton
                 icon="x"
                 size="sm"
@@ -555,6 +565,8 @@ export function TabSwitcherDialog({
                 className="helmx-tab-switcher-close"
                 onClick={() => onClose(item.key)}
               />
+            ) : (
+              <span className="helmx-tab-switcher-close-placeholder" aria-hidden="true" />
             )}
           </div>
         )}

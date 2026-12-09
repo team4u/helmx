@@ -607,7 +607,8 @@
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
-.term-overview-card:focus-within .helmx-card-actions { opacity: 1; }
+.term-overview-card:focus-within .helmx-card-actions,
+.term-overview-card:has([aria-expanded='true']) .helmx-card-actions { opacity: 1; }
 
 .term-select-overlay {
   position: absolute;
@@ -731,13 +732,16 @@
   }
 
   .term-sidebar-row:hover .term-sidebar-row-actions,
-  .term-sidebar-row:has(:focus-visible) .term-sidebar-row-actions { opacity: 1; }
+  .term-sidebar-row:has(:focus-visible) .term-sidebar-row-actions,
+  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-row-actions { opacity: 1; }
 
   .term-sidebar-row:hover .term-sidebar-row-actions > *,
-  .term-sidebar-row:has(:focus-visible) .term-sidebar-row-actions > * { pointer-events: auto; }
+  .term-sidebar-row:has(:focus-visible) .term-sidebar-row-actions > *,
+  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-row-actions > * { pointer-events: auto; }
 
   .term-sidebar-row:hover .term-sidebar-status-slot,
-  .term-sidebar-row:has(:focus-visible) .term-sidebar-status-slot { opacity: 0; }
+  .term-sidebar-row:has(:focus-visible) .term-sidebar-status-slot,
+  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-status-slot { opacity: 0; }
 
   .term-scroll-bottom-pill:hover { background: var(--bg-hover); color: var(--fg); }
   .term-overview-card:hover .helmx-card-actions { opacity: 1; }

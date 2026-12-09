@@ -1,9 +1,11 @@
 /*
  * Unified ExecutionCard & ModelBadge primitives (@helmx/ui).
  *
- * Header right rhythm: status light → open ↗ → action icons are spaced edge-to-edge at
- * `--exec-card-trailing-gap` (8px desktop / 10px touch). The ↗ affordance shares the ghost
- * action icon color, and the disclosure chevron stays muted gray when expanded (never accent).
+ * Header right rhythm: timing → open ↗ → action icons → rightmost status light are spaced
+ * edge-to-edge at `--exec-card-trailing-gap` (8px desktop / 10px touch). StatusLight is pinned
+ * to the far right edge so lights stay vertically aligned across cards regardless of action count.
+ * The ↗ affordance shares the ghost action icon color, and the disclosure chevron stays muted gray
+ * when expanded (never accent).
  */
 
 .helmx-model-badge {
@@ -154,6 +156,11 @@ button.helmx-exec-card-main:focus-visible {
   align-items: center;
   justify-content: center;
   flex: none;
+  margin-inline-start: var(--exec-card-trailing-gap);
+}
+
+.helmx-exec-card-header:has(> button.helmx-exec-card-main) > .helmx-exec-card-status {
+  cursor: pointer;
 }
 
 .helmx-exec-card-title {
@@ -210,11 +217,20 @@ button.helmx-exec-card-main:focus-visible {
 .helmx-exec-card-actions {
   display: inline-flex;
   align-items: center;
-  /* Main ends at the ↗ (or light) icon edge; subtract the first button's inner padding so the
+  /* Main ends at the ↗ (or timing) edge; subtract the first button's inner padding so the
    * icon edge-to-edge distance equals `--exec-card-trailing-gap` (3px desktop / 0px touch). */
   margin-inline-start: calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad));
   gap: var(--exec-card-action-gap);
   flex: none;
+}
+
+.helmx-exec-card-actions:not(:has(button, a, [role='button'])) {
+  display: none;
+}
+
+.helmx-exec-card-actions:has(button, a, [role='button']) + .helmx-exec-card-status {
+  /* Subtract the last action button's trailing padding so icon edge → status light equals `--exec-card-trailing-gap`. */
+  margin-inline-start: calc(var(--exec-card-trailing-gap) - var(--exec-card-action-pad));
 }
 
 .helmx-exec-card-actions :is(button, a) {

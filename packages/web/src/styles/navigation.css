@@ -520,6 +520,7 @@
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
   }
   .sidebar-overview-head .nav-item-row-actions { right: 0; }
+  .sidebar-overview-descendant .nav-item-row-actions { right: 8px; }
   .sidebar-overview-head-meta-actions-only { display: contents; }
   .sidebar-overview-desc-toggle:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
   .sidebar-view-all-btn:hover { background: var(--nav-list-hover-bg); color: var(--fg); }

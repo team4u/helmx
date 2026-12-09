@@ -11,6 +11,7 @@ import {
   IconButton,
   List,
   ListRow,
+  Stack,
   StatusLight,
   Switch,
 } from '@helmx/ui'
@@ -148,26 +149,28 @@ export function AcpAgentList({
                 </Badge>
               </span>
             }
-            trailing={<span className="tabular-nums acp-meta-strip">{procText}</span>}
-            status={<StatusLight tone={row.statusTone} label={statusLabel} />}
-            actions={
-              <>
+            trailing={
+              <Stack direction="horizontal" align="center" gap="sm">
+                <span className="tabular-nums acp-meta-strip">{procText}</span>
                 <Switch
                   checked={row.enabled}
                   disabled={busy}
                   aria-label={`Toggle ${row.name}`}
                   onChange={(checked) => onToggleEnabled(row, checked)}
                 />
-                <IconButton
-                  className="acp-row-delete-btn"
-                  variant="ghost"
-                  size="xs"
-                  icon="trash-2"
-                  label={t(ACP_DELETE)}
-                  disabled={busy || row.activeExecutions > 0}
-                  onClick={() => onRequestDelete(row)}
-                />
-              </>
+              </Stack>
+            }
+            status={<StatusLight tone={row.statusTone} label={statusLabel} />}
+            actions={
+              <IconButton
+                className="acp-row-delete-btn"
+                variant="ghost"
+                size="xs"
+                icon="trash-2"
+                label={t(ACP_DELETE)}
+                disabled={busy || row.activeExecutions > 0}
+                onClick={() => onRequestDelete(row)}
+              />
             }
             onSelect={() => onSelect(row.id)}
           />

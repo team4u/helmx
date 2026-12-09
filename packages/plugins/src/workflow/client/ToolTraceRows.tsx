@@ -295,7 +295,7 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
           ) : null}
         </>
       ) : undefined}
-      status={<StatusLight status={executionLightStatus(status)} label={displayStatusLabel} />}
+      statusLight={<StatusLight status={executionLightStatus(status)} label={displayStatusLabel} />}
       trailing={<ElapsedClock active={isActive} startedAt={liveStartAt} settledMs={settledMs} />}
       actions={execMeta?.worktree !== undefined || externalExecutionId !== undefined ? (
         <>
@@ -412,7 +412,7 @@ export function WorkflowToolView(props: ToolViewProps): ReactNode {
       error={isError}
       summary={summaryText}
       badges={totalNodes > 0 ? <Badge tone="neutral" mono>{`${doneNodes}/${totalNodes}`}</Badge> : undefined}
-      status={<StatusLight status={executionLightStatus(status)} label={statusLabel(status, locale)} />}
+      statusLight={<StatusLight status={executionLightStatus(status)} label={statusLabel(status, locale)} />}
       trailing={
         run !== undefined ? (
           <WorkflowTimingClock run={run} />
@@ -562,7 +562,7 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
         secondary={reportName && convId !== undefined ? <span className="wf-trace-id">#{convId}</span> : undefined}
         disclosure={{ open, controls: bodyId, label: reportToggleLabel(rowTitle, open, locale), onToggle: () => setOpen((value) => !value) }}
         navigation={navigation}
-        status={view.invalid ? (
+        statusLight={view.invalid ? (
           <StatusLight status="failed" label={t(COPY.reportInvalidBadge)} />
         ) : <StatusLight status={view.status} label={runStatusLabel(view.status, locale)} />}
         actions={(
@@ -664,7 +664,7 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
           label: `${rowTitle} — ${traceOpenParentLabel(parentConvId, locale)}`,
           onClick: () => ctx.openConversationDrawer(parentConvId),
         } : undefined}
-        status={view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : undefined}
+        statusLight={view.invalid ? <StatusLight status="failed" label={t(COPY.steerInvalidBadge)} /> : undefined}
         actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} /></TimelineRowAction>}
       />
 
@@ -783,7 +783,7 @@ export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
       error={isError}
       summary={displaySummary}
       secondary={model !== undefined ? <ModelBadge model={model} thinkingLevel={effort} /> : undefined}
-      status={<StatusLight status={executionLightStatus(lightStatus)} label={statusLabel(lightStatus, locale)} />}
+      statusLight={<StatusLight status={executionLightStatus(lightStatus)} label={statusLabel(lightStatus, locale)} />}
       trailing={<ElapsedClock active={isRunning} startedAt={props.startedAt} settledMs={props.durationMs} />}
     />
   )

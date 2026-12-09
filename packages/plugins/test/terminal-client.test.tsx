@@ -3737,18 +3737,24 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(attentionCard.classList.contains('helmx-select-card-warn'))
       assert.ok((attentionCard.textContent ?? '').includes('Waiting for approval'))
 
-      // Sibling actions (Rename / Close) live outside .helmx-select-card-trigger
+      // Sibling actions live in a single fixed `...` DropdownMenu outside .helmx-select-card-trigger
       const trigger = activeCard.querySelector('.helmx-select-card-trigger') as HTMLButtonElement | null
       assert.ok(trigger !== null)
-      const renameBtn = activeCard.querySelector('button[aria-label="重命名"]') as HTMLButtonElement | null
-      const closeBtn = activeCard.querySelector('button[aria-label="关闭终端"]') as HTMLButtonElement | null
-      assert.ok(renameBtn !== null && closeBtn !== null)
-      assert.equal(trigger.contains(renameBtn), false)
-      assert.equal(trigger.contains(closeBtn), false)
+      const actionsBtn = activeCard.querySelector('[data-testid="terminal-overview-actions-term-active"]') as HTMLButtonElement | null
+      assert.ok(actionsBtn !== null)
+      assert.equal(trigger.contains(actionsBtn), false)
+      assert.equal(activeCard.querySelectorAll('.helmx-card-actions button').length, 1, 'SelectCard header keeps one fixed menu trigger for status-light alignment')
 
-      // Clicking Rename opens modal without opening the terminal screen
+      // Opening menu and clicking Rename opens modal without opening the terminal screen
       await act(async () => {
-        renameBtn.click()
+        actionsBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const renameItem = document.body.querySelector<HTMLElement>('[data-testid="terminal-overview-rename-term-active"]')
+      const closeItem = document.body.querySelector<HTMLElement>('[data-testid="terminal-overview-close-term-active"]')
+      assert.ok(renameItem !== null && closeItem !== null)
+      await act(async () => {
+        renameItem.click()
       })
       assert.equal(harness.openScreenCalls.length, 0)
       const renameInput = mounted.container.querySelector('input[placeholder="输入终端标题"]')
@@ -5451,12 +5457,18 @@ describe('builtin:terminal client frontend', () => {
 
       // Closing a terminal from the sidebar opens ConfirmDialog without closing the sidebar yet,
       // and confirming close calls closeMobileSidebar().
-      const closeRowBtn = sidebarSlot.querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
-      assert.ok(closeRowBtn !== null)
-      assert.equal(closeRowBtn.getAttribute('data-sidebar-nav-close'), null)
-      assert.equal(closeRowBtn.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'false')
+      const rowMenuTrigger = sidebarSlot.querySelector<HTMLButtonElement>('[data-testid^="terminal-sidebar-actions-"]')
+      assert.ok(rowMenuTrigger !== null)
+      assert.equal(rowMenuTrigger.getAttribute('data-sidebar-nav-close'), null)
+      assert.equal(rowMenuTrigger.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'false')
       await act(async () => {
-        closeRowBtn.click()
+        rowMenuTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const closeRowItem = document.body.querySelector<HTMLElement>('[data-testid^="terminal-sidebar-close-"]')
+      assert.ok(closeRowItem !== null)
+      await act(async () => {
+        closeRowItem.click()
       })
       assert.equal(mobileCloseCalls, 0)
 
@@ -6134,13 +6146,21 @@ describe('builtin:terminal client frontend', () => {
       assert.equal(exitedCards.length, 1)
       assert.equal(exitedCards[0]?.getAttribute('data-terminal-id'), 't_exit0')
 
-      // Exited card shows direct Restart button
-      const restartBtn = mounted.container.querySelector(
-        '[data-testid="terminal-overview-restart-t_exit0"]',
+      // Exited card exposes Restart inside its single fixed `...` actions menu
+      const exitedMenuBtn = mounted.container.querySelector(
+        '[data-testid="terminal-overview-actions-t_exit0"]',
       ) as HTMLButtonElement | null
-      assert.ok(restartBtn !== null)
+      assert.ok(exitedMenuBtn !== null)
       await act(async () => {
-        restartBtn.click()
+        exitedMenuBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const restartItem = document.body.querySelector<HTMLElement>(
+        '[data-testid="terminal-overview-restart-t_exit0"]',
+      )
+      assert.ok(restartItem !== null)
+      await act(async () => {
+        restartItem.click()
       })
       assert.ok(actionCalls.some((c) => c.id === 'restart'))
 
@@ -8816,12 +8836,20 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         sidebarToggle.click()
         await new Promise((r) => setTimeout(r, 20))
       })
-      const newFromBtn = document.body.querySelector<HTMLButtonElement>(
+      const rowActionsTrigger = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sidebar-actions-term-src"]',
+      )
+      assert.ok(rowActionsTrigger !== null, 'sidebar row must expose single actions menu trigger')
+      await act(async () => {
+        rowActionsTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const newFromItem = document.body.querySelector<HTMLElement>(
         '[data-testid="terminal-sidebar-new-from-term-src"]',
       )
-      assert.ok(newFromBtn !== null, 'sidebar row must expose new-from-terminal icon button')
+      assert.ok(newFromItem !== null, 'sidebar row actions menu must expose new-from-terminal action')
       await act(async () => {
-        newFromBtn.click()
+        newFromItem.click()
         await new Promise((r) => setTimeout(r, 20))
       })
       const createBtn = [...mounted.container.querySelectorAll('button')].find((b) =>

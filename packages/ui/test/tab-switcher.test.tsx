@@ -226,6 +226,20 @@ test('TabSwitcherDialog SSR inline renders rows, metadata, headerActions, and he
   const t3Row = host.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-tab-key="t3"]')!
   assert.ok(t3Row.querySelector('.helmx-tab-switcher-title-line .helmx-tab-switcher-dirty') === null, 'no mid-title dirty dot')
   assert.ok(t3Row.querySelector('.helmx-tab-switcher-trailing .helmx-tab-switcher-dirty') !== null, 'dirty-only dot renders right-aligned in trailing')
+  // Alignment invariant: Pin sits BEFORE indicator; fixed tabs reserve the close-slot placeholder when any tab is closable.
+  const recentRow = host.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-tab-key="recent"]')!
+  assert.ok(recentRow.querySelector('.helmx-tab-switcher-row-actions .helmx-tab-switcher-close-placeholder') !== null, 'fixed tab reserves close-slot width so status dots align across fixed and closable rows')
+  const t1Row = host.querySelector<HTMLElement>('.helmx-tab-switcher-row[data-tab-key="t1"]')!
+  assert.deepEqual(
+    [...t1Row.children].map((el) => el.classList[0]),
+    ['helmx-tab-switcher-item', 'btn', 'helmx-tab-switcher-row-actions'],
+    'preview tab places Pin button before the single close slot rightmost',
+  )
+  assert.deepEqual(
+    [...t2Row.children].map((el) => el.classList[0]),
+    ['helmx-tab-switcher-item', 'helmx-tab-switcher-trailing', 'helmx-tab-switcher-row-actions'],
+    'status indicator renders right before the fixed single close slot',
+  )
 })
 
 test('TabSwitcherDialog DOM: MRU order, search >= 6, mobile no-autoFocus, desktop autoFocus, filtering, keyboard nav, close/pin without nested buttons, and focus return', async () => {

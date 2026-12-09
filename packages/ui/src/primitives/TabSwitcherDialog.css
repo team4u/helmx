@@ -296,11 +296,19 @@
 }
 
 .helmx-tab-switcher-trailing {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  min-width: 14px;
+  padding-inline: 4px;
   flex-shrink: 0;
+  cursor: pointer;
+}
+
+.helmx-tab-switcher-item > .helmx-tab-switcher-trailing {
+  margin-left: auto;
+  padding-inline: 0;
 }
 
 .helmx-tab-switcher-row-actions {
@@ -309,6 +317,12 @@
   gap: 2px;
   flex-shrink: 0;
   padding-right: 4px;
+}
+
+.helmx-tab-switcher-close-placeholder {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  flex-shrink: 0;
 }
 
 @media (hover: hover) {
@@ -328,7 +342,8 @@
   }
 
   .helmx-tab-switcher-action-btn.btn-icon-sm,
-  .helmx-tab-switcher-close.btn-icon-sm {
+  .helmx-tab-switcher-close.btn-icon-sm,
+  .helmx-tab-switcher-close-placeholder {
     width: 36px;
     height: 36px;
   }
@@ -364,7 +379,8 @@
   }
 
   .helmx-tab-switcher-action-btn.btn-icon-sm,
-  .helmx-tab-switcher-close.btn-icon-sm {
+  .helmx-tab-switcher-close.btn-icon-sm,
+  .helmx-tab-switcher-close-placeholder {
     width: 36px;
     height: 36px;
   }

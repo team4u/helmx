@@ -620,9 +620,9 @@ test('已结束的同步 isolation:worktree subagent 行在时间线直接挂载
     }),
   )
   try {
-    const statusNode = ui.container.querySelector('.helmx-timeline-row-status .helmx-status-light')
+    const statusNode = ui.container.querySelector('.helmx-timeline-row-light .helmx-status-light')
     assert.ok(statusNode !== null)
-    assert.match(statusNode.closest('.helmx-timeline-row-status')?.textContent ?? '', /Aborted/)
+    assert.match(statusNode.closest('.helmx-timeline-row-light')?.textContent ?? '', /Aborted/)
     assert.ok(ui.container.querySelector('.wf-wt-badge') !== null, '同步中止隔离行应展示 worktree 徽章')
     const inspectBtn = ui.container.querySelector('.helmx-timeline-row-actions [aria-label="View changes: helmx/spawn-sync601"]') as HTMLButtonElement | null
     assert.ok(inspectBtn !== null, '已结束同步隔离行应在右侧渲染只读检视图标按钮')

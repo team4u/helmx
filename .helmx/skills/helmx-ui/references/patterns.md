@@ -989,19 +989,15 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
       error={failed}
       summary={failed ? String(props.result ?? '').split(/\r?\n/, 1)[0] : '2 of 3 done'}
       disclosure={props.disclosure}
-      status={(
-        <>
-          <Badge tone="accent" mono>2/3</Badge>
-          <StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />
-        </>
-      )}
+      status={<Badge tone="accent" mono>2/3</Badge>}
+      statusLight={<StatusLight tone={failed ? 'failed' : running ? 'working' : 'done'} label={failed ? 'Failed' : running ? 'Running' : 'Done'} />}
       trailing={props.durationMs !== undefined ? formatDurationMs(props.durationMs) : undefined}
     />
   )
 }
 ```
 
-- Four-zone DOM order: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`trailing`, `status`) → **Actions**. Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`) + a local `disclosure` and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` wrapped in `<TimelineRowAction>`.
+- Zone DOM order: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`trailing`, `status` badges/stats) → `navigation` (`external-link`) → **Actions** → **Rightmost `statusLight`** (`<StatusLight>`). Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`) + a local `disclosure` and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` wrapped in `<TimelineRowAction>`.
 - `navigation` (`{ label, onClick }`) is the only way to express a jump target — never a bare `external-link` button in `actions`. With both `disclosure` and `navigation`, the disclosure owns chevron + icon and the navigation button owns title onwards; siblings, never nested.
 - Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are their button's hover `title`; `aria-describedby` stays free for `tooltip`.
 - Space: single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px`); `stacked` rows (subagent / workflow / report cards) keep `secondary` and stack title → `secondary` → summary in narrow panes.

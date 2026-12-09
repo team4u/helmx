@@ -676,8 +676,8 @@ test('TimelineRow CSS: narrow container stacks only opt-in `stacked` rows — ti
     'calc((var(--timeline-row-height) - 1.4em) / 2) 4px',
     'stacked body top padding centres the first text line on --timeline-row-height / 2 (bottom padding stays 4px)',
   )
-  const topPinned = blocks.find((b) => b.selector.split(',').map((s) => s.trim()).join(', ') === `${STACKED_ROOT} .helmx-timeline-row-disclosure, ${STACKED_ROOT} .helmx-timeline-row-actions`)
-  assert.equal(topPinned?.decls['align-self'], 'flex-start', 'stacked disclosure and actions stay top-pinned so the wrapped body owns the row height')
+  const topPinned = blocks.find((b) => b.selector.split(',').map((s) => s.trim()).join(', ') === `${STACKED_ROOT} .helmx-timeline-row-disclosure, ${STACKED_ROOT} .helmx-timeline-row-actions, ${STACKED_ROOT} .helmx-timeline-row-light`)
+  assert.equal(topPinned?.decls['align-self'], 'flex-start', 'stacked disclosure, actions, and statusLight stay top-pinned so the wrapped body owns the row height')
   assert.equal(
     rule('.helmx-timeline-row-actions')['margin-block-start'],
     'calc((var(--timeline-row-height) - var(--timeline-row-action-target)) / 2)',
@@ -755,5 +755,61 @@ test('TimelineRow CSS: status zone is a flex group so a badge and a status light
     })
     host.remove()
     style.remove()
+  }
+})
+
+test('TimelineRow: `statusLight` pins rightmost after `actions`, wires aria-labelledby, and delegates clicks to primary action', async () => {
+  let navClicks = 0
+  let actionClicks = 0
+  const ui = await mount(
+    e(TimelineRow, {
+      title: 'Fix auth',
+      icon: 'bot',
+      summary: 'editing...',
+      trailing: '2m04s',
+      status: e(Badge, { tone: 'neutral', mono: true }, '2/3'),
+      navigation: {
+        label: 'Open Fix auth',
+        onClick: () => {
+          navClicks += 1
+        },
+      },
+      actions: e(
+        TimelineRowAction,
+        null,
+        e(IconButton, {
+          variant: 'ghost',
+          size: 'xs',
+          icon: 'file-diff',
+          label: 'View diff',
+          onClick: () => {
+            actionClicks += 1
+          },
+        }),
+      ),
+      statusLight: e(StatusLight, { tone: 'working', label: 'Running' }),
+    }),
+  )
+  try {
+    const root = ui.host.querySelector<HTMLElement>('.helmx-timeline-row')!
+    assert.deepEqual(
+      [...root.children].map((el) => el.classList[0]),
+      ['helmx-timeline-row-body', 'helmx-timeline-row-actions', 'helmx-timeline-row-light'],
+      'statusLight renders rightmost after actions',
+    )
+    const body = root.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    const light = root.querySelector<HTMLElement>('.helmx-timeline-row-light')!
+    const actionBtn = root.querySelector<HTMLButtonElement>('.helmx-timeline-row-actions button')!
+    assert.ok(body.getAttribute('aria-labelledby')?.includes(light.id), 'aria-labelledby includes statusLight id')
+    assert.ok(body.querySelector('.helmx-timeline-row-status .badge')?.textContent === '2/3', 'result badges stay inside body before navigation')
+
+    await act(async () => {
+      light.click()
+      actionBtn.click()
+    })
+    assert.equal(navClicks, 1, 'clicking rightmost statusLight delegates to navigation')
+    assert.equal(actionClicks, 1, 'clicking action button stays isolated and does not trigger row navigation')
+  } finally {
+    await ui.unmount()
   }
 })

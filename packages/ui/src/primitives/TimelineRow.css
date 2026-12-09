@@ -21,9 +21,11 @@
  * happens to declare `container-type`. A row cannot be its own container (a
  * container is never its own descendant), which is why the wrapper exists.
  *
- * Right rhythm: status light → open ↗ → action icons are spaced edge-to-edge at
- * `--timeline-row-trailing-gap` (8px desktop / 10px touch). The ↗ affordance shares the ghost
- * action icon color, and the disclosure chevron stays muted gray when expanded (never accent).
+ * Right rhythm: result (`trailing` + `status` badges) → open ↗ → action icons → rightmost
+ * `statusLight` are spaced edge-to-edge at `--timeline-row-trailing-gap` (8px desktop / 10px
+ * touch). Every row's status light stays pinned on one vertical right rail regardless of whether
+ * `navigation` or `actions` are present. The ↗ affordance shares the ghost action icon color, and
+ * the disclosure chevron stays muted gray when expanded (never accent).
  */
 .helmx-timeline-row-container {
   container-type: inline-size;
@@ -218,6 +220,23 @@
   outline-offset: -1px;
 }
 
+.helmx-timeline-row-light {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: var(--timeline-row-trailing-gap);
+}
+
+.helmx-timeline-row-actions:has(button, a, [role='button']) + .helmx-timeline-row-light {
+  /* Subtract the last action button's trailing padding so icon edge → status light equals `--timeline-row-trailing-gap`. */
+  margin-inline-start: calc(var(--timeline-row-trailing-gap) - var(--timeline-row-action-pad));
+}
+
+.helmx-timeline-row:has(> button.helmx-timeline-row-body, > .helmx-timeline-row-tooltip > button.helmx-timeline-row-body) > .helmx-timeline-row-light {
+  cursor: pointer;
+}
+
 .helmx-timeline-row-chevron {
   flex: none;
   color: var(--fg-muted);
@@ -245,6 +264,19 @@
 @media (hover: hover) {
   .helmx-timeline-row :is(button.helmx-timeline-row-body, button.helmx-timeline-row-disclosure):hover {
     background: var(--bg-hover);
+  }
+  /* When no visible actions sit between body and rightmost statusLight, keep hover highlight continuous across the light tail. */
+  .helmx-timeline-row:not([data-split]):not(:has(> .helmx-timeline-row-actions button, > .helmx-timeline-row-actions a, > .helmx-timeline-row-actions [role='button'])):has(> .helmx-timeline-row-light):is(:has(> button.helmx-timeline-row-body:hover), :has(> .helmx-timeline-row-tooltip > button.helmx-timeline-row-body:hover), :has(> .helmx-timeline-row-light:hover)) {
+    background: var(--bg-hover);
+  }
+  .helmx-timeline-row:not([data-split]):not(:has(> .helmx-timeline-row-actions button, > .helmx-timeline-row-actions a, > .helmx-timeline-row-actions [role='button'])):has(> .helmx-timeline-row-light) button.helmx-timeline-row-body:hover {
+    background: transparent;
+  }
+  .helmx-timeline-row[data-split]:has(> .helmx-timeline-row-light:hover) button.helmx-timeline-row-body {
+    background: var(--bg-hover);
+  }
+  .helmx-timeline-row[data-split]:has(> .helmx-timeline-row-light:hover) .helmx-timeline-row-link {
+    color: var(--fg);
   }
   .helmx-timeline-row button:hover .helmx-timeline-row-chevron { opacity: 1; }
   .helmx-timeline-row button:hover .helmx-timeline-row-link { color: var(--fg); }
@@ -341,8 +373,12 @@
     color: var(--fg-secondary);
   }
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-disclosure,
-  .helmx-timeline-row[data-stacked] .helmx-timeline-row-actions {
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-actions,
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-light {
     align-self: flex-start;
+  }
+  .helmx-timeline-row[data-stacked] .helmx-timeline-row-light {
+    height: var(--timeline-row-height);
   }
   /* 按钮盒比行高矮（桌面 22px vs 26px）：下移差值的一半，让动作图标落在首行中轴上（触屏差值为 0）。 */
   .helmx-timeline-row[data-stacked] .helmx-timeline-row-actions {

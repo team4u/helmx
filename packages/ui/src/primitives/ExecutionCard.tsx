@@ -9,15 +9,17 @@
  * - Container cards (multi-step workflow runs) add `containerHeader` for clear parent-child hierarchy;
  * - Narrow containers (`<= 420px`) keep the title uncramped by flowing `idTag` and `timing` into
  *   the Meta row; touch pointers (`pointer: coarse`) enlarge buttons to 32px real hit targets;
- * - Header right rhythm (`ExecutionCard.css`): status light → `navigation` ↗ → `actions` icons are
- *   spaced edge-to-edge (`--exec-card-trailing-gap`), so `actions` must stay icon-only 12px buttons;
+ * - Header right rhythm (`ExecutionCard.css`): `timing` → `navigation` ↗ → `actions` icons →
+ *   rightmost `status` light are spaced edge-to-edge (`--exec-card-trailing-gap`), so `actions`
+ *   must stay icon-only 12px buttons and every card's status light stays pinned on one vertical rail;
  * - Meta / live text lines start at the title's left edge (indented past the chevron when the card
  *   has one), so a card never shows two left edges; the model badge in Meta is plain metadata text.
  */
-import { useId, type ReactNode } from 'react'
+import { useId, type MouseEvent, type ReactNode } from 'react'
 import { hasRenderable } from '../has-renderable.js'
 import { HelmxIcon } from '../icons.js'
 import { joinClass } from '../join-class.js'
+import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
 import type { TimelineRowDisclosure } from './TimelineRow.js'
 
 export type ExecutionCardTone = 'default' | 'warn' | 'error'
@@ -87,7 +89,14 @@ export function ExecutionCard({
   const hasChildren = hasRenderable(children)
 
   const split = disclosure !== undefined && navigation !== undefined
+  const primaryAction = navigation?.onClick ?? disclosure?.onToggle
   const labelledBy = [titleId, statusId, hasTiming ? timingId : undefined].filter(Boolean).join(' ')
+
+  const handleHeaderSurfaceClick = (event: MouseEvent<HTMLDivElement>): void => {
+    if (primaryAction === undefined) return
+    if (!shouldTriggerSurfaceClick(event)) return
+    primaryAction()
+  }
 
   const chevron =
     disclosure !== undefined ? (
@@ -98,6 +107,7 @@ export function ExecutionCard({
       />
     ) : null
 
+  const hasTrail = hasTiming || navigation !== undefined
   const headerCore = (
     <>
       {!split ? chevron : null}
@@ -110,19 +120,18 @@ export function ExecutionCard({
         </span>
       ) : null}
       {hasBadges ? <span className="helmx-exec-card-badges">{badges}</span> : null}
-      <span className="helmx-exec-card-trail">
-        {hasTiming ? (
-          <span className="helmx-exec-card-timing-inline tabular-nums" id={timingId}>
-            {timing}
-          </span>
-        ) : null}
-        <span className="helmx-exec-card-status" id={statusId}>
-          {status}
+      {hasTrail ? (
+        <span className="helmx-exec-card-trail">
+          {hasTiming ? (
+            <span className="helmx-exec-card-timing-inline tabular-nums" id={timingId}>
+              {timing}
+            </span>
+          ) : null}
+          {navigation !== undefined ? (
+            <HelmxIcon name="external-link" size={11} className="helmx-exec-card-link" />
+          ) : null}
         </span>
-        {navigation !== undefined ? (
-          <HelmxIcon name="external-link" size={11} className="helmx-exec-card-link" />
-        ) : null}
-      </span>
+      ) : null}
     </>
   )
 
@@ -160,7 +169,10 @@ export function ExecutionCard({
       data-tone={tone !== 'default' ? tone : undefined}
       data-open={disclosure !== undefined ? (disclosure.open ? 'true' : 'false') : undefined}
     >
-      <div className="helmx-exec-card-header">
+      <div
+        className="helmx-exec-card-header"
+        onClick={primaryAction !== undefined ? handleHeaderSurfaceClick : undefined}
+      >
         {split ? (
           <button
             type="button"
@@ -177,7 +189,19 @@ export function ExecutionCard({
 
         {mainTrigger}
 
-        {hasActions ? <div className="helmx-exec-card-actions">{actions}</div> : null}
+        {hasActions ? (
+          <div
+            className="helmx-exec-card-actions"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            {actions}
+          </div>
+        ) : null}
+
+        <span className="helmx-exec-card-status" id={statusId}>
+          {status}
+        </span>
       </div>
 
       {hasBodySection ? (

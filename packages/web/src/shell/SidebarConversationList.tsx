@@ -54,7 +54,6 @@ import {
   ConversationItemHeadMeta,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
-import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
@@ -506,8 +505,26 @@ const SidebarWorkingSetDescendantRow = memo(
       onOpenSplit,
     })
 
-    const hasDescMeta =
-      subtreeCount > 0 || chipAnchor !== undefined || presence.paneTag !== null || status.hasLight
+    const hasDescLeading = subtreeCount > 0 || chipAnchor !== undefined || presence.paneTag !== null
+    const descLeading = hasDescLeading ? (
+      <>
+        {subtreeCount > 0 && (
+          <span
+            className={`sidebar-overview-desc-children tabular-nums${(descendant.subtreeActiveCount ?? 0) > 0 ? ' is-active' : ''}`}
+            title={descendantMetaTitle}
+          >
+            <HelmxIcon name="git-branch" size={9} /> {subtreeCount}
+          </span>
+        )}
+        {chipAnchor !== undefined && (
+          <ElapsedTimer
+            since={chipAnchor.since}
+            className={`sidebar-overview-desc-time mono tabular-nums${chipAnchor.kind === 'waiting' ? ' is-warn' : ''}`}
+          />
+        )}
+        <SidebarPaneTag paneTag={presence.paneTag} />
+      </>
+    ) : undefined
 
     return (
       <div
@@ -524,32 +541,24 @@ const SidebarWorkingSetDescendantRow = memo(
         >
           <span className="nav-item-label">{titleText}</span>
         </button>
-        {hasDescMeta && (
-          <span className="nav-item-meta">
-            {subtreeCount > 0 && (
-              <span
-                className={`sidebar-overview-desc-children tabular-nums${(descendant.subtreeActiveCount ?? 0) > 0 ? ' is-active' : ''}`}
-                title={descendantMetaTitle}
-              >
-                <HelmxIcon name="git-branch" size={9} /> {subtreeCount}
-              </span>
-            )}
-            {chipAnchor !== undefined && (
-              <ElapsedTimer
-                since={chipAnchor.since}
-                className={`sidebar-overview-desc-time mono tabular-nums${chipAnchor.kind === 'waiting' ? ' is-warn' : ''}`}
+        <ConversationItemHeadMeta
+          className="nav-item-meta sidebar-overview-head-meta"
+          actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
+          statusSlotClassName="sidebar-status-slot"
+          actionsClassName="nav-item-row-actions"
+          leading={descLeading}
+          status={status}
+          actions={
+            batchMode ? null : (
+              <ConversationViewActionsMenu
+                conversation={descendant.conv}
+                targetConversationId={descendant.conv.id}
+                onOpenSplit={onOpenSplit}
+                triggerTabIndex={-1}
               />
-            )}
-            <SidebarPaneTag paneTag={presence.paneTag} />
-            <ConversationStatusLight
-              conv={status.conv}
-              background={status.background}
-              aggregate={status.aggregate}
-              showDone={status.showDone}
-              slotClassName="sidebar-status-slot"
-            />
-          </span>
-        )}
+            )
+          }
+        />
       </div>
     )
   },

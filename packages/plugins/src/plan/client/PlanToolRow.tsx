@@ -97,12 +97,14 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
       disclosure={props.disclosure}
       navigation={{ label: ariaLabel, onClick: () => ctx.openWorkbench(PLAN_PANEL_ID) }}
       status={
-        <>
-          {versionText ? <Badge tone="neutral" mono>{versionText}</Badge> : null}
-          {outcomeBadge ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.text}</Badge> : null}
-          <StatusLight tone={lightTone} label={lightLabel} />
-        </>
+        versionText || outcomeBadge ? (
+          <>
+            {versionText ? <Badge tone="neutral" mono>{versionText}</Badge> : null}
+            {outcomeBadge ? <Badge tone={outcomeBadge.tone}>{outcomeBadge.text}</Badge> : null}
+          </>
+        ) : undefined
       }
+      statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
       trailing={durationText}
     />
   )
