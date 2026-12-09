@@ -40,6 +40,7 @@ import {
   type AcpExecutionRecord,
   type SwarmMemberDriverCapability,
 } from '../src/acp.js'
+import { ACP_EXECUTION_MAX_ENTRIES } from '../src/acp/contracts.js'
 import {
   MemoryConfigStore,
   MemoryDocStore,
@@ -723,5 +724,44 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     assert.equal(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', spawnedMember.executionId), undefined)
     assert.equal(driver.getLiveSnapshot(spawnedMember.executionId), undefined)
     assert.equal(env.issuedTokens[env.issuedTokens.length - 1]!.disposed, true)
+  })
+
+  test('reconcile bounds executions KV to ACP_EXECUTION_MAX_ENTRIES by dropping the stalest records first', async () => {
+    const env = await setup()
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'bulk',
+      name: 'Bulk',
+      enabled: true,
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      selectedModels: [{ id: 'fake-model-1' }],
+    })
+    // Records must reference a configured agent and a live conversation to survive the orphan/TTL sweep.
+    const base = Date.now() - ACP_EXECUTION_MAX_ENTRIES
+    for (let i = 0; i < ACP_EXECUTION_MAX_ENTRIES + 2; i += 1) {
+      const rec: AcpExecutionRecord = {
+        executionId: `acp_bulk_${String(i).padStart(4, '0')}`,
+        agentId: 'bulk',
+        parentConversationId: 1,
+        nodeId: 'local',
+        cwd: env.tmp,
+        model: 'fake-model-1',
+        status: 'completed',
+        toolCalls: [],
+        outputPreview: '',
+        createdAt: base,
+        updatedAt: base + i,
+      }
+      env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, rec.executionId, JSON.stringify(rec))
+    }
+    // Hot-enable runs prepare -> start -> reconcile()
+    await env.host.disable(ACP_PLUGIN_ID)
+    await env.host.enable(ACP_PLUGIN_ID)
+
+    const survivors = env.kvStore.list(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV).items.map((item) => item.key)
+    assert.equal(survivors.length, ACP_EXECUTION_MAX_ENTRIES)
+    assert.equal(survivors.includes('acp_bulk_0000'), false, 'stalest record must be dropped')
+    assert.equal(survivors.includes('acp_bulk_0001'), false, 'second stalest record must be dropped')
+    assert.equal(survivors.includes('acp_bulk_0002'), true, 'third record must survive')
   })
 })

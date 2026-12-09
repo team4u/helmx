@@ -60,6 +60,8 @@ import {
   prepareAcpLaunch,
   settleAcpUsage,
   type ParsedInitializeInfo,
+  type ParsedSessionCatalog,
+  type PreparedLaunchSpec,
 } from './dialects.js'
 import { AcpJsonRpcTransport } from './protocol.js'
 import {
@@ -102,6 +104,30 @@ export interface AcpSessionSlot {
   liveRecord?: AcpExecutionRecord
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
+}
+
+/** Inputs of a fresh slot open; `openColdResumedSlot` derives the identity fields from `record` instead. */
+export interface AcpFreshSlotOptions {
+  agent: AcpAgentConfig
+  executionId: string
+  parentConversationId: number
+  nodeId: string
+  cwd: string
+  modelOption: AcpModelOption
+  thinkingLevel?: string
+  dedicated: boolean
+  mcpServers: AcpMcpServerHttpSpec[]
+  requireMcpHttp?: boolean
+  tokenHandle?: ScopedProcessTokenHandle
+  allowActionsKey?: string
+  signal?: AbortSignal
+}
+
+export type AcpColdResumeOptions = Omit<
+  AcpFreshSlotOptions,
+  'executionId' | 'parentConversationId' | 'nodeId' | 'cwd'
+> & {
+  record: AcpExecutionRecord
 }
 
 export interface AcpTurnRunOptions {
@@ -386,18 +412,7 @@ export class AcpProcessPool {
       }
     }
 
-    if (surviving.length > ACP_EXECUTION_MAX_ENTRIES) {
-      surviving.sort((a, b) => a.value.updatedAt - b.value.updatedAt)
-      const toDrop = surviving.length - ACP_EXECUTION_MAX_ENTRIES
-      let dropped = 0
-      for (const item of surviving) {
-        if (dropped >= toDrop) break
-        if (this.slots.has(item.key)) continue
-        this.executionsKv.delete(item.key)
-        dropped += 1
-        dirty = true
-      }
-    }
+    if (this.evictOverflowEntries(surviving)) dirty = true
 
     if (dirty) await this.executionsKv.flush()
   }
@@ -470,19 +485,7 @@ export class AcpProcessPool {
 
   async persistExecutionRecord(record: AcpExecutionRecord): Promise<void> {
     this.executionsKv.set(record.executionId, this.sanitizeExecutionRecord(record))
-    // Keep total KV entries bounded by ACP_EXECUTION_MAX_ENTRIES.
-    const all = listAllKvEntries(this.executionsKv)
-    if (all.length > ACP_EXECUTION_MAX_ENTRIES) {
-      all.sort((a, b) => a.value.updatedAt - b.value.updatedAt)
-      const excess = all.length - ACP_EXECUTION_MAX_ENTRIES
-      let removed = 0
-      for (const item of all) {
-        if (removed >= excess) break
-        if (item.key === record.executionId || this.slots.has(item.key)) continue
-        this.executionsKv.delete(item.key)
-        removed += 1
-      }
-    }
+    this.evictOverflowEntries(listAllKvEntries(this.executionsKv), record.executionId)
     await this.executionsKv.flush()
   }
 
@@ -564,28 +567,14 @@ export class AcpProcessPool {
       })
       launchCleanup = launch.cleanupLogFile
 
-      const pipe = await this.ctx.host.openPipeProcess(
+      const launched = await this.launchAcpTransport(launch, {
         nodeId,
-        {
-          command: launch.command,
-          args: launch.args,
-          cwd,
-          env: launch.env,
-          detachable: true,
-          timeoutMs: this.probeTimeoutMs,
-        },
-        signal,
-      )
-      transport = new AcpJsonRpcTransport({
-        pipe,
-        redact: (text) => this.ctx.host.redact(text),
-      })
-
-      const initRaw = await transport.request('initialize', buildInitializeParams(), {
+        cwd,
         timeoutMs: this.probeTimeoutMs,
         signal,
       })
-      const initInfo = parseInitializeResult(initRaw)
+      transport = launched.transport
+      const { initInfo } = launched
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
       const sessionRaw = await this.requestSessionOpenWithAuth({
@@ -594,7 +583,7 @@ export class AcpProcessPool {
         timeoutMs: this.probeTimeoutMs,
         signal,
         open: () =>
-          transport!.request(
+          launched.transport.request(
             'session/new',
             { cwd, mcpServers: [] },
             { timeoutMs: this.probeTimeoutMs, signal },
@@ -826,14 +815,14 @@ export class AcpProcessPool {
           slot.initInfo.supportsImages,
         )
 
-        let turnResult = await this.runSessionPrompt({
+        const turnBase = {
           slot,
           agent,
-          promptBlocks,
           parentConversationId: request.parentConversationId,
           record,
           signal: request.signal,
-        })
+        }
+        let turnResult = await this.runSessionPrompt({ ...turnBase, promptBlocks })
 
         let finalReturnValue: unknown = this.ctx.host.redact(turnResult.text)
 
@@ -844,14 +833,7 @@ export class AcpProcessPool {
           } else if (!slot.transport.isClosed && !request.signal?.aborted) {
             // Up to 1 corrective retry in the same ACP session.
             const retryBlocks = [{ type: 'text', text: buildSchemaRetryPrompt(request.schema, firstCheck.reason) }]
-            turnResult = await this.runSessionPrompt({
-              slot,
-              agent,
-              promptBlocks: retryBlocks,
-              parentConversationId: request.parentConversationId,
-              record,
-              signal: request.signal,
-            })
+            turnResult = await this.runSessionPrompt({ ...turnBase, promptBlocks: retryBlocks })
             const secondCheck = extractAndValidateJsonForSchema(turnResult.text, request.schema)
             finalReturnValue = secondCheck.ok
               ? secondCheck.value
@@ -891,93 +873,17 @@ export class AcpProcessPool {
   // Shared Session Open / Cold Resume / Prompt Execution (reused by Swarm driver)
   // -------------------------------------------------------------------------
 
-  async openFreshSlot(opts: {
-    agent: AcpAgentConfig
-    executionId: string
-    parentConversationId: number
-    nodeId: string
-    cwd: string
-    modelOption: AcpModelOption
-    thinkingLevel?: string
-    dedicated: boolean
-    mcpServers: AcpMcpServerHttpSpec[]
-    requireMcpHttp?: boolean
-    tokenHandle?: ScopedProcessTokenHandle
-    allowActionsKey?: string
-    signal?: AbortSignal
-  }): Promise<AcpSessionSlot> {
-    this.ensureCapacityForAgent(opts.agent)
-    this.openingByAgent.set(opts.agent.id, (this.openingByAgent.get(opts.agent.id) ?? 0) + 1)
-    let reservedReleased = false
-    const releaseOpening = (): void => {
-      if (reservedReleased) return
-      reservedReleased = true
-      const next = (this.openingByAgent.get(opts.agent.id) ?? 1) - 1
-      if (next <= 0) this.openingByAgent.delete(opts.agent.id)
-      else this.openingByAgent.set(opts.agent.id, next)
-    }
-
-    const secretEnv = await this.loadAgentSecrets(opts.agent)
-    const launch = prepareAcpLaunch({
-      command: opts.agent.command,
-      args: opts.agent.args,
-      env: opts.agent.env,
-      secretEnv,
-      nodeId: opts.nodeId,
-      dataDir: this.ctx.dataDir,
-      logKey: opts.executionId,
-    })
-
-    let transport: AcpJsonRpcTransport | undefined
-    try {
-      const pipe = await this.ctx.host.openPipeProcess(
-        opts.nodeId,
-        {
-          command: launch.command,
-          args: launch.args,
-          cwd: opts.cwd,
-          env: launch.env,
-          detachable: true,
-          timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        },
-        opts.signal,
-      )
-      transport = new AcpJsonRpcTransport({
-        pipe,
-        redact: (text) => this.ctx.host.redact(text),
-      })
-
-      const initRaw = await transport.request('initialize', buildInitializeParams(), {
-        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        signal: opts.signal,
-      })
-      const initInfo = parseInitializeResult(initRaw)
-
-      if (opts.requireMcpHttp && !initInfo.supportsMcpHttp) {
-        throw new HelmxError(
-          'acp_mcp_http_unsupported',
-          `ACP agent '${opts.agent.id}' does not advertise agentCapabilities.mcpCapabilities.http = true`,
-          400,
-          { agentId: opts.agent.id },
-        )
-      }
-
-      const useMcp = opts.mcpServers.length > 0 && initInfo.supportsMcpHttp
-      const effectiveMcpServers = useMcp ? opts.mcpServers : []
-      let boundTokenHandle = useMcp ? opts.tokenHandle : undefined
-      if (!useMcp && opts.tokenHandle !== undefined) {
-        opts.tokenHandle.dispose()
-      }
-
+  async openFreshSlot(opts: AcpFreshSlotOptions): Promise<AcpSessionSlot> {
+    return this.openSlot(opts, async ({ transport, initInfo, mcpServers }) => {
       const sessionRaw = await this.requestSessionOpenWithAuth({
         transport,
         authMethods: initInfo.authMethods,
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
         signal: opts.signal,
         open: () =>
-          transport!.request(
+          transport.request(
             'session/new',
-            { cwd: opts.cwd, mcpServers: effectiveMcpServers },
+            { cwd: opts.cwd, mcpServers },
             { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
           ),
       })
@@ -989,262 +895,49 @@ export class AcpProcessPool {
           502,
         )
       }
-
-      const slot: AcpSessionSlot = {
-        executionId: opts.executionId,
-        agentId: opts.agent.id,
-        parentConversationId: opts.parentConversationId,
-        nodeId: opts.nodeId,
-        cwd: opts.cwd,
-        acpSessionId: catalog.sessionId,
-        transport,
-        initInfo,
-        ...(catalog.modelConfigOptionId ? { modelConfigOptionId: catalog.modelConfigOptionId } : {}),
-        ...(catalog.thinkingConfigOptionId ? { thinkingConfigOptionId: catalog.thinkingConfigOptionId } : {}),
-        ...(launch.logFilePath ? { logFilePath: launch.logFilePath } : {}),
-        ...(launch.cleanupLogFile ? { cleanupLogFile: launch.cleanupLogFile } : {}),
-        status: 'idle',
-        lastActiveAt: Date.now(),
-        dedicated: opts.dedicated,
-        ...(boundTokenHandle !== undefined ? { tokenHandle: boundTokenHandle } : {}),
-        ...(opts.allowActionsKey !== undefined ? { allowActionsKey: useMcp ? opts.allowActionsKey : '' } : {}),
-      }
-      boundTokenHandle = undefined
-
-      transport.setHandlers({
-        onClose: () => {
-          if (this.slots.get(slot.executionId) === slot) {
-            this.slots.delete(slot.executionId)
-            this.releaseSlotResources(slot)
-            this.publishStatus()
-          }
-        },
-      })
-
-      await this.applyModelAndThinking(slot, opts.modelOption, opts.thinkingLevel, opts.signal)
-
-      this.slots.set(slot.executionId, slot)
-      releaseOpening()
-      this.publishStatus()
-      return slot
-    } catch (err) {
-      releaseOpening()
-      opts.tokenHandle?.dispose()
-      transport?.close()
-      launch.cleanupLogFile?.()
-      throw err
-    }
+      return catalog
+    })
   }
 
-  async openColdResumedSlot(opts: {
-    agent: AcpAgentConfig
-    record: AcpExecutionRecord
-    modelOption: AcpModelOption
-    thinkingLevel?: string
-    dedicated: boolean
-    mcpServers: AcpMcpServerHttpSpec[]
-    requireMcpHttp?: boolean
-    tokenHandle?: ScopedProcessTokenHandle
-    allowActionsKey?: string
-    signal?: AbortSignal
-  }): Promise<AcpSessionSlot> {
-    if (!opts.record.acpSessionId) {
+  async openColdResumedSlot(opts: AcpColdResumeOptions): Promise<AcpSessionSlot> {
+    const { record, ...rest } = opts
+    const persistedSessionId = record.acpSessionId
+    if (!persistedSessionId) {
       throw new HelmxError(
         'acp_session_unresumable',
-        `ACP execution '${opts.record.executionId}' has no persisted acpSessionId and cannot be resumed`,
+        `ACP execution '${record.executionId}' has no persisted acpSessionId and cannot be resumed`,
         409,
-        { executionId: opts.record.executionId },
+        { executionId: record.executionId },
       )
     }
-
-    this.ensureCapacityForAgent(opts.agent)
-    this.openingByAgent.set(opts.agent.id, (this.openingByAgent.get(opts.agent.id) ?? 0) + 1)
-    let reservedReleased = false
-    const releaseOpening = (): void => {
-      if (reservedReleased) return
-      reservedReleased = true
-      const next = (this.openingByAgent.get(opts.agent.id) ?? 1) - 1
-      if (next <= 0) this.openingByAgent.delete(opts.agent.id)
-      else this.openingByAgent.set(opts.agent.id, next)
-    }
-
-    const secretEnv = await this.loadAgentSecrets(opts.agent)
-    const launch = prepareAcpLaunch({
-      command: opts.agent.command,
-      args: opts.agent.args,
-      env: opts.agent.env,
-      secretEnv,
-      nodeId: opts.record.nodeId,
-      dataDir: this.ctx.dataDir,
-      logKey: opts.record.executionId,
-    })
-
-    let transport: AcpJsonRpcTransport | undefined
-    try {
-      const pipe = await this.ctx.host.openPipeProcess(
-        opts.record.nodeId,
-        {
-          command: launch.command,
-          args: launch.args,
-          cwd: opts.record.cwd,
-          env: launch.env,
-          detachable: true,
+    return this.openSlot(
+      {
+        ...rest,
+        executionId: record.executionId,
+        parentConversationId: record.parentConversationId,
+        nodeId: record.nodeId,
+        cwd: record.cwd,
+      },
+      async ({ transport, initInfo, mcpServers }) => {
+        if (!initInfo.resumable && !initInfo.loadable) {
+          throw new HelmxError(
+            'acp_session_unresumable',
+            `ACP agent '${opts.agent.id}' supports neither session/resume nor session/load; cannot resume '${record.executionId}'`,
+            409,
+            { executionId: record.executionId, agentId: opts.agent.id },
+          )
+        }
+        const sessionRaw = await this.requestSessionOpenWithAuth({
+          transport,
+          authMethods: initInfo.authMethods,
           timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        },
-        opts.signal,
-      )
-      transport = new AcpJsonRpcTransport({
-        pipe,
-        redact: (text) => this.ctx.host.redact(text),
-      })
-
-      const initRaw = await transport.request('initialize', buildInitializeParams(), {
-        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        signal: opts.signal,
-      })
-      const initInfo = parseInitializeResult(initRaw)
-
-      if (opts.requireMcpHttp && !initInfo.supportsMcpHttp) {
-        throw new HelmxError(
-          'acp_mcp_http_unsupported',
-          `ACP agent '${opts.agent.id}' does not advertise agentCapabilities.mcpCapabilities.http = true`,
-          400,
-          { agentId: opts.agent.id },
-        )
-      }
-
-      const useMcp = opts.mcpServers.length > 0 && initInfo.supportsMcpHttp
-      const effectiveMcpServers = useMcp ? opts.mcpServers : []
-      let boundTokenHandle = useMcp ? opts.tokenHandle : undefined
-      if (!useMcp && opts.tokenHandle !== undefined) {
-        opts.tokenHandle.dispose()
-      }
-
-      if (!initInfo.resumable && !initInfo.loadable) {
-        throw new HelmxError(
-          'acp_session_unresumable',
-          `ACP agent '${opts.agent.id}' supports neither session/resume nor session/load; cannot resume '${opts.record.executionId}'`,
-          409,
-          { executionId: opts.record.executionId, agentId: opts.agent.id },
-        )
-      }
-
-      const openResult = await this.requestSessionOpenWithAuth({
-        transport,
-        authMethods: initInfo.authMethods,
-        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
-        signal: opts.signal,
-        open: async () => {
-          let result: unknown
-          let resumed = false
-          let lastResumeErr: unknown
-
-          if (initInfo.resumable) {
-            try {
-              result = await transport!.request(
-                'session/resume',
-                {
-                  sessionId: opts.record.acpSessionId,
-                  cwd: opts.record.cwd,
-                  mcpServers: effectiveMcpServers,
-                },
-                { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
-              )
-              resumed = true
-            } catch (err) {
-              if (isAuthRequiredRpcError(err)) throw err
-              lastResumeErr = err
-            }
-          }
-
-          if (!resumed && initInfo.loadable) {
-            // Suppress historical replay `session/update` notifications while `session/load` is in flight.
-            let loading = true
-            transport!.setHandlers({
-              onNotification: () => {
-                if (loading) return
-              },
-            })
-            try {
-              result = await transport!.request(
-                'session/load',
-                {
-                  sessionId: opts.record.acpSessionId,
-                  cwd: opts.record.cwd,
-                  mcpServers: effectiveMcpServers,
-                },
-                { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal: opts.signal },
-              )
-              resumed = true
-            } catch (err) {
-              if (isAuthRequiredRpcError(err)) throw err
-              lastResumeErr = err
-            } finally {
-              loading = false
-            }
-          }
-
-          if (!resumed) {
-            throw new HelmxError(
-              'acp_session_unresumable',
-              `Failed to resume ACP session '${opts.record.acpSessionId}' for execution '${opts.record.executionId}': ${this.ctx.host.redact(errorMessageOf(lastResumeErr))}`,
-              409,
-              { executionId: opts.record.executionId, acpSessionId: opts.record.acpSessionId },
-            )
-          }
-
-          return result
-        },
-      })
-
-      const catalog = parseSessionOpenResult(openResult, initInfo.initModels)
-      const effectiveSessionId = catalog.sessionId || opts.record.acpSessionId
-
-      const slot: AcpSessionSlot = {
-        executionId: opts.record.executionId,
-        agentId: opts.agent.id,
-        parentConversationId: opts.record.parentConversationId,
-        nodeId: opts.record.nodeId,
-        cwd: opts.record.cwd,
-        acpSessionId: effectiveSessionId,
-        transport,
-        initInfo,
-        ...(catalog.modelConfigOptionId ? { modelConfigOptionId: catalog.modelConfigOptionId } : {}),
-        ...(catalog.thinkingConfigOptionId ? { thinkingConfigOptionId: catalog.thinkingConfigOptionId } : {}),
-        ...(launch.logFilePath ? { logFilePath: launch.logFilePath } : {}),
-        ...(launch.cleanupLogFile ? { cleanupLogFile: launch.cleanupLogFile } : {}),
-        status: 'idle',
-        lastActiveAt: Date.now(),
-        dedicated: opts.dedicated,
-        ...(boundTokenHandle !== undefined ? { tokenHandle: boundTokenHandle } : {}),
-        ...(opts.allowActionsKey !== undefined ? { allowActionsKey: useMcp ? opts.allowActionsKey : '' } : {}),
-      }
-      boundTokenHandle = undefined
-
-      transport.setHandlers({
-        onClose: () => {
-          if (this.slots.get(slot.executionId) === slot) {
-            this.slots.delete(slot.executionId)
-            this.releaseSlotResources(slot)
-            this.publishStatus()
-          }
-        },
-      })
-
-      // Unconditionally re-apply model & thinkingLevel after cold resume/load!
-      await this.applyModelAndThinking(slot, opts.modelOption, opts.thinkingLevel, opts.signal)
-
-      this.slots.set(slot.executionId, slot)
-      releaseOpening()
-      this.publishStatus()
-      return slot
-    } catch (err) {
-      releaseOpening()
-      opts.tokenHandle?.dispose()
-      transport?.close()
-      launch.cleanupLogFile?.()
-      throw err
-    }
+          signal: opts.signal,
+          open: () => this.resumeOrLoadSession(transport, record, initInfo, mcpServers, opts.signal),
+        })
+        const catalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
+        return { ...catalog, sessionId: catalog.sessionId || persistedSessionId }
+      },
+    )
   }
 
   async applyModelAndThinking(
@@ -1253,55 +946,32 @@ export class AcpProcessPool {
     thinkingLevel: string | undefined,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (slot.modelConfigOptionId) {
-      try {
-        await slot.transport.request(
-          'session/set_config_option',
-          {
-            sessionId: slot.acpSessionId,
-            configId: slot.modelConfigOptionId,
-            value: modelOption.id,
-          },
-          { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-        )
-      } catch (err) {
-        if (isMethodNotFoundError(err)) {
-          await slot.transport.request(
-            'session/set_model',
-            { sessionId: slot.acpSessionId, modelId: modelOption.id },
-            { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-          )
-        } else {
-          throw err
-        }
-      }
-    } else {
-      try {
-        await slot.transport.request(
-          'session/set_model',
-          { sessionId: slot.acpSessionId, modelId: modelOption.id },
-          { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-        )
-      } catch (err) {
-        if (isMethodNotFoundError(err)) {
-          await slot.transport.request(
-            'session/set_config_option',
-            { sessionId: slot.acpSessionId, configId: 'model', value: modelOption.id },
-            { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-          )
-        } else {
-          throw err
-        }
-      }
+    const request = (method: string, params: Record<string, unknown>): Promise<unknown> =>
+      slot.transport.request(
+        method,
+        { sessionId: slot.acpSessionId, ...params },
+        { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
+      )
+    // Agents expose either a discovered config option or the legacy `session/set_model`; fall back on method-not-found.
+    const setModel: [string, Record<string, unknown>] = ['session/set_model', { modelId: modelOption.id }]
+    const setConfigOption = (configId: string): [string, Record<string, unknown>] => [
+      'session/set_config_option',
+      { configId, value: modelOption.id },
+    ]
+    const [primaryMethod, primaryParams] = slot.modelConfigOptionId
+      ? setConfigOption(slot.modelConfigOptionId)
+      : setModel
+    const [fallbackMethod, fallbackParams] = slot.modelConfigOptionId ? setModel : setConfigOption('model')
+    try {
+      await request(primaryMethod, primaryParams)
+    } catch (err) {
+      if (!isMethodNotFoundError(err)) throw err
+      await request(fallbackMethod, fallbackParams)
     }
 
     if (thinkingLevel !== undefined && thinkingLevel !== '') {
       const configId = modelOption.thinkingOptionId ?? slot.thinkingConfigOptionId ?? 'thought_level'
-      await slot.transport.request(
-        'session/set_config_option',
-        { sessionId: slot.acpSessionId, configId, value: thinkingLevel },
-        { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
-      )
+      await request('session/set_config_option', { configId, value: thinkingLevel })
     }
   }
 
@@ -1511,11 +1181,7 @@ export class AcpProcessPool {
           },
         }),
       onClose: (err) => {
-        if (this.slots.get(slot.executionId) === slot) {
-          this.slots.delete(slot.executionId)
-          this.releaseSlotResources(slot)
-          this.publishStatus()
-        }
+        this.retireClosedSlot(slot)
         if (!timedOut && !aborted) {
           rejectTurn(err ?? new HelmxError('acp_transport_closed', 'ACP process closed during turn', 502))
         }
@@ -1622,15 +1288,7 @@ export class AcpProcessPool {
       turnAbort.signal.removeEventListener('abort', onExternalAbort)
       // Restore passive close handler once turn settles.
       if (!slot.transport.isClosed) {
-        slot.transport.setHandlers({
-          onClose: () => {
-            if (this.slots.get(slot.executionId) === slot) {
-              this.slots.delete(slot.executionId)
-              this.releaseSlotResources(slot)
-              this.publishStatus()
-            }
-          },
-        })
+        slot.transport.setHandlers({ onClose: () => this.retireClosedSlot(slot) })
       }
     }
   }
@@ -1684,6 +1342,181 @@ export class AcpProcessPool {
       'acp_auth_failed',
       `ACP authentication failed: ${this.ctx.host.redact(errorMessageOf(lastErr))}`,
       502,
+    )
+  }
+
+  /**
+   * Reserves capacity, launches + initializes the CLI, binds the MCP token, then lets `openSession` run the
+   * session RPC (`session/new` vs resume/load). Any failure releases the reservation, token, process and log file.
+   */
+  private async openSlot(
+    params: AcpFreshSlotOptions,
+    openSession: (ctx: {
+      transport: AcpJsonRpcTransport
+      initInfo: ParsedInitializeInfo
+      mcpServers: AcpMcpServerHttpSpec[]
+    }) => Promise<ParsedSessionCatalog>,
+  ): Promise<AcpSessionSlot> {
+    this.ensureCapacityForAgent(params.agent)
+    this.openingByAgent.set(params.agent.id, (this.openingByAgent.get(params.agent.id) ?? 0) + 1)
+    let reservedReleased = false
+    const releaseOpening = (): void => {
+      if (reservedReleased) return
+      reservedReleased = true
+      const next = (this.openingByAgent.get(params.agent.id) ?? 1) - 1
+      if (next <= 0) this.openingByAgent.delete(params.agent.id)
+      else this.openingByAgent.set(params.agent.id, next)
+    }
+
+    let transport: AcpJsonRpcTransport | undefined
+    let cleanupLogFile: (() => void) | undefined
+    try {
+      const launch = prepareAcpLaunch({
+        command: params.agent.command,
+        args: params.agent.args,
+        env: params.agent.env,
+        secretEnv: await this.loadAgentSecrets(params.agent),
+        nodeId: params.nodeId,
+        dataDir: this.ctx.dataDir,
+        logKey: params.executionId,
+      })
+      cleanupLogFile = launch.cleanupLogFile
+      const launched = await this.launchAcpTransport(launch, {
+        nodeId: params.nodeId,
+        cwd: params.cwd,
+        timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
+        signal: params.signal,
+      })
+      transport = launched.transport
+      const { initInfo } = launched
+
+      if (params.requireMcpHttp && !initInfo.supportsMcpHttp) {
+        throw new HelmxError(
+          'acp_mcp_http_unsupported',
+          `ACP agent '${params.agent.id}' does not advertise agentCapabilities.mcpCapabilities.http = true`,
+          400,
+          { agentId: params.agent.id },
+        )
+      }
+      // Without MCP HTTP support the caller's token is useless: dispose it now instead of binding it to the slot.
+      const useMcp = params.mcpServers.length > 0 && initInfo.supportsMcpHttp
+      const tokenHandle = useMcp ? params.tokenHandle : undefined
+      if (!useMcp) params.tokenHandle?.dispose()
+
+      const catalog = await openSession({
+        transport,
+        initInfo,
+        mcpServers: useMcp ? params.mcpServers : [],
+      })
+
+      const slot: AcpSessionSlot = {
+        executionId: params.executionId,
+        agentId: params.agent.id,
+        parentConversationId: params.parentConversationId,
+        nodeId: params.nodeId,
+        cwd: params.cwd,
+        acpSessionId: catalog.sessionId,
+        transport,
+        initInfo,
+        ...(catalog.modelConfigOptionId ? { modelConfigOptionId: catalog.modelConfigOptionId } : {}),
+        ...(catalog.thinkingConfigOptionId ? { thinkingConfigOptionId: catalog.thinkingConfigOptionId } : {}),
+        ...(launch.logFilePath ? { logFilePath: launch.logFilePath } : {}),
+        ...(cleanupLogFile ? { cleanupLogFile } : {}),
+        status: 'idle',
+        lastActiveAt: Date.now(),
+        dedicated: params.dedicated,
+        ...(tokenHandle !== undefined ? { tokenHandle } : {}),
+        ...(params.allowActionsKey !== undefined
+          ? { allowActionsKey: useMcp ? params.allowActionsKey : '' }
+          : {}),
+      }
+      transport.setHandlers({ onClose: () => this.retireClosedSlot(slot) })
+
+      await this.applyModelAndThinking(slot, params.modelOption, params.thinkingLevel, params.signal)
+
+      this.slots.set(params.executionId, slot)
+      releaseOpening()
+      this.publishStatus()
+      return slot
+    } catch (err) {
+      releaseOpening()
+      params.tokenHandle?.dispose()
+      transport?.close()
+      cleanupLogFile?.()
+      throw err
+    }
+  }
+
+  /**
+   * Starts the prepared launch, wraps the pipe in a JSON-RPC transport and completes `initialize`.
+   * A failed start closes the transport before rethrowing; the caller keeps owning `launch.cleanupLogFile`.
+   */
+  private async launchAcpTransport(
+    launch: PreparedLaunchSpec,
+    opts: { nodeId: string; cwd: string; timeoutMs: number; signal?: AbortSignal },
+  ): Promise<{ transport: AcpJsonRpcTransport; initInfo: ParsedInitializeInfo }> {
+    const pipe = await this.ctx.host.openPipeProcess(
+      opts.nodeId,
+      {
+        command: launch.command,
+        args: launch.args,
+        cwd: opts.cwd,
+        env: launch.env,
+        detachable: true,
+        timeoutMs: opts.timeoutMs,
+      },
+      opts.signal,
+    )
+    const transport = new AcpJsonRpcTransport({ pipe, redact: (text) => this.ctx.host.redact(text) })
+    try {
+      const initRaw = await transport.request('initialize', buildInitializeParams(), {
+        timeoutMs: opts.timeoutMs,
+        signal: opts.signal,
+      })
+      return { transport, initInfo: parseInitializeResult(initRaw) }
+    } catch (err) {
+      transport.close()
+      throw err
+    }
+  }
+
+  /**
+   * `session/resume`, falling back to `session/load` when resume is unsupported or fails; callers have already
+   * rejected agents supporting neither. Historical replay `session/update` notifications emitted during
+   * `session/load` are dropped; `openSlot` installs the slot handlers right after the session opens.
+   */
+  private async resumeOrLoadSession(
+    transport: AcpJsonRpcTransport,
+    record: AcpExecutionRecord,
+    initInfo: ParsedInitializeInfo,
+    mcpServers: AcpMcpServerHttpSpec[],
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const session = { sessionId: record.acpSessionId, cwd: record.cwd, mcpServers }
+    const requestOpts = { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal }
+    let lastError: unknown
+    if (initInfo.resumable) {
+      try {
+        return await transport.request('session/resume', session, requestOpts)
+      } catch (err) {
+        if (isAuthRequiredRpcError(err)) throw err
+        lastError = err
+      }
+    }
+    if (initInfo.loadable) {
+      transport.setHandlers({ onNotification: () => undefined })
+      try {
+        return await transport.request('session/load', session, requestOpts)
+      } catch (err) {
+        if (isAuthRequiredRpcError(err)) throw err
+        lastError = err
+      }
+    }
+    throw new HelmxError(
+      'acp_session_unresumable',
+      `Failed to resume ACP session '${record.acpSessionId}' for execution '${record.executionId}': ${this.ctx.host.redact(errorMessageOf(lastError))}`,
+      409,
+      { executionId: record.executionId, acpSessionId: record.acpSessionId },
     )
   }
 
@@ -1838,11 +1671,41 @@ export class AcpProcessPool {
     }
   }
 
+  /**
+   * Deletes the oldest-updated KV records beyond `ACP_EXECUTION_MAX_ENTRIES`, never touching live slots or `keep`.
+   * Sorts `entries` in place; returns whether anything was deleted.
+   */
+  private evictOverflowEntries(
+    entries: Array<{ key: string; value: AcpExecutionRecord }>,
+    keep?: string,
+  ): boolean {
+    if (entries.length <= ACP_EXECUTION_MAX_ENTRIES) return false
+    entries.sort((a, b) => a.value.updatedAt - b.value.updatedAt)
+    let excess = entries.length - ACP_EXECUTION_MAX_ENTRIES
+    let dropped = 0
+    for (const item of entries) {
+      if (excess <= 0) break
+      if (item.key === keep || this.slots.has(item.key)) continue
+      this.executionsKv.delete(item.key)
+      excess -= 1
+      dropped += 1
+    }
+    return dropped > 0
+  }
+
   private releaseSlotResources(slot: AcpSessionSlot): void {
     slot.liveRecord = undefined
     slot.tokenHandle?.dispose()
     slot.tokenHandle = undefined
     slot.cleanupLogFile?.()
+  }
+
+  /** Forgets a closed slot and releases its resources, unless it was already removed or replaced. */
+  private retireClosedSlot(slot: AcpSessionSlot): void {
+    if (this.slots.get(slot.executionId) !== slot) return
+    this.slots.delete(slot.executionId)
+    this.releaseSlotResources(slot)
+    this.publishStatus()
   }
 
   destroySlot(slot: AcpSessionSlot): void {

@@ -645,6 +645,70 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     )
   })
 
+  test('cold resume falls back to session/load when session/resume fails and never loads an agent without load support', async () => {
+    const { host, tmp } = await setupHost()
+    const fallbackTrace = join(tmp, 'load-fallback.json')
+    const resumeOnlyTrace = join(tmp, 'resume-only.json')
+    await saveFakeAgent(host, 'resume-fails', {
+      env: { FAKE_ACP_STATE_FILE: fallbackTrace, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1', FAKE_ACP_FAIL_RESUME: '1' },
+    })
+    await saveFakeAgent(host, 'resume-only-fails', {
+      env: { FAKE_ACP_STATE_FILE: resumeOnlyTrace, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '0', FAKE_ACP_FAIL_RESUME: '1' },
+    })
+
+    const executionIds: Record<string, string> = {}
+    for (const id of ['resume-fails', 'resume-only-fails']) {
+      await host.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: 1,
+          prompt: `init ${id}`,
+          agentType: `acp:${id}`,
+          onResolved: (info) => {
+            executionIds[id] = info.executionId!
+          },
+        } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      )
+      await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: id })
+    }
+
+    // Rejected session/resume on a resumable+loadable agent -> session/load fallback with replay filtered
+    const reply = (await host.runHookAround(
+      'agent_spawn',
+      {
+        parentConversationId: 1,
+        prompt: 'after failed resume',
+        agentType: 'acp:resume-fails',
+        resume: executionIds['resume-fails']!,
+      } satisfies AgentSpawnRequest,
+      async () => 'fallback',
+    )) as string
+    assert.ok(reply.includes('after failed resume') && !reply.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), reply)
+    const fallbackEvents = readTrace(fallbackTrace).map((e) => e['event'])
+    assert.ok(fallbackEvents.indexOf('session/resume') < fallbackEvents.lastIndexOf('session/load'))
+
+    // Rejected session/resume on a resume-only agent -> 409 acp_session_unresumable carrying the resume error, no session/load
+    await assert.rejects(
+      host.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: 1,
+          prompt: 'cannot resume',
+          agentType: 'acp:resume-only-fails',
+          resume: executionIds['resume-only-fails']!,
+        } satisfies AgentSpawnRequest,
+        async () => 'fallback',
+      ),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'acp_session_unresumable' &&
+        err.status === 409 &&
+        err.message.includes('session expired'),
+    )
+    assert.equal(readTrace(resumeOnlyTrace).some((e) => e['event'] === 'session/load'), false)
+  })
+
   test('request.schema returns parsed JS value with 1-shot corrective retry & request.gate executes once', async () => {
     const { host, gateCalls } = await setupHost()
     await saveFakeAgent(host, 'schema-retry', {
