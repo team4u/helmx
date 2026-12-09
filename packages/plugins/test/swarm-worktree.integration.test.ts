@@ -1,7 +1,7 @@
 /**
  * `builtin:swarm` Worktree 隔离、交接快照、持有锁与收尾恢复组合层集成测试（Integration 档）：
  * 1) Author(worktree) + Verifier(readonly) 真实 Git Worktree 交接快照、空闲期 ManagedWorktreeHold
- *    防删与阻塞 worktree 停用、两态 close_group(409 vs keepWorktree 保留合入、历史 tag 切换) 与 closed/detached 读取；
+ *    防删与阻塞 worktree 停用、两态 close_group(409 vs keepWorktree 保留合入、历史 tag 切换) 与全员已删孤儿组回收；
  * 2) builtin:workflow 停用 + builtin:worktree 启用时的零静态依赖隔离派工与清理；
  * 3) close_group force 出口（ignored 构建产物默认可收尾、真实脏成员默认拒绝、force: true 强制清理）；
  * 4) 真实子进程 SIGKILL 中断 worktree 成员生成 -> 重启无缝续跑、保留 worktree 并正常关组回收。
@@ -58,7 +58,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       if (sharedRoot) rmSync(sharedRoot, { recursive: true, force: true })
     })
 
-  test('swarm-int2: Author(worktree) + Verifier(readonly) handoff, hold blocks workflow disable & cleanup_worktree, two-mode close_group retain & merge, and closed/detached board_status', async (t) => {
+  test('swarm-int2: Author(worktree) + Verifier(readonly) handoff, hold blocks workflow disable & cleanup_worktree, two-mode close_group retain & merge, and coordinator-tree deletion purges closed groups', async (t) => {
     const env = sharedEnv!
     const repoDir = gitTemplate.cloneTo(join(useTempDir(t, 'helmx-swarm-int2-repo-'), 'repo'))
     try {
@@ -398,14 +398,20 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       await cleanupWorktreeLikeUser(kernel, { worktreeId: keptWorker.worktreeId, force: true })
       assert.equal(kernel.conversations.getConversation(coord.id).tags.includes(ARCHIVED_COORDINATOR_TAG), true, 'closing again re-swaps to the history tag')
 
-      // Closed group and coordinatorDetached fallback: delete coordinator #C, board_status & board_read still work!
+      // Deleting the coordinator cascades to every worker conversation, so both closed groups become
+      // all-deleted orphans: the live reconcile purges them (record + directory) and board_status reports 404.
       await kernel.conversations.deleteConversation(coord.id)
       await waitFor(async () => {
-        const view = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
-        return view.group.coordinatorDetached === true && view.group.status === 'closed'
+        for (const id of [groupId, recreated.groupId]) {
+          try {
+            await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId: id })
+            return false
+          } catch (err) {
+            if (!(err instanceof HelmxError && err.code === 'swarm_group_not_found' && err.status === 404)) throw err
+          }
+        }
+        return true
       })
-      const finalPosts = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
-      assert.ok(finalPosts.posts.length >= 4)
     } finally {
       env.faux.setResponses([])
     }

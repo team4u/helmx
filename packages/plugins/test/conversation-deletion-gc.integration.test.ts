@@ -130,6 +130,12 @@ test('builtin:swarm purges orphaned group directory once coordinator and all mem
   try {
     const { kernel, faux } = rt
     const groupDirOf = (groupId: string) => join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
+    // The purge removes the group directory and then re-syncs the public index; both are part of "purged".
+    const indexHas = (groupId: string): boolean =>
+      (kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as { groups: Array<{ id: string }> }).groups.some(
+        (g) => g.id === groupId,
+      )
+    const waitForPurged = (groupId: string) => waitFor(() => !existsSync(groupDirOf(groupId)) && !indexHas(groupId))
 
     // --- Scenario A: live deletion ---
     const coordA = await kernel.conversations.createConversation({ title: 'Swarm Coord A' })
@@ -171,11 +177,9 @@ test('builtin:swarm purges orphaned group directory once coordinator and all mem
 
     // Delete coordinator conversation (last remaining participant): group becomes unreachable and its directory + index must be purged.
     await kernel.conversations.deleteConversation(coordA.id)
-    await waitFor(() => !existsSync(groupDirOf(createdA.groupId)))
-    const indexAfterA = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as {
-      groups: Array<{ id: string }>
-    }
-    assert.equal(indexAfterA.groups.some((g) => g.id === createdA.groupId), false)
+    await waitForPurged(createdA.groupId)
+    assert.equal(existsSync(groupDirOf(createdA.groupId)), false)
+    assert.equal(indexHas(createdA.groupId), false)
 
     // --- Scenario B: deleted while builtin:swarm is disabled -> cleaned on re-enable reconcile ---
     const coordB = await kernel.conversations.createConversation({ title: 'Swarm Coord B' })
@@ -198,11 +202,9 @@ test('builtin:swarm purges orphaned group directory once coordinator and all mem
     assert.equal(existsSync(groupDirOf(createdB.groupId)), true, 'disabled plugin does not run live hooks')
 
     await kernel.plugins.enable(SWARM_PLUGIN_ID)
-    await waitFor(() => !existsSync(groupDirOf(createdB.groupId)))
-    const indexAfterB = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as {
-      groups: Array<{ id: string }>
-    }
-    assert.equal(indexAfterB.groups.some((g) => g.id === createdB.groupId), false)
+    await waitForPurged(createdB.groupId)
+    assert.equal(existsSync(groupDirOf(createdB.groupId)), false)
+    assert.equal(indexHas(createdB.groupId), false)
   } finally {
     await rt.close()
     await cleanupDir(dataDir)
