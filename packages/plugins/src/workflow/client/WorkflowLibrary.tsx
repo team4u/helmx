@@ -1233,6 +1233,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                     <ListRow
                       key={preset.id}
                       data-preset-id={preset.id}
+                      className="wf-quick-run-row"
                       selected={selectedPresetId === preset.id}
                       tone={unhealthy ? 'warn' : preset.lastRun?.status === 'failed' ? 'danger' : 'default'}
                       title={preset.name}
@@ -1246,23 +1247,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                             {targetText}
                           </span>
                         )
-                      }
-                      trailing={
-                        <Button
-                          variant="secondary"
-                          size="xs"
-                          icon="play"
-                          className="wf-quick-run-btn"
-                          pending={runningThis}
-                          disabled={unhealthy || quickRunCtl.pending}
-                          title={unhealthy ? preset.health.message : undefined}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handlePresetQuickRunClick(preset)
-                          }}
-                        >
-                          {t(COPY.run)}
-                        </Button>
                       }
                       status={
                         <StatusLight
@@ -1284,6 +1268,23 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                                 : t(COPY.presetsNeverRun)
                           }
                         />
+                      }
+                      actions={
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          icon="play"
+                          className="wf-quick-run-btn"
+                          pending={runningThis}
+                          disabled={unhealthy || quickRunCtl.pending}
+                          title={unhealthy ? preset.health.message : undefined}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handlePresetQuickRunClick(preset)
+                          }}
+                        >
+                          {t(COPY.run)}
+                        </Button>
                       }
                       onSelect={() => handleOpenPreset(preset.id)}
                     />
@@ -1356,6 +1357,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                   <ListRow
                     key={item.name}
                     data-workflow-name={item.name}
+                    className={quickRunnable ? 'wf-quick-run-row' : undefined}
                     selected={selectedName === item.name}
                     tone={item.metadataError ? 'warn' : 'default'}
                     leading={
@@ -1382,7 +1384,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                         t(COPY.libNoDescription)
                       )
                     }
-                    trailing={
+                    actions={
                       quickRunnable ? (
                         <Button
                           variant="secondary"

@@ -297,6 +297,10 @@
   color: var(--fg-muted);
 }
 
+.helmx-list-row.wf-quick-run-row .helmx-list-row-actions {
+  opacity: 1;
+}
+
 @media (hover: none) {
   .wf-quick-run-btn {
     min-height: 28px;

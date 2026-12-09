@@ -1648,13 +1648,21 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       ['Import script', 'New preset'],
     )
 
-    // Preset rows stay compact (no leading icon, no wrapping meta row, no timestamp, no row pin action)
+    // Preset rows stay compact: StatusLight precedes the trailing Run action button (no leading icon/meta/timestamp/pin)
     const stageRow = ui.container.querySelector('[data-preset-id="preset_stage"]')!
     const prodRow = ui.container.querySelector('[data-preset-id="preset_prod"]')!
     assert.ok(stageRow.querySelector('.helmx-list-row-leading') === null, '预设行不重复渲染闪电图标')
     assert.ok(stageRow.querySelector('.helmx-list-row-meta') === null, '预设行不渲染多行折行 meta 槽位')
-    assert.ok(stageRow.querySelector('.helmx-list-row-actions') === null, '预设行尾不再常驻置顶按钮')
+    assert.ok(stageRow.querySelector('.helmx-list-row-trailing') === null, '预设行不再展示上次运行耗时与时间戳')
     assert.ok(stageRow.querySelector('.wf-lib-row-facts') === null, '预设行不再展示上次运行耗时与时间戳')
+    const stageStatus = stageRow.querySelector('.helmx-list-row-status')!
+    const stageActions = stageRow.querySelector('.helmx-list-row-actions')!
+    assert.ok(stageStatus !== null && stageActions !== null)
+    assert.ok(
+      Boolean(stageStatus.compareDocumentPosition(stageActions) & 4),
+      '指示灯必须位于运行按钮左侧，使运行按钮与下方列表右侧对齐',
+    )
+    assert.equal(stageActions.querySelectorAll('button').length, 1, '预设行尾仅保留运行按钮，无置顶图钉按钮')
     assert.equal(
       stageRow.querySelector('.helmx-list-row-desc')?.textContent,
       'Pull latest image and rebuild staging',
@@ -1671,14 +1679,15 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     const brokenRunBtn = brokenCard.querySelector('.wf-quick-run-btn') as HTMLButtonElement
     assert.equal(brokenRunBtn.disabled, true, '异常预设禁止点击运行')
 
-    // Definition row quick-run button uses the same trailing secondary Button as presets, and omits file size / timestamp
+    // Definition row quick-run button uses the same actions slot as presets, and omits file size / timestamp
     const releaseRow = ui.container.querySelector('.helmx-list-row[data-workflow-name="release"]')!
     const auditRow = ui.container.querySelector('.helmx-list-row[data-workflow-name="audit"]')!
     assert.ok(releaseRow.querySelector('.wf-lib-row-facts') === null, '工作流定义行不再展示更新时间与文件大小')
     assert.ok(releaseRow.querySelector('.helmx-list-row-trailing') === null)
+    assert.ok(releaseRow.querySelector('.helmx-list-row-actions') === null)
     assert.ok(auditRow.querySelector('.helmx-list-row-meta') === null, '无徽章的定义行不渲染空 meta 槽位')
-    const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-trailing .wf-quick-run-btn') as HTMLButtonElement | null
-    assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应在 trailing 使用统一的快捷运行按钮')
+    const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-actions .wf-quick-run-btn') as HTMLButtonElement | null
+    assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应在 actions 使用与预设对齐的统一快捷运行按钮')
 
     // 1. Direct preset run (confirmBeforeRun=false) immediately calls run({ preset }) and opens RunDrawer
     const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-quick-run-btn') as HTMLButtonElement
