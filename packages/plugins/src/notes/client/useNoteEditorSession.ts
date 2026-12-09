@@ -710,7 +710,8 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
               ...currentNote,
               path: res.path,
               title: res.title,
-              sha256: res.sha256 ?? currentNote.sha256,
+              // Rename never returns a digest and keeps file content intact, so `currentNote.sha256`
+              // from the spread above stays the CAS token for the next save.
               modifiedAt: res.modifiedAt,
               size: res.size,
             }
