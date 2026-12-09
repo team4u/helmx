@@ -70,8 +70,11 @@ export function TemplateDetailDrawer({
     isDirty: isTemplateFormDirty,
     validate: (draft) => validateTemplateForm(draft, isNew, t),
     save: saveTemplateForm,
-    // The server echo (trimmed, normalized) is the clean draft to keep editing from.
-    settle: (_submitted, saved) => createInitialTemplateForm(saved, false),
+    // The server echo is the clean baseline, but a same-ID refresh may have landed while the request
+    // was in flight: fields changed since submission (that refresh) are kept and stay dirty against
+    // the echo, so the newer server state is neither rolled back nor reported as saved.
+    settle: (submitted, saved, current) =>
+      mergeUneditedFields(current, submitted, createInitialTemplateForm(saved, false)),
     remove: template === null ? undefined : (tpl) => templatesApi.delete(tpl.id),
     onSaved,
     onDeleted: (tpl) => onDeleted?.(tpl.id),

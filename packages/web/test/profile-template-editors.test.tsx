@@ -8,8 +8,9 @@
  *   highlighting, `{{` quick-pick & toolbar variable builder in WYSIWYG/Source, live
  *   `slotsBadge` updates, and `disabled` state;
  * - `TemplateDetailDrawer`: `#template-form-prompt` wiring, `promptSafe` + `{{...}}` slot
- *   highlighting/insertion, updated syntax hint, `Cmd/Ctrl+Enter` single-shot save, and
- *   in-flight `disabled` gating.
+ *   highlighting/insertion, updated syntax hint, `Cmd/Ctrl+Enter` single-shot save, in-flight
+ *   `disabled` gating, and same-ID authoritative refreshes (including one landing during an
+ *   in-flight save, which must survive the stale save response and stay dirty).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -25,7 +26,7 @@ import { ProfileStartersCard } from '../src/profiles/profile-detail/ProfileStart
 import { ProfileSystemPromptCard } from '../src/profiles/profile-detail/ProfileSystemPromptCard.js'
 import { TemplateDetailDrawer } from '../src/profiles/TemplateDetailDrawer.js'
 import { assetsApi } from '../src/lib/api.js'
-import { ensureHappyDom, resetHappyDom, typeIntoControl, waitForCondition } from './helpers/dom-harness.js'
+import { ensureHappyDom, flushMicrotasks, resetHappyDom, typeIntoControl, waitForCondition } from './helpers/dom-harness.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
@@ -390,7 +391,7 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     }
   })
 
-  test('TemplateDetailDrawer: a same-ID refresh folds into the open draft (clean rebuilds and saves the refreshed prompt, edited fields survive, in-flight save is not interrupted)', async () => {
+  test('TemplateDetailDrawer: a same-ID refresh folds into the open draft (clean rebuilds and saves the refreshed prompt, edited fields survive, in-flight save is not interrupted and keeps a refresh that landed mid-flight)', async () => {
     const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
     const origSave = assetsApi.saveTemplate
     let resolveSave: ((saved: PromptTemplate) => void) | null = null
@@ -453,10 +454,17 @@ describe('Profile & Template MarkdownEditor integrations', () => {
         findButtonByText(host, 'Save template')!.click()
       })
       assert.equal(editorDisabled(), true)
-      await render({ ...tpl, label: 'Sync', prompt: 'fourth prompt', autoSend: false }, root)
+      // State 1: the authoritative refresh (fourth prompt, one-click send back on) lands while the
+      // request is in flight; the unedited prompt / checkbox follow the server, busy and error are untouched.
+      await render({ ...tpl, label: 'Sync', prompt: 'fourth prompt', autoSend: true }, root)
       assert.equal(editorDisabled(), true, 'refresh must not reset the saving state')
       assert.ok(host.querySelector('[role="alert"]') === null, 'refresh during save must not surface an error')
       assert.equal(host.querySelector<HTMLInputElement>('#template-form-label')?.value, 'Edited title')
+      assert.equal(promptText(), 'fourth prompt')
+      assert.equal(autoSend()?.getAttribute('aria-checked'), 'true')
+
+      // State 2: the stale third-prompt response settles. It must not roll the draft back to what was
+      // submitted: the refreshed draft stays and is dirty against the submitted baseline, not "saved".
       await act(async () => {
         resolveSave!({ id: tpl.id, label: 'Edited title', prompt: 'third prompt' })
         await Promise.resolve()
@@ -465,6 +473,30 @@ describe('Profile & Template MarkdownEditor integrations', () => {
       assert.equal(savedCalls.length, 2)
       assert.equal(savedCalls[1]!.body['prompt'], 'third prompt')
       assert.equal(savedCalls[1]!.body['label'], 'Edited title')
+      assert.equal(promptText(), 'fourth prompt', 'a refresh received while saving must survive the settle')
+      assert.equal(autoSend()?.getAttribute('aria-checked'), 'true')
+      await act(async () => {
+        findButtonByText(host, 'Cancel')!.click()
+      })
+      assert.ok(host.querySelector('[role="alertdialog"]') !== null, 'the refreshed draft is dirty against the submitted baseline')
+      await act(async () => {
+        findButtonByText(host, 'Keep editing')!.click()
+      })
+      assert.ok(host.querySelector('[role="alertdialog"]') === null)
+      assert.equal(promptText(), 'fourth prompt')
+
+      // State 3: saving again submits exactly the refreshed draft (no stale prompt, no extra fields)
+      // and the form resets clean.
+      await act(async () => {
+        findButtonByText(host, 'Save template')!.click()
+        await flushMicrotasks()
+      })
+      await waitForCondition(() => savedCalls.length === 3)
+      assert.deepEqual(savedCalls[2]!.body, { label: 'Edited title', prompt: 'fourth prompt', autoSend: true })
+      await act(async () => {
+        findButtonByText(host, 'Cancel')!.click()
+      })
+      assert.ok(host.querySelector('[role="alertdialog"]') === null, 'the form is clean after the second save')
     } finally {
       assetsApi.saveTemplate = origSave
     }

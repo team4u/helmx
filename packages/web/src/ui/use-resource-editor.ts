@@ -46,8 +46,10 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   validate: (draft: TDraft) => string | null
   save: (draft: TDraft, item: TItem | null) => Promise<TItem>
   /**
-   * Draft to keep editing from after a successful save (`current` carries edits typed
-   * while saving); the new clean baseline is `settle(submitted, saved, submitted)`.
+   * Draft to keep editing from after a successful save; the new clean baseline is
+   * `settle(submitted, saved, submitted)`. `current` carries every change made since
+   * `submitted` (edits typed while saving, a same-ID refresh landing during the request):
+   * a settle must fold it in, never rebuild from `saved` alone, or those updates are lost.
    * Defaults to returning its third argument untouched.
    */
   settle?: (submitted: TDraft, saved: TItem, current: TDraft) => TDraft
