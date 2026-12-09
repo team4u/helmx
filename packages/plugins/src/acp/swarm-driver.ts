@@ -589,8 +589,9 @@ export class AcpSwarmMemberDriver {
         state.systemSectionSentInSlot = false
       }
 
+      const trimmedSection = state.systemSection?.trim() ?? ''
       const promptText =
-        !state.systemSectionSentInSlot && state.systemSection !== undefined && state.systemSection.trim() !== ''
+        !state.systemSectionSentInSlot && trimmedSection !== '' && !envelope.includes(trimmedSection)
           ? `${state.systemSection}\n\n${envelope}`
           : envelope
       state.systemSectionSentInSlot = true

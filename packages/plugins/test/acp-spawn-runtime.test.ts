@@ -877,13 +877,20 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     const snapAfterSwitch = driver.getLiveSnapshot(spawned.executionId)!
     assert.equal(snapAfterSwitch.stateChangeSeq, 3)
 
-    // Park idle process -> cold resume on next deliverInput MUST rotate a brand-new hxr~ token into session/resume.mcpServers!
+    // Park idle process -> cold resume on next deliverInput MUST rotate a brand-new hxr~ token into session/resume.mcpServers,
+    // and MUST NOT duplicate systemSection when envelope already embeds it!
     await host.invokeAction(ACP_PLUGIN_ID, 'park', {})
-    await driver.deliverInput(spawned.executionId, 'follow-up after restart', {
-      requestId: 'req-2',
-      expectedStateSeq: snapAfterSwitch.stateChangeSeq,
-    })
+    await driver.deliverInput(
+      spawned.executionId,
+      '<active_swarm_group>rules</active_swarm_group>\n\nfollow-up after restart',
+      {
+        requestId: 'req-2',
+        expectedStateSeq: snapAfterSwitch.stateChangeSeq,
+      },
+    )
     await waitFor(() => settledEvents.length === 2, { timeoutMs: 5000 })
+    const sectionOccurrences = settledEvents[1]!.lastReplySummary.split('<active_swarm_group>rules</active_swarm_group>').length - 1
+    assert.equal(sectionOccurrences, 1, `systemSection must not be duplicated when already embedded in envelope: ${settledEvents[1]!.lastReplySummary}`)
     const secondToken = issuedTokens[issuedTokens.length - 1]!.token
     assert.notEqual(secondToken, firstToken)
     const resumeEvt = readTrace(traceFile).find((e) => e['event'] === 'session/resume')!
