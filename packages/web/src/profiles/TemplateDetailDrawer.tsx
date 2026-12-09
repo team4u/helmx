@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useMemo } from 'react'
 import { hasTemplateSlots, type PromptTemplate } from '@helmx/protocol/browser'
 import {
   Callout,
@@ -16,14 +16,14 @@ import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useModelPickerControlAdapter } from '../conversation/model-picker-adapter.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { errorText } from '../lib/error-text.js'
-import { isImeComposing } from '../lib/ime.js'
-import { ProfileConfirmDialogs } from './profile-detail/ProfileConfirmDialogs.js'
-import { ProfileDrawerFooter } from './profile-detail/ProfileDrawerFooter.js'
+import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
+import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
+import { useModEnterSubmit } from '../ui/use-mod-enter-submit.js'
+import { useResourceEditor } from '../ui/use-resource-editor.js'
 import {
-  buildTemplateSavePayload,
   createInitialTemplateForm,
   isTemplateFormDirty,
+  saveTemplateForm,
   templateIdValid,
   templatesApi,
   validateTemplateForm,
@@ -42,7 +42,9 @@ export interface TemplateDetailDrawerProps {
 
 /**
  * Right slide-over drawer (520–560px) for creating, editing, and deleting
- * cross-profile global prompt templates.
+ * cross-profile global prompt templates. Draft / dirty / save / delete / confirm
+ * lifecycle is owned by `useResourceEditor`; this file only declares the mapping
+ * and renders the fields.
  */
 export function TemplateDetailDrawer({
   template,
@@ -56,116 +58,27 @@ export function TemplateDetailDrawer({
   const { t } = useWebLocale()
   const hostModels = useHostModels()
   const pickerAdapter = useModelPickerControlAdapter()
-
-  const initial = useMemo(() => createInitialTemplateForm(template, isNew), [template, isNew])
-  const [form, setForm] = useState<TemplateFormState>(initial)
-  const [baseline, setBaseline] = useState<TemplateFormState>(initial)
-  const [isSaving, setIsSaving] = useState(false)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
-  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
-  const mountedRef = useRef(true)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  const templateKey = isNew ? '__new__' : (template?.id ?? '')
-  useEffect(() => {
-    setShowDeleteConfirm(false)
-    setShowDiscardConfirm(false)
-    setError(null)
-    if (!open) return
-    const next = createInitialTemplateForm(template, isNew)
-    setForm(next)
-    setBaseline(next)
-  }, [open, templateKey, template, isNew])
-
-  const isDirty = useMemo(() => isTemplateFormDirty(form, baseline, isNew), [form, baseline, isNew])
+  const editor = useResourceEditor<PromptTemplate, TemplateFormState>({
+    item: template,
+    isNew,
+    open,
+    scopeKey: template?.id ?? '',
+    onClose,
+    toDraft: (tpl) => createInitialTemplateForm(tpl, isNew),
+    isDirty: isTemplateFormDirty,
+    validate: (draft) => validateTemplateForm(draft, isNew, t),
+    save: saveTemplateForm,
+    // The server echo (trimmed, normalized) is the clean draft to keep editing from.
+    settle: (_submitted, saved) => createInitialTemplateForm(saved, false),
+    remove: template === null ? undefined : (tpl) => templatesApi.delete(tpl.id),
+    onSaved,
+    onDeleted: (tpl) => onDeleted?.(tpl.id),
+  })
+  const { draft: form, patch } = editor
+  const disabled = editor.busy
+  const saveDisabled = isNew && !templateIdValid(form.id.trim())
+  const tryShortcutSave = useModEnterSubmit(open, () => !disabled && !saveDisabled, () => void editor.save())
   const promptHasSlots = useMemo(() => hasTemplateSlots(form.prompt), [form.prompt])
-  const disabled = isSaving || isDeleting
-  const canDelete = !isNew && template !== null
-  const saveDisabled = disabled || (isNew && !templateIdValid(form.id.trim()))
-
-  const handleRequestClose = useCallback(() => {
-    if (isDirty) setShowDiscardConfirm(true)
-    else onClose()
-  }, [isDirty, onClose])
-
-  const handleSave = useCallback(async () => {
-    const issue = validateTemplateForm(form, isNew, t)
-    if (issue !== null) {
-      setError(issue)
-      return
-    }
-    const payload = buildTemplateSavePayload(form)
-    setIsSaving(true)
-    setError(null)
-    try {
-      const saved = await templatesApi.save(payload.id, {
-        label: payload.label,
-        prompt: payload.prompt,
-        ...(payload.autoSend === true ? { autoSend: true } : {}),
-        ...(payload.model !== undefined ? { model: payload.model } : {}),
-        ...(payload.thinkingLevel !== undefined ? { thinkingLevel: payload.thinkingLevel } : {}),
-        ...(payload.modelScope !== undefined ? { modelScope: payload.modelScope } : {}),
-      })
-      if (!mountedRef.current) return
-      const savedForm = createInitialTemplateForm(saved, false)
-      setForm(savedForm)
-      setBaseline(savedForm)
-      onSaved?.(saved)
-    } catch (err) {
-      if (mountedRef.current) setError(errorText(err))
-    } finally {
-      if (mountedRef.current) setIsSaving(false)
-    }
-  }, [form, isNew, onSaved, t])
-
-  const handleConfirmDelete = useCallback(async () => {
-    if (!canDelete || template === null) return
-    setIsDeleting(true)
-    setError(null)
-    try {
-      await templatesApi.delete(template.id)
-      if (!mountedRef.current) return
-      setShowDeleteConfirm(false)
-      onDeleted?.(template.id)
-    } catch (err) {
-      if (!mountedRef.current) return
-      setShowDeleteConfirm(false)
-      setError(errorText(err))
-    } finally {
-      if (mountedRef.current) setIsDeleting(false)
-    }
-  }, [canDelete, onDeleted, template])
-
-  const tryShortcutSave = useCallback(
-    (event: KeyboardEvent, stopProp = false): boolean => {
-      if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposing(event)) {
-        return false
-      }
-      if (saveDisabled) return false
-      event.preventDefault()
-      if (stopProp) event.stopPropagation()
-      void handleSave()
-      return true
-    },
-    [handleSave, saveDisabled],
-  )
-
-  useEffect(() => {
-    if (!open || typeof window === 'undefined') return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (!event.defaultPrevented) tryShortcutSave(event)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, tryShortcutSave])
 
   const titleText = isNew
     ? t('profiles.templates.drawer.newTitle')
@@ -175,7 +88,7 @@ export function TemplateDetailDrawer({
     <DetailDrawer
       open={open}
       inline={inline}
-      onClose={handleRequestClose}
+      onClose={editor.requestClose}
       title={titleText}
       titleClassName="break-word"
       meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}
@@ -183,42 +96,25 @@ export function TemplateDetailDrawer({
       aria-label={titleText}
       closeLabel={t('common.close')}
       footer={
-        <ProfileDrawerFooter
-          canDelete={canDelete}
-          isSaving={isSaving}
-          isDeleting={isDeleting}
+        <ResourceEditorFooter
+          editor={editor}
           saveDisabled={saveDisabled}
           deleteLabel={t('profiles.templates.drawer.delete')}
           saveLabel={t('profiles.templates.drawer.save')}
-          onRequestDelete={() => setShowDeleteConfirm(true)}
-          onRequestClose={handleRequestClose}
-          onSave={() => void handleSave()}
         />
       }
       aux={
-        <ProfileConfirmDialogs
+        <ResourceEditorDialogs
+          editor={editor}
           inline={inline}
-          deleteTargetName={form.label || form.id}
           deleteTitle={t('profiles.templates.drawer.delete')}
-          deleteDescription={t('profiles.templates.drawer.deleteConfirm.body', {
-            name: form.label || form.id,
-          })}
-          showDeleteConfirm={showDeleteConfirm}
-          onShowDeleteChange={setShowDeleteConfirm}
-          isDeleting={isDeleting}
-          onConfirmDelete={() => void handleConfirmDelete()}
-          showDiscardConfirm={showDiscardConfirm}
-          onShowDiscardChange={setShowDiscardConfirm}
-          onDiscard={() => {
-            setShowDiscardConfirm(false)
-            onClose()
-          }}
+          deleteDescription={t('profiles.templates.drawer.deleteConfirm.body', { name: form.label || form.id })}
         />
       }
     >
-      {error !== null && (
+      {editor.error !== null && (
         <Callout tone="err">
-          <span className="callout-text" role="alert">{error}</span>
+          <span className="callout-text" role="alert">{editor.error}</span>
         </Callout>
       )}
 
@@ -239,11 +135,7 @@ export function TemplateDetailDrawer({
               readOnly={!isNew}
               onChange={
                 isNew
-                  ? (e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
-                      }))
+                  ? (e) => patch({ id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '') })
                   : undefined
               }
             />
@@ -260,7 +152,7 @@ export function TemplateDetailDrawer({
               placeholder={t('profiles.templates.drawer.field.labelPlaceholder')}
               value={form.label}
               disabled={disabled}
-              onChange={(e) => setForm((prev) => ({ ...prev, label: e.target.value }))}
+              onChange={(e) => patch({ label: e.target.value })}
             />
           </Field>
 
@@ -280,19 +172,15 @@ export function TemplateDetailDrawer({
               activeThinkingLevel={resolveDefaultChainThinkingLevel(hostModels, form.model, form.thinkingLevel)}
               presetScopeMode={{
                 scope: form.modelScope,
-                onScopeChange: (scope) => setForm((prev) => ({ ...prev, modelScope: scope })),
+                onScopeChange: (scope) => patch({ modelScope: scope }),
               }}
               resetLabel={t('profiles.drawer.starters.modelDefault')}
               resetTitle={t('profiles.drawer.starters.modelDefault')}
               enableShortcut={false}
               disabled={disabled}
               {...pickerAdapter}
-              onApply={(model, level) =>
-                setForm((prev) => ({ ...prev, model, thinkingLevel: level ?? '' }))
-              }
-              onResetDefault={() =>
-                setForm((prev) => ({ ...prev, model: '', thinkingLevel: '', modelScope: 'nextTurn' }))
-              }
+              onApply={(model, level) => patch({ model, thinkingLevel: level ?? '' })}
+              onResetDefault={() => patch({ model: '', thinkingLevel: '', modelScope: 'nextTurn' })}
             />
           </Field>
 
@@ -310,7 +198,7 @@ export function TemplateDetailDrawer({
               checked={!promptHasSlots && form.autoSend}
               disabled={disabled || promptHasSlots}
               label={t('profiles.templates.drawer.field.autoSendLabel')}
-              onChange={(checked) => setForm((prev) => ({ ...prev, autoSend: checked }))}
+              onChange={(checked) => patch({ autoSend: checked })}
             />
           </Field>
         </Stack>
@@ -330,14 +218,13 @@ export function TemplateDetailDrawer({
           disabled={disabled}
           aria-label={t('profiles.templates.drawer.field.prompt')}
           onChange={(prompt) =>
-            setForm((prev) => ({
-              ...prev,
+            patch({
               prompt,
-              ...(prev.autoSend && hasTemplateSlots(prompt) ? { autoSend: false } : {}),
-            }))
+              ...(form.autoSend && hasTemplateSlots(prompt) ? { autoSend: false } : {}),
+            })
           }
           onSave={() => {
-            if (!saveDisabled) void handleSave()
+            if (!disabled && !saveDisabled) void editor.save()
           }}
           onEditorKeyDown={(event) => tryShortcutSave(event, true)}
         />

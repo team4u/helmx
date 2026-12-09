@@ -10,15 +10,9 @@ import {
   createInitialForm,
   isProfileFormDirty,
   mergeHydratedDetailPreservingEdits,
-  mergeProfileDetailIntoForm,
   toStarterFormItems,
   type ProfileFormState,
 } from '../src/profiles/profile-detail/profile-form-model.js'
-
-function keyFactory(): () => string {
-  let seq = 0
-  return () => `k${++seq}`
-}
 
 function makeProfile(partial: Partial<Profile> = {}): Profile {
   return {
@@ -35,18 +29,18 @@ function makeProfile(partial: Partial<Profile> = {}): Profile {
 }
 
 test('isProfileFormDirty：新建模式空表单不脏，任一字段非空 / 开关开启即脏', () => {
-  const empty = createInitialForm(null, true, keyFactory())
+  const empty = createInitialForm(null, true)
   assert.equal(isProfileFormDirty(empty, empty, true), false)
   assert.equal(isProfileFormDirty({ ...empty, id: '  ' }, empty, true), false)
   assert.equal(isProfileFormDirty({ ...empty, id: 'a' }, empty, true), true)
   assert.equal(isProfileFormDirty({ ...empty, restrictToCwd: true }, empty, true), true)
   assert.equal(isProfileFormDirty({ ...empty, useAllSkills: false }, empty, true), true)
-  assert.equal(isProfileFormDirty({ ...empty, starters: toStarterFormItems(makeProfile().starters, keyFactory()) }, empty, true), true)
+  assert.equal(isProfileFormDirty({ ...empty, starters: toStarterFormItems(makeProfile().starters) }, empty, true), true)
 })
 
 test('isProfileFormDirty：编辑模式逐项对比基线，技能白名单比较与顺序无关，starters 比较 label / prompt', () => {
   const profile = makeProfile()
-  const baseline = createInitialForm(profile, false, keyFactory())
+  const baseline = createInitialForm(profile, false)
   assert.equal(isProfileFormDirty(baseline, baseline, false), false)
 
   const reorderedSkills: ProfileFormState = { ...baseline, selectedSkillIds: [...baseline.selectedSkillIds].reverse() }
@@ -58,7 +52,7 @@ test('isProfileFormDirty：编辑模式逐项对比基线，技能白名单比�
   // starters 的 key 为客户端临时序号，重排 / 重建不影响脏判定，仅 label / prompt 变化才算脏
   const rebuiltStarters: ProfileFormState = {
     ...baseline,
-    starters: toStarterFormItems(profile.starters, keyFactory()),
+    starters: toStarterFormItems(profile.starters),
   }
   assert.equal(isProfileFormDirty(rebuiltStarters, baseline, false), false)
   assert.equal(
@@ -71,11 +65,11 @@ test('isProfileFormDirty：编辑模式逐项对比基线，技能白名单比�
   )
 })
 
-test('mergeProfileDetailIntoForm / mergeHydratedDetailPreservingEdits：仅回填未编辑字段并刷新 source', () => {
+test('mergeHydratedDetailPreservingEdits：仅回填未编辑字段并刷新 source', () => {
   const profile = makeProfile()
-  const initial = createInitialForm(profile, false, keyFactory())
+  const initial = createInitialForm(profile, false)
   const detail = makeProfile({ name: 'Coder v2', system: 'be verbose', skills: ['git-commit', 'memory', 'plan'] })
-  const hydrated = mergeProfileDetailIntoForm(initial, detail, keyFactory())
+  const hydrated = createInitialForm(detail, false)
   assert.equal(hydrated.name, 'Coder v2')
   assert.equal(hydrated.system, 'be verbose')
   assert.equal(hydrated.source, detail)

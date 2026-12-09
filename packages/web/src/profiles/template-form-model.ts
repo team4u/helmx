@@ -125,6 +125,12 @@ export function templatesAtLimit(templates: ReadonlyArray<PromptTemplate>): bool
   return templates.length >= GLOBAL_TEMPLATES_MAX_ITEMS
 }
 
+/** Submits the draft: the trimmed `id` rides the request path for both create and update. */
+export function saveTemplateForm(form: TemplateFormState): Promise<PromptTemplate> {
+  const { id, ...body } = buildTemplateSavePayload(form)
+  return templatesApi.save(id, body)
+}
+
 export const templatesApi = {
   list: () => assetsApi.listTemplates(),
   save: (id: string, template: Omit<PromptTemplate, 'id'> & { id?: string }) =>

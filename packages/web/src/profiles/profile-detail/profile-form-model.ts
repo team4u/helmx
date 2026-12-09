@@ -1,8 +1,17 @@
 /**
- * 角色详情抽屉表单的纯数据模型（无组件导出）：表单初值、详情合并、脏检查。
+ * 角色详情抽屉表单的纯数据模型（无组件导出）：表单初值、异步详情合并、脏检查、校验与提交。
+ * fetch / dirty / busy / confirm 生命周期归 `ui/use-resource-editor.ts`，这里只保留角色域规则。
  */
 import type { Profile, StarterDraft } from '../profile-center-model.js'
-import { resolveProfileModel, startersToDrafts } from '../profile-center-model.js'
+import {
+  buildProfileSavePayload,
+  profilesApi,
+  profileIdValid,
+  resolveProfileModel,
+  startersToDrafts,
+  validateStarterDrafts,
+} from '../profile-center-model.js'
+import type { WebMessageTranslator } from '../../i18n/catalog.js'
 
 export interface StarterFormItem extends StarterDraft {
   /** Stable client-side React key for mutable starter rows. */
@@ -28,18 +37,22 @@ export interface ProfileFormState {
   source: Profile | null
 }
 
-export function toStarterFormItems(
-  starters: Profile['starters'],
-  nextKey: () => string,
-): StarterFormItem[] {
-  return startersToDrafts(starters).map((item) => ({ ...item, key: nextKey() }))
+let nextStarterKey = 1
+
+function nextStarterFormItem(draft: StarterDraft): StarterFormItem {
+  return { ...draft, key: `starter-${nextStarterKey++}` }
+}
+export function toStarterFormItems(starters: Profile['starters']): StarterFormItem[] {
+  return startersToDrafts(starters).map(nextStarterFormItem)
 }
 
-export function createInitialForm(
-  profile: Profile | null,
-  isNew: boolean,
-  nextKey: () => string,
-): ProfileFormState {
+/** A blank starter row to append to the draft. */
+export function newStarterItem(): StarterFormItem {
+  return nextStarterFormItem({ label: '', prompt: '' })
+}
+
+/** 表单初值：新建为空白草稿；编辑取自列表摘要或异步拉到的完整详情。 */
+export function createInitialForm(profile: Profile | null, isNew: boolean): ProfileFormState {
   if (isNew || !profile) {
     return {
       id: '',
@@ -70,30 +83,8 @@ export function createInitialForm(
     systemEdited: false,
     useAllSkills: profile.skills === undefined,
     selectedSkillIds: Array.isArray(profile.skills) ? [...profile.skills] : [],
-    starters: toStarterFormItems(profile.starters, nextKey),
+    starters: toStarterFormItems(profile.starters),
     source: profile,
-  }
-}
-
-export function mergeProfileDetailIntoForm(
-  base: ProfileFormState,
-  detail: Profile,
-  nextKey: () => string,
-): ProfileFormState {
-  return {
-    ...base,
-    name: detail.name ?? base.name,
-    model: resolveProfileModel(detail) ?? base.model,
-    thinkingLevel: detail.thinkingLevel ?? '',
-    nodeId: detail.nodeId ?? base.nodeId,
-    cwd: detail.cwd ?? base.cwd,
-    restrictToCwd: detail.restrictToCwd === true,
-    system: detail.system ?? base.system,
-    systemEdited: false,
-    useAllSkills: detail.skills === undefined,
-    selectedSkillIds: Array.isArray(detail.skills) ? [...detail.skills] : base.selectedSkillIds,
-    starters: toStarterFormItems(detail.starters, nextKey),
-    source: detail,
   }
 }
 
@@ -171,4 +162,52 @@ export function isProfileFormDirty(form: ProfileFormState, baseline: ProfileForm
   if (!sameStartersDraft(form.starters, baseline.starters)) return true
 
   return sortedSkillsKey(form.selectedSkillIds) !== sortedSkillsKey(baseline.selectedSkillIds)
+}
+
+/** 提交前的首个阻断问题：ID 规则（新建校验格式）与引导词草稿。 */
+export function validateProfileForm(
+  form: ProfileFormState,
+  isNew: boolean,
+  t: WebMessageTranslator,
+): string | null {
+  const id = form.id.trim()
+  if (id === '') return t('profiles.drawer.error.idRequired')
+  if (isNew && !profileIdValid(id)) return t('profiles.drawer.error.idInvalid')
+  const starterError = validateStarterDrafts(form.starters, t)
+  return starterError === null
+    ? null
+    : t('profiles.drawer.error.starterPrefix', { index: starterError.index + 1, error: starterError.error })
+}
+
+/** 新建走 POST、编辑走 PUT；`system` 仅在显式编辑过时随 PUT 提交（避免覆盖并发的 SYSTEM.md 写入）。 */
+export function saveProfileForm(form: ProfileFormState, isNew: boolean): Promise<Profile> {
+  const payload = buildProfileSavePayload({
+    id: form.id.trim(),
+    name: form.name,
+    model: form.model,
+    thinkingLevel: form.thinkingLevel,
+    nodeId: form.nodeId,
+    cwd: form.cwd,
+    restrictToCwd: form.restrictToCwd,
+    system: form.system,
+    skills: form.useAllSkills ? undefined : form.selectedSkillIds,
+    starters: form.starters,
+    source: form.source,
+    isNew,
+    includeSystem: form.systemEdited,
+  })
+  return isNew ? profilesApi.create(payload) : profilesApi.update(form.id.trim(), payload)
+}
+
+/** 保存成功后的落点：`source` 换成服务端快照；保存期间未再改动系统提示词则清掉 `systemEdited`。 */
+export function settleProfileForm(
+  submitted: ProfileFormState,
+  saved: Profile,
+  current: ProfileFormState,
+): ProfileFormState {
+  return {
+    ...current,
+    source: saved,
+    systemEdited: current.system === submitted.system ? false : current.systemEdited,
+  }
 }

@@ -322,22 +322,9 @@ export const profilesMessages = {
   'profiles.drawer.skills.clearSearch': { en: 'Clear search', 'zh-CN': '清空搜索' },
   'profiles.drawer.skills.noMatches': { en: 'No matching skills', 'zh-CN': '没有匹配的技能' },
   'profiles.drawer.delete': { en: 'Delete profile', 'zh-CN': '删除角色' },
-  'profiles.drawer.saving': { en: 'Saving…', 'zh-CN': '保存中…' },
   'profiles.drawer.save': { en: 'Save profile', 'zh-CN': '保存角色' },
-  'profiles.drawer.deleting': { en: 'Deleting…', 'zh-CN': '删除中…' },
   'profiles.drawer.deleteConfirm.body': {
     en: 'Delete profile "{name}"? This action cannot be undone.',
     'zh-CN': '确定删除角色「{name}」？此操作不可撤销。',
   },
-  'profiles.drawer.deleteConfirm.confirm': { en: 'Confirm deletion', 'zh-CN': '确认删除' },
-  'profiles.drawer.discardConfirm.title': {
-    en: 'Discard unsaved changes',
-    'zh-CN': '放弃未保存的修改',
-  },
-  'profiles.drawer.discardConfirm.body': {
-    en: 'The form has unsaved changes that will be lost on close. Discard them and close?',
-    'zh-CN': '当前表单有尚未保存的修改，关闭后将丢失这些改动。确定要放弃修改并关闭吗？',
-  },
-  'profiles.drawer.discardConfirm.confirm': { en: 'Discard changes', 'zh-CN': '放弃修改' },
-  'profiles.drawer.discardConfirm.cancel': { en: 'Keep editing', 'zh-CN': '继续编辑' },
 } satisfies MessageTable

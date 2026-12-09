@@ -23,4 +23,17 @@ export const uiMessages = {
     en: 'This extension point of plugin {pluginId} declares no client component reference.',
     'zh-CN': '插件 {pluginId} 的该扩展点未声明 client 组件引用。',
   },
+
+  // Resource edit drawer chrome (`ResourceEditorFooter` / `ResourceEditorDialogs`); entity-specific
+  // delete / save labels and delete confirmation bodies stay with each center's domain table.
+  'ui.editor.saving': { en: 'Saving…', 'zh-CN': '保存中…' },
+  'ui.editor.deleting': { en: 'Deleting…', 'zh-CN': '删除中…' },
+  'ui.editor.deleteConfirm.confirm': { en: 'Confirm deletion', 'zh-CN': '确认删除' },
+  'ui.editor.discardConfirm.title': { en: 'Discard unsaved changes', 'zh-CN': '放弃未保存的修改' },
+  'ui.editor.discardConfirm.body': {
+    en: 'The form has unsaved changes that will be lost on close. Discard them and close?',
+    'zh-CN': '当前表单有尚未保存的修改，关闭后将丢失这些改动。确定要放弃修改并关闭吗？',
+  },
+  'ui.editor.discardConfirm.confirm': { en: 'Discard changes', 'zh-CN': '放弃修改' },
+  'ui.editor.discardConfirm.cancel': { en: 'Keep editing', 'zh-CN': '继续编辑' },
 } satisfies MessageTable
