@@ -390,6 +390,86 @@ describe('Profile & Template MarkdownEditor integrations', () => {
     }
   })
 
+  test('TemplateDetailDrawer: a same-ID refresh folds into the open draft (clean rebuilds and saves the refreshed prompt, edited fields survive, in-flight save is not interrupted)', async () => {
+    const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
+    const origSave = assetsApi.saveTemplate
+    let resolveSave: ((saved: PromptTemplate) => void) | null = null
+    let deferNext = false
+    assetsApi.saveTemplate = ((id: string, body: Record<string, unknown>) => {
+      savedCalls.push({ id, body })
+      const saved: PromptTemplate = { id, ...(body as Omit<PromptTemplate, 'id'>) }
+      return deferNext ? new Promise<PromptTemplate>((resolve) => { resolveSave = resolve }) : Promise.resolve(saved)
+    }) as unknown as typeof assetsApi.saveTemplate
+
+    const tpl: PromptTemplate = { id: 'sync-template', label: 'Sync', prompt: 'old prompt', autoSend: true }
+    try {
+      const store = makeTestStore({ locale: 'en', models: [] })
+      const render = (template: PromptTemplate, root: Root): Promise<void> =>
+        act(async () => {
+          root.render(
+            e(
+              HostStoreProviders,
+              { value: store },
+              e(TemplateDetailDrawer, { template, isNew: false, open: true, inline: true, onClose: () => {} }),
+            ),
+          )
+        })
+      const { host, root } = mountNode(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(TemplateDetailDrawer, { template: tpl, isNew: false, open: true, inline: true, onClose: () => {} }),
+        ),
+      )
+      await waitForCondition(() => host.querySelector('#template-form-prompt.helmx-md-prosemirror') !== null)
+      const promptText = (): string | undefined => host.querySelector('#template-form-prompt')?.textContent ?? undefined
+      const autoSend = (): HTMLButtonElement | null => host.querySelector<HTMLButtonElement>('button[role="checkbox"]')
+      const editorDisabled = (): boolean => host.querySelector('.helmx-md-root--field.is-disabled') !== null
+      assert.equal(promptText(), 'old prompt')
+      assert.equal(autoSend()?.getAttribute('aria-checked'), 'true')
+
+      // Clean draft + same-ID refresh (templates.changed hands over a new object): the open drawer follows the server.
+      await render({ ...tpl, prompt: 'new prompt', autoSend: false }, root)
+      await waitForCondition(() => promptText() === 'new prompt')
+      assert.equal(autoSend()?.getAttribute('aria-checked'), 'false')
+      await act(async () => {
+        findButtonByText(host, 'Save template')!.click()
+      })
+      await waitForCondition(() => savedCalls.length === 1)
+      assert.equal(savedCalls[0]!.body['prompt'], 'new prompt', 'save must submit the refreshed prompt, never the stale one')
+      assert.equal('autoSend' in savedCalls[0]!.body, false)
+
+      // Edited field survives the next refresh; unedited fields take the refreshed value.
+      act(() => {
+        typeIntoControl(host.querySelector<HTMLInputElement>('#template-form-label')!, 'Edited title')
+      })
+      await render({ ...tpl, label: 'Sync', prompt: 'third prompt', autoSend: false }, root)
+      await waitForCondition(() => promptText() === 'third prompt')
+      assert.equal(host.querySelector<HTMLInputElement>('#template-form-label')?.value, 'Edited title')
+
+      // In-flight save: a refresh neither clears the busy state nor surfaces an error; the save settles once.
+      deferNext = true
+      await act(async () => {
+        findButtonByText(host, 'Save template')!.click()
+      })
+      assert.equal(editorDisabled(), true)
+      await render({ ...tpl, label: 'Sync', prompt: 'fourth prompt', autoSend: false }, root)
+      assert.equal(editorDisabled(), true, 'refresh must not reset the saving state')
+      assert.ok(host.querySelector('[role="alert"]') === null, 'refresh during save must not surface an error')
+      assert.equal(host.querySelector<HTMLInputElement>('#template-form-label')?.value, 'Edited title')
+      await act(async () => {
+        resolveSave!({ id: tpl.id, label: 'Edited title', prompt: 'third prompt' })
+        await Promise.resolve()
+      })
+      await waitForCondition(() => !editorDisabled())
+      assert.equal(savedCalls.length, 2)
+      assert.equal(savedCalls[1]!.body['prompt'], 'third prompt')
+      assert.equal(savedCalls[1]!.body['label'], 'Edited title')
+    } finally {
+      assetsApi.saveTemplate = origSave
+    }
+  })
+
   test('TemplateDetailDrawer & ProfileStartersCard gate autoSend checkbox on template slots and persist autoSend: true', async () => {
     const savedCalls: Array<{ id: string; body: Record<string, unknown> }> = []
     const origSave = assetsApi.saveTemplate

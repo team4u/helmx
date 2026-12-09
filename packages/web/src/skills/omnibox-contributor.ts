@@ -70,11 +70,14 @@ export const skillsOmniboxModule: OmniboxDomainModule = {
   id: 'skills',
   buildPageItems: buildSkillsPageItems,
   describeActiveSurface: (ctx) =>
-    omniboxSurfaceSpec(ctx, 'skills', {
-      label: ctx.t('shell.center.skills'),
-      icon: 'sparkles',
-      emptyStateItems: buildSkillsPageItems(ctx)
-        .filter((item) => item.id.startsWith('skill:'))
-        .slice(0, SKILLS_EMPTY_STATE_LIMIT),
-    }),
+    // Guard before building: the registry probes every module's surface until one matches.
+    ctx.activeSurface.kind !== 'skills'
+      ? null
+      : omniboxSurfaceSpec(ctx, 'skills', {
+          label: ctx.t('shell.center.skills'),
+          icon: 'sparkles',
+          emptyStateItems: buildSkillsPageItems(ctx)
+            .filter((item) => item.id.startsWith('skill:'))
+            .slice(0, SKILLS_EMPTY_STATE_LIMIT),
+        }),
 }

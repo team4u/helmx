@@ -33,6 +33,14 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   toDraft: (item: TItem | null) => TDraft
   /** Optional async full-detail hydration for list summaries that are partial. */
   load?: ResourceEditorLoad<TItem, TDraft>
+  /**
+   * Same-item authoritative refresh: when the parent hands over a new `item` object for the
+   * open editor's current `scopeKey` (SSE / asset refresh), a clean draft is rebuilt from it,
+   * edited fields are kept and unedited fields take the refreshed values. Only for items whose
+   * list objects are complete (never for partial summaries hydrated through `load`).
+   * In-flight saves are untouched: no generation bump, no busy reset.
+   */
+  refresh?: (current: TDraft, baseline: TDraft, refreshed: TDraft) => TDraft
   isDirty: (draft: TDraft, baseline: TDraft, isNew: boolean) => boolean
   /** First issue to surface instead of submitting, or `null` to save. */
   validate: (draft: TDraft) => string | null
@@ -111,8 +119,8 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
   }, [])
 
   // Re-scope on open / item / create-mode change: rebuild the draft and drop transient
-  // state so late results from the previous scope are discarded. Same-item SSE refreshes
-  // (new object, same `scopeKey`) never touch unsaved edits.
+  // state so late results from the previous scope are discarded. Same-item refreshes
+  // (new object, same `scopeKey`) are handled separately below.
   useEffect(() => {
     scopeGenRef.current += 1
     inFlightRef.current = null
@@ -140,6 +148,24 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
       },
     )
   }, [open, isNew, scopeKey])
+
+  // Same-item refresh (new object, same `scopeKey`, drawer open): fold the refreshed item into the
+  // draft without touching in-flight work. A scope change in the same commit was already handled by
+  // the re-scope effect above, so it is skipped here.
+  const seenScopeKeyRef = useRef(scopeKey)
+  const seenItemRef = useRef(item)
+  useEffect(() => {
+    const scopeChanged = seenScopeKeyRef.current !== scopeKey
+    seenScopeKeyRef.current = scopeKey
+    const previous = seenItemRef.current
+    seenItemRef.current = item
+    const refresh = specRef.current.refresh
+    if (scopeChanged || item === previous || refresh === undefined || !open || isNew || item === null) return
+    const refreshed = specRef.current.toDraft(item)
+    const previousBaseline = baselineRef.current
+    setBaseline(refreshed)
+    setDraft((current) => refresh(current, previousBaseline, refreshed))
+  }, [open, isNew, item, scopeKey])
 
   const patch = useCallback((partial: Partial<TDraft>) => {
     setDraft((prev) => ({ ...prev, ...partial }))
@@ -234,4 +260,16 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
     cancelDiscard: () => setShowDiscardConfirm(false),
     save,
   }
+}
+
+/**
+ * Default same-item refresh merge for flat drafts: every field still equal to the last
+ * baseline takes the refreshed value; fields the user changed keep the user's input.
+ */
+export function mergeUneditedFields<TDraft extends object>(current: TDraft, baseline: TDraft, refreshed: TDraft): TDraft {
+  const next = { ...current }
+  for (const key of Object.keys(refreshed) as Array<keyof TDraft>) {
+    if (current[key] === baseline[key]) next[key] = refreshed[key]
+  }
+  return next
 }

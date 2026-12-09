@@ -78,6 +78,7 @@ function buildNodesPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
 }
 
 function describeNodesSurface(ctx: OmniboxDomainBuildContext) {
+  if (ctx.activeSurface.kind !== 'nodes') return null
   const nodeItems = buildNodesPageItems(ctx)
     .filter((item) => item.id.startsWith('node:'))
     .sort((a, b) => (a.statusBadge?.tone === 'ok' ? 0 : 1) - (b.statusBadge?.tone === 'ok' ? 0 : 1))

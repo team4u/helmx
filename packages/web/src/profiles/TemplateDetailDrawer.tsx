@@ -19,7 +19,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
 import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
 import { useModEnterSubmit } from '../ui/use-mod-enter-submit.js'
-import { useResourceEditor } from '../ui/use-resource-editor.js'
+import { mergeUneditedFields, useResourceEditor } from '../ui/use-resource-editor.js'
 import {
   createInitialTemplateForm,
   isTemplateFormDirty,
@@ -44,7 +44,8 @@ export interface TemplateDetailDrawerProps {
  * Right slide-over drawer (520–560px) for creating, editing, and deleting
  * cross-profile global prompt templates. Draft / dirty / save / delete / confirm
  * lifecycle is owned by `useResourceEditor`; this file only declares the mapping
- * and renders the fields.
+ * and renders the fields. The templates list carries complete objects, so a same-ID
+ * refresh (e.g. `templates.changed`) folds straight into the open draft.
  */
 export function TemplateDetailDrawer({
   template,
@@ -65,6 +66,7 @@ export function TemplateDetailDrawer({
     scopeKey: template?.id ?? '',
     onClose,
     toDraft: (tpl) => createInitialTemplateForm(tpl, isNew),
+    refresh: mergeUneditedFields,
     isDirty: isTemplateFormDirty,
     validate: (draft) => validateTemplateForm(draft, isNew, t),
     save: saveTemplateForm,

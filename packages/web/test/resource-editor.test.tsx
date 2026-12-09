@@ -10,7 +10,7 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { deferred } from '@helmx/test-kit'
 import { flushMicrotasks, resetHappyDom, typeIntoControl, waitForCondition } from './helpers/dom-harness.js'
-import { useResourceEditor, type ResourceEditor } from '../src/ui/use-resource-editor.js'
+import { mergeUneditedFields, useResourceEditor, type ResourceEditor } from '../src/ui/use-resource-editor.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -29,6 +29,7 @@ interface HarnessOptions {
   load?: (item: Item) => Promise<Item>
   save?: (draft: Draft) => Promise<Item>
   remove?: () => Promise<void>
+  refresh?: boolean
 }
 
 async function mountEditor(open: boolean, item: Item | null, options: HarnessOptions = {}): Promise<{
@@ -65,6 +66,7 @@ async function mountEditor(open: boolean, item: Item | null, options: HarnessOpt
             },
           }
         : {}),
+      ...(options.refresh === true ? { refresh: mergeUneditedFields } : {}),
       isDirty: (draft, baseline, isNew) => (isNew ? draft.title !== '' : draft.title !== baseline.title),
       validate: (draft) => (draft.title.trim() === '' ? 'title required' : null),
       save: options.save ?? (async (draft) => ({ id: item?.id ?? 'new', title: draft.title })),
@@ -259,6 +261,66 @@ test('useResourceEditor: validation issues surface without submitting and clear 
     })
     await waitForCondition(() => submitted.length === 1)
     assert.equal(h.editor()?.error, null)
+  } finally {
+    h.unmount()
+    resetHappyDom()
+  }
+})
+
+test('useResourceEditor: a same-item refresh rebuilds a clean draft, keeps edited fields and never interrupts an in-flight save', async () => {
+  const submitted: string[] = []
+  const pendingSave = deferred<Item>()
+  const h = await mountEditor(true, { id: 'a', title: 'A' }, {
+    refresh: true,
+    save: (draft) => {
+      submitted.push(draft.title)
+      return pendingSave.promise
+    },
+  })
+  try {
+    const input = h.host.querySelector<HTMLInputElement>('input[aria-label="title"]')!
+    assert.equal(h.editor()?.draft.title, 'A')
+
+    // Clean draft: the refreshed item (same scopeKey) replaces it wholesale and stays clean.
+    await h.rerender(true, { id: 'a', title: 'A v2' })
+    assert.equal(h.editor()?.draft.title, 'A v2')
+    assert.equal(h.editor()?.isDirty, false)
+
+    // Edited field survives the refresh; fields still at the baseline take the refreshed value.
+    await act(async () => {
+      typeIntoControl(input, 'Mine')
+    })
+    await h.rerender(true, { id: 'a', title: 'A v3' })
+    assert.equal(h.editor()?.draft.title, 'Mine')
+    assert.equal(h.editor()?.isDirty, true)
+
+    // Re-rendering with the same object again changes nothing (no re-merge churn).
+    const sameObject = { id: 'a', title: 'A v3' }
+    await h.rerender(true, sameObject)
+    await h.rerender(true, sameObject)
+    assert.equal(h.editor()?.draft.title, 'Mine')
+
+    // An in-flight save is not interrupted by a refresh: busy stays, no error, one submit.
+    await act(async () => {
+      buttonNamed(h.host, 'save').click()
+    })
+    assert.equal(h.editor()?.saving, true)
+    await h.rerender(true, { id: 'a', title: 'A v4' })
+    assert.equal(h.editor()?.saving, true, 'refresh must not reset the saving state')
+    assert.equal(h.editor()?.error, null)
+    assert.equal(h.editor()?.draft.title, 'Mine', 'edited field is kept while saving')
+    await act(async () => {
+      pendingSave.resolve({ id: 'a', title: 'Mine' })
+      await flushMicrotasks()
+    })
+    assert.equal(h.editor()?.saving, false)
+    assert.deepEqual(submitted, ['Mine'])
+    assert.equal(h.saved().length, 1)
+
+    // Switching to another item is still a re-scope, not a refresh.
+    await h.rerender(true, { id: 'b', title: 'B' })
+    assert.equal(h.editor()?.draft.title, 'B')
+    assert.equal(h.editor()?.isDirty, false)
   } finally {
     h.unmount()
     resetHappyDom()
