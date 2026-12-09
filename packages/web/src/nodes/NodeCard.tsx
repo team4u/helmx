@@ -3,6 +3,7 @@ import { Badge, SelectCard, Stack, StatusLight } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatUptime } from '../modals/nodes-modal-model.js'
 import {
+  describeNodeAutoUpgradeBadge,
   formatNodePlatformArch,
   getNodeDisplayName,
   isNodeLocal,
@@ -39,6 +40,7 @@ export function NodeCard({
   const version = node.version
     ? (node.version.startsWith('v') ? node.version : `v${node.version}`)
     : null
+  const autoUpgradeBadge = describeNodeAutoUpgradeBadge(node, t)
   const uptime = formatUptime(node.health?.uptimeSec ?? node.uptimeSec)
   const tools = Array.isArray(node.tools) ? node.tools : []
 
@@ -53,7 +55,7 @@ export function NodeCard({
       icon={iconName}
       title={<span title={displayName}>{displayName}</span>}
       badges={
-        isLocal || version ? (
+        isLocal || version || autoUpgradeBadge ? (
           <>
             {isLocal && (
               <Badge tone="neutral" title={t('nodes.localTitle')}>
@@ -63,6 +65,11 @@ export function NodeCard({
             {version && (
               <Badge tone="neutral" mono title={t('nodes.versionTitle', { version })}>
                 {version}
+              </Badge>
+            )}
+            {autoUpgradeBadge && (
+              <Badge tone={autoUpgradeBadge.tone} title={autoUpgradeBadge.title}>
+                {autoUpgradeBadge.label}
               </Badge>
             )}
           </>

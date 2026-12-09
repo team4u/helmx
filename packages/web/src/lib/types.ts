@@ -115,8 +115,12 @@ export interface GroupedUiSpecs {
   pluginSlots: Array<QualifiedUiSpec<PluginSlotContributionSpec>>
 }
 
-export interface ToastNotice extends Omit<NotificationEvent, 'conversationId'> {
+export interface ToastNotice extends Omit<NotificationEvent, 'conversationId' | 'title' | 'body'> {
   id: string
+  /** Display title resolved to the active UI locale when ingested from server events. */
+  title: string
+  /** Optional display body resolved to the active UI locale when ingested from server events. */
+  body?: string
   createdAt: number
   /** Explicit structured navigation target rendered as the toast action button. */
   target?: ResolvedTarget

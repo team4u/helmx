@@ -11,6 +11,7 @@ import type { AskAnswers, AskSpec } from './ask.js'
 import type { Profile, PromptTemplate } from './assets.js'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from './conversation.js'
 import type { ConversationLiveDelta } from './live-delta.js'
+import type { LocalizedText } from './locale.js'
 import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
@@ -300,8 +301,8 @@ export interface TemplatesChangedEvent {
 export interface NotificationEvent {
   type: 'notification'
   level: 'info' | 'warning' | 'error'
-  title: string
-  body?: string
+  title: LocalizedText
+  body?: LocalizedText
   /** Related conversation, for click-through navigation. */
   conversationId?: number
   /**

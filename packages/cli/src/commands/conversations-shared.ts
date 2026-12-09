@@ -68,7 +68,7 @@ export function summarizeEvent(payload: unknown): string {
       break
     }
     case 'notification':
-      extra = String(event['title'] ?? '')
+      extra = resolveDisplayString(event['title'] ?? '')
       break
     default:
       extra = JSON.stringify(event)

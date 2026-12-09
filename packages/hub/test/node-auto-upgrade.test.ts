@@ -21,21 +21,25 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
-import type {
-  HelmxEvent,
-  NodeHeartbeatInput,
-  NodeInfo,
-  NodeInstallMode,
-  NodeUpgradeCheckResult,
-  NodeUpgradeResult,
-  NodeUpgradeRpcInput,
-  RpcResult,
+import {
+  resolveLocalizedText,
+  type HelmxEvent,
+  type LocalizedText,
+  type NodeHeartbeatInput,
+  type NodeInfo,
+  type NodeInstallMode,
+  type NodeUpgradeCheckResult,
+  type NodeUpgradeResult,
+  type NodeUpgradeRpcInput,
+  type RpcResult,
 } from '@helmx/protocol'
 import { hubVersion } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
 import { createHelmx } from '../src/app.js'
 import {
+  DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS,
+  DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS,
   NodeAutoUpgradeCoordinator,
   resolveAutoUpgradeNodesEnabled,
   type NodeAutoUpgradeRetryPolicy,
@@ -414,9 +418,10 @@ test('auto-upgrade skips source/link nodes unconditionally and exposes source_sk
         ),
         'node.changed must expose source_skipped',
       )
-      assert.ok(
-        events.some((e) => e.type === 'notification' && 'level' in e && e.level === 'info' && /src-dev-node/.test(e.title)),
-        'notification must surface source-mode skip',
+      assert.equal(
+        events.some((e) => e.type === 'notification'),
+        false,
+        'source_skipped must stay silent on global toast notifications',
       )
       node.close()
     } finally {
@@ -860,17 +865,11 @@ test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mo
       await delay(60)
       assert.equal(legacy2.upgradeCalls.length, 0, 'reconnecting legacy node without installMode must remain fail-closed')
 
-      // Never emit misleading warning/error failure notifications; at most one info notice across reconnects.
+      // Passive unknown_mode skip stays completely silent on global toast notifications across reconnects.
       const legacyNotifications = events.filter(
-        (e): e is Extract<HelmxEvent, { type: 'notification' }> =>
-          e.type === 'notification' && 'title' in e && /legacy-code2/.test(e.title),
+        (e): e is Extract<HelmxEvent, { type: 'notification' }> => e.type === 'notification',
       )
-      assert.equal(
-        legacyNotifications.filter((n) => n.level !== 'info' || /failed/i.test(n.title)).length,
-        0,
-        'unknown_mode must never emit misleading warning/error failure alerts',
-      )
-      assert.equal(legacyNotifications.length, 1, 'unknown_mode info notice must be deduplicated across reconnects')
+      assert.equal(legacyNotifications.length, 0, 'unknown_mode must not emit global toast notifications')
 
       // 2. Manual POST /api/nodes/:id/upgrade still allows operators to explicitly upgrade a legacy node;
       //    once the upgraded candidate commits at Hub version with installMode=release, unknown_mode clears.
@@ -938,7 +937,7 @@ test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mo
 test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime installMode, transitions cleanly to source or release, and disposes cleanly', async () => {
   let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0' }
   let upgradeCalls = 0
-  const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: string; body?: string }> = []
+  const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: LocalizedText; body?: LocalizedText }> = []
   const changedCount = { count: 0 }
 
   const coord = new NodeAutoUpgradeCoordinator({
@@ -1057,15 +1056,23 @@ test('auto-upgrade bounded retries: stays silent on intermediate failures, notif
       assert.equal(exhaustedInfo?.autoUpgrade?.exhausted, true)
       assert.equal(exhaustedInfo?.autoUpgrade?.nextRetryAt, undefined, 'exhausted entry must not arm retry timer')
 
-      // Intermediate failures (attempts 1 and 2) emitted zero warning notifications; exhaustion emits exactly one with view.
+      // Intermediate failures (attempts 1 and 2) emitted zero notifications; exhaustion emits one localized warning with view.
       const exhaustWarnings = events.filter(
-        (e): e is Extract<HelmxEvent, { type: 'notification'; title: string }> =>
-          e.type === 'notification' && 'level' in e && 'title' in e && e.level === 'warning' && /exhaust-node/.test(e.title),
+        (e): e is Extract<HelmxEvent, { type: 'notification' }> =>
+          e.type === 'notification' &&
+          'level' in e &&
+          'title' in e &&
+          e.level === 'warning' &&
+          /exhaust-node/.test(resolveLocalizedText(e.title, 'en')),
       )
       assert.equal(exhaustWarnings.length, 1, 'must emit exactly one warning notification upon exhaustion')
       assert.equal(exhaustWarnings[0]?.view, 'nodes:exhaust-node')
-      assert.match(exhaustWarnings[0]?.body ?? '', /stopped after 3 attempts/i)
-      assert.doesNotMatch(exhaustWarnings[0]?.body ?? '', /will retry automatically/i)
+      assert.equal(resolveLocalizedText(exhaustWarnings[0]!.title, 'en'), 'Auto-upgrade failed for node exhaust-node')
+      assert.equal(resolveLocalizedText(exhaustWarnings[0]!.title, 'zh-CN'), '节点 exhaust-node 自动升级失败')
+      assert.match(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'en'), /stopped after 3 failed attempts/i)
+      assert.match(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'zh-CN'), /连续失败 3 次/)
+      assert.doesNotMatch(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'en'), /ENOENT/)
+      assert.match(exhaustedInfo?.autoUpgrade?.reason ?? '', /ENOENT/, 'raw diagnostics remain in NodeInfo.autoUpgrade.reason')
 
       // Waiting past retryMaxMs and reconnecting still must NOT trigger another automatic upgrade attempt.
       await waitFor(
@@ -1121,7 +1128,7 @@ test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and
   let busyPollShouldFailBusy = true
   let offlineOnBusy = false
   let upgradeCalls = 0
-  const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }> = []
+  const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: LocalizedText; body?: LocalizedText; view?: string }> = []
 
   const coord = new NodeAutoUpgradeCoordinator({
     isEnabled: () => true,
@@ -1193,7 +1200,7 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
   const thirdAttemptGate = new Promise<void>((resolve) => {
     releaseThirdAttempt = resolve
   })
-  const notifications: Array<{ level: string; title: string; body?: string; view?: string }> = []
+  const notifications: Array<{ level: string; title: LocalizedText; body?: LocalizedText; view?: string }> = []
   const logs: string[] = []
   const coord = new NodeAutoUpgradeCoordinator({
     isEnabled: () => true,
@@ -1222,19 +1229,12 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
     policy: { busyPollMs: 60, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
   })
   try {
-    // 1. source_mode code (no details) -> terminal source_skipped with exactly one info notice and no retry timer.
+    // 1. source_mode code (no details) -> terminal source_skipped silently (no global toast) and no retry timer.
     coord.onNodeOnline('n1')
     await waitFor(() => coord.statusOf('n1')?.status === 'source_skipped', 5_000, 'source_mode rejection settles terminally')
     assert.equal(coord.statusOf('n1')?.attempts, 1)
     assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
-    assert.deepEqual(notifications, [
-      {
-        level: 'info',
-        title: 'Auto-upgrade skipped for source node n1',
-        body: 'node n1 is running in source/link mode',
-        view: 'nodes:n1',
-      },
-    ])
+    assert.deepEqual(notifications, [], 'passive source_skipped must not emit global toast notifications')
     await delay(30)
     assert.equal(upgradeCalls, 1, 'terminal source_skipped arms no timer, so it never retries on its own')
 
@@ -1246,7 +1246,7 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
     assert.equal(typeof coord.statusOf('n1')?.nextRetryAt, 'number', 'busy re-park arms the bounded poll timer')
     assert.equal(coord.statusOf('n1')?.reason, 'another upgrade is already in progress for this node')
 
-    // 3. The polled retry rejects with not_supported -> terminal not_supported with exactly one warning; no timer.
+    // 3. The polled retry rejects with not_supported -> terminal not_supported silently (no global toast); no timer.
     await waitFor(() => upgradeCalls === 3, 5_000, 'busy poll timer triggers the next attempt')
     releaseThirdAttempt()
     await waitFor(() => coord.statusOf('n1')?.status === 'not_supported', 5_000, 'not_supported rejection settles terminally')
@@ -1255,9 +1255,7 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
     coord.onNodeOnline('n1')
     await delay(30)
     assert.equal(upgradeCalls, 3, 'terminal not_supported must not re-attempt on re-evaluation')
-    assert.equal(notifications.length, 2)
-    assert.equal(notifications[1]?.level, 'warning')
-    assert.equal(notifications[1]?.view, 'nodes:n1')
+    assert.deepEqual(notifications, [], 'terminal not_supported must not emit global toast notifications')
     assert.ok(
       logs.some((line) => line.includes('node=n1 status=source_skipped target=0.2.0')) &&
         logs.some((line) => line.includes('node=n1 status=pending target=0.2.0 retryMs=60')) &&
@@ -1266,6 +1264,72 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
     )
   } finally {
     releaseThirdAttempt()
+    coord.dispose()
+  }
+})
+
+test('NodeAutoUpgradeCoordinator: upfront handshake upgradeSupport.upgrade=false skips silently with zero attempts and clears once capable', async () => {
+  assert.equal(DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS, 45_000)
+  assert.equal(DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS, 60_000)
+  let onlineNode: { version?: string; installMode?: NodeInstallMode; upgradeSupport?: { readonly upgrade: boolean } } | undefined = {
+    version: '0.1.0',
+    installMode: 'release',
+    upgradeSupport: { upgrade: false },
+  }
+  let upgradeCalls = 0
+  let nodeChangedCount = 0
+  const notifications: Array<{ level: string; title: LocalizedText; body?: LocalizedText; view?: string }> = []
+  const coord = new NodeAutoUpgradeCoordinator({
+    isEnabled: () => true,
+    isHubReady: () => true,
+    getTargetVersion: () => '0.2.0',
+    getOnlineNode: (id) => (id === 'mac' ? onlineNode : undefined),
+    listOnlineNodeIds: () => (onlineNode !== undefined ? ['mac'] : []),
+    hasNode: (id) => id === 'mac',
+    hasUpgradeInFlight: () => false,
+    describeNodeBusy: () => undefined,
+    runUpgrade: async () => {
+      upgradeCalls += 1
+      return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
+    },
+    publishNodeChanged: () => {
+      nodeChangedCount += 1
+    },
+    publishNotification: (payload) => {
+      notifications.push(payload)
+    },
+    log: () => {},
+    policy: { busyPollMs: 10, connectDwellMs: 0, reconnectDwellMs: 0 },
+  })
+  try {
+    // 1. Handshake lacks upgrade support -> immediate not_supported, zero attempts, zero notifications, zero timers.
+    coord.onNodeOnline('mac')
+    assert.equal(upgradeCalls, 0)
+    assert.equal(coord.statusOf('mac')?.status, 'not_supported')
+    assert.equal(coord.statusOf('mac')?.attempts, 0)
+    assert.equal(coord.statusOf('mac')?.nextRetryAt, undefined)
+    assert.equal(notifications.length, 0)
+    assert.equal(nodeChangedCount, 1)
+
+    // 2. Manual retryNow rejects upfront with 501 node_upgrade_not_supported.
+    assert.throws(
+      () => coord.retryNow('mac'),
+      (err: unknown) => err instanceof Error && 'code' in err && (err as { code?: string }).code === 'node_upgrade_not_supported',
+    )
+
+    // 3. Reconnecting still without upgrade support does not emit duplicate node.changed or notifications.
+    coord.onNodeOffline('mac')
+    coord.onNodeOnline('mac')
+    assert.equal(upgradeCalls, 0)
+    assert.equal(nodeChangedCount, 1)
+    assert.equal(notifications.length, 0)
+
+    // 4. Reconnecting after upgrading @helmx/node (upgradeSupport.upgrade=true, still < targetVersion) clears skip and upgrades.
+    onlineNode = { version: '0.1.5', installMode: 'release', upgradeSupport: { upgrade: true } }
+    coord.onNodeOnline('mac')
+    await waitFor(() => upgradeCalls === 1, 5_000, 'capable release node clears handshake not_supported and upgrades')
+    await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'status clears on upgrade success')
+  } finally {
     coord.dispose()
   }
 })
@@ -1280,7 +1344,7 @@ test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sle
   let busyReason: string | undefined
   let upgradeCalls = 0
   let nextHandler: (() => Promise<NodeUpgradeResult>) | undefined
-  const notifications: Array<{ level: string; title: string; body?: string; view?: string }> = []
+  const notifications: Array<{ level: string; title: LocalizedText; body?: LocalizedText; view?: string }> = []
   const logs: string[] = []
 
   const coord = new NodeAutoUpgradeCoordinator({

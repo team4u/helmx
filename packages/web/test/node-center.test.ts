@@ -16,6 +16,7 @@ import {
   buildNodeCategoryCounts,
   canRetryNodeAutoUpgrade,
   describeNodeAutoUpgrade,
+  describeNodeAutoUpgradeBadge,
   filterNodes,
   formatNodePlatformArch,
   getNodeDisplayName,
@@ -1198,6 +1199,83 @@ test('describeNodeAutoUpgrade: projects all autoUpgrade states into localized to
   for (const item of [upgrading, pending, retrying, exhausted, ...skipped]) {
     assert.equal(EMOJI_REGEX.test(`${item.title} ${item.detail ?? ''}`), false)
   }
+})
+
+test('describeNodeAutoUpgradeBadge & NodeCard SSR: surfaces concise localized badges only for actionable/manual states', () => {
+  const zhT = createWebTranslator('zh-CN')
+  const base: NodeInfo = { id: 'mac', kind: 'byom', online: true, version: '0.5.0' }
+
+  const notSupported = describeNodeAutoUpgradeBadge(
+    { ...base, online: false, autoUpgrade: { status: 'not_supported', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 } },
+    zhT,
+  )
+  assert.deepEqual(notSupported, {
+    tone: 'warn',
+    label: '需手动升级',
+    title: '节点不支持自动升级至 v0.6.0',
+  })
+
+  const exhausted = describeNodeAutoUpgradeBadge(
+    { ...base, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 4, exhausted: true, updatedAt: 1 } },
+    enT,
+  )
+  assert.equal(exhausted?.tone, 'err')
+  assert.equal(exhausted?.label, 'Upgrade failed')
+
+  const upgradingOnline = describeNodeAutoUpgradeBadge(
+    { ...base, online: true, autoUpgrade: { status: 'upgrading', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 } },
+    zhT,
+  )
+  assert.equal(upgradingOnline?.tone, 'accent')
+  assert.equal(upgradingOnline?.label, '升级中')
+
+  // Offline upgrading, non-exhausted retry, pending, source_skipped, and local stay quiet on card headers.
+  assert.equal(
+    describeNodeAutoUpgradeBadge(
+      { ...base, online: false, autoUpgrade: { status: 'upgrading', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 } },
+      enT,
+    ),
+    null,
+  )
+  assert.equal(
+    describeNodeAutoUpgradeBadge(
+      { ...base, autoUpgrade: { status: 'failed', targetVersion: '0.6.0', attempts: 1, updatedAt: 1 } },
+      enT,
+    ),
+    null,
+  )
+  assert.equal(
+    describeNodeAutoUpgradeBadge(
+      { ...base, autoUpgrade: { status: 'source_skipped', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 } },
+      enT,
+    ),
+    null,
+  )
+  assert.equal(
+    describeNodeAutoUpgradeBadge(
+      { id: 'local', kind: 'local', online: true, autoUpgrade: { status: 'not_supported', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 } },
+      enT,
+    ),
+    null,
+  )
+
+  const zhStore = makeTestStore({ locale: 'zh-CN' })
+  const cardHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: zhStore },
+      e(NodeCard, {
+        node: {
+          ...base,
+          online: false,
+          autoUpgrade: { status: 'not_supported', targetVersion: '0.6.0', attempts: 0, updatedAt: 1 },
+        },
+        onSelect: () => {},
+      }),
+    ),
+  )
+  assert.ok(cardHtml.includes('需手动升级'), 'NodeCard should render localized manual-upgrade badge in zh-CN')
+  assert.equal(EMOJI_REGEX.test(cardHtml), false)
 })
 
 test('NodeDetailDrawer SSR: renders autoUpgrade Callout for existing nodes and omits it when absent or isNew', () => {

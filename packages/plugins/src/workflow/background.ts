@@ -132,8 +132,11 @@ export function createBackgroundReporter(deps: BackgroundReporterDeps): Backgrou
         await deps.emitEvent('notification', {
           type: 'notification',
           level: 'warning',
-          title: '后台任务已结束',
-          body: `运行 ${run.id} 已${run.status}，父会话已删除；可在任务列表检查结果。`,
+          title: { en: 'Background task finished', 'zh-CN': '后台任务已结束' },
+          body: {
+            en: `Run ${run.id} ended (${run.status}), and its parent conversation was deleted; check the task list for results.`,
+            'zh-CN': `运行 ${run.id} 已${run.status}，父会话已删除；可在任务列表检查结果。`,
+          },
         })
         return
       }
