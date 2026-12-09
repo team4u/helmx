@@ -12,7 +12,7 @@ export const ACP_STATUS_DOC = 'status'
 
 export type AcpApprovalMode = 'auto' | 'ask'
 export type AcpFilter = 'all' | 'enabled' | 'disabled'
-export type AcpAgentPresetId = 'claude' | 'codex' | 'agy'
+export type AcpAgentPresetId = 'claude' | 'codex' | 'agy' | 'grok'
 
 export interface AcpAgentPreset {
   readonly presetId: AcpAgentPresetId
@@ -69,6 +69,19 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     hint: {
       en: 'Antigravity CLI over standard ACP stdio (reuses local login and disables startup self-update).',
       'zh-CN': 'Antigravity CLI 标准 ACP 协议（自动复用本机登录态并关闭启动期自更新）。',
+    },
+  },
+  {
+    presetId: 'grok',
+    defaultId: 'grok',
+    label: 'Grok',
+    defaultName: 'Grok CLI',
+    command: 'grok',
+    argsText: 'agent stdio',
+    envRows: [],
+    hint: {
+      en: 'Grok CLI over ACP stdio; reuses local environment or add XAI_API_KEY below if needed.',
+      'zh-CN': 'Grok CLI 标准 ACP 协议；复用节点环境配置，或按需在下方添加 XAI_API_KEY。',
     },
   },
 ]

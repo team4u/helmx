@@ -540,10 +540,13 @@ describe('builtin:acp Web UI & bundle checks', () => {
 
     const claudePreset = findAcpAgentPreset('claude')!
     const codexPreset = findAcpAgentPreset('codex')!
+    const grokPreset = findAcpAgentPreset('grok')!
     assert.equal(claudePreset.command, 'claude-agent-acp')
     assert.equal(codexPreset.command, 'codex-acp')
+    assert.equal(grokPreset.command, 'grok')
+    assert.equal(grokPreset.argsText, 'agent stdio')
     assert.deepEqual(codexPreset.envRows, [{ key: 'NO_BROWSER', value: '1' }])
-    assert.equal(ACP_AGENT_PRESETS.length, 3)
+    assert.equal(ACP_AGENT_PRESETS.length, 4)
 
     const baseDraft = { ...createEmptyDraft(), defaultNodeId: 'gpu-1', defaultCwd: '/srv/work' }
     const applied = applyPresetToDraft(baseDraft, codexPreset, ['codex'])

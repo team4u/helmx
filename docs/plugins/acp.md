@@ -16,7 +16,7 @@
 
 1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」，也可在设置页的「ACP 代理」摘要卡片跳转。
 2. 点击顶栏「新建代理」（或空态页的 **Claude Code** / **Codex** 快捷入口）打开右侧 `<DetailDrawer>`：
-   - 可点击顶部的**快捷预设**（**Claude Code** `claude-agent-acp`、**Codex** `codex-acp`、**Antigravity** `agy acp`）一键预填命令与推荐环境变量（如 Codex 附带 `NO_BROWSER=1`、Antigravity 附带 `AGY_CLI_DISABLE_AUTO_UPDATE=true`），自动复用本机登录态，仅 API Key 模式需在下方添加对应密钥；同时保留已选运行节点与工作目录；
+   - 可点击顶部的**快捷预设**（**Claude Code** `claude-agent-acp`、**Codex** `codex-acp`、**Antigravity** `agy acp`、**Grok** `grok agent stdio`）一键预填命令与推荐环境变量（如 Codex 附带 `NO_BROWSER=1`、Antigravity 附带 `AGY_CLI_DISABLE_AUTO_UPDATE=true`），自动复用本机登录态，仅 API Key 模式需在下方添加对应密钥；同时保留已选运行节点与工作目录；
    - 选择默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；统一采用标准 ACP 按需惰性鉴权（优先复用本机登录态，仅返回 `-32000`/`-32001` 时按非交互密钥优先尝试 `authenticate`），并自动兼容 `claude-agent-acp` 的 `effort` 思考档位与 `_meta.modelState`；
    - 按需填写非敏感 `env` 与敏感 `secretEnv`（只写不回显，存 `ctx.host.secrets`）；
    - 选择审批模式：`auto`（普通工具权限自动放行）或 `ask`（转发至父会话 `AskDoc` 审批）；
