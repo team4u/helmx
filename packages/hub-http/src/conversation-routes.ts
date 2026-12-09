@@ -14,6 +14,7 @@ import { ASK_CORE_OPERATIONS, CONVERSATION_CORE_OPERATIONS } from '@helmx/protoc
 import {
   createAskCommands,
   createConversationCommands,
+  parseAskAnswerBody,
   parseIdParam,
   ValidationError,
   type ArtifactService,
@@ -144,8 +145,16 @@ export async function handleConversationsDomain(
 // /api/asks (approval queue, belongs to conversation domain alongside conversations)
 // ---------------------------------------------------------------------------
 
-const dispatchAsksJsonRoutes = createCoreOperationRouter(ASK_CORE_OPERATIONS, (kernel: AskCommandsDeps) =>
-  bindCoreOperationCommands(createAskCommands(kernel)))
+const dispatchAsksJsonRoutes = createCoreOperationRouter(ASK_CORE_OPERATIONS, (kernel: AskCommandsDeps) => {
+  const commands = createAskCommands(kernel)
+  return {
+    ...bindCoreOperationCommands(commands),
+    // The HTTP body keeps its historical object-assignment clone of `answers` (an own `__proto__` key drops);
+    // approval, self-approval guard and CAS execute in the shared command.
+    'asks.answer': (input, ctx) =>
+      commands['asks.answer']({ ...input, ...parseAskAnswerBody(ctx.body) }, httpOperationCaller(ctx)),
+  }
+})
 
 export async function handleAsksDomain(
   ctx: RouteContext,

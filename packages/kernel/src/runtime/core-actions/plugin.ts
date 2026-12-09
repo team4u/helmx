@@ -1,60 +1,46 @@
 /**
- * `core:plugins` commands: read-only plugin inspection plus host-governance mutations on the live
- * `PluginHost` — the one execution behind `core:plugins.*` actions (the `/api/plugins*` management routes
- * live in `@helmx/hub-http` `plugin-routes.ts`).
+ * `core:plugins`: read-only plugin inspection plus host-governance mutations on the live `PluginHost`.
+ * Action-only: the `/api/plugins*` management routes keep their own handlers in `@helmx/hub-http`
+ * `plugin-routes.ts`, so this domain exports no shared command table.
  */
-import { PLUGIN_CORE_OPERATIONS, type PluginManagementPort } from '@helmx/protocol'
+import { PLUGIN_CORE_OPERATIONS } from '@helmx/protocol'
 import { parseDocNameParam } from '../../shared/request-validation.js'
 import type { PluginHost } from '../../plugins/plugin-host.js'
-import { readSanitizedPluginConfig, resolvePluginDoctorTarget, type PluginConfigReadHost } from '../guards/index.js'
-import type { SecretStash } from '../../services/index.js'
+import { readSanitizedPluginConfig, resolvePluginDoctorTarget } from '../guards/index.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
 import { requirePluginManagement } from './plugin-management.js'
-import { registerCoreActionsFromOperations, type CoreOperationCommands } from './from-operations.js'
+import { registerCoreActionsFromOperations } from './from-operations.js'
 import type { CoreActionRegistrar } from './shared.js'
 
-export type PluginCommandsDeps = {
-  readonly plugins: PluginConfigReadHost &
-    Pick<
-      PluginHost,
-      | 'list'
-      | 'listConfigCatalog'
-      | 'getManifest'
-      | 'listManifests'
-      | 'getPublicDoc'
-      | 'getPublicSessionDoc'
-      | 'setConfig'
-      | 'enable'
-      | 'disable'
-    >
-  readonly stash: Pick<SecretStash, 'redact'>
-  readonly pluginManagement: PluginManagementPort | undefined
-}
+/** `core:plugins` is action-only (the `/api/plugins*` management routes live in `@helmx/hub-http` `plugin-routes.ts`). */
+export function registerPluginCoreActions(
+  runtime: CoreActionsRuntimeHost,
+  registrar: CoreActionRegistrar,
+  pluginHost: PluginHost,
+): void {
+  const management = () => requirePluginManagement(runtime)
+  registerCoreActionsFromOperations(registrar, PLUGIN_CORE_OPERATIONS, {
+    'plugins.list': () => pluginHost.list(),
 
-export function createPluginCommands(deps: PluginCommandsDeps): CoreOperationCommands<typeof PLUGIN_CORE_OPERATIONS> {
-  const management = () => requirePluginManagement(deps)
-  return {
-    'plugins.list': () => deps.plugins.list(),
-
-    'plugins.config_catalog': () => deps.plugins.listConfigCatalog(),
+    'plugins.config_catalog': () => pluginHost.listConfigCatalog(),
 
     'plugins.manifest': (input) =>
-      input.id !== undefined ? deps.plugins.getManifest(input.id as string) : deps.plugins.listManifests(),
+      input.id !== undefined ? pluginHost.getManifest(input.id as string) : pluginHost.listManifests(),
 
     'plugins.doc': (input) => {
       const name = parseDocNameParam(input.name as string)
       if (input.conversationId !== undefined) {
-        return deps.plugins.getPublicSessionDoc(
+        return pluginHost.getPublicSessionDoc(
           input.pluginId as string,
           name,
           input.conversationId as number,
         )
       }
-      return deps.plugins.getPublicDoc(input.pluginId as string, name)
+      return pluginHost.getPublicDoc(input.pluginId as string, name)
     },
 
     'plugins.config_get': (input) =>
-      readSanitizedPluginConfig(deps.plugins, input.id as string, (text) => deps.stash.redact(text)),
+      readSanitizedPluginConfig(pluginHost, input.id as string, (text) => runtime.stash.redact(text)),
 
     // Target validation (400) precedes the management-port check (501): bad input is a caller error
     // regardless of how the kernel was assembled.
@@ -67,38 +53,22 @@ export function createPluginCommands(deps: PluginCommandsDeps): CoreOperationCom
     },
 
     'plugins.config_set': async (input) => {
-      await deps.plugins.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) })
+      await pluginHost.setConfig(input.id as string, { ...(input.values as Record<string, unknown>) })
       return { ok: true }
     },
 
     'plugins.enable': async (input) => {
-      await deps.plugins.enable(input.id as string)
-      return deps.plugins.list()
+      await pluginHost.enable(input.id as string)
+      return pluginHost.list()
     },
 
     'plugins.disable': async (input) => {
-      await deps.plugins.disable(input.id as string, input.force === true ? { force: true } : undefined)
-      return deps.plugins.list()
+      await pluginHost.disable(input.id as string, input.force === true ? { force: true } : undefined)
+      return pluginHost.list()
     },
 
     'plugins.reload': async (input) => management().reload(input.id as string),
 
     'plugins.rescan': async () => management().rescan(),
-  }
-}
-
-export function registerPluginCoreActions(
-  runtime: CoreActionsRuntimeHost,
-  registrar: CoreActionRegistrar,
-  pluginHost: PluginHost,
-): void {
-  const commands = createPluginCommands({
-    plugins: pluginHost,
-    stash: runtime.stash,
-    // Read lazily: the composition root wires the management port after core actions are registered.
-    get pluginManagement() {
-      return runtime.pluginManagement
-    },
   })
-  registerCoreActionsFromOperations(registrar, PLUGIN_CORE_OPERATIONS, commands)
 }

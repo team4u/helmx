@@ -1214,6 +1214,33 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         ['ask-cancel-test'],
       )
 
+      // Answer copy semantics keep each transport's historical behavior for an own `__proto__` answer key:
+      // the action's spread copy forwards every own key and the service rejects the unknown field, while the
+      // HTTP route's object-assignment clone drops it (self-approval guard and CAS stay in the shared command).
+      const protoAsk = kernel.asks.createAsk({
+        id: 'ask-proto-key',
+        conversationId: 1,
+        title: 'Proto key?',
+        fields: [{ name: 'ok', label: 'OK', type: 'confirm' }],
+      })
+      await waitFor(() => kernel.asks.listAsks('pending').some((a) => a.id === 'ask-proto-key'))
+      const protoAnswers = JSON.parse('{"ok":"true","__proto__":"polluted"}') as Record<string, string>
+      assert.ok(Object.hasOwn(protoAnswers, '__proto__'))
+      await assert.rejects(
+        () => kernel.plugins.invokeAction('core:asks', 'answer', { id: 'ask-proto-key', answers: protoAnswers }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && /unknown answer field/.test(err.message),
+      )
+      const httpProto = await handleApi(
+        new Request('http://hub/api/asks/ask-proto-key/answer', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ answers: protoAnswers }),
+        }),
+        kernel as never,
+      )
+      assert.equal(httpProto.status, 200)
+      assert.deepEqual((await protoAsk).answers, { ok: 'true' })
+
       // ---- core:skills ----
       const skillDir = join(dir, 'skills', 'demo-skill')
       mkdirSync(skillDir, { recursive: true })

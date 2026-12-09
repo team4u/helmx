@@ -1,9 +1,8 @@
 /**
- * `core:models` commands: model catalog, sanitized provider summaries, refresh, defaults, and disabled-model
- * filters — the one execution behind `core:models.*` actions and the `/api/models*` routes.
+ * `core:models` commands: model catalog, provider summaries, refresh, defaults, and disabled-model filters —
+ * the one execution behind `core:models.*` actions and the `/api/models*` routes.
  */
 import { MODEL_CORE_OPERATIONS, filterModelCatalog, redactJsonValue } from '@helmx/protocol'
-import type { SecretStash } from '../../services/index.js'
 import { getModelDefaults, normalizeModelRefreshInput, updateModelDefaults, type ModelDefaultsPatch } from '../model-config-helpers.js'
 import type { ModelRegistry } from '../model-registry.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
@@ -15,15 +14,15 @@ export type ModelCommandsDeps = {
     ModelRegistry,
     'listModels' | 'listModelProviders' | 'refreshModels' | 'setDisabledModels' | 'setDefaultModel' | 'setModelThinkingDefault'
   >
-  readonly stash: Pick<SecretStash, 'redact'>
 }
 
 export function createModelCommands(deps: ModelCommandsDeps): CoreOperationCommands<typeof MODEL_CORE_OPERATIONS> {
   return {
     'models.list': async (input) => filterModelCatalog(await deps.models.listModels(), input.q as string | undefined),
 
-    // Provider summaries are sanitized here (never only by a transport), so no caller ever sees raw credentials.
-    'models.providers': () => redactJsonValue(deps.models.listModelProviders(), (text) => deps.stash.redact(text)),
+    // Raw provider summaries: each entry point redacts once at its own boundary (see `registerModelCoreActions`
+    // for the action; the HTTP GET /api/models/providers route relies on its transport-level outlet redaction).
+    'models.providers': () => deps.models.listModelProviders(),
 
     'models.refresh': (input) =>
       deps.models.refreshModels(
@@ -48,5 +47,9 @@ export function createModelCommands(deps: ModelCommandsDeps): CoreOperationComma
 }
 
 export function registerModelCoreActions(runtime: CoreActionsRuntimeHost, pluginHost: CoreActionRegistrar): void {
-  registerCoreActionsFromOperations(pluginHost, MODEL_CORE_OPERATIONS, createModelCommands(runtime))
+  registerCoreActionsFromOperations(pluginHost, MODEL_CORE_OPERATIONS, {
+    ...createModelCommands(runtime),
+    // Action boundary: sanitized through the SecretStash exactly once, before the registry clones the output.
+    'models.providers': () => redactJsonValue(runtime.models.listModelProviders(), (text) => runtime.stash.redact(text)),
+  })
 }

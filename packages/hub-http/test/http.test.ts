@@ -1649,6 +1649,21 @@ test('models/providers returns public provider metadata; mismatched path does no
   assert.equal((await call(handler, 'GET', '/api/models/providers/extra')).status, 404)
 })
 
+test('models/providers is redacted exactly once at the HTTP outlet (the command returns raw summaries; a second pass is not idempotent)', async () => {
+  const kernel = makeKernel()
+  // SecretStash.redact is not idempotent for overlapping entries: a provider name hitting the first
+  // pattern yields `lead[REDACTED]`, which a second pass would collapse to `[REDACTED]`.
+  stash.addRedaction('lead[REDACTED]')
+  stash.addRedaction('synthetic-secret')
+  ;(kernel.models as { listModelProviders: unknown }).listModelProviders = () => [
+    { id: 'p', name: 'leadsynthetic-secret', modelCount: 0, authMethods: [] },
+  ]
+  const { handler } = makeHandlers(kernel)
+  const res = await call(handler, 'GET', '/api/models/providers')
+  assert.equal(res.status, 200)
+  assert.equal(res.body[0].name, 'lead[REDACTED]')
+})
+
 test('default config partial update supports omitting model field and rejects empty/invalid bodies', async () => {
   const calls: Array<
     | [string | undefined, string | undefined]

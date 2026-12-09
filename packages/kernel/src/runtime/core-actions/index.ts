@@ -1,11 +1,11 @@
 /**
  * Core kernel actions (`core:*` reserved namespace) and the commands behind them:
  *
- * Each domain module under `./core-actions/` (`ask` / `conversation` / `model` / `node` / `plugin` with its
- * `plugin-management` port resolver / `profile` / `skill` / `template`) exports one command table —
- * `(input, caller)` functions over the kernel services — plus a thin registration built on the generic
- * registrar in `./from-operations.ts` over the shared building blocks in `./shared.ts`. The same tables are
- * bound by `@helmx/hub-http` to the core JSON routes, so HTTP and `core:*` actions are one kernel execution
+ * Each domain module under `./core-actions/` (`ask` / `conversation` / `model` / `node` / `profile` / `skill` /
+ * `template`, plus the action-only `plugin` with its `plugin-management` port resolver) is driven by the
+ * generic registrar in `./from-operations.ts` over the shared building blocks in `./shared.ts`. The shared
+ * domains export one command table — `(input, caller)` functions over the kernel services — that
+ * `@helmx/hub-http` also binds to the core JSON routes, so HTTP and `core:*` actions are one kernel execution
  * (caller identity is normalized in `./caller.ts`; HTTP keeps only path/query/status shaping).
  *
  * Registration reuses `@helmx/protocol` `REQUEST_SCHEMAS` and real kernel services:
@@ -48,7 +48,6 @@ export { createAskCommands, type AskCommandsDeps } from './ask.js'
 export { createConversationCommands, type ConversationCommandsDeps } from './conversation.js'
 export { createModelCommands, type ModelCommandsDeps } from './model.js'
 export { createNodeCommands, ForwardSessionNotFoundError, type NodeCommandsDeps } from './node.js'
-export { createPluginCommands, type PluginCommandsDeps } from './plugin.js'
 export { createProfileCommands, createProfileReplaceCommand, type ProfileCommandsDeps } from './profile.js'
 export { createSkillCommands, type SkillCommandsDeps } from './skill.js'
 export { createTemplateCommands, type TemplateCommandsDeps } from './template.js'

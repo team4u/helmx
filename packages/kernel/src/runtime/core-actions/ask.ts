@@ -2,8 +2,7 @@
  * `core:asks` commands: AskDoc listing, answering (cross-conversation with self-approval guard) and
  * cancellation — the one execution behind `core:asks.*` actions and the `/api/asks` routes.
  */
-import { ASK_CORE_OPERATIONS, type AskStatus } from '@helmx/protocol'
-import { parseAskAnswerBody } from '../../shared/request-validation.js'
+import { ASK_CORE_OPERATIONS, type AskAnswers, type AskStatus } from '@helmx/protocol'
 import type { AskService } from '../asks.js'
 import { assertNotSelfConversationId } from '../guards/index.js'
 import type { CoreActionsRuntimeHost } from '../runtime-types.js'
@@ -32,8 +31,10 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
       return { ok: true }
     },
 
+    // Own-key spread copy: every answer key the caller sent (including an own `__proto__`) reaches the
+    // service's unknown-field check; the HTTP route substitutes its historical body clone before calling.
     'asks.answer': async (input, caller) => {
-      const { id, ...body } = input
+      const { id, answers, expectedStateSeq } = input
       if (caller.conversationId !== undefined) {
         const ask = asks.getAsk(id as string)
         if (ask !== undefined) {
@@ -43,8 +44,7 @@ export function createAskCommands(deps: AskCommandsDeps): CoreOperationCommands<
           })
         }
       }
-      const { answers, expectedStateSeq } = parseAskAnswerBody(body)
-      await asks.answerAsk(id as string, answers, expectedStateSeq)
+      await asks.answerAsk(id as string, { ...(answers as AskAnswers) }, expectedStateSeq as number | undefined)
       return { ok: true }
     },
   }

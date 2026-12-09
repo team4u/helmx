@@ -27,7 +27,6 @@ import { dispatchOrNotFound, type RouteContext } from './route-context.js'
 
 export interface ModelRoutesTarget {
   readonly models: ModelCommandsDeps['models'] & Pick<ModelRegistry, 'reloadModels'>
-  readonly stash: ModelCommandsDeps['stash']
   readonly providers: Pick<ProviderCatalogPort, 'list' | 'save'>
   readonly credentials: Pick<ProviderKeyStore, 'list' | 'set' | 'delete'>
 }
@@ -41,7 +40,7 @@ const dispatchModelsRoutes = createCoreOperationRouter(MODEL_CORE_OPERATIONS, (k
 
 export async function handleModelsDomain(
   ctx: RouteContext,
-  kernel: Pick<ModelRoutesTarget, 'models' | 'stash'>,
+  kernel: Pick<ModelRoutesTarget, 'models'>,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   return dispatchOrNotFound(dispatchModelsRoutes, kernel, ctx, redactor)
