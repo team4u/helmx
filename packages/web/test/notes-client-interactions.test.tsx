@@ -582,7 +582,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Incremental rendering: renders 80 cards initially and loads remaining batch on Show more', async () => {
+  test('Incremental rendering: renders 30 cards initially, auto-loads via IntersectionObserver, and loads remaining batches on Show more', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const manyNotes = Array.from({ length: 95 }, (_, idx) => ({
       path: `inbox/2026-04/note-${String(idx + 1).padStart(3, '0')}.md`,
@@ -622,6 +622,20 @@ describe('notes-client-interactions', () => {
       tags: [{ tag: 'bulk', count: 95 }],
     }
 
+    const observerCallbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = []
+    const prevObserver = globalThis.IntersectionObserver
+    class MockIntersectionObserver {
+      readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void
+      constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        this.callback = cb
+        observerCallbacks.push(cb)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = MockIntersectionObserver
+
     const harness = createHarness({
       locale: 'zh-CN',
       hostedSidebar: true,
@@ -630,15 +644,30 @@ describe('notes-client-interactions', () => {
     const mounted = await harness.mount({})
     try {
       const { stageHost } = mounted
-      assert.equal(stageHost.querySelectorAll('.notes-card').length, 80, 'should render initial batch of 80 cards')
-      const moreBtn = buttonByText(stageHost, '显示更多 (剩余 15 条)')
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 30, 'should render initial batch of 30 cards')
+      assert.ok(observerCallbacks.length >= 1, 'should attach IntersectionObserver to load-more sentinel')
+
+      // Trigger sentinel intersection -> auto-loads next batch of 30 (30 -> 60)
       await act(async () => {
-        moreBtn.click()
+        observerCallbacks.at(-1)!([{ isIntersecting: true }])
+      })
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 60, 'IntersectionObserver should auto-load next 30 cards')
+
+      // Manual button fallback still loads next batch (60 -> 90 -> 95)
+      const moreBtn1 = buttonByText(stageHost, '显示更多 (剩余 35 条)')
+      await act(async () => {
+        moreBtn1.click()
+      })
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 90)
+      const moreBtn2 = buttonByText(stageHost, '显示更多 (剩余 5 条)')
+      await act(async () => {
+        moreBtn2.click()
       })
       assert.equal(stageHost.querySelectorAll('.notes-card').length, 95, 'clicking Show more should render all 95 cards')
       assert.ok(stageHost.querySelector('.notes-stream-more') === null, 'Show more button disappears when all cards shown')
     } finally {
       mounted.unmount()
+      ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = prevObserver
     }
   })
 
@@ -1978,6 +2007,79 @@ describe('notes-client-interactions', () => {
       assert.deepEqual(harness.logs.actions.find((a) => a.actionId === 'delete')?.input, {
         path: 'topics/Refined Idea.md',
       })
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('NoteStreamView header SearchBox syncs with sidebar, supplements deep-body FTS5 hits with snippets without reordering, and powers cross-folder rescue', async () => {
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'search') {
+          const q = String(input['query'] ?? '').toLowerCase()
+          if (q === 'deepsecretphrase') {
+            return {
+              hits: [
+                {
+                  vault: 'default',
+                  nodeId: 'local',
+                  path: 'topics/linked.md',
+                  target: 'screen:builtin:notes/library?path=topics%2Flinked.md',
+                  title: 'Linked Guide',
+                  tags: ['guide'],
+                  excerpt: 'Arrived via relative Markdown link.',
+                  snippet: '...paragraph 30 mentions deepsecretphrase in full detail...',
+                  modifiedAt: MODIFIED_LINKED_MS,
+                  score: 95,
+                },
+              ],
+              hasMore: false,
+            }
+          }
+          return { hits: [], hasMore: false }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ folder: 'inbox/2026-04' })
+    try {
+      const { stageHost, sidebarSlot } = mounted
+      const streamSearch = stageHost.querySelector('.notes-stream-search input[type="text"]') as HTMLInputElement | null
+      const sidebarSearch = sidebarSlot?.querySelector('.notes-sidebar-search input[type="text"]') as HTMLInputElement | null
+      assert.ok(streamSearch !== null, 'NoteStreamView header must expose a SearchBox')
+      assert.ok(sidebarSearch !== null, 'NotesSidebar must keep its synced SearchBox')
+
+      // 1) Typing a deep-body query inside inbox/2026-04 syncs to sidebar and surfaces cross-folder FTS5 rescue CTA
+      await act(async () => {
+        setInputValue(streamSearch, 'deepsecretphrase')
+      })
+      assert.equal(sidebarSearch.value, 'deepsecretphrase', 'stream SearchBox and sidebar SearchBox must share query state')
+
+      await waitForCondition(
+        () => (stageHost.textContent ?? '').includes('View 1 match in All Notes'),
+        2000,
+      )
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 0)
+
+      // 2) Clicking rescue CTA clears folder and displays the deep-body matched card with its FTS5 snippet
+      const rescueBtn = buttonByText(stageHost, 'View 1 match in All Notes')
+      await act(async () => {
+        rescueBtn.click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(mounted.getParams()['folder'], undefined)
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
+      const matchedCard = stageHost.querySelector('.notes-card') as HTMLElement
+      assert.ok((matchedCard.querySelector('.notes-card-title')?.textContent ?? '').includes('Linked Guide'))
+      assert.equal(
+        matchedCard.querySelector('.notes-card-excerpt')?.textContent,
+        '...paragraph 30 mentions deepsecretphrase in full detail...',
+      )
     } finally {
       mounted.unmount()
     }

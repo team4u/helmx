@@ -17,6 +17,7 @@ import {
   NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
   NOTES_MAX_SCAN_FILES,
+  type NoteSummary,
   type NotesVaultInfo,
   type SearchNoteHit,
 } from './contracts.js'
@@ -26,7 +27,8 @@ import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
-export const NOTES_INDEX_SCHEMA_VERSION = 1 as const
+export const NOTES_INDEX_SCHEMA_VERSION = 2 as const
+const SYNC_CONCURRENT_READS = 8
 
 const DEFAULT_SEARCH_LIMIT = 20
 const MAX_SEARCH_LIMIT = 100
@@ -46,6 +48,7 @@ export interface NotesIndexScanCandidate {
   title?: string
   tags?: readonly string[]
   excerpt?: string
+  preview?: string
   body?: string
   searchBody?: string
 }
@@ -95,6 +98,7 @@ export interface UpsertSingleNoteInput {
   content?: string
   sha256?: string
   excerpt?: string
+  preview?: string
   modifiedAt: number
   size: number
   mtimeMs?: number
@@ -151,6 +155,7 @@ CREATE TABLE IF NOT EXISTS note_files (
   vault_id TEXT NOT NULL, rel_path TEXT NOT NULL, mtime_ms INTEGER NOT NULL,
   size INTEGER NOT NULL, sha256 TEXT NOT NULL, title TEXT NOT NULL,
   tags_json TEXT NOT NULL, source_conv_id INTEGER, excerpt TEXT NOT NULL,
+  preview TEXT NOT NULL DEFAULT '',
   modified_at INTEGER NOT NULL, PRIMARY KEY (vault_id, rel_path)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
@@ -168,12 +173,12 @@ const REQUIRED_TABLES = ['note_index_meta', 'note_files', 'note_fts', 'note_link
 
 const SQL = {
   upsertFile: `INSERT INTO note_files (
-    vault_id, rel_path, mtime_ms, size, sha256, title, tags_json, source_conv_id, excerpt, modified_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    vault_id, rel_path, mtime_ms, size, sha256, title, tags_json, source_conv_id, excerpt, preview, modified_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(vault_id, rel_path) DO UPDATE SET
     mtime_ms = excluded.mtime_ms, size = excluded.size, sha256 = excluded.sha256,
     title = excluded.title, tags_json = excluded.tags_json, source_conv_id = excluded.source_conv_id,
-    excerpt = excluded.excerpt, modified_at = excluded.modified_at`,
+    excerpt = excluded.excerpt, preview = excluded.preview, modified_at = excluded.modified_at`,
   deleteFile: 'DELETE FROM note_files WHERE vault_id = ? AND rel_path = ?',
   deleteFts: 'DELETE FROM note_fts WHERE vault_id = ? AND rel_path = ?',
   insertFts: 'INSERT INTO note_fts (vault_id, rel_path, title, tags_text, body) VALUES (?, ?, ?, ?, ?)',
@@ -183,6 +188,9 @@ const SQL = {
   deleteVaultFts: 'DELETE FROM note_fts WHERE vault_id = ?',
   deleteVaultLinks: 'DELETE FROM note_links WHERE from_vault = ?',
   listVaultFiles: 'SELECT rel_path, mtime_ms, size FROM note_files WHERE vault_id = ?',
+  listVaultSummaries: `SELECT rel_path, title, tags_json, excerpt, preview, modified_at, size
+    FROM note_files WHERE vault_id = ?
+    ORDER BY modified_at DESC, rel_path ASC`,
   listDistinctVaults: 'SELECT DISTINCT vault_id FROM note_files',
   backlinks: `SELECT DISTINCT
     nf.vault_id AS vault, nf.rel_path AS path, nf.title AS title,
@@ -416,6 +424,7 @@ interface PreparedNoteRow {
   tags: string[]
   sourceConvId: number | null
   excerpt: string
+  preview: string
   modifiedAt: number
   searchBody: string
   links: Array<{ toVault: string; toPath: string; rawTarget: string }>
@@ -430,6 +439,7 @@ function prepareNoteRow(
     title?: string
     tags?: readonly string[]
     excerpt?: string
+    preview?: string
     sha256?: string
     modifiedAt: number
     mtimeMs: number
@@ -439,6 +449,7 @@ function prepareNoteRow(
   let title: string
   let tags: string[]
   let excerpt: string
+  let preview: string
   let searchBody: string
   let linkSourceText: string
   let sourceConvId: number | null = null
@@ -448,6 +459,7 @@ function prepareNoteRow(
     title = input.title?.trim() || parsed.title
     tags = input.tags !== undefined ? [...input.tags] : parsed.tags
     excerpt = input.excerpt ?? parsed.excerpt
+    preview = input.preview ?? parsed.preview
     const combinedBody =
       parsed.rawRecord !== undefined && parsed.rawRecord !== ''
         ? `${parsed.body}\n\n${parsed.rawRecord}`
@@ -461,6 +473,7 @@ function prepareNoteRow(
     title = input.title?.trim() || fallbackName
     tags = input.tags !== undefined ? [...input.tags] : []
     excerpt = input.excerpt ?? clipPlainText(normalizePlainText(rawBody), 160)
+    preview = input.preview ?? excerpt
     searchBody = rawBody
     linkSourceText = rawBody
   }
@@ -475,6 +488,7 @@ function prepareNoteRow(
     tags,
     sourceConvId,
     excerpt,
+    preview,
     modifiedAt: Math.round(input.modifiedAt),
     searchBody,
     links: extractStandardMarkdownNoteLinks(linkSourceText, vaultId, relPath),
@@ -626,6 +640,7 @@ export class NotesSearchIndex {
       JSON.stringify(row.tags),
       row.sourceConvId,
       row.excerpt,
+      row.preview,
       row.modifiedAt,
     )
     this.stmt(SQL.deleteFts).run(row.vaultId, row.relPath)
@@ -671,7 +686,7 @@ export class NotesSearchIndex {
     )
 
     const seenPaths = new Set<string>()
-    const toUpsert: PreparedNoteRow[] = []
+    const changedItems: Array<{ candidate: NotesIndexScanCandidate; relPath: string; mtimeMs: number; size: number }> = []
     let skipped = 0
 
     for (const candidate of candidates) {
@@ -691,31 +706,54 @@ export class NotesSearchIndex {
         skipped += 1
         continue
       }
+      changedItems.push({ candidate, relPath, mtimeMs, size })
+    }
 
-      const remoteFile = await hooks.readNote(relPath)
-      if (remoteFile !== null) {
-        toUpsert.push(
-          prepareNoteRow(normVault, relPath, {
-            content: remoteFile.content,
-            sha256: remoteFile.sha256,
-            modifiedAt: remoteFile.modifiedAt,
-            mtimeMs: candidate.mtimeMs ?? remoteFile.modifiedAt,
-            size: remoteFile.size,
-          }),
-        )
-      } else {
-        toUpsert.push(
-          prepareNoteRow(normVault, relPath, {
-            body: candidate.body ?? candidate.searchBody ?? '',
-            ...(candidate.title !== undefined ? { title: candidate.title } : {}),
-            ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
-            ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
-            modifiedAt: candidate.modifiedAt,
-            mtimeMs,
-            size,
-          }),
-        )
-      }
+    const toUpsert: PreparedNoteRow[] = []
+    if (changedItems.length > 0) {
+      const workerCount = Math.min(SYNC_CONCURRENT_READS, changedItems.length)
+      let cursor = 0
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < changedItems.length) {
+          const item = changedItems[cursor]!
+          cursor += 1
+          const { candidate, relPath, mtimeMs, size } = item
+          const remoteFile = await hooks.readNote(relPath)
+          if (remoteFile !== null) {
+            toUpsert.push(
+              prepareNoteRow(normVault, relPath, {
+                content: remoteFile.content,
+                sha256: remoteFile.sha256,
+                modifiedAt: remoteFile.modifiedAt,
+                mtimeMs: candidate.mtimeMs ?? remoteFile.modifiedAt,
+                size: remoteFile.size,
+              }),
+            )
+          } else if (
+            candidate.body !== undefined ||
+            candidate.searchBody !== undefined ||
+            candidate.excerpt !== undefined ||
+            candidate.title !== undefined
+          ) {
+            toUpsert.push(
+              prepareNoteRow(normVault, relPath, {
+                body: candidate.body ?? candidate.searchBody ?? '',
+                ...(candidate.title !== undefined ? { title: candidate.title } : {}),
+                ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
+                ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
+                ...(candidate.preview !== undefined ? { preview: candidate.preview } : {}),
+                modifiedAt: candidate.modifiedAt,
+                mtimeMs,
+                size,
+              }),
+            )
+          } else {
+            // File disappeared or became unreadable between tree scan and read: do not insert a ghost row.
+            seenPaths.delete(relPath)
+          }
+        }
+      })
+      await Promise.all(workers)
     }
 
     const toRemove = [...existingByPath.keys()].filter((p) => !seenPaths.has(p))
@@ -727,6 +765,33 @@ export class NotesSearchIndex {
     }
 
     return { vaultId: normVault, updated: toUpsert.length, skipped, removed: toRemove.length }
+  }
+
+  listVaultSummaries(vaultId: string): NoteSummary[] {
+    this.assertOpen()
+    const normVault = normalizeVaultIdParam(vaultId)
+    const rows = this.stmt(SQL.listVaultSummaries).all(normVault) as Array<{
+      rel_path: string
+      title: string
+      tags_json: string
+      excerpt: string
+      preview: string
+      modified_at: number
+      size: number
+    }>
+    return rows.map((row) => {
+      const slashIdx = row.rel_path.lastIndexOf('/')
+      return {
+        path: row.rel_path,
+        title: row.title,
+        excerpt: row.excerpt,
+        ...(row.preview !== '' ? { preview: row.preview } : {}),
+        tags: parseTagsJson(row.tags_json),
+        modifiedAt: row.modified_at,
+        size: row.size,
+        folder: slashIdx === -1 ? '' : row.rel_path.slice(0, slashIdx),
+      }
+    })
   }
 
   /**
@@ -789,6 +854,7 @@ export class NotesSearchIndex {
       ...(note.title !== undefined ? { title: note.title } : {}),
       ...(note.tags !== undefined ? { tags: note.tags } : {}),
       ...(note.excerpt !== undefined ? { excerpt: note.excerpt } : {}),
+      ...(note.preview !== undefined ? { preview: note.preview } : {}),
       ...(note.sha256 !== undefined ? { sha256: note.sha256 } : {}),
       modifiedAt: note.modifiedAt,
       mtimeMs: note.mtimeMs ?? note.modifiedAt,
@@ -1068,7 +1134,8 @@ export function makeNotesIndexReadNoteHook(
         modifiedAt: Math.round(read.mtimeMs),
         sha256: read.sha256,
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof HelmxError && (err.code === 'node_offline' || err.code === 'aborted')) throw err
       return null
     }
   }

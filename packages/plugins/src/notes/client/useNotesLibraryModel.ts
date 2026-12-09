@@ -36,6 +36,7 @@ import {
   filterScopedNotes,
   getNoteBasenameTitle,
   getParentFolder,
+  isNoteInFolder,
   makeNoteTabKey,
   matchesSearchQuery,
   normalizeClientVaultId,
@@ -43,13 +44,16 @@ import {
   parseNoteTabKey,
   parsePersistedVaultId,
   readMetaRev,
+  vaultActionParam,
   type CreateFolderResult,
   type DeleteFolderResult,
   type NoteRenameResult,
+  type NoteSearchHit,
   type NoteSummary,
   type NoteTagCount,
   type NoteTreeNode,
   type NotesIndexResult,
+  type NotesSearchResult,
   type NotesVaultInfo,
   type RenameFolderResult,
 } from './models.ts'
@@ -139,6 +143,7 @@ export interface NotesLibraryModel {
   scopedNoteCount: number
   scopedTags: NoteTagCount[]
   filteredNotes: NoteSummary[]
+  searchSnippetsByPath: Readonly<Record<string, string>>
   globalSearchMatchCount: number
   filteredTree: NoteTreeNode[]
   allFolders: string[]
@@ -744,31 +749,139 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     }
   }, [vaultDomain.fetchVaults, vaultDomain.fetchIndex, editorDomain.fetchNote])
 
-  // --- Derived list view ---
+  // --- Derived list view + debounced FTS5 full-text search supplement ---
+  const trimmedQuery = vaultDomain.query.trim()
+  const activeSearchKey = trimmedQuery !== '' ? `${activeVaultId}\0${tagFilter.trim()}\0${trimmedQuery}` : ''
+  const [remoteSearchState, setRemoteSearchState] = useState<{ key: string; hits: NoteSearchHit[] } | null>(null)
+  const searchReqSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (trimmedQuery === '' || vaultDomain.index === undefined || vaultDomain.activeVaultOffline) {
+      searchReqSeqRef.current += 1
+      setRemoteSearchState(null)
+      return
+    }
+    const reqSeq = searchReqSeqRef.current + 1
+    searchReqSeqRef.current = reqSeq
+    const key = activeSearchKey
+    const activeTag = tagFilter.trim()
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const res = (await ctx.callAction('search', {
+            ...vaultActionParam(activeVaultId),
+            query: trimmedQuery,
+            ...(activeTag !== '' ? { tag: activeTag } : {}),
+            limit: 100,
+          })) as NotesSearchResult | undefined
+          if (searchReqSeqRef.current !== reqSeq) return
+          const hits = Array.isArray(res?.hits) ? res.hits : []
+          setRemoteSearchState({ key, hits })
+        } catch {
+          if (searchReqSeqRef.current !== reqSeq) return
+          setRemoteSearchState({ key, hits: [] })
+        }
+      })()
+    }, 180)
+    return () => {
+      clearTimeout(timer)
+    }
+  }, [ctx, activeVaultId, activeSearchKey, trimmedQuery, tagFilter, vaultDomain.index, vaultDomain.activeVaultOffline])
+
+  const remoteHits = useMemo(
+    () => (remoteSearchState !== null && remoteSearchState.key === activeSearchKey ? remoteSearchState.hits : []),
+    [remoteSearchState, activeSearchKey],
+  )
+
+  const remoteHitPathSet = useMemo(() => new Set(remoteHits.map((h) => h.path)), [remoteHits])
+
   const scopedNotes = useMemo(() => filterNotesByFolder(vaultDomain.allNotes, folder), [vaultDomain.allNotes, folder])
   const scopedTags = useMemo(() => computeScopedTagCounts(scopedNotes), [scopedNotes])
-  const filteredNotes = useMemo(
+
+  const localFilteredNotes = useMemo(
     () => filterScopedNotes(vaultDomain.allNotes, { folder, tag: tagFilter, query: vaultDomain.query }),
     [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query],
   )
 
-  const globalMatchesKeepingTag = useMemo(() => {
-    if (folder === '' || vaultDomain.query.trim() === '' || filteredNotes.length > 0) return 0
+  const filteredNotes = useMemo(() => {
+    if (trimmedQuery === '' || remoteHits.length === 0) return localFilteredNotes
+    const seen = new Set(localFilteredNotes.map((n) => n.path))
     const activeTag = tagFilter.trim()
-    return vaultDomain.allNotes.filter(
-      (item) => (activeTag === '' || item.tags.includes(activeTag)) && matchesSearchQuery(item, vaultDomain.query),
-    ).length
-  }, [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query, filteredNotes.length])
+    const merged: NoteSummary[] = [...localFilteredNotes]
+    for (const hit of remoteHits) {
+      if (seen.has(hit.path)) continue
+      const existing = vaultDomain.summaryByPath.get(hit.path)
+      const summary: NoteSummary =
+        existing ?? {
+          path: hit.path,
+          title: hit.title,
+          excerpt: hit.excerpt,
+          tags: hit.tags,
+          modifiedAt: hit.modifiedAt,
+          size: 0,
+          folder: getParentFolder(hit.path),
+        }
+      if (!isNoteInFolder(summary, folder)) continue
+      if (activeTag !== '' && !summary.tags.includes(activeTag)) continue
+      seen.add(summary.path)
+      merged.push(summary)
+    }
+    return merged
+  }, [localFilteredNotes, remoteHits, trimmedQuery, folder, tagFilter, vaultDomain.summaryByPath])
+
+  const searchSnippetsByPath = useMemo<Readonly<Record<string, string>>>(() => {
+    if (trimmedQuery === '' || remoteHits.length === 0) return {}
+    const tokens = trimmedQuery.toLowerCase().split(/\s+/).filter(Boolean)
+    const map: Record<string, string> = {}
+    for (const hit of remoteHits) {
+      const snippet = hit.snippet?.trim() ?? ''
+      if (snippet === '') continue
+      const summary = vaultDomain.summaryByPath.get(hit.path)
+      const cardText = (summary?.preview !== undefined && summary.preview !== '' ? summary.preview : summary?.excerpt ?? '').toLowerCase()
+      const alreadyVisible = tokens.length > 0 && tokens.every((tok) => cardText.includes(tok))
+      if (!alreadyVisible) {
+        map[hit.path] = snippet
+      }
+    }
+    return map
+  }, [trimmedQuery, remoteHits, vaultDomain.summaryByPath])
+
+  const globalMatchesKeepingTag = useMemo(() => {
+    if (folder === '' || trimmedQuery === '' || filteredNotes.length > 0) return 0
+    const activeTag = tagFilter.trim()
+    const matchedPaths = new Set<string>()
+    for (const item of vaultDomain.allNotes) {
+      if ((activeTag === '' || item.tags.includes(activeTag)) && matchesSearchQuery(item, vaultDomain.query)) {
+        matchedPaths.add(item.path)
+      }
+    }
+    for (const hit of remoteHits) {
+      if (activeTag === '' || hit.tags.includes(activeTag)) matchedPaths.add(hit.path)
+    }
+    return matchedPaths.size
+  }, [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query, trimmedQuery, filteredNotes.length, remoteHits])
 
   const globalSearchMatchCount = useMemo(() => {
-    if (folder === '' || vaultDomain.query.trim() === '' || filteredNotes.length > 0) return 0
+    if (folder === '' || trimmedQuery === '' || filteredNotes.length > 0) return 0
     if (globalMatchesKeepingTag > 0) return globalMatchesKeepingTag
-    return tagFilter.trim() === '' ? 0 : vaultDomain.allNotes.filter((item) => matchesSearchQuery(item, vaultDomain.query)).length
-  }, [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query, filteredNotes.length, globalMatchesKeepingTag])
+    if (tagFilter.trim() === '') return 0
+    const matchedPaths = new Set<string>()
+    for (const item of vaultDomain.allNotes) {
+      if (matchesSearchQuery(item, vaultDomain.query)) matchedPaths.add(item.path)
+    }
+    for (const hit of remoteHits) matchedPaths.add(hit.path)
+    return matchedPaths.size
+  }, [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query, trimmedQuery, filteredNotes.length, globalMatchesKeepingTag, remoteHits])
 
   const filteredTree = useMemo(
-    () => filterNoteTree(vaultDomain.index?.tree ?? [], vaultDomain.query, vaultDomain.summaryByPath),
-    [vaultDomain.index, vaultDomain.query, vaultDomain.summaryByPath],
+    () =>
+      filterNoteTree(
+        vaultDomain.index?.tree ?? [],
+        vaultDomain.query,
+        vaultDomain.summaryByPath,
+        remoteHitPathSet.size > 0 ? remoteHitPathSet : undefined,
+      ),
+    [vaultDomain.index, vaultDomain.query, vaultDomain.summaryByPath, remoteHitPathSet],
   )
 
   const allFolders = useMemo(
@@ -828,6 +941,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     scopedNoteCount: scopedNotes.length,
     scopedTags,
     filteredNotes,
+    searchSnippetsByPath,
     globalSearchMatchCount,
     filteredTree,
     allFolders,

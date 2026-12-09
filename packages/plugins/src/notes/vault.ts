@@ -355,12 +355,18 @@ const isValidNoteRelPath = (relPath: string): boolean => {
   }
 }
 
-export async function scanVaultNotesWithFs(
+export interface ScannedVaultTreeSnapshot {
+  vaultDir: string
+  entries: Array<{ relPath: string; mtimeMs: number; size: number }>
+  dirs: string[]
+}
+
+export async function scanVaultTreeEntriesWithFs(
   fs: ScopedNodeFs,
-  options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
-): Promise<ScannedVaultResult> {
-  const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
-  const empty: ScannedVaultResult = { vaultDir: fs.rootPath, notes: [], dirs: [], tree: [], tags: [], allNotes: [] }
+  options: { signal?: AbortSignal } = {},
+): Promise<ScannedVaultTreeSnapshot> {
+  const { signal } = options
+  const empty: ScannedVaultTreeSnapshot = { vaultDir: fs.rootPath, entries: [], dirs: [] }
   if (signal?.aborted) return empty
 
   const treeResult = await scanMarkdownTree(fs, signal, { includeDirs: true })
@@ -376,9 +382,29 @@ export async function scanVaultNotesWithFs(
     }
   })
 
-  const validEntries = treeResult.entries.filter(
-    (entry) => entry.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(entry.relPath),
-  )
+  const entries = treeResult.entries
+    .filter((entry) => entry.size <= NOTES_MAX_FILE_BYTES && isValidNoteRelPath(entry.relPath))
+    .map((entry) => ({
+      relPath: entry.relPath,
+      mtimeMs: Math.round(entry.mtimeMs),
+      size: entry.size,
+    }))
+
+  return { vaultDir: fs.rootPath, entries, dirs }
+}
+
+export async function scanVaultNotesWithFs(
+  fs: ScopedNodeFs,
+  options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
+): Promise<ScannedVaultResult> {
+  const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
+  const empty: ScannedVaultResult = { vaultDir: fs.rootPath, notes: [], dirs: [], tree: [], tags: [], allNotes: [] }
+  if (signal?.aborted) return empty
+
+  const snap = await scanVaultTreeEntriesWithFs(fs, { signal })
+  if (signal?.aborted) return empty
+
+  const { dirs, entries: validEntries } = snap
 
   const allNotes: ScannedNoteRecord[] = []
   await runWithConcurrency(validEntries, FS_CONCURRENT_READS, signal, async (entry) => {

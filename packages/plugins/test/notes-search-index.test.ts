@@ -591,3 +591,67 @@ test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserve
     await cleanupDir(dir)
   }
 })
+
+test('NotesSearchIndex: incremental syncVault skips unchanged (mtimeMs, size) files and listVaultSummaries serves multi-line preview', async () => {
+  const dir = await makeTempDir()
+  try {
+    const idx = new NotesSearchIndex(path.join(dir, NOTES_SEARCH_INDEX_FILENAME))
+    try {
+      const files = new Map<string, { content: string; mtimeMs: number }>([
+        ['inbox/a.md', { content: '# a\n\n第一行\n\n- 要点 1\n- 要点 2\n', mtimeMs: 1000 }],
+        ['topics/b.md', { content: '---\ntags: ["arch"]\n---\n\n架构设计概述。\n', mtimeMs: 2000 }],
+      ])
+      const readCalls: string[] = []
+      const makeHooks = () => ({
+        async readNote(relPath: string) {
+          readCalls.push(relPath)
+          const item = files.get(relPath)
+          if (!item) return null
+          return {
+            content: item.content,
+            size: Buffer.byteLength(item.content, 'utf8'),
+            modifiedAt: item.mtimeMs,
+            sha256: `sha-${relPath}-${item.mtimeMs}`,
+          }
+        },
+      })
+      const makeCandidates = () =>
+        [...files.entries()].map(([p, v]) => ({
+          path: p,
+          modifiedAt: v.mtimeMs,
+          mtimeMs: v.mtimeMs,
+          size: Buffer.byteLength(v.content, 'utf8'),
+        }))
+
+      // 1) Initial sync reads both files and stores multi-line preview
+      const first = await idx.syncVault('default', makeHooks(), makeCandidates())
+      assert.deepEqual(first, { vaultId: 'default', updated: 2, skipped: 0, removed: 0 })
+      assert.equal(readCalls.length, 2)
+
+      const summaries1 = idx.listVaultSummaries('default')
+      assert.deepEqual(summaries1.map((s) => s.path), ['topics/b.md', 'inbox/a.md'])
+      assert.equal(summaries1[1]!.preview, '第一行\n\n• 要点 1\n• 要点 2')
+
+      // 2) Second sync with identical (mtimeMs, size) performs ZERO readNote calls
+      readCalls.length = 0
+      const second = await idx.syncVault('default', makeHooks(), makeCandidates())
+      assert.deepEqual(second, { vaultId: 'default', updated: 0, skipped: 2, removed: 0 })
+      assert.deepEqual(readCalls, [])
+
+      // 3) Modifying only inbox/a.md and deleting topics/b.md reads ONLY inbox/a.md and prunes topics/b.md
+      files.set('inbox/a.md', { content: '更新后的多行正文\n\n- 新要点\n', mtimeMs: 3000 })
+      files.delete('topics/b.md')
+      const third = await idx.syncVault('default', makeHooks(), makeCandidates())
+      assert.deepEqual(third, { vaultId: 'default', updated: 1, skipped: 0, removed: 1 })
+      assert.deepEqual(readCalls, ['inbox/a.md'])
+
+      const summaries2 = idx.listVaultSummaries('default')
+      assert.deepEqual(summaries2.map((s) => s.path), ['inbox/a.md'])
+      assert.equal(summaries2[0]!.preview, '更新后的多行正文\n\n• 新要点')
+    } finally {
+      idx.close()
+    }
+  } finally {
+    await cleanupDir(dir)
+  }
+})

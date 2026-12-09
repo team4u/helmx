@@ -12,7 +12,7 @@ export const NOTES_CLIENT_META_DOC = 'meta' as const
 export const NOTES_CLIENT_SOURCES_DOC = 'sources' as const
 export const NOTES_DEFAULT_VAULT_ID = 'default' as const
 export const NOTES_CLIENT_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
-export const NOTES_STREAM_BATCH_SIZE = 80
+export const NOTES_STREAM_BATCH_SIZE = 30
 export const MAX_PERSISTED_EXPANDED_DIRS = 128
 
 export interface NotesVaultSource {
@@ -405,6 +405,7 @@ export function filterNoteTree(
   nodes: readonly NoteTreeNode[],
   rawQuery: string,
   summaryByPath: ReadonlyMap<string, NoteSummary>,
+  extraMatchedPaths?: ReadonlySet<string>,
 ): NoteTreeNode[] {
   const q = rawQuery.trim()
   if (q === '') return [...nodes]
@@ -414,15 +415,16 @@ export function filterNoteTree(
     if (node.kind === 'file') {
       const summary = summaryByPath.get(node.path)
       const matched =
-        summary !== undefined
+        (extraMatchedPaths !== undefined && extraMatchedPaths.has(node.path)) ||
+        (summary !== undefined
           ? matchesSearchQuery(summary, q)
           : node.name.toLowerCase().includes(lower) ||
             node.path.toLowerCase().includes(lower) ||
-            (node.title !== undefined && node.title.toLowerCase().includes(lower))
+            (node.title !== undefined && node.title.toLowerCase().includes(lower)))
       if (matched) out.push(node)
       continue
     }
-    const filteredChildren = filterNoteTree(node.children ?? [], q, summaryByPath)
+    const filteredChildren = filterNoteTree(node.children ?? [], q, summaryByPath, extraMatchedPaths)
     if (
       filteredChildren.length > 0 ||
       node.name.toLowerCase().includes(lower) ||

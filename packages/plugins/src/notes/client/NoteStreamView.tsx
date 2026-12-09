@@ -4,7 +4,7 @@
  * Popover filter, incremental card batches, and cross-folder search rescue.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   DropdownMenu,
@@ -52,10 +52,13 @@ export interface NoteStreamViewProps {
   tags: readonly NoteTagCount[]
   tagFilter: string
   query: string
+  searchSnippetsByPath?: Readonly<Record<string, string>>
   globalSearchMatchCount: number
   creating?: boolean
+  active?: boolean
   portalContainer?: HTMLElement | null
   foldersTrigger?: ReactNode
+  onQueryChange?: (query: string) => void
   onSelectTag: (tag: string) => void
   onSelectFolder: (folder: string) => void
   onSelectAllNotes: () => void
@@ -80,10 +83,13 @@ export function NoteStreamView({
   tags,
   tagFilter,
   query,
+  searchSnippetsByPath,
   globalSearchMatchCount,
   creating = false,
+  active = true,
   portalContainer,
   foldersTrigger,
+  onQueryChange,
   onSelectTag,
   onSelectFolder,
   onSelectAllNotes,
@@ -100,6 +106,8 @@ export function NoteStreamView({
   const [visibleCount, setVisibleCount] = useState(NOTES_STREAM_BATCH_SIZE)
   const [tagPopoverOpen, setTagPopoverOpen] = useState(false)
   const [tagSearch, setTagSearch] = useState('')
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const loadMoreRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setVisibleCount(NOTES_STREAM_BATCH_SIZE)
@@ -130,9 +138,29 @@ export function NoteStreamView({
   )
 
   const showScopeLabel = totalNoteCount > 0 || folderSegments.length > 0 || tagFilter !== ''
-  const showStreamHeader = showScopeLabel || foldersTrigger !== undefined || tagItems.length > 0
+  const showStreamSearch = onQueryChange !== undefined && (totalNoteCount > 0 || query.trim() !== '')
+  const showStreamHeader = showScopeLabel || showStreamSearch || foldersTrigger !== undefined || tagItems.length > 0
   const visibleNotes = notes.slice(0, visibleCount)
   const remainingCount = Math.max(0, notes.length - visibleNotes.length)
+
+  useEffect(() => {
+    if (!active || remainingCount <= 0 || typeof IntersectionObserver !== 'function') return
+    const sentinel = loadMoreRef.current
+    const root = stageRef.current
+    if (sentinel === null || root === null) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleCount((prev) => Math.min(notes.length, prev + NOTES_STREAM_BATCH_SIZE))
+        }
+      },
+      { root, rootMargin: '240px 0px' },
+    )
+    observer.observe(sentinel)
+    return () => {
+      observer.disconnect()
+    }
+  }, [active, remainingCount, notes.length])
 
   const renderNewNoteButton = (): ReactNode => (
     <Button
@@ -233,7 +261,13 @@ export function NoteStreamView({
             const relFolder = formatRelativeFolderLabel(item.folder, folder)
             const visibleTags = item.tags.slice(0, MAX_VISIBLE_CARD_TAGS)
             const extraTagCount = Math.max(0, item.tags.length - MAX_VISIBLE_CARD_TAGS)
-            const previewText = item.preview !== undefined && item.preview !== '' ? item.preview : item.excerpt
+            const matchSnippet = query.trim() !== '' ? searchSnippetsByPath?.[item.path] : undefined
+            const previewText =
+              matchSnippet !== undefined && matchSnippet !== ''
+                ? matchSnippet
+                : item.preview !== undefined && item.preview !== ''
+                  ? item.preview
+                  : item.excerpt
             return (
               <article key={item.path} className="notes-card flex-col" role="listitem">
                 <button
@@ -333,7 +367,7 @@ export function NoteStreamView({
         </div>
 
         {remainingCount > 0 ? (
-          <div className="notes-stream-more">
+          <div ref={loadMoreRef} className="notes-stream-more">
             <Button
               variant="secondary"
               size="sm"
@@ -348,7 +382,7 @@ export function NoteStreamView({
   }
 
   return (
-    <div className="notes-stream-stage flex-col flex-1">
+    <div ref={stageRef} className="notes-stream-stage flex-col flex-1">
       <div className="notes-stream-inner flex-col gap-3 w-full min-w-0">
         {showStreamHeader ? (
           <div className="notes-stream-header flex-between min-w-0">
@@ -389,8 +423,8 @@ export function NoteStreamView({
               ) : null}
             </div>
 
-            {tagFilter !== '' || tagItems.length > 0 ? (
-              <div className="notes-stream-filters shrink-0">
+            {showStreamSearch || tagFilter !== '' || tagItems.length > 0 ? (
+              <div className="notes-stream-filters">
                 {tagFilter !== '' ? (
                   <span className="notes-active-tag-chip">
                     <span className="notes-active-tag-label truncate">{`#${tagFilter}`}</span>
@@ -475,6 +509,19 @@ export function NoteStreamView({
                       </PopoverContent>
                     </PopoverPortal>
                   </Popover>
+                ) : null}
+
+                {showStreamSearch ? (
+                  <div className="notes-stream-search">
+                    <SearchBox
+                      surface="subtle"
+                      size="sm"
+                      value={query}
+                      onChange={onQueryChange}
+                      placeholder={t(NOTES_COPY.searchPlaceholder)}
+                      ariaLabel={t(NOTES_COPY.searchPlaceholder)}
+                    />
+                  </div>
                 ) : null}
               </div>
             ) : null}

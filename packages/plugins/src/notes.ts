@@ -168,7 +168,7 @@ import {
   renameVaultFolderWithFs,
   renameVaultNoteWithFs,
   saveVaultNoteWithFs,
-  scanVaultNotesWithFs,
+  scanVaultTreeEntriesWithFs,
   splitNoteLines,
   writeUniqueMarkdownNoteWithFs,
 } from './notes/vault.js'
@@ -697,59 +697,54 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               input?.folder !== undefined && input.folder.trim() !== ''
                 ? normalizeNoteFolderRelPath(input.folder)
                 : undefined
-            const scanned = await scanVaultNotesWithFs(target.fs, { signal: context.signal })
-            if (!context.signal?.aborted) {
-              try {
-                await indexSync.get().syncVault(
-                  target.id,
-                  { readNote: makeNotesIndexReadNoteHook(target.fs, context.signal) },
-                  scanned.allNotes.map((n) => ({
-                    path: n.path,
-                    title: n.title,
-                    tags: n.tags,
-                    excerpt: n.excerpt,
-                    modifiedAt: n.modifiedAt,
-                    mtimeMs: n.modifiedAt,
-                    size: n.size,
-                  })),
-                )
-                indexSync.markSynced(target.id)
-              } catch {
-                // Never fail index response if background FTS update encounters a transient issue.
-              }
-            }
-            if (folderFilter !== undefined && folderFilter !== '') {
-              const filteredNotes = scanned.notes.filter(
-                (n) => n.folder === folderFilter || n.folder.startsWith(`${folderFilter}/`),
-              )
-              const filteredDirs = scanned.dirs.filter(
-                (d) => d === folderFilter || d.startsWith(`${folderFilter}/`),
-              )
-              const tagCounts = new Map<string, number>()
-              for (const note of filteredNotes) {
-                for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
-              }
-              const filteredTags = [...tagCounts.entries()]
-                .map(([tag, count]) => ({ tag, count }))
-                .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+            const treeSnap = await scanVaultTreeEntriesWithFs(target.fs, { signal: context.signal })
+            if (context.signal?.aborted) {
               return {
                 vault: target.id,
                 nodeId: target.nodeId,
-                vaultDir: scanned.vaultDir,
+                vaultDir: treeSnap.vaultDir,
                 target: buildVaultDeepLinkTarget(target.id),
-                notes: filteredNotes,
-                tree: buildVaultTree(filteredNotes, filteredDirs),
-                tags: filteredTags,
+                notes: [],
+                tree: [],
+                tags: [],
               }
             }
+            const candidates = treeSnap.entries.map((entry) => ({
+              path: entry.relPath,
+              modifiedAt: entry.mtimeMs,
+              mtimeMs: entry.mtimeMs,
+              size: entry.size,
+            }))
+            await indexSync.get().syncVault(
+              target.id,
+              { readNote: makeNotesIndexReadNoteHook(target.fs, context.signal) },
+              candidates,
+            )
+            indexSync.markSynced(target.id)
+            const allNotes = indexSync.get().listVaultSummaries(target.id)
+            const notes =
+              folderFilter !== undefined && folderFilter !== ''
+                ? allNotes.filter((n) => n.folder === folderFilter || n.folder.startsWith(`${folderFilter}/`))
+                : allNotes
+            const dirs =
+              folderFilter !== undefined && folderFilter !== ''
+                ? treeSnap.dirs.filter((d) => d === folderFilter || d.startsWith(`${folderFilter}/`))
+                : treeSnap.dirs
+            const tagCounts = new Map<string, number>()
+            for (const note of notes) {
+              for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+            }
+            const tags = [...tagCounts.entries()]
+              .map(([tag, count]) => ({ tag, count }))
+              .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
             return {
               vault: target.id,
               nodeId: target.nodeId,
-              vaultDir: scanned.vaultDir,
+              vaultDir: treeSnap.vaultDir,
               target: buildVaultDeepLinkTarget(target.id),
-              notes: scanned.notes,
-              tree: scanned.tree,
-              tags: scanned.tags,
+              notes,
+              tree: buildVaultTree(notes, dirs),
+              tags,
             }
           }),
       })

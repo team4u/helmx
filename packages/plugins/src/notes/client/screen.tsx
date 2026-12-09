@@ -529,9 +529,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     tags: model.scopedTags,
     tagFilter: model.tagFilter,
     query: model.query,
+    searchSnippetsByPath: model.searchSnippetsByPath,
     globalSearchMatchCount: model.globalSearchMatchCount,
     creating: model.creating,
     portalContainer,
+    onQueryChange: model.setQuery,
     onSelectTag: model.setTagFilter,
     onSelectFolder: model.selectFolder,
     onSelectAllNotes: model.selectAllNotes,
@@ -656,12 +658,12 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     </div>
   ) : isMultiDocListTab ? (
     <div className="notes-stage-body flex-col flex-1">
-      <NoteStreamView {...streamProps} foldersTrigger={foldersPopover ?? undefined} />
+      <NoteStreamView {...streamProps} active={model.hostTabActive} foldersTrigger={foldersPopover ?? undefined} />
     </div>
   ) : (
     <div className="notes-stage-body flex-col flex-1">
       <KeepAliveBoundary active={activeNoteTabKey === ''}>
-        <NoteStreamView {...streamProps} foldersTrigger={!showTabStrip ? foldersPopover : undefined} />
+        <NoteStreamView {...streamProps} active={activeNoteTabKey === ''} foldersTrigger={!showTabStrip ? foldersPopover : undefined} />
       </KeepAliveBoundary>
       {model.keptAliveNotePaths.map((tabKey) => {
         const keptSession = model.sessionsByPath[tabKey]
