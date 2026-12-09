@@ -154,6 +154,10 @@ export interface TabSwitcherDialogProps {
   labels?: TabSwitcherDialogLabels
   /** Force inline rendering without a DOM portal (SSR renders inline automatically). */
   inline?: boolean
+  /** Optional portal mount container (e.g. host shell so shell-level touch gestures bubble cleanly). */
+  portalContainer?: HTMLElement | null
+  /** Optional Radix `DialogContent` close focus hook (call `event.preventDefault()` to manage focus manually). */
+  onCloseAutoFocus?: (event: Event) => void
   /** Extra class name appended to the dialog content container. */
   className?: string
 }
@@ -211,6 +215,8 @@ export function TabSwitcherDialog({
   emptyText,
   labels,
   inline,
+  portalContainer,
+  onCloseAutoFocus,
   className,
 }: TabSwitcherDialogProps): ReactNode {
   const t = useUiTranslator()
@@ -576,7 +582,7 @@ export function TabSwitcherDialog({
 
   return (
     <Dialog open={open} inline={inline} onOpenChange={onOpenChange}>
-      <DialogPortal inline={inline}>
+      <DialogPortal inline={inline} container={portalContainer ?? undefined}>
         <DialogOverlay className="helmx-modal-backdrop helmx-tab-switcher-backdrop">
           <DialogContent
             ref={contentRef}
@@ -592,6 +598,7 @@ export function TabSwitcherDialog({
               }
               contentRef.current?.focus({ preventScroll: true })
             }}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={(event) => {
               if (
                 showSearch &&

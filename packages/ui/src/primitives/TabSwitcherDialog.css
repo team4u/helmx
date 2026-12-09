@@ -358,7 +358,7 @@
   }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 860px) {
   .helmx-modal-backdrop.helmx-tab-switcher-backdrop {
     align-items: flex-end;
     justify-content: center;
@@ -367,7 +367,7 @@
 
   .helmx-modal.helmx-tab-switcher {
     width: 100vw;
-    max-width: 100vw;
+    max-width: min(560px, 100vw);
     max-height: 88dvh;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     animation: helmxTabSwitcherSheetIn var(--dur-normal) var(--ease-out);
@@ -388,6 +388,12 @@
   .helmx-tab-switcher-body {
     padding: 8px;
     padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 680px) {
+  .helmx-modal.helmx-tab-switcher {
+    max-width: 100vw;
   }
 }
 
