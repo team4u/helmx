@@ -124,7 +124,7 @@ sequenceDiagram
 | `preset_save` | `helmx workflows preset-save` | 新建或更新（`--overwrite`）快捷预设（自动生成稳定 ID 或显式 `--id`；支持 `--from-run-id` 从历史运行克隆靶点与未脱敏参数，禁止持久化明文机密或 `[REDACTED]`） |
 | `preset_delete` | `helmx workflows preset-delete <id>` | 删除快捷预设（不影响原工作流定义与历史运行记录） |
 | `run` | `helmx workflows run [nameOrFile]` | 启动运行（`name` / `script` / 跨节点 `scriptPath` / `skill` / `--preset <id>` / `--rerun-from-run-id <runId>` / `--resume-from-run-id <runId>` 互斥；`--preset` 继承预设靶点与参数并支持 `--args` 浅合并覆盖，远端节点离线 0ms 报 `409 node_offline`；`--rerun-from-run-id` 发起全新重跑且拦截已脱敏参数 `409 redacted_args_cannot_replay`；默认无会话独立运行，支持 `--node-id` / `--cwd` / `--profile-id` 与 `--current` / `--conversation-id` 互斥、`--args-file <path\|->`、`--wait --result-only`） |
-| `runs` | `helmx workflows runs` | 列出运行记录，支持 `--conversation-id <n>` / `--current`、`--standalone`、`--saved-name <name>`、`--preset-id <id>`、`--status <status>` 与 `--limit <n>` 过滤（`idempotent: true`） |
+| `runs` | `helmx workflows runs` | 列出运行记录，支持 `--conversation-id <n>` / `--current`、`--standalone`、`--saved-name <name>`、`--preset-id <id>`、`--status <status>`、`--q <keywords>`（匹配 `id`、`name`、`savedName`、预设、`error` 与 `status`）与 `--limit <n>` / `--offset <n>` 分页，返回 `{ runs, hasMore }`（`hasMore` 仅在传 `limit` 时可能为 `true`；`idempotent: true`） |
 | `inspect` | `helmx workflows inspect <runId>` | 查询单个运行详情（节点状态、进度时间线与已脱敏 `args`/`argsRedacted`，`idempotent: true`） |
 | `abort` | `helmx workflows abort <runId>` | 中止运行中的工作流或后台子代理 |
 | `steer` | `helmx workflows steer <runId> --text "<指导>"` | 向运行中的后台原生子代理插话纠偏（CAS 守卫） |

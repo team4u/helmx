@@ -141,8 +141,9 @@ description: 发布前检查环境变量、数据库迁移与健康探针。
 终端按节点或当前会话查看技能目录：
 
 ```bash
-# 查看 Hub 全局技能
+# 查看 Hub 全局技能，或按关键词过滤（匹配 id、名称、描述、来源与托管插件）
 helmx skills list
+helmx skills list --q "deploy"
 
 # 查看指定节点及工作区的合并技能目录
 helmx skills list --node gpu-worker-1 --cwd /workspace/train-repo
@@ -244,7 +245,9 @@ helmx memory get --current --topic deploy-topology --json
 # 写入 L0 主记忆或 L1 主题记忆，或关键词检索 / 删除主题
 helmx memory set --profile-id assistant --mode append --text "- 测试库只读账号为 readonly"
 helmx memory set --current --topic deploy-topology --description "部署拓扑与端口" --text "# Deploy\n- Hub: 3202"
+# 单个角色内做多词 AND 检索，或跨全部角色检索（每条结果带 profileId）
 helmx memory search --current --query "3202" --json
+helmx memory search --all-profiles --query "端口 3202" --limit 50 --json
 helmx memory delete --current --topic deploy-topology
 
 # 开启或关闭某角色的长期记忆

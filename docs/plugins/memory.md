@@ -19,7 +19,7 @@
 ### 2. 在对话中读写与检索记忆
 
 - **写入**：调用 `update_memory` 工具——省略 `target`（或传 `"MEMORY.md"`）更新 L0 主记忆；传 kebab-case 主题标识（如 `target: "deploy-topology"`、`description: "..."`）创建、追加、替换或删除（`mode: "delete"`）对应 L1 主题记忆。
-- **读取与检索**：按需调用 `run_action({ actionId: "builtin:memory.get", input: { topic: "<slug>" } })` 读取单篇主题正文，或 `run_action({ actionId: "builtin:memory.search", input: { query: "..." } })` 检索主记忆与全部主题（回溯原始对话历史仍走 `core:conversations.search`）。
+- **读取与检索**：按需调用 `run_action({ actionId: "builtin:memory.get", input: { topic: "<slug>" } })` 读取单篇主题正文，或 `run_action({ actionId: "builtin:memory.search", input: { query: "..." } })` 检索主记忆与全部主题（多词 AND 匹配，返回 `{ results, hasMore }`；`limit` 默认 30、上限 200，`allProfiles: true` 跨全部角色检索且与 `profileId` 互斥；回溯原始对话历史仍走 `core:conversations.search`）。
 
 ### 3. CLI 快捷操作
 
@@ -32,8 +32,10 @@ helmx memory get --current --topic deploy-topology --json
 helmx memory set --profile-id assistant --text "- 偏好先给结论再展开细节" --mode append
 helmx memory set --current --topic deploy-topology --description "生产集群与节点拓扑" --text "# Deploy\n- Hub: 3202"
 
-# 在主记忆与所有主题中按关键词检索，或删除不再需要的主题
+# 在主记忆与所有主题中按多词 AND 检索，或删除不再需要的主题
 helmx memory search --current --query "3202" --json
+# 跨全部角色检索（每条结果带 profileId；hasMore 为 true 时增大 --limit）
+helmx memory search --all-profiles --query "端口 3202" --limit 50 --json
 helmx memory delete --current --topic deploy-topology
 
 # 立即触发一次 Dream 自动整理（不设 30s 超时限制）与查看/调整全局调度
@@ -94,7 +96,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 | `get` | `helmx memory get [--topic <slug>]` | 读取 `{ profileId, enabled, content, initialized, topics }`；传 `topic` 时返回该主题正文与 `description`（不存在报 `404`） |
 | `set` | `helmx memory set [--topic <slug>] [--description <str>] --text <str> [--mode replace\|append]` | 写入 `MEMORY.md` 或指定主题（默认 `replace`）；关闭记忆报 `403`，超限报 `400 memory_limit_exceeded` / `memory_topic_limit_exceeded` |
 | `delete` | `helmx memory delete --topic <slug>` | 删除指定 L1 主题文件（不存在报 `404`） |
-| `search` | `helmx memory search --query <str>` | 在 `MEMORY.md` 与全部主题中做大小写不敏感关键词检索 |
+| `search` | `helmx memory search --query <str> [--profile-id <id> \| --current] [--all-profiles] [--limit <1-200>]` | 在 `MEMORY.md` 与全部主题中做多词 AND 关键词检索（大小写不敏感，支持引号短语），返回 `{ results, hasMore }`；`allProfiles` 跨全部角色检索（每条结果带 `profileId`，与 `profileId` 互斥） |
 | `configure` | `helmx memory configure --enabled <bool> [--text <str>]` | 切换单 Profile 记忆开关；可选原子替换 `MEMORY.md` 后再提交开关 |
 | `dream` | `helmx memory dream` | 立即触发一次 Dream 整理（`cli.timeoutMs: 0`）；返回应用与主题增删统计 |
 | `dream_status` | `helmx memory dream_status` | 查看全局调度、下次运行时间、在途 Profile 与各角色统计（含 `topicCount`） |

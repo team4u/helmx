@@ -148,6 +148,7 @@ flowchart LR
 - **全文检索与单条直达**：
   - `GET /api/search` 的内容正文命中在 `SearchHit.entryId` 返回精确的正整数 `entryId`（仅命中标题时省略 `entryId`）；
   - 取得 `entryId` 后，前端与 CLI 可直接请求 **`GET /api/conversations/:id/entries/:entryId`**（核心动作 `core:conversations.entry`、CLI `helmx conversations entry <id> <entryId>`）获取该条目上下文，无需拉取全量历史即可在 Omnibox 中完成精准跳转高亮。
+  - **分页与元数据过滤**：`GET /api/search`（`core:conversations.search`）返回 `{ hits, hasMore }`，`limit`（默认 20，上限 100）配合 `offset`（上限 10000）翻页；`conversationId`、`profileId`、`ownedBy`、`topLevelOnly`、`tag` 与 `updatedAfter` / `updatedBefore` 按会话元数据收窄范围。仅当带元数据过滤时才 JOIN `helmx_conversations`，无过滤查询不关联镜像表，没有会话镜像行的索引行仍可被搜到；存活会话的命中附带 `profileId` / `ownedBy` / `updatedAt`。
 - **紧凑视图（`view=compact`）**：
   - `GET /api/conversations/:id?view=compact` 与 CLI `helmx conversations get <id> --view compact` 专门用于轻量回看长会话：完整保留每条消息的角色、`entryId`、时间戳、持续时长、调用工具名与 Artifact 引用标记，同时对大段正文与冗长工具输出做紧凑摘要裁剪。
 

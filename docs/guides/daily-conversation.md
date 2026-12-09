@@ -186,10 +186,11 @@ helmx send --current --model tier/coding --thinking medium --wait "帮我检查�
 - 输入前缀快速过滤：**`>`** 直达可执行命令，**`#`** 直达会话编号（如 `#42`）或会话检索。
 - 操作快捷键：`Enter` 打开，**`⌘/Ctrl+Enter` 直接在右侧分屏打开**，部分实体的 `Alt+Enter` 可直达次要动作（如直接跳到该角色或插件的配置抽屉）；`Esc` 按层次先收起命令预览 -> 清空搜索词 -> 重置分类 -> 最后关闭窗口。
 
-终端全文检索与 Omnibox 检索：
+终端全文检索与 Omnibox 检索（全文检索可按会话、标签与更新时间窗收窄，`--offset` 翻页）：
 
 ```bash
 helmx search "worktree" --top-level --limit 20
+helmx search "连接池" --conversation 42 --offset 20
 helmx omnibox search "port-forward" --current
 ```
 
