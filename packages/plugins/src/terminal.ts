@@ -1269,12 +1269,12 @@ export function createTerminalPlugin(): PluginDefinition {
       registerScopedAction<{ nodeId?: string; limit?: number }, TerminalRecentWorkspacesResult>({
         id: 'recent_workspaces',
         description:
-          'List deduplicated workspace directories discovered from active terminals, recent conversations, and agent profiles',
+          'List deduplicated workspace directories discovered from active terminals and agent profiles',
         idempotent: true,
         inputSchema: RECENT_WORKSPACES_INPUT_SCHEMA,
         outputSchema: RECENT_WORKSPACES_OUTPUT_SCHEMA,
         cliCommand: ['terminal', 'workspaces'],
-        cliDescription: 'List recent workspace directories across active terminals, conversations, and profiles',
+        cliDescription: 'List recent workspace directories across active terminals and profiles',
         async handler(input, scope) {
           const filterNode = input.nodeId?.trim() || undefined
           const rawLimit = input.limit ?? 20
@@ -1320,17 +1320,6 @@ export function createTerminalPlugin(): PluginDefinition {
 
           for (const term of manager.list(filterNode !== undefined ? { nodeId: filterNode } : undefined, scope).items) {
             addEntry(term.nodeId, term.cwd, 'terminal', Math.max(term.lastActivityAt ?? 0, term.createdAt), true)
-          }
-
-          const conversations = ctx.host.listConversations({
-            ownedBy: 'human',
-            topLevelOnly: true,
-            sort: 'updatedAt',
-            limit: 50,
-            ...(filterNode !== undefined ? { nodeId: filterNode } : {}),
-          })
-          for (const conv of conversations) {
-            addEntry(conv.nodeId, conv.cwd, 'conversation', conv.updatedAt, false)
           }
 
           const profiles = await ctx.host.profiles.list()

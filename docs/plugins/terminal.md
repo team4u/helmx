@@ -72,7 +72,7 @@ helmx terminal prune-exited --only-clean
 # 同节点同目录原样复制已有终端（保留预设/模型与私有启动配置，自动分配不重名标题 #2/#3）
 helmx terminal duplicate --id <termId>
 
-# 查询自动聚合的常用工作区目录（活跃终端 + 历史对话 + Profile，受 restrictToCwd 过滤）
+# 查询自动聚合的常用工作区目录（活跃终端 + Profile，受 restrictToCwd 过滤）
 helmx terminal workspaces --limit 20 --json
 ```
 
@@ -114,7 +114,7 @@ helmx terminal workspaces --limit 20 --json
 | `probe_node` | `helmx terminal probe --node-id <id>` | 是 | 探测目标节点平台支持、`tmux` 能力与已安装 Preset |
 | `create` | `helmx terminal create --node-id <id> --cwd <dir>` | 否 | 创建持久终端；支持 `--preset-id`、`--model`、`--title`、`--command`、`--args`、`--env`、`--request-id` 去重；省略 `--title` 时在提交锁内自动分配不重名标题（`<Preset> (<folder>)`、`<Preset> #2 (<folder>)`…） |
 | `duplicate` | `helmx terminal duplicate --id <id> [--title <str>] [--cols <n>] [--rows <n>] [--request-id <id>]` | 否 | 在原终端同一节点与工作目录下克隆新终端，保留预设、模型与私有启动配置并自动去重命名（受 `restrictToCwd` 守卫） |
-| `recent_workspaces` | `helmx terminal workspaces [--node-id <id>] [--limit <n>]` | 是 | 自动聚合活跃终端、近期人类对话与 Profile 的去重工作区目录（受 `restrictToCwd` 守卫） |
+| `recent_workspaces` | `helmx terminal workspaces [--node-id <id>] [--limit <n>]` | 是 | 自动聚合活跃终端与 Profile 的去重工作区目录（受 `restrictToCwd` 守卫） |
 | `read` | `helmx terminal read --id <id> [--lines <n>] [--offset <n>] [--grep <s>] [--case-sensitive] [--context-lines <n>] [--ansi]` | 是 | 读取或检索回滚（单页默认 `120`、上限 `500` 行，支持 `offset` 确定性翻页、零正则线性 `grep` + 上下文、`alternateScreen` 诚实上报；在线 `live_tmux`，离线纯尾部 `cached_tail`、分页/搜索诚实报 `409 node_offline`；全量脱敏） |
 | `send` | `helmx terminal send --id <id> [--text <s>] [--enter] [--keys <json>] [--bracketed-paste <mode>] [--enter-delay-ms <n>] [--steps <json>]` | 否 | 发送字面文本（`<= 64 KiB`，对已知 TUI/Agent 多行自动消毒并启用 bracketed paste 与 `40ms` 提交延迟，普通 Shell 不污染）、白名单具名按键（每帧最多 `32` 个，越界或含非法项整帧拒绝）或受控多步 `steps`（`1..32` 步、每步至少含 `text`/`key`/`delayMs` 之一、总延迟 `<= 30s`、计入 `liveTasks` 且可取消）；同一终端的 `send` 与 `restart` 共用串行锁（按键永不交叉写入），`requestId` 对在途重试去重，支持 `expectedGeneration` CAS |
 | `wait` | `helmx terminal wait --id <id> [--targets <json>] [--match-text <s>] [--match-case-sensitive] [--timeout-ms <n>]` | 是 | 等待线性子串 `matchText` 出现（`matchedTarget: 'match_text'` + 脱敏 `matchedLine`，缺省 `targets` 自动收窄为 `exited`/`offline`）或进入 `needs_attention` / `idle_hint` / `exited` / `offline`（默认 `60s`、上限 `300s`，响应取消信号） |

@@ -217,7 +217,7 @@ export interface TerminalRecentWorkspaceItem {
   nodeId: string
   cwd: string
   folder: string
-  sources: Array<'terminal' | 'conversation' | 'profile'>
+  sources: Array<'terminal' | 'profile'>
   lastUsedAt: number
   activeTerminalCount: number
 }
@@ -932,9 +932,8 @@ export function parsePersistedModelByPreset(raw: unknown): Record<string, string
   return out
 }
 
-const VALID_WORKSPACE_SOURCES = new Set<'terminal' | 'conversation' | 'profile'>([
+const VALID_WORKSPACE_SOURCES = new Set<'terminal' | 'profile'>([
   'terminal',
-  'conversation',
   'profile',
 ])
 
@@ -951,8 +950,8 @@ export function parseRecentWorkspacesResult(raw: unknown): TerminalRecentWorkspa
     if (!nodeId || cwd === '') continue
     const rawSources = Array.isArray(item['sources']) ? item['sources'] : []
     const sources = rawSources.filter(
-      (s): s is 'terminal' | 'conversation' | 'profile' =>
-        typeof s === 'string' && VALID_WORKSPACE_SOURCES.has(s as 'terminal' | 'conversation' | 'profile'),
+      (s): s is 'terminal' | 'profile' =>
+        typeof s === 'string' && VALID_WORKSPACE_SOURCES.has(s as 'terminal' | 'profile'),
     )
     items.push({
       nodeId,
@@ -967,7 +966,7 @@ export function parseRecentWorkspacesResult(raw: unknown): TerminalRecentWorkspa
 }
 
 /**
- * Merge server-discovered workspaces (active terminals, conversations, profiles),
+ * Merge server-discovered workspaces (active terminals and profiles),
  * live `sessions` doc, and locally persisted `recent-cwds` into deduplicated quick-pick chips.
  * Prioritizes the currently selected node first, disambiguates duplicate folder basenames with
  * one parent segment, and appends `@ <node>` for projects on other nodes.

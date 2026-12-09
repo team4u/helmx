@@ -965,11 +965,12 @@ test(
   },
 )
 
-test('builtin:terminal recent_workspaces aggregates conversations and profiles while strictly enforcing Profile.restrictToCwd', async () => {
+test('builtin:terminal recent_workspaces aggregates terminals and profiles (excluding conversations) while strictly enforcing Profile.restrictToCwd', async () => {
   const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-' })
   try {
     const dirA = await makeTempDir('helmx-ws-a-')
     const dirB = await makeTempDir('helmx-ws-b-')
+    const dirConvOnly = await makeTempDir('helmx-ws-conv-only-')
     try {
       await env.kernel.profiles.save({
         id: 'ws-profile-a',
@@ -991,13 +992,13 @@ test('builtin:terminal recent_workspaces aggregates conversations and profiles w
         cwd: dirA,
       })
       await env.kernel.conversations.createConversation({
-        title: 'Conv B',
+        title: 'Conv Only Dir',
         profileId: 'ws-profile-b',
         nodeId: 'local',
-        cwd: dirB,
+        cwd: dirConvOnly,
       })
 
-      // Global call discovers both conversation & profile workspaces
+      // Global call discovers profile workspaces and excludes conversation-only directories
       const globalRes = (await env.kernel.plugins.invokeAction(
         TERMINAL_PLUGIN_ID,
         'recent_workspaces',
@@ -1006,10 +1007,10 @@ test('builtin:terminal recent_workspaces aggregates conversations and profiles w
       const globalCwds = new Set(globalRes.items.map((i) => i.cwd))
       assert.equal(globalCwds.has(dirA), true)
       assert.equal(globalCwds.has(dirB), true)
+      assert.equal(globalCwds.has(dirConvOnly), false)
       const itemA = globalRes.items.find((i) => i.cwd === dirA)
       assert.ok(itemA !== undefined)
-      assert.ok(itemA.sources.includes('conversation'))
-      assert.ok(itemA.sources.includes('profile'))
+      assert.deepEqual(itemA.sources, ['profile'])
 
       // Restricted conversation scope ONLY sees its own workspace (dirB is strictly filtered out)
       const scopedRes = (await env.kernel.plugins.invokeAction(
@@ -1024,6 +1025,7 @@ test('builtin:terminal recent_workspaces aggregates conversations and profiles w
     } finally {
       await cleanupDir(dirA)
       await cleanupDir(dirB)
+      await cleanupDir(dirConvOnly)
     }
   } finally {
     await env.close()
