@@ -618,19 +618,26 @@ test('withCrossProcessFileLock waits out the settle window for a fresh unowned l
   const lockPath = path.join(dir, 'settle.lock');
 
   // 1. A freshly written empty lock inside the grace window is polled, not declared corrupt at once.
+  // Measure from the file's real mtimeMs (the same anchor inspectUnownedLock checks) rather than a
+  // post-writeFile Date.now(), so Windows writeFile/NTFS clock jitter cannot eat into the grace margin.
+  const settleGraceMs = 150;
   await fsp.writeFile(lockPath, '', 'utf8');
-  const startedAt = Date.now();
+  const { mtimeMs: lockMtimeMs } = await fsp.stat(lockPath);
   await assert.rejects(
     withCrossProcessFileLock(lockPath, async () => 'never', {
       waitMs: 5_000,
       pollMs: 5,
-      settleGraceMs: 80,
+      settleGraceMs,
       isAlive: () => true,
       onCorrupt: (p) => new Error(`corrupt:${path.basename(p)}`),
     }),
     /corrupt:settle\.lock/,
   );
-  assert.ok(Date.now() - startedAt >= 70, 'corrupt verdict must wait for the settle window to elapse');
+  const elapsedFromMtimeMs = Date.now() - lockMtimeMs;
+  assert.ok(
+    elapsedFromMtimeMs >= settleGraceMs,
+    `corrupt verdict must wait for the settle window to elapse (elapsed=${elapsedFromMtimeMs}ms, settleGraceMs=${settleGraceMs}ms)`,
+  );
   assert.equal(await fsp.readFile(lockPath, 'utf8'), '', 'unowned lock is preserved, never deleted');
 
   // 2. An unowned lock that disappears during the window lets the waiter in.
