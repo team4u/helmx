@@ -772,6 +772,23 @@ describe('WorkspaceScene store single-source lifecycle & multi-tab companion rig
     assert.equal(desktopBoot.pendingHistoryMode, 'replace')
     desktopBoot.dispose()
 
+    // StrictMode double-mount: <HelmxStoreEffects> cleanup calls store.dispose() and the effect re-runs with
+    // the SAME store instance (useState persists), so dispose must keep the boot scene and right-stage
+    // memory for the bare #/ landing to still restore the last scene instead of the default entry.
+    const strictModeBoot = seedAuthenticatedStore('#/', {
+      uiState: new UiStateStore({
+        localStorage: sharedLocal,
+        sessionStorage: session,
+        autoBindUnload: false,
+      }),
+      needsHomeLanding: true,
+    })
+    strictModeBoot.dispose()
+    strictModeBoot.settleHomeLanding()
+    assert.deepEqual(strictModeBoot.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
+    assert.equal(strictModeBoot.getNavSlice().rightStage.activeKey, 'wb:primary:artifacts')
+    strictModeBoot.dispose()
+
     // Bare #/ narrow cold boot restores c/1 with right workbench intact & collapsed
     setViewportWidth(768)
     const narrowBoot = seedAuthenticatedStore('#/', {

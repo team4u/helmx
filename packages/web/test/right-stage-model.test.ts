@@ -28,7 +28,7 @@ import {
   pinRightStageTab,
   reorderRightStageTab,
   pruneConversationFromRightStageMemory,
-  pruneDisabledPluginFromRightStage,
+  pruneRightStageFrames,
   removeConversationFromRightStage,
   replaceActiveRightWorkbenchTab,
   replaceRightFrameParams,
@@ -399,7 +399,7 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
     ['wb:primary:artifacts', 'views:builtin:notes/library', 'settings:plugins', 'overview'],
   )
 
-  // pruneDisabledPluginFromRightStage 裁剪停用插件的 screen 与 workbench (plugin:<id>/...) 帧
+  // pruneRightStageFrames 以谓词裁剪停用插件的 screen 与 workbench (plugin:<id>/...) 帧
   assert.deepEqual(parsePluginWorkbenchTab('plugin:builtin:changes/diff'), {
     pluginId: 'builtin:changes',
     panelId: 'diff',
@@ -408,7 +408,7 @@ test('right-stage-model 历史策略（shouldPushRightStageFrameHistory）与会
   let pluginStage = openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', tab: 'artifacts' })
   pluginStage = openRightStageTab(pluginStage, { kind: 'workbench', tab: 'plugin:builtin:changes/diff' })
   pluginStage = openRightStageTab(pluginStage, { kind: 'screen', pluginId: 'builtin:notes', screenId: 'library' })
-  const prunedPlugins = pruneDisabledPluginFromRightStage(pluginStage, (frame) => {
+  const prunedPlugins = pruneRightStageFrames(pluginStage, (frame) => {
     if (frame.kind === 'screen') return frame.pluginId === 'builtin:notes'
     if (frame.kind === 'workbench') return parsePluginWorkbenchTab(frame.tab)?.pluginId === 'builtin:changes'
     return false

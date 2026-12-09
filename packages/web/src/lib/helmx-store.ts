@@ -455,6 +455,9 @@ export class HelmxExternalStore {
     this.batchDepth = 1
     try {
       this.navActions.reconcileEscAbort()
+      // Two-pass settle: a reconcile that pruned the active primary tab returns a fallback target, and
+      // navigating to it mutates nav inside this same batch, so one more pass syncs the tab strip and scene
+      // for the new primary before the single Zustand commit. The bound only guards against oscillation.
       let safety = 0
       let prevForReconcile = startState
       while (safety < 4) {
@@ -533,35 +536,40 @@ export class HelmxExternalStore {
 
   // ---- Idle Ref-Counted Conversation Retention & Subscriptions --------------
 
-  retainConversationDetail = (conversationId: number): (() => void) => {
-    this.detailListenerCounts.set(conversationId, (this.detailListenerCounts.get(conversationId) ?? 0) + 1)
+  /** Acquire one reference on `conversationId` for `counts`; the returned release drops it and schedules the idle prune at zero. */
+  private retainRefCounted(counts: Map<number, number>, conversationId: number): () => void {
+    counts.set(conversationId, (counts.get(conversationId) ?? 0) + 1)
     let released = false
     return () => {
       if (released) return
       released = true
-      const next = (this.detailListenerCounts.get(conversationId) ?? 1) - 1
+      const next = (counts.get(conversationId) ?? 1) - 1
       if (next <= 0) {
-        this.detailListenerCounts.delete(conversationId)
+        counts.delete(conversationId)
         this.cache.scheduleIdleConversationPrune(conversationId)
       } else {
-        this.detailListenerCounts.set(conversationId, next)
+        counts.set(conversationId, next)
       }
     }
   }
 
-  retainConversationArtifacts = (conversationId: number): (() => void) => {
-    this.artifactListenerCounts.set(conversationId, (this.artifactListenerCounts.get(conversationId) ?? 0) + 1)
-    let released = false
+  retainConversationDetail = (conversationId: number): (() => void) =>
+    this.retainRefCounted(this.detailListenerCounts, conversationId)
+
+  retainConversationArtifacts = (conversationId: number): (() => void) =>
+    this.retainRefCounted(this.artifactListenerCounts, conversationId)
+
+  private subscribeKeyedWithRetention = <T>(
+    conversationId: number,
+    select: (state: HelmxZustandState) => T,
+    retain: (id: number) => () => void,
+    listener: StoreListener,
+  ): (() => void) => {
+    const release = retain(conversationId)
+    const unsub = this.zustand.subscribe((s) => select(s), () => listener())
     return () => {
-      if (released) return
-      released = true
-      const next = (this.artifactListenerCounts.get(conversationId) ?? 1) - 1
-      if (next <= 0) {
-        this.artifactListenerCounts.delete(conversationId)
-        this.cache.scheduleIdleConversationPrune(conversationId)
-      } else {
-        this.artifactListenerCounts.set(conversationId, next)
-      }
+      unsub()
+      release()
     }
   }
 
@@ -603,26 +611,24 @@ export class HelmxExternalStore {
   subscribeConversationLive = (conversationId: number, listener: StoreListener): (() => void) =>
     this.zustand.subscribe((s) => s.live.conversationLives[conversationId], () => listener())
 
-  subscribeConversationDetail = (conversationId: number, listener: StoreListener): (() => void) => {
-    const release = this.retainConversationDetail(conversationId)
-    const unsub = this.zustand.subscribe((s) => s.live.conversationDetails[conversationId], () => listener())
-    return () => {
-      unsub()
-      release()
-    }
-  }
+  subscribeConversationDetail = (conversationId: number, listener: StoreListener): (() => void) =>
+    this.subscribeKeyedWithRetention(
+      conversationId,
+      (s) => s.live.conversationDetails[conversationId],
+      this.retainConversationDetail,
+      listener,
+    )
 
   subscribeConversationSummary = (conversationId: number, listener: StoreListener): (() => void) =>
     this.zustand.subscribe((s) => s.summaryById.get(conversationId), () => listener())
 
-  subscribeConversationArtifacts = (conversationId: number, listener: StoreListener): (() => void) => {
-    const release = this.retainConversationArtifacts(conversationId)
-    const unsub = this.zustand.subscribe((s) => s.conversationArtifacts[conversationId], () => listener())
-    return () => {
-      unsub()
-      release()
-    }
-  }
+  subscribeConversationArtifacts = (conversationId: number, listener: StoreListener): (() => void) =>
+    this.subscribeKeyedWithRetention(
+      conversationId,
+      (s) => s.conversationArtifacts[conversationId],
+      this.retainConversationArtifacts,
+      listener,
+    )
 
   subscribeConversationPendingAsks = (conversationId: number, listener: StoreListener): (() => void) =>
     this.zustand.subscribe((s) => s.pendingAsksByConv.get(conversationId) ?? EMPTY_PENDING_ASKS, () => listener())

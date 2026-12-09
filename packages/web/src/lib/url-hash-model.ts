@@ -127,6 +127,13 @@ function parseHashLineRange(raw: string | null): { startLine?: number; endLine?:
   return { startLine, endLine }
 }
 
+/** `start-end` when a valid `endLine >= startLine` is carried, else the bare `startLine`. */
+function formatLineRange(startLine: number, endLine: number | undefined): string {
+  return endLine !== undefined && Number.isSafeInteger(endLine) && endLine >= startLine
+    ? `${startLine}-${endLine}`
+    : String(startLine)
+}
+
 /** Namespace prefixes of primary/split screen params in the hash query string (mutually exclusive). */
 export const PRIMARY_SCREEN_PARAM_PREFIX = 'sp.'
 export const SPLIT_SCREEN_PARAM_PREFIX = 'ssp.'
@@ -218,26 +225,27 @@ function formatScreenParams(
     .map((key) => [`${prefix}${key}`, target.params![key]] as [string, string])
 }
 
-function parseRightTargetValue(raw: string): Exclude<ResolvedTarget, { kind: 'conversation' }> | null {
+/**
+ * Strictly parse a target token `<path>[?query]`: the path carries the coordinate and the query
+ * re-attaches the agent / skills env (`node` / `cwd`) and the screen params of `screenParamPrefix`.
+ */
+function parseTargetToken(raw: string, screenParamPrefix: string): ResolvedTarget | null {
   const queryIdx = raw.indexOf('?')
   const path = queryIdx === -1 ? raw : raw.slice(0, queryIdx)
-  const baseTarget = parseTargetValue(path)
-  if (baseTarget === null || baseTarget.kind === 'conversation') return null
-  if (queryIdx === -1) return baseTarget
+  const target = parseTargetValue(path)
+  if (target === null || queryIdx === -1) return target
   const params = new URLSearchParams(raw.slice(queryIdx + 1))
-  if (baseTarget.kind === 'agent') {
-    return applyTargetEnv(baseTarget, extractTargetEnv(params)) as Exclude<ResolvedTarget, { kind: 'conversation' }>
+  if (target.kind === 'agent') return applyTargetEnv(target, extractTargetEnv(params))
+  if (target.kind === 'skills') return applyTargetEnv(target, extractSkillNodeEnv(params))
+  if (target.kind === 'screen' || target.kind === 'overview') {
+    return applyScreenParams(target, extractScreenParams(params, screenParamPrefix))
   }
-  if (baseTarget.kind === 'skills') {
-    return applyTargetEnv(baseTarget, extractSkillNodeEnv(params)) as Exclude<ResolvedTarget, { kind: 'conversation' }>
-  }
-  if (baseTarget.kind === 'screen' || baseTarget.kind === 'overview') {
-    return applyScreenParams(
-      baseTarget,
-      extractScreenParams(params, SPLIT_SCREEN_PARAM_PREFIX),
-    ) as Exclude<ResolvedTarget, { kind: 'conversation' }>
-  }
-  return baseTarget
+  return target
+}
+
+function parseRightTargetValue(raw: string): Exclude<ResolvedTarget, { kind: 'conversation' }> | null {
+  const target = parseTargetToken(raw, SPLIT_SCREEN_PARAM_PREFIX)
+  return target !== null && target.kind !== 'conversation' ? target : null
 }
 
 function formatRightTargetValue(
@@ -273,21 +281,7 @@ export function formatResolvedTargetToken(target: ResolvedTarget): string {
  * `formatResolvedTargetToken` (returns `null` on invalid path/encoding).
  */
 export function parseResolvedTargetToken(raw: string): ResolvedTarget | null {
-  if (raw === '') return null
-  const queryIdx = raw.indexOf('?')
-  const path = queryIdx === -1 ? raw : raw.slice(0, queryIdx)
-  let target = parseTargetValue(path)
-  if (target === null) return null
-  if (queryIdx === -1) return target
-  const params = new URLSearchParams(raw.slice(queryIdx + 1))
-  if (target.kind === 'agent') {
-    target = applyTargetEnv(target, extractTargetEnv(params))
-  } else if (target.kind === 'skills') {
-    target = applyTargetEnv(target, extractSkillNodeEnv(params))
-  } else if (target.kind === 'screen' || target.kind === 'overview') {
-    target = applyScreenParams(target, extractScreenParams(params, PRIMARY_SCREEN_PARAM_PREFIX))
-  }
-  return target
+  return raw === '' ? null : parseTargetToken(raw, PRIMARY_SCREEN_PARAM_PREFIX)
 }
 
 export function formatRightFrameToken(
@@ -305,11 +299,7 @@ export function formatRightFrameToken(
     const query = new URLSearchParams()
     query.set('path', frame.path.trim())
     if (frame.startLine !== undefined && Number.isSafeInteger(frame.startLine) && frame.startLine > 0) {
-      const lineStr =
-        frame.endLine !== undefined && Number.isSafeInteger(frame.endLine) && frame.endLine >= frame.startLine
-          ? `${frame.startLine}-${frame.endLine}`
-          : String(frame.startLine)
-      query.set('line', lineStr)
+      query.set('line', formatLineRange(frame.startLine, frame.endLine))
     }
     return `file@${frame.conversationId}?${query.toString()}`
   }
@@ -526,11 +516,7 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
       query.push(['conv', String(modal.conversationId)])
       query.push(['path', modal.path])
       if (modal.startLine !== undefined && Number.isSafeInteger(modal.startLine) && modal.startLine > 0) {
-        const lineStr =
-          modal.endLine !== undefined && Number.isSafeInteger(modal.endLine) && modal.endLine >= modal.startLine
-            ? `${modal.startLine}-${modal.endLine}`
-            : String(modal.startLine)
-        query.push(['line', lineStr])
+        query.push(['line', formatLineRange(modal.startLine, modal.endLine)])
       }
     } else if (modal.kind === 'skill-preview') {
       query.push(['id', modal.skillId])
@@ -547,6 +533,33 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
 const normalizeModal = (modal: ActiveModal): PersistedModal | null =>
   modal === null || modal.kind === 'command-palette' || modal.kind === 'shortcuts' || modal.kind === 'hub-changelog' ? null : modal
 
+/** Whether two persisted modals express the same deep link (id + optional conversation / line range). */
+function isSamePersistedModal(a: PersistedModal, b: PersistedModal): boolean {
+  if (a.kind !== b.kind) return false
+  switch (a.kind) {
+    case 'artifact-preview':
+      return (
+        b.kind === 'artifact-preview' &&
+        a.artifactId === b.artifactId &&
+        (a.conversationId ?? undefined) === (b.conversationId ?? undefined)
+      )
+    case 'workspace-file':
+      return (
+        b.kind === 'workspace-file' &&
+        a.conversationId === b.conversationId &&
+        a.path === b.path &&
+        (a.startLine ?? undefined) === (b.startLine ?? undefined) &&
+        (a.endLine ?? undefined) === (b.endLine ?? undefined)
+      )
+    case 'skill-preview':
+      return (
+        b.kind === 'skill-preview' &&
+        a.skillId === b.skillId &&
+        (a.conversationId ?? undefined) === (b.conversationId ?? undefined)
+      )
+  }
+}
+
 /** Compare location fields one by one (primary, rightFrame, persisted modal). */
 export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocationState): boolean {
   if (!isSameResolvedTarget(a.primaryTarget, b.primaryTarget)) return false
@@ -557,60 +570,34 @@ export function isSameLocationState(a: WorkspaceLocationState, b: WorkspaceLocat
   const modalA = normalizeModal(a.activeModal)
   const modalB = normalizeModal(b.activeModal)
   if ((modalA === null) !== (modalB === null)) return false
-  if (modalA === null || modalB === null) return true
-  if (modalA.kind !== modalB.kind) return false
-  if (modalA.kind === 'artifact-preview' && modalB.kind === 'artifact-preview') {
-    return modalA.artifactId === modalB.artifactId
-      && (modalA.conversationId ?? undefined) === (modalB.conversationId ?? undefined)
+  return modalA === null || modalB === null || isSamePersistedModal(modalA, modalB)
+}
+
+/**
+ * Coordinate identity of a primary target. Two targets sharing a slot differ only "inside" the same
+ * coordinate: `sp.*` params of one screen, filters of the overview, the draft env of one agent
+ * standby, or the drawer of one center. Screen coordinates encode both segments so an encoded
+ * slash in `pluginId` vs `screenId` (`views/a%2Fb/c` vs `views/a/b%2Fc`) never collapses into one slot.
+ */
+const primarySlotKey = (target: ResolvedTarget | null): string => {
+  if (target === null) return ''
+  switch (target.kind) {
+    case 'conversation':
+      return `c/${target.conversationId}`
+    case 'agent':
+      return `a/${target.profileId}`
+    case 'screen':
+      return `views/${encodeSegment(target.pluginId)}/${encodeSegment(target.screenId)}`
+    case 'overview':
+      return 'overview'
+    default:
+      return `settings/${target.kind}`
   }
-  if (modalA.kind === 'workspace-file' && modalB.kind === 'workspace-file') {
-    return modalA.conversationId === modalB.conversationId
-      && modalA.path === modalB.path
-      && (modalA.startLine ?? undefined) === (modalB.startLine ?? undefined)
-      && (modalA.endLine ?? undefined) === (modalB.endLine ?? undefined)
-  }
-  if (modalA.kind === 'skill-preview' && modalB.kind === 'skill-preview') {
-    return modalA.skillId === modalB.skillId
-      && (modalA.conversationId ?? undefined) === (modalB.conversationId ?? undefined)
-  }
-  return true
-}
-
-/** Same screen coordinate (identical kind/pluginId/screenId) counts as the same location; param differences are not coordinate changes. */
-const isSameScreenSlot = (a: ResolvedTarget | null, b: ResolvedTarget | null): boolean => {
-  if (a === null || b === null) return a === b
-  if (a.kind !== 'screen' || b.kind !== 'screen') return false
-  return a.pluginId === b.pluginId && a.screenId === b.screenId
-}
-
-/** The same overview coordinate is the same location slot; filter-param-only changes are not coordinate-level switches. */
-const isSameOverviewSlot = (a: ResolvedTarget | null, b: ResolvedTarget | null): boolean => {
-  if (a === null || b === null) return a === b
-  if (a.kind !== 'overview' || b.kind !== 'overview') return false
-  return true
-}
-
-/** The same agent standby coordinate (identical profileId) is the same location slot; draft-env-only changes are not coordinate-level switches. */
-const isSameAgentSlot = (a: ResolvedTarget | null, b: ResolvedTarget | null): boolean => {
-  if (a === null || b === null) return a === b
-  if (a.kind !== 'agent' || b.kind !== 'agent') return false
-  return a.profileId === b.profileId
-}
-
-/** The same center coordinate (both kinds being that first-level full-screen center) is the same primary-stage slot; drawer switches or closes are not coordinate-level switches. */
-const isSamePrimaryCenterSlot = (a: ResolvedTarget | null, b: ResolvedTarget | null): boolean => {
-  if (a === null || b === null) return a === b
-  if (a.kind === 'plugins' && b.kind === 'plugins') return true
-  if (a.kind === 'profiles' && b.kind === 'profiles') return true
-  if (a.kind === 'skills' && b.kind === 'skills') return true
-  if (a.kind === 'nodes' && b.kind === 'nodes') return true
-  if (a.kind === 'models' && b.kind === 'models') return true
-  return false
 }
 
 /** Whether the primary location changed at coordinate level (conversation id change, agent coordinate change, screen/overview coordinate change, view-type change). */
 const isTargetSlotChanged = (prev: ResolvedTarget | null, next: ResolvedTarget | null): boolean =>
-  !isSameResolvedTarget(prev, next) && !isSameScreenSlot(prev, next) && !isSameOverviewSlot(prev, next) && !isSameAgentSlot(prev, next) && !isSamePrimaryCenterSlot(prev, next)
+  !isSameResolvedTarget(prev, next) && primarySlotKey(prev) !== primarySlotKey(next)
 
 /**
  * Decide whether a state transition deserves a history-stack entry (pushState):
@@ -639,20 +626,5 @@ export function shouldPushLocationHistory(prev: WorkspaceLocationState, next: Wo
   const nextModal = normalizeModal(next.activeModal)
   if ((prevModal === null) !== (nextModal === null)) return true
   if (prevModal === null || nextModal === null) return false
-  if (prevModal.kind !== nextModal.kind) return true
-  if (prevModal.kind === 'artifact-preview' && nextModal.kind === 'artifact-preview') {
-    return prevModal.artifactId !== nextModal.artifactId
-      || (prevModal.conversationId ?? undefined) !== (nextModal.conversationId ?? undefined)
-  }
-  if (prevModal.kind === 'workspace-file' && nextModal.kind === 'workspace-file') {
-    return prevModal.conversationId !== nextModal.conversationId
-      || prevModal.path !== nextModal.path
-      || (prevModal.startLine ?? undefined) !== (nextModal.startLine ?? undefined)
-      || (prevModal.endLine ?? undefined) !== (nextModal.endLine ?? undefined)
-  }
-  if (prevModal.kind === 'skill-preview' && nextModal.kind === 'skill-preview') {
-    return prevModal.skillId !== nextModal.skillId
-      || (prevModal.conversationId ?? undefined) !== (nextModal.conversationId ?? undefined)
-  }
-  return false
+  return !isSamePersistedModal(prevModal, nextModal)
 }
