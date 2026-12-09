@@ -88,4 +88,4 @@ Helmx 默认启用 22 个模块化内置插件，全部支持在「扩展插件�
 
 ### 仓库协作、发布与归档
 
-- [仓库开发约定](../AGENTS.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档索引](archive/README.md)
+- [仓库开发约定](../AGENTS.md) · [发布流程与三制品流水线](releasing.md) · [历史资料归档](archive/README.md)
