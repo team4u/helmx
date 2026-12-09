@@ -403,33 +403,50 @@ test('buildPluginClientBundleDir: emitGzip=false writes plaintext .mjs/.js and m
   assert.equal(withoutGzip.totalBytes, actualBytes)
 })
 
-test('artifact writer republishes atomically: an open reader keeps the complete previous bytes while the path switches by rename', async () => {
+test('artifact republication is atomic for lock-free readers: a read pinned between temp write and rename sees the complete previous bundle, then the complete new one', async () => {
   const dir = join(workDir, 'live-artifacts')
-  const publish = (mainJs: string) =>
+  const OLD_ENTRY = 'export const A = 1; // previous entry, long enough for a truncated read to be observable'
+  const NEW_ENTRY = 'export const A = 2;'
+  const OLD_CHUNK = 'export const L = 1; // previous chunk'
+  const NEW_CHUNK = 'export const L = 2;'
+  const publish = (entry: string, chunk: string, beforeRename?: () => void) =>
     writePrebuiltModuleArtifacts({
       dir,
       pluginId: 'test:atomic',
       entryFile: 'index.tsx-aaaaaa.h1.mjs',
       contentHash: 'h1',
-      mainJs,
+      mainJs: entry,
       exports: ['A'],
-      chunks: {},
+      chunks: { 'lazy.js': { code: chunk } },
       emitGzip: true,
+      ...(beforeRename !== undefined ? { beforeRename } : {}),
     })
-  const first = await publish('export const A = 1; // previous content, long enough to be truncated visibly')
+  const first = await publish(OLD_ENTRY, OLD_CHUNK)
   const entryPath = join(dir, first.entry.entryFile)
+  const chunkPath = join(dir, prebuiltChunkFileName(first.entry.entryFile, 'lazy.js', 'test:atomic'))
   const inodeBefore = statSync(entryPath).ino
-  // A lock-free reader that validated the manifest before the republish and still holds the old file open.
+  // A reader that validated the manifest before the republish and still holds the old entry open.
   const reader = await open(entryPath, 'r')
-  const second = await publish('export const A = 2;')
+
+  // The guard runs once per artifact file (entry, .gz, chunk, .gz), each time after that temp sibling is
+  // fully written and right before its rename: this pins the read interleaving at the commit point.
+  let commits = 0
+  await publish(NEW_ENTRY, NEW_CHUNK, () => {
+    commits += 1
+    const entry = readFileSync(entryPath, 'utf8')
+    assert.ok(entry === OLD_ENTRY || entry === NEW_ENTRY, `half-written entry observed: ${JSON.stringify(entry)}`)
+    const chunk = readFileSync(chunkPath, 'utf8')
+    assert.ok(chunk === OLD_CHUNK || chunk === NEW_CHUNK, `half-written chunk observed: ${JSON.stringify(chunk)}`)
+  })
+  assert.equal(commits, first.files.length, 'every artifact file must be published through the guarded rename')
   const heldBytes = await reader.readFile()
   await reader.close()
-
-  assert.equal(heldBytes.toString('utf8'), 'export const A = 1; // previous content, long enough to be truncated visibly', 'an open reader must never observe a truncated or half-written artifact')
-  assert.equal(readFileSync(entryPath, 'utf8'), 'export const A = 2;', 'the path switches to the new content as a whole')
+  assert.equal(heldBytes.toString('utf8'), OLD_ENTRY, 'an open reader keeps reading the complete previous file')
+  assert.equal(readFileSync(entryPath, 'utf8'), NEW_ENTRY)
+  assert.equal(readFileSync(chunkPath, 'utf8'), NEW_CHUNK)
   if (process.platform !== 'win32') {
     assert.notEqual(statSync(entryPath).ino, inodeBefore, 'republishing replaces the file by rename instead of truncating it in place')
     assert.equal(statSync(entryPath).mode & 0o777, 0o644)
   }
-  assert.deepEqual(readdirSync(dir).sort(), [...second.files].sort(), 'no temp sibling may be left behind')
+  assert.deepEqual(readdirSync(dir).sort(), [...first.files].sort(), 'no temp sibling may be left behind')
 })

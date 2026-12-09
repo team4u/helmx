@@ -267,6 +267,47 @@ test('client-cache: recordMemoryCache skips on missing stat, readCachedResult va
   assert.ok(republished !== undefined)
   assert.equal(republished.result.chunks![chunkName]!.code, first.chunks![chunkName]!.code, 'the deleted chunk is restored byte for byte')
 
+  // Lock-free readers that keep revalidating the still-current deps.json while rebuilds republish the same
+  // paths must always observe complete artifacts (the whole previous or the whole new file, never a half one).
+  const chunkPath = join(artifactDir, `${baseName}.${first.contentHash}.chunk.${chunkName}`)
+  const expected = new Map(
+    readdirSync(artifactDir)
+      .filter((name) => name !== 'manifest.json')
+      .map((name) => [name, readFileSync(join(artifactDir, name))] as const),
+  )
+  let observing = true
+  let observedReads = 0
+  const observer = (async () => {
+    while (observing) {
+      for (const [name, bytes] of expected) {
+        // The deliberately deleted chunk is the injected fault; while it is absent there is nothing to
+        // observe. Whenever a path exists it must be a complete file.
+        let current: Buffer
+        try {
+          current = readFileSync(join(artifactDir, name))
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+          throw err
+        }
+        observedReads += 1
+        assert.ok(current.equals(bytes), `partial artifact "${name}" observed during republication (${current.length} of ${bytes.length} bytes)`)
+      }
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn))
+    }
+  })()
+  try {
+    for (let round = 0; round < 5; round += 1) {
+      rmSync(chunkPath)
+      clearClientCompilerMemoryCache()
+      const again = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
+      assert.equal(again.contentHash, first.contentHash)
+    }
+  } finally {
+    observing = false
+    await observer
+  }
+  assert.ok(observedReads > 0, 'the observer must have read artifacts while rebuilds were republishing them')
+
   // 3. Updating source prunes superseded artifacts: only the new entry/chunks remain beside manifest.json.
   writeFileSync(join(clientRoot, 'index.tsx'), 'export const load = async () => (await import("./lazy.js")).ans + 1;\n')
   const second = await compilePluginClientModule('test:mem-skip', clientRoot, 'index.tsx', cacheDir)
