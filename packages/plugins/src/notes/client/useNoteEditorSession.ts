@@ -270,6 +270,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                 }
                 selfSaveAckTimestampsRef.current.push(Date.now())
                 const savedContent = res.content
+                const savedSegments = splitNoteSegments(savedContent)
                 const nextTitle = deriveSavedNoteTitle(savedContent, targetNote.path)
                 const lineCount = countSavedNoteLines(savedContent)
                 const stillDirty = currentAfter.editing && currentAfter.draftContent !== snapshotContent
@@ -281,6 +282,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                   endLine: lineCount,
                   hasMore: false,
                   title: nextTitle,
+                  tags: savedSegments.frontmatterTags,
                   sha256: res.sha256,
                   modifiedAt: res.modifiedAt,
                   size: res.size,

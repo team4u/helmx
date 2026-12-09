@@ -13,7 +13,7 @@
  *   Attachments strip, and attachment uploads) to `NoteBodySurface`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
 import { HelmxIcon, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -59,6 +59,7 @@ export interface NoteReaderPaneProps {
   onOpenSourceConversation?: (conversationId: number) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onDoubleClickToEdit?: () => void
+  onDoubleClickTitleToEdit?: () => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   onDraftChange: (value: string) => void
@@ -100,6 +101,7 @@ export function NoteReaderPane({
   onOpenSourceConversation,
   onOpenNoteTarget,
   onDoubleClickToEdit,
+  onDoubleClickTitleToEdit,
   onSearchNotes,
   onRewriteSelection,
   onDraftChange,
@@ -123,6 +125,20 @@ export function NoteReaderPane({
     onReaderBodyRefRef.current?.(el)
   }, [])
   const pendingScrollTopRef = useRef<number | null>(null)
+  const lastTitlePointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
+
+  const handleTitlePointerDown = useCallback((event: PointerEvent<HTMLHeadingElement>): void => {
+    lastTitlePointerTypeRef.current =
+      event.pointerType === 'touch' || event.pointerType === 'pen' ? event.pointerType : 'mouse'
+  }, [])
+
+  const handleTitleDoubleClick = useCallback((): void => {
+    if (onDoubleClickTitleToEdit === undefined || lastTitlePointerTypeRef.current !== 'mouse') return
+    if (readerBodyRef.current !== null) {
+      pendingScrollTopRef.current = readerBodyRef.current.scrollTop
+    }
+    onDoubleClickTitleToEdit()
+  }, [onDoubleClickTitleToEdit])
 
   useEffect(() => {
     if (!editing || pendingScrollTopRef.current === null) return
@@ -185,7 +201,12 @@ export function NoteReaderPane({
         <div className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (
             <header className="notes-doc-header flex-col gap-2 min-w-0">
-              <h1 className="notes-doc-title w-full min-w-0 break-word" title={activeNote?.title ?? notePath}>
+              <h1
+                className="notes-doc-title w-full min-w-0 break-word"
+                title={activeNote?.title ?? notePath}
+                onPointerDown={handleTitlePointerDown}
+                onDoubleClick={handleTitleDoubleClick}
+              >
                 {activeNote?.title ?? notePath}
               </h1>
 

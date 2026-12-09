@@ -38,8 +38,10 @@
 .notes-wysiwyg-root .helmx-md-prosemirror { font-size: 14.5px; line-height: 1.75; }
 .notes-wysiwyg-root .helmx-md-source-textarea { min-height: 300px; width: 100%; }
 
-.notes-wysiwyg-title-row { padding-top: 4px; }
+.notes-wysiwyg-header { gap: 8px; padding-top: 4px; }
+.notes-wysiwyg-title-row { min-width: 0; }
 .notes-wysiwyg-title-input {
+  display: block;
   margin: 0;
   padding: 0;
   border: none;
@@ -51,9 +53,103 @@
   line-height: 1.3;
   letter-spacing: -0.02em;
   outline: none;
+  resize: none;
+  overflow: hidden;
+  word-break: break-word;
+  cursor: var(--cursor-text, text);
 }
 .notes-wysiwyg-title-input::placeholder { color: var(--fg-muted); }
-.notes-wysiwyg-fallback-title { padding-top: 4px; font-size: 12.5px; font-weight: 500; }
+
+/* Keep leading H1 in plain (no-frontmatter) notes visually identical to reading mode title */
+.notes-wysiwyg-root .helmx-md-prosemirror > h1:first-child {
+  font-size: 24px;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+}
+
+/* ---- Inline WYSIWYG Tags Editor ---- */
+.notes-wysiwyg-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 24px;
+}
+.notes-wysiwyg-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  max-width: 100%;
+  padding: 0 4px 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 1;
+}
+.notes-wysiwyg-tag-text { min-width: 0; }
+.notes-wysiwyg-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.notes-wysiwyg-tag-remove:focus-visible {
+  outline: none;
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+}
+.notes-wysiwyg-tag-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.notes-wysiwyg-tag-add-btn:focus-visible {
+  outline: none;
+  color: var(--fg);
+  border-color: var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+.notes-wysiwyg-tag-input {
+  width: 120px;
+  min-width: 84px;
+  max-width: 180px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border-focus);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  cursor: var(--cursor-text, text);
+}
+.notes-wysiwyg-tag-input::placeholder { color: var(--fg-muted); }
 
 /* ---- Collapsible read-only trailing raw record preview & upload status ---- */
 .notes-wysiwyg-raw-record { padding-top: 10px; }
@@ -78,6 +174,8 @@
 }
 @media (hover: hover) {
   .notes-wysiwyg-raw-toggle:hover { background: var(--bg-hover); color: var(--fg); }
+  .notes-wysiwyg-tag-remove:hover { background: var(--bg-hover); color: var(--fg); }
+  .notes-wysiwyg-tag-add-btn:hover { background: var(--bg-hover); color: var(--fg); border-color: var(--border-strong); }
 }
 
 .notes-wysiwyg-raw-note { font-size: 11.5px; }
@@ -92,5 +190,6 @@
 .notes-wysiwyg-uploading { color: var(--accent); font-weight: 500; }
 
 @container (max-width: 680px) {
-  .notes-wysiwyg-title-input { font-size: 20px; }
+  .notes-wysiwyg-title-input,
+  .notes-wysiwyg-root .helmx-md-prosemirror > h1:first-child { font-size: 20px; }
 }

@@ -41,7 +41,12 @@ import {
   inspectRoundTripMarkdownForTest,
   roundTripMarkdownForTest,
 } from '../src/primitives/markdown-editor/runtime.js'
-import { postProcessSerializedMarkdown } from '../src/primitives/markdown-editor/round-trip.js'
+import {
+  hasSemanticRichHtml,
+  isSingleHttpUrl,
+  looksLikeMarkdownText,
+  postProcessSerializedMarkdown,
+} from '../src/primitives/markdown-editor/round-trip.js'
 import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/config.js'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 
@@ -1357,5 +1362,119 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     })
     assert.equal(host.querySelectorAll('.helmx-md-table-wrap tbody td').length, 8)
     assert.ok(latestMd.includes('Four'))
+  })
+
+  test('document WYSIWYG paste renders pasted Markdown (blocks, inline, VS Code wrapper HTML), keeps code blocks literal, turns pasted URL on selection into link, and supports insertImage/insertLink', async () => {
+    // Pure detector sanity checks
+    assert.equal(looksLikeMarkdownText('Just plain text without markdown'), false)
+    assert.equal(looksLikeMarkdownText('## Section\n\n- item 1\n- **item 2**'), true)
+    assert.equal(looksLikeMarkdownText('See [Helmx](https://helmx.dev) and `code`'), true)
+    assert.equal(looksLikeMarkdownText('| A | B |\n| --- | --- |\n| 1 | 2 |'), true)
+    assert.equal(hasSemanticRichHtml('<div style="color:red"><span>## Title</span></div>'), false)
+    assert.equal(hasSemanticRichHtml('<p><strong>Bold</strong></p>'), true)
+    assert.equal(isSingleHttpUrl('https://helmx.dev/docs'), true)
+    assert.equal(isSingleHttpUrl('not a url'), false)
+
+    let latestMd = ''
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+
+    function PasteHarness() {
+      const [val, setVal] = React.useState('')
+      latestMd = val
+      return <MarkdownEditor ref={editorRef} variant="document" value={val} onChange={setVal} />
+    }
+
+    const { host } = mount(<PasteHarness />)
+    await waitForCondition(
+      () => host.querySelector('.helmx-md-prosemirror') !== null,
+      'document ProseMirror mount',
+    )
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+
+    const dispatchPaste = (plain: string, html = '') => {
+      const evt = new Event('paste', { bubbles: true, cancelable: true }) as Event & {
+        clipboardData: {
+          files: File[]
+          items: unknown[]
+          getData: (type: string) => string
+        }
+      }
+      Object.defineProperty(evt, 'clipboardData', {
+        value: {
+          files: [],
+          items: [],
+          getData: (type: string) => (type === 'text/plain' ? plain : type === 'text/html' ? html : ''),
+        },
+      })
+      pm.dispatchEvent(evt)
+    }
+
+    // 1. Pasting multi-block Markdown text renders real heading, bold, list, and code block nodes directly
+    const mdClip = [
+      '## Architecture',
+      '',
+      'Use **minimal** microkernel and [docs](https://helmx.dev).',
+      '',
+      '- Mechanism in kernel',
+      '- Policy in plugins',
+      '',
+      '```ts',
+      'const ok = true',
+      '```',
+    ].join('\n')
+    await act(async () => {
+      editorRef.current?.focus('start')
+      dispatchPaste(mdClip)
+      await Promise.resolve()
+    })
+    assert.ok(pm.querySelector('h2')?.textContent?.includes('Architecture'), 'pasted ## heading must render as <h2>')
+    assert.ok(pm.querySelector('strong')?.textContent === 'minimal', 'pasted **bold** must render as <strong>')
+    assert.ok(pm.querySelector('a')?.getAttribute('href') === 'https://helmx.dev', 'pasted link must render as <a>')
+    assert.equal(pm.querySelectorAll('ul li').length, 2, 'pasted bullet list must render as <ul><li>')
+    assert.ok(pm.querySelector('.helmx-md-codeblock') !== null, 'pasted fenced code block must render as code block')
+    assert.ok(latestMd.includes('## Architecture'))
+    assert.ok(latestMd.includes('**minimal**'))
+
+    // 2. Pasting Markdown copied from a code editor (non-semantic <div><span> HTML wrapper) still renders as Markdown
+    await act(async () => {
+      editorRef.current?.applyMarkdownEdit('')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      editorRef.current?.focus('start')
+      dispatchPaste('### From VS Code\n\n- **Rendered** cleanly', '<div style="font-family:mono"><span>### From VS Code</span></div>')
+      await Promise.resolve()
+    })
+    assert.ok(pm.querySelector('h3')?.textContent?.includes('From VS Code'))
+    assert.ok(pm.querySelector('strong')?.textContent === 'Rendered')
+
+    // 3. Pasting inside a code block must NOT parse Markdown — stays literal text
+    await act(async () => {
+      editorRef.current?.applyMarkdownEdit('```markdown\n\n```')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      editorRef.current?.focus('start')
+      dispatchPaste('# Literal Heading Inside Code')
+      await Promise.resolve()
+    })
+    assert.ok(pm.querySelector('h1') === null, 'Markdown pasted inside code_block must not turn into heading')
+
+    // 4. Handle insertImage and insertLink insert directly into WYSIWYG at cursor
+    await act(async () => {
+      editorRef.current?.applyMarkdownEdit('Before ')
+      await Promise.resolve()
+    })
+    await act(async () => {
+      editorRef.current?.focus('end')
+      editorRef.current?.insertLink({ href: './spec.md', text: 'Spec Doc' })
+      await Promise.resolve()
+    })
+    assert.ok(latestMd.includes('[Spec Doc](./spec.md)'))
+    await act(async () => {
+      editorRef.current?.insertImage({ src: '../assets/shot.png', alt: 'shot.png' })
+      await Promise.resolve()
+    })
+    assert.ok(latestMd.includes('![shot.png](../assets/shot.png)'))
   })
 })

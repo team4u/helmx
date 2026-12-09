@@ -602,15 +602,46 @@ describe('notes-client-multidoc', () => {
         dirty: false,
       })
 
-      // Compact Reading docTopbarActions: Outline + Edit + ... NoteMenu (max 3 buttons)
+      // Compact Reading docTopbarActions: Outline + Copy full note + Edit + ... NoteMenu (max 4 buttons)
       const topbarButtons = [...topbarActionsSlot.querySelectorAll('button')]
-      assert.ok(topbarButtons.length <= 3, `expected <= 3 topbar controls, got ${topbarButtons.length}`)
+      assert.ok(topbarButtons.length <= 4, `expected <= 4 topbar controls, got ${topbarButtons.length}`)
       assert.ok(topbarActionsSlot.querySelector('button[aria-label="Document outline"]') !== null)
+      const copyContentBtn = topbarActionsSlot.querySelector('button[aria-label="Copy full note"]') as HTMLButtonElement | null
+      assert.ok(copyContentBtn !== null, 'Reading topbar must expose 1-click Copy full note button')
       const editBtn = buttonByText(topbarActionsSlot, 'Edit')
       const moreBtn = topbarActionsSlot.querySelector('button[aria-label="Note actions"]') as HTMLButtonElement | null
       assert.ok(moreBtn !== null)
 
-      // Open ... NoteMenu in Reading mode: check Ask AI, Version History, Copy path, Reload, New Note, Assistant, All Notes, Delete
+      // 1-click Copy full note button copies clean Markdown content
+      const copiedPayloads: string[] = []
+      const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copiedPayloads.push(text)
+          },
+        },
+      })
+      try {
+        await act(async () => {
+          copyContentBtn.click()
+        })
+        await flushMacrotask()
+        await act(async () => {})
+        assert.equal(copiedPayloads.length, 1)
+        assert.ok(copiedPayloads[0]!.includes('# Vault Overview'))
+        assert.ok(copiedPayloads[0]!.includes('See [Linked Guide](./linked.md).'))
+        assert.equal(copiedPayloads[0]!.includes('tags:'), false, 'clean copy strips YAML frontmatter')
+      } finally {
+        if (origClipboardDesc !== undefined) {
+          Object.defineProperty(navigator, 'clipboard', origClipboardDesc)
+        } else {
+          delete (navigator as unknown as { clipboard?: unknown }).clipboard
+        }
+      }
+
+      // Open ... NoteMenu in Reading mode: check Ask AI, Version History, Copy full note, Copy path, Reload, New Note, Assistant, All Notes, Delete
       await openDropdownMenu(moreBtn)
       const readingMenuLabels = [...stageHost.querySelectorAll('[role="menuitem"]')].map(
         (el) => el.textContent ?? '',
@@ -618,6 +649,7 @@ describe('notes-client-multidoc', () => {
       for (const expected of [
         'Ask AI',
         'Version History',
+        'Copy full note',
         'Copy path',
         'Reload from disk',
         'New Note',
@@ -688,6 +720,7 @@ describe('notes-client-multidoc', () => {
         (el) => el.textContent ?? '',
       )
       assert.ok(editingMenuLabels.some((l) => l.includes('Version History')))
+      assert.ok(editingMenuLabels.some((l) => l.includes('Copy full note')))
       assert.ok(editingMenuLabels.some((l) => l.includes('Copy path')))
       assert.ok(editingMenuLabels.some((l) => l.includes('Reload from disk')))
       assert.ok(editingMenuLabels.some((l) => l.includes('Delete')))

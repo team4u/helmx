@@ -60,7 +60,11 @@ const isExcludedHeadingNode = (el: HTMLElement): boolean =>
   el.closest('.notes-outline-popover') !== null || el.closest('.notes-raw-record') !== null
 
 const getProseSearchRoot = (container: HTMLElement | null): ParentNode =>
-  container ? (container.querySelector<HTMLElement>('.notes-reader-prose-host') ?? container) : document
+  container
+    ? (container.querySelector<HTMLElement>('.notes-reader-prose-host') ??
+        container.querySelector<HTMLElement>('.helmx-md-prosemirror') ??
+        container)
+    : document
 
 function matchSameLevelByKey(
   heading: MarkdownHeadingItem,

@@ -91,6 +91,9 @@ import {
 import { buildCodeBlockHighlightDecorations } from './code-highlight.js'
 import { createResolvedImageNodeView } from './image-node-view.js'
 import {
+  hasSemanticRichHtml,
+  isSingleHttpUrl,
+  looksLikeMarkdownText,
   postProcessSerializedMarkdown,
   preProcessMarkdownForParse,
   remarkDisableRawHtml,
@@ -932,9 +935,9 @@ export async function createMarkdownWysiwygEditor(
 
             return false
           },
-          ...(hardBreakStyle === 'newline'
-            ? {
-                handlePaste: (view, event) => {
+          handlePaste:
+            hardBreakStyle === 'newline'
+              ? (view, event) => {
                   if (destroyed || !editable) return false
                   const dt = event.clipboardData
                   if (!dt || hasImageClipboardPayload(dt)) return false
@@ -948,9 +951,58 @@ export async function createMarkdownWysiwygEditor(
                     return true
                   }
                   return false
+                }
+              : (view, event) => {
+                  if (destroyed || !editable || editor === null) return false
+                  const dt = event.clipboardData
+                  if (!dt || hasImageClipboardPayload(dt)) return false
+                  const plain = dt.getData('text/plain')
+                  if (plain === '') return false
+                  // Inside a code block, always keep literal plain text paste.
+                  if (findEnclosingNodeDepth(view.state, 'code_block') !== -1) return false
+                  const html = dt.getData('text/html')
+                  if (hasSemanticRichHtml(html)) return false
+
+                  // Pasting a single http(s) URL onto selected text wraps it as a link.
+                  const trimmedUrl = plain.trim()
+                  if (!view.state.selection.empty && isSingleHttpUrl(trimmedUrl)) {
+                    const linkType = view.state.schema.marks.link
+                    if (linkType !== undefined) {
+                      event.preventDefault()
+                      const { from, to } = view.state.selection
+                      const mark = linkType.create({ href: trimmedUrl })
+                      view.dispatch(
+                        view.state.tr.removeMark(from, to, linkType).addMark(from, to, mark).scrollIntoView(),
+                      )
+                      return true
+                    }
+                  }
+
+                  if (!looksLikeMarkdownText(plain)) return false
+
+                  let parsedDoc: ProseNode | null = null
+                  try {
+                    editor.action((ctx) => {
+                      parsedDoc = parseNextDoc(ctx.get(parserCtx), plain.replace(/\r\n?/g, '\n'))
+                    })
+                  } catch {
+                    return false
+                  }
+                  const docNode = parsedDoc as ProseNode | null
+                  if (docNode === null || docNode.childCount === 0 || isDocVisuallyEmpty(docNode)) {
+                    return false
+                  }
+
+                  event.preventDefault()
+                  const firstIsPara = docNode.firstChild?.type.name === 'paragraph'
+                  const lastIsPara = docNode.lastChild?.type.name === 'paragraph'
+                  const slice =
+                    docNode.childCount === 1 && firstIsPara
+                      ? new Slice(docNode.content, 1, 1)
+                      : new Slice(docNode.content, firstIsPara ? 1 : 0, lastIsPara ? 1 : 0)
+                  view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView())
+                  return true
                 },
-              }
-            : {}),
           handleDOMEvents: {
             click: (view, event) => {
               if (destroyed) return false

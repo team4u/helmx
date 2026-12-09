@@ -79,6 +79,8 @@ export interface MarkdownEditorHandle {
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
+  insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
+  insertLink: (attrs: { href: string; text: string }) => void
   replaceAllPlainText: (text: string) => void
   applyMarkdownEdit: (next: string) => void
   setCodeBlockLanguage: (pos: number | undefined, language: string) => void
@@ -536,6 +538,34 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       commitSourceTextEdit(nextValue, nextCaret, nextCaret)
     }, [commitSourceTextEdit])
 
+    const insertImageImpl = useCallback(
+      (attrs: { src: string; alt?: string; title?: string }): void => {
+        const src = attrs.src.trim()
+        if (src === '') return
+        if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+          editorRef.current.insertImage({ ...attrs, src })
+          return
+        }
+        const safeAlt = (attrs.alt ?? '').replace(/[\r\n]+/g, ' ').replace(/([\\[\]])/g, '\\$1')
+        insertTextImpl(`![${safeAlt}](${src})`)
+      },
+      [insertTextImpl],
+    )
+
+    const insertLinkImpl = useCallback(
+      (attrs: { href: string; text: string }): void => {
+        const href = attrs.href.trim()
+        if (href === '') return
+        if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+          editorRef.current.insertLink({ ...attrs, href })
+          return
+        }
+        const safeLabel = (attrs.text.trim() || href).replace(/[\r\n]+/g, ' ').replace(/([\\[\]])/g, '\\$1')
+        insertTextImpl(`[${safeLabel}](${href})`)
+      },
+      [insertTextImpl],
+    )
+
     const replaceAllPlainTextImpl = useCallback((nextText: string): void => {
       if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
         editorRef.current.replaceAllPlainText(nextText)
@@ -616,6 +646,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         getCursorContext: getCurrentCursorContext,
         replaceBeforeCursor: replaceBeforeCursorImpl,
         insertText: insertTextImpl,
+        insertImage: insertImageImpl,
+        insertLink: insertLinkImpl,
         replaceAllPlainText: replaceAllPlainTextImpl,
         applyMarkdownEdit: applyMarkdownEditImpl,
         setCodeBlockLanguage: setCodeBlockLanguageImpl,
@@ -635,6 +667,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         getCurrentCursorContext,
         replaceBeforeCursorImpl,
         insertTextImpl,
+        insertImageImpl,
+        insertLinkImpl,
         replaceAllPlainTextImpl,
         applyMarkdownEditImpl,
         setCodeBlockLanguageImpl,

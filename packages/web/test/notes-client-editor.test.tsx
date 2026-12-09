@@ -135,7 +135,7 @@ describe('notes-client-editor', () => {
 
       // Switching WYSIWYG -> Source -> WYSIWYG before edits keeps isDirty false & hides inline title input in Source mode
       await switchEditorMode(stageHost, 'Source')
-      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null, 'Source mode must hide WYSIWYG title input')
+      assert.ok(stageHost.querySelector('textarea.notes-wysiwyg-title-input') === null, 'Source mode must hide WYSIWYG title input')
       const sourceTextarea = stageHost.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement
       assert.equal(sourceTextarea.value, richContent)
       assert.ok(stageHost.querySelector('.notes-autosave-status') === null)
@@ -171,9 +171,9 @@ describe('notes-client-editor', () => {
         'clicking Heading 2 button updates active heading state',
       )
 
-      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       await act(async () => {
-        setInputValue(titleInput, 'Refined Architecture Idea')
+        setTextareaValue(titleInput, 'Refined Architecture Idea')
       })
 
       await act(async () => {
@@ -359,7 +359,7 @@ describe('notes-client-editor', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null)
+      assert.ok(stageHost.querySelector('textarea.notes-wysiwyg-title-input') === null)
       assert.ok(stageHost.querySelector('.notes-wysiwyg-fallback-title') === null)
 
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
@@ -377,7 +377,8 @@ describe('notes-client-editor', () => {
       mountedH1.unmount()
     }
 
-    // 2. Plain note without frontmatter and without `# H1`: renders quiet read-only fallback title without injecting YAML!
+    // 2. Plain note without frontmatter and without `# H1`: renders full-size editable title textarea (zero fallback-title);
+    //    body-only edits remain lossless without injecting YAML, while explicitly editing the title creates frontmatter `title:`!
     const mountedPlain = await harness.mount({ path: 'topics/plain.md' })
     try {
       const { stageHost } = mountedPlain
@@ -385,9 +386,9 @@ describe('notes-client-editor', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      assert.ok(stageHost.querySelector('input.notes-wysiwyg-title-input') === null)
-      const fallbackTitle = stageHost.querySelector('.notes-wysiwyg-fallback-title')
-      assert.ok(fallbackTitle !== null && (fallbackTitle.textContent ?? '').includes('plain'))
+      assert.ok(stageHost.querySelector('.notes-wysiwyg-fallback-title') === null, 'small read-only fallback title must be removed')
+      const plainTitleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
+      assert.ok(plainTitleInput !== null && plainTitleInput.value === 'plain', 'plain note must show editable title pre-filled with fallback title')
 
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
       await act(async () => {
@@ -400,7 +401,28 @@ describe('notes-client-editor', () => {
       await act(async () => {})
       const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
       const savedPlain = String(saveCalls[1]!.input['content'] ?? '')
-      assert.equal(savedPlain.startsWith('---'), false, 'must NOT inject YAML frontmatter into plain note')
+      assert.equal(savedPlain.startsWith('---'), false, 'body-only edit must NOT inject YAML frontmatter into plain note')
+
+      // Explicitly editing the title of the plain note (via double-click on reading title) persists frontmatter `title:` cleanly
+      const docTitleEl = stageHost.querySelector('h1.notes-doc-title') as HTMLElement | null
+      assert.ok(docTitleEl !== null)
+      await act(async () => {
+        docTitleEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      await waitForProseMirror(stageHost)
+      const editablePlainTitle = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
+      assert.ok(document.activeElement === editablePlainTitle, 'double-clicking reading title must focus title editor')
+      await act(async () => {
+        setTextareaValue(editablePlainTitle, 'Renamed Plain Note')
+      })
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+      const saveCallsAfterRename = harness.logs.actions.filter((a) => a.actionId === 'save')
+      const savedRenamed = String(saveCallsAfterRename[2]!.input['content'] ?? '')
+      assert.ok(savedRenamed.startsWith('---\ntitle: "Renamed Plain Note"\n---\n\n'), 'editing title on plain note must write frontmatter title')
     } finally {
       mountedPlain.unmount()
     }
@@ -1027,7 +1049,7 @@ describe('notes-client-editor', () => {
       await flushMacrotask()
       await act(async () => {})
       assert.equal(createSeq, 1)
-      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement | null
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
       assert.ok(titleInput !== null, 'newly created note must render inline frontmatter title input')
       assert.ok(document.activeElement === titleInput, 'pressing N must focus title input immediately')
 
@@ -1228,9 +1250,9 @@ describe('notes-client-editor', () => {
       assert.ok((stageHost.textContent ?? '').includes('Raw ramble preserved.'))
 
       // 1. Edit title + body -> debounced auto-save fires automatically, inputs NEVER disabled, Milkdown NOT remounted
-      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       await act(async () => {
-        setInputValue(titleInput, 'Auto Saved Title')
+        setTextareaValue(titleInput, 'Auto Saved Title')
       })
       assert.equal(titleInput.disabled, false)
 
@@ -1461,10 +1483,10 @@ describe('notes-client-editor', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       failSave = true
       await act(async () => {
-        setInputValue(titleInput, 'Title Failure Check')
+        setTextareaValue(titleInput, 'Title Failure Check')
       })
       await act(async () => {
         titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
@@ -1660,7 +1682,7 @@ describe('notes-client-editor', () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      const titleInput = stageHost.querySelector('input.notes-wysiwyg-title-input') as HTMLInputElement
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
       await act(async () => {
         titleInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       })
@@ -1677,6 +1699,167 @@ describe('notes-client-editor', () => {
       assert.equal(windowEscCount, 0, 'handled Esc from Title/WYSIWYG must not leak unhandled to window')
     } finally {
       window.removeEventListener('keydown', onWindowEsc)
+      mounted.unmount()
+    }
+  })
+
+  test('Editing UX upgrades: inline tag add/remove, frontmatter-without-title editing, and direct Markdown paste rendering in WYSIWYG', async () => {
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const fmNoTitleContent = '---\ntags: ["arch"]\nsource: "manual"\n---\n\nInitial paragraph.'
+    const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
+      ...structuredClone(SAMPLE_NOTES),
+      'topics/fm-no-title.md': {
+        path: 'topics/fm-no-title.md',
+        title: 'fm-no-title',
+        content: fmNoTitleContent,
+        ...noteLineMeta(fmNoTitleContent),
+        tags: ['arch'],
+        modifiedAt: MODIFIED_OVERVIEW_MS,
+        size: fmNoTitleContent.length,
+        sha256: 'sha-fm-no-title-1',
+      },
+    }
+    const customIndex = {
+      ...structuredClone(SAMPLE_INDEX),
+      notes: [
+        ...structuredClone(SAMPLE_INDEX.notes),
+        {
+          path: 'topics/fm-no-title.md',
+          title: 'fm-no-title',
+          excerpt: 'Initial paragraph.',
+          tags: ['arch'],
+          modifiedAt: MODIFIED_OVERVIEW_MS,
+          size: fmNoTitleContent.length,
+          folder: 'topics',
+        },
+      ],
+    }
+
+    const realLoader: MarkdownEditorLoader = {
+      load: () => preloadMarkdownEditorRuntime(),
+      reset: () => {},
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      editorLoader: realLoader,
+      onAction: (actionId, input) => {
+        if (actionId === 'index') return structuredClone(customIndex)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const content = String(input['content'] ?? '')
+          noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: 'sha-fm-no-title-2' }
+          return { path: p, content, sha256: 'sha-fm-no-title-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: 'topics/fm-no-title.md' })
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+
+      // 1. Frontmatter without `title:` still renders full editable title & existing `#arch` tag
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
+      assert.ok(titleInput !== null && titleInput.value === 'fm-no-title')
+      await act(async () => {
+        setTextareaValue(titleInput, 'Structured Notes UX')
+      })
+
+      // 2. Add a new tag `#ux` and remove `#arch` inline in WYSIWYG
+      const addTagBtn = stageHost.querySelector('.notes-wysiwyg-tag-add-btn') as HTMLButtonElement | null
+      assert.ok(addTagBtn !== null)
+      await act(async () => {
+        addTagBtn.click()
+      })
+      const tagInput = stageHost.querySelector('.notes-wysiwyg-tag-input') as HTMLInputElement | null
+      assert.ok(tagInput !== null)
+      await act(async () => {
+        setInputValue(tagInput, 'ux')
+      })
+      await act(async () => {
+        tagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const removeArchBtn = stageHost.querySelector('button[aria-label="Remove tag arch"]') as HTMLButtonElement | null
+      assert.ok(removeArchBtn !== null)
+      await act(async () => {
+        removeArchBtn.click()
+      })
+
+      // 3. Paste Markdown directly in WYSIWYG -> renders heading & list nodes immediately
+      const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(pasteEvent, 'clipboardData', {
+        value: {
+          files: [],
+          items: [],
+          getData: (type: string) =>
+            type === 'text/plain' ? '## Pasted Section\n\n- **Direct** render' : '',
+        },
+      })
+      await act(async () => {
+        pm.dispatchEvent(pasteEvent)
+        await Promise.resolve()
+      })
+      assert.ok(pm.querySelector('h2')?.textContent?.includes('Pasted Section'))
+      assert.ok(pm.querySelector('strong')?.textContent === 'Direct')
+
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await flushMacrotask()
+      await act(async () => {})
+
+      const saved = String(harness.logs.actions.find((a) => a.actionId === 'save')?.input['content'] ?? '')
+      assert.ok(saved.includes('title: "Structured Notes UX"'))
+      assert.ok(saved.includes('tags: ["ux"]'))
+      assert.ok(saved.includes('source: "manual"'))
+      assert.ok(saved.includes('## Pasted Section'))
+      assert.ok(saved.includes('**Direct**'))
+
+      // 4. After saving a note with YAML frontmatter, TabStrip `...` menu exposes both Copy full note and Copy raw source
+      const copied: string[] = []
+      const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied.push(text)
+          },
+        },
+      })
+      try {
+        const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
+        assert.ok(tabMenuTrigger !== null)
+        await openDropdownMenu(tabMenuTrigger)
+        await clickMenuItemByText(document.body, 'Copy full note')
+        await flushMacrotask()
+        await act(async () => {})
+        assert.equal(copied.length, 1)
+        assert.ok(copied[0]!.startsWith('# Structured Notes UX\n\n'))
+        assert.equal(copied[0]!.includes('source:'), false)
+
+        await openDropdownMenu(tabMenuTrigger)
+        await clickMenuItemByText(document.body, 'Copy raw source')
+        await flushMacrotask()
+        await act(async () => {})
+        assert.equal(copied.length, 2)
+        assert.ok(copied[1]!.includes('title: "Structured Notes UX"'))
+        assert.ok(copied[1]!.includes('tags: ["ux"]'))
+      } finally {
+        if (origClipboardDesc !== undefined) {
+          Object.defineProperty(navigator, 'clipboard', origClipboardDesc)
+        } else {
+          delete (navigator as unknown as { clipboard?: unknown }).clipboard
+        }
+      }
+    } finally {
       mounted.unmount()
     }
   })

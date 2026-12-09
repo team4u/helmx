@@ -22,12 +22,14 @@ export interface NoteSegments {
   hasUnclosedFrontmatter: boolean
   hasFrontmatterTitle: boolean
   frontmatterTitle?: string
+  frontmatterTags: string[]
   body: string
   rawRecordSuffix: string
   rawRecord?: string
 }
 
 const RAW_RECORD_SPLIT_RE = /(?:^|\n)---[ \t]*\n{1,2}###[ \t]+原始记录[ \t]*(?:\n|$)/g
+const LEADING_H1_RE = /^[ ]{0,3}#[ \t]+\S/
 
 function unescapeDoubleQuoted(inner: string): string {
   try {
@@ -97,30 +99,118 @@ function parseBlockScalarLines(
   return { value: value.trim(), lastIndex }
 }
 
+function splitInlineArrayItems(inner: string): string[] {
+  const out: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  let escaped = false
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!
+    if (quote !== null) {
+      current += ch
+      if (quote === '"') {
+        if (escaped) escaped = false
+        else if (ch === '\\') escaped = true
+        else if (ch === '"') quote = null
+      } else if (ch === "'") {
+        if (inner[i + 1] === "'") {
+          current += "'"
+          i += 1
+        } else {
+          quote = null
+        }
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      current += ch
+    } else if (ch === ',') {
+      const val = parseScalar(current)
+      if (val !== '') out.push(val)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  const tail = parseScalar(current)
+  if (tail !== '') out.push(tail)
+  return out
+}
+
+function parseInlineTags(raw: string): string[] {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    const single = parseScalar(trimmed)
+    return single === '' ? [] : [single]
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((item): item is string | number | boolean => item !== null && item !== undefined && typeof item !== 'object')
+        .map((item) => String(item).trim())
+        .filter(Boolean)
+    }
+  } catch {
+    // Non-JSON YAML flow list -> quote-aware parser.
+  }
+  return splitInlineArrayItems(trimmed.slice(1, -1))
+}
+
+function dedupeTags(tags: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of tags) {
+    const clean = raw.trim()
+    if (clean === '' || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
+}
+
 interface TitleLocation {
   startLine: number
   endLine: number
   value: string
 }
 
+interface TagsLocation {
+  startLine: number
+  endLine: number
+  values: string[]
+}
+
 /**
  * Walks top-level YAML keys inside `fmLines` using the exact same rules as `frontmatter.ts`
- * so indented nested objects, list items, and `#` comments are never mistaken for top-level `title:`.
+ * so indented nested objects, list items, and `#` comments are never mistaken for top-level keys.
  */
-function findFrontmatterTitle(fmLines: readonly string[]): TitleLocation | undefined {
-  let found: TitleLocation | undefined
-  let activeList = false
+function findFrontmatterKeys(fmLines: readonly string[]): {
+  title?: TitleLocation
+  tags?: TagsLocation
+} {
+  let title: TitleLocation | undefined
+  let tags: TagsLocation | undefined
+  let activeListKind: 'tags' | 'other' | null = null
 
   for (let i = 0; i < fmLines.length; i += 1) {
     const rawLine = fmLines[i]!
     const trimmed = rawLine.trim()
     if (trimmed === '' || trimmed.startsWith('#')) continue
 
-    if (activeList && /^\s*-\s+(.*)$/.test(rawLine)) {
+    const listMatch = /^\s*-\s+(.*)$/.exec(rawLine)
+    if (listMatch !== null && activeListKind !== null) {
+      if (activeListKind === 'tags' && tags !== undefined) {
+        const val = parseScalar(listMatch[1]!)
+        if (val !== '') tags.values.push(val)
+        tags.endLine = i
+      }
       continue
     }
 
-    activeList = false
+    activeListKind = null
     // Only consider top-level keys (zero leading indentation).
     if (rawLine.length !== rawLine.trimStart().length) continue
 
@@ -132,14 +222,24 @@ function findFrontmatterTitle(fmLines: readonly string[]): TitleLocation | undef
     if (rawValue === '>' || rawValue === '>-' || rawValue === '|' || rawValue === '|-') {
       const { value, lastIndex } = parseBlockScalarLines(fmLines, i, rawValue)
       if (key === 'title') {
-        found = { startLine: i, endLine: lastIndex, value }
+        title = { startLine: i, endLine: lastIndex, value }
       }
       i = lastIndex
       continue
     }
 
     if (key === 'title') {
-      found = { startLine: i, endLine: i, value: parseScalar(rawValue) }
+      title = { startLine: i, endLine: i, value: parseScalar(rawValue) }
+      continue
+    }
+
+    if (key === 'tags') {
+      if (rawValue === '') {
+        tags = { startLine: i, endLine: i, values: [] }
+        activeListKind = 'tags'
+      } else {
+        tags = { startLine: i, endLine: i, values: parseInlineTags(rawValue) }
+      }
       continue
     }
 
@@ -162,14 +262,20 @@ function findFrontmatterTitle(fmLines: readonly string[]): TitleLocation | undef
         nestedLast = j
       }
       if (hasList) {
-        activeList = true
+        activeListKind = 'other'
       } else if (nestedLast > i) {
         i = nestedLast
       }
     }
   }
 
-  return found
+  if (tags !== undefined) {
+    tags = { ...tags, values: dedupeTags(tags.values) }
+  }
+  return {
+    ...(title !== undefined ? { title } : {}),
+    ...(tags !== undefined ? { tags } : {}),
+  }
 }
 
 interface FrontmatterSplit {
@@ -177,6 +283,7 @@ interface FrontmatterSplit {
   hasUnclosedFrontmatter: boolean
   hasFrontmatterTitle: boolean
   frontmatterTitle?: string
+  frontmatterTags: string[]
   rest: string
 }
 
@@ -186,6 +293,7 @@ function splitFrontmatterPrefix(normalizedText: string): FrontmatterSplit {
       frontmatterPrefix: '',
       hasUnclosedFrontmatter: false,
       hasFrontmatterTitle: false,
+      frontmatterTags: [],
       rest: normalizedText,
     }
   }
@@ -196,6 +304,7 @@ function splitFrontmatterPrefix(normalizedText: string): FrontmatterSplit {
       frontmatterPrefix: '',
       hasUnclosedFrontmatter: false,
       hasFrontmatterTitle: false,
+      frontmatterTags: [],
       rest: normalizedText,
     }
   }
@@ -205,6 +314,7 @@ function splitFrontmatterPrefix(normalizedText: string): FrontmatterSplit {
       frontmatterPrefix: '',
       hasUnclosedFrontmatter: false,
       hasFrontmatterTitle: false,
+      frontmatterTags: [],
       rest: normalizedText,
     }
   }
@@ -230,6 +340,7 @@ function splitFrontmatterPrefix(normalizedText: string): FrontmatterSplit {
       frontmatterPrefix: '',
       hasUnclosedFrontmatter: true,
       hasFrontmatterTitle: false,
+      frontmatterTags: [],
       rest: normalizedText,
     }
   }
@@ -242,13 +353,14 @@ function splitFrontmatterPrefix(normalizedText: string): FrontmatterSplit {
   }
 
   const fmLines = lines.slice(0, closeLineIndex)
-  const titleLoc = findFrontmatterTitle(fmLines)
+  const keys = findFrontmatterKeys(fmLines)
 
   return {
     frontmatterPrefix: normalizedText.slice(0, prefixEnd),
     hasUnclosedFrontmatter: false,
-    hasFrontmatterTitle: titleLoc !== undefined,
-    ...(titleLoc !== undefined ? { frontmatterTitle: titleLoc.value } : {}),
+    hasFrontmatterTitle: keys.title !== undefined,
+    ...(keys.title !== undefined ? { frontmatterTitle: keys.title.value } : {}),
+    frontmatterTags: keys.tags?.values ?? [],
     rest: normalizedText.slice(prefixEnd),
   }
 }
@@ -309,6 +421,7 @@ export function splitNoteSegments(rawContent: string): NoteSegments {
     hasUnclosedFrontmatter: fm.hasUnclosedFrontmatter,
     hasFrontmatterTitle: fm.hasFrontmatterTitle,
     ...(fm.frontmatterTitle !== undefined ? { frontmatterTitle: fm.frontmatterTitle } : {}),
+    frontmatterTags: fm.frontmatterTags,
     body: tail.body,
     rawRecordSuffix: tail.rawRecordSuffix,
     ...(tail.rawRecord !== undefined ? { rawRecord: tail.rawRecord } : {}),
@@ -357,45 +470,148 @@ export function joinNoteSegments(parts: Pick<NoteSegments, 'bom' | 'eol' | 'fron
   return parts.bom ? `\uFEFF${withEol}` : withEol
 }
 
+interface ParsedFrontmatterBlock {
+  eol: '\n' | '\r\n'
+  openingPrefix: string
+  fmLines: string[]
+  closingAndTail: string[]
+}
+
+function parseFrontmatterBlockForEdit(frontmatterPrefix: string): ParsedFrontmatterBlock | null {
+  if (frontmatterPrefix === '') return null
+  const eol: '\n' | '\r\n' = frontmatterPrefix.includes('\r\n') ? '\r\n' : '\n'
+  const normalized = eol === '\r\n' ? frontmatterPrefix.replace(/\r\n/g, '\n') : frontmatterPrefix
+  if (!normalized.startsWith('---')) return null
+  const firstNewline = normalized.indexOf('\n')
+  if (firstNewline === -1 || normalized.slice(0, firstNewline).trim() !== '---') return null
+  const lines = normalized.slice(firstNewline + 1).split('\n')
+  const closeLineIndex = lines.findIndex((line) => {
+    const trimmed = line.trim()
+    return trimmed === '---' || trimmed === '...'
+  })
+  if (closeLineIndex === -1) return null
+  return {
+    eol,
+    openingPrefix: normalized.slice(0, firstNewline + 1),
+    fmLines: lines.slice(0, closeLineIndex),
+    closingAndTail: lines.slice(closeLineIndex),
+  }
+}
+
+function rebuildFrontmatterBlock(
+  block: ParsedFrontmatterBlock,
+  nextFmLines: readonly string[],
+): string {
+  const rebuilt = `${block.openingPrefix}${[...nextFmLines, ...block.closingAndTail].join('\n')}`
+  return block.eol === '\r\n' ? rebuilt.replace(/\n/g, '\r\n') : rebuilt
+}
+
 /**
  * Updates the top-level `title:` entry inside `frontmatterPrefix` in-place using JSON
  * double-quoted escaping (`title: ${JSON.stringify(nextTitle)}`), leaving every other
  * YAML line, comment, delimiter, and trailing newline byte-for-byte verbatim.
+ * No-ops when `frontmatterPrefix` has no existing `title:` key.
  */
 export function updateFrontmatterTitle(frontmatterPrefix: string, nextTitle: string): string {
-  if (frontmatterPrefix === '') return frontmatterPrefix
+  const block = parseFrontmatterBlockForEdit(frontmatterPrefix)
+  if (block === null) return frontmatterPrefix
+  const titleLoc = findFrontmatterKeys(block.fmLines).title
+  if (titleLoc === undefined) return frontmatterPrefix
+  const updatedFmLines = [
+    ...block.fmLines.slice(0, titleLoc.startLine),
+    `title: ${JSON.stringify(nextTitle)}`,
+    ...block.fmLines.slice(titleLoc.endLine + 1),
+  ]
+  return rebuildFrontmatterBlock(block, updatedFmLines)
+}
 
-  const eol = frontmatterPrefix.includes('\r\n') ? '\r\n' : '\n'
-  const normalized = eol === '\r\n' ? frontmatterPrefix.replace(/\r\n/g, '\n') : frontmatterPrefix
-  if (!normalized.startsWith('---')) return frontmatterPrefix
+/**
+ * Updates `title:` inside an existing frontmatter block, inserts `title:` if the
+ * frontmatter block has none, or prepends a minimal YAML frontmatter block when none
+ * existed yet (matching `eol`).
+ */
+export function upsertFrontmatterTitle(
+  frontmatterPrefix: string,
+  nextTitle: string,
+  eol: '\n' | '\r\n' = '\n',
+): string {
+  if (frontmatterPrefix === '') {
+    const raw = `---\ntitle: ${JSON.stringify(nextTitle)}\n---\n\n`
+    return eol === '\r\n' ? raw.replace(/\n/g, '\r\n') : raw
+  }
+  const block = parseFrontmatterBlockForEdit(frontmatterPrefix)
+  if (block === null) return frontmatterPrefix
+  const titleLoc = findFrontmatterKeys(block.fmLines).title
+  const nextLine = `title: ${JSON.stringify(nextTitle)}`
+  const updatedFmLines =
+    titleLoc !== undefined
+      ? [...block.fmLines.slice(0, titleLoc.startLine), nextLine, ...block.fmLines.slice(titleLoc.endLine + 1)]
+      : [nextLine, ...block.fmLines]
+  return rebuildFrontmatterBlock(block, updatedFmLines)
+}
 
-  const firstNewline = normalized.indexOf('\n')
-  if (firstNewline === -1 || normalized.slice(0, firstNewline).trim() !== '---') {
+/**
+ * Updates, inserts, or removes top-level `tags:` inside `frontmatterPrefix` while
+ * preserving every other YAML line, comment, and delimiter byte-for-byte.
+ */
+export function upsertFrontmatterTags(
+  frontmatterPrefix: string,
+  nextTags: readonly string[],
+  eol: '\n' | '\r\n' = '\n',
+): string {
+  const cleanTags = dedupeTags(nextTags)
+  if (frontmatterPrefix === '') {
+    if (cleanTags.length === 0) return ''
+    const raw = `---\ntags: ${JSON.stringify(cleanTags)}\n---\n\n`
+    return eol === '\r\n' ? raw.replace(/\n/g, '\r\n') : raw
+  }
+  const block = parseFrontmatterBlockForEdit(frontmatterPrefix)
+  if (block === null) return frontmatterPrefix
+  const { title: titleLoc, tags: tagsLoc } = findFrontmatterKeys(block.fmLines)
+  const nextLine = `tags: ${JSON.stringify(cleanTags)}`
+
+  let updatedFmLines: string[]
+  if (tagsLoc !== undefined) {
+    updatedFmLines =
+      cleanTags.length > 0
+        ? [...block.fmLines.slice(0, tagsLoc.startLine), nextLine, ...block.fmLines.slice(tagsLoc.endLine + 1)]
+        : [...block.fmLines.slice(0, tagsLoc.startLine), ...block.fmLines.slice(tagsLoc.endLine + 1)]
+  } else if (cleanTags.length > 0) {
+    const insertAt = titleLoc !== undefined ? titleLoc.endLine + 1 : 0
+    updatedFmLines = [...block.fmLines.slice(0, insertAt), nextLine, ...block.fmLines.slice(insertAt)]
+  } else {
     return frontmatterPrefix
   }
 
-  const afterOpening = normalized.slice(firstNewline + 1)
-  const lines = afterOpening.split('\n')
-  let closeLineIndex = -1
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i]!.trim()
-    if (trimmed === '---' || trimmed === '...') {
-      closeLineIndex = i
-      break
-    }
+  return rebuildFrontmatterBlock(block, updatedFmLines)
+}
+
+/**
+ * Produces clean, ready-to-paste full Markdown text for a note:
+ * - For notes with YAML frontmatter, strips YAML metadata clutter and promotes
+ *   a non-empty frontmatter `title` to `# Title` when the body doesn't already
+ *   begin with an ATX H1, preserving the body and optional trailing `### 原始记录`;
+ * - For plain notes without frontmatter (or unclosed YAML), returns the raw content verbatim.
+ */
+export function buildCopyableNoteMarkdown(rawContent: string, fallbackTitle?: string): string {
+  const segs = splitNoteSegments(rawContent)
+  if (segs.hasUnclosedFrontmatter || segs.frontmatterPrefix === '') {
+    return rawContent
   }
-  if (closeLineIndex === -1) return frontmatterPrefix
-
-  const fmLines = lines.slice(0, closeLineIndex)
-  const titleLoc = findFrontmatterTitle(fmLines)
-  if (titleLoc === undefined) return frontmatterPrefix
-
-  const updatedFmLines = [
-    ...fmLines.slice(0, titleLoc.startLine),
-    `title: ${JSON.stringify(nextTitle)}`,
-    ...fmLines.slice(titleLoc.endLine + 1),
-  ]
-
-  const rebuilt = `${normalized.slice(0, firstNewline + 1)}${[...updatedFmLines, ...lines.slice(closeLineIndex)].join('\n')}`
-  return eol === '\r\n' ? rebuilt.replace(/\n/g, '\r\n') : rebuilt
+  const bodyPart = joinNoteSegments({
+    bom: false,
+    eol: '\n',
+    frontmatterPrefix: '',
+    body: segs.body,
+    rawRecordSuffix: segs.rawRecordSuffix,
+  })
+  const firstNonEmpty = segs.body.split('\n').find((line) => line.trim() !== '')
+  const bodyStartsWithH1 = firstNonEmpty !== undefined && LEADING_H1_RE.test(firstNonEmpty.replace(/\r$/, ''))
+  const title = segs.frontmatterTitle?.trim() ?? ''
+  if (title !== '' && !bodyStartsWithH1) {
+    return bodyPart.trim() === '' ? `# ${title}` : `# ${title}\n\n${bodyPart}`
+  }
+  if (bodyPart !== '') return bodyPart
+  const cleanFallback = fallbackTitle?.trim() ?? ''
+  return cleanFallback !== '' ? `# ${cleanFallback}` : ''
 }

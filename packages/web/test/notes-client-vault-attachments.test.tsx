@@ -809,11 +809,12 @@ describe('notes-client-vault-attachments', () => {
       })
       const pm = await waitForProseMirror(stageHost)
       assert.ok(pm !== null)
-      const titleInput = stageHost.querySelector('input.notes-title-input, input[aria-label]') as HTMLInputElement | null
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
       assert.ok(titleInput !== null)
+      const titleSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
       const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
       await act(async () => {
-        valSetter?.call(titleInput, 'Default Readme Updated')
+        titleSetter?.call(titleInput, 'Default Readme Updated')
         titleInput.dispatchEvent(new Event('input', { bubbles: true }))
       })
 

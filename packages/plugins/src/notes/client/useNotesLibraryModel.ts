@@ -53,6 +53,7 @@ import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NOTES_COPY } from './copy.ts'
+import { buildCopyableNoteMarkdown } from './note-segments.ts'
 import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 import { consumePendingInitialEdit, invalidateNotesCacheForMetaRev } from './notes-cache.ts'
 import { useNotesVaultsAndAssets } from './useNotesVaultsAndAssets.ts'
@@ -180,6 +181,7 @@ export interface NotesLibraryModel {
   setDraftContent: (tabKey: string, value: string) => void
   saveEdit: (tabKey: string) => Promise<void>
   reloadNote: (tabKey: string) => void
+  copyNoteContent: (tabKey: string, mode?: 'clean' | 'raw') => Promise<boolean>
   copyNotePath: (notePath: string) => Promise<void>
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
@@ -642,6 +644,24 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void editorDomain.createNote()
   }, [createParam, updateParams, editorDomain.createNote, editorDomain.creatingRef])
 
+  const copyNoteContent = useCallback(
+    async (tabKey: string, mode: 'clean' | 'raw' = 'clean'): Promise<boolean> => {
+      const sess = sessionsRef.current[tabKey]
+      const raw = sess?.editing ? sess.draftContent : sess?.note?.content
+      if (raw === undefined) return false
+      const payload = mode === 'raw' ? raw : buildCopyableNoteMarkdown(raw, sess?.note?.title)
+      const ok = await copyToClipboard(payload)
+      const notice = ok
+        ? mode === 'raw'
+          ? NOTES_COPY.rawMarkdownCopied
+          : NOTES_COPY.contentCopied
+        : NOTES_COPY.copyContentFailed
+      ctx.notify(resolveLocalizedText(notice, locale), ok ? 'info' : 'error')
+      return ok
+    },
+    [ctx, locale],
+  )
+
   const copyNotePath = useCallback(
     async (notePath: string): Promise<void> => {
       const ok = await copyToClipboard(notePath)
@@ -793,6 +813,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     setDraftContent: editorDomain.setDraftContent,
     saveEdit: editorDomain.saveEdit,
     reloadNote: editorDomain.reloadNote,
+    copyNoteContent,
     copyNotePath,
     requestDelete: tabDomain.requestDelete,
     confirmDelete: tabDomain.confirmDelete,

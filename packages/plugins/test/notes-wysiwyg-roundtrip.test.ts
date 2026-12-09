@@ -20,9 +20,12 @@ import { PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import { parseNoteMarkdown } from '../src/notes/frontmatter.js'
 import {
+  buildCopyableNoteMarkdown,
   joinNoteSegments,
   splitNoteSegments,
   updateFrontmatterTitle,
+  upsertFrontmatterTags,
+  upsertFrontmatterTitle,
 } from '../src/notes/client/note-segments.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -345,4 +348,44 @@ test('SP-6c: consolidated notes client domain hooks expose clean module boundari
   assert.equal(typeof tabMod.useNoteTabLifecycle, 'function')
   assert.equal(typeof editorMod.useNoteEditorSession, 'function')
   assert.equal(typeof vaultMod.useNotesVaultsAndAssets, 'function')
+})
+
+test('note-segments: upsertFrontmatterTitle, upsertFrontmatterTags, and buildCopyableNoteMarkdown handle all note formats losslessly', () => {
+  // 1. Plain note -> upsertFrontmatterTitle prepends minimal YAML preserving EOL
+  const plainPrefix = upsertFrontmatterTitle('', 'New Plain Title', '\r\n')
+  assert.equal(plainPrefix, '---\r\ntitle: "New Plain Title"\r\n---\r\n\r\n')
+
+  // 2. Existing frontmatter without title -> inserts title while keeping comments & other fields verbatim
+  const fmNoTitle = '---\n# keep comment\ntags:\n  - dev\n  - notes\nsource: "https://helmx.dev"\n---\n\n'
+  const withTitle = upsertFrontmatterTitle(fmNoTitle, 'Added Title')
+  assert.equal(
+    withTitle,
+    '---\ntitle: "Added Title"\n# keep comment\ntags:\n  - dev\n  - notes\nsource: "https://helmx.dev"\n---\n\n',
+  )
+  assert.deepEqual(splitNoteSegments(`${withTitle}Body`).frontmatterTags, ['dev', 'notes'])
+
+  // 3. upsertFrontmatterTags updates block-list tags in-place, inserts into plain note, and removes empty tags cleanly
+  const updatedTags = upsertFrontmatterTags(withTitle, ['dev', 'ux', 'dev'])
+  assert.equal(
+    updatedTags,
+    '---\ntitle: "Added Title"\n# keep comment\ntags: ["dev","ux"]\nsource: "https://helmx.dev"\n---\n\n',
+  )
+  const removedTags = upsertFrontmatterTags(updatedTags, [])
+  assert.equal(
+    removedTags,
+    '---\ntitle: "Added Title"\n# keep comment\nsource: "https://helmx.dev"\n---\n\n',
+  )
+  assert.equal(upsertFrontmatterTags('', ['quick']), '---\ntags: ["quick"]\n---\n\n')
+  assert.equal(upsertFrontmatterTags('', []), '')
+
+  // 4. buildCopyableNoteMarkdown promotes frontmatter title to H1 and preserves raw record, leaving plain/H1 notes clean
+  const fmNote = '---\ntitle: "Design Spec"\ntags: ["arch"]\n---\n\nBody line.\n\n---\n\n### 原始记录\n\nRaw note.'
+  assert.equal(
+    buildCopyableNoteMarkdown(fmNote),
+    '# Design Spec\n\nBody line.\n\n---\n\n### 原始记录\n\nRaw note.',
+  )
+  const fmWithH1 = '---\ntitle: "Design Spec"\n---\n\n# Existing Heading\n\nBody line.'
+  assert.equal(buildCopyableNoteMarkdown(fmWithH1), '# Existing Heading\n\nBody line.')
+  const plainNote = '# Direct H1\n\nPlain body.'
+  assert.equal(buildCopyableNoteMarkdown(plainNote), plainNote)
 })

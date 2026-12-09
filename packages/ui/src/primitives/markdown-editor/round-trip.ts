@@ -390,3 +390,58 @@ export function remarkDisableRawHtml(this: { data: () => unknown }): void {
   extensions.push({ disable: { null: ['htmlFlow', 'htmlText'] } })
   data.micromarkExtensions = extensions
 }
+
+const MD_BLOCK_CONSTRUCT_RES: readonly RegExp[] = [
+  /^[ \t]{0,3}#{1,6}[ \t]+\S/m,
+  /^[ \t]{0,3}(?:`{3,}|~{3,})/m,
+  /^[ \t]{0,3}>[ \t]*\S/m,
+  /^[ \t]{0,3}[-*+][ \t]+(?:\[[ xX]\][ \t]+)?\S/m,
+  /^[ \t]{0,3}\d+[.)][ \t]+\S/m,
+  /^[ \t]{0,3}(?:-[ \t]*){3,}$/m,
+  /^[ \t]{0,3}(?:\*[ \t]*){3,}$/m,
+  /^[ \t]{0,3}(?:_[ \t]*){3,}$/m,
+  /^\|?.+\|.+\n\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/m,
+]
+
+const MD_INLINE_CONSTRUCT_RES: readonly RegExp[] = [
+  /!?\[[^\]\n]+\]\([^)\n]+\)/,
+  /(?:^|[^\w\\])\*\*[^*\n]+\*\*(?:$|[^\w])/,
+  /(?:^|[^\w\\])__[^_\n]+__(?:$|[^\w])/,
+  /~~[^~\n]+~~/,
+  /`[^`\n]+`/,
+  /(?:^|[\s([{"'“‘（【])\*[^\s*](?:[^*\n]*[^\s*])?\*(?=$|[\s)\]}"'”’）】.,!?;:，。！？；：])/,
+]
+
+const SEMANTIC_RICH_HTML_RE =
+  /data-pm-slice|<(?:h[1-6]|ul|ol|li|table|thead|tbody|tr|th|td|blockquote|pre|code|a\s+[^>]*href=|strong|b|em|i|del|s|img|hr)(?:[\s>/])/i
+
+const SINGLE_HTTP_URL_RE = /^https?:\/\/\S+$/i
+
+/**
+ * Returns `true` when clipboard `text/plain` contains recognizable CommonMark / GFM
+ * block or inline syntax that should be parsed into rich ProseMirror nodes on paste.
+ */
+export function looksLikeMarkdownText(raw: string): boolean {
+  const normalized = raw.replace(/\r\n?/g, '\n')
+  if (normalized.trim() === '') return false
+  for (const re of MD_BLOCK_CONSTRUCT_RES) {
+    if (re.test(normalized)) return true
+  }
+  for (const re of MD_INLINE_CONSTRUCT_RES) {
+    if (re.test(normalized)) return true
+  }
+  return false
+}
+
+/**
+ * Distinguishes real rich HTML (web pages, Docs, ProseMirror slices) from
+ * plain-wrapper HTML emitted by code editors (e.g. VS Code `<div><span>...</span></div>`).
+ */
+export function hasSemanticRichHtml(html: string): boolean {
+  return html !== '' && SEMANTIC_RICH_HTML_RE.test(html)
+}
+
+/** Returns `true` when pasted text is a single standalone `http(s)://` URL. */
+export function isSingleHttpUrl(raw: string): boolean {
+  return SINGLE_HTTP_URL_RE.test(raw.trim())
+}

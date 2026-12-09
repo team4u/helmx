@@ -105,6 +105,11 @@ export const NOTES_COPY = {
     'zh-CN': '笔记库引用扫描未完整完成，为避免误删，本次将保留磁盘附件。',
   },
   noteActions: { en: 'Note actions', 'zh-CN': '笔记操作' },
+  copyContent: { en: 'Copy full note', 'zh-CN': '复制全文' },
+  contentCopied: { en: 'Copied note content', 'zh-CN': '已复制全文' },
+  copyContentFailed: { en: 'Failed to copy note content', 'zh-CN': '复制全文失败' },
+  copyRawMarkdown: { en: 'Copy raw source', 'zh-CN': '复制原始源码' },
+  rawMarkdownCopied: { en: 'Copied raw Markdown source', 'zh-CN': '已复制原始源码' },
   copyPath: { en: 'Copy path', 'zh-CN': '复制路径' },
   pathCopied: { en: 'Copied path', 'zh-CN': '已复制路径' },
   copyPathFailed: { en: 'Failed to copy path', 'zh-CN': '复制路径失败' },
@@ -155,6 +160,9 @@ export const NOTES_COPY = {
 export const NOTES_EDITOR_COPY = {
   titleLabel: { en: 'Title', 'zh-CN': '标题' },
   titlePlaceholder: { en: 'Note title...', 'zh-CN': '输入笔记标题...' },
+  tagsGroupLabel: { en: 'Note tags', 'zh-CN': '笔记标签' },
+  addTag: { en: 'Add tag', 'zh-CN': '添加标签' },
+  addTagPlaceholder: { en: 'Add tag...', 'zh-CN': '输入标签后回车...' },
   uploadingAttachment: { en: 'Uploading attachment...', 'zh-CN': '正在上传附件...' },
   unclosedFrontmatterTitle: { en: 'Unclosed YAML frontmatter', 'zh-CN': 'YAML 元数据未闭合' },
   unclosedFrontmatterBody: {
@@ -237,6 +245,9 @@ export const notesDeletedNotice = (title: string, locale: HelmxLocale, deletedAs
 
 export const notesRemoveAttachmentAria = (name: string, locale: HelmxLocale): string =>
   loc(locale, `Remove attachment ${name}`, `移除附件 ${name}`)
+
+export const notesRemoveTagAria = (tag: string, locale: HelmxLocale): string =>
+  loc(locale, `Remove tag ${tag}`, `移除标签 ${tag}`)
 
 export const notesDeleteOrphanCheckboxLabel = (count: number, locale: HelmxLocale): string =>
   loc(

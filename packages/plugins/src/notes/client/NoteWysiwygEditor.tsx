@@ -30,7 +30,7 @@ import {
   type MarkdownEditorResolvedImage,
 } from '@helmx/ui'
 import { MarkdownView, usePluginLocale } from '@helmx/plugin-client'
-import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
+import { NOTES_COPY, NOTES_EDITOR_COPY, notesRemoveTagAria } from './copy.ts'
 import {
   extractNoteAssetLinks,
   removeAssetReferencesFromMarkdown,
@@ -43,8 +43,13 @@ import {
   type NoteLinkCompleterItem,
 } from './NoteLinkCompleter.tsx'
 import { SelectionRewriteCard, type SelectionRewritePresetId } from './SelectionRewriteCard.tsx'
-import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, startsWithMarkdownH1 } from './models.ts'
-import { joinNoteSegments, splitNoteSegments, updateFrontmatterTitle } from './note-segments.ts'
+import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle, startsWithMarkdownH1 } from './models.ts'
+import {
+  joinNoteSegments,
+  splitNoteSegments,
+  upsertFrontmatterTags,
+  upsertFrontmatterTitle,
+} from './note-segments.ts'
 import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
 
 export type NoteEditorMode = MarkdownEditorMode
@@ -113,7 +118,7 @@ function readSelectedEditorText(container: HTMLElement | null): {
   sourceStart: number | null
   sourceEnd: number | null
 } {
-  const ta = container?.querySelector('textarea')
+  const ta = container?.querySelector('textarea.helmx-md-source-textarea') as HTMLTextAreaElement | null
   if (ta && ta.selectionEnd > ta.selectionStart) {
     return { text: ta.value.slice(ta.selectionStart, ta.selectionEnd), sourceStart: ta.selectionStart, sourceEnd: ta.selectionEnd }
   }
@@ -209,7 +214,10 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
-  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const tagInputRef = useRef<HTMLInputElement | null>(null)
+  const [addingTag, setAddingTag] = useState(false)
+  const [tagDraft, setTagDraft] = useState('')
   const didAutoFocusRef = useRef(false)
   const originalTrailingNewlineRef = useRef(splitNoteSegments(originalContent).body.endsWith('\n'))
   const prevReloadSeqRef = useRef(reloadSeq)
@@ -255,8 +263,18 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     const target = latestRef.current.props.initialFocus
     if (!target) return
     didAutoFocusRef.current = true
-    if (target === 'title' && titleInputRef.current !== null) titleInputRef.current.focus()
-    else editorRef.current?.focus('start')
+    if (target === 'title' && titleInputRef.current !== null) {
+      const el = titleInputRef.current
+      el.focus()
+      const end = el.value.length
+      try {
+        el.setSelectionRange(end, end)
+      } catch {
+        // Ignore selection errors in non-interactive DOM environments.
+      }
+    } else {
+      editorRef.current?.focus('start')
+    }
   }, [])
 
   useEffect(() => {
@@ -294,15 +312,122 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     [commitFullDraft],
   )
 
+  const showTitleInput =
+    mode === 'wysiwyg' && (segments.hasFrontmatterTitle || !startsWithMarkdownH1(segments.body))
+  const displayTitleValue = segments.hasFrontmatterTitle
+    ? (segments.frontmatterTitle ?? '')
+    : (noteTitle ?? (notePath !== undefined && notePath !== '' ? getNoteBasenameTitle(notePath) : ''))
+
+  useEffect(() => {
+    const el = titleInputRef.current
+    if (el === null || typeof window === 'undefined') return
+    el.style.height = 'auto'
+    if (el.scrollHeight > 0) {
+      el.style.height = `${el.scrollHeight}px`
+    }
+  }, [displayTitleValue, showTitleInput, mode])
+
+  useEffect(() => {
+    if (addingTag) tagInputRef.current?.focus()
+  }, [addingTag])
+
   const handleTitleChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>): void => {
+    (event: ChangeEvent<HTMLTextAreaElement>): void => {
       const segs = latestRef.current.segments
+      const cleanTitle = event.target.value.replace(/[\r\n]+/g, ' ')
       commitFullDraft(
-        joinNoteSegments({ ...segs, frontmatterPrefix: updateFrontmatterTitle(segs.frontmatterPrefix, event.target.value) }),
+        joinNoteSegments({
+          ...segs,
+          frontmatterPrefix: upsertFrontmatterTitle(segs.frontmatterPrefix, cleanTitle, segs.eol),
+        }),
       )
     },
     [commitFullDraft],
   )
+
+  const commitTagsUpdate = useCallback(
+    (nextTags: readonly string[]): void => {
+      const segs = latestRef.current.segments
+      commitFullDraft(
+        joinNoteSegments({
+          ...segs,
+          frontmatterPrefix: upsertFrontmatterTags(segs.frontmatterPrefix, nextTags, segs.eol),
+        }),
+      )
+    },
+    [commitFullDraft],
+  )
+
+  const handleAddTagValue = useCallback(
+    (raw: string): void => {
+      const incoming = raw
+        .split(/[,，]+/)
+        .map((item) => item.trim().replace(/^#+/, '').trim())
+        .filter(Boolean)
+      if (incoming.length === 0) return
+      const existing = latestRef.current.segments.frontmatterTags
+      const merged = [...existing]
+      for (const tag of incoming) {
+        if (!merged.includes(tag)) merged.push(tag)
+      }
+      if (merged.length !== existing.length) {
+        commitTagsUpdate(merged)
+      }
+    },
+    [commitTagsUpdate],
+  )
+
+  const handleRemoveTag = useCallback(
+    (tag: string): void => {
+      const existing = latestRef.current.segments.frontmatterTags
+      const next = existing.filter((item) => item !== tag)
+      if (next.length !== existing.length) {
+        commitTagsUpdate(next)
+      }
+    },
+    [commitTagsUpdate],
+  )
+
+  const handleTagInputKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (tagDraft.trim() !== '') {
+          handleAddTagValue(tagDraft)
+          setTagDraft('')
+        } else if (event.key === 'Enter') {
+          setAddingTag(false)
+        }
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        event.nativeEvent.stopPropagation()
+        setTagDraft('')
+        setAddingTag(false)
+        return
+      }
+      if (event.key === 'Backspace' && tagDraft === '') {
+        const existing = latestRef.current.segments.frontmatterTags
+        if (existing.length > 0) {
+          event.preventDefault()
+          commitTagsUpdate(existing.slice(0, -1))
+        }
+      }
+    },
+    [commitTagsUpdate, handleAddTagValue, tagDraft],
+  )
+
+  const handleTagInputBlur = useCallback((): void => {
+    if (tagDraft.trim() !== '') {
+      handleAddTagValue(tagDraft)
+    }
+    setTagDraft('')
+    setAddingTag(false)
+  }, [handleAddTagValue, tagDraft])
 
   const triggerSaveShortcut = useCallback((): void => {
     if (latestRef.current.props.isDirty) latestRef.current.props.onSave()
@@ -502,12 +627,35 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   )
 
   const handleEditorKeyDown = useCallback(
-    (event: KeyboardEvent): boolean | void => {
+    (event: KeyboardEvent, cursorCtx?: MarkdownEditorCursorContext): boolean | void => {
       if (event.defaultPrevented) return
       if (
         latestRef.current.linkOpen &&
         (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Escape')
       ) {
+        return true
+      }
+      if (
+        latestRef.current.mode === 'wysiwyg' &&
+        event.key === 'ArrowUp' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        cursorCtx?.isAtDocStart === true &&
+        cursorCtx.hasSelection !== true &&
+        !cursorCtx.inStructuredBlock &&
+        titleInputRef.current !== null
+      ) {
+        event.preventDefault()
+        const titleEl = titleInputRef.current
+        const end = titleEl.value.length
+        titleEl.focus()
+        try {
+          titleEl.setSelectionRange(end, end)
+        } catch {
+          // Ignore selection errors in non-interactive DOM environments.
+        }
         return true
       }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'r') {
@@ -529,7 +677,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   )
 
   const handleTitleKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
       if (isModEnterKey(event)) {
         event.preventDefault()
@@ -539,6 +687,17 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       }
       if (handleEscapeDismissOrComplete(toEscapeEventLike(event))) return
       if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault()
+        editorRef.current?.focus('start')
+      } else if (
+        event.key === 'ArrowDown' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.currentTarget.selectionStart === event.currentTarget.value.length &&
+        event.currentTarget.selectionEnd === event.currentTarget.value.length
+      ) {
         event.preventDefault()
         editorRef.current?.focus('start')
       } else if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
@@ -582,6 +741,14 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         }
         const cur = latestRef.current.draftContent
         commitFullDraft(`${cur}${cur === '' || cur.endsWith('\n') ? '' : '\n'}${markdownSnippet}`)
+        return
+      }
+      if (editorRef.current !== null) {
+        if (isSafeInlineImage) {
+          editorRef.current.insertImage({ src: href, alt: label })
+        } else {
+          editorRef.current.insertLink({ href, text: label })
+        }
         return
       }
       const segs = splitNoteSegments(latestRef.current.draftContent)
@@ -642,30 +809,65 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   )
 
   const uploading = uploadingCount > 0
-  const fallbackReadOnlyTitle = noteTitle ?? notePath ?? ''
-  const showFallbackReadOnlyTitle =
-    mode === 'wysiwyg' && !segments.hasFrontmatterTitle && !startsWithMarkdownH1(segments.body) && fallbackReadOnlyTitle !== ''
+  const showTagsBar = mode === 'wysiwyg' && (showTitleInput || segments.frontmatterPrefix !== '')
 
   const headerSlot =
-    mode === 'wysiwyg' ? (
-      segments.hasFrontmatterTitle ? (
-        <div className="notes-wysiwyg-title-row flex-row shrink-0">
-          <input
-            ref={titleInputRef}
-            type="text"
-            className="notes-wysiwyg-title-input w-full min-w-0"
-            value={segments.frontmatterTitle ?? ''}
-            placeholder={t(NOTES_EDITOR_COPY.titlePlaceholder)}
-            aria-label={t(NOTES_EDITOR_COPY.titleLabel)}
-            onChange={handleTitleChange}
-            onKeyDown={handleTitleKeyDown}
-          />
-        </div>
-      ) : showFallbackReadOnlyTitle ? (
-        <div className="notes-wysiwyg-fallback-title truncate shrink-0" title={fallbackReadOnlyTitle}>
-          {fallbackReadOnlyTitle}
-        </div>
-      ) : undefined
+    mode === 'wysiwyg' && (showTitleInput || showTagsBar) ? (
+      <div className="notes-wysiwyg-header flex-col shrink-0">
+        {showTitleInput ? (
+          <div className="notes-wysiwyg-title-row flex-row shrink-0">
+            <textarea
+              ref={titleInputRef}
+              rows={1}
+              className="notes-wysiwyg-title-input w-full min-w-0"
+              value={displayTitleValue}
+              placeholder={t(NOTES_EDITOR_COPY.titlePlaceholder)}
+              aria-label={t(NOTES_EDITOR_COPY.titleLabel)}
+              onChange={handleTitleChange}
+              onKeyDown={handleTitleKeyDown}
+            />
+          </div>
+        ) : null}
+        {showTagsBar ? (
+          <div className="notes-wysiwyg-tags-row" role="group" aria-label={t(NOTES_EDITOR_COPY.tagsGroupLabel)}>
+            {segments.frontmatterTags.map((tag) => (
+              <span key={tag} className="notes-wysiwyg-tag-chip">
+                <span className="notes-wysiwyg-tag-text truncate">{`#${tag}`}</span>
+                <button
+                  type="button"
+                  className="notes-wysiwyg-tag-remove"
+                  aria-label={notesRemoveTagAria(tag, locale)}
+                  onClick={() => handleRemoveTag(tag)}
+                >
+                  <HelmxIcon name="x" size={11} />
+                </button>
+              </span>
+            ))}
+            {addingTag ? (
+              <input
+                ref={tagInputRef}
+                type="text"
+                className="notes-wysiwyg-tag-input"
+                value={tagDraft}
+                placeholder={t(NOTES_EDITOR_COPY.addTagPlaceholder)}
+                aria-label={t(NOTES_EDITOR_COPY.addTag)}
+                onChange={(event) => setTagDraft(event.target.value)}
+                onKeyDown={handleTagInputKeyDown}
+                onBlur={handleTagInputBlur}
+              />
+            ) : (
+              <button
+                type="button"
+                className="notes-wysiwyg-tag-add-btn"
+                onClick={() => setAddingTag(true)}
+              >
+                <HelmxIcon name="plus" size={11} />
+                <span>{t(NOTES_EDITOR_COPY.addTag)}</span>
+              </button>
+            )}
+          </div>
+        ) : null}
+      </div>
     ) : undefined
 
   const rawRecordSection =
