@@ -1998,6 +1998,17 @@
       ]
     },
     {
+      "qualifiedId": "builtin:terminal:duplicate",
+      "visibility": "public",
+      "inputFields": [
+        "cols",
+        "id",
+        "requestId",
+        "rows",
+        "title"
+      ]
+    },
+    {
       "qualifiedId": "builtin:terminal:list",
       "visibility": "public",
       "inputFields": [
@@ -2094,6 +2105,14 @@
         "id",
         "lines",
         "offset"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:terminal:recent_workspaces",
+      "visibility": "public",
+      "inputFields": [
+        "limit",
+        "nodeId"
       ]
     },
     {

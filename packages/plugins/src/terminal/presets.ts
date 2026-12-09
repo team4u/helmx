@@ -198,6 +198,83 @@ export function validateTerminalTitle(raw: string): string {
   return trimmed
 }
 
+/** Normalize a POSIX workspace path by trimming whitespace and stripping redundant trailing slashes. */
+export function normalizeWorkspaceCwd(rawCwd: string): string {
+  const trimmed = rawCwd.trim()
+  if (trimmed.length <= 1) return trimmed
+  let end = trimmed.length
+  while (end > 1 && trimmed[end - 1] === '/') end -= 1
+  return trimmed.slice(0, end)
+}
+
+/** Extract a displayable folder basename from a POSIX working directory path. */
+export function extractTerminalFolderName(cwd: string): string {
+  const normalized = normalizeWorkspaceCwd(cwd)
+  const parts = normalized.split('/').filter(Boolean)
+  const leaf = parts.pop() || normalized || '/'
+  // Strip any stray control characters so auto-generated titles always pass validation.
+  const sanitized = Array.from(leaf)
+    .filter((ch) => !hasControlChar(ch))
+    .join('')
+    .trim()
+  return sanitized.length > 0 ? sanitized : '/'
+}
+
+function truncateWithEllipsis(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  const chars = Array.from(text)
+  if (chars.length <= maxChars) return text
+  if (maxChars === 1) return '…'
+  return `${chars.slice(0, maxChars - 1).join('')}…`
+}
+
+/**
+ * Format an auto-generated terminal title:
+ * - Sequence 1 (default): `<presetName> (<folder>)`
+ * - Sequence >= 2: `<presetName> #<n> (<folder>)` (prefix numbering survives narrow tab ellipsis)
+ * Always bounded to `MAX_TITLE_LENGTH` so long POSIX directory names never fail creation.
+ */
+export function formatAutoTerminalTitle(
+  presetName: string,
+  folder: string,
+  sequenceNumber?: number,
+): string {
+  const cleanPreset = presetName.trim() || 'Terminal'
+  const cleanFolder = folder.trim() || '/'
+  const seqPart = sequenceNumber !== undefined && sequenceNumber >= 2 ? ` #${sequenceNumber}` : ''
+  const full = `${cleanPreset}${seqPart} (${cleanFolder})`
+  if (full.length <= MAX_TITLE_LENGTH) return full
+
+  // Fixed framing around preset and folder: `${seqPart} (` + `)` = seqPart.length + 3
+  const frameLen = seqPart.length + 3
+  const minFolderBudget = Math.min(cleanFolder.length, 8)
+  const maxPresetBudget = Math.max(1, MAX_TITLE_LENGTH - frameLen - minFolderBudget)
+  const boundedPreset = truncateWithEllipsis(cleanPreset, maxPresetBudget)
+  const folderBudget = Math.max(1, MAX_TITLE_LENGTH - frameLen - boundedPreset.length)
+  const boundedFolder = truncateWithEllipsis(cleanFolder, folderBudget)
+  return `${boundedPreset}${seqPart} (${boundedFolder})`
+}
+
+/**
+ * Allocate the first non-colliding auto-generated title against currently open terminal titles.
+ * Uses pure set membership (`base`, then `#2`, `#3`, ...) with zero RegExp parsing.
+ */
+export function allocateUniqueAutoTerminalTitle(params: {
+  presetName: string
+  cwd: string
+  existingTitles: ReadonlySet<string>
+}): string {
+  const folder = extractTerminalFolderName(params.cwd)
+  const base = formatAutoTerminalTitle(params.presetName, folder)
+  if (!params.existingTitles.has(base)) return base
+  const maxAttempts = params.existingTitles.size + 2
+  for (let n = 2; n <= maxAttempts; n += 1) {
+    const candidate = formatAutoTerminalTitle(params.presetName, folder, n)
+    if (!params.existingTitles.has(candidate)) return candidate
+  }
+  return formatAutoTerminalTitle(params.presetName, folder, maxAttempts + 1)
+}
+
 export function validateCommandAndArgs(
   command: string | undefined,
   args: readonly string[] | undefined,

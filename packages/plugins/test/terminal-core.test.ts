@@ -140,12 +140,16 @@ import {
 } from '../src/terminal/contracts.js'
 import {
   BUILTIN_TERMINAL_PRESETS,
+  allocateUniqueAutoTerminalTitle,
   applyPreferencesSave,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
   deletePresetFromDoc,
+  extractTerminalFolderName,
   filterTerminalsByScope,
+  formatAutoTerminalTitle,
   normalizePreferencesDoc,
+  normalizeWorkspaceCwd,
   pruneSessionLaunch,
   toPublicPreset,
   validateKeybindingsList,
@@ -6075,5 +6079,230 @@ describe('SP-6a terminal backend refactor invariants', () => {
       extraWorkingPatterns: ['CustomSpinnerBusy'],
     })
     assert.equal(working.kind, 'working')
+  })
+
+  it('allocates unique auto-generated titles atomically across sequential, concurrent, failed, closing, and long-folder creates while rejecting explicit empty titles', async () => {
+    // Pure helper invariants: folder extraction, prefix numbering, lowest-slot reuse, MAX_TITLE_LENGTH bounding
+    assert.equal(normalizeWorkspaceCwd('/work/proj///'), '/work/proj')
+    assert.equal(normalizeWorkspaceCwd('/'), '/')
+    assert.equal(extractTerminalFolderName('/work/proj/'), 'proj')
+    assert.equal(extractTerminalFolderName('/'), '/')
+
+    const longFolder = 'a'.repeat(180)
+    const longBase = formatAutoTerminalTitle('Claude Code', longFolder)
+    const longSecond = formatAutoTerminalTitle('Claude Code', longFolder, 2)
+    assert.ok(longBase.length <= 120)
+    assert.ok(longSecond.length <= 120)
+    assert.notEqual(longBase, longSecond)
+    assert.ok(longSecond.startsWith('Claude Code #2 ('))
+
+    // Pure Set-based allocation: immune to `#` or parentheses in preset/folder names and manual renames
+    assert.equal(
+      allocateUniqueAutoTerminalTitle({
+        presetName: 'Agy #2 (dev)',
+        cwd: '/work/helm',
+        existingTitles: new Set(['Agy #2 (dev) (helm)']),
+      }),
+      'Agy #2 (dev) #2 (helm)',
+    )
+
+    // Mocked manager: test sequential numbering, slot reuse on close, closing tombstone exclusion,
+    // concurrent creates with distinct requestIds, failed spawn not consuming numbers, and explicit empty title 400
+    let cmdSeq = 1
+    const releaseSpawns: Array<() => void> = []
+    let pauseSpawns = false
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: (nodeId) => (nodeId === 'local' ? { id: 'local', online: true, platform: 'linux' } : undefined),
+      async openPipeProcess() {
+        return new FakePipeHandle((_cmdLine, pipe) => {
+          const n = cmdSeq++
+          pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+        })
+      },
+      async exec(_nodeId, command, args) {
+        if (command.endsWith('sh')) {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.4\nBIN:agy=1\nBIN:claude=1\n',
+          }
+        }
+        if (command === 'tmux' && args.includes('new-session')) {
+          const shouldFail = args.includes('FAIL_ME=1')
+          if (pauseSpawns) {
+            await new Promise<void>((resolve) => releaseSpawns.push(resolve))
+          }
+          if (shouldFail) {
+            return { stdout: '', stderr: 'simulated spawn failure', exitCode: 1 }
+          }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const { manager, sessionsDoc } = createTestTerminalManager(provider)
+    await manager.start()
+    try {
+      // Explicit empty / whitespace title MUST be rejected with 400 validation_error (no silent fallback)
+      for (const badTitle of ['', '   ']) {
+        await assert.rejects(
+          manager.create({ nodeId: 'local', cwd: '/work/helm', title: badTitle }),
+          (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+        )
+      }
+
+      // Sequential auto-naming: Shell (helm) -> Shell #2 (helm) -> Shell #3 (helm)
+      const t1 = await manager.create({ nodeId: 'local', cwd: '/work/helm' })
+      const t2 = await manager.create({ nodeId: 'local', cwd: '/work/helm' })
+      const t3 = await manager.create({ nodeId: 'local', cwd: '/work/helm' })
+      assert.equal(t1.item.title, 'Shell (helm)')
+      assert.equal(t2.item.title, 'Shell #2 (helm)')
+      assert.equal(t3.item.title, 'Shell #3 (helm)')
+
+      // Closing #2 frees slot #2 for the next auto-named terminal
+      await manager.close({ id: t2.item.id })
+      const t2Reused = await manager.create({ nodeId: 'local', cwd: '/work/helm' })
+      assert.equal(t2Reused.item.title, 'Shell #2 (helm)')
+
+      // Closing tombstone does NOT occupy open title space
+      sessionsDoc.set({
+        items: [
+          ...sessionsDoc.get().items,
+          {
+            id: 'term_closing_ghost',
+            nodeId: 'local',
+            cwd: '/work/ghost',
+            title: 'Agy (ghost)',
+            presetId: 'agy',
+            tmuxSessionName: 'term_closing_ghost',
+            ownerId: manager.ownerId,
+            generation: 1,
+            createdAt: Date.now(),
+            desiredState: 'closing',
+          },
+        ],
+      })
+      const ghostFresh = await manager.create({ nodeId: 'local', cwd: '/work/ghost', presetId: 'agy' })
+      assert.equal(ghostFresh.item.title, 'Agy (ghost)')
+
+      // Long folder name (>120 chars) succeeds and deduplicates cleanly within 120 chars
+      const longCwd = `/work/${'very-long-directory-segment-'.repeat(5)}leaf`
+      const l1 = await manager.create({ nodeId: 'local', cwd: longCwd, presetId: 'claude' })
+      const l2 = await manager.create({ nodeId: 'local', cwd: longCwd, presetId: 'claude' })
+      assert.ok(l1.item.title.length <= 120)
+      assert.ok(l2.item.title.length <= 120)
+      assert.notEqual(l1.item.title, l2.item.title)
+      assert.ok(l2.item.title.startsWith('Claude Code #2 ('))
+
+      // Concurrent creates with distinct requestIds produce strictly unique titles; a failed spawn leaves no hole
+      pauseSpawns = true
+      const pA = manager.create({ nodeId: 'local', cwd: '/work/race', presetId: 'agy', requestId: 'req-a' })
+      const pB = manager.create({ nodeId: 'local', cwd: '/work/race', presetId: 'agy', requestId: 'req-b' })
+      const pFail = manager.create({
+        nodeId: 'local',
+        cwd: '/work/race',
+        presetId: 'agy',
+        env: { FAIL_ME: '1' },
+        requestId: 'req-fail',
+      })
+      await waitForCondition(() => releaseSpawns.length === 3, 2_000)
+      pauseSpawns = false
+      while (releaseSpawns.length > 0) releaseSpawns.shift()!()
+
+      const [resA, resB] = await Promise.all([pA, pB])
+      await assert.rejects(pFail, (err: unknown) => err instanceof HelmxError && err.code === 'terminal_create_failed')
+      const raceTitles = [resA.item.title, resB.item.title].sort()
+      assert.deepEqual(raceTitles, ['Agy #2 (race)', 'Agy (race)'])
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('duplicates open terminals preserving preset, model, and private launch config while enforcing restrictToCwd boundaries', async () => {
+    let cmdSeq = 1
+    const provider: TerminalPipeProvider = {
+      getNodeInfo: (nodeId) => (nodeId === 'local' ? { id: 'local', online: true, platform: 'linux' } : undefined),
+      async openPipeProcess() {
+        return new FakePipeHandle((_cmdLine, pipe) => {
+          const n = cmdSeq++
+          pipe.pushStdout(`%begin 1700000000 ${n} 1\n%end 1700000000 ${n} 1\n`)
+        })
+      },
+      async exec(_nodeId, command) {
+        if (command.endsWith('sh')) {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.4\nBIN:agy=1\nBIN:claude=1\n',
+          }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    }
+
+    const { manager, launchDoc } = createTestTerminalManager(provider)
+    await manager.start()
+    try {
+      const original = await manager.create({
+        nodeId: 'local',
+        cwd: '/workspace/proj',
+        presetId: 'agy',
+        model: 'gemini-4-neon-high',
+        env: { CUSTOM_FLAG: 'yes' },
+        conversationId: 7,
+      })
+      assert.equal(original.item.title, 'Agy (proj)')
+
+      // Duplicate preserves nodeId, cwd, presetId, model, conversationId, and private launch env without double --model
+      const dup1 = await manager.duplicate({ id: original.item.id, requestId: 'dup-req-1' })
+      assert.equal(dup1.deduplicated, false)
+      assert.notEqual(dup1.item.id, original.item.id)
+      assert.equal(dup1.item.title, 'Agy #2 (proj)')
+      assert.equal(dup1.item.nodeId, 'local')
+      assert.equal(dup1.item.cwd, '/workspace/proj')
+      assert.equal(dup1.item.presetId, 'agy')
+      assert.equal(dup1.item.model, 'gemini-4-neon-high')
+      assert.equal(dup1.item.conversationId, 7)
+
+      const dupLaunch = launchDoc.get().sessions[dup1.item.id]
+      assert.equal(dupLaunch?.command, 'agy')
+      assert.deepEqual(dupLaunch?.args, ['--model', 'gemini-4-neon-high'])
+      assert.deepEqual(dupLaunch?.env, { CUSTOM_FLAG: 'yes' })
+
+      // Idempotent requestId retry returns the same duplicated terminal
+      const dupRetry = await manager.duplicate({ id: original.item.id, requestId: 'dup-req-1' })
+      assert.equal(dupRetry.deduplicated, true)
+      assert.equal(dupRetry.item.id, dup1.item.id)
+
+      // RestrictToCwd refuses duplicating an out-of-workspace terminal
+      const restrictedScope = {
+        restricted: true,
+        conversationNodeId: 'local',
+        conversationCwd: '/workspace/other',
+      }
+      await assert.rejects(
+        manager.duplicate({ id: original.item.id }, restrictedScope),
+        (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+      )
+
+      // RestrictToCwd refuses duplicating an admin-created arbitrary-command terminal even inside the same cwd
+      const customCmdTerm = await manager.create({
+        nodeId: 'local',
+        cwd: '/workspace/other',
+        command: '/usr/local/bin/custom-admin-tool',
+      })
+      await assert.rejects(
+        manager.duplicate({ id: customCmdTerm.item.id }, restrictedScope),
+        (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+      )
+
+      // Missing terminal returns 404
+      await assert.rejects(
+        manager.duplicate({ id: 'term_nonexistent' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+      )
+    } finally {
+      await manager.stop()
+    }
   })
 })

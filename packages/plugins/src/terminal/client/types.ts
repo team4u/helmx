@@ -213,6 +213,23 @@ export interface TerminalCreateInput {
   requestId?: string
 }
 
+export interface TerminalRecentWorkspaceItem {
+  nodeId: string
+  cwd: string
+  folder: string
+  sources: Array<'terminal' | 'conversation' | 'profile'>
+  lastUsedAt: number
+  activeTerminalCount: number
+}
+
+export interface ProjectWorkspaceChip {
+  key: string
+  nodeId: string
+  cwd: string
+  label: string
+  title: string
+}
+
 export interface TerminalCreateResult {
   item?: TerminalSessionRecord
   deduplicated?: boolean
@@ -807,6 +824,8 @@ export function buildTerminalScreenTarget(params?: {
   id?: string
   node?: string
   cwd?: string
+  preset?: string
+  model?: string
   create?: boolean
   drawer?: TerminalScreenDrawerId
   presets?: boolean
@@ -819,6 +838,8 @@ export function buildTerminalScreenTarget(params?: {
   if (params.id) qs.set('id', params.id)
   if (params.node) qs.set('node', params.node)
   if (params.cwd) qs.set('cwd', params.cwd)
+  if (params.preset) qs.set('preset', params.preset)
+  if (params.model) qs.set('model', params.model)
   if (params.create) qs.set('create', '1')
   if (params.drawer) qs.set('drawer', params.drawer)
   if (params.presets) qs.set('presets', '1')
@@ -864,13 +885,203 @@ export function recordRecentCwd(
   cwd: string,
 ): Record<string, string[]> {
   const cleanNode = nodeId.trim()
-  const cleanCwd = cwd.trim()
+  const cleanCwd = normalizeClientWorkspaceCwd(cwd)
   if (cleanNode === '' || cleanCwd === '') return { ...prev }
-  const nextList = [cleanCwd, ...(prev[cleanNode] ?? []).filter((item) => item !== cleanCwd)].slice(
+  const nextList = [cleanCwd, ...(prev[cleanNode] ?? []).filter((item) => normalizeClientWorkspaceCwd(item) !== cleanCwd)].slice(
     0,
     MAX_RECENT_CWDS_PER_NODE,
   )
   return { ...prev, [cleanNode]: nextList }
+}
+
+export function normalizeClientWorkspaceCwd(rawCwd: string): string {
+  const trimmed = rawCwd.trim()
+  if (trimmed.length <= 1) return trimmed
+  let end = trimmed.length
+  while (end > 1 && trimmed[end - 1] === '/') end -= 1
+  return trimmed.slice(0, end)
+}
+
+function extractClientFolderName(cwd: string): string {
+  const normalized = normalizeClientWorkspaceCwd(cwd)
+  const parts = normalized.split('/').filter(Boolean)
+  return parts.pop() || normalized || '/'
+}
+
+function extractClientParentAndFolder(cwd: string): string {
+  const normalized = normalizeClientWorkspaceCwd(cwd)
+  const parts = normalized.split('/').filter(Boolean)
+  if (parts.length >= 2) return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`
+  return parts.pop() || normalized || '/'
+}
+
+export function parsePersistedPresetId(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
+}
+
+export function parsePersistedModelByPreset(raw: unknown): Record<string, string> | undefined {
+  const rec = asRecord(raw)
+  if (!rec) return undefined
+  const out: Record<string, string> = {}
+  for (const [presetId, model] of Object.entries(rec)) {
+    const cleanPreset = presetId.trim()
+    if (cleanPreset !== '' && typeof model === 'string') {
+      out[cleanPreset] = model.trim()
+    }
+  }
+  return out
+}
+
+const VALID_WORKSPACE_SOURCES = new Set<'terminal' | 'conversation' | 'profile'>([
+  'terminal',
+  'conversation',
+  'profile',
+])
+
+export function parseRecentWorkspacesResult(raw: unknown): TerminalRecentWorkspaceItem[] {
+  const rec = asRecord(raw)
+  if (!rec || !Array.isArray(rec['items'])) return []
+  const items: TerminalRecentWorkspaceItem[] = []
+  for (const entry of rec['items']) {
+    const item = asRecord(entry)
+    if (!item) continue
+    const nodeId = readTrimmed(item, 'nodeId')
+    const rawCwd = readStr(item, 'cwd')
+    const cwd = rawCwd !== undefined ? normalizeClientWorkspaceCwd(rawCwd) : ''
+    if (!nodeId || cwd === '') continue
+    const rawSources = Array.isArray(item['sources']) ? item['sources'] : []
+    const sources = rawSources.filter(
+      (s): s is 'terminal' | 'conversation' | 'profile' =>
+        typeof s === 'string' && VALID_WORKSPACE_SOURCES.has(s as 'terminal' | 'conversation' | 'profile'),
+    )
+    items.push({
+      nodeId,
+      cwd,
+      folder: readTrimmed(item, 'folder') ?? extractClientFolderName(cwd),
+      sources: sources.length > 0 ? sources : ['terminal'],
+      lastUsedAt: readFiniteNum(item, 'lastUsedAt', 0),
+      activeTerminalCount: Math.max(0, readFiniteNum(item, 'activeTerminalCount', 0)),
+    })
+  }
+  return items
+}
+
+/**
+ * Merge server-discovered workspaces (active terminals, conversations, profiles),
+ * live `sessions` doc, and locally persisted `recent-cwds` into deduplicated quick-pick chips.
+ * Prioritizes the currently selected node first, disambiguates duplicate folder basenames with
+ * one parent segment, and appends `@ <node>` for projects on other nodes.
+ */
+export function buildProjectWorkspaceSuggestions(params: {
+  activeNodeId: string
+  serverItems: readonly TerminalRecentWorkspaceItem[]
+  sessions?: readonly TerminalSessionRecord[]
+  recentCwds: Readonly<Record<string, string[]>>
+  nodeNames: ReadonlyMap<string, string>
+  limit?: number
+}): ProjectWorkspaceChip[] {
+  const maxItems = params.limit ?? 12
+  interface Candidate {
+    key: string
+    nodeId: string
+    cwd: string
+    folder: string
+    rank: number
+    order: number
+  }
+  const byKey = new Map<string, Candidate>()
+  let seq = 0
+
+  const add = (nodeIdRaw: string, cwdRaw: string, rank: number): void => {
+    const nodeId = nodeIdRaw.trim()
+    const cwd = normalizeClientWorkspaceCwd(cwdRaw)
+    if (nodeId === '' || cwd === '') return
+    const key = `${nodeId}\0${cwd}`
+    const existing = byKey.get(key)
+    if (existing !== undefined) {
+      if (rank > existing.rank) existing.rank = rank
+      return
+    }
+    byKey.set(key, { key, nodeId, cwd, folder: extractClientFolderName(cwd), rank, order: seq++ })
+  }
+
+  // 1. Server recent workspaces (already recency-sorted across terminals, conversations, profiles)
+  for (const item of params.serverItems) {
+    add(item.nodeId, item.cwd, item.lastUsedAt > 0 ? item.lastUsedAt : 1)
+  }
+  // 2. Currently open sessions from live doc (covers immediate creations before server re-fetch)
+  for (const session of params.sessions ?? []) {
+    if (session.desiredState === 'closing') continue
+    add(session.nodeId, session.cwd, session.createdAt > 0 ? session.createdAt : 1)
+  }
+  // 3. Locally recorded recent cwds (current node first, then others)
+  const localCurrent = params.recentCwds[params.activeNodeId] ?? []
+  for (let i = 0; i < localCurrent.length; i += 1) {
+    add(params.activeNodeId, localCurrent[i]!, 0.5 - i * 0.001)
+  }
+  for (const [nId, dirs] of Object.entries(params.recentCwds)) {
+    if (nId === params.activeNodeId) continue
+    for (let i = 0; i < dirs.length; i += 1) {
+      add(nId, dirs[i]!, 0.2 - i * 0.001)
+    }
+  }
+
+  const ordered = Array.from(byKey.values())
+    .sort((a, b) => {
+      const aMatch = a.nodeId === params.activeNodeId ? 0 : 1
+      const bMatch = b.nodeId === params.activeNodeId ? 0 : 1
+      if (aMatch !== bMatch) return aMatch - bMatch
+      if (b.rank !== a.rank) return b.rank - a.rank
+      return a.order - b.order
+    })
+    .slice(0, maxItems)
+
+  // Disambiguate colliding folder basenames within the visible chip set.
+  const folderCounts = new Map<string, number>()
+  for (const item of ordered) {
+    folderCounts.set(item.folder, (folderCounts.get(item.folder) ?? 0) + 1)
+  }
+
+  return ordered.map((item) => {
+    const baseLabel =
+      (folderCounts.get(item.folder) ?? 0) > 1
+        ? extractClientParentAndFolder(item.cwd)
+        : item.folder
+    const nodeLabel = params.nodeNames.get(item.nodeId) ?? item.nodeId
+    const label = item.nodeId !== params.activeNodeId ? `${baseLabel} @ ${nodeLabel}` : baseLabel
+    return {
+      key: item.key,
+      nodeId: item.nodeId,
+      cwd: item.cwd,
+      label,
+      title: `${nodeLabel} · ${item.cwd}`,
+    }
+  })
+}
+
+/** Concise runtime context hint for Workbench terminal dropdown options (replaces redundant presetId). */
+export function resolveTerminalContextMeta(
+  item: TerminalListItem,
+  locale: HelmxLocale,
+): string | undefined {
+  const signalSummary = item.agentSignal.summary?.trim()
+  if (signalSummary) return signalSummary
+  const fgCmd = item.foregroundCommand?.trim()
+  if (fgCmd) return fgCmd
+  if (item.processState === 'exited') {
+    if (item.exitCode !== undefined && item.exitCode !== null) return `exit ${item.exitCode}`
+    return resolveLocalizedText({ en: 'Exited', 'zh-CN': '已退出' }, locale)
+  }
+  if (item.processState === 'offline') {
+    return resolveLocalizedText({ en: 'Offline', 'zh-CN': '离线' }, locale)
+  }
+  if (item.processState === 'error') {
+    return resolveLocalizedText({ en: 'Error', 'zh-CN': '错误' }, locale)
+  }
+  if (item.agentSignal.kind === 'needs_attention') {
+    return resolveLocalizedText({ en: 'Attention', 'zh-CN': '待确认' }, locale)
+  }
+  return undefined
 }
 
 export function parsePersistedFontSize(raw: unknown): number | undefined {
@@ -1250,6 +1461,9 @@ export const TERMINAL_COPY = {
   statusFilterRunning: { en: 'Running', 'zh-CN': '运行中' },
   statusFilterExited: { en: 'Exited', 'zh-CN': '已退出' },
   recentDirectories: { en: 'Recent directories', 'zh-CN': '最近目录' },
+  quickWorkspaces: { en: 'Projects & recent directories', 'zh-CN': '常用项目与最近目录' },
+  duplicateTerminal: { en: 'Duplicate Terminal', 'zh-CN': '复制终端' },
+  newFromTerminal: { en: 'New from this config...', 'zh-CN': '以此配置新建...' },
   workbenchThisWorkspace: { en: 'Current Workspace', 'zh-CN': '当前工作区' },
   workbenchOtherOnNode: { en: 'Other Terminals on Node', 'zh-CN': '同节点其他终端' },
   workbenchQuickLaunch: { en: 'Launch', 'zh-CN': '快启' },

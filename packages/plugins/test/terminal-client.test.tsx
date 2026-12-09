@@ -8225,4 +8225,363 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     assert.equal(p.readEnum({ s: 'bogus' }, 's', new Set(['working', 'idle'] as const), 'idle'), 'idle')
     assert.deepEqual(p.readStringList({ xs: [' a ', '', 42, 'b'] }, 'xs'), ['a', 'b'])
   })
+
+  test('CreateTerminalDrawer aggregates cross-node project chips, remembers last-used preset/model, and honors template pre-fill', async () => {
+    const { buildProjectWorkspaceSuggestions, resolveTerminalContextMeta } = await import(
+      '../src/terminal/client/types.ts'
+    )
+
+    // 1. Pure suggestion builder: deduplicates trailing slashes, disambiguates duplicate basenames, labels remote nodes
+    const chips = buildProjectWorkspaceSuggestions({
+      activeNodeId: 'local',
+      serverItems: [
+        {
+          nodeId: 'local',
+          cwd: '/work/app-a/web/',
+          folder: 'web',
+          sources: ['conversation'],
+          lastUsedAt: 300,
+          activeTerminalCount: 0,
+        },
+        {
+          nodeId: 'local',
+          cwd: '/work/app-b/web',
+          folder: 'web',
+          sources: ['terminal'],
+          lastUsedAt: 200,
+          activeTerminalCount: 1,
+        },
+        {
+          nodeId: 'gpu-1',
+          cwd: '/srv/trainer',
+          folder: 'trainer',
+          sources: ['profile'],
+          lastUsedAt: 400,
+          activeTerminalCount: 0,
+        },
+      ],
+      recentCwds: { local: ['/work/app-a/web'] },
+      nodeNames: new Map([
+        ['local', '本机'],
+        ['gpu-1', 'GPU Box'],
+      ]),
+    })
+    assert.deepEqual(
+      chips.map((c) => ({ nodeId: c.nodeId, cwd: c.cwd, label: c.label })),
+      [
+        { nodeId: 'local', cwd: '/work/app-a/web', label: 'app-a/web' },
+        { nodeId: 'local', cwd: '/work/app-b/web', label: 'app-b/web' },
+        { nodeId: 'gpu-1', cwd: '/srv/trainer', label: 'trainer @ GPU Box' },
+      ],
+    )
+
+    // 2. Workbench context meta helper replaces redundant presetId with runtime signal/command/exit state
+    const baseItem = {
+      id: 't1',
+      nodeId: 'local',
+      cwd: '/work/helm',
+      title: 'Shell (helm)',
+      presetId: 'shell',
+      generation: 1,
+      createdAt: 1,
+      desiredState: 'open' as const,
+      processState: 'running' as const,
+      agentSignal: { kind: 'unknown' as const, source: 'none' as const, confidence: 'low' as const, updatedAt: 1 },
+      unreadAttention: false,
+      attachedClients: 0,
+      nodeOnline: true,
+    }
+    assert.equal(resolveTerminalContextMeta(baseItem, 'zh-CN'), undefined)
+    assert.equal(
+      resolveTerminalContextMeta({ ...baseItem, foregroundCommand: 'vitest' }, 'zh-CN'),
+      'vitest',
+    )
+    assert.equal(
+      resolveTerminalContextMeta(
+        { ...baseItem, processState: 'exited', exitCode: 1 },
+        'zh-CN',
+      ),
+      'exit 1',
+    )
+
+    // 3. CreateTerminalDrawer fetches recent_workspaces, switches node+cwd on cross-node chip click, and remembers preset+model
+    const createdPayloads: Array<Record<string, unknown>> = []
+    const harness = createHarness({
+      locale: 'zh-CN',
+      onAction: async (actionId, input) => {
+        if (actionId === 'probe_node') {
+          const nodeId = ((input ?? {}) as { nodeId?: string }).nodeId ?? 'local'
+          return {
+            nodeId,
+            supported: true,
+            tmuxAvailable: true,
+            tmuxVersion: 'tmux 3.5a',
+            platform: 'linux',
+            presets: [
+              { id: 'shell', available: true },
+              { id: 'agy', available: true },
+            ],
+          }
+        }
+        if (actionId === 'recent_workspaces') {
+          return {
+            items: [
+              {
+                nodeId: 'local',
+                cwd: '/work/proj-a',
+                folder: 'proj-a',
+                sources: ['conversation'],
+                lastUsedAt: 200,
+                activeTerminalCount: 0,
+              },
+              {
+                nodeId: 'gpu-1',
+                cwd: '/srv/proj-gpu',
+                folder: 'proj-gpu',
+                sources: ['terminal'],
+                lastUsedAt: 100,
+                activeTerminalCount: 1,
+              },
+            ],
+          }
+        }
+        if (actionId === 'preset_models') {
+          return {
+            presetId: 'agy',
+            supported: true,
+            probed: false,
+            items: [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', source: 'static' }],
+          }
+        }
+        if (actionId === 'create') {
+          createdPayloads.push((input ?? {}) as Record<string, unknown>)
+          return { item: { id: `term_created_${createdPayloads.length}` } }
+        }
+        return { ok: true }
+      },
+    })
+    const presets = [
+      { id: 'shell', name: 'Shell', icon: 'terminal', builtin: true },
+      {
+        id: 'agy',
+        name: 'Agy',
+        icon: 'sparkles',
+        modelFlag: '--model',
+        models: [{ id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }],
+        builtin: true,
+      },
+    ]
+    const nodes = [
+      { id: 'local', kind: 'local' as const, online: true, hostname: '本机' },
+      { id: 'gpu-1', kind: 'byom' as const, online: true, hostname: 'GPU Box' },
+    ]
+
+    const mounted = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes,
+        presets,
+        initialPresetId: 'agy',
+        initialModel: 'gemini-4-neon-high',
+        initialNodeId: 'local',
+        initialCwd: '/work/proj-a',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const gpuChip = [...mounted.container.querySelectorAll('[data-testid="terminal-recent-cwds"] button')].find(
+        (b) => (b.textContent ?? '').includes('proj-gpu @ GPU Box'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(gpuChip !== undefined, 'cross-node project chip must be rendered')
+
+      await act(async () => {
+        gpuChip.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+
+      const createBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('创建'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(createBtn !== undefined)
+      await act(async () => {
+        createBtn.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.equal(createdPayloads.length, 1)
+      assert.equal(createdPayloads[0]?.['nodeId'], 'gpu-1')
+      assert.equal(createdPayloads[0]?.['cwd'], '/srv/proj-gpu')
+      assert.equal(createdPayloads[0]?.['presetId'], 'agy')
+      assert.equal(createdPayloads[0]?.['model'], 'gemini-4-neon-high')
+    } finally {
+      await mounted.unmount()
+    }
+
+    // Re-open without explicit initialPresetId -> remembers last-used preset 'agy' and model 'gemini-4-neon-high'
+    const mountedRemembered = await mountInHost(
+      React.createElement(CreateTerminalDrawer, {
+        open: true,
+        inline: true,
+        nodes,
+        presets,
+        initialNodeId: 'local',
+        initialCwd: '/work/proj-b',
+        onClose: () => {},
+        onCreated: () => {},
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const createBtn = [...mountedRemembered.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('创建'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(createBtn !== undefined)
+      await act(async () => {
+        createBtn.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.equal(createdPayloads.length, 2)
+      assert.equal(createdPayloads[1]?.['presetId'], 'agy')
+      assert.equal(createdPayloads[1]?.['model'], 'gemini-4-neon-high')
+    } finally {
+      await mountedRemembered.unmount()
+    }
+  })
+
+  test('TerminalWorkspaceScreen sidebar/overview new-from-terminal opens pre-filled drawer and MoreMenu duplicates terminal', async () => {
+    const actionCalls: Array<{ id: string; input: unknown }> = []
+    const harness = createHarness({
+      locale: 'zh-CN',
+      nodes: [{ id: 'local', kind: 'local', online: true, hostname: '本机' }],
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
+          items: [
+            {
+              id: 'term-src',
+              nodeId: 'local',
+              cwd: '/work/alpha',
+              title: 'Agy (alpha)',
+              presetId: 'agy',
+              model: 'gemini-4-neon-high',
+              generation: 1,
+              createdAt: 1000,
+              desiredState: 'open',
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
+          attentionCount: 0,
+          attentionTone: 'neutral',
+          hasWorking: false,
+          terminals: [
+            {
+              id: 'term-src',
+              title: 'Agy (alpha)',
+              processState: 'running',
+              signalKind: 'idle_hint',
+              unreadAttention: false,
+              attachedClients: 0,
+            },
+          ],
+        },
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
+      },
+      onAction: async (actionId, input) => {
+        actionCalls.push({ id: actionId, input })
+        if (actionId === 'probe_node') {
+          return {
+            nodeId: 'local',
+            supported: true,
+            tmuxAvailable: true,
+            tmuxVersion: 'tmux 3.5a',
+            platform: 'linux',
+            presets: [{ id: 'agy', available: true }],
+          }
+        }
+        if (actionId === 'duplicate') {
+          return { item: { id: 'term-dup-2', title: 'Agy #2 (alpha)' }, deduplicated: false }
+        }
+        if (actionId === 'create') {
+          return { item: { id: 'term-from-tpl' }, deduplicated: false }
+        }
+        return { items: [] }
+      },
+    })
+
+    const mounted = await mountInHost(
+      React.createElement(TerminalWorkspaceScreen, {
+        inlineDrawer: true,
+        params: { id: 'term-src' },
+      }),
+      harness,
+    )
+    try {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20))
+      })
+
+      // 1. Open sidebar popover (non-hosted mode) and click single icon button (`new-from-terminal`)
+      //    -> opens CreateTerminalDrawer pre-filled with source node, cwd, preset & model
+      const sidebarToggle = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="终端"]',
+      )
+      assert.ok(sidebarToggle !== null, 'sidebar popover trigger must be rendered')
+      await act(async () => {
+        sidebarToggle.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const newFromBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sidebar-new-from-term-src"]',
+      )
+      assert.ok(newFromBtn !== null, 'sidebar row must expose new-from-terminal icon button')
+      await act(async () => {
+        newFromBtn.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const createBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('创建'),
+      ) as HTMLButtonElement | undefined
+      assert.ok(createBtn !== undefined, 'CreateTerminalDrawer must open')
+      await act(async () => {
+        createBtn.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const createCall = actionCalls.find((c) => c.id === 'create')
+      assert.ok(createCall !== undefined)
+      const createInput = createCall.input as Record<string, unknown>
+      assert.equal(createInput['nodeId'], 'local')
+      assert.equal(createInput['cwd'], '/work/alpha')
+      assert.equal(createInput['presetId'], 'agy')
+      assert.equal(createInput['model'], 'gemini-4-neon-high')
+
+      // 2. Opening MoreMenu and clicking Duplicate invokes `duplicate` action with source terminal id
+      const moreBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-more-menu-trigger"]',
+      )
+      assert.ok(moreBtn !== null)
+      await act(async () => {
+        moreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const dupItem = document.body.querySelector<HTMLElement>('[data-testid="terminal-menu-duplicate"]')
+      assert.ok(dupItem !== null, 'MoreMenu must expose Duplicate Terminal action')
+      await act(async () => {
+        dupItem.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const dupCall = actionCalls.find((c) => c.id === 'duplicate')
+      assert.ok(dupCall !== undefined)
+      assert.equal((dupCall.input as Record<string, unknown>)['id'], 'term-src')
+    } finally {
+      await mounted.unmount()
+    }
+  })
 })

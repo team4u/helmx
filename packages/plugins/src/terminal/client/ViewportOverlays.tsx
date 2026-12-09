@@ -47,6 +47,8 @@ export interface TerminalMoreMenuProps {
   onOpenToolbarManager?: () => void
   onOpenFullScreen?: () => void
   onOpenCreate?: () => void
+  onRequestDuplicate?: () => void
+  onRequestNewFromTerminal?: () => void
   onRequestRename?: () => void
   onRestart?: () => void
   onRequestClose?: () => void
@@ -62,6 +64,8 @@ export function TerminalMoreMenu({
   onOpenToolbarManager,
   onOpenFullScreen,
   onOpenCreate,
+  onRequestDuplicate,
+  onRequestNewFromTerminal,
   onRequestRename,
   onRestart,
   onRequestClose,
@@ -131,6 +135,16 @@ export function TerminalMoreMenu({
             {onRequestRename ? (
               <DropdownMenuItem icon="edit-3" data-testid="terminal-menu-rename" onSelect={onRequestRename}>
                 {t(TERMINAL_COPY.rename)}
+              </DropdownMenuItem>
+            ) : null}
+            {onRequestDuplicate ? (
+              <DropdownMenuItem icon="copy" data-testid="terminal-menu-duplicate" onSelect={onRequestDuplicate}>
+                {t(TERMINAL_COPY.duplicateTerminal)}
+              </DropdownMenuItem>
+            ) : null}
+            {onRequestNewFromTerminal ? (
+              <DropdownMenuItem icon="layers" data-testid="terminal-menu-new-from-terminal" onSelect={onRequestNewFromTerminal}>
+                {t(TERMINAL_COPY.newFromTerminal)}
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuSeparator />

@@ -27,6 +27,7 @@ import {
   useHostNodes,
   usePluginContext,
   usePluginDoc,
+  usePluginLocale,
   usePluginTranslator,
 } from '@helmx/plugin-client'
 import {
@@ -37,10 +38,13 @@ import {
   TERMINAL_SUMMARY_DOC,
   buildTerminalScreenTarget,
   formatErrorMessage,
+  parsePersistedRecentCwds,
   parsePresetsDoc,
   parseSessionsDoc,
   parseSummaryDoc,
+  recordRecentCwd,
   resolvePresetIcon,
+  resolveTerminalContextMeta,
   synthesizeTerminalList,
   type TerminalCreateResult,
   type TerminalRuntimeDetail,
@@ -84,6 +88,7 @@ function parseSelectedTerminalId(raw: unknown): string | undefined {
 
 export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): ReactNode {
   const ctx = usePluginContext()
+  const locale = usePluginLocale()
   const t = usePluginTranslator()
   const nodes = useHostNodes()
 
@@ -108,6 +113,11 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     'desktop-shortcuts-pinned',
     false,
     { tier: 'local', parse: parseDesktopShortcutPinned },
+  )
+  const [, setRecentCwds] = usePersistedState<Record<string, string[]>>(
+    'recent-cwds',
+    {},
+    { tier: 'local', parse: parsePersistedRecentCwds },
   )
 
   const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(() => new Map())
@@ -195,21 +205,27 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
 
   const selectOptions = useMemo<SelectOption<string>[]>(
     () => [
-      ...scopedTerminals.map((item) => ({
-        value: item.id,
-        label: item.title,
-        icon: resolvePresetIcon(item.presetId, presets),
-        meta: item.presetId,
-      })),
-      ...otherNodeTerminals.map((item) => ({
-        value: item.id,
-        label: item.title,
-        description: `${t(TERMINAL_COPY.workbenchOtherOnNode)} · ${item.cwd}`,
-        icon: resolvePresetIcon(item.presetId, presets),
-        meta: item.presetId,
-      })),
+      ...scopedTerminals.map((item) => {
+        const meta = resolveTerminalContextMeta(item, locale)
+        return {
+          value: item.id,
+          label: item.title,
+          icon: resolvePresetIcon(item.presetId, presets),
+          ...(meta !== undefined ? { meta } : {}),
+        }
+      }),
+      ...otherNodeTerminals.map((item) => {
+        const meta = resolveTerminalContextMeta(item, locale)
+        return {
+          value: item.id,
+          label: item.title,
+          description: `${t(TERMINAL_COPY.workbenchOtherOnNode)} · ${item.cwd}`,
+          icon: resolvePresetIcon(item.presetId, presets),
+          ...(meta !== undefined ? { meta } : {}),
+        }
+      }),
     ],
-    [scopedTerminals, otherNodeTerminals, presets, t],
+    [scopedTerminals, otherNodeTerminals, presets, locale, t],
   )
 
   const handleQuickLaunch = useCallback(
@@ -227,6 +243,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
           ...(conversationId !== undefined ? { conversationId } : {}),
           requestId: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         })) as TerminalCreateResult
+        setRecentCwds((prev) => recordRecentCwd(prev, targetNodeId, targetCwd))
         const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id
         if (createdId) {
           setSelectedId(createdId)
@@ -238,8 +255,25 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         setLaunchingPresetId(null)
       }
     },
-    [ctx, targetNodeId, targetCwd, conversationId, setSelectedId],
+    [ctx, targetNodeId, targetCwd, conversationId, setSelectedId, setRecentCwds],
   )
+
+  const handleDuplicateActive = useCallback(async (): Promise<void> => {
+    if (!activeTerminal) return
+    try {
+      const res = (await ctx.callAction('duplicate', {
+        id: activeTerminal.id,
+        requestId: `wb-dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      })) as TerminalCreateResult
+      const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id
+      if (createdId) {
+        setSelectedId(createdId)
+        setExplicitFocusSeq((n) => n + 1)
+      }
+    } catch (err) {
+      ctx.notify(formatErrorMessage(err), 'error')
+    }
+  }, [activeTerminal, ctx, setSelectedId])
 
   const handleRestartActive = useCallback((): void => {
     if (!activeTerminal) return
@@ -381,6 +415,18 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
                 onOpenFullScreen={() =>
                   ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
+                }
+                onRequestDuplicate={() => void handleDuplicateActive()}
+                onRequestNewFromTerminal={() =>
+                  ctx.openScreen(
+                    buildTerminalScreenTarget({
+                      node: activeTerminal.nodeId,
+                      cwd: activeTerminal.cwd,
+                      preset: activeTerminal.presetId,
+                      model: activeTerminal.model,
+                      create: true,
+                    }),
+                  )
                 }
                 onRequestRename={() => {
                   setRenameDraft(activeTerminal.title)

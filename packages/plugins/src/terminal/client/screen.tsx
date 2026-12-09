@@ -124,6 +124,7 @@ interface SidebarListProps {
   onOpenOverview: () => void
   onSelectTerminal: (id: string) => void
   onRequestRestart: (item: TerminalListItem) => void
+  onRequestNewFromTerminal: (item: TerminalListItem) => void
   onRequestRename: (item: TerminalListItem) => void
   onRequestClose: (item: TerminalListItem) => void
   onOpenCreate: (nodeId?: string) => void
@@ -165,6 +166,7 @@ function TerminalSidebar({
   onOpenOverview,
   onSelectTerminal,
   onRequestRestart,
+  onRequestNewFromTerminal,
   onRequestRename,
   onRequestClose,
   onOpenCreate,
@@ -358,6 +360,15 @@ function TerminalSidebar({
                               <IconButton
                                 variant="ghost"
                                 size="xs"
+                                icon="copy"
+                                label={t(TERMINAL_COPY.newFromTerminal)}
+                                tabIndex={-1}
+                                data-testid={`terminal-sidebar-new-from-${item.id}`}
+                                onClick={() => onRequestNewFromTerminal(item)}
+                              />
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
                                 icon="edit-3"
                                 label={t(TERMINAL_COPY.rename)}
                                 tabIndex={-1}
@@ -444,6 +455,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
   const [createDrawerInitialNodeId, setCreateDrawerInitialNodeId] = useState<string | undefined>()
   const [createDrawerInitialCwd, setCreateDrawerInitialCwd] = useState<string | undefined>()
+  const [createDrawerInitialPresetId, setCreateDrawerInitialPresetId] = useState<string | undefined>()
+  const [createDrawerInitialModel, setCreateDrawerInitialModel] = useState<string | undefined>()
   const [pendingCloseItem, setPendingCloseItem] = useState<TerminalListItem | null>(null)
   const [closing, setClosing] = useState(false)
   const [confirmPruneOpen, setConfirmPruneOpen] = useState(false)
@@ -631,16 +644,32 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             : activeTerminal?.cwd
       setCreateDrawerInitialNodeId(inheritedNodeId)
       setCreateDrawerInitialCwd(inheritedCwd)
+      setCreateDrawerInitialPresetId(undefined)
+      setCreateDrawerInitialModel(undefined)
       drawer.openCreate({ node: inheritedNodeId || undefined })
     },
     [activeTerminal, drawer],
   )
 
+  const handleNewFromTerminal = useCallback(
+    (item: TerminalListItem): void => {
+      setSidebarPopoverOpen(false)
+      setCreateDrawerInitialNodeId(item.nodeId)
+      setCreateDrawerInitialCwd(item.cwd)
+      setCreateDrawerInitialPresetId(item.presetId)
+      setCreateDrawerInitialModel(item.model)
+      drawer.openCreate({ node: item.nodeId || undefined })
+    },
+    [drawer],
+  )
+
   const handleCreated = useCallback(
     (terminalId: string): void => {
-      drawer.close({ node: undefined })
+      drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
       setCreateDrawerInitialNodeId(undefined)
       setCreateDrawerInitialCwd(undefined)
+      setCreateDrawerInitialPresetId(undefined)
+      setCreateDrawerInitialModel(undefined)
       touchRecentTerminal(terminalId)
       if (tabHost.multiDocHosted) {
         ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
@@ -649,6 +678,22 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       }
     },
     [drawer, tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
+  )
+
+  const handleDuplicateTerminal = useCallback(
+    async (item: TerminalListItem): Promise<void> => {
+      try {
+        const res = (await ctx.callAction('duplicate', {
+          id: item.id,
+          requestId: `dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        })) as { item?: { id?: string }; terminal?: { id?: string }; id?: string }
+        const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
+        if (createdId !== '') handleCreated(createdId)
+      } catch (err) {
+        ctx.notify(formatErrorMessage(err), 'error')
+      }
+    },
+    [ctx, handleCreated],
   )
 
   const handleRestart = useCallback(
@@ -749,6 +794,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       onOpenOverview={handleOpenOverview}
       onSelectTerminal={handleSelectTerminal}
       onRequestRestart={(item) => void handleRestart(item)}
+      onRequestNewFromTerminal={handleNewFromTerminal}
       onRequestRename={startRename}
       onRequestClose={handleRequestCloseTerminal}
       onOpenCreate={(nodeId) => handleOpenCreateDrawer(nodeId)}
@@ -837,6 +883,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
         onOpenToolbarManager={() => drawer.openItem('toolbar')}
         onOpenCreate={() => handleOpenCreateDrawer()}
+        onRequestDuplicate={activeTerminal ? () => void handleDuplicateTerminal(activeTerminal) : undefined}
+        onRequestNewFromTerminal={activeTerminal ? () => handleNewFromTerminal(activeTerminal) : undefined}
         onRequestRename={activeTerminal ? () => startRename(activeTerminal) : undefined}
         onRestart={activeTerminal ? () => void handleRestart(activeTerminal) : undefined}
         onRequestClose={
@@ -1011,6 +1059,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               searchQuery={searchQuery}
               onSelectTerminal={handleSelectTerminal}
               onRequestRestart={(item) => void handleRestart(item)}
+              onRequestNewFromTerminal={handleNewFromTerminal}
               onRequestRename={startRename}
               onRequestClose={handleRequestCloseTerminal}
               onPruneExited={() => setConfirmPruneOpen(true)}
@@ -1029,12 +1078,17 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           inline={props.inlineDrawer}
           nodes={nodes}
           presets={presets}
+          sessions={sessions}
           initialNodeId={createDrawerNodeId}
           initialCwd={createDrawerInitialCwd ?? params['cwd']}
+          initialPresetId={createDrawerInitialPresetId ?? params['preset']}
+          initialModel={createDrawerInitialModel ?? params['model']}
           onClose={() => {
-            drawer.close({ node: undefined, cwd: undefined })
+            drawer.close({ node: undefined, cwd: undefined, preset: undefined, model: undefined })
             setCreateDrawerInitialNodeId(undefined)
             setCreateDrawerInitialCwd(undefined)
+            setCreateDrawerInitialPresetId(undefined)
+            setCreateDrawerInitialModel(undefined)
           }}
           onCreated={handleCreated}
         />

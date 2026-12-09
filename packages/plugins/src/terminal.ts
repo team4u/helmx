@@ -64,6 +64,7 @@ import {
 import {
   TerminalManager,
   type CreateTerminalInput,
+  type DuplicateTerminalInput,
   type ReadTerminalInput,
   type SendTerminalInput,
   type TerminalExecResult,
@@ -86,6 +87,8 @@ import {
   DEFAULT_TERMINAL_KEYBINDINGS,
   DEFAULT_TERMINAL_PREFERENCES_DOC,
   DEFAULT_WAIT_TIMEOUT_MS,
+  DUPLICATE_INPUT_SCHEMA,
+  DUPLICATE_OUTPUT_SCHEMA,
   LIST_INPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
@@ -118,6 +121,8 @@ import {
   PRUNE_EXITED_OUTPUT_SCHEMA,
   READ_INPUT_SCHEMA,
   READ_OUTPUT_SCHEMA,
+  RECENT_WORKSPACES_INPUT_SCHEMA,
+  RECENT_WORKSPACES_OUTPUT_SCHEMA,
   RENAME_INPUT_SCHEMA,
   RENAME_OUTPUT_SCHEMA,
   RESERVED_ENV_KEYS,
@@ -170,6 +175,9 @@ import {
   type TerminalPruneExitedResult,
   type TerminalReadResult,
   type TerminalReadSource,
+  type TerminalRecentWorkspaceItem,
+  type TerminalRecentWorkspaceSource,
+  type TerminalRecentWorkspacesResult,
   type TerminalSendStep,
   type TerminalServerControlMessage,
   type TerminalSession,
@@ -186,7 +194,10 @@ import {
 } from './terminal/contracts.js'
 import {
   applyPreferencesSave,
+  extractTerminalFolderName,
+  filterTerminalsByScope,
   normalizePreferencesDoc,
+  normalizeWorkspaceCwd,
   type PresetSaveInput,
   type TerminalPreferencesSaveInput,
   type TerminalScopeGuardContext,
@@ -255,6 +266,9 @@ export {
   type TerminalPruneExitedResult,
   type TerminalReadResult,
   type TerminalReadSource,
+  type TerminalRecentWorkspaceItem,
+  type TerminalRecentWorkspaceSource,
+  type TerminalRecentWorkspacesResult,
   type TerminalSendStep,
   type TerminalServerControlMessage,
   type TerminalSession,
@@ -1236,6 +1250,115 @@ export function createTerminalPlugin(): PluginDefinition {
         cliCommand: ['terminal', 'prune-exited'],
         cliDescription: 'Close exited persistent terminals and destroy their isolated tmux sessions',
         handler: (input, scope) => manager.pruneExited(input, scope),
+      })
+
+      registerScopedAction<DuplicateTerminalInput, { item: TerminalViewItem; deduplicated: boolean }>({
+        id: 'duplicate',
+        description:
+          'Duplicate an existing open terminal in the same node and working directory, preserving its preset, model, and private launch configuration with a unique auto-generated title',
+        idempotent: false,
+        inputSchema: DUPLICATE_INPUT_SCHEMA,
+        outputSchema: DUPLICATE_OUTPUT_SCHEMA,
+        cliCommand: ['terminal', 'duplicate'],
+        cliDescription: 'Duplicate an existing persistent terminal with the same node, directory, preset, and launch config',
+        handler(input, scope, context) {
+          return manager.duplicate(input, scope, context.conversationId)
+        },
+      })
+
+      registerScopedAction<{ nodeId?: string; limit?: number }, TerminalRecentWorkspacesResult>({
+        id: 'recent_workspaces',
+        description:
+          'List deduplicated workspace directories discovered from active terminals, recent conversations, and agent profiles',
+        idempotent: true,
+        inputSchema: RECENT_WORKSPACES_INPUT_SCHEMA,
+        outputSchema: RECENT_WORKSPACES_OUTPUT_SCHEMA,
+        cliCommand: ['terminal', 'workspaces'],
+        cliDescription: 'List recent workspace directories across active terminals, conversations, and profiles',
+        async handler(input, scope) {
+          const filterNode = input.nodeId?.trim() || undefined
+          const rawLimit = input.limit ?? 20
+          const limit = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawLimit) ? rawLimit : 20)))
+
+          interface WorkspaceAcc {
+            id: string
+            nodeId: string
+            cwd: string
+            sources: Set<TerminalRecentWorkspaceSource>
+            lastUsedAt: number
+            activeTerminalCount: number
+          }
+          const byKey = new Map<string, WorkspaceAcc>()
+          const addEntry = (
+            rawNodeId: string | undefined,
+            rawCwd: string | undefined,
+            source: TerminalRecentWorkspaceSource,
+            timestamp: number,
+            isActiveTerminal: boolean,
+          ): void => {
+            const nodeId = (rawNodeId?.trim() || 'local')
+            if (filterNode !== undefined && nodeId !== filterNode) return
+            const cwd = normalizeWorkspaceCwd(rawCwd ?? '')
+            if (cwd.length === 0) return
+            const key = `${nodeId}\0${cwd}`
+            const existing = byKey.get(key)
+            if (existing !== undefined) {
+              existing.sources.add(source)
+              if (timestamp > existing.lastUsedAt) existing.lastUsedAt = timestamp
+              if (isActiveTerminal) existing.activeTerminalCount += 1
+              return
+            }
+            byKey.set(key, {
+              id: key,
+              nodeId,
+              cwd,
+              sources: new Set([source]),
+              lastUsedAt: timestamp,
+              activeTerminalCount: isActiveTerminal ? 1 : 0,
+            })
+          }
+
+          for (const term of manager.list(filterNode !== undefined ? { nodeId: filterNode } : undefined, scope).items) {
+            addEntry(term.nodeId, term.cwd, 'terminal', Math.max(term.lastActivityAt ?? 0, term.createdAt), true)
+          }
+
+          const conversations = ctx.host.listConversations({
+            ownedBy: 'human',
+            topLevelOnly: true,
+            sort: 'updatedAt',
+            limit: 50,
+            ...(filterNode !== undefined ? { nodeId: filterNode } : {}),
+          })
+          for (const conv of conversations) {
+            addEntry(conv.nodeId, conv.cwd, 'conversation', conv.updatedAt, false)
+          }
+
+          const profiles = await ctx.host.profiles.list()
+          for (const profile of profiles) {
+            addEntry(profile.nodeId, profile.cwd, 'profile', 0, false)
+          }
+
+          const scoped = filterTerminalsByScope(scope, Array.from(byKey.values()))
+          scoped.sort(
+            (a, b) =>
+              b.lastUsedAt - a.lastUsedAt ||
+              b.activeTerminalCount - a.activeTerminalCount ||
+              a.cwd.localeCompare(b.cwd),
+          )
+
+          const items: TerminalRecentWorkspaceItem[] = scoped.slice(0, limit).map((entry) => {
+            const cwd = ctx.host.redact(entry.cwd)
+            return {
+              nodeId: entry.nodeId,
+              cwd,
+              folder: extractTerminalFolderName(cwd),
+              sources: Array.from(entry.sources),
+              lastUsedAt: entry.lastUsedAt,
+              activeTerminalCount: entry.activeTerminalCount,
+            }
+          })
+          return { items }
+        },
       })
 
       // ---------------------------------------------------------------------

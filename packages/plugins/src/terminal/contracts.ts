@@ -914,6 +914,69 @@ export const PRUNE_EXITED_OUTPUT_SCHEMA = s.object({
   }),
 })
 
+// 20. duplicate
+export const DUPLICATE_INPUT_SCHEMA = s.object({
+  id: s.string({ description: 'Source terminal ID to duplicate' }),
+  title: s.optional(
+    s.string({ description: 'Optional display title for the duplicated terminal (1 to 120 characters)' }),
+  ),
+  cols: s.optional(
+    s.integer({
+      minimum: MIN_TERMINAL_COLS,
+      maximum: MAX_TERMINAL_COLS,
+      description: 'Optional initial terminal columns override',
+    }),
+  ),
+  rows: s.optional(
+    s.integer({
+      minimum: MIN_TERMINAL_ROWS,
+      maximum: MAX_TERMINAL_ROWS,
+      description: 'Optional initial terminal rows override',
+    }),
+  ),
+  requestId: s.optional(
+    s.string({ description: 'Optional idempotency key to prevent duplicate creation on retry' }),
+  ),
+})
+
+export const DUPLICATE_OUTPUT_SCHEMA = CREATE_OUTPUT_SCHEMA
+
+// 21. recent_workspaces
+const RECENT_WORKSPACE_SOURCE_SCHEMA = s.enum(['terminal', 'conversation', 'profile'] as const, {
+  description: 'Origin where this workspace directory was discovered',
+})
+
+const RECENT_WORKSPACE_ITEM_SCHEMA = s.object({
+  nodeId: s.string({ description: 'Compute node ID of the workspace' }),
+  cwd: s.string({ description: 'Working directory path on the compute node' }),
+  folder: s.string({ description: 'Directory basename label for quick display' }),
+  sources: s.array(RECENT_WORKSPACE_SOURCE_SCHEMA, {
+    description: 'Origins where this workspace was discovered',
+  }),
+  lastUsedAt: s.number({ description: 'Most recent observed activity timestamp in epoch milliseconds' }),
+  activeTerminalCount: s.integer({
+    minimum: 0,
+    description: 'Number of currently open terminals in this workspace',
+  }),
+})
+
+export const RECENT_WORKSPACES_INPUT_SCHEMA = s.object({
+  nodeId: s.optional(s.string({ description: 'Optional compute node ID filter' })),
+  limit: s.optional(
+    s.integer({
+      minimum: 1,
+      maximum: 50,
+      description: 'Maximum workspace items to return (defaults to 20, max 50)',
+    }),
+  ),
+})
+
+export const RECENT_WORKSPACES_OUTPUT_SCHEMA = s.object({
+  items: s.array(RECENT_WORKSPACE_ITEM_SCHEMA, {
+    description: 'Deduplicated workspace directories discovered across active terminals, conversations, and profiles',
+  }),
+})
+
 // ---------------------------------------------------------------------------
 // Core domain types (inferred from schemas where applicable)
 // ---------------------------------------------------------------------------
@@ -988,8 +1051,12 @@ export type TerminalWaitResult = Infer<typeof WAIT_OUTPUT_SCHEMA>
 export type TerminalCompletionItem = Infer<typeof COMPLETION_ITEM_SCHEMA>
 export type TerminalClearResult = Infer<typeof CLEAR_OUTPUT_SCHEMA>
 export type TerminalPruneExitedResult = Infer<typeof PRUNE_EXITED_OUTPUT_SCHEMA>
+export type TerminalRecentWorkspaceSource = Infer<typeof RECENT_WORKSPACE_SOURCE_SCHEMA>
+export type TerminalRecentWorkspaceItem = Infer<typeof RECENT_WORKSPACE_ITEM_SCHEMA>
+export type TerminalRecentWorkspacesResult = Infer<typeof RECENT_WORKSPACES_OUTPUT_SCHEMA>
 
 export type CreateTerminalInput = Infer<typeof CREATE_INPUT_SCHEMA>
+export type DuplicateTerminalInput = Infer<typeof DUPLICATE_INPUT_SCHEMA>
 export type ReadTerminalInput = Infer<typeof READ_INPUT_SCHEMA>
 export type SendTerminalInput = Infer<typeof SEND_INPUT_SCHEMA>
 export type WaitTerminalInput = Infer<typeof WAIT_INPUT_SCHEMA>

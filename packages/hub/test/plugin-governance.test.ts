@@ -654,6 +654,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
         'close',
         'complete_terminals',
         'create',
+        'duplicate',
         'list',
         'list_workspace_files',
         'preferences_get',
@@ -665,6 +666,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
         'probe_node',
         'prune_exited',
         'read',
+        'recent_workspaces',
         'rename',
         'restart',
         'send',
@@ -685,7 +687,9 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(terminalManifest.actions.find((a) => a.id === 'list_workspace_files')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'complete_terminals')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'preferences_get')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'recent_workspaces')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'create')?.idempotent, false)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'duplicate')?.idempotent, false)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'send')?.idempotent, false)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'restart')?.idempotent, false)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'rename')?.idempotent, false)

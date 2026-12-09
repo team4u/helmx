@@ -49,6 +49,7 @@ export interface TerminalOverviewStageProps {
   searchQuery: string
   onSelectTerminal: (id: string) => void
   onRequestRestart?: (item: TerminalListItem) => void
+  onRequestNewFromTerminal?: (item: TerminalListItem) => void
   onRequestRename: (item: TerminalListItem) => void
   onRequestClose: (item: TerminalListItem) => void
   onPruneExited?: () => void
@@ -99,6 +100,7 @@ export function TerminalOverviewStage({
   searchQuery,
   onSelectTerminal,
   onRequestRestart,
+  onRequestNewFromTerminal,
   onRequestRename,
   onRequestClose,
   onPruneExited,
@@ -294,6 +296,16 @@ export function TerminalOverviewStage({
                           label={t(TERMINAL_COPY.restart)}
                           data-testid={`terminal-overview-restart-${item.id}`}
                           onClick={() => onRequestRestart(item)}
+                        />
+                      ) : null}
+                      {onRequestNewFromTerminal ? (
+                        <IconButton
+                          variant="ghost"
+                          size="xs"
+                          icon="copy"
+                          label={t(TERMINAL_COPY.newFromTerminal)}
+                          data-testid={`terminal-overview-new-from-${item.id}`}
+                          onClick={() => onRequestNewFromTerminal(item)}
                         />
                       ) : null}
                       <IconButton

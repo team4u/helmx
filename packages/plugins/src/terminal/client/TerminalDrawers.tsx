@@ -40,16 +40,21 @@ import {
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
+  buildProjectWorkspaceSuggestions,
   formatEnvTextError,
   formatErrorMessage,
   formatLineTextError,
   formatPresetModelsText,
   formatTmuxVersionBadge,
+  normalizeClientWorkspaceCwd,
   parseEnvText,
+  parsePersistedModelByPreset,
+  parsePersistedPresetId,
   parsePersistedRecentCwds,
   parsePresetModelsResult,
   parsePresetModelsText,
   parseProbeNodeResult,
+  parseRecentWorkspacesResult,
   recordRecentCwd,
   resolvePresetIcon,
   type TerminalCreateInput,
@@ -58,6 +63,8 @@ import {
   type TerminalPresetModelsResult,
   type TerminalPresetStatusStrategy,
   type TerminalProbeNodeResult,
+  type TerminalRecentWorkspaceItem,
+  type TerminalSessionRecord,
 } from './types.ts'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
@@ -96,8 +103,11 @@ export interface CreateTerminalDrawerProps {
   inline?: boolean
   nodes: HostNodesSlice | undefined
   presets: readonly TerminalPreset[]
+  sessions?: readonly TerminalSessionRecord[]
   initialNodeId?: string
   initialCwd?: string
+  initialPresetId?: string
+  initialModel?: string
   conversationId?: number
   onClose: () => void
   onCreated: (terminalId: string) => void
@@ -108,8 +118,11 @@ export function CreateTerminalDrawer({
   inline,
   nodes,
   presets,
+  sessions,
   initialNodeId,
   initialCwd,
+  initialPresetId,
+  initialModel,
   conversationId,
   onClose,
   onCreated,
@@ -143,16 +156,28 @@ export function CreateTerminalDrawer({
   const [probing, setProbing] = useState(false)
   const [probeResult, setProbeResult] = useState<TerminalProbeNodeResult | null>(null)
   const [probeError, setProbeError] = useState<string | null>(null)
+  const [serverWorkspaces, setServerWorkspaces] = useState<TerminalRecentWorkspaceItem[]>([])
   const [recentCwds, setRecentCwds] = usePersistedState<Record<string, string[]>>(
     'recent-cwds',
     {},
     { tier: 'local', parse: parsePersistedRecentCwds },
+  )
+  const [lastUsedPresetId, setLastUsedPresetId] = usePersistedState<string>(
+    'last-used-preset',
+    '',
+    { tier: 'local', parse: parsePersistedPresetId },
+  )
+  const [lastUsedModelByPreset, setLastUsedModelByPreset] = usePersistedState<Record<string, string>>(
+    'last-used-model-by-preset',
+    {},
+    { tier: 'local', parse: parsePersistedModelByPreset },
   )
 
   const prevOpenRef = useRef(false)
   const openingTargetNodeRef = useRef<string | null>(null)
   const probeReqSeqRef = useRef(0)
   const modelsReqSeqRef = useRef(0)
+  const workspacesReqSeqRef = useRef(0)
   const userTouchedModelRef = useRef(false)
 
   const selectedPreset = useMemo(() => presets.find((p) => p.id === presetId), [presets, presetId])
@@ -162,22 +187,69 @@ export function CreateTerminalDrawer({
     const justOpened = open && !prevOpenRef.current
     prevOpenRef.current = open
     if (!justOpened) return
-    const firstPreset = presets[0]
+    const templatePreset =
+      initialPresetId !== undefined && initialPresetId.trim() !== ''
+        ? presets.find((p) => p.id === initialPresetId.trim())
+        : undefined
+    const rememberedPreset =
+      lastUsedPresetId !== '' ? presets.find((p) => p.id === lastUsedPresetId) : undefined
+    const targetPreset = templatePreset ?? rememberedPreset ?? presets[0]
+    const resolvedPresetId = targetPreset?.id ?? 'shell'
+
+    let resolvedModelChoice = targetPreset?.defaultModel ?? MODEL_DEFAULT_SENTINEL
+    let touchedModel = false
+    if (templatePreset !== undefined) {
+      resolvedModelChoice =
+        initialModel !== undefined && initialModel.trim() !== ''
+          ? initialModel.trim()
+          : MODEL_DEFAULT_SENTINEL
+      touchedModel = true
+    } else if (lastUsedModelByPreset[resolvedPresetId] !== undefined) {
+      const rememberedModel = lastUsedModelByPreset[resolvedPresetId]!
+      resolvedModelChoice = rememberedModel !== '' ? rememberedModel : MODEL_DEFAULT_SENTINEL
+      touchedModel = true
+    }
+
     openingTargetNodeRef.current = defaultNodeId
     setNodeId(defaultNodeId)
     setCwd(initialCwd ?? '')
     setTitle('')
     setEnvText('')
     setSubmitError(null)
-    setPresetId(firstPreset?.id ?? 'shell')
-    setModelChoice(firstPreset?.defaultModel ?? MODEL_DEFAULT_SENTINEL)
+    setPresetId(resolvedPresetId)
+    setModelChoice(resolvedModelChoice)
     setCustomModel('')
     setModelFilter('')
     setModelsResult(null)
     setProbeResult(null)
     setProbeError(null)
-    userTouchedModelRef.current = false
-  }, [open, defaultNodeId, initialCwd, presets])
+    userTouchedModelRef.current = touchedModel
+  }, [
+    open,
+    defaultNodeId,
+    initialCwd,
+    initialPresetId,
+    initialModel,
+    presets,
+    lastUsedPresetId,
+    lastUsedModelByPreset,
+  ])
+
+  useEffect(() => {
+    if (!open) {
+      workspacesReqSeqRef.current += 1
+      return
+    }
+    const seq = ++workspacesReqSeqRef.current
+    void ctx
+      .callAction('recent_workspaces', { limit: 20 })
+      .then((raw) => {
+        if (seq === workspacesReqSeqRef.current) {
+          setServerWorkspaces(parseRecentWorkspacesResult(raw))
+        }
+      })
+      .catch(() => {})
+  }, [open, ctx])
 
   useEffect(() => {
     if (open && presets.length > 0 && !presets.some((p) => p.id === presetId)) {
@@ -299,6 +371,27 @@ export function CreateTerminalDrawer({
     return opts
   }, [nodes, nodeId, t])
 
+  const nodeNames = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const n of nodes ?? []) {
+      map.set(n.id, n.hostname || (n.id === 'local' ? t(TERMINAL_COPY.localNode) : n.id))
+    }
+    return map
+  }, [nodes, t])
+
+  const workspaceChips = useMemo(
+    () =>
+      buildProjectWorkspaceSuggestions({
+        activeNodeId: nodeId,
+        serverItems: serverWorkspaces,
+        sessions,
+        recentCwds,
+        nodeNames,
+        limit: 12,
+      }),
+    [nodeId, serverWorkspaces, sessions, recentCwds, nodeNames],
+  )
+
   const probeAvailabilityByPreset = useMemo(() => {
     const map = new Map<string, boolean>()
     for (const p of probeResult?.presets ?? []) map.set(p.id, p.available)
@@ -380,6 +473,10 @@ export function CreateTerminalDrawer({
       }
       const res = (await ctx.callAction('create', payload)) as TerminalCreateResult
       setRecentCwds((prev) => recordRecentCwd(prev, payload.nodeId, payload.cwd))
+      setLastUsedPresetId(presetId)
+      if (hasModelFlag) {
+        setLastUsedModelByPreset((prev) => ({ ...prev, [presetId]: resolvedModel }))
+      }
       const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
       if (createdId !== '') onCreated(createdId)
       else onClose()
@@ -506,23 +603,28 @@ export function CreateTerminalDrawer({
                 locale={locale}
                 resetKey={nodeId}
               />
-              {(recentCwds[nodeId]?.length ?? 0) > 0 ? (
+              {workspaceChips.length > 0 ? (
                 <div className="term-recent-cwds" data-testid="terminal-recent-cwds">
                   <span className="term-recent-cwds-label">
-                    {t(TERMINAL_COPY.recentDirectories)}
+                    {t(TERMINAL_COPY.quickWorkspaces)}
                   </span>
-                  <ToggleChipGroup label={t(TERMINAL_COPY.recentDirectories)}>
-                    {recentCwds[nodeId]!.map((dir) => (
+                  <ToggleChipGroup label={t(TERMINAL_COPY.quickWorkspaces)}>
+                    {workspaceChips.map((chip) => (
                       <ToggleChip
-                        key={dir}
+                        key={chip.key}
                         mono
                         icon="folder"
-                        selected={cwd.trim() === dir}
+                        selected={
+                          chip.nodeId === nodeId && normalizeClientWorkspaceCwd(cwd) === chip.cwd
+                        }
                         disabled={submitting}
-                        title={dir}
-                        onClick={() => setCwd(dir)}
+                        title={chip.title}
+                        onClick={() => {
+                          if (chip.nodeId !== nodeId) setNodeId(chip.nodeId)
+                          setCwd(chip.cwd)
+                        }}
                       >
-                        {dir}
+                        {chip.label}
                       </ToggleChip>
                     ))}
                   </ToggleChipGroup>
@@ -556,8 +658,14 @@ export function CreateTerminalDrawer({
                     onSelect={() => {
                       if (submitting) return
                       setPresetId(preset.id)
-                      userTouchedModelRef.current = false
-                      setModelChoice(preset.defaultModel ?? MODEL_DEFAULT_SENTINEL)
+                      const savedModel = lastUsedModelByPreset[preset.id]
+                      if (savedModel !== undefined) {
+                        userTouchedModelRef.current = true
+                        setModelChoice(savedModel !== '' ? savedModel : MODEL_DEFAULT_SENTINEL)
+                      } else {
+                        userTouchedModelRef.current = false
+                        setModelChoice(preset.defaultModel ?? MODEL_DEFAULT_SENTINEL)
+                      }
                       setCustomModel('')
                       setModelFilter('')
                     }}

@@ -321,6 +321,7 @@ export {
   TerminalManager,
   type TerminalManagerOptions,
   type CreateTerminalInput,
+  type DuplicateTerminalInput,
   type ReadTerminalInput,
   type SendTerminalInput,
   type WaitTerminalInput,

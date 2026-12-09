@@ -35,6 +35,7 @@ import {
   type TerminalPresetModelsResult,
   type TerminalProbeNodeResult,
   type TerminalReadResult,
+  type TerminalRecentWorkspacesResult,
   type TerminalSummaryDoc,
   type TerminalViewItem,
   type TerminalWaitResult,
@@ -46,6 +47,7 @@ import {
   makeConversationSummary,
   makeTempDir,
   openHubHttpEnv,
+  openHubTestEnv,
   waitFor,
   type HubHttpTestEnv,
 } from './helpers/hub-test-env.js'
@@ -962,3 +964,68 @@ test(
     assert.equal(closeRemoteOffline.tombstoned, true)
   },
 )
+
+test('builtin:terminal recent_workspaces aggregates conversations and profiles while strictly enforcing Profile.restrictToCwd', async () => {
+  const env = await openHubTestEnv({ prefix: 'helmx-term-workspaces-' })
+  try {
+    const dirA = await makeTempDir('helmx-ws-a-')
+    const dirB = await makeTempDir('helmx-ws-b-')
+    try {
+      await env.kernel.profiles.save({
+        id: 'ws-profile-a',
+        name: 'Workspace A',
+        nodeId: 'local',
+        cwd: dirA,
+        restrictToCwd: true,
+      })
+      await env.kernel.profiles.save({
+        id: 'ws-profile-b',
+        name: 'Workspace B',
+        nodeId: 'local',
+        cwd: dirB,
+      })
+      const convA = await env.kernel.conversations.createConversation({
+        title: 'Conv A',
+        profileId: 'ws-profile-a',
+        nodeId: 'local',
+        cwd: dirA,
+      })
+      await env.kernel.conversations.createConversation({
+        title: 'Conv B',
+        profileId: 'ws-profile-b',
+        nodeId: 'local',
+        cwd: dirB,
+      })
+
+      // Global call discovers both conversation & profile workspaces
+      const globalRes = (await env.kernel.plugins.invokeAction(
+        TERMINAL_PLUGIN_ID,
+        'recent_workspaces',
+        { limit: 20 },
+      )) as TerminalRecentWorkspacesResult
+      const globalCwds = new Set(globalRes.items.map((i) => i.cwd))
+      assert.equal(globalCwds.has(dirA), true)
+      assert.equal(globalCwds.has(dirB), true)
+      const itemA = globalRes.items.find((i) => i.cwd === dirA)
+      assert.ok(itemA !== undefined)
+      assert.ok(itemA.sources.includes('conversation'))
+      assert.ok(itemA.sources.includes('profile'))
+
+      // Restricted conversation scope ONLY sees its own workspace (dirB is strictly filtered out)
+      const scopedRes = (await env.kernel.plugins.invokeAction(
+        TERMINAL_PLUGIN_ID,
+        'recent_workspaces',
+        { limit: 20 },
+        { conversationId: convA.id },
+      )) as TerminalRecentWorkspacesResult
+      const scopedCwds = new Set(scopedRes.items.map((i) => i.cwd))
+      assert.equal(scopedCwds.has(dirA), true)
+      assert.equal(scopedCwds.has(dirB), false)
+    } finally {
+      await cleanupDir(dirA)
+      await cleanupDir(dirB)
+    }
+  } finally {
+    await env.close()
+  }
+})

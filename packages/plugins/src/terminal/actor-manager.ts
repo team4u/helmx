@@ -31,6 +31,7 @@ import {
   isAllowedNamedKey,
   toPublicSession,
   type CreateTerminalInput,
+  type DuplicateTerminalInput,
   type NodeTmuxCapabilities,
   type ReadTerminalInput,
   type SendTerminalInput,
@@ -59,6 +60,7 @@ import {
   type WaitTerminalInput,
 } from './contracts.js'
 import {
+  allocateUniqueAutoTerminalTitle,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
   deletePresetFromDoc,
@@ -190,6 +192,7 @@ export interface TerminalManagerOptions {
 
 export type {
   CreateTerminalInput,
+  DuplicateTerminalInput,
   ReadTerminalInput,
   SendTerminalInput,
   WaitTerminalInput,
@@ -569,9 +572,9 @@ export class TerminalManager {
         validatedCmd.args = injectModelFlagArgs(validatedCmd.args, preset.modelFlag, selectedModel)
       }
       const mergedEnv = validateEnvMap({ ...(preset.env ?? {}), ...(input.env ?? {}) })
-      const title = validateTerminalTitle(
-        input.title ?? `${preset.name} (${cwd.split('/').filter(Boolean).pop() || cwd})`,
-      )
+      // Explicit caller titles fail fast before spawning tmux; omitted titles are allocated
+      // atomically inside the `__sessions_doc__` commit lock to guarantee uniqueness across concurrent creates.
+      const explicitTitle = input.title !== undefined ? validateTerminalTitle(input.title) : undefined
 
       const openCount = this.#getSessions().filter((s) => s.desiredState === 'open').length
       if (openCount + this.#provisioning >= MAX_TERMINALS) {
@@ -613,39 +616,51 @@ export class TerminalManager {
 
         await this.#stampSessionOptions(nodeId, tmuxSessionName, id, ownerId, caps)
 
-        const session: TerminalSession = {
-          id,
-          nodeId,
-          cwd,
-          title,
-          presetId: preset.id,
-          tmuxSessionName,
-          ownerId,
-          generation: 1,
-          ...(requestId.length > 0 ? { requestId } : {}),
-          ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
-          createdAt: this.#now(),
-          desiredState: 'open',
-          ...(selectedModel !== undefined ? { model: selectedModel } : {}),
-        }
         const launch: TerminalLaunchConfig = {
           ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
           ...(validatedCmd.args !== undefined ? { args: validatedCmd.args } : {}),
           ...(mergedEnv !== undefined && Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
         }
 
+        let committedSession!: TerminalSession
         await this.#mutateSessions(
-          (current) => [...current, session],
+          (current) => {
+            const title =
+              explicitTitle ??
+              allocateUniqueAutoTerminalTitle({
+                presetName: preset.name,
+                cwd,
+                existingTitles: new Set(
+                  current.filter((s) => s.desiredState === 'open').map((s) => s.title),
+                ),
+              })
+            committedSession = {
+              id,
+              nodeId,
+              cwd,
+              title,
+              presetId: preset.id,
+              tmuxSessionName,
+              ownerId,
+              generation: 1,
+              ...(requestId.length > 0 ? { requestId } : {}),
+              ...(input.conversationId !== undefined ? { conversationId: input.conversationId } : {}),
+              createdAt: this.#now(),
+              desiredState: 'open',
+              ...(selectedModel !== undefined ? { model: selectedModel } : {}),
+            }
+            return [...current, committedSession]
+          },
           (currentLaunch) => ({
             ...currentLaunch,
             sessions: { ...currentLaunch.sessions, [id]: launch },
           }),
         )
 
-        const actor = this.#ensureActor(session, caps, launch)
+        const actor = this.#ensureActor(committedSession, caps, launch)
         await actor.attach().catch(() => undefined)
         this.#publishSummary()
-        return { item: this.#toViewItem(session), deduplicated: false }
+        return { item: this.#toViewItem(committedSession), deduplicated: false }
       } catch (err) {
         if (spawnedSessionName !== undefined) {
           await this.#provider
@@ -657,6 +672,55 @@ export class TerminalManager {
         this.#provisioning -= 1
       }
     })
+  }
+
+  async duplicate(
+    input: DuplicateTerminalInput,
+    scope?: TerminalScopeGuardContext,
+    conversationIdOverride?: number,
+  ): Promise<{ item: TerminalViewItem; deduplicated: boolean }> {
+    const requestId = input.requestId?.trim() ?? ''
+    if (requestId.length > 0) {
+      const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
+      if (existing !== undefined) {
+        assertTerminalAccessAllowedByScope(scope, existing)
+        return { item: this.#toViewItem(existing), deduplicated: true }
+      }
+    }
+    if (input.title !== undefined) {
+      validateTerminalTitle(input.title)
+    }
+
+    const source = this.#resolveOpenSession(input.id, scope)
+    const launch = this.#getLaunch().sessions[source.id]
+    const actorRt = this.#actors.get(source.id)?.getDetailedRuntime()
+    const conversationId = conversationIdOverride ?? source.conversationId
+
+    return this.create(
+      {
+        nodeId: source.nodeId,
+        cwd: source.cwd,
+        presetId: source.presetId,
+        ...(source.model !== undefined ? { model: source.model } : {}),
+        ...(launch?.command !== undefined ? { command: launch.command } : {}),
+        ...(launch?.args !== undefined ? { args: [...launch.args] } : {}),
+        ...(launch?.env !== undefined ? { env: { ...launch.env } } : {}),
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.cols !== undefined
+          ? { cols: input.cols }
+          : actorRt !== undefined
+            ? { cols: actorRt.cols }
+            : {}),
+        ...(input.rows !== undefined
+          ? { rows: input.rows }
+          : actorRt !== undefined
+            ? { rows: actorRt.rows }
+            : {}),
+        ...(requestId.length > 0 ? { requestId } : {}),
+        ...(conversationId !== undefined ? { conversationId } : {}),
+      },
+      scope,
+    )
   }
 
   async read(input: ReadTerminalInput, scope?: TerminalScopeGuardContext): Promise<TerminalReadResult> {
