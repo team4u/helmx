@@ -10,20 +10,20 @@ import { ConfirmDialog } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ResourceEditor } from './use-resource-editor.js'
 
-export interface ResourceEditorDialogsProps<TItem, TDraft> {
-  editor: ResourceEditor<TItem, TDraft>
+export interface ResourceEditorDialogsProps<TDraft> {
+  editor: ResourceEditor<TDraft>
   inline: boolean
   deleteTitle: string
   /** Confirmation body; the page interpolates the entity name it wants shown. */
   deleteDescription: string
 }
 
-export function ResourceEditorDialogs<TItem, TDraft>({
+export function ResourceEditorDialogs<TDraft>({
   editor,
   inline,
   deleteTitle,
   deleteDescription,
-}: ResourceEditorDialogsProps<TItem, TDraft>): React.JSX.Element {
+}: ResourceEditorDialogsProps<TDraft>): React.JSX.Element {
   const { t } = useWebLocale()
   return (
     <>

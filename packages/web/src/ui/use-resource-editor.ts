@@ -40,7 +40,7 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   /**
    * Draft to keep editing from after a successful save (`current` carries edits typed
    * while saving); the new clean baseline is `settle(submitted, saved, submitted)`.
-   * Defaults to the submitted draft.
+   * Defaults to returning its third argument untouched.
    */
   settle?: (submitted: TDraft, saved: TItem, current: TDraft) => TDraft
   /** Presence makes the drawer deletable (existing items only). */
@@ -50,7 +50,7 @@ export interface ResourceEditorSpec<TItem, TDraft> {
   onClose: () => void
 }
 
-export interface ResourceEditor<TItem, TDraft> {
+export interface ResourceEditor<TDraft> {
   draft: TDraft
   setDraft: Dispatch<SetStateAction<TDraft>>
   /** Shallow merge into the draft. */
@@ -78,7 +78,7 @@ export interface ResourceEditor<TItem, TDraft> {
   save: () => Promise<void>
 }
 
-export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem, TDraft>): ResourceEditor<TItem, TDraft> {
+export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem, TDraft>): ResourceEditor<TDraft> {
   const { item, isNew, open, scopeKey } = spec
   const specRef = useRef(spec)
   specRef.current = spec
@@ -171,7 +171,8 @@ export function useResourceEditor<TItem, TDraft>(spec: ResourceEditorSpec<TItem,
       }
     }
     if (!isCurrent(scopeGen)) return
-    const settle = current.settle ?? ((next: TDraft) => next)
+    // Default: keep whatever the user is editing; the baseline simply follows the submitted draft.
+    const settle = current.settle ?? ((_submitted: TDraft, _saved: TItem, current: TDraft) => current)
     setBaseline(settle(submitted, saved, submitted))
     setDraft((editing) => settle(submitted, saved, editing))
     current.onSaved?.(saved)

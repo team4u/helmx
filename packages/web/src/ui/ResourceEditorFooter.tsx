@@ -10,20 +10,20 @@ import { Button, Stack } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { ResourceEditor } from './use-resource-editor.js'
 
-export interface ResourceEditorFooterProps<TItem, TDraft> {
-  editor: ResourceEditor<TItem, TDraft>
+export interface ResourceEditorFooterProps<TDraft> {
+  editor: ResourceEditor<TDraft>
   /** Extra save gate beyond the editor's own deleting state (e.g. an invalid new-item ID). */
   saveDisabled?: boolean
   deleteLabel: string
   saveLabel: string
 }
 
-export function ResourceEditorFooter<TItem, TDraft>({
+export function ResourceEditorFooter<TDraft>({
   editor,
   saveDisabled = false,
   deleteLabel,
   saveLabel,
-}: ResourceEditorFooterProps<TItem, TDraft>): React.JSX.Element {
+}: ResourceEditorFooterProps<TDraft>): React.JSX.Element {
   const { t } = useWebLocale()
   return (
     <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
