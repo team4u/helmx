@@ -867,4 +867,57 @@ describe('mobile-workspace-tabs', () => {
       ['c/3'],
     )
   })
+
+  test('supports controlled open/onOpenChange and portalContainer for host gesture integration', async () => {
+    setViewportWidth(390, true)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1), makeConv(2)],
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = store
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    const portalShell = document.createElement('div')
+    portalShell.className = 'controlled-portal-shell'
+    document.body.appendChild(portalShell)
+    const transitions: boolean[] = []
+
+    function ControlledHarness({ open }: { open: boolean }) {
+      return (
+        <HostStoreProviders value={store}>
+          <TooltipProvider delayDuration={0}>
+            <MobileWorkspaceTabControls
+              open={open}
+              onOpenChange={(next) => transitions.push(next)}
+              portalContainer={portalShell}
+            >
+              <ScreenFrame title="Controlled Host">
+                <div>body</div>
+              </ScreenFrame>
+            </MobileWorkspaceTabControls>
+          </TooltipProvider>
+        </HostStoreProviders>
+      )
+    }
+
+    try {
+      mount(<ControlledHarness open={false} />)
+      assert.ok(portalShell.querySelector('.mobile-workspace-tab-switcher') === null)
+
+      await act(async () => {
+        host!.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!.click()
+      })
+      assert.deepEqual(transitions, [true])
+
+      mount(<ControlledHarness open={true} />)
+      await flushMacrotask(0)
+      assert.ok(
+        portalShell.querySelector('.mobile-workspace-tab-switcher') !== null,
+        'controlled dialog portals into portalContainer',
+      )
+    } finally {
+      portalShell.remove()
+    }
+  })
 })

@@ -932,3 +932,58 @@ test('TabSwitcherDialog adaptive semantic groups: threshold gating, deduplicated
     host.remove()
   }
 })
+
+test('TabSwitcherDialog forwards portalContainer and onCloseAutoFocus to Radix dialog', async () => {
+  const host = document.createElement('div')
+  const portalTarget = document.createElement('div')
+  portalTarget.className = 'custom-portal-shell'
+  document.body.appendChild(host)
+  document.body.appendChild(portalTarget)
+  const root = createRoot(host)
+  let closeAutoFocusCalls = 0
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabSwitcherDialog, {
+          open: true,
+          onOpenChange: () => {},
+          portalContainer: portalTarget,
+          onCloseAutoFocus: (event: Event) => {
+            event.preventDefault()
+            closeAutoFocusCalls += 1
+          },
+          items: [{ key: 'c/1', label: 'Topic 1' }],
+          activeKey: 'c/1',
+          onActivate: () => {},
+        }),
+      )
+    })
+
+    const switcher = portalTarget.querySelector<HTMLElement>('.helmx-tab-switcher')
+    assert.ok(switcher !== null, 'dialog portals inside the supplied portalContainer')
+
+    await act(async () => {
+      root.render(
+        e(TabSwitcherDialog, {
+          open: false,
+          onOpenChange: () => {},
+          portalContainer: portalTarget,
+          onCloseAutoFocus: (event: Event) => {
+            event.preventDefault()
+            closeAutoFocusCalls += 1
+          },
+          items: [{ key: 'c/1', label: 'Topic 1' }],
+          activeKey: 'c/1',
+          onActivate: () => {},
+        }),
+      )
+    })
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    assert.ok(closeAutoFocusCalls >= 1, 'onCloseAutoFocus hook is forwarded when dialog closes')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    portalTarget.remove()
+  }
+})

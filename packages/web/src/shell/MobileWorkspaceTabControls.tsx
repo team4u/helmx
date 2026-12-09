@@ -49,12 +49,24 @@ import {
 
 export interface MobileWorkspaceTabControlsProps {
   children: ReactNode
+  /** Optional controlled open state for host-level gesture coordination. */
+  open?: boolean
+  /** Controlled open state change callback. */
+  onOpenChange?: (open: boolean) => void
+  /** Optional portal mount container (e.g. host shell so swipe-to-close bubbles cleanly). */
+  portalContainer?: HTMLElement | null
+  /** Optional Radix close-focus hook forwarded to `<TabSwitcherDialog>`. */
+  onCloseAutoFocus?: (event: Event) => void
   /** Optional override for inline dialog rendering in DOM unit tests. */
   inlineDialog?: boolean
 }
 
 export function MobileWorkspaceTabControls({
   children,
+  open: controlledOpen,
+  onOpenChange: onOpenChangeProp,
+  portalContainer,
+  onCloseAutoFocus,
   inlineDialog,
 }: MobileWorkspaceTabControlsProps): ReactNode {
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -77,7 +89,16 @@ export function MobileWorkspaceTabControls({
   } = useStoreActions()
   const { locale, t } = useWebLocale()
 
-  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
+  const isControlled = controlledOpen !== undefined
+  const switcherOpen = isControlled ? controlledOpen : uncontrolledOpen
+  const setSwitcherOpen = useCallback(
+    (next: boolean) => {
+      if (!isControlled) setUncontrolledOpen(next)
+      onOpenChangeProp?.(next)
+    },
+    [isControlled, onOpenChangeProp],
+  )
   const pendingCloseKeysRef = useRef<Set<string> | null>(null)
   const prevSwitcherSnapRef = useRef<{ activeKey: string; count: number }>({
     activeKey: workspaceTabs.strip.activeKey,
@@ -92,7 +113,7 @@ export function MobileWorkspaceTabControls({
       pendingCloseKeysRef.current = null
       setSwitcherOpen(false)
     }
-  }, [showMobileTabs, switcherOpen])
+  }, [showMobileTabs, switcherOpen, setSwitcherOpen])
 
   // Dismiss the tab switcher unobstructed when a close-guard veto activates a dirty tab
   // (single close or Close others) so its <ConfirmDialog> renders cleanly without overlay clash.
@@ -115,7 +136,7 @@ export function MobileWorkspaceTabControls({
       pendingCloseKeysRef.current = null
       setSwitcherOpen(false)
     }
-  }, [switcherOpen, workspaceTabs.strip.activeKey, workspaceTabs.strip.tabs, tabCount])
+  }, [switcherOpen, workspaceTabs.strip.activeKey, workspaceTabs.strip.tabs, tabCount, setSwitcherOpen])
 
   const handleSwitcherCloseTab = useCallback(
     (key: string) => {
@@ -128,7 +149,7 @@ export function MobileWorkspaceTabControls({
       }
       closeWorkspaceTab(key)
     },
-    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeWorkspaceTab],
+    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, closeWorkspaceTab, setSwitcherOpen],
   )
 
   const handleSwitcherCloseOthers = useCallback(() => {
@@ -179,7 +200,7 @@ export function MobileWorkspaceTabControls({
     openStandbyWithFocus({ panel: 'primary', profileId: newTopicProfileId }, () => {
       openTarget({ kind: 'agent', profileId: newTopicProfileId }, { history: 'push' })
     })
-  }, [newTopicProfileId, openTarget])
+  }, [newTopicProfileId, openTarget, setSwitcherOpen])
 
   const canReopenClosed = useMemo(() => {
     if (workspaceTabs.recentlyClosed.length === 0) return false
@@ -277,7 +298,7 @@ export function MobileWorkspaceTabControls({
         onClick={() => setSwitcherOpen(true)}
       />
     )
-  }, [showMobileTabs, tabCount, backgroundStatus, switcherOpen, t])
+  }, [showMobileTabs, tabCount, backgroundStatus, switcherOpen, setSwitcherOpen, t])
 
   const switcherLabels = useMemo<TabSwitcherDialogLabels>(
     () => ({
@@ -351,6 +372,7 @@ export function MobileWorkspaceTabControls({
     reopenLastClosedWorkspaceTab,
     handleSwitcherCloseOthers,
     closeAllWorkspaceTabs,
+    setSwitcherOpen,
     t,
   ])
 
@@ -377,6 +399,8 @@ export function MobileWorkspaceTabControls({
           searchThreshold={6}
           labels={switcherLabels}
           inline={inlineDialog}
+          portalContainer={portalContainer}
+          onCloseAutoFocus={onCloseAutoFocus}
           className="mobile-workspace-tab-switcher"
         />
       )}

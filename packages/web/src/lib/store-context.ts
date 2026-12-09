@@ -276,6 +276,11 @@ export function useWorkspaceTabs(): WorkspaceTabsControllerState {
   return useHelmxSelector((s) => s.workspaceTabs)
 }
 
+/** 仅订阅是否存在打开的工作区标签，避免壳层在标签元信息变更时整树重渲染。 */
+export function useHasWorkspaceTabs(): boolean {
+  return useHelmxSelector((s) => s.workspaceTabs.strip.tabs.length > 0)
+}
+
 export function useRightTarget(): ResolvedTarget | null {
   return useHelmxSelector((s) => s.nav.rightTarget)
 }
