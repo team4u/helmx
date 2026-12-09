@@ -136,7 +136,8 @@
   --accent: #4f46e5;
   --accent-bg: #eeedfd;
   --accent-border: rgba(79, 70, 229, 0.25);
-  --accent-halo: var(--accent-bg);
+  /* 仅蓝色进行中灯使用的极轻呼吸微光圈 */
+  --accent-halo: color-mix(in srgb, var(--accent) 16%, transparent);
 
   --ok: #147638;
   --ok-bg: #e4f6ec;
@@ -256,8 +257,8 @@
   --accent: #90b7fe;
   --accent-bg: #2b2c47;
   --accent-border: rgba(144, 183, 254, 0.3);
-  /* 运行中蓝色状态灯光晕：浅色沿用淡色底；深色用本色半透明（仅蓝色进行中灯带光晕） */
-  --accent-halo: color-mix(in srgb, var(--accent) 30%, transparent);
+  /* 仅蓝色进行中灯使用的极轻呼吸微光圈 */
+  --accent-halo: color-mix(in srgb, var(--accent) 22%, transparent);
 
   --ok: #44e994;
   --ok-bg: #1e3a2b;
