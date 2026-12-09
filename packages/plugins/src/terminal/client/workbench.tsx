@@ -26,35 +26,23 @@ import {
 import {
   useHostNodes,
   usePluginContext,
-  usePluginDoc,
   usePluginLocale,
   usePluginTranslator,
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
   TERMINAL_DEFAULT_FONT_SIZE,
-  TERMINAL_PRESETS_DOC,
-  TERMINAL_SESSIONS_DOC,
-  TERMINAL_SUMMARY_DOC,
   buildTerminalScreenTarget,
   formatErrorMessage,
   parsePersistedRecentCwds,
-  parsePresetsDoc,
-  parseSessionsDoc,
-  parseSummaryDoc,
   recordRecentCwd,
   resolvePresetIcon,
   resolveTerminalContextMeta,
-  synthesizeTerminalList,
   type TerminalCreateResult,
   type TerminalRuntimeDetail,
 } from './types.ts'
-import {
-  TERMINAL_INPUT_COPY,
-  TERMINAL_PREFERENCES_DOC,
-  parseDesktopShortcutPinned,
-  parsePreferencesDoc,
-} from './keybindings.ts'
+import { useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
+import { TERMINAL_INPUT_COPY, parseDesktopShortcutPinned } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
@@ -98,10 +86,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const targetCwd = conversation?.cwd ?? ''
   const scopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
 
-  const rawSessions = usePluginDoc(TERMINAL_SESSIONS_DOC)
-  const rawSummary = usePluginDoc(TERMINAL_SUMMARY_DOC)
-  const rawPresets = usePluginDoc(TERMINAL_PRESETS_DOC)
-  const rawPreferences = usePluginDoc(TERMINAL_PREFERENCES_DOC)
+  const liveDocs = useTerminalLiveDocs()
 
   const [selectedId, setSelectedId] = usePersistedState<string>('workbench-selected-terminal', '', {
     scopeKey,
@@ -132,15 +117,9 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const [explicitFocusSeq, setExplicitFocusSeq] = useState(0)
   const viewportControllerRef = useRef<TerminalViewportController | null>(null)
 
-  const sessions = useMemo(() => parseSessionsDoc(rawSessions), [rawSessions])
-  const { byId: summaryById } = useMemo(() => parseSummaryDoc(rawSummary), [rawSummary])
-  const presets = useMemo(() => parsePresetsDoc(rawPresets), [rawPresets])
-  const preferences = useMemo(() => parsePreferencesDoc(rawPreferences), [rawPreferences])
-
-  const allTerminals = useMemo(
-    () => synthesizeTerminalList(sessions, summaryById, runtimeById, nodes),
-    [sessions, summaryById, runtimeById, nodes],
-  )
+  const { presets } = liveDocs
+  const preferences = useTerminalPreferences()
+  const allTerminals = useTerminalList(liveDocs, nodes, runtimeById)
 
   const scopedTerminals = useMemo(
     () =>
@@ -244,7 +223,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
           requestId: `wb-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         })) as TerminalCreateResult
         setRecentCwds((prev) => recordRecentCwd(prev, targetNodeId, targetCwd))
-        const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id
+        const createdId = res.item.id
         if (createdId) {
           setSelectedId(createdId)
           setExplicitFocusSeq((n) => n + 1)
@@ -265,7 +244,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
         id: activeTerminal.id,
         requestId: `wb-dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       })) as TerminalCreateResult
-      const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id
+      const createdId = res.item.id
       if (createdId) {
         setSelectedId(createdId)
         setExplicitFocusSeq((n) => n + 1)

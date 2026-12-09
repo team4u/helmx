@@ -57,15 +57,16 @@ import {
   parseRecentWorkspacesResult,
   recordRecentCwd,
   resolvePresetIcon,
-  type TerminalCreateInput,
+  type CreateTerminalInput,
   type TerminalCreateResult,
   type TerminalPreset,
   type TerminalPresetModelsResult,
-  type TerminalPresetStatusStrategy,
   type TerminalProbeNodeResult,
   type TerminalRecentWorkspaceItem,
-  type TerminalSessionRecord,
+  type TerminalSession,
+  type TerminalStatusStrategy,
 } from './types.ts'
+import { buildNodeDisplayNames } from './live-docs.ts'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
 const MODEL_CUSTOM_SENTINEL = '__custom__'
@@ -103,7 +104,7 @@ export interface CreateTerminalDrawerProps {
   inline?: boolean
   nodes: HostNodesSlice | undefined
   presets: readonly TerminalPreset[]
-  sessions?: readonly TerminalSessionRecord[]
+  sessions?: readonly TerminalSession[]
   initialNodeId?: string
   initialCwd?: string
   initialPresetId?: string
@@ -320,7 +321,7 @@ export function CreateTerminalDrawer({
         })
         if (seq !== probeReqSeqRef.current) return
         const parsed = parseProbeNodeResult(targetNodeId, raw)
-        if (parsed.supported && parsed.tmuxAvailable) {
+        if (parsed.capabilities.supported && parsed.capabilities.tmuxAvailable) {
           nodeProbeCache.set(targetNodeId, {
             result: parsed,
             expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
@@ -371,13 +372,7 @@ export function CreateTerminalDrawer({
     return opts
   }, [nodes, nodeId, t])
 
-  const nodeNames = useMemo(() => {
-    const map = new Map<string, string>()
-    for (const n of nodes ?? []) {
-      map.set(n.id, n.hostname || (n.id === 'local' ? t(TERMINAL_COPY.localNode) : n.id))
-    }
-    return map
-  }, [nodes, t])
+  const nodeNames = useMemo(() => buildNodeDisplayNames(nodes, t(TERMINAL_COPY.localNode)), [nodes, t])
 
   const workspaceChips = useMemo(
     () =>
@@ -399,12 +394,13 @@ export function CreateTerminalDrawer({
   }, [probeResult])
 
   const availableModels = useMemo(() => {
-    const byId = new Map<string, { id: string; label: string; source: 'static' | 'cli' }>()
+    // `preset_models` (backend static + live CLI probe) first, then the browser preset's own static extras.
+    const byId = new Map<string, TerminalPresetModelsResult['items'][number]>()
     if (modelsResult && modelsResult.presetId === presetId) {
       for (const item of modelsResult.items) byId.set(item.id, item)
     }
     for (const m of selectedPreset?.models ?? []) {
-      if (!byId.has(m.id)) byId.set(m.id, { id: m.id, label: m.label, source: m.source ?? 'static' })
+      if (!byId.has(m.id)) byId.set(m.id, { id: m.id, label: m.label, source: 'static' })
     }
     return Array.from(byId.values())
   }, [modelsResult, presetId, selectedPreset])
@@ -448,7 +444,7 @@ export function CreateTerminalDrawer({
         ? ''
         : modelChoice.trim()
 
-  const nodeBlocked = probeResult !== null && (!probeResult.supported || !probeResult.tmuxAvailable)
+  const nodeBlocked = probeResult !== null && (!probeResult.capabilities.supported || !probeResult.capabilities.tmuxAvailable)
   const canCreate = !submitting && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
 
   const handleSubmit = async (): Promise<void> => {
@@ -461,7 +457,7 @@ export function CreateTerminalDrawer({
     setSubmitting(true)
     setSubmitError(null)
     try {
-      const payload: TerminalCreateInput = {
+      const payload: CreateTerminalInput = {
         nodeId: nodeId.trim(),
         cwd: cwd.trim(),
         presetId,
@@ -477,7 +473,7 @@ export function CreateTerminalDrawer({
       if (hasModelFlag) {
         setLastUsedModelByPreset((prev) => ({ ...prev, [presetId]: resolvedModel }))
       }
-      const createdId = res?.item?.id ?? res?.terminal?.id ?? res?.id ?? ''
+      const createdId = res.item.id
       if (createdId !== '') onCreated(createdId)
       else onClose()
     } catch (err) {
@@ -560,10 +556,7 @@ export function CreateTerminalDrawer({
           ) : nodeBlocked ? (
             <Callout tone="err" title={t(TERMINAL_COPY.tmuxUnavailable)}>
               <Stack gap="xs">
-                <span>{probeResult?.reason ?? t(TERMINAL_COPY.nodeUnsupported)}</span>
-                {probeResult?.installHint ? (
-                  <span className="mono">{probeResult.installHint}</span>
-                ) : null}
+                <span>{probeResult?.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}</span>
                 <div>
                   <Button
                     variant="inline"
@@ -579,13 +572,13 @@ export function CreateTerminalDrawer({
           ) : probeResult !== null ? (
             <div className="flex-row-sm flex-wrap">
               <Badge tone="ok" icon="check-circle">
-                {probeResult.tmuxVersion
-                  ? formatTmuxVersionBadge(probeResult.tmuxVersion)
+                {probeResult.capabilities.tmuxVersion
+                  ? formatTmuxVersionBadge(probeResult.capabilities.tmuxVersion)
                   : t(TERMINAL_COPY.tmuxReady)}
               </Badge>
-              {probeResult.platform ? (
+              {probeResult.capabilities.platform ? (
                 <Badge tone="neutral" mono>
-                  {probeResult.platform}
+                  {probeResult.capabilities.platform}
                 </Badge>
               ) : null}
             </div>
@@ -771,7 +764,7 @@ interface PresetDraft {
   command: string
   argsText: string
   probeBinary: string
-  statusStrategy: TerminalPresetStatusStrategy
+  statusStrategy: TerminalStatusStrategy
   blockedPatternsText: string
   workingPatternsText: string
   modelFlag: string
@@ -1129,7 +1122,7 @@ export function PresetManagerDrawer({
                   disabled={saving}
                   options={STRATEGY_OPTIONS}
                   onChange={(e) =>
-                    patchDraft('statusStrategy', e.target.value as TerminalPresetStatusStrategy)
+                    patchDraft('statusStrategy', e.target.value as TerminalStatusStrategy)
                   }
                 />
               </Field>

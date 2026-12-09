@@ -7,6 +7,13 @@
  * Pure TypeScript module (zero React components; Fast Refresh safe).
  */
 import type { HelmxIconName, LocalizedText } from '@helmx/ui'
+import type {
+  TerminalKeybinding,
+  TerminalKeybindingStep,
+  TerminalKeybindingTarget,
+  TerminalPreferencesDoc,
+  TerminalWorkspaceFileItem,
+} from '../contracts.js'
 import { decodeKeySequenceInput } from './mobile-helpers.ts'
 import {
   asRecord,
@@ -57,25 +64,10 @@ function buildAllowedNamedKeys(): ReadonlySet<string> {
 export const ALLOWED_NAMED_KEYS: ReadonlySet<string> = buildAllowedNamedKeys()
 export function isAllowedNamedKey(key: string): boolean { return ALLOWED_NAMED_KEYS.has(key) }
 
-export type TerminalKeybindingStepKind = 'key' | 'text' | 'delay' | 'raw'
-export interface TerminalKeybindingStep { kind: TerminalKeybindingStepKind; value: string; delayMs?: number }
+// Preference contract types: single source of truth is `../contracts.ts` (type-only import, erased at build).
+export type { TerminalKeybinding, TerminalKeybindingStep, TerminalKeybindingTarget, TerminalPreferencesDoc }
 export type TerminalShortcutStep = TerminalKeybindingStep
-export type TerminalKeybindingTarget = 'terminal' | 'sendbox'
-
-export interface TerminalKeybinding {
-  id: string
-  label: string
-  icon?: string
-  steps: TerminalKeybindingStep[]
-  showInDesktop?: boolean
-  presetIds?: string[]
-  target?: TerminalKeybindingTarget
-  builtin?: boolean
-}
-
 export type TerminalShortcutItem = TerminalKeybinding
-export interface TerminalPreferencesDoc { keybindings: TerminalKeybinding[]; mobileToolbarIds: string[]; updatedAt: number }
-export type TerminalPreferences = TerminalPreferencesDoc
 export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'
 export type MobileDeckTab = 'shortcuts' | 'fn' | 'keyboard'
 export type MacroEditorMode = 'command' | 'chord' | 'sequence'
@@ -93,7 +85,7 @@ export type MobileModifierMode = 'off' | 'once' | 'locked'
 export type CtrlModifierMode = MobileModifierMode
 export interface MobileModifierState { ctrl: MobileModifierMode; alt: MobileModifierMode; shift: MobileModifierMode }
 export const INITIAL_MOBILE_MODIFIERS: MobileModifierState = { ctrl: 'off', alt: 'off', shift: 'off' }
-export interface WorkspaceFileItem { path: string; name: string; dir: string; icon: string }
+export type WorkspaceFileItem = TerminalWorkspaceFileItem
 export interface XtermMobileLockTarget { textarea?: HTMLTextAreaElement | null; blur?: () => void }
 export interface XtermSendBoxTarget extends XtermMobileLockTarget {
   paste?: (data: string) => void
@@ -230,7 +222,7 @@ export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
     id: 'kb-compact', label: '/compact', icon: 'sparkles', showInDesktop: true, builtin: true,
     steps: [{ kind: 'text', value: '/compact' }, { kind: 'delay', value: '40', delayMs: 40 }, { kind: 'key', value: 'Enter' }],
   },
-  { id: 'kb-enter', label: 'Enter', icon: 'corner-down-left', steps: [{ kind: 'key', value: 'Enter' }], showInDesktop: false, builtin: true },
+  { id: 'kb-enter', label: 'Enter', icon: 'corner-down-right', steps: [{ kind: 'key', value: 'Enter' }], showInDesktop: false, builtin: true },
 ]
 
 export const DEFAULT_SHORTCUTS: readonly TerminalShortcutItem[] = DEFAULT_AGENT_KEYBINDINGS

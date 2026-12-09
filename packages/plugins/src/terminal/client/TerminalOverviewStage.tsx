@@ -75,7 +75,7 @@ function resolveCardContextSummary(item: TerminalListItem): string | undefined {
   if (item.processState === 'exited' && item.exitCode !== undefined && item.exitCode !== null) {
     return `exit ${item.exitCode}`
   }
-  const errText = item.error?.trim()
+  const errText = item.errorMessage?.trim()
   if (item.processState === 'error' && errText) return errText
   return undefined
 }

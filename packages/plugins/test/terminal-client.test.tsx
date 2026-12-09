@@ -1069,26 +1069,32 @@ describe('builtin:terminal client frontend', () => {
       attentionCount: 1,
       attentionTone: 'warn',
       hasWorking: true,
-      items: [
+      terminals: [
         {
           id: 'term-local-1',
+          title: 'agy · proj',
           processState: 'running',
           signalKind: 'needs_attention',
           unreadAttention: true,
           attachedClients: 1,
+          statusTone: 'blocked',
+          statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' },
         },
         {
           id: 'term-gpu-1',
+          title: 'train-shell',
           processState: 'running',
           signalKind: 'working',
           unreadAttention: false,
           attachedClients: 0,
+          statusTone: 'working',
+          statusLabel: { en: 'Working', 'zh-CN': '工作中' },
         },
       ],
     }
 
     assert.equal(parseSessionsDoc(sessionsDoc).length, 2)
-    assert.equal(parseSummaryDoc(summaryDoc).doc.attentionCount, 1)
+    assert.equal(parseSummaryDoc(summaryDoc).attentionCount, 1)
 
     const harness = createHarness({
       locale: 'zh-CN',
@@ -1307,7 +1313,7 @@ describe('builtin:terminal client frontend', () => {
     assert.equal(offline.badgeLabel, 'Offline')
 
     const errored = resolveTerminalStatusPresentation(
-      { ...baseIdle, processState: 'error', error: 'tmux crash' },
+      { ...baseIdle, processState: 'error', errorMessage: 'tmux crash' },
       'en',
     )
     assert.equal(errored.tone, 'failed')
@@ -4781,6 +4787,117 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
+  test('browser data flow consumes only the production contract shapes and the builtin preset projection stays in lockstep with the backend table', async () => {
+    const {
+      BUILTIN_DEFAULT_PRESETS,
+      parsePresetsDoc,
+      parseProbeNodeResult,
+      parseSummaryDoc,
+    } = await import('../src/terminal/client/types.ts')
+    const { BUILTIN_TERMINAL_PRESETS } = await import('../src/terminal/presets.ts')
+
+    // `summary`: the backend projector only emits `terminals` (+ host tab tone/label the browser ignores).
+    const summary = parseSummaryDoc({
+      attentionCount: 2,
+      attentionTone: 'warn',
+      hasWorking: true,
+      terminals: [
+        {
+          id: 't1',
+          title: 'Agy (proj)',
+          processState: 'running',
+          signalKind: 'needs_attention',
+          unreadAttention: true,
+          attachedClients: 1,
+          statusTone: 'blocked',
+          statusLabel: { en: 'Needs Attention', 'zh-CN': '待确认' },
+        },
+      ],
+    })
+    assert.equal(summary.attentionCount, 2)
+    assert.deepEqual(summary.byId.get('t1'), {
+      id: 't1',
+      title: 'Agy (proj)',
+      processState: 'running',
+      signalKind: 'needs_attention',
+      unreadAttention: true,
+      attachedClients: 1,
+    })
+    assert.deepEqual(parseSummaryDoc({ attentionCount: 3, items: [] }), { attentionCount: 0, byId: new Map() })
+
+    // `probe_node`: nested `capabilities` only; the browser keeps the fields it renders.
+    const probe = parseProbeNodeResult('n1', {
+      nodeId: 'n1',
+      online: true,
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        tmuxAvailable: false,
+        errorMessage: 'tmux missing',
+        supportsControlMode: false,
+        supportsExtendedKeys: false,
+        supportsAllowPassthrough: false,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: false,
+        installedBinaries: {},
+        probedAt: 1,
+      },
+      presets: [{ id: 'shell', name: 'Shell', available: false, builtin: true }],
+    })
+    assert.deepEqual(probe, {
+      nodeId: 'n1',
+      online: true,
+      capabilities: { platform: 'linux', supported: true, tmuxAvailable: false, errorMessage: 'tmux missing' },
+      presets: [{ id: 'shell', available: false }],
+    })
+
+    // `presets` doc: builtins minus hidden ids, custom overrides shallow-merged on top.
+    const presets = parsePresetsDoc({
+      items: [{ id: 'codex', name: 'Codex (override)', builtin: true }],
+      hiddenBuiltinIds: ['agy'],
+    })
+    assert.deepEqual(presets.map((p) => p.id), ['shell', 'claude', 'codex'])
+    const codex = presets.find((p) => p.id === 'codex')!
+    assert.equal(codex.name, 'Codex (override)')
+    assert.equal(codex.defaultModel, 'gpt-5.4')
+    assert.deepEqual(codex.models?.map((m) => m.id), ['gpt-5.4', 'gpt-5.3-codex', 'o3'])
+
+    // Browser builtin table = display projection of the backend table; the only allowed deltas are the
+    // documented display names and model lists. Launch config never ships in the browser bundle.
+    assert.deepEqual(BUILTIN_DEFAULT_PRESETS.map((p) => p.id), BUILTIN_TERMINAL_PRESETS.map((p) => p.id))
+    const browserOnlyModels: Record<string, readonly string[]> = { codex: ['gpt-5.3-codex'] }
+    for (const client of BUILTIN_DEFAULT_PRESETS) {
+      const backend = BUILTIN_TERMINAL_PRESETS.find((p) => p.id === client.id)!
+      assert.equal('command' in client || 'args' in client || 'env' in client, false)
+      for (const key of [
+        'icon',
+        'probeBinary',
+        'statusStrategy',
+        'blockedPatterns',
+        'workingPatterns',
+        'modelFlag',
+        'defaultModel',
+      ] as const) {
+        assert.deepEqual(client[key], backend[key], `${client.id}.${key}`)
+      }
+      if (client.id !== 'agy' && client.id !== 'codex') assert.equal(client.name, backend.name)
+      const backendIds = new Set((backend.models ?? []).map((m) => m.id))
+      for (const m of client.models ?? []) {
+        assert.ok(backendIds.has(m.id) || (browserOnlyModels[client.id] ?? []).includes(m.id), `${client.id} model ${m.id}`)
+      }
+    }
+
+    // Server-synced preferences: the browser fallback (unhydrated doc) must equal the backend initial doc,
+    // modulo the client normalizing delay steps to `value: String(delayMs)`.
+    const { DEFAULT_AGENT_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS } = await import('../src/terminal/client/keybindings.ts')
+    const { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS: backendToolbarIds } = await import('../src/terminal/contracts.ts')
+    const normalizeSteps = (kbs: ReadonlyArray<{ steps: ReadonlyArray<{ kind: string; value: string; delayMs?: number }> }>) =>
+      kbs.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ kind: s.kind, value: s.kind === 'delay' ? String(s.delayMs) : s.value, delayMs: s.delayMs })) }))
+    assert.deepEqual(normalizeSteps(DEFAULT_AGENT_KEYBINDINGS), normalizeSteps(DEFAULT_TERMINAL_KEYBINDINGS))
+    assert.deepEqual([...DEFAULT_MOBILE_TOOLBAR_IDS], [...backendToolbarIds])
+  })
+
   test('synthesizeTerminalList prefers live SSE summary discrete status over stale runtimeById snapshots', async () => {
     const { synthesizeTerminalList } = await import('../src/terminal/client/types.ts')
     const sessions = [
@@ -7689,15 +7806,13 @@ describe('builtin:terminal client frontend', () => {
           if (payload.nodeId === 'probe-code2') {
             return {
               nodeId: 'probe-code2',
-              supported: true,
-              tmuxAvailable: true,
-              tmuxVersion: 'tmux 3.5a',
-              platform: 'linux',
+              online: true,
+              capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
               presets: [
-                { id: 'shell', available: true },
-                { id: 'agy', available: true, probeBinary: 'agy' },
-                { id: 'claude', available: false, probeBinary: 'claude' },
-                { id: 'codex', available: true, probeBinary: 'codex' },
+                { id: 'shell', name: 'Shell', available: true, builtin: true },
+                { id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true },
+                { id: 'claude', name: 'Claude Code', probeBinary: 'claude', available: false, builtin: true },
+                { id: 'codex', name: 'Codex', probeBinary: 'codex', available: true, builtin: true },
               ],
             }
           }
@@ -7797,13 +7912,16 @@ describe('builtin:terminal client frontend', () => {
       await act(async () => {
         resolveSlowLocalProbe({
           nodeId: 'probe-slow-local',
-          supported: true,
-          tmuxAvailable: false,
-          platform: 'linux',
-          reason: 'tmux (>= 3.0) was not found on PATH.',
+          online: true,
+          capabilities: {
+            platform: 'linux',
+            supported: true,
+            tmuxAvailable: false,
+            errorMessage: 'tmux (>= 3.0) was not found on PATH.',
+          },
           presets: [
-            { id: 'shell', available: false },
-            { id: 'agy', available: false, probeBinary: 'agy' },
+            { id: 'shell', name: 'Shell', available: false, builtin: true },
+            { id: 'agy', name: 'Agy', probeBinary: 'agy', available: false, builtin: true },
           ],
         })
         await new Promise((r) => setTimeout(r, 10))
@@ -7832,11 +7950,9 @@ describe('builtin:terminal client frontend', () => {
             }
             return {
               nodeId: freshNodeId,
-              supported: true,
-              tmuxAvailable: true,
-              tmuxVersion: 'tmux 3.5a',
-              platform: 'linux',
-              presets: [{ id: 'shell', available: true }],
+              online: true,
+              capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+              presets: [{ id: 'shell', name: 'Shell', available: true, builtin: true }],
             }
           }
           return { ok: true }
@@ -7883,11 +7999,9 @@ describe('builtin:terminal client frontend', () => {
             slotProbeCalls.push((input ?? {}) as { nodeId?: string; refresh?: boolean })
             return {
               nodeId: 'gpu-reprobe',
-              supported: true,
-              tmuxAvailable: true,
-              tmuxVersion: 'tmux 3.5a',
-              platform: 'linux',
-              presets: [{ id: 'shell', available: true }],
+              online: true,
+              capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+              presets: [{ id: 'shell', name: 'Shell', available: true, builtin: true }],
             }
           }
           return { ok: true }
@@ -8455,13 +8569,11 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
           const nodeId = ((input ?? {}) as { nodeId?: string }).nodeId ?? 'local'
           return {
             nodeId,
-            supported: true,
-            tmuxAvailable: true,
-            tmuxVersion: 'tmux 3.5a',
-            platform: 'linux',
+            online: true,
+            capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
             presets: [
-              { id: 'shell', available: true },
-              { id: 'agy', available: true },
+              { id: 'shell', name: 'Shell', available: true, builtin: true },
+              { id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true },
             ],
           }
         }
@@ -8641,11 +8753,9 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         if (actionId === 'probe_node') {
           return {
             nodeId: 'local',
-            supported: true,
-            tmuxAvailable: true,
-            tmuxVersion: 'tmux 3.5a',
-            platform: 'linux',
-            presets: [{ id: 'agy', available: true }],
+            online: true,
+            capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+            presets: [{ id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true }],
           }
         }
         if (actionId === 'duplicate') {

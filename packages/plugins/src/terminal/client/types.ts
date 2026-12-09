@@ -2,6 +2,11 @@
  * Client-side DTOs, WS channel protocol types, 3-axis status helpers,
  * persisted-state parsers, and bilingual UI copy for `builtin:terminal`.
  * Pure TypeScript module (no React components; Fast Refresh safe).
+ *
+ * Domain types are pulled from `../contracts.js` with `import type` only (erased at compile time,
+ * so no server runtime code reaches the browser bundle). Runtime constants (doc names and
+ * `BUILTIN_DEFAULT_PRESETS`) must stay inside `client/`: the plugin bundler confines runtime
+ * imports to `clientRoot`.
  */
 import {
   formatTime,
@@ -13,6 +18,29 @@ import {
   type StatusLightTone,
 } from '@helmx/ui'
 import type { HostNodesSlice, NodeInfo, PluginSummary } from '@helmx/protocol/browser'
+import type {
+  CreateTerminalInput,
+  NodeTmuxCapabilities,
+  TerminalAgentSignal,
+  TerminalAgentSignalConfidence,
+  TerminalAgentSignalKind,
+  TerminalAgentSignalSource,
+  TerminalClientControlMessage,
+  TerminalDetailedRuntime,
+  TerminalDesiredState,
+  TerminalPresetModelOption,
+  TerminalPresetModelsResult,
+  TerminalPresetsDoc,
+  TerminalProcessState,
+  TerminalProbePresetAvailability,
+  TerminalPublicPreset,
+  TerminalRecentWorkspaceItem,
+  TerminalServerControlMessage,
+  TerminalSession,
+  TerminalStatusStrategy,
+  TerminalSummaryEntry as TerminalSummaryEntryContract,
+  TerminalViewItem,
+} from '../contracts.js'
 import {
   asRecord,
   opt,
@@ -52,234 +80,66 @@ export function resolveTerminalFontSizeStorageKey(isMobile: boolean): string {
   return isMobile ? TERMINAL_MOBILE_FONT_SIZE_KEY : TERMINAL_DESKTOP_FONT_SIZE_KEY
 }
 
-export type TerminalDesiredState = 'open' | 'closing'
-export type TerminalProcessState = 'starting' | 'running' | 'exited' | 'offline' | 'error'
-export type TerminalAgentSignalKind = 'unknown' | 'working' | 'needs_attention' | 'idle_hint'
-export type TerminalAgentSignalSource = 'none' | 'hook' | 'osc_bell' | 'tmux_meta' | 'output_heuristic'
-export type TerminalAgentSignalConfidence = 'high' | 'medium' | 'low'
-export type TerminalPresetStatusStrategy = 'shell' | 'agent-hook' | 'agent-heuristic'
-
-export interface TerminalAgentSignal {
-  kind: TerminalAgentSignalKind
-  source: TerminalAgentSignalSource
-  confidence: TerminalAgentSignalConfidence
-  summary?: string
-  updatedAt: number
+// Shared `builtin:terminal` contract types (single source of truth: `../contracts.ts`).
+export type {
+  TerminalAgentSignal,
+  TerminalAgentSignalConfidence,
+  TerminalAgentSignalKind,
+  TerminalAgentSignalSource,
+  TerminalDesiredState,
+  TerminalPresetModelOption,
+  TerminalPresetModelsResult,
+  TerminalPresetsDoc,
+  TerminalProcessState,
+  TerminalRecentWorkspaceItem,
+  TerminalSession,
+  TerminalStatusStrategy,
 }
+export type { CreateTerminalInput }
+export type TerminalPreset = TerminalPublicPreset
 
-export interface TerminalSessionRecord {
-  id: string
-  nodeId: string
-  cwd: string
-  title: string
-  presetId: string
-  model?: string
-  tmuxSessionName?: string
-  ownerId?: string
-  generation: number
-  requestId?: string
-  conversationId?: number
-  createdAt: number
-  desiredState: TerminalDesiredState
-}
+/** Discrete per-terminal state the browser reads from the `summary` doc (tab tone/label stay host-side). */
+export type TerminalSummaryEntry = Pick<
+  TerminalSummaryEntryContract,
+  'id' | 'title' | 'processState' | 'signalKind' | 'unreadAttention' | 'attachedClients'
+>
 
-export interface TerminalSummaryEntry {
-  id: string
-  title?: string
-  processState: TerminalProcessState
-  signalKind: TerminalAgentSignalKind
-  unreadAttention: boolean
-  attachedClients: number
-}
+/**
+ * Runtime detail merged per terminal: the WS `runtime` frame body (`TerminalDetailedRuntime`) or the
+ * runtime subset of a `list` item; `nodeOnline` only arrives through `list`.
+ */
+export type TerminalRuntimeDetail = Partial<TerminalDetailedRuntime> &
+  Pick<TerminalDetailedRuntime, 'id' | 'processState'> & { nodeOnline?: boolean }
 
-export interface TerminalSummaryDoc {
-  attentionCount: number
-  attentionTone: 'error' | 'warn' | 'accent' | 'ok' | 'neutral'
-  hasWorking: boolean
-  items: TerminalSummaryEntry[]
-}
+/** `list` view item synthesized in the browser from `sessions` + `summary` + runtime details (size unknown before hydration). */
+export type TerminalListItem = Omit<TerminalViewItem, 'cols' | 'rows'> & { cols?: number; rows?: number }
 
-export interface TerminalRuntimeDetail {
-  id: string
-  processState: TerminalProcessState
-  foregroundCommand?: string
-  paneTitle?: string
-  agentSignal?: TerminalAgentSignal
-  unreadAttention?: boolean
-  attachedClients?: number
-  cols?: number
-  rows?: number
-  exitCode?: number | null
-  lastActivityAt?: number
-  error?: string
-  errorMessage?: string
-  nodeOnline?: boolean
-}
+export type TerminalProbePresetStatus = Pick<TerminalProbePresetAvailability, 'id' | 'available'>
 
-export interface TerminalListItem extends TerminalSessionRecord {
-  processState: TerminalProcessState
-  agentSignal: TerminalAgentSignal
-  unreadAttention: boolean
-  attachedClients: number
-  foregroundCommand?: string
-  paneTitle?: string
-  cols?: number
-  rows?: number
-  exitCode?: number | null
-  lastActivityAt?: number
-  error?: string
-  nodeOnline: boolean
-}
-
-export interface TerminalPresetModelOption {
-  id: string
-  label: string
-  source?: 'static' | 'cli'
-}
-
-export interface TerminalPreset {
-  id: string
-  name: string
-  icon?: string
-  probeBinary?: string
-  statusStrategy?: TerminalPresetStatusStrategy
-  blockedPatterns?: string[]
-  workingPatterns?: string[]
-  modelFlag?: string
-  defaultModel?: string
-  models?: TerminalPresetModelOption[]
-  builtin?: boolean
-}
-
-export interface TerminalPresetModelsResult {
-  presetId: string
-  supported: boolean
-  modelFlag?: string
-  defaultModel?: string
-  probed: boolean
-  probeReason?: string
-  items: Array<{ id: string; label: string; source: 'static' | 'cli' }>
-}
-
-export interface TerminalPresetsDoc {
-  items: TerminalPreset[]
-  hiddenBuiltinIds?: string[]
-}
-
-export interface NodeTmuxCapabilities {
-  supported: boolean
-  platform?: string
-  tmuxAvailable: boolean
-  tmuxVersion?: string
-  reason?: string
-  installHint?: string
-  supportsExtendedKeys?: boolean
-  supportsAllowPassthrough?: boolean
-  supportsSubscription?: boolean
-  supportsPauseAfter?: boolean
-  supportsSendKeysHexUtf8?: boolean
-}
-
-export interface TerminalProbePresetStatus {
-  id: string
-  name?: string
-  available: boolean
-  probeBinary?: string
-}
-
+/** Browser projection of `probe_node`: exactly the capability fields the UI renders. */
 export interface TerminalProbeNodeResult {
   nodeId: string
-  online?: boolean
-  platform?: string
-  supported: boolean
-  tmuxAvailable: boolean
-  tmuxVersion?: string
-  reason?: string
-  installHint?: string
-  capabilities?: NodeTmuxCapabilities
+  online: boolean
+  capabilities: Pick<NodeTmuxCapabilities, 'platform' | 'supported' | 'tmuxAvailable' | 'tmuxVersion' | 'errorMessage'>
   presets: TerminalProbePresetStatus[]
 }
 
-export interface TerminalCreateInput {
-  nodeId: string
-  cwd: string
-  presetId?: string
-  model?: string
-  title?: string
-  command?: string
-  args?: string[]
-  env?: Record<string, string>
-  conversationId?: number
-  requestId?: string
-}
-
-export interface TerminalRecentWorkspaceItem {
-  nodeId: string
-  cwd: string
-  folder: string
-  sources: Array<'terminal' | 'profile'>
-  lastUsedAt: number
-  activeTerminalCount: number
-}
-
-export interface ProjectWorkspaceChip {
-  key: string
-  nodeId: string
-  cwd: string
-  label: string
-  title: string
-}
-
 export interface TerminalCreateResult {
-  item?: TerminalSessionRecord
-  deduplicated?: boolean
-  terminal?: TerminalSessionRecord
-  id?: string
+  item: TerminalViewItem
+  deduplicated: boolean
 }
 
-export interface TerminalResetFrame {
-  type: 'reset'
-  seq: number
-  cols: number
-  rows: number
-  alternateOn: boolean
-  cursorX: number
-  cursorY: number
-  cursorVisible: boolean
-}
+export type TerminalResetFrame = Extract<TerminalServerControlMessage, { type: 'reset' }>
+export type TerminalStatusFrame = Extract<TerminalServerControlMessage, { type: 'status' }>
 
-export interface TerminalStatusFrame {
-  type: 'status'
-  phase: 'reconnecting' | 'hydrating' | 'ready' | 'error'
-  reason?: string
-  message?: string
-}
-
-export interface TerminalRuntimeFrame {
-  type: 'runtime'
-  detail: TerminalRuntimeDetail
-}
-
+/** Server -> browser JSON frames: plugin control messages plus the gateway handshake reply / rejection. */
 export type TerminalServerControlFrame =
-  | { type: 'ok'; terminalId?: string }
-  | TerminalResetFrame
-  | TerminalStatusFrame
-  | TerminalRuntimeFrame
-  | { type: 'seq'; seq: number; sync?: boolean }
-  | { type: 'desynced'; reason: string; seq: number }
-  | { type: 'output'; seq: number; data?: string; encoding?: 'utf8' | 'base64' }
+  | TerminalServerControlMessage
+  | { type: 'ok' }
   | { type: 'error'; code?: string; message?: string }
-  | { type: 'pong' }
 
-export type TerminalClientControlFrame =
-  | { type: 'auth'; ticket: string }
-  | { type: 'data'; data: string }
-  | { type: 'resize'; cols: number; rows: number }
-  | { type: 'focus'; focused: boolean }
-  | { type: 'redraw' }
-  | { type: 'resync' }
-  | { type: 'reconnect' }
-  | { type: 'ping' }
+/** Browser -> server JSON frames: plugin control messages plus the gateway first-frame ticket. */
+export type TerminalClientControlFrame = TerminalClientControlMessage | { type: 'auth'; ticket: string }
 
 export type TerminalConnectionPhase =
   | 'idle'
@@ -290,6 +150,16 @@ export type TerminalConnectionPhase =
   | 'closed'
   | 'error'
 
+/**
+ * Browser display projection of the backend built-in presets (`terminal/presets.ts` →
+ * `BUILTIN_TERMINAL_PRESETS`, which additionally carries the private launch command/args and feeds
+ * CLI/agent `presets_list`, auto-generated titles, and the static items of `preset_models`).
+ * The public `presets` doc only carries custom overrides, so the browser owns this runtime copy.
+ * Deliberate display deltas (locked by the contract test in `terminal-client.test.tsx`):
+ * - `agy` / `codex` carry browser display names (`Antigravity (agy)`, `Codex CLI`);
+ * - `claude` omits the alias models and `codex` lists `gpt-5.3-codex` instead of `gpt-5.4-mini` / `o4-mini`.
+ * Never add `command` / `args` / `env` here: this table ships inside the browser bundle.
+ */
 export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
   { id: 'shell', name: 'Shell', icon: 'terminal', statusStrategy: 'shell', builtin: true },
   {
@@ -302,12 +172,12 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     workingPatterns: ['esc to interrupt'],
     modelFlag: '--model',
     models: [
-      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', source: 'static' },
-      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)', source: 'static' },
-      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', source: 'static' },
-      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', source: 'static' },
-      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', source: 'static' },
-      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', source: 'static' },
+      { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+      { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
+      { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+      { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+      { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+      { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
     ],
     builtin: true,
   },
@@ -322,9 +192,9 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     modelFlag: '--model',
     defaultModel: 'claude-sonnet-4-6',
     models: [
-      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', source: 'static' },
-      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', source: 'static' },
-      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', source: 'static' },
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
     ],
     builtin: true,
   },
@@ -339,15 +209,14 @@ export const BUILTIN_DEFAULT_PRESETS: readonly TerminalPreset[] = [
     modelFlag: '--model',
     defaultModel: 'gpt-5.4',
     models: [
-      { id: 'gpt-5.4', label: 'GPT-5.4', source: 'static' },
-      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex', source: 'static' },
-      { id: 'o3', label: 'o3', source: 'static' },
+      { id: 'gpt-5.4', label: 'GPT-5.4' },
+      { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+      { id: 'o3', label: 'o3' },
     ],
     builtin: true,
   },
 ]
 
-export const DEFAULT_FALLBACK_PRESETS: readonly TerminalPreset[] = BUILTIN_DEFAULT_PRESETS
 export type KeybarVisibilityOverride = 'auto' | 'show' | 'hide'
 export type TerminalThemeMode = 'follow' | 'light' | 'dark'
 
@@ -367,8 +236,7 @@ const VALID_PROCESS_STATES = new Set<TerminalProcessState>(['starting', 'running
 const VALID_SIGNAL_KINDS = new Set<TerminalAgentSignalKind>(['unknown', 'working', 'needs_attention', 'idle_hint'])
 const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>(['none', 'hook', 'osc_bell', 'tmux_meta', 'output_heuristic'])
 const VALID_SIGNAL_CONFIDENCES = new Set<TerminalAgentSignalConfidence>(['high', 'medium', 'low'])
-const VALID_ATTENTION_TONES = new Set<TerminalSummaryDoc['attentionTone']>(['error', 'warn', 'accent', 'ok', 'neutral'])
-const VALID_STRATEGIES = new Set<TerminalPresetStatusStrategy>(['shell', 'agent-hook', 'agent-heuristic'])
+const VALID_STRATEGIES = new Set<TerminalStatusStrategy>(['shell', 'agent-hook', 'agent-heuristic'])
 
 export function defaultAgentSignal(kind: TerminalAgentSignalKind = 'unknown'): TerminalAgentSignal {
   return { kind, source: 'none', confidence: 'low', updatedAt: 0 }
@@ -399,10 +267,10 @@ export function parseAgentSignal(raw: unknown): TerminalAgentSignal {
   }
 }
 
-export function parseSessionsDoc(raw: unknown): TerminalSessionRecord[] {
+export function parseSessionsDoc(raw: unknown): TerminalSession[] {
   const rec = asRecord(raw)
   if (!rec || !Array.isArray(rec['items'])) return []
-  const out: TerminalSessionRecord[] = []
+  const out: TerminalSession[] = []
   for (const entry of rec['items']) {
     const item = asRecord(entry)
     if (!item) continue
@@ -417,124 +285,102 @@ export function parseSessionsDoc(raw: unknown): TerminalSessionRecord[] {
       cwd: readStr(item, 'cwd') ?? '',
       title: rawTitle !== undefined && rawTitle.trim() !== '' ? rawTitle : id,
       presetId: rawPreset !== undefined && rawPreset.trim() !== '' ? rawPreset : 'shell',
-      ...opt('model', readTrimmed(item, 'model')),
-      ...opt('tmuxSessionName', readStr(item, 'tmuxSessionName')),
-      ...opt('ownerId', readStr(item, 'ownerId')),
+      tmuxSessionName: readStr(item, 'tmuxSessionName') ?? '',
+      ownerId: readStr(item, 'ownerId') ?? '',
       generation: readFiniteNum(item, 'generation', 1),
       ...opt('requestId', readStr(item, 'requestId')),
       ...opt('conversationId', readSafeInt(item, 'conversationId')),
       createdAt: readFiniteNum(item, 'createdAt', 0),
       desiredState: item['desiredState'] === 'closing' ? 'closing' : 'open',
+      ...opt('model', readTrimmed(item, 'model')),
     })
   }
   return out
 }
 
-export function parseSummaryDoc(raw: unknown): {
-  doc: TerminalSummaryDoc
+/** Live `summary` doc projection the browser consumes: the discrete per-terminal map plus the attention counter. */
+export interface TerminalSummarySnapshot {
+  attentionCount: number
   byId: ReadonlyMap<string, TerminalSummaryEntry>
-} {
-  const byId = new Map<string, TerminalSummaryEntry>()
-  const items: TerminalSummaryEntry[] = []
+}
+
+export function parseSummaryDoc(raw: unknown): TerminalSummarySnapshot {
   const rec = asRecord(raw)
-  if (!rec) {
-    return { doc: { attentionCount: 0, attentionTone: 'neutral', hasWorking: false, items }, byId }
-  }
-  const addEntry = (idHint: string, entryRaw: unknown): void => {
+  const byId = new Map<string, TerminalSummaryEntry>()
+  if (!rec || !Array.isArray(rec['terminals'])) return { attentionCount: 0, byId }
+  for (const entryRaw of rec['terminals']) {
     const entry = asRecord(entryRaw)
-    if (!entry) return
-    const id = readStr(entry, 'id') || idHint
-    if (id === '') return
+    if (!entry) continue
+    const id = readStr(entry, 'id')
+    if (id === undefined || id === '') continue
     const title = readStr(entry, 'title')
-    const parsed: TerminalSummaryEntry = {
+    byId.set(id, {
       id,
-      ...(title !== '' ? { title } : {}),
+      ...(title !== undefined && title !== '' ? { title } : {}),
       processState: normalizeProcessState(entry['processState']),
       signalKind: normalizeSignalKind(entry['signalKind']),
       unreadAttention: entry['unreadAttention'] === true,
       attachedClients: readNonNegInt(entry, 'attachedClients', 0),
-    }
-    byId.set(id, parsed)
-    items.push(parsed)
+    })
   }
-
-  if (Array.isArray(rec['terminals'])) for (const item of rec['terminals']) addEntry('', item)
-  else if (Array.isArray(rec['items'])) for (const item of rec['items']) addEntry('', item)
-  else {
-    const mapSource = asRecord(rec['byId']) ?? asRecord(rec['terminals'])
-    if (mapSource) for (const [key, val] of Object.entries(mapSource)) addEntry(key, val)
-  }
-
-  return {
-    doc: {
-      attentionCount: readNonNegInt(rec, 'attentionCount', 0),
-      attentionTone: readEnum(rec, 'attentionTone', VALID_ATTENTION_TONES, 'neutral'),
-      hasWorking: rec['hasWorking'] === true,
-      items,
-    },
-    byId,
-  }
+  return { attentionCount: readNonNegInt(rec, 'attentionCount', 0), byId }
 }
 
-export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
-  const customItems: TerminalPreset[] = []
-  const hidden = new Set<string>()
-  const rec = asRecord(raw)
+function optionalStringList(rec: Record<string, unknown>, key: string): string[] | undefined {
+  const raw = rec[key]
+  if (!Array.isArray(raw)) return undefined
+  const list = raw.filter((v): v is string => typeof v === 'string')
+  return list.length > 0 ? list : undefined
+}
 
+function parsePresetModelOptions(raw: unknown): TerminalPresetModelOption[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: TerminalPresetModelOption[] = []
+  for (const mRaw of raw) {
+    const m = asRecord(mRaw)
+    const id = m ? readTrimmed(m, 'id') : undefined
+    if (m && id) out.push({ id, label: readTrimmed(m, 'label') ?? id })
+  }
+  return out.length > 0 ? out : undefined
+}
+
+/**
+ * Effective browser presets: builtins (`BUILTIN_DEFAULT_PRESETS`, minus `hiddenBuiltinIds`) with the
+ * public doc's custom items shallow-merged on top. The doc only carries overrides + hidden ids
+ * (`savePresetInDoc`), so a partial override keeps the builtin's display fields.
+ */
+export function parsePresetsDoc(raw: unknown): TerminalPreset[] {
+  const rec = asRecord(raw)
+  const hidden = new Set<string>()
+  const overrides = new Map<string, TerminalPreset>()
   if (rec) {
     if (Array.isArray(rec['hiddenBuiltinIds'])) {
       for (const id of rec['hiddenBuiltinIds']) if (typeof id === 'string') hidden.add(id)
     }
-    const list = Array.isArray(rec['items']) ? rec['items'] : Array.isArray(rec['presets']) ? rec['presets'] : []
-    for (const entry of list) {
-      const item = asRecord(entry)
+    for (const entryRaw of Array.isArray(rec['items']) ? rec['items'] : []) {
+      const item = asRecord(entryRaw)
       if (!item) continue
       const id = readTrimmed(item, 'id')
       const name = readTrimmed(item, 'name')
       if (!id || !name) continue
-      const blockedPatterns = Array.isArray(item['blockedPatterns'])
-        ? item['blockedPatterns'].filter((p): p is string => typeof p === 'string')
-        : undefined
-      const workingPatterns = Array.isArray(item['workingPatterns'])
-        ? item['workingPatterns'].filter((p): p is string => typeof p === 'string')
-        : undefined
-      const models = Array.isArray(item['models'])
-        ? item['models']
-            .map((mRaw): TerminalPresetModelOption | null => {
-              const m = asRecord(mRaw)
-              const mId = m ? readTrimmed(m, 'id') : undefined
-              if (!m || !mId) return null
-              const mSource = m['source'] === 'cli' || m['source'] === 'static' ? m['source'] : undefined
-              return { id: mId, label: readTrimmed(m, 'label') ?? mId, ...(mSource ? { source: mSource } : {}) }
-            })
-            .filter((m): m is TerminalPresetModelOption => m !== null)
-        : undefined
-      const rawIcon = readStr(item, 'icon')
-      const rawProbe = readStr(item, 'probeBinary')
-      customItems.push({
+      overrides.set(id, {
         id,
         name,
-        ...opt('icon', rawIcon !== undefined && rawIcon.trim() !== '' ? rawIcon : undefined),
-        ...opt('probeBinary', rawProbe !== undefined && rawProbe.trim() !== '' ? rawProbe : undefined),
+        ...opt('icon', readTrimmed(item, 'icon')),
+        ...opt('probeBinary', readTrimmed(item, 'probeBinary')),
         ...opt('statusStrategy', readOptEnum(item, 'statusStrategy', VALID_STRATEGIES)),
-        ...opt('blockedPatterns', blockedPatterns && blockedPatterns.length > 0 ? blockedPatterns : undefined),
-        ...opt('workingPatterns', workingPatterns && workingPatterns.length > 0 ? workingPatterns : undefined),
+        ...opt('blockedPatterns', optionalStringList(item, 'blockedPatterns')),
+        ...opt('workingPatterns', optionalStringList(item, 'workingPatterns')),
         ...opt('modelFlag', readTrimmed(item, 'modelFlag')),
         ...opt('defaultModel', readTrimmed(item, 'defaultModel')),
-        ...opt('models', models && models.length > 0 ? models : undefined),
+        ...opt('models', parsePresetModelOptions(item['models'])),
         builtin: item['builtin'] === true,
       })
     }
   }
-
   const byId = new Map<string, TerminalPreset>()
-  for (const builtin of BUILTIN_DEFAULT_PRESETS) {
-    if (!hidden.has(builtin.id)) byId.set(builtin.id, builtin)
-  }
-  for (const item of customItems) {
-    const existing = byId.get(item.id)
-    byId.set(item.id, existing ? { ...existing, ...item } : item)
-  }
+  for (const builtin of BUILTIN_DEFAULT_PRESETS) if (!hidden.has(builtin.id)) byId.set(builtin.id, builtin)
+  for (const [id, override] of overrides) byId.set(id, { ...byId.get(id), ...override })
   return Array.from(byId.values())
 }
 
@@ -592,62 +438,26 @@ export function formatPresetModelsText(models: readonly TerminalPresetModelOptio
   return models ? models.map((m) => (m.label !== '' && m.label !== m.id ? `${m.id} | ${m.label}` : m.id)).join('\n') : ''
 }
 
+/** `probe_node` always returns `{ nodeId, online, capabilities, presets }` (output-schema validated server-side). */
 export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProbeNodeResult {
   const rec = asRecord(raw)
-  if (!rec) return { nodeId, supported: false, tmuxAvailable: false, presets: [] }
-  const capsRaw = asRecord(rec['capabilities']) ?? rec
-  const supported = rec['supported'] === true || capsRaw['supported'] === true || capsRaw['tmuxAvailable'] === true
-  const tmuxAvailable = rec['tmuxAvailable'] === true || capsRaw['tmuxAvailable'] === true
-
+  const caps = asRecord(rec?.['capabilities'])
+  if (!rec || !caps) return { nodeId, online: false, capabilities: { platform: '', supported: false, tmuxAvailable: false }, presets: [] }
   const presets: TerminalProbePresetStatus[] = []
-  if (Array.isArray(rec['presets'])) {
-    for (const pRaw of rec['presets']) {
-      const p = asRecord(pRaw)
-      const id = p ? readStr(p, 'id') : undefined
-      if (!p || id === undefined) continue
-      presets.push({
-        id,
-        ...opt('name', readStr(p, 'name')),
-        available: p['available'] === true || p['installed'] === true,
-        ...opt('probeBinary', readStr(p, 'probeBinary')),
-      })
-    }
-  } else {
-    const presetMap = asRecord(rec['installedPresets']) ?? asRecord(capsRaw['availablePresets'])
-    if (presetMap) {
-      for (const [id, available] of Object.entries(presetMap)) {
-        presets.push({ id, available: available === true })
-      }
-    }
+  for (const pRaw of Array.isArray(rec['presets']) ? rec['presets'] : []) {
+    const p = asRecord(pRaw)
+    const id = p ? readStr(p, 'id') : undefined
+    if (p && id !== undefined) presets.push({ id, available: p['available'] === true })
   }
-
-  const capsReason = readStr(capsRaw, 'reason') ?? readStr(capsRaw, 'errorMessage')
-  const platform = readStr(rec, 'platform') ?? readStr(capsRaw, 'platform')
-  const tmuxVersion = readStr(rec, 'tmuxVersion') ?? readStr(capsRaw, 'tmuxVersion')
-  const reason = readStr(rec, 'reason') ?? capsReason
-  const installHint = readStr(rec, 'installHint') ?? readStr(capsRaw, 'installHint')
-
   return {
     nodeId: readStr(rec, 'nodeId') || nodeId,
-    ...opt('online', readOptBool(rec, 'online')),
-    ...opt('platform', platform),
-    supported,
-    tmuxAvailable,
-    ...opt('tmuxVersion', tmuxVersion),
-    ...opt('reason', reason),
-    ...opt('installHint', installHint),
+    online: rec['online'] === true,
     capabilities: {
-      supported,
-      tmuxAvailable,
-      ...opt('platform', readStr(capsRaw, 'platform')),
-      ...opt('tmuxVersion', readStr(capsRaw, 'tmuxVersion')),
-      ...opt('reason', capsReason),
-      ...opt('installHint', readStr(capsRaw, 'installHint')),
-      ...opt('supportsExtendedKeys', readOptBool(capsRaw, 'supportsExtendedKeys')),
-      ...opt('supportsAllowPassthrough', readOptBool(capsRaw, 'supportsAllowPassthrough')),
-      ...opt('supportsSubscription', readOptBool(capsRaw, 'supportsSubscription')),
-      ...opt('supportsPauseAfter', readOptBool(capsRaw, 'supportsPauseAfter')),
-      ...opt('supportsSendKeysHexUtf8', readOptBool(capsRaw, 'supportsSendKeysHexUtf8')),
+      platform: readStr(caps, 'platform') ?? '',
+      supported: caps['supported'] === true,
+      tmuxAvailable: caps['tmuxAvailable'] === true,
+      ...opt('tmuxVersion', readStr(caps, 'tmuxVersion')),
+      ...opt('errorMessage', readTrimmed(caps, 'errorMessage')),
     },
     presets,
   }
@@ -656,20 +466,14 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
 export function parsePresetModelsResult(presetId: string, raw: unknown): TerminalPresetModelsResult {
   const rec = asRecord(raw)
   if (!rec) return { presetId, supported: false, probed: false, items: [] }
-  const items: Array<{ id: string; label: string; source: 'static' | 'cli' }> = []
+  const items: TerminalPresetModelsResult['items'] = []
   const seen = new Set<string>()
-  if (Array.isArray(rec['items'])) {
-    for (const entryRaw of rec['items']) {
-      const entry = asRecord(entryRaw)
-      const id = entry ? readTrimmed(entry, 'id') : undefined
-      if (!entry || !id || seen.has(id)) continue
-      seen.add(id)
-      items.push({
-        id,
-        label: readTrimmed(entry, 'label') ?? id,
-        source: entry['source'] === 'cli' ? 'cli' : 'static',
-      })
-    }
+  for (const entryRaw of Array.isArray(rec['items']) ? rec['items'] : []) {
+    const entry = asRecord(entryRaw)
+    const id = entry ? readTrimmed(entry, 'id') : undefined
+    if (!entry || !id || seen.has(id)) continue
+    seen.add(id)
+    items.push({ id, label: readTrimmed(entry, 'label') ?? id, source: entry['source'] === 'cli' ? 'cli' : 'static' })
   }
   return {
     presetId: readTrimmed(rec, 'presetId') ?? presetId,
@@ -682,8 +486,12 @@ export function parsePresetModelsResult(presetId: string, raw: unknown): Termina
   }
 }
 
+/**
+ * One list assembly for every browser surface: live `summary` (SSE) wins over stale runtime details
+ * for discrete state, runtime details fill the rest, and the node slice decides `offline`.
+ */
 export function synthesizeTerminalList(
-  sessions: readonly TerminalSessionRecord[],
+  sessions: readonly TerminalSession[],
   summaryById: ReadonlyMap<string, TerminalSummaryEntry>,
   runtimeById: ReadonlyMap<string, TerminalRuntimeDetail>,
   nodes: HostNodesSlice | undefined,
@@ -716,7 +524,7 @@ export function synthesizeTerminalList(
         ...opt('rows', runtime?.rows),
         ...opt('exitCode', runtime?.exitCode),
         ...opt('lastActivityAt', runtime?.lastActivityAt),
-        ...opt('error', runtime?.error ?? runtime?.errorMessage),
+        ...opt('errorMessage', runtime?.errorMessage),
         nodeOnline,
       }
     })
@@ -735,7 +543,7 @@ export interface TerminalStatusPresentation {
 
 export type TerminalStatusInput = Pick<
   TerminalListItem,
-  'processState' | 'agentSignal' | 'unreadAttention' | 'exitCode' | 'error' | 'foregroundCommand'
+  'processState' | 'agentSignal' | 'unreadAttention' | 'exitCode' | 'errorMessage' | 'foregroundCommand'
 >
 
 export function resolveTerminalStatusPresentation(
@@ -758,7 +566,7 @@ export function resolveTerminalStatusPresentation(
   }
   if (item.processState === 'error') {
     const label = tr({ en: 'Error', 'zh-CN': '错误' })
-    return { tone: 'failed', badgeTone: 'err', badgeLabel: label, tooltip: item.error ? `${label}: ${item.error}` : label }
+    return { tone: 'failed', badgeTone: 'err', badgeLabel: label, tooltip: item.errorMessage ? `${label}: ${item.errorMessage}` : label }
   }
   if (item.processState === 'exited') {
     const label = tr({ en: 'Exited', 'zh-CN': '已退出' })
@@ -971,10 +779,18 @@ export function parseRecentWorkspacesResult(raw: unknown): TerminalRecentWorkspa
  * Prioritizes the currently selected node first, disambiguates duplicate folder basenames with
  * one parent segment, and appends `@ <node>` for projects on other nodes.
  */
+export interface ProjectWorkspaceChip {
+  key: string
+  nodeId: string
+  cwd: string
+  label: string
+  title: string
+}
+
 export function buildProjectWorkspaceSuggestions(params: {
   activeNodeId: string
   serverItems: readonly TerminalRecentWorkspaceItem[]
-  sessions?: readonly TerminalSessionRecord[]
+  sessions?: readonly TerminalSession[]
   recentCwds: Readonly<Record<string, string[]>>
   nodeNames: ReadonlyMap<string, string>
   limit?: number
@@ -1180,7 +996,6 @@ export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDe
     const rawFg = readStr(entry, 'foregroundCommand')
     const rawTitle = readStr(entry, 'paneTitle')
     const rawErrMsg = readStr(entry, 'errorMessage')
-    const rawErr = readStr(entry, 'error')
     const rawClients = readOptFiniteNum(entry, 'attachedClients')
     const exitCodeValid =
       entry['exitCode'] === null || (typeof entry['exitCode'] === 'number' && Number.isFinite(entry['exitCode']))
@@ -1197,7 +1012,6 @@ export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDe
       ...(exitCodeValid ? { exitCode: entry['exitCode'] as number | null } : {}),
       ...opt('lastActivityAt', readOptFiniteNum(entry, 'lastActivityAt')),
       ...opt('errorMessage', rawErrMsg !== undefined && rawErrMsg.trim() !== '' ? rawErrMsg : undefined),
-      ...opt('error', rawErr !== undefined && rawErr.trim() !== '' ? rawErr : undefined),
       ...opt('nodeOnline', readOptBool(entry, 'nodeOnline')),
     })
   }
@@ -1251,7 +1065,7 @@ export function resolveTerminalPopoverStatus(
   if (item.processState === 'offline') return { text: tr({ en: 'Node offline', 'zh-CN': '节点离线' }), isWarn: true }
   if (item.processState === 'error') {
     const base = processStateLabel('error', locale)
-    const err = item.error?.trim() ?? ''
+    const err = item.errorMessage?.trim() ?? ''
     return { text: err !== '' ? `${base}: ${err}` : base, isWarn: true }
   }
   if (item.processState === 'starting') return { text: processStateLabel('starting', locale), isWarn: false }
