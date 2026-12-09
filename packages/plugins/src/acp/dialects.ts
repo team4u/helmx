@@ -1,5 +1,5 @@
 /**
- * Standard ACP dialect adapters (`generic` / `agy`), model/thinking catalog extraction,
+ * Standard ACP launch preparation, model/thinking catalog extraction,
  * official ACP usage settlement (non-double-counted), and `agy` `--log-file` soft-error extraction.
  *
  * Compliance guarantees:
@@ -7,14 +7,13 @@
  *   zero hidden/undocumented flags, zero private SQLite/CloudCode access, zero `PATH` hijacking.
  */
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { DEFAULT_NODE_ID, isJsonObject } from '@helmx/protocol'
 import {
   ACP_CLIENT_NAME,
   ACP_CLIENT_VERSION,
   sanitizeModelOptions,
   type AcpAgentConfig,
-  type AcpDialect,
   type AcpModelOption,
   type AcpUsage,
 } from './contracts.js'
@@ -63,26 +62,8 @@ export function buildInitializeParams(): Record<string, unknown> {
   }
 }
 
-export type AcpDialectAuthMode = 'none' | 'on_demand'
-
 const NON_INTERACTIVE_AUTH_PATTERN = /(api[-_]?key|token|bearer|env|secret|gateway)/i
 const INTERACTIVE_AUTH_PATTERN = /(chatgpt|chat[-_]?gpt|oauth|browser|web|login|interactive)/i
-
-/**
- * Determine authentication strategy by dialect:
- * - `agy`: manages auth out-of-band; never call ACP `authenticate`.
- * - `generic` (standard ACP, including `claude-agent-acp`, `codex-acp`, etc.):
- *   follows standard ACP lazy auth — try `session/new` / `resume` / `load` directly first
- *   so existing local login / env credentials work without triggering interactive browser OAuth,
- *   and only invoke `authenticate` if the server rejects with `-32000`/`-32001` (auth required).
- */
-export function resolveDialectAuthMode(
-  dialect: AcpDialect,
-  authMethods: ReadonlyArray<{ id: string }>,
-): AcpDialectAuthMode {
-  if (dialect === 'agy' || authMethods.length === 0) return 'none'
-  return 'on_demand'
-}
 
 /**
  * Prefer non-interactive API-key / token methods ahead of interactive browser OAuth
@@ -100,8 +81,12 @@ export function orderAuthMethodsForHeadless<T extends { id: string; name?: strin
   return [...authMethods].sort((a, b) => rank(a) - rank(b))
 }
 
-export function prepareDialectLaunch(input: {
-  dialect: AcpDialect
+export function isAgyCommand(command: string): boolean {
+  const base = basename(command.trim()).toLowerCase()
+  return base === 'agy' || base === 'agy.exe' || base === 'agy.cmd' || base === 'antigravity'
+}
+
+export function prepareAcpLaunch(input: {
   command: string
   args: readonly string[]
   env: Record<string, string>
@@ -119,19 +104,21 @@ export function prepareDialectLaunch(input: {
   let logFilePath: string | undefined
   let cleanupLogFile: (() => void) | undefined
 
-  if (input.dialect === 'agy') {
+  const existingLogFlagIdx = args.findIndex((a) => a === '--log-file' || a.startsWith('--log-file='))
+  if (existingLogFlagIdx !== -1) {
+    const arg = args[existingLogFlagIdx]!
+    if (arg.startsWith('--log-file=')) {
+      logFilePath = arg.slice('--log-file='.length)
+    } else if (existingLogFlagIdx + 1 < args.length) {
+      logFilePath = args[existingLogFlagIdx + 1]
+    }
+  }
+
+  if (isAgyCommand(input.command)) {
     if (env['AGY_CLI_DISABLE_AUTO_UPDATE'] === undefined) {
       env['AGY_CLI_DISABLE_AUTO_UPDATE'] = 'true'
     }
-    const existingLogFlagIdx = args.findIndex((a) => a === '--log-file' || a.startsWith('--log-file='))
-    if (existingLogFlagIdx !== -1) {
-      const arg = args[existingLogFlagIdx]!
-      if (arg.startsWith('--log-file=')) {
-        logFilePath = arg.slice('--log-file='.length)
-      } else if (existingLogFlagIdx + 1 < args.length) {
-        logFilePath = args[existingLogFlagIdx + 1]
-      }
-    } else if (input.nodeId === DEFAULT_NODE_ID && input.dataDir !== undefined && input.logKey !== undefined) {
+    if (logFilePath === undefined && input.nodeId === DEFAULT_NODE_ID && input.dataDir !== undefined && input.logKey !== undefined) {
       const logsDir = join(input.dataDir, 'logs')
       mkdirSync(logsDir, { recursive: true })
       const safeKey = input.logKey.replace(/[^a-zA-Z0-9._-]/g, '_')
@@ -518,7 +505,6 @@ function mergeModelOptions(
 
 export function isAgentConfigDirtyForPool(prev: AcpAgentConfig, next: AcpAgentConfig, secretChanged: boolean): boolean {
   if (secretChanged) return true
-  if (prev.dialect !== next.dialect) return true
   if (prev.command !== next.command) return true
   if (prev.defaultNodeId !== next.defaultNodeId) return true
   if (prev.approvalMode !== next.approvalMode) return true

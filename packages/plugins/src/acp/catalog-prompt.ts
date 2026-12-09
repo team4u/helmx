@@ -37,7 +37,7 @@ export function renderAvailableAcpAgentsSection(agents: readonly AcpAgentConfig[
         : ''
     const thinkingDefault = agent.defaultThinkingLevel ? `, defaultEffort: "${agent.defaultThinkingLevel}"` : ''
     lines.push(
-      `- agentType: "acp:${agent.id}" (${agent.name}, dialect: ${agent.dialect}, defaultNode: "${agent.defaultNodeId}"${cwdPart}, defaultModel: "${defaultModel}"${thinkingDefault}) — allowed models: ${modelsDesc}`,
+      `- agentType: "acp:${agent.id}" (${agent.name}, defaultNode: "${agent.defaultNodeId}"${cwdPart}, defaultModel: "${defaultModel}"${thinkingDefault}) — allowed models: ${modelsDesc}`,
     )
   }
 

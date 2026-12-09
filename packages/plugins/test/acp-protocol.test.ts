@@ -1,6 +1,6 @@
 /**
  * Unit tests for `builtin:acp` JSON-RPC 2.0 transport, 16 MiB frame ceiling,
- * dialects (`generic` / `agy`), non-double-counted usage settlement,
+ * launch preparation, non-double-counted usage settlement,
  * model/thinking resolution, JSON Schema extraction, and byte-constant prompt catalog.
  */
 import assert from 'node:assert/strict'
@@ -23,12 +23,12 @@ import {
   AGY_SOFT_ERROR_MARKER,
   buildInitializeParams,
   extractAgySoftErrorDetail,
+  isAgyCommand,
   isAgentConfigDirtyForPool,
   orderAuthMethodsForHeadless,
   parseInitializeResult,
   parseSessionOpenResult,
-  prepareDialectLaunch,
-  resolveDialectAuthMode,
+  prepareAcpLaunch,
   settleAcpUsage,
 } from '../src/acp/dialects.js'
 import { AcpJsonRpcTransport } from '../src/acp/protocol.js'
@@ -165,11 +165,11 @@ describe('acp JSON-RPC 2.0 transport', () => {
   })
 })
 
-describe('acp dialects & usage settlement', () => {
-  test('agy dialect: skips authenticate, injects --log-file & AGY_CLI_DISABLE_AUTO_UPDATE, extracts soft error', async () => {
-    assert.equal(resolveDialectAuthMode('agy', [{ id: 'oauth' }]), 'none')
-    assert.equal(resolveDialectAuthMode('generic', [{ id: 'token' }]), 'on_demand')
-    assert.equal(resolveDialectAuthMode('generic', []), 'none')
+describe('acp launch preparation & usage settlement', () => {
+  test('agy command auto-injects --log-file & AGY_CLI_DISABLE_AUTO_UPDATE, extracts soft error, and parses effort/grouped options', async () => {
+    assert.equal(isAgyCommand('agy'), true)
+    assert.equal(isAgyCommand('/usr/local/bin/agy'), true)
+    assert.equal(isAgyCommand('claude-agent-acp'), false)
     assert.deepEqual(
       orderAuthMethodsForHeadless([
         { id: 'chatgpt', name: 'ChatGPT Login' },
@@ -225,10 +225,9 @@ describe('acp dialects & usage settlement', () => {
       ],
     )
 
-    const tmp = await makeTempDir('acp-dialect-')
+    const tmp = await makeTempDir('acp-launch-')
     try {
-      const launch = prepareDialectLaunch({
-        dialect: 'agy',
+      const launch = prepareAcpLaunch({
         command: 'agy',
         args: ['acp'],
         env: {},
@@ -240,6 +239,19 @@ describe('acp dialects & usage settlement', () => {
       assert.equal(launch.env['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
       assert.ok(launch.args.includes('--log-file'))
       assert.ok(launch.logFilePath !== undefined)
+
+      // Non-agy command does not inject AGY_CLI_DISABLE_AUTO_UPDATE or --log-file unless explicitly passed
+      const claudeLaunch = prepareAcpLaunch({
+        command: 'claude-agent-acp',
+        args: [],
+        env: {},
+        secretEnv: {},
+        nodeId: 'local',
+        dataDir: tmp,
+        logKey: 'exec_2',
+      })
+      assert.equal(claudeLaunch.env['AGY_CLI_DISABLE_AUTO_UPDATE'], undefined)
+      assert.equal(claudeLaunch.logFilePath, undefined)
 
       writeFileSync(launch.logFilePath, 'line1\nERROR backend key=SECRET_XYZ failed\n', 'utf8')
       const softErr = extractAgySoftErrorDetail(
@@ -266,7 +278,7 @@ describe('acp dialects & usage settlement', () => {
     }
   })
 
-  test('grok dialect: parses initialize._meta.modelState and session configOptions', () => {
+  test('parses initialize._meta.modelState and session configOptions', () => {
     const init = parseInitializeResult({
       agentInfo: { name: 'grok', version: '2.0.0' },
       authMethods: [{ id: 'xai-key' }],
@@ -320,7 +332,6 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
   const sampleAgent: AcpAgentConfig = {
     id: 'agy',
     name: 'Antigravity',
-    dialect: 'agy',
     enabled: true,
     defaultNodeId: 'local',
     command: 'agy',
@@ -392,7 +403,6 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
       ...sampleAgent,
       id: 'codex',
       name: 'Codex',
-      dialect: 'generic',
       selectedModels: [{ id: 'gpt-5-codex' }],
       defaultModelId: 'gpt-5-codex',
       defaultThinkingLevel: undefined,

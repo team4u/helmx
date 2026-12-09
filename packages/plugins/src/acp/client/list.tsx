@@ -132,7 +132,6 @@ export function AcpAgentList({
             meta={
               <span className="acp-meta-strip">
                 <code className="mono">{`acp:${row.id}`}</code>
-                <Badge tone="neutral">{row.dialect}</Badge>
                 <span className="acp-meta-strip">
                   <HelmxIcon name={row.defaultNodeId === 'local' ? 'laptop' : 'server'} size={11} />
                   <span className="mono">{row.defaultNodeId}</span>

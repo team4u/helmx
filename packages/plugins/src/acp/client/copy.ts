@@ -7,7 +7,7 @@ export const ACP_TITLE: LocalizedText = { en: 'ACP Agents', 'zh-CN': 'ACP 代理
 export const ACP_LOADING: LocalizedText = { en: 'Loading ACP agents...', 'zh-CN': '正在加载 ACP 代理...' }
 export const ACP_ADD_AGENT: LocalizedText = { en: 'Add Agent', 'zh-CN': '新建代理' }
 export const ACP_PARK_IDLE: LocalizedText = { en: 'Park Idle', 'zh-CN': '回收空闲进程' }
-export const ACP_SEARCH_PLACEHOLDER: LocalizedText = { en: 'Search agents, dialects, nodes...', 'zh-CN': '搜索代理、方言、节点...' }
+export const ACP_SEARCH_PLACEHOLDER: LocalizedText = { en: 'Search agents, commands, nodes...', 'zh-CN': '搜索代理、命令、节点...' }
 
 export const ACP_FILTER_ALL: LocalizedText = { en: 'All', 'zh-CN': '全部' }
 export const ACP_FILTER_ENABLED: LocalizedText = { en: 'Enabled', 'zh-CN': '已启用' }
@@ -32,7 +32,6 @@ export const ACP_FIELD_ID_HINT: LocalizedText = {
   'zh-CN': '小写字母、数字、连字符或下划线，派工时写为 agentType: acp:<id>。',
 }
 export const ACP_FIELD_NAME: LocalizedText = { en: 'Display Name', 'zh-CN': '显示名称' }
-export const ACP_FIELD_DIALECT: LocalizedText = { en: 'Dialect', 'zh-CN': '协议方言' }
 export const ACP_FIELD_NODE: LocalizedText = { en: 'Default Compute Node', 'zh-CN': '默认运行节点' }
 export const ACP_FIELD_CWD: LocalizedText = { en: 'Default Working Directory (Optional)', 'zh-CN': '默认工作目录（可选）' }
 export const ACP_FIELD_CWD_PLACEHOLDER: LocalizedText = {

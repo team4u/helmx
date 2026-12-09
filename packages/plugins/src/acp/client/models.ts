@@ -10,7 +10,6 @@ export const ACP_SCREEN_ID = 'acp'
 export const ACP_AGENTS_DOC = 'agents'
 export const ACP_STATUS_DOC = 'status'
 
-export type AcpDialect = 'generic' | 'agy'
 export type AcpApprovalMode = 'auto' | 'ask'
 export type AcpFilter = 'all' | 'enabled' | 'disabled'
 export type AcpAgentPresetId = 'claude' | 'codex' | 'agy'
@@ -20,7 +19,6 @@ export interface AcpAgentPreset {
   readonly defaultId: string
   readonly label: string
   readonly defaultName: string
-  readonly dialect: AcpDialect
   readonly command: string
   readonly argsText: string
   readonly envRows: ReadonlyArray<EnvRowDraft>
@@ -35,7 +33,6 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     defaultId: 'claude',
     label: 'Claude Code',
     defaultName: 'Claude Code',
-    dialect: 'generic',
     command: 'claude-agent-acp',
     argsText: '',
     envRows: [],
@@ -51,7 +48,6 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     defaultId: 'codex',
     label: 'Codex',
     defaultName: 'Codex',
-    dialect: 'generic',
     command: 'codex-acp',
     argsText: '',
     envRows: [{ key: 'NO_BROWSER', value: '1' }],
@@ -67,13 +63,12 @@ export const ACP_AGENT_PRESETS: ReadonlyArray<AcpAgentPreset> = [
     defaultId: 'agy',
     label: 'Antigravity',
     defaultName: 'Antigravity CLI',
-    dialect: 'agy',
     command: 'agy',
     argsText: 'acp',
-    envRows: [],
+    envRows: [{ key: 'AGY_CLI_DISABLE_AUTO_UPDATE', value: 'true' }],
     hint: {
-      en: 'Antigravity CLI over standard ACP stdio (auto-disables startup self-update and captures soft-error logs).',
-      'zh-CN': 'Antigravity CLI 标准 ACP 协议（自动关闭启动期自更新并捕获软错误日志）。',
+      en: 'Antigravity CLI over standard ACP stdio (reuses local login and disables startup self-update).',
+      'zh-CN': 'Antigravity CLI 标准 ACP 协议（自动复用本机登录态并关闭启动期自更新）。',
     },
   },
 ]
@@ -117,7 +112,6 @@ export interface AcpProbeSnapshot {
 export interface AcpAgentConfig {
   id: string
   name: string
-  dialect: AcpDialect
   enabled: boolean
   defaultNodeId: string
   defaultCwd?: string
@@ -153,7 +147,6 @@ export interface EnvRowDraft {
 export interface AcpAgentDraft {
   id: string
   name: string
-  dialect: AcpDialect
   enabled: boolean
   defaultNodeId: string
   defaultCwd: string
@@ -202,16 +195,6 @@ export function isAbsolutePathInput(value: string): boolean {
   return false
 }
 
-export function defaultCommandForDialect(dialect: AcpDialect): string {
-  if (dialect === 'agy') return 'agy'
-  return ''
-}
-
-export function defaultArgsTextForDialect(dialect: AcpDialect): string {
-  if (dialect === 'agy') return 'acp'
-  return ''
-}
-
 export function parseArgsText(text: string): string[] {
   return text
     .split(/\s+/)
@@ -252,7 +235,6 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
     const name = asStr(item['name'])
     const command = asStr(item['command'])
     if (!id || !name || !command) continue
-    const dialect: AcpDialect = item['dialect'] === 'agy' ? 'agy' : 'generic'
     const env: Record<string, string> = {}
     if (isRecord(item['env'])) {
       for (const [k, v] of Object.entries(item['env'])) {
@@ -289,7 +271,6 @@ export function parseAgentsDoc(raw: unknown): AcpAgentConfig[] {
     out.push({
       id,
       name,
-      dialect,
       enabled: item['enabled'] === true,
       defaultNodeId: asStr(item['defaultNodeId']) ?? 'local',
       ...(asStr(item['defaultCwd'])?.trim() ? { defaultCwd: asStr(item['defaultCwd'])!.trim() } : {}),
@@ -360,7 +341,6 @@ export function createEmptyDraft(): AcpAgentDraft {
   return {
     id: '',
     name: '',
-    dialect: 'generic',
     enabled: true,
     defaultNodeId: 'local',
     defaultCwd: '',
@@ -388,7 +368,6 @@ export function applyPresetToDraft(
     ...base,
     id: allocateUniqueAgentId(preset.defaultId, existingIds),
     name: preset.defaultName,
-    dialect: preset.dialect,
     command: preset.command,
     argsText: preset.argsText,
     envRows: preset.envRows.map((row) => ({ ...row })),
@@ -418,7 +397,6 @@ export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
   return {
     id: agent.id,
     name: agent.name,
-    dialect: agent.dialect,
     enabled: agent.enabled,
     defaultNodeId: agent.defaultNodeId,
     defaultCwd: agent.defaultCwd ?? '',
@@ -534,7 +512,6 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
     payload: {
       id,
       name,
-      dialect: draft.dialect,
       enabled: draft.enabled,
       defaultNodeId: draft.defaultNodeId || 'local',
       ...(defaultCwd !== '' ? { defaultCwd } : {}),

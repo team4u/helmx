@@ -291,7 +291,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'auto-perm',
       name: 'Auto Perm',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -311,7 +310,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'auto-interact',
       name: 'Auto Interact',
-      dialect: 'agy',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -332,7 +330,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'auto-elicit',
       name: 'Auto Elicit',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -353,7 +350,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'ask-perm',
       name: 'Ask Perm',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -382,7 +378,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'ask-slow',
       name: 'Ask Slow',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -410,7 +405,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'silent-hang',
       name: 'Silent Hang',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -439,7 +433,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
         {
           id: 'sec-agent',
           name: 'Secret Agent',
-          dialect: 'generic',
           command: process.execPath,
           args: [FAKE_CLI_PATH],
           secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' },
@@ -455,7 +448,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
         ACP_PLUGIN_ID,
         'probe',
         {
-          dialect: 'generic',
           command: process.execPath,
           args: [FAKE_CLI_PATH],
           secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' },
@@ -469,7 +461,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'sec-agent',
       name: 'Secret Agent',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -509,7 +500,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'sec-schema',
       name: 'Secret Schema Agent',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -563,7 +553,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'codex',
       name: 'Codex',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -572,7 +561,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'agy',
       name: 'Antigravity',
-      dialect: 'agy',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
@@ -605,7 +593,6 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'cap1',
       name: 'Cap 1',
-      dialect: 'generic',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],

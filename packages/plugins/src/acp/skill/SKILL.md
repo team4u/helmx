@@ -6,7 +6,7 @@ managedByPlugin: builtin:acp
 
 # External ACP Coding Agents (`builtin:acp`)
 
-`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (`generic`, `agy`) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and Swarm collaboration pipelines.
+`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (Claude Code, Codex, Antigravity, or any standard stdio ACP CLI) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and Swarm collaboration pipelines.
 
 ## Dispatching External ACP Agents
 
@@ -24,8 +24,8 @@ Do NOT look for separate `acp.run` or `acp.send` actions — always dispatch thr
 Inside Agent turns, call `run_action({ actionId, input })` (never shell out to `helmx acp` via `bash`):
 
 - `builtin:acp.list` (`{}`) — list configured ACP agents (secrets omitted, only `secretEnvKeys`), `activeExecutions`, and `warmIdleProcesses`.
-- `builtin:acp.probe` (`{ id?, nodeId?, cwd?, dialect?, command?, args?, env? }`) — probe an ACP CLI on a target node to discover version, `resumable`, `loadable`, `supportsImages`, and `availableModels`.
-- `builtin:acp.save` (`{ id, name, dialect, defaultNodeId?, defaultCwd?, command, selectedModels, ... }`) — create or update an ACP agent configuration and its model whitelist.
+- `builtin:acp.probe` (`{ id?, nodeId?, cwd?, command?, args?, env? }`) — probe an ACP CLI on a target node to discover version, `resumable`, `loadable`, `supportsImages`, and `availableModels`.
+- `builtin:acp.save` (`{ id, name, defaultNodeId?, defaultCwd?, command, args?, selectedModels, ... }`) — create or update an ACP agent configuration and its model whitelist.
 - `builtin:acp.remove` (`{ id }`) — remove an agent configuration and close its warm idle processes (`409 acp_agent_busy` if executions are active).
 - `builtin:acp.park` (`{ agentId?, nodeId? }`) — gracefully close warm idle ACP processes without interrupting running executions.
 - `builtin:acp.inspect` (`{ executionId }`) — inspect live/persisted ACP tool calls, thought summary, output preview, and token usage.

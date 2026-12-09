@@ -397,9 +397,9 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     host: PluginHost,
     id: string,
     extra?: {
-      dialect?: 'generic' | 'agy'
       defaultNodeId?: string
       defaultCwd?: string
+      args?: string[]
       env?: Record<string, string>
       secretEnv?: Record<string, string>
       approvalMode?: 'auto' | 'ask'
@@ -408,12 +408,11 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     return host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id,
       name: `Fake ${id}`,
-      dialect: extra?.dialect ?? 'generic',
       enabled: true,
       defaultNodeId: extra?.defaultNodeId ?? 'local',
       ...(extra?.defaultCwd !== undefined ? { defaultCwd: extra.defaultCwd } : {}),
       command: process.execPath,
-      args: [FAKE_CLI_PATH],
+      args: extra?.args ?? [FAKE_CLI_PATH],
       env: extra?.env ?? {},
       ...(extra?.secretEnv !== undefined ? { secretEnv: extra.secretEnv } : {}),
       approvalMode: extra?.approvalMode ?? 'auto',
@@ -742,9 +741,10 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     )
     await waitFor(() => readTrace(traceFile).some((e) => e['event'] === 'session/cancel'), { timeoutMs: 3000 })
 
-    // agy soft error detection
+    // agy soft error detection via --log-file
+    const softLogPath = join(tmp, 'agy-soft-err.log')
     await saveFakeAgent(host, 'agy-err', {
-      dialect: 'agy',
+      args: [FAKE_CLI_PATH, '--log-file', softLogPath],
       env: { FAKE_ACP_SOFT_ERROR: '1', FAKE_ACP_LOG_SECRET: 'rate limit exceeded on backend' },
     })
     await assert.rejects(
@@ -911,36 +911,31 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(issuedTokens[issuedTokens.length - 1]!.disposed, true)
   })
 
-  test('probe discovers generic _meta.modelState with on-demand authenticate and agy without authenticate (honest helmx clientInfo)', async () => {
+  test('probe discovers _meta.modelState with on-demand authenticate and skips authenticate when already authenticated (honest helmx clientInfo)', async () => {
     const { host, tmp } = await setupHost()
-    const genericTrace = join(tmp, 'generic-probe.json')
-    const agyTrace = join(tmp, 'agy-probe.json')
+    const authTrace = join(tmp, 'auth-probe.json')
+    const noAuthTrace = join(tmp, 'noauth-probe.json')
 
-    const genericRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
-      dialect: 'generic',
+    const authRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       command: process.execPath,
       args: [FAKE_CLI_PATH],
-      env: { FAKE_ACP_STATE_FILE: genericTrace, FAKE_ACP_AUTH: '1', FAKE_ACP_GROK_META: '1' },
+      env: { FAKE_ACP_STATE_FILE: authTrace, FAKE_ACP_AUTH: '1', FAKE_ACP_GROK_META: '1' },
     })) as Record<string, unknown>
-    assert.equal(genericRes['ok'], true)
-    assert.equal(genericRes['agentVersion'], '1.2.3')
-    const genericEvents = readTrace(genericTrace)
-    assert.ok(genericEvents.some((e) => e['event'] === 'authenticate'))
-    const initEvt = genericEvents.find((e) => e['event'] === 'initialize')!
+    assert.equal(authRes['ok'], true)
+    assert.equal(authRes['agentVersion'], '1.2.3')
+    const authEvents = readTrace(authTrace)
+    assert.ok(authEvents.some((e) => e['event'] === 'authenticate'))
+    const initEvt = authEvents.find((e) => e['event'] === 'initialize')!
     assert.equal((initEvt['clientInfo'] as Record<string, unknown>)['name'], 'helmx')
 
-    const agyRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
-      dialect: 'agy',
+    const noAuthRes = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       command: process.execPath,
       args: [FAKE_CLI_PATH],
-      env: { FAKE_ACP_STATE_FILE: agyTrace, FAKE_ACP_AUTH: '0' },
+      env: { FAKE_ACP_STATE_FILE: noAuthTrace, FAKE_ACP_AUTH: '0' },
     })) as Record<string, unknown>
-    assert.equal(agyRes['ok'], true)
-    const agyEvents = readTrace(agyTrace)
-    assert.equal(agyEvents.some((e) => e['event'] === 'authenticate'), false)
-    const agyInit = agyEvents.find((e) => e['event'] === 'initialize')!
-    assert.equal(agyInit['disableAutoUpdate'], 'true')
-    assert.ok((agyInit['argv'] as string[]).includes('--log-file'))
+    assert.equal(noAuthRes['ok'], true)
+    const noAuthEvents = readTrace(noAuthTrace)
+    assert.equal(noAuthEvents.some((e) => e['event'] === 'authenticate'), false)
   })
 
   test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, Option A precedence, restrictToCwd, probe cwd, and non-dirty update', async () => {
@@ -1256,14 +1251,13 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     }
   })
 
-  test('generic dialect uses lazy on-demand auth: skips authenticate when logged in and prioritizes API key over chatgpt on -32000', async () => {
+  test('lazy on-demand auth: skips authenticate when logged in and prioritizes API key over chatgpt on -32000', async () => {
     const { host, tmp } = await setupHost()
 
     // 1. Pre-authenticated codex-like server advertises [chatgpt, codex-api-key] -> probe skips authenticate completely
     const loggedInTrace = join(tmp, 'codex-logged-in.json')
     const loggedInProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       nodeId: 'local',
-      dialect: 'generic',
       command: process.execPath,
       args: [FAKE_CLI_PATH],
       env: {
@@ -1276,14 +1270,13 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(
       readTrace(loggedInTrace).filter((e) => e['event'] === 'authenticate').length,
       0,
-      'pre-authenticated generic agent must not invoke authenticate eagerly',
+      'pre-authenticated agent must not invoke authenticate eagerly',
     )
 
     // 2. Unauthenticated codex-like server rejects session/new with -32000 -> authenticates with codex-api-key FIRST (never chatgpt)
     const unauthTrace = join(tmp, 'codex-unauth.json')
     const unauthProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       nodeId: 'local',
-      dialect: 'generic',
       command: process.execPath,
       args: [FAKE_CLI_PATH],
       env: {

@@ -248,7 +248,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
             {
               id: 'agy',
               name: 'Antigravity CLI',
-              dialect: 'agy',
               enabled: true,
               defaultNodeId: 'gpu-1',
               defaultCwd: '/srv/remote-repo',
@@ -377,7 +376,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
             {
               id: 'agy',
               name: 'Antigravity',
-              dialect: 'agy',
               enabled: true,
               defaultNodeId: 'gpu-1',
               defaultCwd: '/srv/remote-repo',
@@ -546,14 +544,12 @@ describe('builtin:acp Web UI & bundle checks', () => {
     assert.equal(codexPreset.command, 'codex-acp')
     assert.deepEqual(codexPreset.envRows, [{ key: 'NO_BROWSER', value: '1' }])
     assert.equal(ACP_AGENT_PRESETS.length, 3)
-    assert.equal(createEmptyDraft().dialect, 'generic')
 
     const baseDraft = { ...createEmptyDraft(), defaultNodeId: 'gpu-1', defaultCwd: '/srv/work' }
     const applied = applyPresetToDraft(baseDraft, codexPreset, ['codex'])
     assert.equal(applied.id, 'codex-2')
     assert.equal(applied.defaultNodeId, 'gpu-1')
     assert.equal(applied.defaultCwd, '/srv/work')
-    assert.equal(applied.dialect, 'generic')
     assert.equal(applied.command, 'codex-acp')
     assert.deepEqual(applied.secretWriteRows, [])
     const built = buildSavePayloadFromDraft(applied)

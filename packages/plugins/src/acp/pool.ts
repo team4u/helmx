@@ -36,15 +36,12 @@ import {
   ACP_PROBE_TIMEOUT_MS,
   assertValidOptionalCwd,
   boundExecutionRecord,
-  defaultArgsForDialect,
-  defaultCommandForDialect,
   generateExecutionId,
   resolveAcpRequestedTarget,
   resolveAgentModelAndThinking,
   secretEnvKey,
   type AcpAgentConfig,
   type AcpAgentStatusCounts,
-  type AcpDialect,
   type AcpExecutionRecord,
   type AcpInspectOutput,
   type AcpModelOption,
@@ -60,8 +57,7 @@ import {
   orderAuthMethodsForHeadless,
   parseInitializeResult,
   parseSessionOpenResult,
-  prepareDialectLaunch,
-  resolveDialectAuthMode,
+  prepareAcpLaunch,
   settleAcpUsage,
   type ParsedInitializeInfo,
 } from './dialects.js'
@@ -529,15 +525,14 @@ export class AcpProcessPool {
       throw new HelmxError('not_found', `ACP agent '${input.id}' not found`, 404, { id: input.id })
     }
 
-    const dialect: AcpDialect = input.dialect ?? existing?.dialect ?? 'generic'
     const nodeId = input.nodeId ?? existing?.defaultNodeId ?? DEFAULT_NODE_ID
     const explicitCwd = assertValidOptionalCwd(input.cwd, 'cwd')
     const defaultCwd = existing && nodeId === existing.defaultNodeId ? existing.defaultCwd : undefined
-    const command = (input.command ?? existing?.command ?? defaultCommandForDialect(dialect)).trim()
+    const command = (input.command ?? existing?.command ?? '').trim()
     if (command === '') {
       throw new HelmxError('validation_error', 'command is required to probe an ACP agent', 400)
     }
-    const args = input.args ?? existing?.args ?? defaultArgsForDialect(dialect)
+    const args = input.args ?? existing?.args ?? []
     const env = { ...(existing?.env ?? {}), ...(input.env ?? {}) }
 
     const storedSecrets = existing ? await this.loadAgentSecrets(existing) : {}
@@ -558,8 +553,7 @@ export class AcpProcessPool {
 
     try {
       const cwd = explicitCwd ?? defaultCwd ?? (nodeId === DEFAULT_NODE_ID ? process.cwd() : '.')
-      const launch = prepareDialectLaunch({
-        dialect,
+      const launch = prepareAcpLaunch({
         command,
         args,
         env,
@@ -596,7 +590,6 @@ export class AcpProcessPool {
 
       const sessionRaw = await this.requestSessionOpenWithAuth({
         transport,
-        dialect,
         authMethods: initInfo.authMethods,
         timeoutMs: this.probeTimeoutMs,
         signal,
@@ -636,7 +629,7 @@ export class AcpProcessPool {
             'acp_probe_timeout',
             this.ctx.host.redact(err.message),
             504,
-            { nodeId, dialect },
+            { nodeId },
           )
         }
       }
@@ -644,7 +637,7 @@ export class AcpProcessPool {
         'acp_probe_failed',
         `ACP probe failed on node '${nodeId}': ${this.ctx.host.redact(errorMessageOf(err))}`,
         502,
-        { nodeId, dialect },
+        { nodeId },
       )
     } finally {
       transport?.close()
@@ -925,8 +918,7 @@ export class AcpProcessPool {
     }
 
     const secretEnv = await this.loadAgentSecrets(opts.agent)
-    const launch = prepareDialectLaunch({
-      dialect: opts.agent.dialect,
+    const launch = prepareAcpLaunch({
       command: opts.agent.command,
       args: opts.agent.args,
       env: opts.agent.env,
@@ -979,7 +971,6 @@ export class AcpProcessPool {
 
       const sessionRaw = await this.requestSessionOpenWithAuth({
         transport,
-        dialect: opts.agent.dialect,
         authMethods: initInfo.authMethods,
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
         signal: opts.signal,
@@ -1078,8 +1069,7 @@ export class AcpProcessPool {
     }
 
     const secretEnv = await this.loadAgentSecrets(opts.agent)
-    const launch = prepareDialectLaunch({
-      dialect: opts.agent.dialect,
+    const launch = prepareAcpLaunch({
       command: opts.agent.command,
       args: opts.agent.args,
       env: opts.agent.env,
@@ -1141,7 +1131,6 @@ export class AcpProcessPool {
 
       const openResult = await this.requestSessionOpenWithAuth({
         transport,
-        dialect: opts.agent.dialect,
         authMethods: initInfo.authMethods,
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
         signal: opts.signal,
@@ -1572,19 +1561,17 @@ export class AcpProcessPool {
         }
       }
 
-      if (agent.dialect === 'agy') {
-        const softErr = extractAgySoftErrorDetail(
-          assistantText,
-          settledUsage,
-          slot.logFilePath,
-          (t) => this.ctx.host.redact(t),
-        )
-        if (softErr !== undefined) {
-          throw new HelmxError('acp_upstream_error', softErr, 502, {
-            executionId: slot.executionId,
-            agentId: agent.id,
-          })
-        }
+      const softErr = extractAgySoftErrorDetail(
+        assistantText,
+        settledUsage,
+        slot.logFilePath,
+        (t) => this.ctx.host.redact(t),
+      )
+      if (softErr !== undefined) {
+        throw new HelmxError('acp_upstream_error', softErr, 502, {
+          executionId: slot.executionId,
+          agentId: agent.id,
+        })
       }
 
       const now = Date.now()
@@ -1662,17 +1649,15 @@ export class AcpProcessPool {
 
   private async requestSessionOpenWithAuth<T>(opts: {
     transport: AcpJsonRpcTransport
-    dialect: AcpDialect
     authMethods: ReadonlyArray<{ id: string; name?: string }>
     timeoutMs: number
     signal?: AbortSignal
     open: () => Promise<T>
   }): Promise<T> {
-    const authMode = resolveDialectAuthMode(opts.dialect, opts.authMethods)
     try {
       return await opts.open()
     } catch (err) {
-      if (authMode === 'on_demand' && isAuthRequiredRpcError(err)) {
+      if (opts.authMethods.length > 0 && isAuthRequiredRpcError(err)) {
         await this.authenticateTransport(opts.transport, opts.authMethods, opts.timeoutMs, opts.signal)
         return opts.open()
       }

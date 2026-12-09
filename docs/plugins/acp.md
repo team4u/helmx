@@ -1,6 +1,6 @@
 # 外部 ACP 编码代理（`builtin:acp`）
 
-`builtin:acp` 为 Helmx 提供显式 Opt-In 的外部 ACP（Agent Client Protocol）编码代理目录与运行时驱动，支持将标准 stdio ACP CLI（`claude-agent-acp`、`codex-acp`、`agy` 及任意自定义 `generic` 代理）单轨接入既有的 `subagent`、`SubagentWorkflow`、`isolation: 'worktree'`、`gate`、`schema` 与 `builtin:swarm` 异构对等协同，无需造平行派工轮子。
+`builtin:acp` 为 Helmx 提供显式 Opt-In 的外部 ACP（Agent Client Protocol）编码代理目录与运行时驱动，支持将标准 stdio ACP CLI（`claude-agent-acp`、`codex-acp`、`agy` 及任意自定义 ACP CLI）单轨接入既有的 `subagent`、`SubagentWorkflow`、`isolation: 'worktree'`、`gate`、`schema` 与 `builtin:swarm` 异构对等协同，无需造平行派工轮子。
 
 ## 为什么好用 / 适用场景
 
@@ -16,8 +16,8 @@
 
 1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」，也可在设置页的「ACP 代理」摘要卡片跳转。
 2. 点击顶栏「新建代理」（或空态页的 **Claude Code** / **Codex** 快捷入口）打开右侧 `<DetailDrawer>`：
-   - 可点击顶部的**快捷预设**（**Claude Code** `claude-agent-acp`、**Codex** `codex-acp`、**Antigravity** `agy acp`）一键预填命令与推荐环境变量（如 Codex 自动附带 `NO_BROWSER=1` 防无头环境卡死），自动复用本机登录态，仅 API Key 模式需在下方添加对应密钥；同时保留已选运行节点与工作目录；
-   - 选择方言（`generic` / `agy`，默认 `generic` 采用按需惰性鉴权，优先复用本机登录态，仅在返回 `-32000`/`-32001` 时按非交互密钥优先尝试 `authenticate`，并兼容 `claude-agent-acp` 的 `effort` 思考档位与 `_meta.modelState`）、默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；
+   - 可点击顶部的**快捷预设**（**Claude Code** `claude-agent-acp`、**Codex** `codex-acp`、**Antigravity** `agy acp`）一键预填命令与推荐环境变量（如 Codex 附带 `NO_BROWSER=1`、Antigravity 附带 `AGY_CLI_DISABLE_AUTO_UPDATE=true`），自动复用本机登录态，仅 API Key 模式需在下方添加对应密钥；同时保留已选运行节点与工作目录；
+   - 选择默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；统一采用标准 ACP 按需惰性鉴权（优先复用本机登录态，仅返回 `-32000`/`-32001` 时按非交互密钥优先尝试 `authenticate`），并自动兼容 `claude-agent-acp` 的 `effort` 思考档位与 `_meta.modelState`；
    - 按需填写非敏感 `env` 与敏感 `secretEnv`（只写不回显，存 `ctx.host.secrets`）；
    - 选择审批模式：`auto`（普通工具权限自动放行）或 `ask`（转发至父会话 `AskDoc` 审批）；
    - 点击「探测模型」实时调用 `builtin:acp.probe` 拉取该节点 CLI 版本、恢复/图片/HTTP MCP 能力与可用模型列表；
@@ -27,16 +27,16 @@
 
 ```bash
 # 探测本机 agy 的版本、能力与可用模型
-helmx acp probe --node-id local --dialect agy --command agy --json
+helmx acp probe --node-id local --command agy --args '["acp"]' --json
 
 # 保存配置并勾选允许的模型白名单（敏感变量仅在终端 CLI 或 Web UI 录入；远端节点建议同时配置 --default-cwd）
 helmx acp save \
   --id agy \
   --name "Antigravity CLI" \
-  --dialect agy \
   --default-node-id local \
   --default-cwd /srv/repo \
   --command agy \
+  --args '["acp"]' \
   --selected-models '[{"id":"gemini-3-pro","displayName":"Gemini 3 Pro"}]' \
   --default-model-id gemini-3-pro
 
@@ -97,8 +97,8 @@ helmx acp remove --id agy
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `list` | `helmx acp list` | 是 | 列出全部已配置 ACP 代理摘要（不含明文密钥）及在途/热保活进程计数 |
-| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--dialect <d>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型（对话内禁传 `secretEnv`） |
-| `save` | `helmx acp save --id <id> --name <name> --dialect <d> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录、模型白名单与可选 `secretEnv`（有在途执行改运行参数时报 `409 acp_agent_busy`） |
+| `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型（对话内禁传 `secretEnv`） |
+| `save` | `helmx acp save --id <id> --name <name> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> [--args <json>] --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录、模型白名单与可选 `secretEnv`（有在途执行改运行参数时报 `409 acp_agent_busy`） |
 | `remove` | `helmx acp remove --id <id>` | 否 | 删除代理配置、关闭空闲进程并清理关联密钥（有在途执行时报 `409 acp_agent_busy`） |
 | `park` | `helmx acp park [--agent-id <id>] [--node-id <id>]` | 否 | 优雅关闭空闲热保活进程（可选按代理或节点过滤，跳过在途执行） |
 | `inspect` | `helmx acp inspect --execution-id <id>` | 是 | 查询指定外部执行的工具调用轨迹、思考摘要、输出预览与 token 用量 |

@@ -112,7 +112,7 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       return (
         row.id.toLowerCase().includes(q) ||
         row.name.toLowerCase().includes(q) ||
-        row.dialect.toLowerCase().includes(q) ||
+        row.command.toLowerCase().includes(q) ||
         row.defaultNodeId.toLowerCase().includes(q) ||
         (row.defaultCwd?.toLowerCase().includes(q) ?? false)
       )
@@ -161,7 +161,6 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       ...(!creating && editingAgent ? { id: editingAgent.id } : {}),
       nodeId: draft.defaultNodeId || 'local',
       ...(probeCwd !== '' ? { cwd: probeCwd } : {}),
-      dialect: draft.dialect,
       command: draft.command.trim(),
       args: parseArgsText(draft.argsText),
       env,
@@ -196,7 +195,6 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     const payload = {
       id: row.id,
       name: row.name,
-      dialect: row.dialect,
       enabled: nextEnabled,
       defaultNodeId: row.defaultNodeId,
       ...(row.defaultCwd ? { defaultCwd: row.defaultCwd } : {}),

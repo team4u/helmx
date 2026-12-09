@@ -25,14 +25,11 @@ import { DirectoryInput, usePluginLocale, usePluginTranslator } from '@helmx/plu
 import {
   ACP_AGENT_PRESETS,
   buildNodeOptions,
-  defaultArgsTextForDialect,
-  defaultCommandForDialect,
   findAcpAgentPreset,
   type AcpAgentConfig,
   type AcpAgentDraft,
   type AcpAgentPresetId,
   type AcpApprovalMode,
-  type AcpDialect,
   type AcpProbeResultDto,
 } from './models.ts'
 import {
@@ -56,7 +53,6 @@ import {
   ACP_FIELD_CWD_REMOTE_EMPTY_HINT,
   ACP_FIELD_DEFAULT_MODEL,
   ACP_FIELD_DEFAULT_THINKING,
-  ACP_FIELD_DIALECT,
   ACP_FIELD_ENABLED,
   ACP_FIELD_ID,
   ACP_FIELD_ID_HINT,
@@ -128,10 +124,6 @@ export function AcpAgentDrawer({
   const [manualModelId, setManualModelId] = useState('')
 
   const nodeOptions = buildNodeOptions(nodes, draft.defaultNodeId, locale)
-  const dialectOptions = [
-    { value: 'generic', label: 'generic (Standard ACP stdio)' },
-    { value: 'agy', label: 'agy (Antigravity CLI)' },
-  ]
 
   const selectedModels = draft.candidateModels.filter((m) => draft.selectedModelIds.includes(m.id))
   const defaultModelOptions = selectedModels.map((m) => ({
@@ -155,20 +147,6 @@ export function AcpAgentDrawer({
       event.preventDefault()
       onSubmit()
     }
-  }
-
-  const handleDialectChange = (nextDialect: AcpDialect): void => {
-    const prevDefaultCmd = defaultCommandForDialect(draft.dialect)
-    const prevDefaultArgs = defaultArgsTextForDialect(draft.dialect)
-    const nextCmd =
-      draft.command.trim() === '' || draft.command === prevDefaultCmd
-        ? defaultCommandForDialect(nextDialect)
-        : draft.command
-    const nextArgs =
-      draft.argsText.trim() === '' || draft.argsText === prevDefaultArgs
-        ? defaultArgsTextForDialect(nextDialect)
-        : draft.argsText
-    onPatchDraft({ dialect: nextDialect, command: nextCmd, argsText: nextArgs })
   }
 
   const toggleModelSelection = (modelId: string, checked: boolean): void => {
@@ -324,23 +302,32 @@ export function AcpAgentDrawer({
                 </div>
 
                 <div className="acp-form-pair">
-                  <Field label={t(ACP_FIELD_DIALECT)} required>
-                    <Select
-                      value={draft.dialect}
-                      inline={inline}
-                      options={dialectOptions}
-                      onChange={(e) => handleDialectChange(e.target.value as AcpDialect)}
+                  <Field label={t(ACP_FIELD_COMMAND)} required>
+                    <Input
+                      mono
+                      value={draft.command}
+                      placeholder="claude-agent-acp"
+                      onChange={(e) => onPatchDraft({ command: e.target.value })}
                     />
                   </Field>
-                  <Field label={t(ACP_FIELD_NODE)} required>
-                    <Select
-                      value={draft.defaultNodeId}
-                      inline={inline}
-                      options={nodeOptions}
-                      onChange={(e) => onPatchDraft({ defaultNodeId: e.target.value })}
+                  <Field label={t(ACP_FIELD_ARGS)}>
+                    <Input
+                      mono
+                      value={draft.argsText}
+                      placeholder="acp"
+                      onChange={(e) => onPatchDraft({ argsText: e.target.value })}
                     />
                   </Field>
                 </div>
+
+                <Field label={t(ACP_FIELD_NODE)} required>
+                  <Select
+                    value={draft.defaultNodeId}
+                    inline={inline}
+                    options={nodeOptions}
+                    onChange={(e) => onPatchDraft({ defaultNodeId: e.target.value })}
+                  />
+                </Field>
 
                 <Field
                   label={t(ACP_FIELD_CWD)}
@@ -360,25 +347,6 @@ export function AcpAgentDrawer({
                     onChange={(next) => onPatchDraft({ defaultCwd: next })}
                   />
                 </Field>
-
-                <div className="acp-form-pair">
-                  <Field label={t(ACP_FIELD_COMMAND)} required>
-                    <Input
-                      mono
-                      value={draft.command}
-                      placeholder="agy"
-                      onChange={(e) => onPatchDraft({ command: e.target.value })}
-                    />
-                  </Field>
-                  <Field label={t(ACP_FIELD_ARGS)}>
-                    <Input
-                      mono
-                      value={draft.argsText}
-                      placeholder="acp"
-                      onChange={(e) => onPatchDraft({ argsText: e.target.value })}
-                    />
-                  </Field>
-                </div>
 
                 <Field label={t(ACP_FIELD_APPROVAL_MODE)} hint={t(ACP_FIELD_APPROVAL_HINT)} htmlFor={false}>
                   <SegmentedControl<AcpApprovalMode>

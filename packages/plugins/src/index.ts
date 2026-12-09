@@ -307,7 +307,6 @@ export {
   type AcpAgentSummary,
   type AcpAgentsDoc,
   type AcpApprovalMode,
-  type AcpDialect,
   type AcpExecutionRecord,
   type AcpInspectInput,
   type AcpInspectOutput,

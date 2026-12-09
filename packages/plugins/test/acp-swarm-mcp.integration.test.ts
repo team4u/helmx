@@ -140,7 +140,6 @@ test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + wa
     // 1. Probe Fake ACP CLI through real builtin:acp.probe
     const probed = (await kernel.plugins.invokeAction('builtin:acp', 'probe', {
       nodeId: 'local',
-      dialect: 'generic',
       command: process.execPath,
       args: [FAKE_ACP_CLI],
       env: { FAKE_ACP_STATE_FILE: stateFile },
@@ -154,7 +153,6 @@ test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + wa
     await kernel.plugins.invokeAction('builtin:acp', 'save', {
       id: 'fake-p1',
       name: 'Fake ACP Phase 1',
-      dialect: 'generic',
       enabled: true,
       defaultNodeId: 'local',
       command: process.execPath,
@@ -330,7 +328,6 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
     await kernel.plugins.invokeAction('builtin:acp', 'save', {
       id: 'fake-swarm',
       name: 'Fake ACP Swarm Worker',
-      dialect: 'generic',
       enabled: true,
       defaultNodeId: 'local',
       command: process.execPath,
@@ -501,7 +498,6 @@ test('Phase 1 E2E MCP: default assistant subagent(acp:fake) mounts /api/mcp, exp
     await kernel.plugins.invokeAction('builtin:acp', 'save', {
       id: 'fake-sub-mcp',
       name: 'Fake ACP Subagent MCP',
-      dialect: 'generic',
       enabled: true,
       defaultNodeId: 'local',
       command: process.execPath,
