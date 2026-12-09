@@ -43,7 +43,6 @@ import type {
   UiStateStore as UiStateStoreType,
 } from '@helmx/ui'
 import { ensureHappyDom, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
-import { enterNoteEdit } from './helpers/notes-client-harness.js'
 
 ensureHappyDom()
 
@@ -564,7 +563,9 @@ describe('plugins-view-state-persistence', () => {
       await flushMacrotask()
       await act(async () => {})
 
-      await enterNoteEdit(m1.stageHost)
+      await act(async () => {
+        buttonByText(m1.stageHost, 'Edit').click()
+      })
       await waitForCondition(() => m1.stageHost.querySelector('textarea') !== null)
       const textarea = m1.stageHost.querySelector<HTMLTextAreaElement>('textarea')!
       await act(async () => {

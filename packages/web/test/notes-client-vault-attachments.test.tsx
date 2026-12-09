@@ -23,7 +23,6 @@ import {
   createDomWysiwygLoader,
   createHarness,
   e,
-  enterNoteEdit,
   formatExpectedLocalMinute,
   formatExpectedShortDate,
   getNotesComponents,
@@ -441,7 +440,9 @@ describe('notes-client-vault-attachments', () => {
       })
       await flushMacrotask()
       await act(async () => {})
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       await waitForProseMirror(activeSurface())
       await setWysiwygBody(activeSurface(), `# Draft B\n\n![InDraft](../${sharedDraftAsset})`)
 
@@ -452,7 +453,9 @@ describe('notes-client-vault-attachments', () => {
       await act(async () => {
         tabA.click()
       })
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       await waitForProseMirror(activeSurface())
 
       // 1. Edit-mode attachment strip renders 3 attachments with Remove buttons
@@ -518,7 +521,9 @@ describe('notes-client-vault-attachments', () => {
       revokedUrls.length = 0
 
       // 4. Re-enter Edit mode: remove solo.png, shared-saved.png, and shared-draft.png, then Done
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       await waitForProseMirror(activeSurface())
       for (const name of ['solo.png', 'shared-saved.png', 'shared-draft.png']) {
         const btn = activeSurface().querySelector(`button[aria-label="Remove attachment ${name}"]`) as HTMLButtonElement
@@ -795,7 +800,9 @@ describe('notes-client-vault-attachments', () => {
       assert.equal(EMOJI_RE.test(sidebarSlot.textContent ?? ''), false, 'Vault Switcher must contain zero Emoji')
 
       // Enter Edit mode on default vault README.md and make it dirty
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       const pm = await waitForProseMirror(stageHost)
       assert.ok(pm !== null)
       const valSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set

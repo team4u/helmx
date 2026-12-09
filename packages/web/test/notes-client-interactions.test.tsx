@@ -26,7 +26,6 @@ import {
   createDomWysiwygLoader,
   createHarness,
   e,
-  enterNoteEdit,
   formatExpectedLocalMinute,
   formatExpectedShortDate,
   getNotesComponents,
@@ -428,7 +427,9 @@ describe('notes-client-interactions', () => {
       assert.equal(stageHost.querySelectorAll('.helmx-tab-strip-item').length, 2)
 
       // Enter Edit mode on Vault Overview -> auto-pins tab & mounts Milkdown once
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       await waitForProseMirror(stageHost)
       assert.equal(editorCounters.mounts, 1)
       const overviewTabAfterEdit = [...stageHost.querySelectorAll('.helmx-tab-strip-item')].find((el) =>
@@ -560,7 +561,9 @@ describe('notes-client-interactions', () => {
     let dirtyPruneFlag = false
     const mountedDirtyPrune = await dirtyPruneHarness.mount({ path: 'topics/overview.md' })
     try {
-      await enterNoteEdit(mountedDirtyPrune.stageHost)
+      await act(async () => {
+        buttonByText(mountedDirtyPrune.stageHost, 'Edit').click()
+      })
       await waitForProseMirror(mountedDirtyPrune.stageHost)
       const boldBtn = mountedDirtyPrune.stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
       await act(async () => {
@@ -730,16 +733,17 @@ describe('notes-client-interactions', () => {
       assert.equal(mounted.getParams()['path'], 'topics/overview.md')
       assert.equal(harness.logs.paramUpdates.at(-1)?.push, true, 'opening note from stream must push history')
 
-      // TabStrip trailing renders ONLY Copy full note (and Outline when >= 2 headings) in reading mode;
-      // Edit, Ask AI and paper header controls are unified into TabStrip `...` menu; no <MonoId>
+      // TabStrip trailing renders ONLY Edit (and Outline when >= 2 headings) in reading mode;
+      // standalone Ask AI, Copy full note and paper header controls are removed, unified into TabStrip `...` menu; no <MonoId>
       assert.ok(stageHost.querySelector('.notes-reader-head') === null, 'sticky .notes-reader-head must be removed')
       assert.ok(stageHost.querySelector('.helmx-mono-id') === null, 'document header must omit <MonoId>')
       assert.ok(stageHost.querySelector('.notes-doc-header-controls') === null, 'paper header must omit competing controls')
       assert.ok(stageHost.querySelector('.notes-doc-menu-trigger') === null, 'duplicate paper menu trigger must be removed')
       const tabStripTrailing = stageHost.querySelector('.helmx-tab-strip-trailing')
       assert.ok(tabStripTrailing !== null)
-      assert.ok(tabStripTrailing.querySelector('button[aria-label="Copy full note"]') !== null)
-      assert.equal((tabStripTrailing.textContent ?? '').includes('Edit'), false, 'Edit must live in the TabStrip `...` menu, not as a standalone trailing button')
+      assert.ok((tabStripTrailing.textContent ?? '').includes('Edit'))
+      assert.ok(tabStripTrailing.querySelector('.pane-action-label')?.textContent?.includes('Edit'))
+      assert.ok(tabStripTrailing.querySelector('button[aria-label="Copy full note"]') === null, 'Copy full note lives only in the TabStrip `...` menu, not as a standalone trailing button')
       assert.equal((tabStripTrailing.textContent ?? '').includes('Ask AI'), false, 'standalone Ask AI button must be removed from TabStrip trailing')
       assert.equal((tabStripTrailing.textContent ?? '').includes('Delete'), false, 'Delete must not appear permanently in TabStrip trailing')
       assert.ok(stageHost.querySelector('h1.notes-doc-title')?.textContent?.includes('Vault Overview'))
@@ -754,7 +758,7 @@ describe('notes-client-interactions', () => {
       )
       assert.ok((mdBody.textContent ?? '').includes('See Linked Guide'))
 
-      // Unified TabStrip `...` menu exposes Note actions (Ask AI, Edit, Version History, Copy path, Reload from disk, Delete) + built-in Tab actions
+      // Unified TabStrip `...` menu exposes Note actions (Ask AI, Version History, Copy path, Reload from disk, Delete) + built-in Tab actions
       const copiedValues: string[] = []
       const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
       Object.defineProperty(navigator, 'clipboard', {
@@ -771,7 +775,6 @@ describe('notes-client-interactions', () => {
         await openDropdownMenu(tabMenuTrigger)
         const menuItems = [...document.body.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
         assert.ok((menuItems[0] ?? '').includes('Ask AI'), 'Ask AI must be the first item in unified TabStrip menu')
-        assert.ok((menuItems[1] ?? '').startsWith('Edit'), 'Edit must be the second item in unified TabStrip menu')
         const menuText = menuItems.join(' | ')
         assert.ok(menuText.includes('Version History'))
         assert.ok(menuText.includes('Copy full note'))
@@ -884,7 +887,9 @@ describe('notes-client-interactions', () => {
       assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
       // Edit in pure WYSIWYG -> Cmd/Ctrl+S -> 409 conflict -> Done retry succeeds with expectedSha256 & returns to reading mode
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       const pm = await waitForProseMirror(stageHost)
       assert.ok(stageHost.querySelector('.helmx-md-toolbar-mode') === null, 'Notes editor hides Source mode toggle')
       assert.ok(stageHost.querySelector('.notes-autosave-status') === null, 'WYSIWYG hydration must not mark draft dirty')
@@ -1110,7 +1115,9 @@ describe('notes-client-interactions', () => {
       const archFetchesBeforeEdit = harness.logs.fetches.filter(
         (f) => f.path === '/assets?path=assets%2F2026-12%2Farch.png',
       ).length
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       await waitForProseMirror(stageHost)
       await flushMacrotask()
       await act(async () => {})
@@ -1236,7 +1243,9 @@ describe('notes-client-interactions', () => {
       assert.ok(searchInput !== null)
 
       // While editing, typing search MUST NOT switch away from active editor tab
-      await enterNoteEdit(stageHost, '编辑')
+      await act(async () => {
+        buttonByText(stageHost, '编辑').click()
+      })
       await act(async () => {
         setInputValue(searchInput, 'Architecture')
       })
@@ -1333,7 +1342,9 @@ describe('notes-client-interactions', () => {
       assert.ok((stageHost.textContent ?? '').includes('Updated silently after assistant turn.'))
 
       // Entering Edit mode (clean or dirty) MUST skip meta.rev & manual Refresh note refetches
-      await enterNoteEdit(stageHost)
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
       await waitForProseMirror(stageHost)
       const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'

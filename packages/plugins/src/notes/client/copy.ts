@@ -361,6 +361,9 @@ export const notesPropertiesToggleLabel = (count: number, locale: HelmxLocale): 
 export const notesNewNoteShortcutTitle = (locale: HelmxLocale): string =>
   loc(locale, 'New Note (N)', '新建笔记 (N)')
 
+export const notesEditShortcutTitle = (locale: HelmxLocale): string =>
+  loc(locale, 'Edit (E)', '编辑 (E)')
+
 export const notesDoneShortcutTitle = (locale: HelmxLocale): string => {
   const shortcut = formatShortcutDisplay('Mod+Enter')
   return loc(locale, `Save and return to reading (Esc / ${shortcut})`, `保存并返回阅读模式 (Esc / ${shortcut})`)

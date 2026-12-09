@@ -426,23 +426,6 @@ export async function clickMenuItemByText(scope: ParentNode, text: string): Prom
   await act(async () => {})
 }
 
-/**
- * Enter note edit mode via the note `...` menu item — the reading-mode entry that works for
- * touch as well as mouse (TabStrip tab menu in library mode, topbar "Note actions" in a
- * Document Tab). No standalone Edit button exists outside the menu.
- */
-export async function enterNoteEdit(scope: ParentNode, editText = 'Edit'): Promise<void> {
-  const trigger =
-    scope.querySelector<HTMLElement>('.notes-tabstrip .helmx-tab-strip-menu-btn') ??
-    scope.querySelector<HTMLElement>('button[aria-label="Note actions"]')
-  assert.ok(trigger !== null, 'Expected the note `...` menu trigger')
-  await openDropdownMenu(trigger)
-  const menuId = trigger.getAttribute('aria-controls')
-  const menu = menuId !== null && menuId !== '' ? document.getElementById(menuId) : null
-  assert.ok(menu !== null, 'Opened note `...` menu must be linked via aria-controls')
-  await clickMenuItemByText(menu, editText)
-}
-
 export async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
   const deadline = Date.now() + 5_000
   while (Date.now() < deadline) {

@@ -65,6 +65,7 @@ import {
   notesDeleteSharedAssetsNotice,
   notesDiscardCloseTabsBody,
   notesDoneShortcutTitle,
+  notesEditShortcutTitle,
   notesNewNoteShortcutTitle,
   notesOpenTabsCountLabel,
   notesRemoteNodeOfflineHint,
@@ -85,37 +86,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const [pendingDeleteFolder, setPendingDeleteFolder] = useState<PendingDeleteFolder | null>(null)
   const [deletingFolder, setDeletingFolder] = useState(false)
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
-  const [copiedContentKey, setCopiedContentKey] = useState<string | null>(null)
-  const copyFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const workspaceRef = useRef<HTMLDivElement | null>(null)
   const assignWorkspaceRef = useCallback((el: HTMLDivElement | null): void => {
     workspaceRef.current = el
     setPortalContainer(el)
   }, [])
-
-  useEffect(
-    () => () => {
-      if (copyFeedbackTimerRef.current !== null) {
-        clearTimeout(copyFeedbackTimerRef.current)
-        copyFeedbackTimerRef.current = null
-      }
-    },
-    [],
-  )
-
-  const handleCopyFullNote = useCallback(
-    async (tabKey: string): Promise<void> => {
-      const ok = await model.copyNoteContent(tabKey, 'clean')
-      if (!ok) return
-      setCopiedContentKey(tabKey)
-      if (copyFeedbackTimerRef.current !== null) clearTimeout(copyFeedbackTimerRef.current)
-      copyFeedbackTimerRef.current = setTimeout(() => {
-        copyFeedbackTimerRef.current = null
-        setCopiedContentKey((prev) => (prev === tabKey ? null : prev))
-      }, 1500)
-    },
-    [model.copyNoteContent],
-  )
 
   const tabStripLabels = useMemo<TabStripLabels>(
     () => ({
@@ -341,20 +316,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={isEditing} onSelect={run(() => model.askAiForNote(item.key))}>
             {t(NOTES_COPY.askAi)}
           </DropdownMenuItem>
-          {!isEditing ? (
-            <DropdownMenuItem
-              icon="edit"
-              shortcut={<Kbd size="sm" desktopOnly>E</Kbd>}
-              onSelect={run(() => model.startEdit(item.key, 'body'))}
-            >
-              {t(NOTES_COPY.edit)}
-            </DropdownMenuItem>
-          ) : null}
           <DropdownMenuItem icon="history" onSelect={run(() => model.historyDrawer.openForTab(item.key))}>
             {t(NOTES_COPY.versionHistory)}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem icon="copy" onSelect={run(() => void handleCopyFullNote(item.key))}>
+          <DropdownMenuItem icon="copy" onSelect={run(() => void model.copyNoteContent(item.key, 'clean'))}>
             {t(NOTES_COPY.copyContent)}
           </DropdownMenuItem>
           {hasFrontmatter ? (
@@ -383,7 +349,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         </>
       )
     },
-    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.startEdit, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.reloadNote, model.requestDelete, handleCopyFullNote, t],
+    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.reloadNote, model.requestDelete, t],
   )
 
   const autoSaveStatusLabel = docEditing
@@ -450,14 +416,17 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             align="end"
           />
         ) : null}
-        <IconButton
-          variant="ghost"
+        <Button
+          variant="secondary"
           size="sm"
-          icon={copiedContentKey === activeNoteTabKey ? 'check' : 'copy'}
-          label={copiedContentKey === activeNoteTabKey ? t(NOTES_COPY.contentCopied) : t(NOTES_COPY.copyContent)}
+          icon="edit"
+          title={notesEditShortcutTitle(model.locale)}
+          aria-label={t(NOTES_COPY.edit)}
           disabled={disableWhenLoading && activeNote === undefined}
-          onClick={() => void handleCopyFullNote(activeNoteTabKey)}
-        />
+          onClick={() => model.startEdit(activeNoteTabKey, 'body')}
+        >
+          <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
+        </Button>
       </>
     )
 
@@ -571,25 +540,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         <DropdownMenuPortal container={portalContainer ?? undefined}>
           <DropdownMenuContent align="end" sideOffset={4}>
             {!docEditing ? (
-              <>
-                <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={activeNote === undefined} onSelect={() => model.askAiForNote(activeNoteTabKey)}>
-                  {t(NOTES_COPY.askAi)}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  icon="edit"
-                  shortcut={<Kbd size="sm" desktopOnly>E</Kbd>}
-                  disabled={activeNote === undefined}
-                  onSelect={() => model.startEdit(activeNoteTabKey, 'body')}
-                >
-                  {t(NOTES_COPY.edit)}
-                </DropdownMenuItem>
-              </>
+              <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={activeNote === undefined} onSelect={() => model.askAiForNote(activeNoteTabKey)}>
+                {t(NOTES_COPY.askAi)}
+              </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem icon="history" disabled={activeNote === undefined} onSelect={() => model.historyDrawer.openForTab(activeNoteTabKey)}>
               {t(NOTES_COPY.versionHistory)}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem icon="copy" disabled={activeNote === undefined} onSelect={() => void handleCopyFullNote(activeNoteTabKey)}>
+            <DropdownMenuItem icon="copy" disabled={activeNote === undefined} onSelect={() => void model.copyNoteContent(activeNoteTabKey, 'clean')}>
               {t(NOTES_COPY.copyContent)}
             </DropdownMenuItem>
             {activeHasFrontmatter ? (
