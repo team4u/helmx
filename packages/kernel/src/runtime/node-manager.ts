@@ -10,6 +10,7 @@ import {
   type EnvExecRequest,
   type EnvExecResponse,
   type HubAccessInfo,
+  type LocalizedText,
   type NodeAutoUpgradeStatus,
   type NodeConnectGuide,
   type NodeDirectoryListing,
@@ -182,7 +183,12 @@ export class NodeManager {
   }
 
   /** Publish a global notification event via EventHub. */
-  publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }): void {
+  publishNotification(payload: {
+    level: 'info' | 'warning' | 'error'
+    title: LocalizedText
+    body?: LocalizedText
+    view?: string
+  }): void {
     this.events.publish('notification', payload)
   }
 

@@ -258,6 +258,38 @@ export function describeNodeAutoUpgrade(
   }
 }
 
+export interface NodeAutoUpgradeBadge {
+  tone: 'neutral' | 'accent' | 'warn' | 'err'
+  label: string
+  title: string
+}
+
+/**
+ * Project a node's auto-upgrade status into a restrained card-level badge when operator visibility matters
+ * (active upgrade while online, exhausted failure, or manual-upgrade-required passive skips).
+ */
+export function describeNodeAutoUpgradeBadge(
+  node: NodeInfo,
+  t: WebMessageTranslator,
+): NodeAutoUpgradeBadge | null {
+  if (isNodeLocal(node) || node.autoUpgrade === undefined) return null
+  const { autoUpgrade } = node
+  const detail = describeNodeAutoUpgrade(autoUpgrade, t)
+  if (autoUpgrade.status === 'upgrading' && isNodeOnline(node)) {
+    return { tone: 'accent', label: t('nodes.card.autoUpgrade.upgrading'), title: detail.title }
+  }
+  if (autoUpgrade.status === 'failed' && autoUpgrade.exhausted === true) {
+    return { tone: 'err', label: t('nodes.card.autoUpgrade.failed'), title: detail.title }
+  }
+  if (autoUpgrade.status === 'not_supported') {
+    return { tone: 'warn', label: t('nodes.card.autoUpgrade.manualRequired'), title: detail.title }
+  }
+  if (autoUpgrade.status === 'unknown_mode') {
+    return { tone: 'neutral', label: t('nodes.card.autoUpgrade.manualRequired'), title: detail.title }
+  }
+  return null
+}
+
 /** Whether the drawer should offer a manual retry button for Hub-managed auto-upgrade. */
 export function canRetryNodeAutoUpgrade(node: NodeInfo | null): boolean {
   return (

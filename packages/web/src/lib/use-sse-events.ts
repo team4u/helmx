@@ -13,6 +13,8 @@ import type {
   HelmxSnapshot,
   HelmxTransientLiveDeltaFrame,
   HelmxTransientLiveFrame,
+  LocalizedText,
+  NotificationEvent,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { captureAuthTokenSnapshot, isCurrentAuthSnapshot } from './api.js'
@@ -51,7 +53,7 @@ import {
 import { activeRightStageFrame, collectRightStageConversationIds } from './right-stage-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
-import { modalConversationId } from './types.js'
+import { modalConversationId, type ToastNotice } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
 export interface UseSseEventsOptions {
@@ -317,6 +319,20 @@ function observeLiveFrameClocks(lives: ReadonlyArray<{ updatedAt?: unknown }> | 
   if (!Array.isArray(lives)) return
   for (const live of lives) {
     if (typeof live?.updatedAt === 'number') observeServerEpoch(live.updatedAt)
+  }
+}
+
+/** Project a wire `NotificationEvent` (whose title/body may be `LocalizedText`) into a client `ToastNotice` input. */
+export function notificationEventToToastNotice(
+  event: NotificationEvent,
+  translate: (text: LocalizedText) => string,
+): Omit<ToastNotice, 'id' | 'createdAt'> {
+  const { conversationId, title, body, browser: _browser, suppressWhenViewing: _suppress, ...rest } = event
+  return {
+    ...rest,
+    title: translate(title),
+    ...(body !== undefined ? { body: translate(body) } : {}),
+    ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
   }
 }
 

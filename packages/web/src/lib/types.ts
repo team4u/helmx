@@ -118,9 +118,11 @@ export interface GroupedUiSpecs {
 export interface ToastNotice
   extends Omit<NotificationEvent, 'conversationId' | 'title' | 'body' | 'browser' | 'suppressWhenViewing'> {
   id: string
-  createdAt: number
+  /** Display title resolved to the active UI locale when ingested from server events. */
   title: string
+  /** Optional display body resolved to the active UI locale when ingested from server events. */
   body?: string
+  createdAt: number
   /** Explicit structured navigation target rendered as the toast action button. */
   target?: ResolvedTarget
 }

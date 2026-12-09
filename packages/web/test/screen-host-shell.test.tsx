@@ -723,6 +723,40 @@ describe("screen-host-shell", () => {
       ['n-5', 'n-4', 'n-3', 'n-2'],
     )
 
+    // 2d) 服务端 LocalizedText 通知经 notificationEventToToastNotice 按当前 locale 解析并去重
+    const { notificationEventToToastNotice } = await import('../src/lib/use-sse-events.js')
+    const localizedEvent = {
+      type: 'notification' as const,
+      level: 'warning' as const,
+      title: { en: 'Auto-upgrade failed for node mac', 'zh-CN': '节点 mac 自动升级失败' },
+      body: { en: 'Open node details.', 'zh-CN': '查看节点详情。' },
+      view: 'nodes:mac',
+    }
+    const i18nStore = makeTestStore({ locale: 'zh-CN' })
+    try {
+      i18nStore.pushNotice(notificationEventToToastNotice(localizedEvent, i18nStore.translate))
+      i18nStore.pushNotice(notificationEventToToastNotice(localizedEvent, i18nStore.translate))
+      assert.equal(i18nStore.getNotices().length, 1, '同一 LocalizedText 通知解析后应按标题与正文去重')
+      assert.equal(i18nStore.getNotices()[0]?.title, '节点 mac 自动升级失败')
+      assert.equal(i18nStore.getNotices()[0]?.body, '查看节点详情。')
+      assert.equal(i18nStore.getNotices()[0]?.view, 'nodes:mac')
+
+      mount(
+        <HostStoreProviders value={i18nStore}>
+          <ToastOverlay />
+        </HostStoreProviders>,
+      )
+      assert.equal(host?.querySelector('.toast-title')?.textContent, '节点 mac 自动升级失败')
+      assert.equal(host?.querySelector('.toast-body')?.textContent, '查看节点详情。')
+
+      i18nStore.setLocale('en')
+      const enNotice = notificationEventToToastNotice(localizedEvent, i18nStore.translate)
+      assert.equal(enNotice.title, 'Auto-upgrade failed for node mac')
+      assert.equal(enNotice.body, 'Open node details.')
+    } finally {
+      i18nStore.dispose()
+    }
+
     // 3) Sidebar 折叠 / 展开按钮联动 toggleSidebarCollapsed
     let toggleCount = 0
     const expandedStore = makeTestStore({

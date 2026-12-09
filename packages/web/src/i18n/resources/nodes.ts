@@ -128,6 +128,18 @@ export const nodesMessages = {
     en: 'Auto-upgrade skipped (legacy node)',
     'zh-CN': '已跳过自动升级（旧版节点）',
   },
+  'nodes.card.autoUpgrade.upgrading': {
+    en: 'Upgrading',
+    'zh-CN': '升级中',
+  },
+  'nodes.card.autoUpgrade.failed': {
+    en: 'Upgrade failed',
+    'zh-CN': '升级失败',
+  },
+  'nodes.card.autoUpgrade.manualRequired': {
+    en: 'Manual upgrade',
+    'zh-CN': '需手动升级',
+  },
 
   // Remote enrollment section
   'nodes.drawer.enrollSection': {

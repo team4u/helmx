@@ -579,8 +579,13 @@ describe('EventHub.publish event shapes', () => {
     assert.throws(() => hub.publish('notification', { title: 'missing level' }), /notification/)
     assert.throws(() => hub.publish('notification', { level: 'info' }), /notification/)
     assert.throws(() => hub.publish('notification', { level: 'info', title: '' }), /notification/)
+    assert.throws(() => hub.publish('notification', { level: 'info', title: '   ' }), /notification/)
+    assert.throws(() => hub.publish('notification', { level: 'info', title: {} }), /notification/)
+    assert.throws(() => hub.publish('notification', { level: 'info', title: { en: '   ' } }), /notification/)
+    assert.throws(() => hub.publish('notification', { level: 'info', title: { fr: 'bonjour' } as never }), /notification/)
     assert.throws(() => hub.publish('notification', { level: 'info', title: 42 as never }), /notification/)
     assert.throws(() => hub.publish('notification', { level: 'info', title: 'x', body: 1 as never }), /notification/)
+    assert.throws(() => hub.publish('notification', { level: 'info', title: 'x', body: {} as never }), /notification/)
     assert.throws(
       () => hub.publish('notification', { level: 'info', title: 'x', conversationId: 1.5 }),
       /notification/,
@@ -591,10 +596,29 @@ describe('EventHub.publish event shapes', () => {
     )
     assert.equal(hub.seq, 1, 'invalid input must not advance seq')
     assert.deepEqual(persistedSeqs, [1], 'invalid input must not persist seq')
-    hub.publish('notification', { level: 'warning', title: 'only title' })
-    hub.publish('notification', { level: 'error', title: 'full fields', body: 'details', conversationId: 9 })
-    assert.equal(hub.seq, 3)
-    assert.deepEqual(persistedSeqs, [1, 2, 3])
+    const frames: HelmxEventFrame[] = []
+    const off = hub.subscribe((f) => frames.push(f))
+    try {
+      hub.publish('notification', { level: 'warning', title: 'only title' })
+      hub.publish('notification', { level: 'error', title: 'full fields', body: 'details', conversationId: 9 })
+      hub.publish('notification', {
+        level: 'warning',
+        title: { en: 'Auto-upgrade failed', 'zh-CN': '自动升级失败' },
+        body: { en: 'Check node details', 'zh-CN': '查看节点详情' },
+        view: 'nodes:mac',
+      })
+    } finally {
+      off()
+    }
+    assert.deepEqual(frames.at(-1)?.event, {
+      type: 'notification',
+      level: 'warning',
+      title: { en: 'Auto-upgrade failed', 'zh-CN': '自动升级失败' },
+      body: { en: 'Check node details', 'zh-CN': '查看节点详情' },
+      view: 'nodes:mac',
+    })
+    assert.equal(hub.seq, 4)
+    assert.deepEqual(persistedSeqs, [1, 2, 3, 4])
   })
 
   it('node.changed accepts enveloped and unwrapped shapes, preserving complete NodeInfo including health and removed', () => {

@@ -18,11 +18,11 @@
  *   1. Never upgrades before `isHubReady()` (`KernelRuntime.started`, set after node-join grace,
  *      `pluginHost.start()`, conversation alignment, `harness.resume()`, and `pluginHost.reconcile()`).
  *      Eligible nodes connecting earlier park in `pending` and wake on `onHubReady()`.
- *   2. Online stability dwell gate: initial connections wait `connectDwellMs` (default 5s) to
- *      debounce brief glitches without slowing normal servers, whereas reconnects after prior
- *      failures/interrupts require `reconnectDwellMs` (default 30s) continuous connection and
- *      wait for `max(backoffUntil, connectedAt + reconnectDwellMs)` so DarkWake/Power Nap wakes
- *      cannot bypass dwell even after a long sleep expires `backoffUntil`.
+ *   2. Online stability dwell gate: initial connections wait `connectDwellMs` (default 45s) to
+ *      filter macOS DarkWake/Power Nap wakes and brief glitches without impacting always-on servers,
+ *      whereas reconnects after prior failures/interrupts require `reconnectDwellMs` (default 60s)
+ *      continuous connection and wait for `max(backoffUntil, connectedAt + reconnectDwellMs)` so
+ *      DarkWake/Power Nap wakes cannot bypass dwell even after a long sleep expires `backoffUntil`.
  *   3. Before triggering `upgradeNode`, queries `describeNodeBusy(nodeId)` synchronously.
  *      Explicit boundary: covers Hub-tracked conversations bound to the node (active runs,
  *      queued inbox, compactions, settling `turn_settled` hooks), active/pending passthrough
@@ -54,14 +54,17 @@
  * - **D. Observability**:
  *   Every state transition (`pending` / `upgrading` / `failed` / `source_skipped` / `unknown_mode`
  *   / `not_supported` / cleared on convergence) updates `statusOf(nodeId)` (projected onto
- *   `NodeInfo.autoUpgrade`), publishes `node.changed`, and logs a diagnostic line. Terminal skips
- *   emit one `info` notification; recoverable failures stay silent during retries and emit a single
- *   `warning` notification (deep-linking to `nodes:<nodeId>`) only once retries are exhausted.
+ *   `NodeInfo.autoUpgrade`), publishes `node.changed`, and logs a diagnostic line. Passive capability
+ *   or mode skips (`source_skipped`, `unknown_mode`, `not_supported`) stay silent on the global
+ *   toast bus (surfaced in Node Center / NodeDetailDrawer instead); recoverable failures stay silent
+ *   during retries and emit a single localized `warning` notification (deep-linking to `nodes:<nodeId>`)
+ *   only once retries are exhausted.
  */
 import {
   compareStrictSemver,
   HelmxError,
   isStrictSemver,
+  type LocalizedText,
   type NodeAutoUpgradePhase,
   type NodeAutoUpgradeStatus,
   type NodeInstallMode,
@@ -69,8 +72,8 @@ import {
 } from '@helmx/protocol'
 
 export const DEFAULT_AUTO_UPGRADE_BUSY_POLL_MS = 5_000
-export const DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS = 5_000
-export const DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS = 30_000
+export const DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS = 45_000
+export const DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS = 60_000
 export const DEFAULT_AUTO_UPGRADE_RETRY_BASE_MS = 60_000
 export const DEFAULT_AUTO_UPGRADE_RETRY_MAX_MS = 15 * 60_000
 export const DEFAULT_AUTO_UPGRADE_MAX_ATTEMPTS = 4
@@ -93,9 +96,9 @@ export function resolveAutoUpgradeNodesEnabled(env: NodeJS.ProcessEnv = process.
 export interface NodeAutoUpgradeRetryPolicy {
   /** Delay between busy re-checks while a node has active Hub-visible work (default 5_000ms). */
   busyPollMs?: number
-  /** Initial stability dwell window after first connection before auto-upgrading (default 5_000ms; 0 disables). */
+  /** Initial stability dwell window after first connection before auto-upgrading (default 45_000ms; 0 disables). */
   connectDwellMs?: number
-  /** Stability dwell window after reconnects following prior failures or interruptions (default 30_000ms; 0 disables). */
+  /** Stability dwell window after reconnects following prior failures or interruptions (default 60_000ms; 0 disables). */
   reconnectDwellMs?: number
   /** Base exponential backoff delay after a recoverable failure or transient interrupt (default 60_000ms). */
   retryBaseMs?: number
@@ -113,7 +116,11 @@ export interface NodeAutoUpgradeDeps {
   isEnabled(): boolean
   isHubReady(): boolean
   getTargetVersion(): string
-  getOnlineNode(nodeId: string): { version?: string; installMode?: NodeInstallMode } | undefined
+  getOnlineNode(nodeId: string): {
+    version?: string
+    installMode?: NodeInstallMode
+    upgradeSupport?: { readonly upgrade: boolean }
+  } | undefined
   listOnlineNodeIds(): string[]
   hasNode(nodeId: string): boolean
   hasUpgradeInFlight(nodeId: string): boolean
@@ -124,7 +131,12 @@ export interface NodeAutoUpgradeDeps {
    */
   runUpgrade(nodeId: string, targetVersion: string, options?: { force?: boolean }): Promise<NodeUpgradeResult>
   publishNodeChanged(nodeId: string): void
-  publishNotification(payload: { level: 'info' | 'warning' | 'error'; title: string; body?: string; view?: string }): void
+  publishNotification(payload: {
+    level: 'info' | 'warning' | 'error'
+    title: LocalizedText
+    body?: LocalizedText
+    view?: string
+  }): void
   log(message: string): void
   policy?: NodeAutoUpgradeRetryPolicy
 }
@@ -142,6 +154,7 @@ interface InternalEntry {
   exhaustedAt?: number
   disconnectedSinceExhausted: boolean
   manualRetryPending: boolean
+  handshakeUnsupported: boolean
   reason?: string
   notifiedTerminal: boolean
   timer?: NodeJS.Timeout
@@ -154,22 +167,11 @@ interface ConnectionState {
 
 type EvalTrigger = 'connect' | 'hub_ready' | 'timer' | 'manual_retry'
 
-/** Terminal capability skip derived from an upgrade rejection (keyed on the explicit `HelmxError.code`). */
-interface TerminalSkip {
-  status: 'source_skipped' | 'not_supported'
-  level: 'info' | 'warning'
-  title: string
-}
-
 /** `undefined` means the rejection is not a terminal skip (busy, offline, cooldown, or recoverable failure). */
-function classifyTerminalSkip(error: unknown, nodeId: string): TerminalSkip | undefined {
+function classifyTerminalSkip(error: unknown): 'source_skipped' | 'not_supported' | undefined {
   if (!(error instanceof HelmxError)) return undefined
-  if (error.code === 'node_upgrade_source_mode') {
-    return { status: 'source_skipped', level: 'info', title: `Auto-upgrade skipped for source node ${nodeId}` }
-  }
-  if (error.code === 'node_upgrade_not_supported') {
-    return { status: 'not_supported', level: 'warning', title: `Auto-upgrade not supported on node ${nodeId}` }
-  }
+  if (error.code === 'node_upgrade_source_mode') return 'source_skipped'
+  if (error.code === 'node_upgrade_not_supported') return 'not_supported'
   return undefined
 }
 
@@ -370,6 +372,14 @@ export class NodeAutoUpgradeCoordinator {
         { nodeId, installMode: conn.installMode },
       )
     }
+    if (conn.upgradeSupport?.upgrade === false) {
+      throw new HelmxError(
+        'node_upgrade_not_supported',
+        `node ${nodeId} does not support upgrades (outdated @helmx/node)`,
+        501,
+        { nodeId },
+      )
+    }
 
     const existing = this.#entries.get(nodeId)
     if (existing !== undefined && existing.targetVersion !== targetVersion) {
@@ -483,6 +493,7 @@ export class NodeAutoUpgradeCoordinator {
         exhausted: false,
         disconnectedSinceExhausted: false,
         manualRetryPending: false,
+        handshakeUnsupported: false,
         notifiedTerminal: false,
       }
       this.#entries.set(nodeId, entry)
@@ -518,7 +529,7 @@ export class NodeAutoUpgradeCoordinator {
   }
 
   /** Emit the terminal notice for this entry at most once; must be called after the state is logged and published. */
-  #notifyTerminal(entry: InternalEntry, level: 'info' | 'warning', title: string, body: string): void {
+  #notifyTerminal(entry: InternalEntry, level: 'info' | 'warning', title: LocalizedText, body: LocalizedText): void {
     if (entry.notifiedTerminal) return
     entry.notifiedTerminal = true
     this.#deps.publishNotification({ level, title, body, view: `nodes:${entry.nodeId}` })
@@ -544,15 +555,15 @@ export class NodeAutoUpgradeCoordinator {
   }
 
   /**
-   * Record a terminal mode skip for the current connection (`source_skipped` / `unknown_mode`): an entry
-   * already in the same skip is refreshed in place (so its one-time info notice is not repeated), while
-   * any other phase is replaced by a fresh entry so attempts and the terminal notice restart.
+   * Record a passive mode/capability skip for the current connection (`source_skipped` / `unknown_mode` /
+   * `not_supported`): stays silent on the global toast bus (surfaced in Node Center and logs instead). An entry
+   * already in the same skip is refreshed in place; any other phase is replaced by a fresh entry.
    */
-  #recordModeSkip(
+  #recordPassiveSkip(
     nodeId: string,
     targetVersion: string,
     version: string,
-    skip: { status: 'source_skipped' | 'unknown_mode'; reason: string; notificationTitle: string },
+    skip: { status: 'source_skipped' | 'unknown_mode' | 'not_supported'; reason: string; handshakeUnsupported?: boolean },
   ): void {
     const current = this.#entries.get(nodeId)
     const sameSkip = current?.status === skip.status
@@ -560,11 +571,11 @@ export class NodeAutoUpgradeCoordinator {
     const entry = this.#entryOf(nodeId, targetVersion)
     const changed = !sameSkip || entry.reason !== skip.reason
     this.#transition(entry, skip.status, skip.reason)
+    entry.handshakeUnsupported = skip.handshakeUnsupported === true
     if (changed) {
       this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=${skip.status} version=${version} target=${targetVersion}`)
       this.#deps.publishNodeChanged(nodeId)
     }
-    this.#notifyTerminal(entry, 'info', skip.notificationTitle, skip.reason)
   }
 
   #scheduleFailedWait(entry: InternalEntry, waitMs: number): void {
@@ -602,11 +613,18 @@ export class NodeAutoUpgradeCoordinator {
       `[node-auto-upgrade] node=${entry.nodeId} status=failed exhausted=true target=${targetVersion} attempt=${entry.attempts}/${this.#maxAttempts} reason="${reason}"`,
     )
     this.#deps.publishNodeChanged(entry.nodeId)
+    const version = targetVersion.replace(/^v/i, '')
     this.#notifyTerminal(
       entry,
       'warning',
-      `Auto-upgrade failed for node ${entry.nodeId}`,
-      `${reason} (stopped after ${entry.attempts} attempts; check the node environment or run a manual upgrade)`,
+      {
+        en: `Auto-upgrade failed for node ${entry.nodeId}`,
+        'zh-CN': `节点 ${entry.nodeId} 自动升级失败`,
+      },
+      {
+        en: `Stopped after ${entry.attempts} failed attempts to upgrade to v${version}. Open node details to inspect diagnostics or run a manual upgrade.`,
+        'zh-CN': `自动升级至 v${version} 连续失败 ${entry.attempts} 次，已停止自动重试；点击查看节点诊断详情或手动升级。`,
+      },
     )
   }
 
@@ -659,10 +677,9 @@ export class NodeAutoUpgradeCoordinator {
 
     // Source/link mode exemption: always skip npm self-upgrade regardless of version lag.
     if (conn.installMode === 'source') {
-      this.#recordModeSkip(nodeId, targetVersion, conn.version, {
+      this.#recordPassiveSkip(nodeId, targetVersion, conn.version, {
         status: 'source_skipped',
         reason: `source_mode: node ${nodeId} (${conn.version}) runs in source/link mode (Hub ${targetVersion}); update source checkout and restart helmx-node manually`,
-        notificationTitle: `Auto-upgrade skipped for source node ${nodeId}`,
       })
       return
     }
@@ -676,22 +693,37 @@ export class NodeAutoUpgradeCoordinator {
         reportedMode === undefined
           ? 'did not report installMode'
           : `reported unknown installMode (${String(reportedMode)})`
-      this.#recordModeSkip(nodeId, targetVersion, conn.version, {
+      this.#recordPassiveSkip(nodeId, targetVersion, conn.version, {
         status: 'unknown_mode',
         reason: `unknown_mode: legacy node ${nodeId} (${conn.version}) ${modeDetail} (Hub ${targetVersion}); auto-upgrade skipped — restart or upgrade helmx-node manually once`,
-        notificationTitle: `Auto-upgrade skipped for legacy node ${nodeId}`,
       })
       return
     }
 
-    // If a node previously skipped as `source_skipped` or `unknown_mode` reconnects as `release`, clear the old skip.
+    // Handshake capability gate: skip upfront when the connected daemon did not declare upgrade support,
+    // avoiding a dwell wait and fake `upgrading` transition that would immediately fail with 501.
+    if (conn.upgradeSupport?.upgrade === false) {
+      this.#recordPassiveSkip(nodeId, targetVersion, conn.version, {
+        status: 'not_supported',
+        reason: `node ${nodeId} does not support upgrades (outdated @helmx/node)`,
+        handshakeUnsupported: true,
+      })
+      return
+    }
+
+    // Clear prior passive skips once the node reconnects as an upgrade-capable release daemon.
     const skipped = this.#entries.get(nodeId)
-    if (skipped !== undefined && (skipped.status === 'source_skipped' || skipped.status === 'unknown_mode')) {
+    if (
+      skipped !== undefined &&
+      (skipped.status === 'source_skipped' ||
+        skipped.status === 'unknown_mode' ||
+        (skipped.status === 'not_supported' && skipped.handshakeUnsupported))
+    ) {
       this.#drop(nodeId)
     }
     const activeEntry = this.#entries.get(nodeId)
 
-    // Terminal capability skip (`not_supported`) for this (nodeId, targetVersion).
+    // Terminal capability skip (`not_supported` returned by RPC) for this (nodeId, targetVersion).
     if (activeEntry !== undefined && activeEntry.status === 'not_supported') {
       return
     }
@@ -820,13 +852,13 @@ export class NodeAutoUpgradeCoordinator {
       }
       const message = error instanceof Error ? error.message : String(error)
 
-      // Terminal capability rejection: no retry timer, no further attempts for this (nodeId, targetVersion).
-      const terminal = classifyTerminalSkip(error, nodeId)
-      if (terminal !== undefined) {
-        this.#transition(entry, terminal.status, message)
-        this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=${terminal.status} target=${targetVersion} reason="${message}"`)
+      // Terminal capability rejection: no retry timer, no further attempts, silent on global toast bus.
+      const terminalStatus = classifyTerminalSkip(error)
+      if (terminalStatus !== undefined) {
+        this.#transition(entry, terminalStatus, message)
+        entry.handshakeUnsupported = false
+        this.#deps.log(`[node-auto-upgrade] node=${nodeId} status=${terminalStatus} target=${targetVersion} reason="${message}"`)
         this.#deps.publishNodeChanged(nodeId)
-        this.#notifyTerminal(entry, terminal.level, terminal.title, message)
         return
       }
 
