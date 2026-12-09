@@ -4888,13 +4888,19 @@ describe('builtin:terminal client frontend', () => {
       }
     }
 
-    // Server-synced preferences: the browser fallback (unhydrated doc) must equal the backend initial doc,
-    // modulo the client normalizing delay steps to `value: String(delayMs)`.
+    // Server-synced preferences: the browser defaults (unhydrated fallback AND the payload written by
+    // "reset macros") mirror the backend initial doc, except the documented `kb-enter` icon delta
+    // (client `corner-down-left`, backend initial `corner-down-right`); delay steps are normalized client-side.
     const { DEFAULT_AGENT_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS } = await import('../src/terminal/client/keybindings.ts')
     const { DEFAULT_TERMINAL_KEYBINDINGS, DEFAULT_MOBILE_TOOLBAR_IDS: backendToolbarIds } = await import('../src/terminal/contracts.ts')
     const normalizeSteps = (kbs: ReadonlyArray<{ steps: ReadonlyArray<{ kind: string; value: string; delayMs?: number }> }>) =>
       kbs.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ kind: s.kind, value: s.kind === 'delay' ? String(s.delayMs) : s.value, delayMs: s.delayMs })) }))
-    assert.deepEqual(normalizeSteps(DEFAULT_AGENT_KEYBINDINGS), normalizeSteps(DEFAULT_TERMINAL_KEYBINDINGS))
+    const browserDefaults = normalizeSteps(DEFAULT_AGENT_KEYBINDINGS).map((kb) =>
+      kb.id === 'kb-enter' ? { ...kb, icon: 'corner-down-right' } : kb,
+    )
+    assert.deepEqual(browserDefaults, normalizeSteps(DEFAULT_TERMINAL_KEYBINDINGS))
+    assert.equal(DEFAULT_AGENT_KEYBINDINGS.find((kb) => kb.id === 'kb-enter')!.icon, 'corner-down-left')
+    assert.equal(DEFAULT_TERMINAL_KEYBINDINGS.find((kb) => kb.id === 'kb-enter')!.icon, 'corner-down-right')
     assert.deepEqual([...DEFAULT_MOBILE_TOOLBAR_IDS], [...backendToolbarIds])
   })
 

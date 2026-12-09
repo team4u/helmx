@@ -222,7 +222,7 @@ export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
     id: 'kb-compact', label: '/compact', icon: 'sparkles', showInDesktop: true, builtin: true,
     steps: [{ kind: 'text', value: '/compact' }, { kind: 'delay', value: '40', delayMs: 40 }, { kind: 'key', value: 'Enter' }],
   },
-  { id: 'kb-enter', label: 'Enter', icon: 'corner-down-right', steps: [{ kind: 'key', value: 'Enter' }], showInDesktop: false, builtin: true },
+  { id: 'kb-enter', label: 'Enter', icon: 'corner-down-left', steps: [{ kind: 'key', value: 'Enter' }], showInDesktop: false, builtin: true },
 ]
 
 export const DEFAULT_SHORTCUTS: readonly TerminalShortcutItem[] = DEFAULT_AGENT_KEYBINDINGS
