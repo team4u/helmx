@@ -118,6 +118,7 @@ export interface AcpFreshSlotOptions {
   dedicated: boolean
   mcpServers: AcpMcpServerHttpSpec[]
   requireMcpHttp?: boolean
+  /** Handed over on entry: disposed whenever the open fails, owned by the slot once it succeeds. */
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
   signal?: AbortSignal
@@ -567,14 +568,10 @@ export class AcpProcessPool {
       })
       launchCleanup = launch.cleanupLogFile
 
-      const launched = await this.launchAcpTransport(launch, {
-        nodeId,
-        cwd,
-        timeoutMs: this.probeTimeoutMs,
-        signal,
-      })
-      transport = launched.transport
-      const { initInfo } = launched
+      // Take ownership of the transport first so the `finally` below keeps closing it in the original order.
+      const probeTransport = await this.openAcpTransport(launch, { nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal })
+      transport = probeTransport
+      const initInfo = await this.initializeTransport(probeTransport, this.probeTimeoutMs, signal)
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
       const sessionRaw = await this.requestSessionOpenWithAuth({
@@ -583,7 +580,7 @@ export class AcpProcessPool {
         timeoutMs: this.probeTimeoutMs,
         signal,
         open: () =>
-          launched.transport.request(
+          probeTransport.request(
             'session/new',
             { cwd, mcpServers: [] },
             { timeoutMs: this.probeTimeoutMs, signal },
@@ -903,6 +900,8 @@ export class AcpProcessPool {
     const { record, ...rest } = opts
     const persistedSessionId = record.acpSessionId
     if (!persistedSessionId) {
+      // Rejected before `openSlot` takes over, so the handed-over token is released here.
+      opts.tokenHandle?.dispose()
       throw new HelmxError(
         'acp_session_unresumable',
         `ACP execution '${record.executionId}' has no persisted acpSessionId and cannot be resumed`,
@@ -1347,7 +1346,8 @@ export class AcpProcessPool {
 
   /**
    * Reserves capacity, launches + initializes the CLI, binds the MCP token, then lets `openSession` run the
-   * session RPC (`session/new` vs resume/load). Any failure releases the reservation, token, process and log file.
+   * session RPC (`session/new` vs resume/load). Every failure releases in order: reservation, handed-over token,
+   * process, log file.
    */
   private async openSlot(
     params: AcpFreshSlotOptions,
@@ -1357,12 +1357,10 @@ export class AcpProcessPool {
       mcpServers: AcpMcpServerHttpSpec[]
     }) => Promise<ParsedSessionCatalog>,
   ): Promise<AcpSessionSlot> {
-    this.ensureCapacityForAgent(params.agent)
-    this.openingByAgent.set(params.agent.id, (this.openingByAgent.get(params.agent.id) ?? 0) + 1)
-    let reservedReleased = false
+    let openingReserved = false
     const releaseOpening = (): void => {
-      if (reservedReleased) return
-      reservedReleased = true
+      if (!openingReserved) return
+      openingReserved = false
       const next = (this.openingByAgent.get(params.agent.id) ?? 1) - 1
       if (next <= 0) this.openingByAgent.delete(params.agent.id)
       else this.openingByAgent.set(params.agent.id, next)
@@ -1371,6 +1369,11 @@ export class AcpProcessPool {
     let transport: AcpJsonRpcTransport | undefined
     let cleanupLogFile: (() => void) | undefined
     try {
+      // Capacity is checked synchronously, before the first await, so concurrent openers cannot overshoot.
+      this.ensureCapacityForAgent(params.agent)
+      this.openingByAgent.set(params.agent.id, (this.openingByAgent.get(params.agent.id) ?? 0) + 1)
+      openingReserved = true
+
       const launch = prepareAcpLaunch({
         command: params.agent.command,
         args: params.agent.args,
@@ -1381,14 +1384,13 @@ export class AcpProcessPool {
         logKey: params.executionId,
       })
       cleanupLogFile = launch.cleanupLogFile
-      const launched = await this.launchAcpTransport(launch, {
+      transport = await this.openAcpTransport(launch, {
         nodeId: params.nodeId,
         cwd: params.cwd,
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
         signal: params.signal,
       })
-      transport = launched.transport
-      const { initInfo } = launched
+      const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, params.signal)
 
       if (params.requireMcpHttp && !initInfo.supportsMcpHttp) {
         throw new HelmxError(
@@ -1447,14 +1449,11 @@ export class AcpProcessPool {
     }
   }
 
-  /**
-   * Starts the prepared launch, wraps the pipe in a JSON-RPC transport and completes `initialize`.
-   * A failed start closes the transport before rethrowing; the caller keeps owning `launch.cleanupLogFile`.
-   */
-  private async launchAcpTransport(
+  /** Starts the prepared launch and wraps the pipe in a JSON-RPC transport; the caller owns closing both. */
+  private async openAcpTransport(
     launch: PreparedLaunchSpec,
     opts: { nodeId: string; cwd: string; timeoutMs: number; signal?: AbortSignal },
-  ): Promise<{ transport: AcpJsonRpcTransport; initInfo: ParsedInitializeInfo }> {
+  ): Promise<AcpJsonRpcTransport> {
     const pipe = await this.ctx.host.openPipeProcess(
       opts.nodeId,
       {
@@ -1467,17 +1466,16 @@ export class AcpProcessPool {
       },
       opts.signal,
     )
-    const transport = new AcpJsonRpcTransport({ pipe, redact: (text) => this.ctx.host.redact(text) })
-    try {
-      const initRaw = await transport.request('initialize', buildInitializeParams(), {
-        timeoutMs: opts.timeoutMs,
-        signal: opts.signal,
-      })
-      return { transport, initInfo: parseInitializeResult(initRaw) }
-    } catch (err) {
-      transport.close()
-      throw err
-    }
+    return new AcpJsonRpcTransport({ pipe, redact: (text) => this.ctx.host.redact(text) })
+  }
+
+  private async initializeTransport(
+    transport: AcpJsonRpcTransport,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<ParsedInitializeInfo> {
+    const initRaw = await transport.request('initialize', buildInitializeParams(), { timeoutMs, signal })
+    return parseInitializeResult(initRaw)
   }
 
   /**
