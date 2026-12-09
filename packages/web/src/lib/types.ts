@@ -115,9 +115,12 @@ export interface GroupedUiSpecs {
   pluginSlots: Array<QualifiedUiSpec<PluginSlotContributionSpec>>
 }
 
-export interface ToastNotice extends Omit<NotificationEvent, 'conversationId'> {
+export interface ToastNotice
+  extends Omit<NotificationEvent, 'conversationId' | 'title' | 'body' | 'browser' | 'suppressWhenViewing'> {
   id: string
   createdAt: number
+  title: string
+  body?: string
   /** Explicit structured navigation target rendered as the toast action button. */
   target?: ResolvedTarget
 }

@@ -344,10 +344,13 @@ const TEMPLATES_CHANGED_SCHEMA = Type.Object({
 
 const NOTIFICATION_SCHEMA = Type.Object({
   level: Type.Enum(['info', 'warning', 'error'] as const),
-  title: NonEmptyString,
-  body: Type.Optional(Type.String()),
+  title: NON_EMPTY_LOCALIZED_TEXT_SCHEMA,
+  body: Type.Optional(LOCALIZED_TEXT_SCHEMA),
   conversationId: Type.Optional(Type.Integer()),
   view: Type.Optional(NonEmptyString),
+  tag: Type.Optional(NonEmptyString),
+  browser: Type.Optional(Type.Boolean()),
+  suppressWhenViewing: Type.Optional(Type.Boolean()),
 })
 
 const SESSION_DOC_UPDATE_SCHEMA = Type.Object({

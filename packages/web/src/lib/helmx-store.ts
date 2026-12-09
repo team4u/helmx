@@ -988,13 +988,16 @@ export class HelmxExternalStore {
 
   pushNotice = (notice: Omit<ToastNotice, 'id' | 'createdAt'>): void => {
     const id = `notice-${++this.noticeSequence}`
+    const isDuplicate = (existing: ToastNotice): boolean =>
+      (notice.tag !== undefined && existing.tag === notice.tag) ||
+      (existing.title === notice.title && existing.body === notice.body)
     for (const existing of this.getState().notices) {
-      if (existing.title === notice.title && existing.body === notice.body) {
+      if (isDuplicate(existing)) {
         this.clearNoticeTimer(existing.id)
       }
     }
     this.setNotices((prev) => [
-      ...prev.filter((item) => item.title !== notice.title || item.body !== notice.body),
+      ...prev.filter((item) => !isDuplicate(item)),
       { ...notice, id, createdAt: Date.now() },
     ])
     if (notice.level === 'info') {

@@ -13,6 +13,7 @@ import type { ConversationEntry, ConversationLive, ConversationSummary } from '.
 import type { ConversationLiveDelta } from './live-delta.js'
 import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
+import type { LocalizedText } from './locale.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
 import type { PluginUiContribution } from './ui.js'
 
@@ -296,12 +297,14 @@ export interface TemplatesChangedEvent {
   removed?: boolean
 }
 
-/** Human notification (e.g. Watchdog read-only diagnostic alerts). */
+/** Human notification (e.g. Watchdog read-only diagnostic alerts, standalone workflow completion). */
 export interface NotificationEvent {
   type: 'notification'
   level: 'info' | 'warning' | 'error'
-  title: string
-  body?: string
+  /** Display title (plain string or per-locale LocalizedText resolved by the active UI locale). */
+  title: LocalizedText
+  /** Optional display body (e.g. concise result preview or failure reason). */
+  body?: LocalizedText
   /** Related conversation, for click-through navigation. */
   conversationId?: number
   /**
@@ -312,6 +315,19 @@ export interface NotificationEvent {
    * render no button rather than a fake one.
    */
   view?: string
+  /** Optional stable deduplication tag replacing prior notices/OS notifications for the same entity. */
+  tag?: string
+  /**
+   * When `true` and the page is not actively foregrounded (`!isPageActive()`), also deliver a
+   * browser OS notification (gated by quiet-notify preference & permission) with click-through
+   * to `view` / `conversationId`.
+   */
+  browser?: boolean
+  /**
+   * When `true`, suppress the in-page toast if the user is already viewing the exact target
+   * represented by `view` / `conversationId` (browser delivery when `!isPageActive()` still runs).
+   */
+  suppressWhenViewing?: boolean
 }
 
 /**

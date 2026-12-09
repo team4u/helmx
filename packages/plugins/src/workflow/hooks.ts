@@ -7,7 +7,7 @@
  * - 宿主事件：conversation.upsert / conversation.deleted 触发 runs 重投影与深度登记回收，
  *   ask.upsert / ask.resolved 刷新 runs-signal 入口语义色（独立运行等待审批才亮黄灯）。
  */
-import { HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import { HelmxError, type AskSpec, type HelmxPluginContext } from '@helmx/protocol'
 import {
   DISPATCH_TOOLS_CAPABILITY_ID,
   collectCapabilityToolNames,
@@ -22,6 +22,10 @@ import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './act
 import { depthExceededError, type ManagedSubagentRegistry } from './depth.js'
 import type { RunsProjection } from './projection.js'
 import type { WorkflowService } from './runs/index.js'
+import {
+  buildStandalonePendingAskNotification,
+  findActiveStandaloneRunForConversation,
+} from './standalone-notify.js'
 
 const WORKFLOW_FORKED_BOUNDARY = buildForkedChildContextBoundary({
   priorTo: 'the delegated task prompt',
@@ -140,12 +144,46 @@ export function registerWorkflowHooks(ctx: HelmxPluginContext, deps: WorkflowHoo
     })
   })
 
-  // ---- AskDoc 创建/结算 → 刷新 runs-signal 语义色（内核先更新会话 pendingAskCount 再派发这两类事件）----
-  ctx.host.onEvent('ask.upsert', () => {
+  // ---- AskDoc 创建/结算 → 刷新 runs-signal 语义色，并向等待审批的独立运行推送通知 ----
+  const MAX_TRACKED_ASK_IDS = 256
+  const notifiedAskIds = new Set<string>()
+  const extractAsk = (raw: unknown): AskSpec | undefined => {
+    if (raw === null || typeof raw !== 'object') return undefined
+    const rec = raw as Record<string, unknown>
+    const candidate = rec['ask'] !== undefined && typeof rec['ask'] === 'object' ? rec['ask'] : raw
+    if (candidate === null || typeof candidate !== 'object') return undefined
+    const ask = candidate as Partial<AskSpec>
+    if (typeof ask.id !== 'string' || typeof ask.conversationId !== 'number' || typeof ask.status !== 'string') {
+      return undefined
+    }
+    return ask as AskSpec
+  }
+  ctx.host.onEvent('ask.upsert', (raw) => {
     projection.refreshRunsSignal()
+    if (projection.isStopping() || ctx.host.isClosing) return
+    const ask = extractAsk(raw)
+    if (ask === undefined || ask.status !== 'pending' || notifiedAskIds.has(ask.id)) return
+    const run = findActiveStandaloneRunForConversation(workflows.listActiveRuns(), ask.conversationId)
+    if (run === undefined) return
+    if (notifiedAskIds.size >= MAX_TRACKED_ASK_IDS) {
+      const oldest = notifiedAskIds.values().next().value
+      if (oldest !== undefined) notifiedAskIds.delete(oldest)
+    }
+    notifiedAskIds.add(ask.id)
+    void Promise.resolve(ctx.host.emitEvent('notification', buildStandalonePendingAskNotification(run, ask))).catch(
+      (error: unknown) => {
+        process.stderr.write(
+          `builtin:workflow: standalone pending-ask notification failed (${run.id}): ${errorMessageOf(error)}\n`,
+        )
+      },
+    )
   })
-  ctx.host.onEvent('ask.resolved', () => {
+  ctx.host.onEvent('ask.resolved', (raw) => {
     projection.refreshRunsSignal()
+    if (raw !== null && typeof raw === 'object') {
+      const askId = (raw as { askId?: unknown }).askId
+      if (typeof askId === 'string') notifiedAskIds.delete(askId)
+    }
   })
 
   // ---- 会话树事实变化 → 重投影 runs 分片与深度回收 ----

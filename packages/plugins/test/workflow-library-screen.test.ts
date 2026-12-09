@@ -1689,7 +1689,8 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-actions .wf-quick-run-btn') as HTMLButtonElement | null
     assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应在 actions 使用与预设对齐的统一快捷运行按钮')
 
-    // 1. Direct preset run (confirmBeforeRun=false) immediately calls run({ preset }) and opens RunDrawer
+    // 1. Direct preset run (confirmBeforeRun=false) calls run({ preset }) WITHOUT auto-opening RunDrawer,
+    //    and attaches a deep-link `view` + `tag` on the launch toast so the user can inspect on demand.
     const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-quick-run-btn') as HTMLButtonElement
     await act(async () => {
       stageRunBtn.click()
@@ -1698,9 +1699,15 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       h.log.actions.find((a) => a.actionId === 'run')?.input,
       { preset: 'preset_stage' },
     )
-    assert.equal(props.params['run'], startedPresetRun.id)
+    assert.equal(props.params['run'], undefined, '快捷预设一键运行不应自动强弹 WorkflowRunDrawer')
+    assert.equal(
+      h.log.notices[0]?.options?.view,
+      `screen:builtin:workflow/library?run=${startedPresetRun.id}`,
+      '启动通知应附带直达运行抽屉的 view 深链',
+    )
+    assert.equal(h.log.notices[0]?.options?.tag, `helmx-wf-run-${startedPresetRun.id}`)
 
-    // 2. Confirm-protected preset opens ConfirmDialog first, then runs on confirm
+    // 2. Confirm-protected preset opens ConfirmDialog first, then runs on confirm without opening RunDrawer
     const prodRunBtn = ui.container.querySelector('[data-preset-id="preset_prod"] .wf-quick-run-btn') as HTMLButtonElement
     await act(async () => {
       prodRunBtn.click()
@@ -1714,14 +1721,20 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       h.log.actions.filter((a) => a.actionId === 'run')[1]?.input,
       { preset: 'preset_prod' },
     )
+    assert.equal(props.params['run'], undefined, '二次确认快捷预设启动后同样不强弹抽屉')
 
-    // 3. Row quick-run on audit calls run({ name: 'audit' })
+    // 3. Row quick-run on audit calls run({ name: 'audit' }) without opening RunDrawer
     await act(async () => {
       auditQuickRunBtn.click()
     })
     assert.deepEqual(
       h.log.actions.filter((a) => a.actionId === 'run')[2]?.input,
       { name: 'audit' },
+    )
+    assert.equal(props.params['run'], undefined, '定义行尾一键运行不应自动强弹抽屉')
+    assert.equal(
+      h.log.notices.at(-1)?.options?.view,
+      `screen:builtin:workflow/library?run=${startedAuditRun.id}`,
     )
   } finally {
     ui.unmount()
@@ -2047,6 +2060,124 @@ test('工作流库高频脚本交互：?autorun=1 单次安全触发、改参重
     await act(async () => {})
     assert.equal(saveCalls.length, 2)
     assert.equal(saveCalls[1]?.overwrite, true)
+  } finally {
+    ui.unmount()
+  }
+})
+
+test('预设行与运行记录行直接内联展示最近一次 resultPreview 或失败 error（免开抽屉扫一眼知结果）', async () => {
+  const presetsPayload: { presets: WorkflowPresetView[] } = {
+    presets: [
+      {
+        id: 'preset_ok',
+        name: 'Sync Ledger',
+        description: 'Daily sync',
+        workflowName: 'audit',
+        createdAt: 1000,
+        updatedAt: 2000,
+        health: { status: 'ok' },
+        lastRun: {
+          id: 'wf_ok_1',
+          status: 'completed',
+          createdAt: 1500,
+          updatedAt: 2100,
+          settledAt: 2100,
+          resultPreview: 'Synced 12 rows cleanly\nExtra detail line',
+        },
+      },
+      {
+        id: 'preset_fail',
+        name: 'Nightly Backup',
+        description: 'Backup DB',
+        workflowName: 'audit',
+        createdAt: 1000,
+        updatedAt: 2000,
+        health: { status: 'ok' },
+        lastRun: {
+          id: 'wf_fail_1',
+          status: 'failed',
+          createdAt: 1600,
+          updatedAt: 2200,
+          settledAt: 2200,
+          error: 'Disk full on /mnt/backup\nsecond line',
+        },
+      },
+    ],
+  }
+  const runsList: WorkflowRunSummary[] = [
+    {
+      id: 'wf_run_ok',
+      name: 'Sync Ledger',
+      kind: 'workflow',
+      status: 'completed',
+      createdAt: 1500,
+      updatedAt: 2100,
+      settledAt: 2100,
+      resultPreview: 'Synced 12 rows cleanly\nExtra detail line',
+    },
+    {
+      id: 'wf_run_fail',
+      name: 'Nightly Backup',
+      kind: 'workflow',
+      status: 'failed',
+      createdAt: 1600,
+      updatedAt: 2200,
+      settledAt: 2200,
+      error: 'Disk full on /mnt/backup',
+    },
+  ]
+
+  const h = createWorkflowHostHarness({
+    conversationId: 1,
+    conversations: [],
+    locale: 'en',
+    onAction: (_pluginId, actionId) => {
+      if (actionId === 'list') return LIST_RAW
+      if (actionId === 'preset_list') return presetsPayload
+      if (actionId === 'runs') return { runs: runsList, hasMore: false }
+      return undefined
+    },
+  })
+
+  const props = makeScreenProps()
+  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+  try {
+    await act(async () => {})
+    await act(async () => {})
+
+    const okPresetRow = ui.container.querySelector('[data-preset-id="preset_ok"]')!
+    const failPresetRow = ui.container.querySelector('[data-preset-id="preset_fail"]')!
+    assert.equal(
+      okPresetRow.querySelector('.helmx-list-row-desc')?.textContent,
+      'Synced 12 rows cleanly',
+      '成功预设行应直接展示单行 resultPreview',
+    )
+    assert.equal(
+      failPresetRow.querySelector('.helmx-list-row-desc')?.textContent,
+      'Disk full on /mnt/backup',
+      '失败预设行应直接展示单行 error',
+    )
+
+    // Switch to Runs tab and verify WorkflowRunListRow surfaces resultPreview & error inline
+    props.setParams({ tab: 'runs' })
+    await act(async () => {
+      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
+    })
+    await act(async () => {})
+    await act(async () => {})
+
+    const okRunRow = ui.container.querySelector('[data-run-id="wf_run_ok"]')!
+    const failRunRow = ui.container.querySelector('[data-run-id="wf_run_fail"]')!
+    assert.equal(
+      okRunRow.querySelector('.helmx-list-row-desc')?.textContent,
+      'Synced 12 rows cleanly',
+      '运行记录行成功时应优先展示 resultPreview 而非原始 ID',
+    )
+    assert.equal(
+      failRunRow.querySelector('.helmx-list-row-desc')?.textContent,
+      'Disk full on /mnt/backup',
+      '运行记录行失败时应优先展示 error 首行',
+    )
   } finally {
     ui.unmount()
   }

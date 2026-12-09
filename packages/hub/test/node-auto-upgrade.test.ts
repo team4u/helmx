@@ -415,7 +415,14 @@ test('auto-upgrade skips source/link nodes unconditionally and exposes source_sk
         'node.changed must expose source_skipped',
       )
       assert.ok(
-        events.some((e) => e.type === 'notification' && 'level' in e && e.level === 'info' && /src-dev-node/.test(e.title)),
+        events.some(
+          (e) =>
+            e.type === 'notification' &&
+            'level' in e &&
+            e.level === 'info' &&
+            typeof e.title === 'string' &&
+            /src-dev-node/.test(e.title),
+        ),
         'notification must surface source-mode skip',
       )
       node.close()
@@ -863,10 +870,11 @@ test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mo
       // Never emit misleading warning/error failure notifications; at most one info notice across reconnects.
       const legacyNotifications = events.filter(
         (e): e is Extract<HelmxEvent, { type: 'notification' }> =>
-          e.type === 'notification' && 'title' in e && /legacy-code2/.test(e.title),
+          e.type === 'notification' && 'title' in e && typeof e.title === 'string' && /legacy-code2/.test(e.title),
       )
       assert.equal(
-        legacyNotifications.filter((n) => n.level !== 'info' || /failed/i.test(n.title)).length,
+        legacyNotifications.filter((n) => n.level !== 'info' || (typeof n.title === 'string' && /failed/i.test(n.title)))
+          .length,
         0,
         'unknown_mode must never emit misleading warning/error failure alerts',
       )
@@ -1059,13 +1067,19 @@ test('auto-upgrade bounded retries: stays silent on intermediate failures, notif
 
       // Intermediate failures (attempts 1 and 2) emitted zero warning notifications; exhaustion emits exactly one with view.
       const exhaustWarnings = events.filter(
-        (e): e is Extract<HelmxEvent, { type: 'notification'; title: string }> =>
-          e.type === 'notification' && 'level' in e && 'title' in e && e.level === 'warning' && /exhaust-node/.test(e.title),
+        (e): e is Extract<HelmxEvent, { type: 'notification' }> =>
+          e.type === 'notification' &&
+          'level' in e &&
+          'title' in e &&
+          e.level === 'warning' &&
+          typeof e.title === 'string' &&
+          /exhaust-node/.test(e.title),
       )
       assert.equal(exhaustWarnings.length, 1, 'must emit exactly one warning notification upon exhaustion')
       assert.equal(exhaustWarnings[0]?.view, 'nodes:exhaust-node')
-      assert.match(exhaustWarnings[0]?.body ?? '', /stopped after 3 attempts/i)
-      assert.doesNotMatch(exhaustWarnings[0]?.body ?? '', /will retry automatically/i)
+      const exhaustBody = typeof exhaustWarnings[0]?.body === 'string' ? exhaustWarnings[0].body : ''
+      assert.match(exhaustBody, /stopped after 3 attempts/i)
+      assert.doesNotMatch(exhaustBody, /will retry automatically/i)
 
       // Waiting past retryMaxMs and reconnecting still must NOT trigger another automatic upgrade attempt.
       await waitFor(

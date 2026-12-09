@@ -31,6 +31,7 @@ import type {
   WorkflowSpawnResult,
 } from '../dsl/index.js'
 import type { RunsProjection } from '../projection.js'
+import { buildStandaloneSettlementNotification } from '../standalone-notify.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import type { ActiveRun, WorkflowServiceHost } from './types.js'
 
@@ -444,6 +445,18 @@ export function createWorkflowEngineHost(deps: {
     onRunSettled: async (summary) => {
       projection.upsertRun(summary)
       await host.emitEvent('workflow.settled', summary, { broadcast: false })
+      if (!projection.isStopping() && !host.isClosing) {
+        const notice = buildStandaloneSettlementNotification(summary)
+        if (notice !== null) {
+          try {
+            await host.emitEvent('notification', notice)
+          } catch (notifyError) {
+            process.stderr.write(
+              `builtin:workflow: standalone settlement notification failed (${summary.id}): ${errorMessageOf(notifyError)}\n`,
+            )
+          }
+        }
+      }
     },
     onBackgroundAgentSettled: async (summary, info) => {
       projection.upsertRun(summary)

@@ -969,6 +969,15 @@ export interface CloseScreenOptions {
   force?: boolean
 }
 
+/** Optional fields for `PluginClientContext.notify` to attach body copy, a View deep-link, or a dedupe tag. */
+export interface PluginNotifyOptions {
+  body?: string
+  /** Declarative deep-link target rendered as the host's standard "View" button (e.g. `screen:<plugin>/<screen>?k=v`). */
+  view?: string
+  /** Optional deduplication tag replacing any existing toast with the same tag. */
+  tag?: string
+}
+
 export interface OpenAgentStandbyOptions {
   /** Open in the right stage pane (split view; degrades to primary on narrow viewports with an empty right stage). */
   split?: boolean
@@ -1032,7 +1041,7 @@ export interface PluginClientContext {
   /** Closes the active workbench panel (returns to conversation tab if inside a right-stage conversation, or pops/closes the workbench frame). */
   closeWorkbench(): void
   /** Sends a global notification toast. */
-  notify(message: string, tone?: 'info' | 'warning' | 'error'): void
+  notify(message: string, tone?: 'info' | 'warning' | 'error', options?: PluginNotifyOptions): void
   /** Reads the current value of this plugin's public doc (one-shot Promise; for subscription updates use the usePluginDoc shared hook). */
   getPluginDoc(docName: string, pluginId?: string): Promise<unknown>
   getPluginSessionDoc(docName: string, options?: { conversationId?: number; pluginId?: string }): Promise<unknown>

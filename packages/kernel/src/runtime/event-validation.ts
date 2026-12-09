@@ -24,6 +24,7 @@ import {
   type CustomHelmxEvent,
   type HelmxEvent,
   type HelmxSnapshot,
+  type LocalizedText,
   type NodeInfo,
   type Profile,
   type PromptTemplate,
@@ -78,10 +79,13 @@ const VALIDATORS = {
   ),
   notification: compileValidator<{
     level: 'info' | 'warning' | 'error'
-    title: string
-    body?: string
+    title: LocalizedText
+    body?: LocalizedText
     conversationId?: number
     view?: string
+    tag?: string
+    browser?: boolean
+    suppressWhenViewing?: boolean
   }>(EVENT_PAYLOAD_SCHEMAS.notification),
   sessionDocUpdate: compileValidator<PublicPluginSessionDoc>(EVENT_PAYLOAD_SCHEMAS.sessionDocUpdate),
 } as const
@@ -257,8 +261,14 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
     const parsed = parseEventShape(
       VALIDATORS.notification,
       source,
-      "notification requires { level: 'info' | 'warning' | 'error'; title: non-empty string; body?: string; conversationId?: integer; view?: non-empty string }",
+      "notification requires { level: 'info' | 'warning' | 'error'; title: non-empty LocalizedText; body?: LocalizedText; conversationId?: integer; view?: non-empty string; tag?: non-empty string; browser?: boolean; suppressWhenViewing?: boolean }",
     )
+    if (parseNonEmptyLocalizedText(parsed.title) === undefined) {
+      failEvent('notification requires a non-empty LocalizedText title (no blank strings or blank locale entries)')
+    }
+    if (parsed.body !== undefined && parseLocalizedText(parsed.body) === undefined) {
+      failEvent('notification body must be a valid LocalizedText')
+    }
     return {
       type: 'notification',
       level: parsed.level,
@@ -266,6 +276,9 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
       ...(parsed.body !== undefined ? { body: parsed.body } : {}),
       ...(parsed.conversationId !== undefined ? { conversationId: parsed.conversationId } : {}),
       ...(parsed.view !== undefined ? { view: parsed.view } : {}),
+      ...(parsed.tag !== undefined ? { tag: parsed.tag } : {}),
+      ...(parsed.browser !== undefined ? { browser: parsed.browser } : {}),
+      ...(parsed.suppressWhenViewing !== undefined ? { suppressWhenViewing: parsed.suppressWhenViewing } : {}),
     }
   },
 }

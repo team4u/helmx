@@ -651,6 +651,9 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
       createdAt: lastRunRec['createdAt'],
       updatedAt: lastRunRec['updatedAt'],
       ...(typeof lastRunRec['settledAt'] === 'number' ? { settledAt: lastRunRec['settledAt'] } : {}),
+      ...(typeof lastRunRec['resultPreview'] === 'string' && lastRunRec['resultPreview'].trim() !== ''
+        ? { resultPreview: lastRunRec['resultPreview'] }
+        : {}),
       ...(typeof lastRunRec['error'] === 'string' ? { error: lastRunRec['error'] } : {}),
     }
   }

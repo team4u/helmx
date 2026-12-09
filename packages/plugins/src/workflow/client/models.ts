@@ -1110,3 +1110,13 @@ export function hydrateFormValuesFromJson(
 ): HydrateFormArgsResult {
   return hydrateSchemaFormValuesFromJson(fields, jsonText)
 }
+
+/** Declarative screen deep-link opening a run's detail drawer inside Workflow Library. */
+export function buildWorkflowRunViewTarget(runId: string): string {
+  return `screen:builtin:workflow/library?run=${encodeURIComponent(runId)}`
+}
+
+/** Stable notice deduplication tag matching the server-side standalone notification tag. */
+export function buildWorkflowRunNoticeTag(runId: string): string {
+  return `helmx-wf-run-${runId}`
+}

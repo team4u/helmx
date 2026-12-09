@@ -266,12 +266,17 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     openWorkbench: (options) => store.actions.openRightWorkbench(options),
     setWorkbenchOpen: (open) => store.actions.setWorkbenchOpen(open),
     setWorkbenchTab: (tab) => store.actions.setWorkbenchTab(tab),
-    notify: (message, tone, conversationId) =>
+    notify: (message, tone, conversationId, options) =>
       store.actions.pushNotice({
         type: 'notification',
         level: tone === 'warning' ? 'warning' : tone === 'error' ? 'error' : 'info',
         title: message,
-        ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
+        ...(options?.body !== undefined ? { body: options.body } : {}),
+        ...(options?.view !== undefined ? { view: options.view } : {}),
+        ...(options?.tag !== undefined ? { tag: options.tag } : {}),
+        ...(conversationId !== undefined && options?.view === undefined
+          ? { target: { kind: 'conversation', conversationId } }
+          : {}),
       }),
 
     // ---- PluginClientConversationPort: detail loading ----

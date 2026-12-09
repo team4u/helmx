@@ -16,8 +16,14 @@ import type {
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { captureAuthTokenSnapshot, isCurrentAuthSnapshot } from './api.js'
+import {
+  isPageActive,
+  readBrowserNotificationPermission,
+  showBrowserNotification,
+} from './browser-notification.js'
 import { errorText } from './error-text.js'
 import type { HelmxExternalStore } from './helmx-store.js'
+import { planNotificationEventDelivery } from './notice-delivery-model.js'
 import {
   applyEventFrame,
   applyResumedConversationLives,
@@ -324,11 +330,35 @@ function dispatchFrameSideEffects(
 ): void {
   const { store, unreadSync } = ctx
   if (event.type === 'notification' && 'title' in event) {
-    const { conversationId, ...rest } = event
-    store.pushNotice({
-      ...rest,
-      ...(conversationId !== undefined ? { target: { kind: 'conversation', conversationId } } : {}),
+    const auth = store.getAuthSlice()
+    const prefs = store.getPrefsSlice()
+    const nav = store.getNavSlice()
+    const plan = planNotificationEventDelivery({
+      event,
+      locale: prefs.locale,
+      conversations: store.getConversations(),
+      primaryTarget: nav.primaryTarget,
+      rightStage: nav.rightStage,
+      rightCollapsed: nav.rightCollapsed,
+      authenticated: auth.authenticated,
+      quietNotifyEnabled: prefs.quietNotifyEnabled,
+      permission: readBrowserNotificationPermission(),
+      sseConnected: auth.sseConnected,
+      pageActive: isPageActive(),
     })
+    if (plan.toast !== null) {
+      store.pushNotice(plan.toast)
+    }
+    if (plan.browserNotification !== null) {
+      const target = plan.browserNotification.target
+      showBrowserNotification({
+        title: plan.browserNotification.title,
+        ...(plan.browserNotification.body !== undefined ? { body: plan.browserNotification.body } : {}),
+        ...(plan.browserNotification.tag !== undefined ? { tag: plan.browserNotification.tag } : {}),
+        ...(plan.browserNotification.url !== undefined ? { url: plan.browserNotification.url } : {}),
+        ...(target !== null ? { onClick: () => store.actions.openTarget(target) } : {}),
+      })
+    }
   }
   if (event.type === 'plugin.changed' && 'plugin' in event) {
     if (!configOnlyPluginChange) {

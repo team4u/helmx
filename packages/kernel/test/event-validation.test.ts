@@ -131,19 +131,65 @@ describe('assembleHelmxEvent', () => {
     }
   })
 
-  it('preserves notification defaults and validates optional deep-link view', () => {
+  it('preserves notification defaults and validates localized copy, view, tag, browser, and suppressWhenViewing', () => {
     assert.deepEqual(assembleHelmxEvent('notification', { level: 'warning', title: 't' }, identity), {
       type: 'notification',
       level: 'warning',
       title: 't',
     })
     assert.deepEqual(
-      assembleHelmxEvent('notification', { level: 'info', title: 't', view: 'screen:demo-desk/main?item=demo-1' }, identity),
-      { type: 'notification', level: 'info', title: 't', view: 'screen:demo-desk/main?item=demo-1' },
+      assembleHelmxEvent(
+        'notification',
+        {
+          level: 'info',
+          title: { en: 'Workflow completed: deploy', 'zh-CN': '工作流已完成：deploy' },
+          body: { en: 'Synced 12 rows · 1.2s', 'zh-CN': '已同步 12 条 · 1.2s' },
+          view: 'screen:builtin:workflow/library?run=wf_1',
+          tag: 'helmx-wf-run-wf_1',
+          browser: true,
+          suppressWhenViewing: true,
+        },
+        (text) => text.replaceAll('SECRET', '[REDACTED]'),
+      ),
+      {
+        type: 'notification',
+        level: 'info',
+        title: { en: 'Workflow completed: deploy', 'zh-CN': '工作流已完成：deploy' },
+        body: { en: 'Synced 12 rows · 1.2s', 'zh-CN': '已同步 12 条 · 1.2s' },
+        view: 'screen:builtin:workflow/library?run=wf_1',
+        tag: 'helmx-wf-run-wf_1',
+        browser: true,
+        suppressWhenViewing: true,
+      },
+    )
+    assert.deepEqual(
+      assembleHelmxEvent(
+        'notification',
+        { level: 'info', title: { en: 'Leak SECRET' }, body: { en: 'token=SECRET' } },
+        (text) => text.replaceAll('SECRET', '[REDACTED]'),
+      ),
+      {
+        type: 'notification',
+        level: 'info',
+        title: { en: 'Leak [REDACTED]' },
+        body: { en: 'token=[REDACTED]' },
+      },
     )
     for (const bad of ['', 42, null, {}, []]) {
       assert.throws(() => assembleHelmxEvent('notification', { level: 'info', title: 't', view: bad }, identity), HelmxError)
+      assert.throws(() => assembleHelmxEvent('notification', { level: 'info', title: 't', tag: bad }, identity), HelmxError)
     }
+    for (const badTitle of ['   ', {}, { en: '   ' }, { fr: 'Bonjour' }]) {
+      assert.throws(() => assembleHelmxEvent('notification', { level: 'info', title: badTitle }, identity), HelmxError)
+    }
+    assert.throws(
+      () => assembleHelmxEvent('notification', { level: 'info', title: 't', browser: 'yes' }, identity),
+      HelmxError,
+    )
+    assert.throws(
+      () => assembleHelmxEvent('notification', { level: 'info', title: 't', suppressWhenViewing: 1 }, identity),
+      HelmxError,
+    )
   })
 })
 

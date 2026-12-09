@@ -22,6 +22,7 @@ import type {
   ConversationSummary,
   HelmxLocale,
   NodeInfo,
+  PluginNotifyOptions,
   Profile,
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../../src/contracts.js'
@@ -306,7 +307,7 @@ export interface WorkflowHostLog {
   workbenchParams: Array<Record<string, unknown> | undefined>
   screens: string[]
   splitScreens: string[]
-  notices: Array<{ message: string; tone: string }>
+  notices: Array<{ message: string; tone: string; options?: PluginNotifyOptions }>
   loadDetailCalls: number[]
   liveSubscriptions: number[]
   activeToolCallIds: Set<string>
@@ -498,8 +499,8 @@ export function createWorkflowHostHarness(init: {
     setWorkbenchTab: (tab) => {
       log.workbenchTabs.push(tab)
     },
-    notify: (message, tone) => {
-      log.notices.push({ message, tone })
+    notify: (message, tone, _conversationId, options) => {
+      log.notices.push({ message, tone, ...(options !== undefined ? { options } : {}) })
     },
     loadConversationDetail: (convId) => {
       log.loadDetailCalls.push(convId)

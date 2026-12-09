@@ -264,7 +264,7 @@ export function createPluginClientContext(
       if (resolvedTab !== undefined) port.setWorkbenchTab(resolvedTab)
     },
     closeWorkbench: () => port.setWorkbenchOpen(false),
-    notify: (message, tone = 'info') => port.notify(message, tone, conversationId),
+    notify: (message, tone = 'info', options) => port.notify(message, tone, conversationId, options),
     getPluginDoc: (docName, pluginId2) => port.ensurePluginDoc(pluginId2 ?? pluginId, docName),
     getPluginSessionDoc: (docName, options) => {
       const targetPlugin = options?.pluginId ?? pluginId

@@ -669,6 +669,12 @@ export function WorkflowRunListRow(props: WorkflowRunListRowProps): ReactNode {
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
   const execStatus = effectiveStatus ?? statusFromRun(run)
   const title = resolveRunDisplayName(run)
+  const errorPreview =
+    run.error !== undefined && run.error.trim() !== '' ? firstLineOf(run.error, 120) : undefined
+  const resultPreview =
+    errorPreview === undefined && run.resultPreview !== undefined && run.resultPreview.trim() !== ''
+      ? firstLineOf(run.resultPreview, 120)
+      : undefined
   const descParts: string[] = [run.id]
   if (showSavedName && run.savedName !== undefined && run.savedName !== title) descParts.push(run.savedName)
   if (run.skillSource !== undefined) {
@@ -676,7 +682,17 @@ export function WorkflowRunListRow(props: WorkflowRunListRowProps): ReactNode {
     if (skillLabel !== title) descParts.push(skillLabel)
   }
   if (run.cwd !== undefined) descParts.push(run.cwd)
-  if (run.error !== undefined && run.error.trim() !== '') descParts.push(firstLineOf(run.error, 80))
+
+  const descriptionNode: ReactNode =
+    errorPreview !== undefined ? (
+      <span className="wf-lib-row-err" title={run.error}>
+        {errorPreview}
+      </span>
+    ) : resultPreview !== undefined ? (
+      <span title={run.resultPreview}>{resultPreview}</span>
+    ) : (
+      <span className="mono">{descParts.join(' · ')}</span>
+    )
 
   const trailingParts: string[] = []
   if (run.nodeId !== undefined && run.nodeId !== 'local') trailingParts.push(run.nodeId)
@@ -698,7 +714,7 @@ export function WorkflowRunListRow(props: WorkflowRunListRowProps): ReactNode {
             : t(COPY.libRunsStandaloneBadge)}
         </Badge>
       }
-      description={<span className="mono">{descParts.join(' · ')}</span>}
+      description={descriptionNode}
       trailing={<span className="wf-lib-row-facts tabular-nums">{trailingParts.join(' · ')}</span>}
       status={<StatusLight status={executionLightStatus(execStatus)} aria-label={statusLabel(execStatus, locale)} />}
       onSelect={() => onSelect(run)}

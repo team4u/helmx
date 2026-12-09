@@ -96,6 +96,8 @@ import {
   useWorkflowTargetOptions,
 } from './hooks.js'
 import {
+  buildWorkflowRunNoticeTag,
+  buildWorkflowRunViewTarget,
   extractSchemaFormFields,
   resolveRunDisplayStatus,
   sortWorkflowRunsForDisplay,
@@ -367,7 +369,13 @@ function WorkflowLibraryDrawer(props: {
         if (runMode === 'conversation') {
           ctx.notify(libRunStarted(item.name, conversationId, locale))
         } else {
-          ctx.notify(libRunStartedStandalone(item.name, started?.id, locale))
+          ctx.notify(
+            libRunStartedStandalone(item.name, started?.id, locale),
+            'info',
+            started !== undefined
+              ? { view: buildWorkflowRunViewTarget(started.id), tag: buildWorkflowRunNoticeTag(started.id) }
+              : undefined,
+          )
         }
         onRunStarted(started)
       },
@@ -939,9 +947,17 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         key: `preset:${preset.id}`,
         onSuccess: (raw) => {
           const started = parseWorkflowRunResult(raw)
-          ctx.notify(presetRunStartedNotice(preset.name, started?.id, locale))
+          if (started !== undefined) {
+            setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
+          }
+          ctx.notify(
+            presetRunStartedNotice(preset.name, started?.id, locale),
+            'info',
+            started !== undefined
+              ? { view: buildWorkflowRunViewTarget(started.id), tag: buildWorkflowRunNoticeTag(started.id) }
+              : undefined,
+          )
           void presetsQuery.reload()
-          if (started !== undefined) handleOpenRun(started)
         },
       },
     )
@@ -963,8 +979,16 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         key: `wf:${item.name}`,
         onSuccess: (raw) => {
           const started = parseWorkflowRunResult(raw)
-          ctx.notify(libRunStartedStandalone(item.name, started?.id, locale))
-          if (started !== undefined) handleOpenRun(started)
+          if (started !== undefined) {
+            setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
+          }
+          ctx.notify(
+            libRunStartedStandalone(item.name, started?.id, locale),
+            'info',
+            started !== undefined
+              ? { view: buildWorkflowRunViewTarget(started.id), tag: buildWorkflowRunNoticeTag(started.id) }
+              : undefined,
+          )
         },
       },
     )
@@ -1229,17 +1253,24 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                   const runningThis = quickRunCtl.pendingKey === `preset:${preset.id}`
                   const light = presetStatusLight(preset)
                   const targetText = presetTargetSummary(preset)
+                  const lastRun = preset.lastRun
                   return (
                     <ListRow
                       key={preset.id}
                       data-preset-id={preset.id}
                       className="wf-quick-run-row"
                       selected={selectedPresetId === preset.id}
-                      tone={unhealthy ? 'warn' : preset.lastRun?.status === 'failed' ? 'danger' : 'default'}
+                      tone={unhealthy ? 'warn' : lastRun?.status === 'failed' ? 'danger' : 'default'}
                       title={preset.name}
                       description={
                         unhealthy && preset.health.message ? (
                           <span className="wf-lib-row-warn">{firstLineOf(preset.health.message, 120)}</span>
+                        ) : lastRun?.status === 'failed' && lastRun.error ? (
+                          <span className="wf-lib-row-err" title={lastRun.error}>
+                            {firstLineOf(lastRun.error, 120)}
+                          </span>
+                        ) : lastRun?.resultPreview ? (
+                          <span title={lastRun.resultPreview}>{firstLineOf(lastRun.resultPreview, 120)}</span>
                         ) : preset.description ? (
                           firstLineOf(preset.description, 120)
                         ) : (

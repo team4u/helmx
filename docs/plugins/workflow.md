@@ -14,7 +14,7 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理在详情会话抽屉内停止，多步工作流与外部运行时在展开详情底部或运行抽屉底部经二次确认中止）。
-- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount` 与入口状态灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」卡片面板（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与耗时、一键运行与可选高危二次确认）；无必填参数的定义行亦支持行尾一键独立运行；顶栏支持「导入脚本」与「新建预设」，也支持从定义表单或任意历史运行一键「存为预设」；右侧 `WorkflowRunDrawer` 展示已脱敏运行参数，区分「全新重跑（`rerunFromRunId`）」与「断点重放（`resumeFromRunId`）」，并支持实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume 与「带结果进对话」。
+- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount` 与入口状态灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；快捷预设与无必填参定义行尾一键运行默认**不强弹抽屉**，只在启动时弹出附带「查看」深链的通知，独立运行进入等待审批或完成/失败/中止时自动推送带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
 
 ### CLI 速用示例
 

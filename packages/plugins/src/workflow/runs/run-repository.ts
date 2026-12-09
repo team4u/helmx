@@ -724,6 +724,7 @@ export class RunRepository {
           createdAt: header.createdAt,
           updatedAt: header.updatedAt,
           ...(header.settledAt !== undefined ? { settledAt: header.settledAt } : {}),
+          ...(header.resultPreview !== undefined ? { resultPreview: header.resultPreview } : {}),
           ...(header.error !== undefined ? { error: header.error } : {}),
         })
       }

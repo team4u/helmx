@@ -219,6 +219,7 @@ export interface WorkflowPresetLastRun {
   createdAt: number
   updatedAt: number
   settledAt?: number
+  resultPreview?: string
   error?: string
 }
 

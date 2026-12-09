@@ -39,6 +39,7 @@ import type {
   NodeDirectoryListing,
   OpenAgentStandbyOptions,
   OpenScreenOptions,
+  PluginNotifyOptions,
   PluginSlotContributionSpec,
   UsePluginsResult,
   WhenBusy,
@@ -337,7 +338,12 @@ export interface PluginClientNavigationPort {
   openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
   setWorkbenchOpen(open: boolean): void
   setWorkbenchTab(tab: string): void
-  notify(message: string, tone: 'info' | 'warning' | 'error', conversationId?: number): void
+  notify(
+    message: string,
+    tone: 'info' | 'warning' | 'error',
+    conversationId?: number,
+    options?: PluginNotifyOptions,
+  ): void
 }
 
 /** Host rendering capabilities: sub-slot matching/rendering and the standard Markdown / code block views. */
