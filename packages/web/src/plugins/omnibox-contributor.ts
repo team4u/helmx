@@ -16,11 +16,14 @@ import { formatShortcutDisplay, resolveLocalizedText, type OmniboxSurfaceContext
 import { commandHint, type QualifiedCommand } from '../lib/commands-model.js'
 import { resolveTargetString } from '../lib/types.js'
 import type { OmniboxActiveSurfaceSpec, OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/domain-module.js'
+import { omniboxPageItem, omniboxSurfaceSpec } from '../omnibox/center-items.js'
 import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from '../omnibox/item-helpers.js'
 import type { OmniboxIntent, OmniboxItem, OmniboxItemAffinity } from '../omnibox/types.js'
 import { buildCoreCapabilityOwners, formatCoreCliCommand } from './core-capability-model.js'
 
 const PLUGINS_EMPTY_STATE_LIMIT = 6
+/** Plugin screens lead with their own resources (settings panels, config fields) over generic pages. */
+const SCREEN_SECTION_ORDER = ['resources', 'commands', 'pages', 'conversations', 'messages'] as const
 
 function pluginCommandMatchesActiveSurface(
   cmd: QualifiedCommand,
@@ -154,43 +157,34 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
 
   // 1. Plugin Center & Core Capabilities sub-tab
   items.push(
-    {
+    omniboxPageItem({
       id: 'builtin:open-plugin-center',
-      kind: 'setting',
-      scope: 'pages',
-      group: 'pages',
+      surface: 'plugins',
       title: t('modals.palette.cmd.openPlugins'),
       icon: 'boxes',
       emptyStateVisible: true,
-      recentEligible: true,
-      affinity: { surfaces: ['plugins'] },
-      searchTerms: {
-        primary: dedupeStrings([t('modals.palette.cmd.openPlugins'), 'Plugin Center', '插件中心']),
+      search: {
+        primary: [t('modals.palette.cmd.openPlugins'), 'Plugin Center', '插件中心'],
         aliases: ['plugin', 'plugins', 'settings', 'extensions', '插件', '设置', '扩展'],
         exactTokens: ['plugins'],
       },
-      intent: { type: 'navigate', target: { kind: 'plugins' } },
-    },
-    {
+      target: { kind: 'plugins' },
+    }),
+    omniboxPageItem({
       id: 'builtin:open-plugins-core',
-      kind: 'setting',
-      scope: 'pages',
-      group: 'pages',
+      surface: 'plugins',
       title: coreCrumb,
       breadcrumb: [pluginsCrumb],
       subtitle: t('modals.omnibox.subtitle.pluginsCore'),
       icon: 'shield',
-      emptyStateVisible: false,
-      recentEligible: true,
-      affinity: { surfaces: ['plugins'] },
-      searchTerms: {
-        primary: dedupeStrings([coreCrumb, 'Core Capabilities', 'plugins/core', '内核能力']),
-        breadcrumb: dedupeStrings([pluginsCrumb, 'Plugins', '插件中心']),
+      search: {
+        primary: [coreCrumb, 'Core Capabilities', 'plugins/core', '内核能力'],
+        breadcrumb: [pluginsCrumb, 'Plugins', '插件中心'],
         aliases: ['plugins:core', 'plugins/core', 'core', 'kernel', 'capabilities', 'actions', '内核', '核心能力'],
         exactTokens: ['plugins:core', 'plugins/core'],
       },
-      intent: { type: 'navigate', target: { kind: 'plugins', tab: 'core' } },
-    },
+      target: { kind: 'plugins', tab: 'core' },
+    }),
   )
 
   // 2. Plugin Screens (single-entity dedup with Plugin Settings)
@@ -235,54 +229,53 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
       '配置',
     ])
 
-    items.push({
-      id: `view:${screen.pluginId}/${screen.spec.id}`,
-      kind: 'page',
-      scope: 'pages',
-      group: 'pages',
-      title: label,
-      breadcrumb: [pluginName],
-      ...(description !== undefined ? { subtitle: description } : {}),
-      icon: spec.icon ?? 'panel-right',
-      emptyStateVisible: true,
-      recentEligible: true,
-      affinity: {
-        surfaces: ['plugins', 'screen'],
-        pluginId: screen.pluginId,
-        screenId: screen.spec.id,
-      },
-      searchTerms: {
-        primary: primaryTerms,
-        breadcrumb: dedupeStrings([
-          pluginName,
-          ...(plugin !== undefined ? extractLocalizedStrings(plugin.name) : []),
-          'Views',
-          '视图',
-        ]),
-        aliases: aliasTerms,
-        exactTokens: dedupeStrings([
-          spec.id,
-          `${screen.pluginId}/${spec.id}`,
-          ...(isSingleScreenPlugin ? [screen.pluginId] : []),
-        ]),
-      },
-      intent: { type: 'navigate', target: { kind: 'screen', pluginId: screen.pluginId, screenId: screen.spec.id } },
-      secondaryAction: {
-        label: pluginSettingsLabel,
-        icon: 'settings',
-        intent: { type: 'navigate', target: { kind: 'plugins', pluginId: screen.pluginId } },
-      },
-      settingIntentSwap: {
-        swapInPagesScope: false,
-        subtitle: t('modals.omnibox.subtitle.pluginSettings', { id: screen.pluginId }),
-        intent: { type: 'navigate', target: { kind: 'plugins', pluginId: screen.pluginId } },
-        secondaryAction: {
-          label: openViewLabel,
-          icon: spec.icon ?? 'panel-right',
-          intent: { type: 'navigate', target: { kind: 'screen', pluginId: screen.pluginId, screenId: screen.spec.id } },
+    items.push(
+      omniboxPageItem({
+        id: `view:${screen.pluginId}/${screen.spec.id}`,
+        surface: 'plugins',
+        alsoSurfaces: ['screen'],
+        kind: 'page',
+        title: label,
+        breadcrumb: [pluginName],
+        ...(description !== undefined ? { subtitle: description } : {}),
+        icon: spec.icon ?? 'panel-right',
+        emptyStateVisible: true,
+        affinity: { pluginId: screen.pluginId, screenId: screen.spec.id },
+        search: {
+          primary: primaryTerms,
+          breadcrumb: dedupeStrings([
+            pluginName,
+            ...(plugin !== undefined ? extractLocalizedStrings(plugin.name) : []),
+            'Views',
+            '视图',
+          ]),
+          aliases: aliasTerms,
+          exactTokens: dedupeStrings([
+            spec.id,
+            `${screen.pluginId}/${spec.id}`,
+            ...(isSingleScreenPlugin ? [screen.pluginId] : []),
+          ]),
         },
-      },
-    })
+        target: { kind: 'screen', pluginId: screen.pluginId, screenId: screen.spec.id },
+        extra: {
+          secondaryAction: {
+            label: pluginSettingsLabel,
+            icon: 'settings',
+            intent: { type: 'navigate', target: { kind: 'plugins', pluginId: screen.pluginId } },
+          },
+          settingIntentSwap: {
+            swapInPagesScope: false,
+            subtitle: t('modals.omnibox.subtitle.pluginSettings', { id: screen.pluginId }),
+            intent: { type: 'navigate', target: { kind: 'plugins', pluginId: screen.pluginId } },
+            secondaryAction: {
+              label: openViewLabel,
+              icon: spec.icon ?? 'panel-right',
+              intent: { type: 'navigate', target: { kind: 'screen', pluginId: screen.pluginId, screenId: screen.spec.id } },
+            },
+          },
+        },
+      }),
+    )
   }
 
   // 3. Non-screen Plugins (and disabled plugins whose screens are absent)
@@ -291,42 +284,37 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
     const pluginName = resolveLocalizedText(plugin.name, locale) || plugin.id
     const pluginDesc = resolveOptionalLocalizedText(plugin.description, locale)
     const isFailed = plugin.error !== undefined || plugin.status === 'failed'
-    items.push({
-      id: `plugin-detail:${plugin.id}`,
-      kind: 'setting',
-      scope: 'pages',
-      group: 'pages',
-      title: pluginName,
-      breadcrumb: [pluginsCrumb],
-      subtitle: pluginDesc ?? plugin.id,
-      icon: plugin.icon ?? 'puzzle',
-      statusBadge: isFailed
-        ? { label: t('modals.omnibox.status.error'), tone: 'warn' }
-        : {
-            label: plugin.enabled ? t('modals.omnibox.status.enabled') : t('modals.omnibox.status.disabled'),
-            tone: plugin.enabled ? 'ok' : 'neutral',
-          },
-      emptyStateVisible: false,
-      recentEligible: true,
-      affinity: {
-        surfaces: ['plugins'],
-        pluginId: plugin.id,
-      },
-      searchTerms: {
-        primary: dedupeStrings([pluginName, ...extractLocalizedStrings(plugin.name), plugin.id]),
-        breadcrumb: dedupeStrings([pluginsCrumb, 'Plugins', 'Settings', '插件', '设置']),
-        aliases: dedupeStrings([
-          ...extractLocalizedStrings(plugin.description),
-          ...(plugin.tools ?? []),
-          ...(plugin.actions ?? []),
-          plugin.enabled ? 'enabled 启用' : 'disabled 停用',
-          'plugin',
-          '插件',
-        ]),
-        exactTokens: dedupeStrings([plugin.id]),
-      },
-      intent: { type: 'navigate', target: { kind: 'plugins', pluginId: plugin.id } },
-    })
+    items.push(
+      omniboxPageItem({
+        id: `plugin-detail:${plugin.id}`,
+        surface: 'plugins',
+        title: pluginName,
+        breadcrumb: [pluginsCrumb],
+        subtitle: pluginDesc ?? plugin.id,
+        icon: plugin.icon ?? 'puzzle',
+        statusBadge: isFailed
+          ? { label: t('modals.omnibox.status.error'), tone: 'warn' }
+          : {
+              label: plugin.enabled ? t('modals.omnibox.status.enabled') : t('modals.omnibox.status.disabled'),
+              tone: plugin.enabled ? 'ok' : 'neutral',
+            },
+        affinity: { pluginId: plugin.id },
+        search: {
+          primary: dedupeStrings([pluginName, ...extractLocalizedStrings(plugin.name), plugin.id]),
+          breadcrumb: dedupeStrings([pluginsCrumb, 'Plugins', 'Settings', '插件', '设置']),
+          aliases: dedupeStrings([
+            ...extractLocalizedStrings(plugin.description),
+            ...(plugin.tools ?? []),
+            ...(plugin.actions ?? []),
+            plugin.enabled ? 'enabled 启用' : 'disabled 停用',
+            'plugin',
+            '插件',
+          ]),
+          exactTokens: dedupeStrings([plugin.id]),
+        },
+        target: { kind: 'plugins', pluginId: plugin.id },
+      }),
+    )
   }
 
   // 4. `core:*` Kernel Actions (`#/settings/plugins/core/<owner>/<action>`)
@@ -336,41 +324,26 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
       const cliCmd = formatCoreCliCommand(action)
       const fullId = `${owner.id}.${action.id}`
       const entityKey = `${owner.id}/${action.id}`
-      items.push({
-        id: `core-action:${entityKey}`,
-        kind: 'setting',
-        scope: 'pages',
-        group: 'pages',
-        title: entityKey,
-        breadcrumb: [coreCrumb, owner.name],
-        subtitle: action.description || cliCmd || owner.description,
-        icon: owner.icon,
-        emptyStateVisible: false,
-        recentEligible: true,
-        affinity: {
-          surfaces: ['plugins'],
-          entityId: entityKey,
-        },
-        searchTerms: {
-          primary: dedupeStrings([entityKey, fullId, action.id]),
-          breadcrumb: dedupeStrings([coreCrumb, owner.name, owner.id, owner.domain]),
-          aliases: dedupeStrings([
-            action.description,
-            cliCmd,
-            'core',
-            'kernel',
-            'action',
-            'cli',
-            '内核',
-            '能力',
-          ]),
-          exactTokens: dedupeStrings([fullId, entityKey]),
-        },
-        intent: {
-          type: 'navigate',
+      items.push(
+        omniboxPageItem({
+          id: `core-action:${entityKey}`,
+          surface: 'plugins',
+          title: entityKey,
+          breadcrumb: [coreCrumb, owner.name],
+          subtitle: action.description || cliCmd || owner.description,
+          icon: owner.icon,
+          affinity: { entityId: entityKey },
+          search: {
+            primary: dedupeStrings([entityKey, fullId, action.id]),
+            breadcrumb: dedupeStrings([coreCrumb, owner.name, owner.id, owner.domain]),
+            aliases: dedupeStrings([
+              action.description, cliCmd, 'core', 'kernel', 'action', 'cli', '内核', '能力',
+            ]),
+            exactTokens: dedupeStrings([fullId, entityKey]),
+          },
           target: { kind: 'plugins', tab: 'core', coreOwner: owner.id, coreAction: action.id },
-        },
-      })
+        }),
+      )
     }
   }
 
@@ -383,48 +356,41 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
     const label = resolveLocalizedText(spec.label, locale) || spec.id
     const description = resolveOptionalLocalizedText(spec.description, locale)
 
-    items.push({
-      id: `settings-panel:${panel.pluginId}/${spec.id}`,
-      kind: 'setting',
-      scope: 'pages',
-      group: 'pages',
-      title: label,
-      breadcrumb: [settingsCrumb, pluginName],
-      ...(description !== undefined ? { subtitle: description } : {}),
-      icon: 'layout',
-      emptyStateVisible: false,
-      recentEligible: true,
-      affinity: {
-        surfaces: ['plugins', 'screen'],
-        pluginId: panel.pluginId,
-      },
-      searchTerms: {
-        primary: dedupeStrings([label, ...extractLocalizedStrings(spec.label), spec.id]),
-        breadcrumb: dedupeStrings([
-          settingsCrumb,
-          pluginName,
-          ...(plugin !== undefined ? extractLocalizedStrings(plugin.name) : []),
-          panel.pluginId,
-        ]),
-        aliases: dedupeStrings([
-          ...extractLocalizedStrings(spec.description),
-          ...(spec.keywords ?? []),
-          `${panel.pluginId}/${spec.id}`,
-          'settings',
-          'panel',
-          'config',
-          '设置',
-          '面板',
-          '配置',
-        ]),
-        exactTokens: dedupeStrings([`${panel.pluginId}/${spec.id}`]),
-      },
-      intent: {
-        type: 'navigate',
+    items.push(
+      omniboxPageItem({
+        id: `settings-panel:${panel.pluginId}/${spec.id}`,
+        surface: 'plugins',
+        alsoSurfaces: ['screen'],
+        title: label,
+        breadcrumb: [settingsCrumb, pluginName],
+        ...(description !== undefined ? { subtitle: description } : {}),
+        icon: 'layout',
+        affinity: { pluginId: panel.pluginId },
+        search: {
+          primary: dedupeStrings([label, ...extractLocalizedStrings(spec.label), spec.id]),
+          breadcrumb: dedupeStrings([
+            settingsCrumb,
+            pluginName,
+            ...(plugin !== undefined ? extractLocalizedStrings(plugin.name) : []),
+            panel.pluginId,
+          ]),
+          aliases: dedupeStrings([
+            ...extractLocalizedStrings(spec.description),
+            ...(spec.keywords ?? []),
+            `${panel.pluginId}/${spec.id}`,
+            'settings',
+            'panel',
+            'config',
+            '设置',
+            '面板',
+            '配置',
+          ]),
+          exactTokens: dedupeStrings([`${panel.pluginId}/${spec.id}`]),
+        },
         target: { kind: 'plugins', pluginId: panel.pluginId },
         focusAnchor: `panel:${panel.pluginId}/${spec.id}`,
-      },
-    })
+      }),
+    )
   }
 
   // 6. Plugin configuration schema fields from `/api/plugins/config-catalog`
@@ -434,52 +400,45 @@ function buildPluginsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
       const label = resolveOptionalLocalizedText(field.label, locale) ?? field.key
       const description = resolveOptionalLocalizedText(field.description, locale)
 
-      items.push({
-        id: `plugin-config:${entry.pluginId}/${field.key}`,
-        kind: 'setting',
-        scope: 'pages',
-        group: 'pages',
-        title: label,
-        breadcrumb: [configCrumb, pluginName],
-        subtitle: description ?? field.key,
-        icon: field.secret ? 'lock' : 'sliders',
-        ...(!entry.enabled
-          ? { statusBadge: { label: t('modals.omnibox.status.disabled'), tone: 'neutral' as const } }
-          : {}),
-        emptyStateVisible: false,
-        recentEligible: true,
-        affinity: {
-          surfaces: ['plugins', 'screen'],
-          pluginId: entry.pluginId,
-        },
-        searchTerms: {
-          primary: dedupeStrings([label, ...extractLocalizedStrings(field.label), field.key]),
-          breadcrumb: dedupeStrings([
-            configCrumb,
-            pluginName,
-            ...extractLocalizedStrings(entry.pluginName),
-            entry.pluginId,
-          ]),
-          aliases: dedupeStrings([
-            ...extractLocalizedStrings(field.description),
-            `${entry.pluginId}.${field.key}`,
-            `${entry.pluginId}/${field.key}`,
-            field.format,
-            field.type,
-            'config',
-            'setting',
-            'configuration',
-            '配置',
-            '设置',
-          ]),
-          exactTokens: dedupeStrings([`${entry.pluginId}.${field.key}`, `${entry.pluginId}/${field.key}`]),
-        },
-        intent: {
-          type: 'navigate',
+      items.push(
+        omniboxPageItem({
+          id: `plugin-config:${entry.pluginId}/${field.key}`,
+          surface: 'plugins',
+          alsoSurfaces: ['screen'],
+          title: label,
+          breadcrumb: [configCrumb, pluginName],
+          subtitle: description ?? field.key,
+          icon: field.secret ? 'lock' : 'sliders',
+          ...(!entry.enabled
+            ? { statusBadge: { label: t('modals.omnibox.status.disabled'), tone: 'neutral' as const } }
+            : {}),
+          affinity: { pluginId: entry.pluginId },
+          search: {
+            primary: dedupeStrings([label, ...extractLocalizedStrings(field.label), field.key]),
+            breadcrumb: dedupeStrings([
+              configCrumb,
+              pluginName,
+              ...extractLocalizedStrings(entry.pluginName),
+              entry.pluginId,
+            ]),
+            aliases: dedupeStrings([
+              ...extractLocalizedStrings(field.description),
+              `${entry.pluginId}.${field.key}`,
+              `${entry.pluginId}/${field.key}`,
+              field.format,
+              field.type,
+              'config',
+              'setting',
+              'configuration',
+              '配置',
+              '设置',
+            ]),
+            exactTokens: dedupeStrings([`${entry.pluginId}.${field.key}`, `${entry.pluginId}/${field.key}`]),
+          },
           target: { kind: 'plugins', pluginId: entry.pluginId },
           focusAnchor: `config:${entry.pluginId}/${field.key}`,
-        },
-      })
+        }),
+      )
     }
   }
 
@@ -519,13 +478,12 @@ function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext): Omnibox
       PLUGINS_EMPTY_STATE_LIMIT,
     )
 
-    return {
-      surface: activeSurface,
+    return omniboxSurfaceSpec(ctx, 'screen', {
       label,
       icon: screen?.spec.icon ?? plugin?.icon ?? 'panel-right',
-      sectionOrder: ['resources', 'commands', 'pages', 'conversations', 'messages'],
+      sectionOrder: SCREEN_SECTION_ORDER,
       ...(emptyStateItems.length > 0 ? { emptyStateItems } : {}),
-    }
+    })
   }
 
   if (activeSurface.kind === 'plugins') {
@@ -541,13 +499,11 @@ function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext): Omnibox
         (item) =>
           item.affinity?.pluginId === pluginId && item.id !== `plugin-detail:${pluginId}`,
       )
-      return {
-        surface: activeSurface,
+      return omniboxSurfaceSpec(ctx, 'plugins', {
         label,
         icon: plugin?.icon ?? 'boxes',
-        sectionOrder: ['pages', 'commands', 'resources', 'conversations', 'messages'],
         ...(ownItems.length > 0 ? { emptyStateItems: ownItems.slice(0, PLUGINS_EMPTY_STATE_LIMIT) } : {}),
-      }
+      })
     }
 
     if (isCoreTab) {
@@ -557,13 +513,11 @@ function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext): Omnibox
         ...(centerItem !== undefined ? [centerItem] : []),
         ...coreItems,
       ].slice(0, PLUGINS_EMPTY_STATE_LIMIT)
-      return {
-        surface: activeSurface,
+      return omniboxSurfaceSpec(ctx, 'plugins', {
         label: t('modals.omnibox.page.pluginsCore'),
         icon: 'shield',
-        sectionOrder: ['pages', 'commands', 'resources', 'conversations', 'messages'],
         ...(emptyStateItems.length > 0 ? { emptyStateItems } : {}),
-      }
+      })
     }
 
     const coreTabItem = allPluginPages.find((item) => item.id === 'builtin:open-plugins-core')
@@ -575,13 +529,11 @@ function describePluginsOrScreenSurface(ctx: OmniboxDomainBuildContext): Omnibox
       ...pluginEntries,
     ].slice(0, PLUGINS_EMPTY_STATE_LIMIT)
 
-    return {
-      surface: activeSurface,
+    return omniboxSurfaceSpec(ctx, 'plugins', {
       label: t('shell.center.plugins'),
       icon: 'boxes',
-      sectionOrder: ['pages', 'commands', 'resources', 'conversations', 'messages'],
       ...(emptyStateItems.length > 0 ? { emptyStateItems } : {}),
-    }
+    })
   }
 
   return null
