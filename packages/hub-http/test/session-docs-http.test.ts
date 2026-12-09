@@ -527,3 +527,70 @@ test('session-doc SSE with a pre-aborted request never subscribes and reports 49
     assert.equal(sessionDocHub.subscriberCount, 0)
   }
 })
+
+test('session-doc SSE samples the hub seq after the document read on both routes: a synchronous update published during the read is covered by the snapshot and never re-sent', async () => {
+  let published = 0
+  // The snapshot provider publishes while reading; the document it returns already contains the update, so the
+  // watermark must be sampled afterwards (post-publish seq) or goLive would re-send the update as a duplicate.
+  const samplingKernel = {
+    ...testKernel,
+    plugins: {
+      getPublicSessionDoc: (pluginId: string, name: string, conversationId: number) => {
+        published += 1
+        metricsHandle!.set(conversationId, { n: 100 + published })
+        return pluginHost.getPublicSessionDoc(pluginId, name, conversationId)
+      },
+    },
+  } as unknown as KernelHttpTarget
+  const hub = await startHub({ kernel: samplingKernel, port: 0, sse: { keepaliveMs: 20 } })
+  try {
+    for (const path of ['/api/plugins/p%3Asd/docs/metrics/events?conversationId=1', '/api/session-docs/events?sub=p%3Asd/metrics/1']) {
+      const seqBefore = sessionDocHub.seq
+      const res = await fetch(`${hub.url}${path}`, authInit())
+      assert.equal(res.status, 200)
+      const reader = res.body!.getReader()
+      const snapshotBlock = await readBlock(reader)
+      const snapshot = JSON.parse(snapshotBlock.slice(snapshotBlock.indexOf('data: ') + 6)) as { seq: number; doc: { value: { n: number } } }
+      assert.equal(snapshot.seq, seqBefore + 1, `${path}: watermark sampled after the in-read publish`)
+      assert.deepEqual(snapshot.doc.value, { n: 100 + published }, `${path}: snapshot carries the in-read update`)
+      // The in-read update is covered by the snapshot: the next block is a keepalive comment, never a duplicate update.
+      assert.equal(await readBlock(reader), ': keepalive\n\n', `${path}: in-read update must not be re-sent`)
+      await reader.cancel().catch(() => {})
+      await waitFor(() => sessionDocHub.subscriberCount === 0, { message: 'stream released after cancel' })
+    }
+  } finally {
+    await hub.close()
+  }
+})
+
+test('session-doc SSE partial ports fail closed with their original 501 not_implemented messages instead of throwing', async () => {
+  const multiplex = '/api/session-docs/events?sub=p%3Asd/metrics/1'
+  const dedicated = '/api/plugins/p%3Asd/docs/metrics/events?conversationId=1'
+  const messageOf = async (kernel: unknown, path: string): Promise<string> => {
+    const res = await createHubHandler(kernel as KernelHttpTarget)(new Request(`http://localhost${path}`, authInit()))
+    assert.equal(res.status, 501)
+    const err = (await res.json()) as { error: { code: string; message: string } }
+    assert.equal(err.error.code, 'not_implemented')
+    return err.error.message
+  }
+  // Multiplex route gates, in order: plugins port, sync getter, openMultiplexStream, then the async-getter snapshot path.
+  assert.equal(await messageOf({ ...testKernel, plugins: undefined }, multiplex), 'current runtime does not provide plugin session document service')
+  assert.equal(await messageOf({ ...testKernel, plugins: {} }, multiplex), 'current runtime does not provide plugin session document service')
+  assert.equal(
+    await messageOf({ ...testKernel, sessionDocEvents: { seq: 0 } }, multiplex),
+    'current runtime does not provide multiplexed conversation document event stream',
+  )
+  assert.equal(
+    await messageOf(
+      { ...testKernel, plugins: { getPublicSessionDoc: async () => pluginHost.getPublicSessionDoc('p:sd', 'metrics', 1) } },
+      multiplex,
+    ),
+    'current runtime getPublicSessionDoc is async; cannot provide sync conversation document snapshot',
+  )
+  // Dedicated route gate.
+  assert.equal(
+    await messageOf({ ...testKernel, sessionDocEvents: undefined }, dedicated),
+    'Current runtime does not support sessionDoc event streams (sessionDocEvents port missing)',
+  )
+  assert.equal(sessionDocHub.subscriberCount, 0, 'no leaked subscriptions behind any gate')
+})

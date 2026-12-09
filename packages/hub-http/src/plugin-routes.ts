@@ -26,6 +26,7 @@ import {
   ValidationError,
   type PluginHost,
   type SecretStash,
+  type SessionDocEventHub,
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import { compressGzip, markStreamingJsonBody } from './gzip.js'
@@ -37,7 +38,7 @@ import {
   isScopedProcessToken,
 } from './process-auth.js'
 import { decodeSegment, findPluginRoute } from './route-match.js'
-import { sessionDocEventsResponse, type SessionDocRoutesTarget } from './session-doc-routes.js'
+import { sessionDocEventsResponse } from './session-doc-routes.js'
 import { concatUint8Arrays, readBoundedChunks, stitchRemainingStream } from './stream-utils.js'
 import {
   assertPort,
@@ -87,6 +88,7 @@ export interface PluginRoutesTarget {
   readonly plugins: PluginRoutesHost
   /** External plugin management port (`undefined` in kernels assembled without a provider). */
   readonly pluginManagement?: PluginManagementPort
+  readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'openStream'>
   readonly stash?: PluginRoutesStash
 }
 
@@ -193,7 +195,7 @@ const dispatchPluginJsonRoutes = createCoreOperationRouter(PLUGIN_CORE_OPERATION
 
 export async function handlePluginsDomain(
   ctx: RouteContext,
-  kernel: PluginRoutesTarget & SessionDocRoutesTarget,
+  kernel: PluginRoutesTarget,
   redactor: JsonRedactor | undefined,
 ): Promise<Response> {
   const { method, segments } = ctx
