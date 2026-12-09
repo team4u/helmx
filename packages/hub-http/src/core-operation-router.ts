@@ -113,7 +113,11 @@ export type CoreOperationHttpHandler<TInput = Record<string, unknown>, TResult =
   | CoreOperationHttpHandlerObject<TInput, TResult>
   | CoreOperationHttpHandlerFn<TInput, TResult>
 
-/** Normalized caller for core routes: the verified HTTP credential kind plus the scoped process token's conversation. */
+/**
+ * Normalized caller for core routes: the verified HTTP credential kind plus the scoped process token's
+ * conversation. The two transport policies stay at their historical HTTP values: no `restrictToCwd` scope on
+ * `nodes.dirs`, body validation before the CAS pre-check.
+ */
 export function httpOperationCaller(ctx: CoreOperationHttpHandlerContext): CoreOperationCaller {
   const process = ctx.route.authKind === 'process'
   return {
@@ -122,6 +126,8 @@ export function httpOperationCaller(ctx: CoreOperationHttpHandlerContext): CoreO
       : {}),
     agentOrigin: process,
     forkDefaultsToHuman: !process,
+    nodeDirsCwdScope: false,
+    casPrecheckFirst: false,
     signal: ctx.route.request.signal,
   }
 }

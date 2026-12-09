@@ -5,7 +5,8 @@
  *    - Conversations whose Profile has `restrictToCwd: true` are strictly confined to same-node
  *      and lexical/canonical `cwd` (`403 path_outside_workspace` on parent, sibling, `/`, `~`,
  *      escaped symlinks, or different `nodeId`);
- *    - Human calls (without `conversationId`) browse freely;
+ *    - Human calls (without `conversationId`) browse freely, and the HTTP route (even with a conversation-scoped
+ *      process token) never applied the restriction;
  * 2. `ctx.host.withTargetLock`, `ctx.host.scanNodeTree`, `ctx.host.scopedFs`, and
  *    `ctx.host.readOnlyGitHistory` wired end-to-end through `KernelRuntime` + `PluginHost`
  *    with lifecycle epoch invalidation on plugin disable.
@@ -18,6 +19,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type HelmxHostApi, type NodeDirectoryListing } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import { KernelRuntime } from '@helmx/kernel'
+import { handleApi } from '@helmx/hub-http'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
@@ -159,6 +161,17 @@ test('core:nodes.dirs: unrestricted Agent has full parity, while Profile.restric
       `expected 403 path_outside_workspace for ${JSON.stringify(blockedInput)}`,
     )
   }
+
+  // 5. The HTTP route keeps its historical adaptation: a process token scoped to the restricted conversation
+  //    still browses outsideDir through GET /api/nodes/:id/dirs (the Hub answers under its own authority).
+  const scopedHttp = await handleApi(
+    new Request(`http://hub/api/nodes/local/dirs?path=${encodeURIComponent(outsideDir)}`),
+    runtime,
+    undefined,
+    { authKind: 'process', processScope: { nodeId: 'local', conversationId: restrictedConv.id } },
+  )
+  assert.equal(scopedHttp.status, 200)
+  assert.equal(((await scopedHttp.json()) as NodeDirectoryListing).path, outsideDir)
 })
 
 test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory work end-to-end and enforce plugin epoch', async (t) => {

@@ -47,7 +47,7 @@ export type { CoreOperationCommand, CoreOperationCommands } from './from-operati
 export { createAskCommands, type AskCommandsDeps } from './ask.js'
 export { createConversationCommands, type ConversationCommandsDeps } from './conversation.js'
 export { createModelCommands, type ModelCommandsDeps } from './model.js'
-export { createNodeCommands, type NodeCommandsDeps } from './node.js'
+export { createNodeCommands, ForwardSessionNotFoundError, type NodeCommandsDeps } from './node.js'
 export { createPluginCommands, type PluginCommandsDeps } from './plugin.js'
 export { createProfileCommands, createProfileReplaceCommand, type ProfileCommandsDeps } from './profile.js'
 export { createSkillCommands, type SkillCommandsDeps } from './skill.js'

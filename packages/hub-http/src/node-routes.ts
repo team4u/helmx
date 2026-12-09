@@ -21,6 +21,7 @@ import {
   requireUtf16LengthAtMost,
   ValidationError,
   createNodeCommands,
+  ForwardSessionNotFoundError,
   type NodeCommandsDeps,
   type NodeManager,
   type SecretStash,
@@ -28,7 +29,11 @@ import {
 import type { NodeForwardService } from '@helmx/envfabric'
 import { jsonOk, errorResponse, readJsonBody, type JsonRedactor } from './http-utils.js'
 import { assertProcessRequestAuth } from './process-auth.js'
-import { bindCoreOperationCommands, createCoreOperationRouter } from './core-operation-router.js'
+import {
+  bindCoreOperationCommands,
+  createCoreOperationRouter,
+  type CoreOperationHttpHandler,
+} from './core-operation-router.js'
 import { decodeSegment } from './route-match.js'
 import {
   assertPort,
@@ -65,10 +70,26 @@ function requireNodeForwardPort<K extends keyof NonNullable<NodeRoutesTarget['no
     Required<Pick<NonNullable<NodeRoutesTarget['nodeForward']>, K>>
 }
 
-const dispatchNodeJsonRoutes = createCoreOperationRouter(
-  NODE_CORE_OPERATIONS,
-  (kernel: NodeRoutesTarget) => ({
-    ...bindCoreOperationCommands(createNodeCommands(kernel)),
+/** The forward detail/stop routes answer a missing session with their historical id-free 404 body (actions keep the kernel message). */
+function forwardNotFoundAsResponse(handler: CoreOperationHttpHandler): CoreOperationHttpHandler {
+  return async (input, ctx) => {
+    try {
+      return await (typeof handler === 'function' ? handler : handler.handle)(input, ctx)
+    } catch (error) {
+      if (error instanceof ForwardSessionNotFoundError) {
+        return errorResponse(ctx.redactor, 404, 'not_found', 'forwarding session not found or already stopped')
+      }
+      throw error
+    }
+  }
+}
+
+const dispatchNodeJsonRoutes = createCoreOperationRouter(NODE_CORE_OPERATIONS, (kernel: NodeRoutesTarget) => {
+  const commands = bindCoreOperationCommands(createNodeCommands(kernel))
+  return {
+    ...commands,
+    'nodes.forward_inspect': forwardNotFoundAsResponse(commands['nodes.forward_inspect']),
+    'nodes.forward_stop': forwardNotFoundAsResponse(commands['nodes.forward_stop']),
     'nodes.issue': {
       validate: (input) => {
         if (input.hubUrl !== undefined) {
@@ -87,8 +108,8 @@ const dispatchNodeJsonRoutes = createCoreOperationRouter(
         }
       },
     },
-  }),
-)
+  }
+})
 
 export async function handleNodeDomain(
   ctx: RouteContext,

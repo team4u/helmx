@@ -72,8 +72,8 @@ function isEqualOrInsideRoot(target: string, root: string, shape: 'posix' | 'win
 }
 
 /**
- * Enforce `Profile.restrictToCwd` on `nodes.dirs`: same node + lexical and canonical `cwd` containment.
- * Human HTTP/CLI calls (`caller.conversationId === undefined`) and unrestricted conversations bypass this guard.
+ * Enforce `Profile.restrictToCwd` on `nodes.dirs` for session-bound callers (`caller.nodeDirsCwdScope`): same
+ * node + lexical and canonical `cwd` containment; human HTTP/CLI calls and unrestricted conversations bypass it.
  */
 async function assertNodesDirsCwdScope(
   deps: NodeCommandsDeps,
@@ -229,7 +229,7 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
     'nodes.dirs': async (input, caller) => {
       const nodeId = input.id as string
       const requestedPath = typeof input.path === 'string' ? input.path : undefined
-      if (caller.conversationId !== undefined) {
+      if (caller.nodeDirsCwdScope && caller.conversationId !== undefined) {
         await assertNodesDirsCwdScope(deps, caller.conversationId, nodeId, requestedPath, caller.signal)
       }
       return nodes.listNodeDirectories(nodeId, {
@@ -286,10 +286,17 @@ export function createNodeCommands(deps: NodeCommandsDeps): CoreOperationCommand
   }
 }
 
+/** Missing (or already stopped) forward session; the HTTP routes answer it with their historical id-free 404 body. */
+export class ForwardSessionNotFoundError extends HelmxError {
+  constructor(readonly forwardId: string) {
+    super('not_found', `forwarding session not found or already stopped: ${forwardId}`, 404)
+  }
+}
+
 function requireForwardSession(deps: NodeCommandsDeps, id: string): NodeForwardSession {
   const session = deps.nodeForward.get(id)
   if (session === undefined) {
-    throw new HelmxError('not_found', `forwarding session not found or already stopped: ${id}`, 404)
+    throw new ForwardSessionNotFoundError(id)
   }
   return session
 }

@@ -24,6 +24,7 @@ export {
   createModelCommands,
   createNodeCommands,
   createPluginCommands,
+  ForwardSessionNotFoundError,
   createProfileCommands,
   createProfileReplaceCommand,
   createSkillCommands,

@@ -1414,6 +1414,25 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       assert.equal(staleAbort.status, 409)
       assert.equal(staleAbort.code, 'state_seq_conflict')
 
+      // Error priority on a double fault (malformed body + stale CAS) keeps each transport's historical order:
+      // the action runs the CAS pre-check first (409), the HTTP route validates the body first (400).
+      const doubleFault = {
+        conversationId: casTarget.id,
+        text: 'x',
+        modelScope: 'nextTurn',
+        expectedStateSeq: currentSeq + 99,
+      }
+      const actionDoubleFault = await postCoreAction(kernel, 'conversations', 'send', doubleFault, helmxCaller.id)
+      assert.equal(actionDoubleFault.status, 409)
+      assert.equal(actionDoubleFault.code, 'state_seq_conflict')
+      const httpDoubleFault = await apiCall(kernel, 'POST', `/api/conversations/${casTarget.id}/input`, {
+        text: 'x',
+        modelScope: 'nextTurn',
+        expectedStateSeq: currentSeq + 99,
+      })
+      assert.equal(httpDoubleFault.status, 400)
+      assert.equal(httpDoubleFault.code, 'validation_error')
+
       kernel.__faux.setResponses([fauxAssistantMessage('cas accepted')])
       const okSend = await postCoreAction(
         kernel,

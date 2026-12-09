@@ -59,9 +59,9 @@ type MutationInput = { conversationId: number; expectedStateSeq?: number }
 type SelfMutationAction = 'continue' | 'abort' | 'reset' | 'delete'
 
 /**
- * Shared frame for every conversation mutation command, in the order the HTTP route always kept: optional
- * self-mutation guard (`409`), body validation (`400`), then the optional CAS watermark (live pre-check,
- * `409`) yielding the commit-time re-check closure the service re-runs inside its mutation window.
+ * Shared frame for every conversation mutation command: optional self-mutation guard (`409`), then body
+ * validation and the optional CAS watermark (live pre-check, `409`) in the caller's historical order
+ * (`casPrecheckFirst`), yielding the commit-time re-check closure the service re-runs inside its window.
  */
 function mutateConversation<TPrepared>(
   deps: ConversationCommandsDeps,
@@ -81,13 +81,14 @@ function mutateConversation<TPrepared>(
     })
   }
   const { conversationId, expectedStateSeq, ...body } = input
+  const resolveAccess = (): ConversationMutationAccess =>
+    resolveConversationMutationAccess({ conversations: deps.conversations }, conversationId, { expectedStateSeq })
+  if (caller.casPrecheckFirst) {
+    const access = resolveAccess()
+    return run(conversationId, prepare(body), access)
+  }
   const prepared = prepare(body)
-  const access = resolveConversationMutationAccess(
-    { conversations: deps.conversations },
-    conversationId,
-    { expectedStateSeq },
-  )
-  return run(conversationId, prepared, access)
+  return run(conversationId, prepared, resolveAccess())
 }
 
 /**
