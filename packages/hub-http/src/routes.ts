@@ -30,6 +30,7 @@ import {
   type ConversationRoutesTarget,
 } from './conversation-routes.js'
 import { handleProfilesDomain, type ProfileRoutesTarget } from './profile-routes.js'
+import { handlePreferencesDomain, type PreferenceRoutesTarget } from './preference-routes.js'
 import { handleTemplatesDomain, type TemplateRoutesTarget } from './template-routes.js'
 import {
   handleCredentialsDomain,
@@ -51,6 +52,7 @@ export type CoreRoutesTarget = AuthRoutesTarget &
   ConversationRoutesTarget &
   AssetRoutesTarget &
   ProfileRoutesTarget &
+  PreferenceRoutesTarget &
   TemplateRoutesTarget &
   ModelRoutesTarget &
   NodeRoutesTarget &
@@ -118,6 +120,7 @@ const DOMAIN_HANDLERS: Readonly<
   search: handleSearchDomain,
   omnibox: handleOmniboxDomain,
   profiles: handleProfilesDomain,
+  preferences: handlePreferencesDomain,
   templates: handleTemplatesDomain,
   models: handleModelsDomain,
   providers: handleProvidersDomain,

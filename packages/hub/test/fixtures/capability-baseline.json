@@ -67,6 +67,7 @@
     "plugins rescan",
     "plugins types",
     "plugins update",
+    "preferences ui",
     "profiles create",
     "profiles delete",
     "profiles get",
@@ -930,6 +931,24 @@
       "inputFields": [
         "id",
         "source"
+      ]
+    },
+    {
+      "key": "preferences.ui_get",
+      "http": "GET /api/preferences/ui",
+      "queryParams": [],
+      "cliCommand": "preferences ui",
+      "cliPositionals": [],
+      "inputFields": []
+    },
+    {
+      "key": "preferences.ui_update",
+      "http": "PUT /api/preferences/ui",
+      "queryParams": [],
+      "cliCommand": "preferences ui",
+      "cliPositionals": [],
+      "inputFields": [
+        "sidebarViews"
       ]
     },
     {
@@ -3005,6 +3024,18 @@
       "qualifiedId": "core:plugins:rescan",
       "visibility": "public",
       "inputFields": []
+    },
+    {
+      "qualifiedId": "core:preferences:ui_get",
+      "visibility": "public",
+      "inputFields": []
+    },
+    {
+      "qualifiedId": "core:preferences:ui_update",
+      "visibility": "public",
+      "inputFields": [
+        "sidebarViews"
+      ]
     },
     {
       "qualifiedId": "core:profiles:create",

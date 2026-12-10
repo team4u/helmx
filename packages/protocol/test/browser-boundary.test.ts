@@ -201,6 +201,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'ASK_CORE_OPERATIONS',
     'PROFILE_CORE_OPERATIONS',
     'TEMPLATE_CORE_OPERATIONS',
+    'PREFERENCE_CORE_OPERATIONS',
     'MODEL_CORE_OPERATIONS',
     'PROVIDER_CORE_OPERATIONS',
     'CREDENTIAL_CORE_OPERATIONS',

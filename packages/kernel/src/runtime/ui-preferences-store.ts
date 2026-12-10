@@ -1,0 +1,90 @@
+/**
+ * Kernel-owned server-side UI preferences store backed by `<dataDir>/config.json` (`uiPreferences` key).
+ *
+ * Keeps an in-memory mirror populated at `initialize()` and refreshed on writes or external
+ * `config.json` reloads (`AssetReloader`) so `EventHub.snapshot()` can emit `uiPreferences`
+ * synchronously with zero disk I/O per SSE connection, and broadcasts `ui_preferences.changed`
+ * only when the effective preferences actually change.
+ */
+import {
+  areUiPreferencesEqual,
+  cloneUiPreferences,
+  createDefaultUiPreferences,
+  HelmxError,
+  isSidebarViewsPreferenceCustomized,
+  parseUiPreferencesStrict,
+  type UiPreferences,
+  type UiPreferencesChangedEvent,
+} from '@helmx/protocol'
+import type { ConfigStorePort } from '../platform-ports.js'
+
+export interface UiPreferencesEventPublisher {
+  publish(type: 'ui_preferences.changed', payload: UiPreferencesChangedEvent): unknown
+}
+
+export interface UiPreferencesStoreOptions {
+  readonly config: ConfigStorePort
+  readonly assertWritable: () => void
+  readonly events?: UiPreferencesEventPublisher
+}
+
+export class UiPreferencesStore {
+  private current: UiPreferences = createDefaultUiPreferences()
+
+  constructor(private readonly options: UiPreferencesStoreOptions) {}
+
+  /** Synchronous read of the in-memory mirror for `EventHub.snapshot()` and read queries. */
+  getSnapshot(): UiPreferences {
+    return cloneUiPreferences(this.current)
+  }
+
+  /** Reload `config.json.uiPreferences` into the in-memory mirror; optionally publish on actual diff. */
+  async load(opts?: { emitOnChange?: boolean }): Promise<UiPreferences> {
+    const rawConfig = await this.options.config.get()
+    const rawPrefs = rawConfig['uiPreferences']
+    let next: UiPreferences
+    if (rawPrefs === undefined) {
+      next = createDefaultUiPreferences()
+    } else {
+      try {
+        next = parseUiPreferencesStrict(rawPrefs)
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        throw new HelmxError('config_corrupt', `config.json.uiPreferences is invalid: ${message}`, 500)
+      }
+    }
+    const changed = !areUiPreferencesEqual(this.current, next)
+    this.current = cloneUiPreferences(next)
+    if (opts?.emitOnChange === true && changed) {
+      this.options.events?.publish('ui_preferences.changed', {
+        type: 'ui_preferences.changed',
+        preferences: cloneUiPreferences(next),
+      })
+    }
+    return cloneUiPreferences(next)
+  }
+
+  /** Validate, atomically persist `config.json.uiPreferences`, update mirror, and publish `ui_preferences.changed`. */
+  async update(input: unknown): Promise<UiPreferences> {
+    this.options.assertWritable()
+    const validated = parseUiPreferencesStrict(input)
+    await this.options.config.updateBy((currentConfig) => {
+      const nextConfig = { ...currentConfig }
+      if (isSidebarViewsPreferenceCustomized(validated.sidebarViews)) {
+        nextConfig['uiPreferences'] = cloneUiPreferences(validated)
+      } else {
+        delete nextConfig['uiPreferences']
+      }
+      return nextConfig
+    })
+    const changed = !areUiPreferencesEqual(this.current, validated)
+    this.current = cloneUiPreferences(validated)
+    if (changed) {
+      this.options.events?.publish('ui_preferences.changed', {
+        type: 'ui_preferences.changed',
+        preferences: cloneUiPreferences(validated),
+      })
+    }
+    return cloneUiPreferences(validated)
+  }
+}

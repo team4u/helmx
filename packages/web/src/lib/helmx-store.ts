@@ -28,16 +28,32 @@ import type {
   PromptTemplate,
   ProviderConfig,
   SkillSummary,
+  SidebarViewsPreference,
+  UiPreferences,
   UsePluginsResult,
 } from '@helmx/protocol/browser'
-import { resolveLocalizedText } from '@helmx/protocol/browser'
+import {
+  cloneUiPreferences,
+  createDefaultUiPreferences,
+  resolveLocalizedText,
+} from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { resetStandbyDrafts } from '../conversation/standby-model.js'
 import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
 import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
+import {
+  loadCachedUiPreferences,
+  saveCachedUiPreferences,
+} from '../shell/rail-views-preference.js'
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
-import { authApi, setStoredToken, type ModelCatalogDefaults, type ModelDescriptor } from './api.js'
+import {
+  authApi,
+  preferencesApi,
+  setStoredToken,
+  type ModelCatalogDefaults,
+  type ModelDescriptor,
+} from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { errorText } from './error-text.js'
 import { DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE, type RightStageState } from './right-stage-model.js'
@@ -206,6 +222,10 @@ export class HelmxExternalStore {
   private noticeSequence = 0
   private authCheckEpoch = 0
   private authCheckController: AbortController | null = null
+  private serverUiPreferences: UiPreferences
+  private uiPrefsInFlight = false
+  private uiPrefsPendingNext: UiPreferences | null = null
+  private uiPrefsEpoch = 0
   private disposed = false
 
   sseCursor: SseCursor | null = null
@@ -241,6 +261,8 @@ export class HelmxExternalStore {
     this.infoNoticeDurationMs = options?.infoNoticeDurationMs ?? INFO_NOTICE_DURATION_MS
 
     const bootScene = loadWorkspaceScene(this.uiState)
+    const initialUiPreferences = loadCachedUiPreferences(this.uiState)
+    this.serverUiPreferences = cloneUiPreferences(initialUiPreferences)
     const bootResolution = this.bootNeedsHomeLanding
       ? undefined
       : resolveBootSceneFromUrl(bootLocation, bootScene, {
@@ -250,6 +272,7 @@ export class HelmxExternalStore {
     this.zustand = createHelmxZustandStore({
       bootLocation,
       needsHomeLanding: this.bootNeedsHomeLanding,
+      initialUiPreferences,
       ...(bootResolution !== undefined
         ? {
             initialRightStage: bootResolution.rightStage,
@@ -307,6 +330,7 @@ export class HelmxExternalStore {
       getConversationBackgroundSlice: this.getConversationBackgroundSlice,
       getPlugins: this.getPlugins,
       getGroupedUi: this.getGroupedUi,
+      getUiPreferences: () => this.getState().prefs.uiPreferences,
       getPluginDocsMap: this.getPluginDocsMap,
       ensurePluginDoc: (pluginId, docName) => {
         void this.requestActions.ensurePluginDoc(pluginId, docName)
@@ -334,6 +358,7 @@ export class HelmxExternalStore {
         getLiveState: this.getLiveState,
         getCatalogSlice: this.getCatalogSlice,
         getGroupedUi: this.getGroupedUi,
+        getUiPreferences: () => this.getState().prefs.uiPreferences,
         getConversationSummary: this.getConversationSummary,
         getLoadErrorsMap: this.getLoadErrorsMap,
         getNotices: this.getNotices,
@@ -359,6 +384,8 @@ export class HelmxExternalStore {
       setLocale: this.setLocale,
       setLocalePreference: this.setLocalePreference,
       setQuietNotify: this.setQuietNotify,
+      updateSidebarViewsPreference: this.updateSidebarViewsPreference,
+      resetSidebarViewsPreference: this.resetSidebarViewsPreference,
       checkAuth: this.checkAuth,
       onAuthenticated: this.onAuthenticated,
       refreshAssets: this.requestActions.refreshAssets,
@@ -916,6 +943,70 @@ export class HelmxExternalStore {
     this.patchPrefs({ quietNotifyEnabled: true })
   }
 
+  /** Apply authoritative server-side UI preferences from SSE `snapshot` / `ui_preferences.changed`. */
+  applyServerUiPreferences = (next: UiPreferences): void => {
+    const cloned = cloneUiPreferences(next)
+    this.serverUiPreferences = cloned
+    // Do not clobber in-flight local optimistic edits with stale intermediate SSE echoes.
+    if (this.uiPrefsInFlight || this.uiPrefsPendingNext !== null) return
+    saveCachedUiPreferences(this.uiState, cloned)
+    this.patchPrefs({ uiPreferences: cloned })
+  }
+
+  /** Optimistically apply sidebar view pinning/order and persist via single-flight coalescing queue. */
+  updateSidebarViewsPreference = (nextSidebarViews: SidebarViewsPreference): void => {
+    const nextPrefs = cloneUiPreferences({ sidebarViews: nextSidebarViews })
+    saveCachedUiPreferences(this.uiState, nextPrefs)
+    this.patchPrefs({ uiPreferences: nextPrefs })
+    this.uiPrefsPendingNext = nextPrefs
+    if (!this.uiPrefsInFlight) {
+      void this.drainUiPreferencesQueue()
+    }
+  }
+
+  resetSidebarViewsPreference = (): void => {
+    this.updateSidebarViewsPreference(createDefaultUiPreferences().sidebarViews)
+  }
+
+  private async drainUiPreferencesQueue(): Promise<void> {
+    if (this.uiPrefsInFlight) return
+    this.uiPrefsInFlight = true
+    const epoch = this.uiPrefsEpoch
+    try {
+      while (this.uiPrefsPendingNext !== null) {
+        const target = this.uiPrefsPendingNext
+        this.uiPrefsPendingNext = null
+        try {
+          const saved = await preferencesApi.updateUi(target)
+          if (this.disposed || this.uiPrefsEpoch !== epoch) return
+          const normalized = cloneUiPreferences(saved)
+          this.serverUiPreferences = normalized
+          if (this.uiPrefsPendingNext === null) {
+            saveCachedUiPreferences(this.uiState, normalized)
+            this.patchPrefs({ uiPreferences: normalized })
+          }
+        } catch (err) {
+          if (this.disposed || this.uiPrefsEpoch !== epoch) return
+          if (this.uiPrefsPendingNext === null) {
+            const rollback = cloneUiPreferences(this.serverUiPreferences)
+            saveCachedUiPreferences(this.uiState, rollback)
+            this.patchPrefs({ uiPreferences: rollback })
+            this.pushNotice({
+              type: 'notification',
+              level: 'error',
+              title: this.tt('shell.sidebar.viewsManageSaveFailed'),
+              body: errorText(err),
+            })
+          }
+        }
+      }
+    } finally {
+      if (this.uiPrefsEpoch === epoch) {
+        this.uiPrefsInFlight = false
+      }
+    }
+  }
+
   // ---- Notices & Auth & Logout ----------------------------------------------
 
   private clearNoticeTimer(id: string): void {
@@ -1029,6 +1120,10 @@ export class HelmxExternalStore {
   /** Resets non-URL timers and caches before the provider resets window.history. */
   prepareLogoutHistoryReset(): void {
     this.cancelInFlightAuthCheck()
+    this.uiPrefsEpoch += 1
+    this.uiPrefsInFlight = false
+    this.uiPrefsPendingNext = null
+    this.serverUiPreferences = createDefaultUiPreferences()
     this.navActions.clearEscTimer()
     this.clearAllNoticeTimers()
     this.requests.resetOnLogout()
@@ -1051,6 +1146,7 @@ export class HelmxExternalStore {
     this.cancelInFlightAuthCheck()
     this.runInBatch(() => {
       this.patchAuth({ authenticated: false, sseConnected: false, connectionError: null })
+      this.patchPrefs({ uiPreferences: createDefaultUiPreferences() })
       this.patchNav({
         activeModal: null,
         rightStage: EMPTY_RIGHT_STAGE,

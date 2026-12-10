@@ -127,6 +127,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
         'core:models',
         'core:nodes',
         'core:plugins',
+        'core:preferences',
         'core:profiles',
         'core:skills',
         'core:templates',

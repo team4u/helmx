@@ -91,6 +91,7 @@ import type {
   SkillKitRecordResult,
   SkillKitsStatusResponse,
 } from './skill-kits.js'
+import type { UiPreferences } from './ui-preferences.js'
 
 export type CoreHttpRouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -616,6 +617,18 @@ export const CORE_HTTP_ROUTES = {
     pathParams: { id: 'id' } as const,
     bodyMode: 'none',
   },
+
+  // preferences (2)
+  'preferences.ui_get': {
+    method: 'GET',
+    path: '/api/preferences/ui',
+    bodyMode: 'none',
+  },
+  'preferences.ui_update': {
+    method: 'PUT',
+    path: '/api/preferences/ui',
+    bodyMode: 'required',
+  },
 } as const satisfies Record<string, CoreHttpRouteDescriptor>
 
 export type CoreHttpRouteKey = keyof typeof CORE_HTTP_ROUTES
@@ -1019,6 +1032,16 @@ export interface CoreRpcContract {
   'templates.delete': {
     input: { id: string }
     output: OkResponse
+  }
+
+  // preferences (2)
+  'preferences.ui_get': {
+    input: Record<string, never>
+    output: UiPreferences
+  }
+  'preferences.ui_update': {
+    input: UiPreferences
+    output: UiPreferences
   }
 }
 

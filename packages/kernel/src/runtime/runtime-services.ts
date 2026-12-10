@@ -60,6 +60,7 @@ import { ConversationTracker } from './conversations.js'
 import { projectDetailEntry } from './entry-projection.js'
 import { EventHub, SessionDocEventHub } from './events.js'
 import { LateBound } from './late-bound.js'
+import { UiPreferencesStore } from './ui-preferences-store.js'
 import type { HelmxStore } from './store.js'
 import type { HelmxToolDeps } from './tool-deps.js'
 import { buildManagedEnv } from './tools.js'
@@ -132,6 +133,7 @@ export interface AssembledRuntimeServices {
   /** Kernel-owned in-process token authority (managed process tokens; never aggregated into the account port). */
   processTokens: ProcessTokenAuthority
   pluginConfig: HelmxPluginConfigStore
+  uiPreferences: UiPreferencesStore
   artifactsSvc: SvcArtifactService
   models: ModelRegistry
   /** Narrow runtime execution port (`EnvFabric.execution`); the connection registry never leaves the fabric. */
@@ -235,6 +237,7 @@ export function assembleRuntimeServices(
     asks: new LateBound<AskService>('asks'),
     conversations: new LateBound<ConversationService>('conversations'),
     agentSpawn: new LateBound<RuntimeAgentSpawn>('agentSpawn'),
+    uiPreferences: new LateBound<UiPreferencesStore>('uiPreferences'),
   }
 
   const events = new EventHub({
@@ -250,10 +253,18 @@ export function assembleRuntimeServices(
       pluginDocs: runtime.plugins?.listPublicDocs() ?? [],
       conversationLives: late.tracker.get().listLiveViews(),
       nodes: late.nodes.get().listNodesSync(),
+      uiPreferences: late.uiPreferences.get().getSnapshot(),
     }),
     persistSeq: (seq) => options.store.setEventSeq(seq),
     emitDiagnostic: init.emitDiagnostic,
   })
+  const uiPreferences = late.uiPreferences.bind(
+    new UiPreferencesStore({
+      config: configSvc,
+      assertWritable: options.assertWritable,
+      events,
+    }),
+  )
   events.redactFn = (t) => options.stashService.redact(t)
   // Platform services publish `profile.changed` / `templates.changed` through the global EventHub after
   // successful save/delete (HTTP/CLI writes and plugin bootstraps) so connected Web clients refresh catalogs,
@@ -700,9 +711,10 @@ export function assembleRuntimeServices(
     invalidateProfiles: () => profilesSvc.invalidateCache(),
     reloadPluginConfig: async () => {
       // Invalidate in-memory derived snapshots when `config.json` is edited/cleared externally (the advanced
-      // write generation also drops the platform account snapshot), then reload the plugin config mirror.
+      // write generation also drops the platform account snapshot), then reload the plugin config and UI preferences mirrors.
       await configSvc.invalidateCache()
       await pluginConfig.load()
+      await uiPreferences.load({ emitOnChange: true })
     },
     notifyError: (title, error) => {
       events.publish('notification', {
@@ -727,6 +739,7 @@ export function assembleRuntimeServices(
     modelSource,
     processTokens,
     pluginConfig,
+    uiPreferences,
     artifactsSvc,
     models,
     envFabric,

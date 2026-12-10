@@ -44,6 +44,7 @@ import {
   useSidebarCollapsed,
   useStoreActions,
   useThemePreferencesState,
+  useUiPreferences,
 } from '../lib/store-context.js'
 import {
   CENTER_TARGETS,
@@ -60,9 +61,14 @@ import { useScreenSidebarSlot } from './screen-sidebar-slot-context.js'
 import { formatModShortcut } from './shortcuts-model.js'
 import { SIDEBAR_NAV_GROUP_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
 import {
+  buildCanonicalScreenSidebarEntries,
+  partitionSidebarViewEntries,
+  type CanonicalSidebarScreenEntry,
+} from './rail-views-preference.js'
+import { SidebarViewsManager } from './SidebarViewsManager.js'
+import {
   SIDEBAR_BADGE_STATUS_TONE,
   composeSidebarBadgeLabel,
-  extractRailQuickEntries,
   extractSidebarViews,
   isPinnedOpenClickEvent,
   presenceNavClassSuffix,
@@ -234,10 +240,14 @@ function ViewNavGroup({
   store,
   openSidebarTarget,
   onSelectView,
+  canManageViews = false,
+  onStartManageViews,
 }: {
   store: SidebarStoreView
   openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onSelectView?: () => void
+  canManageViews?: boolean
+  onStartManageViews?: () => void
 }) {
   const { locale, t } = useWebLocale()
   const navKeys = useArrowItemNavigation({
@@ -245,9 +255,17 @@ function ViewNavGroup({
     orientation: 'vertical',
     roving: true,
   })
+  const sidebarViewsPref = store.uiPreferences?.sidebarViews
   const viewItems = useMemo(
-    () => extractSidebarViews(store.groupedUi.sidebarItems, store.conversations, locale, store.groupedUi.screens),
-    [store.groupedUi.sidebarItems, store.groupedUi.screens, store.conversations, locale],
+    () =>
+      extractSidebarViews(
+        store.groupedUi.sidebarItems,
+        store.conversations,
+        locale,
+        store.groupedUi.screens,
+        sidebarViewsPref,
+      ),
+    [store.groupedUi.sidebarItems, store.groupedUi.screens, store.conversations, locale, sidebarViewsPref],
   )
   const viewBadges = useSidebarBadges(viewItems)
   const clientItems = store.groupedUi.sidebarItems.filter(
@@ -265,7 +283,21 @@ function ViewNavGroup({
         navKeys.onKeyDown(event)
       }}
     >
-      <div className="sidebar-group-header">{t('shell.sidebar.viewsHeader')}</div>
+      <div className="sidebar-group-header-row">
+        <div className="sidebar-group-header">{t('shell.sidebar.viewsHeader')}</div>
+        {canManageViews && onStartManageViews !== undefined && (
+          <Tooltip content={t('shell.sidebar.viewsManageOpen')} side="bottom">
+            <IconButton
+              variant="ghost"
+              size="xs"
+              className="sidebar-views-manage-btn"
+              icon="pin"
+              label={t('shell.sidebar.viewsManageOpen')}
+              onClick={onStartManageViews}
+            />
+          </Tooltip>
+        )}
+      </div>
       {clientItems.map((item) => (
         <div key={`client:${item.pluginId}/${item.spec.id}`} className="sidebar-client-item">
           <PluginUiView
@@ -367,6 +399,7 @@ function ActivityRail({
   onExpandSidebar,
   attentionIndicator,
   space,
+  suppressQuickEntryActive = false,
   onOpenSpace,
   quickEntries,
   store,
@@ -385,6 +418,7 @@ function ActivityRail({
   onExpandSidebar?: () => void
   attentionIndicator: GlobalAttentionIndicator
   space: SidebarSpace | null
+  suppressQuickEntryActive?: boolean
   onOpenSpace: (space: SidebarSpace) => void
   quickEntries: SidebarViewItem[]
   store: SidebarStoreView
@@ -490,7 +524,8 @@ function ActivityRail({
       {quickEntries.length > 0 && (
         <div className="activity-rail-quick">
           {quickEntries.map((entry) => {
-            const entryActive = matchesScreenEntryTarget(store.primaryTarget, entry.target)
+            const matchesCurrent = matchesScreenEntryTarget(store.primaryTarget, entry.target)
+            const entryActive = !suppressQuickEntryActive && matchesCurrent
             const entryKey = targetToWorkspaceTabKey(entry.target, store.groupedUi.screens)
             const isMultiDocEntry = isMultiDocBaseTabKey(entryKey, store.groupedUi.screens)
             // In mobile drawer mode, switching from another space into a multi-doc quickEntry
@@ -501,7 +536,7 @@ function ActivityRail({
             const entryLabel = composeSidebarBadgeLabel(entry.label, badge)
             const openPinnedEntry = () => {
               onQuickEntrySelect?.()
-              openSidebarTarget(entryActive ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
+              openSidebarTarget(matchesCurrent ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
               if (!keepDrawerOpenOnSwitch) onNavigate?.()
             }
             return (
@@ -514,6 +549,10 @@ function ActivityRail({
                   onClick={(e) => {
                     const pinned = isPinnedOpenClickEvent(e)
                     if (pinned) e.preventDefault()
+                    if (matchesCurrent && suppressQuickEntryActive && !pinned) {
+                      onQuickEntrySelect?.()
+                      return
+                    }
                     if (entryActive && !pinned) {
                       if (sidebarCollapsed && !drawerMode) {
                         if (hasActivePluginSidebar) onExpandSidebar?.()
@@ -663,6 +702,8 @@ export function Sidebar({
   const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
   const { theme, themePreference, locale, quietNotifyEnabled } = useThemePreferencesState()
+  const uiPreferences = useUiPreferences()
+  const sidebarViewsPref = uiPreferences.sidebarViews
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
   const sidebarCollapsed = useSidebarCollapsed()
   const groupedUi = useGroupedUi()
@@ -674,6 +715,8 @@ export function Sidebar({
     pushNotice,
     openSpace,
     setQuietNotify,
+    updateSidebarViewsPreference,
+    resetSidebarViewsPreference,
     setActiveModal,
     setSidebarCollapsed,
     toggleSidebarCollapsed,
@@ -701,6 +744,7 @@ export function Sidebar({
       locale,
       openTarget,
       pushNotice,
+      uiPreferences,
     }),
     [
       primaryTarget,
@@ -714,33 +758,68 @@ export function Sidebar({
       locale,
       openTarget,
       pushNotice,
+      uiPreferences,
     ],
   )
 
-  const railQuickEntries = useMemo(
-    () => extractRailQuickEntries(groupedUi.sidebarItems, groupedUi.screens, conversations, locale),
-    [groupedUi.sidebarItems, groupedUi.screens, conversations, locale],
+  const canonicalScreenEntries = useMemo<CanonicalSidebarScreenEntry[]>(
+    () =>
+      buildCanonicalScreenSidebarEntries({
+        sidebarItems: groupedUi.sidebarItems,
+        screens: groupedUi.screens,
+        conversations,
+        locale,
+        plugins,
+      }),
+    [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, plugins],
+  )
+  const partitionedViews = useMemo(
+    () => partitionSidebarViewEntries(canonicalScreenEntries, sidebarViewsPref),
+    [canonicalScreenEntries, sidebarViewsPref],
+  )
+  const railQuickEntries = useMemo<SidebarViewItem[]>(
+    () =>
+      partitionedViews.pinned.map((entry) => ({
+        key: entry.key,
+        pluginId: entry.pluginId,
+        label: entry.label,
+        icon: entry.icon,
+        order: entry.order,
+        target: entry.target,
+        ...(entry.badge !== undefined ? { badge: entry.badge } : {}),
+      })),
+    [partitionedViews.pinned],
   )
   const activeQuickEntry = useMemo(
     () => railQuickEntries.find((entry) => matchesScreenEntryTarget(primaryTarget, entry.target)) ?? null,
     [railQuickEntries, primaryTarget],
   )
   const isQuickEntrySpace = activeQuickEntry !== null
-  const space: SidebarSpace | null = isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
+  const baseSpace: SidebarSpace | null = isQuickEntrySpace ? null : spaceForTarget(primaryTarget)
   const { indicator: attentionIndicator, background, viewedConversationIds } = useGlobalAttention()
   const sidebarSlotCtx = useScreenSidebarSlot()
   const sidebarClaim = sidebarSlotCtx?.claim ?? null
   const [showViewsCatalog, setShowViewsCatalog] = useState(false)
+  const [viewsPanelOverride, setViewsPanelOverride] = useState(false)
+  const [managingViews, setManagingViews] = useState(false)
 
-  useEffect(() => setShowViewsCatalog(false), [primaryTarget])
+  useEffect(() => {
+    setShowViewsCatalog(false)
+    setViewsPanelOverride(false)
+    setManagingViews(false)
+  }, [primaryTarget])
   useEffect(() => {
     if (sidebarClaim === null) setShowViewsCatalog(false)
   }, [sidebarClaim])
 
+  const effectiveViewsOverride = viewsPanelOverride || managingViews
+  const space: SidebarSpace | null = effectiveViewsOverride ? 'views' : baseSpace
   const pluginSidebarActive =
-    sidebarClaim !== null && (isQuickEntrySpace || (space === 'views' && !showViewsCatalog))
-  const showBackToViewsBtn = space === 'views' && pluginSidebarActive
-  const hideDesktopContext = !drawerMode && isQuickEntrySpace && sidebarClaim === null
+    !effectiveViewsOverride &&
+    sidebarClaim !== null &&
+    (isQuickEntrySpace || (baseSpace === 'views' && !showViewsCatalog))
+  const showBackToViewsBtn = !effectiveViewsOverride && baseSpace === 'views' && pluginSidebarActive
+  const hideDesktopContext = !drawerMode && !effectiveViewsOverride && isQuickEntrySpace && sidebarClaim === null
 
   const quietNotifyTooltip = !quietNotifyEnabled
     ? t('shell.quietNotify.off')
@@ -750,8 +829,13 @@ export function Sidebar({
   const collapseWithShortcut = t('shell.sidebar.collapseNavWithShortcut', { shortcut: formatModShortcut('B') })
   const commandPaletteLabel = t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceHeaderLabel =
-    activeQuickEntry !== null ? activeQuickEntry.label : t(SPACE_META[space ?? 'settings'].headerKey)
-  const headerIconName = activeQuickEntry !== null ? activeQuickEntry.icon : SPACE_META[space ?? 'settings'].icon
+    !effectiveViewsOverride && activeQuickEntry !== null
+      ? activeQuickEntry.label
+      : t(SPACE_META[space ?? 'settings'].headerKey)
+  const headerIconName =
+    !effectiveViewsOverride && activeQuickEntry !== null
+      ? activeQuickEntry.icon
+      : SPACE_META[space ?? 'settings'].icon
 
   const internalSidebarRef = useRef<HTMLElement | null>(null)
   const assignSidebarRef = useCallback(
@@ -787,16 +871,48 @@ export function Sidebar({
         onExpandSidebar={() => setSidebarCollapsed(false)}
         attentionIndicator={attentionIndicator}
         space={space}
+        suppressQuickEntryActive={effectiveViewsOverride}
         onOpenSpace={(nextSpace) => {
-          if (nextSpace === space) {
-            if (nextSpace === 'views' && sidebarClaim !== null) {
+          if (nextSpace === 'views') {
+            const hasUnpinnedViews = partitionedViews.unpinned.length > 0
+            if (effectiveViewsOverride) {
               if (sidebarCollapsed && !drawerMode) {
                 setSidebarCollapsed(false)
-                setShowViewsCatalog(true)
-              } else {
-                setShowViewsCatalog((prev) => !prev)
+                return
               }
-            } else if (sidebarCollapsed && !drawerMode) {
+              setManagingViews(false)
+              setViewsPanelOverride(false)
+              if (hasUnpinnedViews && baseSpace !== 'views') {
+                openSpace('views')
+              }
+              return
+            }
+            if (!hasUnpinnedViews && canonicalScreenEntries.length > 0) {
+              if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
+              setViewsPanelOverride(true)
+              setManagingViews(true)
+              return
+            }
+            if (baseSpace === 'views') {
+              if (sidebarClaim !== null) {
+                if (sidebarCollapsed && !drawerMode) {
+                  setSidebarCollapsed(false)
+                  setShowViewsCatalog(true)
+                } else {
+                  setShowViewsCatalog((prev) => !prev)
+                }
+              } else if (sidebarCollapsed && !drawerMode) {
+                setSidebarCollapsed(false)
+              }
+              return
+            }
+            openSpace('views')
+            return
+          }
+          setManagingViews(false)
+          setViewsPanelOverride(false)
+          if (nextSpace === baseSpace) {
+            if (sidebarCollapsed && !drawerMode) {
               setSidebarCollapsed(false)
             }
             return
@@ -807,7 +923,11 @@ export function Sidebar({
         store={sidebarStore}
         openSidebarTarget={openSidebarTarget}
         onNavigate={handleNavigate}
-        onQuickEntrySelect={() => setShowViewsCatalog(false)}
+        onQuickEntrySelect={() => {
+          setShowViewsCatalog(false)
+          setViewsPanelOverride(false)
+          setManagingViews(false)
+        }}
       />
       <div className="sidebar-context">
         <div className="sidebar-header">
@@ -880,11 +1000,24 @@ export function Sidebar({
               onNavigate={handleNavigate}
             />
           ) : space === 'views' ? (
-            pluginSidebarActive ? null : (
+            pluginSidebarActive ? null : managingViews ? (
+              <SidebarViewsManager
+                entries={canonicalScreenEntries}
+                preference={sidebarViewsPref}
+                onChangePreference={updateSidebarViewsPreference}
+                onResetPreference={resetSidebarViewsPreference}
+                onDone={() => {
+                  setManagingViews(false)
+                  setViewsPanelOverride(false)
+                }}
+              />
+            ) : (
               <ViewNavGroup
                 store={sidebarStore}
                 openSidebarTarget={openSidebarTarget}
                 onSelectView={() => setShowViewsCatalog(false)}
+                canManageViews={canonicalScreenEntries.length > 0}
+                onStartManageViews={() => setManagingViews(true)}
               />
             )
           ) : space === 'settings' ? (

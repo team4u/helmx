@@ -38,6 +38,7 @@ import { registerConversationCoreActions } from './conversation.js'
 import { registerModelCoreActions } from './model.js'
 import { registerNodeCoreActions } from './node.js'
 import { registerPluginCoreActions } from './plugin.js'
+import { registerPreferenceCoreActions } from './preferences.js'
 import { registerProfileCoreActions } from './profile.js'
 import { registerSkillCoreActions } from './skill.js'
 import { registerTemplateCoreActions } from './template.js'
@@ -49,6 +50,7 @@ export { createConversationCommands, type ConversationCommandsDeps } from './con
 export { createModelCommands, type ModelCommandsDeps } from './model.js'
 export { createNodeCommands, ForwardSessionNotFoundError, type NodeCommandsDeps } from './node.js'
 export { createProfileCommands, createProfileReplaceCommand, type ProfileCommandsDeps } from './profile.js'
+export { createPreferenceCommands, type PreferenceCommandsDeps } from './preferences.js'
 export { createSkillCommands, type SkillCommandsDeps } from './skill.js'
 export { createTemplateCommands, type TemplateCommandsDeps } from './template.js'
 
@@ -64,4 +66,5 @@ export function registerCoreActions(runtime: CoreActionsRuntimeHost, pluginHost:
   registerAskCoreActions(runtime, pluginHost)
   registerSkillCoreActions(runtime, pluginHost)
   registerTemplateCoreActions(runtime, pluginHost)
+  registerPreferenceCoreActions(runtime, pluginHost)
 }

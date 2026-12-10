@@ -222,6 +222,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'templates list',
   'templates save',
   'templates delete',
+  'preferences ui',
   'providers list',
   'providers set',
   'credentials list',

@@ -70,6 +70,7 @@ export {
   isScopedProcessToken,
 } from './process-auth.js'
 export { handleProfilesDomain, type ProfileRoutesTarget } from './profile-routes.js'
+export { handlePreferencesDomain, type PreferenceRoutesTarget } from './preference-routes.js'
 export {
   DEFAULT_KEEPALIVE_MS,
   DEFAULT_MAX_PENDING_BYTES,

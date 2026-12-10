@@ -12,6 +12,7 @@ import type {
   PromptTemplate,
   ProviderConfig,
   SkillSummary,
+  UiPreferences,
 } from '@helmx/protocol/browser'
 import type { ModelCatalogDefaults, ModelDescriptor } from '../api.js'
 import type { RightStageState } from '../right-stage-model.js'
@@ -49,6 +50,7 @@ export interface PrefsSlice {
   locale: HelmxLocale
   localePreference: LocalePreference
   quietNotifyEnabled: boolean
+  uiPreferences: UiPreferences
 }
 
 export interface ProfilesSlice {

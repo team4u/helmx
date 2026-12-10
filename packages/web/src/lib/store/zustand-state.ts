@@ -11,15 +11,18 @@
  */
 import { createStore, type StoreApi } from 'zustand/vanilla'
 import { subscribeWithSelector } from 'zustand/middleware'
-import type {
-  ArtifactMetadata,
-  AskSpec,
-  ConversationSummary,
-  HostModelsSlice,
-  HostNodesSlice,
-  HostProfilesSlice,
-  PluginSummary,
-  UsePluginsResult,
+import {
+  areUiPreferencesEqual,
+  createDefaultUiPreferences,
+  type ArtifactMetadata,
+  type AskSpec,
+  type ConversationSummary,
+  type HostModelsSlice,
+  type HostNodesSlice,
+  type HostProfilesSlice,
+  type PluginSummary,
+  type UiPreferences,
+  type UsePluginsResult,
 } from '@helmx/protocol/browser'
 import { buildSameTreeWorkspacesMap, type WorkspaceConversationNode } from '../../conversation/workspace-file-url.js'
 import { getStoredSidebarCollapsed } from '../../shell/shortcuts-model.js'
@@ -131,6 +134,7 @@ export function createInitialZustandState(options: {
   readonly initialRightStage?: RightStageState
   readonly initialRightCollapsed?: boolean
   readonly initialRightMaximized?: boolean
+  readonly initialUiPreferences?: UiPreferences
 }): HelmxZustandState {
   const themePreference = getStoredPreference()
   const localePreference = getStoredLocalePreference()
@@ -189,6 +193,7 @@ export function createInitialZustandState(options: {
       localePreference,
       locale,
       quietNotifyEnabled: getStoredQuietNotify(),
+      uiPreferences: options.initialUiPreferences ?? createDefaultUiPreferences(),
     },
     catalog: {
       profiles: [],
@@ -253,6 +258,7 @@ export function createHelmxZustandStore(options: {
   readonly initialRightStage?: RightStageState
   readonly initialRightCollapsed?: boolean
   readonly initialRightMaximized?: boolean
+  readonly initialUiPreferences?: UiPreferences
 }): HelmxZustandStore {
   const store = createStore<HelmxZustandState>()(
     subscribeWithSelector(() => createInitialZustandState(options)),
@@ -282,7 +288,8 @@ export function deriveNextPrefsPatch(
     prevPrefs.themePreference === next.themePreference &&
     prevPrefs.locale === next.locale &&
     prevPrefs.localePreference === next.localePreference &&
-    prevPrefs.quietNotifyEnabled === next.quietNotifyEnabled
+    prevPrefs.quietNotifyEnabled === next.quietNotifyEnabled &&
+    areUiPreferencesEqual(prevPrefs.uiPreferences, next.uiPreferences)
   ) {
     return null
   }

@@ -26,6 +26,7 @@ export {
   ForwardSessionNotFoundError,
   createProfileCommands,
   createProfileReplaceCommand,
+  createPreferenceCommands,
   createSkillCommands,
   createTemplateCommands,
   type AskCommandsDeps,
@@ -35,6 +36,7 @@ export {
   type CoreOperationCommands,
   type ModelCommandsDeps,
   type NodeCommandsDeps,
+  type PreferenceCommandsDeps,
   type ProfileCommandsDeps,
   type SkillCommandsDeps,
   type TemplateCommandsDeps,
@@ -58,6 +60,7 @@ export {
   type ModelRegistry,
   type NodeManager,
   type ScopedSkillService,
+  type UiPreferencesStore,
 } from './runtime/index.js';
 export * from './plugins/index.js';
 export * from './services/index.js';

@@ -7,7 +7,7 @@
  * delegates split-stage edits, which never write the active tab's companion stage back (the live
  * `nav.rightStage` is that tab's stage).
  */
-import type { ConversationSummary, LocalizedText } from '@helmx/protocol/browser'
+import type { ConversationSummary, LocalizedText, UiPreferences } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import {
   isConversationAbortable,
@@ -85,6 +85,7 @@ export interface StoreNavHost {
   getLiveState(): LiveState
   getCatalogSlice(): CatalogSlice
   getGroupedUi(): GroupedUiSpecs
+  getUiPreferences?(): UiPreferences
   getConversationSummary(id: number): ConversationSummary | undefined
   getLoadErrorsMap(): Record<string, string>
   getNotices(): ToastNotice[]
@@ -636,6 +637,9 @@ export function createStoreNavActions(
       plugins: live.plugins,
       assetsLoaded: catalog.profilesLoaded || catalog.assetsLoaded,
       grouped: host.getGroupedUi(),
+      ...(host.getUiPreferences !== undefined
+        ? { sidebarViews: host.getUiPreferences().sidebarViews }
+        : {}),
     }
   }
 

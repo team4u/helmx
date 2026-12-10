@@ -19,6 +19,7 @@ import type {
   ConversationSummary,
   HelmxLocale,
   PluginSummary,
+  UiPreferences,
 } from '@helmx/protocol/browser'
 import {
   getComposerDirtySummary,
@@ -41,6 +42,7 @@ import {
   createEmptyWorkspaceTabsState,
   demotePreCatalogAutoReplaceableScreenTabs,
   hasPersistedWorkspaceTabsChanged,
+  promotePinnedQuickEntryPreviewTabs,
   isPluginRightStageFramePruned,
   isRightStageFramePruned,
   isRightStageFrameSoftPruned,
@@ -163,6 +165,7 @@ export interface StoreWorkspaceTabsDeps {
   readonly getConversationBackgroundSlice: () => ConversationBackgroundSlice
   readonly getPlugins: () => ReadonlyArray<PluginSummary>
   readonly getGroupedUi: () => GroupedUiSpecs
+  readonly getUiPreferences?: () => UiPreferences
   readonly getPluginDocsMap?: () => Readonly<Record<string, unknown>>
   readonly ensurePluginDoc?: (pluginId: string, docName: string) => void
   readonly getProfilesSlice: () => ProfilesSlice
@@ -681,6 +684,9 @@ export class StoreWorkspaceTabsController {
       plugins,
       pluginsLoaded: this.pluginsLoaded,
       groupedUi: this.deps.getGroupedUi(),
+      ...(this.deps.getUiPreferences !== undefined
+        ? { sidebarViews: this.deps.getUiPreferences().sidebarViews }
+        : {}),
       ...(this.deps.getPluginDocsMap !== undefined ? { pluginDocs: this.deps.getPluginDocsMap() } : {}),
       ...(viewedScreenTargets.length > 0 ? { viewedScreenTargets } : {}),
       profiles,
@@ -1018,6 +1024,7 @@ export class StoreWorkspaceTabsController {
     const rightMaximizedChanged = prev.nav.rightMaximized !== current.nav.rightMaximized
     const profilesErrorChanged =
       prev.loadErrors['assets:profiles'] !== current.loadErrors['assets:profiles']
+    const uiPreferencesChanged = prev.prefs.uiPreferences !== current.prefs.uiPreferences
     const domainChanged =
       prev.nav.primaryTarget !== current.nav.primaryTarget ||
       prev.homeLandingPending !== current.homeLandingPending ||
@@ -1025,6 +1032,7 @@ export class StoreWorkspaceTabsController {
       prev.conversationBackground !== current.conversationBackground ||
       pluginsChanged ||
       groupedUiChanged ||
+      uiPreferencesChanged ||
       prev.profilesSlice !== current.profilesSlice ||
       profilesErrorChanged ||
       prev.prefs.locale !== current.prefs.locale ||
@@ -1119,10 +1127,24 @@ export class StoreWorkspaceTabsController {
           this.preCatalogUnpinnedScreenKeys,
           catalog.groupedUi.screens,
           catalog.groupedUi.sidebarItems,
+          catalog.sidebarViews,
         )
         this.preCatalogUnpinnedScreenKeys.clear()
         if (demoted !== next) {
           next = demoted
+          sceneChanged = true
+        }
+      }
+
+      if (uiPreferencesChanged && catalog.groupedUi.screens.length > 0) {
+        const promoted = promotePinnedQuickEntryPreviewTabs(
+          next,
+          catalog.groupedUi.screens,
+          catalog.groupedUi.sidebarItems,
+          catalog.sidebarViews,
+        )
+        if (promoted !== next) {
+          next = promoted
           sceneChanged = true
         }
       }

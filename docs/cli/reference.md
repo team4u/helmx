@@ -130,6 +130,7 @@
 | `helmx profiles create [id]` | `--name <n>`、`--model <m>`、`--thinking <level>`、`--node <nodeId>`、`--cwd <dir>`、`--tags <csv\|json>`、`--system <text>`、`--system-file <path>`、`--skills <jsonArray>`、`--all-skills`（与 `--skills` 互斥）、`--starters <jsonArray>`（最多 6 条）、`--restrict-to-cwd`、`--input <json>` |
 | `helmx profiles update <id>` | 同 `create` 全部语义参数；使用语义参数时先 GET 再合并字段避免丢绑定，`--restrict-to-cwd=false` 可关闭目录限制，单传 `--input` 则执行全量替换 |
 | `helmx profiles delete <id>` | 删除 Profile（受管或在用 Profile 受服务端保护） |
+| `helmx preferences ui` | 读取或更新服务端持久化的界面偏好（`GET/PUT /api/preferences/ui`，含侧栏视图外露覆盖与排序）。标志：`--input <json>`、`--pin <pluginId/screenId>`（可重复）、`--unpin <pluginId/screenId>`（可重复）、`--order <a,b,...>`（空串清空自定义排序）、`--reset`（恢复插件默认） |
 
 ### 插件与动作管理
 

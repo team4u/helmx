@@ -21,6 +21,7 @@ import {
   useProfilesSlice,
   useRightStage,
   useStoreActions,
+  useUiPreferences,
 } from '../lib/store-context.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
@@ -154,6 +155,7 @@ export function useViewsSpaceAttention(): ScreenEntriesAttentionIndicator {
   const groupedUi = useGroupedUi()
   const conversations = useConversations()
   const { locale } = useWebLocale()
+  const { sidebarViews } = useUiPreferences()
 
   const entries = useMemo<MobileNavScreenEntry[]>(() => {
     const viewEntries = extractSidebarViews(
@@ -161,9 +163,10 @@ export function useViewsSpaceAttention(): ScreenEntriesAttentionIndicator {
       conversations,
       locale,
       groupedUi.screens,
+      sidebarViews,
     )
     return toMobileNavScreenEntries(viewEntries)
-  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale])
+  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, sidebarViews])
 
   return useScreenEntriesAttention(entries)
 }
@@ -178,6 +181,7 @@ export function useMobileNavAttention(): MobileNavAttentionIndicator {
   const groupedUi = useGroupedUi()
   const conversations = useConversations()
   const { locale, t } = useWebLocale()
+  const { sidebarViews } = useUiPreferences()
   const { indicator: conversationIndicator } = useGlobalAttention()
 
   const entries = useMemo<MobileNavScreenEntry[]>(() => {
@@ -186,15 +190,17 @@ export function useMobileNavAttention(): MobileNavAttentionIndicator {
       groupedUi.screens,
       conversations,
       locale,
+      sidebarViews,
     )
     const viewEntries = extractSidebarViews(
       groupedUi.sidebarItems,
       conversations,
       locale,
       groupedUi.screens,
+      sidebarViews,
     )
     return toMobileNavScreenEntries([...quickEntries, ...viewEntries])
-  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale])
+  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, sidebarViews])
 
   const screenAttention = useScreenEntriesAttention(entries)
 

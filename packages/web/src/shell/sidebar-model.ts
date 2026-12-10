@@ -10,6 +10,8 @@ import {
   type ScreenSpec,
   type SidebarItemBadgeSpec,
   type SidebarItemSpec,
+  type SidebarViewsPreference,
+  type UiPreferences,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
@@ -32,6 +34,12 @@ import {
   isHumanSelectableProfile,
   isProfileVisible,
 } from './conversation-status-model.js'
+import {
+  buildCanonicalScreenSidebarEntries,
+  isEffectiveQuickEntry,
+  partitionSidebarViewEntries,
+  screenKeyOf,
+} from './rail-views-preference.js'
 import {
   SIDEBAR_BADGE_STATUS_TONE,
   resolveSidebarItemBadge,
@@ -110,7 +118,9 @@ export type SidebarStoreView = Pick<
   | 'locale'
   | 'openTarget'
   | 'pushNotice'
->
+> & {
+  uiPreferences?: UiPreferences
+}
 
 export { SIDEBAR_BADGE_STATUS_TONE, resolveSidebarItemBadge, type ResolvedSidebarBadge }
 
@@ -332,15 +342,23 @@ export function extractRailQuickEntries(
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   conversations: ConversationSummary[],
   locale: HelmxLocale,
+  sidebarViews?: SidebarViewsPreference,
 ): SidebarViewItem[] {
-  const screenKeys = new Set(screens.map((screen) => `${screen.pluginId}/${screen.spec.id}`))
-  return collectScreenSidebarItems(
+  const canonical = buildCanonicalScreenSidebarEntries({
     sidebarItems,
+    screens,
     conversations,
     locale,
-    (item, resolved) =>
-      item.spec.quickEntry === true && screenKeys.has(`${resolved.pluginId}/${resolved.screenId}`),
-  )
+  })
+  return partitionSidebarViewEntries(canonical, sidebarViews).pinned.map((entry) => ({
+    key: entry.key,
+    pluginId: entry.pluginId,
+    label: entry.label,
+    icon: entry.icon,
+    order: entry.order,
+    target: entry.target,
+    ...(entry.badge !== undefined ? { badge: entry.badge } : {}),
+  }))
 }
 
 export function extractSidebarViews(
@@ -348,18 +366,23 @@ export function extractSidebarViews(
   conversations: ConversationSummary[],
   locale: HelmxLocale,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarViews?: SidebarViewsPreference,
 ): SidebarViewItem[] {
   const quickKeys =
     screens !== undefined
-      ? collectQuickEntryScreenKeys({ sidebarItems, screens }, conversations)
+      ? collectQuickEntryScreenKeys({ sidebarItems, screens }, conversations, undefined, sidebarViews)
       : null
   return collectScreenSidebarItems(
     sidebarItems,
     conversations,
     locale,
-    (item, resolved) =>
-      item.spec.quickEntry !== true &&
-      (quickKeys === null || !isQuickEntryScreenTarget(resolved, quickKeys)),
+    (item, resolved) => {
+      const sKey = screenKeyOf(resolved.pluginId, resolved.screenId)
+      if (quickKeys !== null) {
+        return !isQuickEntryScreenTarget(resolved, quickKeys)
+      }
+      return !isEffectiveQuickEntry(item, sKey, sidebarViews)
+    },
   )
 }
 

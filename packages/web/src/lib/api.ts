@@ -33,6 +33,7 @@ import {
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
   type SetModelFilterBody,
+  type UiPreferences,
   type WhenBusy,
   type WhenPendingAsk,
 } from '@helmx/protocol/browser'
@@ -710,4 +711,9 @@ export const omniboxApi = {
       opts?.signal ? { signal: opts.signal } : undefined,
     )
   },
+}
+
+export const preferencesApi = {
+  getUi: (opts?: { signal?: AbortSignal }) => coreRpc.call('preferences.ui_get', undefined, opts),
+  updateUi: (prefs: UiPreferences) => coreRpc.call('preferences.ui_update', prefs),
 }

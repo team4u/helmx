@@ -117,7 +117,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     assert.deepEqual(unauthorized, [{ path: '/api/nodes', snapshot: { token: 'stale', epoch: 3 } }])
   })
 
-  test('supports invokeAction and binary requestRaw while covering all 78 core routes', async () => {
+  test('supports invokeAction and binary requestRaw while covering all 80 core routes', async () => {
     const mock = makeMockFetch((req) => {
       if (req.url.endsWith('/raw')) {
         return { raw: new Response(new Uint8Array([1, 2, 3]), { status: 200 }) }
@@ -131,6 +131,6 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
 
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
-    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 78)
+    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 80)
   })
 })

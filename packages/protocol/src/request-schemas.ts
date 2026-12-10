@@ -33,6 +33,11 @@ import {
 } from './search.js'
 import { SKILL_ID_PATTERN } from './skill-contract.js'
 import {
+  MAX_SIDEBAR_VIEW_PREF_ENTRIES,
+  SIDEBAR_VIEW_SCREEN_KEY_PATTERN,
+  type UiPreferences,
+} from './ui-preferences.js'
+import {
   SKILL_KIT_PLUGIN_MODES,
   type SkillKitExportInput,
   type SkillKitRecordInput,
@@ -621,6 +626,31 @@ const EnvExecSchema = Type.Object(
   { additionalProperties: false },
 )
 
+const SidebarViewsPreferenceSchema = Type.Object(
+  {
+    pinnedOverrides: Type.Object(
+      {},
+      {
+        propertyNames: { pattern: SIDEBAR_VIEW_SCREEN_KEY_PATTERN },
+        additionalProperties: Type.Boolean(),
+        maxProperties: MAX_SIDEBAR_VIEW_PREF_ENTRIES,
+      },
+    ),
+    pinnedOrder: Type.Array(Type.String({ pattern: SIDEBAR_VIEW_SCREEN_KEY_PATTERN }), {
+      maxItems: MAX_SIDEBAR_VIEW_PREF_ENTRIES,
+      uniqueItems: true,
+    }),
+  },
+  { additionalProperties: false },
+)
+
+const UiPreferencesPutSchema = Type.Object(
+  {
+    sidebarViews: SidebarViewsPreferenceSchema,
+  },
+  { additionalProperties: false },
+)
+
 /** Single source of truth for validated HTTP request TypeBox schemas across kernel routes and boundary parsers. */
 export const REQUEST_SCHEMAS = Object.freeze({
   conversationInit: ConversationInitSchema,
@@ -661,6 +691,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   nodeUpgrade: NodeUpgradeSchema,
   nodeForward: NodeForwardSchema,
   envExec: EnvExecSchema,
+  uiPreferencesPut: UiPreferencesPutSchema,
 })
 
 // ---------------------------------------------------------------------------
@@ -696,8 +727,11 @@ const _requestSchemaParityLocks: [
   AssertExact<keyof Static<typeof SkillSaveSchema>, keyof SkillSaveRequest>,
   AssertExact<Static<typeof SkillKitRecordSchema>, Omit<SkillKitRecordInput, 'id'>>,
   AssertExact<Static<typeof SkillKitExportSchema>, SkillKitExportInput>,
+  AssertExact<keyof Static<typeof UiPreferencesPutSchema>, keyof UiPreferences>,
+  AssertExact<keyof Static<typeof SidebarViewsPreferenceSchema>, keyof UiPreferences['sidebarViews']>,
+  AssertExact<Static<typeof SidebarViewsPreferenceSchema>['pinnedOrder'], UiPreferences['sidebarViews']['pinnedOrder']>,
 ] = [
   true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
-  true, true, true, true, true, true, true,
+  true, true, true, true, true, true, true, true, true, true,
 ]
 void _requestSchemaParityLocks

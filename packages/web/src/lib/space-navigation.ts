@@ -2,9 +2,16 @@
  * Pure functions for sidebar space switching (via open workspace tabs MRU), default
  * fallback targets, delete fallbacks and Screen route-param patching (zero React dependencies).
  */
-import type { ConversationSummary, Profile, ScreenSpec, SidebarItemSpec } from '@helmx/protocol/browser'
+import type {
+  ConversationSummary,
+  Profile,
+  ScreenSpec,
+  SidebarItemSpec,
+  SidebarViewsPreference,
+} from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { collectEnabledPluginIds, isProfileVisible } from '../shell/conversation-status-model.js'
+import { isEffectiveQuickEntry, screenKeyOf } from '../shell/rail-views-preference.js'
 import { isPluginSummaryActive, type PluginActivityLike } from './live-state.js'
 import {
   isPrototypeParamKey,
@@ -27,6 +34,8 @@ export interface SpaceTargetInput {
     sidebarItems: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>
     screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   }
+  /** Optional user-customizable sidebar view rail preferences (pinning overrides & order). */
+  sidebarViews?: SidebarViewsPreference
 }
 
 /** Whether a space jump-back target is still available: conversations must be
@@ -55,10 +64,11 @@ export function isSpaceTargetAvailable(target: ResolvedTarget, input: SpaceTarge
 }
 
 /**
- * Collect the `${pluginId}/${screenId}` keys of active `quickEntry: true`
- * screen items. These entries surface directly as independent top-level
- * Activity Rail items and are excluded from the Views space highlight,
- * Views space switching, and the `ViewNavGroup` list.
+ * Collect the `${pluginId}/${screenId}` keys of effectively pinned Activity Rail
+ * screen items (user `pinnedOverrides` layered over plugin `quickEntry: true`).
+ * These entries surface directly as independent top-level Activity Rail items
+ * and are excluded from the Views space highlight, Views space switching, and
+ * the `ViewNavGroup` list.
  */
 export function collectQuickEntryScreenKeys(
   grouped: {
@@ -67,6 +77,7 @@ export function collectQuickEntryScreenKeys(
   },
   conversations: ReadonlyArray<ConversationSummary>,
   plugins?: ReadonlyArray<{ id: string } & PluginActivityLike>,
+  sidebarViews?: SidebarViewsPreference,
 ): Set<string> {
   const isPluginActive = (pluginId: string): boolean => {
     if (plugins === undefined) return true
@@ -76,16 +87,18 @@ export function collectQuickEntryScreenKeys(
   const validScreenKeys = new Set<string>()
   for (const screen of grouped.screens) {
     if (!isPluginActive(screen.pluginId)) continue
-    validScreenKeys.add(`${screen.pluginId}/${screen.spec.id}`)
+    validScreenKeys.add(screenKeyOf(screen.pluginId, screen.spec.id))
   }
   const keys = new Set<string>()
   for (const item of grouped.sidebarItems) {
-    if (item.spec.quickEntry !== true || !item.spec.target) continue
-    if (!isPluginActive(item.pluginId)) continue
+    if (!item.spec.target || !isPluginActive(item.pluginId)) continue
     const resolved = resolveTargetString(item.spec.target, conversations)
     if (resolved?.kind !== 'screen') continue
-    const screenKey = `${resolved.pluginId}/${resolved.screenId}`
-    if (validScreenKeys.has(screenKey)) keys.add(screenKey)
+    const screenKey = screenKeyOf(resolved.pluginId, resolved.screenId)
+    if (!validScreenKeys.has(screenKey)) continue
+    if (isEffectiveQuickEntry(item, screenKey, sidebarViews)) {
+      keys.add(screenKey)
+    }
   }
   return keys
 }
@@ -143,12 +156,26 @@ export function matchesScreenEntryTarget(
 export function defaultSpaceTarget(space: SidebarSpace, input: SpaceTargetInput): ResolvedTarget | null {
   if (space === 'settings') return { kind: 'profiles' }
   if (space === 'views') {
-    const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins)
+    const quickKeys = collectQuickEntryScreenKeys(
+      input.grouped,
+      input.conversations,
+      input.plugins,
+      input.sidebarViews,
+    )
     for (const item of input.grouped.sidebarItems) {
-      if (item.spec.quickEntry === true || !item.spec.target) continue
+      if (!item.spec.target) continue
       const resolved = resolveTargetString(item.spec.target, input.conversations)
       if (resolved?.kind === 'screen') {
-        if (isQuickEntryScreenTarget(resolved, quickKeys)) continue
+        const sKey = screenKeyOf(resolved.pluginId, resolved.screenId)
+        if (quickKeys.has(sKey)) continue
+        if (input.grouped.screens.length > 0) {
+          const hasScreen = input.grouped.screens.some(
+            (s) => s.pluginId === resolved.pluginId && s.spec.id === resolved.screenId,
+          )
+          if (!hasScreen) continue
+        } else if (isEffectiveQuickEntry(item, sKey, input.sidebarViews)) {
+          continue
+        }
         const plugin = input.plugins.find((p) => p.id === resolved.pluginId)
         if (plugin !== undefined && !isPluginSummaryActive(plugin)) continue
         return resolved
@@ -199,7 +226,12 @@ export function resolveSpaceSwitch(
   openTargets: ReadonlyArray<ResolvedTarget>,
   input: SpaceTargetInput,
 ): SpaceSwitchResolution {
-  const quickKeys = collectQuickEntryScreenKeys(input.grouped, input.conversations, input.plugins)
+  const quickKeys = collectQuickEntryScreenKeys(
+    input.grouped,
+    input.conversations,
+    input.plugins,
+    input.sidebarViews,
+  )
   if (activeBaseSpaceForTarget(currentPrimary, quickKeys) === space) {
     return { kind: 'already-in-space' }
   }

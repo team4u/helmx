@@ -4,6 +4,7 @@
  */
 import { Type } from 'typebox'
 import { CONVERSATION_DTO_SCHEMAS } from './conversation-schemas.js'
+import { MAX_SIDEBAR_VIEW_PREF_ENTRIES, SIDEBAR_VIEW_SCREEN_KEY_PATTERN } from './ui-preferences.js'
 
 const NonEmptyString = Type.String({ minLength: 1 })
 const NonWhitespaceString = Type.String({ pattern: /\S/.source })
@@ -342,6 +343,31 @@ const TEMPLATES_CHANGED_SCHEMA = Type.Object({
   removed: Type.Optional(Type.Boolean()),
 })
 
+const UI_PREFERENCES_CHANGED_SCHEMA = Type.Object({
+  preferences: Type.Object(
+    {
+      sidebarViews: Type.Object(
+        {
+          pinnedOverrides: Type.Object(
+            {},
+            {
+              propertyNames: { pattern: SIDEBAR_VIEW_SCREEN_KEY_PATTERN },
+              additionalProperties: Type.Boolean(),
+              maxProperties: MAX_SIDEBAR_VIEW_PREF_ENTRIES,
+            },
+          ),
+          pinnedOrder: Type.Array(Type.String({ pattern: SIDEBAR_VIEW_SCREEN_KEY_PATTERN }), {
+            maxItems: MAX_SIDEBAR_VIEW_PREF_ENTRIES,
+            uniqueItems: true,
+          }),
+        },
+        { additionalProperties: false },
+      ),
+    },
+    { additionalProperties: false },
+  ),
+})
+
 const NOTIFICATION_SCHEMA = Type.Object({
   level: Type.Enum(['info', 'warning', 'error'] as const),
   title: NON_EMPTY_LOCALIZED_TEXT_SCHEMA,
@@ -375,6 +401,7 @@ export const EVENT_PAYLOAD_SCHEMAS = Object.freeze({
   nodeChanged: NODE_CHANGED_SCHEMA,
   profileChanged: PROFILE_CHANGED_SCHEMA,
   templatesChanged: TEMPLATES_CHANGED_SCHEMA,
+  uiPreferencesChanged: UI_PREFERENCES_CHANGED_SCHEMA,
   notification: NOTIFICATION_SCHEMA,
   sessionDocUpdate: SESSION_DOC_UPDATE_SCHEMA,
 })

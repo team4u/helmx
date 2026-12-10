@@ -330,6 +330,7 @@ export class KernelRuntime {
     this.svc.hookBridge.install()
 
     await this.svc.pluginConfig.load()
+    await this.svc.uiPreferences.load()
     this.pluginHost = new PluginHost({
       dataDir: this.dataDir,
       deferServices: true,
@@ -853,6 +854,8 @@ export class KernelRuntime {
    * kernel-hosted HTTP routes / `core:*` actions; the session runtime itself sees a `ProfileReader` only. */
   get profiles(): ProfileCatalogPort { return this.svc.profilesSvc }
   get templates(): TemplateStorePort { return this.svc.templatesSvc }
+  /** Kernel-owned server-side UI preferences mirror (`config.json.uiPreferences`). */
+  get uiPreferences() { return this.svc.uiPreferences }
   /** Platform skill store (default implementation assembled by the composition root) for the kernel-hosted
    * `core:skills.*` actions, `/api/skills*` routes, core/plugin managed-skill bootstrap and KitSync. */
   get skills(): SkillStorePort { return this.svc.skillsSvc }

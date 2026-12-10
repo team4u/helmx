@@ -8,6 +8,7 @@ import { CREDENTIAL_CORE_OPERATIONS, MODEL_CORE_OPERATIONS, PROVIDER_CORE_OPERAT
 import { NODE_CORE_OPERATIONS } from './nodes.js'
 import { OMNIBOX_CORE_OPERATIONS } from './omnibox.js'
 import { PLUGIN_CORE_OPERATIONS } from './plugins.js'
+import { PREFERENCE_CORE_OPERATIONS } from './preferences.js'
 import { PROFILE_CORE_OPERATIONS } from './profiles.js'
 import { SKILL_CORE_OPERATIONS } from './skills.js'
 import type { CoreHttpRouteKey } from '../core-rpc-routes.js'
@@ -99,6 +100,11 @@ export {
   type TemplateCoreOperation,
   type TemplateCoreOperationKey,
 } from './templates.js'
+export {
+  PREFERENCE_CORE_OPERATIONS,
+  type PreferenceCoreOperation,
+  type PreferenceCoreOperationKey,
+} from './preferences.js'
 
 export const CORE_OPERATIONS = [
   ...NODE_CORE_OPERATIONS,
@@ -113,6 +119,7 @@ export const CORE_OPERATIONS = [
   ...SKILL_CORE_OPERATIONS,
   ...OMNIBOX_CORE_OPERATIONS,
   ...TEMPLATE_CORE_OPERATIONS,
+  ...PREFERENCE_CORE_OPERATIONS,
 ] as const satisfies readonly CoreOperationSpec[]
 
 export type AnyCoreOperation = (typeof CORE_OPERATIONS)[number]

@@ -15,6 +15,7 @@ import {
   type ScreenWorkspaceTabsSpec,
   type SidebarItemBadgeSpec,
   type SidebarItemSpec,
+  type SidebarViewsPreference,
 } from '@helmx/protocol/browser'
 import {
   activateTab,
@@ -60,6 +61,7 @@ import {
   isProfileVisible,
   type ConversationBackgroundIndex,
 } from './conversation-status-model.js'
+import { isEffectiveQuickEntry, screenKeyOf } from './rail-views-preference.js'
 import {
   resolveScreenAggregateDocStatus,
   resolveScreenBadgeDocStatus,
@@ -109,6 +111,7 @@ export interface WorkspaceTabsCatalog {
   pluginsLoaded: boolean
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'> &
     Partial<Pick<GroupedUiSpecs, 'workbenchPanels'>>
+  sidebarViews?: SidebarViewsPreference
   pluginDocs?: Readonly<Record<string, unknown>>
   viewedScreenTargets?: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
   profiles: ReadonlyArray<Profile>
@@ -327,13 +330,19 @@ function isQuickEntryScreen(
   pluginId: string,
   screenId: string,
   sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+  sidebarViews?: SidebarViewsPreference,
 ): boolean {
-  if (sidebarItems === undefined || sidebarItems.length === 0) return false
+  const sKey = screenKeyOf(pluginId, screenId)
+  if (sidebarItems === undefined || sidebarItems.length === 0) {
+    return sidebarViews !== undefined && Object.hasOwn(sidebarViews.pinnedOverrides, sKey)
+      ? sidebarViews.pinnedOverrides[sKey] === true
+      : false
+  }
   for (const item of sidebarItems) {
-    if (item.spec.quickEntry !== true || !item.spec.target) continue
+    if (!item.spec.target) continue
     const resolved = resolveTargetString(item.spec.target, [])
     if (resolved?.kind === 'screen' && resolved.pluginId === pluginId && resolved.screenId === screenId) {
-      return true
+      if (isEffectiveQuickEntry(item, sKey, sidebarViews)) return true
     }
   }
   return false
@@ -343,19 +352,21 @@ function isSinglePageViewTabKey(
   key: string,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+  sidebarViews?: SidebarViewsPreference,
 ): boolean {
   if (screens === undefined || !key.startsWith('screen:')) return false
   const parsed = parseScreenTabKey(key)
   if (parsed === null || hasParams(parsed.params)) return false
   const matched = findScreenEntry(screens, parsed.pluginId, parsed.screenId)
   if (matched === undefined || matched.spec.workspaceTabs !== undefined) return false
-  return !isQuickEntryScreen(parsed.pluginId, parsed.screenId, sidebarItems)
+  return !isQuickEntryScreen(parsed.pluginId, parsed.screenId, sidebarItems, sidebarViews)
 }
 
 export function isAutoReplaceableNavTarget(
   target: ResolvedTarget,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+  sidebarViews?: SidebarViewsPreference,
 ): boolean {
   if (target.kind === 'agent' || VALID_SETTINGS_CENTERS.has(target.kind)) return true
   if (target.kind === 'screen') {
@@ -363,7 +374,7 @@ export function isAutoReplaceableNavTarget(
     if (matched === undefined) return false
     const wsSpec = matched.spec.workspaceTabs
     if (wsSpec !== undefined) return !isDocScreenTarget(target, wsSpec)
-    return !isQuickEntryScreen(target.pluginId, target.screenId, sidebarItems)
+    return !isQuickEntryScreen(target.pluginId, target.screenId, sidebarItems, sidebarViews)
   }
   return false
 }
@@ -1193,7 +1204,12 @@ function resolveTargetOpenMode(
 } {
   let mode: 'preview' | 'pinned' =
     options?.mode ??
-    (isAutoReplaceableNavTarget(target, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems) &&
+    (isAutoReplaceableNavTarget(
+      target,
+      catalog.groupedUi.screens,
+      catalog.groupedUi.sidebarItems,
+      catalog.sidebarViews,
+    ) &&
     !(options?.dirtyStandbyTabKeys?.has(key) ?? false)
       ? 'preview'
       : 'pinned')
@@ -1288,11 +1304,12 @@ function previewFamilyOfTabKey(
   key: string,
   screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+  sidebarViews?: SidebarViewsPreference,
 ): string {
   if (key.startsWith('agent:')) return 'agent'
   if (isSettingsTabKey(key)) return 'settings'
   if (isMultiDocBaseTabKey(key, screens)) return `base:${key}`
-  if (isSinglePageViewTabKey(key, screens, sidebarItems)) return 'views'
+  if (isSinglePageViewTabKey(key, screens, sidebarItems, sidebarViews)) return 'views'
   return 'work'
 }
 
@@ -1431,6 +1448,7 @@ export function demotePreCatalogAutoReplaceableScreenTabs(
   candidateKeys: ReadonlySet<string>,
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
   sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+  sidebarViews?: SidebarViewsPreference,
 ): WorkspaceTabsControllerState {
   if (candidateKeys.size === 0 || screens.length === 0 || state.strip.tabs.length === 0) return state
   let changed = false
@@ -1447,12 +1465,37 @@ export function demotePreCatalogAutoReplaceableScreenTabs(
     if (
       target === null ||
       target.kind !== 'screen' ||
-      !isAutoReplaceableNavTarget(target, screens, sidebarItems)
+      !isAutoReplaceableNavTarget(target, screens, sidebarItems, sidebarViews)
     ) {
       return tab
     }
     changed = true
     return { ...tab, preview: true }
+  })
+  return changed ? { ...state, strip: { ...state.strip, tabs: nextTabs } } : state
+}
+
+/**
+ * Promote any currently open single-page `preview: true` view tab to `pinned` (`preview: false`)
+ * once its screen becomes an effective Activity Rail quickEntry — preventing it from falling into
+ * the `'work'` preview slot and getting accidentally replaced by `Alt+ArrowUp/Down` conversation sweeps.
+ */
+export function promotePinnedQuickEntryPreviewTabs(
+  state: WorkspaceTabsControllerState,
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  sidebarItems?: ReadonlyArray<QualifiedUiSpec<SidebarItemSpec>>,
+  sidebarViews?: SidebarViewsPreference,
+): WorkspaceTabsControllerState {
+  if (screens.length === 0 || state.strip.tabs.length === 0) return state
+  let changed = false
+  const nextTabs = state.strip.tabs.map((tab) => {
+    if (tab.fixed === true || tab.preview !== true) return tab
+    const target = resolveWorkspaceTabTarget(state, tab.key)
+    if (target === null || target.kind !== 'screen') return tab
+    if (isAutoReplaceableNavTarget(target, screens, sidebarItems, sidebarViews)) return tab
+    changed = true
+    const { preview: _preview, ...pinnedTab } = tab
+    return pinnedTab
   })
   return changed ? { ...state, strip: { ...state.strip, tabs: nextTabs } } : state
 }
@@ -1506,14 +1549,24 @@ export function syncWorkspacePrimaryTarget(
         : openTab(closeTab(state.strip, activeTab!.key), item, { mode })
   } else if (mode === 'preview' && existingTargetIdx === -1) {
     const newPreviewItem: TabStripItem = { ...item, preview: item.dirty !== true }
-    const targetFamily = previewFamilyOfTabKey(key, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems)
+    const targetFamily = previewFamilyOfTabKey(
+      key,
+      catalog.groupedUi.screens,
+      catalog.groupedUi.sidebarItems,
+      catalog.sidebarViews,
+    )
     const familyReplaceIdx = state.strip.tabs.findIndex(
       (t) =>
         t.fixed !== true &&
         t.preview === true &&
         t.dirty !== true &&
         !(targetFamily === 'agent' && (options?.dirtyStandbyTabKeys?.has(t.key) ?? false)) &&
-        previewFamilyOfTabKey(t.key, catalog.groupedUi.screens, catalog.groupedUi.sidebarItems) === targetFamily,
+        previewFamilyOfTabKey(
+          t.key,
+          catalog.groupedUi.screens,
+          catalog.groupedUi.sidebarItems,
+          catalog.sidebarViews,
+        ) === targetFamily,
     )
     if (familyReplaceIdx !== -1) {
       replacedKey = state.strip.tabs[familyReplaceIdx]!.key

@@ -33,6 +33,7 @@ export { ModelRegistry } from './model-registry.js'
 export { createDiagnosticEmitter, type KernelDiagnosticEvent, type KernelDiagnosticInput } from './diagnostics.js'
 export { ConversationService } from './conversation-service.js'
 export { ScopedSkillService } from './scoped-skills.js'
+export { UiPreferencesStore } from './ui-preferences-store.js'
 export {
   runOmniboxSearch,
   runOmniboxSuggest,

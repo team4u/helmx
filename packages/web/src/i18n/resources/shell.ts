@@ -442,6 +442,27 @@ export const shellMessages = {
   'shell.sidebar.viewsHeader': { en: 'Views', 'zh-CN': '视图' },
   'shell.sidebar.allViews': { en: 'All views', 'zh-CN': '返回视图列表' },
   'shell.sidebar.openInRightSplit': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
+  'shell.sidebar.viewsManageOpen': { en: 'Customize sidebar views', 'zh-CN': '管理侧栏外露视图' },
+  'shell.sidebar.viewsManageDone': { en: 'Done', 'zh-CN': '完成' },
+  'shell.sidebar.viewsManageReset': { en: 'Reset', 'zh-CN': '恢复默认' },
+  'shell.sidebar.viewsManagePinnedSection': { en: 'Pinned to sidebar', 'zh-CN': '已固定到侧栏' },
+  'shell.sidebar.viewsManageUnpinnedSection': { en: 'In Views', 'zh-CN': '收纳在视图中' },
+  'shell.sidebar.viewsManageAllPinnedHint': {
+    en: 'All views are pinned to the sidebar',
+    'zh-CN': '全部视图已固定到左侧栏',
+  },
+  'shell.sidebar.viewsManageNonePinnedHint': {
+    en: 'No views pinned to the sidebar yet',
+    'zh-CN': '暂无固定到左侧栏的视图',
+  },
+  'shell.sidebar.viewsManagePin': { en: 'Pin {label} to sidebar', 'zh-CN': '将 {label} 固定到侧栏' },
+  'shell.sidebar.viewsManageUnpin': { en: 'Remove {label} from sidebar', 'zh-CN': '从侧栏取消固定 {label}' },
+  'shell.sidebar.viewsManageMoveUp': { en: 'Move {label} up', 'zh-CN': '上移 {label}' },
+  'shell.sidebar.viewsManageMoveDown': { en: 'Move {label} down', 'zh-CN': '下移 {label}' },
+  'shell.sidebar.viewsManageSaveFailed': {
+    en: 'Failed to save sidebar view preferences',
+    'zh-CN': '保存侧栏视图配置失败',
+  },
   'shell.sidebar.mainNavigation': { en: 'Main navigation', 'zh-CN': '主导航' },
   'shell.sidebar.expandNav': { en: 'Expand navigation bar', 'zh-CN': '展开导航栏' },
   'shell.sidebar.expandNavWithShortcut': {

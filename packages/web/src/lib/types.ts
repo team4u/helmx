@@ -25,9 +25,11 @@ import type {
   ScreenSpec,
   SettingsPanelSpec,
   SidebarItemSpec,
+  SidebarViewsPreference,
   SkillSummary,
   TimelineRendererSpec,
   ToolViewSpec,
+  UiPreferences,
   WorkbenchPanelSpec,
 } from '@helmx/protocol/browser'
 import {
@@ -412,6 +414,8 @@ export interface HelmxStoreValue {
   localePreference: LocalePreference
   /** Background browser notification preference (localStorage persisted; delivered only when permission is granted). */
   quietNotifyEnabled: boolean
+  /** Server-persisted UI preferences (Activity Rail pinned sidebar views and order). */
+  uiPreferences: UiPreferences
 
   // Core realtime data
   conversations: ConversationSummary[]
@@ -487,6 +491,10 @@ export interface HelmxStoreValue {
   setLocalePreference(pref: LocalePreference): void
   /** When enabling, requests browser notification permission first; on denial stays disabled with a toast notice; disabling takes effect immediately. */
   setQuietNotify(on: boolean): Promise<void>
+  /** Optimistically updates sidebar view rail pinning/order and persists to the server via single-flight queue. */
+  updateSidebarViewsPreference(next: SidebarViewsPreference): void
+  /** Resets sidebar view rail pinning/order back to plugin defaults on the server. */
+  resetSidebarViewsPreference(): void
   checkAuth(): Promise<void>
   onAuthenticated(token: string): Promise<void>
   refreshAssets(): Promise<void>

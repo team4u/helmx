@@ -261,6 +261,10 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
     command: ['templates', 'save'],
     aliases: { thinkingLevel: 'thinking' },
   },
+  uiPreferencesPut: {
+    command: ['preferences', 'ui'],
+    aliases: { sidebarViews: 'input' },
+  },
   providersPut: {
     command: ['providers', 'set'],
     aliases: { providers: 'input' },

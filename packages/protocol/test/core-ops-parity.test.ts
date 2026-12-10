@@ -14,6 +14,7 @@ import {
   NODE_CORE_OPERATIONS,
   OMNIBOX_CORE_OPERATIONS,
   PLUGIN_CORE_OPERATIONS,
+  PREFERENCE_CORE_OPERATIONS,
   PROFILE_CORE_OPERATIONS,
   PROVIDER_CORE_OPERATIONS,
   SKILL_CORE_OPERATIONS,
@@ -56,6 +57,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
     ...SKILL_CORE_OPERATIONS,
     ...OMNIBOX_CORE_OPERATIONS,
     ...TEMPLATE_CORE_OPERATIONS,
+    ...PREFERENCE_CORE_OPERATIONS,
   ]
   assert.deepEqual(CORE_OPERATIONS, expectedMerged)
 
@@ -68,6 +70,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
     'nodes',
     'omnibox',
     'plugins',
+    'preferences',
     'profiles',
     'providers',
     'skills',

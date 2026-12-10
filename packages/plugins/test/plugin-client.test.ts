@@ -81,6 +81,10 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
     events: new TestEventHub(),
     profiles: new ProfileService(join(dataDir, 'profiles.json')),
     templates: new TemplateService(dataDir),
+    uiPreferences: {
+      getSnapshot: () => ({ sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } }),
+      update: async () => ({ sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } }),
+    },
     skills: new SkillService(dataDir),
     credentials: new CredentialService(dataDir),
     providers: new ProviderService(dataDir),

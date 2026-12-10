@@ -17,6 +17,7 @@ import type {
   PromptTemplate,
   ProviderConfig,
   SkillSummary,
+  UiPreferences,
 } from '@helmx/protocol/browser'
 import type { ModelCatalogDefaults, ModelDescriptor } from './api.js'
 import { isPluginSummaryActive } from './live-state.js'
@@ -143,6 +144,10 @@ export function useSseConnected(): boolean {
 
 export function useThemePreferencesState(): PrefsSlice {
   return useHelmxSelector((s) => s.prefs)
+}
+
+export function useUiPreferences(): UiPreferences {
+  return useHelmxSelector((s) => s.prefs.uiPreferences)
 }
 
 export function useOptionalLocale(): HelmxLocale | undefined {

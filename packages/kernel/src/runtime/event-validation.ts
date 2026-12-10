@@ -30,6 +30,7 @@ import {
   type PromptTemplate,
   type PublicPluginDoc,
   type PublicPluginSessionDoc,
+  type UiPreferences,
 } from '@helmx/protocol'
 import { stripUndefinedProperties } from '../shared/json.js'
 
@@ -76,6 +77,9 @@ const VALIDATORS = {
   profileChanged: compileValidator<{ profile: Profile; removed?: boolean }>(EVENT_PAYLOAD_SCHEMAS.profileChanged),
   templatesChanged: compileValidator<{ template: PromptTemplate; removed?: boolean }>(
     EVENT_PAYLOAD_SCHEMAS.templatesChanged,
+  ),
+  uiPreferencesChanged: compileValidator<{ preferences: UiPreferences }>(
+    EVENT_PAYLOAD_SCHEMAS.uiPreferencesChanged,
   ),
   notification: compileValidator<{
     level: 'info' | 'warning' | 'error'
@@ -255,6 +259,17 @@ const CORE_EVENT_ASSEMBLERS: Readonly<Record<string, CoreEventAssembler>> = {
       type: 'templates.changed',
       template: parsed.template,
       ...(parsed.removed !== undefined ? { removed: parsed.removed } : {}),
+    }
+  },
+  'ui_preferences.changed': (source) => {
+    const parsed = parseEventShape(
+      VALIDATORS.uiPreferencesChanged,
+      source,
+      'ui_preferences.changed requires { preferences: UiPreferences }',
+    )
+    return {
+      type: 'ui_preferences.changed',
+      preferences: parsed.preferences,
     }
   },
   notification: (source) => {

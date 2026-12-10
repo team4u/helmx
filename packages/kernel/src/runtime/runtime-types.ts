@@ -30,6 +30,7 @@ import type { RuntimeAgentSpawn } from './runtime-agent-spawn.js'
 import type { RuntimeOwnershipManager } from './runtime-ownership.js'
 import type { RuntimeTriggerDispatcher } from './runtime-triggers.js'
 import type { ScopedSkillService } from './scoped-skills.js'
+import type { UiPreferencesStore } from './ui-preferences-store.js'
 
 /** Minimal runtime surface required by `assembleRuntimeServices` (`runtime-services.ts`). */
 export interface RuntimeServicesHost {
@@ -59,6 +60,7 @@ export interface CoreActionsRuntimeHost {
   readonly skills: SkillStorePort
   readonly scopedSkills: ScopedSkillService
   readonly templates: TemplateStorePort
+  readonly uiPreferences: UiPreferencesStore
   readonly stash: SecretStash
 }
 

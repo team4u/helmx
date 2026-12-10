@@ -54,6 +54,7 @@ const CORE_HOST_DELEGATED_DOMAINS = new Set<string>([
   'core:asks',
   'core:skills',
   'core:templates',
+  'core:preferences',
 ])
 
 /**

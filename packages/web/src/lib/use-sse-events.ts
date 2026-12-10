@@ -3,18 +3,19 @@
  * 空闲看门狗及指数退避重连状态机 hook。
  */
 import { useEffect } from 'react'
-import type {
-  ArtifactMetadata,
-  ConversationLive,
-  ConversationSummary,
-  HelmxEvent,
-  HelmxEventFrame,
-  HelmxResumedFrame,
-  HelmxSnapshot,
-  HelmxTransientLiveDeltaFrame,
-  HelmxTransientLiveFrame,
-  LocalizedText,
-  NotificationEvent,
+import {
+  parseUiPreferencesOrNull,
+  type ArtifactMetadata,
+  type ConversationLive,
+  type ConversationSummary,
+  type HelmxEvent,
+  type HelmxEventFrame,
+  type HelmxResumedFrame,
+  type HelmxSnapshot,
+  type HelmxTransientLiveDeltaFrame,
+  type HelmxTransientLiveFrame,
+  type LocalizedText,
+  type NotificationEvent,
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { captureAuthTokenSnapshot, isCurrentAuthSnapshot } from './api.js'
@@ -207,6 +208,10 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
   })
 
   store.updateLive((state) => applySnapshot(state, snap))
+  if (snap.uiPreferences !== undefined) {
+    const parsedPrefs = parseUiPreferencesOrNull(snap.uiPreferences)
+    if (parsedPrefs !== null) store.applyServerUiPreferences(parsedPrefs)
+  }
   if (typeof snap.serverTime === 'number' && Number.isFinite(snap.serverTime) && snap.serverTime > 0) {
     observeServerEpoch(snap.serverTime)
   }
@@ -404,6 +409,10 @@ function dispatchFrameSideEffects(
   if (event.type === 'models.changed') void store.actions.refreshAssets()
   if (event.type === 'profile.changed') void store.actions.refreshAssets()
   if (event.type === 'templates.changed') void store.actions.refreshAssets()
+  if (event.type === 'ui_preferences.changed' && 'preferences' in event) {
+    const parsedPrefs = parseUiPreferencesOrNull(event.preferences)
+    if (parsedPrefs !== null) store.applyServerUiPreferences(parsedPrefs)
+  }
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation
     const clearedSeq = unreadSync.unreadClearedSeq.current.get(conv.id)

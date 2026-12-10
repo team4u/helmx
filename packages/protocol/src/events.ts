@@ -16,6 +16,7 @@ import type { NodeInfo } from './env-rpc.js'
 import { HelmxError } from './error.js'
 import type { PluginSummary, PublicPluginDoc, PublicPluginSessionDoc } from './plugin-dto.js'
 import type { PluginUiContribution } from './ui.js'
+import type { UiPreferences } from './ui-preferences.js'
 
 /** SSE global event sequence number (watermark). */
 export type HelmxEventSeq = number
@@ -47,6 +48,8 @@ export interface HelmxSnapshot {
   nodes?: NodeInfo[]
   /** Hub wall-clock `Date.now()` when this snapshot frame was emitted (for client first-frame clock-skew calibration). */
   serverTime?: number
+  /** Server-persisted UI preferences (delivered in the first frame for cross-device sync without extra round-trips). */
+  uiPreferences?: UiPreferences
 }
 
 /**
@@ -67,6 +70,7 @@ export type HelmxEventType =
   | 'node.changed'
   | 'profile.changed'
   | 'templates.changed'
+  | 'ui_preferences.changed'
   | 'notification'
 
 /** A summary upsert; its runtime shape is validated at the publish boundary by `CONVERSATION_DTO_SCHEMAS.summary` (shared with the hook payload validators). */
@@ -297,6 +301,12 @@ export interface TemplatesChangedEvent {
   removed?: boolean
 }
 
+/** Server-persisted UI preferences updated (via HTTP/CLI/action or external config.json reload). */
+export interface UiPreferencesChangedEvent {
+  type: 'ui_preferences.changed'
+  preferences: UiPreferences
+}
+
 /** Human notification (e.g. Watchdog read-only diagnostic alerts, standalone workflow completion). */
 export interface NotificationEvent {
   type: 'notification'
@@ -354,6 +364,7 @@ export type HelmxEvent =
   | NodeChangedEvent
   | ProfileChangedEvent
   | TemplatesChangedEvent
+  | UiPreferencesChangedEvent
   | NotificationEvent
   | CustomHelmxEvent
 
@@ -378,6 +389,7 @@ export interface HostEventMap {
   'node.changed': NodeChangedEvent
   'profile.changed': ProfileChangedEvent
   'templates.changed': TemplatesChangedEvent
+  'ui_preferences.changed': UiPreferencesChangedEvent
   notification: NotificationEvent
 }
 

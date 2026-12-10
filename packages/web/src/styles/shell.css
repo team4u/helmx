@@ -79,9 +79,13 @@
   padding-top: 6px;
   margin-top: 2px;
   width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
   border-top: 1px solid var(--border);
   box-sizing: border-box;
 }
+.activity-rail-quick::-webkit-scrollbar { display: none; }
 
 .rail-quick-btn,
 .rail-space-btn { position: relative; }
