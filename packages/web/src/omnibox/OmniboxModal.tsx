@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   Button,
+  ConfirmDialog,
   Dialog,
   DialogContent,
   DialogOverlay,
@@ -157,6 +158,10 @@ export function OmniboxModal({
     scopedPluginCommands,
     previewCmd,
     setPreviewCmd,
+    pendingConfirmAction,
+    confirmActionPending,
+    confirmPendingAction,
+    cancelPendingAction,
     close,
     invokePluginCommand,
     executeItem,
@@ -451,7 +456,13 @@ export function OmniboxModal({
     effectiveScope !== 'tabs' && (search.searching || (isEmptyQuery && search.suggestLoading))
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+    <>
+      <Dialog
+        open={pendingConfirmAction === null}
+        onOpenChange={(open) => {
+          if (!open && pendingConfirmAction === null) onClose()
+        }}
+      >
       <DialogPortal>
         <DialogOverlay className="helmx-modal-backdrop palette-backdrop">
           <DialogContent
@@ -596,5 +607,23 @@ export function OmniboxModal({
         </DialogOverlay>
       </DialogPortal>
     </Dialog>
+
+    {pendingConfirmAction?.confirm !== undefined && (
+      <ConfirmDialog
+        open
+        onOpenChange={(open) => {
+          if (!open) cancelPendingAction()
+        }}
+        title={pendingConfirmAction.confirm.title}
+        description={pendingConfirmAction.confirm.description}
+        confirmText={pendingConfirmAction.confirm.confirmText ?? pendingConfirmAction.confirm.title}
+        cancelText={t('common.cancel')}
+        danger={pendingConfirmAction.confirm.danger}
+        pending={confirmActionPending}
+        onConfirm={confirmPendingAction}
+        onCancel={cancelPendingAction}
+      />
+    )}
+    </>
   )
 }

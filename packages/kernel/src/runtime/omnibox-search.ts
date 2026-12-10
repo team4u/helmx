@@ -31,6 +31,7 @@ import {
   type OmniboxSuggestResponse,
   type OmniboxSurfaceContext,
   type PluginSearchItem,
+  type PluginSearchItemActionConfirm,
   type PluginSearchItemKind,
   type PluginSearchItemSecondaryAction,
   type PluginSearchProvider,
@@ -57,6 +58,12 @@ const MAX_ITEM_ID_LENGTH = 256
 const MAX_TARGET_LENGTH = 512
 const MAX_ICON_LENGTH = 64
 const MAX_FOCUS_ANCHOR_LENGTH = 256
+const MAX_ACTION_ID_LENGTH = 128
+const MAX_ACTION_INPUT_DEPTH = 4
+const MAX_ACTION_INPUT_KEYS = 32
+const MAX_ACTION_INPUT_ARRAY_LENGTH = 32
+const MAX_ACTION_INPUT_STRING_LENGTH = 1024
+const MAX_ACTION_INPUT_JSON_BYTES = 4096
 const MAX_BREADCRUMB_SEGMENTS = 8
 const MAX_RAW_ITEMS_INSPECTED_PER_PROVIDER = 256
 const MAX_SURFACE_ID_LENGTH = 128
@@ -338,6 +345,92 @@ function redactLocalizedText(value: LocalizedText, redact: (text: string) => str
   return out
 }
 
+function sanitizeSecondaryActionJsonValue(
+  raw: unknown,
+  redact: (text: string) => string,
+  depth: number,
+): { ok: true; value: unknown } | { ok: false } {
+  if (depth > MAX_ACTION_INPUT_DEPTH) return { ok: false }
+  if (raw === null || typeof raw === 'boolean') return { ok: true, value: raw }
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? { ok: true, value: raw } : { ok: false }
+  }
+  if (typeof raw === 'string') {
+    if (raw.length > MAX_ACTION_INPUT_STRING_LENGTH) return { ok: false }
+    return { ok: true, value: redact(raw) }
+  }
+  if (Array.isArray(raw)) {
+    if (raw.length > MAX_ACTION_INPUT_ARRAY_LENGTH) return { ok: false }
+    const out: unknown[] = []
+    for (const item of raw) {
+      const sanitized = sanitizeSecondaryActionJsonValue(item, redact, depth + 1)
+      if (!sanitized.ok) return { ok: false }
+      out.push(sanitized.value)
+    }
+    return { ok: true, value: out }
+  }
+  if (isPlainObject(raw)) {
+    const entries = Object.entries(raw)
+    if (entries.length > MAX_ACTION_INPUT_KEYS) return { ok: false }
+    const out: Record<string, unknown> = {}
+    for (const [key, val] of entries) {
+      if (FORBIDDEN_JSON_KEY_SET.has(key) || key.length > MAX_SURFACE_PARAM_KEY_LENGTH) return { ok: false }
+      const sanitized = sanitizeSecondaryActionJsonValue(val, redact, depth + 1)
+      if (!sanitized.ok) return { ok: false }
+      definePlainJsonProperty(out, key, sanitized.value)
+    }
+    return { ok: true, value: out }
+  }
+  return { ok: false }
+}
+
+function sanitizeSecondaryActionInput(
+  raw: unknown,
+  redact: (text: string) => string,
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const sanitized = sanitizeSecondaryActionJsonValue(raw, redact, 0)
+  if (!sanitized.ok || !isPlainObject(sanitized.value)) return undefined
+  try {
+    if (Buffer.byteLength(JSON.stringify(sanitized.value), 'utf8') > MAX_ACTION_INPUT_JSON_BYTES) {
+      return undefined
+    }
+  } catch {
+    return undefined
+  }
+  return sanitized.value
+}
+
+function validateSecondaryActionConfirm(
+  raw: unknown,
+  redact: (text: string) => string,
+): PluginSearchItemActionConfirm | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const title = parseNonEmptyLocalizedText(raw['title'])
+  if (title === undefined) return undefined
+  let description: LocalizedText | undefined
+  if (raw['description'] !== undefined) {
+    description = parseNonEmptyLocalizedText(raw['description'])
+    if (description === undefined) return undefined
+  }
+  let confirmText: LocalizedText | undefined
+  if (raw['confirmText'] !== undefined) {
+    confirmText = parseNonEmptyLocalizedText(raw['confirmText'])
+    if (confirmText === undefined) return undefined
+  }
+  let danger: boolean | undefined
+  if (raw['danger'] !== undefined) {
+    if (typeof raw['danger'] !== 'boolean') return undefined
+    danger = raw['danger']
+  }
+  return {
+    title: redactLocalizedText(title, redact),
+    ...(description !== undefined ? { description: redactLocalizedText(description, redact) } : {}),
+    ...(confirmText !== undefined ? { confirmText: redactLocalizedText(confirmText, redact) } : {}),
+    ...(danger !== undefined ? { danger } : {}),
+  }
+}
+
 function validateAndProjectPluginHit(
   pluginId: string,
   raw: unknown,
@@ -405,23 +498,63 @@ function validateAndProjectPluginHit(
     if (!isPlainObject(rawSecondary)) return undefined
     const secLabel = parseNonEmptyLocalizedText(rawSecondary['label'])
     if (secLabel === undefined) return undefined
-    const secTarget = parseBoundedSingleLineString(rawSecondary['target'], MAX_TARGET_LENGTH)
-    if (secTarget === undefined) return undefined
     let secIcon: string | undefined
     if (rawSecondary['icon'] !== undefined) {
       secIcon = parseBoundedSingleLineString(rawSecondary['icon'], MAX_ICON_LENGTH)
       if (secIcon === undefined) return undefined
     }
-    let secFocusAnchor: string | undefined
-    if (rawSecondary['focusAnchor'] !== undefined) {
-      secFocusAnchor = parseBoundedSingleLineString(rawSecondary['focusAnchor'], MAX_FOCUS_ANCHOR_LENGTH)
-      if (secFocusAnchor === undefined) return undefined
-    }
-    secondaryAction = {
-      label: redactLocalizedText(secLabel, redact),
-      target: redact(secTarget),
-      ...(secIcon !== undefined ? { icon: secIcon } : {}),
-      ...(secFocusAnchor !== undefined ? { focusAnchor: redact(secFocusAnchor) } : {}),
+    const hasTarget = rawSecondary['target'] !== undefined
+    const hasActionId = rawSecondary['actionId'] !== undefined
+    if (hasTarget === hasActionId) return undefined
+
+    if (hasTarget) {
+      if (
+        rawSecondary['input'] !== undefined ||
+        rawSecondary['confirm'] !== undefined ||
+        rawSecondary['successNotice'] !== undefined
+      ) {
+        return undefined
+      }
+      const secTarget = parseBoundedSingleLineString(rawSecondary['target'], MAX_TARGET_LENGTH)
+      if (secTarget === undefined) return undefined
+      let secFocusAnchor: string | undefined
+      if (rawSecondary['focusAnchor'] !== undefined) {
+        secFocusAnchor = parseBoundedSingleLineString(rawSecondary['focusAnchor'], MAX_FOCUS_ANCHOR_LENGTH)
+        if (secFocusAnchor === undefined) return undefined
+      }
+      secondaryAction = {
+        label: redactLocalizedText(secLabel, redact),
+        target: redact(secTarget),
+        ...(secIcon !== undefined ? { icon: secIcon } : {}),
+        ...(secFocusAnchor !== undefined ? { focusAnchor: redact(secFocusAnchor) } : {}),
+      }
+    } else {
+      if (rawSecondary['focusAnchor'] !== undefined) return undefined
+      const secActionId = parseBoundedSingleLineString(rawSecondary['actionId'], MAX_ACTION_ID_LENGTH)
+      if (secActionId === undefined) return undefined
+      let secInput: Record<string, unknown> | undefined
+      if (rawSecondary['input'] !== undefined) {
+        secInput = sanitizeSecondaryActionInput(rawSecondary['input'], redact)
+        if (secInput === undefined) return undefined
+      }
+      let secConfirm: PluginSearchItemActionConfirm | undefined
+      if (rawSecondary['confirm'] !== undefined) {
+        secConfirm = validateSecondaryActionConfirm(rawSecondary['confirm'], redact)
+        if (secConfirm === undefined) return undefined
+      }
+      let secSuccessNotice: LocalizedText | undefined
+      if (rawSecondary['successNotice'] !== undefined) {
+        secSuccessNotice = parseNonEmptyLocalizedText(rawSecondary['successNotice'])
+        if (secSuccessNotice === undefined) return undefined
+      }
+      secondaryAction = {
+        label: redactLocalizedText(secLabel, redact),
+        actionId: redact(secActionId),
+        ...(secInput !== undefined ? { input: secInput } : {}),
+        ...(secIcon !== undefined ? { icon: secIcon } : {}),
+        ...(secConfirm !== undefined ? { confirm: secConfirm } : {}),
+        ...(secSuccessNotice !== undefined ? { successNotice: redactLocalizedText(secSuccessNotice, redact) } : {}),
+      }
     }
   }
 

@@ -1674,4 +1674,142 @@ describe('omnibox-modal', () => {
     })
     assert.equal(input3.value, '', 'Alt+ArrowDown must restore empty draft')
   })
+
+  test('plugin-action secondaryAction runs in-place without navigating away and gates confirm-protected items via ConfirmDialog', async () => {
+    const invoked: Array<{ pluginId: string; actionId: string; input: unknown; conversationId: number | undefined }> = []
+    const openedTargets: Array<{ target: unknown; opts: unknown }> = []
+    const notices: Array<{ title: string; body?: string; level: string }> = []
+    let closeCount = 0
+
+    globalThis.fetch = (async () => {
+      const payload: OmniboxSearchResponse = {
+        query: 'deploy',
+        messages: [],
+        pluginItems: [
+          {
+            id: 'builtin:workflow/preset:fast',
+            pluginId: 'builtin:workflow',
+            itemId: 'preset:fast',
+            kind: 'resource',
+            title: { en: 'Deploy Staging', 'zh-CN': '部署预发' },
+            target: 'screen:builtin:workflow/library?preset=fast',
+            secondaryAction: {
+              label: { en: 'Run', 'zh-CN': '运行' },
+              icon: 'play',
+              actionId: 'run',
+              input: { preset: 'fast' },
+            },
+            score: 98,
+          },
+          {
+            id: 'builtin:workflow/preset:prod',
+            pluginId: 'builtin:workflow',
+            itemId: 'preset:prod',
+            kind: 'resource',
+            title: { en: 'Deploy Prod', 'zh-CN': '部署生产' },
+            target: 'screen:builtin:workflow/library?preset=prod',
+            secondaryAction: {
+              label: { en: 'Run', 'zh-CN': '运行' },
+              icon: 'play',
+              actionId: 'run',
+              input: { preset: 'prod' },
+              confirm: {
+                title: { en: 'Confirm preset run', 'zh-CN': '确认运行预设' },
+                description: { en: 'Run Deploy Prod against production?', 'zh-CN': '确认对生产环境执行部署生产？' },
+                confirmText: { en: 'Run preset', 'zh-CN': '确认运行' },
+              },
+            },
+            score: 96,
+          },
+        ],
+      }
+      return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      locale: 'zh-CN',
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConversation(1, { title: 'Active chat' })],
+      plugins: [makePlugin('builtin:workflow', 'Workflows')],
+    })
+    store.actions.openTarget = (target, opts) => {
+      openedTargets.push({ target, opts })
+    }
+    store.actions.invokePluginAction = async (pluginId, actionId, input, conversationId) => {
+      invoked.push({ pluginId, actionId, input, conversationId })
+      return { run: { id: 'wf_1' } }
+    }
+    store.actions.pushNotice = (notice) => {
+      notices.push({ title: notice.title, body: notice.body, level: notice.level })
+    }
+
+    const renderModal = async () => {
+      await act(async () => {
+        root.render(
+          <HostStoreProviders value={store}>
+            <OmniboxModal onClose={() => { closeCount += 1 }} searchDebounceMs={10} />
+          </HostStoreProviders>,
+        )
+      })
+      await settle(25)
+    }
+
+    // 1) Direct secondaryAction without confirm invokes plugin action in-place (zero openTarget navigation)
+    await renderModal()
+    const input = getInput()
+    await act(async () => {
+      typeIntoControl(input, 'deploy')
+    })
+    await settle(40)
+    const fastRow = getRows().find((r) => r.dataset.omniboxId === 'plugin-hit:builtin:workflow/preset:fast')
+    assert.ok(fastRow !== undefined)
+    const fastRunBtn = fastRow.querySelector<HTMLButtonElement>('.omnibox-secondary-btn')
+    assert.ok(fastRunBtn !== null)
+    await act(async () => {
+      fastRunBtn.click()
+    })
+    await settle()
+    assert.equal(closeCount, 1)
+    assert.equal(openedTargets.length, 0, 'in-place plugin-action secondaryAction must NOT navigate away')
+    assert.deepEqual(invoked, [{ pluginId: 'builtin:workflow', actionId: 'run', input: { preset: 'fast' }, conversationId: undefined }])
+    assert.equal(notices.length, 0, 'when successNotice is omitted, host must not stack a generic duplicate toast')
+
+    // 2) Confirm-protected secondaryAction opens ConfirmDialog first, supports Cancel, then runs on Confirm without navigating
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(host)
+    await renderModal()
+    const input2 = getInput()
+    await act(async () => {
+      typeIntoControl(input2, 'deploy')
+    })
+    await settle(40)
+    const prodRow = getRows().find((r) => r.dataset.omniboxId === 'plugin-hit:builtin:workflow/preset:prod')
+    assert.ok(prodRow !== undefined)
+    const prodRunBtn = prodRow.querySelector<HTMLButtonElement>('.omnibox-secondary-btn')
+    assert.ok(prodRunBtn !== null)
+    await act(async () => {
+      prodRunBtn.click()
+    })
+    await settle()
+    assert.equal(invoked.length, 1, 'must NOT execute before user confirms')
+    assert.equal(closeCount, 1, 'must NOT dismiss omnibox modal before confirmation completes')
+    const alertDialog = document.querySelector<HTMLElement>('[role="alertdialog"]')
+    assert.ok(alertDialog !== null, 'ConfirmDialog must open for confirm-protected secondaryAction')
+    assert.match(alertDialog.textContent ?? '', /确认运行预设/)
+
+    const confirmBtn = [...alertDialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === '确认运行',
+    )
+    assert.ok(confirmBtn !== undefined)
+    await act(async () => {
+      confirmBtn.click()
+    })
+    await settle()
+    assert.equal(closeCount, 2)
+    assert.equal(openedTargets.length, 0, 'confirmed plugin-action secondaryAction must NOT navigate away')
+    assert.deepEqual(invoked[1], { pluginId: 'builtin:workflow', actionId: 'run', input: { preset: 'prod' }, conversationId: undefined })
+  })
 })

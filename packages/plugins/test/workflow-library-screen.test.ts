@@ -6,8 +6,8 @@
  *   1. Definitions | Runs 顶栏 SegmentedControl 切换 + SearchBox 搜索；
  *   2. 抽屉三 Tab（Run | Runs | Source）：默认 Standalone（0 会话亦可运行）、Bind to Conversation
  *      （0 会话禁用 Run）、Source 只读源码（0 textarea）、ConfirmDialog 两步确认删除；
- *   3. inputSchema 表单填参 + 独立发起运行 -> 自动切入 WorkflowRunDrawer（runs-signal 实时刷新、
- *      待审批 Ask 跳转抽屉、Abort/Resume、“带结果进对话” create+send+openScreen）；
+ *   3. inputSchema 表单填参 + 独立发起运行 -> 关闭定义抽屉进入通知模式（按需打开 WorkflowRunDrawer，
+ *      runs-signal 实时刷新、待审批 Ask 跳转抽屉、Abort/Resume、“带结果进对话” create+send+openScreen）；
  *   4. Runs 页签筛选与 standalone 失败批量恢复。
  */
 import assert from 'node:assert/strict'
@@ -567,7 +567,7 @@ test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会�
   }
 })
 
-test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer -> runs-signal 刷新 -> Ask 审批跳转 -> 带结果进对话', async () => {
+test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通知模式 -> 按需打开 RunDrawer -> runs-signal 刷新 -> Ask 审批跳转 -> 带结果进对话', async () => {
   const nodes: NodeInfo[] = [
     { id: 'local', kind: 'local', online: true },
     { id: 'gpu-box', kind: 'byom', online: true, hostname: 'gpu-1' },
@@ -662,9 +662,12 @@ test('Standalone 全链路：表单填参 -> 提交运行 -> 切入 RunDrawer ->
       cwd: '/srv/app',
       args: { branch: 'main', fix: true },
     }, 'Standalone 运行必须省略 conversationId 并携带表单 args 与 cwd')
-    assert.equal(props.params['run'], 'wf_std_1', '启动后自动切入 WorkflowRunDrawer (?run=...)')
+    assert.equal(props.params['wf'], undefined, 'Standalone 启动后应关闭定义抽屉，统一走通知模式')
+    assert.equal(props.params['run'], undefined, 'Standalone 启动后不得自动强开 WorkflowRunDrawer')
+    assert.equal(h.log.notices.length, 0, '独立运行启动通知由服务端单真源推送，前端不再重复弹 Toast')
 
-    // 重渲染反映 ?run=wf_std_1，验证 pendingAsk 审批提示跳转 & runs-signal 刷新终态
+    // 模拟用户点击启动/审批通知中的 ?run=wf_std_1 深链按需打开 RunDrawer
+    props.setParams({ run: 'wf_std_1' })
     ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
     await act(async () => {})
     const runDrawer = ui.container.querySelector('.wf-run-drawer')!
@@ -1689,8 +1692,8 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     const auditQuickRunBtn = auditRow.querySelector('.helmx-list-row-actions .wf-quick-run-btn') as HTMLButtonElement | null
     assert.ok(auditQuickRunBtn !== null, '无必填参数的 audit 应在 actions 使用与预设对齐的统一快捷运行按钮')
 
-    // 1. Direct preset run (confirmBeforeRun=false) calls run({ preset }) WITHOUT auto-opening RunDrawer,
-    //    and attaches a deep-link `view` + `tag` on the launch toast so the user can inspect on demand.
+    // 1. Direct preset run (confirmBeforeRun=false) calls run({ preset }) WITHOUT auto-opening RunDrawer
+    //    or duplicating client-side launch toasts (server emits canonical launch/settlement notifications).
     const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-quick-run-btn') as HTMLButtonElement
     await act(async () => {
       stageRunBtn.click()
@@ -1700,12 +1703,7 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       { preset: 'preset_stage' },
     )
     assert.equal(props.params['run'], undefined, '快捷预设一键运行不应自动强弹 WorkflowRunDrawer')
-    assert.equal(
-      h.log.notices[0]?.options?.view,
-      `screen:builtin:workflow/library?run=${startedPresetRun.id}`,
-      '启动通知应附带直达运行抽屉的 view 深链',
-    )
-    assert.equal(h.log.notices[0]?.options?.tag, `helmx-wf-run-${startedPresetRun.id}`)
+    assert.equal(h.log.notices.length, 0, '独立运行启动通知由服务端统一推送，避免与前端重复叠 Toast')
 
     // 2. Confirm-protected preset opens ConfirmDialog first, then runs on confirm without opening RunDrawer
     const prodRunBtn = ui.container.querySelector('[data-preset-id="preset_prod"] .wf-quick-run-btn') as HTMLButtonElement
@@ -1732,10 +1730,7 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
       { name: 'audit' },
     )
     assert.equal(props.params['run'], undefined, '定义行尾一键运行不应自动强弹抽屉')
-    assert.equal(
-      h.log.notices.at(-1)?.options?.view,
-      `screen:builtin:workflow/library?run=${startedAuditRun.id}`,
-    )
+    assert.equal(h.log.notices.length, 0, '定义行尾一键运行同样由服务端单真源推送启动通知')
   } finally {
     ui.unmount()
   }
@@ -1917,7 +1912,7 @@ test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId
   }
 })
 
-test('工作流库高频脚本交互：?autorun=1 单次安全触发、改参重跑预填表单、预设一键置顶与同名覆盖导入确认', async () => {
+test('工作流库高频脚本交互：改参重跑预填表单、预设一键置顶与同名覆盖导入确认', async () => {
   const presetsState: WorkflowPresetView[] = [
     {
       id: 'p_confirm',
@@ -1966,9 +1961,6 @@ test('工作流库高频脚本交互：?autorun=1 单次安全触发、改参重
         return { created: false, preset: target ?? presetsState[0] }
       }
       if (actionId === 'inspect') return { run: nodeRun }
-      if (actionId === 'run') {
-        return { run: { id: 'wf_autorun_started', name: 'release', savedName: 'release', status: 'running', createdAt: 300, updatedAt: 300 } }
-      }
       if (actionId === 'save') {
         const rec = input as { script?: string; overwrite?: boolean }
         saveCalls.push(rec)
@@ -1989,23 +1981,11 @@ test('工作流库高频脚本交互：?autorun=1 单次安全触发、改参重
     },
   })
 
-  // 1) ?preset=p_confirm&autorun=1 clears autorun param and opens ConfirmDialog (never bypassing confirmBeforeRun)
-  const props = makeScreenProps({ preset: 'p_confirm', autorun: '1' })
+  // 1) Pin toggle in WorkflowPresetDrawer updates preset via preset_save with pinned: true
+  const props = makeScreenProps({ preset: 'p_confirm' })
   const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
   try {
     await act(async () => {})
-    await act(async () => {})
-    assert.equal(props.params['autorun'], undefined, 'autorun=1 消费后必须立即清空防刷新重复执行')
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 0, 'confirmBeforeRun 预设不得绕过确认弹窗')
-    assert.match(ui.container.textContent ?? '', /确认运行预设/)
-    const confirmRunBtn = exactButton(ui.container, '确认运行')
-    await act(async () => { confirmRunBtn.click() })
-    await act(async () => {})
-    assert.deepEqual(h.log.actions.find((a) => a.actionId === 'run')?.input, { preset: 'p_confirm' })
-
-    // 2) Pin toggle in WorkflowPresetDrawer updates preset via preset_save with pinned: true
-    props.setParams({ run: undefined, preset: 'p_confirm' })
-    await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
     await act(async () => {})
     const presetDrawer = ui.container.querySelector('.wf-lib-drawer')!
     assert.ok(presetDrawer !== null, '点击预设后应打开预设编辑抽屉')

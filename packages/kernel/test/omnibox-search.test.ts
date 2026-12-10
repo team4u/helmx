@@ -1036,7 +1036,7 @@ test('runOmniboxSuggest & GET /api/omnibox/suggest: surface affinity filtering, 
   assert.equal(extraSuggest.status, 404)
 })
 
-test('runOmniboxSearch: validates and redacts plugin secondaryAction, dropping malformed entries', async () => {
+test('runOmniboxSearch: validates and redacts plugin secondaryAction (target & actionId), dropping malformed entries', async () => {
   const SECRET = 'sk-secondary-secret-9988'
   const redact = (text: string) => text.replaceAll(SECRET, '[REDACTED]')
   const res = await runOmniboxSearch(
@@ -1049,28 +1049,72 @@ test('runOmniboxSearch: validates and redacts plugin secondaryAction, dropping m
             impl: {
               search: () => [
                 {
-                  id: 'ok-item',
+                  id: 'ok-nav',
                   kind: 'resource',
                   title: 'Deploy Script',
                   target: 'screen:demo:wf/library?preset=p1',
                   secondaryAction: {
                     label: { en: `Run ${SECRET}`, 'zh-CN': '运行' },
                     icon: 'play',
-                    target: `screen:demo:wf/library?preset=p1&autorun=1&tok=${SECRET}`,
+                    target: `screen:demo:wf/library?preset=p1&tok=${SECRET}`,
                     focusAnchor: `anchor-${SECRET}`,
                   },
                   score: 95,
                 },
                 {
-                  id: 'bad-secondary',
+                  id: 'ok-action',
                   kind: 'resource',
-                  title: 'Broken Secondary',
+                  title: 'Deploy Action',
                   target: 'screen:demo:wf/library?preset=p2',
                   secondaryAction: {
+                    label: { en: 'Run', 'zh-CN': '运行' },
+                    icon: 'play',
+                    actionId: 'run',
+                    input: { preset: 'p2', note: `tok=${SECRET}` },
+                    confirm: {
+                      title: { en: 'Confirm run', 'zh-CN': '确认运行' },
+                      description: { en: `Target ${SECRET}`, 'zh-CN': `目标 ${SECRET}` },
+                      confirmText: { en: 'Run now', 'zh-CN': '立即运行' },
+                      danger: false,
+                    },
+                    successNotice: { en: `Done ${SECRET}`, 'zh-CN': '完成' },
+                  },
+                  score: 94,
+                },
+                {
+                  id: 'bad-empty-label',
+                  kind: 'resource',
+                  title: 'Broken Secondary',
+                  target: 'screen:demo:wf/library?preset=p3',
+                  secondaryAction: {
                     label: '',
-                    target: 'screen:demo:wf/library?preset=p2&autorun=1',
+                    target: 'screen:demo:wf/library?preset=p3',
                   } as unknown as PluginSearchItem['secondaryAction'],
                   score: 90,
+                },
+                {
+                  id: 'bad-both-target-and-action',
+                  kind: 'resource',
+                  title: 'Conflicting Secondary',
+                  target: 'screen:demo:wf/library?preset=p4',
+                  secondaryAction: {
+                    label: 'Run',
+                    target: 'screen:demo:wf/library?preset=p4',
+                    actionId: 'run',
+                  } as unknown as PluginSearchItem['secondaryAction'],
+                  score: 89,
+                },
+                {
+                  id: 'bad-action-input',
+                  kind: 'resource',
+                  title: 'Non-Object Input',
+                  target: 'screen:demo:wf/library?preset=p5',
+                  secondaryAction: {
+                    label: 'Run',
+                    actionId: 'run',
+                    input: ['not-an-object'],
+                  } as unknown as PluginSearchItem['secondaryAction'],
+                  score: 88,
                 },
               ],
             },
@@ -1082,14 +1126,27 @@ test('runOmniboxSearch: validates and redacts plugin secondaryAction, dropping m
     { redact },
   )
 
-  assert.equal(res.pluginItems.length, 1)
-  const hit = res.pluginItems[0]!
-  assert.equal(hit.itemId, 'ok-item')
-  assert.deepEqual(hit.secondaryAction, {
+  assert.equal(res.pluginItems.length, 2)
+  const navHit = res.pluginItems.find((item) => item.itemId === 'ok-nav')!
+  assert.deepEqual(navHit.secondaryAction, {
     label: { en: 'Run [REDACTED]', 'zh-CN': '运行' },
     icon: 'play',
-    target: 'screen:demo:wf/library?preset=p1&autorun=1&tok=[REDACTED]',
+    target: 'screen:demo:wf/library?preset=p1&tok=[REDACTED]',
     focusAnchor: 'anchor-[REDACTED]',
+  })
+  const actionHit = res.pluginItems.find((item) => item.itemId === 'ok-action')!
+  assert.deepEqual(actionHit.secondaryAction, {
+    label: { en: 'Run', 'zh-CN': '运行' },
+    icon: 'play',
+    actionId: 'run',
+    input: { preset: 'p2', note: 'tok=[REDACTED]' },
+    confirm: {
+      title: { en: 'Confirm run', 'zh-CN': '确认运行' },
+      description: { en: 'Target [REDACTED]', 'zh-CN': '目标 [REDACTED]' },
+      confirmText: { en: 'Run now', 'zh-CN': '立即运行' },
+      danger: false,
+    },
+    successNotice: { en: 'Done [REDACTED]', 'zh-CN': '完成' },
   })
   assert.ok(!JSON.stringify(res).includes(SECRET))
 })

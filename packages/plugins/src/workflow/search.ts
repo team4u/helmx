@@ -8,9 +8,16 @@
  *   whose child conversations are already indexed by kernel FTS5);
  * - Applies strict SecretStash redaction, layered ranking (presets > definitions > active/failed runs
  *   > completed history), per-group collapse for settled historical runs so presets/definitions are
- *   never crowded out, and declarative `secondaryAction` (`?autorun=1`) for one-step execution.
+ *   never crowded out, and declarative in-place `secondaryAction` (`actionId: 'run'`) for one-step
+ *   notification-mode execution without opening drawers or leaving the current view.
  */
-import type { PluginSearchItem, PluginSearchProvider, PluginSearchQuery, PluginSearchSuggestQuery } from '@helmx/protocol'
+import type {
+  PluginSearchItem,
+  PluginSearchItemActionConfirm,
+  PluginSearchProvider,
+  PluginSearchQuery,
+  PluginSearchSuggestQuery,
+} from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type SavedWorkflowSummary, type WorkflowPresetView, type WorkflowRunSummary } from '../contracts.js'
 import {
   compactOneLine,
@@ -134,6 +141,24 @@ function isAttentionRun(run: WorkflowRunSummary): boolean {
   return run.status === 'running' || (run.status === 'failed' && run.resumedByRunId === undefined)
 }
 
+function buildPresetConfirm(
+  preset: WorkflowPresetView,
+  redact: (text: string) => string,
+): PluginSearchItemActionConfirm {
+  const safeName = redact(preset.name)
+  const target = [preset.nodeId ?? 'local', preset.cwd !== undefined ? redact(preset.cwd) : undefined]
+    .filter((v): v is string => v !== undefined && v !== '')
+    .join(' · ')
+  return {
+    title: { en: 'Confirm preset run', 'zh-CN': '确认运行预设' },
+    description: {
+      en: `Launch preset "${safeName}" (${preset.workflowName} on ${target})?`,
+      'zh-CN': `确定运行快捷预设“${safeName}”（${preset.workflowName}，目标：${target}）吗？`,
+    },
+    confirmText: { en: 'Run preset', 'zh-CN': '确认运行' },
+  }
+}
+
 function toPresetSearchItem(
   preset: WorkflowPresetView,
   score: number,
@@ -174,7 +199,9 @@ function toPresetSearchItem(
           secondaryAction: {
             label: { en: 'Run', 'zh-CN': '运行' },
             icon: 'play',
-            target: `screen:${WORKFLOW_PLUGIN_ID}/library?preset=${encodedId}&autorun=1`,
+            actionId: 'run',
+            input: { preset: preset.id },
+            ...(preset.confirmBeforeRun === true ? { confirm: buildPresetConfirm(preset, redact) } : {}),
           },
         }
       : {}),
@@ -218,7 +245,8 @@ function toWorkflowSearchItem(
           secondaryAction: {
             label: { en: 'Run', 'zh-CN': '运行' },
             icon: 'play',
-            target: `screen:${WORKFLOW_PLUGIN_ID}/library?wf=${encodedName}&autorun=1`,
+            actionId: 'run',
+            input: { name: wf.name },
           },
         }
       : {}),

@@ -58,7 +58,6 @@ import {
   COPY,
   SPIN_CLASS,
   actionFailedNotice,
-  libAutorunBlockedNotice,
   libDeleteConfirmDesc,
   libDeletedNotice,
   libDetailInvalid,
@@ -73,14 +72,12 @@ import {
   libPhasesSummary,
   libPickConversationFirst,
   libRunStarted,
-  libRunStartedStandalone,
   libRunsNoMatch,
   libRunsResumeFailedStandaloneLabel,
   libRunsSubtitle,
   libSchemaFieldsBadge,
   libSubtitle,
   presetRunConfirmDesc,
-  presetRunStartedNotice,
   statusLabel,
   workbenchResumeAllSkipped,
   workbenchResumeInvalidResult,
@@ -96,8 +93,6 @@ import {
   useWorkflowTargetOptions,
 } from './hooks.js'
 import {
-  buildWorkflowRunNoticeTag,
-  buildWorkflowRunViewTarget,
   extractSchemaFormFields,
   resolveRunDisplayStatus,
   sortWorkflowRunsForDisplay,
@@ -368,14 +363,6 @@ function WorkflowLibraryDrawer(props: {
         const started = parseWorkflowRunResult(raw)
         if (runMode === 'conversation') {
           ctx.notify(libRunStarted(item.name, conversationId, locale))
-        } else {
-          ctx.notify(
-            libRunStartedStandalone(item.name, started?.id, locale),
-            'info',
-            started !== undefined
-              ? { view: buildWorkflowRunViewTarget(started.id), tag: buildWorkflowRunNoticeTag(started.id) }
-              : undefined,
-          )
         }
         onRunStarted(started)
       },
@@ -823,7 +810,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           ctx.notify(libImportSavedNotice(parsed.workflow.name, locale))
           void reload()
           void presetsQuery.reload()
-          drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined, preset: undefined, autorun: undefined })
+          drawer.openItem(parsed.workflow.name, { tab: undefined, run: undefined, preset: undefined })
         },
         onError: (message, err) => {
           if (!overwrite && isWorkflowAlreadyExistsError(err)) {
@@ -914,7 +901,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     if (keep !== 'wf' && props.params['wf'] !== undefined) extra['wf'] = undefined
     if (keep !== 'run' && props.params['run'] !== undefined) extra['run'] = undefined
     if (keep !== 'preset' && props.params['preset'] !== undefined) extra['preset'] = undefined
-    if (props.params['autorun'] !== undefined) extra['autorun'] = undefined
     if (resetTab && props.params['tab'] !== undefined) extra['tab'] = undefined
     return Object.keys(extra).length > 0 ? extra : undefined
   }
@@ -950,13 +936,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           if (started !== undefined) {
             setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
           }
-          ctx.notify(
-            presetRunStartedNotice(preset.name, started?.id, locale),
-            'info',
-            started !== undefined
-              ? { view: buildWorkflowRunViewTarget(started.id), tag: buildWorkflowRunNoticeTag(started.id) }
-              : undefined,
-          )
           void presetsQuery.reload()
         },
       },
@@ -982,13 +961,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           if (started !== undefined) {
             setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
           }
-          ctx.notify(
-            libRunStartedStandalone(item.name, started?.id, locale),
-            'info',
-            started !== undefined
-              ? { view: buildWorkflowRunViewTarget(started.id), tag: buildWorkflowRunNoticeTag(started.id) }
-              : undefined,
-          )
         },
       },
     )
@@ -1029,54 +1001,6 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     })
     drawer.openItem(run.savedName, clearOtherDrawerParams('wf', true))
   }
-
-  // One-shot declarative `?autorun=1` trigger (e.g. from Omnibox secondaryAction Alt+Enter):
-  // clears `autorun` immediately to avoid double-launch on refresh and preserves `confirmBeforeRun`.
-  const autorunParam = props.params['autorun'] === '1'
-  const consumedAutorunKeyRef = useRef<string | undefined>(undefined)
-  useEffect(() => {
-    if (!autorunParam) {
-      consumedAutorunKeyRef.current = undefined
-      return
-    }
-    if (selectedPresetId !== undefined && !isCreatingPreset) {
-      if (presetsQuery.presets === undefined) return
-      const key = `preset:${selectedPresetId}`
-      if (consumedAutorunKeyRef.current === key) return
-      consumedAutorunKeyRef.current = key
-      props.setParams({ autorun: undefined })
-      if (selectedPreset !== undefined && selectedPreset.health.status === 'ok') {
-        handlePresetQuickRunClick(selectedPreset)
-      }
-      return
-    }
-    if (selectedName !== undefined) {
-      if (items === undefined) return
-      const key = `wf:${selectedName}`
-      if (consumedAutorunKeyRef.current === key) return
-      consumedAutorunKeyRef.current = key
-      props.setParams({ autorun: undefined })
-      if (selectedItem !== undefined) {
-        if (canQuickRunWorkflow(selectedItem)) {
-          handleWorkflowQuickRun(selectedItem)
-        } else {
-          ctx.notify(libAutorunBlockedNotice(selectedItem.name, locale), 'warning')
-        }
-      }
-      return
-    }
-    props.setParams({ autorun: undefined })
-  }, [
-    autorunParam,
-    selectedPresetId,
-    isCreatingPreset,
-    presetsQuery.presets,
-    selectedPreset,
-    selectedName,
-    items,
-    selectedItem,
-    locale,
-  ])
 
   const handleResumeFailedStandalone = (): void => {
     void batchResumeCtl.run(
@@ -1582,8 +1506,10 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           }}
           onRunStarted={(started) => {
             if (started !== undefined) {
-              handleOpenRun(started)
+              setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
             }
+            setRunDraftSeed(undefined)
+            drawer.close()
           }}
           onOpenRun={handleOpenRun}
           onSaveAsPreset={(seed) => handleOpenNewPreset(seed)}

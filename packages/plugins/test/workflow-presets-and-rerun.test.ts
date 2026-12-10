@@ -584,6 +584,7 @@ return { pong: "cluster-green-ok" }
       name: '置顶健康检查',
       workflowName: 'quick-ping',
       pinned: true,
+      confirmBeforeRun: true,
     })
 
     // Pinned preset always ranks first in preset_list
@@ -637,22 +638,40 @@ return { pong: "cluster-green-ok" }
     const byPresetArg = await searchProvider.search({ query: 'acme-prod', limit: 8 }, signal)
     assert.ok(byPresetArg.some((item) => item.id === 'preset:preset-regular'))
 
-    // 5) Preset & definition rank ahead of collapsed completed runs; secondaryAction matches quick-run rules
+    // 5) Preset & definition rank ahead of collapsed completed runs; secondaryAction uses in-place actionId: 'run'
     const byName = await searchProvider.search({ query: 'sync-billing', limit: 8 }, signal)
     assert.equal(byName[0]?.id, 'workflow:sync-billing')
-    assert.equal(byName[0]?.secondaryAction, undefined, 'required-arg workflow must omit autorun secondaryAction')
+    assert.equal(byName[0]?.secondaryAction, undefined, 'required-arg workflow must omit quick-run secondaryAction')
     const presetHit = byName.find((item) => item.id === 'preset:preset-regular')
-    assert.equal(
-      presetHit?.secondaryAction?.target,
-      'screen:builtin:workflow/library?preset=preset-regular&autorun=1',
-    )
-    const quickPingHit = (await searchProvider.search({ query: 'quick-ping', limit: 8 }, signal)).find(
-      (item) => item.id === 'workflow:quick-ping',
-    )
-    assert.equal(
-      quickPingHit?.secondaryAction?.target,
-      'screen:builtin:workflow/library?wf=quick-ping&autorun=1',
-    )
+    assert.deepEqual(presetHit?.secondaryAction, {
+      label: { en: 'Run', 'zh-CN': '运行' },
+      icon: 'play',
+      actionId: 'run',
+      input: { preset: 'preset-regular' },
+    })
+    const quickPingResults = await searchProvider.search({ query: 'quick-ping', limit: 8 }, signal)
+    const quickPingHit = quickPingResults.find((item) => item.id === 'workflow:quick-ping')
+    assert.deepEqual(quickPingHit?.secondaryAction, {
+      label: { en: 'Run', 'zh-CN': '运行' },
+      icon: 'play',
+      actionId: 'run',
+      input: { name: 'quick-ping' },
+    })
+    const pinnedPresetHit = quickPingResults.find((item) => item.id === 'preset:preset-pinned')
+    assert.deepEqual(pinnedPresetHit?.secondaryAction, {
+      label: { en: 'Run', 'zh-CN': '运行' },
+      icon: 'play',
+      actionId: 'run',
+      input: { preset: 'preset-pinned' },
+      confirm: {
+        title: { en: 'Confirm preset run', 'zh-CN': '确认运行预设' },
+        description: {
+          en: 'Launch preset "置顶健康检查" (quick-ping on local)?',
+          'zh-CN': '确定运行快捷预设“置顶健康检查”（quick-ping，目标：local）吗？',
+        },
+        confirmText: { en: 'Run preset', 'zh-CN': '确认运行' },
+      },
+    })
     const completedRunHits = byName.filter((item) => item.id.startsWith('run:') && item.id !== `run:${failedRunId}`)
     assert.ok(completedRunHits.length <= 2, 'settled runs of the same group must be collapsed to <= 2')
 
