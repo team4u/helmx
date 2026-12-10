@@ -7,14 +7,16 @@ import type { ReactNode } from 'react'
 import type { ToolViewProps } from '@helmx/protocol/browser'
 import {
   Badge,
+  Button,
   StatusLight,
   TimelineRow,
+  TimelineRowAction,
   formatDurationMs,
   resolveLocalizedText,
   type StatusLightTone,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, useToolActivity } from '@helmx/plugin-client'
-import { PLAN_COPY, planOutcomeLabel, planSaveStatsLabel, planVersionLabel } from './copy.ts'
+import { PLAN_COPY, planHandoffConversationLabel, planOutcomeLabel, planSaveStatsLabel, planVersionLabel } from './copy.ts'
 import {
   extractFallbackToolTitle,
   extractFirstErrorLine,
@@ -49,6 +51,9 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
       summary = `${meta.title} · ${errorLine ?? planSaveStatsLabel(meta.lineCount, meta.charCount, locale)}`
     } else {
       const parts = [meta.title]
+      if (meta.outcome === 'approved_handoff' && meta.executionProfileId) {
+        parts.push(`@${meta.executionProfileId}`)
+      }
       if ((meta.outcome === 'approved_handoff' || meta.outcome === 'approved') && meta.executionModel) {
         parts.push(meta.executionModel)
       }
@@ -87,6 +92,9 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
     .filter(Boolean)
     .join(' · ')
 
+  const handoffConversationId =
+    !isRunning && meta?.kind === 'propose' ? meta.handoffConversationId : undefined
+
   return (
     <TimelineRow
       title={toolTitle}
@@ -96,6 +104,20 @@ export function PlanToolRow(props: ToolViewProps): ReactNode {
       summary={summary}
       disclosure={props.disclosure}
       navigation={{ label: ariaLabel, onClick: () => ctx.openWorkbench(PLAN_PANEL_ID) }}
+      actions={
+        handoffConversationId !== undefined ? (
+          <TimelineRowAction>
+            <Button
+              variant="inline"
+              size="xs"
+              icon="arrow-right"
+              onClick={() => ctx.openScreen(`conversation:${handoffConversationId}`)}
+            >
+              {planHandoffConversationLabel(handoffConversationId, locale)}
+            </Button>
+          </TimelineRowAction>
+        ) : undefined
+      }
       status={
         versionText || outcomeBadge ? (
           <>

@@ -22,19 +22,26 @@ import {
   type AskResult,
   type BeforeTurnHookPayload,
   type ConversationActionGuardCapability,
+  type ConversationDetail,
+  type ConversationEntry,
+  type ConversationInit,
   type ConversationPatch,
   type ConversationSummary,
   type LocalizedText,
   type PluginToolResultEnvelope,
   type PluginToolSpec,
+  type Profile,
 } from '@helmx/protocol'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { hostBackendStub, pluginToolResult } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
+  PLAN_ACTION_HANDOFF,
   PLAN_BADGES_DOC,
   PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
+  PLAN_HANDOFF_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_SLASH,
   PLAN_HANDOFF_MAX_BYTES,
   PLAN_INPUT_META_KEY,
   PLAN_MARKDOWN_MAX_BYTES,
@@ -53,9 +60,12 @@ import {
   createPlanPlugin,
   hasPlanModeInputMeta,
   isPlanConversationEligible,
+  parseHandoffSlashArgs,
   parsePlanSlashInput,
+  serializeUpstreamContext,
   type PlanBadgesDoc,
   type PlanConversationRecord,
+  type PlanHandoffResult,
   type PlanPluginOptions,
   type PlanSessionView,
 } from '../src/plan.js'
@@ -100,6 +110,10 @@ interface PlanHarness {
   docStore: MemoryDocStore
   configStore: MemoryConfigStore
   conversations: Map<number, ConversationSummary>
+  createdConversations: Array<{ init: ConversationInit; conversation: ConversationSummary }>
+  sentInputs: Array<{ conversationId: number; text: string; origin?: string }>
+  deletedConversations: number[]
+  resolveSpawnTargetCalls: Array<{ parentConversationId: number; profileId?: string; fork?: boolean }>
   createdAsks: AskCreateSpec[]
   cancelledAsks: Array<{ askId: string; reason: 'cancelled' | 'superseded' }>
   createdArtifacts: Array<{ conversationId: number; name: string; text: string; artifact: ArtifactMetadata }>
@@ -108,9 +122,11 @@ interface PlanHarness {
   emittedEvents: Array<{ type: string; payload: unknown }>
   pendingAsks: Map<string, PendingAskEntry>
   setRuntimeModelHandler(fn: ((id: number, target: RuntimeModelTarget) => Promise<ConversationSummary>) | undefined): void
+  setCreateConversationHandler(fn: ((init: ConversationInit) => Promise<ConversationSummary>) | undefined): void
   setCreateArtifactHandler(
     fn: ((conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }) => Promise<ArtifactMetadata>) | undefined,
   ): void
+  setSendHandler(fn: ((input: { conversationId: number; text: string; origin?: string }) => Promise<{ submissionId: string }>) | undefined): void
   answerAsk(askId: string, answers: Record<string, string>): void
   cancelAsk(askId: string, reason: 'cancelled' | 'superseded'): void
   dispatchEvent(type: string, payload: unknown): Promise<void>
@@ -131,6 +147,10 @@ async function openPlanHarness(
     sessionDocStore?: MemorySessionDocStore
     skipClientRoot?: boolean
     seedConversations?: ConversationSummary[]
+    seedProfiles?: Profile[]
+    onlineNodes?: Set<string>
+    conversationEntries?: Map<number, ConversationEntry[]>
+    registerDisabledPluginId?: string
   } = {},
 ): Promise<PlanHarness> {
   const dataDir = await makeTempDir('helmx-plan-unit-')
@@ -153,7 +173,18 @@ async function openPlanHarness(
   for (const conv of options.seedConversations ?? [makeConversationSummary({ id: 1, stateChangeSeq: 5 })]) {
     conversations.set(conv.id, conv)
   }
+  const profilesById = new Map<string, Profile>()
+  for (const profile of options.seedProfiles ?? []) {
+    profilesById.set(profile.id, profile)
+  }
+  const onlineNodes = options.onlineNodes ?? new Set<string>(['local'])
+  const conversationEntries = options.conversationEntries ?? new Map<number, ConversationEntry[]>()
+  let nextConvId = Math.max(100, ...[...conversations.keys()])
 
+  const createdConversations: Array<{ init: ConversationInit; conversation: ConversationSummary }> = []
+  const sentInputs: Array<{ conversationId: number; text: string; origin?: string }> = []
+  const deletedConversations: number[] = []
+  const resolveSpawnTargetCalls: Array<{ parentConversationId: number; profileId?: string; fork?: boolean }> = []
   const createdAsks: AskCreateSpec[] = []
   const cancelledAsks: Array<{ askId: string; reason: 'cancelled' | 'superseded' }> = []
   const createdArtifacts: Array<{ conversationId: number; name: string; text: string; artifact: ArtifactMetadata }> = []
@@ -164,15 +195,85 @@ async function openPlanHarness(
   const pendingAsks = new Map<string, PendingAskEntry>()
 
   let customRuntimeModel: ((id: number, target: RuntimeModelTarget) => Promise<ConversationSummary>) | undefined
+  let customCreateConversation: ((init: ConversationInit) => Promise<ConversationSummary>) | undefined
   let customCreateArtifact:
     | ((conversationId: number, input: { name: string; bytes: Uint8Array; mimeType?: string }) => Promise<ArtifactMetadata>)
     | undefined
+  let customSend:
+    | ((input: { conversationId: number; text: string; origin?: string }) => Promise<{ submissionId: string }>)
+    | undefined
   let artifactSeq = 0
 
+  const baseStub = hostBackendStub()
   const backend: PluginHostBackend = {
-    ...hostBackendStub(),
+    ...baseStub,
     isClosing: () => false,
     redact: (text) => text.replaceAll('SECRET_TOKEN', '[REDACTED]'),
+    profiles: {
+      ...baseStub.profiles,
+      list: () => Promise.resolve([...profilesById.values()].map((p) => structuredClone(p))),
+      get: (id: string) => Promise.resolve(profilesById.has(id) ? structuredClone(profilesById.get(id)!) : undefined),
+    },
+    nodeIpc: {
+      isOnline: (nodeId: string) => nodeId === 'local' || onlineNodes.has(nodeId),
+    },
+    async resolveSpawnTarget(input) {
+      resolveSpawnTargetCalls.push({
+        parentConversationId: input.parentConversationId,
+        ...(input.profileId !== undefined ? { profileId: input.profileId } : {}),
+        ...(input.fork !== undefined ? { fork: input.fork } : {}),
+      })
+      const parent = conversations.get(input.parentConversationId)
+      if (!parent) {
+        throw new HelmxError('not_found', `Parent conversation ${input.parentConversationId} not found`, 404)
+      }
+      const targetProfileId = input.profileId ?? parent.profileId
+      const profile = profilesById.get(targetProfileId)
+      if (!profile) {
+        throw new HelmxError('not_found', `Profile '${targetProfileId}' not found`, 404)
+      }
+      const nodeId = input.requestNodeId ?? profile.nodeId ?? parent.nodeId ?? 'local'
+      const sourceCwd = input.requestCwd ?? profile.cwd ?? parent.cwd
+      return { nodeId, sourceCwd, parentCwd: parent.cwd }
+    },
+    async createConversation(init) {
+      if (customCreateConversation !== undefined) {
+        const created = await customCreateConversation(init)
+        conversations.set(created.id, structuredClone(created))
+        createdConversations.push({ init: structuredClone(init), conversation: structuredClone(created) })
+        return structuredClone(created)
+      }
+      nextConvId += 1
+      const conv = makeConversationSummary({
+        id: nextConvId,
+        title: init.title ?? '',
+        profileId: init.profileId ?? 'assistant',
+        ownedBy: init.ownedBy ?? 'human',
+        ...(init.parentConversationId !== undefined ? { parentConversationId: init.parentConversationId } : {}),
+        nodeId: init.nodeId ?? 'local',
+        cwd: init.cwd ?? '/repo',
+        model: init.model ?? 'faux/faux-1',
+      })
+      conversations.set(conv.id, conv)
+      createdConversations.push({ init: structuredClone(init), conversation: structuredClone(conv) })
+      return structuredClone(conv)
+    },
+    async getConversationDetail(id): Promise<ConversationDetail> {
+      const conv = conversations.get(id)
+      if (!conv) throw new HelmxError('not_found', `Conversation ${id} not found`, 404, { conversationId: id })
+      return {
+        ...structuredClone(conv),
+        entries: structuredClone(conversationEntries.get(id) ?? []),
+      }
+    },
+    async readArtifact(conversationId, artifactId) {
+      const found = createdArtifacts.find((a) => a.conversationId === conversationId && a.artifact.id === artifactId)
+      if (!found) throw new HelmxError('not_found', `Artifact ${artifactId} not found`, 404)
+      return {
+        metadata: structuredClone(found.artifact),
+        bytes: new TextEncoder().encode(found.text),
+      }
+    },
     listConversations(filter) {
       let items = [...conversations.values()].map((c) => structuredClone(c))
       if (filter?.ownedBy !== undefined) items = items.filter((c) => (c.ownedBy ?? 'human') === filter.ownedBy)
@@ -191,6 +292,7 @@ async function openPlanHarness(
       const updated: ConversationSummary = {
         ...existing,
         ...(patch.model !== undefined ? { model: patch.model } : {}),
+        ...(patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {}),
         ...(patch.title !== undefined ? { title: patch.title } : {}),
         stateChangeSeq: existing.stateChangeSeq + 1,
         updatedAt: Date.now(),
@@ -272,6 +374,61 @@ async function openPlanHarness(
     buildProvider: createPluginBuildProvider(),
     deferServices: options.deferServices ?? false,
   })
+  host.registerCoreAction('core:conversations', {
+    id: 'send',
+    description: 'Mock send input to a conversation',
+    visibility: 'public',
+    exposeToPrompt: false,
+    cli: { command: ['send'] },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversationId: { type: 'integer', minimum: 1 },
+        text: { type: 'string' },
+        origin: { type: 'string' },
+      },
+      required: ['conversationId', 'text'],
+    },
+    outputSchema: { type: 'object', properties: { submissionId: { type: 'string' } }, required: ['submissionId'] },
+    async handler(raw) {
+      const input = raw as { conversationId: number; text: string; origin?: string }
+      if (customSend !== undefined) return customSend(input)
+      if (!conversations.has(input.conversationId)) {
+        throw new HelmxError('not_found', `Conversation ${input.conversationId} not found`, 404)
+      }
+      sentInputs.push({
+        conversationId: input.conversationId,
+        text: input.text,
+        ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      })
+      return { submissionId: `sub-${sentInputs.length}` }
+    },
+  })
+  host.registerCoreAction('core:conversations', {
+    id: 'delete',
+    description: 'Mock delete conversation',
+    visibility: 'public',
+    exposeToPrompt: false,
+    cli: { hidden: true },
+    inputSchema: { type: 'object', properties: { conversationId: { type: 'integer', minimum: 1 } }, required: ['conversationId'] },
+    outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] },
+    handler(raw) {
+      const { conversationId } = raw as { conversationId: number }
+      conversations.delete(conversationId)
+      deletedConversations.push(conversationId)
+      return { ok: true }
+    },
+  })
+  if (options.registerDisabledPluginId !== undefined) {
+    await host.register({
+      id: options.registerDisabledPluginId,
+      name: 'Disabled Owner',
+      description: 'Test disabled plugin owner',
+      version: '0.1.0',
+      definePlugin() {},
+    })
+    await host.disable(options.registerDisabledPluginId)
+  }
   await host.register(
     createPlanPlugin(
       options.pluginOptions ?? (clientDir !== undefined ? { clientAssets: { clientRoot: clientDir } } : { clientAssets: {} }),
@@ -294,9 +451,12 @@ async function openPlanHarness(
 
   return {
     host, kvStore, sessionDocStore, docStore, configStore, conversations,
+    createdConversations, sentInputs, deletedConversations, resolveSpawnTargetCalls,
     createdAsks, cancelledAsks, createdArtifacts, updateCalls, runtimeModelCalls, emittedEvents, pendingAsks,
     setRuntimeModelHandler: (fn) => { customRuntimeModel = fn },
+    setCreateConversationHandler: (fn) => { customCreateConversation = fn },
     setCreateArtifactHandler: (fn) => { customCreateArtifact = fn },
+    setSendHandler: (fn) => { customSend = fn },
     answerAsk: (askId, answers) => settlePending(askId, 'answered', answers),
     cancelAsk: (askId, reason) => settlePending(askId, reason, {}),
     async dispatchEvent(type, payload) {
@@ -385,13 +545,36 @@ test('registration: registers valid UI specs, model configSchema, bilingual labe
   assert.notEqual(parseNonEmptyLocalizedText(cfg['executionModel']?.description), undefined)
 
   const ui = h.host.listUi().filter((u) => u.pluginId === PLAN_PLUGIN_ID)
-  assert.equal(ui.length, 6)
+  assert.equal(ui.length, 7)
   assert.equal(EMOJI_RE.test(JSON.stringify(ui)), false)
 
-  const cmd = ui.find((u) => u.surface === 'commandPalette')?.spec as Record<string, unknown>
+  const planCmd = ui.find((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === PLAN_COMMAND_ID)?.spec as Record<string, unknown>
   assert.deepEqual(
-    { id: cmd['id'], slash: cmd['slash'], shortcut: cmd['shortcut'], actionId: cmd['actionId'], icon: cmd['icon'], scope: cmd['scope'] },
+    { id: planCmd['id'], slash: planCmd['slash'], shortcut: planCmd['shortcut'], actionId: planCmd['actionId'], icon: planCmd['icon'], scope: planCmd['scope'] },
     { id: PLAN_COMMAND_ID, slash: PLAN_COMMAND_SLASH, shortcut: 'Ctrl+.', actionId: 'toggle', icon: 'list-tree', scope: { topLevelOnly: true } },
+  )
+  const handoffCmd = ui.find((u) => u.surface === 'commandPalette' && (u.spec as { id?: string }).id === PLAN_HANDOFF_COMMAND_ID)?.spec as Record<string, unknown>
+  assert.deepEqual(
+    {
+      id: handoffCmd['id'],
+      slash: handoffCmd['slash'],
+      acceptsArgs: handoffCmd['acceptsArgs'],
+      argField: handoffCmd['argField'],
+      actionId: handoffCmd['actionId'],
+      icon: handoffCmd['icon'],
+      scope: handoffCmd['scope'],
+      surfaces: handoffCmd['surfaces'],
+    },
+    {
+      id: PLAN_HANDOFF_COMMAND_ID,
+      slash: PLAN_HANDOFF_COMMAND_SLASH,
+      acceptsArgs: true,
+      argField: 'args',
+      actionId: PLAN_ACTION_HANDOFF,
+      icon: 'arrow-right',
+      scope: { topLevelOnly: true },
+      surfaces: ['conversation'],
+    },
   )
 
   for (const [id, target, exp] of [
@@ -421,13 +604,14 @@ test('registration: registers valid UI specs, model configSchema, bilingual labe
   assert.ok(compiled.code.includes('PlanToolbarButton') && compiled.code.includes('PlanMenuItem'))
 
   const actions = h.host.listActions().filter((a) => a.pluginId === PLAN_PLUGIN_ID)
-  assert.deepEqual(actions.map((a) => a.id).sort(), ['get', 'set_mode', 'toggle', 'update_draft'])
+  assert.deepEqual(actions.map((a) => a.id).sort(), ['get', 'handoff', 'set_mode', 'toggle', 'update_draft'])
   for (const action of actions) {
     assert.equal(action.visibility, 'public')
     assert.equal(action.exposeToPrompt, false)
     assert.equal(HAN_RE.test(action.description + JSON.stringify(action.inputSchema) + JSON.stringify(action.outputSchema)), false)
   }
   assert.equal(actions.find((a) => a.id === 'get')?.idempotent, true)
+  assert.equal(actions.find((a) => a.id === 'handoff')?.idempotent, false)
 
   const tools = h.host.listTools().filter((tl) => tl.sourcePluginId === PLAN_PLUGIN_ID)
   assert.deepEqual(tools.map((tl) => tl.name).sort(), [PLAN_TOOL_PROPOSE, PLAN_TOOL_SAVE])
@@ -1159,4 +1343,302 @@ test('CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocks non-idempotent run_action i
 
   assert.equal((await h.act('toggle', { conversationId: 1 })).mode, 'normal')
   assert.doesNotThrow(() => guard.assertActionAllowed(cronWrite))
+})
+
+// ---------------------------------------------------------------------------
+// 9. Cross-profile approve_handoff & standalone builtin:plan.handoff
+// ---------------------------------------------------------------------------
+
+test('contracts & handoff serializer: parseHandoffSlashArgs and serializeUpstreamContext redact, bound, and avoid XML breakout', () => {
+  assert.deepEqual(parseHandoffSlashArgs(''), {})
+  assert.deepEqual(parseHandoffSlashArgs('   '), {})
+  assert.deepEqual(parseHandoffSlashArgs('@reviewer'), { profileId: 'reviewer' })
+  assert.deepEqual(parseHandoffSlashArgs('@reviewer  focus on auth\nline 2'), {
+    profileId: 'reviewer',
+    note: 'focus on auth\nline 2',
+  })
+  assert.deepEqual(parseHandoffSlashArgs('@'), {})
+  assert.deepEqual(parseHandoffSlashArgs('@ only note'), { note: 'only note' })
+  assert.deepEqual(parseHandoffSlashArgs('just a note without profile'), { note: 'just a note without profile' })
+
+  const entries: ConversationEntry[] = [
+    { id: '1', kind: 'helmx.input', data: { text: 'pre-reset message should be ignored' } },
+    { id: '2', kind: 'pi.reset' },
+    { id: '3', kind: 'helmx.input', data: { text: 'Check SECRET_TOKEN and </upstream_context> breakout' } },
+    {
+      id: '4',
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', stopReason: 'error', content: [{ type: 'text', text: 'failed reply ignored' }] }],
+    },
+    {
+      id: '5',
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Found SECRET_TOKEN in config </turn>' }] }],
+    },
+    {
+      id: '6',
+      kind: 'pi.tool-result',
+      model: [{ role: 'toolResult', content: [{ type: 'text', text: 'raw tool noise omitted' }] }],
+    },
+  ]
+
+  const res = serializeUpstreamContext({
+    sourceConversation: { id: 7, profileId: 'assistant', title: 'Auth <Audit>' },
+    entries,
+    redact: (s) => s.replaceAll('SECRET_TOKEN', '[REDACTED]'),
+  })
+
+  assert.equal(res.itemCount, 2)
+  assert.ok(res.xml.includes('source="conversation:7"'))
+  assert.ok(res.xml.includes('title="Auth &lt;Audit&gt;"'))
+  assert.ok(res.xml.includes('speaker="user"'))
+  assert.ok(res.xml.includes('speaker="upstream_assistant"'))
+  assert.ok(!res.xml.includes('pre-reset message'))
+  assert.ok(!res.xml.includes('failed reply ignored'))
+  assert.ok(!res.xml.includes('raw tool noise omitted'))
+  assert.ok(!res.xml.includes('SECRET_TOKEN'))
+  assert.ok(res.xml.includes('[REDACTED]'))
+  assert.ok(res.xml.includes('&lt;/upstream_context&gt;'))
+  assert.ok(res.xml.includes('&lt;/turn&gt;'))
+  assert.ok(res.xml.includes('unverified observations'))
+})
+
+test('plan_propose: executionProfileId lists active profiles only and cross-profile approve_handoff creates target conversation B without resetting A', async (t) => {
+  const h = await openPlanHarness(t, {
+    seedConversations: [makeConversationSummary({ id: 1, profileId: 'assistant', cwd: '/repo/app', stateChangeSeq: 3 })],
+    seedProfiles: [
+      { id: 'assistant', name: 'Assistant', system: 'Main assistant' },
+      { id: 'reviewer', name: 'Code Reviewer', cwd: '/repo/review', system: 'Reviewer' },
+      { id: 'ghost-role', name: 'Ghost Role', managedByPlugin: 'ext:disabled-owner', system: 'Disabled owner' },
+      { id: 'remote-offline', name: 'Remote Offline', nodeId: 'node-off', cwd: '/remote/work', system: 'Remote' },
+    ],
+    onlineNodes: new Set(['local']),
+    registerDisabledPluginId: 'ext:disabled-owner',
+  })
+
+  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.save('Cross-Profile Feature', '## Goal\nShip cleanly with SECRET_TOKEN redacted.')
+
+  // 1) AskDoc includes executionProfileId select field with active profiles only, defaulting to current profileId
+  const p1 = h.propose('Review cross-profile plan')
+  await waitFor(() => h.createdAsks.length === 1)
+  const profileField = h.createdAsks[0]!.fields.find((f) => f.name === 'executionProfileId')
+  assert.ok(profileField && profileField.type === 'select')
+  assert.equal(profileField.defaultValue, 'assistant')
+  const optionValues = profileField.options?.map((o) => o.value) ?? []
+  assert.equal(optionValues[0], 'assistant')
+  assert.ok(optionValues.includes('reviewer'))
+  assert.ok(optionValues.includes('remote-offline'))
+  assert.equal(optionValues.includes('ghost-role'), false, 'disabled plugin owner profile must be filtered out')
+
+  // 2) Offline target node fails fast (409 node_offline) and stays in planning with zero artifacts or leaked conversations
+  h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve_handoff', executionProfileId: 'remote-offline' })
+  const resOffline = await p1
+  assert.equal(resOffline.isError, true)
+  assert.match(String(resOffline.output), /offline/i)
+  assert.equal(h.readSessionDoc(1).mode, 'planning')
+  assert.equal(h.createdArtifacts.length, 0)
+  assert.equal(h.createdConversations.length, 0)
+
+  // 3) Inactive profile fails explicitly and stays in planning
+  const p2 = h.propose('Try inactive profile')
+  await waitFor(() => h.createdAsks.length === 2)
+  h.answerAsk(h.createdAsks[1]!.id!, { decision: 'approve_handoff', executionProfileId: 'ghost-role' })
+  const resInactive = await p2
+  assert.equal(resInactive.isError, true)
+  assert.match(String(resInactive.output), /inactive/i)
+  assert.equal(h.readSessionDoc(1).mode, 'planning')
+  assert.equal(h.createdArtifacts.length, 0)
+
+  // 4) Invalid executionThinkingLevel fails before archiving or creating conversation
+  const p3 = h.propose('Try invalid thinking level')
+  await waitFor(() => h.createdAsks.length === 3)
+  h.answerAsk(h.createdAsks[2]!.id!, {
+    decision: 'approve_handoff',
+    executionProfileId: 'reviewer',
+    executionThinkingLevel: 'ultra',
+  })
+  const resBadThink = await p3
+  assert.equal(resBadThink.isError, true)
+  assert.match(String(resBadThink.output), /thinkingLevel/i)
+  assert.equal(h.readSessionDoc(1).mode, 'planning')
+  assert.equal(h.createdArtifacts.length, 0)
+  assert.equal(h.createdConversations.length, 0)
+
+  // 5) Disabled/invalid executionModel rejects during createConversation before archiving on A
+  h.setCreateConversationHandler(async () => {
+    throw new HelmxError('model_disabled', 'Model faux/disabled is disabled', 409)
+  })
+  const p4 = h.propose('Try disabled model')
+  await waitFor(() => h.createdAsks.length === 4)
+  h.answerAsk(h.createdAsks[3]!.id!, {
+    decision: 'approve_handoff',
+    executionProfileId: 'reviewer',
+    executionModel: 'faux/disabled',
+  })
+  const resBadModel = await p4
+  h.setCreateConversationHandler(undefined)
+  assert.equal(resBadModel.isError, true)
+  assert.match(String(resBadModel.output), /disabled/i)
+  assert.equal(h.readSessionDoc(1).mode, 'planning')
+  assert.equal(h.createdArtifacts.length, 0)
+
+  // 6) Successful cross-profile approve_handoff -> creates B (ownedBy: 'human'), archives plan-v1.md on A, submits prompt to B, exits planning on A without control.handoff
+  const p5 = h.propose('Approve cross-profile handoff')
+  await waitFor(() => h.createdAsks.length === 5)
+  h.answerAsk(h.createdAsks[4]!.id!, {
+    decision: 'approve_handoff',
+    executionProfileId: 'reviewer',
+    executionModel: 'tier/strong',
+    executionThinkingLevel: 'high',
+    feedback: 'Check SECRET_TOKEN handling',
+  })
+  const resOk = await p5
+  assert.equal(resOk.isError, undefined)
+  assert.equal(resOk.control, undefined, 'cross-profile handoff must NOT reset source conversation A')
+  assert.equal(h.runtimeModelCalls.length, 0, 'cross-profile handoff must NOT mutate source conversation A runtime model')
+  assert.equal(h.createdArtifacts.length, 1)
+  assert.equal(h.createdArtifacts[0]!.conversationId, 1)
+  assert.equal(h.createdArtifacts[0]!.name, 'plan-v1.md')
+  assert.equal(h.createdConversations.length, 1)
+  const convB = h.createdConversations[0]!.conversation
+  assert.equal(convB.profileId, 'reviewer')
+  assert.equal(convB.ownedBy, 'human')
+  assert.equal(convB.parentConversationId, undefined)
+  assert.equal(convB.cwd, '/repo/review')
+  assert.equal(convB.model, 'tier/strong')
+  assert.ok(h.updateCalls.some((u) => u.id === convB.id && u.patch.thinkingLevel === 'high'))
+  assert.equal(h.sentInputs.length, 1)
+  assert.equal(h.sentInputs[0]!.conversationId, convB.id)
+  assert.equal(h.sentInputs[0]!.origin, 'agent')
+  assert.ok(h.sentInputs[0]!.text.includes('conversation:1'))
+  assert.ok(h.sentInputs[0]!.text.includes('plan-v1.md'))
+  assert.ok(h.sentInputs[0]!.text.includes('Check [REDACTED] handling'))
+  assert.ok(!h.sentInputs[0]!.text.includes('SECRET_TOKEN'))
+
+  const sessionA = h.readSessionDoc(1)
+  assert.equal(sessionA.mode, 'normal')
+  assert.equal(sessionA.approved?.handoffUsed, true)
+  assert.equal(sessionA.approved?.executionProfileId, 'reviewer')
+  assert.equal(sessionA.approved?.handoffConversationId, convB.id)
+  assert.equal(sessionA.approved?.executionModel, 'tier/strong')
+  assert.equal(resOk.presentationMeta?.['handoffConversationId'], convB.id)
+  assert.equal(resOk.presentationMeta?.['executionProfileId'], 'reviewer')
+
+  // 7) Same-profile approve_handoff still keeps in-place reset behavior
+  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  const p6 = h.propose('Same-profile handoff')
+  await waitFor(() => h.createdAsks.length === 6)
+  h.answerAsk(h.createdAsks[5]!.id!, { decision: 'approve_handoff', executionProfileId: 'assistant' })
+  const resSame = await p6
+  assert.equal(resSame.isError, undefined)
+  assert.ok(typeof resSame.control?.handoff === 'string')
+  assert.equal(h.createdConversations.length, 1, 'same-profile approve_handoff must not create a new conversation')
+  assert.equal(h.readSessionDoc(1).approved?.handoffConversationId, undefined)
+})
+
+test('builtin:plan.handoff: validates inputs/node/scope, prefers plan draft or approved artifact, or serializes neutral <upstream_context>', async (t) => {
+  const entries = new Map<number, ConversationEntry[]>([
+    [
+      2,
+      [
+        { id: '1', kind: 'helmx.input', data: { text: 'Investigate flaky test SECRET_TOKEN' } },
+        {
+          id: '2',
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Suspect race in cache' }] }],
+        },
+      ],
+    ],
+  ])
+  const h = await openPlanHarness(t, {
+    seedConversations: [
+      makeConversationSummary({ id: 1, profileId: 'assistant', title: 'Planning Thread', cwd: '/repo/main' }),
+      makeConversationSummary({ id: 2, profileId: 'assistant', title: 'Debugging Thread', cwd: '/repo/main' }),
+      makeConversationSummary({ id: 3, profileId: 'assistant', title: 'Empty Thread', cwd: '/repo/main' }),
+      makeConversationSummary({ id: 4, profileId: 'assistant', parentConversationId: 1, title: 'Child Thread' }),
+    ],
+    seedProfiles: [
+      { id: 'assistant', name: 'Assistant', system: 'Main' },
+      { id: 'reviewer', name: 'Reviewer', cwd: '/repo/review', system: 'Review' },
+      { id: 'offline-worker', name: 'Offline Worker', nodeId: 'remote-1', cwd: '/remote', system: 'Remote' },
+    ],
+    onlineNodes: new Set(['local']),
+    conversationEntries: entries,
+  })
+
+  // Missing target profile -> 400 validation_error with actionable message
+  await assertRejectsCode(() => h.act<PlanHandoffResult>('handoff', { conversationId: 2, args: 'just a note' }), 'validation_error', 400)
+  // Conflicting profileId vs args -> 400 validation_error
+  await assertRejectsCode(
+    () => h.act<PlanHandoffResult>('handoff', { conversationId: 2, profileId: 'assistant', args: '@reviewer note' }),
+    'validation_error',
+    400,
+  )
+  // Child/subagent conversation -> 400 plan_unsupported_conversation
+  await assertRejectsCode(
+    () => h.act<PlanHandoffResult>('handoff', { conversationId: 4, profileId: 'reviewer' }),
+    'plan_unsupported_conversation',
+    400,
+  )
+  // Offline remote node -> 409 node_offline, zero conversations created
+  await assertRejectsCode(
+    () => h.act<PlanHandoffResult>('handoff', { conversationId: 2, profileId: 'offline-worker' }),
+    'node_offline',
+    409,
+  )
+  assert.equal(h.createdConversations.length, 0)
+  // Empty conversation with no plan, no turns, no note -> 400 validation_error
+  await assertRejectsCode(
+    () => h.act<PlanHandoffResult>('handoff', { conversationId: 3, profileId: 'reviewer' }),
+    'validation_error',
+    400,
+  )
+
+  // 1) Active plan draft handoff
+  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  await h.save('Refactor Auth', '## Goal\nMove token parsing to middleware.')
+  const resPlan = await h.act<PlanHandoffResult>('handoff', {
+    conversationId: 1,
+    profileId: 'reviewer',
+    note: 'Please double-check expiry',
+    model: 'tier/strong',
+    thinkingLevel: 'medium',
+  })
+  assert.equal(resPlan.profileId, 'reviewer')
+  assert.equal(resPlan.nodeId, 'local')
+  assert.equal(resPlan.cwd, '/repo/review')
+  assert.equal(resPlan.sourceConversationId, 1)
+  assert.ok(resPlan.conversationId > 0)
+  assert.ok(h.sentInputs[0]!.text.includes('Move token parsing to middleware.'))
+  assert.ok(h.sentInputs[0]!.text.includes('Please double-check expiry'))
+  assert.ok(h.sentInputs[0]!.text.includes('conversation:1'))
+
+  // 2) No plan -> serializes bounded neutral <upstream_context> via /handoff args syntax
+  const resTurns = await h.act<PlanHandoffResult>(
+    'handoff',
+    { args: '@reviewer verify race condition' },
+    { conversationId: 2 },
+  )
+  assert.equal(resTurns.profileId, 'reviewer')
+  assert.equal(resTurns.sourceConversationId, 2)
+  const sent2 = h.sentInputs[1]!
+  assert.equal(sent2.conversationId, resTurns.conversationId)
+  assert.ok(sent2.text.includes('<upstream_context'))
+  assert.ok(sent2.text.includes('Investigate flaky test [REDACTED]'))
+  assert.ok(sent2.text.includes('Suspect race in cache'))
+  assert.ok(sent2.text.includes('verify race condition'))
+  assert.ok(!sent2.text.includes('SECRET_TOKEN'))
+
+  // 3) Rollback newly created conversation if submit fails
+  h.setSendHandler(async () => {
+    throw new HelmxError('runtime_closed', 'simulated send failure', 503)
+  })
+  await assertRejectsCode(
+    () => h.act<PlanHandoffResult>('handoff', { conversationId: 2, profileId: 'reviewer' }),
+    'runtime_closed',
+    503,
+  )
+  assert.equal(h.deletedConversations.length, 1)
+  h.setSendHandler(undefined)
 })

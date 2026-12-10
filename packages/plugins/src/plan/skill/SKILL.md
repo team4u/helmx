@@ -37,12 +37,14 @@ While `mode === "planning"`, `before_turn` enforces a strict tool whitelist of *
 
 ## Approval Outcomes, Archival & Handoff
 
-The `plan_propose` approval card offers `decision`, optional `executionModel` (+ `executionThinkingLevel`, preselected from plugin config `executionModel` when set), and optional `feedback`:
+The `plan_propose` approval card offers `decision`, optional `executionProfileId` (active profiles, defaulting to the current conversation's profile), optional `executionModel` (+ `executionThinkingLevel`, preselected from plugin config `executionModel` when set), and optional `feedback`:
 
-- **`approve_handoff` (default)**: switches conversation model if `executionModel` is chosen, archives the latest draft as conversation artifact `plan-v<N>.md`, exits to `normal`, and returns `control.handoff` (up to 128 KiB) so the kernel records `pi.reset` and starts execution immediately in a fresh context.
+- **`approve_handoff` (default)**:
+  - **Same profile** (unset or equal to the current conversation's profile): switches conversation model if `executionModel` is chosen, archives the latest draft as conversation artifact `plan-v<N>.md`, exits to `normal`, and returns `control.handoff` (up to 128 KiB) so the kernel records `pi.reset` and starts execution immediately in a fresh context.
+  - **Different profile**: validates the target profile (exists & active), resolves `(nodeId, sourceCwd)` via `resolveSpawnTarget` (failing fast with `409 node_offline` if offline), validates `executionModel` / `executionThinkingLevel`, archives `plan-v<N>.md` on the source conversation, creates a fresh top-level `ownedBy: 'human'` conversation under the target profile, submits the self-contained handoff prompt, exits `planning` mode on the source conversation (without resetting it), and records `handoffConversationId` on `approved`.
 - **`approve`**: switches conversation model if chosen, archives `plan-v<N>.md`, and exits to `normal` in the current context.
 - **`revise` / `cancelled` / `superseded`**: stays in `planning` (unless the user explicitly exited plan mode) and creates no artifact. Sending a new human message while an ask is pending automatically supersedes the ask while keeping `planning` active.
-- **Honest model-switch failure**: if switching to `executionModel` fails (e.g. `409 model_disabled` or `404 model_tier_not_found`), `plan_propose` returns an error, stays in `planning`, creates no artifact, and never falls back silently.
+- **Honest failure**: if target profile validation, node resolution (`409 node_offline`), or model switching (`409 model_disabled`, `404 model_tier_not_found`) fails, `plan_propose` returns an error, stays in `planning`, creates no artifact, and never falls back silently.
 - **Human draft edits**: users can edit the draft directly in the Plan workbench panel (`update_draft`); approving archives the latest edited version.
 
 ## Public Actions (`run_action`)
@@ -53,3 +55,4 @@ Inside Agent turns, always call actions via `run_action({ actionId, input })` (o
 - `builtin:plan.toggle` (`{ conversationId? }`) — toggle between `normal` and `planning` (exiting to `normal` cancels any pending plan ask; normal mode / human UI / external CLI only). (CLI for terminals/scripts: `helmx plan toggle --current`)
 - `builtin:plan.set_mode` (`{ conversationId?, mode: "normal" | "planning" }`) — set mode explicitly (normal mode / human UI / external CLI only). (CLI for terminals/scripts: `helmx plan set_mode --current --input '{"mode":"planning"}'`)
 - `builtin:plan.update_draft` (`{ conversationId?, title, markdown, expectedVersion? }`) — update draft title and markdown with optional optimistic concurrency check (`expectedVersion`; mismatch fails with `409 plan_draft_conflict`). Requires either `mode === "planning"` or an existing draft (normal mode / human UI / external CLI; inside planning turns use `plan_save`). (CLI for terminals/scripts: `helmx plan update_draft --current --input '{"title":"...","markdown":"..."}'`)
+- `builtin:plan.handoff` (`{ conversationId?, profileId?, note?, args?, model?, thinkingLevel? }`) — hand off the current plan draft/approved plan (or bounded neutral `<upstream_context>` when no plan exists) to a target profile in a new top-level `ownedBy: "human"` conversation; also exposed in Composer as `/handoff @<profileId> [note]`. (CLI for terminals/scripts: `helmx plan handoff --profile-id <id> --current [--note "..."] [--model <ref>] [--thinking-level <level>]`)

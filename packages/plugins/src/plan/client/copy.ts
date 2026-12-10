@@ -96,8 +96,11 @@ export const PLAN_COPY = {
   approvedKvArtifactId: { en: 'Artifact ID', 'zh-CN': '产物 ID' },
   approvedKvApprovedAt: { en: 'Approved', 'zh-CN': '批准时间' },
   approvedKvHandoff: { en: 'Context handoff', 'zh-CN': '上下文交接' },
+  approvedKvExecutionProfile: { en: 'Execution profile', 'zh-CN': '执行角色' },
+  approvedKvHandoffConversation: { en: 'Handoff conversation', 'zh-CN': '交接会话' },
   approvedKvExecutionModel: { en: 'Execution model', 'zh-CN': '执行模型' },
   handoffYes: { en: 'Fresh context', 'zh-CN': '新上下文执行' },
+  handoffCrossProfile: { en: 'New conversation', 'zh-CN': '跨角色新会话' },
   handoffNo: { en: 'Same context', 'zh-CN': '沿用当前上下文' },
 
   // Tool rows
@@ -221,4 +224,11 @@ export function planDiffSkippedLabel(
   }
   const lineUnit = count === 1 ? 'line' : 'lines'
   return `… ${count} unchanged ${lineUnit} omitted …`
+}
+
+export function planHandoffConversationLabel(
+  conversationId: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return isZh(locale) ? `打开会话 #${conversationId}` : `Open conversation #${conversationId}`
 }

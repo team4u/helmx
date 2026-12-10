@@ -6,13 +6,14 @@ import {
   HelmxError,
   s,
   type AskCreateSpec,
+  type AskFieldSpec,
   type AskResult,
   type HelmxPluginContext,
   type Infer,
   type PluginToolResultEnvelope,
+  type Profile,
 } from '@helmx/protocol'
 import {
-  PLAN_HANDOFF_MAX_BYTES,
   PLAN_MARKDOWN_MAX_BYTES,
   PLAN_PLUGIN_ID,
   PLAN_SUMMARY_MAX_CHARS,
@@ -28,6 +29,11 @@ import {
   type PlanProposeOutcome,
   type PlanToolPresentationMeta,
 } from './contracts.js'
+import {
+  buildPlanHandoffText,
+  executeCrossProfilePlanApprovalHandoff,
+  loadActiveProfiles,
+} from './handoff.js'
 import { resolveNextPreviousDraft, type PlanStateManager } from './state.js'
 import { errorMessageOf } from '../shared-helpers.js'
 
@@ -44,6 +50,7 @@ type AwaitPlanAskSettled = (
 interface ParsedProposalAnswers {
   decision: string
   feedback: string
+  selectedProfileId?: string
   selectedModel?: string
   selectedThinkingLevel?: string
 }
@@ -57,7 +64,13 @@ const toolError = (message: string, presentationMeta?: PlanToolPresentationMeta)
 const proposeMeta = (
   draft: PlanDraftSummary,
   outcome: PlanProposeOutcome,
-  extra?: { artifactId?: string; artifactName?: string; executionModel?: string },
+  extra?: {
+    artifactId?: string
+    artifactName?: string
+    executionModel?: string
+    executionProfileId?: string
+    handoffConversationId?: number
+  },
 ): PlanToolPresentationMeta => ({
   kind: 'propose',
   title: draft.title,
@@ -66,6 +79,8 @@ const proposeMeta = (
   ...(extra?.artifactId !== undefined ? { artifactId: extra.artifactId } : {}),
   ...(extra?.artifactName !== undefined ? { artifactName: extra.artifactName } : {}),
   ...(extra?.executionModel !== undefined ? { executionModel: extra.executionModel } : {}),
+  ...(extra?.executionProfileId !== undefined ? { executionProfileId: extra.executionProfileId } : {}),
+  ...(extra?.handoffConversationId !== undefined ? { handoffConversationId: extra.handoffConversationId } : {}),
 })
 
 async function persistRecordOrRollback(
@@ -83,51 +98,6 @@ async function persistRecordOrRollback(
     throw err
   }
   state.syncProjections(conversationId, nextRecord)
-}
-
-/** Truncate UTF-8 text cleanly without splitting multi-byte sequences or surrogate pairs. */
-function truncateUtf8(text: string, maxBytes: number): string {
-  if (maxBytes <= 0) return ''
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  let end = 0
-  let used = 0
-  for (const ch of text) {
-    const bytes = Buffer.byteLength(ch, 'utf8')
-    if (used + bytes > maxBytes) break
-    used += bytes
-    end += ch.length
-  }
-  return text.slice(0, end)
-}
-
-function buildHandoffText(params: {
-  draft: PlanDraftSummary
-  artifactId: string
-  artifactName: string
-  feedback: string
-  executionModel?: string
-  redact: (text: string) => string
-}): string {
-  const { draft, artifactId, artifactName, feedback, executionModel, redact } = params
-  const header = [
-    `Approved Plan v${draft.version}: ${draft.title}`,
-    `Artifact: ${artifactName} (id: ${artifactId})`,
-    ...(executionModel ? [`Execution Model: ${executionModel}`] : []),
-  ].join('\n')
-  const footer = 'Execute the approved plan above carefully and verify your changes.'
-  const baseBody = `${header}\n\n${draft.markdown}\n\n${footer}`
-  if (!feedback) return truncateUtf8(redact(baseBody), PLAN_HANDOFF_MAX_BYTES)
-
-  const feedbackHeading = 'User Feedback:\n'
-  const budget = PLAN_HANDOFF_MAX_BYTES - Buffer.byteLength(`${baseBody}\n\n${feedbackHeading}`, 'utf8')
-  let safeFeedback = feedback
-  if (Buffer.byteLength(safeFeedback, 'utf8') > budget) {
-    const marker = '\n[feedback truncated to fit 128 KiB handoff limit]'
-    const markerBytes = Buffer.byteLength(marker, 'utf8')
-    safeFeedback = budget > markerBytes ? `${truncateUtf8(safeFeedback, budget - markerBytes)}${marker}` : ''
-  }
-  const full = safeFeedback ? `${header}\n${feedbackHeading}${safeFeedback}\n\n${draft.markdown}\n\n${footer}` : baseBody
-  return truncateUtf8(redact(full), PLAN_HANDOFF_MAX_BYTES)
 }
 
 async function awaitPlanAsk(params: {
@@ -202,7 +172,15 @@ async function preparePlanningAsk(params: {
   conversationId: number
   toolName: string
 }): Promise<
-  | { ok: true; askId: string; expectedStateSeq: number; current: PlanConversationRecord; draft: PlanDraftSummary }
+  | {
+      ok: true
+      askId: string
+      expectedStateSeq: number
+      current: PlanConversationRecord
+      draft: PlanDraftSummary
+      currentProfileId: string
+      activeProfiles: Profile[]
+    }
   | { ok: false; result: PluginToolResultEnvelope }
 > {
   const { ctx, state, conversationId, toolName } = params
@@ -230,6 +208,7 @@ async function preparePlanningAsk(params: {
       }
     }
 
+    const activeProfiles = await loadActiveProfiles(ctx)
     const askId = randomUUID()
     const nextRecord: PlanConversationRecord = {
       ...current,
@@ -239,7 +218,15 @@ async function preparePlanningAsk(params: {
       lastProposedVersion: draft.version,
     }
     await persistRecordOrRollback(state, conversationId, current, nextRecord)
-    return { ok: true, askId, expectedStateSeq: conv.stateChangeSeq, current: nextRecord, draft }
+    return {
+      ok: true,
+      askId,
+      expectedStateSeq: conv.stateChangeSeq,
+      current: nextRecord,
+      draft,
+      currentProfileId: conv.profileId,
+      activeProfiles,
+    }
   })
 }
 
@@ -264,6 +251,40 @@ function validateProposeSummary(
   return { ok: true, summary: safeSummary }
 }
 
+function buildExecutionProfileField(
+  activeProfiles: ReadonlyArray<Profile>,
+  currentProfileId: string,
+): AskFieldSpec | undefined {
+  if (activeProfiles.length === 0) return undefined
+  const sorted = [...activeProfiles].sort((a, b) => {
+    if (a.id === currentProfileId) return -1
+    if (b.id === currentProfileId) return 1
+    return a.id.localeCompare(b.id)
+  })
+  const hasCurrent = sorted.some((p) => p.id === currentProfileId)
+  return {
+    name: 'executionProfileId',
+    label: {
+      en: 'Execution profile (for fresh-context handoff)',
+      'zh-CN': '执行角色（新上下文交接，可选）',
+    },
+    type: 'select',
+    required: false,
+    defaultValue: hasCurrent ? currentProfileId : '',
+    options: sorted.map((p) => {
+      const display = p.name?.trim()
+      const base = display && display !== p.id ? `${display} (${p.id})` : p.id
+      const isCurrent = p.id === currentProfileId
+      return {
+        value: p.id,
+        label: isCurrent
+          ? { en: `${base} (current)`, 'zh-CN': `${base}（当前）` }
+          : { en: base, 'zh-CN': base },
+      }
+    }),
+  }
+}
+
 function buildPlanApprovalAskSpec(params: {
   askId: string
   conversationId: number
@@ -271,8 +292,20 @@ function buildPlanApprovalAskSpec(params: {
   draft: PlanDraftSummary
   summary: string
   configuredExecutionModel?: string
+  currentProfileId: string
+  activeProfiles: ReadonlyArray<Profile>
 }): AskCreateSpec {
-  const { askId, conversationId, expectedStateSeq, draft, summary, configuredExecutionModel } = params
+  const {
+    askId,
+    conversationId,
+    expectedStateSeq,
+    draft,
+    summary,
+    configuredExecutionModel,
+    currentProfileId,
+    activeProfiles,
+  } = params
+  const profileField = buildExecutionProfileField(activeProfiles, currentProfileId)
   return {
     id: askId,
     conversationId,
@@ -301,14 +334,15 @@ function buildPlanApprovalAskSpec(params: {
             label: { en: 'Approve & start fresh context', 'zh-CN': '批准并在新上下文执行' },
             recommended: true,
             description: {
-              en: 'Archive plan and start execution with a clean context',
-              'zh-CN': '归档计划并以干净上下文开始执行',
+              en: 'Archive plan and start execution with a clean context (or hand off to another profile)',
+              'zh-CN': '归档计划并以干净上下文开始执行（可选交接给其他角色）',
             },
           },
           { value: 'approve', label: { en: 'Approve & keep current context', 'zh-CN': '批准并在当前上下文继续' } },
           { value: 'revise', label: { en: 'Request revisions', 'zh-CN': '退回修改' } },
         ],
       },
+      ...(profileField !== undefined ? [profileField] : []),
       {
         name: 'executionModel',
         label: { en: 'Execution model (optional)', 'zh-CN': '执行模型（可选）' },
@@ -336,11 +370,13 @@ function parsePlanApprovalAnswers(
     const v = ctx.host.redact(raw.trim()).trim()
     return v !== '' ? v : undefined
   }
+  const selectedProfileId = redactOpt(answers['executionProfileId'])
   const selectedModel = redactOpt(answers['executionModel'])
   const selectedThinkingLevel = redactOpt(answers['executionThinkingLevel'])
   return {
     decision: typeof answers['decision'] === 'string' ? answers['decision'] : '',
     feedback: typeof answers['feedback'] === 'string' ? ctx.host.redact(answers['feedback']).trim() : '',
+    ...(selectedProfileId ? { selectedProfileId } : {}),
     ...(selectedModel ? { selectedModel } : {}),
     ...(selectedThinkingLevel ? { selectedThinkingLevel } : {}),
   }
@@ -400,6 +436,72 @@ async function settlePlanProposal(params: {
     return toolError(`Unsupported plan approval decision: ${String(parsed.decision)}`, proposeMeta(effectiveDraft, 'error'))
   }
 
+  const handoffUsed = parsed.decision === 'approve_handoff'
+  const sourceConv = ctx.host.getConversation(conversationId)
+  const targetProfileId =
+    handoffUsed && parsed.selectedProfileId !== undefined && parsed.selectedProfileId !== sourceConv.profileId
+      ? parsed.selectedProfileId
+      : undefined
+
+  if (targetProfileId !== undefined) {
+    let handoffResult: Awaited<ReturnType<typeof executeCrossProfilePlanApprovalHandoff>>
+    try {
+      handoffResult = await executeCrossProfilePlanApprovalHandoff({
+        ctx,
+        sourceConversation: sourceConv,
+        targetProfileId,
+        draft: effectiveDraft,
+        feedback: parsed.feedback,
+        ...(parsed.selectedModel ? { executionModel: parsed.selectedModel } : {}),
+        ...(parsed.selectedThinkingLevel ? { executionThinkingLevel: parsed.selectedThinkingLevel } : {}),
+      })
+    } catch (err) {
+      await clearPendingOnly()
+      return toolError(
+        `Failed to hand off plan to profile "${targetProfileId}": ${ctx.host.redact(errorMessageOf(err))}. Staying in planning mode.`,
+        proposeMeta(effectiveDraft, 'error', {
+          executionProfileId: targetProfileId,
+          ...(parsed.selectedModel ? { executionModel: parsed.selectedModel } : {}),
+        }),
+      )
+    }
+
+    const { artifact, conversation: targetConv } = handoffResult
+    const approved: PlanApprovedInfo = {
+      title: effectiveDraft.title,
+      version: effectiveDraft.version,
+      artifactId: artifact.id,
+      artifactName: artifact.name,
+      approvedAt: Date.now(),
+      handoffUsed: true,
+      executionProfileId: targetProfileId,
+      handoffConversationId: targetConv.id,
+      ...(parsed.selectedModel ? { executionModel: parsed.selectedModel } : {}),
+    }
+
+    if (latest) {
+      const { pendingAskId: _cleared, ...rest } = latest
+      await persistRecordOrRollback(state, conversationId, latest, {
+        ...rest,
+        conversationId,
+        mode: 'normal',
+        approved,
+      })
+    }
+
+    const modelClause = parsed.selectedModel ? ` using model ${parsed.selectedModel}` : ''
+    return {
+      output: `Plan v${effectiveDraft.version} ("${effectiveDraft.title}") approved, saved as ${artifact.name} (${artifact.id}), and handed off to profile "${targetProfileId}"${modelClause} in conversation #${targetConv.id} (conversation:${targetConv.id}). Plan mode exited on this conversation; execution has moved to conversation #${targetConv.id}.`,
+      presentationMeta: proposeMeta(effectiveDraft, 'approved_handoff', {
+        artifactId: artifact.id,
+        artifactName: artifact.name,
+        executionProfileId: targetProfileId,
+        handoffConversationId: targetConv.id,
+        ...(parsed.selectedModel ? { executionModel: parsed.selectedModel } : {}),
+      }),
+    }
+  }
+
   let appliedExecutionModel: string | undefined
   if (parsed.selectedModel) {
     try {
@@ -434,7 +536,6 @@ async function settlePlanProposal(params: {
     )
   }
 
-  const handoffUsed = parsed.decision === 'approve_handoff'
   const approved: PlanApprovedInfo = {
     title: effectiveDraft.title,
     version: effectiveDraft.version,
@@ -465,7 +566,7 @@ async function settlePlanProposal(params: {
     }
   }
 
-  const handoff = buildHandoffText({
+  const handoff = buildPlanHandoffText({
     draft: effectiveDraft,
     artifactId: artifact.id,
     artifactName: artifact.name,
@@ -575,7 +676,7 @@ export function registerPlanTools(
       const prepared = await preparePlanningAsk({ ctx, state, conversationId, toolName: PLAN_TOOL_PROPOSE })
       if (!prepared.ok) return prepared.result
 
-      const { askId, expectedStateSeq, draft } = prepared
+      const { askId, expectedStateSeq, draft, currentProfileId, activeProfiles } = prepared
       return awaitPlanAsk({
         ctx,
         state,
@@ -588,6 +689,8 @@ export function registerPlanTools(
           draft,
           summary: checkedSummary.summary,
           configuredExecutionModel: getExecutionModel(),
+          currentProfileId,
+          activeProfiles,
         }),
         signal: context.signal,
         onSettled: (settled) => settlePlanProposal({ ctx, state, conversationId, draft, settled }),

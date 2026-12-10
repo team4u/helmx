@@ -8,6 +8,7 @@ import type {
   PlanBadgeEntry,
   PlanBadgesDoc,
   PlanDraftSummary,
+  PlanHandoffResult,
   PlanMode,
   PlanProposeOutcome,
   PlanSessionView,
@@ -19,6 +20,7 @@ export type {
   PlanBadgeEntry,
   PlanBadgesDoc,
   PlanDraftSummary,
+  PlanHandoffResult,
   PlanMode,
   PlanProposeOutcome,
   PlanSessionView,
@@ -31,5 +33,8 @@ export const PLAN_BADGES_DOC = 'plan-badges' as const
 export const PLAN_PANEL_ID = 'plan' as const
 export const PLAN_COMMAND_ID = 'toggle-plan' as const
 export const PLAN_COMMAND_SLASH = 'plan' as const
+export const PLAN_ACTION_HANDOFF = 'handoff' as const
+export const PLAN_HANDOFF_COMMAND_ID = 'handoff' as const
+export const PLAN_HANDOFF_COMMAND_SLASH = 'handoff' as const
 export const PLAN_TOOL_SAVE = 'plan_save' as const
 export const PLAN_TOOL_PROPOSE = 'plan_propose' as const

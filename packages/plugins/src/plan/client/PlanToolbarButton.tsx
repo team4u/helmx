@@ -6,23 +6,36 @@
  * Returns null on non-eligible conversations (subagents / `helmx`-owned) without subscribing.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import type { ReactNode } from 'react'
+import { useCallback, useRef, type ReactNode } from 'react'
 import type { ComposerToolbarSlotProps } from '@helmx/protocol/browser'
 import { HelmxIcon, StatusLight, resolveLocalizedText } from '@helmx/ui'
-import { useComposerCommand, usePluginLocale } from '@helmx/plugin-client'
+import {
+  useComposerCommand,
+  usePluginContext,
+  usePluginLocale,
+  type ComposerCommandInvokeMeta,
+} from '@helmx/plugin-client'
 import { PLAN_COPY } from './copy.ts'
 import {
+  extractHandoffConversationId,
   isPlanEligibleConversation,
   isStandbyPlanArmed,
   resolvePlanVisualState,
 } from './models.ts'
-import { PLAN_COMMAND_ID, PLAN_PLUGIN_ID } from './types.ts'
+import {
+  PLAN_ACTION_HANDOFF,
+  PLAN_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_ID,
+  PLAN_PLUGIN_ID,
+} from './types.ts'
 import { usePlanConversationToggle } from './use-plan-toggle.ts'
 
 function PlanToolbarButtonConversation({ conversationId }: { conversationId: number }): ReactNode {
+  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
   const { effectiveView, docError, pending, toggle } = usePlanConversationToggle(conversationId)
+  const handoffPendingRef = useRef(false)
 
   const handleToggle = (): void => {
     if (!pending) {
@@ -30,7 +43,29 @@ function PlanToolbarButtonConversation({ conversationId }: { conversationId: num
     }
   }
 
+  const handleHandoff = useCallback(
+    (meta?: ComposerCommandInvokeMeta): boolean | Promise<void> | void => {
+      const args = meta?.args?.trim() ?? ''
+      if (args === '') return false
+      if (handoffPendingRef.current) return
+      handoffPendingRef.current = true
+      return ctx
+        .callAction(PLAN_ACTION_HANDOFF, { conversationId, args }, { conversationId })
+        .then((res) => {
+          const nextId = extractHandoffConversationId(res)
+          if (nextId !== undefined) {
+            ctx.openScreen(`conversation:${nextId}`)
+          }
+        })
+        .finally(() => {
+          handoffPendingRef.current = false
+        })
+    },
+    [conversationId, ctx],
+  )
+
   useComposerCommand(PLAN_COMMAND_ID, handleToggle)
+  useComposerCommand(PLAN_HANDOFF_COMMAND_ID, handleHandoff)
 
   const visual = resolvePlanVisualState(effectiveView)
   if (visual === 'normal') {

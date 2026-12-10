@@ -41,6 +41,7 @@ import {
   planActionFailedNotice,
   planDiffSkippedLabel,
   planDiffTabLabel,
+  planHandoffConversationLabel,
   planModeLabel,
   planStaleDraftWarning,
   planUpdatedLabel,
@@ -255,7 +256,36 @@ function PlanWorkbenchPanelInner({
         ...(approved.approvedAt > 0
           ? [{ key: t(PLAN_COPY.approvedKvApprovedAt), value: <span className="tabular-nums">{formatCompactTimestamp(approved.approvedAt)}</span> }]
           : []),
-        { key: t(PLAN_COPY.approvedKvHandoff), value: t(approved.handoffUsed ? PLAN_COPY.handoffYes : PLAN_COPY.handoffNo) },
+        {
+          key: t(PLAN_COPY.approvedKvHandoff),
+          value: t(
+            approved.handoffConversationId !== undefined
+              ? PLAN_COPY.handoffCrossProfile
+              : approved.handoffUsed
+                ? PLAN_COPY.handoffYes
+                : PLAN_COPY.handoffNo,
+          ),
+        },
+        ...(approved.executionProfileId
+          ? [{ key: t(PLAN_COPY.approvedKvExecutionProfile), value: <span className="mono">{approved.executionProfileId}</span> }]
+          : []),
+        ...(approved.handoffConversationId !== undefined
+          ? [
+              {
+                key: t(PLAN_COPY.approvedKvHandoffConversation),
+                value: (
+                  <Button
+                    variant="inline"
+                    size="xs"
+                    icon="arrow-right"
+                    onClick={() => ctx.openScreen(`conversation:${approved.handoffConversationId}`)}
+                  >
+                    {planHandoffConversationLabel(approved.handoffConversationId, locale)}
+                  </Button>
+                ),
+              },
+            ]
+          : []),
         ...(approved.executionModel
           ? [{ key: t(PLAN_COPY.approvedKvExecutionModel), value: <span className="mono">{approved.executionModel}</span> }]
           : []),

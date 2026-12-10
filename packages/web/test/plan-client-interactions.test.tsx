@@ -30,9 +30,12 @@ import type {
 } from '@helmx/protocol'
 import type { CodeBlockViewProps, MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey, PluginSessionDocState } from '@helmx/plugin-client'
 import {
+  PLAN_ACTION_HANDOFF,
   PLAN_BADGES_DOC,
   PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
+  PLAN_HANDOFF_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_SLASH,
   PLAN_PANEL_ID,
   PLAN_PLUGIN_ID,
   PLAN_SESSION_DOC,
@@ -43,6 +46,7 @@ import {
   PLAN_COPY,
   planDiffSkippedLabel,
   planDiffTabLabel,
+  planHandoffConversationLabel,
   planOutcomeLabel,
   planSaveStatsLabel,
 } from '../../plugins/src/plan/client/copy.ts'
@@ -53,6 +57,7 @@ import {
   computePlanDraftDiff,
 } from '../../plugins/src/plan/client/diff.ts'
 import {
+  extractHandoffConversationId,
   isPlanEligibleConversation,
   parsePlanSessionView,
   parsePlanToolPresentationMeta,
@@ -112,6 +117,7 @@ describe('plan-client-interactions', () => {
 
   interface SpyCtx extends PluginClientContextType {
     actionCalls: ActionCallRecord[]
+    openScreenCalls: string[]
     workbenchCalls: Array<{ panelId: string | undefined; params: Record<string, unknown> | undefined }>
     artifactCalls: string[]
     notifyCalls: Array<{ message: string; tone?: string }>
@@ -119,6 +125,7 @@ describe('plan-client-interactions', () => {
 
   function makeSpyCtx(overrides: Partial<SpyCtx> & Partial<PluginClientContextType> = {}): SpyCtx {
     const actionCalls: ActionCallRecord[] = []
+    const openScreenCalls: string[] = []
     const workbenchCalls: Array<{ panelId: string | undefined; params: Record<string, unknown> | undefined }> = []
     const artifactCalls: string[] = []
     const notifyCalls: Array<{ message: string; tone?: string }> = []
@@ -133,7 +140,9 @@ describe('plan-client-interactions', () => {
         throw new Error('fetchRoute not implemented in test stub')
       },
       submitInput: async () => {},
-      openScreen: () => {},
+      openScreen: (target) => {
+        openScreenCalls.push(target)
+      },
       openSplitScreen: () => {},
       openAgentStandby: () => {},
       openConversationDrawer: () => {},
@@ -156,6 +165,7 @@ describe('plan-client-interactions', () => {
     }
     return Object.assign(base, {
       actionCalls,
+      openScreenCalls,
       workbenchCalls,
       artifactCalls,
       notifyCalls,
@@ -1871,6 +1881,186 @@ describe('plan-client-interactions', () => {
       assert.equal(wokeTitleInput.value, 'Unsaved Edited Title', 'unsaved plan edit draft must survive tab switch')
     } finally {
       await mounted.unmount()
+    }
+  })
+
+  test('cross-profile handoff UI: parsers, PlanWorkbenchPanel jump link, PlanToolRow action, and /handoff command navigation', async () => {
+    assert.equal(PLAN_ACTION_HANDOFF, 'handoff')
+    assert.equal(PLAN_HANDOFF_COMMAND_ID, 'handoff')
+    assert.equal(PLAN_HANDOFF_COMMAND_SLASH, 'handoff')
+    assert.equal(EMOJI_RE.test(planHandoffConversationLabel(42, 'en')), false)
+    assert.equal(EMOJI_RE.test(planHandoffConversationLabel(42, 'zh-CN')), false)
+    assert.equal(extractHandoffConversationId({ conversationId: 42 }), 42)
+    assert.equal(extractHandoffConversationId({ conversationId: 0 }), undefined)
+    assert.equal(extractHandoffConversationId(null), undefined)
+
+    const parsedView = parsePlanSessionView({
+      mode: 'normal',
+      awaitingApproval: false,
+      approved: {
+        title: 'Cross-Profile Plan',
+        version: 2,
+        artifactId: 'art-9',
+        artifactName: 'plan-v2.md',
+        approvedAt: 1_700_000_000_000,
+        handoffUsed: true,
+        executionProfileId: 'reviewer',
+        handoffConversationId: 42,
+        executionModel: 'tier/strong',
+      },
+    })
+    assert.equal(parsedView?.approved?.executionProfileId, 'reviewer')
+    assert.equal(parsedView?.approved?.handoffConversationId, 42)
+
+    const parsedMeta = parsePlanToolPresentationMeta({
+      kind: 'propose',
+      title: 'Cross-Profile Plan',
+      version: 2,
+      outcome: 'approved_handoff',
+      artifactId: 'art-9',
+      artifactName: 'plan-v2.md',
+      executionProfileId: 'reviewer',
+      handoffConversationId: 42,
+    })
+    assert.equal(parsedMeta?.kind, 'propose')
+    if (parsedMeta?.kind === 'propose') {
+      assert.equal(parsedMeta.executionProfileId, 'reviewer')
+      assert.equal(parsedMeta.handoffConversationId, 42)
+    }
+
+    // 1) PlanWorkbenchPanel shows execution profile & jump button to handed-off conversation
+    const spy = makeSpyCtx({ conversationId: 10, locale: 'en' })
+    const harness = createSessionDocHarness({
+      [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/10`]: {
+        hasValue: true,
+        deleted: false,
+        connected: true,
+        value: parsedView,
+      },
+    })
+    const panelMount = await mountWithSessionHost(spy, e(components.PlanWorkbenchPanel, { conversation: makeConv(10) }), harness)
+    try {
+      const text = panelMount.host.textContent ?? ''
+      assert.ok(text.includes('reviewer'))
+      assert.ok(text.includes('Open conversation #42'))
+      const jumpBtn = Array.from(panelMount.host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        (b.textContent ?? '').includes('Open conversation #42'),
+      )
+      assert.ok(jumpBtn !== undefined)
+      await act(async () => {
+        jumpBtn.click()
+      })
+      assert.deepEqual(spy.openScreenCalls, ['conversation:42'])
+    } finally {
+      await panelMount.unmount()
+    }
+
+    // 2) PlanToolRow renders @executionProfileId and TimelineRowAction jump button
+    const rowSpy = makeSpyCtx({ conversationId: 10, locale: 'zh-CN' })
+    const rowMount = await mountWithSessionHost(
+      rowSpy,
+      e(components.PlanToolRow, {
+        conversationId: 10,
+        callId: 'call-propose-handoff',
+        toolName: PLAN_TOOL_PROPOSE,
+        status: 'done',
+        isError: false,
+        input: { summary: 'Approve cross-profile' },
+        result: 'Handed off',
+        presentationMeta: parsedMeta,
+        durationMs: 120,
+      }),
+      createSessionDocHarness(),
+    )
+    try {
+      const text = rowMount.host.textContent ?? ''
+      assert.ok(text.includes('@reviewer'))
+      assert.ok(text.includes('打开会话 #42'))
+      const jumpBtn = Array.from(rowMount.host.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+        (b.textContent ?? '').includes('打开会话 #42'),
+      )
+      assert.ok(jumpBtn !== undefined)
+      await act(async () => {
+        jumpBtn.click()
+      })
+      assert.deepEqual(rowSpy.openScreenCalls, ['conversation:42'])
+      assert.deepEqual(rowSpy.workbenchCalls, [])
+    } finally {
+      await rowMount.unmount()
+    }
+
+    // 3) PlanToolbarButton registers /handoff command on eligible conversations:
+    //    empty args -> declines (for host prefill); non-empty args -> calls handoff action & opens new conversation
+    const registry = createComposerCommandRegistry()
+    const toolbarSpy = makeSpyCtx({
+      conversationId: 10,
+      callAction: async (actionId, input, options) => {
+        toolbarSpy.actionCalls.push({ actionId, input, ...(options !== undefined ? { options } : {}) })
+        if (actionId === PLAN_ACTION_HANDOFF) {
+          return {
+            conversationId: 99,
+            profileId: 'reviewer',
+            nodeId: 'local',
+            cwd: '/repo',
+            sourceConversationId: 10,
+          }
+        }
+        return {}
+      },
+    })
+    const toolbarMount = await mountWithSessionHost(
+      toolbarSpy,
+      e(
+        ComposerCommandContext.Provider,
+        { value: registry },
+        e(components.PlanToolbarButton, { conversation: makeConv(10) }),
+      ),
+      createSessionDocHarness(),
+    )
+    try {
+      assert.equal(registry.has(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID), true)
+      const emptyResult = registry.invoke(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID, { args: '   ' })
+      assert.equal(emptyResult.handled, false, 'empty /handoff args must decline so host prefills /handoff ')
+      assert.equal(toolbarSpy.actionCalls.length, 0)
+
+      const runResult = registry.invoke(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID, {
+        args: '@reviewer focus on security',
+      })
+      assert.equal(runResult.handled, true)
+      if (runResult.handled && runResult.result) {
+        await runResult.result
+      }
+      assert.equal(toolbarSpy.actionCalls.length, 1)
+      assert.equal(toolbarSpy.actionCalls[0]!.actionId, PLAN_ACTION_HANDOFF)
+      assert.deepEqual(toolbarSpy.actionCalls[0]!.input, {
+        conversationId: 10,
+        args: '@reviewer focus on security',
+      })
+      assert.deepEqual(toolbarSpy.openScreenCalls, ['conversation:99'])
+    } finally {
+      await toolbarMount.unmount()
+    }
+
+    // Standby & subagent conversations do NOT register /handoff
+    const standbyRegistry = createComposerCommandRegistry()
+    const standbyMount = await mountWithSessionHost(
+      makeSpyCtx({ conversationId: undefined }),
+      e(
+        ComposerCommandContext.Provider,
+        { value: standbyRegistry },
+        e(components.PlanToolbarButton, {
+          profileId: 'assistant',
+          draftMeta: {},
+          setDraftMeta: () => {},
+        }),
+      ),
+      createSessionDocHarness(),
+    )
+    try {
+      assert.equal(standbyRegistry.has(PLAN_PLUGIN_ID, PLAN_COMMAND_ID), true)
+      assert.equal(standbyRegistry.has(PLAN_PLUGIN_ID, PLAN_HANDOFF_COMMAND_ID), false)
+    } finally {
+      await standbyMount.unmount()
     }
   })
 })

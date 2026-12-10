@@ -25,8 +25,12 @@ import { createWorkflowPlugin } from '../src/workflow.js'
 import { TIERS_PLUGIN_ID } from '../src/tiers/contracts.js'
 import { TITLE_PLUGIN_ID } from '../src/title/contracts.js'
 import {
+  PLAN_ACTION_HANDOFF,
   PLAN_BADGES_DOC,
+  PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
+  PLAN_HANDOFF_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_SLASH,
   PLAN_INPUT_META_KEY,
   PLAN_MODE_SECTION_ID,
   PLAN_MODE_TOOL_WHITELIST,
@@ -40,6 +44,7 @@ import {
   createPlanPlugin,
   type PlanBadgesDoc,
   type PlanConversationRecord,
+  type PlanHandoffResult,
   type PlanSessionView,
 } from '../src/plan.js'
 import {
@@ -163,10 +168,20 @@ test('T3 & T4: /plan <task> first turn transforms input, derives clean title, en
     const summary = kernel.plugins.get(PLAN_PLUGIN_ID)
     assert.ok(summary && summary.enabled, 'builtin:plan must be registered and enabled by default')
     const uiList = kernel.plugins.listUi()
-    const cmd = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'commandPalette')
+    const cmd = uiList.find(
+      (u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'commandPalette' && (u.spec as { id?: unknown }).id === PLAN_COMMAND_ID,
+    )
     assert.ok(cmd)
     assert.equal((cmd.spec as { slash?: unknown }).slash, PLAN_COMMAND_SLASH)
     assert.deepEqual((cmd.spec as { scope?: unknown }).scope, { topLevelOnly: true })
+    const handoffCmd = uiList.find(
+      (u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'commandPalette' && (u.spec as { id?: unknown }).id === PLAN_HANDOFF_COMMAND_ID,
+    )
+    assert.ok(handoffCmd)
+    assert.equal((handoffCmd.spec as { slash?: unknown }).slash, PLAN_HANDOFF_COMMAND_SLASH)
+    assert.equal((handoffCmd.spec as { acceptsArgs?: unknown }).acceptsArgs, true)
+    assert.equal((handoffCmd.spec as { actionId?: unknown }).actionId, PLAN_ACTION_HANDOFF)
+    assert.deepEqual((handoffCmd.spec as { surfaces?: unknown }).surfaces, ['conversation'])
     const panel = uiList.find((u) => u.pluginId === PLAN_PLUGIN_ID && u.surface === 'workbench.panel')
     assert.ok(panel)
     assert.equal((panel.spec as { id?: unknown }).id, PLAN_PANEL_ID)
@@ -1415,4 +1430,200 @@ test('T11: planning mode rejects non-idempotent run_action calls while preservin
   assert.equal(normalActionResults.length, 1)
   assert.equal(normalActionResults[0]?.isError, false)
   assert.equal(readPlanSession(kernel, cid).mode, 'planning')
+})
+
+// ---------------------------------------------------------------------------
+// T9: Cross-profile plan_propose approve_handoff & standalone builtin:plan.handoff
+// ---------------------------------------------------------------------------
+
+test('T9: cross-profile approve_handoff and standalone builtin:plan.handoff route via resolveSpawnTarget with honest node_offline fast-fail', async () => {
+  const { kernel } = sharedEnv.app
+  await kernel.profiles.save({
+    id: 'reviewer',
+    name: 'Reviewer',
+    system: 'Independent code reviewer.',
+  })
+  await kernel.profiles.save({
+    id: 'remote-offline',
+    name: 'Remote Offline',
+    nodeId: 'offline-node-1',
+    cwd: '/remote/repo',
+    system: 'Remote worker on offline node.',
+  })
+  await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
+    id: 'coder',
+    model: 'faux/coder',
+    description: 'Execution coder tier',
+  })
+  await kernel.models.setDisabledModels('faux', ['disabled-target'])
+  await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
+
+  // 1) Cross-profile plan_propose approve_handoff:
+  //    First answer fails on disabled model -> stays in planning, zero artifacts, zero new conversations;
+  //    Second answer succeeds -> archives plan-v1.md on A, creates top-level human B under 'reviewer' with faux/coder,
+  //    submits self-contained prompt into B, exits planning on A without pi.reset, records handoffConversationId.
+  const convA = await kernel.conversations.createConversation({ title: 'Cross-profile plan source' })
+  const countBefore = kernel.conversations.listConversations({}).length
+
+  const captured: CapturedTurnRequest[] = []
+  sharedEnv.faux.setResponses([
+    () =>
+      fauxAssistantMessage(
+        [
+          fauxToolCall(PLAN_TOOL_SAVE, {
+            title: 'Audit Auth Flow',
+            markdown: '## Goal\nAudit token verification.\n\n## Proposed Changes\n- Check expiry bounds.',
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+    () => fauxAssistantMessage([fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Audit auth flow plan' })], { stopReason: 'toolUse' }),
+    // After failed cross-profile model validation, model re-proposes cleanly
+    () => fauxAssistantMessage([fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Retry with coder tier' })], { stopReason: 'toolUse' }),
+    captureRequest(captured, 'Plan handed off to reviewer conversation.'),
+    // Next turn runs inside the newly created conversation B!
+    captureRequest(captured, 'Reviewer execution complete.'),
+  ])
+
+  await kernel.conversations.submitInput(convA.id, '/plan audit auth flow', { origin: 'human' })
+
+  await waitFor(() => kernel.asks.listPendingByConversation(convA.id).length === 1, { timeoutMs: 10_000 })
+  const askFail = kernel.asks.listPendingByConversation(convA.id)[0]!
+  const profileField = askFail.fields.find((f) => f.name === 'executionProfileId')
+  assert.ok(profileField && profileField.type === 'select')
+  assert.equal(profileField.defaultValue, 'assistant')
+  assert.ok(profileField.options?.some((o) => o.value === 'reviewer'))
+
+  // Fail with disabled executionModel -> must stay in planning with no artifact or new conversation
+  await kernel.asks.answerAsk(
+    askFail.id,
+    { decision: 'approve_handoff', executionProfileId: 'reviewer', executionModel: 'faux/disabled-target' },
+    askFail.expectedStateSeq,
+  )
+
+  await waitFor(() => kernel.asks.listPendingByConversation(convA.id).length === 1, { timeoutMs: 10_000 })
+  assert.equal(readPlanSession(kernel, convA.id).mode, 'planning')
+  assert.equal((await kernel.artifacts.list(convA.id)).length, 0)
+  assert.equal(kernel.conversations.listConversations({}).length, countBefore)
+
+  // Succeed with reviewer + tier/coder
+  const askOk = kernel.asks.listPendingByConversation(convA.id)[0]!
+  await kernel.asks.answerAsk(
+    askOk.id,
+    {
+      decision: 'approve_handoff',
+      executionProfileId: 'reviewer',
+      executionModel: 'tier/coder',
+      feedback: 'Verify edge cases first',
+    },
+    askOk.expectedStateSeq,
+  )
+
+  await kernel.conversations.waitForIdle(convA.id)
+  const sessionA = readPlanSession(kernel, convA.id)
+  assert.equal(sessionA.mode, 'normal')
+  assert.equal(sessionA.approved?.handoffUsed, true)
+  assert.equal(sessionA.approved?.executionProfileId, 'reviewer')
+  assert.equal(sessionA.approved?.executionModel, 'tier/coder')
+  const convBId = sessionA.approved?.handoffConversationId
+  assert.ok(typeof convBId === 'number' && convBId !== convA.id)
+
+  await kernel.conversations.waitForIdle(convBId)
+  const convB = kernel.conversations.getConversation(convBId)
+  assert.equal(convB.profileId, 'reviewer')
+  assert.equal(convB.ownedBy, 'human')
+  assert.equal(convB.parentConversationId, undefined)
+  assert.equal(convB.model, 'faux/coder')
+
+  // Source conversation A was NOT reset (zero pi.reset entries) and has plan-v1.md archived
+  const detailA = await kernel.conversations.getConversationDetail(convA.id)
+  assert.equal(detailA.entries.some((e) => e.kind === 'pi.reset'), false)
+  const artifactsA = await kernel.artifacts.list(convA.id)
+  assert.equal(artifactsA.length, 1)
+  assert.equal(artifactsA[0]!.name, 'plan-v1.md')
+
+  // Conversation B received the self-contained plan prompt referencing conversation:A & plan-v1.md
+  const reqB = captured.find((r) => r.modelId === 'faux/coder')
+  assert.ok(reqB !== undefined, 'expected conversation B turn on faux/coder')
+  const reqBText = JSON.stringify(reqB.messages)
+  assert.ok(reqBText.includes(`conversation:${convA.id}`))
+  assert.ok(reqBText.includes('plan-v1.md'))
+  assert.ok(reqBText.includes('Audit token verification.'))
+  assert.ok(reqBText.includes('Verify edge cases first'))
+
+  // 2) Standalone builtin:plan.handoff without plan -> neutral anti-sycophancy <upstream_context>
+  //    (zero extra LLM calls during handoff, never injects role: 'assistant' upstream messages)
+  const convTurns = await kernel.conversations.createConversation({ title: 'Cache investigation' })
+  sharedEnv.faux.setResponses([fauxAssistantMessage('Cache might be stale under load.')])
+  await kernel.conversations.submitInput(convTurns.id, 'Why did cache miss spike?')
+  await kernel.conversations.waitForIdle(convTurns.id)
+
+  // Offline remote profile fails fast with 409 node_offline and creates zero conversations
+  const beforeOfflineCount = kernel.conversations.listConversations({}).length
+  await assertRejectsCode(
+    () =>
+      kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, {
+        conversationId: convTurns.id,
+        profileId: 'remote-offline',
+      }),
+    'node_offline',
+    409,
+  )
+  assert.equal(kernel.conversations.listConversations({}).length, beforeOfflineCount)
+
+  const handoffReqs: CapturedTurnRequest[] = []
+  sharedEnv.faux.setResponses([captureRequest(handoffReqs, 'Independent review started.')])
+  const handoffRes = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, {
+    conversationId: convTurns.id,
+    args: '@reviewer Check concurrency assumptions',
+  })) as PlanHandoffResult
+
+  assert.equal(handoffRes.profileId, 'reviewer')
+  assert.equal(handoffRes.nodeId, 'local')
+  assert.equal(handoffRes.sourceConversationId, convTurns.id)
+  assert.ok(handoffRes.conversationId !== convTurns.id)
+
+  await kernel.conversations.waitForIdle(handoffRes.conversationId)
+  assert.equal(handoffReqs.length, 1, 'handoff must execute zero extra LLM summarization calls')
+  const targetMessages = handoffReqs[0]!.messages
+  assert.equal(
+    targetMessages.some((m) => m.role === 'assistant'),
+    false,
+    'upstream context must NEVER be fed as role: assistant',
+  )
+  const targetPromptJson = JSON.stringify(targetMessages)
+  assert.ok(targetPromptJson.includes('<upstream_context'))
+  assert.ok(targetPromptJson.includes('Why did cache miss spike?'))
+  assert.ok(targetPromptJson.includes('Cache might be stale under load.'))
+  assert.ok(targetPromptJson.includes('Check concurrency assumptions'))
+  assert.ok(targetPromptJson.includes('unverified observations'))
+
+  // 3) Standalone builtin:plan.handoff when active plan draft exists -> hands off plan markdown + model + thinkingLevel
+  const convPlanHandoff = await kernel.conversations.createConversation({ title: 'Draft handoff source' })
+  await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: convPlanHandoff.id, mode: 'planning' })
+  await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'update_draft', {
+    conversationId: convPlanHandoff.id,
+    title: 'Migrate Session Store',
+    markdown: '## Goal\nMigrate session storage atomically.',
+  })
+  const planHandoffReqs: CapturedTurnRequest[] = []
+  sharedEnv.faux.setResponses([captureRequest(planHandoffReqs, 'Plan draft handoff received.')])
+  const planHandoffRes = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, PLAN_ACTION_HANDOFF, {
+    conversationId: convPlanHandoff.id,
+    profileId: 'reviewer',
+    model: 'tier/coder',
+    thinkingLevel: 'high',
+    note: 'Focus on transaction boundaries',
+  })) as PlanHandoffResult
+  await kernel.conversations.waitForIdle(planHandoffRes.conversationId)
+  const targetPlanConv = kernel.conversations.getConversation(planHandoffRes.conversationId)
+  assert.equal(targetPlanConv.profileId, 'reviewer')
+  assert.equal(targetPlanConv.ownedBy, 'human')
+  assert.equal(targetPlanConv.model, 'faux/coder')
+  assert.equal(planHandoffReqs.length, 1)
+  assert.equal(planHandoffReqs[0]!.modelId, 'faux/coder')
+  const planPromptJson = JSON.stringify(planHandoffReqs[0]!.messages)
+  assert.ok(planPromptJson.includes('Migrate session storage atomically.'))
+  assert.ok(planPromptJson.includes('Focus on transaction boundaries'))
+  assert.ok(planPromptJson.includes(`conversation:${convPlanHandoff.id}`))
 })
