@@ -409,3 +409,99 @@ test('SchemaForm: SSR safe outside host provider and DOM interactive with errors
     container.remove()
   }
 })
+
+test('SchemaForm onSubmit: renders <form>, supports Mod+Enter with IME guard, and auto-focuses first invalid field on failure', async () => {
+  const extracted = SDK.extractSchemaFormFields({
+    type: 'object',
+    required: ['name', 'count'],
+    properties: {
+      name: { type: 'string', title: 'Name' },
+      count: { type: 'integer', title: 'Count', minimum: 1 },
+    },
+  })
+  assert.equal(extracted.supported, true)
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  let submitCount = 0
+
+  function FormHarness({ disabled = false }: { disabled?: boolean }) {
+    const [values, setValues] = React.useState<Record<string, SDK.SchemaFieldDraftValue>>({
+      name: 'ok',
+      count: '',
+    })
+    const [errors, setErrors] = React.useState<Record<string, string | undefined>>({})
+    return e(SDK.SchemaForm, {
+      id: 'demo-schema-form',
+      fields: extracted.fields,
+      values,
+      fieldErrors: errors,
+      disabled,
+      onFieldChange: (k, v) => setValues((prev) => ({ ...prev, [k]: v })),
+      onSubmit: () => {
+        submitCount += 1
+        const res = SDK.validateAndBuildSchemaFormPayload(extracted.fields, values)
+        setErrors(res.ok ? {} : res.fieldErrors)
+      },
+    })
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(FormHarness))
+    })
+
+    const form = container.querySelector('form#demo-schema-form') as HTMLFormElement | null
+    assert.ok(form !== null, 'onSubmit renders a <form> element')
+    const nameInput = container.querySelector('input[aria-label="Name"]') as HTMLInputElement | null
+    const countInput = container.querySelector('input[aria-label="Count"]') as HTMLInputElement | null
+    assert.ok(nameInput !== null && countInput !== null)
+
+    // IME composing Mod+Enter must NOT submit
+    await act(async () => {
+      nameInput.focus()
+      nameInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }),
+      )
+      nameInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, keyCode: 229, bubbles: true, cancelable: true }),
+      )
+    })
+    assert.equal(submitCount, 0)
+
+    // Mod+Enter submits and auto-focuses first invalid field (count)
+    await act(async () => {
+      nameInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      )
+    })
+    assert.equal(submitCount, 1)
+    assert.ok(document.activeElement === countInput, 'validation failure must focus first invalid field')
+
+    // Re-submitting via form submit event while errors remain re-focuses first invalid field
+    await act(async () => {
+      nameInput.focus()
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    assert.equal(submitCount, 2)
+    assert.ok(document.activeElement === countInput, 'repeated submit failure must re-focus first invalid field')
+
+    // disabled=true blocks Mod+Enter and form submit
+    await act(async () => {
+      root.render(e(FormHarness, { disabled: true }))
+    })
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      nameInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }),
+      )
+    })
+    assert.equal(submitCount, 2)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

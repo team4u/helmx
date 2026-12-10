@@ -682,3 +682,136 @@ test('resolveInitialDirectoryProbe walks up at most 4 missing parents and falls 
   assert.equal(visited.length, 6)
   assert.equal(visited.at(-1), undefined)
 })
+
+test('DirectoryPickerModal supports Backspace (empty filter) and ArrowLeft to navigate up, ignores modifier chords, and DirectoryInput restores focus to input after selection', async () => {
+  const dirs: Record<string, NodeDirectoryListing> = {
+    '/srv/work/sub': {
+      nodeId: 'local',
+      platform: 'posix',
+      path: '/srv/work/sub',
+      parent: '/srv/work',
+      home: '/srv',
+      entries: [
+        { name: 'alpha', path: '/srv/work/sub/alpha', kind: 'directory' },
+        { name: 'beta', path: '/srv/work/sub/beta', kind: 'directory' },
+      ],
+      truncated: false,
+    },
+    '/srv/work': {
+      nodeId: 'local',
+      platform: 'posix',
+      path: '/srv/work',
+      parent: '/srv',
+      home: '/srv',
+      entries: [{ name: 'sub', path: '/srv/work/sub', kind: 'directory' }],
+      truncated: false,
+    },
+    '/srv': {
+      nodeId: 'local',
+      platform: 'posix',
+      path: '/srv',
+      parent: '/',
+      home: '/srv',
+      entries: [{ name: 'work', path: '/srv/work', kind: 'directory' }],
+      truncated: false,
+    },
+  }
+  const visited: Array<string | undefined> = []
+  const listDirs = async (_nodeId: string, opts?: { path?: string }): Promise<NodeDirectoryListing> => {
+    visited.push(opts?.path)
+    return dirs[opts?.path ?? '/srv/work/sub'] ?? dirs['/srv/work/sub']!
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const port = {
+    listNodeDirs: listDirs,
+  } as unknown as PluginClientHostPort
+
+  function Harness() {
+    const [val, setVal] = React.useState('/srv/work/sub')
+    return e(
+      PluginClientHostContext.Provider,
+      { value: port },
+      e(DirectoryInput, {
+        inline: true,
+        value: val,
+        onChange: setVal,
+        ariaLabel: 'Working directory',
+      }),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness))
+    })
+
+    const pathField = container.querySelector<HTMLInputElement>('input.cwd-picker-input')!
+    const browseBtn = container.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
+    await act(async () => {
+      browseBtn.focus()
+      browseBtn.click()
+    })
+
+    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('alpha') === true)
+    const filterInput = container.querySelector<HTMLInputElement>('.dir-picker-search input')!
+
+    // Modifier chords on arrows / Backspace must NOT navigate or move highlight
+    await act(async () => {
+      filterInput.focus()
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }))
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', metaKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.ok(container.querySelector('.helmx-list-row.is-selected') === null)
+    assert.equal(visited.length, 1)
+
+    // Non-empty filter: Backspace and ArrowLeft do NOT navigate up
+    await act(async () => {
+      setInputVal(filterInput, 'al')
+    })
+    await act(async () => {
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.equal(visited.length, 1, 'non-empty filter must not navigate up on Backspace or ArrowLeft')
+
+    // Empty filter: Backspace navigates up to /srv/work
+    await act(async () => {
+      setInputVal(filterInput, '')
+    })
+    await act(async () => {
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => visited.includes('/srv/work'))
+    await waitForCondition(() => container.querySelector('.dir-picker-footer-path')?.textContent === '/srv/work')
+
+    // ArrowLeft navigates up again to /srv
+    await act(async () => {
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => visited.includes('/srv'))
+    await waitForCondition(() => container.querySelector('.dir-picker-footer-path')?.textContent === '/srv')
+
+    // Confirming selection closes modal and returns focus cleanly to DirectoryInput's input element
+    const confirmBtn = container.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!
+    await act(async () => {
+      confirmBtn.click()
+    })
+    assert.equal(pathField.value, '/srv')
+    assert.ok(document.activeElement === pathField, 'DirectoryInput must immediately focus input after selection')
+
+    // Survives Radix FocusScope's deferred setTimeout(0) unmount focus restoration
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    assert.ok(document.activeElement === pathField, 'DirectoryInput focus must remain on input after FocusScope timer')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

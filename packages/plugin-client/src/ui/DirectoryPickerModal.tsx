@@ -328,19 +328,57 @@ export function DirectoryPickerModal({
 
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent?.isComposing || event.keyCode === 229) return
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canConfirm && activeSelectionPath !== null) {
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Enter' &&
+      canConfirm &&
+      activeSelectionPath !== null
+    ) {
       event.preventDefault()
       event.stopPropagation()
       onSelect(activeSelectionPath)
       return
     }
-    if (event.altKey && event.key === 'ArrowUp' && canGoUp && listing !== null && listing.parent !== null) {
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.key === 'ArrowUp' &&
+      canGoUp &&
+      listing !== null &&
+      listing.parent !== null
+    ) {
       event.preventDefault()
       event.stopPropagation()
       void loadDir(listing.parent)
       return
     }
     if (event.target === pathInputRef.current) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (
+      (event.key === 'Backspace' || event.key === 'ArrowLeft') &&
+      canGoUp &&
+      listing !== null &&
+      listing.parent !== null
+    ) {
+      const inFilterInput = event.target === filterInputRef.current
+      if (event.key === 'Backspace') {
+        if (query === '' && !(event.target instanceof HTMLInputElement && event.target.value !== '')) {
+          event.preventDefault()
+          event.stopPropagation()
+          void loadDir(listing.parent)
+          return
+        }
+      } else if (!inFilterInput || query === '') {
+        event.preventDefault()
+        event.stopPropagation()
+        void loadDir(listing.parent)
+        return
+      }
+    }
     if ((event.key === 'Home' || event.key === 'End') && event.target instanceof HTMLInputElement) return
     if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) return
     nav.onKeyDown(event)
