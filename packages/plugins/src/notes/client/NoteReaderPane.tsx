@@ -65,7 +65,9 @@ export interface NoteReaderPaneProps {
   onTitleDraftChange?: (nextTitle: string) => void
   onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (value: string) => void
+  onComposingChange?: (composing: boolean) => void
   onSaveEdit: () => void
+  onOverwriteSave?: () => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
   onCloseTab?: () => void
@@ -112,7 +114,9 @@ export function NoteReaderPane({
   onTitleDraftChange,
   onCommitTitleRename,
   onDraftChange,
+  onComposingChange,
   onSaveEdit,
+  onOverwriteSave,
   onCompleteEdit,
   onRetryRead,
   onCloseTab,
@@ -262,7 +266,9 @@ export function NoteReaderPane({
             onTitleDraftChange={onTitleDraftChange}
             onCommitTitleRename={onCommitTitleRename}
             onDraftChange={onDraftChange}
+            onComposingChange={onComposingChange}
             onSave={onSaveEdit}
+            onOverwriteSave={onOverwriteSave}
             onCompleteEdit={onCompleteEdit}
             onRetryRead={onRetryRead}
             onCloseTab={onCloseTab}

@@ -72,6 +72,7 @@ export interface NoteWysiwygEditorProps {
   onTitleDraftChange?: (nextTitle: string) => void
   onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (nextFullContent: string) => void
+  onComposingChange?: (composing: boolean) => void
   onSave: () => void
   onCompleteEdit?: () => void
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
@@ -203,6 +204,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const skipNextTitleBlurCommitRef = useRef(false)
   const originalTrailingNewlineRef = useRef(originalContent.endsWith('\n'))
   const prevReloadSeqRef = useRef(reloadSeq)
+  const composingRef = useRef(false)
 
   const latestRef = useRef({
     props,
@@ -547,6 +549,26 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     [handleEscapeDismissOrComplete, triggerSaveShortcut],
   )
 
+  useEffect(
+    () => () => {
+      if (composingRef.current) {
+        composingRef.current = false
+        latestRef.current.props.onComposingChange?.(false)
+      }
+    },
+    [],
+  )
+
+  const handleCompositionStart = useCallback((): void => {
+    composingRef.current = true
+    latestRef.current.props.onComposingChange?.(true)
+  }, [])
+
+  const handleCompositionEnd = useCallback((): void => {
+    composingRef.current = false
+    latestRef.current.props.onComposingChange?.(false)
+  }, [])
+
   const handleContainerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -687,7 +709,13 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   return (
     <UiLocaleProvider locale={locale}>
-      <div ref={containerRef} className="notes-wysiwyg-container flex-col flex-1" onKeyDown={handleContainerKeyDown}>
+      <div
+        ref={containerRef}
+        className="notes-wysiwyg-container flex-col flex-1"
+        onKeyDown={handleContainerKeyDown}
+        onCompositionStart={handleCompositionStart}
+        onCompositionEnd={handleCompositionEnd}
+      >
         <MarkdownEditor
           ref={editorRef}
           variant="document"

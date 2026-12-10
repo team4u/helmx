@@ -82,7 +82,9 @@ export interface NoteBodySurfaceProps {
   onTitleDraftChange?: (nextTitle: string) => void
   onCommitTitleRename?: (options?: { nextFocus?: 'title' | 'body' | null }) => Promise<string | null> | void
   onDraftChange: (value: string) => void
+  onComposingChange?: (composing: boolean) => void
   onSave: () => void
+  onOverwriteSave?: () => void
   onCompleteEdit?: () => void
   onRetryRead: () => void
   onCloseTab?: () => void
@@ -128,7 +130,9 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     onTitleDraftChange,
     onCommitTitleRename,
     onDraftChange,
+    onComposingChange,
     onSave,
+    onOverwriteSave,
     onCompleteEdit,
     onRetryRead,
     onCloseTab,
@@ -341,9 +345,16 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           <Callout tone="warn" title={t(NOTES_COPY.saveConflictTitle)}>
             <Stack gap="xs" align="start">
               <div>{t(NOTES_COPY.saveConflictBody)}</div>
-              <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onReloadFromDisk}>
-                {t(NOTES_COPY.reloadFromDisk)}
-              </Button>
+              <Stack direction="horizontal" gap="xs" wrap>
+                <Button variant="secondary" size="xs" icon="rotate-cw" onClick={onReloadFromDisk}>
+                  {t(NOTES_COPY.reloadFromDisk)}
+                </Button>
+                {onOverwriteSave !== undefined ? (
+                  <Button variant="secondary" size="xs" icon="save" disabled={saving} onClick={onOverwriteSave}>
+                    {t(NOTES_COPY.overwriteSave)}
+                  </Button>
+                ) : null}
+              </Stack>
             </Stack>
           </Callout>
         ) : null}
@@ -375,6 +386,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           onTitleDraftChange={onTitleDraftChange}
           onCommitTitleRename={onCommitTitleRename}
           onDraftChange={onDraftChange}
+          onComposingChange={onComposingChange}
           onSave={onSave}
           onCompleteEdit={onCompleteEdit}
           onLinkClick={onLinkClick}

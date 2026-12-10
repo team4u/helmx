@@ -122,6 +122,11 @@ export interface MarkdownWysiwygEditorOptions {
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
 }
 
+export interface MarkdownSetOptions {
+  /** Keep the caret near its current document offset instead of jumping to the end. */
+  preserveSelection?: boolean
+}
+
 export interface MarkdownWysiwygEditorInstance {
   toggleHeading: (level: 1 | 2 | 3) => void
   toggleBold: () => void
@@ -147,7 +152,7 @@ export interface MarkdownWysiwygEditorInstance {
   setCodeBlockLabels: (labels: CodeBlockLabels) => void
   refreshCodeBlockPreviews: () => void
   setControlAttributes: (attrs: MarkdownControlAttributes) => void
-  setMarkdown: (next: string) => void
+  setMarkdown: (next: string, options?: MarkdownSetOptions) => void
   applyMarkdownEdit: (next: string) => void
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void

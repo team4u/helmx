@@ -53,6 +53,7 @@ import {
 import {
   hasPendingTitleRename,
   isNoteContentDirty,
+  isNoteSessionDirty,
   type NoteTabSession,
 } from './note-session.ts'
 import { invalidateNotesVaultIndex, markPendingInitialEdit } from './notes-cache.ts'
@@ -190,12 +191,15 @@ export interface NoteEditorSessionApi {
   saveInFlightByPathRef: RefObject<Map<string, Promise<boolean>>>
   selfSavesInFlightRef: RefObject<number>
   selfSaveAckTimestampsRef: RefObject<number[]>
+  selfSaveMetaRevConsumedInFlightRef: RefObject<number>
   readReqSeqByPathRef: RefObject<Map<string, number>>
   pendingEditAfterFetchRef: RefObject<Set<string>>
   creating: boolean
   creatingRef: RefObject<boolean>
+  pendingReloadTabKey: string | null
+  isNoteWriteInFlight: (notePath: string) => boolean
   clearAutoSaveTimer: (notePath: string) => void
-  flushSave: (notePath: string) => Promise<boolean>
+  flushSave: (notePath: string, opts?: { forceOverwrite?: boolean }) => Promise<boolean>
   scheduleAutoSave: (notePath: string) => void
   flushEditingTabIfDirty: (notePath: string, nextKey?: string) => void
   fetchNote: (tabKey: string, opts?: { silent?: boolean; forceResetDraft?: boolean }) => Promise<void>
@@ -204,12 +208,17 @@ export interface NoteEditorSessionApi {
   completeEdit: (tabKey: string) => Promise<void>
   setDraftContent: (tabKey: string, value: string) => void
   setDraftTitle: (tabKey: string, value: string) => void
+  setEditorComposing: (tabKey: string, composing: boolean) => void
   commitTitleRename: (
     tabKey: string,
     options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null; skipNavigation?: boolean },
   ) => Promise<string | null>
   saveEdit: (tabKey: string) => Promise<void>
+  overwriteSave: (tabKey: string) => Promise<void>
   reloadNote: (tabKey: string) => void
+  requestReloadNote: (tabKey: string) => void
+  confirmPendingReload: () => void
+  cancelPendingReload: () => void
   historyDrawer: NoteHistoryDrawerModel
   openAssistant: () => void
   askAiForNote: (tabKey: string) => void
@@ -256,17 +265,50 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
   const renameInFlightByPathRef = useRef<Map<string, Promise<string | null>>>(new Map())
   const selfSavesInFlightRef = useRef(0)
   const selfSaveAckTimestampsRef = useRef<number[]>([])
+  const selfSaveMetaRevConsumedInFlightRef = useRef(0)
   const readReqSeqByPathRef = useRef<Map<string, number>>(new Map())
   const pendingEditAfterFetchRef = useRef<Set<string>>(new Set())
   const completingPathsRef = useRef<Set<string>>(new Set())
+  const composingByPathRef = useRef<Set<string>>(new Set())
+  const pendingRemoteNoteByPathRef = useRef<Map<string, { res: NoteReadResult; baseSha256: string | undefined }>>(
+    new Map(),
+  )
+  const compositionFlushTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const [creating, setCreating] = useState(false)
   const creatingRef = useRef(false)
+  const [pendingReloadTabKey, setPendingReloadTabKey] = useState<string | null>(null)
+
+  const clearCompositionFlushTimer = useCallback((notePath: string): void => {
+    const timer = compositionFlushTimersRef.current.get(notePath)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      compositionFlushTimersRef.current.delete(notePath)
+    }
+  }, [])
 
   useEffect(
     () => () => {
       for (const timer of autoSaveTimersRef.current.values()) clearTimeout(timer)
       autoSaveTimersRef.current.clear()
+      for (const timer of compositionFlushTimersRef.current.values()) clearTimeout(timer)
+      compositionFlushTimersRef.current.clear()
     },
+    [],
+  )
+
+  const recordSelfMutationAck = useCallback((): void => {
+    if (selfSaveMetaRevConsumedInFlightRef.current > 0) {
+      selfSaveMetaRevConsumedInFlightRef.current -= 1
+      return
+    }
+    selfSaveAckTimestampsRef.current.push(Date.now())
+  }, [])
+
+  const isNoteWriteInFlight = useCallback(
+    (notePath: string): boolean =>
+      saveInFlightByPathRef.current.has(notePath) ||
+      renameInFlightByPathRef.current.has(notePath) ||
+      completingPathsRef.current.has(notePath),
     [],
   )
 
@@ -279,36 +321,46 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
   }, [])
 
   const flushSave = useCallback(
-    async (notePath: string): Promise<boolean> => {
+    async (notePath: string, opts?: { forceOverwrite?: boolean }): Promise<boolean> => {
       clearAutoSaveTimer(notePath)
+      let forceOverwriteNext = opts?.forceOverwrite === true
       while (true) {
         const inFlight = saveInFlightByPathRef.current.get(notePath)
         if (inFlight !== undefined) {
           const ok = await inFlight
           if (!mountedRef.current || !ok) return false
-          if (!isNoteContentDirty(sessionsRef.current[notePath])) return true
+          if (!forceOverwriteNext && !isNoteContentDirty(sessionsRef.current[notePath])) return true
           continue
         }
         const cur = sessionsRef.current[notePath]
         if (cur?.note === undefined || !cur.editing) return false
-        if (!isNoteContentDirty(cur)) return true
+        const shouldSave = isNoteContentDirty(cur) || (forceOverwriteNext && cur.saveConflict)
+        if (!shouldSave) return true
+
+        const useForceOverwrite = forceOverwriteNext
+        forceOverwriteNext = false
 
         const runPromise = (async (): Promise<boolean> => {
           try {
+            let overwriteThisAttempt = useForceOverwrite
             while (true) {
               clearAutoSaveTimer(notePath)
               const latest = sessionsRef.current[notePath]
               if (latest?.note === undefined || !latest.editing) return false
-              if (!isNoteContentDirty(latest)) return true
+              const needsSave = isNoteContentDirty(latest) || (overwriteThisAttempt && latest.saveConflict)
+              if (!needsSave) return true
 
               const targetNote = latest.note
               const snapshotContent = latest.draftContent
               const startReloadSeq = latest.reloadSeq
+              const expectedSha256 = overwriteThisAttempt ? latest.conflictRemoteSha256 : targetNote.sha256
+              overwriteThisAttempt = false
 
               patchSession(notePath, (existing) => ({
                 ...existing,
                 saving: true,
                 saveConflict: false,
+                conflictRemoteSha256: undefined,
                 saveError: undefined,
               }))
               selfSavesInFlightRef.current += 1
@@ -317,7 +369,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                   ...vaultActionParam(latest.vaultId),
                   path: targetNote.path,
                   content: snapshotContent,
-                  expectedSha256: targetNote.sha256,
+                  ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
                 })) as NoteSaveResult
 
                 const currentAfter = sessionsRef.current[notePath]
@@ -328,7 +380,8 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                 ) {
                   return false
                 }
-                selfSaveAckTimestampsRef.current.push(Date.now())
+                recordSelfMutationAck()
+                pendingRemoteNoteByPathRef.current.delete(notePath)
                 const savedContent = res.content
                 const nextTitle = currentAfter.note.title || getNoteBasenameTitle(targetNote.path)
                 const lineCount = countSavedNoteLines(savedContent)
@@ -355,6 +408,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                       : savedContent,
                   saving: false,
                   saveConflict: false,
+                  conflictRemoteSha256: undefined,
                   saveError: undefined,
                   lastSavedAt: Date.now(),
                 }))
@@ -366,6 +420,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                   ...existing,
                   saving: false,
                   saveConflict: conflict,
+                  conflictRemoteSha256: undefined,
                   saveError: conflict ? undefined : notesActionFailed(err, locale),
                 }))
                 return false
@@ -382,7 +437,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         return await runPromise
       }
     },
-    [clearAutoSaveTimer, ctx, hasOpenTabAcrossVaults, locale, mountedRef, patchSession, sessionsRef, updateTabState],
+    [clearAutoSaveTimer, ctx, hasOpenTabAcrossVaults, locale, mountedRef, patchSession, recordSelfMutationAck, sessionsRef, updateTabState],
   )
 
   const scheduleAutoSave = useCallback(
@@ -411,6 +466,102 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     [flushSave, sessionsRef],
   )
 
+  const reconcileRemoteNoteIntoEditingSession = useCallback(
+    (tabKey: string, res: NoteReadResult, baseSha256: string | undefined): 'synced' | 'conflict' | 'deferred' | 'noop' => {
+      const state: { outcome: 'synced' | 'conflict' | 'deferred' | 'noop' } = { outcome: 'noop' }
+      patchSession(tabKey, (existing) => {
+        if (!existing.editing) return existing
+        if (existing.note !== undefined && res.sha256 === existing.note.sha256) {
+          state.outcome = 'noop'
+          return existing
+        }
+        if (
+          isNoteWriteInFlight(tabKey) ||
+          existing.saving ||
+          existing.renamingTitle ||
+          existing.completing
+        ) {
+          state.outcome = 'noop'
+          return existing
+        }
+        if (baseSha256 !== undefined && existing.note?.sha256 !== baseSha256) {
+          state.outcome = 'noop'
+          return existing
+        }
+        if (composingByPathRef.current.has(tabKey)) {
+          pendingRemoteNoteByPathRef.current.set(tabKey, { res, baseSha256 })
+          state.outcome = 'deferred'
+          return existing
+        }
+        if (isNoteSessionDirty(existing) || autoSaveTimersRef.current.has(tabKey)) {
+          clearAutoSaveTimer(tabKey)
+          state.outcome = 'conflict'
+          return {
+            ...existing,
+            loading: false,
+            saveConflict: true,
+            conflictRemoteSha256: res.sha256,
+            saveError: undefined,
+          }
+        }
+        pendingRemoteNoteByPathRef.current.delete(tabKey)
+        state.outcome = 'synced'
+        return {
+          ...existing,
+          note: res,
+          loading: false,
+          error: undefined,
+          draftContent: res.content,
+          draftTitle: res.title,
+          renamingTitle: false,
+          titleError: undefined,
+          saveConflict: false,
+          conflictRemoteSha256: undefined,
+          saveError: undefined,
+          lastSavedAt: undefined,
+          reloadSeq: existing.reloadSeq + 1,
+        }
+      })
+      if (state.outcome === 'synced') {
+        const { relPath } = parseNoteTabKey(tabKey)
+        updateTabState((prev) =>
+          updateTabMeta(prev, tabKey, {
+            label: res.title || getNoteBasenameTitle(relPath),
+            dirty: false,
+          }),
+        )
+      }
+      return state.outcome
+    },
+    [clearAutoSaveTimer, isNoteWriteInFlight, patchSession, updateTabState],
+  )
+
+  const setEditorComposing = useCallback(
+    (tabKey: string, composing: boolean): void => {
+      if (tabKey === '') return
+      if (composing) {
+        clearCompositionFlushTimer(tabKey)
+        composingByPathRef.current.add(tabKey)
+        return
+      }
+      composingByPathRef.current.delete(tabKey)
+      if (!pendingRemoteNoteByPathRef.current.has(tabKey)) return
+      clearCompositionFlushTimer(tabKey)
+      compositionFlushTimersRef.current.set(
+        tabKey,
+        setTimeout(() => {
+          compositionFlushTimersRef.current.delete(tabKey)
+          if (!mountedRef.current || composingByPathRef.current.has(tabKey)) return
+          const pending = pendingRemoteNoteByPathRef.current.get(tabKey)
+          if (pending === undefined) return
+          pendingRemoteNoteByPathRef.current.delete(tabKey)
+          reconcileRemoteNoteIntoEditingSession(tabKey, pending.res, pending.baseSha256)
+        }, 0),
+      )
+    },
+    [clearCompositionFlushTimer, mountedRef, reconcileRemoteNoteIntoEditingSession],
+  )
+
   // --- Per-note read / create / edit / complete / reload ---
   const fetchNote = useCallback(
     async (tabKey: string, opts: { silent?: boolean; forceResetDraft?: boolean } = {}): Promise<void> => {
@@ -418,18 +569,31 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       const { vaultId, relPath } = parseNoteTabKey(tabKey)
       const reqId = (readReqSeqByPathRef.current.get(tabKey) ?? 0) + 1
       readReqSeqByPathRef.current.set(tabKey, reqId)
+      const baseSha256 = sessionsRef.current[tabKey]?.note?.sha256
 
-      patchSession(tabKey, (existing) => ({
-        ...existing,
-        loading: opts.silent === true ? existing.loading : true,
-        error: undefined,
-      }))
+      if (opts.silent !== true || sessionsRef.current[tabKey]?.error !== undefined) {
+        patchSession(tabKey, (existing) => ({
+          ...existing,
+          loading: opts.silent === true ? existing.loading : true,
+          error: undefined,
+        }))
+      }
 
       try {
         const res = (await ctx.callAction('read', { ...vaultActionParam(vaultId), path: relPath })) as NoteReadResult
         if (readReqSeqByPathRef.current.get(tabKey) !== reqId || !hasOpenTabAcrossVaults(tabKey)) return
 
+        const currentSess = sessionsRef.current[tabKey]
+        if (currentSess?.editing === true && opts.forceResetDraft !== true) {
+          reconcileRemoteNoteIntoEditingSession(tabKey, res, baseSha256)
+          return
+        }
+
         const enterInitialEdit = pendingEditAfterFetchRef.current.delete(tabKey)
+        if (opts.forceResetDraft === true) {
+          pendingRemoteNoteByPathRef.current.delete(tabKey)
+          clearCompositionFlushTimer(tabKey)
+        }
         patchSession(tabKey, (existing) => {
           if (existing.editing && opts.forceResetDraft !== true) return existing
           return {
@@ -447,6 +611,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                   saving: false,
                   completing: false,
                   saveConflict: false,
+                  conflictRemoteSha256: undefined,
                   saveError: undefined,
                   lastSavedAt: undefined,
                   initialEditFocus: 'title' as const,
@@ -458,6 +623,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                     renamingTitle: false,
                     titleError: undefined,
                     saveConflict: false,
+                    conflictRemoteSha256: undefined,
                     saveError: undefined,
                     lastSavedAt: undefined,
                     reloadSeq: existing.reloadSeq + 1,
@@ -474,15 +640,29 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         )
       } catch (err) {
         if (readReqSeqByPathRef.current.get(tabKey) !== reqId || !hasOpenTabAcrossVaults(tabKey)) return
-        patchSession(tabKey, (existing) => ({
-          ...existing,
-          loading: false,
-          error: err instanceof Error ? err.message : String(err),
-          ...(opts.silent === true ? {} : { note: undefined }),
-        }))
+        patchSession(tabKey, (existing) => {
+          if (existing.editing && opts.silent === true) {
+            return existing.loading ? { ...existing, loading: false } : existing
+          }
+          return {
+            ...existing,
+            loading: false,
+            error: err instanceof Error ? err.message : String(err),
+            ...(opts.silent === true ? {} : { note: undefined }),
+          }
+        })
       }
     },
-    [ctx, hasOpenTabAcrossVaults, patchSession, pinHostTab, updateTabState],
+    [
+      clearCompositionFlushTimer,
+      ctx,
+      hasOpenTabAcrossVaults,
+      patchSession,
+      pinHostTab,
+      reconcileRemoteNoteIntoEditingSession,
+      sessionsRef,
+      updateTabState,
+    ],
   )
 
   const createNote = useCallback(
@@ -503,7 +683,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         })) as NoteReadResult
         if (!mountedRef.current) return
 
-        selfSaveAckTimestampsRef.current.push(Date.now())
+        recordSelfMutationAck()
         const createdTabKey = makeNoteTabKey(targetVaultId, created.path)
         expandDirAndAncestors(getParentFolder(created.path))
         invalidateNotesVaultIndex(targetVaultId)
@@ -533,6 +713,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
             saving: false,
             completing: false,
             saveConflict: false,
+            conflictRemoteSha256: undefined,
             saveError: undefined,
             lastSavedAt: undefined,
             reloadSeq: 0,
@@ -572,6 +753,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       mountedRef,
       multiDocHosted,
       patchSession,
+      recordSelfMutationAck,
       sessionUploadedAssetsByPathRef,
       stagedRemovedAssetsByPathRef,
       tabStateRef,
@@ -584,6 +766,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       if (sess?.note === undefined || sess.editing) return
       stagedRemovedAssetsByPathRef.current.delete(notePath)
       sessionUploadedAssetsByPathRef.current.delete(notePath)
+      pendingRemoteNoteByPathRef.current.delete(notePath)
+      composingByPathRef.current.delete(notePath)
+      clearCompositionFlushTimer(notePath)
       const baseContent = sess.note.content
       const baseTitle = sess.note.title
       patchSession(notePath, (existing) => ({
@@ -596,6 +781,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         saving: false,
         completing: false,
         saveConflict: false,
+        conflictRemoteSha256: undefined,
         saveError: undefined,
         lastSavedAt: undefined,
         initialEditFocus: focusTarget,
@@ -603,7 +789,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       updateTabState((prev) => pinTab(prev, notePath))
       pinHostTab?.()
     },
-    [patchSession, pinHostTab, sessionUploadedAssetsByPathRef, sessionsRef, stagedRemovedAssetsByPathRef, updateTabState],
+    [clearCompositionFlushTimer, patchSession, pinHostTab, sessionUploadedAssetsByPathRef, sessionsRef, stagedRemovedAssetsByPathRef, updateTabState],
   )
 
   const setDraftTitle = useCallback(
@@ -698,7 +884,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
             if (typeof res?.path !== 'string' || res.path.trim() === '') {
               throw new Error('Rename returned an invalid note path')
             }
-            selfSaveAckTimestampsRef.current.push(Date.now())
+            recordSelfMutationAck()
+            pendingRemoteNoteByPathRef.current.delete(tabKey)
+            clearCompositionFlushTimer(tabKey)
 
             const currentAfter = sessionsRef.current[tabKey] ?? latest
             const currentNote = currentAfter.note ?? latest.note
@@ -804,6 +992,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     [
       applyTabStateAndSyncUrl,
       clearAutoSaveTimer,
+      clearCompositionFlushTimer,
       ctx,
       fetchIndex,
       flushSave,
@@ -811,6 +1000,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
       mountedRef,
       multiDocHosted,
       patchSession,
+      recordSelfMutationAck,
       sessionUploadedAssetsByPathRef,
       sessionsRef,
       setSessionsByPath,
@@ -858,6 +1048,9 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         const candidates = [...new Set([...stagedRemoved, ...uploaded])].filter((p) => !stillReferenced.has(p))
 
         clearAutoSaveTimer(finalTabKey)
+        clearCompositionFlushTimer(finalTabKey)
+        pendingRemoteNoteByPathRef.current.delete(finalTabKey)
+        composingByPathRef.current.delete(finalTabKey)
         if (!renamedInMultiDoc) {
           patchSession(finalTabKey, (existing) => ({
             ...existing,
@@ -868,6 +1061,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
             completing: false,
             saving: false,
             saveConflict: false,
+            conflictRemoteSha256: undefined,
             saveError: undefined,
             initialEditFocus: null,
           }))
@@ -896,6 +1090,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     [
       cleanupUnusedAssetsSilently,
       clearAutoSaveTimer,
+      clearCompositionFlushTimer,
       commitTitleRename,
       ctx,
       deferredIndexTimerRef,
@@ -943,17 +1138,54 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     [commitTitleRename, flushSave, sessionsRef],
   )
 
+  const overwriteSave = useCallback(
+    async (notePath: string): Promise<void> => {
+      const ok = await flushSave(notePath, { forceOverwrite: true })
+      if (!ok) return
+      if (hasPendingTitleRename(sessionsRef.current[notePath])) {
+        await commitTitleRename(notePath, { keepEditing: true, nextFocus: null })
+      }
+    },
+    [commitTitleRename, flushSave, sessionsRef],
+  )
+
   const reloadNote = useCallback(
     (notePath: string): void => {
       if (notePath === '') return
       clearAutoSaveTimer(notePath)
+      clearCompositionFlushTimer(notePath)
+      pendingRemoteNoteByPathRef.current.delete(notePath)
+      composingByPathRef.current.delete(notePath)
       stagedRemovedAssetsByPathRef.current.delete(notePath)
       const uploadedToReclaim = consumeAssetPathsFromSessionMap(sessionUploadedAssetsByPathRef.current, notePath)
       void fetchNote(notePath, { forceResetDraft: true })
       if (uploadedToReclaim.length > 0) void cleanupUnusedAssetsSilently(uploadedToReclaim, notePath)
     },
-    [cleanupUnusedAssetsSilently, clearAutoSaveTimer, fetchNote, sessionUploadedAssetsByPathRef, stagedRemovedAssetsByPathRef],
+    [cleanupUnusedAssetsSilently, clearAutoSaveTimer, clearCompositionFlushTimer, fetchNote, sessionUploadedAssetsByPathRef, stagedRemovedAssetsByPathRef],
   )
+
+  const requestReloadNote = useCallback(
+    (notePath: string): void => {
+      if (notePath === '') return
+      const sess = sessionsRef.current[notePath]
+      if (isNoteSessionDirty(sess)) {
+        setPendingReloadTabKey(notePath)
+        return
+      }
+      reloadNote(notePath)
+    },
+    [reloadNote, sessionsRef],
+  )
+
+  const confirmPendingReload = useCallback((): void => {
+    const tabKey = pendingReloadTabKey
+    setPendingReloadTabKey(null)
+    if (tabKey !== null && tabKey !== '') reloadNote(tabKey)
+  }, [pendingReloadTabKey, reloadNote])
+
+  const cancelPendingReload = useCallback((): void => {
+    setPendingReloadTabKey(null)
+  }, [])
 
   // --- Git version history drawer ---
   const [historyState, setHistoryState] = useState({
@@ -1286,10 +1518,13 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     saveInFlightByPathRef,
     selfSavesInFlightRef,
     selfSaveAckTimestampsRef,
+    selfSaveMetaRevConsumedInFlightRef,
     readReqSeqByPathRef,
     pendingEditAfterFetchRef,
     creating,
     creatingRef,
+    pendingReloadTabKey,
+    isNoteWriteInFlight,
     clearAutoSaveTimer,
     flushSave,
     scheduleAutoSave,
@@ -1300,9 +1535,14 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     completeEdit,
     setDraftContent,
     setDraftTitle,
+    setEditorComposing,
     commitTitleRename,
     saveEdit,
+    overwriteSave,
     reloadNote,
+    requestReloadNote,
+    confirmPendingReload,
+    cancelPendingReload,
     historyDrawer,
     openAssistant,
     askAiForNote,

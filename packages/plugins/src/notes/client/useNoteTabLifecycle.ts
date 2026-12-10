@@ -327,6 +327,7 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
             saving: false,
             completing: false,
             saveConflict: false,
+            conflictRemoteSha256: undefined,
             saveError: undefined,
             initialEditFocus: null,
           }

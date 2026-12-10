@@ -1207,11 +1207,12 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Live meta.rev auto-refresh & split CTA routing: refreshes clean kept-alive notes while preserving open editor & original sha256', async () => {
+  test('Live meta.rev auto-refresh & split CTA routing: refreshes clean reading/editing notes while preserving dirty draft & flagging external conflict', async () => {
     const notesConv = makeNotesConv(7, 'notes')
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [notesConv] })
 
     let serverOverviewBody = '# Vault Overview\n\nInitial server body.'
+    let serverOverviewSha = 'sha-overview-1'
     const harness = createHarness({
       locale: 'en',
       isSplit: true,
@@ -1226,6 +1227,7 @@ describe('notes-client-interactions', () => {
             return {
               ...SAMPLE_NOTES['topics/overview.md']!,
               content: serverOverviewBody,
+              sha256: serverOverviewSha,
               ...noteLineMeta(serverOverviewBody),
             }
           }
@@ -1233,10 +1235,12 @@ describe('notes-client-interactions', () => {
         }
         if (actionId === 'save') {
           const content = String(input['content'] ?? '')
+          serverOverviewBody = content
+          serverOverviewSha = 'sha-overview-saved'
           return {
             path: String(input['path'] ?? ''),
             content,
-            sha256: 'sha-overview-2',
+            sha256: serverOverviewSha,
             modifiedAt: MODIFIED_OVERVIEW_MS + 1000,
             size: content.length,
           }
@@ -1259,38 +1263,40 @@ describe('notes-client-interactions', () => {
       // Live meta.rev increment while reading silently refreshes index & open clean note
       const indexCountBefore = harness.logs.actions.filter((a) => a.actionId === 'index').length
       serverOverviewBody = '# Vault Overview\n\nUpdated silently after assistant turn.'
+      serverOverviewSha = 'sha-overview-2'
       setBuiltinClientStub({ docs: { meta: { rev: 2 } }, conversations: [notesConv] })
       await mounted.rerender()
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'index').length, indexCountBefore + 1)
       assert.ok((stageHost.textContent ?? '').includes('Updated silently after assistant turn.'))
 
-      // Entering Edit mode (clean or dirty) MUST skip meta.rev & manual Refresh note refetches
+      // Clean edit mode silently syncs latest content & sha256 on meta.rev and manual Refresh
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
       await waitForProseMirror(stageHost)
-      const readCountBeforeCleanEditRev = harness.logs.actions.filter((a) => a.actionId === 'read').length
       serverOverviewBody = '# Vault Overview\n\nDisk changed while clean editor is open.'
+      serverOverviewSha = 'sha-overview-3'
       setBuiltinClientStub({ docs: { meta: { rev: 3 } }, conversations: [notesConv] })
       await mounted.rerender()
-      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
+      await waitForCondition(() => getWysiwygBody(stageHost).includes('Disk changed while clean editor is open.'))
+      assert.ok(stageHost.querySelector('.notes-autosave-status') === null, 'clean sync must stay clean')
+      assert.equal(buttonByText(stageHost, 'Done').disabled, false)
 
+      serverOverviewBody = '# Vault Overview\n\nUpdated via manual Refresh in clean edit mode.'
+      serverOverviewSha = 'sha-overview-4'
       const refreshBtn = stageHost.querySelector('button[aria-label="Refresh"]') as HTMLButtonElement | null
       assert.ok(refreshBtn !== null)
       await act(async () => {
         refreshBtn.click()
       })
-      await flushMacrotask()
-      await act(async () => {})
-      assert.equal(harness.logs.actions.filter((a) => a.actionId === 'read').length, readCountBeforeCleanEditRev)
-      assert.ok(stageHost.querySelector('.notes-autosave-status') === null)
-      assert.equal(buttonByText(stageHost, 'Done').disabled, false)
+      await waitForCondition(() => getWysiwygBody(stageHost).includes('Updated via manual Refresh in clean edit mode.'))
 
-      // Dirty draft preserved across meta.rev increment & saves with original sha256
+      // Dirty draft is preserved across meta.rev increment with unchanged sha256 & saves with latest synced sha256
       await setWysiwygBody(stageHost, 'My unsaved local draft text')
       setBuiltinClientStub({ docs: { meta: { rev: 4 } }, conversations: [notesConv] })
       await mounted.rerender()
       assert.equal(getWysiwygBody(stageHost), 'My unsaved local draft text')
+      assert.equal((stageHost.textContent ?? '').includes('Modified on disk'), false, 'unchanged sha256 must not flag conflict')
 
       await act(async () => {
         buttonByText(stageHost, 'Done').click()
@@ -1299,7 +1305,7 @@ describe('notes-client-interactions', () => {
       await act(async () => {})
       const saveCall = harness.logs.actions.find((a) => a.actionId === 'save')
       assert.ok(saveCall !== undefined)
-      assert.equal(saveCall.input['expectedSha256'], 'sha-overview-1')
+      assert.equal(saveCall.input['expectedSha256'], 'sha-overview-4')
     } finally {
       mounted.unmount()
     }

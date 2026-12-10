@@ -1763,4 +1763,40 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     await waitForCondition(() => plain.host.querySelector('.helmx-md-prosemirror') !== null, 'plain mounted')
     assert.ok(plain.host.querySelector('.helmx-md-frontmatter') === null)
   })
+
+  test('document variant preserves caret near current offset on external controlled value updates', async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let setControlledValue: ((next: string) => void) | null = null
+
+    function SyncCursorHarness() {
+      const [val, setVal] = React.useState('First paragraph.\n\nSecond paragraph.\n\nThird paragraph.')
+      setControlledValue = setVal
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          allowSourceMode={false}
+          value={val}
+          onChange={setVal}
+        />
+      )
+    }
+
+    const { host } = mount(<SyncCursorHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'editor mounted')
+
+    await act(async () => {
+      editorRef.current?.focus('start')
+      await Promise.resolve()
+    })
+    assert.equal(editorRef.current!.getCursorContext().isAtDocStart, true)
+
+    await act(async () => {
+      setControlledValue?.('First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nAppended by AI.')
+      await Promise.resolve()
+    })
+    const afterSync = editorRef.current!.getCursorContext()
+    assert.equal(afterSync.isAtDocStart, true, 'document sync must keep caret near start instead of jumping to end')
+    assert.equal(afterSync.isAtDocEnd, false)
+  })
 })

@@ -23,6 +23,8 @@ export interface NoteTabSession {
   saving: boolean
   completing: boolean
   saveConflict: boolean
+  /** Latest remote sha256 observed when a conflict was detected (enables safe CAS overwrite-save). */
+  conflictRemoteSha256: string | undefined
   saveError: string | undefined
   lastSavedAt: number | undefined
   reloadSeq: number

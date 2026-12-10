@@ -98,6 +98,7 @@ function createEmptySession(tabKey: string): NoteTabSession {
     saving: false,
     completing: false,
     saveConflict: false,
+    conflictRemoteSha256: undefined,
     saveError: undefined,
     lastSavedAt: undefined,
     reloadSeq: 0,
@@ -151,6 +152,7 @@ export interface NotesLibraryModel {
   deleteOrphanAssetsChecked: boolean
   setDeleteOrphanAssetsChecked: (checked: boolean) => void
   pendingClose: PendingTabCloseRequest | null
+  pendingReloadTabKey: string | null
   selectVault: (vaultId: string) => void
   addVault: (input: { nodeId?: string; path: string; label?: string; autoCommit?: boolean }) => Promise<NotesVaultInfo>
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
@@ -188,12 +190,17 @@ export interface NotesLibraryModel {
   completeEdit: (tabKey: string) => Promise<void>
   setDraftContent: (tabKey: string, value: string) => void
   setDraftTitle: (tabKey: string, value: string) => void
+  setEditorComposing: (tabKey: string, composing: boolean) => void
   commitTitleRename: (
     tabKey: string,
     options?: { keepEditing?: boolean; nextFocus?: 'title' | 'body' | null },
   ) => Promise<string | null>
   saveEdit: (tabKey: string) => Promise<void>
+  overwriteSave: (tabKey: string) => Promise<void>
   reloadNote: (tabKey: string) => void
+  requestReloadNote: (tabKey: string) => void
+  confirmPendingReload: () => void
+  cancelPendingReload: () => void
   copyNoteContent: (tabKey: string) => Promise<boolean>
   copyNotePath: (notePath: string) => Promise<void>
   requestDelete: (target: PendingDeleteTarget | null) => void
@@ -573,6 +580,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           saving: false,
           completing: false,
           saveConflict: false,
+          conflictRemoteSha256: undefined,
           saveError: undefined,
           lastSavedAt: undefined,
           reloadSeq: 0,
@@ -631,30 +639,44 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       (ts) => now - ts < 2000,
     )
     const anyEditing = Object.values(sessionsRef.current).some((s) => s.editing)
-    if (
+    const deferIndexRefresh =
       anyEditing &&
       (editorDomain.selfSavesInFlightRef.current > 0 || editorDomain.selfSaveAckTimestampsRef.current.length > 0)
-    ) {
-      if (editorDomain.selfSavesInFlightRef.current === 0) editorDomain.selfSaveAckTimestampsRef.current.shift()
+
+    if (deferIndexRefresh) {
+      if (editorDomain.selfSavesInFlightRef.current > 0) {
+        editorDomain.selfSaveMetaRevConsumedInFlightRef.current += 1
+      } else {
+        editorDomain.selfSaveAckTimestampsRef.current.shift()
+      }
       if (deferredIndexTimerRef.current !== null) clearTimeout(deferredIndexTimerRef.current)
       deferredIndexTimerRef.current = setTimeout(() => {
         deferredIndexTimerRef.current = null
         if (mountedRef.current) void vaultDomain.fetchIndex({ silent: true })
       }, 2000)
-      return
+    } else {
+      void vaultDomain.fetchVaults()
+      void vaultDomain.fetchIndex({ silent: true })
     }
 
-    void vaultDomain.fetchVaults()
-    void vaultDomain.fetchIndex({ silent: true })
     for (const notePath of keptAliveKeysRef.current) {
       if (notePath === '') continue
+      if (editorDomain.isNoteWriteInFlight(notePath)) continue
       const sess = sessionsRef.current[notePath]
-      if (sess?.editing === true) continue
       if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
         void editorDomain.fetchNote(notePath, { silent: true })
       }
     }
-  }, [metaRev, vaultDomain.fetchVaults, vaultDomain.fetchIndex, editorDomain.fetchNote, editorDomain.selfSaveAckTimestampsRef, editorDomain.selfSavesInFlightRef])
+  }, [
+    metaRev,
+    vaultDomain.fetchVaults,
+    vaultDomain.fetchIndex,
+    editorDomain.fetchNote,
+    editorDomain.isNoteWriteInFlight,
+    editorDomain.selfSaveAckTimestampsRef,
+    editorDomain.selfSaveMetaRevConsumedInFlightRef,
+    editorDomain.selfSavesInFlightRef,
+  ])
 
   useEffect(() => {
     if (vaultDomain.index === undefined) return
@@ -728,13 +750,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     void vaultDomain.fetchIndex({ force: true })
     for (const notePath of keptAliveKeysRef.current) {
       if (notePath === '') continue
+      if (editorDomain.isNoteWriteInFlight(notePath)) continue
       const sess = sessionsRef.current[notePath]
-      if (sess?.editing === true) continue
       if (sess?.note !== undefined || tabStateRef.current.activeKey === notePath) {
-        void editorDomain.fetchNote(notePath, { silent: notePath !== tabStateRef.current.activeKey })
+        void editorDomain.fetchNote(notePath, {
+          silent: sess?.editing === true || notePath !== tabStateRef.current.activeKey,
+        })
       }
     }
-  }, [vaultDomain.fetchVaults, vaultDomain.fetchIndex, editorDomain.fetchNote])
+  }, [vaultDomain.fetchVaults, vaultDomain.fetchIndex, editorDomain.fetchNote, editorDomain.isNoteWriteInFlight])
 
   // --- Derived list view + debounced FTS5 full-text search supplement ---
   const trimmedQuery = vaultDomain.query.trim()
@@ -911,6 +935,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     deleteOrphanAssetsChecked: tabDomain.deleteOrphanAssetsChecked,
     setDeleteOrphanAssetsChecked: tabDomain.setDeleteOrphanAssetsChecked,
     pendingClose: tabDomain.pendingClose,
+    pendingReloadTabKey: editorDomain.pendingReloadTabKey,
     selectVault: vaultDomain.selectVault,
     addVault: vaultDomain.addVault,
     renameVault: vaultDomain.renameVault,
@@ -948,9 +973,14 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     completeEdit: editorDomain.completeEdit,
     setDraftContent: editorDomain.setDraftContent,
     setDraftTitle: editorDomain.setDraftTitle,
+    setEditorComposing: editorDomain.setEditorComposing,
     commitTitleRename: editorDomain.commitTitleRename,
     saveEdit: editorDomain.saveEdit,
+    overwriteSave: editorDomain.overwriteSave,
     reloadNote: editorDomain.reloadNote,
+    requestReloadNote: editorDomain.requestReloadNote,
+    confirmPendingReload: editorDomain.confirmPendingReload,
+    cancelPendingReload: editorDomain.cancelPendingReload,
     copyNoteContent,
     copyNotePath,
     requestDelete: tabDomain.requestDelete,

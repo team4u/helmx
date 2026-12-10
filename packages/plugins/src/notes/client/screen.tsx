@@ -306,7 +306,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <DropdownMenuItem icon="folder" onSelect={run(() => setMoveNoteTarget({ path: note.path, title: note.title }))}>
             {t(NOTES_COPY.moveNote)}
           </DropdownMenuItem>
-          <DropdownMenuItem icon="refresh-cw" disabled={isEditing} onSelect={run(() => model.reloadNote(item.key))}>
+          <DropdownMenuItem icon="refresh-cw" onSelect={run(() => model.requestReloadNote(item.key))}>
             {t(NOTES_COPY.reloadNote)}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -321,7 +321,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         </>
       )
     },
-    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.reloadNote, model.requestDelete, t],
+    [model.activeTabKey, model.sessionsByPath, model.deleting, model.askAiForNote, model.historyDrawer, model.copyNoteContent, model.copyNotePath, model.requestReloadNote, model.requestDelete, t],
   )
 
   const autoSaveStatusLabel = docEditing
@@ -441,11 +441,13 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}
         onCommitTitleRename={(opts) => model.commitTitleRename(tabKey, opts)}
         onDraftChange={(value) => model.setDraftContent(tabKey, value)}
+        onComposingChange={(composing) => model.setEditorComposing(tabKey, composing)}
         onSaveEdit={() => void model.saveEdit(tabKey)}
+        onOverwriteSave={() => void model.overwriteSave(tabKey)}
         onCompleteEdit={() => void model.completeEdit(tabKey)}
         onRetryRead={() => model.reloadNote(tabKey)}
         onCloseTab={() => model.requestCloseTab(tabKey)}
-        onReloadFromDisk={() => model.reloadNote(tabKey)}
+        onReloadFromDisk={() => model.requestReloadNote(tabKey)}
         onLinkClick={(href, event) => model.handleMarkdownLinkClick(tabKey, href, event)}
         resolveImage={model.getResolveImageForNote(tabKey)}
         onDownloadAsset={(assetPath, filename) => model.downloadAsset(assetPath, filename, tabVaultId)}
@@ -527,7 +529,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             >
               {t(NOTES_COPY.moveNote)}
             </DropdownMenuItem>
-            <DropdownMenuItem icon="refresh-cw" onSelect={() => model.reloadNote(activeNoteTabKey)}>
+            <DropdownMenuItem icon="refresh-cw" onSelect={() => model.requestReloadNote(activeNoteTabKey)}>
               {t(NOTES_COPY.reloadNote)}
             </DropdownMenuItem>
             {!docEditing ? (
@@ -739,6 +741,19 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           inline={props.inlineDrawer}
           onConfirm={model.confirmPendingClose}
           onCancel={model.cancelPendingClose}
+        />
+
+        <ConfirmDialog
+          open={model.pendingReloadTabKey !== null}
+          onOpenChange={(open) => !open && model.cancelPendingReload()}
+          title={t(NOTES_COPY.discardChangesTitle)}
+          description={t(NOTES_COPY.discardReloadBody)}
+          confirmText={t(NOTES_COPY.reloadFromDisk)}
+          cancelText={t(NOTES_COPY.keepEditing)}
+          danger
+          inline={props.inlineDrawer}
+          onConfirm={model.confirmPendingReload}
+          onCancel={model.cancelPendingReload}
         />
 
         <FolderNameDialog

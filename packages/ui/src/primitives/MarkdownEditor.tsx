@@ -996,7 +996,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const inst = editorRef.current
       if (inst === null) return
       if (parsed.body !== inst.getMarkdown()) {
-        inst.setMarkdown(parsed.body)
+        inst.setMarkdown(parsed.body, variant === 'document' ? { preserveSelection: true } : undefined)
       }
     })
 
@@ -1030,7 +1030,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         bodyValueRef.current = resumedParsed.body
         if (resumedParsed.body !== editorRef.current.getMarkdown()) {
           lastEmittedValueRef.current = null
-          editorRef.current.setMarkdown(resumedParsed.body)
+          editorRef.current.setMarkdown(
+            resumedParsed.body,
+            variant === 'document' ? { preserveSelection: true } : undefined,
+          )
         }
         setActiveState(editorRef.current.getActiveState())
         setEditorLoading(false)

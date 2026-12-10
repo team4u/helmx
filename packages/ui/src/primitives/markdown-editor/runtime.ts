@@ -71,6 +71,7 @@ import type {
   MarkdownEditorCursorContext,
   MarkdownEditorRuntime,
   MarkdownHardBreakStyle,
+  MarkdownSetOptions,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 } from './types.js'
@@ -183,6 +184,19 @@ function resolvePreferredTextSelection(doc: ProseNode, edge: 'start' | 'end'): S
     return Selection.findFrom(doc.resolve(0), 1, true) ?? Selection.atStart(doc)
   }
   return Selection.findFrom(doc.resolve(doc.content.size), -1, true) ?? Selection.atEnd(doc)
+}
+
+function resolvePreservedTextSelection(doc: ProseNode, prevFrom: number): Selection {
+  const clampedPos = Math.max(0, Math.min(prevFrom, doc.content.size))
+  const resolved = doc.resolve(clampedPos)
+  if (resolved.parent.isTextblock) {
+    return TextSelection.create(doc, clampedPos)
+  }
+  return (
+    Selection.findFrom(resolved, -1, true) ??
+    Selection.findFrom(resolved, 1, true) ??
+    resolvePreferredTextSelection(doc, 'end')
+  )
 }
 
 function isDocVisuallyEmpty(doc: ProseNode): boolean {
@@ -1456,7 +1470,7 @@ export async function createMarkdownWysiwygEditor(
         controlAttrs = { ...nextAttrs }
         withView(syncViewDomAttributes)
       },
-      setMarkdown(nextMarkdown) {
+      setMarkdown(nextMarkdown, setOptions?: MarkdownSetOptions) {
         if (destroyed || editor === null) return
         preserveTrailingNewline = nextMarkdown.endsWith('\n')
         lastSerialized = nextMarkdown
@@ -1469,9 +1483,14 @@ export async function createMarkdownWysiwygEditor(
           }
           suppressUserChange = true
           try {
+            const prevFrom = view.state.selection.from
             let tr = view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content)
             tr = tr.setMeta('addToHistory', false)
-            tr = tr.setSelection(resolvePreferredTextSelection(tr.doc, 'end'))
+            tr = tr.setSelection(
+              setOptions?.preserveSelection === true
+                ? resolvePreservedTextSelection(tr.doc, prevFrom)
+                : resolvePreferredTextSelection(tr.doc, 'end'),
+            )
             view.dispatch(tr)
           } finally {
             suppressUserChange = false

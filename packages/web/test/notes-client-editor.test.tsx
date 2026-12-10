@@ -766,7 +766,7 @@ describe('notes-client-editor', () => {
         },
       ])
 
-      // Entering Edit mode disables Ask AI and Reload from disk in unified TabStrip `...` menu
+      // Entering Edit mode disables Ask AI while keeping Reload from disk available in unified TabStrip `...` menu
       await act(async () => {
         buttonByText(stageHost, 'Edit').click()
       })
@@ -776,7 +776,7 @@ describe('notes-client-editor', () => {
       const editAskItem = editMenuItems.find((el) => (el.textContent ?? '').includes('Ask AI'))
       const editReloadItem = editMenuItems.find((el) => (el.textContent ?? '').includes('Reload from disk'))
       assert.ok(editAskItem !== undefined && editAskItem.getAttribute('aria-disabled') === 'true', 'Ask AI menu item must be disabled in edit mode')
-      assert.ok(editReloadItem !== undefined && editReloadItem.getAttribute('aria-disabled') === 'true', 'Reload menu item must be disabled in edit mode')
+      assert.ok(editReloadItem !== undefined && editReloadItem.getAttribute('aria-disabled') !== 'true', 'Reload menu item must stay enabled in edit mode')
       await act(async () => {
         document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
       })
@@ -1763,6 +1763,192 @@ describe('notes-client-editor', () => {
           delete (navigator as unknown as { clipboard?: unknown }).clipboard
         }
       }
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('Edit-mode live sync: self-save followed by immediate AI edit, IME deferral, TOCTOU dirty conflict with safe reload/overwrite exits, and background 404 preservation', async () => {
+    let metaRev = 1
+    setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] })
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const notePath = 'topics/overview.md'
+    let holdRead: ReturnType<typeof createDeferred<void>> | null = null
+    let failRead404 = false
+    let saveSeq = 1
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      autoSaveDelayMs: 60_000,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') {
+          if (holdRead !== null) {
+            const g = holdRead
+            holdRead = null
+            await g.promise
+          }
+          if (failRead404) {
+            throw Object.assign(new Error('not_found'), { code: 'not_found', status: 404 })
+          }
+          return structuredClone(noteStore[String(input['path'] ?? '')])
+        }
+        if (actionId === 'save') {
+          const p = String(input['path'] ?? '')
+          const expectedSha = input['expectedSha256']
+          const current = noteStore[p]!
+          if (expectedSha !== undefined && expectedSha !== current.sha256) {
+            throw Object.assign(new Error('modified on disk'), { code: 'conflict', status: 409 })
+          }
+          saveSeq += 1
+          const content = String(input['content'] ?? '')
+          const nextSha = `sha-save-${saveSeq}`
+          noteStore[p] = {
+            ...current,
+            content,
+            ...noteLineMeta(content),
+            sha256: nextSha,
+            modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000,
+            size: content.length,
+          }
+          // Mirror backend: bump meta.rev synchronously BEFORE save response resolves
+          metaRev += 1
+          setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] })
+          return {
+            path: p,
+            content,
+            sha256: nextSha,
+            modifiedAt: noteStore[p]!.modifiedAt,
+            size: content.length,
+          }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: notePath })
+    const bumpExternalNote = async (content: string, sha256: string): Promise<void> => {
+      noteStore[notePath] = {
+        ...noteStore[notePath]!,
+        content,
+        ...noteLineMeta(content),
+        sha256,
+        modifiedAt: Date.now(),
+        size: content.length,
+      }
+      metaRev += 1
+      setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] })
+      await mounted.rerender()
+    }
+
+    try {
+      const { stageHost } = mounted
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      const pm = await waitForProseMirror(stageHost)
+
+      // 1. Self-save followed immediately (< 2s) by an AI edit MUST sync into clean edit mode (never swallowed by selfSaveAck)
+      await setWysiwygBody(stageHost, 'Local saved paragraph')
+      await act(async () => {
+        pm.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true }))
+      })
+      await mounted.rerender()
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
+
+      await bumpExternalNote('Local saved paragraph\n\nAppended immediately by AI.', 'sha-ai-1')
+      await waitForCondition(() => getWysiwygBody(stageHost).includes('Appended immediately by AI.'))
+      assert.equal((stageHost.textContent ?? '').includes('Modified on disk'), false)
+
+      // 2. IME composition guard: external update during compositionstart is deferred until compositionend
+      await act(async () => {
+        pm.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      })
+      await bumpExternalNote('Updated during cancelled IME', 'sha-ai-ime-cancel')
+      await flushMacrotask()
+      await act(async () => {})
+      assert.equal(
+        getWysiwygBody(stageHost).includes('Updated during cancelled IME'),
+        false,
+        'remote sync must NOT interrupt active IME composition',
+      )
+      // Cancel IME without mutating doc -> deferred sync applies cleanly on compositionend
+      await act(async () => {
+        pm.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      })
+      await waitForCondition(() => getWysiwygBody(stageHost).includes('Updated during cancelled IME'))
+
+      // IME commit makes editor dirty -> deferred sync transitions to conflict without overwriting committed text
+      await act(async () => {
+        pm.dispatchEvent(new Event('compositionstart', { bubbles: true }))
+      })
+      await bumpExternalNote('Updated during committed IME', 'sha-ai-ime-commit')
+      await flushMacrotask()
+      await act(async () => {})
+      await setWysiwygBody(stageHost, '中文已上屏草稿')
+      await act(async () => {
+        pm.dispatchEvent(new Event('compositionend', { bubbles: true }))
+      })
+      await waitForCondition(() => (stageHost.textContent ?? '').includes('Modified on disk'))
+      assert.equal(getWysiwygBody(stageHost), '中文已上屏草稿', 'committed IME draft must never be overwritten')
+
+      // 3. Conflict banner exposes both Reload latest (with dirty ConfirmDialog) and Overwrite with my changes (CAS)
+      await act(async () => {
+        buttonByText(stageHost, 'Reload latest').click()
+      })
+      assert.ok((stageHost.textContent ?? '').includes('Discard unsaved changes?'), 'reloading dirty draft must confirm first')
+      await act(async () => {
+        buttonByText(stageHost, 'Keep editing').click()
+      })
+      assert.equal(getWysiwygBody(stageHost), '中文已上屏草稿')
+
+      // Overwrite with my changes uses the proactively observed remote sha256 (`sha-ai-ime-commit`) for safe CAS!
+      await act(async () => {
+        buttonByText(stageHost, 'Overwrite with my changes').click()
+      })
+      await waitForCondition(() => !(stageHost.textContent ?? '').includes('Modified on disk'))
+      const overwriteCall = harness.logs.actions.filter((a) => a.actionId === 'save').at(-1)
+      assert.ok(overwriteCall !== undefined)
+      assert.equal(overwriteCall.input['expectedSha256'], 'sha-ai-ime-commit')
+      assert.equal(noteStore[notePath]!.content, '中文已上屏草稿')
+
+      // 4. TOCTOU race: read starts while clean, user edits before read resolves -> preserves draft & flags conflict
+      const readGate = createDeferred<void>()
+      holdRead = readGate
+      await bumpExternalNote('Remote edit racing with user typing', 'sha-race-remote')
+      await setWysiwygBody(stageHost, 'User started typing mid-read')
+      await act(async () => {
+        readGate.resolve()
+      })
+      await waitForCondition(() => (stageHost.textContent ?? '').includes('Modified on disk'))
+      assert.equal(getWysiwygBody(stageHost), 'User started typing mid-read', 'in-flight read must not clobber newly typed text')
+
+      // Confirming Reload latest discards dirty draft and loads remote version
+      await act(async () => {
+        buttonByText(stageHost, 'Reload latest').click()
+      })
+      const confirmButtons = [...stageHost.querySelectorAll('button')].filter(
+        (b) => (b.textContent ?? '').trim() === 'Reload latest',
+      )
+      await act(async () => {
+        confirmButtons[confirmButtons.length - 1]!.click()
+      })
+      await waitForCondition(() => getWysiwygBody(stageHost).includes('Remote edit racing with user typing'))
+      assert.equal((stageHost.textContent ?? '').includes('Modified on disk'), false)
+
+      // 5. Background 404 during edit (e.g. external delete/rename) keeps editor mounted and preserves draft
+      await setWysiwygBody(stageHost, 'Draft preserved despite external 404')
+      failRead404 = true
+      metaRev += 1
+      setBuiltinClientStub({ docs: { meta: { rev: metaRev } }, conversations: [] })
+      await mounted.rerender()
+      await flushMacrotask()
+      await act(async () => {})
+      assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null, 'background 404 must not unmount active editor')
+      assert.equal(getWysiwygBody(stageHost), 'Draft preserved despite external 404')
     } finally {
       mounted.unmount()
     }
