@@ -35,6 +35,7 @@ export type HelmxShortcutAction =
   | 'toggle-model-picker'
   | 'toggle-profile-picker'
   | 'toggle-process-groups'
+  | 'toggle-outline'
   | 'run-plugin-command'
   | 'toggle-plus-menu'
   | 'focus-composer'
@@ -68,7 +69,7 @@ export interface ResolveNewTopicTargetInput {
   locale: HelmxLocale
 }
 
-export type ShortcutCatalogSectionKey = 'navigation' | 'conversation' | 'composer' | 'lists'
+export type ShortcutCatalogSectionKey = 'current-view' | 'navigation' | 'conversation' | 'composer' | 'lists'
 
 export interface ShortcutCatalogItem {
   id: string
@@ -86,6 +87,7 @@ export interface ShortcutCatalogSection {
 export interface BuildShortcutCatalogInput {
   pluginCommands: ReadonlyArray<QualifiedUiSpec<CommandSpec>>
   composerCompleters?: ReadonlyArray<QualifiedUiSpec<ComposerCompleterSpec>>
+  activeTarget?: ResolvedTarget
   locale: HelmxLocale
   t?: WebMessageTranslator
 }
@@ -139,6 +141,8 @@ export const hasNonModelPickerDialogOpen = (): boolean =>
   hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.composer-model-popover)')
 export const hasNonProfilePickerDialogOpen = (): boolean =>
   hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
+export const hasNonOutlinePopoverDialogOpen = (): boolean =>
+  hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not(.right-stage-overlay-dialog)')
 export const hasNonPlusMenuOverlayOpen = (): boolean =>
   hasVisibleOverlay('[role="menu"]:not(.composer-plus-menu), [role="listbox"]')
 
@@ -163,6 +167,32 @@ export function isInlineInputEscapeTarget(target: EventTarget | null): boolean {
     typeof HTMLElement !== 'undefined' &&
     target instanceof HTMLElement &&
     target.closest('.pane-topbar input') !== null
+  )
+}
+
+/**
+ * Whether an Escape event originated inside a non-modal docked preview window
+ * (`role="complementary"` / `.helmx-modal-docked`), so host Escape handlers never
+ * leak into arming primary `Esc × 2` abort or closing a right preview tab.
+ */
+export function isDockedWindowEscapeTarget(target: EventTarget | null): boolean {
+  return (
+    typeof HTMLElement !== 'undefined' &&
+    target instanceof HTMLElement &&
+    target.closest('.helmx-modal-docked, [role="complementary"][data-window-mode="docked"]') !== null
+  )
+}
+
+/**
+ * Whether an Escape event target is an editable control inside the right split
+ * stage, where Escape must never un-maximize or close the right-stage tab.
+ */
+export function isRightStageEditableTarget(target: EventTarget | null): boolean {
+  if (!isEditableShortcutTarget(target)) return false
+  return (
+    typeof HTMLElement !== 'undefined' &&
+    target instanceof HTMLElement &&
+    target.closest('[data-helmx-panel="split"], .helmx-right-pane') !== null
   )
 }
 
@@ -193,6 +223,21 @@ export const isApplePlatform = (): boolean => isProtocolApplePlatform()
 export const formatModShortcut = (key: string): string => formatShortcutDisplay(`Mod+${key}`)
 export const formatModShiftShortcut = (key: string): string => formatShortcutDisplay(`Mod+Shift+${key}`)
 export const formatAltShortcut = (key: string): string => formatShortcutDisplay(`Alt+${key}`)
+export const formatAltShiftShortcut = (key: string): string => formatShortcutDisplay(`Alt+Shift+${key}`)
+export const formatShiftShortcut = (key: string): string => formatShortcutDisplay(`Shift+${key}`)
+
+/**
+ * Strict platform `Mod` matcher: `Cmd` (`metaKey && !ctrlKey`) on Apple platforms,
+ * `Ctrl` (`ctrlKey && !metaKey`) elsewhere — never hijacks macOS `Ctrl+<key>` chords.
+ */
+export function isModModifier(
+  event: ShortcutKeyEventShape,
+  apple: boolean = isApplePlatform(),
+): boolean {
+  return apple
+    ? Boolean(event.metaKey) && !event.ctrlKey
+    : Boolean(event.ctrlKey) && !event.metaKey
+}
 
 export function resolveShortcutKeyLower(event: ShortcutKeyEventShape): string {
   const code = event.code ?? ''
@@ -267,6 +312,233 @@ export function isAltCloseTabKey(event: ShortcutKeyEventShape): boolean {
   return isBareAltChord(event) && (event.code === 'KeyW' || event.key.toLowerCase() === 'w')
 }
 
+export function isAltTabStepKey(event: ShortcutKeyEventShape): -1 | 1 | null {
+  if (!isBareAltChord(event)) return null
+  if (event.code === 'BracketLeft' || event.key === '[') return -1
+  if (event.code === 'BracketRight' || event.key === ']') return 1
+  return null
+}
+
+export function isAltShiftReopenTabKey(event: ShortcutKeyEventShape): boolean {
+  return (
+    !isImeComposing(event, false) &&
+    Boolean(event.altKey) &&
+    Boolean(event.shiftKey) &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    (event.code === 'KeyT' || event.key.toLowerCase() === 't')
+  )
+}
+
+export function isFocusRegionCycleKey(event: ShortcutKeyEventShape): -1 | 1 | null {
+  if (isImeComposing(event, false)) return null
+  if (event.altKey || event.ctrlKey || event.metaKey) return null
+  if (event.key !== 'F6' && event.code !== 'F6') return null
+  return event.shiftKey ? -1 : 1
+}
+
+export function isBareSlashSearchKey(event: ShortcutKeyEventShape): boolean {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
+  return isSlashShortcutKey(event, { blockProcessKeyCode: true })
+}
+
+export type FocusRegionKind = 'sidebar' | 'primary' | 'split' | 'docked' | 'minimized-bar'
+
+export interface FocusRegionEntry {
+  readonly kind: FocusRegionKind
+  readonly element: HTMLElement
+  readonly panel?: FocusedPanel
+}
+
+const REGION_TABBABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'textarea:not([disabled])',
+  'select:not([disabled])',
+  'summary',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+function isRegionVisible(element: HTMLElement): boolean {
+  if (!element.isConnected) return false
+  if (element.hasAttribute('hidden') || element.hasAttribute('inert') || element.getAttribute('aria-hidden') === 'true') {
+    return false
+  }
+  return isElementVisibleInDocument(element, { checkInert: true, checkVisibilityStyle: true })
+}
+
+function isControlTabbableInRegion(element: HTMLElement, boundary: HTMLElement): boolean {
+  if (!element.isConnected) return false
+  if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') return false
+  if (element.getAttribute('tabindex') === '-1') return false
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
+  return isElementVisibleInDocument(element, {
+    stopAt: boundary,
+    checkInert: true,
+    checkVisibilityStyle: true,
+  })
+}
+
+function findFirstVisibleMatching(
+  container: HTMLElement,
+  selector: string,
+  requireTabbable = true,
+): HTMLElement | null {
+  for (const el of Array.from(container.querySelectorAll<HTMLElement>(selector))) {
+    if (requireTabbable) {
+      if (isControlTabbableInRegion(el, container)) return el
+    } else if (
+      el.isConnected &&
+      !el.hasAttribute('disabled') &&
+      el.getAttribute('aria-disabled') !== 'true' &&
+      el.closest('[hidden], [inert], [aria-hidden="true"]') === null &&
+      isElementVisibleInDocument(el, { stopAt: container, checkInert: true, checkVisibilityStyle: true })
+    ) {
+      return el
+    }
+  }
+  return null
+}
+
+/** Collect visible top-level shell focus regions in deterministic `F6` cycling order. */
+export function collectVisibleFocusRegions(doc: Document = document): FocusRegionEntry[] {
+  const regions: FocusRegionEntry[] = []
+  const seen = new Set<HTMLElement>()
+  const pushIfVisible = (entry: FocusRegionEntry | null): void => {
+    if (entry === null || seen.has(entry.element) || !isRegionVisible(entry.element)) return
+    seen.add(entry.element)
+    regions.push(entry)
+  }
+
+  const sidebar = doc.querySelector<HTMLElement>('aside.helmx-sidebar')
+  if (sidebar !== null) pushIfVisible({ kind: 'sidebar', element: sidebar })
+
+  const primary = doc.querySelector<HTMLElement>('[data-helmx-panel="primary"]')
+  if (primary !== null) pushIfVisible({ kind: 'primary', panel: 'primary', element: primary })
+
+  const split = doc.querySelector<HTMLElement>('[data-helmx-panel="split"]')
+  if (split !== null) pushIfVisible({ kind: 'split', panel: 'split', element: split })
+
+  for (const docked of Array.from(
+    doc.querySelectorAll<HTMLElement>('.helmx-modal-docked[data-window-mode="docked"], [role="complementary"].helmx-modal-docked'),
+  )) {
+    pushIfVisible({ kind: 'docked', element: docked })
+  }
+
+  const minimizedBar = doc.querySelector<HTMLElement>('.helmx-modal-minimized-bar')
+  if (minimizedBar !== null) pushIfVisible({ kind: 'minimized-bar', element: minimizedBar })
+
+  return regions
+}
+
+/** Move DOM focus cleanly to the primary focus target inside a top-level region or pane container. */
+export function focusVisibleElementInContainer(
+  container: HTMLElement,
+  options?: { preferSelector?: string },
+): HTMLElement | null {
+  if (!isRegionVisible(container)) return null
+  if (options?.preferSelector !== undefined) {
+    const preferred = findFirstVisibleMatching(container, options.preferSelector, true)
+    if (preferred !== null) {
+      preferred.focus({ preventScroll: true })
+      return preferred
+    }
+  }
+  const first = findFirstVisibleMatching(container, REGION_TABBABLE_SELECTOR, true)
+  if (first !== null) {
+    first.focus({ preventScroll: true })
+    return first
+  }
+  if (!container.hasAttribute('tabindex')) {
+    container.tabIndex = -1
+  }
+  container.focus({ preventScroll: true })
+  return container
+}
+
+export function focusElementInRegion(region: FocusRegionEntry): HTMLElement | null {
+  if (region.kind === 'sidebar') {
+    const context = region.element.querySelector<HTMLElement>('.sidebar-context')
+    if (context !== null && isRegionVisible(context)) {
+      const target =
+        findFirstVisibleMatching(context, '.sidebar-scroll [tabindex="0"], .sidebar-scroll [aria-current="page"]', true) ??
+        findFirstVisibleMatching(context, REGION_TABBABLE_SELECTOR, true)
+      if (target !== null) {
+        target.focus({ preventScroll: true })
+        return target
+      }
+    }
+    return focusVisibleElementInContainer(region.element, {
+      preferSelector: '.activity-rail [tabindex="0"], .activity-rail [aria-current="page"], .activity-rail [aria-pressed="true"]',
+    })
+  }
+  if (region.kind === 'docked') {
+    return focusVisibleElementInContainer(region.element, {
+      preferSelector: '.preview-modal-body[tabindex="0"], .skill-reader-scroll[tabindex="0"]',
+    })
+  }
+  if (region.kind === 'minimized-bar') {
+    return focusVisibleElementInContainer(region.element, {
+      preferSelector: '.helmx-modal-minimized-restore',
+    })
+  }
+  return focusVisibleElementInContainer(region.element)
+}
+
+export type PanelSearchFocusTarget =
+  | { readonly kind: 'input'; readonly element: HTMLInputElement }
+  | { readonly kind: 'toggle-button'; readonly element: HTMLButtonElement }
+
+/**
+ * Find the active focused panel's toolbar `<SearchBox>` input for bare `/`,
+ * falling back to the visible sidebar filter input (or its toggle button).
+ */
+export function findActivePanelSearchTarget(
+  panel: FocusedPanel,
+  doc: Document = document,
+): PanelSearchFocusTarget | null {
+  const pane = doc.querySelector<HTMLElement>(`[data-helmx-panel="${panel}"]`)
+  if (pane !== null && isRegionVisible(pane)) {
+    const toolbarSearch = findFirstVisibleMatching(
+      pane,
+      '.screen-toolbar .search-box input:not([disabled]), .search-box-toolbar input:not([disabled])',
+      true,
+    )
+    if (toolbarSearch instanceof HTMLInputElement) {
+      return { kind: 'input', element: toolbarSearch }
+    }
+    const anySearch = findFirstVisibleMatching(pane, '.search-box input:not([disabled])', true)
+    if (anySearch instanceof HTMLInputElement) {
+      return { kind: 'input', element: anySearch }
+    }
+  }
+
+  const sidebar = doc.querySelector<HTMLElement>('aside.helmx-sidebar')
+  if (sidebar !== null && isRegionVisible(sidebar)) {
+    const sidebarInput = findFirstVisibleMatching(
+      sidebar,
+      '.sidebar-search-input:not([disabled]), .sidebar-search input:not([disabled]), .search-box input:not([disabled])',
+      true,
+    )
+    if (sidebarInput instanceof HTMLInputElement) {
+      return { kind: 'input', element: sidebarInput }
+    }
+    const filterToggle = findFirstVisibleMatching(
+      sidebar,
+      'button.sidebar-filter-toggle:not([disabled])',
+      true,
+    )
+    if (filterToggle instanceof HTMLButtonElement) {
+      return { kind: 'toggle-button', element: filterToggle }
+    }
+  }
+
+  return null
+}
+
 export function resolveAdjacentConversationId(
   sequence: ReadonlyArray<number>,
   activeConversationId: number | undefined,
@@ -293,20 +565,34 @@ function buildCatalogItems(
 }
 
 export function buildShortcutCatalog(input: BuildShortcutCatalogInput): ShortcutCatalogSection[] {
-  const { pluginCommands, locale } = input
+  const { pluginCommands, activeTarget, locale } = input
   const t = input.t ?? createWebTranslator(locale)
 
   const navigationItems = buildCatalogItems(
     [
       ['nav:command-palette', formatModShortcut('K'), 'modals.shortcuts.item.commandPalette'],
       [
+        'nav:cycle-focus-region',
+        `F6 / ${formatShiftShortcut('F6')}`,
+        'modals.shortcuts.item.cycleFocusRegion',
+        'modals.shortcuts.item.cycleFocusRegionDesc',
+      ],
+      ['nav:focus-search', '/', 'modals.shortcuts.item.focusSearch', 'modals.shortcuts.item.focusSearchDesc'],
+      [
         'nav:adjacent-conversation',
         `${formatAltShortcut('↑')} / ${formatAltShortcut('↓')}`,
         'modals.shortcuts.item.adjacentConversation',
         'modals.shortcuts.item.adjacentConversationDesc',
       ],
+      [
+        'nav:switch-tab',
+        `${formatAltShortcut('[')} / ${formatAltShortcut(']')}`,
+        'modals.shortcuts.item.switchTab',
+        'modals.shortcuts.item.switchTabDesc',
+      ],
       ['nav:new-topic', formatModShiftShortcut('O'), 'modals.shortcuts.item.newTopic', 'modals.shortcuts.item.newTopicDesc'],
       ['nav:close-tab', formatAltShortcut('W'), 'modals.shortcuts.item.closeTab', 'modals.shortcuts.item.closeTabDesc'],
+      ['nav:reopen-tab', formatAltShiftShortcut('T'), 'modals.shortcuts.item.reopenTab'],
       ['nav:exit-right-panel', 'Esc', 'modals.shortcuts.item.exitRightPanel', 'modals.shortcuts.item.exitRightPanelDesc'],
       ['nav:toggle-sidebar', formatModShortcut('B'), 'modals.shortcuts.item.toggleSidebar'],
       ['nav:open-shortcuts', formatModShortcut('/'), 'modals.shortcuts.item.openShortcuts'],
@@ -318,6 +604,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     [
       ['conv:focus-composer', formatModShortcut('I'), 'modals.shortcuts.item.focusComposer'],
       ['conv:toggle-workbench', formatModShortcut('J'), 'modals.shortcuts.item.toggleWorkbench'],
+      ['conv:toggle-outline', formatModShortcut('G'), 'modals.shortcuts.item.toggleOutline'],
       ['conv:switch-model', 'Ctrl+L', 'modals.shortcuts.item.switchModel'],
       ['conv:toggle-plus-menu', 'Ctrl+;', 'modals.shortcuts.item.togglePlusMenu'],
       ['conv:toggle-process-steps', 'Ctrl+O', 'modals.shortcuts.item.toggleProcessSteps'],
@@ -326,6 +613,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
     t,
   )
 
+  const currentViewItems: ShortcutCatalogItem[] = []
   for (const cmd of pluginCommands) {
     const shortcut = typeof cmd.spec.shortcut === 'string' ? cmd.spec.shortcut.trim() : ''
     const label = shortcut !== '' ? resolveLocalizedText(cmd.spec.title, locale).trim() : ''
@@ -334,12 +622,35 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       cmd.spec.description !== undefined
         ? resolveLocalizedText(cmd.spec.description, locale).trim() || undefined
         : undefined
-    conversationItems.push({
+    const item: ShortcutCatalogItem = {
       id: `plugin:${cmd.pluginId}/${cmd.spec.id}`,
       keys: formatShortcutDisplay(shortcut),
       label,
       ...(description !== undefined ? { description } : {}),
-    })
+    }
+
+    const screenIds = cmd.spec.screenIds
+    if (screenIds !== undefined && screenIds.length > 0) {
+      if (
+        activeTarget?.kind === 'screen' &&
+        activeTarget.pluginId === cmd.pluginId &&
+        screenIds.includes(activeTarget.screenId)
+      ) {
+        currentViewItems.push(item)
+      }
+      continue
+    }
+
+    const surfaces = cmd.spec.surfaces
+    const isConversationOnlySurface =
+      surfaces !== undefined &&
+      surfaces.length > 0 &&
+      surfaces.every((surface) => surface === 'conversation' || surface === 'agent')
+    if (cmd.spec.scope !== undefined || cmd.spec.slash !== undefined || isConversationOnlySurface) {
+      conversationItems.push(item)
+    } else {
+      navigationItems.push(item)
+    }
   }
 
   const hasMentionCompleter = (input.composerCompleters ?? []).some((c) => c.spec.trigger === '@')
@@ -365,6 +676,9 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
   )
 
   return [
+    ...(currentViewItems.length > 0
+      ? [{ key: 'current-view' as const, title: t('modals.shortcuts.section.currentView'), items: currentViewItems }]
+      : []),
     { key: 'navigation', title: t('modals.shortcuts.section.navigation'), items: navigationItems },
     { key: 'conversation', title: t('modals.shortcuts.section.conversation'), items: conversationItems },
     { key: 'composer', title: t('modals.shortcuts.section.composer'), items: buildCatalogItems(composerSpecs, t) },

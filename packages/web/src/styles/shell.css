@@ -48,18 +48,27 @@
   flex-shrink: 0;
   transition: background 120ms ease, color 120ms ease, box-shadow 120ms ease;
 }
-.rail-btn:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
-.rail-btn-active,
-.rail-btn-active:focus-visible {
+.rail-btn:focus-visible {
   outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.rail-btn-active {
   background: var(--nav-active-bg);
   color: var(--nav-active-fg);
   box-shadow: var(--seg-edge);
 }
+.rail-btn-active:focus-visible {
+  outline: none;
+  background: var(--nav-active-bg);
+  color: var(--nav-active-fg);
+  box-shadow: var(--seg-edge), 0 0 0 2px var(--focus-ring);
+}
 
 @media (hover: hover) {
-  .rail-btn:hover { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
-  .rail-btn-active:hover { outline: none; background: var(--nav-active-bg); color: var(--nav-active-fg); box-shadow: var(--seg-edge); }
+  .rail-btn:hover { background: var(--bg-hover); color: var(--fg); }
+  .rail-btn-active:hover { background: var(--nav-active-bg); color: var(--nav-active-fg); }
 }
 
 .rail-quick-badge {
@@ -144,7 +153,9 @@
 .helmx-skip-link:focus-visible { transform: none; opacity: 1; pointer-events: auto; }
 
 .helmx-main-stage { flex: 1 1 0%; min-width: 0; height: 100%; display: flex; overflow: hidden; }
-.helmx-main-stage:focus { outline: none; }
+.helmx-main-stage:focus,
+.helmx-primary-pane:focus,
+.helmx-right-pane:focus { outline: none; }
 
 .helmx-primary-pane {
   flex: 1;
@@ -224,7 +235,7 @@
 @media (hover: hover) {
   .helmx-split-resizer:hover::after { opacity: 1; }
 }
-.helmx-split-resizer:focus-visible { outline: none; box-shadow: none; }
+.helmx-split-resizer:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
 
 .helmx-primary-pane[data-helmx-panel-focused='true']::after,
 .helmx-right-pane[data-helmx-panel-focused='true']::after {

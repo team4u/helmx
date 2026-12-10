@@ -117,6 +117,10 @@ export function ProfileDetailDrawer({
   const titleText = isNew
     ? t('profiles.drawer.newTitle')
     : form.name || form.id || profile?.name || profile?.id || t('profiles.drawer.titleFallback')
+  const saveDisabled = isNew && !profileIdValid(form.id.trim())
+  const submitProfile = () => {
+    if (!editor.busy && !saveDisabled) void editor.save()
+  }
 
   return (
     <DetailDrawer
@@ -124,6 +128,7 @@ export function ProfileDetailDrawer({
       inline={inline}
       onClose={editor.requestClose}
       onEscapeKeyDown={handleDrawerEscapeKeyDown}
+      onSubmit={submitProfile}
       title={titleText}
       titleClassName="break-word"
       titleExtra={
@@ -141,7 +146,7 @@ export function ProfileDetailDrawer({
       footer={
         <ResourceEditorFooter
           editor={editor}
-          saveDisabled={isNew && !profileIdValid(form.id.trim())}
+          saveDisabled={saveDisabled}
           deleteLabel={t('profiles.drawer.delete')}
           saveLabel={t('profiles.drawer.save')}
         />
@@ -174,6 +179,7 @@ export function ProfileDetailDrawer({
         system={form.system}
         disabled={editor.busy}
         onSystemChange={(text) => patch({ system: text, systemEdited: true })}
+        onSave={submitProfile}
       />
 
       {/* Plugin extension slots (e.g. builtin:memory long-term memory section) */}

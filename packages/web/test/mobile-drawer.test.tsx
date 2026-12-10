@@ -1081,7 +1081,7 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
     )
     const modal = document.querySelector<HTMLElement>('.palette-modal')!
     assert.ok(modal !== null, 'Command Palette opens on mobile')
-    const allOpts = [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')]
+    const allOpts = [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [role="option"][data-idx]')]
     const coderOptIdx = allOpts.findIndex((o) => o.textContent?.includes('Open agent: Coder'))
     assert.ok(coderOptIdx >= 0)
     for (let i = 0; i < coderOptIdx; i++) {

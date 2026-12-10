@@ -1226,7 +1226,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
 }
 
 export function resolveSelectedIndex(
-  rows: ReadonlyArray<OmniboxItem>,
+  rows: ReadonlyArray<{ readonly id: string }>,
   selectedId: string | null,
 ): number {
   if (rows.length === 0) return -1

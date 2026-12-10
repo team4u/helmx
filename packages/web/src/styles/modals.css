@@ -116,12 +116,15 @@
 .omnibox-row.nav-item-active .omnibox-close-tab-btn,
 .omnibox-row:focus-within .omnibox-close-tab-btn { opacity: 1; pointer-events: auto; }
 
-.palette-listbox .nav-item:focus-visible,
 .palette-listbox .nav-item.nav-item-active {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.palette-listbox .nav-item:focus-visible {
   outline: none;
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
 }
 
 .palette-group-header {
@@ -152,6 +155,12 @@
 .palette-listbox .nav-item + .palette-group-header,
 .palette-group-header + .palette-group-header { margin-top: 4px; }
 .loading-state.palette-empty { justify-content: center; padding: 18px 12px; }
+.omnibox-action-row-wrap { display: flex; justify-content: flex-end; padding: 2px 6px 4px; }
+.omnibox-action-row.is-selected {
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
 .omnibox-load-more { display: flex; justify-content: center; padding: 6px 8px 4px; flex-shrink: 0; }
 .palette-status-notice { margin: 2px 2px 4px; font-size: 12px; }
 
@@ -164,6 +173,10 @@
   overflow-y: auto;
   background: var(--bg-subtle);
   flex-shrink: 0;
+}
+.palette-preview:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 .palette-preview-header {
   display: flex;
@@ -228,7 +241,11 @@
   color: var(--fg-muted);
   font-size: 11.5px;
 }
-.palette-footer-shortcuts-btn:focus-visible { outline: none; color: var(--fg); box-shadow: none; }
+.palette-footer-shortcuts-btn:focus-visible {
+  outline: none;
+  color: var(--fg);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
 
 .palette-close-btn {
   height: 22px;
@@ -282,10 +299,10 @@
   .omnibox-row:hover .omnibox-secondary-btn,
   .omnibox-row:hover .omnibox-close-tab-btn { opacity: 1; pointer-events: auto; }
   .palette-listbox .nav-item:hover,
-  .palette-listbox .nav-item.nav-item-active:hover { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
+  .palette-listbox .nav-item.nav-item-active:hover { background: var(--bg-hover); color: var(--fg); }
   .omnibox-view-all-btn:hover,
   .omnibox-filter-surface-btn:hover { color: var(--fg); }
-  .palette-footer-shortcuts-btn:hover { outline: none; color: var(--fg); box-shadow: none; }
+  .palette-footer-shortcuts-btn:hover { color: var(--fg); }
   .shortcuts-row:hover { background: var(--bg-subtle); }
 }
 

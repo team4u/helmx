@@ -74,12 +74,13 @@ export function OmniboxHeader({
               <span className="omnibox-context-pill-text">
                 {t('modals.omnibox.contextPill', { label: surfaceLabel })}
               </span>
+              <Kbd size="sm" desktopOnly>{formatShortcutDisplay('Alt+C')}</Kbd>
             </span>
             <button
               type="button"
               className="helmx-toolbar-pill-clear"
               aria-label={t('modals.omnibox.contextPillClear', { label: surfaceLabel })}
-              title={t('modals.omnibox.contextPillClear', { label: surfaceLabel })}
+              title={`${t('modals.omnibox.contextPillClear', { label: surfaceLabel })} (${formatShortcutDisplay('Alt+C')})`}
               onClick={onClearContextOnly}
             >
               <HelmxIcon name="x" size={11} />
@@ -179,13 +180,14 @@ export function OmniboxScopeBar({
           className="helmx-toolbar-pill omnibox-context-toggle-btn"
           data-omnibox-context-toggle="true"
           aria-label={t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })}
-          title={t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })}
+          title={`${t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })} (${formatShortcutDisplay('Alt+C')})`}
           onClick={onEnableContextOnly}
         >
           {surfaceIcon !== undefined && <HelmxIcon name={surfaceIcon} size={12} />}
           <span className="omnibox-context-toggle-text">
             {t('modals.omnibox.filterToSurface', { label: surfaceLabel })}
           </span>
+          <Kbd size="sm" desktopOnly>{formatShortcutDisplay('Alt+C')}</Kbd>
         </button>
       )}
     </div>
@@ -259,6 +261,7 @@ export interface OmniboxPreviewProps {
   conversationId: number | undefined
   locale: HelmxLocale
   t: WebMessageTranslator
+  previewRef?: React.RefObject<HTMLDivElement | null>
   onRun: () => void
   onCollapse: () => void
 }
@@ -270,11 +273,12 @@ export function OmniboxPreview({
   conversationId,
   locale,
   t,
+  previewRef,
   onRun,
   onCollapse,
 }: OmniboxPreviewProps): React.JSX.Element {
   return (
-    <div className="palette-preview">
+    <div ref={previewRef} tabIndex={-1} className="palette-preview">
       <div className="palette-preview-header">
         <span className="palette-preview-title">
           {resolveLocalizedText(spec.title, locale)} · {pluginId}

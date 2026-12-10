@@ -267,7 +267,12 @@ export function SkillReaderView({
       </div>
 
       {/* Single scrollable reader: metadata table and body share one content flow */}
-      <div className="skill-reader-scroll flex-1 flex-col gap-2">
+      <div
+        className="skill-reader-scroll flex-1 flex-col gap-2"
+        tabIndex={0}
+        role="region"
+        aria-label={activeDisplayPath}
+      >
         <div className="skill-reader-body flex-col" data-mode={richText ? 'rich' : 'source'}>
           {error ? (
             <Callout tone="err">

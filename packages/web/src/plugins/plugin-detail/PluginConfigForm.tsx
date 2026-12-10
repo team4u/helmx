@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
 import { useOptionalStoreActions } from '../../lib/store-context.js'
@@ -18,6 +18,8 @@ export interface PluginConfigFormProps {
   onSaved: () => void
   /** 内联渲染下拉菜单（便于测试与抽屉内断言）。 */
   inline?: boolean
+  /** Optional ref populated with the current save handler (for parent `DetailDrawer.onSubmit`). */
+  submitRef?: React.MutableRefObject<(() => void) | null>
 }
 
 /**
@@ -32,6 +34,7 @@ export function PluginConfigForm({
   locale,
   onSaved,
   inline = false,
+  submitRef,
 }: PluginConfigFormProps): React.JSX.Element {
   const t = useMemo(() => createWebTranslator(locale), [locale])
   const actions = useOptionalStoreActions()
@@ -40,16 +43,26 @@ export function PluginConfigForm({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [resettingKey, setResettingKey] = useState<string | null>(null)
+  const saveRef = useRef<() => void>(() => {})
 
   useEffect(() => {
     setValues(initialPluginConfigValues(config))
   }, [config])
+
+  useEffect(() => {
+    if (submitRef === undefined) return
+    submitRef.current = entries.length > 0 ? () => saveRef.current() : null
+    return () => {
+      submitRef.current = null
+    }
+  }, [submitRef, entries.length])
 
   if (entries.length === 0) {
     return <HelperText>{t('plugins.config.empty')}</HelperText>
   }
 
   const save = async () => {
+    if (saving) return
     setSaving(true)
     setError(null)
     try {
@@ -66,6 +79,9 @@ export function PluginConfigForm({
     } finally {
       setSaving(false)
     }
+  }
+  saveRef.current = () => {
+    void save()
   }
 
   // 单字段重置：发送 { [key]: null } 清除用户显式覆写值（或已存密钥），回退 schema.default。

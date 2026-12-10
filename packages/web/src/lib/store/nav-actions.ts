@@ -314,6 +314,7 @@ export function createStoreNavActions(
     host.patchNav({
       rightStage: nextStage,
       rightCollapsed: false,
+      focusedPanel: 'split',
       workbenchTab: tab,
       workbenchParams: nextParams,
     })
@@ -393,7 +394,7 @@ export function createStoreNavActions(
       return
     }
     if (!nav.rightCollapsed) return
-    host.patchNav({ rightCollapsed: false })
+    host.patchNav({ rightCollapsed: false, focusedPanel: 'split' })
   }
 
   const closeRightStage = (): void => {

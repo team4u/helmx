@@ -14,19 +14,34 @@
  * shortcuts (Alt+ArrowUp / Alt+ArrowDown) keep working inside the lists.
  */
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { isImeComposingEvent } from '@helmx/ui'
 
 /** Focusable items roved by ArrowUp / ArrowDown in the working set: group headers and row main buttons (DOM order). */
 export const SIDEBAR_WORKING_SET_ROVING_SELECTOR = '.sidebar-overview-section-toggle, .nav-item-main.nav-open'
 
+/** Row containers pairing a primary item with trailing actions in the working set. */
+export const SIDEBAR_WORKING_SET_ROW_SELECTOR = '.sidebar-overview-section-head, .nav-item'
+
+/** Trailing / auxiliary row controls kept out of Tab order and reached via ArrowRight / ArrowLeft. */
+export const SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR =
+  '.sidebar-section-new-topic-btn, .nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
+
 /** Focusable items roved in the views / settings spaces: row main buttons. */
 export const SIDEBAR_NAV_GROUP_ROVING_SELECTOR = '.nav-item-main.nav-open'
 
-const ROW_TRAILING_ACTION_SELECTOR = '.nav-item-row-actions button, .sidebar-split-action button'
+const ROW_TRAILING_ACTION_SELECTOR =
+  '.nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
 
 /** Whether a plain (unmodified, non-IME) key event may drive list navigation. */
 function isPlainNavigationKey(event: ReactKeyboardEvent<HTMLElement>, key: 'ArrowLeft' | 'ArrowRight'): boolean {
-  if (event.key !== key || event.defaultPrevented || event.nativeEvent.isComposing) return false
-  return !event.altKey && !event.ctrlKey && !event.metaKey
+  if (event.key !== key || event.defaultPrevented || isImeComposingEvent(event)) return false
+  return !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+}
+
+function collectEnabledRowActions(row: Element): HTMLButtonElement[] {
+  return Array.from(row.querySelectorAll<HTMLButtonElement>(ROW_TRAILING_ACTION_SELECTOR)).filter(
+    (btn) => !btn.disabled && btn.getAttribute('aria-disabled') !== 'true',
+  )
 }
 
 /**
@@ -41,32 +56,54 @@ export function handleSidebarNavKeys(event: ReactKeyboardEvent<HTMLElement>): bo
   if (!(target instanceof Element)) return false
   const right = key === 'ArrowRight'
 
-  const sectionToggle = target.closest('.sidebar-overview-section-toggle')
-  if (sectionToggle !== null) {
-    const expanded = sectionToggle.getAttribute('aria-expanded') === 'true'
-    if (right !== expanded) {
-      event.preventDefault()
-      ;(sectionToggle as HTMLButtonElement).click()
-      return true
+  const sectionHead = target.closest('.sidebar-overview-section-head')
+  if (sectionHead !== null) {
+    const sectionToggle = target.closest('.sidebar-overview-section-toggle')
+    if (sectionToggle !== null) {
+      const expanded = sectionToggle.getAttribute('aria-expanded') === 'true'
+      if (right !== expanded) {
+        event.preventDefault()
+        ;(sectionToggle as HTMLButtonElement).click()
+        return true
+      }
+      if (right) {
+        const plusBtn = sectionHead.querySelector<HTMLButtonElement>('.sidebar-section-new-topic-btn:not([disabled])')
+        if (plusBtn !== null) {
+          event.preventDefault()
+          plusBtn.focus()
+          return true
+        }
+      }
+      return false
+    }
+    const plusBtn = target.closest('.sidebar-section-new-topic-btn')
+    if (plusBtn !== null && !right) {
+      const toggle = sectionHead.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
+      if (toggle !== null) {
+        event.preventDefault()
+        toggle.focus()
+        return true
+      }
     }
     return false
   }
 
   const row = target.closest('.nav-item')
   if (row === null) return false
-  const insideTrailing = target.closest('.nav-item-row-actions, .sidebar-split-action') !== null
+  const actions = collectEnabledRowActions(row)
+  const currentAction = target.closest<HTMLButtonElement>(ROW_TRAILING_ACTION_SELECTOR)
+  const actionIdx = currentAction !== null ? actions.indexOf(currentAction) : -1
   if (right) {
-    if (insideTrailing) return false
-    const trigger = row.querySelector<HTMLButtonElement>(ROW_TRAILING_ACTION_SELECTOR)
-    if (trigger === null) return false
+    const nextAction = actionIdx >= 0 ? actions[actionIdx + 1] : actions[0]
+    if (nextAction === undefined) return false
     event.preventDefault()
-    trigger.focus()
+    nextAction.focus()
     return true
   }
-  if (!insideTrailing) return false
-  const main = row.querySelector<HTMLButtonElement>('.nav-open')
-  if (main === null) return false
+  if (actionIdx < 0) return false
+  const prevTarget = actionIdx > 0 ? actions[actionIdx - 1] : row.querySelector<HTMLButtonElement>('.nav-open')
+  if (prevTarget === null || prevTarget === undefined) return false
   event.preventDefault()
-  main.focus()
+  prevTarget.focus()
   return true
 }

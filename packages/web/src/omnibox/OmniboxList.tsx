@@ -23,6 +23,8 @@ export interface OmniboxListProps {
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
   onJumpScope: (scope: DedicatedOmniboxScope) => void
   onEnableContextOnly?: () => void
+  showLoadMore?: boolean
+  onLoadMore?: () => void
 }
 
 export function OmniboxList({
@@ -41,8 +43,14 @@ export function OmniboxList({
   onHover,
   onJumpScope,
   onEnableContextOnly,
+  showLoadMore = false,
+  onLoadMore,
 }: OmniboxListProps): React.JSX.Element | null {
-  if (rows.length === 0) return null
+  if (rows.length === 0 && !showLoadMore) return null
+
+  const loadMoreRowId = 'omnibox:load-more'
+  const loadMoreIdx = rowIndexById.get(loadMoreRowId) ?? -1
+  const isLoadMoreSelected = loadMoreIdx >= 0 && loadMoreIdx === selectedIdx
 
   return (
     <div id={listboxId} role="listbox" aria-label={t('modals.palette.resultsAria')} className="palette-listbox">
@@ -51,6 +59,9 @@ export function OmniboxList({
         const showAsyncDivider = section.zone === 'async' && prevZone !== undefined && prevZone !== 'async'
         const sectionHeading = section.title ?? t(omniboxGroupLabelKey(section.key))
         const sectionReactKey = section.sectionId ?? section.key
+        const viewAllRowId = `omnibox:view-all:${sectionReactKey}`
+        const viewAllIdx = rowIndexById.get(viewAllRowId) ?? -1
+        const isViewAllSelected = viewAllIdx >= 0 && viewAllIdx === selectedIdx
 
         return (
           <React.Fragment key={sectionReactKey}>
@@ -94,17 +105,6 @@ export function OmniboxList({
                   {section.directoryAction.label}
                 </Button>
               )}
-              {section.viewAllScope !== undefined && (
-                <Button
-                  type="button"
-                  variant="inline"
-                  size="xs"
-                  className="omnibox-view-all-btn"
-                  onClick={() => onJumpScope(section.viewAllScope!)}
-                >
-                  {t('modals.omnibox.viewAll', { count: section.totalCount })}
-                </Button>
-              )}
             </div>
             {section.items.map((item) => {
               const idx = rowIndexById.get(item.id) ?? -1
@@ -126,9 +126,50 @@ export function OmniboxList({
                 />
               )
             })}
+            {section.viewAllScope !== undefined && (
+              <div className="omnibox-action-row-wrap">
+                <Button
+                  variant="inline"
+                  size="xs"
+                  id={viewAllIdx >= 0 ? `${listboxId}-opt-${viewAllIdx}` : undefined}
+                  role="option"
+                  aria-selected={isViewAllSelected}
+                  tabIndex={-1}
+                  data-idx={viewAllIdx >= 0 ? viewAllIdx : undefined}
+                  data-omnibox-id={viewAllRowId}
+                  className={`omnibox-view-all-btn omnibox-action-row${isViewAllSelected ? ' is-selected' : ''}`}
+                  onMouseEnter={(e) => onHover(viewAllRowId, e.clientX, e.clientY, false)}
+                  onMouseMove={(e) => onHover(viewAllRowId, e.clientX, e.clientY, true)}
+                  onClick={() => onJumpScope(section.viewAllScope!)}
+                >
+                  {t('modals.omnibox.viewAll', { count: section.totalCount })}
+                </Button>
+              </div>
+            )}
           </React.Fragment>
         )
       })}
+      {showLoadMore && onLoadMore !== undefined && (
+        <div className="omnibox-load-more">
+          <Button
+            variant="inline"
+            size="xs"
+            id={loadMoreIdx >= 0 ? `${listboxId}-opt-${loadMoreIdx}` : undefined}
+            role="option"
+            aria-selected={isLoadMoreSelected}
+            tabIndex={-1}
+            data-idx={loadMoreIdx >= 0 ? loadMoreIdx : undefined}
+            data-omnibox-id={loadMoreRowId}
+            data-omnibox-load-more="true"
+            className={`omnibox-load-more-btn omnibox-action-row${isLoadMoreSelected ? ' is-selected' : ''}`}
+            onMouseEnter={(e) => onHover(loadMoreRowId, e.clientX, e.clientY, false)}
+            onMouseMove={(e) => onHover(loadMoreRowId, e.clientX, e.clientY, true)}
+            onClick={onLoadMore}
+          >
+            {t('modals.omnibox.loadMore')}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

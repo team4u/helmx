@@ -1084,3 +1084,129 @@ test('Sidebar 批量管理：全选归档与确认删除请求、通知及自动
     window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
   }
 })
+
+test('Sidebar 键盘全流程：ActivityRail 漫游、Views/Settings Mod+Enter 分屏、单 Tab 焦点站与筛选 Esc 恢复焦点', async () => {
+  const store = makeTestStore({
+    conversations: [
+      conv({ id: 1, title: '主对话', updatedAt: 10_000 }),
+      conv({ id: 2, title: '子任务', parentConversationId: 1, updatedAt: 9500 }),
+      conv({ id: 3, title: '代码评审', profileId: 'coder', updatedAt: 9000 }),
+    ],
+    profiles: [
+      { id: 'assistant', name: '个人助理' },
+      { id: 'coder', name: '编码专员' },
+    ],
+    uiContributions: [HERDR_VIEW],
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+  })
+  activeStore = store
+
+  const host = document.createElement('div')
+  host.id = 'test-root'
+  document.body.appendChild(host)
+  window.localStorage.setItem(SIDEBAR_GROUP_BY_STORAGE_KEY, 'profile')
+  root = createRoot(host)
+
+  try {
+    await act(async () => {
+      root!.render(e(HostStoreProviders, { value: store }, e(LiveSidebar)))
+    })
+
+    // 1. ActivityRail vertical roving
+    const railButtons = [...document.body.querySelectorAll<HTMLButtonElement>('.activity-rail button.rail-btn, .activity-rail .activity-rail-footer button')]
+    assert.ok(railButtons.length >= 4)
+    assert.equal(
+      railButtons.filter((btn) => btn.tabIndex === 0).length,
+      1,
+      'ActivityRail 只保留一个 roving Tab 焦点站',
+    )
+    const firstRail = railButtons[0]!
+    firstRail.focus()
+    await act(async () => {
+      firstRail.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === railButtons[1], 'ArrowDown 在 ActivityRail 内向下移动焦点')
+
+    // 2. SidebarConversationList: profile `+` & descendant-expand pill stay tabIndex=-1; batch checkboxes demoted to tabIndex=-1
+    const newTopicBtns = [...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-section-new-topic-btn')]
+    assert.ok(newTopicBtns.length >= 1)
+    assert.ok(newTopicBtns.every((btn) => btn.tabIndex === -1), '角色分节 + 按钮移出 Tab 链')
+
+    const descToggles = [...document.body.querySelectorAll<HTMLButtonElement>('.sidebar-overview-desc-toggle')]
+    assert.ok(descToggles.length >= 1)
+    assert.ok(descToggles.every((btn) => btn.tabIndex === -1), '后代展开 pill 移出 Tab 链')
+
+    const batchToggle = document.body.querySelector<HTMLButtonElement>('.sidebar-batch-toggle')!
+    await act(async () => {
+      batchToggle.click()
+    })
+    const batchChecks = [...document.body.querySelectorAll<HTMLElement>('.sidebar-batch-check button[role="checkbox"]')]
+    assert.ok(batchChecks.length >= 1)
+    assert.ok(batchChecks.every((btn) => btn.tabIndex === -1), '批量模式行复选框不破坏单 Tab 焦点站')
+    await act(async () => {
+      batchToggle.click()
+    })
+
+    // 3. Filter input Escape IME guard & restore focus to filter toggle button
+    const filterToggle = document.body.querySelector<HTMLButtonElement>('.sidebar-filter-toggle')!
+    await act(async () => {
+      filterToggle.click()
+    })
+    const filterInput = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
+    assert.ok(filterInput !== null)
+    filterInput.focus()
+    await act(async () => {
+      const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      Object.defineProperty(imeEsc, 'isComposing', { value: true })
+      filterInput.dispatchEvent(imeEsc)
+    })
+    assert.ok(
+      document.body.querySelector('.sidebar-search-input') !== null,
+      'IME 合成态 Esc 不得关闭侧栏搜索框',
+    )
+    await act(async () => {
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.body.querySelector('.sidebar-search-input') === null, '非合成态空查询 Esc 收起搜索框')
+    const restoredToggle = document.body.querySelector<HTMLButtonElement>('.sidebar-filter-toggle')!
+    assert.ok(document.activeElement === restoredToggle, '关闭侧栏搜索框后焦点回到筛选开关按钮')
+
+    // 4. Views & Settings nav groups support Mod+Enter split-open
+    const splitCalls: Array<{ target: unknown; opts: unknown }> = []
+    const origOpenTarget = store.actions.openTarget
+    store.actions.openTarget = (target, opts) => {
+      splitCalls.push({ target, opts })
+      origOpenTarget(target, opts)
+    }
+    const spaceButtons = [...document.body.querySelectorAll<HTMLButtonElement>('.activity-rail .rail-space-btn')]
+    assert.equal(spaceButtons.length, 3)
+
+    await act(async () => {
+      spaceButtons[1]!.click()
+    })
+    const viewNavBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-context .nav-open')!
+    assert.ok(viewNavBtn !== null)
+    await act(async () => {
+      viewNavBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal((splitCalls.at(-1)?.opts as { split?: boolean } | undefined)?.split, true, 'ViewNavGroup Mod+Enter 在右侧分屏打开')
+
+    await act(async () => {
+      spaceButtons[2]!.click()
+    })
+    const settingsNavBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-context .nav-open')!
+    assert.ok(settingsNavBtn !== null)
+    await act(async () => {
+      settingsNavBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal((splitCalls.at(-1)?.opts as { split?: boolean } | undefined)?.split, true, 'SettingsNavGroup Mod+Enter 在右侧分屏打开')
+  } finally {
+    if (root) {
+      await act(async () => {
+        root!.unmount()
+      })
+      root = null
+    }
+    window.localStorage.removeItem(SIDEBAR_GROUP_BY_STORAGE_KEY)
+  }
+})

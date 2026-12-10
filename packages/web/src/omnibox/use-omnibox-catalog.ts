@@ -187,7 +187,10 @@ export function useOmniboxCatalog({
 
   const invokePluginCommand = useCallback(
     (cmd: QualifiedCommand) => {
-      if (cmd.spec.acceptsArgs === true) {
+      if (
+        cmd.spec.acceptsArgs === true ||
+        (cmd.spec.actionId === undefined && cmd.spec.target?.trim().startsWith('command:') === true)
+      ) {
         skipCloseAutoFocusRef.current = true
         const detail: HelmxShortcutDetail = {
           action: 'run-plugin-command',

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
-  Button,
   Dialog,
   DialogContent,
   DialogOverlay,
@@ -14,7 +13,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useConversations, useLocationTargets, usePlugins } from '../lib/store-context.js'
-import { formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
+import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
 import {
@@ -26,7 +25,7 @@ import {
 import { OmniboxList } from './OmniboxList.js'
 import { getOmniboxQueryHistory } from './query-history.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
-import type { OmniboxScope } from './types.js'
+import type { DedicatedOmniboxScope, OmniboxItem, OmniboxScope } from './types.js'
 import { useOmniboxCatalog } from './use-omnibox-catalog.js'
 import {
   OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT,
@@ -36,6 +35,21 @@ import {
   useOmniboxSearch,
 } from './use-omnibox-search.js'
 import { useOmniboxSelection } from './use-omnibox-selection.js'
+
+type OmniboxVirtualRow =
+  | { readonly kind: 'item'; readonly id: string; readonly item: OmniboxItem }
+  | { readonly kind: 'view-all'; readonly id: string; readonly scope: DedicatedOmniboxScope }
+  | { readonly kind: 'load-more'; readonly id: string }
+
+function isAltContextToggleKey(e: React.KeyboardEvent): boolean {
+  return (
+    e.altKey &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    (e.code === 'KeyC' || e.key.toLowerCase() === 'c')
+  )
+}
 
 export interface OmniboxModalProps {
   onClose: () => void
@@ -68,6 +82,7 @@ export function OmniboxModal({
 
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const previewRef = useRef<HTMLDivElement | null>(null)
   const historyIdxRef = useRef(-1)
   const draftBeforeHistoryRef = useRef('')
   const attachInputRef = useCallback((el: HTMLInputElement | null) => {
@@ -169,13 +184,108 @@ export function OmniboxModal({
     (search.isComposing || search.searching || !search.settledForCurrentSearch)
   const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
 
-  const selection = useOmniboxSelection(rows, {
+  const previewMatchingCommand = useMemo(
+    () =>
+      previewCmd !== null
+        ? scopedPluginCommands.find(
+            (c) => c.pluginId === previewCmd.pluginId && c.spec.id === previewCmd.spec.id,
+          )
+        : undefined,
+    [previewCmd, scopedPluginCommands],
+  )
+
+  const canLoadMoreRemote = useMemo(() => {
+    if (
+      expanded ||
+      (effectiveScope === 'all' && !effectiveContextOnly) ||
+      effectiveScope === 'tabs' ||
+      remoteQuery === '' ||
+      !search.settledForCurrentSearch ||
+      search.requestFailed
+    ) {
+      return false
+    }
+    const msgThreshold = effectiveContextOnly
+      ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
+      : OMNIBOX_DEFAULT_MESSAGES_THRESHOLD
+    if (
+      (effectiveScope === 'conversations' || effectiveContextOnly) &&
+      search.messages.length >= msgThreshold
+    ) {
+      return true
+    }
+    if (effectiveScope === 'pages' || effectiveScope === 'commands' || effectiveContextOnly) {
+      const countsByPlugin = new Map<string, { count: number; primary: boolean }>()
+      for (const hit of search.pluginItems) {
+        const prev = countsByPlugin.get(hit.pluginId)
+        countsByPlugin.set(hit.pluginId, {
+          count: (prev?.count ?? 0) + 1,
+          primary: prev?.primary === true || hit.contextMatch === 'primary',
+        })
+      }
+      for (const { count, primary } of countsByPlugin.values()) {
+        const threshold = effectiveContextOnly
+          ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
+          : primary
+            ? OMNIBOX_PRIMARY_PLUGIN_THRESHOLD
+            : OMNIBOX_DEFAULT_PLUGIN_THRESHOLD
+        if (count >= threshold) return true
+      }
+    }
+    return false
+  }, [
+    expanded,
+    effectiveScope,
+    effectiveContextOnly,
+    remoteQuery,
+    search.settledForCurrentSearch,
+    search.requestFailed,
+    search.messages.length,
+    search.pluginItems,
+  ])
+
+  const showLoadMore =
+    !expanded &&
+    (effectiveScope !== 'all' || effectiveContextOnly) &&
+    (catalog.hasMoreLocal || canLoadMoreRemote)
+
+  const virtualRows = useMemo<OmniboxVirtualRow[]>(() => {
+    const out: OmniboxVirtualRow[] = []
+    for (const section of sections) {
+      for (const item of section.items) {
+        out.push({ kind: 'item', id: item.id, item })
+      }
+      if (section.viewAllScope !== undefined) {
+        const sectionKey = section.sectionId ?? section.key
+        out.push({
+          kind: 'view-all',
+          id: `omnibox:view-all:${sectionKey}`,
+          scope: section.viewAllScope,
+        })
+      }
+    }
+    if (showLoadMore) {
+      out.push({ kind: 'load-more', id: 'omnibox:load-more' })
+    }
+    return out
+  }, [sections, showLoadMore])
+
+  const selection = useOmniboxSelection(virtualRows, {
     query: parsed.searchText,
     scope: effectiveScope,
     contextOnly: effectiveContextOnly,
     isSearchPending,
   })
-  const { selectedIdx, rowIndexById, listRef, resetSelection, moveSelection, handleRowPointerHover } = selection
+  const { selectedIdx, rowIndexById, listRef, resetSelection, moveSelection, jumpToBoundary, handleRowPointerHover } = selection
+
+  const prevPreviewCmdRef = useRef(previewCmd)
+  useEffect(() => {
+    const prev = prevPreviewCmdRef.current
+    prevPreviewCmdRef.current = previewCmd
+    if (previewCmd !== null && prev !== previewCmd && previewRef.current !== null) {
+      focusVisibleElementInContainer(previewRef.current)
+    }
+  }, [previewCmd])
 
   const handleQueryChange = useCallback(
     (next: string) => {
@@ -224,12 +334,64 @@ export function OmniboxModal({
     inputRef.current?.focus()
   }, [])
 
+  const canFilterToSurface = activeSurfaceSpec.filterable !== false && activeSurfaceSpec.label !== ''
+
+  const runPreviewCommand = useCallback(() => {
+    setPreviewCmd(null)
+    close()
+    if (previewMatchingCommand !== undefined) invokePluginCommand(previewMatchingCommand)
+  }, [close, invokePluginCommand, previewMatchingCommand])
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (search.composingRef.current || isImeComposing(e)) return
+    const targetNode = e.target instanceof Node ? e.target : null
+    const insidePreview = previewCmd !== null && targetNode !== null && previewRef.current?.contains(targetNode) === true
+
+    if (previewCmd !== null) {
+      if (e.key === 'Enter' && !e.altKey && !e.shiftKey) {
+        const isMod = e.metaKey || e.ctrlKey
+        if (isMod) {
+          e.preventDefault()
+          if (previewCmd.spec.actionId !== undefined && previewMatchingCommand !== undefined) {
+            runPreviewCommand()
+          }
+          return
+        }
+        const targetEl = e.target instanceof HTMLElement ? e.target : null
+        const isInnerInteractive =
+          insidePreview &&
+          targetEl !== null &&
+          targetEl !== previewRef.current &&
+          targetEl.closest('button, a[href], input, textarea, select, [contenteditable="true"], [role="button"]') !== null
+        if (isInnerInteractive) {
+          return
+        }
+        e.preventDefault()
+        if (previewCmd.spec.actionId !== undefined && previewMatchingCommand !== undefined) {
+          runPreviewCommand()
+        }
+        return
+      }
+      if (insidePreview) {
+        // Inside the command preview panel, restore standard Tab and arrow/edit behavior.
+        return
+      }
+    }
+
+    if (isAltContextToggleKey(e) && canFilterToSurface) {
+      e.preventDefault()
+      if (contextOnly) {
+        handleClearContextOnly()
+      } else {
+        handleEnableContextOnly()
+      }
+      return
+    }
     if (isAltCloseTabKey(e)) {
       // Unconditionally suppress macOS Option+W (`∑`) character injection into the search box.
       e.preventDefault()
-      const row = selectedIdx >= 0 ? rows[selectedIdx] : undefined
+      const selectedVirtual = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+      const row = selectedVirtual?.kind === 'item' ? selectedVirtual.item : undefined
       if (row?.workspaceTabClosable === true && row.workspaceTabKey !== undefined) {
         catalog.closeWorkspaceTabFromOmnibox(row.workspaceTabKey)
       }
@@ -308,10 +470,23 @@ export function OmniboxModal({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       moveSelection(-1)
+    } else if ((e.key === 'Home' || e.key === 'End') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (virtualRows.length === 0) return
+      e.preventDefault()
+      jumpToBoundary(e.key === 'Home' ? 'start' : 'end')
     } else if (e.key === 'Enter') {
       e.preventDefault()
-      const row = selectedIdx >= 0 ? rows[selectedIdx] : undefined
-      if (row === undefined) return
+      const virtualRow = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+      if (virtualRow === undefined) return
+      if (virtualRow.kind === 'view-all') {
+        handleSelectScope(virtualRow.scope)
+        return
+      }
+      if (virtualRow.kind === 'load-more') {
+        handleLoadMore()
+        return
+      }
+      const row = virtualRow.item
       const secondary = e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && row.secondaryAction !== undefined
       const forceSplit = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey
       executeItem(row, { forceSplit, secondary })
@@ -377,75 +552,12 @@ export function OmniboxModal({
     }
   }
 
-  const previewMatchingCommand = useMemo(
-    () =>
-      previewCmd !== null
-        ? scopedPluginCommands.find(
-            (c) => c.pluginId === previewCmd.pluginId && c.spec.id === previewCmd.spec.id,
-          )
-        : undefined,
-    [previewCmd, scopedPluginCommands],
-  )
-
-  const canLoadMoreRemote = useMemo(() => {
-    if (
-      expanded ||
-      (effectiveScope === 'all' && !effectiveContextOnly) ||
-      effectiveScope === 'tabs' ||
-      remoteQuery === '' ||
-      !search.settledForCurrentSearch ||
-      search.requestFailed
-    ) {
-      return false
-    }
-    const msgThreshold = effectiveContextOnly
-      ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
-      : OMNIBOX_DEFAULT_MESSAGES_THRESHOLD
-    if (
-      (effectiveScope === 'conversations' || effectiveContextOnly) &&
-      search.messages.length >= msgThreshold
-    ) {
-      return true
-    }
-    if (effectiveScope === 'pages' || effectiveScope === 'commands' || effectiveContextOnly) {
-      const countsByPlugin = new Map<string, { count: number; primary: boolean }>()
-      for (const hit of search.pluginItems) {
-        const prev = countsByPlugin.get(hit.pluginId)
-        countsByPlugin.set(hit.pluginId, {
-          count: (prev?.count ?? 0) + 1,
-          primary: prev?.primary === true || hit.contextMatch === 'primary',
-        })
-      }
-      for (const { count, primary } of countsByPlugin.values()) {
-        const threshold = effectiveContextOnly
-          ? OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT
-          : primary
-            ? OMNIBOX_PRIMARY_PLUGIN_THRESHOLD
-            : OMNIBOX_DEFAULT_PLUGIN_THRESHOLD
-        if (count >= threshold) return true
-      }
-    }
-    return false
-  }, [
-    expanded,
-    effectiveScope,
-    effectiveContextOnly,
-    remoteQuery,
-    search.settledForCurrentSearch,
-    search.requestFailed,
-    search.messages.length,
-    search.pluginItems,
-  ])
-
-  const showLoadMore =
-    !expanded &&
-    (effectiveScope !== 'all' || effectiveContextOnly) &&
-    (catalog.hasMoreLocal || canLoadMoreRemote)
   const canRecallQuery = search.query === '' && getOmniboxQueryHistory().length > 0
 
-  const selectedRow = selectedIdx >= 0 ? rows[selectedIdx] : undefined
+  const selectedVirtualRow = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+  const selectedRow = selectedVirtualRow?.kind === 'item' ? selectedVirtualRow.item : undefined
   const activeDescendantId =
-    selectedRow !== undefined ? `${listboxId}-opt-${selectedIdx}` : undefined
+    selectedVirtualRow !== undefined ? `${listboxId}-opt-${selectedIdx}` : undefined
   const contextSuspended = contextOnly && parsed.prefixMode !== null
   const isBusy =
     effectiveScope !== 'tabs' && (search.searching || (isEmptyQuery && search.suggestLoading))
@@ -506,10 +618,8 @@ export function OmniboxModal({
                   conversationId={catalog.activeConversation?.id}
                   locale={locale}
                   t={t}
-                  onRun={() => {
-                    close()
-                    if (previewMatchingCommand !== undefined) invokePluginCommand(previewMatchingCommand)
-                  }}
+                  previewRef={previewRef}
+                  onRun={runPreviewCommand}
                   onCollapse={() => {
                     setPreviewCmd(null)
                     inputRef.current?.focus()
@@ -568,21 +678,9 @@ export function OmniboxModal({
                 onHover={handleRowPointerHover}
                 onJumpScope={handleSelectScope}
                 onEnableContextOnly={handleEnableContextOnly}
+                showLoadMore={showLoadMore}
+                onLoadMore={handleLoadMore}
               />
-
-              {showLoadMore && (
-                <div className="omnibox-load-more">
-                  <Button
-                    type="button"
-                    variant="inline"
-                    size="xs"
-                    data-omnibox-load-more="true"
-                    onClick={handleLoadMore}
-                  >
-                    {t('modals.omnibox.loadMore')}
-                  </Button>
-                </div>
-              )}
             </div>
 
             <OmniboxFooter

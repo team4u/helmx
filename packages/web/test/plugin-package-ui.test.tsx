@@ -897,3 +897,133 @@ test('PluginCenter：顶栏「全部更新」顺序更新、汇总通知、部�
     host.remove()
   }
 })
+
+test('PluginInstallModal & PluginDetailDrawer keyboard: auto-focus source input, IME-guarded Enter, and Mod+Enter submit', async () => {
+  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
+  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = ReactDOMClient.createRoot(host)
+
+  const originalInstall = pluginsApi.install
+  const originalGetConfig = pluginsApi.getConfig
+  const originalSetConfig = pluginsApi.setConfig
+  const originalUpdate = pluginsApi.update
+  const installCalls: string[] = []
+  const setConfigCalls: Array<{ id: string; values: Record<string, unknown> }> = []
+  const updateCalls: string[] = []
+
+  pluginsApi.install = async (source: string) => {
+    installCalls.push(source)
+    return installResult('my-plugin')
+  }
+  pluginsApi.getConfig = async () => ({
+    values: { endpoint: 'https://old.example' },
+    schema: { endpoint: { type: 'string', label: 'Endpoint' } },
+  })
+  pluginsApi.setConfig = async (id: string, values: Record<string, unknown>) => {
+    setConfigCalls.push({ id, values })
+    return { ok: true }
+  }
+  pluginsApi.update = async (id: string) => {
+    updateCalls.push(id)
+    return {
+      record: {
+        id: 'rec-1',
+        pluginId: id,
+        source: { kind: 'npm', raw: 'npm:my-plugin@2.0.0', spec: 'my-plugin@2.0.0' },
+        installPath: '/data/plugins/my-plugin',
+        version: '2.0.0',
+        installedAt: 1,
+        updatedAt: 2,
+      },
+      summary: makeManagedPlugin({ version: '2.0.0' }),
+      changed: true,
+      previousVersion: '1.0.0',
+    }
+  }
+
+  const store = makeTestStore({})
+  try {
+    // 1) PluginInstallModal auto-focuses source input & guards Enter with IME composing
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(PluginInstallModal, { open: true, inline: true, onClose: () => {}, onInstalled: () => {} }),
+        ),
+      )
+    })
+    const sourceInput = host.querySelector<HTMLInputElement>('#plugin-install-source')!
+    assert.ok(sourceInput !== null)
+    assert.ok(document.activeElement === sourceInput, 'PluginInstallModal must auto-focus source input on open')
+
+    await act(async () => {
+      typeIntoInput(sourceInput, 'npm:my-plugin@1.0.0')
+    })
+    const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(imeEnter, 'isComposing', { value: true })
+    await act(async () => {
+      sourceInput.dispatchEvent(imeEnter)
+    })
+    assert.equal(installCalls.length, 0, 'IME composing Enter must not trigger plugin install')
+
+    await act(async () => {
+      sourceInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(installCalls, ['npm:my-plugin@1.0.0'])
+
+    // 2) PluginDetailDrawer Mod+Enter submits config form, and PluginPackageSection guards Enter with IME
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(PluginDetailDrawer, {
+            plugin: makeManagedPlugin(),
+            open: true,
+            inline: true,
+            onClose: () => {},
+            onToggleEnabled: async () => {},
+            toggling: false,
+          }),
+        ),
+      )
+    })
+    const configInput = host.querySelector<HTMLInputElement>('.config-fields input')!
+    assert.ok(configInput !== null)
+    await act(async () => {
+      configInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(setConfigCalls.length, 1, 'Mod+Enter in PluginDetailDrawer submits plugin config form')
+
+    // Change source input IME Enter guard
+    const changeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Change source'))!
+    await act(async () => {
+      changeBtn.click()
+    })
+    const editSourceInput = host.querySelector<HTMLInputElement>('input[aria-label="Change source"]')!
+    await act(async () => {
+      typeIntoInput(editSourceInput, 'npm:my-plugin@2.0.0')
+    })
+    const imeSourceEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(imeSourceEnter, 'isComposing', { value: true })
+    await act(async () => {
+      editSourceInput.dispatchEvent(imeSourceEnter)
+    })
+    assert.equal(updateCalls.length, 0, 'IME composing Enter in PluginPackageSection must not trigger update')
+
+    await act(async () => {
+      editSourceInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(updateCalls, ['my-plugin'])
+  } finally {
+    pluginsApi.install = originalInstall
+    pluginsApi.getConfig = originalGetConfig
+    pluginsApi.setConfig = originalSetConfig
+    pluginsApi.update = originalUpdate
+    await act(async () => { root.unmount() })
+    host.remove()
+  }
+})

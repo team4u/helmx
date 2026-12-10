@@ -421,6 +421,15 @@ export function NodeDetailDrawer({
       aria-label={displayName}
       closeLabel={t('common.close')}
       initialFocus={isNew ? 'first-field' : 'container'}
+      onSubmit={
+        !isLocal || isNew
+          ? () => {
+              if (!busy.token && (!isNew || newNodeId.trim() !== '')) {
+                void handleIssueToken()
+              }
+            }
+          : undefined
+      }
       footer={
         <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
           <div>

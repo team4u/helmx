@@ -12,7 +12,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { resolveSelectedIndex } from './ranker.js'
-import type { OmniboxItem, OmniboxScope } from './types.js'
+import type { OmniboxScope } from './types.js'
 
 export interface UseOmniboxSelectionOptions {
   query?: string
@@ -29,6 +29,7 @@ export interface OmniboxSelection {
   listRef: RefObject<HTMLDivElement | null>
   resetSelection: () => void
   moveSelection: (delta: 1 | -1) => void
+  jumpToBoundary: (edge: 'start' | 'end') => void
   handleRowPointerHover: (rowId: string, clientX: number, clientY: number, isMove: boolean) => void
 }
 
@@ -39,7 +40,7 @@ interface SelectionState {
 }
 
 export function useOmniboxSelection(
-  rows: ReadonlyArray<OmniboxItem>,
+  rows: ReadonlyArray<{ readonly id: string }>,
   options?: UseOmniboxSelectionOptions,
 ): OmniboxSelection {
   const query = options?.query ?? ''
@@ -163,6 +164,22 @@ export function useOmniboxSelection(
     [rows, searchKey, selectedIdx],
   )
 
+  const jumpToBoundary = useCallback(
+    (edge: 'start' | 'end') => {
+      ignoreHoverRef.current = true
+      if (rows.length === 0) return
+      const targetRow = edge === 'start' ? rows[0] : rows[rows.length - 1]
+      if (targetRow !== undefined) {
+        setState((prev) => ({
+          key: searchKey,
+          userSelectedId: targetRow.id,
+          implicitAnchorId: prev.key === searchKey ? prev.implicitAnchorId : null,
+        }))
+      }
+    },
+    [rows, searchKey],
+  )
+
   const handleRowPointerHover = useCallback(
     (rowId: string, clientX: number, clientY: number, isMove: boolean) => {
       const prev = lastPointerPosRef.current
@@ -197,6 +214,7 @@ export function useOmniboxSelection(
     listRef,
     resetSelection,
     moveSelection,
+    jumpToBoundary,
     handleRowPointerHover,
   }
 }

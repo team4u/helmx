@@ -1118,3 +1118,56 @@ test('ConversationOverview DOM: renders live waiting/running stopwatches, settle
     resetServerClock()
   }
 })
+
+test('ConversationOverview keyboard: cross-section grid navigation and ArrowRight/ArrowLeft trailing card menu (triggerTabIndex=-1)', async () => {
+  const store = overviewStore({
+    conversations: [
+      conv({ id: 1, title: '需处理卡片', status: 'blocked', createdAt: 9000 }),
+      conv({ id: 2, title: '运行中卡片', status: 'working', createdAt: 8000 }),
+      conv({ id: 3, title: '空闲卡片', status: 'idle', createdAt: 7000 }),
+    ],
+    primaryTarget: { kind: 'overview' },
+  })
+  const mount = await mountOverview(store)
+  try {
+    const cards = [cardById(mount.container, 1)!, cardById(mount.container, 2)!, cardById(mount.container, 3)!]
+    const openBtns = cards.map((c) => c.querySelector<HTMLButtonElement>('.overview-card-open')!)
+    const menuBtns = cards.map((c) => c.querySelector<HTMLButtonElement>('.overview-card-actions button')!)
+
+    // Mock vertical geometry across 3 distinct sections
+    openBtns.forEach((btn, idx) => {
+      btn.getBoundingClientRect = () =>
+        ({ left: 0, top: idx * 120, width: 300, height: 80, right: 300, bottom: idx * 120 + 80, x: 0, y: idx * 120, toJSON: () => ({}) }) as DOMRect
+    })
+
+    // Card ... menu button must have tabIndex=-1
+    for (const menuBtn of menuBtns) {
+      assert.equal(menuBtn.tabIndex, -1, 'overview card ... menu must be out of Tab order (triggerTabIndex=-1)')
+    }
+
+    // Cross-section ArrowDown / ArrowUp and Home / End walk across all sections
+    openBtns[0]!.focus()
+    await act(async () => {
+      openBtns[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === openBtns[1], 'ArrowDown crosses from section 1 card to section 2 card')
+
+    await act(async () => {
+      openBtns[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === openBtns[2], 'End jumps to last card across all sections')
+
+    // ArrowRight moves into card ... menu, ArrowLeft returns to card open button
+    await act(async () => {
+      openBtns[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === menuBtns[2], 'ArrowRight focuses card ... menu button')
+
+    await act(async () => {
+      menuBtns[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === openBtns[2], 'ArrowLeft returns focus to card open button')
+  } finally {
+    await mount.unmount()
+  }
+})

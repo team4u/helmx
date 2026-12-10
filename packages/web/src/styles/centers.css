@@ -214,6 +214,11 @@
   min-height: 0;
   overflow-y: auto;
 }
+.skill-reader-scroll:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
 
 .skill-reader-toolbar {
   gap: 8px 12px;
