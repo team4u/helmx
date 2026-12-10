@@ -243,7 +243,7 @@ const execRes = await action(
 | `MAX_AGENT_ATTEMPTS` | `1 .. 10`（单次调用 `maxAttempts`） | 断点续跑开启 `retryFailedCalls` 时，允许追加预算至 `previousAttempts + maxAttempts` |
 | `MAX_WORKFLOW_NESTING_DEPTH` | `2` 层嵌套 | 第 3 层调用 `workflow()` 抛出非致命错误阻止无限递归 |
 | `MAX_SCHEMA_BYTES` | `65_536` 字节（64 KiB） | `opts.schema` 超限直接抛出 `ScriptCallOptionError` |
-| `META_EVAL_TIMEOUT_MS` | `100` ms | `export const meta` 字面量求值超时即拒 |
+| `META_EVAL_TIMEOUT_MS` | `2_000` ms | `export const meta` 字面量求值超时即拒 |
 | `ENV_EXEC_MAX_TIMEOUT_MS` | `1_800_000` ms（30 分钟，默认 `120_000` ms） | `gateTimeoutMs` 与 `env.exec` `timeoutMs` 超限拒绝 |
 | 子代理 turn `timeoutMs` | `1_000 .. 3_600_000` ms（1s ~ 60m） | 越界或非整数抛出 `ScriptCallOptionError` |
 

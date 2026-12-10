@@ -17,7 +17,9 @@ import type { MetaExtraction, WorkflowMeta, WorkflowPhaseMeta, WorkflowRuntimeKi
 
 export class WorkflowMetaError extends Error {}
 
-const META_EVAL_TIMEOUT_MS = 100
+// 仅用于兜底拒绝不终止的 meta 表达式（如自旋 IIFE），不是延迟预算：纯字面量求值远低于 1ms，
+// 但高负载机器（CI 并发 + GC 停顿 / 线程饥饿）下 vm 看门狗按墙钟计时，100ms 会误杀合法脚本。
+const META_EVAL_TIMEOUT_MS = 2_000
 const PURE_LITERAL_HINT =
   'The `meta` object must be a PURE LITERAL — no variables, function calls, spreads, or template interpolation.'
 
