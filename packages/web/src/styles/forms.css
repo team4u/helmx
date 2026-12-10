@@ -47,7 +47,7 @@
 .helmx-model-picker-trigger:focus-visible {
   outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 .helmx-model-picker-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
 

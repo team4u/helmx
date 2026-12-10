@@ -17,7 +17,7 @@
 }
 .search-box:focus-within {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
   color: var(--fg);
 }
 .search-box > svg {
@@ -74,7 +74,7 @@
 .search-box-subtle:focus-within {
   background: var(--bg-elevated);
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
 /* 无边框透明表面（命令面板、模型选择器顶栏内嵌搜索） */

@@ -46,7 +46,7 @@
 
 .helmx-select-trigger:focus-visible {
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
 .helmx-select-trigger:disabled {
