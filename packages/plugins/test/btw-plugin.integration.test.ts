@@ -731,4 +731,29 @@ test('builtin:btw integration: cross-profile /btw @reviewer (anti-sycophancy pac
   assert.equal(readBtwDoc(parent.id), null)
 
   await kernel.conversations.waitForIdle(parent.id)
+
+  // Verify real kernel `pi.reset` (`/clear`) stops pre-reset parent history from leaking into cross-profile `<upstream_context>`
+  await kernel.conversations.resetConversation(parent.id)
+  let postResetUserText = ''
+  env.faux.setResponses([
+    fauxAssistantMessage('Fresh post-reset parent reply.'),
+    (ctx) => {
+      postResetUserText = JSON.stringify(ctx.messages.find((m) => m.role === 'user')?.content ?? '')
+      return fauxAssistantMessage('Post-reset reviewer reply.')
+    },
+  ])
+  await kernel.conversations.submitInput(parent.id, 'Fresh post-reset question')
+  await kernel.conversations.waitForIdle(parent.id)
+
+  const postResetCross = (await kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+    question: '@reviewer Check post-reset scope',
+    conversationId: parent.id,
+    keepOpen: false,
+  })) as BtwAskResult
+  assert.equal(postResetCross.status, 'completed')
+  assert.ok(postResetUserText.includes('Fresh post-reset parent reply.'))
+  assert.ok(
+    !postResetUserText.includes('Parent assistant asserts lock B then A is fine.'),
+    'pre-reset parent turns before pi.reset must not leak into cross-profile upstream_context',
+  )
 })

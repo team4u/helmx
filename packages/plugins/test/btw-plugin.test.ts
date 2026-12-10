@@ -418,7 +418,7 @@ describe('btw-plugin pure helpers & client models', () => {
 
     const parentEntries: ConversationEntry[] = [
       { id: 'old-1', kind: 'helmx.input', data: { origin: 'human', text: 'PRE_RESET_LEAK' } },
-      { id: 'rst-1', kind: 'helmx.reset' },
+      { id: 'rst-1', kind: 'pi.reset' },
       { id: 'u1', kind: 'helmx.input', data: { origin: 'human', text: `Use key ${secret}` } },
       {
         id: 'a1',
@@ -446,7 +446,7 @@ describe('btw-plugin pure helpers & client models', () => {
     assert.ok(prompt.includes('<approved_plan title="Previous Approved" artifact_id="art-1" artifact_name="plan.md" />'))
     assert.ok(prompt.includes('[User]: Use key [REDACTED]'))
     assert.ok(prompt.includes('[Parent @assistant]: Parent claims [REDACTED] is safe'))
-    assert.ok(!prompt.includes('PRE_RESET_LEAK'), 'entries prior to helmx.reset must not leak')
+    assert.ok(!prompt.includes('PRE_RESET_LEAK'), 'entries prior to pi.reset must not leak')
     assert.ok(!prompt.includes(secret), 'secrets must be redacted from upstream context')
     assert.ok(prompt.endsWith('\n\nIs this lock order safe?'))
 

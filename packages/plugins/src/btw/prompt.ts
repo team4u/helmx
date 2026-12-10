@@ -360,10 +360,10 @@ export function buildCrossProfileBtwPrompt(input: CrossProfileBtwPromptInput): s
   const maxPlanChars = input.maxPlanChars ?? BTW_UPSTREAM_PLAN_MAX_CHARS
   const { redact } = input
 
-  // Slice after latest reset entry so cleared history does not leak into cross-profile context.
+  // Slice after latest reset entry (`pi.reset`) so cleared history does not leak into cross-profile context.
   let resetIdx = -1
   for (let i = input.parentEntries.length - 1; i >= 0; i -= 1) {
-    if (input.parentEntries[i]?.kind === 'helmx.reset') {
+    if (input.parentEntries[i]?.kind === 'pi.reset') {
       resetIdx = i
       break
     }
