@@ -68,10 +68,13 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
   const [detailsExpanded, setDetailsExpanded] = useState(false)
 
   const popoverRef = useRef<HTMLDivElement | null>(null)
+  const prevConversationIdRef = useRef(conversationId)
   const callActionRef = useRef(ctx.callAction)
   callActionRef.current = ctx.callAction
 
   useEffect(() => {
+    if (prevConversationIdRef.current === conversationId) return
+    prevConversationIdRef.current = conversationId
     setOpen(false)
     setSelectedSeq(null)
     setHistoryReceipts(null)

@@ -25,6 +25,7 @@ import {
   resetSessionDocSubscriptions,
   resetSessionDocTimings,
   restoreSessionDocSubscriptions,
+  retainSessionDoc,
   retrySessionDoc,
   sessionDocTimings,
   subscribeSessionDoc,
@@ -836,6 +837,133 @@ describe("session-docs", () => {
       off()
     } finally {
       patchSessionDocTimings({ reconnectBaseMs: 10, reconnectCapMs: 40 })
+      restore()
+      resetSessionDocSubscriptions()
+    }
+  })
+
+  test('retainSessionDoc：隐藏期间保活缓存与 SSE、后台增量直达、结构相等 snapshot 免通知、超上限按 MRU 裁剪并保留缓存', async () => {
+    resetSessionDocSubscriptions()
+    patchSessionDocTimings({ maxMultiplexSubs: 2 })
+    let fetchCount = 0
+    const controllers: Array<{ push: (chunk: string) => void; subs: string[] }> = []
+    const restore = stubFetch(async (input) => {
+      fetchCount += 1
+      const url = new URL(String(input), 'http://localhost')
+      const subs = url.searchParams.getAll('sub')
+      const streamObj = openStream()
+      controllers.push({ push: streamObj.push, subs })
+      return streamObj.response
+    })
+    const key1: SessionDocKey = { pluginId: 'builtin:steps', docName: 'steps', conversationId: 101 }
+    const key2: SessionDocKey = { pluginId: 'builtin:steps', docName: 'steps', conversationId: 102 }
+    const key3: SessionDocKey = { pluginId: 'builtin:steps', docName: 'steps', conversationId: 103 }
+    try {
+      let notify1Count = 0
+      const releaseRetain1 = retainSessionDoc(key1)
+      const off1 = subscribeSessionDoc(key1, () => { notify1Count += 1 })
+      await until(() => controllers.length === 1, 200)
+      const val1 = { steps: [{ title: 'A', status: 'in_progress' }], version: 1 }
+      controllers[0]!.push(
+        snapshotFrame(1, { pluginId: key1.pluginId, name: key1.docName, conversationId: 101, value: val1 }),
+      )
+      await until(() => getSessionDocState(key1).hasValue, 200)
+      const firstRef = getSessionDocState(key1).value
+      const countAfterFirst = notify1Count
+
+      // 1. 隐藏（退订 refs -> 0，但 retains = 1）：不断流、不清空缓存，后台更新直接落内存
+      off1()
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(fetchCount, 1, '存在 retain 租约时退订不应重建或关闭流')
+      assert.equal(getSessionDocState(key1).hasValue, true)
+      assert.equal(getSessionDocState(key1).value, firstRef)
+
+      const val1Updated = { steps: [{ title: 'A', status: 'done' }], version: 2 }
+      controllers[0]!.push(
+        `event: updated\ndata: ${JSON.stringify({
+          action: 'updated',
+          pluginId: key1.pluginId,
+          name: key1.docName,
+          conversationId: 101,
+          seq: 2,
+          doc: { pluginId: key1.pluginId, name: key1.docName, conversationId: 101, value: val1Updated },
+        })}\n\n`,
+      )
+      await until(() => (getSessionDocState(key1).value as typeof val1Updated | undefined)?.version === 2, 200)
+      assert.equal(notify1Count, countAfterFirst, '隐藏期无 React listener 时不应触发旧组件通知')
+
+      // 2. 唤醒（refs 0 -> 1）：签名未变，零重建流，同步读到后台最新值
+      const off1Again = subscribeSessionDoc(key1, () => { notify1Count += 1 })
+      assert.deepEqual(getSessionDocState(key1).value, val1Updated)
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(fetchCount, 1, '唤醒已入流的保活条目不应重建 SSE')
+
+      // 3. 切到 key2（总 2 <= maxMultiplexSubs=2）：重建流包含 key1+key2；对 key1 下发值完全相同的 snapshot 时复用旧引用且不重复通知
+      off1Again()
+      const releaseRetain2 = retainSessionDoc(key2)
+      const off2 = subscribeSessionDoc(key2, () => {})
+      await until(() => controllers.length === 2, 200)
+      assert.equal(controllers[1]!.subs.length, 2)
+      const ref1BeforeDupSnap = getSessionDocState(key1).value
+      const countBeforeDupSnap = notify1Count
+      controllers[1]!.push(
+        snapshotFrame(1, {
+          pluginId: key1.pluginId,
+          name: key1.docName,
+          conversationId: 101,
+          value: { steps: [{ title: 'A', status: 'done' }], version: 2 },
+        }),
+      )
+      controllers[1]!.push(
+        snapshotFrame(1, { pluginId: key2.pluginId, name: key2.docName, conversationId: 102, value: { version: 1 } }),
+      )
+      await until(() => getSessionDocState(key2).hasValue, 200)
+      assert.equal(getSessionDocState(key1).value, ref1BeforeDupSnap, '值结构等价的 snapshot 必须保留原引用')
+      assert.equal(notify1Count, countBeforeDupSnap, '值与状态均未变时不得重复通知')
+
+      // 4. 切到 key3（总 3 > maxMultiplexSubs=2）：可见 key3 + 最近隐藏 key2 入流，较早隐藏 key1 让出 SSE 但保留缓存
+      off2()
+      const releaseRetain3 = retainSessionDoc(key3)
+      const off3 = subscribeSessionDoc(key3, () => {})
+      await until(() => controllers.length === 3, 200)
+      assert.deepEqual(
+        controllers[2]!.subs,
+        [
+          encodeSessionDocSubParam({ pluginId: key2.pluginId, name: key2.docName, conversationId: 102 }),
+          encodeSessionDocSubParam({ pluginId: key3.pluginId, name: key3.docName, conversationId: 103 }),
+        ],
+        '超过 maxMultiplexSubs 时优先保留可见 key3 与最近隐藏 key2',
+      )
+      assert.equal(getSessionDocState(key1).hasValue, true, '被挤出活跃流的保活条目必须保留快照缓存')
+      assert.equal(getSessionDocState(key1).connected, false)
+      assert.deepEqual(getSessionDocState(key1).value, val1Updated)
+
+      // 5. 唤醒被挤出的 key1：首帧立即命中缓存，随后晋升回活跃流拉新快照
+      off3()
+      const off1Wake = subscribeSessionDoc(key1, () => {})
+      assert.equal(getSessionDocState(key1).hasValue, true, '唤醒首帧同步命中保留缓存')
+      await until(() => controllers.length === 4, 200)
+      assert.ok(
+        controllers[3]!.subs.includes(encodeSessionDocSubParam({ pluginId: key1.pluginId, name: key1.docName, conversationId: 101 })),
+        '被挤出条目唤醒后应重新入流',
+      )
+
+      // 6. 隐藏状态下插件停用与恢复也须保持终态并能恢复
+      off1Wake()
+      evictSessionDocSubscriptions('builtin:steps')
+      assert.match(getSessionDocState(key1).error ?? '', /disabled/i)
+      restoreSessionDocSubscriptions('builtin:steps')
+      assert.equal(getSessionDocState(key1).error, undefined)
+
+      // 7. 全部释放后清空缓存
+      releaseRetain1()
+      releaseRetain2()
+      releaseRetain3()
+      assert.equal(getSessionDocState(key1).hasValue, false)
+      assert.equal(getSessionDocState(key2).hasValue, false)
+      assert.equal(getSessionDocState(key3).hasValue, false)
+    } finally {
+      patchSessionDocTimings({ maxMultiplexSubs: 64 })
       restore()
       resetSessionDocSubscriptions()
     }

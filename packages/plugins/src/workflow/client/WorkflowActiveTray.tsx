@@ -4,7 +4,7 @@
  * active inner view so idle conversations incur zero timer renders.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ComposerScopeProps } from '@helmx/protocol/browser'
 import {
@@ -90,7 +90,10 @@ function ActiveTrayInner(props: {
   const { conversationId, summary, runs } = props
 
   const [expanded, setExpanded] = useState(false)
+  const prevConversationIdRef = useRef(conversationId)
   useEffect(() => {
+    if (prevConversationIdRef.current === conversationId) return
+    prevConversationIdRef.current = conversationId
     setExpanded(false)
   }, [conversationId])
 

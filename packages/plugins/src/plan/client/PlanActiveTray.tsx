@@ -30,8 +30,11 @@ function PlanActiveTrayInner({ conversationId }: { conversationId: number }): Re
 
   const [expanded, setExpanded] = useState(false)
   const [pendingView, setPendingView] = useState<{ conversationId: number; baseDoc: unknown; view: PlanSessionView } | null>(null)
+  const prevConversationIdRef = useRef(conversationId)
 
   useEffect(() => {
+    if (prevConversationIdRef.current === conversationId) return
+    prevConversationIdRef.current = conversationId
     setExpanded(false)
   }, [conversationId])
 

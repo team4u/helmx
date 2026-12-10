@@ -44,7 +44,7 @@ import { DEFAULT_WORKBENCH_TAB, EMPTY_RIGHT_STAGE, type RightStageState } from '
 import { clearPendingEntries, emptyLiveState, type LiveState, type SseCursor } from './live-state.js'
 import { resetPluginClientCache } from './plugin-client.js'
 import { StoreRequestManager } from './request-manager.js'
-import { getSessionDocState, resetSessionDocSubscriptions, retrySessionDoc, subscribeSessionDoc } from './session-docs.js'
+import { getSessionDocState, resetSessionDocSubscriptions, retainSessionDoc, retrySessionDoc, subscribeSessionDoc } from './session-docs.js'
 import {
   applyDocumentLocale,
   applyDocumentTheme,
@@ -371,6 +371,7 @@ export class HelmxExternalStore {
       ensurePluginDoc: this.requestActions.ensurePluginDoc,
       retryPluginDoc: this.requestActions.retryPluginDoc,
       subscribeSessionDoc,
+      retainSessionDoc,
       getSessionDocState,
       getPluginSessionDoc: this.requestActions.getPluginSessionDoc,
       retrySessionDoc,

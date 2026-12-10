@@ -1047,3 +1047,57 @@ test('P1-3：setStoredToken 单调递增 authTokenEpoch，使迟到旧纪元 401
     g.fetch = origFetch
   }
 })
+
+test('mergeConversationDetail：内容无变更时短路返回原 state；追加新条目保留历史条目引用；原位变更照常更新', () => {
+  const e1 = { id: '1', kind: 'helmx.input', text: 'hello' }
+  const e2 = { id: '2', kind: 'pi.assistant', text: 'world', presentationMeta: { done: 1, total: 2 } }
+  let state = applySnapshot(emptyLiveState(), snapshot)
+  state = mergeConversationDetail(state, {
+    ...conv,
+    entries: [e1, e2],
+    nextCursor: 'cursor-1',
+  })
+  const detailBefore = state.conversationDetails[1]!
+  const entriesBefore = detailBefore.entries
+
+  // 1. 唤醒静默刷新返回全新 JSON.parse 克隆对象但语义完全一致 -> 返回原 state 与原 detail 引用
+  const clonedDetail = JSON.parse(JSON.stringify({
+    ...conv,
+    entries: [e1, e2],
+    nextCursor: 'cursor-1',
+  })) as ConversationDetail
+  const sameState = mergeConversationDetail(state, clonedDetail)
+  assert.equal(sameState, state, '无变更刷新必须短路返回原 state 引用')
+  assert.equal(sameState.conversationDetails[1], detailBefore)
+  assert.equal(sameState.conversationDetails[1]?.entries, entriesBefore)
+
+  // 2. 末尾新增一条新消息 -> 历史条目保持 === 引用，仅追加新条目
+  const e3 = { id: '3', kind: 'pi.assistant', text: 'next' }
+  const appendedState = mergeConversationDetail(state, JSON.parse(JSON.stringify({
+    ...conv,
+    entries: [e1, e2, e3],
+    nextCursor: 'cursor-1',
+  })) as ConversationDetail)
+  assert.notEqual(appendedState, state)
+  assert.equal(appendedState.conversationDetails[1]?.entries.length, 3)
+  assert.equal(appendedState.conversationDetails[1]?.entries[0], entriesBefore[0], '历史条目 1 必须复用原引用')
+  assert.equal(appendedState.conversationDetails[1]?.entries[1], entriesBefore[1], '历史条目 2 必须复用原引用')
+  assert.deepEqual(appendedState.conversationDetails[1]?.entries[2], e3)
+
+  // 3. 同 id 条目字段原位变更（非分页回退窗口）-> 不得被错误短路，必须更新
+  const unpagedState = mergeConversationDetail(state, JSON.parse(JSON.stringify({
+    ...conv,
+    entries: [e1, e2],
+  })) as ConversationDetail)
+  const unpagedEntriesBefore = unpagedState.conversationDetails[1]!.entries
+  const mutatedState = mergeConversationDetail(unpagedState, JSON.parse(JSON.stringify({
+    ...conv,
+    entries: [e1, { ...e2, presentationMeta: { done: 2, total: 2 } }],
+  })) as ConversationDetail)
+  assert.notEqual(mutatedState, unpagedState)
+  assert.equal(mutatedState.conversationDetails[1]?.entries[0], unpagedEntriesBefore[0])
+  assert.deepEqual(
+    (mutatedState.conversationDetails[1]?.entries[1] as { presentationMeta?: unknown })?.presentationMeta,
+    { done: 2, total: 2 },
+  )
+})

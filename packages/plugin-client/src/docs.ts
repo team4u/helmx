@@ -18,8 +18,9 @@
  * opened only while a mounted reference exists), with no global events.
  * No component exports in this file (Fast Refresh friendly).
  */
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { PluginDocLoadStatus, PluginDocState } from '@helmx/protocol/browser'
+import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from '@helmx/ui'
 import type {
   PluginClientAuthPort,
   PluginClientDocsPort,
@@ -137,14 +138,64 @@ export function usePluginSessionDocDiagnostics(
   docName: string,
   options?: { conversationId?: number; pluginId?: string },
 ): PluginSessionDocState {
+  const boundary = useKeepAliveBoundary()
   const port: PluginClientDocsPort = usePluginClientHost()
-  const { subscribeSessionDoc, getSessionDocState } = port
+  const { subscribeSessionDoc, getSessionDocState, retainSessionDoc } = port
   const pluginId = options?.pluginId
   const conversationId = options?.conversationId
   const key = useMemo<PluginSessionDocKey | null>(
     () => (pluginId !== undefined && conversationId !== undefined && docName !== '' ? { pluginId, docName, conversationId } : null),
     [pluginId, docName, conversationId],
   )
+  const retainStateRef = useRef<{
+    boundary: KeepAliveBoundaryHandle
+    retainFn: (k: PluginSessionDocKey) => () => void
+    keyId: string
+    release: () => void
+    reg: { unregister: () => void; touch: () => void }
+  } | null>(null)
+
+  useEffect(() => {
+    const releaseCurrent = (): void => {
+      const current = retainStateRef.current
+      if (current === null) return
+      retainStateRef.current = null
+      current.reg.unregister()
+      current.release()
+    }
+
+    if (boundary === null || retainSessionDoc === undefined || key === null) {
+      releaseCurrent()
+      return
+    }
+
+    const keyId = `${key.pluginId}\u0000${key.docName}\u0000${key.conversationId}`
+    const existing = retainStateRef.current
+    if (
+      existing !== null &&
+      existing.boundary === boundary &&
+      existing.retainFn === retainSessionDoc &&
+      existing.keyId === keyId
+    ) {
+      existing.reg.touch()
+    } else {
+      releaseCurrent()
+      const release = retainSessionDoc(key)
+      const reg = boundary.registerCleanup(() => {
+        if (retainStateRef.current?.release === release) {
+          retainStateRef.current = null
+        }
+        release()
+      })
+      retainStateRef.current = { boundary, retainFn: retainSessionDoc, keyId, release, reg }
+    }
+
+    return () => {
+      if (boundary.isHidden()) return
+      releaseCurrent()
+    }
+  }, [boundary, retainSessionDoc, key])
+
   const subscribe = useCallback(
     (listener: () => void) => (key === null ? () => {} : subscribeSessionDoc(key, listener)),
     [subscribeSessionDoc, key],

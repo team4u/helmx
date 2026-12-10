@@ -114,6 +114,7 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
     retryPluginDoc: store.actions.retryPluginDoc,
     getPluginSessionDoc: store.actions.getPluginSessionDoc,
     subscribeSessionDoc: store.actions.subscribeSessionDoc,
+    retainSessionDoc: store.actions.retainSessionDoc,
     getSessionDocState: store.actions.getSessionDocState,
     retrySessionDoc: store.actions.retrySessionDoc,
 

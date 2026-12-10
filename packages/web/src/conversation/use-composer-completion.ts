@@ -13,6 +13,7 @@
  * .ts Fast Refresh rule.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from '@helmx/ui'
 import {
   resolveLocalizedText,
   type ComposerCompleterSpec,
@@ -120,9 +121,11 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
   const { token, completers, conversation, scopeTarget, profileId } = input
   const conversationId = conversation?.id
   const contextKey = `${conversationId ?? ''}:${profileId ?? ''}`
+  const boundary = useKeepAliveBoundary()
   const {
     ensurePluginDoc,
     subscribeSessionDoc,
+    retainSessionDoc,
     getSessionDocState,
     invokePluginAction,
   } = useStoreActions()
@@ -189,6 +192,53 @@ export function useComposerCompletionSources(input: UseComposerCompletionSources
     () => sessionTuples.map((t) => `${t.pluginId.length}:${t.pluginId}/${t.docName}`).join('|'),
     [sessionTuples],
   )
+  const retainedTuplesRef = useRef<{
+    boundary: KeepAliveBoundaryHandle
+    retainFn: typeof retainSessionDoc
+    identity: string
+    release: () => void
+    reg: { unregister: () => void; touch: () => void }
+  } | null>(null)
+  useEffect(() => {
+    const releaseCurrent = (): void => {
+      const current = retainedTuplesRef.current
+      if (current === null) return
+      retainedTuplesRef.current = null
+      current.reg.unregister()
+      current.release()
+    }
+    if (boundary === null || conversationId === undefined || sessionTuples.length === 0) {
+      releaseCurrent()
+      return
+    }
+    const identity = `${conversationId}:${tuplesKey}`
+    const existing = retainedTuplesRef.current
+    if (
+      existing !== null &&
+      existing.boundary === boundary &&
+      existing.retainFn === retainSessionDoc &&
+      existing.identity === identity
+    ) {
+      existing.reg.touch()
+    } else {
+      releaseCurrent()
+      const offs = sessionTuples.map((t) => retainSessionDoc({ ...t, conversationId }))
+      const release = (): void => {
+        for (const off of offs) off()
+      }
+      const reg = boundary.registerCleanup(() => {
+        if (retainedTuplesRef.current?.release === release) {
+          retainedTuplesRef.current = null
+        }
+        release()
+      })
+      retainedTuplesRef.current = { boundary, retainFn: retainSessionDoc, identity, release, reg }
+    }
+    return () => {
+      if (boundary.isHidden()) return
+      releaseCurrent()
+    }
+  }, [boundary, retainSessionDoc, conversationId, tuplesKey, sessionTuples])
   const subscribeSession = useCallback(
     (listener: () => void) => {
       if (sessionTuples.length === 0 || conversationId === undefined) return () => {}

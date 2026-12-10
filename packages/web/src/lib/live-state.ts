@@ -16,6 +16,7 @@ import {
   type PluginSummary,
   type PluginUiContribution,
 } from '@helmx/protocol/browser'
+import { isStructurallyEqual } from './structural-equal.js'
 
 export { isPluginSummaryActive, type PluginActivityLike }
 
@@ -360,6 +361,20 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
     const left = Number(a.id), right = Number(b.id)
     return Number.isSafeInteger(left) && Number.isSafeInteger(right) ? left - right : (a.createdAt ?? 0) - (b.createdAt ?? 0)
   })
+  let nextEntries: ConversationEntry[] = sorted
+  if (current !== undefined) {
+    const currentById = new Map<string, ConversationEntry>()
+    for (const entry of current.entries) currentById.set(entry.id, entry)
+    const stabilized = sorted.map((entry) => {
+      const existing = currentById.get(entry.id)
+      return existing !== undefined && isStructurallyEqual(existing, entry) ? existing : entry
+    })
+    nextEntries =
+      stabilized.length === current.entries.length &&
+      stabilized.every((entry, index) => entry === current.entries[index])
+        ? current.entries
+        : stabilized
+  }
   const summary = state.conversations.find((c) => c.id === detail.id)
   // 上下文用量：内核首次填充缓存静默（不发 SSE 帧），列表摘要可能长期缺该
   // 字段；HTTP 详情首读带回时补进列表（ConversationPane 向 Composer 传
@@ -369,22 +384,36 @@ export function mergeConversationDetail(state: LiveState, detail: ConversationDe
   const conversations = summary !== undefined && usage !== undefined && summary.contextUsage === undefined
     ? sortConversations(upsert(state.conversations, { ...summary, contextUsage: usage }))
     : state.conversations
+  const candidateDetail = withAuthoritativeSummaryFlags({
+    ...detail,
+    ...(summary ?? {}),
+    stateChangeSeq: olderPage && current ? current.stateChangeSeq : detail.stateChangeSeq,
+    lastEntryId: olderPage && current ? current.lastEntryId : detail.lastEntryId,
+    ...(usage !== undefined ? { contextUsage: usage } : {}),
+    entries: nextEntries,
+    nextCursor: olderPage || !preserveCurrentWindow ? detail.nextCursor : current!.nextCursor,
+  }, summary ?? detail)
+  const nextDetail =
+    current !== undefined &&
+    nextEntries === current.entries &&
+    isStructurallyEqual(current, candidateDetail)
+      ? current
+      : candidateDetail
+  const hadPending = Object.hasOwn(state.pendingEntries, String(detail.id))
+  if (conversations === state.conversations && !hadPending && nextDetail === current) {
+    return state
+  }
   return {
     ...state,
     conversations,
-    pendingEntries: omit(state.pendingEntries, String(detail.id)),
-    conversationDetails: {
-      ...state.conversationDetails,
-      [detail.id]: withAuthoritativeSummaryFlags({
-        ...detail,
-        ...(summary ?? {}),
-        stateChangeSeq: olderPage && current ? current.stateChangeSeq : detail.stateChangeSeq,
-        lastEntryId: olderPage && current ? current.lastEntryId : detail.lastEntryId,
-        ...(usage !== undefined ? { contextUsage: usage } : {}),
-        entries: sorted,
-        nextCursor: olderPage || !preserveCurrentWindow ? detail.nextCursor : current!.nextCursor,
-      }, summary ?? detail),
-    },
+    pendingEntries: hadPending ? omit(state.pendingEntries, String(detail.id)) : state.pendingEntries,
+    conversationDetails:
+      nextDetail === current
+        ? state.conversationDetails
+        : {
+            ...state.conversationDetails,
+            [detail.id]: nextDetail,
+          },
   }
 }
 

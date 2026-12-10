@@ -510,6 +510,8 @@ export interface HelmxStoreValue {
   retryPluginDoc(pluginId: string, docName: string): Promise<unknown>
   /** Subscribes to a conversation-scoped doc tuple (ref-counted dedicated SSE stream; see lib/session-docs.ts). */
   subscribeSessionDoc(key: SessionDocKey, listener: () => void): () => void
+  /** Keep-alive lease for a conversation-scoped doc tuple across `<Activity mode="hidden">` hides. */
+  retainSessionDoc(key: SessionDocKey): () => void
   /** Reads the current cached state of a conversation-scoped doc (with error and deleted markers; empty state when unsubscribed). */
   getSessionDocState(key: SessionDocKey): { value?: unknown; hasValue: boolean; deleted: boolean; error?: string; connected: boolean }
   /** One-shot read of a conversation-scoped doc (GET /api/plugins/:id/docs/:name?conversationId=). */

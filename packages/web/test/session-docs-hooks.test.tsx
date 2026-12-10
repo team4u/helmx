@@ -13,7 +13,9 @@ import { describe, afterAll, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { KeepAliveBoundary } from '@helmx/ui'
 import {
+  getSessionDocState,
   patchSessionDocTimings,
   resetSessionDocSubscriptions,
   resetSessionDocTimings,
@@ -280,6 +282,123 @@ describe("session-docs-hooks", () => {
       act(() => { root!.unmount() })
       host.remove()
       restore()
+    }
+  })
+
+  test('KeepAliveBoundary 内隐藏/唤醒零重连且首帧同步命中最新快照，边界卸载后确定性释放', async () => {
+    resetSessionDocSubscriptions()
+    let fetchCount = 0
+    let activeController: ReadableStreamDefaultController<Uint8Array> | undefined
+    const encoder = new TextEncoder()
+    const restore = stubFetch(async () => {
+      fetchCount += 1
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            activeController = controller
+            controller.enqueue(encoder.encode(
+              multiplexFrame('snapshot', 1, {
+                pluginId: 'builtin:steps',
+                name: 'steps',
+                conversationId: 77,
+                value: { version: 1, label: 'initial' },
+              }),
+            ))
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }, 'probe-token')
+
+    const observedDuringRender: Array<{ active: boolean; status: string; version?: number }> = []
+    function StepsProbe({ active, conversationId }: { active: boolean; conversationId: number }): React.ReactNode {
+      const state = usePluginSessionDocState<{ version: number; label: string }>('steps', {
+        pluginId: 'builtin:steps',
+        conversationId,
+      })
+      observedDuringRender.push({ active, status: state.status, version: state.data?.version })
+      return e('div', { 'data-version': state.data?.version ?? 'none' }, state.data?.label ?? 'empty')
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const store = makeTestStore()
+    let root: Root | undefined
+    const renderAt = (active: boolean, conversationId = 77): void => {
+      act(() => {
+        root!.render(
+          e(
+            TestStoreProvider,
+            { value: store },
+            e(KeepAliveBoundary, { active, children: e(StepsProbe, { active, conversationId }) }),
+          ),
+        )
+      })
+    }
+
+    try {
+      act(() => {
+        root = createRoot(host)
+      })
+      renderAt(true, 77)
+      for (let i = 0; i < 30 && getSessionDocState({ pluginId: 'builtin:steps', docName: 'steps', conversationId: 77 }).hasValue !== true; i++) {
+        await act(async () => {})
+      }
+      assert.equal(fetchCount, 1)
+      assert.equal(host.querySelector('[data-version="1"]')?.textContent, 'initial')
+
+      // 1. 切离 tab（KeepAliveBoundary active=false）：不断流，缓存保持
+      renderAt(false, 77)
+      await act(async () => {})
+      assert.equal(fetchCount, 1, '隐藏保活子树不应重建或关闭多路复用 SSE')
+      assert.equal(
+        getSessionDocState({ pluginId: 'builtin:steps', docName: 'steps', conversationId: 77 }).hasValue,
+        true,
+      )
+
+      // 2. 隐藏期间后台收到增量更新
+      await act(async () => {
+        activeController!.enqueue(encoder.encode(
+          multiplexFrame('updated', 2, {
+            pluginId: 'builtin:steps',
+            name: 'steps',
+            conversationId: 77,
+            value: { version: 2, label: 'updated-while-hidden' },
+          }),
+        ))
+      })
+      for (
+        let i = 0;
+        i < 30 &&
+        (getSessionDocState({ pluginId: 'builtin:steps', docName: 'steps', conversationId: 77 }).value as { version?: number } | undefined)?.version !== 2;
+        i++
+      ) {
+        await act(async () => {})
+      }
+
+      // 3. 切回 tab（active=true）：首帧同步拿到最新 v2，绝不闪现 loading/undefined，且 0 次 SSE 重连
+      observedDuringRender.length = 0
+      renderAt(true, 77)
+      await act(async () => {})
+      assert.equal(fetchCount, 1, '唤醒后不得触发额外 SSE 重连')
+      assert.ok(observedDuringRender.length > 0)
+      assert.equal(observedDuringRender[0]?.status, 'ready', '唤醒首帧必须直接 ready，不得闪回 loading')
+      assert.equal(observedDuringRender[0]?.version, 2, '唤醒首帧必须同步拿到后台最新值')
+      assert.equal(host.querySelector('[data-version="2"]')?.textContent, 'updated-while-hidden')
+
+      // 4. 边界真正卸载：释放 retain 租约并清理缓存
+      act(() => { root!.unmount() })
+      root = undefined
+      assert.equal(
+        getSessionDocState({ pluginId: 'builtin:steps', docName: 'steps', conversationId: 77 }).hasValue,
+        false,
+        'KeepAliveBoundary 卸载后必须释放 sessionDoc 缓存，无泄漏',
+      )
+    } finally {
+      if (root !== undefined) act(() => { root!.unmount() })
+      host.remove()
+      restore()
+      resetSessionDocSubscriptions()
     }
   })
 })

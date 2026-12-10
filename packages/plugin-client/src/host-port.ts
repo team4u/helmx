@@ -301,6 +301,8 @@ export interface PluginClientDocsPort extends PluginClientLoadErrorPort {
   retryPluginDoc?(pluginId: string, docName: string): Promise<unknown>
   getPluginSessionDoc(pluginId: string, docName: string, conversationId: number): Promise<unknown>
   subscribeSessionDoc(key: PluginSessionDocKey, listener: () => void): () => void
+  /** Optional keep-alive lease for a session doc across `<Activity mode="hidden">` hides. */
+  retainSessionDoc?(key: PluginSessionDocKey): () => void
   getSessionDocState(key: PluginSessionDocKey): PluginSessionDocState
   /** Explicit manual reconnect for a conversation-scoped session doc subscription. */
   retrySessionDoc?(key: PluginSessionDocKey): void

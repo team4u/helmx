@@ -58,6 +58,7 @@ import {
   parsePlanToolPresentationMeta,
 } from '../../plugins/src/plan/client/models.ts'
 import { ensureHappyDom } from './helpers/dom-harness.js'
+import { KeepAliveBoundary } from '@helmx/ui'
 
 ensureHappyDom()
 
@@ -1796,6 +1797,80 @@ describe('plan-client-interactions', () => {
       assert.equal(light.getAttribute('data-tone'), 'aborted')
     } finally {
       await cancelledMount.unmount()
+    }
+  })
+
+  test('KeepAliveBoundary hide -> wake preserves PlanActiveTray expanded state and PlanWorkbenchPanel unsaved editing draft', async () => {
+    const spy = makeSpyCtx({ conversationId: 55 })
+    const docValue = {
+      mode: 'planning',
+      awaitingApproval: false,
+      draft: {
+        title: 'Initial Plan Title',
+        markdown: 'Initial body',
+        version: 1,
+        updatedAt: 1_700_000_000_000,
+      },
+    }
+    const harness = createSessionDocHarness({
+      [`${PLAN_PLUGIN_ID}/${PLAN_SESSION_DOC}/55`]: {
+        hasValue: true,
+        deleted: false,
+        connected: true,
+        value: docValue,
+      },
+    })
+    const tree = (active: boolean) =>
+      e(KeepAliveBoundary, {
+        active,
+        children: e(
+          React.Fragment,
+          null,
+          e(components.PlanActiveTray, { conversation: makeConv(55) }),
+          e(components.PlanWorkbenchPanel, { conversation: makeConv(55) }),
+        ),
+      })
+
+    const mounted = await mountWithSessionHost(spy, tree(true), harness)
+    try {
+      // 1. Expand PlanActiveTray
+      const toggleBtn = mounted.host.querySelector<HTMLButtonElement>('.plan-tray-bar-toggle')
+      assert.ok(toggleBtn !== null)
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+      await act(async () => { toggleBtn.click() })
+      assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
+
+      // 2. Enter edit mode in PlanWorkbenchPanel and type unsaved draft changes
+      const editBtn = Array.from(mounted.host.querySelectorAll<HTMLButtonElement>('button')).find(
+        (btn) => (btn.textContent ?? '').includes('Edit') || (btn.getAttribute('aria-label') ?? '').includes('Edit'),
+      )
+      assert.ok(editBtn !== undefined, 'expected Edit button in PlanWorkbenchPanel')
+      await act(async () => { editBtn.click() })
+      const editorForm = mounted.host.querySelector<HTMLFormElement>('form.plan-editor')
+      assert.ok(editorForm !== null, 'expected form.plan-editor after entering edit mode')
+      const titleInput = editorForm.querySelector<HTMLInputElement>('input')
+      assert.ok(titleInput !== null, 'expected title input after entering edit mode')
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+        setter?.call(titleInput, 'Unsaved Edited Title')
+        titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      assert.equal(titleInput.value, 'Unsaved Edited Title')
+
+      // 3. Hide via KeepAliveBoundary (simulates switching tabs), then wake
+      await mounted.rerender(tree(false))
+      await mounted.rerender(tree(true))
+
+      assert.equal(
+        mounted.host.querySelector<HTMLButtonElement>('.plan-tray-bar-toggle')?.getAttribute('aria-expanded'),
+        'true',
+        'KeepAliveBoundary wake must preserve PlanActiveTray expanded state',
+      )
+      const wokeTitleInput = mounted.host.querySelector<HTMLInputElement>('form.plan-editor input')
+      assert.ok(wokeTitleInput !== null, 'KeepAliveBoundary wake must keep PlanWorkbenchPanel in edit mode')
+      assert.equal(wokeTitleInput.value, 'Unsaved Edited Title', 'unsaved plan edit draft must survive tab switch')
+    } finally {
+      await mounted.unmount()
     }
   })
 })

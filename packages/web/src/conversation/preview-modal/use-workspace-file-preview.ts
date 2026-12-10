@@ -116,11 +116,20 @@ export function useWorkspaceFilePreview({
   const prevResetKeyRef = useRef(resetKey)
   const lastFocusAttemptAtRef = useRef(0)
   const prevConvSnapshotRef = useRef<WorkspaceConversationWatchSnapshot>({})
+  const prevViewIdentityRef = useRef<{ conversationId: number; path: string; startLine: number | undefined }>({
+    conversationId,
+    path,
+    startLine,
+  })
+  const prevConvIdRef = useRef(conversationId)
   const watchedSummary = useConversationSummary(conversationId)
   const onWindowModeChangeRef = useRef(onWindowModeChange)
   onWindowModeChangeRef.current = onWindowModeChange
 
   useEffect(() => {
+    const prev = prevViewIdentityRef.current
+    if (prev.conversationId === conversationId && prev.path === path && prev.startLine === startLine) return
+    prevViewIdentityRef.current = { conversationId, path, startLine }
     setView(startLine !== undefined ? 'source' : 'rich')
   }, [conversationId, path, startLine])
 
@@ -129,6 +138,8 @@ export function useWorkspaceFilePreview({
   }, [resetKey])
 
   useEffect(() => {
+    if (prevConvIdRef.current === conversationId) return
+    prevConvIdRef.current = conversationId
     prevConvSnapshotRef.current = {}
   }, [conversationId])
 

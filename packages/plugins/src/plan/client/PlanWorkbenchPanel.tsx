@@ -132,6 +132,7 @@ function PlanWorkbenchPanelInner({
   const [editing, setEditing] = useState<EditingDraftState | null>(null)
   const titleInputRef = useRef<HTMLInputElement | null>(null)
   const wasEditingRef = useRef(false)
+  const prevConversationIdRef = useRef(conversationId)
   const [viewMode, setViewMode, clearViewMode] = usePersistedState<PlanViewMode>('view-mode', 'preview', {
     scopeKey: `conv:${conversationId}`,
     tier: 'local',
@@ -139,6 +140,8 @@ function PlanWorkbenchPanelInner({
   })
 
   useEffect(() => {
+    if (prevConversationIdRef.current === conversationId) return
+    prevConversationIdRef.current = conversationId
     setEditing(null)
   }, [conversationId])
 

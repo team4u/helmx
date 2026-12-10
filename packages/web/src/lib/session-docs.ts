@@ -28,6 +28,7 @@ import {
 } from '@helmx/protocol/browser'
 import { captureAuthTokenSnapshot, isCurrentAuthSnapshot, notifyUnauthorizedResponse } from './api.js'
 import { readSseChunkWithDeadline, SseParser } from './live-state.js'
+import { isStructurallyEqual } from './structural-equal.js'
 
 export interface SessionDocKey {
   pluginId: string
@@ -42,8 +43,12 @@ const keyString = (key: SessionDocKey): string => `${key.pluginId}\u0000${key.do
 /** 单个 (pluginId, docName, conversationId) 元组的共享订阅状态。 */
 interface EntryState {
   key: SessionDocKey
-  /** 挂载中的订阅者数（useSyncExternalStore 订阅 + 组件挂载）。 */
+  /** 活跃可见订阅者数（useSyncExternalStore 订阅）。 */
   refs: number
+  /** 保活窗口留存租约数（KeepAliveBoundary 隐藏期间保持快照缓存与 MRU 入流资格）。 */
+  retains: number
+  /** 最近一次被活跃订阅/访问的单调序号（超上限时按 MRU 裁剪隐藏保活项）。 */
+  lastActiveSeq: number
   /** 条目是否仍存活（teardown 后为 false，迟到写入一律丢弃）。 */
   alive: boolean
   /** 缓存值；deleted 帧按协议携带 value=initial（reset 语义），照常暴露。 */
@@ -85,6 +90,10 @@ const entries = new Map<string, EntryState>()
 const listeners = new Set<ListenerEntry>()
 /** 全局代际：登出清理时 ++，所有在途请求携带旧代际结果直接丢弃。 */
 let generation = 0
+/** 单调活跃访问序号，供多路复用流达到上限时按 MRU 保留隐藏窗口订阅。 */
+let activeTouchSeq = 0
+
+const hasHolders = (entry: EntryState): boolean => entry.refs > 0 || entry.retains > 0
 
 const stream: MultiplexStreamState = {
   activeSignature: '',
@@ -102,6 +111,8 @@ export const sessionDocTimings = {
   subscribeDebounceMs: 50,
   /** 多路复用 SSE 空闲看门狗阈值（毫秒），对齐内核 15s keepalive。 */
   idleTimeoutMs: 30_000,
+  /** 单条多路复用 SSE 允许携带的最大 `?sub=` 数量，对齐 hub-http 的 MAX_SESSION_DOC_MULTIPLEX_SUBS。 */
+  maxMultiplexSubs: 64,
 }
 
 const DEFAULT_SESSION_DOC_TIMINGS = { ...sessionDocTimings }
@@ -123,7 +134,17 @@ function notify(entry: EntryState): void {
 }
 
 function newEntry(key: SessionDocKey): EntryState {
-  return { key, refs: 0, alive: true, hasValue: false, deleted: false, lastSeq: -1, connected: false }
+  return {
+    key,
+    refs: 0,
+    retains: 0,
+    lastActiveSeq: 0,
+    alive: true,
+    hasValue: false,
+    deleted: false,
+    lastSeq: -1,
+    connected: false,
+  }
 }
 
 /** 边界校验文档形状或目标不匹配抛显式错误（诚实性纪律，不静默吞帧）。 */
@@ -148,13 +169,22 @@ function assertSessionDocShape(doc: unknown, expected: SessionDocKey): PublicPlu
   return d as unknown as PublicPluginSessionDoc
 }
 
-/** 写入文档状态；delete 帧 value=initial（reset 语义）照常落值。 */
-function applyDoc(entry: EntryState, doc: PublicPluginSessionDoc): void {
+/** 写入文档状态；delete 帧 value=initial（reset 语义）照常落值。值与状态均未变时保留原引用并返回 false。 */
+function applyDoc(entry: EntryState, doc: PublicPluginSessionDoc): boolean {
+  const nextDeleted = doc.deleted === true
+  const sameValue = entry.hasValue && isStructurallyEqual(entry.value, doc.value)
+  const changed =
+    entry.error !== undefined ||
+    entry.permanentError !== undefined ||
+    entry.deleted !== nextDeleted ||
+    !entry.hasValue ||
+    !sameValue
   entry.error = undefined
   entry.permanentError = undefined
-  entry.deleted = doc.deleted === true
-  entry.value = doc.value
+  entry.deleted = nextDeleted
+  if (!sameValue) entry.value = doc.value
   entry.hasValue = true
+  return changed
 }
 
 async function responseErrorMessage(res: Response): Promise<string> {
@@ -173,9 +203,10 @@ interface SubscribedEntryItem {
 }
 
 function collectActiveSubscriptions(): SubscribedEntryItem[] {
-  const items: SubscribedEntryItem[] = []
+  const visibleItems: SubscribedEntryItem[] = []
+  const retainedItems: SubscribedEntryItem[] = []
   for (const [id, entry] of [...entries.entries()]) {
-    if (!entry.alive || entry.refs <= 0 || entry.terminated !== undefined || entry.permanentError === true) {
+    if (!entry.alive || !hasHolders(entry) || entry.terminated !== undefined || entry.permanentError === true) {
       continue
     }
     try {
@@ -184,13 +215,25 @@ function collectActiveSubscriptions(): SubscribedEntryItem[] {
         name: entry.key.docName,
         conversationId: entry.key.conversationId,
       })
-      items.push({ id, entry, param })
+      const item: SubscribedEntryItem = { id, entry, param }
+      if (entry.refs > 0) visibleItems.push(item)
+      else retainedItems.push(item)
     } catch (err) {
       terminateEntry(entry, 'invalid_key', err instanceof Error ? err.message : String(err))
     }
   }
-  items.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  return items
+  const cap = Math.max(1, sessionDocTimings.maxMultiplexSubs)
+  let selected: SubscribedEntryItem[]
+  if (visibleItems.length >= cap) {
+    selected = visibleItems
+  } else if (visibleItems.length + retainedItems.length <= cap) {
+    selected = [...visibleItems, ...retainedItems]
+  } else {
+    retainedItems.sort((a, b) => b.entry.lastActiveSeq - a.entry.lastActiveSeq)
+    selected = [...visibleItems, ...retainedItems.slice(0, cap - visibleItems.length)]
+  }
+  selected.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return selected
 }
 
 function abortMultiplexStream(): void {
@@ -256,8 +299,18 @@ function syncMultiplexStream(gen: number): void {
   stream.controller?.abort()
   stream.controller = undefined
   stream.connEpoch++
+  const nextStreamKeys = new Set(items.map((item) => item.id))
+  for (const prevId of stream.streamKeys) {
+    if (!nextStreamKeys.has(prevId)) {
+      const dropped = entries.get(prevId)
+      if (dropped !== undefined && dropped.alive) {
+        dropped.connected = false
+        dropped.lastSeq = -1
+      }
+    }
+  }
   stream.activeSignature = signature
-  stream.streamKeys = new Set(items.map((item) => item.id))
+  stream.streamKeys = nextStreamKeys
   connectMultiplexStream(items, signature, gen)
 }
 
@@ -272,7 +325,7 @@ function entryLabel(key: SessionDocKey): string {
 }
 
 function markEntryUnavailable(entry: EntryState, msg: string, permanent: boolean): void {
-  if (!entry.alive || entry.refs <= 0 || entry.terminated !== undefined) return
+  if (!entry.alive || !hasHolders(entry) || entry.terminated !== undefined) return
   entry.error = `Conversation document subscription unavailable (${entryLabel(entry.key)}): ${msg}`
   entry.connected = false
   if (permanent) entry.permanentError = true
@@ -282,7 +335,7 @@ function markEntryUnavailable(entry: EntryState, msg: string, permanent: boolean
 function handleUnauthorizedStream(items: readonly SubscribedEntryItem[], signature: string): void {
   stream.haltedSignature = signature
   for (const item of items) {
-    if (!item.entry.alive || item.entry.refs <= 0 || item.entry.terminated !== undefined) continue
+    if (!item.entry.alive || !hasHolders(item.entry) || item.entry.terminated !== undefined) continue
     if (item.entry.connected) {
       item.entry.connected = false
       notify(item.entry)
@@ -403,7 +456,7 @@ function connectMultiplexStream(
 
   const reportStreamError = (message: string): void => {
     for (const item of items) {
-      if (!item.entry.alive || item.entry.refs <= 0 || item.entry.terminated !== undefined) continue
+      if (!item.entry.alive || !hasHolders(item.entry) || item.entry.terminated !== undefined) continue
       item.entry.error = message
       notify(item.entry)
     }
@@ -473,7 +526,7 @@ function connectMultiplexStream(
       if (!res.ok || !res.body) throw new Error(await responseErrorMessage(res))
 
       for (const item of items) {
-        if (!item.entry.alive || item.entry.refs <= 0 || item.entry.terminated !== undefined) continue
+        if (!item.entry.alive || !hasHolders(item.entry) || item.entry.terminated !== undefined) continue
         const changed = item.entry.error !== undefined || !item.entry.connected
         item.entry.error = undefined
         item.entry.permanentError = undefined
@@ -516,7 +569,7 @@ function connectMultiplexStream(
           return
         }
         const entry = entries.get(tupleId)
-        if (entry === undefined || !entry.alive || entry.refs <= 0 || entry.terminated !== undefined) {
+        if (entry === undefined || !entry.alive || !hasHolders(entry) || entry.terminated !== undefined) {
           return
         }
         const label = `${entry.key.pluginId}/${entry.key.docName}#${entry.key.conversationId}`
@@ -532,15 +585,15 @@ function connectMultiplexStream(
           // 重连/建流对齐：收到有效 snapshot 帧后再清零退避计数，并按 tuple 重置 seq 基线与快照。
           stream.retry = 0
           entry.lastSeq = frame.seq as number
-          applyDoc(entry, doc)
-          notify(entry)
+          if (applyDoc(entry, doc)) notify(entry)
           return
         }
         // updated / deleted：按 tuple 隔离单调递增（迟到旧帧 <= lastSeq 静默丢弃）。
         if ((frame.seq as number) <= entry.lastSeq) return
         entry.lastSeq = frame.seq as number
-        applyDoc(entry, frame.action === 'deleted' ? { ...doc, deleted: true } : doc)
-        notify(entry)
+        if (applyDoc(entry, frame.action === 'deleted' ? { ...doc, deleted: true } : doc)) {
+          notify(entry)
+        }
       })
 
       reader = res.body.getReader()
@@ -559,7 +612,7 @@ function connectMultiplexStream(
       if (controller.signal.aborted || !isStreamActive()) return
       const errMsg = error instanceof Error ? error.message : String(error)
       for (const item of items) {
-        if (!item.entry.alive || item.entry.refs <= 0 || item.entry.terminated !== undefined) continue
+        if (!item.entry.alive || !hasHolders(item.entry) || item.entry.terminated !== undefined) continue
         const label = `${item.entry.key.pluginId}/${item.entry.key.docName}#${item.entry.key.conversationId}`
         item.entry.error = `Conversation document subscription interrupted (${label}): ${errMsg}`
         item.entry.connected = false
@@ -608,7 +661,7 @@ function scheduleStreamReconnect(signature: string, gen: number): void {
 /**
  * 订阅一个 (pluginId, docName, conversationId) 元组；返回退订函数。
  * 同批/短窗口内的订阅聚合到同一条 `/api/session-docs/events` 多路复用流；
- * 最后一个退订关闭流并清缓存。
+ * 当且仅当活跃订阅（refs）与保活租约（retains）全部归零时关闭流并清缓存。
  */
 export function subscribeSessionDoc(key: SessionDocKey, listener: () => void): () => void {
   const id = keyString(key)
@@ -619,9 +672,11 @@ export function subscribeSessionDoc(key: SessionDocKey, listener: () => void): (
   }
   const item: ListenerEntry = { listener, entry }
   listeners.add(item)
-  const firstRef = entry.refs === 0
+  const hadHolders = hasHolders(entry)
   entry.refs++
-  if (firstRef && entry.terminated === undefined) {
+  entry.lastActiveSeq = ++activeTouchSeq
+  const needsSync = (!hadHolders || (entry.refs === 1 && !stream.streamKeys.has(id))) && entry.terminated === undefined
+  if (needsSync) {
     stream.haltedSignature = undefined
     try {
       encodeSessionDocSubParam({
@@ -634,12 +689,58 @@ export function subscribeSessionDoc(key: SessionDocKey, listener: () => void): (
       terminateEntry(entry, 'invalid_key', err instanceof Error ? err.message : String(err))
     }
   }
+  let unsubscribed = false
   return () => {
+    if (unsubscribed) return
+    unsubscribed = true
     listeners.delete(item)
     // 条目可能已被 reset 全局移除：不再重复扣减 refs（防负数）或二次 teardown。
     if (entries.get(id) !== entry) return
-    entry.refs--
-    if (entry.refs <= 0) {
+    entry.refs = Math.max(0, entry.refs - 1)
+    if (!hasHolders(entry)) {
+      teardownEntry(entry)
+      scheduleStreamSync()
+      return
+    }
+    entry.lastActiveSeq = ++activeTouchSeq
+  }
+}
+
+/**
+ * 为保活边界（KeepAliveBoundary）登记一个 sessionDoc 租约；返回幂等释放函数。
+ * 隐藏期间（refs 归零但 retains > 0）保留快照缓存并在单流上限内维持 MRU SSE 订阅；
+ * 仅当活跃订阅与保活租约全部释放后才清理条目与缓存。
+ */
+export function retainSessionDoc(key: SessionDocKey): () => void {
+  const id = keyString(key)
+  let entry = entries.get(id)
+  if (entry === undefined) {
+    entry = newEntry(key)
+    entries.set(id, entry)
+  }
+  const hadHolders = hasHolders(entry)
+  entry.retains++
+  entry.lastActiveSeq = ++activeTouchSeq
+  if (!hadHolders && entry.terminated === undefined) {
+    stream.haltedSignature = undefined
+    try {
+      encodeSessionDocSubParam({
+        pluginId: key.pluginId,
+        name: key.docName,
+        conversationId: key.conversationId,
+      })
+      scheduleStreamSync()
+    } catch (err) {
+      terminateEntry(entry, 'invalid_key', err instanceof Error ? err.message : String(err))
+    }
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (entries.get(id) !== entry) return
+    entry.retains = Math.max(0, entry.retains - 1)
+    if (!hasHolders(entry)) {
       teardownEntry(entry)
       scheduleStreamSync()
     }
@@ -651,6 +752,8 @@ function teardownEntry(entry: EntryState): void {
   const id = keyString(entry.key)
   entry.alive = false
   entry.refs = 0
+  entry.retains = 0
+  entry.lastActiveSeq = 0
   entry.connected = false
   entry.error = undefined
   entry.permanentError = undefined
@@ -667,9 +770,9 @@ function teardownEntry(entry: EntryState): void {
   }
 }
 
-/** 终止一个条目：显式报错给仍挂载的订阅者（保留至全部退订），不自动重连；仅 plugin_disabled 在插件重新启用时恢复。 */
+/** 终止一个条目：显式报错给仍挂载的订阅者（保留至全部退订与保活释放），不自动重连；仅 plugin_disabled 在插件重新启用时恢复。 */
 function terminateEntry(entry: EntryState, kind: TerminationKind, message: string): void {
-  if (entry.refs <= 0) {
+  if (!hasHolders(entry)) {
     teardownEntry(entry)
     return
   }
@@ -692,6 +795,7 @@ function terminateEntry(entry: EntryState, kind: TerminationKind, message: strin
 /** 全局中止（登出）：立即中止共享流、清全部条目并推进代际，在途请求结果全部作废。 */
 export function resetSessionDocSubscriptions(): void {
   generation++
+  activeTouchSeq = 0
   abortMultiplexStream()
   for (const entry of [...entries.values()]) teardownEntry(entry)
 }
@@ -719,7 +823,7 @@ export function restoreSessionDocSubscriptions(
   const includePermanentErrors = opts?.includePermanentErrors !== false
   let changed = false
   for (const entry of [...entries.values()]) {
-    if (entry.key.pluginId !== pluginId || !entry.alive || entry.refs <= 0) continue
+    if (entry.key.pluginId !== pluginId || !entry.alive || !hasHolders(entry)) continue
     const recoverableDisabled = entry.terminated?.kind === 'plugin_disabled'
     const recoverablePermanent = includePermanentErrors && entry.terminated === undefined && entry.permanentError === true
     if (!recoverableDisabled && !recoverablePermanent) continue
@@ -796,7 +900,7 @@ function snapshotUnchanged(
 /** 订阅者显式重试：清除错误态并立即重建共享流（旧连接因代际推进全部作废）。 */
 export function retrySessionDoc(key: SessionDocKey): void {
   const entry = entries.get(keyString(key))
-  if (entry === undefined || entry.refs <= 0 || entry.terminated !== undefined) return
+  if (entry === undefined || !hasHolders(entry) || entry.terminated !== undefined) return
   entry.error = undefined
   entry.permanentError = undefined
   notify(entry)
