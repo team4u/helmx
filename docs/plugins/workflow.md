@@ -157,7 +157,7 @@ sequenceDiagram
 ### 停用与失败语义
 
 - **停用硬阻断**：有任务处于 `running` 状态时停用报 `409 plugin_has_live_tasks`，`--force` 不可绕过；停用时先停止发布 `runs` / `run-badges`，再按 `isClosing && effectiveAutoRecover` 执行 `suspend()`（写 `phase: 'suspended'` 并保持租约）或 `close()`（中止收敛为 `aborted`）并刷新 KV。
-- **失败保护**：连续崩溃超过 `MAX_CRASH_RECOVERIES = 3` 触发 `crash_recovery_limit` 熔断；索引结构损坏报 `workflow_index_corrupt`；父会话中止后在 `turn_settled` 级联取消子树运行（中止子会话前经 `abortConversationGuarded` 复核归属）；停用本插件不影响独立的 [`builtin:worktree`](worktree.md) 继续工作。
+- **失败保护**：连续崩溃超过 `MAX_CRASH_RECOVERIES = 3` 触发 `crash_recovery_limit` 熔断；索引结构损坏报 `workflow_index_corrupt`；父会话中止当前回合不连坐取消已进入后台的子代理与工作流（同步调用随 `context.signal` 中止；子代理子会话自身中止经 `turn_settled` 取消承载它的单子代理运行及其后代，显式 `workflow.abort` 与删除会话仍级联取消子树运行，中止子会话前均经 `abortConversationGuarded` 复核归属）；停用本插件不影响独立的 [`builtin:worktree`](worktree.md) 继续工作。
 
 ## 源码与测试入口 + 相关文档
 
