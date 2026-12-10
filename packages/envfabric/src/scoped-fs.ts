@@ -13,11 +13,9 @@
  *   with magic-byte MIME sniffing (`sniffBinaryMime` from `@helmx/env-io`).
  */
 import { createHash } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
-import { basename as localBasename, dirname as localDirname, join as localJoin, resolve as localResolve } from 'node:path'
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
-import { KeyedAsyncMutex, sniffBinaryMime } from '@helmx/env-io'
+import { applyTextEdits, sniffBinaryMime, type KeyedAsyncMutex, type TextEditError } from '@helmx/env-io'
 import {
   HelmxError,
   normalizeTargetPath,
@@ -30,6 +28,8 @@ import {
   type ScopedFsCreateDirOptions,
   type ScopedFsCreateExclusiveOptions,
   type ScopedFsDirEntry,
+  type ScopedFsEditTextOptions,
+  type ScopedFsEditTextResult,
   type ScopedFsOpenBinaryStreamOptions,
   type ScopedFsReadTextOptions,
   type ScopedFsReadTextResult,
@@ -40,12 +40,24 @@ import {
   type ScopedFsRenameFileResult,
   type ScopedFsStat,
   type ScopedFsTarget,
+  type ScopedFsTextEdit,
+  type ScopedFsUpdateTextCasOptions,
+  type ScopedFsUpdateTextResult,
+  type ScopedFsUpdateTextSnapshot,
   type ScopedFsWriteBinaryOptions,
   type ScopedFsWriteResult,
   type ScopedFsWriteTextCasOptions,
   type ScopedNodeFs,
   type TargetPathRef,
 } from '@helmx/protocol'
+import {
+  localCanonicalLockPath,
+  lockNamespaceForNodeId,
+  normalizeRemoteLockPath,
+  runWithResolvedLockKey,
+  sharedFileMutationMutex,
+  stripLockTrailingSep,
+} from './file-mutation-queue.js'
 
 const MAX_REL_PATH_LENGTH = 1024
 const DEFAULT_BINARY_STREAM_CHUNK_BYTES = 1024 * 1024 // 1 MiB
@@ -89,20 +101,7 @@ function hasControlChar(value: string): boolean {
 
 /** Strip trailing non-root separators while preserving `/` and Windows drive/UNC roots (`C:\`, `\\s\share\`). */
 export function stripNonRootTrailingSep(targetPath: string, shape: 'posix' | 'win32'): string {
-  if (shape === 'posix') {
-    if (targetPath === '/') return '/'
-    const trimmed = targetPath.replace(/\/+$/, '')
-    return trimmed === '' ? '/' : trimmed
-  }
-  if (targetPath === '\\') return '\\'
-  if (/^[A-Za-z]:[\\/]?$/.test(targetPath)) {
-    return `${targetPath[0]!.toUpperCase()}:\\`
-  }
-  if (/^\\\\[^\\/]+\\[^\\/]+[\\/]?$/.test(targetPath)) {
-    return `${targetPath.replace(/[\\/]+$/, '')}\\`
-  }
-  const trimmed = targetPath.replace(/[\\/]+$/, '')
-  return trimmed === '' ? '\\' : trimmed
+  return stripLockTrailingSep(targetPath, shape)
 }
 
 /** Determine target path shape (`'posix' | 'win32'`) from node platform fact or path syntax. */
@@ -241,20 +240,17 @@ export function computeCrossOsPosixRelative(
   return shape === 'win32' ? tail.replace(/\\/g, '/') : tail
 }
 
-async function resolveLocalLockPath(targetPath: string): Promise<string> {
-  const real = await realpath(targetPath).catch(() => undefined)
-  if (real !== undefined) return real
-  const dirReal = await realpath(localDirname(targetPath)).catch(() => undefined)
-  if (dirReal !== undefined) return localJoin(dirReal, localBasename(targetPath))
-  return localResolve(targetPath)
-}
-
 /**
- * Create a cross-node logical target lock backed by `KeyedAsyncMutex`.
- * Local targets canonicalize via local `realpath` (falling back to parent/resolve);
+ * Create a cross-node logical target lock backed by the unified `sharedFileMutationMutex` (by default)
+ * so `withTargetLock`, `ScopedNodeFs`, `envWithFileMutationQueue`, and `localWithFileMutationQueue`
+ * strictly serialize on the same `(nodeId, canonicalPath)`.
+ * Local targets canonicalize via local `realpath` + missing-ancestor walk + dangling-symlink resolution;
  * remote targets normalize purely via target OS path rules without ever touching local `node:fs`.
  */
-export function createTargetLock(deps: TargetLockHostDeps, mutex = new KeyedAsyncMutex()): TargetLockFn {
+export function createTargetLock(
+  deps: TargetLockHostDeps,
+  mutex: KeyedAsyncMutex = sharedFileMutationMutex,
+): TargetLockFn {
   return async function withTargetLock<T>(
     target: TargetPathRef,
     fn: () => Promise<T>,
@@ -276,23 +272,19 @@ export function createTargetLock(deps: TargetLockHostDeps, mutex = new KeyedAsyn
       throw new HelmxError('aborted', 'target lock cancelled', 499, { nodeId, path: rawPath })
     }
 
-    let normalizedKeyPath: string
-    if (nodeId === 'local') {
-      const localPath = await resolveLocalLockPath(rawPath)
-      const localShape = resolveTargetShape(deps.nodePlatformOf('local'), localPath)
-      const stripped = stripNonRootTrailingSep(localPath, localShape)
-      normalizedKeyPath = localShape === 'win32' ? stripped.toLowerCase() : stripped
-    } else {
+    const ns = lockNamespaceForNodeId(nodeId)
+    try {
+      if (nodeId === 'local') {
+        return await runWithResolvedLockKey(
+          mutex,
+          async () => `${ns}\u0000${await localCanonicalLockPath(rawPath, { fallbackOnLoop: true })}`,
+          fn,
+          opts?.signal,
+        )
+      }
       // NEVER call local fs.realpath on remote paths.
       const shape = resolveTargetShape(deps.nodePlatformOf(nodeId), rawPath)
-      const normalized = normalizeTargetPath(rawPath, shape)
-      const pathStr = normalized.ok ? normalized.path : pathRulesForShape(shape).normalize(rawPath)
-      const stripped = stripNonRootTrailingSep(pathStr, shape)
-      normalizedKeyPath = shape === 'win32' ? stripped.toLowerCase() : stripped
-    }
-
-    const key = `${nodeId}\u0000${normalizedKeyPath}`
-    try {
+      const key = `${ns}\u0000${normalizeRemoteLockPath(rawPath, shape)}`
       return await mutex.withLock(key, fn, opts?.signal)
     } catch (error) {
       if (error instanceof HelmxError) throw error
@@ -353,6 +345,60 @@ function pathEscapeError(nodeId: string, relPath: string, reason?: string): Helm
 function assertValidMaxBytes(maxBytes: number | undefined, nodeId: string): void {
   if (maxBytes !== undefined && (typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 0)) {
     throw new HelmxError('validation_error', 'maxBytes must be a non-negative safe integer', 400, { nodeId })
+  }
+}
+
+function decodeStrictUtf8Bytes(bytes: Uint8Array, nodeId: string, normRel: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw new HelmxError(
+      'invalid_utf8',
+      `file '${normRel}' on node ${nodeId} contains invalid UTF-8 bytes`,
+      400,
+      { nodeId, path: normRel },
+    )
+  }
+}
+
+function mapTextEditError(error: TextEditError, nodeId: string, normRel: string): HelmxError {
+  switch (error.code) {
+    case 'invalid_args':
+      return new HelmxError('validation_error', error.message, 400, {
+        nodeId,
+        path: normRel,
+        ...(error.editIndex !== undefined ? { editIndex: error.editIndex } : {}),
+      })
+    case 'not_found':
+      return new HelmxError('edit_not_found', error.message, 400, {
+        nodeId,
+        path: normRel,
+        ...(error.editIndex !== undefined ? { editIndex: error.editIndex } : {}),
+        ...(error.closestMatch !== undefined ? { closestMatch: error.closestMatch } : {}),
+      })
+    case 'ambiguous':
+      return new HelmxError('edit_ambiguous', error.message, 409, {
+        nodeId,
+        path: normRel,
+        ...(error.editIndex !== undefined ? { editIndex: error.editIndex } : {}),
+        ...(error.matchCount !== undefined ? { matchCount: error.matchCount } : {}),
+        ...(error.matchLines !== undefined ? { lines: [...error.matchLines] } : {}),
+      })
+    case 'overlap':
+      return new HelmxError('edit_overlap', error.message, 409, {
+        nodeId,
+        path: normRel,
+        ...(error.editIndex !== undefined ? { editIndex: error.editIndex } : {}),
+        ...(error.conflictingEditIndex !== undefined ? { conflictingEditIndex: error.conflictingEditIndex } : {}),
+      })
+    case 'embedded_match':
+      return new HelmxError('edit_embedded_match', error.message, 409, {
+        nodeId,
+        path: normRel,
+        ...(error.editIndex !== undefined ? { editIndex: error.editIndex } : {}),
+        ...(error.line !== undefined ? { line: error.line } : {}),
+        ...(error.surroundingToken !== undefined ? { surroundingToken: error.surroundingToken } : {}),
+      })
   }
 }
 
@@ -615,6 +661,95 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
     return { absPath, existingInfo: leafInfoRes.value }
   }
 
+  const readStrictTextContent = async (
+    env: ExecutionEnv,
+    absPath: string,
+    normRel: string,
+    ctx: Context,
+    maxBytes?: number,
+  ): Promise<{ content: string; size: number; sha256: string }> => {
+    if (typeof env.readBinaryFile === 'function') {
+      const binRes = await env.readBinaryFile(absPath, ctx)
+      if (!binRes.ok) throw mapFsError(binRes.error, nodeId, normRel)
+      const bytes = binRes.value
+      if (maxBytes !== undefined && bytes.byteLength > maxBytes) {
+        throw new HelmxError(
+          'payload_too_large',
+          `file '${normRel}' (${bytes.byteLength} bytes) exceeds maxBytes limit (${maxBytes} bytes)`,
+          413,
+          { nodeId, path: normRel, size: bytes.byteLength, maxBytes },
+        )
+      }
+      const content = decodeStrictUtf8Bytes(bytes, nodeId, normRel)
+      return { content, size: bytes.byteLength, sha256: sha256Bytes(bytes) }
+    }
+    const contentRes = await env.readTextFile(absPath, ctx)
+    if (!contentRes.ok) throw mapFsError(contentRes.error, nodeId, normRel)
+    const content = contentRes.value
+    const byteSize = Buffer.byteLength(content, 'utf8')
+    if (maxBytes !== undefined && byteSize > maxBytes) {
+      throw new HelmxError(
+        'payload_too_large',
+        `file '${normRel}' (${byteSize} bytes) exceeds maxBytes limit (${maxBytes} bytes)`,
+        413,
+        { nodeId, path: normRel, size: byteSize, maxBytes },
+      )
+    }
+    return { content, size: byteSize, sha256: sha256Utf8(content) }
+  }
+
+  const readExistingTextContained = async (
+    env: ExecutionEnv,
+    canonRoot: string,
+    normRel: string,
+    shape: 'posix' | 'win32',
+    ctx: Context,
+    maxBytes?: number,
+  ): Promise<{ absPath: string; content: string; size: number; mtimeMs: number; sha256: string }> => {
+    const resolved = await resolveExistingContained(env, canonRoot, normRel, shape, ctx)
+    let fileMeta = resolved.info
+    if (fileMeta.kind === 'symlink') {
+      const targetInfo = await env.fileInfo(resolved.canonPath, ctx)
+      if (!targetInfo.ok) throw mapFsError(targetInfo.error, nodeId, normRel)
+      fileMeta = targetInfo.value
+    }
+    if (fileMeta.kind === 'directory') {
+      throw new HelmxError('is_directory', `path is a directory on node ${nodeId}: ${normRel}`, 400, {
+        nodeId,
+        path: normRel,
+      })
+    }
+    if (maxBytes !== undefined && fileMeta.size > maxBytes) {
+      throw new HelmxError(
+        'payload_too_large',
+        `file '${normRel}' (${fileMeta.size} bytes) exceeds maxBytes limit (${maxBytes} bytes)`,
+        413,
+        { nodeId, path: normRel, size: fileMeta.size, maxBytes },
+      )
+    }
+    const decoded = await readStrictTextContent(env, resolved.absPath, normRel, ctx, maxBytes)
+    return {
+      absPath: resolved.absPath,
+      content: decoded.content,
+      size: decoded.size,
+      mtimeMs: fileMeta.mtimeMs,
+      sha256: decoded.sha256,
+    }
+  }
+
+  const assertTextSizeWithinMaxBytes = (content: string, normRel: string, maxBytes?: number): number => {
+    const byteSize = Buffer.byteLength(content, 'utf8')
+    if (maxBytes !== undefined && byteSize > maxBytes) {
+      throw new HelmxError(
+        'payload_too_large',
+        `content for '${normRel}' (${byteSize} bytes) exceeds maxBytes limit (${maxBytes} bytes)`,
+        413,
+        { nodeId, path: normRel, size: byteSize, maxBytes },
+      )
+    }
+    return byteSize
+  }
+
   return {
     nodeId,
     rootPath,
@@ -650,46 +785,12 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
       const normRel = normalizeScopedRelPath(relPath)
       assertValidMaxBytes(opts?.maxBytes, nodeId)
       const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
-      const resolved = await resolveExistingContained(env, canonRoot, normRel, shape, ctx)
-      let fileMeta = resolved.info
-      if (fileMeta.kind === 'symlink') {
-        const targetInfo = await env.fileInfo(resolved.canonPath, ctx)
-        if (!targetInfo.ok) throw mapFsError(targetInfo.error, nodeId, normRel)
-        fileMeta = targetInfo.value
-      }
-      if (fileMeta.kind === 'directory') {
-        throw new HelmxError('is_directory', `path is a directory on node ${nodeId}: ${normRel}`, 400, {
-          nodeId,
-          path: normRel,
-        })
-      }
-      if (opts?.maxBytes !== undefined && fileMeta.size > opts.maxBytes) {
-        throw new HelmxError(
-          'payload_too_large',
-          `file '${normRel}' (${fileMeta.size} bytes) exceeds maxBytes limit (${opts.maxBytes} bytes)`,
-          413,
-          { nodeId, path: normRel, size: fileMeta.size, maxBytes: opts.maxBytes },
-        )
-      }
-
-      const contentRes = await env.readTextFile(resolved.absPath, ctx)
-      if (!contentRes.ok) throw mapFsError(contentRes.error, nodeId, normRel)
-      const content = contentRes.value
-      const byteSize = Buffer.byteLength(content, 'utf8')
-      if (opts?.maxBytes !== undefined && byteSize > opts.maxBytes) {
-        throw new HelmxError(
-          'payload_too_large',
-          `file '${normRel}' (${byteSize} bytes) exceeds maxBytes limit (${opts.maxBytes} bytes)`,
-          413,
-          { nodeId, path: normRel, size: byteSize, maxBytes: opts.maxBytes },
-        )
-      }
-
+      const read = await readExistingTextContained(env, canonRoot, normRel, shape, ctx, opts?.maxBytes)
       return {
-        content,
-        size: byteSize,
-        mtimeMs: fileMeta.mtimeMs,
-        sha256: sha256Utf8(content),
+        content: read.content,
+        size: read.size,
+        mtimeMs: read.mtimeMs,
+        sha256: read.sha256,
       }
     },
 
@@ -703,15 +804,7 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
         throw new HelmxError('validation_error', 'content must be a string', 400, { nodeId, path: normRel })
       }
       assertValidMaxBytes(opts?.maxBytes, nodeId)
-      const byteSize = Buffer.byteLength(content, 'utf8')
-      if (opts?.maxBytes !== undefined && byteSize > opts.maxBytes) {
-        throw new HelmxError(
-          'payload_too_large',
-          `content for '${normRel}' (${byteSize} bytes) exceeds maxBytes limit (${opts.maxBytes} bytes)`,
-          413,
-          { nodeId, path: normRel, size: byteSize, maxBytes: opts.maxBytes },
-        )
-      }
+      const byteSize = assertTextSizeWithinMaxBytes(content, normRel, opts?.maxBytes)
 
       const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
       const lockAbs = joinCanonicalRootAndRel(canonRoot, normRel, shape)
@@ -738,19 +831,36 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
                 { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: null },
               )
             }
-            const currentRes = await env.readTextFile(absPath, ctx)
-            if (!currentRes.ok) {
-              if (currentRes.error.code === 'not_found') {
-                throw new HelmxError(
-                  'conflict',
-                  `CAS mismatch for '${normRel}': file disappeared before write`,
-                  409,
-                  { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: null },
-                )
+            let actualSha256: string
+            if (typeof env.readBinaryFile === 'function') {
+              const currentBinRes = await env.readBinaryFile(absPath, ctx)
+              if (!currentBinRes.ok) {
+                if (currentBinRes.error.code === 'not_found') {
+                  throw new HelmxError(
+                    'conflict',
+                    `CAS mismatch for '${normRel}': file disappeared before write`,
+                    409,
+                    { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: null },
+                  )
+                }
+                throw mapFsError(currentBinRes.error, nodeId, normRel)
               }
-              throw mapFsError(currentRes.error, nodeId, normRel)
+              actualSha256 = sha256Bytes(currentBinRes.value)
+            } else {
+              const currentRes = await env.readTextFile(absPath, ctx)
+              if (!currentRes.ok) {
+                if (currentRes.error.code === 'not_found') {
+                  throw new HelmxError(
+                    'conflict',
+                    `CAS mismatch for '${normRel}': file disappeared before write`,
+                    409,
+                    { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: null },
+                  )
+                }
+                throw mapFsError(currentRes.error, nodeId, normRel)
+              }
+              actualSha256 = sha256Utf8(currentRes.value)
             }
-            const actualSha256 = sha256Utf8(currentRes.value)
             if (actualSha256 !== opts.expectedSha256) {
               throw new HelmxError(
                 'conflict',
@@ -769,6 +879,155 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
             size: byteSize,
             mtimeMs,
             sha256: sha256Utf8(content),
+          }
+        },
+        { signal: opts?.signal },
+      )
+    },
+
+    async updateTextCas(
+      relPath: string,
+      updater: (snapshot: ScopedFsUpdateTextSnapshot) => string | Promise<string>,
+      opts?: ScopedFsUpdateTextCasOptions,
+    ): Promise<ScopedFsUpdateTextResult> {
+      const normRel = normalizeScopedRelPath(relPath)
+      if (typeof updater !== 'function') {
+        throw new HelmxError('validation_error', 'updater must be a function', 400, { nodeId, path: normRel })
+      }
+      assertValidMaxBytes(opts?.maxBytes, nodeId)
+
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+      const lockAbs = joinCanonicalRootAndRel(canonRoot, normRel, shape)
+
+      return deps.withTargetLock(
+        { nodeId, path: lockAbs },
+        async () => {
+          assertOnline(opts?.signal)
+          const current = await readExistingTextContained(env, canonRoot, normRel, shape, ctx, opts?.maxBytes)
+          if (opts?.expectedSha256 !== undefined && current.sha256 !== opts.expectedSha256) {
+            throw new HelmxError(
+              'conflict',
+              `CAS mismatch for '${normRel}': file was modified concurrently`,
+              409,
+              { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: current.sha256 },
+            )
+          }
+
+          const nextContent = await updater({
+            content: current.content,
+            size: current.size,
+            mtimeMs: current.mtimeMs,
+            sha256: current.sha256,
+          })
+          if (typeof nextContent !== 'string') {
+            throw new HelmxError('validation_error', 'updater must return a string', 400, { nodeId, path: normRel })
+          }
+          const nextByteSize = assertTextSizeWithinMaxBytes(nextContent, normRel, opts?.maxBytes)
+
+          if (nextContent === current.content) {
+            return {
+              content: current.content,
+              size: current.size,
+              mtimeMs: current.mtimeMs,
+              sha256: current.sha256,
+              changed: false,
+            }
+          }
+
+          const writeRes = await env.writeFile(current.absPath, nextContent, ctx)
+          if (!writeRes.ok) throw mapFsError(writeRes.error, nodeId, normRel)
+          const afterInfo = await env.fileInfo(current.absPath, ctx)
+          const mtimeMs = afterInfo.ok ? afterInfo.value.mtimeMs : Date.now()
+          return {
+            content: nextContent,
+            size: nextByteSize,
+            mtimeMs,
+            sha256: sha256Utf8(nextContent),
+            changed: true,
+          }
+        },
+        { signal: opts?.signal },
+      )
+    },
+
+    async editText(
+      relPath: string,
+      edits: readonly ScopedFsTextEdit[],
+      opts?: ScopedFsEditTextOptions,
+    ): Promise<ScopedFsEditTextResult> {
+      const normRel = normalizeScopedRelPath(relPath)
+      if (!Array.isArray(edits) || edits.length === 0) {
+        throw new HelmxError('validation_error', 'edits must be a non-empty array of replacements', 400, {
+          nodeId,
+          path: normRel,
+        })
+      }
+      if (opts?.transformContent !== undefined && typeof opts.transformContent !== 'function') {
+        throw new HelmxError('validation_error', 'transformContent must be a function', 400, { nodeId, path: normRel })
+      }
+      assertValidMaxBytes(opts?.maxBytes, nodeId)
+
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+      const lockAbs = joinCanonicalRootAndRel(canonRoot, normRel, shape)
+
+      return deps.withTargetLock(
+        { nodeId, path: lockAbs },
+        async () => {
+          assertOnline(opts?.signal)
+          const current = await readExistingTextContained(env, canonRoot, normRel, shape, ctx, opts?.maxBytes)
+          if (opts?.expectedSha256 !== undefined && current.sha256 !== opts.expectedSha256) {
+            throw new HelmxError(
+              'conflict',
+              `CAS mismatch for '${normRel}': file was modified concurrently`,
+              409,
+              { nodeId, path: normRel, expectedSha256: opts.expectedSha256, actualSha256: current.sha256 },
+            )
+          }
+
+          const applied = applyTextEdits(current.content, edits, {
+            displayPath: normRel,
+            fuzzy: opts?.fuzzy === true,
+            ...(opts?.redact !== undefined ? { redact: opts.redact } : {}),
+          })
+          if (!applied.ok) {
+            throw mapTextEditError(applied.error, nodeId, normRel)
+          }
+
+          assertTextSizeWithinMaxBytes(applied.updatedContent, normRel, opts?.maxBytes)
+          const finalContent =
+            opts?.transformContent !== undefined
+              ? opts.transformContent(applied.updatedContent)
+              : applied.updatedContent
+          if (typeof finalContent !== 'string') {
+            throw new HelmxError('validation_error', 'transformContent must return a string', 400, {
+              nodeId,
+              path: normRel,
+            })
+          }
+          const finalByteSize = assertTextSizeWithinMaxBytes(finalContent, normRel, opts?.maxBytes)
+
+          if (finalContent === current.content) {
+            return {
+              content: current.content,
+              size: current.size,
+              mtimeMs: current.mtimeMs,
+              sha256: current.sha256,
+              totalReplacements: applied.totalReplacements,
+              changed: false,
+            }
+          }
+
+          const writeRes = await env.writeFile(current.absPath, finalContent, ctx)
+          if (!writeRes.ok) throw mapFsError(writeRes.error, nodeId, normRel)
+          const afterInfo = await env.fileInfo(current.absPath, ctx)
+          const mtimeMs = afterInfo.ok ? afterInfo.value.mtimeMs : Date.now()
+          return {
+            content: finalContent,
+            size: finalByteSize,
+            mtimeMs,
+            sha256: sha256Utf8(finalContent),
+            totalReplacements: applied.totalReplacements,
+            changed: true,
           }
         },
         { signal: opts?.signal },

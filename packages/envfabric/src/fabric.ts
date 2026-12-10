@@ -49,7 +49,6 @@ import {
 } from '@helmx/protocol'
 import {
   createNodePathUsageIo,
-  KeyedAsyncMutex,
   scanPathUsage,
   validatePosixScanPath,
 } from '@helmx/env-io'
@@ -447,7 +446,6 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
   const closing = new AbortController()
   const localTunnels = new Set<Duplex>()
   const localPipes = new Set<PipeProcessHandle>()
-  const targetLockMutex = new KeyedAsyncMutex()
   const registry = new NodeRegistry({
     authenticate: options.authenticate ?? (() => false),
     ...(options.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
@@ -768,12 +766,9 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
       )
     },
 
-    withTargetLock: createTargetLock(
-      {
-        nodePlatformOf: (id) => execution.nodePlatformOf(id),
-      },
-      targetLockMutex,
-    ),
+    withTargetLock: createTargetLock({
+      nodePlatformOf: (id) => execution.nodePlatformOf(id),
+    }),
 
     scopedFs(target: ScopedFsTarget): ScopedNodeFs {
       return createScopedNodeFs(

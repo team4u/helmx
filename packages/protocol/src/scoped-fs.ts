@@ -94,6 +94,66 @@ export interface ScopedFsWriteResult {
   sha256: string
 }
 
+/** Snapshot passed to `ScopedNodeFs.updateTextCas` updater inside the single-file target lock. */
+export interface ScopedFsUpdateTextSnapshot {
+  content: string
+  size: number
+  mtimeMs: number
+  sha256: string
+}
+
+/** Options for `ScopedNodeFs.updateTextCas`. */
+export interface ScopedFsUpdateTextCasOptions {
+  /** When set, require existing file UTF-8 SHA-256 to match before invoking `updater` (`409 conflict` on mismatch). */
+  expectedSha256?: string
+  /** Reject existing or updated content larger than `maxBytes` with `413 payload_too_large`. */
+  maxBytes?: number
+  signal?: AbortSignal
+}
+
+/** Result of `ScopedNodeFs.updateTextCas`. */
+export interface ScopedFsUpdateTextResult extends ScopedFsWriteResult {
+  /** Final UTF-8 text content after applying `updater`. */
+  content: string
+  /** Whether disk content changed (`false` when `updater` returned identical text and disk write was skipped). */
+  changed: boolean
+}
+
+/** Single replacement item accepted by `ScopedNodeFs.editText`. */
+export interface ScopedFsTextEdit {
+  readonly oldText: string
+  readonly newText: string
+  readonly replaceAll?: boolean
+  readonly allowEmbeddedMatch?: boolean
+  /** Override options-level `fuzzy` fallback for this individual edit operation. */
+  readonly fuzzy?: boolean
+}
+
+/** Options for `ScopedNodeFs.editText`. */
+export interface ScopedFsEditTextOptions {
+  /** When set, require existing file UTF-8 SHA-256 to match before editing (`409 conflict` on mismatch). */
+  expectedSha256?: string
+  /** Reject existing or edited content larger than `maxBytes` with `413 payload_too_large`. */
+  maxBytes?: number
+  /** Enable per-item NFKC/punctuation/trailing-whitespace fuzzy fallback on exact miss (defaults to `false`). */
+  fuzzy?: boolean
+  /** Redaction callback applied to diagnostic snippets in error messages. */
+  redact?: (text: string) => string
+  /** Optional post-edit transform applied to the updated text before final `maxBytes` check and atomic write. */
+  transformContent?: (content: string) => string
+  signal?: AbortSignal
+}
+
+/** Result of `ScopedNodeFs.editText`. */
+export interface ScopedFsEditTextResult extends ScopedFsWriteResult {
+  /** Final UTF-8 text content after applying edits (and optional `transformContent`). */
+  content: string
+  /** Total number of individual replacements applied across all operations. */
+  totalReplacements: number
+  /** Whether disk content changed (`false` when final content equals existing content and disk write was skipped). */
+  changed: boolean
+}
+
 /** Options for `ScopedNodeFs.openBinaryStream`. */
 export interface ScopedFsOpenBinaryStreamOptions {
   /** Reject files larger than `maxBytes` with `413`. */
@@ -183,6 +243,24 @@ export interface ScopedNodeFs {
   readText(relPath: string, opts?: ScopedFsReadTextOptions): Promise<ScopedFsReadTextResult>
   /** Atomically write UTF-8 text inside `withTargetLock`, enforcing optional `expectedSha256` CAS (`409 conflict`). */
   writeTextCas(relPath: string, content: string, opts?: ScopedFsWriteTextCasOptions): Promise<ScopedFsWriteResult>
+  /**
+   * Atomically read, transform, and write an existing UTF-8 text file inside a single-file `withTargetLock`,
+   * enforcing optional `expectedSha256` CAS (`409 conflict`) and `maxBytes` (`413 payload_too_large`).
+   */
+  updateTextCas(
+    relPath: string,
+    updater: (snapshot: ScopedFsUpdateTextSnapshot) => string | Promise<string>,
+    opts?: ScopedFsUpdateTextCasOptions,
+  ): Promise<ScopedFsUpdateTextResult>
+  /**
+   * Atomically apply one or more text replacements to an existing UTF-8 text file inside a single-file
+   * `withTargetLock`, enforcing optional `expectedSha256` CAS (`409 conflict`) and `maxBytes` (`413`).
+   */
+  editText(
+    relPath: string,
+    edits: readonly ScopedFsTextEdit[],
+    opts?: ScopedFsEditTextOptions,
+  ): Promise<ScopedFsEditTextResult>
   /** Atomically create a brand-new UTF-8 text file inside `withTargetLock` (`409 already_exists` if present). */
   createExclusive(relPath: string, content: string, opts?: ScopedFsCreateExclusiveOptions): Promise<ScopedFsWriteResult>
   /** Atomically write binary bytes inside `withTargetLock`. */

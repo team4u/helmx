@@ -487,6 +487,8 @@ test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', async 
     () => fs.stat('sub/note.md'),
     () => fs.readText('sub/note.md'),
     () => fs.writeTextCas('sub/note.md', 'x'),
+    () => fs.updateTextCas('sub/note.md', ({ content }) => content),
+    () => fs.editText('sub/note.md', [{ oldText: 'hello', newText: 'hi' }]),
     () => fs.createExclusive('sub/new.md', 'x'),
     () => fs.writeBinary('sub/a.bin', new Uint8Array([1])),
     () => fs.openBinaryStream('sub/note.md'),
