@@ -374,7 +374,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleCursorContextChange = useCallback(
     (cursorCtx: MarkdownEditorCursorContext): void => {
-      setHasEditorSelection(cursorCtx.hasSelection === true)
+      setHasEditorSelection(cursorCtx.hasTextSelection ?? cursorCtx.hasSelection === true)
       const searchFn = latestRef.current.props.onSearchNotes
       if (searchFn === undefined || cursorCtx.inStructuredBlock) {
         if (latestRef.current.linkOpen) closeLinkCompleter()

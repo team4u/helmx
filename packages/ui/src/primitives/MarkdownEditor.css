@@ -1007,8 +1007,52 @@
 }
 
 .helmx-md-prosemirror .ProseMirror-selectednode {
-  outline: 2px solid var(--accent);
+  outline: 1.5px solid var(--accent);
   outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+.helmx-md-prosemirror hr.ProseMirror-selectednode {
+  outline: none;
+  border-top-color: var(--accent);
+  box-shadow: 0 -1px 0 0 var(--accent-halo), 0 1px 0 0 var(--accent-halo);
+  border-radius: 1px;
+}
+
+.helmx-md-prosemirror img.ProseMirror-selectednode {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1.5px var(--accent), 0 0 0 3.5px var(--accent-halo);
+}
+
+.helmx-md-prosemirror .helmx-md-image-wrap.ProseMirror-selectednode {
+  outline: none;
+}
+
+.helmx-md-prosemirror .helmx-md-image-wrap.ProseMirror-selectednode > .helmx-md-image,
+.helmx-md-prosemirror .helmx-md-image-wrap.ProseMirror-selectednode > .helmx-md-image-placeholder {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-halo);
+}
+
+/* 编辑器失焦（如焦点在标题栏或工具栏）时淡化残留的 NodeSelection 强调色，避免正文抢戏 */
+.helmx-md-prosemirror:not(:focus-within) .ProseMirror-selectednode {
+  outline-color: var(--border-strong);
+}
+
+.helmx-md-prosemirror:not(:focus-within) hr.ProseMirror-selectednode {
+  border-top-color: var(--border-strong);
+  box-shadow: none;
+}
+
+.helmx-md-prosemirror:not(:focus-within) img.ProseMirror-selectednode {
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+
+.helmx-md-prosemirror:not(:focus-within) .helmx-md-image-wrap.ProseMirror-selectednode > .helmx-md-image,
+.helmx-md-prosemirror:not(:focus-within) .helmx-md-image-wrap.ProseMirror-selectednode > .helmx-md-image-placeholder {
+  border-color: var(--border-strong);
+  box-shadow: none;
 }
 
 /* ---- Inline `{{...}}` Template Slot Visual Pill Decoration ---- */

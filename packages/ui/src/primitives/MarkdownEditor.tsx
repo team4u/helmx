@@ -192,6 +192,7 @@ function computeSourceCursorContext(text: string, selectionStart: number, select
     textBeforeCursor: before,
     textAfterCursor: after,
     hasSelection: !empty,
+    hasTextSelection: !empty && text.slice(clampedStart, clampedEnd).trim() !== '',
     isAtDocStart: empty && clampedStart === 0,
     isAtDocEnd: empty && clampedEnd === text.length,
     inStructuredBlock,

@@ -45,6 +45,8 @@ export interface MarkdownEditorCursorContext {
   textBeforeCursor: string
   textAfterCursor?: string
   hasSelection?: boolean
+  /** True only when the active selection spans non-whitespace text (false for atom NodeSelection like `<hr>` / `<img>`). */
+  hasTextSelection?: boolean
   isAtDocStart: boolean
   isAtDocEnd: boolean
   inStructuredBlock: boolean

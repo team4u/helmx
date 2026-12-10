@@ -1613,4 +1613,73 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     await waitForCondition(() => host.querySelector('.helmx-md-lang-popover') === null, 'lang picker closed')
     assert.ok(document.activeElement === langBtn, 'closing CodeLanguagePicker restores focus to language button anchor')
   })
+
+  test('leading/trailing horizontal rules do not trigger NodeSelection on hydrate, focus(start/end), or setMarkdown, and atom-only selection keeps hasTextSelection=false', async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let setControlledValue: ((next: string) => void) | null = null
+    let latestMd = '---\n\nFirst body line\n\n---'
+
+    function LeadingHrHarness() {
+      const [val, setVal] = React.useState(latestMd)
+      setControlledValue = (next: string) => {
+        latestMd = next
+        setVal(next)
+      }
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          value={val}
+          onChange={(next) => {
+            latestMd = next
+            setVal(next)
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<LeadingHrHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror hr') !== null, 'leading hr mounted')
+    const pm = host.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+
+    // 1. Initial mount normalizes away from NodeSelection on leading <hr>
+    assert.ok(pm.querySelector('.ProseMirror-selectednode') === null, 'initial mount must not select leading <hr>')
+    const initialCtx = editorRef.current!.getCursorContext()
+    assert.equal(initialCtx.hasSelection, false)
+    assert.equal(initialCtx.hasTextSelection, false)
+
+    // 2. focus('start') places a text caret inside the first textblock so typing preserves the leading <hr>
+    await act(async () => {
+      editorRef.current?.focus('start')
+      await Promise.resolve()
+    })
+    assert.ok(pm.querySelector('.ProseMirror-selectednode') === null, 'focus("start") must not select leading <hr>')
+    await act(async () => {
+      editorRef.current?.insertText('Prefix ')
+      await Promise.resolve()
+    })
+    assert.equal(pm.querySelectorAll('hr').length, 2, 'typing after focus("start") must preserve leading <hr>')
+    assert.ok(latestMd.includes('Prefix First body line'), `expected inserted text in body, got: ${latestMd}`)
+
+    // 3. focus('end') and controlled setMarkdown ending with <hr> land on the last textblock instead of selecting trailing <hr>
+    await act(async () => {
+      editorRef.current?.focus('end')
+      await Promise.resolve()
+    })
+    assert.ok(pm.querySelector('.ProseMirror-selectednode') === null, 'focus("end") must not select trailing <hr>')
+
+    await act(async () => {
+      setControlledValue?.('---\n\nUpdated line\n\n---')
+      await Promise.resolve()
+    })
+    assert.ok(pm.querySelector('.ProseMirror-selectednode') === null, 'controlled setMarkdown must not select trailing <hr>')
+
+    // 4. Atom-only document falls back to NodeSelection on <hr> while keeping hasTextSelection=false (no phantom rewrite trigger)
+    await act(async () => {
+      setControlledValue?.('---')
+      await Promise.resolve()
+    })
+    const atomCtx = editorRef.current!.getCursorContext()
+    assert.equal(atomCtx.hasTextSelection, false, 'atom-only NodeSelection must report hasTextSelection=false')
+  })
 })

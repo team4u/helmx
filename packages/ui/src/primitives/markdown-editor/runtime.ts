@@ -165,10 +165,25 @@ export const EMPTY_CURSOR_CONTEXT: MarkdownEditorCursorContext = Object.freeze({
   textBeforeCursor: '',
   textAfterCursor: '',
   hasSelection: false,
+  hasTextSelection: false,
   isAtDocStart: true,
   isAtDocEnd: true,
   inStructuredBlock: false,
 })
+
+/**
+ * Prefer a TextSelection at the first/last textblock so hydrating, syncing, or focusing a document
+ * that starts/ends with an atom block (e.g. `---` horizontal rule or image) places a text caret
+ * instead of a NodeSelection (which triggers `.ProseMirror-selectednode` and causes the first
+ * keystroke to replace the atom node). Falls back to `Selection.atStart/atEnd` only when the
+ * document contains no textblocks at all.
+ */
+function resolvePreferredTextSelection(doc: ProseNode, edge: 'start' | 'end'): Selection {
+  if (edge === 'start') {
+    return Selection.findFrom(doc.resolve(0), 1, true) ?? Selection.atStart(doc)
+  }
+  return Selection.findFrom(doc.resolve(doc.content.size), -1, true) ?? Selection.atEnd(doc)
+}
 
 function isDocVisuallyEmpty(doc: ProseNode): boolean {
   return (
@@ -307,10 +322,12 @@ function computeCursorContext(state: EditorState | undefined): MarkdownEditorCur
   const textAfterCursor = state.doc.textBetween(to, state.doc.content.size, '\n', LEAF_TEXT_SERIALIZER)
   const startPos = Selection.atStart(state.doc).from
   const endPos = Selection.atEnd(state.doc).to
+  const hasTextSelection = !empty && state.doc.textBetween(from, to, '\n', '').trim() !== ''
   return {
     textBeforeCursor,
     textAfterCursor,
     hasSelection: !empty,
+    hasTextSelection,
     isAtDocStart: empty && from <= startPos,
     isAtDocEnd: empty && to >= endPos,
     inStructuredBlock,
@@ -1119,6 +1136,19 @@ export async function createMarkdownWysiwygEditor(
       return createNoopDestroyedInstance(options.initialMarkdown)
     }
 
+    // ProseMirror initializes selection via `Selection.atStart(doc)`, which selects a leading atom
+    // node (e.g. `---` horizontal rule or image) as a NodeSelection even before focus; normalize
+    // to the first textblock cursor before hydration without polluting undo history.
+    candidate.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      if (!(view.state.selection instanceof TextSelection)) {
+        const preferred = resolvePreferredTextSelection(view.state.doc, 'start')
+        if (!preferred.eq(view.state.selection)) {
+          view.dispatch(view.state.tr.setSelection(preferred).setMeta('addToHistory', false))
+        }
+      }
+    })
+
     hydrated = true
 
     const withView = (fn: (view: EditorView) => void): void => {
@@ -1441,7 +1471,7 @@ export async function createMarkdownWysiwygEditor(
           try {
             let tr = view.state.tr.replaceWith(0, view.state.doc.content.size, nextDoc.content)
             tr = tr.setMeta('addToHistory', false)
-            tr = tr.setSelection(Selection.atEnd(tr.doc))
+            tr = tr.setSelection(resolvePreferredTextSelection(tr.doc, 'end'))
             view.dispatch(tr)
           } finally {
             suppressUserChange = false
@@ -1523,9 +1553,9 @@ export async function createMarkdownWysiwygEditor(
       focus(pos) {
         withView((view) => {
           if (pos === 'start') {
-            view.dispatch(view.state.tr.setSelection(Selection.atStart(view.state.doc)))
+            view.dispatch(view.state.tr.setSelection(resolvePreferredTextSelection(view.state.doc, 'start')))
           } else if (pos === 'end') {
-            view.dispatch(view.state.tr.setSelection(Selection.atEnd(view.state.doc)))
+            view.dispatch(view.state.tr.setSelection(resolvePreferredTextSelection(view.state.doc, 'end')))
           }
           for (const ctrl of activeCodeBlockControllers) {
             ctrl.syncSelection(view.state)
