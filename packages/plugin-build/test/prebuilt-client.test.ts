@@ -425,8 +425,10 @@ test('artifact republication is atomic for lock-free readers: a read pinned betw
   const entryPath = join(dir, first.entry.entryFile)
   const chunkPath = join(dir, prebuiltChunkFileName(first.entry.entryFile, 'lazy.js', 'test:atomic'))
   const inodeBefore = statSync(entryPath).ino
-  // A reader that validated the manifest before the republish and still holds the old entry open.
-  const reader = await open(entryPath, 'r')
+  // A reader that validated the manifest before the republish and still holds the old entry open. POSIX keeps
+  // serving it the replaced file after the rename; Windows never renames over ANY open target (`EPERM` even
+  // for a same-process handle opened with FILE_SHARE_DELETE), so the held-reader half is POSIX-only.
+  const reader = process.platform !== 'win32' ? await open(entryPath, 'r') : null
 
   // The guard runs once per artifact file (entry, .gz, chunk, .gz), each time after that temp sibling is
   // fully written and right before its rename: this pins the read interleaving at the commit point.
@@ -439,9 +441,11 @@ test('artifact republication is atomic for lock-free readers: a read pinned betw
     assert.ok(chunk === OLD_CHUNK || chunk === NEW_CHUNK, `half-written chunk observed: ${JSON.stringify(chunk)}`)
   })
   assert.equal(commits, first.files.length, 'every artifact file must be published through the guarded rename')
-  const heldBytes = await reader.readFile()
-  await reader.close()
-  assert.equal(heldBytes.toString('utf8'), OLD_ENTRY, 'an open reader keeps reading the complete previous file')
+  if (reader !== null) {
+    const heldBytes = await reader.readFile()
+    await reader.close()
+    assert.equal(heldBytes.toString('utf8'), OLD_ENTRY, 'an open reader keeps reading the complete previous file')
+  }
   assert.equal(readFileSync(entryPath, 'utf8'), NEW_ENTRY)
   assert.equal(readFileSync(chunkPath, 'utf8'), NEW_CHUNK)
   if (process.platform !== 'win32') {

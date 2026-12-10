@@ -15,7 +15,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import { sleep as delay } from '@helmx/test-kit';
-import { makeTempDir as tempDir } from '@helmx/test-kit/node';
+import { cleanupDir, makeTempDir as tempDir } from '@helmx/test-kit/node';
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol';
 import {
   bindIdentityFromJoinToken,
@@ -103,7 +103,7 @@ test('reconnects after initial connection failure when Hub starts late', async (
   } finally {
     await daemon.close();
     await hub?.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -143,7 +143,7 @@ test('waitUntilRegistered returns false after disconnect and flips true on recon
   } finally {
     await daemon.close();
     await hub.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -178,7 +178,7 @@ test('keeps at most one connection during repeated register rejections', async (
   } finally {
     await daemon.close();
     await hub.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -214,7 +214,7 @@ test('stays alive across offline backoff reconnects without unref draining the e
   } finally {
     await daemon.close();
     await hub?.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -256,7 +256,7 @@ test('close awaits generation cleanup (kills active envExec child processes)', a
   } finally {
     await daemon.close();
     await hub.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -293,7 +293,7 @@ test('readNodeIdentity strictly validates parsed objects (rejects null/arrays/ba
     const ok = await readNodeIdentity(dir);
     assert.equal(ok?.nodeId, 'ok-node');
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -324,7 +324,7 @@ test('bindIdentityFromJoinToken rejects invalid hubUrl without leaking token', a
     }
     assert.equal(await readNodeIdentity(dir), null, 'failed bind must not write identity');
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -339,7 +339,7 @@ test('writeNodeIdentity validates inputs and rejects invalid identities', async 
     );
     assert.equal(await readNodeIdentity(dir), null);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -375,7 +375,7 @@ test('concurrent bindIdentityFromJoinToken with distinct nodeIds succeeds for ex
     );
     assert.equal(lockExists, false, 'lock file must be cleaned up');
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -407,7 +407,7 @@ test('createNodeDaemon rejects invalid identity or hubUrl', async () => {
       /protocol must be http/,
     );
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -433,7 +433,7 @@ test('daemon shellEnv carries hubUrl and dataDir without requiring local helmx c
   } finally {
     await daemon.close();
     await hub.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -454,7 +454,7 @@ test('daemon child process env sets HELMX_HUB_URL to node actual hubUrl', async 
   } finally {
     await daemon.close();
     await hub.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -467,7 +467,7 @@ test('node.json.lock recovers stale dead-PID lock automatically without wedging 
     assert.equal(bound.nodeId, 'stale-rec');
     assert.equal(await fs.stat(path.join(dir, 'node.json.lock')).then(() => true, () => false), false);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
 
@@ -523,6 +523,6 @@ test('registration rejection logs/surfaces exact Hub reason and helmx-node start
     assert.ok(!statusOut.trimStart().startsWith('{'), `human status should not be raw JSON:\n${statusOut}`);
   } finally {
     await hub.close();
-    await fs.rm(dir, { recursive: true, force: true });
+    await cleanupDir(dir);
   }
 });
