@@ -367,7 +367,7 @@ export function ConversationTimeline({
       const hl = highlightClass(item.entryId)
       const isEditing = editingEntryId !== null && item.queuedMode === undefined && item.entryId === String(editingEntryId)
       return (
-        <div key={item.key} className={`timeline-human-wrap ${hl}${cvClass !== '' ? ` ${cvClass}` : ''}`} ref={scroll.highlightScrollRef} data-entry-id={item.entryId}>
+        <div key={item.key} tabIndex={-1} className={`timeline-human-wrap ${hl}${cvClass !== '' ? ` ${cvClass}` : ''}`} ref={scroll.highlightScrollRef} data-entry-id={item.entryId}>
           <TimelineHumanMessage
             item={item}
             conversation={conversation}
@@ -384,7 +384,7 @@ export function ConversationTimeline({
     }
     if (item.kind === 'divider') {
       return (
-        <div key={item.key} className={joinCv(highlightClass(item.entryId))} ref={scroll.highlightScrollRef} data-entry-id={item.entryId}>
+        <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(item.entryId))} ref={scroll.highlightScrollRef} data-entry-id={item.entryId}>
           <ContextDivider item={item} conversationId={conversation.id} />
         </div>
       )
@@ -392,7 +392,7 @@ export function ConversationTimeline({
     if (item.kind === 'plugin-card') {
       const cardEntryIds = item.entries && item.entries.length > 1 ? item.entries.map((e) => e.id) : undefined
       return (
-        <div key={item.key} className={joinCv(highlightClass(item.entryId, cardEntryIds))} ref={scroll.highlightScrollRef} data-entry-id={item.entryId} data-entry-ids={cardEntryIds?.join(',')}>
+        <div key={item.key} tabIndex={-1} className={joinCv(highlightClass(item.entryId, cardEntryIds))} ref={scroll.highlightScrollRef} data-entry-id={item.entryId} data-entry-ids={cardEntryIds?.join(',')}>
           <PluginCard item={item} conversationId={conversation.id} conversation={conversation} onPromoteQueued={entryActions.promoteQueued} />
         </div>
       )
@@ -402,6 +402,7 @@ export function ConversationTimeline({
     return (
       <div
         key={item.key}
+        tabIndex={-1}
         className={joinCv(highlightClass(anchorId))}
         ref={scroll.highlightScrollRef}
         data-entry-id={anchorId}

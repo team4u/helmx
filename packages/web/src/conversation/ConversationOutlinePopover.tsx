@@ -12,6 +12,8 @@ import {
 } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { isImeComposing } from '../lib/ime.js'
 import {
   formatDurationMs,
   formatMessageTime,
@@ -73,6 +75,8 @@ export interface ConversationOutlinePopoverProps {
   onOpenChange?: (open: boolean) => void
   /** Explicit non-empty flag when `nodes` is lazily computed only while `open === true`. */
   hasItems?: boolean
+  /** Fallback panel scope (`'primary' | 'split'`) when no ancestor `[data-helmx-panel]` is present. */
+  panel?: 'primary' | 'split'
   onSelectTarget: (target: OutlineJumpTarget) => void
 }
 
@@ -105,6 +109,7 @@ export function ConversationOutlinePopover({
   open: openProp,
   onOpenChange,
   hasItems,
+  panel = 'primary',
   onSelectTarget,
 }: ConversationOutlinePopoverProps) {
   const { t } = useWebLocale()
@@ -123,10 +128,15 @@ export function ConversationOutlinePopover({
   const [query, setQuery] = useState('')
   const [mode, setMode] = useState<OutlineFilterMode>('dialogue')
   const [selectedIdx, setSelectedIdx] = useState(0)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const awaitingInitialAnchorRef = useRef(false)
+  const closedBySelectRef = useRef(false)
+  const openRef = useRef(open)
+  openRef.current = open
+  const hasAnyItems = hasItems ?? nodes.length > 0
 
   const liveClockActive =
     open &&
@@ -216,9 +226,35 @@ export function ConversationOutlinePopover({
     el?.scrollIntoView({ block: 'nearest' })
   }, [open, selectedIdx])
 
-  if (!(hasItems ?? nodes.length > 0)) return null
+  // 响应宿主全局快捷键 Mod+G（toggle-outline）
+  useEffect(() => {
+    if (!hasAnyItems || typeof window === 'undefined') return
+    const onShortcut = (event: Event): void => {
+      const detail = (event as CustomEvent<{ action?: unknown; panel?: unknown } | undefined>).detail
+      if (!detail || typeof detail !== 'object' || detail.action !== 'toggle-outline') return
+      if (detail.panel !== 'primary' && detail.panel !== 'split') return
+      const triggerEl = triggerRef.current
+      if (
+        triggerEl === null ||
+        !triggerEl.isConnected ||
+        !isElementVisibleInDocument(triggerEl) ||
+        triggerEl.closest('[inert], [aria-hidden="true"]') !== null
+      ) {
+        return
+      }
+      const ownerAttr = triggerEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+      const resolvedPanel = ownerAttr === 'primary' || ownerAttr === 'split' ? ownerAttr : panel
+      if (detail.panel !== resolvedPanel) return
+      setOpen(!openRef.current)
+    }
+    window.addEventListener('helmx:shortcut', onShortcut)
+    return () => window.removeEventListener('helmx:shortcut', onShortcut)
+  }, [hasAnyItems, panel, setOpen])
+
+  if (!hasAnyItems) return null
 
   const triggerSelect = (node: OutlineNode): void => {
+    closedBySelectRef.current = true
     setOpen(false)
     onSelectTarget({
       entryId: node.entryId,
@@ -229,17 +265,52 @@ export function ConversationOutlinePopover({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
+    if (isImeComposing(e) || e.altKey || e.ctrlKey || e.metaKey) return
+    const target = e.target instanceof HTMLElement ? e.target : null
+    const inControlBar =
+      target?.closest('.conversation-outline-earlier-btn, .conversation-outline-mode, [role="tablist"], .search-box-clear') !== null
+    if (e.key === 'Escape') {
+      if (query !== '') {
+        e.preventDefault()
+        e.stopPropagation()
+        setQuery('')
+        searchInputRef.current?.focus({ preventScroll: true })
+      }
+      return
+    }
     if (filtered.length === 0) return
+    const focusOptionIfInList = (nextIdx: number): void => {
+      if (target?.getAttribute('role') === 'option') {
+        listRef.current?.querySelector<HTMLElement>(`[data-outline-idx="${nextIdx}"]`)?.focus({ preventScroll: true })
+      }
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault()
-      setSelectedIdx((i) => (i + 1) % filtered.length)
+      const nextIdx = (selectedIdx + 1) % filtered.length
+      setSelectedIdx(nextIdx)
+      focusOptionIfInList(nextIdx)
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
-      setSelectedIdx((i) => (i - 1 + filtered.length) % filtered.length)
-    } else if (e.key === 'Enter') {
+      const nextIdx = (selectedIdx - 1 + filtered.length) % filtered.length
+      setSelectedIdx(nextIdx)
+      focusOptionIfInList(nextIdx)
+    } else if (e.key === 'Home' && !inControlBar) {
+      if (target !== searchInputRef.current || query === '') {
+        e.preventDefault()
+        setSelectedIdx(0)
+        focusOptionIfInList(0)
+      }
+    } else if (e.key === 'End' && !inControlBar) {
+      if (target !== searchInputRef.current || query === '') {
+        e.preventDefault()
+        const lastIdx = filtered.length - 1
+        setSelectedIdx(lastIdx)
+        focusOptionIfInList(lastIdx)
+      }
+    } else if (e.key === 'Enter' && !inControlBar) {
       e.preventDefault()
-      const target = filtered[selectedIdx]
-      if (target !== undefined) triggerSelect(target)
+      const targetNode = filtered[selectedIdx]
+      if (targetNode !== undefined) triggerSelect(targetNode)
     }
   }
 
@@ -247,6 +318,7 @@ export function ConversationOutlinePopover({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           size="sm"
           icon={<HelmxIcon name="list-tree" size={12} />}
           className={`conversation-outline-trigger${open ? ' is-open' : ''}`}
@@ -280,7 +352,20 @@ export function ConversationOutlinePopover({
             searchInputRef.current?.focus()
           }
         }}
+        onEscapeKeyDown={(e) => {
+          if (query !== '') {
+            e.preventDefault()
+            e.stopPropagation()
+            setQuery('')
+            searchInputRef.current?.focus({ preventScroll: true })
+          }
+        }}
         onCloseAutoFocus={(e) => {
+          if (closedBySelectRef.current) {
+            closedBySelectRef.current = false
+            e.preventDefault()
+            return
+          }
           const active = document.activeElement
           if (active !== null && active !== document.body && active !== document.documentElement) {
             e.preventDefault()
@@ -296,6 +381,7 @@ export function ConversationOutlinePopover({
               inputRef={searchInputRef}
               value={query}
               onChange={setQuery}
+              clearOnEscape={query !== ''}
               placeholder={effectiveSearchPlaceholder}
               ariaLabel={t('conv.outline.filter', { label: effectiveAccessibilityLabel })}
               clearLabel={t('conv.outline.clearSearchAria')}
@@ -356,6 +442,7 @@ export function ConversationOutlinePopover({
                       data-outline-idx={idx}
                       className={`conversation-outline-item conversation-outline-divider${isSelected ? ' is-selected' : ''}`}
                       onMouseEnter={() => setSelectedIdx(idx)}
+                      onFocus={() => setSelectedIdx(idx)}
                       onClick={() => triggerSelect(node)}
                     >
                       <HelmxIcon name={node.divider === 'reset' ? 'rotate-ccw' : 'archive'} size={11} />
@@ -375,6 +462,7 @@ export function ConversationOutlinePopover({
                       className={`conversation-outline-item conversation-outline-heading conversation-outline-heading-h${node.level}${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
                       title={node.text}
                       onMouseEnter={() => setSelectedIdx(idx)}
+                      onFocus={() => setSelectedIdx(idx)}
                       onClick={() => triggerSelect(node)}
                     >
                       <span className="conversation-outline-heading-marker mono">H{node.level}</span>
@@ -397,6 +485,7 @@ export function ConversationOutlinePopover({
                       className={`conversation-outline-item conversation-outline-assistant${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
                       title={node.fullText !== '' ? node.fullText : node.label}
                       onMouseEnter={() => setSelectedIdx(idx)}
+                      onFocus={() => setSelectedIdx(idx)}
                       onClick={() => triggerSelect(node)}
                     >
                       <HelmxIcon
@@ -436,6 +525,7 @@ export function ConversationOutlinePopover({
                       className={`conversation-outline-item conversation-outline-card${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
                       title={node.searchText}
                       onMouseEnter={() => setSelectedIdx(idx)}
+                      onFocus={() => setSelectedIdx(idx)}
                       onClick={() => triggerSelect(node)}
                     >
                       <HelmxIcon
@@ -459,6 +549,7 @@ export function ConversationOutlinePopover({
                     className={`conversation-outline-item conversation-outline-human${isSelected ? ' is-selected' : ''}${isActive ? ' is-current' : ''}`}
                     title={node.fullText}
                     onMouseEnter={() => setSelectedIdx(idx)}
+                    onFocus={() => setSelectedIdx(idx)}
                     onClick={() => triggerSelect(node)}
                   >
                     <span className="conversation-outline-turn-badge mono tabular-nums">

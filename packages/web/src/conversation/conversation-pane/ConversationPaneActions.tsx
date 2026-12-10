@@ -285,6 +285,7 @@ export function ConversationPaneActions({
           open={outline.open}
           onOpenChange={outline.onOpenChange}
           hasItems={timelineHasItems}
+          panel={isSplit ? 'split' : 'primary'}
           badgeCount={outline.badgeCount}
           nodes={outline.nodes}
           activeNodeKey={outline.activeNodeKey}

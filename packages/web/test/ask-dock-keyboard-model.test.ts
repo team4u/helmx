@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import type { AskAnswers, AskFieldSpec, AskSpec } from '@helmx/protocol'
 import {
+  canWindowAskShortcutHandle,
   focusConfirmButtonByDigit,
   handleArrowKeys,
   handleEnterAdvance,
@@ -356,5 +357,28 @@ describe('ask-dock keyboard model', () => {
     assert.equal(focusConfirmButtonByDigit(makeBridge({ ask: twoConfirms, formEl: form }).kb, keyEvent('1')), false, 'ambiguous confirm steps are skipped on a flat card')
     const stepperOnText = makeBridge({ ask: confirmAsk, formEl: form, isStepper: true, curStep: 1 }).kb
     assert.equal(focusConfirmButtonByDigit(stepperOnText, keyEvent('1')), false, 'stepper only maps the active confirm step')
+  })
+
+  test('canWindowAskShortcutHandle allows neutral/form/empty-composer focus and rejects timeline-scroll and non-empty composer', () => {
+    const form = document.createElement('form')
+    const innerBtn = document.createElement('button')
+    form.appendChild(innerBtn)
+    const emptyTa = document.createElement('textarea')
+    emptyTa.setAttribute('data-composer-draft-managed', 'true')
+    emptyTa.value = ''
+    const dirtyTa = document.createElement('textarea')
+    dirtyTa.setAttribute('data-composer-draft-managed', 'true')
+    dirtyTa.value = 'typing reply'
+    const timeline = document.createElement('div')
+    timeline.className = 'timeline-scroll'
+    timeline.tabIndex = 0
+
+    assert.equal(canWindowAskShortcutHandle(null, form), true)
+    assert.equal(canWindowAskShortcutHandle(document.body, form), true)
+    assert.equal(canWindowAskShortcutHandle(innerBtn, form), true)
+    assert.equal(canWindowAskShortcutHandle(emptyTa, form), true)
+    assert.equal(canWindowAskShortcutHandle(dirtyTa, form), false)
+    assert.equal(canWindowAskShortcutHandle(timeline, form), false)
+    assert.equal(canWindowAskShortcutHandle(document.body, null), false)
   })
 })

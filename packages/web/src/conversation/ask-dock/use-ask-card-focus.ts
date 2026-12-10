@@ -21,6 +21,8 @@ const FOCUSABLE_STEP_CONTROL_SELECTOR = [
   '[role="checkbox"]',
   'input:not(:disabled)',
   'textarea:not(:disabled)',
+  '.helmx-select-trigger:not(:disabled)',
+  '[role="combobox"]:not(:disabled):not([aria-disabled="true"])',
   '.ask-dock-confirm-actions button:not(:disabled)',
   'button.helmx-model-picker-trigger:not(:disabled)',
   'button.composer-model-button:not(:disabled)',

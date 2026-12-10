@@ -9,6 +9,7 @@ import type { ConversationForkSource, ConversationSummary } from '@helmx/protoco
 import { Button, HelmxIcon, Input, Popover, PopoverContent, PopoverTrigger } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs, resolveConversationTiming } from '../../lib/format.js'
+import { isImeComposing } from '../../lib/ime.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { formatEnvSubtitle } from '../composer-model.js'
 import { conversationDurationNeedsLiveClock } from '../conversation-duration-model.js'
@@ -192,8 +193,15 @@ export function ConversationTitleGroup({
           autoFocus
           onChange={(e) => onTitleDraftChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') onRenameCommit()
-            else if (e.key === 'Escape') onRenameCancel()
+            if (isImeComposing(e)) return
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              onRenameCommit()
+            } else if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              onRenameCancel()
+            }
           }}
           onBlur={onRenameCommit}
         />

@@ -3,7 +3,7 @@
  * auto-growing textarea / CommandPopover / CompletionPopover / toolbar / status row)
  * consumed by both active-conversation Composer and AgentStandbyPane.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { ProfileStarterPrompt, PromptTemplate } from '@helmx/protocol/browser'
 import {
@@ -246,6 +246,10 @@ export function ComposerInputShell({
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
+  const slashListboxId = useId()
+  const completionListboxId = useId()
+  const [activeSlashOptionId, setActiveSlashOptionId] = useState<string | undefined>(undefined)
+  const [activeCompletionOptionId, setActiveCompletionOptionId] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) setLightboxAtt(null)
@@ -322,45 +326,17 @@ export function ComposerInputShell({
   const hasGlobalTemplates = Boolean(plusMenu.globalTemplates?.length && plusMenu.onApplyStarter)
   const hasAnyTemplates = hasProfileStarters || hasGlobalTemplates
   const canQuickSlashSearch = draft.value === '' && slots.templateEditor === undefined && !draft.readOnly && !plusMenuDisabled && !startersDisabled
-
-  const topTemplateActions = (
-    <span className="composer-plus-menu-label-actions">
-      {canQuickSlashSearch ? (
-        <button
-          type="button"
-          tabIndex={-1}
-          className="composer-plus-menu-slash-trigger"
-          title={t('composer.plusMenu.slashSearchTitle')}
-          onClick={() => {
-            menuFlagsRef.current.closeFocusTextarea = true
-            menuFlagsRef.current.closedByAction = true
-            setPlusMenuOpen(false)
-            draft.onTextChange('/', 1)
-          }}
-        >
-          {t('composer.plusMenu.slashSearchHint')}
-        </button>
-      ) : (
-        <span className="composer-plus-menu-slash-hint" title={t('composer.plusMenu.slashSearchTitle')}>
-          {t('composer.plusMenu.slashSearchHint')}
-        </span>
-      )}
-      {plusMenu.onManageTemplates !== undefined ? (
-        <button
-          type="button"
-          tabIndex={-1}
-          className="composer-plus-menu-slash-trigger composer-plus-menu-manage-trigger"
-          title={t('composer.plusMenu.manageTemplatesTitle')}
-          onClick={() => {
-            closePlusMenu()
-            plusMenu.onManageTemplates?.()
-          }}
-        >
-          {t('composer.plusMenu.manageTemplatesShort')}
-        </button>
-      ) : null}
-    </span>
-  )
+  const activePopoverOpen = completions.slashOpen || completions.completionOpen
+  const activeListboxId = completions.slashOpen
+    ? slashListboxId
+    : completions.completionOpen
+      ? completionListboxId
+      : undefined
+  const activeOptionId = completions.slashOpen
+    ? activeSlashOptionId
+    : completions.completionOpen
+      ? activeCompletionOptionId
+      : undefined
 
   const templateScopeLabels = { session: t('composer.model.defaultModeLabel'), nextTurn: t('composer.model.nextTurnModeLabel') }
   const renderTemplateMenuItem = (itemKey: string, template: ProfileStarterPrompt | PromptTemplate): React.JSX.Element => {
@@ -469,6 +445,11 @@ export function ComposerInputShell({
                 ref={textareaRef}
                 className="composer-textarea selectable"
                 data-composer-draft-managed="true"
+                role={activePopoverOpen ? 'combobox' : undefined}
+                aria-expanded={activePopoverOpen ? true : undefined}
+                aria-autocomplete={activePopoverOpen ? 'list' : undefined}
+                aria-controls={activeListboxId}
+                aria-activedescendant={activeOptionId}
                 value={draft.value}
                 rows={1}
                 readOnly={draft.readOnly ?? false}
@@ -489,6 +470,8 @@ export function ComposerInputShell({
                   onClose={completions.onCloseSlash}
                   anchorRef={composerBoxRef}
                   inputRef={textareaRef}
+                  listboxId={slashListboxId}
+                  onActiveOptionIdChange={setActiveSlashOptionId}
                 />
               ) : null}
               <CompletionPopover
@@ -499,6 +482,8 @@ export function ComposerInputShell({
                 onClose={completions.onCloseCompletion}
                 anchorRef={composerBoxRef}
                 inputRef={textareaRef}
+                listboxId={completionListboxId}
+                onActiveOptionIdChange={setActiveCompletionOptionId}
               />
             </>
           )}
@@ -604,9 +589,8 @@ export function ComposerInputShell({
                       <div className="composer-plus-menu-templates-scroll">
                         {hasProfileStarters ? (
                           <DropdownMenuGroup className="composer-plus-menu-starters">
-                            <DropdownMenuLabel className="composer-plus-menu-label-row">
-                              <span>{t(hasGlobalTemplates ? 'composer.plusMenu.profileTemplatesHeading' : 'composer.plusMenu.startersHeading')}</span>
-                              {topTemplateActions}
+                            <DropdownMenuLabel>
+                              {t(hasGlobalTemplates ? 'composer.plusMenu.profileTemplatesHeading' : 'composer.plusMenu.startersHeading')}
                             </DropdownMenuLabel>
                             {plusMenu.starters!.map((starter, index) => renderTemplateMenuItem(`starter:${index}:${starter.label}`, starter))}
                           </DropdownMenuGroup>
@@ -615,27 +599,50 @@ export function ComposerInputShell({
                           <>
                             {hasProfileStarters ? <DropdownMenuSeparator /> : null}
                             <DropdownMenuGroup className="composer-plus-menu-global-templates">
-                              <DropdownMenuLabel className={hasProfileStarters ? undefined : 'composer-plus-menu-label-row'}>
-                                {hasProfileStarters ? (
-                                  t('composer.plusMenu.globalTemplatesHeading')
-                                ) : (
-                                  <>
-                                    <span>{t('composer.plusMenu.globalTemplatesHeading')}</span>
-                                    {topTemplateActions}
-                                  </>
-                                )}
+                              <DropdownMenuLabel>
+                                {t('composer.plusMenu.globalTemplatesHeading')}
                               </DropdownMenuLabel>
                               {plusMenu.globalTemplates!.map((tpl) => renderTemplateMenuItem(`global-tpl:${tpl.id}`, tpl))}
                             </DropdownMenuGroup>
                           </>
                         ) : null}
                       </div>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        icon="search"
+                        className="composer-plus-menu-slash-item"
+                        shortcut={<Kbd size="sm" desktopOnly>/</Kbd>}
+                        disabled={!canQuickSlashSearch}
+                        title={t('composer.plusMenu.slashSearchTitle')}
+                        onSelect={() => {
+                          menuFlagsRef.current.closeFocusTextarea = true
+                          menuFlagsRef.current.closedByAction = true
+                          draft.onTextChange('/', 1)
+                        }}
+                      >
+                        {t('composer.plusMenu.slashSearchHint')}
+                      </DropdownMenuItem>
+                      {plusMenu.onManageTemplates !== undefined ? (
+                        <DropdownMenuItem
+                          icon="sliders"
+                          className="composer-plus-menu-manage-item"
+                          title={t('composer.plusMenu.manageTemplatesTitle')}
+                          onSelect={() => {
+                            menuFlagsRef.current.closedByAction = true
+                            plusMenu.onManageTemplates?.()
+                          }}
+                        >
+                          {t('composer.plusMenu.manageTemplatesItem')}
+                        </DropdownMenuItem>
+                      ) : null}
                     </>
                   ) : plusMenu.onManageTemplates !== undefined ? (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
                         icon="sliders"
+                        className="composer-plus-menu-manage-item"
+                        title={t('composer.plusMenu.manageTemplatesTitle')}
                         onSelect={() => {
                           menuFlagsRef.current.closedByAction = true
                           plusMenu.onManageTemplates?.()

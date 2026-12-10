@@ -134,7 +134,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
   if (!lineMode && diffMode && lineItems !== null) {
     return <>
       {error && <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span>}
-      <div className={`code-block-pre code-diff-pre${wrap ? ' code-lines-pre-wrap' : ''} selectable`}>
+      <div tabIndex={0} className={`code-block-pre code-diff-pre${wrap ? ' code-lines-pre-wrap' : ''} selectable`}>
         {lineItems.map((line, index) => (
           <div
             key={index + 1}
@@ -153,7 +153,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
   if (!lineMode || lineItems === null) {
     return <>
       {error && <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span>}
-      <pre className={`code-block-pre${wrap ? ' code-block-pre-wrap' : ''} selectable`}>
+      <pre tabIndex={0} className={`code-block-pre${wrap ? ' code-block-pre-wrap' : ''} selectable`}>
         {html !== null
           ? <code dangerouslySetInnerHTML={{ __html: html }} />
           : <code>{code}</code>}
@@ -166,7 +166,7 @@ export function SyntaxCode({ code, language, showLineNumbers, highlightLines, wr
 
   return <>
     {error && <span className="code-highlight-error">{t('conv.codeblock.highlightFailed')}</span>}
-    <div className={`code-block-pre code-lines-pre${wrap ? ' code-lines-pre-wrap' : ''} selectable`}>
+    <div tabIndex={0} className={`code-block-pre code-lines-pre${wrap ? ' code-lines-pre-wrap' : ''} selectable`}>
       {lineItems.map((line, index) => {
         const lineNum = index + 1
         const isHighlighted =

@@ -435,6 +435,9 @@ export function ThinkingRow({
       <div id={bodyId} hidden={!open}>
         {open ? <div
           ref={bodyRef}
+          tabIndex={0}
+          role="region"
+          aria-label={active ? t('conv.thinking.activeLabel') : t('conv.thinking.label')}
           className="trace-expanded-body selectable thinking-expanded-body"
           onScroll={() => {
             const el = bodyRef.current

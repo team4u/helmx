@@ -68,8 +68,14 @@ export function focusComposerInputWithCaret(
   }
 }
 
+export interface FocusComposerShortcutTarget {
+  readonly focusFirstSlot: () => void
+  readonly getRootElement?: () => HTMLElement | null
+}
+
 export interface FocusComposerShortcutOptions {
   textareaRef: { current: HTMLTextAreaElement | null }
+  templateComposerRef?: { current: FocusComposerShortcutTarget | null }
   panel?: 'primary' | 'split'
   staged?: boolean
 }
@@ -80,6 +86,7 @@ export interface FocusComposerShortcutOptions {
  */
 export function useFocusComposerShortcut({
   textareaRef,
+  templateComposerRef,
   panel = 'primary',
   staged = true,
 }: FocusComposerShortcutOptions): void {
@@ -89,16 +96,30 @@ export function useFocusComposerShortcut({
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
       if (detail === undefined || detail === null || detail.action !== 'focus-composer') return
       const el = textareaRef.current
-      if (el === null || !el.isConnected || el.disabled) return
-      if (!isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return
-      const ownerPanel = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
-      const resolvedPanel = ownerPanel === 'primary' || ownerPanel === 'split' ? ownerPanel : panel
-      if (detail.panel !== resolvedPanel) return
-      el.focus({ preventScroll: true })
+      if (el !== null && el.isConnected && !el.disabled) {
+        if (!isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return
+        const ownerPanel = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+        const resolvedPanel = ownerPanel === 'primary' || ownerPanel === 'split' ? ownerPanel : panel
+        if (detail.panel !== resolvedPanel) return
+        el.focus({ preventScroll: true })
+        return
+      }
+      const templateHandle = templateComposerRef?.current ?? null
+      if (templateHandle === null) return
+      const rootEl = templateHandle.getRootElement?.() ?? null
+      if (rootEl !== null) {
+        if (!rootEl.isConnected || !isElementVisibleInDocument(rootEl) || rootEl.closest('[inert], [aria-hidden="true"]') !== null) return
+        const ownerPanel = rootEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
+        const resolvedPanel = ownerPanel === 'primary' || ownerPanel === 'split' ? ownerPanel : panel
+        if (detail.panel !== resolvedPanel) return
+      } else if (detail.panel !== panel) {
+        return
+      }
+      templateHandle.focusFirstSlot()
     }
     window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
     return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
-  }, [textareaRef, panel, staged])
+  }, [textareaRef, templateComposerRef, panel, staged])
 }
 
 export interface ComposerControllerBindings {

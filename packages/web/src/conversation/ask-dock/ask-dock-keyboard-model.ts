@@ -13,6 +13,7 @@ import {
   isPresetOptionValue,
   missingRequiredFields,
   resolveAskKeyboardChoiceTarget,
+  shouldAutoFocusAskDock,
 } from '../ask-dock-model.js'
 
 /** Structural subset shared by DOM and React keyboard events (both key chains reuse the handlers). */
@@ -55,8 +56,20 @@ export interface AskCardKeyboardBridge {
   requestCustomFocus: (fieldName: string) => void
 }
 
+/**
+ * Window-level AskCard shortcuts may only run when focus is inside the card,
+ * inside an empty Composer, or neutral (`null` / `body` / `html`) — never hijack
+ * navigation keys when the user focused `.timeline-scroll` or another region.
+ */
+export function canWindowAskShortcutHandle(
+  activeElement: Element | null,
+  formEl: HTMLElement | null,
+): boolean {
+  return shouldAutoFocusAskDock(activeElement, formEl)
+}
+
 /** Stepper: the active step when it is a confirm; flat card: the sole confirm field, else -1. */
-function resolveConfirmStepIndex(ask: AskSpec, isStepper: boolean, activeStep: number): number {
+export function resolveConfirmStepIndex(ask: AskSpec, isStepper: boolean, activeStep: number): number {
   if (isStepper) return ask.fields[activeStep]?.type === 'confirm' ? activeStep : -1
   const confirmIndices = ask.fields.flatMap((field, index) => (field.type === 'confirm' ? [index] : []))
   return confirmIndices.length === 1 ? confirmIndices[0]! : -1

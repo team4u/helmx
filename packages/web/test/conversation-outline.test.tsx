@@ -922,4 +922,193 @@ describe("conversation-outline", () => {
       window.matchMedia = originalMatchMedia
     }
   })
+
+  test('ConversationOutlinePopover: Mod+G panel toggle, IME guard, no Enter hijack on loadEarlier/SegmentedControl, Home/End, option focus sync, Esc clears search first, and jump focuses turn container', async () => {
+    const conv = makeConv(23)
+    const entries: ConversationEntry[] = [
+      { id: '501', kind: 'helmx.input', data: { id: 'q1', text: '第一问：网络排查', origin: 'human' }, createdAt: 1000 },
+      {
+        id: '502',
+        kind: 'pi.assistant',
+        model: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: '内部思考细节' },
+              {
+                type: 'text',
+                text: '# 诊断结论\n\n跳转到 [详细表格](#详细表格)\n\n## 详细表格\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |\n\n```ts\nconst x = 1\n```',
+              },
+            ],
+          },
+        ],
+      },
+      { id: '503', kind: 'pi.compaction', model: [{ role: 'user', content: '精简摘要内容' }] },
+      { id: '504', kind: 'helmx.input', data: { id: 'q2', text: '第二问：性能分析', origin: 'human' }, createdAt: 2000 },
+    ]
+    const store = makeTestStore({
+      conversations: [conv],
+      conversationDetails: { 23: { ...conv, entries, nextCursor: 'older-cursor' } },
+    })
+
+    let loadEarlierCalls = 0
+    ;(store.actions as unknown as { loadEarlierEntries: (id: number) => Promise<void> }).loadEarlierEntries = async () => {
+      loadEarlierCalls += 1
+    }
+
+    host = document.createElement('div')
+    host.setAttribute('data-helmx-panel', 'primary')
+    document.body.appendChild(host)
+    await act(async () => {
+      root = createRoot(host!)
+      root.render(e(HostStoreProviders, { value: store }, e(ConversationPane, { conversationId: 23 })))
+    })
+
+    // 1. Scrollable sub-containers expose tabIndex=0
+    assert.equal(host.querySelector<HTMLElement>('.msg-md-table-scroll')?.tabIndex, 0, '.msg-md-table-scroll is keyboard focusable')
+    assert.equal(host.querySelector<HTMLElement>('.code-block-pre')?.tabIndex, 0, '.code-block-pre is keyboard focusable')
+
+    // Expand thinking row and compaction divider to verify their scrollable bodies have tabIndex=0
+    const disclosureBtns = [...host.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')]
+    assert.ok(disclosureBtns.length >= 2)
+    await act(async () => {
+      for (const btn of disclosureBtns) btn.click()
+    })
+    assert.equal(host.querySelector<HTMLElement>('.thinking-expanded-body')?.tabIndex, 0, '.thinking-expanded-body is keyboard focusable')
+    assert.equal(host.querySelector<HTMLElement>('.context-divider-expanded')?.tabIndex, 0, '.context-divider-expanded is keyboard focusable')
+
+    // In-page Markdown #anchor link focuses target heading
+    const anchorLink = host.querySelector<HTMLAnchorElement>('a[href^="#"]')
+    assert.ok(anchorLink !== null)
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = () => {}
+    try {
+      await act(async () => {
+        anchorLink.click()
+      })
+      const targetHeading = host.querySelector<HTMLElement>('h2')
+      assert.ok(targetHeading !== null && document.activeElement === targetHeading, 'Markdown #anchor jump focuses target heading')
+
+      // 2. Mod+G (`toggle-outline`) respects panel: split event ignored, primary event toggles open/close
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel: 'split' } }))
+      })
+      assert.ok(document.querySelector('.conversation-outline-popover') === null, 'mismatched panel does not open outline')
+
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-outline', panel: 'primary' } }))
+      })
+      const popover = document.querySelector<HTMLElement>('.conversation-outline-popover')
+      assert.ok(popover !== null, 'matching panel Mod+G opens outline popover')
+
+      const searchInput = popover.querySelector<HTMLInputElement>('input')!
+      const options = (): HTMLButtonElement[] => [...popover.querySelectorAll<HTMLButtonElement>('.conversation-outline-item')]
+      assert.ok(options().length >= 4)
+
+      // 3. Home / End navigation and option focus sync
+      await act(async () => {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+      })
+      assert.equal(options()[0]!.getAttribute('aria-selected'), 'true', 'Home selects first outline entry')
+
+      await act(async () => {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+      })
+      assert.equal(options().at(-1)!.getAttribute('aria-selected'), 'true', 'End selects last outline entry')
+
+      await act(async () => {
+        options()[1]!.focus()
+      })
+      assert.equal(options()[1]!.getAttribute('aria-selected'), 'true', 'focusing option syncs selectedIdx')
+
+      // 4. IME Enter does not jump/close; Enter on loadEarlier button is NOT hijacked
+      await act(async () => {
+        const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        Object.defineProperty(imeEnter, 'isComposing', { value: true })
+        searchInput.dispatchEvent(imeEnter)
+      })
+      assert.ok(document.querySelector('.conversation-outline-popover') !== null, 'IME Enter keeps popover open')
+
+      const loadEarlierBtn = popover.querySelector<HTMLButtonElement>('.conversation-outline-earlier-btn')!
+      assert.ok(loadEarlierBtn !== null)
+      let earlierEnter!: KeyboardEvent
+      await act(async () => {
+        loadEarlierBtn.focus()
+        earlierEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        loadEarlierBtn.dispatchEvent(earlierEnter)
+      })
+      assert.equal(earlierEnter.defaultPrevented, false, 'Enter on loadEarlier button is not hijacked by outline popover')
+      assert.ok(document.querySelector('.conversation-outline-popover') !== null)
+      assert.equal(loadEarlierCalls, 0)
+
+      // 5. Esc clears non-empty search first before closing popover
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+      await act(async () => {
+        setter?.call(searchInput, '诊断')
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      assert.equal(searchInput.value, '诊断')
+      await act(async () => {
+        searchInput.focus()
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      assert.equal(searchInput.value, '', 'first Escape clears non-empty search query')
+      assert.ok(document.querySelector('.conversation-outline-popover') !== null, 'popover stays open after clearing search')
+
+      // 6. Selecting an outline target moves focus to the target turn container ([data-entry-id], tabIndex=-1)
+      await act(async () => {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      })
+      const turnWrapper = host.querySelector<HTMLElement>('[data-entry-id="501"]')
+      assert.ok(turnWrapper !== null)
+      assert.equal(turnWrapper.tabIndex, -1, 'turn container has tabIndex=-1')
+      assert.ok(document.activeElement === turnWrapper, 'outline jump moves focus to target turn container')
+
+      // 7. Inline rename in ConversationTitleGroup guards IME Enter and stops Escape propagation to window/drawer
+      let outerEscapes = 0
+      const onOuterKeyDown = (ev: KeyboardEvent): void => {
+        if (ev.key === 'Escape') outerEscapes += 1
+      }
+      window.addEventListener('keydown', onOuterKeyDown)
+      try {
+        const moreBtn = host.querySelector<HTMLButtonElement>('.pane-more-menu button')!
+        await act(async () => {
+          moreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        })
+        const renameItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+          (el.textContent ?? '').includes('Rename'),
+        )!
+        assert.ok(renameItem !== undefined)
+        await act(async () => {
+          renameItem.click()
+        })
+        const renameInput = host.querySelector<HTMLInputElement>('.pane-title-rename-input')!
+        assert.ok(renameInput !== null)
+
+        // IME Enter must not commit / exit rename
+        await act(async () => {
+          const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true })
+          renameInput.dispatchEvent(imeEnter)
+        })
+        assert.ok(host.querySelector('.pane-title-rename-input') !== null, 'IME Enter must not commit inline rename')
+
+        // Escape cancels rename and stops propagation so an enclosing drawer is not dismissed
+        let escEv!: KeyboardEvent
+        await act(async () => {
+          escEv = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+          renameInput.dispatchEvent(escEv)
+        })
+        assert.equal(escEv.defaultPrevented, true)
+        assert.equal(outerEscapes, 0, 'Escape during rename must stopPropagation and never dismiss enclosing drawer')
+        assert.ok(host.querySelector('.pane-title-rename-input') === null, 'Escape exits rename mode')
+      } finally {
+        window.removeEventListener('keydown', onOuterKeyDown)
+      }
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView
+    }
+  })
 })

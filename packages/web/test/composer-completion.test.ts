@@ -1166,3 +1166,84 @@ test('CommandPopover / CompletionPopover render through the shared PopoverHeader
     anchor.remove()
   }
 })
+
+test('CompletionPopover Tab confirmation, modifier-key pass-through (Alt+Arrow / Shift+Enter) on both popovers, and combobox ARIA on Composer textarea', async () => {
+  const app = await mount(conv(2), {
+    ui: [docCompleter('p1', '@', 'catalog')],
+    docs: {
+      'p1/catalog': {
+        items: [
+          { id: 'alpha', label: '@alpha', insertText: '@alpha ' },
+          { id: 'beta', label: '@beta', insertText: '@beta ' },
+        ],
+      },
+    },
+  })
+  try {
+    const ta = app.ta()
+    assert.equal(ta.getAttribute('role'), null, 'closed popover keeps plain textarea role')
+    assert.equal(ta.getAttribute('aria-expanded'), null)
+
+    // 1. Open @ completion popover: textarea exposes combobox + aria-controls + aria-activedescendant
+    await app.type('@')
+    await act(async () => {})
+    const listbox = app.completionPopover()?.querySelector<HTMLElement>('[role="listbox"]') ?? null
+    const options = app.completionItems()
+    assert.ok(listbox !== null && listbox.id !== '')
+    assert.equal(options.length, 2)
+    assert.equal(ta.getAttribute('role'), 'combobox')
+    assert.equal(ta.getAttribute('aria-expanded'), 'true')
+    assert.equal(ta.getAttribute('aria-controls'), listbox.id)
+    assert.equal(ta.getAttribute('aria-activedescendant'), options[0]!.id)
+
+    // Modifier chords (Alt+ArrowDown, Shift+Enter) MUST NOT be hijacked by CompletionPopover
+    for (const [keyName, init] of [
+      ['ArrowDown', { altKey: true }],
+      ['ArrowUp', { altKey: true }],
+      ['Enter', { shiftKey: true }],
+      ['Tab', { shiftKey: true }],
+    ] as const) {
+      let ev!: KeyboardEvent
+      await act(async () => {
+        ev = new KeyboardEvent('keydown', { key: keyName, bubbles: true, cancelable: true, ...init })
+        ta.dispatchEvent(ev)
+      })
+      assert.equal(ev.defaultPrevented, false, `CompletionPopover must not hijack modifier ${keyName}`)
+    }
+    assert.equal(ta.getAttribute('aria-activedescendant'), options[0]!.id, 'active option unchanged by Alt+Arrow')
+
+    // ArrowDown updates aria-activedescendant -> options[1], Tab confirms candidate
+    await app.key('ArrowDown')
+    assert.equal(ta.getAttribute('aria-activedescendant'), options[1]!.id)
+    await app.key('Tab')
+    await act(async () => {})
+    assert.equal(readComposerText(ta), '@beta ', 'Tab confirms active CompletionPopover candidate')
+    assert.equal(ta.getAttribute('role'), null, 'closing popover clears combobox attributes')
+    assert.equal(ta.getAttribute('aria-activedescendant'), null)
+
+    // 2. Open / CommandPopover: exposes combobox ARIA and ignores Alt+ArrowDown / Shift+Enter
+    await app.type('/')
+    await act(async () => {})
+    const slashListbox = document.body.querySelector<HTMLElement>('.composer-completion-popover [role="listbox"]')
+    const slashOptions = [...document.body.querySelectorAll<HTMLElement>('.composer-completion-popover [role="option"]')]
+    assert.ok(slashListbox !== null && slashOptions.length >= 2)
+    assert.equal(ta.getAttribute('role'), 'combobox')
+    assert.equal(ta.getAttribute('aria-expanded'), 'true')
+    assert.equal(ta.getAttribute('aria-controls'), slashListbox.id)
+    assert.equal(ta.getAttribute('aria-activedescendant'), slashOptions[0]!.id)
+
+    let altDown!: KeyboardEvent
+    let shiftEnter!: KeyboardEvent
+    await act(async () => {
+      altDown = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })
+      ta.dispatchEvent(altDown)
+      shiftEnter = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true })
+      ta.dispatchEvent(shiftEnter)
+    })
+    assert.equal(altDown.defaultPrevented, false, 'CommandPopover must not hijack Alt+ArrowDown')
+    assert.equal(shiftEnter.defaultPrevented, false, 'CommandPopover must not hijack Shift+Enter')
+    assert.equal(ta.getAttribute('aria-activedescendant'), slashOptions[0]!.id)
+  } finally {
+    app.unmount()
+  }
+})

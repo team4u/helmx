@@ -46,7 +46,12 @@ export function ContextDivider({ item, conversationId }: { item: DividerItem; co
           </div>
           <div id={bodyId} hidden={!open}>
             {open ? (
-              <div className="trace-expanded-body trace-expanded-body-flush context-divider-expanded">
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label={expandLabel}
+                className="trace-expanded-body trace-expanded-body-flush context-divider-expanded"
+              >
                 <div className="trace-section-label">{expandLabel}</div>
                 <MarkdownView text={expandable} conversationId={conversationId} />
               </div>

@@ -227,7 +227,11 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
   const shouldDeferKeyToPopover = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>): boolean =>
     (slashOpen || completionOpen) &&
     !isImeComposing(e) &&
-    (e.key === 'Enter' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Escape'),
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    (e.key === 'Enter' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Escape'),
   [slashOpen, completionOpen])
 
   return {

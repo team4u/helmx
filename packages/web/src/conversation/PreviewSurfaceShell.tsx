@@ -134,7 +134,13 @@ export function PreviewSurfaceShell({
           </Button>
         </div>
       </div>
-      <div className="preview-modal-body preview-surface-body" ref={modalBodyRef}>
+      <div
+        className="preview-modal-body preview-surface-body"
+        ref={modalBodyRef}
+        tabIndex={0}
+        role="region"
+        aria-label={title}
+      >
         {state.phase === 'loading' ? (
           <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" />
         ) : null}

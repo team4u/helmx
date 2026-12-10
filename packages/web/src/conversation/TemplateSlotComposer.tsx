@@ -26,6 +26,7 @@ export interface TemplateSlotSubmitEvent {
 export interface TemplateSlotComposerHandle {
   readonly validateAndFocusMissing: () => boolean
   readonly focusFirstSlot: () => void
+  readonly getRootElement?: () => HTMLElement | null
 }
 
 export interface TemplateSlotComposerProps {
@@ -77,6 +78,7 @@ export function TemplateSlotComposer({
   const [invalidSlotName, setInvalidSlotName] = useState<string | null>(null)
   const [openEnumOccurrence, setOpenEnumOccurrence] = useState<number | null>(null)
 
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const controlNodesRef = useRef<Map<number, HTMLElement>>(new Map())
   const focusedTemplateRef = useRef<string | null>(null)
   const pendingCaretRef = useRef<{ occurrenceIndex: number; caret: number } | null>(null)
@@ -132,7 +134,15 @@ export function TemplateSlotComposer({
     return true
   }, [findFirstOccurrenceForName, focusOccurrence, parsed, session.values])
 
-  useImperativeHandle(handleRef, () => ({ validateAndFocusMissing, focusFirstSlot }), [validateAndFocusMissing, focusFirstSlot])
+  useImperativeHandle(
+    handleRef,
+    () => ({
+      validateAndFocusMissing,
+      focusFirstSlot,
+      getRootElement: () => rootRef.current,
+    }),
+    [validateAndFocusMissing, focusFirstSlot],
+  )
 
   useEffect(() => {
     setPromotedMultiline(new Set())
@@ -196,10 +206,14 @@ export function TemplateSlotComposer({
         openEnumOccurrence === null &&
         parsed.occurrenceCount > 0
       ) {
-        e.preventDefault()
-        e.stopPropagation()
-        focusOccurrence((occurrenceIndex + (e.shiftKey ? -1 : 1) + parsed.occurrenceCount) % parsed.occurrenceCount)
-        return true
+        const nextIndex = occurrenceIndex + (e.shiftKey ? -1 : 1)
+        if (nextIndex >= 0 && nextIndex < parsed.occurrenceCount) {
+          e.preventDefault()
+          e.stopPropagation()
+          focusOccurrence(nextIndex)
+          return true
+        }
+        return false
       }
       if (!skipSubmit && isComposerSubmitEnterEvent(e)) {
         e.preventDefault()
@@ -222,7 +236,7 @@ export function TemplateSlotComposer({
   }
 
   return (
-    <div className="template-slot-composer" role="group" aria-label={t('composer.template.regionAria')} data-template-slot-composer="true">
+    <div ref={rootRef} className="template-slot-composer" role="group" aria-label={t('composer.template.regionAria')} data-template-slot-composer="true">
       <div className="template-slot-header">
         <span className="template-slot-heading">
           <HelmxIcon name="sliders" size={12} />

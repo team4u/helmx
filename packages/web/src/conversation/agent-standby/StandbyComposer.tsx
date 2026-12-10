@@ -86,6 +86,7 @@ interface StandbyComposerProps {
   onRunPluginCommandDirect?: (cmd: QualifiedCommand, meta?: ComposerCommandInvokeMeta) => void
   isSplit?: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
+  templateHandleRef?: RefObject<TemplateSlotComposerHandle | null>
   onSend: () => void
   onAddFiles: (files: ReadonlyArray<File>) => void
   onApplyStarter?: (
@@ -117,6 +118,7 @@ export function StandbyComposer({
   onRunPluginCommandDirect,
   isSplit,
   textareaRef,
+  templateHandleRef: templateHandleRefProp,
   onSend,
   onAddFiles,
   onApplyStarter,
@@ -175,7 +177,8 @@ export function StandbyComposer({
     }
   }, [draftKey])
 
-  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
+  const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
+  const templateHandleRef = templateHandleRefProp ?? fallbackTemplateHandleRef
   const pendingTextareaFocusRef = useRef<'end' | 'start' | null>(null)
 
   useEffect(() => {

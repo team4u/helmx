@@ -12,7 +12,7 @@ import { useIsomorphicLayoutEffect } from '@helmx/ui'
 import { useActiveModal, useLocationTargets } from '../../lib/store-context.js'
 import { isInlineRightStageViewport } from '../../lib/types.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
-import { useFocusComposerShortcut } from '../composer-controller.js'
+import { useFocusComposerShortcut, type FocusComposerShortcutTarget } from '../composer-controller.js'
 import {
   clearStandbyFocusRequest,
   getStandbyFocusRequest,
@@ -31,17 +31,18 @@ export interface StandbyFocusInput {
   humanSelectable: boolean
   sending: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
+  templateComposerRef?: RefObject<FocusComposerShortcutTarget | null>
   paneRef: RefObject<HTMLDivElement | null>
 }
 
 export function useStandbyFocus(input: StandbyFocusInput): void {
-  const { panel, profileId, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, paneRef } = input
+  const { panel, profileId, standbyIdentity, standbyReady, assetsLoaded, humanSelectable, sending, textareaRef, templateComposerRef, paneRef } = input
   const { focusedPanel, rightOpen, rightMaximized } = useLocationTargets()
   const activeModal = useActiveModal()
   const rightOverlayOpen = rightOpen && !isInlineRightStageViewport()
   const isMobile = useIsMobileViewport()
 
-  useFocusComposerShortcut({ textareaRef, panel })
+  useFocusComposerShortcut({ textareaRef, templateComposerRef, panel })
 
   const autoFocusedKeyRef = useRef<string | null>(null)
   const focusRequest = useStandbyFocusRequest()
