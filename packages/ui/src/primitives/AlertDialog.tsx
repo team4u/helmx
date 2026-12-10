@@ -19,7 +19,12 @@ import React from 'react'
 import * as RadixAlertDialog from '@radix-ui/react-alert-dialog'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { OverlayLayerContext, useOverlayLayer } from './primitive-helpers.js'
+import {
+  isImeComposingEvent,
+  OverlayLayerContext,
+  useDialogFocusReturn,
+  useOverlayLayer,
+} from './primitive-helpers.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 import { joinClass } from '../join-class.js'
 import { Button } from './Button.js'
@@ -120,18 +125,54 @@ export interface AlertDialogContentProps extends React.ComponentPropsWithoutRef<
 export const AlertDialogContent = React.forwardRef<
   React.ComponentRef<typeof RadixAlertDialog.Content>,
   AlertDialogContentProps
->(function AlertDialogContent({ className, style, ...props }, ref) {
+>(function AlertDialogContent({
+  className,
+  style,
+  tabIndex,
+  onOpenAutoFocus,
+  onCloseAutoFocus,
+  onEscapeKeyDown,
+  ...props
+}, ref) {
   const layer = React.useContext(OverlayLayerContext)
   const pluginScopeId = useUiScopeId()
+  const contentRef = React.useRef<React.ComponentRef<typeof RadixAlertDialog.Content> | null>(null)
+  const focusReturn = useDialogFocusReturn({
+    onOpenAutoFocus,
+    onCloseAutoFocus,
+    focusContainerOnOpen: false,
+    contentRef,
+  })
+  const assignContentRef = React.useCallback(
+    (node: React.ComponentRef<typeof RadixAlertDialog.Content> | null) => {
+      contentRef.current = node
+      if (typeof ref === 'function') {
+        ref(node)
+      } else if (ref !== null) {
+        ;(ref as React.MutableRefObject<React.ComponentRef<typeof RadixAlertDialog.Content> | null>).current = node
+      }
+    },
+    [ref],
+  )
   const layeredStyle = layer === null
     ? style
     : ({ ...style, zIndex: layer.contentZIndex, '--dialog-layer-z': layer.contentZIndex } as React.CSSProperties)
   return (
     <RadixAlertDialog.Content
-      ref={ref}
+      ref={assignContentRef}
+      tabIndex={tabIndex ?? -1}
       data-plugin-id={pluginScopeId}
       className={className ?? 'helmx-modal'}
       style={layeredStyle}
+      onOpenAutoFocus={focusReturn.onOpenAutoFocus}
+      onCloseAutoFocus={focusReturn.onCloseAutoFocus}
+      onEscapeKeyDown={(event) => {
+        if (isImeComposingEvent(event)) {
+          event.preventDefault()
+          return
+        }
+        onEscapeKeyDown?.(event)
+      }}
       {...props}
     />
   )

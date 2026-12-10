@@ -27,6 +27,7 @@ export const uiCopy = {
   zoomIn: { en: 'Zoom in', 'zh-CN': '放大' },
   zoomOut: { en: 'Zoom out', 'zh-CN': '缩小' },
   resetZoom: { en: 'Reset zoom', 'zh-CN': '重置缩放' },
+  zoomableCanvas: { en: 'Zoomable canvas', 'zh-CN': '可缩放画布' },
   minimizeWindow: { en: 'Minimize', 'zh-CN': '最小化' },
   restoreWindow: { en: 'Restore window', 'zh-CN': '恢复窗口' },
   dockToSide: { en: 'Dock to side', 'zh-CN': '侧边停靠' },

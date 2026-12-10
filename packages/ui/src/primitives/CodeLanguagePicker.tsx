@@ -27,6 +27,7 @@ import {
   PopoverPortal,
 } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import { filterCodeBlockLanguages, MARKDOWN_EDITOR_COPY } from './markdown-editor/config.js'
 
@@ -54,22 +55,51 @@ export function CodeLanguagePicker({
   )
 
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
   const virtualAnchorRef = useRef<HTMLElement | null>(anchorEl)
   virtualAnchorRef.current = anchorEl
+  const lastAnchorRef = useRef<HTMLElement | null>(anchorEl)
+  if (open && anchorEl !== null) {
+    lastAnchorRef.current = anchorEl
+  }
+  const wasOpenRef = useRef<boolean>(false)
+  const shouldRestoreFocusRef = useRef<boolean>(false)
 
   const [query, setQuery] = useState<string>('')
 
+  const restoreAnchorFocus = useCallback((): void => {
+    const target = lastAnchorRef.current
+    if (target !== null && target.isConnected) {
+      target.focus({ preventScroll: true })
+    }
+  }, [])
+
   useEffect(() => {
+    const wasOpen = wasOpenRef.current
+    wasOpenRef.current = open
     if (!open) {
       setQuery('')
+      if (wasOpen) {
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const focusLost =
+          shouldRestoreFocusRef.current ||
+          active === null ||
+          active === document.body ||
+          active === document.documentElement
+        shouldRestoreFocusRef.current = false
+        if (focusLost) {
+          restoreAnchorFocus()
+        }
+      }
       return
     }
+    shouldRestoreFocusRef.current = false
     const timer = setTimeout(() => {
       searchInputRef.current?.focus()
       searchInputRef.current?.select()
     }, 0)
     return () => clearTimeout(timer)
-  }, [open])
+  }, [open, restoreAnchorFocus])
 
   const { items, customCandidate } = useMemo(() => filterCodeBlockLanguages(query), [query])
   const totalCount = items.length + (customCandidate !== null ? 1 : 0)
@@ -84,6 +114,7 @@ export function CodeLanguagePicker({
 
   const commitLanguage = useCallback(
     (lang: string): void => {
+      shouldRestoreFocusRef.current = true
       onSelectLanguage(lang)
     },
     [onSelectLanguage],
@@ -111,7 +142,8 @@ export function CodeLanguagePicker({
 
   const handleSearchKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>): void => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || isImeComposingEvent(event)) return
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       if (
         event.key === 'ArrowDown' ||
         event.key === 'ArrowUp' ||
@@ -137,6 +169,7 @@ export function CodeLanguagePicker({
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
+        shouldRestoreFocusRef.current = true
         onClose()
       }
     },
@@ -155,6 +188,7 @@ export function CodeLanguagePicker({
       <PopoverAnchor virtualRef={virtualAnchorRef} />
       <PopoverPortal container={portalContainer}>
         <PopoverContent
+          ref={contentRef}
           portalled={false}
           align="start"
           sideOffset={4}
@@ -165,6 +199,7 @@ export function CodeLanguagePicker({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
+            restoreAnchorFocus()
           }}
         >
           <div className="helmx-md-lang-search">

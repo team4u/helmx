@@ -3,11 +3,11 @@ import * as RadixSelect from '@radix-ui/react-select'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { Checkbox } from './ToggleControls.js'
 import { FieldContext, mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 import { Popover, PopoverContent, PopoverTrigger } from './Popover.js'
 import { SearchBox } from './SearchBox.js'
 import {
+  isImeComposingEvent,
   useOverlayChildStyle,
   type MultiSelectChangeEvent,
   type SelectChangeEvent,
@@ -272,6 +272,7 @@ function MultiSelectInner<T extends string = string>({
   const [internalOpen, setInternalOpen] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
   const [activeIndex, setActiveIndex] = useState(-1)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const optionRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const keyboardNavScrollRef = useRef(false)
 
@@ -398,6 +399,8 @@ function MultiSelectInner<T extends string = string>({
   }
 
   const handlePopoverKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || isImeComposingEvent(e)) return
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
     const target = e.target as HTMLElement | null
     const inInput = target?.tagName === 'INPUT'
     const inButton = target?.tagName === 'BUTTON'
@@ -461,7 +464,8 @@ function MultiSelectInner<T extends string = string>({
           <SearchBox
             size="sm"
             surface="subtle"
-            clearOnEscape={false}
+            clearOnEscape={true}
+            inputRef={searchInputRef}
             inputRole="combobox"
             ariaExpanded={isOpen}
             ariaControls={listboxId}
@@ -548,19 +552,15 @@ function MultiSelectInner<T extends string = string>({
                 }}
               >
                 <span
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === ' ' || e.key === 'Enter') e.stopPropagation()
-                  }}
+                  aria-hidden="true"
+                  className={joinClass(
+                    'helmx-checkbox',
+                    'helmx-select-multi-check',
+                    isSelected ? 'is-checked' : undefined,
+                    opt.disabled ? 'is-disabled' : undefined,
+                  )}
                 >
-                  <Checkbox
-                    checked={isSelected}
-                    disabled={opt.disabled}
-                    onChange={() => {
-                      if (!opt.disabled) toggleValue(opt.value)
-                    }}
-                    aria-label={typeof opt.label === 'string' ? opt.label : String(opt.value)}
-                  />
+                  {isSelected ? <HelmxIcon name="check" size={10} className="helmx-checkbox-icon" /> : null}
                 </span>
                 {opt.icon ? <HelmxIcon name={opt.icon} size={12} className="helmx-select-option-icon" /> : null}
                 <span className="helmx-select-option-label" title={typeof opt.label === 'string' ? opt.label : undefined}>{opt.label}</span>
@@ -617,6 +617,18 @@ function MultiSelectInner<T extends string = string>({
             sideOffset={4}
             avoidCollisions
             className={`helmx-select-popover${popoverClassName ? ` ${popoverClassName}` : ''}`}
+            onEscapeKeyDown={(event) => {
+              if (isImeComposingEvent(event)) {
+                event.preventDefault()
+                return
+              }
+              if (searchTerm !== '') {
+                event.preventDefault()
+                setSearchTerm('')
+                setActiveIndex(-1)
+                searchInputRef.current?.focus({ preventScroll: true })
+              }
+            }}
           >
             <FieldContext.Provider value={null}>{contentNode}</FieldContext.Provider>
           </PopoverContent>

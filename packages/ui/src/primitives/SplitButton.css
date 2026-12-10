@@ -176,14 +176,18 @@
   background: color-mix(in srgb, var(--fg-on-solid) 18%, transparent);
 }
 
-.helmx-split-btn-main:focus-visible:not(:disabled),
-.helmx-split-btn-trigger:focus-visible:not(:disabled) {
-  outline: none;
+.helmx-split-btn:has(:focus-visible) {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.helmx-split-btn--secondary:has(:focus-visible) {
+  border-color: var(--border-focus);
 }
 
 .helmx-split-btn--secondary .helmx-split-btn-main:focus-visible:not(:disabled),
 .helmx-split-btn--secondary .helmx-split-btn-trigger:focus-visible:not(:disabled) {
   background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 
 .helmx-split-btn--primary .helmx-split-btn-main:focus-visible:not(:disabled),
@@ -191,6 +195,7 @@
 .helmx-split-btn--contrast .helmx-split-btn-main:focus-visible:not(:disabled),
 .helmx-split-btn--contrast .helmx-split-btn-trigger:focus-visible:not(:disabled) {
   background: color-mix(in srgb, var(--fg-on-solid) 16%, transparent);
+  box-shadow: inset 0 0 0 2px var(--fg-on-solid);
 }
 
 .helmx-split-btn-menu {

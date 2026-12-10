@@ -23,6 +23,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
   type ReactNode,
 } from 'react'
@@ -31,6 +32,7 @@ import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { Badge } from './InlineTags.js'
 import { Button, IconButton } from './Button.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
 import {
   ZOOM_PAN_DEFAULT_MAX_UPSCALE,
   ZOOM_PAN_DEFAULT_PADDING,
@@ -80,8 +82,10 @@ export interface ZoomPanStageProps {
   align?: ZoomPanAlign
   /** Double-click / double-tap toggles between 1x and 2x instead of always resetting to 1x. */
   doubleTapToggleZoom?: boolean
-  /** Enable window `+`/`=` / `-`/`_` / `0`/`1` keyboard shortcuts while mounted. */
+  /** Enable container-scoped `+`/`=`/`-`/`_`/`0`/`1` zoom and arrow-key panning when focused (default `true`). */
   enableKeyboardShortcuts?: boolean
+  /** Accessible name for the focusable zoom canvas region. */
+  'aria-label'?: string
   /** Render compact floating zoom controls in the bottom-right corner. */
   showControls?: boolean
   controlsLabels?: ZoomPanControlsLabels
@@ -133,7 +137,8 @@ export function ZoomPanStage({
   fitPadding = ZOOM_PAN_DEFAULT_PADDING,
   align = 'center',
   doubleTapToggleZoom = false,
-  enableKeyboardShortcuts = false,
+  enableKeyboardShortcuts = true,
+  'aria-label': ariaLabel,
   showControls = false,
   controlsLabels,
   resetKey,
@@ -277,29 +282,12 @@ export function ZoomPanStage({
     return () => el.removeEventListener('wheel', onWheel)
   }, [align, wheelStep, zoomBy])
 
-  useEffect(() => {
-    if (!enableKeyboardShortcuts || typeof window === 'undefined') return
-    const isElementVisible = (node: HTMLElement): boolean => {
-      if (!node.isConnected) return false
-      if (node.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
-      let cur: HTMLElement | null = node
-      while (cur !== null) {
-        const style = window.getComputedStyle(cur)
-        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
-          return false
-        }
-        cur = cur.parentElement
-      }
-      return true
-    }
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return
-      const stage = stageRef.current
-      if (stage === null || !isElementVisible(stage)) return
-      const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
-      for (const dialog of dialogs) {
-        if (!dialog.contains(stage) && isElementVisible(dialog)) return
-      }
+  const KEYBOARD_PAN_STEP = 40
+
+  const handleStageKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+      if (!enableKeyboardShortcuts || e.defaultPrevented || isImeComposingEvent(e)) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
       const target = e.target as HTMLElement | null
       if (
         target !== null &&
@@ -310,13 +298,39 @@ export function ZoomPanStage({
       ) {
         return
       }
-      if (e.key === '+' || e.key === '=') zoomBy(wheelStep)
-      else if (e.key === '-' || e.key === '_') zoomBy(-wheelStep)
-      else if (e.key === '0' || e.key === '1') resetView()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [enableKeyboardShortcuts, wheelStep, zoomBy, resetView])
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault()
+        zoomBy(wheelStep)
+        return
+      }
+      if (e.key === '-' || e.key === '_') {
+        e.preventDefault()
+        zoomBy(-wheelStep)
+        return
+      }
+      if (e.shiftKey) return
+      if (e.key === '0' || e.key === '1') {
+        e.preventDefault()
+        resetView()
+        return
+      }
+      const cur = offsetRef.current
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        commitOffset({ x: cur.x, y: cur.y + KEYBOARD_PAN_STEP })
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        commitOffset({ x: cur.x, y: cur.y - KEYBOARD_PAN_STEP })
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        commitOffset({ x: cur.x + KEYBOARD_PAN_STEP, y: cur.y })
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        commitOffset({ x: cur.x - KEYBOARD_PAN_STEP, y: cur.y })
+      }
+    },
+    [enableKeyboardShortcuts, wheelStep, zoomBy, resetView, commitOffset],
+  )
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>): void => {
     const target = e.target as HTMLElement | null
@@ -465,12 +479,16 @@ export function ZoomPanStage({
   return (
     <div
       ref={stageRef}
+      tabIndex={0}
+      role="region"
+      aria-label={ariaLabel ?? t(uiCopy.zoomableCanvas)}
       className={joinClass(
         'helmx-zoom-stage',
         align === 'top' && !isLayoutSized ? 'helmx-zoom-stage-top' : undefined,
         dragging ? 'is-dragging' : undefined,
         className,
       )}
+      onKeyDown={handleStageKeyDown}
       onDoubleClick={onDoubleClick}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

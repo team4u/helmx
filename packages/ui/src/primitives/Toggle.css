@@ -28,14 +28,12 @@
   border: none;
   background: var(--border);
   cursor: pointer;
-  outline: none;
   transition: background 150ms ease, box-shadow 150ms ease;
   vertical-align: middle;
   box-sizing: border-box;
 }
 
 .helmx-switch:focus-visible {
-  outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
@@ -113,7 +111,6 @@
   border: 1px solid var(--border-strong);
   background: var(--bg-elevated);
   cursor: pointer;
-  outline: none;
   color: transparent;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
   vertical-align: middle;
@@ -121,7 +118,6 @@
 }
 
 .helmx-checkbox:focus-visible {
-  outline: none;
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
