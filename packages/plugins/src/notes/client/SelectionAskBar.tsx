@@ -10,13 +10,15 @@
  */
 import {
   useEffect,
+  useRef,
   type CSSProperties,
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { Button, IconButton, resolveLocalizedText } from '@helmx/ui'
+import { Button, IconButton, resolveLocalizedText, useScreenTabHost } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import { isImeComposingEvent, isVisibleElement } from './shortcuts.ts'
 
 export type SelectionAskBarPlacement = 'floating' | 'bottom-dock'
 
@@ -113,12 +115,16 @@ export function SelectionAskBar({
   onDismiss,
   className,
 }: SelectionAskBarProps): ReactNode {
+  const { active: screenActive } = useScreenTabHost()
+  const barRef = useRef<HTMLDivElement | null>(null)
   const trimmed = selectionText.trim()
   const visible = open && trimmed !== ''
 
   useEffect(() => {
-    if (!visible || onDismiss === undefined || typeof document === 'undefined') return
+    if (!visible || !screenActive || onDismiss === undefined || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isImeComposingEvent(event)) return
+      if (!isVisibleElement(barRef.current, { checkInert: true, checkVisibilityStyle: true })) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onDismiss()
@@ -128,7 +134,7 @@ export function SelectionAskBar({
     return () => {
       document.removeEventListener('keydown', handleKeyDown)
     }
-  }, [visible, onDismiss])
+  }, [visible, screenActive, onDismiss])
 
   if (!visible) {
     return null
@@ -158,6 +164,7 @@ export function SelectionAskBar({
 
   return (
     <div
+      ref={barRef}
       role="toolbar"
       aria-label={t(SELECTION_ASK_COPY.toolbarAria)}
       className={rootClass}

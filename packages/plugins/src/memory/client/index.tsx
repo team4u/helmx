@@ -3,7 +3,7 @@
  * Renders per-Profile L0 MEMORY.md + L1 topic editor, toggle switch, and Dream status/controls
  * in the profile detail drawer.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { ProfileDetailSlotProps } from '@helmx/protocol/browser'
 import {
   Button,
@@ -176,56 +176,91 @@ function MemoryCreateTopicForm({
   onCreate: () => void
 }): ReactNode {
   const t = usePluginTranslator()
+  const slugInputRef = useRef<HTMLInputElement | null>(null)
+  const canCreate = !disabled && busy === null && !dreamLocksContent && creating.slug.trim() !== ''
+
+  useEffect(() => {
+    slugInputRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.defaultPrevented) return
+    if (event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return
+    if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (busy === null) {
+        event.preventDefault()
+        event.stopPropagation()
+        onCancel()
+      }
+      return
+    }
+    if (
+      event.key === 'Enter' &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.metaKey !== event.ctrlKey &&
+      canCreate
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      onCreate()
+    }
+  }
+
   return (
-    <Stack gap="sm">
-      <Field label={t(C.topicSlugLabel)} hint={t(C.topicSlugHint)}>
-        <Input
-          size="sm"
-          mono
-          prefix="memory/"
-          suffix=".md"
-          aria-label={t(C.topicSlugLabel)}
-          placeholder={t(C.topicSlugPlaceholder)}
-          value={creating.slug}
-          disabled={disabled || busy !== null}
-          onChange={(e) => onUpdate({ slug: e.target.value })}
+    <div onKeyDown={handleKeyDown}>
+      <Stack gap="sm">
+        <Field label={t(C.topicSlugLabel)} hint={t(C.topicSlugHint)}>
+          <Input
+            ref={slugInputRef}
+            size="sm"
+            mono
+            prefix="memory/"
+            suffix=".md"
+            aria-label={t(C.topicSlugLabel)}
+            placeholder={t(C.topicSlugPlaceholder)}
+            value={creating.slug}
+            disabled={disabled || busy !== null}
+            onChange={(e) => onUpdate({ slug: e.target.value })}
+          />
+        </Field>
+        <Field label={t(C.topicDescLabel)}>
+          <Input
+            size="sm"
+            aria-label={t(C.topicDescLabel)}
+            placeholder={t(C.topicDescPlaceholder)}
+            value={creating.description}
+            disabled={disabled || busy !== null}
+            onChange={(e) => onUpdate({ description: e.target.value })}
+          />
+        </Field>
+        <MemoryMarkdownField
+          editorKey={`create:${effectiveId}`}
+          value={creating.content}
+          isTopic
+          placeholder={t(C.topicPlaceholder)}
+          ariaLabel={t(C.topicTextareaLabel)}
+          disabled={disabled}
+          onSave={() => { if (canCreate) onCreate() }}
+          onChange={(content) => onUpdate({ content })}
         />
-      </Field>
-      <Field label={t(C.topicDescLabel)}>
-        <Input
-          size="sm"
-          aria-label={t(C.topicDescLabel)}
-          placeholder={t(C.topicDescPlaceholder)}
-          value={creating.description}
-          disabled={disabled || busy !== null}
-          onChange={(e) => onUpdate({ description: e.target.value })}
-        />
-      </Field>
-      <MemoryMarkdownField
-        editorKey={`create:${effectiveId}`}
-        value={creating.content}
-        isTopic
-        placeholder={t(C.topicPlaceholder)}
-        ariaLabel={t(C.topicTextareaLabel)}
-        disabled={disabled}
-        onChange={(content) => onUpdate({ content })}
-      />
-      <Stack direction="horizontal" align="center" gap="sm" wrap>
-        <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onCancel}>
-          {t(C.cancelNewTopic)}
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          icon="save"
-          pending={busy === 'save'}
-          disabled={disabled || busy !== null || dreamLocksContent || creating.slug.trim() === ''}
-          onClick={onCreate}
-        >
-          {busy === 'save' ? t(C.creatingTopic) : t(C.createTopic)}
-        </Button>
+        <Stack direction="horizontal" align="center" gap="sm" wrap>
+          <Button variant="ghost" size="sm" disabled={busy !== null} onClick={onCancel}>
+            {t(C.cancelNewTopic)}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            icon="save"
+            pending={busy === 'save'}
+            disabled={!canCreate}
+            onClick={onCreate}
+          >
+            {busy === 'save' ? t(C.creatingTopic) : t(C.createTopic)}
+          </Button>
+        </Stack>
       </Stack>
-    </Stack>
+    </div>
   )
 }
 

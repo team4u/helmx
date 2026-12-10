@@ -67,6 +67,7 @@ import {
   type TerminalStatusStrategy,
 } from './types.ts'
 import { buildNodeDisplayNames } from './live-docs.ts'
+import { isImeComposingEvent } from './parse-helpers.ts'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
 const MODEL_CUSTOM_SENTINEL = '__custom__'
@@ -484,7 +485,8 @@ export function CreateTerminalDrawer({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && canCreate) {
+    if (isImeComposingEvent(event)) return
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter' && canCreate) {
       event.preventDefault()
       void handleSubmit()
     }
@@ -837,6 +839,7 @@ export function PresetManagerDrawer({
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const presetFormRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -845,6 +848,15 @@ export function PresetManagerDrawer({
       setConfirmDeleteId(null)
     }
   }, [open])
+
+  const draftModeKey = draft === null ? null : `${draft.isNew ? 'new' : 'edit'}:${draft.id}`
+  useEffect(() => {
+    if (!open || draftModeKey === null) return
+    const firstField = presetFormRef.current?.querySelector<HTMLElement>(
+      'input:not([type="hidden"]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly]), [role="combobox"]:not([disabled])',
+    )
+    firstField?.focus({ preventScroll: true })
+  }, [open, draftModeKey])
 
   const patchDraft = <K extends keyof PresetDraft>(key: K, value: PresetDraft[K]): void => {
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev))
@@ -916,6 +928,21 @@ export function PresetManagerDrawer({
       open={open}
       onClose={onClose}
       inline={inline}
+      initialFocus="first-field"
+      onSubmit={
+        draft !== null
+          ? () => {
+              if (canSave) void handleSave()
+            }
+          : undefined
+      }
+      onEscapeKeyDown={(event) => {
+        if (draft !== null) {
+          event.preventDefault()
+          setDraft(null)
+          setError(null)
+        }
+      }}
       title={
         draft === null
           ? t(TERMINAL_COPY.managePresets)
@@ -1030,6 +1057,7 @@ export function PresetManagerDrawer({
             ))}
           </List>
         ) : (
+          <div ref={presetFormRef}>
           <Card variant="subtle">
             <Stack gap="md">
               <Field label={t(TERMINAL_COPY.presetId)} required>
@@ -1158,6 +1186,7 @@ export function PresetManagerDrawer({
               </Field>
             </Stack>
           </Card>
+          </div>
         )}
       </Stack>
     </DetailDrawer>

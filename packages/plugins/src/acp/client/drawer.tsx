@@ -98,6 +98,14 @@ export interface AcpAgentDrawerProps {
 
 const THINKING_INHERIT_SENTINEL = '__inherit__'
 
+function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    event.nativeEvent?.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
 export function AcpAgentDrawer({
   open,
   inline,
@@ -143,7 +151,14 @@ export function AcpAgentDrawer({
   )
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !busy) {
+    if (isImeComposing(event)) return
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Enter' &&
+      !busy
+    ) {
       event.preventDefault()
       onSubmit()
     }
@@ -445,6 +460,20 @@ export function AcpAgentDrawer({
                     value={manualModelId}
                     placeholder={t(ACP_MANUAL_MODEL_PLACEHOLDER)}
                     onChange={(e) => setManualModelId(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposing(e)) return
+                      if (
+                        e.key === 'Enter' &&
+                        !e.metaKey &&
+                        !e.ctrlKey &&
+                        !e.altKey &&
+                        !e.shiftKey &&
+                        manualModelId.trim() !== ''
+                      ) {
+                        e.preventDefault()
+                        addManualModel()
+                      }
+                    }}
                   />
                   <Button
                     variant="secondary"

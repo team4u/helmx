@@ -7,7 +7,7 @@
  */
 import type { ReactNode } from 'react'
 import type { ComposerMenuSlotProps } from '@helmx/protocol/browser'
-import { DropdownMenuItem, HelmxIcon, Kbd, resolveLocalizedText } from '@helmx/ui'
+import { DropdownMenuItem, HelmxIcon, Kbd, formatShortcutDisplay, resolveLocalizedText } from '@helmx/ui'
 import { usePluginLocale } from '@helmx/plugin-client'
 import { PLAN_COPY } from './copy.ts'
 import { isPlanEligibleConversation, isStandbyPlanArmed } from './models.ts'
@@ -32,7 +32,7 @@ function PlanMenuItemConversation({
     <DropdownMenuItem
       className={`plan-menu-item${active ? ' plan-menu-item--active' : ''}`}
       icon={pending ? <HelmxIcon name="loader" size={14} className="spin-slow" /> : 'list-tree'}
-      shortcut={<Kbd size="sm" desktopOnly>Ctrl+.</Kbd>}
+      shortcut={<Kbd size="sm" desktopOnly>{formatShortcutDisplay('Ctrl+.')}</Kbd>}
       checked={active}
       disabled={disabled || pending}
       data-plan-mode={effectiveView.mode}
@@ -66,7 +66,7 @@ function PlanMenuItemStandby({
     <DropdownMenuItem
       className={`plan-menu-item${armed ? ' plan-menu-item--active' : ''}`}
       icon="list-tree"
-      shortcut={<Kbd size="sm" desktopOnly>Ctrl+.</Kbd>}
+      shortcut={<Kbd size="sm" desktopOnly>{formatShortcutDisplay('Ctrl+.')}</Kbd>}
       checked={armed}
       disabled={disabled}
       data-plan-mode={armed ? 'planning' : 'normal'}

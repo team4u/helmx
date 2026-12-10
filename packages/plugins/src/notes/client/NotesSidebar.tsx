@@ -34,6 +34,7 @@ import {
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { getNoteBasenameTitle, type NotesVaultInfo, type NoteTreeNode } from './models.ts'
+import { isImeComposingEvent, isModEnterKey } from './shortcuts.ts'
 import { VaultSwitcher } from './VaultSwitcher.tsx'
 import {
   NOTES_COPY,
@@ -137,7 +138,8 @@ function renderTreeNodes(
       const expanded = expandedDirs.has(node.path)
       const dirSelected = activeFolder === node.path && selectedPath === ''
       const handleDirKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
-        if (e.altKey || e.ctrlKey || e.metaKey) return
+        if (isImeComposingEvent(e)) return
+        if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
         if (e.key === 'ArrowRight' && !expanded) {
           e.preventDefault()
           onToggleDir(node.path)
@@ -155,6 +157,7 @@ function renderTreeNodes(
             <button
               type="button"
               className="notes-tree-chevron shrink-0"
+              tabIndex={-1}
               aria-expanded={expanded}
               aria-label={notesToggleFolderLabel(node.name, expanded, locale)}
               onClick={() => onToggleDir(node.path)}
@@ -282,6 +285,14 @@ function renderTreeNodes(
             onOpenNotePinned(node.path)
             onNavigate?.()
           }}
+          onKeyDown={(ev) => {
+            if (isImeComposingEvent(ev)) return
+            if (isModEnterKey(ev)) {
+              ev.preventDefault()
+              onOpenNotePinned(node.path)
+              onNavigate?.()
+            }
+          }}
         >
           <span className="notes-tree-label flex-1 truncate">{node.title ?? node.name}</span>
         </button>
@@ -380,6 +391,8 @@ export function NotesSidebar({
   const allNotesSelected = folder === '' && selectedPath === ''
   const nav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: '.notes-nav-item',
+    rowSelector: '.notes-tree-dir-row, .notes-tree-file-row',
+    rowActionSelector: '.notes-tree-more-btn',
     orientation: 'vertical',
     roving: true,
   })

@@ -4,7 +4,7 @@
  */
 import './styles.css'
 import './hub-widgets.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   Callout,
@@ -32,7 +32,7 @@ import {
   type TabStripItem,
   type TabStripLabels,
 } from '@helmx/ui'
-import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import { usePluginCommand, usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
 import { NotesSidebar } from './NotesSidebar.tsx'
 import { NoteStreamView } from './NoteStreamView.tsx'
 import { NoteReaderPane } from './NoteReaderPane.tsx'
@@ -55,7 +55,6 @@ import { splitNoteSegments } from './note-segments.ts'
 import {
   isNotesShortcutScopeActive,
   readActiveProseSelection,
-  resolveNotesSingleKeyAction,
 } from './shortcuts.ts'
 import {
   NOTES_COPY,
@@ -228,53 +227,41 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     [activeContentForDerived],
   )
 
-  const shortcutStateRef = useRef({
-    hostTabActive: model.hostTabActive,
-    activeNoteTabKey,
-    hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
-    editing: docEditing,
-    createNote: model.createNote,
-    startEdit: model.startEdit,
-    askAiForNote: model.askAiForNote,
-    askAiForSelection: model.askAiForSelection,
-  })
-  shortcutStateRef.current = {
-    hostTabActive: model.hostTabActive,
-    activeNoteTabKey,
-    hasActiveNote: activeNoteTabKey !== '' && activeNote !== undefined,
-    editing: docEditing,
-    createNote: model.createNote,
-    startEdit: model.startEdit,
-    askAiForNote: model.askAiForNote,
-    askAiForSelection: model.askAiForSelection,
-  }
+  const hasActiveNote = activeNoteTabKey !== '' && activeNote !== undefined
 
-  useEffect(() => {
-    if (!model.hostTabActive || typeof window === 'undefined') return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      const cur = shortcutStateRef.current
-      if (!cur.hostTabActive || !isNotesShortcutScopeActive(workspaceRef.current)) return
-      const action = resolveNotesSingleKeyAction(event, { hasActiveNote: cur.hasActiveNote, editing: cur.editing })
-      if (action === null) return
-      event.preventDefault()
-      if (action === 'new-note') {
-        void cur.createNote()
-      } else if (action === 'edit-note' && cur.activeNoteTabKey !== '') {
-        cur.startEdit(cur.activeNoteTabKey, 'body')
-      } else if (action === 'ask-ai' && cur.activeNoteTabKey !== '') {
-        const selectedProse = readActiveProseSelection(activeReaderContainerRef.current)
-        if (selectedProse !== '') {
-          window.getSelection?.()?.removeAllRanges()
-          if (typeof document !== 'undefined') document.dispatchEvent(new Event('selectionchange'))
-          cur.askAiForSelection(cur.activeNoteTabKey, selectedProse)
-        } else {
-          cur.askAiForNote(cur.activeNoteTabKey)
-        }
+  usePluginCommand(
+    'new-note',
+    () => {
+      if (docEditing || !isNotesShortcutScopeActive(workspaceRef.current)) return
+      void model.createNote()
+    },
+    { containerRef: workspaceRef, enabled: !docEditing },
+  )
+
+  usePluginCommand(
+    'edit-note',
+    () => {
+      if (docEditing || !hasActiveNote || !isNotesShortcutScopeActive(workspaceRef.current)) return
+      model.startEdit(activeNoteTabKey, 'body')
+    },
+    { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
+  )
+
+  usePluginCommand(
+    'ask-ai-note',
+    () => {
+      if (docEditing || !hasActiveNote || !isNotesShortcutScopeActive(workspaceRef.current)) return
+      const selectedProse = readActiveProseSelection(activeReaderContainerRef.current)
+      if (selectedProse !== '') {
+        window.getSelection?.()?.removeAllRanges()
+        if (typeof document !== 'undefined') document.dispatchEvent(new Event('selectionchange'))
+        model.askAiForSelection(activeNoteTabKey, selectedProse)
+      } else {
+        model.askAiForNote(activeNoteTabKey)
       }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [model.hostTabActive])
+    },
+    { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
+  )
 
   const foldersPopover = !sidebarHosted ? (
     <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>

@@ -130,6 +130,8 @@ function PlanWorkbenchPanelInner({
 
   const [pendingView, setPendingView] = useState<{ conversationId: number; baseDoc: unknown; view: PlanSessionView } | null>(null)
   const [editing, setEditing] = useState<EditingDraftState | null>(null)
+  const titleInputRef = useRef<HTMLInputElement | null>(null)
+  const wasEditingRef = useRef(false)
   const [viewMode, setViewMode, clearViewMode] = usePersistedState<PlanViewMode>('view-mode', 'preview', {
     scopeKey: `conv:${conversationId}`,
     tier: 'local',
@@ -144,6 +146,14 @@ function PlanWorkbenchPanelInner({
   useEffect(() => {
     onDirtyChange?.(isEditing)
   }, [onDirtyChange, isEditing])
+
+  useEffect(() => {
+    const justEnteredEdit = isEditing && !wasEditingRef.current
+    wasEditingRef.current = isEditing
+    if (justEnteredEdit) {
+      titleInputRef.current?.focus({ preventScroll: true })
+    }
+  }, [isEditing])
 
   useEffect(() => {
     setPendingView((prev) =>
@@ -298,7 +308,26 @@ function PlanWorkbenchPanelInner({
               }
             >
               {editing ? (
-                <form className="plan-editor flex-col" onSubmit={(e) => { e.preventDefault(); handleSaveDraft() }}>
+                <form
+                  className="plan-editor flex-col"
+                  onSubmit={(e) => { e.preventDefault(); handleSaveDraft() }}
+                  onKeyDown={(e) => {
+                    if (e.defaultPrevented) return
+                    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                    if (
+                      e.key === 'Escape' &&
+                      !e.altKey &&
+                      !e.ctrlKey &&
+                      !e.metaKey &&
+                      !e.shiftKey &&
+                      !saveDraftAction.pending
+                    ) {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setEditing(null)
+                    }
+                  }}
+                >
                   {draft.version !== editing.baseVersion ? (
                     <Callout tone="warn">
                       <Stack gap="xs">
@@ -313,6 +342,7 @@ function PlanWorkbenchPanelInner({
                   ) : null}
                   <Field label={t(PLAN_COPY.editTitleLabel)} required>
                     <Input
+                      ref={titleInputRef}
                       size="sm"
                       value={editing.title}
                       disabled={saveDraftAction.pending}

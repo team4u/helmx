@@ -49,6 +49,7 @@ import {
 } from '@helmx/ui'
 import {
   useHostNodes,
+  usePluginCommand,
   usePluginContext,
   usePluginLocale,
   usePluginTranslator,
@@ -77,6 +78,7 @@ import {
   type TerminalRuntimeDetail,
 } from './types.ts'
 import { buildNodeDisplayNames, useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
+import { isImeComposingEvent } from './parse-helpers.ts'
 import { TERMINAL_INPUT_COPY, parseDesktopShortcutPinned } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
@@ -172,6 +174,8 @@ function TerminalSidebar({
   const t = usePluginTranslator()
   const nav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: '.term-sidebar-row-main',
+    rowSelector: '.term-sidebar-row',
+    rowActionSelector: '.term-sidebar-row-actions button',
     orientation: 'vertical',
     roving: true,
   })
@@ -548,6 +552,20 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const isDocsLoaded = rawSessions !== undefined || rawSummary !== undefined
   const isOverviewMode = !isMissingTerminal && activeTerminal === undefined && terminals.length > 0
   const activeTerminalId = activeTerminal?.id
+  const hasActiveTerminal = activeTerminal !== undefined
+
+  usePluginCommand('search-terminal', () => viewportControllerRef.current?.openSearch(), {
+    enabled: hasActiveTerminal,
+  })
+  usePluginCommand('toggle-sendbox', () => viewportControllerRef.current?.toggleSendBox(), {
+    enabled: hasActiveTerminal,
+  })
+  usePluginCommand('open-macros', () => setShortcutsPopoverOpen((open) => !open), {
+    enabled: hasActiveTerminal,
+  })
+  usePluginCommand('clear-terminal', () => void viewportControllerRef.current?.clearTerminal(), {
+    enabled: hasActiveTerminal,
+  })
 
   const touchRecentTerminal = useCallback(
     (id: string): void => {
@@ -1199,6 +1217,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             placeholder={t(TERMINAL_COPY.renamePlaceholder)}
             onChange={(e) => setRenameDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (isImeComposingEvent(e)) return
               if (e.key === 'Enter' && renameDraft.trim() !== '') {
                 e.preventDefault()
                 void handleConfirmRename()

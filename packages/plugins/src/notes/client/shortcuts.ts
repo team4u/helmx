@@ -28,8 +28,27 @@ export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   return false
 }
 
-function isVisibleElement(el: Element, options?: VisibilityOptions): boolean {
-  if (!el.isConnected) return false
+export interface ImeComposingEventLike {
+  readonly isComposing?: boolean
+  readonly keyCode?: number
+  readonly nativeEvent?: {
+    readonly isComposing?: boolean
+    readonly keyCode?: number
+  }
+}
+
+export function isImeComposingEvent(event: ImeComposingEventLike | null | undefined): boolean {
+  if (event == null) return false
+  return (
+    event.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.isComposing === true ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
+export function isVisibleElement(el: Element | null, options?: VisibilityOptions): boolean {
+  if (el === null || !el.isConnected) return false
   const win = el.ownerDocument?.defaultView
   const checkInert = options?.checkInert === true
   const checkVisibilityStyle = options?.checkVisibilityStyle === true

@@ -21,6 +21,7 @@ import {
   Select,
   formatShortcutDisplay,
   usePersistedState,
+  useScreenTabHost,
   type SelectOption,
 } from '@helmx/ui'
 import {
@@ -42,6 +43,7 @@ import {
   type TerminalRuntimeDetail,
 } from './types.ts'
 import { useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
+import { isImeComposingEvent } from './parse-helpers.ts'
 import { TERMINAL_INPUT_COPY, parseDesktopShortcutPinned } from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
@@ -79,6 +81,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const nodes = useHostNodes()
+  const tabHost = useScreenTabHost()
 
   const conversation = props.conversation
   const conversationId = conversation?.id ?? ctx.conversationId
@@ -424,7 +427,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
           <TerminalViewport
             key={activeTerminal.id}
             terminal={activeTerminal}
-            active={true}
+            active={tabHost.active}
             compact
             inlineDrawer={props.inlineDrawer}
             controllerRef={viewportControllerRef}
@@ -512,6 +515,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
           placeholder={t(TERMINAL_COPY.renamePlaceholder)}
           onChange={(e) => setRenameDraft(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposingEvent(e)) return
             if (e.key === 'Enter' && renameDraft.trim() !== '') {
               e.preventDefault()
               void handleConfirmRename()

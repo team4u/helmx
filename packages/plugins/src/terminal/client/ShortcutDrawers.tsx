@@ -40,6 +40,7 @@ import {
   formatShortcutDisplay,
   useListKeyboardNav,
   usePersistedState,
+  useScreenTabHost,
   type HelmxIconName,
 } from '@helmx/ui'
 import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
@@ -74,6 +75,7 @@ import {
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
 import { useTerminalPreferences } from './live-docs.ts'
+import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
 
 export type TerminalShortcutsDrawerTab = 'macros' | 'keybar'
@@ -389,6 +391,7 @@ export function DesktopShortcutPopover({
                   value={searchQuery}
                   onChange={setSearchQuery}
                   onKeyDown={(e) => {
+                    if (isImeComposingEvent(e)) return
                     if (e.key === 'Escape') {
                       e.preventDefault()
                       setPopoverOpen(false)
@@ -568,6 +571,8 @@ export function TerminalShortcutsDrawer({
 }: TerminalShortcutsDrawerProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
+  const { active: screenActive } = useScreenTabHost()
+  const drawerBodyRef = useRef<HTMLDivElement | null>(null)
   const prefs = useTerminalPreferences(preferencesOverride)
 
   const [activeTab, setActiveTab] = useState<TerminalShortcutsDrawerTab>(initialTab)
@@ -691,8 +696,14 @@ export function TerminalShortcutsDrawer({
   }, [])
 
   useEffect(() => {
-    if (!open || !editing || !recording || typeof window === 'undefined') return
+    if (!screenActive) setRecording(false)
+  }, [screenActive])
+
+  useEffect(() => {
+    if (!open || !screenActive || !editing || !recording || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (isImeComposingEvent(event)) return
+      if (drawerBodyRef.current !== null && !isTerminalElementVisible(drawerBodyRef.current)) return
       if (isEditableTarget(document.activeElement)) return
       const step = keyboardEventToKeyStep(event)
       if (!step) return
@@ -716,7 +727,7 @@ export function TerminalShortcutsDrawer({
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, editing, recording, editorMode, appendSteps])
+  }, [open, screenActive, editing, recording, editorMode, appendSteps])
 
   const compiledMacro = useMemo((): {
     steps: TerminalKeybindingStep[]
@@ -886,6 +897,7 @@ export function TerminalShortcutsDrawer({
   const canSaveMacro = !saving && effectiveLabel.trim() !== '' && compiledMacro.steps.length > 0
 
   const handleEditorKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (isImeComposingEvent(e)) return
     if (isEditing && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSaveMacro) {
       e.preventDefault()
       void handleSaveEditor()
@@ -1045,6 +1057,7 @@ export function TerminalShortcutsDrawer({
       }
     >
       <div
+        ref={drawerBodyRef}
         data-testid={
           activeTab === 'keybar'
             ? 'terminal-toolbar-manager-drawer'

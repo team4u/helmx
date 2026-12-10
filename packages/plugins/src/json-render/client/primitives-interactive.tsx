@@ -72,6 +72,21 @@ export function TextInputImpl({ node, ctx }: PrimitiveProps) {
           placeholder={placeholder}
           autoComplete="off"
           onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+            if (
+              e.key === 'Enter' &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.altKey &&
+              !e.shiftKey &&
+              node.props['action'] !== undefined &&
+              !pending
+            ) {
+              e.preventDefault()
+              ctx.runAction(node.props['action'], { ...ctx.scope, $value: text }, pendingKey)
+            }
+          }}
         />
         {node.props['action'] !== undefined && (
           <Button

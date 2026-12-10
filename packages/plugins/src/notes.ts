@@ -311,6 +311,45 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
     keywords: ['notes', 'assistant', 'chat', 'capture', '笔记', '笔记助手'],
     screenIds: [NOTES_SCREEN_ID],
   },
+  {
+    id: 'new-note',
+    title: { en: 'New Note', 'zh-CN': '新建笔记' },
+    description: {
+      en: 'Create a new Markdown note in the current Notes Library folder.',
+      'zh-CN': '在当前笔记库目录新建一篇 Markdown 笔记。',
+    },
+    icon: 'plus',
+    shortcut: 'N',
+    target: 'command:new-note',
+    keywords: ['note', 'new', 'create', '新建', '笔记'],
+    screenIds: [NOTES_SCREEN_ID],
+  },
+  {
+    id: 'edit-note',
+    title: { en: 'Edit Current Note', 'zh-CN': '编辑当前笔记' },
+    description: {
+      en: 'Enter editing mode for the currently open note.',
+      'zh-CN': '进入当前打开笔记的编辑模式。',
+    },
+    icon: 'edit-3',
+    shortcut: 'E',
+    target: 'command:edit-note',
+    keywords: ['note', 'edit', 'write', '编辑', '笔记'],
+    screenIds: [NOTES_SCREEN_ID],
+  },
+  {
+    id: 'ask-ai-note',
+    title: { en: 'Ask AI about Note', 'zh-CN': '向 AI 提问当前笔记' },
+    description: {
+      en: 'Ask the assistant about the current note or selected passage.',
+      'zh-CN': '就当前笔记或选中段落向 AI 提问。',
+    },
+    icon: 'sparkles',
+    shortcut: 'A',
+    target: 'command:ask-ai-note',
+    keywords: ['note', 'ask', 'ai', 'assistant', '提问', '笔记'],
+    screenIds: [NOTES_SCREEN_ID],
+  },
 ]
 
 function readNotesSkillAsset() {

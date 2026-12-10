@@ -24,6 +24,7 @@ import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
 import { NOTES_COPY, notesActionFailed, notesVaultUnlinkConfirmBody } from './copy.ts'
+import { isImeComposingEvent } from './shortcuts.ts'
 
 export type VaultDrawerMode = 'link' | 'manage' | null
 
@@ -142,7 +143,8 @@ export function VaultManagerDrawer({
   }
 
   const handleLinkKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+    if (isImeComposingEvent(event)) return
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
       event.preventDefault()
       void submitLink()
     }
@@ -291,6 +293,12 @@ export function VaultManagerDrawer({
       onClose={onClose}
       inline={inline}
       title={t(NOTES_COPY.manageVaultsDrawerTitle)}
+      onEscapeKeyDown={(event) => {
+        if (renaming !== null) {
+          event.preventDefault()
+          setRenaming(null)
+        }
+      }}
       footer={
         <>
           <div className="flex-1" />
@@ -354,6 +362,7 @@ export function VaultManagerDrawer({
                         disabled={renaming.busy}
                         maxLength={80}
                         onKeyDown={(event) => {
+                          if (isImeComposingEvent(event)) return
                           if (event.key === 'Enter') {
                             event.preventDefault()
                             void submitRename(vault.id)
