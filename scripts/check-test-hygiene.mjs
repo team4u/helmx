@@ -347,7 +347,7 @@ for (const rel of cssFiles) {
       file: rel,
       line: v.line,
       rule: 'focus-ring-erasure',
-      message: `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring): ${v.selector}`,
+      message: `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring-soft): ${v.selector}`,
     }));
     cssViolations = [...hoverViolations, ...focusViolations].sort(
       (a, b) => a.line - b.line || a.rule.localeCompare(b.rule),

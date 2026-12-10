@@ -1498,7 +1498,7 @@ test('css-hygiene: findFocusRingErasureRules rejects :focus-visible erasing both
 .parent:has(.bad-has-no-ring:focus-visible) { background: var(--bg-hover); }
 .bad-partial-a:focus-visible,
 .bad-partial-b:focus-visible { outline: none; box-shadow: none; }
-.wrap:has(.bad-partial-a:focus-visible) { box-shadow: 0 0 0 2px var(--focus-ring); }
+.wrap:has(.bad-partial-a:focus-visible) { box-shadow: 0 0 0 1px var(--border-focus); }
 `)
   assert.deepEqual(
     bad.map((v) => ({ line: v.line, selector: v.selector })),
@@ -1511,12 +1511,12 @@ test('css-hygiene: findFocusRingErasureRules rejects :focus-visible erasing both
   )
 
   const clean = findFocusRingErasureRules(`/* 1 */
-.ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+.ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--border-focus); }
 .ok-border:focus-visible { outline: none; box-shadow: none; border-color: var(--border-focus); }
 .ok-border-shorthand:focus-visible { outline: 0; box-shadow: none; border: 1px solid var(--accent); }
 .ok-outline-only:focus-visible { outline: none; }
 .ok-not-focus-visible:focus:not(:focus-visible) { outline: none; box-shadow: none; }
-.row:has(.row-btn:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.row:has(.row-btn:focus-visible) { box-shadow: inset 0 0 0 1px var(--border-focus); }
 .row-btn:focus-visible { outline: none; box-shadow: none; }
 .resizer:focus-visible { outline: none; box-shadow: none; }
 .resizer:focus-visible::after { opacity: 1; background: var(--accent); }

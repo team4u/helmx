@@ -15,7 +15,7 @@
  *   focus-ring-erasure every :focus-visible style rule (excluding :not(:focus-visible)) that
  *                      erases BOTH `outline` (`none` / `0`) AND `box-shadow: none` must provide
  *                      an explicit focus border/ring (`border-color`, `border`, `--border-focus`,
- *                      `--accent`, or `--focus-ring`), or delegate the visible focus ring in the
+ *                      `--accent`, or `--focus-ring-soft`), or delegate the visible focus ring in the
  *                      same stylesheet via `:has(<selector>)` (with an explicit ring/border) or
  *                      `<selector>::after` / `::before` (e.g. resize-handle focus bars).
  *
@@ -147,7 +147,7 @@ function extractHasInnerSelectors(selector) {
 
 const ZERO_LENGTH_RE = /^0(?:[a-z%]+)?$/i;
 const BORDER_PROP_RE = /^border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-color)?$/;
-const FOCUS_TOKEN_RE = /--(?:border-focus|accent|focus-ring)\b/;
+const FOCUS_TOKEN_RE = /--(?:border-focus|accent|focus-ring-soft)\b/;
 
 /** Inspect a style rule's direct declaration list for focus erasure and explicit focus indicators. */
 function analyzeDeclarations(declarations) {

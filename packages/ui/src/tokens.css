@@ -112,7 +112,6 @@
   /* WCAG 2.1 non-text focus contrast >= 3:1 across elevated/subtle/bg/muted/hover surfaces;
      --focus-ring-soft is the light outer halo paired with an explicit 1px --border-focus border */
   --border-focus: #767684;
-  --focus-ring: rgba(28, 28, 33, 0.50);
   --focus-ring-soft: rgba(28, 28, 33, 0.08);
   --line-2: #ececf0;
 
@@ -240,7 +239,6 @@
   /* WCAG 2.1 non-text focus contrast >= 3:1 across elevated/subtle/bg/muted/hover surfaces;
      --focus-ring-soft is the light outer halo paired with an explicit 1px --border-focus border */
   --border-focus: #8a8a98;
-  --focus-ring: rgba(255, 255, 255, 0.45);
   --focus-ring-soft: rgba(255, 255, 255, 0.12);
   --line-2: #2c2c32;
 

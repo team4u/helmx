@@ -172,7 +172,7 @@ function extractHasInnerSelectors(selector: string): string[] {
 
 const ZERO_LENGTH_RE = /^0(?:[a-z%]+)?$/i;
 const BORDER_PROP_RE = /^border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-color)?$/;
-const FOCUS_TOKEN_RE = /--(?:border-focus|accent|focus-ring)\b/;
+const FOCUS_TOKEN_RE = /--(?:border-focus|accent|focus-ring-soft)\b/;
 
 interface CssDeclarationInfo {
   erasesOutline: boolean;
@@ -399,7 +399,7 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
       file: filePath,
       line: rule.line,
       rule: 'focus-ring-erasure',
-      message: `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring): ${normalizeSelector(rule.selector).slice(0, 120)}`,
+      message: `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring-soft): ${normalizeSelector(rule.selector).slice(0, 120)}`,
     });
   }
 

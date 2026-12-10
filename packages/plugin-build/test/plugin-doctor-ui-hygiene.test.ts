@@ -562,10 +562,10 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
 
   const cssCorpus = `.bad-a:focus-visible { outline: none; box-shadow: none; }
 .bad-b:focus-visible { outline: 0; background: var(--bg-hover); box-shadow: none !important; }
-.ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+.ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--border-focus); }
 .ok-border:focus-visible { outline: none; box-shadow: none; border-color: var(--border-focus); }
 .ok-not:focus:not(:focus-visible) { outline: none; box-shadow: none; }
-.row:has(.row-btn:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.row:has(.row-btn:focus-visible) { box-shadow: inset 0 0 0 1px var(--border-focus); }
 .row-btn:focus-visible { outline: none; box-shadow: none; }
 .resizer:focus-visible { outline: none; box-shadow: none; }
 .resizer:focus-visible::after { opacity: 1; background: var(--accent); }
