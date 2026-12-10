@@ -1799,4 +1799,46 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(afterSync.isAtDocStart, true, 'document sync must keep caret near start instead of jumping to end')
     assert.equal(afterSync.isAtDocEnd, false)
   })
+
+  test('empty bullet/ordered list items serialize cleanly without <br />, task items preserve checkbox, and promptSafe emits zero <br />', async () => {
+    const rt = await preloadMarkdownEditorRuntime()
+
+    const runRoundTrip = async (initialMarkdown: string, promptSafe: boolean): Promise<{ markdown: string; text: string }> => {
+      const container = document.createElement('div')
+      document.body.appendChild(container)
+      try {
+        const inst = await rt.createMarkdownWysiwygEditor({
+          container,
+          initialMarkdown,
+          promptSafe,
+          onUserMarkdownChange: () => {},
+        })
+        try {
+          return { markdown: inst.getMarkdown(), text: container.textContent ?? '' }
+        } finally {
+          inst.destroy()
+        }
+      } finally {
+        container.remove()
+      }
+    }
+
+    const emptyBullet = await runRoundTrip('* a\n*\n* b\n', false)
+    assert.equal(emptyBullet.markdown, '- a\n-\n- b\n')
+    assert.equal(emptyBullet.markdown.includes('<br'), false)
+
+    const emptyOrdered = await runRoundTrip('1. a\n2.\n3. b\n', false)
+    assert.equal(emptyOrdered.markdown, '1. a\n2.\n3. b\n')
+    assert.equal(emptyOrdered.markdown.includes('<br'), false)
+
+    const emptyTask = await runRoundTrip('- [ ] todo\n- [ ] <br />\n', false)
+    assert.equal(emptyTask.markdown, '- [ ] todo\n- [ ] <br />\n')
+
+    const promptSafeBullet = await runRoundTrip('- a\n-\n- b\n', true)
+    assert.equal(promptSafeBullet.markdown, '- a\n-\n- b\n')
+    assert.equal(promptSafeBullet.markdown.includes('<br'), false)
+
+    const promptSafeEmptyLine = await runRoundTrip('first\n\nsecond\n', true)
+    assert.equal(promptSafeEmptyLine.markdown.includes('<br'), false)
+  })
 })

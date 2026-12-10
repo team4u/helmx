@@ -42,6 +42,7 @@ import {
   listItemSchema,
   orderedListSchema,
   paragraphSchema,
+  remarkPreserveEmptyLinePlugin,
   toggleEmphasisCommand,
   toggleInlineCodeCommand,
   toggleStrongCommand,
@@ -51,6 +52,7 @@ import {
   wrapInOrderedListCommand,
 } from '@milkdown/preset-commonmark'
 import {
+  extendListItemSchemaForTask,
   gfm,
   insertTableCommand,
   toggleStrikethroughCommand,
@@ -561,6 +563,40 @@ const INTERACTION_PLUGIN_KEY = new PluginKey('helmx-md-editor-interaction')
 const SLOT_DECORATION_PLUGIN_KEY = new PluginKey<DecorationSet>('helmx-md-slot-decorations')
 const CODE_HIGHLIGHT_PLUGIN_KEY = new PluginKey<DecorationSet>('helmx-md-code-highlight')
 const ALERT_DECORATION_PLUGIN_KEY = new PluginKey<DecorationSet>('helmx-md-alert-decorations')
+
+// In `promptSafe` mode (Composer / system prompts), raw HTML parsing is disabled, so emitting
+// `<br />` empty-line placeholders would leak literal `<br />` into prompts and fail to fold back.
+const commonmarkWithoutEmptyLineBr = commonmark.filter(
+  (plugin) => !(remarkPreserveEmptyLinePlugin as readonly unknown[]).includes(plugin),
+)
+
+// CommonMark natively represents empty bullet/ordered list items (`-` / `1.`) without Milkdown's
+// `<br />` empty-paragraph placeholder. Chain on top of GFM's `extendListItemSchemaForTask` so
+// task-list `checked` handling stays intact and empty `- [ ] <br />` preserves its checkbox per GFM 5.3.
+const cleanEmptyListItemSchema = extendListItemSchemaForTask.extendSchema((prev) => (ctx) => {
+  const base = prev(ctx)
+  return {
+    ...base,
+    toMarkdown: {
+      ...base.toMarkdown,
+      runner: (state, node) => {
+        if (
+          node.attrs.checked == null &&
+          node.childCount === 1 &&
+          node.firstChild !== null &&
+          node.firstChild.type.name === 'paragraph' &&
+          node.firstChild.content.size === 0
+        ) {
+          state.addNode('listItem', [], undefined, {
+            spread: node.attrs.spread,
+          })
+          return
+        }
+        base.toMarkdown.runner(state, node)
+      },
+    },
+  }
+})
 
 function createTableNodeView(node: ProseNode, ownerDocument: Document) {
   const wrap = ownerDocument.createElement('div')
@@ -1110,8 +1146,9 @@ export async function createMarkdownWysiwygEditor(
           },
         }))
       })
-      .use(commonmark)
+      .use(promptSafe ? commonmarkWithoutEmptyLineBr : commonmark)
       .use(gfm)
+      .use(cleanEmptyListItemSchema)
       .use(history)
       .config((ctx) => {
         if (hardBreakStyle === 'newline') {

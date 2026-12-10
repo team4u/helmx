@@ -18,6 +18,8 @@ export const ILLEGAL_NOTE_TITLE_CHARS_RE = /[<>:"/\\|?*\x00-\x1f\x7f]/
 const MAX_NOTE_FILENAME_BYTES = 200
 const PREVIEW_MAX_CHARS = 720
 const PREVIEW_MAX_LINES = 14
+const STANDALONE_BR_PLACEHOLDER_RE = /^<br\s*\/?\s*>$/i
+const LIST_ITEM_BR_PLACEHOLDER_RE = /^((?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)<br\s*\/?\s*>$/i
 
 /** Derive the single-source note display title directly from its Vault-relative filename (without `.md`). */
 export function deriveFilenameTitle(relPath: string): string {
@@ -87,7 +89,9 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
   const lines = body
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line !== '' && line !== '---')
+    .filter((line) => line !== '' && line !== '---' && !STANDALONE_BR_PLACEHOLDER_RE.test(line))
+    .map((line) => line.replace(LIST_ITEM_BR_PLACEHOLDER_RE, '$1').trim())
+    .filter((line) => line !== '' && !/^(?:[-*+]|\d+[.)])$/.test(line))
   if (lines.length === 0) return ''
 
   const firstHeading = /^#\s+(.+)$/.exec(lines[0]!)
@@ -106,13 +110,16 @@ function buildExcerpt(body: string, title: string, maxLength = 160): string {
 }
 
 function cleanPreviewLine(line: string): string {
-  return line
+  if (STANDALONE_BR_PLACEHOLDER_RE.test(line)) return ''
+  const withoutListBr = line.replace(LIST_ITEM_BR_PLACEHOLDER_RE, '$1').trim()
+  if (/^(?:[-*+]|\d+[.)])$/.test(withoutListBr)) return ''
+  return withoutListBr
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/^#{1,6}\s+/, '')
     .replace(/^(?:>\s*)+/, '')
-    .replace(/^[-*+]\s+\[([xX])\]\s+/, '[x] ')
-    .replace(/^[-*+]\s+\[\s\]\s+/, '[ ] ')
+    .replace(/^[-*+]\s+\[([xX])\]\s*/, '[x] ')
+    .replace(/^[-*+]\s+\[\s\]\s*/, '[ ] ')
     .replace(/^[-*+]\s+/, '• ')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/~~([^~]+)~~/g, '$1')

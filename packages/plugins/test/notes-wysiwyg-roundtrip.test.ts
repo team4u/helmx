@@ -74,6 +74,20 @@ test('note-title: validateClientNoteTitle enforces safe filename rules and build
     headings.map((h) => ({ level: h.level, text: h.text, line: h.line })),
     [{ level: 2, text: 'Real Section', line: 7 }],
   )
+
+  const noteWithBrPlaceholders = [
+    '* first item',
+    '* <br />',
+    '- [ ] <br />',
+    '',
+    '<br />',
+    '',
+    'Final summary line.',
+  ].join('\n')
+  const parsedBr = parseNoteMarkdown(noteWithBrPlaceholders, 'topics/Br Note.md')
+  assert.equal(parsedBr.excerpt.includes('<br'), false, 'excerpt must omit placeholder <br />')
+  assert.equal(parsedBr.preview.includes('<br'), false, 'preview must omit placeholder <br />')
+  assert.ok(parsedBr.preview.includes('Final summary line.'))
 })
 
 test('plugin-build & SSR: NoteWysiwygEditor.tsx consumes shared @helmx/ui MarkdownEditor with zero private chunks and renders cleanly via renderToString', async () => {

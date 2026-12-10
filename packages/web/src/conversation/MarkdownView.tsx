@@ -46,6 +46,7 @@ import {
   extractBlockHeadingStats,
   isGithubAlertType,
   markInlineToken,
+  remarkEmptyLineBreaks,
   remarkGithubAlerts,
   remarkHeadingIndices,
   remarkHeadingSlugs,
@@ -64,12 +65,14 @@ const GITHUB_ALERT_META: Record<GithubAlertType, { icon: HelmxIconName; labelKey
 
 const wholeDocumentRemarkPlugins: Options['remarkPlugins'] = [
   remarkGfm,
+  remarkEmptyLineBreaks,
   remarkGithubAlerts,
   remarkHeadingIndices,
   remarkHeadingSlugs,
 ]
 const wholeDocumentBreaksRemarkPlugins: Options['remarkPlugins'] = [
   remarkGfm,
+  remarkEmptyLineBreaks,
   remarkGithubAlerts,
   remarkBreaks,
   remarkHeadingIndices,
@@ -95,7 +98,12 @@ function buildRemarkPlugins(
   if (headingOffset === undefined && slugSeed === '' && inlineTokenPlugins.length === 0) {
     return breaks ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins
   }
-  const plugins: NonNullable<Options['remarkPlugins']> = [remarkGfm, remarkGithubAlerts, ...inlineTokenPlugins]
+  const plugins: NonNullable<Options['remarkPlugins']> = [
+    remarkGfm,
+    remarkEmptyLineBreaks,
+    remarkGithubAlerts,
+    ...inlineTokenPlugins,
+  ]
   if (breaks) plugins.push(remarkBreaks)
   plugins.push(headingOffset === undefined ? remarkHeadingIndices : [remarkHeadingIndices, { offset: headingOffset }])
   plugins.push(slugSeed === '' ? remarkHeadingSlugs : [remarkHeadingSlugs, { slugSeed }])

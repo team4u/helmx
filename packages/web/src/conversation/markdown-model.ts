@@ -161,6 +161,110 @@ export function isGithubAlertType(value: unknown): value is GithubAlertType {
 
 const GITHUB_ALERT_MARKER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/i
 const TRAILING_NEWLINE_RE = /\r?\n$/
+const BR_HTML_ONLY_RE = /^<br\s*\/?\s*>$/i
+const BLOCK_BR_CONTAINERS: ReadonlySet<string> = new Set(['root', 'blockquote'])
+
+function isBrHtmlNode(node: MarkdownAstNode | undefined): boolean {
+  return (
+    node !== undefined &&
+    node.type === 'html' &&
+    typeof node.value === 'string' &&
+    BR_HTML_ONLY_RE.test(node.value.trim())
+  )
+}
+
+function isSoleBrParagraph(node: MarkdownAstNode | undefined): boolean {
+  return (
+    node !== undefined &&
+    node.type === 'paragraph' &&
+    Array.isArray(node.children) &&
+    node.children.length === 1 &&
+    isBrHtmlNode(node.children[0])
+  )
+}
+
+/**
+ * Safely fold Milkdown empty-line/empty-item `<br />` placeholders and GFM table-cell `<br>`
+ * line breaks without enabling `rehype-raw` or altering literal `<br />` text in normal prose.
+ */
+export function remarkEmptyLineBreaks() {
+  return (tree: unknown): void => {
+    const visit = (node: MarkdownAstNode, inTableCell: boolean): void => {
+      if (!Array.isArray(node.children)) return
+
+      if (node.type === 'listItem') {
+        if (node.children.length === 1) {
+          const sole = node.children[0]
+          if (isBrHtmlNode(sole)) {
+            node.children = []
+            return
+          }
+          if (isSoleBrParagraph(sole)) {
+            sole!.children = []
+            return
+          }
+        }
+        for (let i = 0; i < node.children.length; i += 1) {
+          const child = node.children[i]!
+          if (isBrHtmlNode(child)) {
+            node.children[i] = { type: 'paragraph', children: [{ type: 'break' }] }
+          } else if (isSoleBrParagraph(child)) {
+            child.children = [{ type: 'break' }]
+          } else {
+            visit(child, false)
+          }
+        }
+        return
+      }
+
+      if (BLOCK_BR_CONTAINERS.has(node.type ?? '')) {
+        for (let i = 0; i < node.children.length; i += 1) {
+          const child = node.children[i]!
+          if (isBrHtmlNode(child)) {
+            node.children[i] = { type: 'paragraph', children: [{ type: 'break' }] }
+          } else if (isSoleBrParagraph(child)) {
+            child.children = [{ type: 'break' }]
+          } else {
+            visit(child, false)
+          }
+        }
+        return
+      }
+
+      if (node.type === 'tableCell') {
+        if (node.children.length === 1 && isBrHtmlNode(node.children[0])) {
+          node.children = []
+          return
+        }
+        for (let i = 0; i < node.children.length; i += 1) {
+          const child = node.children[i]!
+          if (isBrHtmlNode(child)) {
+            node.children[i] = { type: 'break' }
+          } else {
+            visit(child, true)
+          }
+        }
+        return
+      }
+
+      if (inTableCell) {
+        for (let i = 0; i < node.children.length; i += 1) {
+          const child = node.children[i]!
+          if (isBrHtmlNode(child)) {
+            node.children[i] = { type: 'break' }
+          } else {
+            visit(child, true)
+          }
+        }
+        return
+      }
+
+      for (const child of node.children) visit(child, false)
+    }
+
+    visit(tree as MarkdownAstNode, false)
+  }
+}
 
 /**
  * Annotate GitHub-style alert blockquotes (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`,
@@ -469,6 +573,8 @@ const CONTAINER_PREFIX_PATTERN = /^(?: {0,3}> ?| {1,8}|[-*+] |\d{1,9}[.\)] )/
 const BLOCKQUOTE_PREFIX_PATTERN = /^ {0,3}>/
 const GITHUB_ALERT_HEADER_PATTERN = /^\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/i
 const RAW_HTML_BLOCK_START_PATTERN = /^ {0,3}<[A-Za-z!?/]/
+/** Standalone `<br />` HTML block (CommonMark Type 6) always ends at the next blank line and never swallows following blocks. */
+const STANDALONE_BR_LINE_PATTERN = /^ {0,3}<br\s*\/?\s*>[ \t]*$/i
 /** Three or more backticks/tildes (up to 3 leading spaces) form a fence-opening candidate. */
 const FENCE_MARKER_PATTERN = /^ {0,3}(`{3,}|~{3,})/
 /** After a blank line these lines still continue the previous block: indented content or new list marker lines (ordered included). */
@@ -537,7 +643,7 @@ export function splitStreamingMarkdownBlocks(text: string): string[] {
         const isGithubAlertHeader =
           BLOCKQUOTE_PREFIX_PATTERN.test(line) && GITHUB_ALERT_HEADER_PATTERN.test(stripped)
         if (stripped.startsWith('[') && !isGithubAlertHeader) return [text]
-        if (RAW_HTML_BLOCK_START_PATTERN.test(line)) return [text]
+        if (RAW_HTML_BLOCK_START_PATTERN.test(line) && !STANDALONE_BR_LINE_PATTERN.test(line)) return [text]
         if (afterBlankLine && lineStart > blockStart && !LIST_ITEM_CONTINUATION_PATTERN.test(line)) {
           const candidate = text.slice(blockStart, lineStart)
           // A whitespace-only segment never becomes its own block (join-identity requires blanks to merge into the following block; leading whitespace has no segment semantics)

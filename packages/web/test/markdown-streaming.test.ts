@@ -1200,5 +1200,79 @@ describe('MarkdownView inline display tokens（通用 marker 端口，宿主不�
       noPlugins.unmount()
     }
   })
+
+  test('placeholder <br /> in empty lists/blank lines/table cells folds cleanly while literal inline <br /> in prose stays intact', async () => {
+    const emptyListMd = [
+      '* first',
+      '* <br />',
+      '* last',
+      '',
+      '1. one',
+      '2. <br />',
+      '',
+      '- [ ] done',
+      '- [ ] <br />',
+      '',
+      'para 1',
+      '',
+      '<br />',
+      '',
+      'para 2',
+      '',
+      '> <br />',
+      '',
+      '| <br /> | line 1<br>line 2 |',
+      '| --- | --- |',
+      '| a | b |',
+      '',
+      '为什么空序列 * 阅读模式显示 <br />?',
+    ].join('\n')
+
+    // Standalone `<br />` block must not defeat streaming block splitting
+    assert.equal(
+      splitStreamingMarkdownBlocks('para 1\n\n<br />\n\npara 2').length,
+      3,
+      'standalone <br /> should keep streaming block splits',
+    )
+
+    const mounted = await mountView({ text: emptyListMd })
+    try {
+      const { host } = mounted
+      const bulletItems = [...host.querySelectorAll('ul:not(.contains-task-list) > li')]
+      assert.equal(bulletItems.length, 3)
+      assert.equal(bulletItems[1]!.textContent?.trim(), '', 'empty bullet item must not display literal <br />')
+
+      const orderedItems = [...host.querySelectorAll('ol > li')]
+      assert.equal(orderedItems.length, 2)
+      assert.equal(orderedItems[1]!.textContent?.trim(), '', 'empty ordered item must not display literal <br />')
+
+      const taskItems = [...host.querySelectorAll('ul.contains-task-list > li')]
+      assert.equal(taskItems.length, 2)
+      assert.ok(taskItems[1]!.querySelector('input[type="checkbox"]') !== null, 'empty task item preserves checkbox')
+      assert.equal(taskItems[1]!.textContent?.includes('<br'), false, 'empty task item must not display literal <br />')
+
+      const blockquote = host.querySelector('blockquote')
+      assert.ok(blockquote !== null)
+      assert.equal(blockquote.textContent?.includes('<br'), false, 'empty blockquote placeholder must not show literal <br />')
+      assert.ok(blockquote.querySelector('br') !== null)
+
+      const headerCells = [...host.querySelectorAll('thead th')]
+      assert.equal(headerCells.length, 2)
+      assert.equal(headerCells[0]!.textContent?.trim(), '', 'empty table cell placeholder must not show literal <br />')
+      assert.ok(headerCells[1]!.querySelector('br') !== null, 'table cell inline <br> renders as line break')
+      assert.equal(headerCells[1]!.textContent?.includes('<br'), false)
+
+      const lastParagraph = [...host.querySelectorAll('p')].at(-1)
+      assert.ok(lastParagraph !== undefined)
+      assert.equal(
+        lastParagraph.textContent,
+        '为什么空序列 * 阅读模式显示 <br />?',
+        'literal inline <br /> in normal prose must remain verbatim text',
+      )
+      assert.equal(lastParagraph.querySelectorAll('br').length, 0)
+    } finally {
+      mounted.unmount()
+    }
+  })
 })
 
