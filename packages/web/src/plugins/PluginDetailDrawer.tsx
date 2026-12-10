@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react'
+import React, { useMemo, useRef } from 'react'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type PluginSummary, type SkillSummary } from '@helmx/protocol/browser'
 import { Callout, Card, DetailDrawer, EmptyState, HelmxIcon, HelperText, LoadingState, MonoId, Stack } from '@helmx/ui'
 import { createWebTranslator } from '../i18n/catalog.js'
@@ -17,6 +17,7 @@ import {
   pluginDrawerSettingsPanels,
   pluginDrawerTitle,
 } from './plugin-detail/plugin-detail-model.js'
+import { isInstallSourceSubmittable } from './plugin-package-model.js'
 import { usePluginConfigLoader } from './plugin-detail/use-plugin-config-loader.js'
 import { usePluginDrawerActions } from './plugin-detail/use-plugin-drawer-actions.js'
 
@@ -79,6 +80,7 @@ export function PluginDetailDrawer({
   const t = useMemo(() => createWebTranslator(locale), [locale])
 
   const configLoader = usePluginConfigLoader(open, plugin?.id)
+  const configSubmitRef = useRef<(() => void) | null>(null)
   useSearchFocusAnchor()
   const ops = usePluginDrawerActions({
     open,
@@ -104,6 +106,21 @@ export function PluginDetailDrawer({
       open={open}
       inline={inline}
       onClose={onClose}
+      onSubmit={() => {
+        if (ops.editingSource) {
+          const draftTrimmed = ops.sourceDraft.trim()
+          if (
+            ops.packageOp === 'idle' &&
+            !externalUpdating &&
+            draftTrimmed !== '' &&
+            isInstallSourceSubmittable(draftTrimmed)
+          ) {
+            void ops.handleUpdatePackage()
+          }
+          return
+        }
+        configSubmitRef.current?.()
+      }}
       title={pluginTitle}
       titleClassName="break-word"
       titleExtra={<PluginDrawerTitleBadges plugin={plugin} t={t} />}
@@ -208,6 +225,7 @@ export function PluginDetailDrawer({
                 config={config}
                 locale={locale}
                 inline={inline}
+                submitRef={configSubmitRef}
                 onSaved={() => void configLoader.reload(plugin.id)}
               />
             ) : (

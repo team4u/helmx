@@ -401,6 +401,12 @@ describe('SkillReaderView grouped searchable file picker (DetailDrawer & SkillPr
 
     await waitForCondition(() => Boolean(host.querySelector('.skill-reader-doc')?.textContent?.includes('Main instructions.')))
 
+    // Focusable scrollable reader region for keyboard scrolling
+    const readerScroll = host.querySelector<HTMLElement>('.skill-reader-scroll')
+    assert.ok(readerScroll !== null)
+    assert.equal(readerScroll.tabIndex, 0, '.skill-reader-scroll must be keyboard focusable (tabIndex=0)')
+    assert.equal(readerScroll.getAttribute('role'), 'region', '.skill-reader-scroll must declare role="region"')
+
     // Hygiene invariants: zero native <select>, zero <input type="search">, zero emoji
     assert.ok(host.querySelector('select') === null, 'must never render native <select>')
     assert.ok(host.querySelector('input[type="search"]') === null, 'must never render <input type="search">')

@@ -294,6 +294,7 @@ async function mountApp(
 }
 
 import { modInit, dispatchWindowKey } from './helpers/shortcuts-harness.js'
+import { clearWindowUiStateStorage } from './helpers/store.js'
 describe("helmx-store-shortcuts", () => {
 
   afterEach(() => {
@@ -312,6 +313,7 @@ describe("helmx-store-shortcuts", () => {
     artifactRequests = []
     resetStandbyDrafts()
     window.localStorage.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY)
+    clearWindowUiStateStorage()
   })
 
   test('shortcuts-model DOM and localStorage helpers: persistence, editable targets, overlay and inline-input guards', () => {
@@ -1345,6 +1347,283 @@ describe("helmx-store-shortcuts", () => {
       const semiWhileMaxEv = dispatchWindowKey({ key: ';', ctrlKey: true })
       assert.equal(semiWhileMaxEv.defaultPrevented, false, 'Ctrl+; must suppress when right workbench is maximized and primary is inert')
       assert.equal(fired.length, countBeforeMax)
+    } finally {
+      window.removeEventListener('helmx:shortcut', onShortcut)
+    }
+  })
+
+  test('F6/Shift+F6 cycles visible focus regions with atomic focusedPanel sync; Mod+J moves DOM focus into right stage and returns to primary on collapse', async () => {
+    await mountApp(
+      '#/c/1?right=wb/artifacts',
+      () =>
+        host?.querySelector('aside.helmx-sidebar') !== null &&
+        host?.querySelector('[data-helmx-panel="primary"] [data-composer-draft-managed="true"]') !== null &&
+        host?.querySelector('[data-helmx-panel="split"]') !== null &&
+        document.querySelector('.helmx-workbench-view') !== null,
+    )
+
+    const sidebar = host!.querySelector<HTMLElement>('aside.helmx-sidebar')!
+    const primaryPane = host!.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
+    const rightPane = host!.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+
+    // Add a synthetic minimized bar & docked complementary window to verify full region cycle
+    const docked = document.createElement('div')
+    docked.setAttribute('role', 'complementary')
+    docked.setAttribute('data-window-mode', 'docked')
+    docked.className = 'helmx-modal helmx-modal-docked'
+    const dockedBtn = document.createElement('button')
+    dockedBtn.textContent = 'Docked action'
+    docked.appendChild(dockedBtn)
+    document.body.appendChild(docked)
+
+    const minBar = document.createElement('div')
+    minBar.className = 'helmx-modal-minimized-bar'
+    const restoreBtn = document.createElement('button')
+    restoreBtn.className = 'helmx-modal-minimized-restore'
+    restoreBtn.textContent = 'Restore'
+    minBar.appendChild(restoreBtn)
+    document.body.appendChild(minBar)
+
+    try {
+      // Start from Sidebar -> F6 cycles Sidebar -> Primary -> Split -> Docked -> MinimizedBar -> Sidebar
+      const railBtn = sidebar.querySelector<HTMLButtonElement>('.activity-rail button')!
+      await act(async () => {
+        railBtn.focus()
+      })
+      assert.ok(sidebar.contains(document.activeElement))
+
+      const f6Ev1 = dispatchWindowKey({ key: 'F6', code: 'F6' })
+      assert.ok(
+        primaryPane.contains(document.activeElement),
+        `F6 from Sidebar moves focus to Primary Stage (prevented=${f6Ev1.defaultPrevented}, active=${document.activeElement?.tagName}.${document.activeElement?.className})`,
+      )
+      assert.equal(primaryPane.getAttribute('data-helmx-panel-focused'), 'true')
+
+      dispatchWindowKey({ key: 'F6', code: 'F6' })
+      assert.ok(rightPane.contains(document.activeElement), 'F6 from Primary moves focus to Right Stage')
+      assert.equal(rightPane.getAttribute('data-helmx-panel-focused'), 'true', 'F6 atomically syncs focusedPanel=split')
+
+      dispatchWindowKey({ key: 'F6', code: 'F6' })
+      assert.ok(docked.contains(document.activeElement), 'F6 from Right Stage moves focus to Docked Window')
+
+      dispatchWindowKey({ key: 'F6', code: 'F6' })
+      assert.ok(minBar.contains(document.activeElement), 'F6 from Docked Window moves focus to ModalMinimizedBar')
+
+      dispatchWindowKey({ key: 'F6', code: 'F6' })
+      assert.ok(sidebar.contains(document.activeElement), 'F6 wraps back to Sidebar')
+
+      // Shift+F6 cycles backwards: Sidebar -> MinimizedBar -> Docked -> Right Stage
+      dispatchWindowKey({ key: 'F6', code: 'F6', shiftKey: true })
+      assert.ok(minBar.contains(document.activeElement), 'Shift+F6 moves backwards to ModalMinimizedBar')
+      dispatchWindowKey({ key: 'F6', code: 'F6', shiftKey: true })
+      assert.ok(docked.contains(document.activeElement), 'Shift+F6 moves backwards to Docked Window')
+      dispatchWindowKey({ key: 'F6', code: 'F6', shiftKey: true })
+      assert.ok(rightPane.contains(document.activeElement), 'Shift+F6 moves backwards to Right Stage')
+      assert.equal(rightPane.getAttribute('data-helmx-panel-focused'), 'true')
+    } finally {
+      docked.remove()
+      minBar.remove()
+    }
+
+    // Mod+J collapses right stage -> returns DOM focus to primary pane; pressing Mod+J again expands right stage -> moves DOM focus into right pane
+    dispatchWindowKey(modInit('j'))
+    await waitForCondition(() => host!.querySelector('[data-helmx-panel="split"]:not([hidden])') === null)
+    assert.ok(primaryPane.contains(document.activeElement), 'collapsing right stage via Mod+J returns real DOM focus to primary pane')
+
+    dispatchWindowKey(modInit('j'))
+    await waitForCondition(() => host!.querySelector('[data-helmx-panel="split"]:not([hidden])') !== null)
+    const rightPaneAfterExpand = host!.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
+    assert.ok(rightPaneAfterExpand.contains(document.activeElement), 'expanding right stage via Mod+J moves real DOM focus into .helmx-right-pane')
+    assert.equal(rightPaneAfterExpand.getAttribute('data-helmx-panel-focused'), 'true')
+  })
+
+  test('Alt+[/], Alt+Shift+T, bare /, Mod+G, Escape stack (right editable & docked window), and scoped/actionId plugin command dispatch', async () => {
+    const pluginActionCalls: string[] = []
+    const origInstallFetch = installFetch
+    void origInstallFetch
+
+    const store = await mountProvider('#/c/1', {
+      conversations: [
+        makeConversation(1, { status: 'working', title: '运行中主屏' }),
+        makeConversation(2, { status: 'idle', title: '二号会话' }),
+      ],
+      ui: [
+        {
+          pluginId: 'ext:notes',
+          surface: 'commandPalette',
+          spec: {
+            id: 'new-note',
+            title: 'New Note',
+            shortcut: 'N',
+            screenIds: ['library'],
+            target: 'command:new-note',
+          },
+        },
+        {
+          pluginId: 'ext:global-tools',
+          surface: 'commandPalette',
+          spec: {
+            id: 'quick-sync',
+            title: 'Quick Sync',
+            shortcut: 'Ctrl+Alt+S',
+            actionId: 'sync',
+          },
+        },
+      ],
+    })
+
+    // Wrap fetch to record direct plugin action invocations outside Composer
+    const prevFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('/api/actions/') && (init?.method ?? 'GET') === 'POST') {
+        pluginActionCalls.push(url)
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return prevFetch(input, init)
+    }) as typeof fetch
+
+    const fired: HelmxShortcutDetail[] = []
+    const onShortcut = (ev: Event) => {
+      fired.push((ev as CustomEvent<HelmxShortcutDetail>).detail)
+    }
+    window.addEventListener('helmx:shortcut', onShortcut)
+
+    try {
+      // 1) Strict Mod: on non-Apple platform (happy-dom), Meta+K must NOT trigger Mod+K
+      const evWrongMod = dispatchWindowKey({ key: 'k', metaKey: true })
+      assert.equal(evWrongMod.defaultPrevented, false, 'non-Apple platform must not treat Meta+K as Mod+K')
+      assert.equal(capturedStore?.activeModal, null)
+
+      // 2) Mod+G dispatches toggle-outline for focused conversation panel
+      const evModG = dispatchWindowKey(modInit('g'))
+      assert.equal(evModG.defaultPrevented, true)
+      assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
+
+      // 3) Alt+[/] switches primary workspace tabs, Alt+W closes and Alt+Shift+T reopens closed tab
+      await act(async () => {
+        capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      })
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
+      const evPrevTab = dispatchWindowKey({ key: '[', code: 'BracketLeft', altKey: true })
+      assert.equal(evPrevTab.defaultPrevented, true)
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 1 })
+      const evNextTab = dispatchWindowKey({ key: ']', code: 'BracketRight', altKey: true })
+      assert.equal(evNextTab.defaultPrevented, true)
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
+
+      dispatchWindowKey({ key: 'w', code: 'KeyW', altKey: true })
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 1 })
+      const evReopen = dispatchWindowKey({ key: 'T', code: 'KeyT', altKey: true, shiftKey: true })
+      assert.equal(evReopen.defaultPrevented, true)
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'conversation', conversationId: 2 })
+
+      // Switch back to #1 (working) and test Escape stack guards
+      await act(async () => {
+        capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 })
+      })
+
+      // 4) Escape inside ANY editable control in right stage must NOT exit rightMaximized or close right-stage tab
+      await act(async () => {
+        capturedStore?.openRightWorkbench({ tab: 'artifacts' })
+        capturedStore?.setRightMaximized(true)
+      })
+      assert.equal(capturedStore?.rightMaximized, true)
+      const splitInput = document.querySelector<HTMLInputElement>('[data-testid="split-input"]')!
+      splitInput.focus()
+      const evEscEditableMax = dispatchWindowKey({ key: 'Escape' }, splitInput)
+      assert.equal(evEscEditableMax.defaultPrevented, false)
+      assert.equal(capturedStore?.rightMaximized, true, 'Escape inside editable control in right stage must not exit rightMaximized')
+
+      await act(async () => {
+        capturedStore?.setRightMaximized(false)
+      })
+      const evEscEditableWb = dispatchWindowKey({ key: 'Escape' }, splitInput)
+      assert.equal(evEscEditableWb.defaultPrevented, false)
+      assert.equal(capturedStore?.rightOpen, true, 'Escape inside editable control in right stage must not close right workbench tab')
+      splitInput.blur()
+
+      // 5) Escape inside a docked preview window must NOT arm primary Esc×2 abort or close right preview tab
+      await act(async () => {
+        capturedStore?.closeRightStage()
+        capturedStore?.openFilePreview({ conversationId: 1, path: 'README.md' })
+      })
+      const docked = document.createElement('div')
+      docked.setAttribute('role', 'complementary')
+      docked.setAttribute('data-window-mode', 'docked')
+      docked.className = 'helmx-modal helmx-modal-docked'
+      const dockedBody = document.createElement('div')
+      dockedBody.tabIndex = 0
+      docked.appendChild(dockedBody)
+      document.body.appendChild(docked)
+      try {
+        dockedBody.focus()
+        const evDockedEsc = dispatchWindowKey({ key: 'Escape' }, dockedBody)
+        assert.equal(evDockedEsc.defaultPrevented, false)
+        assert.equal(capturedStore?.pendingEscAbortConversationId ?? null, null, 'Escape from docked window must not arm primary Esc×2 abort')
+        assert.equal(capturedStore?.rightStage.previewKey, 'file:1:README.md', 'Escape from docked window must not close right preview tab')
+      } finally {
+        docked.remove()
+      }
+      await act(async () => {
+        capturedStore?.closeRightStage()
+      })
+
+      // 6) Bare `/` focuses active panel's SearchBox outside editable controls
+      const primaryPane = document.querySelector<HTMLElement>('[data-helmx-panel="primary"]')!
+      const searchBoxWrap = document.createElement('div')
+      searchBoxWrap.className = 'search-box search-box-toolbar'
+      const searchInput = document.createElement('input')
+      searchInput.type = 'text'
+      searchBoxWrap.appendChild(searchInput)
+      primaryPane.appendChild(searchBoxWrap)
+      try {
+        document.body.focus()
+        const evSlash = dispatchWindowKey({ key: '/', code: 'Slash' }, document.body)
+        assert.equal(evSlash.defaultPrevented, true)
+        assert.ok(document.activeElement === searchInput, 'bare / must focus active panel toolbar SearchBox')
+      } finally {
+        searchBoxWrap.remove()
+      }
+
+      // 7) Screen-scoped bare key 'N' only fires on its matching screen when !inEditable; actionId executes directly outside Composer
+      const countBeforeWrongScreen = fired.length
+      const evNWrongScreen = dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body)
+      assert.equal(evNWrongScreen.defaultPrevented, false)
+      assert.equal(fired.length, countBeforeWrongScreen)
+
+      await act(async () => {
+        capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' })
+      })
+      const evNOnScreen = dispatchWindowKey({ key: 'n', code: 'KeyN' }, document.body)
+      assert.equal(evNOnScreen.defaultPrevented, true)
+      assert.deepEqual(fired.at(-1), {
+        action: 'run-plugin-command',
+        panel: 'primary',
+        pluginId: 'ext:notes',
+        commandId: 'new-note',
+      })
+      // Target stayed on notes screen (command:new-note did not navigate away)
+      assert.deepEqual(capturedStore?.primaryTarget, { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' })
+
+      // Bare 'N' inside an editable input on the screen must NOT trigger
+      const primaryInput = document.querySelector<HTMLInputElement>('[data-testid="primary-input"]')!
+      primaryInput.focus()
+      const countBeforeEditableN = fired.length
+      const evNInInput = dispatchWindowKey({ key: 'n', code: 'KeyN' }, primaryInput)
+      assert.equal(evNInInput.defaultPrevented, false)
+      assert.equal(fired.length, countBeforeEditableN)
+      primaryInput.blur()
+
+      // Global actionId command triggered outside Composer (on plugin screen) invokes host plugin action directly
+      const evGlobalAction = dispatchWindowKey({ key: 's', code: 'KeyS', ctrlKey: true, altKey: true }, document.body)
+      assert.equal(evGlobalAction.defaultPrevented, true)
+      await waitForCondition(() => pluginActionCalls.length === 1)
+      assert.deepEqual(pluginActionCalls, ['/api/actions/ext%3Aglobal-tools/sync'])
+      void store
     } finally {
       window.removeEventListener('helmx:shortcut', onShortcut)
     }

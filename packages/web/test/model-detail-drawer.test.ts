@@ -1002,3 +1002,81 @@ test('MODEL_PROVIDER_DETAIL_SECTION_SLOT: mounts only for existing providers and
   const emptyHtml = renderWithStore({ provider: null })
   assert.doesNotMatch(emptyHtml, /data-probe="MagpieProviderDetailSection"/, 'empty selection must not mount slot')
 })
+
+test('ModelDetailDrawer keyboard: Mod+Enter submits save and Escape clears non-empty model filter before closing drawer', async () => {
+  const saved: Array<{ id: string; apiKey?: string }> = []
+  let closeCount = 0
+  const provider: ProviderItem = {
+    id: 'openai',
+    name: 'OpenAI',
+    type: 'commercial',
+    configured: true,
+    modelsCount: 2,
+    models: [
+      { id: 'gpt-4o', name: 'GPT-4o', enabled: true },
+      { id: 'o1', name: 'o1 Reasoning', enabled: false },
+    ],
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: makeTestStore() },
+          e(ModelDetailDrawer, {
+            provider,
+            open: true,
+            inline: true,
+            onClose: () => {
+              closeCount += 1
+            },
+            onSave: async (id, data) => {
+              saved.push({ id, apiKey: data.apiKey })
+            },
+          }),
+        ),
+      )
+    })
+
+    // Escape in non-empty model filter clears query first without closing drawer
+    const filterInput = container.querySelector<HTMLInputElement>('.model-chips-toolbar .search-box input')!
+    assert.ok(filterInput !== null)
+    filterInput.focus()
+    await act(async () => {
+      typeIntoInput(filterInput, 'gpt')
+    })
+    assert.equal(filterInput.value, 'gpt')
+    await act(async () => {
+      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(filterInput.value, '', 'first Escape clears non-empty model filter')
+    assert.equal(closeCount, 0, 'clearing model filter must not close ModelDetailDrawer')
+
+    // Mod+Enter triggers save (and ignores IME composing)
+    const apiKeyInput = container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!
+    await act(async () => {
+      typeIntoInput(apiKeyInput, 'sk-mod-enter')
+    })
+    const imeModEnter = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true })
+    Object.defineProperty(imeModEnter, 'isComposing', { value: true })
+    await act(async () => {
+      apiKeyInput.dispatchEvent(imeModEnter)
+    })
+    assert.equal(saved.length, 0, 'IME composing Mod+Enter must not submit')
+
+    await act(async () => {
+      apiKeyInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(saved.length, 1, 'Mod+Enter submits ModelDetailDrawer save')
+    assert.deepEqual(saved[0], { id: 'openai', apiKey: 'sk-mod-enter' })
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

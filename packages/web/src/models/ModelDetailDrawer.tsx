@@ -147,6 +147,7 @@ export function ModelDetailDrawer({
     filter: '',
     expanded: false,
   })
+  const modelFilterInputRef = useRef<HTMLInputElement | null>(null)
 
   const mountedRef = useRef(true)
   const scopeGenRef = useRef(0)
@@ -373,6 +374,22 @@ export function ModelDetailDrawer({
         open={open}
         inline={inline}
         onClose={onClose}
+        initialFocus="first-field"
+        onEscapeKeyDown={(event) => {
+          if (
+            modelFilterInputRef.current !== null &&
+            document.activeElement === modelFilterInputRef.current &&
+            catalogView.filter !== ''
+          ) {
+            event.preventDefault()
+            setCatalogView((prev) => ({ ...prev, filter: '' }))
+          }
+        }}
+        onSubmit={() => {
+          if (!asyncState.saving && (isNewCustom || provider !== null)) {
+            void handleSaveProvider()
+          }
+        }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleClassName="break-word"
         titleExtra={
@@ -472,6 +489,7 @@ export function ModelDetailDrawer({
                 models={draft.models}
                 filterEligible={filterEligible}
                 modelFilter={catalogView.filter}
+                filterInputRef={modelFilterInputRef}
                 isExpanded={catalogView.expanded}
                 onModelFilterChange={(filter) => setCatalogView((prev) => ({ ...prev, filter }))}
                 onToggleExpanded={() => setCatalogView((prev) => ({ ...prev, expanded: !prev.expanded }))}

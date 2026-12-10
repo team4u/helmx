@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_HELMX_LOCALE, type PluginDoctorReport } from '@helmx/protocol/browser'
 import { pluginsApi } from '../lib/api.js'
+import { isImeComposing } from '../lib/ime.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { useOptionalLocale } from '../lib/store-context.js'
 import {
@@ -50,6 +51,7 @@ export function PluginInstallModal({
   const [installing, setInstalling] = useState(false)
   const [doctorReport, setDoctorReport] = useState<PluginDoctorReport | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
+  const sourceInputRef = useRef<HTMLInputElement | null>(null)
 
   const trimmed = source.trim()
   const hint = detectPluginSourceKind(trimmed, t)
@@ -63,8 +65,11 @@ export function PluginInstallModal({
       setInstalling(false)
       setDoctorReport(null)
       setErrorText(null)
+      if (inline) {
+        sourceInputRef.current?.focus({ preventScroll: true })
+      }
     }
-  }, [open])
+  }, [open, inline])
 
   const handleInstall = async () => {
     if (!submittable) return
@@ -98,6 +103,10 @@ export function PluginInstallModal({
       closeLabel={t('common.close')}
       inline={inline}
       className="plugin-install-modal"
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        sourceInputRef.current?.focus({ preventScroll: true })
+      }}
       footer={
         <>
           <Button variant="ghost" size="sm" disabled={installing} onClick={onClose}>
@@ -122,6 +131,7 @@ export function PluginInstallModal({
           htmlFor="plugin-install-source"
         >
           <Input
+            ref={sourceInputRef}
             mono
             type="text"
             placeholder="npm:pkg@1.0.0 / git:repo@ref / https://…git / /abs/path"
@@ -132,7 +142,7 @@ export function PluginInstallModal({
             disabled={installing}
             onChange={(e) => setSource(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && submittable) {
+              if (e.key === 'Enter' && !isImeComposing(e) && submittable) {
                 e.preventDefault()
                 void handleInstall()
               }

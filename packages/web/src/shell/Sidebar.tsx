@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
   type ReactNode,
@@ -30,6 +31,7 @@ import {
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
+import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
@@ -126,7 +128,7 @@ const SPACE_META: Record<
   },
 }
 
-function makeSidebarTargetRowHandlers(open: (pinned: boolean) => void) {
+function makeSidebarTargetRowHandlers(open: (pinned: boolean) => void, onOpenSplit?: () => void) {
   const onPrimaryClick = (e: ReactMouseEvent): void => {
     const pinned = isPinnedOpenClickEvent(e)
     if (pinned) e.preventDefault()
@@ -162,6 +164,16 @@ function makeSidebarTargetRowHandlers(open: (pinned: boolean) => void) {
           open(true)
         }
       },
+      ...(onOpenSplit !== undefined
+        ? {
+            onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+              if (!isModEnter(e)) return
+              e.preventDefault()
+              e.stopPropagation()
+              onOpenSplit()
+            },
+          }
+        : {}),
     },
   }
 }
@@ -267,10 +279,16 @@ function ViewNavGroup({
         const presence = resolveSidebarTargetPresence(store, (target) => matchesScreenEntryTarget(target, view.target))
         const badge = viewBadges.get(view.key) ?? null
         const viewLabel = composeSidebarBadgeLabel(view.label, badge)
-        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers((pinned) => {
-          onSelectView?.()
-          openSidebarTarget(view.target, pinned ? { tabMode: 'pinned' } : undefined)
-        })
+        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
+          (pinned) => {
+            onSelectView?.()
+            openSidebarTarget(view.target, pinned ? { tabMode: 'pinned' } : undefined)
+          },
+          () => {
+            onSelectView?.()
+            store.openTarget(view.target, { split: true })
+          },
+        )
         return (
           <div key={view.key} className={`nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
             <button
@@ -375,6 +393,11 @@ function ActivityRail({
   onQuickEntrySelect?: () => void
 }) {
   const { t } = useWebLocale()
+  const railNav = useArrowItemNavigation<HTMLElement>({
+    itemSelector: 'button.rail-btn, .activity-rail-footer button',
+    orientation: 'vertical',
+    roving: true,
+  })
   const quickEntryBadges = useSidebarBadges(quickEntries)
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
@@ -395,7 +418,13 @@ function ActivityRail({
   )
 
   return (
-    <nav className="activity-rail" aria-label={t('shell.sidebar.mainNavigation')}>
+    <nav
+      ref={railNav.containerRef}
+      className="activity-rail"
+      aria-label={t('shell.sidebar.mainNavigation')}
+      onKeyDown={railNav.onKeyDown}
+      onFocusCapture={railNav.onFocusCapture}
+    >
       <div className="activity-rail-brand" title="Helmx">
         <HelmxIcon name="layers" size={17} />
         <StatusDot connected={sseConnected} />
@@ -564,10 +593,16 @@ function SettingsNavGroup({
     >
       {CENTER_TARGETS.map((key) => {
         const presence = resolveSidebarTargetPresence(store, (target) => target.kind === key)
-        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers((pinned) => {
-          openSidebarTarget({ kind: key }, pinned ? { tabMode: 'pinned' } : undefined)
-          onNavigate?.()
-        })
+        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
+          (pinned) => {
+            openSidebarTarget({ kind: key }, pinned ? { tabMode: 'pinned' } : undefined)
+            onNavigate?.()
+          },
+          () => {
+            store.openTarget({ kind: key }, { split: true })
+            onNavigate?.()
+          },
+        )
         return (
           <div key={key} className={`nav-item settings-nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
             <button

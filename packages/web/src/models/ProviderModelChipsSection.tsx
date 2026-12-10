@@ -25,6 +25,7 @@ export interface ProviderModelChipsSectionProps {
   models: ReadonlyArray<ProviderModelItem>
   filterEligible: boolean
   modelFilter: string
+  filterInputRef?: React.RefObject<HTMLInputElement | null>
   isExpanded: boolean
   onModelFilterChange: (value: string) => void
   onToggleExpanded: () => void
@@ -42,6 +43,7 @@ export function ProviderModelChipsSection({
   models,
   filterEligible,
   modelFilter,
+  filterInputRef,
   isExpanded,
   onModelFilterChange,
   onToggleExpanded,
@@ -109,8 +111,10 @@ export function ProviderModelChipsSection({
             <SearchBox
               size="sm"
               className="flex-1"
+              inputRef={filterInputRef}
               value={modelFilter}
               onChange={onModelFilterChange}
+              clearOnEscape={modelFilter !== ''}
               placeholder={t('models.models.filterPlaceholder')}
               ariaLabel={t('models.models.filterAria')}
             />

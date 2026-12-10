@@ -45,7 +45,10 @@
 .overview-card:has(.overview-card-open:focus-visible),
 .overview-card:has(.overview-card-actions [aria-expanded='true']) {
   --overview-card-bg: var(--bg-hover);
-  border-color: var(--border-strong);
+  border-color: var(--border-focus);
+}
+.overview-card:has(.overview-card-open:focus-visible) {
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .overview-card-needs_attention { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
@@ -93,6 +96,7 @@
 .overview-card.is-selected:has(.overview-card-open:focus-visible) {
   --overview-card-bg: color-mix(in srgb, var(--accent) 10%, var(--bg-hover));
   border-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .overview-card-batch-check { display: inline-flex; align-items: center; flex-shrink: 0; cursor: pointer; }
@@ -238,7 +242,12 @@
 .overview-chip-quiet-summary { border-style: solid; background: var(--bg); }
 
 .overview-chip:focus-visible,
-.overview-chip-more:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
+.overview-chip-more:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
 
 @media (hover: hover) {
   .overview-chip:hover { background: var(--bg-hover); border-color: var(--border-strong); }

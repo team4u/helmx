@@ -13,15 +13,21 @@ import type { ResolvedTarget, RightStageFrame } from '../src/lib/types.js'
 import {
   buildShortcutCatalog,
   ESC_ABORT_WINDOW_MS,
+  formatAltShiftShortcut,
   formatModShiftShortcut,
   formatModShortcut,
   hasAnyOpenOverlay,
   hasMultipleNewTopicProfiles,
   isAltArrowConversationKey,
   isAltCloseTabKey,
+  isAltShiftReopenTabKey,
+  isAltTabStepKey,
   isApplePlatform,
+  isBareSlashSearchKey,
   isConversationAbortable,
   isEditableShortcutTarget,
+  isFocusRegionCycleKey,
+  isModModifier,
   isSemicolonShortcutKey,
   isSlashShortcutKey,
   resolveAdjacentConversationId,
@@ -217,6 +223,32 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(formatModShortcut('/').endsWith('/'), true)
   assert.equal(formatModShortcut('Enter').endsWith('Enter'), true)
   assert.equal(formatModShiftShortcut('O'), isApplePlatform() ? '⌘⇧O' : 'Ctrl+Shift+O')
+  assert.equal(formatAltShiftShortcut('T'), isApplePlatform() ? '⌥⇧T' : 'Alt+Shift+T')
+
+  // Strict platform Mod matching: macOS never hijacks Ctrl+*, non-Apple never hijacks Meta+*
+  assert.equal(isModModifier({ key: 'k', metaKey: true }, true), true)
+  assert.equal(isModModifier({ key: 'k', ctrlKey: true }, true), false)
+  assert.equal(isModModifier({ key: 'k', metaKey: true, ctrlKey: true }, true), false)
+  assert.equal(isModModifier({ key: 'k', ctrlKey: true }, false), true)
+  assert.equal(isModModifier({ key: 'k', metaKey: true }, false), false)
+  assert.equal(isModModifier({ key: 'k', ctrlKey: true, metaKey: true }, false), false)
+
+  // New host navigation matchers: F6/Shift+F6, Alt+[/], Alt+Shift+T, bare /
+  assert.equal(isFocusRegionCycleKey({ key: 'F6' }), 1)
+  assert.equal(isFocusRegionCycleKey({ key: 'F6', shiftKey: true }), -1)
+  assert.equal(isFocusRegionCycleKey({ key: 'F6', ctrlKey: true }), null)
+  assert.equal(isFocusRegionCycleKey({ key: 'F6', isComposing: true }), null)
+  assert.equal(isAltTabStepKey({ key: '[', code: 'BracketLeft', altKey: true }), -1)
+  assert.equal(isAltTabStepKey({ key: '“', code: 'BracketLeft', altKey: true }), -1)
+  assert.equal(isAltTabStepKey({ key: ']', code: 'BracketRight', altKey: true }), 1)
+  assert.equal(isAltTabStepKey({ key: '‘', code: 'BracketRight', altKey: true }), 1)
+  assert.equal(isAltTabStepKey({ key: '[', code: 'BracketLeft', altKey: true, shiftKey: true }), null)
+  assert.equal(isAltShiftReopenTabKey({ key: 'T', code: 'KeyT', altKey: true, shiftKey: true }), true)
+  assert.equal(isAltShiftReopenTabKey({ key: 'ˇ', code: 'KeyT', altKey: true, shiftKey: true }), true)
+  assert.equal(isAltShiftReopenTabKey({ key: 't', code: 'KeyT', altKey: true }), false)
+  assert.equal(isBareSlashSearchKey({ key: '/', code: 'Slash' }), true)
+  assert.equal(isBareSlashSearchKey({ key: '/', code: 'Slash', ctrlKey: true }), false)
+  assert.equal(isBareSlashSearchKey({ key: 'Process', code: 'Slash', keyCode: 229 }), false)
 
   assert.equal(isSlashShortcutKey({ key: '/' }), true)
   assert.equal(isSlashShortcutKey({ key: '、', code: 'Slash' }), true)
@@ -348,6 +380,16 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
           shortcut: 'Mod+Alt+T',
         },
       },
+      {
+        pluginId: 'ext:notes',
+        spec: {
+          id: 'new-note',
+          title: { en: 'New Note', 'zh-CN': '新建笔记' },
+          shortcut: 'N',
+          screenIds: ['library'],
+          target: 'command:new-note',
+        },
+      },
     ],
     locale: 'en',
   })
@@ -355,19 +397,72 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   const navItemsEn = catalogWithPlugin.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsEn.map((item) => item.id),
-    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:exit-right-panel', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    [
+      'nav:command-palette',
+      'nav:cycle-focus-region',
+      'nav:focus-search',
+      'nav:adjacent-conversation',
+      'nav:switch-tab',
+      'nav:new-topic',
+      'nav:close-tab',
+      'nav:reopen-tab',
+      'nav:exit-right-panel',
+      'nav:toggle-sidebar',
+      'nav:open-shortcuts',
+      'plugin:ext:gamma/new-terminal',
+    ],
   )
-  assert.equal(navItemsEn[1]?.keys, 'Alt+↑ / Alt+↓')
-  assert.equal(navItemsEn[3]?.keys, 'Alt+W')
-  assert.equal(navItemsEn[4]?.keys, 'Esc')
+  assert.equal(navItemsEn.find((i) => i.id === 'nav:adjacent-conversation')?.keys, 'Alt+↑ / Alt+↓')
+  assert.equal(navItemsEn.find((i) => i.id === 'nav:switch-tab')?.keys, 'Alt+[ / Alt+]')
+  assert.equal(navItemsEn.find((i) => i.id === 'nav:close-tab')?.keys, 'Alt+W')
+  assert.equal(navItemsEn.find((i) => i.id === 'nav:reopen-tab')?.keys, 'Alt+Shift+T')
+  assert.equal(navItemsEn.find((i) => i.id === 'nav:exit-right-panel')?.keys, 'Esc')
+  assert.equal(navItemsEn.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), true)
+  assert.equal(navItemsEn.some((item) => item.id === 'plugin:ext:notes/new-note'), false)
+
+  // Screen-scoped plugin commands project into dedicated "Current view" section ONLY when activeTarget matches
+  const catalogOnNotesScreen = buildShortcutCatalog({
+    pluginCommands: [
+      {
+        pluginId: 'ext:notes',
+        spec: {
+          id: 'new-note',
+          title: { en: 'New Note', 'zh-CN': '新建笔记' },
+          shortcut: 'N',
+          screenIds: ['library'],
+          target: 'command:new-note',
+        },
+      },
+    ],
+    activeTarget: { kind: 'screen', pluginId: 'ext:notes', screenId: 'library' },
+    locale: 'zh-CN',
+  })
+  assert.deepEqual(catalogOnNotesScreen.map((s) => s.key), ['current-view', 'navigation', 'conversation', 'composer', 'lists'])
+  assert.equal(catalogOnNotesScreen[0]?.title, '当前视图')
+  assert.deepEqual(catalogOnNotesScreen[0]?.items.map((i) => [i.id, i.keys, i.label]), [
+    ['plugin:ext:notes/new-note', 'N', '新建笔记'],
+  ])
+
   const catalogZh = buildShortcutCatalog({ pluginCommands: [], locale: 'zh-CN' })
   const navItemsZh = catalogZh.find((s) => s.key === 'navigation')?.items ?? []
   assert.deepEqual(
     navItemsZh.map((item) => item.id),
-    ['nav:command-palette', 'nav:adjacent-conversation', 'nav:new-topic', 'nav:close-tab', 'nav:exit-right-panel', 'nav:toggle-sidebar', 'nav:open-shortcuts'],
+    [
+      'nav:command-palette',
+      'nav:cycle-focus-region',
+      'nav:focus-search',
+      'nav:adjacent-conversation',
+      'nav:switch-tab',
+      'nav:new-topic',
+      'nav:close-tab',
+      'nav:reopen-tab',
+      'nav:exit-right-panel',
+      'nav:toggle-sidebar',
+      'nav:open-shortcuts',
+    ],
   )
-  assert.equal(navItemsZh[1]?.label, '下一条 / 上一条会话')
-  assert.equal(navItemsZh[3]?.label, '关闭当前标签页')
+  assert.equal(navItemsZh.find((i) => i.id === 'nav:adjacent-conversation')?.label, '下一条 / 上一条会话')
+  assert.equal(navItemsZh.find((i) => i.id === 'nav:close-tab')?.label, '关闭当前标签页')
   const listItemsZh = catalogZh.find((s) => s.key === 'lists')?.items ?? []
   assert.deepEqual(
     listItemsZh.map((item) => item.id),
@@ -404,8 +499,9 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
   assert.equal(togglePlusIdx, switchModelIdx + 1, 'Ctrl+; must appear immediately after Ctrl+L in conversation shortcuts')
   assert.equal(convItems[togglePlusIdx]?.keys, 'Ctrl+;')
   assert.equal(convItems[togglePlusIdx]?.label, 'Toggle attachments & actions menu')
+  assert.equal(convItems.some((item) => item.id === 'conv:toggle-outline'), true)
   assert.equal(convItems.some((item) => item.keys === 'Ctrl+.' && item.label === 'Toggle Alpha mode'), true)
-  assert.equal(convItems.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), true)
+  assert.equal(convItems.some((item) => item.keys === 'Ctrl+Alt+T' && item.label === 'New Terminal'), false)
   assert.equal(convItems.some((item) => item.label === 'No Shortcut Command'), false)
 
   const convItemsZh = catalogZh.find((s) => s.key === 'conversation')?.items ?? []

@@ -49,12 +49,13 @@ import {
   useSidebarCollapsed,
   useStoreActions,
 } from './lib/store-context.js'
-import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH, type ResolvedTarget } from './lib/types.js'
+import { RIGHT_STAGE_INLINE_MIN_WIDTH, SPLIT_NARROW_MAX_WIDTH, type FocusedPanel, type ResolvedTarget } from './lib/types.js'
 import { ScreenHost } from './screens/ScreenHost.js'
 import { ScreenWindowStage } from './screens/ScreenWindowStage.js'
 import { AuthGate } from './shell/AuthGate.js'
 import { MobileWorkspaceTabControls } from './shell/MobileWorkspaceTabControls.js'
 import { ScreenSidebarSlotProvider } from './shell/ScreenSidebarSlotProvider.js'
+import { focusVisibleElementInContainer, hasDialogOpen } from './shell/shortcuts-model.js'
 import { Sidebar } from './shell/Sidebar.js'
 import { ToastOverlay } from './shell/ToastOverlay.js'
 import { useQuietNotifier } from './shell/use-quiet-notifier.js'
@@ -414,6 +415,8 @@ function HelmxShellInner({
     setShellEl(node)
   }, [])
   const panesRef = useRef<HTMLDivElement | null>(null)
+  const primaryPaneRef = useRef<HTMLDivElement | null>(null)
+  const rightPaneRef = useRef<HTMLDivElement | null>(null)
   const mainStageRef = useRef<HTMLElement | null>(null)
   const mobileNavToggleRef = useRef<HTMLButtonElement | null>(null)
   const sidebarRef = useRef<HTMLElement | null>(null)
@@ -434,6 +437,15 @@ function HelmxShellInner({
     }
   }, [collapseRightStage])
   const prevShowInlineRightStageRef = useRef(showInlineRightStage)
+  const prevRightStageFocusRef = useRef<{
+    showInlineRightStage: boolean
+    focusedPanel: FocusedPanel
+    activeKey: string
+  }>({
+    showInlineRightStage,
+    focusedPanel,
+    activeKey: rightStage.activeKey,
+  })
   useEffect(() => {
     const wasInline = prevShowInlineRightStageRef.current
     prevShowInlineRightStageRef.current = showInlineRightStage
@@ -441,6 +453,43 @@ function HelmxShellInner({
       modalWindowRegistry.setMode(modalWindowSnap.dockedEntry.id, 'minimized')
     }
   }, [showInlineRightStage, modalWindowSnap.dockedEntry, modalWindowRegistry])
+  useEffect(() => {
+    const prev = prevRightStageFocusRef.current
+    prevRightStageFocusRef.current = {
+      showInlineRightStage,
+      focusedPanel,
+      activeKey: rightStage.activeKey,
+    }
+    if (!authenticated || activeModal !== null || hasDialogOpen()) return
+    const active = document.activeElement
+    const rightPane = rightPaneRef.current
+    const primaryPane = primaryPaneRef.current
+
+    if (showInlineRightStage && focusedPanel === 'split') {
+      const justOpened = !prev.showInlineRightStage
+      const justFocusedSplit = prev.focusedPanel !== 'split'
+      const switchedFrame = prev.activeKey !== rightStage.activeKey
+      const focusInsideRight =
+        rightPane !== null && active instanceof Node && rightPane.contains(active)
+      if ((justOpened || justFocusedSplit || switchedFrame) && rightPane !== null && !focusInsideRight) {
+        focusVisibleElementInContainer(rightPane)
+      }
+      return
+    }
+
+    if (prev.showInlineRightStage && !showInlineRightStage) {
+      const focusLostOrInRight =
+        active === null ||
+        active === document.body ||
+        active === document.documentElement ||
+        (rightPane !== null && active instanceof Node && rightPane.contains(active))
+      if (focusLostOrInRight && primaryPane !== null) {
+        focusVisibleElementInContainer(primaryPane, {
+          preferSelector: '[data-composer-draft-managed="true"]:not([disabled])',
+        })
+      }
+    }
+  }, [authenticated, activeModal, showInlineRightStage, focusedPanel, rightStage.activeKey])
   const handleModalDockRatioCommit = useCallback((ratio: number) => {
     saveModalDockRatio(ratio)
   }, [])
@@ -727,6 +776,8 @@ function HelmxShellInner({
             }
           >
             <div
+              ref={primaryPaneRef}
+              tabIndex={-1}
               className="helmx-primary-pane"
               data-helmx-panel="primary"
               data-helmx-panel-focused={showInlineRightStage && !rightMaximized && focusedPanel === 'primary' ? 'true' : undefined}
@@ -781,6 +832,8 @@ function HelmxShellInner({
             ) : null}
             {mountInlineRightStage && (
               <div
+                ref={rightPaneRef}
+                tabIndex={-1}
                 className={`helmx-right-pane${showInlineRightStage ? '' : ' is-collapsed'}`}
                 hidden={!showInlineRightStage}
                 aria-hidden={!showInlineRightStage || undefined}

@@ -22,6 +22,7 @@ import {
   EmptyState,
   HelmxIcon,
   IconButton,
+  isImeComposingEvent,
   LoadingState,
   SearchBox,
   Tooltip,
@@ -58,7 +59,12 @@ import type { ConversationBackgroundIndex } from './conversation-status-model.js
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { NewTopicButton } from './NewTopicButton.js'
-import { SIDEBAR_WORKING_SET_ROVING_SELECTOR, handleSidebarNavKeys } from './sidebar-keyboard.js'
+import {
+  SIDEBAR_WORKING_SET_ROVING_SELECTOR,
+  SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR,
+  SIDEBAR_WORKING_SET_ROW_SELECTOR,
+  handleSidebarNavKeys,
+} from './sidebar-keyboard.js'
 import {
   activeConversationIdsOf,
   buildAgentStandings,
@@ -397,6 +403,7 @@ const SidebarWorkingSetTreeItem = memo(
                 >
                   <button
                     type="button"
+                    tabIndex={-1}
                     className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescendantCount > 0 ? ' is-active' : ''}`}
                     aria-expanded={expanded}
                     aria-label={descToggleLabel}
@@ -594,6 +601,8 @@ export function SidebarConversationList({
     itemSelector: SIDEBAR_WORKING_SET_ROVING_SELECTOR,
     orientation: 'vertical',
     roving: true,
+    rowSelector: SIDEBAR_WORKING_SET_ROW_SELECTOR,
+    rowActionSelector: SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR,
   })
 
   const [search, setSearch] = useState('')
@@ -610,6 +619,7 @@ export function SidebarConversationList({
     [expandedCardIdList],
   )
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const filterToggleRef = useRef<HTMLButtonElement | null>(null)
 
   const handleSelectGroupBy = useCallback((next: OverviewGroupBy): void => {
     setGroupBy(saveSidebarGroupBy(next))
@@ -819,9 +829,10 @@ export function SidebarConversationList({
             side="top"
           >
             <IconButton
+              ref={filterToggleRef}
               variant="ghost"
               size="xs"
-              className="sidebar-header-icon-btn"
+              className="sidebar-header-icon-btn sidebar-filter-toggle"
               icon={<HelmxIcon name="list-filter" size={13} />}
               aria-label={t('shell.sidebar.overviewFilter')}
               active={filterOpen}
@@ -871,10 +882,15 @@ export function SidebarConversationList({
           clearLabel={t('shell.agents.clearFilter')}
           onCleared={() => searchInputRef.current?.focus()}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault()
-              if (search !== '') setSearch('')
-              else setSearchOpen(false)
+            if (e.key !== 'Escape' || isImeComposingEvent(e)) return
+            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+            e.preventDefault()
+            e.stopPropagation()
+            if (search !== '') {
+              setSearch('')
+            } else {
+              setSearchOpen(false)
+              filterToggleRef.current?.focus({ preventScroll: true })
             }
           }}
         />
@@ -985,6 +1001,7 @@ export function SidebarConversationList({
                       <IconButton
                         variant="ghost"
                         size="xs"
+                        tabIndex={-1}
                         className="sidebar-section-new-topic-btn"
                         icon={<HelmxIcon name="plus" size={13} />}
                         aria-label={t('shell.agents.newTopicUnder', { label: group.label })}

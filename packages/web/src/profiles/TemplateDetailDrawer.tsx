@@ -94,6 +94,7 @@ export function TemplateDetailDrawer({
       open={open}
       inline={inline}
       onClose={editor.requestClose}
+      initialFocus="first-field"
       title={titleText}
       titleClassName="break-word"
       meta={!isNew && form.id ? <MonoId value={form.id} /> : undefined}

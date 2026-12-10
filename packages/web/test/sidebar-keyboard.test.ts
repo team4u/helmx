@@ -133,3 +133,52 @@ test('sidebar-keyboard: ArrowRight focuses the trailing action trigger, ArrowLef
   assert.deepEqual(roving, ['空闲2', '工作', 'child', '视图'])
   fx.root.remove()
 })
+
+test('sidebar-keyboard: ArrowRight/ArrowLeft traverse profile + button and descendant-expand pill without adding Tab stops', () => {
+  const root = document.createElement('div')
+  root.innerHTML = `
+    <section>
+      <div class="sidebar-overview-section-head">
+        <button type="button" class="sidebar-overview-section-toggle" aria-expanded="true">Coder</button>
+        <button type="button" class="sidebar-section-new-topic-btn" tabindex="-1">+</button>
+      </div>
+      <div class="sidebar-overview-list">
+        <div class="nav-item sidebar-overview-item">
+          <button type="button" class="nav-item-main nav-open">Root Topic</button>
+          <span class="nav-item-meta"><span class="nav-item-row-actions"><button type="button" tabindex="-1">...</button></span></span>
+          <div class="sidebar-overview-meta">
+            <button type="button" class="sidebar-overview-desc-toggle" tabindex="-1">2</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  `
+  document.body.appendChild(root)
+  try {
+    const toggle = root.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
+    const plusBtn = root.querySelector<HTMLButtonElement>('.sidebar-section-new-topic-btn')!
+    const main = root.querySelector<HTMLButtonElement>('.nav-open')!
+    const menuBtn = root.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
+    const descBtn = root.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')!
+
+    // Expanded section toggle -> ArrowRight enters profile + button; ArrowLeft returns
+    toggle.focus()
+    assert.equal(press(toggle, { key: 'ArrowRight' }).handled, true)
+    assert.ok(document.activeElement === plusBtn)
+    assert.equal(press(plusBtn, { key: 'ArrowLeft' }).handled, true)
+    assert.ok(document.activeElement === toggle)
+
+    // Row main -> ArrowRight -> ... menu -> ArrowRight -> descendant-expand pill -> ArrowLeft -> ... menu -> ArrowLeft -> main
+    main.focus()
+    assert.equal(press(main, { key: 'ArrowRight' }).handled, true)
+    assert.ok(document.activeElement === menuBtn)
+    assert.equal(press(menuBtn, { key: 'ArrowRight' }).handled, true)
+    assert.ok(document.activeElement === descBtn)
+    assert.equal(press(descBtn, { key: 'ArrowLeft' }).handled, true)
+    assert.ok(document.activeElement === menuBtn)
+    assert.equal(press(menuBtn, { key: 'ArrowLeft' }).handled, true)
+    assert.ok(document.activeElement === main)
+  } finally {
+    root.remove()
+  }
+})

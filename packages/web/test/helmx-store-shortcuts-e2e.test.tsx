@@ -376,7 +376,7 @@ describe('helmx-store-shortcuts-e2e', () => {
         .some((o) => o.textContent?.includes('Open agent: Coder')),
     )
     const modal = document.querySelector<HTMLElement>('.palette-modal')!
-    const allOpts = [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [data-idx].nav-item')]
+    const allOpts = [...document.querySelectorAll<HTMLButtonElement>('.palette-listbox [role="option"][data-idx]')]
     const coderOptIdx = allOpts.findIndex((o) => o.textContent?.includes('Open agent: Coder'))
     for (let i = 0; i < coderOptIdx; i++) {
       await act(async () => {

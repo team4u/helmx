@@ -1674,4 +1674,182 @@ describe('omnibox-modal', () => {
     })
     assert.equal(input3.value, '', 'Alt+ArrowDown must restore empty draft')
   })
+
+  test('Omnibox precision keyboard: preview focus/Tab/Enter/Esc, Alt+C context toggle with Kbd hint, selectable View All & Load More, and Home/End jump', async () => {
+    const invokedActions: Array<{ pluginId: string; actionId: string }> = []
+    const skills = Array.from({ length: 8 }, (_, idx) => ({
+      id: `skill-kb-${idx + 1}`,
+      name: `Skill Alpha ${idx + 1}`,
+      description: `Alpha helper ${idx + 1}`,
+      source: 'data' as const,
+      references: [] as string[],
+    }))
+    const profiles = Array.from({ length: 8 }, (_, idx) => ({
+      id: `agent-alpha-${idx + 1}`,
+      name: `Agent Alpha ${idx + 1}`,
+      tags: [],
+    }))
+    const messages = Array.from({ length: 30 }, (_, idx) => ({
+      conversationId: 200 + idx,
+      entryId: idx + 1,
+      title: `Incident ${idx + 1}`,
+      snippet: `rate limit hit #${idx + 1}`,
+    }))
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const limit = url.includes('limit=100') ? 30 : 20
+      return new Response(
+        JSON.stringify({ query: 'rate limit', messages: messages.slice(0, limit), pluginItems: [] } satisfies OmniboxSearchResponse),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'skills' },
+      skills,
+      profiles,
+      conversations: [makeConversation(1, { title: 'Alpha Rate Limit' })],
+      uiContributions: [
+        {
+          pluginId: 'demo:tools',
+          surface: 'commandPalette',
+          spec: {
+            id: 'inspect',
+            title: 'Inspect Tool',
+            actionId: 'run-inspect',
+            client: { module: 'inspect.tsx', export: 'InspectPreview' },
+          },
+        },
+      ],
+    })
+    ;(store.actions as unknown as { invokePluginAction: (p: string, a: string) => Promise<void> }).invokePluginAction = async (
+      pluginId,
+      actionId,
+    ) => {
+      invokedActions.push({ pluginId, actionId })
+    }
+
+    let closedCount = 0
+    await act(async () => {
+      root.render(
+        <HostStoreProviders value={store}>
+          <OmniboxModal onClose={() => { closedCount += 1 }} searchDebounceMs={10} />
+        </HostStoreProviders>,
+      )
+    })
+    await settle(30)
+
+    const input = getInput()
+
+    // 1) Alt+C toggles Context Pill ON and OFF with visible Kbd hint
+    const contextToggleBtn = document.querySelector<HTMLButtonElement>('[data-omnibox-context-toggle="true"]')
+    assert.ok(contextToggleBtn !== null)
+    assert.ok(contextToggleBtn.querySelector('kbd') !== null, 'context toggle button must show visible Kbd hint')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ç', code: 'KeyC', altKey: true, bubbles: true, cancelable: true }))
+    })
+    const activePill = document.querySelector<HTMLElement>('[data-omnibox-context-pill="active"]')
+    assert.ok(activePill !== null, 'Alt+C enables contextOnly pill')
+    assert.ok(activePill.querySelector('kbd') !== null, 'active context pill must show visible Kbd hint')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', altKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.querySelector('[data-omnibox-context-pill="active"]') === null, 'second Alt+C disables contextOnly pill')
+
+    // 2) Preview mode: moves focus into preview, Tab inside preview does NOT switch scope, Enter/Mod+Enter runs previewed command, Esc returns to list & refocuses input
+    await act(async () => {
+      typeIntoControl(input, 'Inspect Tool')
+    })
+    await settle(30)
+    const previewRow = getRows().find((r) => r.dataset.omniboxId === 'plugin:demo:tools/inspect')
+    assert.ok(previewRow !== undefined)
+    await act(async () => {
+      previewRow.click()
+    })
+    const previewEl = document.querySelector<HTMLElement>('.palette-preview')!
+    assert.ok(previewEl !== null, 'preview panel mounts')
+    assert.ok(previewEl.contains(document.activeElement), 'opening preview moves focus into preview panel')
+
+    // Tab inside preview must NOT call preventDefault or switch scope away from 'all'
+    const tabInPreview = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    await act(async () => {
+      (document.activeElement ?? previewEl).dispatchEvent(tabInPreview)
+    })
+    assert.equal(tabInPreview.defaultPrevented, false, 'Tab inside preview must remain normal Tab navigation')
+    assert.ok(document.querySelector('[data-omnibox-scope="all"][data-state="active"]') !== null)
+
+    // Esc closes preview and refocuses search input
+    await act(async () => {
+      previewEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.querySelector('.palette-preview') === null)
+    assert.ok(document.activeElement === input, 'Esc from preview returns focus to search input')
+
+    // Reopen preview and press Mod+Enter -> executes previewed command (NOT underlying row)
+    const previewRow2 = getRows().find((r) => r.dataset.omniboxId === 'plugin:demo:tools/inspect')!
+    await act(async () => {
+      previewRow2.click()
+    })
+    const previewEl2 = document.querySelector<HTMLElement>('.palette-preview')!
+    await act(async () => {
+      previewEl2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(closedCount, 1)
+    assert.deepEqual(invokedActions, [{ pluginId: 'demo:tools', actionId: 'run-inspect' }])
+
+    // 3) Section "View All" and bottom "Load More" selectable in virtual list + Home/End jump
+    await act(async () => {
+      typeIntoControl(input, 'Agent Alpha')
+    })
+    await settle(30)
+    const viewAllOpt = document.querySelector<HTMLButtonElement>('.omnibox-view-all-btn[role="option"]')
+    assert.ok(viewAllOpt !== null, 'View All renders as selectable role="option" row')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    const lastOption = [...document.querySelectorAll<HTMLElement>('.palette-listbox [role="option"][data-idx]')].at(-1)
+    assert.ok(lastOption?.getAttribute('aria-selected') === 'true', 'End jumps selection to last virtual row')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    })
+    const firstOption = document.querySelector<HTMLElement>('.palette-listbox [role="option"][data-idx="0"]')
+    assert.ok(firstOption?.getAttribute('aria-selected') === 'true', 'Home jumps selection to first virtual row')
+
+    // Walk to View All via ArrowDown and press Enter -> jumps to Commands scope
+    const viewAllIdx = Number(viewAllOpt.dataset.idx)
+    for (let i = 0; i < viewAllIdx; i += 1) {
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      })
+    }
+    assert.equal(viewAllOpt.getAttribute('aria-selected'), 'true')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.ok(
+      document.querySelector('[data-omnibox-scope="pages"][data-state="active"]') !== null ||
+        document.querySelector('[data-omnibox-scope="commands"][data-state="active"]') !== null,
+      'Enter on View All jumps to its target scope',
+    )
+
+    // Switch to Conversations scope and search 'rate limit' -> End selects Load More -> Enter loads all 30 hits
+    const convScopeTab = document.querySelector<HTMLButtonElement>('[data-omnibox-scope="conversations"]')!
+    await act(async () => {
+      convScopeTab.click()
+      typeIntoControl(input, 'rate limit')
+    })
+    await settle(40)
+    const loadMoreOpt = document.querySelector<HTMLButtonElement>('[data-omnibox-load-more="true"][role="option"]')
+    assert.ok(loadMoreOpt !== null, 'Load More renders as selectable role="option" row')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.equal(loadMoreOpt.getAttribute('aria-selected'), 'true', 'End selects Load More row')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    await settle(40)
+    assert.equal(document.querySelectorAll('[data-omnibox-kind="message"]').length, 30, 'Enter on Load More expands all 30 hits')
+  })
 })

@@ -94,6 +94,12 @@ function buildPluginCommandItem(
   let intent: OmniboxIntent
   if (spec.client !== undefined) {
     intent = { type: 'preview', pluginId: cmd.pluginId, spec }
+  } else if (typeof spec.target === 'string' && spec.target.trim().startsWith('command:')) {
+    intent = {
+      type: 'run',
+      skipCloseAutoFocus: true,
+      run: () => onInvokePluginCommand(cmd),
+    }
   } else if (typeof spec.target === 'string' && spec.target.trim() !== '') {
     const resolved = resolveTargetString(spec.target, [...conversations])
     intent =

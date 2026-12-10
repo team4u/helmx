@@ -313,6 +313,7 @@ const OverviewCardView = memo(function OverviewCardView({
                 conversation={card.root}
                 targetConversationId={card.targetConversationId}
                 onOpenSplit={onOpenSplit}
+                triggerTabIndex={-1}
               />
             )
           }
@@ -649,10 +650,16 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     [openRightConversation],
   )
 
-  // 卡片网格方向键漫游：↑↓←→ 在卡片主按钮间移动焦点（Tab 顺序保持不变）。
-  const { onKeyDown: onCardArrowKeyDown } = useArrowItemNavigation({
+  // 卡片舞台跨节方向键漫游：↑↓←→ 在整页所有可见卡片主按钮间移动焦点，→ 进入卡片 `...` 菜单、← 返回。
+  const {
+    containerRef: cardStageRef,
+    onKeyDown: onCardArrowKeyDown,
+    onFocusCapture: onCardFocusCapture,
+  } = useArrowItemNavigation({
     itemSelector: '.overview-card-open',
     orientation: 'grid',
+    rowSelector: 'article.overview-card',
+    rowActionSelector: '.overview-card-actions button',
   })
 
   // 顶栏「新话题」候选：与侧栏总览模式共用 buildNewTopicCandidates，仅人类可选
@@ -886,7 +893,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           )}
         </div>
       ) : showSectionHeaders ? (
-        <div className="overview-sections">
+        <div
+          ref={cardStageRef}
+          className="overview-sections"
+          onKeyDown={onCardArrowKeyDown}
+          onFocusCapture={onCardFocusCapture}
+        >
           {cardGroups.map((group) => {
             const collapsed = activeCollapsedKeys.has(group.key)
             const headingId = `${sectionIdPrefix}-${group.key}`
@@ -917,7 +929,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 titleClassName={group.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
                 count={group.cards.length}
               >
-                <div className="overview-grid" onKeyDown={onCardArrowKeyDown}>
+                <div className="overview-grid">
                   {group.cards.map((card) => (
                     <OverviewCardView
                       key={card.root.id}
@@ -938,7 +950,12 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           })}
         </div>
       ) : (
-        <div className="overview-grid" onKeyDown={onCardArrowKeyDown}>
+        <div
+          ref={cardStageRef}
+          className="overview-grid"
+          onKeyDown={onCardArrowKeyDown}
+          onFocusCapture={onCardFocusCapture}
+        >
           {visibleCards.map((card) => (
             <OverviewCardView
               key={card.root.id}
