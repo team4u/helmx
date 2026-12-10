@@ -147,7 +147,7 @@
 
 .helmx-tab-switcher-row:has(.helmx-tab-switcher-item:focus-visible) {
   background: var(--bg-hover);
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .helmx-tab-switcher-item:focus-visible {

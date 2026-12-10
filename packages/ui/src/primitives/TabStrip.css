@@ -120,7 +120,7 @@
 
 .helmx-tab-strip-compact-trigger:focus-visible {
   background: var(--bg-hover);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .helmx-tab-strip-compact-trigger[aria-expanded='true'] {
@@ -353,7 +353,7 @@
 .helmx-tab-strip-panel .helmx-tab-strip-item:has(.helmx-tab-strip-trigger:focus-visible) {
   color: var(--fg);
   border-radius: var(--radius-xs) var(--radius-xs) 0 0;
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .helmx-tab-strip-icon {
@@ -453,7 +453,7 @@
   opacity: 1;
   color: var(--fg);
   background: var(--bg-hover);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .helmx-tab-strip-close:active {
@@ -512,7 +512,7 @@
 .helmx-tab-strip-menu-btn:focus-visible {
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .helmx-tab-strip-overflow-btn[data-state='open'],

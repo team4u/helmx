@@ -44,7 +44,7 @@
 
 .tab-btn:focus-visible:not(:disabled):not([data-disabled]) {
   color: var(--fg);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
   border-radius: var(--radius-xs);
 }
 
@@ -131,7 +131,7 @@
 .segmented-control-btn:focus-visible:not(:disabled) {
   color: var(--fg);
   background: var(--bg-hover);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 @media (hover: hover) {
   .segmented-control-btn:hover:not(:disabled) {
@@ -155,7 +155,7 @@
   background: var(--seg-thumb);
   color: var(--fg);
   font-weight: 500;
-  box-shadow: var(--seg-edge), 0 0 0 2px var(--focus-ring);
+  box-shadow: var(--seg-edge), inset 0 0 0 1px var(--border-focus);
 }
 
 .segmented-control-btn:disabled,
@@ -246,7 +246,7 @@
   background: var(--bg-hover);
   border-color: var(--border-focus);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
 .tabs-pill:disabled,

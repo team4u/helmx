@@ -52,7 +52,7 @@
   outline: none;
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 .rail-btn-active {
   background: var(--nav-active-bg);
@@ -63,7 +63,7 @@
   outline: none;
   background: var(--nav-active-bg);
   color: var(--nav-active-fg);
-  box-shadow: var(--seg-edge), 0 0 0 2px var(--focus-ring);
+  box-shadow: var(--seg-edge), 0 0 0 1px var(--border-focus);
 }
 
 @media (hover: hover) {
@@ -235,7 +235,7 @@
 @media (hover: hover) {
   .helmx-split-resizer:hover::after { opacity: 1; }
 }
-.helmx-split-resizer:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+.helmx-split-resizer:focus-visible { outline: none; box-shadow: none; }
 
 .helmx-primary-pane[data-helmx-panel-focused='true']::after,
 .helmx-right-pane[data-helmx-panel-focused='true']::after {

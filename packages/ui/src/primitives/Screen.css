@@ -74,7 +74,7 @@
 }
 .pane-title-btn:focus-visible {
   background: var(--bg-hover);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 @media (hover: hover) {
   .pane-title-btn:hover {
@@ -315,7 +315,7 @@
 .screen-section-toggle:focus-visible {
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 
 .screen-section-chevron {

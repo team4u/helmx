@@ -124,7 +124,7 @@
   outline: none;
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .palette-group-header {
@@ -159,7 +159,7 @@
 .omnibox-action-row.is-selected {
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 .omnibox-load-more { display: flex; justify-content: center; padding: 6px 8px 4px; flex-shrink: 0; }
 .palette-status-notice { margin: 2px 2px 4px; font-size: 12px; }
@@ -176,7 +176,8 @@
 }
 .palette-preview:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 .palette-preview-header {
   display: flex;
@@ -244,7 +245,7 @@
 .palette-footer-shortcuts-btn:focus-visible {
   outline: none;
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 
 .palette-close-btn {

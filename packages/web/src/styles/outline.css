@@ -74,7 +74,7 @@
 .conversation-outline-item.is-current:focus-visible {
   outline: none;
   background: var(--bg-hover);
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 .conversation-outline-turn-badge { font-size: 11px; color: var(--fg-muted); flex-shrink: 0; min-width: 20px; }

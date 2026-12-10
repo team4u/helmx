@@ -147,7 +147,7 @@
 .popover-item:focus-visible:not(:disabled) {
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 @media (hover: hover) {
@@ -169,7 +169,7 @@
 .popover-item-danger:focus-visible:not(:disabled) {
   background: var(--err-bg);
   color: var(--err);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--err);
 }
 
 @media (hover: hover) {
@@ -328,7 +328,7 @@
 .helmx-dropdown-item:focus-visible:not([data-disabled]) {
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 @media (hover: hover) {
   .helmx-dropdown-item:hover:not([data-disabled]) {
@@ -355,7 +355,7 @@
 .helmx-dropdown-item-danger:focus-visible:not([data-disabled]) {
   background: var(--err-bg, rgba(224, 75, 59, 0.1));
   color: var(--err);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--err);
 }
 @media (hover: hover) {
   .helmx-dropdown-item-danger:hover:not([data-disabled]) {

@@ -109,7 +109,7 @@
   background: var(--bg-hover);
   border-color: var(--border-focus);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
 .toast-trailing { display: inline-flex; align-items: center; flex-shrink: 0; margin-right: 22px; }

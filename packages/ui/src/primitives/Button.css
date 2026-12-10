@@ -52,7 +52,7 @@
   border-color: var(--border-focus);
   background: var(--bg-subtle);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
 /* 次级/默认操作按钮（白底 1px 描边） */
@@ -66,7 +66,7 @@
   border-color: var(--border-focus);
   background: var(--bg-subtle);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 @media (hover: hover) {
   .btn-secondary:hover:not(:disabled) {
@@ -100,7 +100,7 @@
   background: var(--accent);
   border: none;
   color: var(--fg-on-solid);
-  box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 4px var(--border-focus);
+  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--accent);
 }
 
 /* 危险操作按钮（软底色 + 警示红） */
@@ -114,7 +114,7 @@
   border-color: var(--err);
   color: var(--fg-on-solid);
   filter: brightness(0.98);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px var(--err);
 }
 @media (hover: hover) {
   .btn-danger:hover:not(:disabled) {
@@ -145,7 +145,7 @@
 .btn-ghost:focus-visible:not(:disabled) {
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 .btn-ghost:not(.is-active)[data-state='open'] {
   background: var(--bg-muted);
@@ -197,7 +197,7 @@
 .btn-inline:focus-visible:not(:disabled) {
   color: var(--fg);
   background: var(--bg-hover);
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 
 .btn-pill {

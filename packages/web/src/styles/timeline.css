@@ -157,7 +157,7 @@
 .msg-human-skill-chip-label,
 .msg-human-file-chip-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-human-skill-chip:focus-visible,
-.msg-human-file-chip:focus-visible { outline: none; border-color: var(--border-focus); background: var(--bg-hover); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring); }
+.msg-human-file-chip:focus-visible { outline: none; border-color: var(--border-focus); background: var(--bg-hover); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 .msg-human-file-chip-static { cursor: default; }
 /* 正文原位的技能胶囊按基线对齐：inline-flex 的基线取自首个子项（图标）的底边，落在正文基线上后
    胶囊中心 = (22 - 11) / 2 = 5.5px，恰是 15px 正文的视觉中心；基类的 middle 以 x-height 为锚，
@@ -254,7 +254,7 @@
 }
 .msg-human-clamp-btn { margin-top: 6px; }
 .msg-human-collapse-btn:focus-visible,
-.msg-human-clamp-btn:focus-visible { outline: none; color: var(--fg); background: var(--bg-hover); box-shadow: 0 0 0 2px var(--focus-ring); }
+.msg-human-clamp-btn:focus-visible { outline: none; color: var(--fg); background: var(--bg-hover); box-shadow: 0 0 0 1px var(--border-focus); }
 @media (hover: hover) {
   .msg-human-collapse-btn:hover,
   .msg-human-clamp-btn:hover { color: var(--fg); background: var(--bg-hover); }
@@ -507,7 +507,7 @@
 @media (hover: hover) {
   .msg-meta-trigger:hover { background: var(--bg-hover); }
 }
-.msg-meta-trigger:focus-visible { outline: none; background: var(--bg-hover); box-shadow: 0 0 0 2px var(--focus-ring); }
+.msg-meta-trigger:focus-visible { outline: none; background: var(--bg-hover); box-shadow: 0 0 0 1px var(--border-focus); }
 .msg-meta-trigger .msg-time-meta { cursor: inherit; }
 .msg-meta-popover { width: min(320px, calc(100vw - 24px)); padding: 8px 10px; font-size: 12px; }
 .msg-meta-kv .kv-key { font-size: 11px; }

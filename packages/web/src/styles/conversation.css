@@ -34,7 +34,7 @@
 .pane-fork-deleted > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .pane-parent-link:focus-visible,
-.pane-fork-link:focus-visible { outline: none; color: var(--fg); border-radius: var(--radius-xs); box-shadow: 0 0 0 2px var(--focus-ring); }
+.pane-fork-link:focus-visible { outline: none; color: var(--fg); border-radius: var(--radius-xs); box-shadow: 0 0 0 1px var(--border-focus); }
 @media (hover: hover) {
   .pane-parent-link:hover,
   .pane-fork-link:hover { color: var(--fg); }
@@ -187,7 +187,7 @@
   text-align: left;
   cursor: pointer;
 }
-.artifact-spill-toggle:focus-visible { outline: none; background: var(--bg-hover); border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring); }
+.artifact-spill-toggle:focus-visible { outline: none; background: var(--bg-hover); border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 @media (hover: hover) {
   .artifact-spill-toggle:hover { background: var(--bg-hover); color: var(--fg); }
 }
@@ -281,7 +281,7 @@
   cursor: pointer;
   text-align: left;
 }
-.timeline-starter-btn:focus-visible { outline: none; background: var(--nav-active-bg); border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring); }
+.timeline-starter-btn:focus-visible { outline: none; background: var(--nav-active-bg); border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
 @media (hover: hover) {
   .timeline-starter-btn:hover { background: var(--nav-active-bg); border-color: var(--fg-muted); }
 }

@@ -34,7 +34,7 @@
 }
 
 .helmx-switch:focus-visible {
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  box-shadow: 0 0 0 1px var(--border-focus);
 }
 
 .helmx-switch[aria-invalid='true'] {
@@ -118,7 +118,8 @@
 }
 
 .helmx-checkbox:focus-visible {
-  box-shadow: 0 0 0 2px var(--focus-ring);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
 .helmx-checkbox[aria-invalid='true'] {
