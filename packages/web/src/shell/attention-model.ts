@@ -390,6 +390,9 @@ export interface MobileNavAttentionIndicator {
   readonly summary: string
 }
 
+/** 一组插件屏入口的视野外态势指示（Activity Rail 视图空间按钮与移动端汉堡按钮共用，零插件 ID 特判）。 */
+export type ScreenEntriesAttentionIndicator = MobileNavAttentionIndicator
+
 /**
  * 收集移动端汉堡按钮需要订阅的插件状态 doc 引用（按 `${pluginId}/${doc}` 去重）：
  * - 指向声明了 `workspaceTabs.itemStatus` 的 screen 时订阅 `itemStatus.doc`（支持成员级视野外排除）；
@@ -426,39 +429,22 @@ export function collectMobileNavAttentionDocs(
 }
 
 /**
- * 构建移动端折叠汉堡按钮的全局视野外态势：
- * - 复用会话空间的 `conversationIndicator`（已按成员级排除当前查看会话）；
- * - 对每个插件侧栏屏幕入口（零插件 ID 特判）：
- *   1. 优先通过 `ScreenSpec.workspaceTabs.itemStatus` 做成员级视野外排除（正在看的文档条目不反点亮
- *      汉堡按钮，同屏未查看的后台条目照常上浮；停留在目录总览页时整屏视为视野内）；
- *   2. 无 `itemStatus` 的单页插件屏回退用 screen 级在场排除 + `sidebar.item` `badge`；
- * - 全部信号按共享 `STATUS_LIGHT_PRIORITY` 裁决最高灯色，并合成诚实摘要（不窜改会话树计数）。
+ * 聚合一组插件屏入口的视野外状态灯与诚实摘要（Activity Rail 视图空间与移动端汉堡按钮共用，零插件 ID 特判）：
+ * 1. 优先通过 `ScreenSpec.workspaceTabs.itemStatus` 做成员级视野外排除（正在看的文档条目不反点亮入口，
+ *    同屏未查看的后台条目照常上浮；停留在目录总览页时整屏视为视野内）；
+ * 2. 无 `itemStatus` 的单页插件屏回退用 screen 级在场排除 + `sidebar.item` `badge`；
+ * 3. 按共享 `STATUS_LIGHT_PRIORITY` 裁决最高灯色，静息态（rank <= 0）忽略。
  */
-export function buildMobileNavAttention(input: {
-  conversationIndicator: GlobalAttentionIndicator
+export function buildScreenEntriesAttention(input: {
   entries: ReadonlyArray<MobileNavScreenEntry>
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   pluginDocs: Readonly<Record<string, unknown>>
   viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
   locale: HelmxLocale
-  t: WebMessageTranslator
-}): MobileNavAttentionIndicator {
+}): ScreenEntriesAttentionIndicator {
   let bestTone: StatusLightTone | null = null
   let bestRank = 0
   const summaryParts: string[] = []
-
-  if (
-    input.conversationIndicator.totalCount > 0 &&
-    input.conversationIndicator.tone !== null
-  ) {
-    const convRank = STATUS_LIGHT_PRIORITY[input.conversationIndicator.tone] ?? 0
-    if (convRank > 0) {
-      bestTone = input.conversationIndicator.tone
-      bestRank = convRank
-      const convSummary = composeAttentionSummary(input.conversationIndicator, input.t)
-      if (convSummary !== '') summaryParts.push(convSummary)
-    }
-  }
 
   const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
   for (const screen of input.screens) {
@@ -534,4 +520,64 @@ export function buildMobileNavAttention(input: {
     tone: bestTone,
     summary: summaryParts.join(' · '),
   }
+}
+
+/** 合并会话空间态势与插件屏入口态势（按 `STATUS_LIGHT_PRIORITY` 裁决最高灯色并拼接诚实摘要）。 */
+export function mergeConversationAndScreenAttention(
+  conversationIndicator: GlobalAttentionIndicator,
+  screenAttention: ScreenEntriesAttentionIndicator,
+  t: WebMessageTranslator,
+): MobileNavAttentionIndicator {
+  let bestTone: StatusLightTone | null = null
+  let bestRank = 0
+  const summaryParts: string[] = []
+
+  if (conversationIndicator.totalCount > 0 && conversationIndicator.tone !== null) {
+    const convRank = STATUS_LIGHT_PRIORITY[conversationIndicator.tone] ?? 0
+    if (convRank > 0) {
+      bestTone = conversationIndicator.tone
+      bestRank = convRank
+      const convSummary = composeAttentionSummary(conversationIndicator, t)
+      if (convSummary !== '') summaryParts.push(convSummary)
+    }
+  }
+
+  if (screenAttention.tone !== null) {
+    const screenRank = STATUS_LIGHT_PRIORITY[screenAttention.tone] ?? 0
+    if (screenRank > bestRank) {
+      bestRank = screenRank
+      bestTone = screenAttention.tone
+    }
+    if (screenAttention.summary !== '') summaryParts.push(screenAttention.summary)
+  }
+
+  return {
+    tone: bestTone,
+    summary: summaryParts.join(' · '),
+  }
+}
+
+/**
+ * 构建移动端折叠汉堡按钮的全局视野外态势：
+ * - 复用会话空间的 `conversationIndicator`（已按成员级排除当前查看会话）；
+ * - 复用 `buildScreenEntriesAttention` 聚合全部插件侧栏屏幕入口（零插件 ID 特判）；
+ * - 全部信号按共享 `STATUS_LIGHT_PRIORITY` 裁决最高灯色，并合成诚实摘要（不窜改会话树计数）。
+ */
+export function buildMobileNavAttention(input: {
+  conversationIndicator: GlobalAttentionIndicator
+  entries: ReadonlyArray<MobileNavScreenEntry>
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
+  pluginDocs: Readonly<Record<string, unknown>>
+  viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
+  locale: HelmxLocale
+  t: WebMessageTranslator
+}): MobileNavAttentionIndicator {
+  const screenAttention = buildScreenEntriesAttention({
+    entries: input.entries,
+    screens: input.screens,
+    pluginDocs: input.pluginDocs,
+    viewedScreenTargets: input.viewedScreenTargets,
+    locale: input.locale,
+  })
+  return mergeConversationAndScreenAttention(input.conversationIndicator, screenAttention, input.t)
 }

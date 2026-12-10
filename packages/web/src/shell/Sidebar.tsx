@@ -75,7 +75,7 @@ import {
 } from './sidebar-model.js'
 import { SidebarConversationList } from './SidebarConversationList.js'
 import { HoverIconButton, SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
-import { useGlobalAttention } from './use-attention-indicator.js'
+import { useGlobalAttention, useViewsSpaceAttention } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
 
@@ -399,6 +399,7 @@ function ActivityRail({
     roving: true,
   })
   const quickEntryBadges = useSidebarBadges(quickEntries)
+  const viewsAttention = useViewsSpaceAttention()
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
   const expandWithShortcut = t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })
@@ -443,11 +444,26 @@ function ActivityRail({
         {(Object.keys(SPACE_META) as SidebarSpace[]).map((key) => {
           const baseSpaceLabel = t(SPACE_META[key].labelKey)
           const spaceActive = space === key
-          const showBadgeAlways = key === 'conversations' && hasAttentionSignal && !spaceActive
-          const showBadgeCollapsedOnly = key === 'conversations' && hasAttentionSignal && spaceActive && sidebarCollapsed
+          const spaceTone =
+            key === 'conversations'
+              ? hasAttentionSignal
+                ? attentionIndicator.tone
+                : null
+              : key === 'views'
+                ? viewsAttention.tone
+                : null
+          const spaceSummary =
+            key === 'conversations'
+              ? attentionSummary
+              : key === 'views'
+                ? viewsAttention.summary
+                : ''
+          const spaceCatalogHidden = !spaceActive || (key === 'views' && hasActivePluginSidebar)
+          const showBadgeAlways = spaceTone !== null && spaceCatalogHidden
+          const showBadgeCollapsedOnly = spaceTone !== null && !spaceCatalogHidden && sidebarCollapsed
           const showSpaceBadge = showBadgeAlways || showBadgeCollapsedOnly
           const spaceLabel =
-            showSpaceBadge && attentionSummary !== '' ? `${baseSpaceLabel} · ${attentionSummary}` : baseSpaceLabel
+            showSpaceBadge && spaceSummary !== '' ? `${baseSpaceLabel} · ${spaceSummary}` : baseSpaceLabel
           return (
             <Tooltip content={spaceLabel} side="right" key={key}>
               <button
@@ -458,9 +474,9 @@ function ActivityRail({
                 onClick={() => onOpenSpace(key)}
               >
                 <HelmxIcon name={SPACE_META[key].icon} size={16} />
-                {showSpaceBadge && attentionIndicator.tone !== null && (
+                {showSpaceBadge && spaceTone !== null && (
                   <StatusLight
-                    tone={attentionIndicator.tone}
+                    tone={spaceTone}
                     size="sm"
                     decorative
                     className={`rail-space-dot${showBadgeCollapsedOnly ? ' rail-space-dot-collapsed-only' : ''}`}

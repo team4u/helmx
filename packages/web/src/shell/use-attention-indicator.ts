@@ -25,15 +25,17 @@ import {
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import {
   buildAttentionModel,
-  buildMobileNavAttention,
+  buildScreenEntriesAttention,
   collectMobileNavAttentionDocs,
   collectViewedConversationIds,
+  mergeConversationAndScreenAttention,
   type GlobalAttentionIndicator,
   type MobileNavAttentionIndicator,
   type MobileNavScreenEntry,
+  type ScreenEntriesAttentionIndicator,
 } from './attention-model.js'
 import { collectViewedScreenTargets } from './screen-status-model.js'
-import { extractRailQuickEntries, extractSidebarViews } from './sidebar-model.js'
+import { extractRailQuickEntries, extractSidebarViews, type SidebarViewItem } from './sidebar-model.js'
 
 export interface GlobalAttentionValue {
   /** 入口视野外态势指示（按成员级排除正在查看的会话；灯色按 `STATUS_LIGHT_PRIORITY`：需处理 failed > blocked > 有新结果 done > 运行中 working > background）。 */
@@ -76,47 +78,30 @@ export function useGlobalAttention(): GlobalAttentionValue {
   return { indicator, background, viewedConversationIds }
 }
 
-/**
- * 移动端折叠汉堡按钮全态势 Hook：
- * 在 `useGlobalAttention()`（会话视野外态势）之上，叠加所有声明了 `workspaceTabs.itemStatus`
- * 或 `sidebar.item` `badge` 的插件侧栏入口视野外状态，并自洽按需加载对应 public doc
- * （不依赖移动端侧栏抽屉展开；Activity Rail 对话空间按钮仍继续消费纯粹的 `useGlobalAttention()`）。
- */
-export function useMobileNavAttention(): MobileNavAttentionIndicator {
+function toMobileNavScreenEntries(items: ReadonlyArray<SidebarViewItem>): MobileNavScreenEntry[] {
+  const result: MobileNavScreenEntry[] = []
+  for (const item of items) {
+    if (item.target.kind !== 'screen') continue
+    result.push({
+      pluginId: item.pluginId,
+      label: item.label,
+      target: item.target,
+      ...(item.badge !== undefined ? { badge: item.badge } : {}),
+    })
+  }
+  return result
+}
+
+/** 内部共用 Hook：按需加载插件状态 doc，并按当前视野排除聚合一组插件屏入口的最高优先级状态灯。 */
+function useScreenEntriesAttention(
+  entries: ReadonlyArray<MobileNavScreenEntry>,
+): ScreenEntriesAttentionIndicator {
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, rightTarget } = useLocationTargets()
+  const { primaryTarget, rightTarget, rightOpen } = useLocationTargets()
   const rightStage = useRightStage()
   const groupedUi = useGroupedUi()
-  const conversations = useConversations()
   const { ensurePluginDoc } = useStoreActions()
-  const { locale, t } = useWebLocale()
-  const { indicator: conversationIndicator } = useGlobalAttention()
-
-  const entries = useMemo<MobileNavScreenEntry[]>(() => {
-    const quickEntries = extractRailQuickEntries(
-      groupedUi.sidebarItems,
-      groupedUi.screens,
-      conversations,
-      locale,
-    )
-    const viewEntries = extractSidebarViews(
-      groupedUi.sidebarItems,
-      conversations,
-      locale,
-      groupedUi.screens,
-    )
-    const result: MobileNavScreenEntry[] = []
-    for (const item of [...quickEntries, ...viewEntries]) {
-      if (item.target.kind !== 'screen') continue
-      result.push({
-        pluginId: item.pluginId,
-        label: item.label,
-        target: item.target,
-        ...(item.badge !== undefined ? { badge: item.badge } : {}),
-      })
-    }
-    return result
-  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale])
+  const { locale } = useWebLocale()
 
   const docRefs = useMemo(
     () => collectMobileNavAttentionDocs(entries, groupedUi.screens),
@@ -138,21 +123,83 @@ export function useMobileNavAttention(): MobileNavAttentionIndicator {
   }, [docRefs, pluginDocs, authenticated, ensurePluginDoc])
 
   const viewedScreenTargets = useMemo(
-    () => collectViewedScreenTargets({ primaryTarget, rightTarget, rightStage }),
-    [primaryTarget, rightTarget, rightStage],
+    () =>
+      collectViewedScreenTargets({
+        primaryTarget,
+        rightTarget,
+        rightStage: rightOpen ? rightStage : undefined,
+      }),
+    [primaryTarget, rightTarget, rightOpen, rightStage],
   )
 
   return useMemo(
     () =>
-      buildMobileNavAttention({
-        conversationIndicator,
+      buildScreenEntriesAttention({
         entries,
         screens: groupedUi.screens,
         pluginDocs,
         viewedScreenTargets,
         locale,
-        t,
       }),
-    [conversationIndicator, entries, groupedUi.screens, pluginDocs, viewedScreenTargets, locale, t],
+    [entries, groupedUi.screens, pluginDocs, viewedScreenTargets, locale],
+  )
+}
+
+/**
+ * Activity Rail「视图空间」入口视野外态势 Hook：
+ * 仅聚合归属视图空间（非 `quickEntry`）的插件侧栏入口，按需加载其 public doc 并按
+ * `STATUS_LIGHT_PRIORITY` 裁决最高优先级状态灯；与 `quickEntry` 独立图标及对话空间互不串台。
+ */
+export function useViewsSpaceAttention(): ScreenEntriesAttentionIndicator {
+  const groupedUi = useGroupedUi()
+  const conversations = useConversations()
+  const { locale } = useWebLocale()
+
+  const entries = useMemo<MobileNavScreenEntry[]>(() => {
+    const viewEntries = extractSidebarViews(
+      groupedUi.sidebarItems,
+      conversations,
+      locale,
+      groupedUi.screens,
+    )
+    return toMobileNavScreenEntries(viewEntries)
+  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale])
+
+  return useScreenEntriesAttention(entries)
+}
+
+/**
+ * 移动端折叠汉堡按钮全态势 Hook：
+ * 在 `useGlobalAttention()`（会话视野外态势）之上，叠加所有声明了 `workspaceTabs.itemStatus`
+ * 或 `sidebar.item` `badge` 的插件侧栏入口视野外状态，并自洽按需加载对应 public doc
+ * （不依赖移动端侧栏抽屉展开；Activity Rail 对话空间按钮仍继续消费纯粹的 `useGlobalAttention()`）。
+ */
+export function useMobileNavAttention(): MobileNavAttentionIndicator {
+  const groupedUi = useGroupedUi()
+  const conversations = useConversations()
+  const { locale, t } = useWebLocale()
+  const { indicator: conversationIndicator } = useGlobalAttention()
+
+  const entries = useMemo<MobileNavScreenEntry[]>(() => {
+    const quickEntries = extractRailQuickEntries(
+      groupedUi.sidebarItems,
+      groupedUi.screens,
+      conversations,
+      locale,
+    )
+    const viewEntries = extractSidebarViews(
+      groupedUi.sidebarItems,
+      conversations,
+      locale,
+      groupedUi.screens,
+    )
+    return toMobileNavScreenEntries([...quickEntries, ...viewEntries])
+  }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale])
+
+  const screenAttention = useScreenEntriesAttention(entries)
+
+  return useMemo(
+    () => mergeConversationAndScreenAttention(conversationIndicator, screenAttention, t),
+    [conversationIndicator, screenAttention, t],
   )
 }

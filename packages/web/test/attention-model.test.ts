@@ -36,6 +36,7 @@ import {
   aggregateAttentionTrees,
   buildAttentionModel,
   buildMobileNavAttention,
+  buildScreenEntriesAttention,
   collectMobileNavAttentionDocs,
   collectViewedConversationIds,
   composeAttentionSummary,
@@ -43,6 +44,8 @@ import {
   type GlobalAttentionIndicator,
   type MobileNavAttentionIndicator,
 } from '../src/shell/attention-model.js'
+import { ScreenSidebarSlotProvider } from '../src/shell/ScreenSidebarSlotProvider.js'
+import { useScreenSidebarSlot } from '../src/shell/screen-sidebar-slot-context.js'
 import { useMobileNavAttention } from '../src/shell/use-attention-indicator.js'
 import { buildOverviewCards, overviewBucketCounts } from '../src/overview/overview-model.js'
 import { selectRecentConversationsForPalette } from '../src/shell/shortcuts-model.js'
@@ -1424,6 +1427,350 @@ test('useMobileNavAttention loads itemStatus doc on demand without Sidebar mount
       store.updateLive((s) => ({ ...s, uiContributions: [], pluginDocs: {} }))
     })
     assert.deepEqual(latest, { tone: null, summary: '' })
+  } finally {
+    globalThis.fetch = originalFetch
+    await act(async () => {
+      root?.unmount()
+    })
+    container.remove()
+    store.dispose()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Activity Rail「视图空间」状态灯：非 quickEntry 视图项聚合（工作流等）
+// ---------------------------------------------------------------------------
+
+function workflowViewsScenarioStore(overrides: {
+  primaryTarget?: TestStoreOverrides['primaryTarget']
+  doc?: Record<string, unknown>
+  sidebarCollapsed?: boolean
+  extraContributions?: PluginUiContribution[]
+  extraDocs?: Record<string, unknown>
+} = {}): HelmxExternalStore {
+  const store = sidebarStore({
+    plugins: [
+      { id: 'builtin:workflow', name: 'Workflow', version: '0.0.0', enabled: true, hooks: [], actions: [], tools: [] },
+      { id: 'builtin:triggers', name: 'Triggers', version: '0.0.0', enabled: true, hooks: [], actions: [], tools: [] },
+    ],
+    conversations: [conv({ id: 50, title: '当前查看', profileId: 'coder', status: 'idle' })],
+    primaryTarget: overrides.primaryTarget ?? { kind: 'conversation', conversationId: 50 },
+    uiContributions: [
+      {
+        pluginId: 'builtin:workflow',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'workflow-library',
+          label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+          icon: 'workflow',
+          target: 'screen:builtin:workflow/library',
+          order: 16,
+          badge: {
+            doc: 'runs-signal',
+            countField: 'standaloneRunningCount',
+            toneField: 'tone',
+          },
+        },
+      },
+      {
+        pluginId: 'builtin:workflow',
+        surface: 'screen',
+        spec: {
+          id: 'library',
+          label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+          icon: 'workflow',
+        },
+      },
+      {
+        pluginId: 'builtin:triggers',
+        surface: 'sidebar.item',
+        spec: {
+          id: 'triggers-manager',
+          label: { en: 'Triggers', 'zh-CN': '定时任务' },
+          icon: 'clock',
+          target: 'screen:builtin:triggers/manager',
+          order: 15,
+        },
+      },
+      {
+        pluginId: 'builtin:triggers',
+        surface: 'screen',
+        spec: {
+          id: 'manager',
+          label: { en: 'Triggers', 'zh-CN': '定时任务' },
+          icon: 'clock',
+        },
+      },
+      ...(overrides.extraContributions ?? []),
+    ],
+    pluginDocs: {
+      ...(overrides.doc !== undefined ? { 'builtin:workflow/runs-signal': overrides.doc } : {}),
+      ...(overrides.extraDocs ?? {}),
+    },
+  })
+  if (overrides.sidebarCollapsed) {
+    store.actions.setSidebarCollapsed(true)
+  }
+  return store
+}
+
+function extractRailSpaceButtons(html: string): string[] {
+  return html.match(/<button[^>]*class="rail-btn rail-space-btn[^"]*"[^>]*>[\s\S]*?<\/button>/g) ?? []
+}
+
+test('buildScreenEntriesAttention aggregates views-space badges by priority and respects out-of-view exclusion', () => {
+  const workflowEntry = {
+    pluginId: 'builtin:workflow',
+    label: 'Workflow Library',
+    target: { kind: 'screen' as const, pluginId: 'builtin:workflow', screenId: 'library' },
+    badge: { doc: 'runs-signal', countField: 'standaloneRunningCount', toneField: 'tone' },
+  }
+  const monitorEntry = {
+    pluginId: 'ext:monitor',
+    label: 'Monitor',
+    target: { kind: 'screen' as const, pluginId: 'ext:monitor', screenId: 'dashboard' },
+    badge: { doc: 'alerts', countField: 'count', toneField: 'tone', summaryField: 'summary' },
+  }
+  const screens = [
+    { pluginId: 'builtin:workflow', spec: { id: 'library', label: 'Workflow Library' } satisfies ScreenSpec },
+    { pluginId: 'ext:monitor', spec: { id: 'dashboard', label: 'Monitor' } satisfies ScreenSpec },
+  ]
+
+  assert.deepEqual(
+    buildScreenEntriesAttention({
+      entries: [workflowEntry],
+      screens,
+      pluginDocs: { 'builtin:workflow/runs-signal': { standaloneRunningCount: 1, tone: 'accent' } },
+      viewedScreenTargets: [],
+      locale: 'en',
+    }),
+    { tone: 'working', summary: 'Workflow Library' },
+  )
+
+  assert.deepEqual(
+    buildScreenEntriesAttention({
+      entries: [workflowEntry],
+      screens,
+      pluginDocs: { 'builtin:workflow/runs-signal': { standaloneRunningCount: 1, tone: 'warn' } },
+      viewedScreenTargets: [],
+      locale: 'en',
+    }),
+    { tone: 'blocked', summary: 'Workflow Library' },
+  )
+
+  assert.deepEqual(
+    buildScreenEntriesAttention({
+      entries: [workflowEntry],
+      screens,
+      pluginDocs: { 'builtin:workflow/runs-signal': { standaloneRunningCount: 0, tone: 'neutral' } },
+      viewedScreenTargets: [],
+      locale: 'en',
+    }),
+    { tone: null, summary: '' },
+  )
+
+  assert.deepEqual(
+    buildScreenEntriesAttention({
+      entries: [workflowEntry, monitorEntry],
+      screens,
+      pluginDocs: {
+        'builtin:workflow/runs-signal': { standaloneRunningCount: 1, tone: 'accent' },
+        'ext:monitor/alerts': { count: 2, tone: 'error', summary: '2 alerts' },
+      },
+      viewedScreenTargets: [],
+      locale: 'en',
+    }),
+    { tone: 'failed', summary: 'Workflow Library · Monitor · 2 alerts' },
+  )
+
+  // Viewing workflow library excludes it while preserving other unviewed views
+  assert.deepEqual(
+    buildScreenEntriesAttention({
+      entries: [workflowEntry, monitorEntry],
+      screens,
+      pluginDocs: {
+        'builtin:workflow/runs-signal': { standaloneRunningCount: 1, tone: 'accent' },
+        'ext:monitor/alerts': { count: 1, tone: 'warn', summary: '1 warning' },
+      },
+      viewedScreenTargets: [{ kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' }],
+      locale: 'en',
+    }),
+    { tone: 'blocked', summary: 'Monitor · 1 warning' },
+  )
+})
+
+test('Sidebar renders the views space rail StatusLight when a views-space screen (e.g. workflow) is running outside the views space or collapsed', () => {
+  // 1. In conversations space while a standalone workflow is running -> views space icon lights working, conversations stays calm
+  const inConvHtml = renderSidebar(
+    workflowViewsScenarioStore({ doc: { standaloneRunningCount: 1, tone: 'accent' } }),
+  )
+  const [convBtn, viewsBtn, settingsBtn] = extractRailSpaceButtons(inConvHtml)
+  assert.ok(convBtn !== undefined && !convBtn.includes('rail-space-dot'), 'conversations space stays calm')
+  assert.ok(settingsBtn !== undefined && !settingsBtn.includes('rail-space-dot'), 'settings space stays calm')
+  assert.ok(
+    viewsBtn !== undefined &&
+      viewsBtn.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-working rail-space-dot" data-tone="working" aria-hidden="true"'),
+    `views rail button renders the working StatusLight when workflow is running (got: ${viewsBtn})`,
+  )
+  assert.ok(
+    viewsBtn.includes('aria-label="Views space · Workflow Library"'),
+    `views rail button carries the active view summary in aria-label (got: ${viewsBtn})`,
+  )
+
+  // 2. Workflow awaiting approval -> yellow blocked dot on views space icon
+  const blockedHtml = renderSidebar(
+    workflowViewsScenarioStore({ doc: { standaloneRunningCount: 1, tone: 'warn' } }),
+  )
+  const [, blockedViewsBtn] = extractRailSpaceButtons(blockedHtml)
+  assert.ok(
+    blockedViewsBtn !== undefined &&
+      blockedViewsBtn.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-blocked rail-space-dot" data-tone="blocked" aria-hidden="true"'),
+    'views rail button switches to blocked tone when workflow awaits approval',
+  )
+
+  // 3. Expanded in views space (viewing triggers) -> omits duplicate rail dot because ViewNavGroup is visible beside it
+  const expandedViewsHtml = renderSidebar(
+    workflowViewsScenarioStore({
+      primaryTarget: { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'manager' },
+      doc: { standaloneRunningCount: 1, tone: 'accent' },
+    }),
+  )
+  const [, expandedViewsBtn] = extractRailSpaceButtons(expandedViewsHtml)
+  assert.ok(expandedViewsBtn !== undefined && !expandedViewsBtn.includes('rail-space-dot'), 'expanded views space omits duplicate rail dot')
+
+  // 4. Collapsed in views space while viewing another view (triggers) -> collapsed-only dot lights on views rail button
+  const collapsedOtherViewHtml = renderSidebar(
+    workflowViewsScenarioStore({
+      primaryTarget: { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'manager' },
+      doc: { standaloneRunningCount: 1, tone: 'accent' },
+      sidebarCollapsed: true,
+    }),
+  )
+  const [, collapsedViewsBtn] = extractRailSpaceButtons(collapsedOtherViewHtml)
+  assert.ok(
+    collapsedViewsBtn !== undefined &&
+      collapsedViewsBtn.includes('rail-space-dot rail-space-dot-collapsed-only" data-tone="working" aria-hidden="true"'),
+    'collapsed views space surfaces the collapsed-only StatusLight for unviewed running views',
+  )
+
+  // 5. Collapsed in views space while actively viewing Workflow Library itself -> excluded (already in view)
+  const collapsedSelfViewHtml = renderSidebar(
+    workflowViewsScenarioStore({
+      primaryTarget: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' },
+      doc: { standaloneRunningCount: 1, tone: 'accent' },
+      sidebarCollapsed: true,
+    }),
+  )
+  const [, selfViewsBtn] = extractRailSpaceButtons(collapsedSelfViewHtml)
+  assert.ok(selfViewsBtn !== undefined && !selfViewsBtn.includes('rail-space-dot'), 'viewing the only running view keeps views rail dot calm')
+
+  // 6. Quiet doc -> zero dot residue
+  const quietHtml = renderSidebar(
+    workflowViewsScenarioStore({ doc: { standaloneRunningCount: 0, tone: 'neutral' } }),
+  )
+  assert.ok(!quietHtml.includes('rail-space-dot'), 'no rail-space-dot when views are quiet')
+})
+
+test('Sidebar loads views-space badge docs on demand even outside views space, handles split collapse & plugin sidebar claim, and clears on plugin disable', async () => {
+  const docUrls: string[] = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    docUrls.push(String(input))
+    return new Response(
+      JSON.stringify({
+        key: 'builtin:workflow/runs-signal',
+        value: { rev: 1, runningCount: 1, standaloneRunningCount: 1, tone: 'accent', updatedAt: 1000 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )
+  }) as typeof fetch
+
+  const store = workflowViewsScenarioStore({
+    primaryTarget: { kind: 'conversation', conversationId: 50 },
+    doc: undefined, // not preloaded: ActivityRail's useViewsSpaceAttention must discover and load it even though ViewNavGroup is not mounted
+  })
+
+  function ClaimPluginSidebar({ active }: { active: boolean }) {
+    const setClaim = useScreenSidebarSlot()?.setClaim
+    React.useEffect(() => {
+      if (setClaim === undefined) return
+      setClaim(active ? { pluginId: 'builtin:triggers', title: 'Triggers Sidebar' } : null)
+      return () => setClaim(null)
+    }, [active, setClaim])
+    return null
+  }
+
+  let claimActive = false
+  function Harness() {
+    return e(
+      HelmxExternalStoreContext.Provider,
+      { value: store },
+      e(
+        ScreenSidebarSlotProvider,
+        null,
+        e(ClaimPluginSidebar, { active: claimActive }),
+        e(Sidebar),
+      ),
+    )
+  }
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  let root: Root | undefined
+  try {
+    await act(async () => {
+      root = createRoot(container)
+      root.render(e(Harness))
+    })
+    assert.deepEqual(docUrls, ['/api/plugins/builtin%3Aworkflow/docs/runs-signal'])
+    const getViewsBtn = (): HTMLButtonElement | null => {
+      const buttons = container.querySelectorAll<HTMLButtonElement>('.rail-space-btn')
+      return buttons[1] ?? null
+    }
+    assert.ok(
+      getViewsBtn()?.querySelector('.rail-space-dot[data-tone="working"]') !== null,
+      'views rail icon lights up in conversations space once runs-signal loads',
+    )
+
+    // Opening workflow library in right split pane brings it into view -> views rail dot clears; collapsing right split restores it
+    await act(async () => {
+      store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' }, { split: true })
+    })
+    assert.ok(
+      getViewsBtn()?.querySelector('.rail-space-dot') === null,
+      'views rail dot clears while workflow library is visible in right split',
+    )
+    await act(async () => {
+      store.actions.collapseRightStage()
+    })
+    assert.ok(
+      getViewsBtn()?.querySelector('.rail-space-dot[data-tone="working"]') !== null,
+      'collapsing right split restores views rail dot because workflow library is out of view again',
+    )
+
+    // Entering views space on triggers with a plugin sidebar claim hiding ViewNavGroup -> views rail dot surfaces running workflow
+    claimActive = true
+    await act(async () => {
+      store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:triggers', screenId: 'manager' })
+      root?.render(e(Harness))
+    })
+    assert.ok(
+      getViewsBtn()?.querySelector('.rail-space-dot[data-tone="working"]') !== null,
+      'views rail dot remains visible when another plugin sidebar hides ViewNavGroup',
+    )
+
+    // Disabling workflow plugin zeroes views rail dot immediately
+    await act(async () => {
+      store.updateLive((s) => ({
+        ...s,
+        uiContributions: s.uiContributions.filter((c) => c.pluginId !== 'builtin:workflow'),
+        pluginDocs: {},
+      }))
+    })
+    assert.ok(
+      getViewsBtn()?.querySelector('.rail-space-dot') === null,
+      'disabling the plugin leaves no phantom views rail dot',
+    )
   } finally {
     globalThis.fetch = originalFetch
     await act(async () => {
