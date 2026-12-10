@@ -146,9 +146,8 @@
 }
 
 .helmx-tab-switcher-item:focus-visible {
-  outline: none;
   color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 
 .helmx-tab-switcher-leading {

@@ -44,6 +44,7 @@ import {
   TemplateSlotQuickPick,
 } from './TemplateSlotInserter.js'
 import { CodeLanguagePicker } from './CodeLanguagePicker.js'
+import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
@@ -1304,6 +1305,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const isUploading = externalUploading || internalUploadingCount > 0
     const toolbarDisabled = !canEdit || (effectiveMode === 'wysiwyg' && editorLoading)
+    const toolbarNav = useArrowItemNavigation<HTMLDivElement>({
+      itemSelector: '.helmx-md-toolbar-controls button, .helmx-md-toolbar-actions button',
+      orientation: 'horizontal',
+      roving: true,
+      enabled: showToolbar,
+    })
 
     const modeItems = useMemo(
       () => [
@@ -1365,7 +1372,15 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         ) : null}
 
         {showToolbar ? (
-          <div className="helmx-md-toolbar" role="toolbar" aria-label={t(MARKDOWN_EDITOR_COPY.toolbarLabel)}>
+          <div
+            ref={toolbarNav.containerRef}
+            className="helmx-md-toolbar"
+            role="toolbar"
+            tabIndex={-1}
+            aria-label={t(MARKDOWN_EDITOR_COPY.toolbarLabel)}
+            onKeyDown={toolbarNav.onKeyDown}
+            onFocusCapture={toolbarNav.onFocusCapture}
+          >
             <div className="helmx-md-toolbar-controls">
               {effectiveMode === 'wysiwyg' ? (
                 <>
@@ -1599,8 +1614,11 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               editorRef.current?.setCodeBlockLanguage(targetPos, nextLang)
             }}
             onClose={() => {
+              const anchor = codeLangPicker?.anchorEl
               setCodeLangPicker(null)
-              editorRef.current?.focus()
+              if (anchor == null || !anchor.isConnected) {
+                editorRef.current?.focus()
+              }
             }}
           />
         </div>

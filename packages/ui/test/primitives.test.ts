@@ -649,11 +649,13 @@ test('Field, Input, Textarea, Select, MultiSelect, Switch, Checkbox: FieldContex
   assert.ok((selectTrigger.getAttribute('aria-describedby') ?? '').includes('-error'))
 
   const multiTrigger = fields[1]!.querySelector('.helmx-select-trigger')
-  const innerCheckbox = fields[1]!.querySelector('[role="checkbox"]')
-  assert.ok(multiTrigger !== null && innerCheckbox !== null)
+  const multiOption = fields[1]!.querySelector('[role="option"]')
+  const multiVisualCheck = fields[1]!.querySelector('.helmx-select-multi-check')
+  assert.ok(multiTrigger !== null && multiOption !== null && multiVisualCheck !== null)
   assert.equal(multiTrigger.getAttribute('aria-invalid'), 'true')
-  assert.equal(innerCheckbox.getAttribute('aria-invalid'), null)
-  assert.ok(innerCheckbox.id !== multiTrigger.id)
+  assert.ok(fields[1]!.querySelector('[role="option"] [role="checkbox"]') === null)
+  assert.equal(multiVisualCheck.getAttribute('aria-hidden'), 'true')
+  assert.equal(multiVisualCheck.getAttribute('aria-invalid'), null)
 
   const switchLabel = fields[2]!.querySelector('label.helmx-field-label')
   const switchBtn = fields[2]!.querySelector('[role="switch"]')
@@ -1034,4 +1036,91 @@ test('ScreenFrame: shared pane skeleton — topbar composition, optional .pane-a
     e(UiScope, { scopeId: 'builtin:herdr' }, e(Screen, { topbar: true, title: 'Scoped' }, e('div', null, 'Body'))),
   )
   assert.match(scopedTopbarScreen, /<div class="helmx-pane screen-pane" data-plugin-id="builtin:herdr">/)
+})
+
+test('Keyboard & ARIA standards: ScreenToolbar role=toolbar, DataTable wrap tabIndex=0/role=region, BatchBar toolbar/aria-live/Escape, SearchBox clear refocus, Switch/Checkbox forwardRef', async () => {
+  const { createRoot } = await import('react-dom/client')
+  const { act } = await import('react')
+  const { BatchBar, SearchBox } = await import('../src/index.js')
+
+  // SSR checks for ScreenToolbar & DataTable
+  const toolbarHtml = renderToString(e(ScreenToolbar, { label: 'Filters' }, e('span', null, 'X')))
+  assert.match(toolbarHtml, /role="toolbar"/)
+  const tableHtml = renderToString(
+    e(DataTable, {
+      label: 'Metrics',
+      columns: 2,
+      children: e('thead', null, e('tr', null, e('th', null, 'A'), e('th', null, 'B'))),
+    }),
+  )
+  assert.match(tableHtml, /class="helmx-table-wrap"[^>]*role="region"[^>]*tabindex="0"/)
+
+  // DOM checks for BatchBar, SearchBox clear focus return, Switch & Checkbox forwardRef
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const switchRef = React.createRef<HTMLButtonElement>()
+  const checkboxRef = React.createRef<HTMLButtonElement>()
+  let exited = 0
+  let query = 'hello'
+
+  function Harness({ value }: { value: string }) {
+    return e(
+      'div',
+      null,
+      e(BatchBar, {
+        selectedCount: 3,
+        selectedLabel: '3 selected',
+        onExit: () => {
+          exited += 1
+        },
+        actions: e(Button, { size: 'xs' }, 'Delete'),
+      }),
+      e(SearchBox, {
+        value,
+        onChange: (next) => {
+          query = next
+        },
+        ariaLabel: 'Filter',
+      }),
+      e(Switch, { ref: switchRef, checked: false, onChange: () => {}, 'aria-label': 'Sw' }),
+      e(Checkbox, { ref: checkboxRef, checked: false, onChange: () => {}, 'aria-label': 'Cb' }),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness, { value: query }))
+    })
+    const batchBar = host.querySelector<HTMLElement>('.batch-bar')!
+    const countEl = host.querySelector<HTMLElement>('.batch-bar-count')!
+    assert.equal(batchBar.getAttribute('role'), 'toolbar')
+    assert.equal(countEl.getAttribute('aria-live'), 'polite')
+    const batchBtn = batchBar.querySelector<HTMLButtonElement>('button')!
+    await act(async () => {
+      batchBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(exited, 1, 'Escape inside BatchBar invokes onExit')
+
+    // SearchBox clear button restores focus to input
+    const searchInput = host.querySelector<HTMLInputElement>('.search-box input')!
+    const clearBtn = host.querySelector<HTMLButtonElement>('.search-box-clear')!
+    act(() => {
+      clearBtn.focus()
+    })
+    await act(async () => {
+      clearBtn.click()
+    })
+    assert.equal(query, '')
+    assert.ok(document.activeElement === searchInput, 'clearing SearchBox refocuses the input')
+
+    // Switch and Checkbox forwardRef attach to their underlying button elements
+    assert.ok(switchRef.current !== null && switchRef.current.getAttribute('role') === 'switch')
+    assert.ok(checkboxRef.current !== null && checkboxRef.current.getAttribute('role') === 'checkbox')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
 })

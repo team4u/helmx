@@ -267,7 +267,7 @@ test('ZoomPanStage crisp layout-sizing mode: scales width/height with pure 2D tr
   }
 })
 
-test('ZoomPanStage keyboard shortcuts ignore modifiers, defaultPrevented, hidden/inert stages, and external modal dialogs', async () => {
+test('ZoomPanStage container-scoped keyboard zoom & arrow pan: zero global window listener, focusable region, IME & modifier guards', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -279,72 +279,97 @@ test('ZoomPanStage keyboard shortcuts ignore modifiers, defaultPrevented, hidden
           enableKeyboardShortcuts: true,
           showControls: true,
           wheelStep: 0.5,
+          'aria-label': 'Mermaid diagram stage',
           children: e('div', { className: 'kbd-child' }, 'content'),
         }),
       )
     })
 
+    const stage = host.querySelector<HTMLDivElement>('.helmx-zoom-stage')!
+    const plane = host.querySelector<HTMLDivElement>('.helmx-zoom-plane')!
     const readScale = (): string =>
       host.querySelector('.helmx-zoom-controls .tabular-nums')?.textContent ?? ''
+
+    assert.equal(stage.tabIndex, 0, 'stage is keyboard focusable')
+    assert.equal(stage.getAttribute('role'), 'region', 'stage carries region landmark role')
+    assert.equal(stage.getAttribute('aria-label'), 'Mermaid diagram stage')
     assert.ok(readScale() === '100%')
 
-    // Modifier keys (+ Ctrl/Cmd/Alt) and defaultPrevented must be ignored so browser zoom & shortcuts work normally
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, cancelable: true }))
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', metaKey: true, cancelable: true }))
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', altKey: true, cancelable: true }))
-      const prevented = new KeyboardEvent('keydown', { key: '+', cancelable: true })
-      prevented.preventDefault()
-      window.dispatchEvent(prevented)
-    })
-    assert.ok(readScale() === '100%')
-
-    // Plain '+' zooms when stage is visible and no external modal is open
+    // Global window keydown must NEVER hijack keys when stage is not targeted
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', cancelable: true }))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }))
     })
-    assert.ok(readScale() === '150%')
+    assert.ok(readScale() === '100%', 'window keydown does not affect ZoomPanStage')
+    assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
 
-    // Hidden / display:none / aria-hidden containers suppress shortcuts
-    host.style.display = 'none'
+    // Focus stage; modifier keys (+ Ctrl/Cmd/Alt), IME composing, and defaultPrevented are ignored
+    stage.focus()
+    const ctrlEq = new KeyboardEvent('keydown', { key: '=', ctrlKey: true, bubbles: true, cancelable: true })
+    const metaPlus = new KeyboardEvent('keydown', { key: '+', metaKey: true, bubbles: true, cancelable: true })
+    const altPlus = new KeyboardEvent('keydown', { key: '+', altKey: true, bubbles: true, cancelable: true })
+    const imePlus = new KeyboardEvent('keydown', { key: '+', isComposing: true, bubbles: true, cancelable: true })
+    const shiftArrow = new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true })
+    const prevented = new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true })
+    prevented.preventDefault()
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '+', cancelable: true }))
-    })
-    assert.ok(readScale() === '150%')
-    host.style.display = ''
-
-    host.setAttribute('hidden', '')
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '-', cancelable: true }))
-    })
-    assert.ok(readScale() === '150%')
-    host.removeAttribute('hidden')
-
-    host.setAttribute('aria-hidden', 'true')
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', cancelable: true }))
-    })
-    assert.ok(readScale() === '150%')
-    host.removeAttribute('aria-hidden')
-
-    // Visible external modal dialog suppresses shortcuts while open, then allows '0' reset when closed/removed
-    const dialog = document.createElement('div')
-    dialog.setAttribute('role', 'dialog')
-    dialog.setAttribute('aria-modal', 'true')
-    document.body.appendChild(dialog)
-    try {
-      await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', cancelable: true }))
-      })
-      assert.ok(readScale() === '150%')
-    } finally {
-      dialog.remove()
-    }
-
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: '0', cancelable: true }))
+      stage.dispatchEvent(ctrlEq)
+      stage.dispatchEvent(metaPlus)
+      stage.dispatchEvent(altPlus)
+      stage.dispatchEvent(imePlus)
+      stage.dispatchEvent(shiftArrow)
+      stage.dispatchEvent(prevented)
     })
     assert.ok(readScale() === '100%')
+    assert.equal(ctrlEq.defaultPrevented, false)
+    assert.equal(imePlus.defaultPrevented, false)
+    assert.equal(shiftArrow.defaultPrevented, false)
+
+    // Plain '+' / '=' zooms in, '-' / '_' zooms out, with preventDefault
+    const plusEv = new KeyboardEvent('keydown', { key: '+', bubbles: true, cancelable: true })
+    await act(async () => {
+      stage.dispatchEvent(plusEv)
+    })
+    assert.equal(plusEv.defaultPrevented, true)
+    assert.ok(readScale() === '150%')
+
+    const minusEv = new KeyboardEvent('keydown', { key: '-', bubbles: true, cancelable: true })
+    await act(async () => {
+      stage.dispatchEvent(minusEv)
+    })
+    assert.equal(minusEv.defaultPrevented, true)
+    assert.ok(readScale() === '100%')
+
+    // Arrow keys pan the stage with preventDefault
+    const rightEv = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    const downEv = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
+    await act(async () => {
+      stage.dispatchEvent(rightEv)
+      stage.dispatchEvent(downEv)
+    })
+    assert.equal(rightEv.defaultPrevented, true)
+    assert.equal(downEv.defaultPrevented, true)
+    assert.equal(plane.style.transform, 'translate(-40px, -40px) scale(1)')
+
+    await act(async () => {
+      stage.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      stage.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
+
+    // '0' / '1' resets scale & offset
+    await act(async () => {
+      stage.dispatchEvent(new KeyboardEvent('keydown', { key: '=', bubbles: true, cancelable: true }))
+      stage.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(readScale() === '150%')
+    const resetEv = new KeyboardEvent('keydown', { key: '0', bubbles: true, cancelable: true })
+    await act(async () => {
+      stage.dispatchEvent(resetEv)
+    })
+    assert.equal(resetEv.defaultPrevented, true)
+    assert.ok(readScale() === '100%')
+    assert.equal(plane.style.transform, 'translate(0px, 0px) scale(1)')
   } finally {
     act(() => root.unmount())
     host.remove()

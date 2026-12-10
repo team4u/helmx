@@ -9,6 +9,7 @@ import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { Button } from './Button.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
 
 export type StackDirection = 'vertical' | 'horizontal'
 export type StackGap = 'none' | 'xs' | 'sm' | 'md' | 'lg' | 'xl'
@@ -112,6 +113,7 @@ export interface BatchBarProps extends HTMLAttributes<HTMLDivElement> {
  */
 export function BatchBar({
   className,
+  role = 'toolbar',
   selectedCount,
   selectedLabel,
   exitLabel,
@@ -119,20 +121,36 @@ export function BatchBar({
   exitDisabled = false,
   onExit,
   actions,
+  onKeyDown,
   children,
   ...rest
 }: BatchBarProps): ReactNode {
   const t = useUiTranslator()
   const resolvedActions = hasRenderable(actions) ? actions : children
 
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    onKeyDown?.(event)
+    if (event.defaultPrevented || isImeComposingEvent(event)) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key === 'Escape' && onExit !== undefined && !exitDisabled) {
+      event.preventDefault()
+      event.stopPropagation()
+      onExit()
+    }
+  }
+
   return (
     <div
+      role={role}
       className={joinClass('batch-bar', className)}
       data-selected-count={selectedCount}
+      onKeyDown={handleKeyDown}
       {...rest}
     >
       <div className="batch-bar-header">
-        <span className="batch-bar-count tabular-nums">{selectedLabel}</span>
+        <span className="batch-bar-count tabular-nums" aria-live="polite" aria-atomic="true">
+          {selectedLabel}
+        </span>
         {onExit && (
           <Button
             variant="ghost"

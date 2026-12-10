@@ -15,6 +15,31 @@ import {
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 
+// ---- IME composition guard ----
+
+export interface ImeComposingEventLike {
+  isComposing?: boolean
+  keyCode?: number
+  nativeEvent?: {
+    isComposing?: boolean
+    keyCode?: number
+  }
+}
+
+/**
+ * Returns true while an IME composition session is active (covering both standard
+ * `isComposing` and WebKit/Safari's legacy `keyCode === 229` on Enter/Escape).
+ */
+export function isImeComposingEvent(event: ImeComposingEventLike | null | undefined): boolean {
+  if (event == null) return false
+  return (
+    event.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.isComposing === true ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
 // ---- Overlay z-index stacking (Dialog / AlertDialog / DetailDrawer / Portals) ----
 
 export interface OverlayLayer {
@@ -106,25 +131,182 @@ export interface DialogFocusReturnHandlers {
   onCloseAutoFocus: (event: Event) => void
 }
 
+const FOCUS_FALLBACK_CONTAINER_SELECTOR = [
+  '[role="list"]',
+  '[role="listbox"]',
+  '[role="tree"]',
+  '[role="grid"]',
+  '[role="tablist"]',
+  '.helmx-list',
+  '.helmx-card-grid',
+  '[data-helmx-panel]',
+  'main#helmx-main',
+  'main',
+  'aside',
+  'section',
+].join(', ')
+
+const FOCUS_CANDIDATE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'textarea:not([disabled])',
+  'select:not([disabled])',
+  'summary',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+const ROVING_FALLBACK_SELECTOR = [
+  '.helmx-list-row-trigger:not([disabled])',
+  '.helmx-select-card-trigger:not([disabled])',
+  '[role="listitem"] button:not([disabled])',
+  '[role="tab"]:not([disabled])',
+  'button:not([disabled])',
+].join(', ')
+
+function isElementVisiblyFocusable(element: HTMLElement, excludeRoot?: HTMLElement | null): boolean {
+  if (!element.isConnected) return false
+  if (excludeRoot != null && excludeRoot.contains(element)) return false
+  if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') return false
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    let cur: HTMLElement | null = element
+    while (cur !== null && cur !== document.body) {
+      const style = window.getComputedStyle(cur)
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return false
+      }
+      cur = cur.parentElement
+    }
+  }
+  return true
+}
+
+function listSurvivingFocusables(container: HTMLElement, excludeRoot?: HTMLElement | null): HTMLElement[] {
+  const seen = new Set<HTMLElement>()
+  const tabbable: HTMLElement[] = []
+  for (const el of Array.from(container.querySelectorAll<HTMLElement>(FOCUS_CANDIDATE_SELECTOR))) {
+    if (seen.has(el)) continue
+    if (!isElementVisiblyFocusable(el, excludeRoot)) continue
+    if (el.getAttribute('tabindex') === '-1') continue
+    seen.add(el)
+    tabbable.push(el)
+  }
+  if (tabbable.length > 0) return tabbable
+  // In roving containers (e.g. after deleting the active row before roving useEffect commits),
+  // surviving sibling triggers may still hold tabIndex=-1; allow focusing them directly.
+  const roving: HTMLElement[] = []
+  for (const el of Array.from(container.querySelectorAll<HTMLElement>(ROVING_FALLBACK_SELECTOR))) {
+    if (seen.has(el)) continue
+    if (!isElementVisiblyFocusable(el, excludeRoot)) continue
+    seen.add(el)
+    roving.push(el)
+  }
+  return roving
+}
+
+/**
+ * Finds the best focus fallback element in the document (owning container/panel ->
+ * surviving ancestor -> `main#helmx-main`), never returning `document.body`.
+ */
+export function findFallbackFocusTarget(options?: {
+  container?: HTMLElement | null
+  ancestors?: ReadonlyArray<HTMLElement>
+  preferredIndex?: number
+  excludeRoot?: HTMLElement | null
+}): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  const excludeRoot = options?.excludeRoot ?? null
+  const preferredIndex = Math.max(0, options?.preferredIndex ?? 0)
+
+  const pickFrom = (root: HTMLElement | null | undefined, index: number): HTMLElement | null => {
+    if (root == null || !root.isConnected) return null
+    if (excludeRoot !== null && excludeRoot.contains(root)) return null
+    const candidates = listSurvivingFocusables(root, excludeRoot)
+    if (candidates.length === 0) return null
+    return candidates[Math.min(index, candidates.length - 1)] ?? null
+  }
+
+  const fromContainer = pickFrom(options?.container, preferredIndex)
+  if (fromContainer !== null) return fromContainer
+
+  if (options?.ancestors !== undefined) {
+    for (const ancestor of options.ancestors) {
+      const fromAncestor = pickFrom(ancestor, 0)
+      if (fromAncestor !== null) return fromAncestor
+    }
+  }
+
+  const main =
+    document.querySelector<HTMLElement>('main#helmx-main') ??
+    document.querySelector<HTMLElement>('main')
+  if (main !== null && isElementVisiblyFocusable(main, excludeRoot)) {
+    if (!main.hasAttribute('tabindex')) {
+      main.tabIndex = -1
+    }
+    return main
+  }
+  return null
+}
+
 function readActiveElement(): HTMLElement | null {
   if (typeof document === 'undefined') return null
   const active = document.activeElement
-  return active instanceof HTMLElement && active !== document.body ? active : null
+  return active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+    ? active
+    : null
+}
+
+interface CapturedFocusAnchor {
+  previous: HTMLElement | null
+  container: HTMLElement | null
+  ancestors: HTMLElement[]
+  preferredIndex: number
+}
+
+function captureFocusAnchor(excludeRoot?: HTMLElement | null): CapturedFocusAnchor {
+  const previous = readActiveElement()
+  if (previous === null) {
+    return { previous: null, container: null, ancestors: [], preferredIndex: 0 }
+  }
+  const container = previous.closest<HTMLElement>(FOCUS_FALLBACK_CONTAINER_SELECTOR)
+  const ancestors: HTMLElement[] = []
+  let cur = previous.parentElement
+  while (cur !== null && cur !== document.body && cur !== document.documentElement) {
+    ancestors.push(cur)
+    cur = cur.parentElement
+  }
+  let preferredIndex = 0
+  if (container !== null) {
+    const siblings = listSurvivingFocusables(container, excludeRoot)
+    const idx = siblings.indexOf(previous)
+    if (idx >= 0) preferredIndex = idx
+  }
+  return { previous, container, ancestors, preferredIndex }
 }
 
 export function useDialogFocusReturn(options: DialogFocusReturnOptions): DialogFocusReturnHandlers {
   const { onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef } = options
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null)
+  const focusAnchorRef = useRef<CapturedFocusAnchor>({
+    previous: null,
+    container: null,
+    ancestors: [],
+    preferredIndex: 0,
+  })
 
   const handleOpenAutoFocus = useCallback(
     (event: Event) => {
-      previouslyFocusedRef.current = readActiveElement()
+      focusAnchorRef.current = captureFocusAnchor(contentRef.current)
       if (onOpenAutoFocus !== undefined) {
         onOpenAutoFocus(event)
         return
       }
-      event.preventDefault()
-      if (focusContainerOnOpen) contentRef.current?.focus({ preventScroll: true })
+      if (focusContainerOnOpen) {
+        event.preventDefault()
+        contentRef.current?.focus({ preventScroll: true })
+      }
     },
     [onOpenAutoFocus, focusContainerOnOpen, contentRef],
   )
@@ -133,12 +315,40 @@ export function useDialogFocusReturn(options: DialogFocusReturnOptions): DialogF
     (event: Event) => {
       if (onCloseAutoFocus !== undefined) onCloseAutoFocus(event)
       if (event.defaultPrevented) return
-      const previous = previouslyFocusedRef.current
-      if (previous === null || !previous.isConnected) return
-      event.preventDefault()
-      previous.focus({ preventScroll: true })
+      // If a newer dialog/alertdialog already took focus before Radix's deferred
+      // `setTimeout(0)` close-focus fired, do not steal focus back from it.
+      if (typeof document !== 'undefined') {
+        const active = document.activeElement
+        if (
+          active instanceof HTMLElement &&
+          active !== document.body &&
+          active !== document.documentElement &&
+          (contentRef.current === null || !contentRef.current.contains(active)) &&
+          active.closest('[role="dialog"], [role="alertdialog"]') !== null
+        ) {
+          event.preventDefault()
+          return
+        }
+      }
+      const anchor = focusAnchorRef.current
+      const previous = anchor.previous
+      if (previous !== null && isElementVisiblyFocusable(previous, contentRef.current)) {
+        event.preventDefault()
+        previous.focus({ preventScroll: true })
+        return
+      }
+      const fallback = findFallbackFocusTarget({
+        container: anchor.container,
+        ancestors: anchor.ancestors,
+        preferredIndex: anchor.preferredIndex,
+        excludeRoot: contentRef.current,
+      })
+      if (fallback !== null) {
+        event.preventDefault()
+        fallback.focus({ preventScroll: true })
+      }
     },
-    [onCloseAutoFocus],
+    [onCloseAutoFocus, contentRef],
   )
 
   return { onOpenAutoFocus: handleOpenAutoFocus, onCloseAutoFocus: handleCloseAutoFocus }
@@ -238,7 +448,8 @@ export function useToggleControl(options: ToggleControlOptions): ToggleControl {
     ariaDescribedBy: mergeAriaDescribedBy(options['aria-describedby'], field?.describedBy),
     onClick: toggle,
     onKeyDown: (event) => {
-      if (disabled) return
+      if (disabled || event.defaultPrevented || isImeComposingEvent(event)) return
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       if (event.key === ' ' || event.key === 'Enter') {
         event.preventDefault()
         onChange(!checked)

@@ -234,6 +234,30 @@ test('assertCrossPluginUnique: checks across active+pending while excluding self
     () => ui4.assertCrossPluginUnique('b', ['a', 'b']),
     isHelmxError('duplicate_command_shortcut'),
   );
+
+  // Scoped shortcuts across disjoint screens do NOT collide (including same unqualified screen name on different plugins)
+  const ui5 = new UiRegistry(createPluginBuildProvider());
+  ui5.registerUi('notes', 'commandPalette', { id: 'new-note', title: 'New', shortcut: 'N', screenIds: ['library'], actionId: 'noop' });
+  ui5.registerUi('workflow', 'commandPalette', { id: 'new-wf', title: 'New WF', shortcut: 'N', screenIds: ['library'], actionId: 'noop' });
+  ui5.registerUi('kanban', 'commandPalette', { id: 'new-card', title: 'New Card', shortcut: 'N', screenIds: ['board'], actionId: 'noop' });
+  ui5.assertCrossPluginUnique('workflow', ['notes', 'workflow', 'kanban']);
+  ui5.assertCrossPluginUnique('kanban', ['notes', 'workflow', 'kanban']);
+
+  // Intersecting qualified screens DO collide across plugins
+  ui5.registerUi('ext', 'commandPalette', { id: 'ext-n', title: 'Ext', shortcut: 'n', screenIds: ['notes/library'], actionId: 'noop' });
+  assert.throws(
+    () => ui5.assertCrossPluginUnique('ext', ['notes', 'ext']),
+    isHelmxError('duplicate_command_shortcut'),
+  );
+
+  // Global modifier chord collides with a screen-scoped modifier chord on another plugin
+  const ui6 = new UiRegistry(createPluginBuildProvider());
+  ui6.registerUi('global-p', 'commandPalette', { id: 'g', title: 'G', shortcut: 'Mod+P', actionId: 'noop' });
+  ui6.registerUi('scoped-p', 'commandPalette', { id: 's', title: 'S', shortcut: 'Ctrl+P', screenIds: ['library'], actionId: 'noop' });
+  assert.throws(
+    () => ui6.assertCrossPluginUnique('scoped-p', ['global-p', 'scoped-p']),
+    isHelmxError('duplicate_command_shortcut'),
+  );
 });
 
 test('inactive probe reserves no global names: disabled-by-default registrations skip final check', () => {

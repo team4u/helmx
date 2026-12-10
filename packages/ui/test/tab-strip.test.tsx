@@ -2002,3 +2002,77 @@ test('TabStrip click tolerance: sub-threshold drift activates normally, slight h
     host.remove()
   }
 })
+
+test('TabStrip keyboard standard: close button tabIndex=-1, Delete/Backspace closes closable tab, overflow popover supports vertical arrow nav', async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const closed: string[] = []
+  const items: TabStripItem[] = [
+    { key: 'home', label: 'Home', fixed: true },
+    { key: 'a', label: 'Tab A' },
+    { key: 'b', label: 'Tab B' },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 'a',
+          ariaLabel: 'Workspace tabs',
+          onActivate: () => {},
+          onClose: (k) => closed.push(k),
+        }),
+      )
+    })
+
+    // All close buttons keep tabIndex=-1 so roving ArrowLeft/ArrowRight is never broken
+    const closeBtns = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-tab-strip-close'))
+    assert.equal(closeBtns.length, 2)
+    assert.ok(closeBtns.every((b) => b.tabIndex === -1), 'tab close buttons stay tabIndex=-1')
+
+    const tabBtns = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+    // Delete on fixed tab is ignored
+    await act(async () => {
+      tabBtns[0]!.focus()
+      tabBtns[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(closed, [])
+
+    // Delete / Backspace on closable tab closes it
+    await act(async () => {
+      tabBtns[1]!.focus()
+      tabBtns[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
+      tabBtns[2]!.focus()
+      tabBtns[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(closed, ['a', 'b'])
+
+    // Overflow [▾ N] popover supports vertical arrow navigation + ArrowRight to close button
+    const overflowBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-overflow-btn')!
+    await act(async () => {
+      overflowBtn.click()
+    })
+    const popItems = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.helmx-tab-strip-popover-item'))
+    assert.equal(popItems.length, 3)
+    act(() => {
+      popItems[0]!.focus()
+    })
+    await act(async () => {
+      popItems[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === popItems[1], 'ArrowDown moves focus in overflow popover')
+    await act(async () => {
+      popItems[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === popItems[2])
+    await act(async () => {
+      popItems[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === popItems[1])
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})

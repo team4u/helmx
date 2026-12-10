@@ -412,6 +412,7 @@ export interface UseModelPickerStateOptions {
   enableShortcut: boolean
   nextTurnMode?: ModelPickerNextTurnMode
   initialMode?: ModelPickerInitialMode
+  showThinkingLevels: boolean
   allowTiers: boolean
   disabled: boolean
   pending: boolean
@@ -436,6 +437,8 @@ export interface ModelPickerState {
   setQuery: (next: string) => void
   activeIndex: number
   setActiveIndex: (next: number) => void
+  activeLevelIndex: number
+  setActiveLevelIndex: (next: number) => void
   filtered: ModelPickerFilteredCatalog
   rootRef: RefObject<HTMLSpanElement | null>
   contentRef: RefObject<HTMLDivElement | null>
@@ -445,7 +448,7 @@ export interface ModelPickerState {
   refreshCatalog: () => Promise<void>
   applySelection: (model: string | undefined, level: string | null) => void
   resetDefault: () => void
-  handleSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void
+  handlePopoverKeyDown: (event: KeyboardEvent<HTMLElement>) => void
 }
 
 export function useModelPickerState(options: UseModelPickerStateOptions): ModelPickerState {
@@ -459,6 +462,7 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     enableShortcut,
     nextTurnMode,
     initialMode,
+    showThinkingLevels,
     allowTiers,
     disabled,
     pending,
@@ -555,14 +559,17 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     [open, query, rawTiers, models],
   )
   const [activeIndex, setActiveIndex] = useState(-1)
+  const [activeLevelIndex, setActiveLevelIndex] = useState(-1)
 
   useEffect(() => {
     setQuery('')
+    setActiveLevelIndex(-1)
     interactedOutsideRef.current = false
   }, [open])
 
   useEffect(() => {
     setActiveIndex(filtered.syncKey === '' ? -1 : filtered.initialActiveIndex)
+    setActiveLevelIndex(-1)
   }, [filtered.syncKey, filtered.initialActiveIndex])
 
   useEffect(() => {
@@ -626,17 +633,69 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     itemRefs.current[index] = node
   }, [])
 
-  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+  const handlePopoverKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+
+    const target = event.target instanceof HTMLElement ? event.target : null
+    const inModeBar = target?.closest('.composer-model-mode-bar') !== null
+    const inSearchInput = target !== null && target === searchInputRef.current
+    const onOutsideButton =
+      target instanceof HTMLButtonElement &&
+      !target.classList.contains('composer-model-row-main') &&
+      !target.classList.contains('composer-model-level-chip')
+
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (filtered.navItems.length === 0) return
       event.preventDefault()
       setActiveIndex((prev) => stepActiveIndex(prev, filtered.navItems.length, event.key === 'ArrowDown' ? 1 : -1))
-    } else if (event.key === 'Enter') {
+      setActiveLevelIndex(-1)
+      return
+    }
+
+    if (event.key === 'Home' || event.key === 'End') {
+      if (inModeBar || filtered.navItems.length === 0) return
+      event.preventDefault()
+      setActiveIndex(event.key === 'Home' ? 0 : filtered.navItems.length - 1)
+      setActiveLevelIndex(-1)
+      return
+    }
+
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      if (inModeBar || !showThinkingLevels || activeIndex < filtered.filteredTiers.length) return
+      const model = filtered.filteredModels[activeIndex - filtered.filteredTiers.length]
+      const levels = model?.thinkingLevels ?? ['off']
+      if (model === undefined || !levels.some((level) => level !== 'off')) return
+      if (inSearchInput && query !== '' && activeLevelIndex < 0) {
+        const input = searchInputRef.current
+        const atEnd =
+          input !== null &&
+          input.selectionStart === input.value.length &&
+          input.selectionEnd === input.value.length
+        if (!(event.key === 'ArrowRight' && atEnd)) return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      const delta: 1 | -1 = event.key === 'ArrowRight' ? 1 : -1
+      setActiveLevelIndex((prev) => stepActiveIndex(prev, levels.length, delta))
+      return
+    }
+
+    if (event.key === 'Enter') {
+      if (inModeBar || onOutsideButton) return
       const chosen = filtered.navItems[activeIndex]
       if (chosen !== undefined) {
         event.preventDefault()
         event.stopPropagation()
-        applySelection(chosen.id, null)
+        let chosenLevel: string | null = null
+        if (showThinkingLevels && activeIndex >= filtered.filteredTiers.length && activeLevelIndex >= 0) {
+          const model = filtered.filteredModels[activeIndex - filtered.filteredTiers.length]
+          const levels = model?.thinkingLevels ?? ['off']
+          if (levels.some((level) => level !== 'off')) {
+            chosenLevel = levels[activeLevelIndex] ?? null
+          }
+        }
+        applySelection(chosen.id, chosenLevel)
       }
     }
   }
@@ -656,6 +715,8 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     setQuery,
     activeIndex,
     setActiveIndex,
+    activeLevelIndex,
+    setActiveLevelIndex,
     filtered,
     rootRef,
     contentRef,
@@ -665,6 +726,6 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     refreshCatalog,
     applySelection,
     resetDefault,
-    handleSearchKeyDown,
+    handlePopoverKeyDown,
   }
 }

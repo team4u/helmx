@@ -1558,4 +1558,59 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.ok(host.querySelector('.helmx-md-source-textarea') === null)
     assert.equal(modeChanges, 0)
   })
+
+  test('MarkdownEditor toolbar uses horizontal roving arrow navigation and CodeLanguagePicker restores focus to anchor on close', async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    function KeyboardHarness() {
+      const [val, setVal] = React.useState('```ts\nconst x = 1\n```')
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          value={val}
+          onChange={setVal}
+        />
+      )
+    }
+
+    const { host } = mount(<KeyboardHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'editor mounted')
+
+    const toolbar = host.querySelector<HTMLElement>('.helmx-md-toolbar[role="toolbar"]')!
+    const toolbarBtns = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('.helmx-md-toolbar-controls button'))
+    assert.ok(toolbarBtns.length >= 3)
+    const tabStops = toolbarBtns.filter((b) => b.tabIndex === 0)
+    assert.equal(tabStops.length, 1, 'toolbar maintains exactly one roving tab stop')
+
+    act(() => {
+      toolbarBtns[0]!.focus()
+    })
+    assert.equal(toolbarBtns[0]!.tabIndex, 0, 'focusing first toolbar button moves roving tab stop to it')
+    assert.equal(toolbarBtns[1]!.tabIndex, -1, 'other toolbar buttons stay at tabIndex=-1')
+    await act(async () => {
+      toolbarBtns[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === toolbarBtns[1], 'ArrowRight roves across toolbar buttons')
+    assert.equal(toolbarBtns[1]!.tabIndex, 0)
+    assert.equal(toolbarBtns[0]!.tabIndex, -1)
+
+    await act(async () => {
+      toolbarBtns[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === toolbarBtns[0], 'ArrowLeft roves back across toolbar buttons')
+
+    // Open CodeLanguagePicker from code block button, press Escape -> focus restores to anchor button
+    const langBtn = host.querySelector<HTMLButtonElement>('.helmx-md-codeblock-lang-btn')!
+    assert.ok(langBtn !== null)
+    await act(async () => {
+      langBtn.click()
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-lang-popover') !== null, 'lang picker open')
+    const langSearch = host.querySelector<HTMLInputElement>('.helmx-md-lang-popover input')!
+    await act(async () => {
+      langSearch.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => host.querySelector('.helmx-md-lang-popover') === null, 'lang picker closed')
+    assert.ok(document.activeElement === langBtn, 'closing CodeLanguagePicker restores focus to language button anchor')
+  })
 })

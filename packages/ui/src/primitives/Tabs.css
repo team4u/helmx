@@ -43,9 +43,8 @@
 }
 
 .tab-btn:focus-visible:not(:disabled):not([data-disabled]) {
-  outline: none;
   color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  box-shadow: inset 0 0 0 2px var(--border-focus);
   border-radius: var(--radius-xs);
 }
 
@@ -130,31 +129,33 @@
 }
 
 .segmented-control-btn:focus-visible:not(:disabled) {
-  outline: none;
   color: var(--fg);
   background: var(--bg-hover);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 @media (hover: hover) {
   .segmented-control-btn:hover:not(:disabled) {
-    outline: none;
     color: var(--fg);
     background: var(--bg-hover);
-    box-shadow: none;
   }
 }
 
 .segmented-control-btn.is-active,
-.segmented-control-btn.is-active:focus-visible,
 .segmented-control-btn[aria-pressed='true'],
-.segmented-control-btn[aria-pressed='true']:focus-visible,
-.segmented-control-btn[data-state='active'],
-.segmented-control-btn[data-state='active']:focus-visible {
-  outline: none;
+.segmented-control-btn[data-state='active'] {
   background: var(--seg-thumb);
   color: var(--fg);
   font-weight: 500;
   box-shadow: var(--seg-edge);
+}
+
+.segmented-control-btn.is-active:focus-visible,
+.segmented-control-btn[aria-pressed='true']:focus-visible,
+.segmented-control-btn[data-state='active']:focus-visible {
+  background: var(--seg-thumb);
+  color: var(--fg);
+  font-weight: 500;
+  box-shadow: var(--seg-edge), 0 0 0 2px var(--focus-ring);
 }
 
 .segmented-control-btn:disabled,
@@ -242,10 +243,10 @@
 }
 
 .tabs-pill:focus-visible {
-  outline: none;
   background: var(--bg-hover);
+  border-color: var(--border-focus);
   color: var(--fg);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .tabs-pill:disabled,
