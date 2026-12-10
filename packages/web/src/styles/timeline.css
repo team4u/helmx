@@ -246,7 +246,7 @@
 .msg-human-clamp-btn:focus-visible { outline: none; color: var(--fg); background: var(--bg-hover); box-shadow: 0 0 0 2px var(--focus-ring); }
 @media (hover: hover) {
   .msg-human-collapse-btn:hover,
-  .msg-human-clamp-btn:hover { outline: none; color: var(--fg); background: var(--bg-hover); box-shadow: none; }
+  .msg-human-clamp-btn:hover { color: var(--fg); background: var(--bg-hover); }
 }
 
 /* 流式生成呼吸指示 */

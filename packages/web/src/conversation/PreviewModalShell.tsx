@@ -173,7 +173,13 @@ export function PreviewModalShell({
       className="preview-modal"
       aria-label={ariaLabel}
     >
-      <div className="preview-modal-body" ref={modalBodyRef}>
+      <div
+        className="preview-modal-body"
+        ref={modalBodyRef}
+        tabIndex={0}
+        role="region"
+        aria-label={title}
+      >
         {state.phase === 'loading' ? (
           <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" />
         ) : null}

@@ -353,6 +353,10 @@ export function ConversationOutlinePopover({
           }
         }}
         onEscapeKeyDown={(e) => {
+          if (isImeComposing(e)) {
+            e.preventDefault()
+            return
+          }
           if (query !== '') {
             e.preventDefault()
             e.stopPropagation()

@@ -1021,13 +1021,16 @@ describe("conversation-outline", () => {
       })
       assert.equal(options()[1]!.getAttribute('aria-selected'), 'true', 'focusing option syncs selectedIdx')
 
-      // 4. IME Enter does not jump/close; Enter on loadEarlier button is NOT hijacked
+      // 4. IME Enter and IME Escape (with empty query) do not jump or close popover; Enter on loadEarlier button is NOT hijacked
       await act(async () => {
         const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
         Object.defineProperty(imeEnter, 'isComposing', { value: true })
         searchInput.dispatchEvent(imeEnter)
+        const imeEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        Object.defineProperty(imeEscape, 'isComposing', { value: true })
+        searchInput.dispatchEvent(imeEscape)
       })
-      assert.ok(document.querySelector('.conversation-outline-popover') !== null, 'IME Enter keeps popover open')
+      assert.ok(document.querySelector('.conversation-outline-popover') !== null, 'IME Enter and IME Escape keep popover open')
 
       const loadEarlierBtn = popover.querySelector<HTMLButtonElement>('.conversation-outline-earlier-btn')!
       assert.ok(loadEarlierBtn !== null)

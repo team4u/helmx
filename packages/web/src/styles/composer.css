@@ -56,7 +56,7 @@
 }
 .ask-dock-step-nav-btn:focus-visible:not(:disabled) { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring); }
 @media (hover: hover) {
-  .ask-dock-step-nav-btn:hover:not(:disabled) { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
+  .ask-dock-step-nav-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
 }
 .ask-dock-step-nav-btn:disabled { opacity: 0.35; cursor: default; }
 .ask-dock-step-counter { font-size: 11.5px; font-weight: 500; color: var(--fg-muted); padding: 0 4px; flex-shrink: 0; }
@@ -85,7 +85,7 @@
 .ask-dock-choice-btn--selected:focus-visible:not(:disabled) { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: inset 0 0 0 2px var(--focus-ring); }
 @media (hover: hover) {
   .ask-dock-choice-btn:hover:not(:disabled),
-  .ask-dock-choice-btn--selected:hover:not(:disabled) { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
+  .ask-dock-choice-btn--selected:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
   .ask-dock-choice-btn:hover:not(:disabled) .ask-dock-choice-key { background: var(--bg-elevated); color: var(--fg); }
 }
 .ask-dock-choice-btn:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -150,7 +150,7 @@
 }
 .ask-dock .composer-model-button:focus-visible:not(:disabled) { outline: none; border-color: var(--border-focus); background: var(--bg-subtle); box-shadow: 0 0 0 2px var(--focus-ring); }
 @media (hover: hover) {
-  .ask-dock .composer-model-button:hover:not(:disabled) { outline: none; border-color: var(--border-strong); background: var(--bg-subtle); box-shadow: none; }
+  .ask-dock .composer-model-button:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-subtle); }
 }
 .ask-dock .composer-model-button .composer-model-label { margin-right: auto; text-align: left; }
 
