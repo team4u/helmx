@@ -481,7 +481,22 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(planManifest.actions.find((a) => a.id === 'toggle')?.exposeToPrompt, false)
     assert.equal(planManifest.actions.find((a) => a.id === 'set_mode')?.exposeToPrompt, false)
     assert.equal(planManifest.actions.find((a) => a.id === 'get')?.exposeToPrompt, false)
-    assert.equal(planManifest.ui.find((u) => u.surface === 'commandPalette')?.spec.slash, 'plan')
+    const planHandoffAction = planManifest.actions.find((a) => a.id === 'handoff')
+    assert.equal(planHandoffAction?.visibility, 'public')
+    assert.equal(planHandoffAction?.exposeToPrompt, false)
+    assert.equal(planHandoffAction?.idempotent, false)
+    assert.deepEqual(planHandoffAction?.cli?.command, ['plan', 'handoff'])
+    const planToggleCommand = planManifest.ui.find(
+      (u) => u.surface === 'commandPalette' && u.spec.id === 'toggle-plan',
+    )?.spec
+    assert.equal(planToggleCommand?.slash, 'plan')
+    const planHandoffCommand = planManifest.ui.find(
+      (u) => u.surface === 'commandPalette' && u.spec.id === 'handoff',
+    )?.spec
+    assert.equal(planHandoffCommand?.slash, 'handoff')
+    assert.equal(planHandoffCommand?.acceptsArgs, true)
+    assert.equal(planHandoffCommand?.argField, 'args')
+    assert.equal(planHandoffCommand?.actionId, 'handoff')
     assert.equal(planManifest.ui.find((u) => u.surface === 'workbench.panel')?.spec.id, 'plan')
 
     const stepsManifest = kernel.plugins.getManifest('builtin:steps')
@@ -642,7 +657,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(btwManifest.docs.find((d) => d.name === 'btw')?.public, true)
     assert.deepEqual(
       btwManifest.actions.map((a) => a.id).sort(),
-      ['ask', 'dismiss', 'keep', 'stop'],
+      ['ask', 'dismiss', 'join', 'keep', 'stop'],
     )
     assert.ok(
       btwManifest.actions.every(
@@ -657,6 +672,10 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(
       btwManifest.ui.find((u) => u.surface === 'plugin.slot')?.spec.target,
       'builtin:composer/dock',
+    )
+    assert.equal(
+      btwManifest.ui.find((u) => u.surface === 'timeline.renderer')?.spec.id,
+      'btw-join-report',
     )
 
     const terminalManifest = kernel.plugins.getManifest('builtin:terminal')

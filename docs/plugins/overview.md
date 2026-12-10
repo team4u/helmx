@@ -35,7 +35,7 @@ flowchart LR
 
 | 分组 | 插件 ID | 名称 | 核心职责与关键能力 | 深度文档 |
 | :--- | :--- | :--- | :--- | :--- |
-| 协作与编排 | `builtin:plan` | 计划模式 | 只读调研、结构化澄清问答、计划草拟与 `AskDoc` 审批、产物归档与可选新上下文/模型交接；`CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 在规划期拦截非幂等写动作 | [plan](plan.md) |
+| 协作与编排 | `builtin:plan` | 计划模式 | 只读调研、结构化澄清问答、计划草拟与 `AskDoc` 审批、产物归档与可选新上下文/模型/跨角色交接（含独立 `/handoff`）；`CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 在规划期拦截非幂等写动作 | [plan](plan.md) |
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 当前会话经 `worktree_attach_current` / `worktree_detach_current` 原地取得 / 释放隔离 Git Worktree（不派子代理）；经 `agent_spawn` around 钩子为子代理分配、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
@@ -46,14 +46,14 @@ flowchart LR
 | 助手与模型治理 | `builtin:tiers` | 模型档位 | 语义模型档位（`tier/<id>`）、多套复用模板、`helmx.model-tiers` 能力提供与 `model-tiers` 受管技能 | [tiers](tiers.md) |
 | 助手与模型治理 | `builtin:magpie` | Magpie 网关 | 动态模型网关接入：模型目录同步、配额诊断、供应商详情插槽（`MODEL_PROVIDER_DETAIL_SECTION_SLOT`）与设置面板 | [magpie](magpie.md) |
 | 助手与模型治理 | `builtin:title` | 会话标题 | 人类顶层会话首轮完成后后台静默整理标题，提供 `/title` 命令按当前内容重整 | [title](title.md) |
-| 助手与模型治理 | `builtin:btw` | 旁路快问 (/btw) | `/btw` 临时分叉旁问（右舞台原生 `ConversationPane` 多轮追问、注意力门控 `<DockTrayRow>`、`inheritPromptPrefix` 缓存复用、Plan Mode 只读与 `agent_spawn` 守卫、一键转正 `keep` / 销毁 / 闲置回收） | [btw](btw.md) |
+| 助手与模型治理 | `builtin:btw` | 旁路快问 (/btw) | `/btw` 临时分叉与跨角色（`@<profileId>`）旁问（右舞台原生 `ConversationPane` 多轮追问、注意力门控 `<DockTrayRow>`、同角色 `inheritPromptPrefix` 缓存复用、选择性回灌 `join`、Plan Mode 只读与 `agent_spawn` 守卫、一键转正 `keep` / 销毁 / 闲置回收） | [btw](btw.md) |
 | 助手与模型治理 | `builtin:token-speed` | 解码速率 | 输入区状态栏实时解码速率（tok/s）、首字延迟与终态对账（失败/中止回合直接清零，只读展示） | [token-speed](token-speed.md) |
 | 助手与模型治理 | `builtin:context-receipt` | 上下文回执 | 每次请求的四桶上下文结构拆解、Prompt 前缀 SHA-256 稳定性对比（按模型与边界防误报）、近期历史查看与状态胶囊浮层 | [context-receipt](context-receipt.md) |
 | 界面渲染与过程 | `builtin:steps` | 实时步骤清单 | 由 `update_steps` 工具驱动的可折叠步骤进度条（`COMPOSER_DOCK_SLOT`）与紧凑时间线轨迹 | [steps](steps.md) |
 | 界面渲染与过程 | `builtin:changes` | 通用改动检视 | 工作台 `Changes` 面板（单文件彩色 Diff、会话内工作区/工作树切换）、分屏检视台与跨插件槽位贡献 | [changes](changes.md) |
 | 界面渲染与过程 | `builtin:json-render` | JSON 卡片渲染 | 接管 `ui` / `json-render` 代码围栏渲染安全声明式卡片，自举 `generative-ui` 受管技能 | [json-render](json-render.md) |
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
-| 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封 | [triggers](triggers.md) |
+| 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
 | 自动化与运维 | `builtin:terminal` | 跨节点持久终端 | 基于 EnvFabric `openPipeProcess`（`/ws/node-pipe`）、传输中立 `ctx.channel` 与按 Hub 隔离 `tmux -C` 的交互式 Web 终端，内置 `shell`/`agy`/`claude`/`codex` 预设、三轴状态角标、工作台/顶层分屏、`@` 引用与 `terminal` 受管技能 | [terminal](terminal.md) |
 | 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出：三个 `internal` 动作是唯一实现，原 `core:skills.kits_*` 身份（`run_action` / Workflow / `/api/skills/kits*` / `helmx skills kits*`）经 protocol `CoreOperationSpec.delegate` 委托到这些动作，并由动作目录按插件启停门控；经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力，内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |

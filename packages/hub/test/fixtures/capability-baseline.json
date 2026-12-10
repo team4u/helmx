@@ -1303,6 +1303,7 @@
         "conversationId",
         "keepOpen",
         "model",
+        "profileId",
         "question",
         "timeoutMs",
         "wait"
@@ -1313,6 +1314,16 @@
       "visibility": "public",
       "inputFields": [
         "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:btw:join",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "dismiss",
+        "note",
+        "selected"
       ]
     },
     {
@@ -1733,6 +1744,18 @@
       "visibility": "public",
       "inputFields": [
         "conversationId"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:plan:handoff",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "conversationId",
+        "model",
+        "note",
+        "profileId",
+        "thinkingLevel"
       ]
     },
     {
@@ -3231,6 +3254,7 @@
     "builtin:acp:sidebar.item:acp-agents",
     "builtin:btw:commandPalette:btw",
     "builtin:btw:plugin.slot:btw-dock",
+    "builtin:btw:timeline.renderer:btw-join-report",
     "builtin:changes:plugin.slot:preview-file-diff",
     "builtin:changes:plugin.slot:swarm-worktree-actions",
     "builtin:changes:plugin.slot:workflow-trace-inspect",
@@ -3262,6 +3286,7 @@
     "builtin:notes:screen:library",
     "builtin:notes:sidebar.item:notes-assistant",
     "builtin:notes:sidebar.item:notes-library",
+    "builtin:plan:commandPalette:handoff",
     "builtin:plan:commandPalette:toggle-plan",
     "builtin:plan:plugin.slot:plan-active-tray",
     "builtin:plan:plugin.slot:plan-menu-item",
@@ -3301,6 +3326,7 @@
     "builtin:title:commandPalette:generate-title",
     "builtin:token-speed:plugin.slot:token-speed-status",
     "builtin:triggers:commandPalette:triggers-open-webhooks",
+    "builtin:triggers:plugin.slot:profile-triggers-section",
     "builtin:triggers:screen:manager",
     "builtin:triggers:settings.panel:triggers-settings",
     "builtin:triggers:sidebar.item:triggers-manager",
