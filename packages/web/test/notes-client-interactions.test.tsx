@@ -1936,12 +1936,22 @@ describe('notes-client-interactions', () => {
       const overviewPreview = overviewCard.querySelector('.notes-card-excerpt')
       assert.ok(overviewPreview !== null && (overviewPreview.textContent ?? '').includes('Read the linked guide'))
 
-      // 2) Right-side `...` button is a sibling of `.notes-card-main` (not nested) and keyboard-reachable
+      // 2) Right-side `...` button is a sibling of `.notes-card-main` (not nested), uses single-stop roving (`tabindex="-1"`),
+      //    and is keyboard-reachable via ArrowRight from the card's primary trigger (returning via ArrowLeft)
       const ideaMainBtn = ideaCard.querySelector('.notes-card-main') as HTMLButtonElement | null
       const ideaMoreBtn = ideaCard.querySelector('.notes-card-more-btn') as HTMLButtonElement | null
       assert.ok(ideaMainBtn !== null && ideaMoreBtn !== null)
       assert.equal(ideaMainBtn.contains(ideaMoreBtn), false, '`...` trigger must not be nested inside card main button')
-      assert.notEqual(ideaMoreBtn.getAttribute('tabindex'), '-1', '`...` trigger must remain keyboard-reachable')
+      assert.equal(ideaMoreBtn.getAttribute('tabindex'), '-1', '`...` trigger participates in single-stop roving via ArrowRight')
+      ideaMainBtn.focus()
+      await act(async () => {
+        ideaMainBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+      })
+      assert.ok(document.activeElement === ideaMoreBtn, 'ArrowRight from card main button must focus `...` trigger')
+      await act(async () => {
+        ideaMoreBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      })
+      assert.ok(document.activeElement === ideaMainBtn, 'ArrowLeft from `...` trigger must return focus to card main button')
 
       // 3) Opening `...` menu must NOT open the note detail view, and Rename works end-to-end
       await openDropdownMenu(ideaMoreBtn)

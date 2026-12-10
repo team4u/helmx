@@ -926,9 +926,20 @@ describe('notes-client-editor', () => {
       assert.ok(newNoteBtn.title.includes('(N)'))
       assert.ok(editBtn.title.includes('(E)'))
 
-      // 1. Pressing `a` in reading mode without selection opens Notes Assistant with whole-note ref
+      const dispatchNotesCommand = (
+        commandId: 'new-note' | 'edit-note' | 'ask-ai-note',
+        panel: 'primary' | 'split' = 'primary',
+      ): void => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', {
+            detail: { action: 'run-plugin-command', panel, pluginId: 'builtin:notes', commandId },
+          }),
+        )
+      }
+
+      // 1. Triggering `ask-ai-note` (`A`) in reading mode without selection opens Notes Assistant with whole-note ref
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('ask-ai-note')
       })
       assert.equal(harness.logs.standbyCalls.length, 1)
       assert.deepEqual(harness.logs.standbyCalls[0], {
@@ -963,7 +974,7 @@ describe('notes-client-editor', () => {
       })
       assert.ok(stageHost.querySelector('[data-notes-selection-bar="true"]') !== null, 'selection bar opens on prose selection')
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('ask-ai-note')
       })
       assert.equal(harness.logs.standbyCalls.length, 2)
       assert.deepEqual(harness.logs.standbyCalls[1], {
@@ -984,18 +995,20 @@ describe('notes-client-editor', () => {
       })
       assert.ok(stageHost.querySelector('[data-notes-selection-bar="true"]') === null, 'selection bar dismisses after pressing A')
 
-      // 2. Pressing `e` in reading mode enters edit mode & focuses body editor
+      // 2. Triggering `edit-note` (`E`) in reading mode enters edit mode & focuses body editor
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('edit-note')
       })
       const pm = await waitForProseMirror(stageHost)
       await waitForCondition(() => document.activeElement === pm)
       assert.ok(document.activeElement === pm, 'pressing E must focus WYSIWYG body editor')
 
-      // While editing, pressing `n` or `a` inside editor must NOT hijack typing
+      // While editing, neither raw `n`/`a` nor host command events hijack editing
       await act(async () => {
         pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
         pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('new-note')
+        dispatchNotesCommand('ask-ai-note')
       })
       assert.equal(createSeq, 0, 'single keys while editing must not trigger shortcuts')
       assert.equal(harness.logs.standbyCalls.length, 2)
@@ -1009,9 +1022,9 @@ describe('notes-client-editor', () => {
       await flushMacrotask()
       await act(async () => {})
 
-      // 3. Pressing `n` in reading mode (or list mode) creates a new note, enters edit mode, and focuses title input
+      // 3. Triggering `new-note` (`N`) in reading mode (or list mode) creates a new note, enters edit mode, and focuses title input
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('new-note')
       })
       await flushMacrotask()
       await act(async () => {})
@@ -1091,11 +1104,22 @@ describe('notes-client-editor', () => {
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
       searchInput.blur()
 
+      const dispatchNotesCommand = (
+        commandId: 'new-note' | 'edit-note' | 'ask-ai-note',
+        panel: 'primary' | 'split' = 'primary',
+      ): void => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', {
+            detail: { action: 'run-plugin-command', panel, pluginId: 'builtin:notes', commandId },
+          }),
+        )
+      }
+
       // 3. Open overlay (TabStrip ... DropdownMenu) blocks E/A/N
       const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement
       await openDropdownMenu(tabMenuTrigger)
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('new-note')
       })
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
       // Close dropdown via Escape
@@ -1118,9 +1142,9 @@ describe('notes-client-editor', () => {
       primaryPane.appendChild(host)
 
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('edit-note', 'primary')
+        dispatchNotesCommand('ask-ai-note', 'primary')
+        dispatchNotesCommand('new-note', 'primary')
       })
       assert.equal(harness.logs.standbyCalls.length, 0, 'unfocused primary pane must ignore single-key shortcuts')
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
@@ -1129,7 +1153,7 @@ describe('notes-client-editor', () => {
       splitPane.removeAttribute('data-helmx-panel-focused')
       primaryPane.setAttribute('data-helmx-panel-focused', 'true')
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('edit-note', 'primary')
       })
       await waitForProseMirror(stageHost)
       assert.ok(stageHost.querySelector('h1.notes-doc-title') === null, 'focused pane handles E')

@@ -593,7 +593,17 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
       notesManifest.ui
         .filter((u) => u.surface === 'commandPalette')
         .map((u) => u.spec.id),
-      ['capture-conversation', 'create-note', 'open-assistant', 'open-library', 'view-all-notes', 'view-inbox'],
+      [
+        'ask-ai-note',
+        'capture-conversation',
+        'create-note',
+        'edit-note',
+        'new-note',
+        'open-assistant',
+        'open-library',
+        'view-all-notes',
+        'view-inbox',
+      ],
     )
     const captureCommand = notesManifest.ui.find(
       (u) => u.surface === 'commandPalette' && u.spec.id === 'capture-conversation',
@@ -723,7 +733,14 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
       terminalManifest.ui
         .filter((u) => u.surface === 'commandPalette')
         .map((u) => u.spec.id),
-      ['new-terminal', 'next-attention-terminal'],
+      [
+        'clear-terminal',
+        'new-terminal',
+        'next-attention-terminal',
+        'open-macros',
+        'search-terminal',
+        'toggle-sendbox',
+      ],
     )
   } finally {
     await app.close()

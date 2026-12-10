@@ -973,11 +973,19 @@ describe('notes-client-multidoc', () => {
 
     const mounted = await harness.mount({ path: 'topics/overview.md' })
     try {
+      const dispatchNotesCommand = (commandId: 'new-note' | 'edit-note' | 'ask-ai-note'): void => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', {
+            detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'builtin:notes', commandId },
+          }),
+        )
+      }
+
       // While active === false, N / E / A shortcuts MUST be ignored
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('edit-note')
+        dispatchNotesCommand('ask-ai-note')
+        dispatchNotesCommand('new-note')
       })
       assert.equal(harness.logs.actions.filter((a) => a.actionId === 'create').length, 0)
       assert.equal(harness.logs.standbyCalls.length, 0)
@@ -986,7 +994,7 @@ describe('notes-client-multidoc', () => {
       // Activating the tab re-enables E shortcut -> enters edit mode & pins host tab
       await mounted.setActive(true)
       await act(async () => {
-        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }))
+        dispatchNotesCommand('edit-note')
       })
       await waitForProseMirror(mounted.stageHost)
       assert.equal(harness.logs.pinCount, 1)
