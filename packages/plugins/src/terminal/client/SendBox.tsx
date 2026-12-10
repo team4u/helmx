@@ -85,6 +85,7 @@ import {
   parseWorkspaceFileList,
   pushSendBoxHistory,
   resolveShortcutIcon,
+  resolveTerminalProcessContext,
   selectSendBoxSnippetKeybindings,
   type AtMentionContext,
   type KeybindingRunner,
@@ -101,6 +102,9 @@ export interface SendBoxProps {
   terminalId?: string
   nodeId?: string
   activePresetId?: string
+  activeProcess?: string
+  foregroundCommand?: string
+  processOverride?: string | null
   preferencesOverride?: TerminalPreferencesDoc
   disabled?: boolean
   mode?: 'desktop' | 'mobile'
@@ -108,7 +112,7 @@ export interface SendBoxProps {
   onSendSequence: (sequence: string) => void
   onRunKeybinding?: (binding: TerminalKeybinding) => void
   onOpenShortcutsManager?: () => void
-  onSaveDraftAsMacro?: (text: string) => void
+  onSaveDraftAsMacro?: (text: string, process?: string) => void
   onFocus?: () => void
   onClose?: () => void
   autoFocus?: boolean
@@ -245,6 +249,9 @@ export function SendBox({
   terminalId,
   nodeId,
   activePresetId,
+  activeProcess,
+  foregroundCommand,
+  processOverride = null,
   preferencesOverride,
   disabled = false,
   mode = 'mobile',
@@ -319,6 +326,7 @@ export function SendBox({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const addMenuOpenRef = useRef(false)
   const skipAddMenuCloseFocusRef = useRef(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const textRef = useRef(text)
@@ -586,15 +594,28 @@ export function SendBox({
     !disabled && !hasActiveMods && templateSession === null && dismissedSlashText !== text
       ? extractSlashShortcutContext(text)
       : null
+  const processContext = useMemo(
+    () =>
+      resolveTerminalProcessContext({
+        activePresetId,
+        activeProcess,
+        foregroundCommand,
+        processOverride,
+      }),
+    [activePresetId, activeProcess, foregroundCommand, processOverride],
+  )
   const slashPartitioned = useMemo(
     () =>
       slashContext !== null
         ? filterSlashKeybindings(prefs.keybindings, slashContext.query, {
             mode,
             activePresetId,
+            activeProcess,
+            foregroundCommand,
+            processOverride,
           })
         : null,
-    [slashContext, prefs.keybindings, mode, activePresetId],
+    [slashContext, prefs.keybindings, mode, activePresetId, activeProcess, foregroundCommand, processOverride],
   )
   const slashItems = slashPartitioned?.flat ?? []
   const slashOpen = slashContext !== null && slashItems.length > 0
@@ -1007,8 +1028,15 @@ export function SendBox({
   }
 
   const sendBoxSnippets = useMemo(
-    () => selectSendBoxSnippetKeybindings(prefs.keybindings, { mode, activePresetId }),
-    [prefs.keybindings, mode, activePresetId],
+    () =>
+      selectSendBoxSnippetKeybindings(prefs.keybindings, {
+        mode,
+        activePresetId,
+        activeProcess,
+        foregroundCommand,
+        processOverride,
+      }),
+    [prefs.keybindings, mode, activePresetId, activeProcess, foregroundCommand, processOverride],
   )
   const draftTextForSave =
     templateSession !== null
@@ -1040,7 +1068,13 @@ export function SendBox({
           >
             <PopoverHeader
               title={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
-              subtitle={slashContext.query ? `/${slashContext.query}` : '/'}
+              subtitle={
+                processContext.effectiveProcess
+                  ? `${processContext.effectiveProcess} · ${slashContext.query ? `/${slashContext.query}` : '/'}`
+                  : slashContext.query
+                    ? `/${slashContext.query}`
+                    : '/'
+              }
               trailing={
                 <Kbd size="sm" desktopOnly>
                   {t(TERMINAL_INPUT_COPY.popoverNavHint)}
@@ -1084,6 +1118,7 @@ export function SendBox({
                         key={kb.id}
                         binding={kb}
                         optionRole
+                        showProcessBadges
                         active={slashListNav.activeIndex === flatIndex}
                         disabled={disabled}
                         itemRef={slashListNav.getItemRef(flatIndex)}
@@ -1247,6 +1282,7 @@ export function SendBox({
             {showUnifiedPlusMenu ? (
               <DropdownMenu
                 onOpenChange={(open) => {
+                  addMenuOpenRef.current = open
                   if (open) skipAddMenuCloseFocusRef.current = false
                 }}
               >
@@ -1275,6 +1311,10 @@ export function SendBox({
                   sideOffset={8}
                   className="term-sendbox-add-popover"
                   onCloseAutoFocus={(e) => {
+                    if (addMenuOpenRef.current) {
+                      e.preventDefault()
+                      return
+                    }
                     if (skipAddMenuCloseFocusRef.current) {
                       skipAddMenuCloseFocusRef.current = false
                       e.preventDefault()
@@ -1362,6 +1402,7 @@ export function SendBox({
                               templateSessionRef.current !== null
                                 ? templateSessionRef.current.template
                                 : draftTextForSave,
+                              processContext.effectiveProcess,
                             )
                           }}
                         >

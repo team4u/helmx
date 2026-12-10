@@ -160,10 +160,12 @@ export interface TerminalViewportProps {
   controllerRef?: RefObject<TerminalViewportController | null>
   preferences?: TerminalPreferencesDoc
   shortcutsPinned?: boolean
+  processOverride?: string | null
+  onProcessOverrideChange?: (next: string | null) => void
   onUnpinShortcuts?: () => void
   onOpenShortcutsPopover?: () => void
   onOpenShortcutsManager?: () => void
-  onSaveDraftAsMacro?: (text: string) => void
+  onSaveDraftAsMacro?: (text: string, process?: string) => void
   onOpenToolbarManager?: () => void
   onViewportStateChange?: (state: TerminalViewportUiState) => void
   onRuntimeUpdate?: (detail: TerminalRuntimeDetail) => void
@@ -183,6 +185,8 @@ export function TerminalViewport({
   controllerRef,
   preferences,
   shortcutsPinned = false,
+  processOverride = null,
+  onProcessOverrideChange,
   onUnpinShortcuts,
   onOpenShortcutsPopover,
   onOpenShortcutsManager,
@@ -1428,9 +1432,13 @@ export function TerminalViewport({
         <DesktopMacroStrip
           disabled={controlsDisabled}
           activePresetId={terminal.presetId}
+          activeProcess={terminal.activeProcess}
+          foregroundCommand={terminal.foregroundCommand}
+          processOverride={processOverride}
           preferencesOverride={preferences}
           onSendSequence={handleSendMobileSequence}
           onInsertToSendBox={handleInsertToSendBox}
+          onOpenProcessSwitcher={onOpenShortcutsPopover}
           onOpenManager={onOpenShortcutsManager}
           onUnpin={onUnpinShortcuts}
         />
@@ -1519,6 +1527,9 @@ export function TerminalViewport({
             terminalId={terminal.id}
             nodeId={terminal.nodeId}
             activePresetId={terminal.presetId}
+            activeProcess={terminal.activeProcess}
+            foregroundCommand={terminal.foregroundCommand}
+            processOverride={processOverride}
             preferencesOverride={preferences}
             disabled={inputLocked}
             onBlockedAttempt={revealTransientStatusNow}
@@ -1561,6 +1572,10 @@ export function TerminalViewport({
         terminalId={terminal.id}
         nodeId={terminal.nodeId}
         activePresetId={terminal.presetId}
+        activeProcess={terminal.activeProcess}
+        foregroundCommand={terminal.foregroundCommand}
+        processOverride={processOverride}
+        onProcessOverrideChange={onProcessOverrideChange}
         modifiers={modifiers}
         onModifiersChange={setModifiers}
         preferences={preferences}

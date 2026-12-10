@@ -56,6 +56,8 @@ import {
   getToolbarItemLocalizedLabel,
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
+  normalizeProcessScope,
+  parseProcessScopesInput,
   resolveMobileToolbarItem,
   type KeybindingQuickTemplate,
   type MacroChordDraft,
@@ -123,6 +125,9 @@ export interface MacroListViewProps {
   filteredList: readonly { kb: TerminalKeybinding; originalIndex: number }[]
   listSearch: string
   onListSearchChange: (next: string) => void
+  availableProcesses?: readonly string[]
+  processFilter?: string
+  onProcessFilterChange?: (next: string) => void
   mobileBarSet: ReadonlySet<string>
   saving: boolean
   onCreate: () => void
@@ -136,6 +141,9 @@ export function MacroListView({
   filteredList,
   listSearch,
   onListSearchChange,
+  availableProcesses = [],
+  processFilter = 'all',
+  onProcessFilterChange,
   mobileBarSet,
   saving,
   onCreate,
@@ -148,9 +156,10 @@ export function MacroListView({
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
   const ptrDragRef = useRef<{ from: number; over: number } | null>(null)
+  const reorderEnabled = listSearch.trim() === '' && processFilter === 'all' && !saving
 
   const handlePointerDown = (index: number, e: ReactPointerEvent<HTMLButtonElement>): void => {
-    if (listSearch.trim() !== '' || (e.pointerType === 'mouse' && e.button !== 0)) return
+    if (!reorderEnabled || (e.pointerType === 'mouse' && e.button !== 0)) return
     e.preventDefault()
     ptrDragRef.current = { from: index, over: index }
     setDragIdx(index)
@@ -195,7 +204,7 @@ export function MacroListView({
     focusKind: 'handle' | 'up' | 'down',
   ): void => {
     const to = from + delta
-    if (to < 0 || to >= bindings.length || saving || listSearch.trim() !== '') return
+    if (to < 0 || to >= bindings.length || !reorderEnabled) return
     onReorder(from, to)
     const restoreFocus = (): void => {
       const root = listRef.current
@@ -261,6 +270,40 @@ export function MacroListView({
         placeholder={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
         ariaLabel={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
       />
+      {availableProcesses.length > 0 && onProcessFilterChange ? (
+        <div className="term-process-scope-bar" data-testid="terminal-kb-process-filter">
+          <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)}>
+            <ToggleChip
+              size="xs"
+              selected={processFilter === 'all'}
+              data-testid="terminal-kb-filter-all"
+              onClick={() => onProcessFilterChange('all')}
+            >
+              {t(TERMINAL_INPUT_COPY.kbFilterAll)}
+            </ToggleChip>
+            <ToggleChip
+              size="xs"
+              selected={processFilter === 'common'}
+              data-testid="terminal-kb-filter-common"
+              onClick={() => onProcessFilterChange('common')}
+            >
+              {t(TERMINAL_INPUT_COPY.kbFilterCommon)}
+            </ToggleChip>
+            {availableProcesses.map((proc) => (
+              <ToggleChip
+                key={proc}
+                size="xs"
+                mono
+                selected={processFilter === proc}
+                data-testid={`terminal-kb-filter-${proc}`}
+                onClick={() => onProcessFilterChange(proc)}
+              >
+                {proc}
+              </ToggleChip>
+            ))}
+          </ToggleChipGroup>
+        </div>
+      ) : null}
       {filteredList.length === 0 ? (
         <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} />
       ) : (
@@ -271,7 +314,8 @@ export function MacroListView({
               const redundant = isShortcutSummaryRedundant(kb.label, summary)
               const compactKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
               const pinnedOnBar = mobileBarSet.has(`kb:${kb.id}`)
-              const canDrag = listSearch.trim() === '' && !saving
+              const canDrag = reorderEnabled
+              const processBadges = kb.processes ?? []
               return (
                 <div
                   key={kb.id}
@@ -335,8 +379,18 @@ export function MacroListView({
                       ) : undefined
                     }
                     trailing={
-                      pinnedOnBar || kb.target === 'sendbox' ? (
-                        <div className="flex-row-sm shrink-0">
+                      pinnedOnBar || kb.target === 'sendbox' || processBadges.length > 0 ? (
+                        <div className="flex-row-sm shrink-0 flex-wrap">
+                          {processBadges.slice(0, 2).map((proc) => (
+                            <Badge key={proc} tone="neutral" className="mono">
+                              {proc}
+                            </Badge>
+                          ))}
+                          {processBadges.length > 2 ? (
+                            <Badge tone="neutral" className="mono">
+                              +{processBadges.length - 2}
+                            </Badge>
+                          ) : null}
                           {pinnedOnBar ? (
                             <Badge tone="accent">{t(TERMINAL_INPUT_COPY.kbOnMobileBarBadge)}</Badge>
                           ) : null}
@@ -414,7 +468,8 @@ export interface MacroEditorFormProps {
   icon: HelmxIconName
   showInDesktop: boolean
   pinToMobileBar: boolean
-  presetIds: readonly string[]
+  processes: readonly string[]
+  knownProcesses?: readonly string[]
   presets?: readonly TerminalPreset[]
   recording: boolean
   onBack: () => void
@@ -433,7 +488,8 @@ export interface MacroEditorFormProps {
   onIconChange: (next: HelmxIconName) => void
   onPinToMobileBarChange: (next: boolean) => void
   onShowInDesktopChange: (next: boolean) => void
-  onTogglePresetId: (presetId: string) => void
+  onToggleProcess: (processName: string) => void
+  onAddProcesses: (processNames: readonly string[]) => void
 }
 
 export function MacroEditorForm({
@@ -450,7 +506,8 @@ export function MacroEditorForm({
   icon,
   showInDesktop,
   pinToMobileBar,
-  presetIds,
+  processes,
+  knownProcesses,
   presets,
   recording,
   onBack,
@@ -469,7 +526,8 @@ export function MacroEditorForm({
   onIconChange,
   onPinToMobileBarChange,
   onShowInDesktopChange,
-  onTogglePresetId,
+  onToggleProcess,
+  onAddProcesses,
 }: MacroEditorFormProps): ReactNode {
   const t = usePluginTranslator()
   const [pickerTab, setPickerTab] = useState<PickerTabId>('nav')
@@ -477,9 +535,29 @@ export function MacroEditorForm({
   const [textDraft, setTextDraft] = useState('')
   const [delayDraft, setDelayDraft] = useState('40')
   const [rawDraft, setRawDraft] = useState('')
+  const [customProcessDraft, setCustomProcessDraft] = useState('')
   const [showRawBuilder, setShowRawBuilder] = useState(() => steps.some((s) => s.kind === 'raw'))
   const [slotBuilderOpen, setSlotBuilderOpen] = useState(false)
   const commandTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const handleCommitCustomProcess = (): void => {
+    const parsed = parseProcessScopesInput(customProcessDraft)
+    if (parsed.length === 0) return
+    onAddProcesses(parsed)
+    setCustomProcessDraft('')
+  }
+
+  const processChipCandidates: Array<{ id: string; label: string }> = []
+  const seenCandidates = new Set<string>()
+  const pushCandidate = (rawId: string, displayLabel?: string): void => {
+    const norm = normalizeProcessScope(rawId)
+    if (norm === '' || seenCandidates.has(norm)) return
+    seenCandidates.add(norm)
+    processChipCandidates.push({ id: norm, label: displayLabel ?? norm })
+  }
+  for (const p of presets ?? []) pushCandidate(p.id, p.id)
+  for (const kp of knownProcesses ?? []) pushCandidate(kp, kp)
+  for (const selected of processes) pushCandidate(selected, selected)
 
   const handleInsertSlotToken = (token: string): void => {
     const el = commandTextareaRef.current
@@ -1008,26 +1086,55 @@ export function MacroEditorForm({
         </Stack>
       </Card>
 
-      {presets && presets.length > 0 ? (
-        <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false}>
-          <Stack gap="xs">
+      <Field label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)} htmlFor={false}>
+        <Stack gap="xs">
+          {processChipCandidates.length > 0 ? (
             <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)}>
-              {presets.map((p) => (
+              {processChipCandidates.map((item) => (
                 <ToggleChip
-                  key={p.id}
-                  selected={presetIds.includes(p.id)}
-                  onClick={() => onTogglePresetId(p.id)}
+                  key={item.id}
+                  mono
+                  selected={processes.includes(item.id)}
+                  data-testid={`terminal-kb-process-chip-${item.id}`}
+                  onClick={() => onToggleProcess(item.id)}
                 >
-                  {p.name}
+                  {item.label}
                 </ToggleChip>
               ))}
             </ToggleChipGroup>
-            {presetIds.length === 0 ? (
-              <span className="text-muted">{t(TERMINAL_INPUT_COPY.kbPresetScopeAll)}</span>
-            ) : null}
-          </Stack>
-        </Field>
-      ) : null}
+          ) : null}
+          <div className="term-process-custom-row">
+            <Input
+              size="sm"
+              mono
+              value={customProcessDraft}
+              placeholder={t(TERMINAL_INPUT_COPY.kbProcessCustomPlaceholder)}
+              aria-label={t(TERMINAL_INPUT_COPY.kbProcessCustomPlaceholder)}
+              data-testid="terminal-kb-process-custom-input"
+              onChange={(e) => setCustomProcessDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  handleCommitCustomProcess()
+                }
+              }}
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={parseProcessScopesInput(customProcessDraft).length === 0}
+              data-testid="terminal-kb-process-custom-add"
+              onClick={handleCommitCustomProcess}
+            >
+              {t(TERMINAL_INPUT_COPY.kbProcessCustomAdd)}
+            </Button>
+          </div>
+          {processes.length === 0 ? (
+            <HelperText>{t(TERMINAL_INPUT_COPY.kbPresetScopeAll)}</HelperText>
+          ) : null}
+        </Stack>
+      </Field>
     </Stack>
   )
 }

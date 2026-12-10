@@ -171,6 +171,7 @@ import {
   classifyGenericAgentScreen,
   detectAgentKindFromCommand,
   detectAgentKindFromProcessArgs,
+  extractDirectChildProcessInfo,
   findEphemeralDescendantPids,
   isInteractiveShellCommand,
   matchBlockedTailHeuristic,
@@ -1251,6 +1252,28 @@ describe('builtin:terminal 3-axis state machine & summary projector', () => {
       'codex',
     )
     assert.equal(detectAgentKindFromProcessArgs('node /workspace/my-app/server.js'), null)
+
+    // Direct-child POSIX `ps -eo pid=,ppid=,args=` extraction: resolves wrapped CLI (`pi`), ignores grandchild tools (`git`/`vitest`)
+    const psTable = [
+      '  100    1 -zsh',
+      '  200  100 node /root/.pi/agent/install/releases/1.0/node_modules/.bin/pi --model foo',
+      '  300  200 git status',
+      '  301  200 node /workspace/node_modules/.bin/vitest run',
+    ].join('\n')
+    assert.deepEqual(extractDirectChildProcessInfo(psTable, 100), {
+      processName: 'pi',
+      detectedAgent: null,
+    })
+
+    const claudePsTable = [
+      '  100    1 /bin/bash',
+      '  210  100 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js',
+      '  310  210 rg pattern src/',
+    ].join('\n')
+    assert.deepEqual(extractDirectChildProcessInfo(claudePsTable, 100), {
+      processName: 'claude',
+      detectedAgent: 'claude',
+    })
 
     // Shell mode transitions: zsh (idle_hint, no unread) -> vim (unknown) -> zsh (idle_hint + unreadAttention)
     const sm = new TerminalStateMachine({
@@ -2887,12 +2910,12 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
             stdout: 'TMUX_FOUND=1\nTMUX_VERSION=tmux 3.5a\nCAP_SUBSCRIPTION=0\nCAP_PAUSE_AFTER=0\nCAP_SEND_KEYS_HEX=1\n',
           }
         }
-        if (command === 'ps' && args.includes('4242')) {
+        if (command === 'ps' && args.includes('pid=,ppid=,args=')) {
           psProbeOptions.push(options)
           return {
             exitCode: 0,
             stderr: '',
-            stdout: 'node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n',
+            stdout: '  4243  4242 node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js\n',
           }
         }
         if (command === 'tmux' && args.includes('new-session')) {
@@ -4452,8 +4475,8 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
     )
   })
 
-  it('validates keybinding presetIds and target, clears screen safely, and prunes exited terminals', async () => {
-    // 1. Keybinding presetIds & target validation
+  it('validates keybinding processes and target, clears screen safely, and prunes exited terminals', async () => {
+    // 1. Keybinding processes & target validation (strips path prefix, lowercases, deduplicates)
     const defaults = normalizePreferencesDoc(undefined)
     const saved = applyPreferencesSave(
       defaults,
@@ -4465,14 +4488,14 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
             icon: 'terminal',
             steps: [{ kind: 'text', value: 'git commit -m ""' }],
             showInDesktop: true,
-            presetIds: ['shell', 'agy', 'shell'],
+            processes: ['/usr/local/bin/PI', 'agy', 'pi'],
             target: 'sendbox',
           },
         ],
       },
       1_700_000_000_000,
     )
-    assert.deepEqual(saved.keybindings[0]?.presetIds, ['shell', 'agy'])
+    assert.deepEqual(saved.keybindings[0]?.processes, ['pi', 'agy'])
     assert.equal(saved.keybindings[0]?.target, 'sendbox')
     assert.throws(
       () =>

@@ -6078,7 +6078,7 @@ describe('builtin:terminal client frontend', () => {
             { kind: 'key' as const, value: 'Enter' },
           ],
           showInDesktop: true,
-          presetIds: ['claude'],
+          processes: ['claude'],
         },
         {
           id: 'kb-review-tpl',
@@ -6087,7 +6087,7 @@ describe('builtin:terminal client frontend', () => {
           target: 'sendbox' as const,
           steps: [{ kind: 'text' as const, value: '/review' }],
           showInDesktop: true,
-          presetIds: ['claude'],
+          processes: ['claude'],
         },
         {
           id: 'kb-codex-only',
@@ -6095,7 +6095,7 @@ describe('builtin:terminal client frontend', () => {
           icon: 'terminal',
           steps: [{ kind: 'text' as const, value: '/help' }],
           showInDesktop: true,
-          presetIds: ['codex'],
+          processes: ['codex'],
         },
         {
           id: 'kb-mobile-only',
@@ -6167,7 +6167,7 @@ describe('builtin:terminal client frontend', () => {
       })
       sent.length = 0
 
-      // 1. Typing `/` opens the shared Radix Popover portal with desktop filtering & preset grouping.
+      // 1. Typing `/` opens the shared Radix Popover portal with desktop filtering & active-process scoping (hides unrelated processes on empty query).
       await typeIntoSendBox('/')
       const layer = slashLayer()
       assert.ok(layer !== null, 'slash popover opens on leading /')
@@ -6175,18 +6175,17 @@ describe('builtin:terminal client frontend', () => {
       assert.ok(mounted.container.contains(layer) === false, 'portal renders outside SendBox layout')
       assert.ok(document.activeElement === ta, 'opening slash popover preserves textarea focus')
       assert.ok(layer.querySelector('.popover-header-trailing kbd') !== null, 'header shows Kbd nav hint')
-      const sectionLabels = Array.from(layer.querySelectorAll('.term-shortcut-section-label')).map(
-        (el) => el.textContent?.trim(),
-      )
-      assert.deepEqual(sectionLabels, ['Recommended for this preset', 'Other presets'])
       const options = Array.from(layer.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-      assert.equal(options.length, 4, 'desktop mode hides showInDesktop=false shortcut')
+      assert.equal(options.length, 3, 'empty / lists active-process + common shortcuts only (hides codex-only & showInDesktop=false)')
       assert.equal(options[0]?.dataset.active, 'true', 'first matching shortcut is highlighted immediately')
 
-      // 2. ArrowDown navigates list instead of recalling history; Enter executes terminal macro without polluting history.
+      // 2. ArrowDown navigates list instead of recalling history; Enter executes active-process macro without polluting history.
+      assert.equal(options[0]?.textContent?.includes('/compact'), true, 'active-process shortcut ranks ahead of common')
       await press('ArrowDown')
       assert.equal(options[1]?.dataset.active, 'true')
       assert.equal(ta.value, '/', 'ArrowDown never recalls history while slash popover is open')
+      await press('ArrowUp')
+      assert.equal(options[0]?.dataset.active, 'true')
       await press('Enter')
       assert.ok(slashLayer() === null)
       assert.equal(ta.value, '', 'terminal macro clears /query')

@@ -520,6 +520,7 @@ export function synthesizeTerminalList(
         unreadAttention: summary?.unreadAttention ?? runtime?.unreadAttention ?? false,
         attachedClients: summary?.attachedClients ?? runtime?.attachedClients ?? 0,
         ...opt('foregroundCommand', runtime?.foregroundCommand),
+        ...opt('activeProcess', runtime?.activeProcess),
         ...opt('paneTitle', runtime?.paneTitle),
         ...opt('cols', runtime?.cols),
         ...opt('rows', runtime?.rows),
@@ -995,6 +996,7 @@ export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDe
     const id = entry ? readTrimmed(entry, 'id') : undefined
     if (!entry || !id) continue
     const rawFg = readStr(entry, 'foregroundCommand')
+    const rawActiveProc = readStr(entry, 'activeProcess')
     const rawTitle = readStr(entry, 'paneTitle')
     const rawErrMsg = readStr(entry, 'errorMessage')
     const rawClients = readOptFiniteNum(entry, 'attachedClients')
@@ -1007,6 +1009,7 @@ export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDe
       ...opt('unreadAttention', readOptBool(entry, 'unreadAttention')),
       ...opt('attachedClients', rawClients !== undefined ? Math.max(0, Math.floor(rawClients)) : undefined),
       ...opt('foregroundCommand', rawFg !== undefined && rawFg.trim() !== '' ? rawFg : undefined),
+      ...opt('activeProcess', rawActiveProc !== undefined && rawActiveProc.trim() !== '' ? rawActiveProc : undefined),
       ...opt('paneTitle', rawTitle !== undefined && rawTitle.trim() !== '' ? rawTitle : undefined),
       ...opt('cols', readOptFiniteNum(entry, 'cols')),
       ...opt('rows', readOptFiniteNum(entry, 'rows')),

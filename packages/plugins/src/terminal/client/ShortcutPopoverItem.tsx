@@ -22,6 +22,7 @@ export interface ShortcutPopoverItemProps {
   disabled?: boolean
   running?: boolean
   optionRole?: boolean
+  showProcessBadges?: boolean
   itemRef?: (node: HTMLElement | null) => void
   onSelect: (binding: TerminalKeybinding) => void
   onHover?: () => void
@@ -33,6 +34,7 @@ export function ShortcutPopoverItem({
   disabled = false,
   running = false,
   optionRole = false,
+  showProcessBadges = false,
   itemRef,
   onSelect,
   onHover,
@@ -41,6 +43,10 @@ export function ShortcutPopoverItem({
   const summary = formatKeybindingStepsSummary(binding.steps)
   const redundant = isShortcutSummaryRedundant(binding.label, summary)
   const compactKbd = !redundant && isCompactShortcutKbd(binding.steps, summary)
+  const processLabel =
+    showProcessBadges && binding.processes && binding.processes.length > 0
+      ? binding.processes.slice(0, 2).join(', ')
+      : undefined
 
   return (
     <PopoverItem
@@ -61,10 +67,19 @@ export function ShortcutPopoverItem({
       trailing={
         running ? (
           <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
-        ) : binding.target === 'sendbox' ? (
-          <Badge tone="neutral">{t(TERMINAL_INPUT_COPY.kbInsertIntoSendBoxBadge)}</Badge>
-        ) : compactKbd ? (
-          <Kbd size="sm">{summary}</Kbd>
+        ) : processLabel || binding.target === 'sendbox' || compactKbd ? (
+          <div className="flex-row-sm shrink-0">
+            {processLabel ? (
+              <Badge tone="neutral" className="mono">
+                {processLabel}
+              </Badge>
+            ) : null}
+            {binding.target === 'sendbox' ? (
+              <Badge tone="neutral">{t(TERMINAL_INPUT_COPY.kbInsertIntoSendBoxBadge)}</Badge>
+            ) : compactKbd ? (
+              <Kbd size="sm">{summary}</Kbd>
+            ) : null}
+          </div>
         ) : undefined
       }
       onMouseDown={(e) => e.preventDefault()}

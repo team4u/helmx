@@ -45,6 +45,7 @@ import {
 } from './contracts.js'
 
 const PRESET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/
+const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const PROBE_BINARY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
 const MODEL_FLAG_PATTERN = /^--?[A-Za-z0-9][A-Za-z0-9-]{0,31}$/
 const KEYBINDING_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/
@@ -614,6 +615,13 @@ export function pruneSessionLaunch(launch: TerminalLaunchDoc, keep: ReadonlySet<
 
 export type { TerminalPreferencesSaveInput } from './contracts.js'
 
+function normalizeProcessScopeInput(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ''
+  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  return (slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed).toLowerCase()
+}
+
 function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
   return {
     id: kb.id,
@@ -625,7 +633,7 @@ function cloneKeybinding(kb: TerminalKeybinding): TerminalKeybinding {
       ...(s.delayMs !== undefined ? { delayMs: s.delayMs } : {}),
     })),
     ...(kb.showInDesktop !== undefined ? { showInDesktop: kb.showInDesktop } : {}),
-    ...(kb.presetIds !== undefined && kb.presetIds.length > 0 ? { presetIds: [...kb.presetIds] } : {}),
+    ...(kb.processes !== undefined && kb.processes.length > 0 ? { processes: [...kb.processes] } : {}),
     ...(kb.target !== undefined ? { target: kb.target } : {}),
     ...(kb.builtin !== undefined ? { builtin: kb.builtin } : {}),
   }
@@ -704,21 +712,27 @@ export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): Ter
     const steps = item.steps.map((s: TerminalKeybindingStep, idx: number) => validateKeybindingStep(s, idx))
     const showInDesktop = typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
 
-    let presetIds: string[] | undefined
-    if (item.presetIds !== undefined) {
-      if (!Array.isArray(item.presetIds) || item.presetIds.length > 16) {
-        throw validationError(`keybindings[${i}].presetIds must be an array of at most 16 preset IDs`)
+    let processes: string[] | undefined
+    if (item.processes !== undefined) {
+      if (!Array.isArray(item.processes) || item.processes.length > 16) {
+        throw validationError(`keybindings[${i}].processes must be an array of at most 16 process names`)
       }
-      const seenPresets = new Set<string>()
-      const validatedPresets: string[] = []
-      for (const rawPresetId of item.presetIds) {
-        if (typeof rawPresetId !== 'string' || !PRESET_ID_PATTERN.test(rawPresetId.trim())) {
-          throw validationError(`keybindings[${i}].presetIds contains invalid preset id '${String(rawPresetId)}'`)
+      const seenProcesses = new Set<string>()
+      const validatedProcesses: string[] = []
+      for (const rawProcess of item.processes) {
+        if (typeof rawProcess !== 'string') {
+          throw validationError(`keybindings[${i}].processes contains invalid process name '${String(rawProcess)}'`)
         }
-        const pid = rawPresetId.trim()
-        if (!seenPresets.has(pid)) { seenPresets.add(pid); validatedPresets.push(pid) }
+        const normalized = normalizeProcessScopeInput(rawProcess)
+        if (!PROCESS_SCOPE_PATTERN.test(normalized)) {
+          throw validationError(`keybindings[${i}].processes contains invalid process name '${String(rawProcess)}'`)
+        }
+        if (!seenProcesses.has(normalized)) {
+          seenProcesses.add(normalized)
+          validatedProcesses.push(normalized)
+        }
       }
-      if (validatedPresets.length > 0) presetIds = validatedPresets
+      if (validatedProcesses.length > 0) processes = validatedProcesses
     }
 
     let target: 'terminal' | 'sendbox' | undefined
@@ -736,7 +750,7 @@ export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): Ter
       ...(icon !== undefined ? { icon } : {}),
       steps,
       ...(showInDesktop !== undefined ? { showInDesktop } : {}),
-      ...(presetIds !== undefined ? { presetIds } : {}),
+      ...(processes !== undefined ? { processes } : {}),
       ...(target !== undefined ? { target } : {}),
       ...(builtin !== undefined ? { builtin } : {}),
     })

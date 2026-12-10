@@ -1929,7 +1929,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           label: 'Agy Compact',
           icon: 'sparkles',
           steps: [{ kind: 'text', value: '/compact' }],
-          presetIds: ['agy'],
+          processes: ['agy'],
           showInDesktop: true,
         },
         {
@@ -1937,8 +1937,15 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           label: 'Git Status',
           icon: 'terminal',
           steps: [{ kind: 'text', value: 'git status' }],
-          presetIds: ['shell'],
+          processes: ['shell'],
           target: 'sendbox',
+          showInDesktop: true,
+        },
+        {
+          id: 'kb-common-esc',
+          label: 'Esc',
+          icon: 'shield',
+          steps: [{ kind: 'key', value: 'Escape' }],
           showInDesktop: true,
         },
       ],
@@ -1947,12 +1954,16 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     }
 
     const { DesktopMacroStrip } = await import('../src/terminal/client/ShortcutDrawers.tsx')
+    let switcherOpened = 0
     const mounted = await mountInHost(
       React.createElement(DesktopMacroStrip, {
         activePresetId: 'shell',
         preferencesOverride: customPrefs,
         onSendSequence: (seq: string) => sent.push(seq),
         onInsertToSendBox: (text: string) => inserted.push(text),
+        onOpenProcessSwitcher: () => {
+          switcherOpened += 1
+        },
         onUnpin: () => {
           unpinned += 1
         },
@@ -1962,11 +1973,18 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     try {
       const strip = mounted.container.querySelector('[data-testid="terminal-desktop-macro-strip"]')
       assert.ok(strip !== null)
+      const scopeChip = strip.querySelector<HTMLButtonElement>('[data-testid="terminal-macro-strip-scope-chip"]')
+      assert.ok(scopeChip !== null && (scopeChip.textContent ?? '').includes('shell'))
+      await act(async () => {
+        scopeChip.click()
+      })
+      assert.equal(switcherOpened, 1)
+
       const chips = [...strip.querySelectorAll<HTMLButtonElement>('.term-desktop-macro-chip')]
+      // Strip strictly shows active process ('shell') + common ('Esc'), hiding unrelated 'agy' shortcut
       assert.equal(chips.length, 2)
-      // Active preset ('shell') macro is prioritized first
       assert.ok((chips[0]!.textContent ?? '').includes('Git Status'))
-      assert.ok((chips[1]!.textContent ?? '').includes('Agy Compact'))
+      assert.ok((chips[1]!.textContent ?? '').includes('Esc'))
 
       // Clicking sendbox-target macro calls onInsertToSendBox without firing directly to PTY
       await act(async () => {
@@ -1975,11 +1993,11 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.deepEqual(inserted, ['git status'])
       assert.deepEqual(sent, [])
 
-      // Clicking terminal-target macro sends directly
+      // Clicking terminal-target common macro sends directly
       await act(async () => {
         chips[1]!.click()
       })
-      assert.deepEqual(sent, ['/compact'])
+      assert.deepEqual(sent, ['\x1b'])
 
       // Unpin works
       const unpinBtn = strip.querySelector(
@@ -3087,7 +3105,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           { kind: 'key' as const, value: 'Enter' },
         ],
         showInDesktop: true,
-        presetIds: ['claude'],
+        processes: ['claude'],
       },
       {
         id: 'kb-codex-check',
@@ -3095,7 +3113,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         icon: 'code',
         steps: [{ kind: 'text' as const, value: 'check' }],
         showInDesktop: true,
-        presetIds: ['codex'],
+        processes: ['codex'],
       },
       {
         id: 'kb-comp-exact',
@@ -3113,11 +3131,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       },
     ]
 
-    // Desktop hides showInDesktop: false; mobile keeps all
+    // Desktop hides showInDesktop: false; empty query hides unrelated processes; mobile keeps showInDesktop=false
     const desktopAll = filterSlashKeybindings(sampleBindings, '', { mode: 'desktop', activePresetId: 'claude' })
     assert.equal(desktopAll.flat.some((kb) => kb.id === 'kb-enter'), false)
     assert.equal(desktopAll.hasScoped, true)
-    assert.deepEqual(desktopAll.others.map((kb) => kb.id), ['kb-codex-check'])
+    assert.deepEqual(desktopAll.others, [], 'empty slash query keeps unrelated process shortcuts hidden')
+    assert.equal(desktopAll.flat.some((kb) => kb.id === 'kb-codex-check'), false)
 
     const mobileAll = filterSlashKeybindings(sampleBindings, '', { mode: 'mobile', activePresetId: 'claude' })
     assert.equal(mobileAll.flat.some((kb) => kb.id === 'kb-enter'), true)
@@ -3149,7 +3168,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           icon: 'sparkles',
           target: 'sendbox',
           showInDesktop: true,
-          presetIds: ['claude'],
+          processes: ['claude'],
           steps: [
             {
               kind: 'text',
@@ -3280,6 +3299,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       assert.ok(editAsTextBtn !== null)
       await act(async () => {
         editAsTextBtn.click()
+        await new Promise((r) => setTimeout(r, 15))
       })
       const expandedTextarea = mounted.container.querySelector<HTMLTextAreaElement>(
         '[data-testid="terminal-sendbox-input"]',
@@ -3289,8 +3309,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
       // Save draft & manage shortcuts callbacks from + menu
       await act(async () => {
-        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-        addBtn.click()
+        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
       })
       const saveSnippetItem = document.body.querySelector<HTMLElement>(
         '[data-testid="terminal-sendbox-save-snippet"]',
@@ -3300,10 +3319,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         saveSnippetItem.click()
       })
       assert.equal(savedDraftText, 'Review main file  focus ')
+      assert.equal(addBtn.getAttribute('data-state'), 'closed')
 
       await act(async () => {
-        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
-        addBtn.click()
+        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
       })
       const manageItem = document.body.querySelector<HTMLElement>(
         '[data-testid="terminal-sendbox-manage-snippets"]',
@@ -3326,7 +3345,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         open: true,
         inline: true,
         initialTab: 'macros',
-        initialCreateSeed: { text: 'git diff {{base:main|dev}}', presetId: 'claude' },
+        initialCreateSeed: { text: 'git diff {{base:main|dev}}', process: 'claude' },
         onClose: () => {},
       }),
       harness,
@@ -3346,6 +3365,162 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       )
     } finally {
       await mounted.unmount()
+      harness.uiStore.dispose()
+    }
+  })
+
+  test('Process-scoped shortcuts auto-follow activeProcess, support manual process override in DesktopShortcutPopover, and allow custom process names in TerminalShortcutsDrawer', async () => {
+    const savedPayloads: unknown[] = []
+    const prefs: TerminalPreferencesDoc = {
+      keybindings: [
+        {
+          id: 'kb-common-esc',
+          label: 'Esc',
+          icon: 'shield',
+          steps: [{ kind: 'key', value: 'Escape' }],
+          showInDesktop: true,
+        },
+        {
+          id: 'kb-pi-tree',
+          label: '/tree',
+          icon: 'sparkles',
+          steps: [{ kind: 'text', value: '/tree' }, { kind: 'key', value: 'Enter' }],
+          processes: ['pi'],
+          showInDesktop: true,
+        },
+        {
+          id: 'kb-agy-plan',
+          label: '/plan',
+          icon: 'code',
+          steps: [{ kind: 'text', value: '/plan' }, { kind: 'key', value: 'Enter' }],
+          processes: ['agy'],
+          showInDesktop: true,
+        },
+      ],
+      mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
+      updatedAt: 1,
+    }
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: { [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: prefs },
+      onAction: async (actionId, input) => {
+        if (actionId === 'preferences_save') savedPayloads.push(input)
+        return { ok: true }
+      },
+    })
+
+    const { DesktopShortcutPopover } = await import('../src/terminal/client/ShortcutDrawers.tsx')
+    function PopoverHarness(): React.JSX.Element {
+      const [override, setOverride] = React.useState<string | null>(null)
+      return React.createElement(DesktopShortcutPopover, {
+        open: true,
+        activePresetId: 'shell',
+        activeProcess: 'pi',
+        processOverride: override,
+        onProcessOverrideChange: setOverride,
+        preferencesOverride: prefs,
+        onSendSequence: () => {},
+      })
+    }
+
+    const popoverMount = await mountInHost(React.createElement(PopoverHarness), harness)
+    try {
+      const switcher = document.body.querySelector('[data-testid="terminal-desktop-process-switcher"]')
+      assert.ok(switcher !== null, 'process switcher chips render when scoped shortcuts exist')
+      // Auto mode follows activeProcess ('pi') -> shows /tree + Esc, hides agy /plan
+      const initialTexts = [...document.body.querySelectorAll('.term-shortcut-popover-list button')].map(
+        (b) => b.textContent ?? '',
+      )
+      assert.ok(initialTexts.some((t) => t.includes('/tree')))
+      assert.ok(initialTexts.some((t) => t.includes('Esc')))
+      assert.equal(initialTexts.some((t) => t.includes('/plan')), false)
+
+      // Manual switch to `agy` -> shows /plan + Esc, hides /tree
+      const agyChip = document.body.querySelector<HTMLButtonElement>('[data-testid="terminal-process-chip-agy"]')
+      assert.ok(agyChip !== null)
+      await act(async () => {
+        agyChip.click()
+      })
+      const agyTexts = [...document.body.querySelectorAll('.term-shortcut-popover-list button')].map(
+        (b) => b.textContent ?? '',
+      )
+      assert.ok(agyTexts.some((t) => t.includes('/plan')))
+      assert.ok(agyTexts.some((t) => t.includes('Esc')))
+      assert.equal(agyTexts.some((t) => t.includes('/tree')), false)
+
+      // Switch to `All` -> shows all 3 shortcuts with process badges
+      const allChip = document.body.querySelector<HTMLButtonElement>('[data-testid="terminal-process-chip-all"]')
+      assert.ok(allChip !== null)
+      await act(async () => {
+        allChip.click()
+      })
+      const allTexts = [...document.body.querySelectorAll('.term-shortcut-popover-list button')].map(
+        (b) => b.textContent ?? '',
+      )
+      assert.ok(allTexts.some((t) => t.includes('/tree')))
+      assert.ok(allTexts.some((t) => t.includes('/plan')))
+    } finally {
+      await popoverMount.unmount()
+    }
+
+    // Drawer: filter by `pi`, click New Macro -> pre-fills `pi`, add custom process `vim`, save
+    const drawerMount = await mountInHost(
+      React.createElement(TerminalShortcutsDrawer, {
+        open: true,
+        inline: true,
+        initialTab: 'macros',
+        preferencesOverride: prefs,
+        onClose: () => {},
+      }),
+      harness,
+    )
+    try {
+      const piFilter = drawerMount.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-kb-filter-pi"]',
+      )
+      assert.ok(piFilter !== null)
+      await act(async () => {
+        piFilter.click()
+      })
+      const newBtn = drawerMount.container.querySelector<HTMLButtonElement>('[data-testid="terminal-kb-new-btn"]')
+      assert.ok(newBtn !== null)
+      await act(async () => {
+        newBtn.click()
+      })
+      const piSelectedChip = drawerMount.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-kb-process-chip-pi"]',
+      )
+      assert.ok(piSelectedChip !== null && piSelectedChip.getAttribute('aria-pressed') === 'true')
+
+      const cmdInput = drawerMount.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-kb-command-input"]',
+      )
+      const customProcInput = drawerMount.container.querySelector<HTMLInputElement>(
+        '[data-testid="terminal-kb-process-custom-input"]',
+      )
+      const customProcAdd = drawerMount.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-kb-process-custom-add"]',
+      )
+      assert.ok(cmdInput !== null && customProcInput !== null && customProcAdd !== null)
+      await act(async () => {
+        setNativeControlValue(cmdInput, '/model')
+        setNativeControlValue(customProcInput, '/usr/bin/VIM')
+      })
+      await act(async () => {
+        customProcAdd.click()
+      })
+      const saveBtn = drawerMount.container.querySelector<HTMLButtonElement>('[data-testid="terminal-kb-save-btn"]')
+      assert.ok(saveBtn !== null)
+      await act(async () => {
+        saveBtn.click()
+      })
+      assert.equal(savedPayloads.length, 1)
+      const savedList = (savedPayloads[0] as { keybindings: TerminalKeybinding[] }).keybindings
+      const added = savedList[savedList.length - 1]
+      assert.ok(added !== undefined)
+      assert.deepEqual(added.processes, ['pi', 'vim'])
+    } finally {
+      await drawerMount.unmount()
       harness.uiStore.dispose()
     }
   })

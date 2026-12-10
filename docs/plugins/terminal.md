@@ -21,7 +21,7 @@
    - **完整剪贴板套件与跨节点附件上传**：支持拖选超过 `4px` 自动复制并给出右上角轻量「已复制」浮标（可在插件设置开关）、智能 `Ctrl/Cmd+C`（有选区复制，无选区发送 `SIGINT`）、`Ctrl+Shift+C/V`（安全上下文下自动识别图片与文本）、有选区右键即复制、OSC 52 只写复制（`1 MiB` 上限，拒绝 `?` 读取探测）以及非 HTTPS 局域网下的 `execCommand` 回退（严格恢复原焦点）。支持在终端画布直接粘贴截图或文件（捕获阶段拦截并防 Excel/富文本伴生图误判，兼容 Finder 中文 `file://` URL；Agent Preset 下 `Ctrl+V` 智能分流且不破坏 `shell` 中 `vim` 块选；Agent Preset 下 `Ctrl+Z` / macOS `Cmd+Z` 自动映射为标准撤销 `\x1f`（避免直启 TUI 孤儿进程组收到 `SIGTSTP` 假死，同时保留 `shell` 下的作业挂起，且「刷新画面」对直启非 Shell 根进程附带发送 `SIGCONT` 唤醒））、拖放任意文件（同步拦截文件夹并提示），以及在 `SendBox` 内通过 `[+]` 菜单选文件、拖放或粘贴插入光标处；前端经 `POST /api/plugins/builtin%3Aterminal/routes/terminals/:id/attachments?name=...`（`50 MiB` 流式上限 + Shell 安全 UTF-8 文件名清洗与 200 字节上限截断 + 并发关停锁护栏 + 离线 `409` fail-fast）通过 `EnvFabric` 跨节点落盘（常规落节点私有缓存目录，开启 `Profile.restrictToCwd` 时严格落工作区内 `.helmx/terminal-attachments/`），终端关闭或 `reconcile` 时自动清理。
    - **终端链接提取与一键端口转发**：从 `...` 菜单进入「提取链接」打开右侧 `<DetailDrawer>`（`UrlExtractorDrawer`），自动拼接被终端宽度软折行的多行 URL 并按最新优先去重；在远端节点识别到 `localhost` / `127.0.0.1` / `0.0.0.0` 端口且 `builtin:port-forward` 已启用时，提供「一键端口转发」直通本地。
    - **零占位悬浮搜索、回底胶囊与宿主统一后台通知**：支持 `Ctrl/Cmd+Shift+F` 或 `...` 菜单呼出右上角磨砂搜索浮层（关闭时占 `0px`，显示 `当前 / 总数` 匹配计数、区分大小写 `Aa`、正则 `.*` 与正则错误提示）；向上回看历史时右下角自动浮现圆形回底按钮；终端后台进入待确认（含服务端解析的 Hook / OSC 9/777/99 / BEL）、完成或异常退出时，由服务端投影至 `summary` 公开文档并经宿主全局「后台浏览器通知」统一提醒（与对话共用同一开关及 Service Worker / 移动端适配，点击通知直达对应终端，即使终端未在前端打开也可正常触发）。
-   - **桌面端快捷宏浮层与统一管理抽屉**：支持通过 `DesktopShortcutPopover` 搜索与一键执行多步快捷宏（支持 Pin/Unpin 固定为单行快捷条），并在统一右侧 `<DetailDrawer>`（`TerminalShortcutsDrawer`）中通过「快捷宏」（支持命令/文本、组合键、多步序列无损三态编辑、原地修改步骤与一键固定到移动端按键栏）与「移动按键栏」（所见即所得折行预览托盘拖拽与点选微调）经 `preferences_save` 同步至服务端。
+   - **桌面端快捷宏浮层与统一管理抽屉**：支持通过 `DesktopShortcutPopover` 搜索与一键执行多步快捷宏（支持 Pin/Unpin 固定为单行快捷条，仅展示当前生效进程专属与公共快捷宏，存在进程专属宏时支持单层胶囊在「自动识别进程」与「手动锁定指定进程 / 全部」间秒切），并在统一右侧 `<DetailDrawer>`（`TerminalShortcutsDrawer`）中通过「快捷宏」（支持按进程筛选、命令/文本、组合键、多步序列无损三态编辑、配置任意进程名 `processes`（留空为公共快捷键）、原地修改步骤与一键固定到移动端按键栏）与「移动按键栏」（所见即所得折行预览托盘拖拽与点选微调）经 `preferences_save` 同步至服务端。
 4. **移动端工作流**：
    - **顶栏去重**：`<= 680px` 下隐藏顶栏独立「+ 新建终端」主按钮，新建入口收敛为 `...` 更多菜单首项；桌面端保持顶栏主按钮、该菜单项隐藏。
    - **一体式底坞、默认快捷输入与三合一底部扩展坞**：桌面细指针默认隐藏底部按键栏（可在 `...` 菜单按需开启，不抢占物理键盘），移动端创建/打开终端默认以常驻 `SendBox` 快捷输入框模式启动（锁住 xterm 隐藏输入框且不主动聚焦拉起软键盘；仅主动点击输入框或切换打开时聚焦），底部按键栏支持 7 列等分网格/单行边缘渐隐横滑条（始终保留用户展开偏好与展开按钮）及 `Ctrl` / `Alt` / `Shift` 三态修饰键（单击 `once` 淡色描边、350ms 双击 `locked` 实心高亮，并跨按键栏、`SendBox` `beforeinput`、`功能键` 盘与 `裸键 ABC` 实时同步）；三页签底部扩展坞统一承载 `快捷宏`（2 列 Preset 优先宏盘）、`功能键` 与 `裸键`（零输入法 QWERTY），点击完快捷宏自动收起或关闭扩展坞后默认无感恢复 `SendBox` 且不主动聚焦。
@@ -128,7 +128,7 @@ helmx terminal workspaces --limit 20 --json
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
 | `preferences_get` | `helmx terminal preferences` | 是 | 获取服务端同步的快捷宏列表与移动端工具栏配置 |
-| `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步，支持 `presetIds` 与 `target: 'terminal' \| 'sendbox'`）与移动端工具栏顺序（上限 `32` 项） |
+| `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步，支持 `processes` 进程作用域（留空为公共快捷键）与 `target: 'terminal' \| 'sendbox'`）与移动端工具栏顺序（上限 `32` 项） |
 | `clear` | `helmx terminal clear --id <id>` | 否 | 清空正常缓冲区的终端画面与 `tmux` 历史回滚（`alternateScreen` 模式下仅重绘不抹除历史） |
 | `prune_exited` | `helmx terminal prune-exited [--node-id <id>] [--only-clean]` | 否 | 按作用域批量关闭已退出终端并销毁隔离 `tmux` 会话（`--only-clean` 仅清理 `exitCode === 0`） |
 

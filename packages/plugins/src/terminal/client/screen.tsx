@@ -79,7 +79,11 @@ import {
 } from './types.ts'
 import { buildNodeDisplayNames, useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
 import { isImeComposingEvent } from './parse-helpers.ts'
-import { TERMINAL_INPUT_COPY, parseDesktopShortcutPinned } from './keybindings.ts'
+import {
+  TERMINAL_INPUT_COPY,
+  parseDesktopShortcutPinned,
+  parsePersistedProcessOverride,
+} from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import {
@@ -557,6 +561,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const isDocsLoaded = rawSessions !== undefined || rawSummary !== undefined
   const isOverviewMode = !isMissingTerminal && activeTerminal === undefined && terminals.length > 0
   const activeTerminalId = activeTerminal?.id
+  const [processOverride, setProcessOverride] = usePersistedState<string | null>(
+    'terminal-shortcut-process',
+    null,
+    {
+      tier: 'local',
+      scopeKey: activeTerminalId ? `term:${activeTerminalId}` : undefined,
+      enabled: activeTerminalId !== undefined,
+      parse: parsePersistedProcessOverride,
+    },
+  )
   const hasActiveTerminal = activeTerminal !== undefined
 
   usePluginCommand('search-terminal', () => viewportControllerRef.current?.openSearch(), {
@@ -857,6 +871,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             open={shortcutsPopoverOpen}
             onOpenChange={setShortcutsPopoverOpen}
             activePresetId={activeTerminal.presetId}
+            activeProcess={activeTerminal.activeProcess}
+            foregroundCommand={activeTerminal.foregroundCommand}
+            processOverride={processOverride}
+            onProcessOverrideChange={setProcessOverride}
             onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
             onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
             onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
@@ -1044,14 +1062,16 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               controllerRef={viewportControllerRef}
               preferences={preferences}
               shortcutsPinned={shortcutsPinned}
+              processOverride={processOverride}
+              onProcessOverrideChange={setProcessOverride}
               onUnpinShortcuts={() => setShortcutsPinned(false)}
               onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
               onOpenShortcutsManager={() => {
                 setPendingMacroSeed(null)
                 drawer.openItem('shortcuts')
               }}
-              onSaveDraftAsMacro={(draftText) => {
-                setPendingMacroSeed({ text: draftText, presetId: activeTerminal.presetId })
+              onSaveDraftAsMacro={(draftText, proc) => {
+                setPendingMacroSeed({ text: draftText, process: proc ?? activeTerminal.activeProcess ?? activeTerminal.presetId })
                 drawer.openItem('shortcuts')
               }}
               onOpenToolbarManager={() => drawer.openItem('toolbar')}

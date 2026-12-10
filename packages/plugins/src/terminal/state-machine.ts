@@ -156,6 +156,107 @@ export function detectAgentKindFromPreset(
   return detectAgentKindFromCommand(presetId) ?? detectAgentKindFromCommand(presetCommand)
 }
 
+export interface DirectChildProcessInfo {
+  readonly processName: string | null
+  readonly detectedAgent: DetectedAgentKind | null
+}
+
+const VALID_EXTRACTED_PROCESS_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const SCRIPT_WRAPPER_EXECUTABLES: ReadonlySet<string> = new Set([
+  'env',
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ash',
+  'fish',
+  'node',
+  'nodejs',
+  'bun',
+  'deno',
+  'python',
+  'python3',
+  'ruby',
+  'perl',
+  'tsx',
+  'ts-node',
+])
+
+function extractProcessNameFromCommandLine(rawArgs: string): string | null {
+  const agent = detectAgentKindFromProcessArgs(rawArgs)
+  if (agent !== null) return agent
+
+  const tokens = rawArgs.trim().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return null
+
+  const firstRaw = normalizeCommandName(tokens[0]).replace(/\.(?:m?c?js|ts|py|sh|exe)$/, '')
+  if (firstRaw === '') return null
+
+  const isWrapper = SCRIPT_WRAPPER_EXECUTABLES.has(firstRaw) || isRuntimeWrapperCommand(firstRaw)
+  if (!isWrapper) {
+    return VALID_EXTRACTED_PROCESS_PATTERN.test(firstRaw) ? firstRaw : null
+  }
+
+  for (let i = 1; i < Math.min(tokens.length, 8); i += 1) {
+    const token = tokens[i]!
+    if (token.startsWith('-') || token.includes('=')) continue
+    const base = normalizeCommandName(token).replace(/\.(?:m?c?js|ts|py|sh|exe)$/, '')
+    if (base === '' || SCRIPT_WRAPPER_EXECUTABLES.has(base) || isRuntimeWrapperCommand(base)) continue
+    const knownAgent = detectAgentKindFromCommand(base)
+    if (knownAgent !== null) return knownAgent
+    if (base === 'cli' || base === 'index' || base === 'main' || base === 'run') {
+      // Try parent directory name for entries like `.../node_modules/foo/cli.js`
+      const parts = token.split(/[\\/]/).filter(Boolean)
+      const parent = parts.length >= 2 ? normalizeCommandName(parts[parts.length - 2]) : ''
+      if (parent !== '' && parent !== 'dist' && parent !== 'bin' && parent !== 'src' && VALID_EXTRACTED_PROCESS_PATTERN.test(parent)) {
+        return detectAgentKindFromCommand(parent) ?? parent
+      }
+      continue
+    }
+    if (VALID_EXTRACTED_PROCESS_PATTERN.test(base)) return base
+  }
+  return VALID_EXTRACTED_PROCESS_PATTERN.test(firstRaw) ? firstRaw : null
+}
+
+/**
+ * Parse POSIX `ps -eo pid=,ppid=,args=` output (portable across Linux & macOS)
+ * and inspect only direct children (`ppid === shellPid`) so nested tool subprocesses
+ * spawned by an interactive CLI agent never hijack the active process identity.
+ */
+export function extractDirectChildProcessInfo(
+  psOutput: string,
+  shellPid: number,
+): DirectChildProcessInfo {
+  if (!Number.isSafeInteger(shellPid) || shellPid <= 0 || psOutput.trim().length === 0) {
+    return { processName: null, detectedAgent: null }
+  }
+  const directArgs: string[] = []
+  for (const rawLine of psOutput.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(rawLine)
+    if (match === null) continue
+    const ppid = Number(match[2])
+    if (ppid !== shellPid) continue
+    const args = match[3]!
+    if (args.length > 0) directArgs.push(args)
+  }
+  if (directArgs.length === 0) {
+    return { processName: null, detectedAgent: null }
+  }
+
+  let detectedAgent: DetectedAgentKind | null = null
+  let firstProcessName: string | null = null
+  for (const line of directArgs) {
+    const agent = detectAgentKindFromProcessArgs(line)
+    if (agent !== null && detectedAgent === null) detectedAgent = agent
+    const proc = extractProcessNameFromCommandLine(line)
+    if (proc !== null && firstProcessName === null) firstProcessName = proc
+  }
+  return {
+    processName: detectedAgent ?? firstProcessName,
+    detectedAgent,
+  }
+}
+
 export function detectAgentKindFromProcessArgs(rawArgs: string | undefined): DetectedAgentKind | null {
   if (rawArgs === undefined || rawArgs.trim().length === 0) return null
   for (const line of rawArgs.split(/\r?\n/)) {
@@ -741,6 +842,7 @@ export interface TerminalStateSnapshot {
   agentSignal: TerminalAgentSignal
   unreadAttention: boolean
   foregroundCommand?: string
+  activeProcess?: string
   paneTitle?: string
   exitCode?: number | null
   errorMessage?: string
@@ -777,6 +879,7 @@ type SmTimerSlot = 'debounce' | 'sendGrace' | 'oscProgress'
 
 export class TerminalStateMachine {
   readonly #presetAgentKind: DetectedAgentKind | null
+  readonly #lockedPresetProcess: string | null
   #statusStrategy: TerminalStatusStrategy
   #blockedPatterns: readonly string[]
   #workingPatterns: readonly string[]
@@ -803,6 +906,7 @@ export class TerminalStateMachine {
   #errorMessage?: string
   #lastActivityAt?: number
   #detectedRuntimeAgent: DetectedAgentKind | null = null
+  #detectedRuntimeProcess: string | null = null
 
   #hasHookState = false
   #hasOscAttention = false
@@ -822,6 +926,12 @@ export class TerminalStateMachine {
 
   constructor(options: TerminalStateMachineOptions) {
     this.#presetAgentKind = detectAgentKindFromPreset(options.presetId, options.presetCommand)
+    const rawPresetId = normalizeCommandName(options.presetId)
+    const rawPresetCmd = normalizeCommandName(options.presetCommand)
+    this.#lockedPresetProcess =
+      rawPresetId !== '' && rawPresetId !== 'shell' && !isInteractiveShellCommand(rawPresetId)
+        ? (this.#presetAgentKind ?? (rawPresetCmd !== '' && !isInteractiveShellCommand(rawPresetCmd) ? rawPresetCmd : rawPresetId))
+        : null
     this.#statusStrategy = options.statusStrategy ?? 'shell'
     this.#blockedPatterns = options.blockedPatterns ? [...options.blockedPatterns] : []
     this.#workingPatterns = options.workingPatterns ? [...options.workingPatterns] : []
@@ -843,6 +953,17 @@ export class TerminalStateMachine {
 
   get activeAgentKind(): DetectedAgentKind | null {
     return this.#presetAgentKind ?? detectAgentKindFromCommand(this.#foregroundCommand) ?? this.#detectedRuntimeAgent
+  }
+
+  get activeProcess(): string | undefined {
+    if (this.#lockedPresetProcess !== null) return this.#lockedPresetProcess
+    const fg = this.#foregroundCommand?.trim() ?? ''
+    if (fg.length === 0 || isInteractiveShellCommand(fg)) return 'shell'
+    if (this.#detectedRuntimeProcess !== null) return this.#detectedRuntimeProcess
+    const knownAgent = detectAgentKindFromCommand(fg)
+    if (knownAgent !== null) return knownAgent
+    const norm = normalizeCommandName(fg)
+    return norm.length > 0 ? norm : undefined
   }
 
   get effectiveStatusStrategy(): TerminalStatusStrategy {
@@ -895,11 +1016,13 @@ export class TerminalStateMachine {
   isInSendGrace(): boolean { return this.#sendGraceUntil > 0 && this.#timers.now() < this.#sendGraceUntil }
 
   get snapshot(): TerminalStateSnapshot {
+    const activeProcess = this.activeProcess
     return {
       processState: this.#processState,
       agentSignal: { ...this.#agentSignal },
       unreadAttention: this.#unreadAttention,
       ...(this.#foregroundCommand !== undefined ? { foregroundCommand: this.#foregroundCommand } : {}),
+      ...(activeProcess !== undefined ? { activeProcess } : {}),
       ...(this.#paneTitle !== undefined ? { paneTitle: this.#paneTitle } : {}),
       ...(this.#exitCode !== undefined ? { exitCode: this.#exitCode } : {}),
       ...(this.#errorMessage !== undefined ? { errorMessage: this.#errorMessage } : {}),
@@ -917,6 +1040,15 @@ export class TerminalStateMachine {
 
   setDetectedRuntimeAgent(kind: DetectedAgentKind | null): void {
     if (!this.#disposed && this.#detectedRuntimeAgent !== kind) this.#detectedRuntimeAgent = kind
+  }
+
+  setDetectedRuntimeProcess(name: string | null): void {
+    if (this.#disposed) return
+    const normalized = name !== null ? normalizeCommandName(name) : ''
+    const next = normalized.length > 0 ? normalized : null
+    if (this.#detectedRuntimeProcess === next) return
+    this.#detectedRuntimeProcess = next
+    this.#emit(false)
   }
 
   setIdleVerificationPending(pending: boolean): void {
@@ -1081,6 +1213,7 @@ export class TerminalStateMachine {
     if (meta.foregroundCommand !== undefined && meta.foregroundCommand !== this.#foregroundCommand) {
       this.#foregroundCommand = meta.foregroundCommand
       metaChanged = true
+      this.#detectedRuntimeProcess = null
       if (isInteractiveShellCommand(meta.foregroundCommand)) {
         this.#detectedRuntimeAgent = null
         this.#runtimePresetPolicy = null

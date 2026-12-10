@@ -44,7 +44,11 @@ import {
 } from './types.ts'
 import { useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
 import { isImeComposingEvent } from './parse-helpers.ts'
-import { TERMINAL_INPUT_COPY, parseDesktopShortcutPinned } from './keybindings.ts'
+import {
+  TERMINAL_INPUT_COPY,
+  parseDesktopShortcutPinned,
+  parsePersistedProcessOverride,
+} from './keybindings.ts'
 import type { TerminalWsClientOptions } from './ws-client.ts'
 import type { XtermAddonConstructors } from './xterm-manager.ts'
 import { isMobileViewport } from './mobile-helpers.ts'
@@ -164,6 +168,16 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   }, [explicitParamId, allTerminals, selectedId, selectableTerminals, scopedTerminals])
 
   const activeTerminalId = activeTerminal?.id
+  const [processOverride, setProcessOverride] = usePersistedState<string | null>(
+    'terminal-shortcut-process',
+    null,
+    {
+      tier: 'local',
+      scopeKey: activeTerminalId ? `term:${activeTerminalId}` : undefined,
+      enabled: activeTerminalId !== undefined,
+      parse: parsePersistedProcessOverride,
+    },
+  )
 
   useEffect(() => {
     if (explicitFocusSeq === 0 || !activeTerminalId || isMobileViewport()) return
@@ -369,6 +383,10 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                 open={shortcutsPopoverOpen}
                 onOpenChange={setShortcutsPopoverOpen}
                 activePresetId={activeTerminal.presetId}
+                activeProcess={activeTerminal.activeProcess}
+                foregroundCommand={activeTerminal.foregroundCommand}
+                processOverride={processOverride}
+                onProcessOverrideChange={setProcessOverride}
                 onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
                 onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
                 onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
@@ -433,6 +451,8 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             controllerRef={viewportControllerRef}
             preferences={preferences}
             shortcutsPinned={shortcutsPinned}
+            processOverride={processOverride}
+            onProcessOverrideChange={setProcessOverride}
             onUnpinShortcuts={() => setShortcutsPinned(false)}
             onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
             onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}

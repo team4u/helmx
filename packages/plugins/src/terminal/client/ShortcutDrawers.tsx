@@ -34,6 +34,8 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  ToggleChip,
+  ToggleChipGroup,
   formatShortcutDisplay,
   useListKeyboardNav,
   usePersistedState,
@@ -50,14 +52,16 @@ import {
   buildMacroStepsFromChord,
   buildMacroStepsFromCommand,
   clampDelayMs,
+  collectConfiguredProcessScopes,
   createKeybindingRunner,
   extractKeybindingSendBoxText,
   formatKeybindingStepsSummary,
   inferMacroEditorDraft,
   isShortcutSummaryRedundant,
   keyboardEventToKeyStep,
+  normalizeProcessScope,
   parseDesktopShortcutPinned,
-  partitionKeybindingsByPreset,
+  partitionKeybindingsByProcess,
   resolveShortcutIcon,
   suggestMacroLabel,
   type KeybindingQuickTemplate,
@@ -97,6 +101,7 @@ function matchesShortcutQuery(kb: TerminalKeybinding, rawQuery: string): boolean
   return (
     kb.label.toLowerCase().includes(q) ||
     kb.id.toLowerCase().includes(q) ||
+    (kb.processes?.some((p) => p.toLowerCase().includes(q)) ?? false) ||
     formatKeybindingStepsSummary(kb.steps).toLowerCase().includes(q)
   )
 }
@@ -144,6 +149,10 @@ export interface DesktopShortcutPopoverProps {
   open?: boolean
   onOpenChange?: (next: boolean) => void
   activePresetId?: string
+  activeProcess?: string
+  foregroundCommand?: string
+  processOverride?: string | null
+  onProcessOverrideChange?: (next: string | null) => void
   onSendSequence: (sequence: string) => void
   onInsertToSendBox?: (text: string) => void
   onOpenManager?: () => void
@@ -160,6 +169,10 @@ export function DesktopShortcutPopover({
   open: openProp,
   onOpenChange,
   activePresetId,
+  activeProcess,
+  foregroundCommand,
+  processOverride = null,
+  onProcessOverrideChange,
   onSendSequence,
   onInsertToSendBox,
   onOpenManager,
@@ -186,6 +199,7 @@ export function DesktopShortcutPopover({
     { tier: 'local', parse: parseDesktopShortcutPinned },
   )
   const [searchQuery, setSearchQuery] = useState('')
+  const [showAllProcesses, setShowAllProcesses] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const { runningId, runnerRef } = useKeybindingRunnerState(onSendSequence, disabled)
 
@@ -199,24 +213,58 @@ export function DesktopShortcutPopover({
   )
 
   useEffect(() => {
-    if (!popoverOpen) setSearchQuery('')
+    if (!popoverOpen) {
+      setSearchQuery('')
+      setShowAllProcesses(false)
+    }
   }, [popoverOpen])
 
   const desktopBindings = useMemo(
     () => prefs.keybindings.filter((kb) => kb.showInDesktop !== false),
     [prefs.keybindings],
   )
+  const allAvailableProcesses = useMemo(
+    () => collectConfiguredProcessScopes(desktopBindings),
+    [desktopBindings],
+  )
   const filteredBindings = useMemo(
     () => desktopBindings.filter((kb) => matchesShortcutQuery(kb, searchQuery)),
     [desktopBindings, searchQuery],
   )
   const partitioned = useMemo(
-    () => partitionKeybindingsByPreset(filteredBindings, activePresetId),
-    [filteredBindings, activePresetId],
+    () =>
+      partitionKeybindingsByProcess(filteredBindings, {
+        activePresetId,
+        activeProcess,
+        foregroundCommand,
+        processOverride,
+      }),
+    [filteredBindings, activePresetId, activeProcess, foregroundCommand, processOverride],
   )
+  const hasSearchQuery = searchQuery.trim() !== ''
+  const visibleGroups = useMemo(() => {
+    if (showAllProcesses) {
+      return {
+        matched: [] as TerminalKeybinding[],
+        common: [] as TerminalKeybinding[],
+        others: [] as TerminalKeybinding[],
+        allFlat: filteredBindings,
+      }
+    }
+    return {
+      matched: partitioned.matched,
+      common: partitioned.common,
+      others: hasSearchQuery ? partitioned.others : [],
+      allFlat: null as TerminalKeybinding[] | null,
+    }
+  }, [showAllProcesses, filteredBindings, partitioned, hasSearchQuery])
+
   const flatOrderedBindings = useMemo(
-    () => [...partitioned.recommended, ...partitioned.others],
-    [partitioned],
+    () =>
+      visibleGroups.allFlat !== null
+        ? visibleGroups.allFlat
+        : [...visibleGroups.matched, ...visibleGroups.common, ...visibleGroups.others],
+    [visibleGroups],
   )
 
   const handleRunBinding = useCallback(
@@ -250,17 +298,26 @@ export function DesktopShortcutPopover({
     },
   })
 
-  const renderBindingItem = (kb: TerminalKeybinding, flatIndex: number): ReactNode => (
+  const renderBindingItem = (
+    kb: TerminalKeybinding,
+    flatIndex: number,
+    showProcessBadges = false,
+  ): ReactNode => (
     <ShortcutPopoverItem
       key={kb.id}
       binding={kb}
       active={listNav.activeIndex === flatIndex}
       disabled={disabled}
       running={runningId === kb.id}
+      showProcessBadges={showProcessBadges}
       itemRef={listNav.getItemRef(flatIndex)}
       onSelect={handleRunBinding}
     />
   )
+
+  const autoChipLabel = partitioned.context.detectedProcess
+    ? `${t(TERMINAL_INPUT_COPY.kbProcessAutoChip)} (${partitioned.context.detectedProcess})`
+    : t(TERMINAL_INPUT_COPY.kbProcessAutoChip)
 
   return (
     <Popover
@@ -370,23 +427,93 @@ export function DesktopShortcutPopover({
                   ariaLabel={t(TERMINAL_INPUT_COPY.searchShortcutsPlaceholder)}
                 />
               </div>
+              {allAvailableProcesses.length > 0 ? (
+                <div
+                  className="term-process-scope-bar term-process-scope-bar--popover"
+                  data-testid="terminal-desktop-process-switcher"
+                  onMouseDown={(e) => e.preventDefault()}
+                >
+                  <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)}>
+                    <ToggleChip
+                      size="xs"
+                      selected={!showAllProcesses && partitioned.context.mode === 'auto'}
+                      data-testid="terminal-process-chip-auto"
+                      onClick={() => {
+                        setShowAllProcesses(false)
+                        onProcessOverrideChange?.(null)
+                      }}
+                    >
+                      {autoChipLabel}
+                    </ToggleChip>
+                    {allAvailableProcesses.map((proc) => (
+                      <ToggleChip
+                        key={proc}
+                        size="xs"
+                        mono
+                        selected={
+                          !showAllProcesses &&
+                          partitioned.context.mode === 'manual' &&
+                          partitioned.context.effectiveProcess === proc
+                        }
+                        data-testid={`terminal-process-chip-${proc}`}
+                        onClick={() => {
+                          setShowAllProcesses(false)
+                          onProcessOverrideChange?.(proc)
+                        }}
+                      >
+                        {proc}
+                      </ToggleChip>
+                    ))}
+                    <ToggleChip
+                      size="xs"
+                      selected={showAllProcesses}
+                      data-testid="terminal-process-chip-all"
+                      onClick={() => setShowAllProcesses(true)}
+                    >
+                      {t(TERMINAL_INPUT_COPY.kbProcessAllChip)}
+                    </ToggleChip>
+                  </ToggleChipGroup>
+                </div>
+              ) : null}
               {flatOrderedBindings.length === 0 ? (
                 <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} />
+              ) : visibleGroups.allFlat !== null ? (
+                <div className="term-shortcut-popover-list">
+                  {visibleGroups.allFlat.map((kb, idx) => renderBindingItem(kb, idx, true))}
+                </div>
               ) : (
                 <div className="term-shortcut-popover-list">
-                  {partitioned.hasScoped && partitioned.recommended.length > 0 && partitioned.others.length > 0 ? (
-                    <div className="term-shortcut-section-label">
-                      {t(TERMINAL_INPUT_COPY.kbRecommendedSection)}
-                    </div>
+                  {visibleGroups.matched.length > 0 ? (
+                    <>
+                      <div className="term-shortcut-section-label">
+                        {partitioned.context.effectiveProcess ?? t(TERMINAL_INPUT_COPY.kbRecommendedSection)}
+                      </div>
+                      {visibleGroups.matched.map((kb, idx) => renderBindingItem(kb, idx))}
+                    </>
                   ) : null}
-                  {partitioned.recommended.map((kb, idx) => renderBindingItem(kb, idx))}
-                  {partitioned.others.length > 0 ? (
+                  {visibleGroups.common.length > 0 ? (
+                    <>
+                      {visibleGroups.matched.length > 0 || visibleGroups.others.length > 0 ? (
+                        <div className="term-shortcut-section-label">
+                          {t(TERMINAL_INPUT_COPY.kbCommonSection)}
+                        </div>
+                      ) : null}
+                      {visibleGroups.common.map((kb, idx) =>
+                        renderBindingItem(kb, visibleGroups.matched.length + idx),
+                      )}
+                    </>
+                  ) : null}
+                  {visibleGroups.others.length > 0 ? (
                     <>
                       <div className="term-shortcut-section-label">
                         {t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}
                       </div>
-                      {partitioned.others.map((kb, idx) =>
-                        renderBindingItem(kb, partitioned.recommended.length + idx),
+                      {visibleGroups.others.map((kb, idx) =>
+                        renderBindingItem(
+                          kb,
+                          visibleGroups.matched.length + visibleGroups.common.length + idx,
+                          true,
+                        ),
                       )}
                     </>
                   ) : null}
@@ -403,9 +530,13 @@ export function DesktopShortcutPopover({
 export interface DesktopMacroStripProps {
   disabled?: boolean
   activePresetId?: string
+  activeProcess?: string
+  foregroundCommand?: string
+  processOverride?: string | null
   preferencesOverride?: TerminalPreferencesDoc
   onSendSequence: (sequence: string) => void
   onInsertToSendBox?: (text: string) => void
+  onOpenProcessSwitcher?: () => void
   onOpenManager?: () => void
   onUnpin?: () => void
 }
@@ -413,9 +544,13 @@ export interface DesktopMacroStripProps {
 export function DesktopMacroStrip({
   disabled = false,
   activePresetId,
+  activeProcess,
+  foregroundCommand,
+  processOverride = null,
   preferencesOverride,
   onSendSequence,
   onInsertToSendBox,
+  onOpenProcessSwitcher,
   onOpenManager,
   onUnpin,
 }: DesktopMacroStripProps): ReactNode {
@@ -423,11 +558,15 @@ export function DesktopMacroStrip({
   const prefs = useTerminalPreferences(preferencesOverride)
   const { runningId, runnerRef } = useKeybindingRunnerState(onSendSequence, disabled)
 
-  const orderedBindings = useMemo(() => {
+  const partitioned = useMemo(() => {
     const desktopOnly = prefs.keybindings.filter((kb) => kb.showInDesktop !== false)
-    const { recommended, others } = partitionKeybindingsByPreset(desktopOnly, activePresetId)
-    return [...recommended, ...others]
-  }, [prefs.keybindings, activePresetId])
+    return partitionKeybindingsByProcess(desktopOnly, {
+      activePresetId,
+      activeProcess,
+      foregroundCommand,
+      processOverride,
+    })
+  }, [prefs.keybindings, activePresetId, activeProcess, foregroundCommand, processOverride])
 
   const handleRun = useCallback(
     (kb: TerminalKeybinding): void => {
@@ -444,6 +583,35 @@ export function DesktopMacroStrip({
     [disabled, onInsertToSendBox, runnerRef],
   )
 
+  const renderMacroChip = (kb: TerminalKeybinding): ReactNode => {
+    const isRunning = runningId === kb.id
+    const summary = formatKeybindingStepsSummary(kb.steps)
+    const redundant = isShortcutSummaryRedundant(kb.label, summary)
+    return (
+      <button
+        key={kb.id}
+        type="button"
+        disabled={disabled}
+        title={redundant ? kb.label : `${kb.label} — ${summary}`}
+        className={`term-desktop-macro-chip${isRunning ? ' term-desktop-macro-chip--running' : ''}`}
+        data-testid={`terminal-macro-strip-item-${kb.id}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => handleRun(kb)}
+      >
+        <HelmxIcon
+          name={isRunning ? 'loader' : resolveShortcutIcon(kb.icon)}
+          size={12}
+          className={isRunning ? 'term-shortcut-running-spin' : undefined}
+        />
+        <span>{kb.label}</span>
+      </button>
+    )
+  }
+
+  const showScopeChip = partitioned.availableProcesses.length > 0
+  const isManualScope = partitioned.context.mode === 'manual'
+  const scopeLabel = partitioned.context.effectiveProcess ?? t(TERMINAL_INPUT_COPY.kbProcessAutoChip)
+
   return (
     <div
       className="term-desktop-macro-strip"
@@ -453,36 +621,36 @@ export function DesktopMacroStrip({
       data-testid="terminal-desktop-macro-strip"
       onMouseDown={(e) => e.preventDefault()}
     >
+      {showScopeChip ? (
+        <button
+          type="button"
+          className={`term-desktop-macro-scope-chip mono${isManualScope ? ' term-desktop-macro-scope-chip--manual' : ''}`}
+          title={
+            isManualScope
+              ? t(TERMINAL_INPUT_COPY.kbProcessManualHint)
+              : t(TERMINAL_INPUT_COPY.kbProcessAutoHint)
+          }
+          data-testid="terminal-macro-strip-scope-chip"
+          data-scope-mode={partitioned.context.mode}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onOpenProcessSwitcher?.()}
+        >
+          <span>{scopeLabel}</span>
+        </button>
+      ) : null}
       <div className="term-desktop-macro-strip-chips">
-        {orderedBindings.length === 0 ? (
+        {partitioned.recommended.length === 0 ? (
           <span className="term-desktop-macro-strip-empty">
             {t(TERMINAL_INPUT_COPY.shortcutDeckEmpty)}
           </span>
         ) : (
-          orderedBindings.map((kb) => {
-            const isRunning = runningId === kb.id
-            const summary = formatKeybindingStepsSummary(kb.steps)
-            const redundant = isShortcutSummaryRedundant(kb.label, summary)
-            return (
-              <button
-                key={kb.id}
-                type="button"
-                disabled={disabled}
-                title={redundant ? kb.label : `${kb.label} — ${summary}`}
-                className={`term-desktop-macro-chip${isRunning ? ' term-desktop-macro-chip--running' : ''}`}
-                data-testid={`terminal-macro-strip-item-${kb.id}`}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleRun(kb)}
-              >
-                <HelmxIcon
-                  name={isRunning ? 'loader' : resolveShortcutIcon(kb.icon)}
-                  size={12}
-                  className={isRunning ? 'term-shortcut-running-spin' : undefined}
-                />
-                <span>{kb.label}</span>
-              </button>
-            )
-          })
+          <>
+            {partitioned.matched.map(renderMacroChip)}
+            {partitioned.matched.length > 0 && partitioned.common.length > 0 ? (
+              <span className="term-desktop-macro-divider" aria-hidden="true" />
+            ) : null}
+            {partitioned.common.map(renderMacroChip)}
+          </>
         )}
       </div>
       <div className="flex-row-sm shrink-0">
@@ -518,7 +686,7 @@ export function DesktopMacroStrip({
 
 export interface TerminalShortcutCreateSeed {
   readonly text: string
-  readonly presetId?: string
+  readonly process?: string
 }
 
 export interface TerminalShortcutsDrawerProps {
@@ -550,6 +718,7 @@ export function TerminalShortcutsDrawer({
 
   const [activeTab, setActiveTab] = useState<TerminalShortcutsDrawerTab>(initialTab)
   const [listSearch, setListSearch] = useState('')
+  const [processFilter, setProcessFilter] = useState<string>('all')
   const [editing, setEditing] = useState<'create' | TerminalKeybinding | null>(null)
   const [editorMode, setEditorMode] = useState<MacroEditorMode>('command')
   const [commandDraft, setCommandDraft] = useState<MacroCommandDraft>({ text: '', dispatch: 'execute' })
@@ -566,7 +735,7 @@ export function TerminalShortcutsDrawer({
   const [icon, setIcon] = useState<HelmxIconName>('zap')
   const [showInDesktop, setShowInDesktop] = useState(true)
   const [pinToMobileBar, setPinToMobileBar] = useState(false)
-  const [presetIds, setPresetIds] = useState<string[]>([])
+  const [processes, setProcesses] = useState<string[]>([])
   const [recording, setRecording] = useState(false)
   const [optimisticBindings, setOptimisticBindings] = useState<TerminalKeybinding[] | null>(null)
   const [draftIds, setDraftIds] = useState<string[]>([])
@@ -586,8 +755,9 @@ export function TerminalShortcutsDrawer({
   }, [prefs.keybindings])
 
   const openCreateEditor = useCallback(
-    (opts?: { pinMobile?: boolean; seed?: TerminalShortcutCreateSeed | null }): void => {
+    (opts?: { pinMobile?: boolean; seed?: TerminalShortcutCreateSeed | null; defaultProcess?: string }): void => {
       const seed = opts?.seed ?? null
+      const initialProc = normalizeProcessScope(seed?.process ?? opts?.defaultProcess)
       setActiveTab('macros')
       setEditing('create')
       setEditorMode('command')
@@ -604,7 +774,7 @@ export function TerminalShortcutsDrawer({
       setIcon('zap')
       setShowInDesktop(true)
       setPinToMobileBar(Boolean(opts?.pinMobile))
-      setPresetIds(seed?.presetId ? [seed.presetId] : [])
+      setProcesses(initialProc !== '' ? [initialProc] : [])
       setRecording(false)
       setErrorMessage(null)
     },
@@ -626,7 +796,7 @@ export function TerminalShortcutsDrawer({
       setIcon(resolveShortcutIcon(binding.icon))
       setShowInDesktop(binding.showInDesktop !== false)
       setPinToMobileBar(mobileBarSet.has(`kb:${binding.id}`))
-      setPresetIds(binding.presetIds ? [...binding.presetIds] : [])
+      setProcesses(binding.processes ? [...binding.processes] : [])
       setRecording(false)
       setErrorMessage(null)
     },
@@ -646,6 +816,7 @@ export function TerminalShortcutsDrawer({
     if (justOpened) {
       setActiveTab(initialTab)
       setListSearch('')
+      setProcessFilter('all')
       setErrorMessage(null)
       setDeleteTarget(null)
       setConfirmResetMacrosOpen(false)
@@ -776,7 +947,7 @@ export function TerminalShortcutsDrawer({
       icon,
       steps: compiledMacro.steps.map((s) => ({ ...s })),
       showInDesktop,
-      ...(presetIds.length > 0 ? { presetIds } : {}),
+      ...(processes.length > 0 ? { processes } : {}),
       ...(compiledMacro.target === 'sendbox' ? { target: 'sendbox' } : {}),
       ...(editing !== 'create' && editing?.builtin ? { builtin: true } : {}),
     }
@@ -869,13 +1040,32 @@ export function TerminalShortcutsDrawer({
     () => !sameStringArray(draftIds, prefs.mobileToolbarIds),
     [draftIds, prefs.mobileToolbarIds],
   )
+  const availableProcesses = useMemo(
+    () => collectConfiguredProcessScopes(displayedBindings),
+    [displayedBindings],
+  )
+  const effectiveProcessFilter =
+    processFilter === 'all' || processFilter === 'common' || availableProcesses.includes(processFilter)
+      ? processFilter
+      : 'all'
   const filteredList = useMemo(
     () =>
       displayedBindings
         .map((kb, originalIndex) => ({ kb, originalIndex }))
-        .filter(({ kb }) => matchesShortcutQuery(kb, listSearch)),
-    [displayedBindings, listSearch],
+        .filter(({ kb }) => {
+          if (effectiveProcessFilter === 'common') {
+            if (kb.processes && kb.processes.length > 0) return false
+          } else if (effectiveProcessFilter !== 'all') {
+            if (!kb.processes || !kb.processes.includes(effectiveProcessFilter)) return false
+          }
+          return matchesShortcutQuery(kb, listSearch)
+        }),
+    [displayedBindings, listSearch, effectiveProcessFilter],
   )
+  const activeCreateProcess =
+    effectiveProcessFilter !== 'all' && effectiveProcessFilter !== 'common'
+      ? effectiveProcessFilter
+      : undefined
 
   const isEditing = activeTab === 'macros' && editing !== null
   const isEditingExisting = isEditing && editing !== 'create'
@@ -965,7 +1155,7 @@ export function TerminalShortcutsDrawer({
               icon="plus"
               disabled={saving}
               data-testid="terminal-kb-new-btn"
-              onClick={() => openCreateEditor()}
+              onClick={() => openCreateEditor({ defaultProcess: activeCreateProcess })}
             >
               {t(TERMINAL_INPUT_COPY.kbNewButton)}
             </Button>
@@ -1083,9 +1273,12 @@ export function TerminalShortcutsDrawer({
               filteredList={filteredList}
               listSearch={listSearch}
               onListSearchChange={setListSearch}
+              availableProcesses={availableProcesses}
+              processFilter={effectiveProcessFilter}
+              onProcessFilterChange={setProcessFilter}
               mobileBarSet={mobileBarSet}
               saving={saving}
-              onCreate={() => openCreateEditor()}
+              onCreate={() => openCreateEditor({ defaultProcess: activeCreateProcess })}
               onEdit={openEditEditor}
               onDelete={setDeleteTarget}
               onReorder={(from, to) => void handleReorderMacros(from, to)}
@@ -1105,7 +1298,8 @@ export function TerminalShortcutsDrawer({
               icon={icon}
               showInDesktop={showInDesktop}
               pinToMobileBar={pinToMobileBar}
-              presetIds={presetIds}
+              processes={processes}
+              knownProcesses={availableProcesses}
               presets={presets}
               recording={recording}
               onBack={() => {
@@ -1163,12 +1357,19 @@ export function TerminalShortcutsDrawer({
               onIconChange={setIcon}
               onPinToMobileBarChange={setPinToMobileBar}
               onShowInDesktopChange={setShowInDesktop}
-              onTogglePresetId={(presetId) =>
-                setPresetIds((prev) =>
-                  prev.includes(presetId)
-                    ? prev.filter((item) => item !== presetId)
-                    : [...prev, presetId],
+              onToggleProcess={(proc) =>
+                setProcesses((prev) =>
+                  prev.includes(proc) ? prev.filter((item) => item !== proc) : [...prev, proc].slice(0, 16),
                 )
+              }
+              onAddProcesses={(nextProcs) =>
+                setProcesses((prev) => {
+                  const next = [...prev]
+                  for (const proc of nextProcs) {
+                    if (!next.includes(proc) && next.length < 16) next.push(proc)
+                  }
+                  return next
+                })
               }
             />
           ) : (

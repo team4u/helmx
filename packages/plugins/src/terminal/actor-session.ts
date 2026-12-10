@@ -46,7 +46,7 @@ import {
 import { TerminalRingBuffer, stripAnsiAndControl } from './ring-buffer.js'
 import {
   TerminalStateMachine,
-  detectAgentKindFromProcessArgs,
+  extractDirectChildProcessInfo,
   findEphemeralDescendantPids,
   isInteractiveShellCommand,
   parseDescendantProcessPids,
@@ -314,6 +314,7 @@ export class TerminalActor {
       unreadAttention: snap.unreadAttention,
       attachedClients: this.#clients.size,
       ...(snap.foregroundCommand !== undefined ? { foregroundCommand: snap.foregroundCommand } : {}),
+      ...(snap.activeProcess !== undefined ? { activeProcess: snap.activeProcess } : {}),
       ...(snap.paneTitle !== undefined ? { paneTitle: snap.paneTitle } : {}),
       cols: this.#cols,
       rows: this.#rows,
@@ -1592,18 +1593,23 @@ export class TerminalActor {
   async #probeRuntimeAgent(seq: number, expectedFg: string): Promise<void> {
     if (this.#disposed || this.#pipe === undefined) return
     const pid = this.#panePid
-    if (pid !== undefined && this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
+    const node = this.#provider.getNodeInfo(this.#session.nodeId)
+    if (pid !== undefined && node?.online && node.platform !== 'win32') {
       try {
         const res = await this.#provider.exec(
           this.#session.nodeId,
           'ps',
-          ['-o', 'args=', '--ppid', String(pid)],
+          ['-eo', 'pid=,ppid=,args='],
           { timeoutMs: 3_000, detachable: true },
         )
         if (this.#disposed || seq !== this.#runtimeProbeSeq) return
         if (this.#stateMachine.snapshot.foregroundCommand?.trim() !== expectedFg) return
         if (res.exitCode === 0 && res.stdout.trim().length > 0) {
-          const detected = detectAgentKindFromProcessArgs(res.stdout)
+          const directInfo = extractDirectChildProcessInfo(res.stdout, pid)
+          if (directInfo.processName !== null) {
+            this.#stateMachine.setDetectedRuntimeProcess(directInfo.processName)
+          }
+          const detected = directInfo.detectedAgent
           if (detected !== null) {
             this.#stateMachine.setDetectedRuntimeAgent(detected)
             this.#baselineDirty = true

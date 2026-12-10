@@ -1723,6 +1723,7 @@ export class TerminalManager {
       unreadAttention: rt.unreadAttention,
       attachedClients: rt.attachedClients,
       ...(rt.foregroundCommand !== undefined ? { foregroundCommand: rt.foregroundCommand } : {}),
+      ...(rt.activeProcess !== undefined ? { activeProcess: rt.activeProcess } : {}),
       ...(rt.paneTitle !== undefined ? { paneTitle: rt.paneTitle } : {}),
       cols: rt.cols,
       rows: rt.rows,

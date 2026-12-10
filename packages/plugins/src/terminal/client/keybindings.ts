@@ -35,6 +35,10 @@ export const CTRL_DOUBLE_TAP_MS = MODIFIER_DOUBLE_TAP_MS
 export const MAX_KEYBINDING_STEPS = 32
 export const MAX_STEP_TEXT_LENGTH = 4000
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
+export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set([
+  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu', 'elvish', 'xonsh', 'pwsh',
+])
 export const MIN_DELAY_MS = 10
 export const MAX_DELAY_MS = 5000
 
@@ -467,6 +471,52 @@ function cloneDefaultKeybindings(): TerminalKeybinding[] {
   return DEFAULT_AGENT_KEYBINDINGS.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ ...s })) }))
 }
 
+export function normalizeProcessScope(raw: string | undefined): string {
+  if (raw === undefined) return ''
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ''
+  const withoutDash = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed
+  const slashIdx = Math.max(withoutDash.lastIndexOf('/'), withoutDash.lastIndexOf('\\'))
+  const base = (slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash).toLowerCase()
+  return PROCESS_SCOPE_PATTERN.test(base) ? base : ''
+}
+
+export function parseProcessScopesInput(raw: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of raw.split(/[\s,，;；]+/)) {
+    const norm = normalizeProcessScope(part)
+    if (norm !== '' && !seen.has(norm)) {
+      seen.add(norm)
+      out.push(norm)
+    }
+  }
+  return out
+}
+
+export function parsePersistedProcessOverride(raw: unknown): string | null | undefined {
+  if (raw === null) return null
+  if (typeof raw !== 'string') return undefined
+  const norm = normalizeProcessScope(raw)
+  return norm !== '' ? norm : null
+}
+
+function parseProcessScopeList(raw: unknown, max = 16): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const norm = normalizeProcessScope(entry)
+    if (norm !== '' && !seen.has(norm)) {
+      seen.add(norm)
+      out.push(norm)
+      if (out.length >= max) break
+    }
+  }
+  return out
+}
+
 export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
   const rec = asRecord(raw)
   if (!rec) {
@@ -492,7 +542,7 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
       if (steps.length === 0) continue
       const rawIcon = readTrimmed(item, 'icon')
       const icon = rawIcon && /^[a-z0-9][a-z0-9-]{0,31}$/.test(rawIcon) ? rawIcon : undefined
-      const presetIds = readUniqueStringList(item, 'presetIds', 16)
+      const processes = parseProcessScopeList(item['processes'], 16)
       const target: TerminalKeybindingTarget | undefined =
         item['target'] === 'sendbox' || item['target'] === 'terminal' ? item['target'] : undefined
       seenIds.add(id)
@@ -502,7 +552,7 @@ export function parsePreferencesDoc(raw: unknown): TerminalPreferencesDoc {
         ...opt('icon', icon),
         steps,
         showInDesktop: item['showInDesktop'] !== false,
-        ...opt('presetIds', presetIds.length > 0 ? presetIds : undefined),
+        ...opt('processes', processes.length > 0 ? processes : undefined),
         ...opt('target', target),
         ...(item['builtin'] === true ? { builtin: true } : {}),
       })
@@ -676,23 +726,130 @@ export function extractKeybindingSendBoxText(binding: TerminalKeybinding): strin
   return binding.steps.filter((s) => (s.kind === 'text' || s.kind === 'raw') && s.value !== '').map((s) => s.value).join('')
 }
 
-export function partitionKeybindingsByPreset(
-  bindings: readonly TerminalKeybinding[],
-  activePresetId?: string,
-): { recommended: TerminalKeybinding[]; others: TerminalKeybinding[]; hasScoped: boolean } {
-  if (!activePresetId) return { recommended: [...bindings], others: [], hasScoped: false }
-  const recommended: TerminalKeybinding[] = []
-  const others: TerminalKeybinding[] = []
-  let hasScoped = false
-  for (const kb of bindings) {
-    if (kb.presetIds && kb.presetIds.length > 0) {
-      hasScoped = true
-      ;(kb.presetIds.includes(activePresetId) ? recommended : others).push(kb)
-    } else {
-      recommended.push(kb)
+export interface TerminalProcessContextOptions {
+  activePresetId?: string
+  activeProcess?: string
+  foregroundCommand?: string
+  processOverride?: string | null
+}
+
+export interface ResolvedTerminalProcessContext {
+  mode: 'auto' | 'manual'
+  detectedProcess?: string
+  effectiveProcess?: string
+  activeScopes: string[]
+}
+
+export function resolveTerminalProcessContext(
+  options?: TerminalProcessContextOptions,
+): ResolvedTerminalProcessContext {
+  const normPreset = normalizeProcessScope(options?.activePresetId)
+  const normActive = normalizeProcessScope(options?.activeProcess)
+  const rawFg = normalizeProcessScope(options?.foregroundCommand)
+  const normFg = rawFg !== '' ? (CLIENT_INTERACTIVE_SHELLS.has(rawFg) ? 'shell' : rawFg) : ''
+
+  const detectedProcess =
+    normActive !== ''
+      ? normActive
+      : normFg !== ''
+        ? normFg
+        : normPreset !== ''
+          ? normPreset
+          : undefined
+
+  const manual = normalizeProcessScope(options?.processOverride ?? undefined)
+  if (manual !== '') {
+    return {
+      mode: 'manual',
+      ...(detectedProcess !== undefined ? { detectedProcess } : {}),
+      effectiveProcess: manual,
+      activeScopes: [manual],
     }
   }
-  return { recommended, others, hasScoped }
+
+  const scopes: string[] = []
+  const pushScope = (s: string | undefined): void => {
+    if (s !== undefined && s !== '' && !scopes.includes(s)) scopes.push(s)
+  }
+  pushScope(detectedProcess)
+  if (normPreset !== '' && normPreset !== 'shell') {
+    pushScope(normPreset)
+  }
+
+  return {
+    mode: 'auto',
+    ...(detectedProcess !== undefined ? { detectedProcess } : {}),
+    ...(detectedProcess !== undefined ? { effectiveProcess: detectedProcess } : {}),
+    activeScopes: scopes,
+  }
+}
+
+export function collectConfiguredProcessScopes(
+  bindings: readonly TerminalKeybinding[],
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const kb of bindings) {
+    for (const raw of kb.processes ?? []) {
+      const norm = normalizeProcessScope(raw)
+      if (norm !== '' && !seen.has(norm)) {
+        seen.add(norm)
+        out.push(norm)
+      }
+    }
+  }
+  return out
+}
+
+export interface PartitionedKeybindingsByProcess {
+  /** Process-specific shortcuts matching the active terminal process / preset. */
+  matched: TerminalKeybinding[]
+  /** Unscoped common shortcuts available across all processes. */
+  common: TerminalKeybinding[]
+  /** Ordered `[...matched, ...common]` active shortcuts. */
+  recommended: TerminalKeybinding[]
+  /** Shortcuts scoped to other processes. */
+  others: TerminalKeybinding[]
+  hasScoped: boolean
+  availableProcesses: string[]
+  context: ResolvedTerminalProcessContext
+}
+
+export function partitionKeybindingsByProcess(
+  bindings: readonly TerminalKeybinding[],
+  options?: TerminalProcessContextOptions,
+): PartitionedKeybindingsByProcess {
+  const context = resolveTerminalProcessContext(options)
+  const availableProcesses = collectConfiguredProcessScopes(bindings)
+  const activeSet = new Set(context.activeScopes)
+  const matched: TerminalKeybinding[] = []
+  const common: TerminalKeybinding[] = []
+  const others: TerminalKeybinding[] = []
+  let hasScoped = false
+
+  for (const kb of bindings) {
+    const procs = kb.processes
+    if (procs && procs.length > 0) {
+      hasScoped = true
+      if (activeSet.size === 0 || procs.some((p) => activeSet.has(normalizeProcessScope(p)))) {
+        matched.push(kb)
+      } else {
+        others.push(kb)
+      }
+    } else {
+      common.push(kb)
+    }
+  }
+
+  return {
+    matched,
+    common,
+    recommended: [...matched, ...common],
+    others,
+    hasScoped,
+    availableProcesses,
+    context,
+  }
 }
 
 export function parseWorkspaceFileList(raw: unknown): WorkspaceFileItem[] {
@@ -1102,26 +1259,28 @@ export interface FilteredSlashKeybindings {
 /**
  * Filter and rank configured terminal shortcuts for SendBox `/` completion:
  * - desktop mode honors `showInDesktop !== false`; mobile mode shows all shortcuts;
+ * - empty query (`/`) lists only active-process + common shortcuts to stay focused;
+ * - non-empty query (`/xxx`) prioritizes active-process + common matches first while
+ *   keeping other-process matches as a secondary group (prevents ssh/wrapper lockouts);
  * - matches strictly against `label` (never internal `id` or `steps` body) to
- *   avoid hijacking native CLI slash commands such as `/model` or `/status`;
- * - preserves preset recommendation grouping while ranking exact > prefix > substring.
+ *   avoid hijacking native CLI slash commands such as `/model` or `/status`.
  */
 export function filterSlashKeybindings(
   bindings: readonly TerminalKeybinding[],
   rawQuery: string,
-  options?: { mode?: 'desktop' | 'mobile'; activePresetId?: string },
+  options?: TerminalProcessContextOptions & { mode?: 'desktop' | 'mobile' },
 ): FilteredSlashKeybindings {
   const visible = options?.mode === 'desktop'
     ? bindings.filter((kb) => kb.showInDesktop !== false)
     : [...bindings]
   const q = rawQuery.trim().toLowerCase().replace(/^\/+/, '')
-  const partitioned = partitionKeybindingsByPreset(visible, options?.activePresetId)
+  const partitioned = partitionKeybindingsByProcess(visible, options)
 
   if (q === '') {
     return {
       recommended: partitioned.recommended,
-      others: partitioned.others,
-      flat: [...partitioned.recommended, ...partitioned.others],
+      others: [],
+      flat: [...partitioned.recommended],
       hasScoped: partitioned.hasScoped,
     }
   }
@@ -1148,19 +1307,19 @@ export function filterSlashKeybindings(
 }
 
 /**
- * Filter configured `target === 'sendbox'` shortcut snippets for the SendBox `+` menu,
- * ordered with current-preset recommendations first.
+ * Filter configured `target === 'sendbox'` shortcut snippets for the SendBox `+` menu:
+ * returns active-process snippets first, followed by common (unscoped) snippets.
  */
 export function selectSendBoxSnippetKeybindings(
   bindings: readonly TerminalKeybinding[],
-  options?: { mode?: 'desktop' | 'mobile'; activePresetId?: string },
+  options?: TerminalProcessContextOptions & { mode?: 'desktop' | 'mobile' },
 ): TerminalKeybinding[] {
   const sendBoxOnly = bindings.filter(
     (kb) => kb.target === 'sendbox' && (options?.mode !== 'desktop' || kb.showInDesktop !== false),
   )
   if (sendBoxOnly.length === 0) return []
-  const partitioned = partitionKeybindingsByPreset(sendBoxOnly, options?.activePresetId)
-  return [...partitioned.recommended, ...partitioned.others]
+  const partitioned = partitionKeybindingsByProcess(sendBoxOnly, options)
+  return partitioned.recommended
 }
 
 export interface KeybindingQuickTemplate {
@@ -1256,11 +1415,20 @@ export const TERMINAL_INPUT_COPY = {
   unpinPanel: { en: 'Unpin strip', 'zh-CN': '取消固定' },
   runningMacro: { en: 'Running (click to stop)', 'zh-CN': '执行中（点击中止）' },
   closePanel: { en: 'Close', 'zh-CN': '关闭' },
-  kbRecommendedSection: { en: 'Recommended for this preset', 'zh-CN': '当前预设推荐' },
-  kbOtherPresetsSection: { en: 'Other presets', 'zh-CN': '其他预设' },
+  kbRecommendedSection: { en: 'Current process', 'zh-CN': '当前进程' },
+  kbCommonSection: { en: 'Common', 'zh-CN': '公共快捷键' },
+  kbOtherPresetsSection: { en: 'Other processes', 'zh-CN': '其他进程' },
+  kbProcessAutoChip: { en: 'Auto', 'zh-CN': '自动' },
+  kbProcessAllChip: { en: 'All', 'zh-CN': '全部' },
+  kbProcessManualHint: { en: 'Manual process view (click to change)', 'zh-CN': '已手动切换进程视图（点击更改）' },
+  kbProcessAutoHint: { en: 'Auto-detected process (click to switch)', 'zh-CN': '自动识别进程（点击手动切换）' },
   kbInsertIntoSendBoxBadge: { en: 'SendBox', 'zh-CN': '填入输入框' },
-  kbPresetScopeField: { en: 'Preset Scope (optional)', 'zh-CN': '适用预设（可选）' },
-  kbPresetScopeAll: { en: 'All presets (empty)', 'zh-CN': '留空表示全部预设通用' },
+  kbPresetScopeField: { en: 'Target Processes (optional)', 'zh-CN': '适用进程（可选）' },
+  kbPresetScopeAll: { en: 'Leave empty for common shortcuts available in every process.', 'zh-CN': '留空表示公共快捷键（所有进程可用）。' },
+  kbProcessCustomPlaceholder: { en: 'Add process name (e.g. pi, agy, vim)', 'zh-CN': '输入进程名（如 pi、agy、vim）' },
+  kbProcessCustomAdd: { en: 'Add', 'zh-CN': '添加' },
+  kbFilterAll: { en: 'All', 'zh-CN': '全部' },
+  kbFilterCommon: { en: 'Common', 'zh-CN': '公共' },
   kbTargetField: { en: 'Execution Target', 'zh-CN': '执行方式' },
   kbTargetTerminal: { en: 'Send directly to terminal', 'zh-CN': '直接发送到终端' },
   kbTargetSendBox: { en: 'Insert into Quick Input (SendBox)', 'zh-CN': '填入快捷输入框供微调' },

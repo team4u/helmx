@@ -237,6 +237,7 @@ export const TERMINAL_VIEW_ITEM_SCHEMA = asObjectSchema(
       description: 'Number of interactive browser clients currently attached',
     }),
     foregroundCommand: s.optional(s.string({ description: 'Current foreground process command reported by tmux' })),
+    activeProcess: s.optional(s.string({ description: 'Normalized active process identifier resolved from preset or foreground child process' })),
     paneTitle: s.optional(s.string({ description: 'Current pane title reported by tmux' })),
     cols: s.integer({ description: 'Current terminal width in columns' }),
     rows: s.integer({ description: 'Current terminal height in rows' }),
@@ -832,11 +833,11 @@ const KEYBINDING_SCHEMA = s.object({
   showInDesktop: s.optional(
     s.boolean({ description: 'Whether this shortcut is displayed in the desktop shortcut popover' }),
   ),
-  presetIds: s.optional(
+  processes: s.optional(
     s.array(s.string(), {
       maxItems: 16,
       description:
-        'Optional preset IDs where this shortcut is recommended (empty or omitted means all presets)',
+        'Optional normalized process names or preset IDs where this shortcut applies (empty or omitted means common across all processes)',
     }),
   ),
   target: s.optional(KEYBINDING_TARGET_SCHEMA),
@@ -1217,6 +1218,7 @@ export interface TerminalDetailedRuntime {
   unreadAttention: boolean
   attachedClients: number
   foregroundCommand?: string
+  activeProcess?: string
   paneTitle?: string
   cols: number
   rows: number

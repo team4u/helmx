@@ -23,6 +23,8 @@ import {
   IconButton,
   Kbd,
   SegmentedControl,
+  ToggleChip,
+  ToggleChipGroup,
   useIsomorphicLayoutEffect,
   useKeepAliveBoundary,
   usePersistedState,
@@ -49,7 +51,7 @@ import {
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   parseMobileDeckTab,
-  partitionKeybindingsByPreset,
+  partitionKeybindingsByProcess,
   resolveMobileToolbarItem,
   syncXtermTextareaMobileLock,
   type CtrlModifierMode,
@@ -61,6 +63,7 @@ import {
   type MobileModifierName,
   type MobileModifierState,
   type ResolvedMobileToolbarItem,
+  type ResolvedTerminalProcessContext,
   type TerminalKeybinding,
   type TerminalPreferencesDoc,
   type XtermSendBoxTarget,
@@ -71,6 +74,10 @@ import { SendBox } from './SendBox.tsx'
 
 export interface MobileShortcutDeckProps {
   keybindings: readonly TerminalKeybinding[]
+  allKeybindings?: readonly TerminalKeybinding[]
+  availableProcesses?: readonly string[]
+  processContext?: ResolvedTerminalProcessContext
+  onProcessOverrideChange?: (next: string | null) => void
   runningId: string | null
   disabled?: boolean
   pinned?: boolean
@@ -152,6 +159,10 @@ function modifierAriaLabel(
 
 export function MobileShortcutDeck({
   keybindings,
+  allKeybindings,
+  availableProcesses = [],
+  processContext,
+  onProcessOverrideChange,
   runningId,
   disabled = false,
   pinned = false,
@@ -168,6 +179,12 @@ export function MobileShortcutDeck({
   keyboardSlot,
 }: MobileShortcutDeckProps): ReactNode {
   const t = usePluginTranslator()
+  const [showAllProcesses, setShowAllProcesses] = useState(false)
+  const displayedDeckKeybindings =
+    showAllProcesses && allKeybindings !== undefined ? allKeybindings : keybindings
+  const autoChipLabel = processContext?.detectedProcess
+    ? `${t(TERMINAL_INPUT_COPY.kbProcessAutoChip)} (${processContext.detectedProcess})`
+    : t(TERMINAL_INPUT_COPY.kbProcessAutoChip)
 
   const renderFnKeyButton = (spec: MobileDeckKeySpec, extraClass?: string): ReactNode => (
     <button
@@ -307,7 +324,55 @@ export function MobileShortcutDeck({
         </div>
       ) : (
         <div className="term-shortcut-deck-body">
-          {keybindings.length === 0 ? (
+          {availableProcesses.length > 0 ? (
+            <div
+              className="term-process-scope-bar term-process-scope-bar--deck"
+              data-testid="terminal-mobile-process-switcher"
+              onMouseDown={preventFocusEvent}
+            >
+              <ToggleChipGroup label={t(TERMINAL_INPUT_COPY.kbPresetScopeField)}>
+                <ToggleChip
+                  size="xs"
+                  selected={!showAllProcesses && (processContext?.mode ?? 'auto') === 'auto'}
+                  data-testid="terminal-mobile-process-chip-auto"
+                  onClick={() => {
+                    setShowAllProcesses(false)
+                    onProcessOverrideChange?.(null)
+                  }}
+                >
+                  {autoChipLabel}
+                </ToggleChip>
+                {availableProcesses.map((proc) => (
+                  <ToggleChip
+                    key={proc}
+                    size="xs"
+                    mono
+                    selected={
+                      !showAllProcesses &&
+                      processContext?.mode === 'manual' &&
+                      processContext.effectiveProcess === proc
+                    }
+                    data-testid={`terminal-mobile-process-chip-${proc}`}
+                    onClick={() => {
+                      setShowAllProcesses(false)
+                      onProcessOverrideChange?.(proc)
+                    }}
+                  >
+                    {proc}
+                  </ToggleChip>
+                ))}
+                <ToggleChip
+                  size="xs"
+                  selected={showAllProcesses}
+                  data-testid="terminal-mobile-process-chip-all"
+                  onClick={() => setShowAllProcesses(true)}
+                >
+                  {t(TERMINAL_INPUT_COPY.kbProcessAllChip)}
+                </ToggleChip>
+              </ToggleChipGroup>
+            </div>
+          ) : null}
+          {displayedDeckKeybindings.length === 0 ? (
             <EmptyState
               compact
               icon="zap"
@@ -322,7 +387,7 @@ export function MobileShortcutDeck({
             />
           ) : (
             <div className="term-shortcut-deck-grid" data-testid="terminal-shortcut-deck-grid">
-              {keybindings.map((kb) => {
+              {displayedDeckKeybindings.map((kb) => {
                 const isRunning = runningId === kb.id
                 const summary = formatKeybindingStepsSummary(kb.steps)
                 const redundant = isShortcutSummaryRedundant(kb.label, summary)
@@ -375,13 +440,17 @@ export interface MobileControlsProps {
   terminalId?: string
   nodeId?: string
   activePresetId?: string
+  activeProcess?: string
+  foregroundCommand?: string
+  processOverride?: string | null
+  onProcessOverrideChange?: (next: string | null) => void
   getXterm?: () => XtermSendBoxTarget | null
   onPanelOpenChange?: (locked: boolean) => void
   onActivePanelChange?: (panel: MobileBottomPanel) => void
   preferences?: TerminalPreferencesDoc
   onOpenToolbarManager?: () => void
   onOpenKeybindingManager?: () => void
-  onSaveDraftAsMacro?: (text: string) => void
+  onSaveDraftAsMacro?: (text: string, process?: string) => void
   onUploadAttachments?: (files: readonly File[]) => Promise<readonly string[]>
 }
 
@@ -412,6 +481,10 @@ export function MobileControls({
   terminalId,
   nodeId,
   activePresetId,
+  activeProcess,
+  foregroundCommand,
+  processOverride = null,
+  onProcessOverrideChange,
   getXterm,
   onPanelOpenChange,
   onActivePanelChange,
@@ -701,10 +774,17 @@ export function MobileControls({
     [handleRunKeybinding],
   )
 
-  const orderedDeckKeybindings = useMemo(() => {
-    const { recommended, others } = partitionKeybindingsByPreset(prefs.keybindings, activePresetId)
-    return [...recommended, ...others]
-  }, [prefs.keybindings, activePresetId])
+  const deckPartitioned = useMemo(
+    () =>
+      partitionKeybindingsByProcess(prefs.keybindings, {
+        activePresetId,
+        activeProcess,
+        foregroundCommand,
+        processOverride,
+      }),
+    [prefs.keybindings, activePresetId, activeProcess, foregroundCommand, processOverride],
+  )
+  const orderedDeckKeybindings = deckPartitioned.recommended
 
   const handleConsumePendingSendBoxInsert = useCallback((seq: number): void => {
     setPendingSendBoxInsert((prev) => (prev?.seq === seq ? null : prev))
@@ -978,6 +1058,9 @@ export function MobileControls({
           terminalId={terminalId}
           nodeId={nodeId}
           activePresetId={activePresetId}
+          activeProcess={activeProcess}
+          foregroundCommand={foregroundCommand}
+          processOverride={processOverride}
           preferencesOverride={prefs}
           disabled={sendDisabled ?? disabled}
           onBlockedAttempt={onBlockedAttempt}
@@ -1040,6 +1123,10 @@ export function MobileControls({
       {hasDeckOpen ? (
         <MobileShortcutDeck
           keybindings={orderedDeckKeybindings}
+          allKeybindings={prefs.keybindings}
+          availableProcesses={deckPartitioned.availableProcesses}
+          processContext={deckPartitioned.context}
+          onProcessOverrideChange={onProcessOverrideChange}
           runningId={runningShortcutId}
           disabled={disabled}
           pinned={shortcutDeckPinned}
