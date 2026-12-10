@@ -3,8 +3,8 @@
  * lightweight deterministic line diff for `builtin:notes` Knowledge Hub widgets.
  *
  * Honesty contract for `locateSelectionLineRange`:
- * - Line numbers are 1-based against `rawContent` (including YAML frontmatter
- *   lines, so `#L<start>-L<end>` matches the raw `.md` file on disk).
+ * - Line numbers are 1-based against `rawContent` so `#L<start>-L<end>` matches
+ *   the `.md` file on disk.
  * - Returns `{ kind: 'exact', startLine, endLine }` ONLY when `selectedText`
  *   matches at **exactly one** unique location.
  * - Returns `{ kind: 'excerpt', excerpt }` whenever there are 0 matches or
@@ -16,9 +16,9 @@
 export type SelectionLineRangeResult =
   | {
       kind: 'exact'
-      /** 1-based inclusive start line in `rawContent` (including frontmatter). */
+      /** 1-based inclusive start line in `rawContent`. */
       startLine: number
-      /** 1-based inclusive end line in `rawContent` (including frontmatter). */
+      /** 1-based inclusive end line in `rawContent`. */
       endLine: number
     }
   | {
@@ -57,17 +57,6 @@ export function stripSimpleInlineMarkdown(line: string): string {
   // Simple escaped punctuation
   out = out.replace(/\\([\\`*_{}[\]()#+\-.!])/g, '$1')
   return out.replace(/\s+/g, ' ').trim()
-}
-
-function findFrontmatterLineCount(lines: readonly string[]): number {
-  if (lines.length < 2) return 0
-  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return 0
-  for (let i = 1; i < lines.length; i += 1) {
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i] ?? '')) {
-      return i + 1
-    }
-  }
-  return 0
 }
 
 function normalizeSelectedQuery(selectedText: string): string {
@@ -122,8 +111,8 @@ export function locateSelectionLineRange(
     return { kind: 'excerpt', excerpt }
   }
 
-  const lines = rawContent.split(/\r?\n/)
-  const bodyStartIdx = findFrontmatterLineCount(lines)
+  const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
+  const lines = cleaned.split(/\r?\n/)
 
   const spans: LineSpan[] = []
   const parts: string[] = []
@@ -131,7 +120,7 @@ export function locateSelectionLineRange(
   let inCodeFenceChar: '`' | '~' | null = null
   let inCodeFenceLen = 0
 
-  for (let i = bodyStartIdx; i < lines.length; i += 1) {
+  for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i] ?? ''
 
     if (inCodeFenceChar !== null) {

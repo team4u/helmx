@@ -151,10 +151,9 @@ export {
   type NotesMetaDoc,
   type NotesPluginConfig,
   type NoteSummary,
-  type NoteTagCount,
   type NoteTreeNode,
 } from './notes/contracts.js';
-export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/frontmatter.js';
+export { parseNoteMarkdown, type ParsedNoteMarkdown } from './notes/note-markdown.js';
 export { normalizeNoteRelPath } from './notes/vault.js';
 export {
   NOTES_ASSET_DIR,

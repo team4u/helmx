@@ -1493,7 +1493,6 @@
       "inputFields": [
         "content",
         "folder",
-        "tags",
         "title",
         "vault"
       ]
@@ -1579,7 +1578,6 @@
         "folder",
         "nodeId",
         "sourcePath",
-        "tags",
         "title",
         "vault"
       ]
@@ -1694,8 +1692,6 @@
         "limit",
         "offset",
         "query",
-        "sourceConversationId",
-        "tag",
         "vault"
       ]
     },

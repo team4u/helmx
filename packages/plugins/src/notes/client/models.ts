@@ -1,5 +1,5 @@
 /**
- * Pure client-side data models, folder/tag/search filtering, relative Markdown
+ * Pure client-side data models, folder/search filtering, relative Markdown
  * link resolution, and formatting helpers for `builtin:notes` (`NotesLibraryScreen`).
  * Action result shapes are re-exported from the server contracts so the client can never
  * drift from the schema-inferred single source; `import type` / `export type` are erased at
@@ -7,18 +7,15 @@
  * Zero React/DOM dependencies; Fast Refresh friendly.
  */
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NoteSummary, NoteTagCount, NoteTreeNode, NotesVaultInfo } from '../contracts.js'
+import type { NoteSummary, NoteTreeNode, NotesVaultInfo } from '../contracts.js'
 
 export type {
   NotesVaultInfo,
   NotesVaultsResult,
   NoteSummary,
   NoteTreeNode,
-  NoteTagCount,
   NotesIndexResult,
-  NoteMetadataField,
   NoteBacklink,
-  NoteSourceConversation,
   NoteReadResult,
   SearchNoteHit as NoteSearchHit,
   SearchNotesResult as NotesSearchResult,
@@ -176,15 +173,13 @@ export function buildClientNoteDeepLinkTarget(relPath: string, vaultId: string =
 
 export function buildClientNotesListTarget(
   vaultId: string = NOTES_DEFAULT_VAULT_ID,
-  options?: { folder?: string; tag?: string },
+  options?: { folder?: string },
 ): string {
   const parts: string[] = []
   const normalizedVaultId = normalizeClientVaultId(vaultId)
   if (normalizedVaultId !== NOTES_DEFAULT_VAULT_ID) parts.push(`vault=${encodeURIComponent(normalizedVaultId)}`)
   const cleanFolder = normalizeFolderParam(options?.folder)
   if (cleanFolder !== '') parts.push(`folder=${encodeURIComponent(cleanFolder)}`)
-  const cleanTag = options?.tag?.trim() ?? ''
-  if (cleanTag !== '') parts.push(`tag=${encodeURIComponent(cleanTag)}`)
   const base = `screen:${NOTES_CLIENT_PLUGIN_ID}/${NOTES_CLIENT_SCREEN_ID}`
   return parts.length > 0 ? `${base}?${parts.join('&')}` : base
 }
@@ -207,33 +202,21 @@ export function filterNotesByFolder(notes: readonly NoteSummary[], folder: strin
   return sortNotesByModifiedDesc(folder === '' ? notes : notes.filter((note) => isNoteInFolder(note, folder)))
 }
 
-export function computeScopedTagCounts(notes: readonly NoteSummary[]): NoteTagCount[] {
-  const map = new Map<string, number>()
-  for (const item of notes) {
-    for (const tag of item.tags) map.set(tag, (map.get(tag) ?? 0) + 1)
-  }
-  return [...map.entries()]
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
-}
-
 export function matchesSearchQuery(note: NoteSummary, rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase()
   if (q === '') return true
-  const haystack = [note.title, note.path, note.excerpt, note.preview ?? '', ...note.tags].join('\n').toLowerCase()
+  const haystack = [note.title, note.path, note.excerpt, note.preview ?? ''].join('\n').toLowerCase()
   return q.split(/\s+/).filter(Boolean).every((tok) => haystack.includes(tok))
 }
 
 export function filterScopedNotes(
   notes: readonly NoteSummary[],
-  options: { folder: string; tag: string; query: string },
+  options: { folder: string; query: string },
 ): NoteSummary[] {
-  const activeTag = options.tag.trim()
   return sortNotesByModifiedDesc(
     notes.filter(
       (item) =>
         isNoteInFolder(item, options.folder) &&
-        (activeTag === '' || item.tags.includes(activeTag)) &&
         matchesSearchQuery(item, options.query),
     ),
   )

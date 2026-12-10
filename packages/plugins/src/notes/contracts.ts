@@ -68,7 +68,6 @@ export const NOTE_SUMMARY_SCHEMA = s.object({
   title: s.string({ description: 'Resolved note display title' }),
   excerpt: s.string({ description: 'Compact plain-text body preview' }),
   preview: s.optional(s.string({ description: 'Multi-line plain-text preview for note stream cards' })),
-  tags: s.array(s.string(), { description: 'Normalized frontmatter tags' }),
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
   size: s.integer({ description: 'File size in UTF-8 bytes' }),
   folder: s.string({ description: 'Parent relative directory path inside the Vault' }),
@@ -84,11 +83,6 @@ export const NOTE_TREE_NODE_SCHEMA = s.object({
     s.number({ description: 'Last modified timestamp in epoch milliseconds for file nodes' }),
   ),
   children: s.optional(s.array(s.anyObject(), { description: 'Child nodes for directory entries' })),
-})
-
-export const NOTE_TAG_COUNT_SCHEMA = s.object({
-  tag: s.string({ description: 'Tag name' }),
-  count: s.integer({ description: 'Number of visible notes carrying this tag' }),
 })
 
 export const VAULT_ID_PARAM_SCHEMA = s.string({
@@ -189,7 +183,7 @@ export const REMOVE_VAULT_OUTPUT_SCHEMA = s.object({
 export const COMPLETE_NOTES_INPUT_SCHEMA = s.object({
   query: s.optional(
     s.string({
-      description: 'Optional filter text matching note title, path, or tags across all available vaults',
+      description: 'Optional filter text matching note title, path, or body across all available vaults',
     }),
   ),
   conversationId: s.optional(
@@ -240,7 +234,7 @@ export const INDEX_INPUT_SCHEMA = s.object({
   folder: s.optional(
     s.string({
       description:
-        'Optional Vault-relative POSIX folder prefix to restrict returned notes, tree, and tag counts (e.g. "inbox" or "projects/alpha")',
+        'Optional Vault-relative POSIX folder prefix to restrict returned notes and directory tree (e.g. "inbox" or "projects/alpha")',
     }),
   ),
 })
@@ -260,9 +254,6 @@ export const INDEX_OUTPUT_SCHEMA = s.object({
   tree: s.array(NOTE_TREE_NODE_SCHEMA, {
     description: 'Directory tree of all visible Vault folders containing Markdown notes',
   }),
-  tags: s.array(NOTE_TAG_COUNT_SCHEMA, {
-    description: 'Aggregated tag counts across all visible notes ordered by count descending',
-  }),
 })
 
 export const READ_INPUT_SCHEMA = s.object({
@@ -271,7 +262,7 @@ export const READ_INPUT_SCHEMA = s.object({
   offset: s.optional(
     s.integer({
       minimum: 1,
-      description: 'Optional 1-based starting line number in the raw Markdown file (including YAML frontmatter)',
+      description: 'Optional 1-based starting line number in the Markdown file',
     }),
   ),
   limit: s.optional(
@@ -282,25 +273,11 @@ export const READ_INPUT_SCHEMA = s.object({
   ),
 })
 
-export const NOTE_METADATA_FIELD_SCHEMA = s.object({
-  key: s.string({ description: 'Frontmatter metadata field key' }),
-  value: s.optional(s.string({ description: 'Optional scalar or multiline string value' })),
-  items: s.optional(s.array(s.string(), { description: 'Optional string array value for list fields' })),
-})
-
 export const NOTE_BACKLINK_SCHEMA = s.object({
   vault: s.string({ description: 'Source Vault ID of the referencing note' }),
   path: s.string({ description: 'Vault-relative POSIX path of the referencing note' }),
   title: s.string({ description: 'Display title of the referencing note' }),
   excerpt: s.optional(s.string({ description: 'Optional plain-text excerpt of the referencing note' })),
-})
-
-export const NOTE_SOURCE_CONVERSATION_SCHEMA = s.object({
-  conversationId: s.integer({
-    minimum: 1,
-    description: 'Originating conversation ID parsed from frontmatter source URL',
-  }),
-  entryId: s.optional(s.integer({ minimum: 1, description: 'Optional originating conversation entry ID' })),
 })
 
 export const READ_OUTPUT_SCHEMA = s.object({
@@ -325,18 +302,11 @@ export const READ_OUTPUT_SCHEMA = s.object({
     description: '1-based inclusive ending line number of returned content (0 when empty or out of range)',
   }),
   hasMore: s.boolean({ description: 'Whether additional lines remain in the note after endLine' }),
-  tags: s.array(s.string(), { description: 'Normalized frontmatter tags' }),
-  extraFields: s.optional(
-    s.array(NOTE_METADATA_FIELD_SCHEMA, {
-      description: 'Optional custom frontmatter metadata fields beyond tags and source',
-    }),
-  ),
   backlinks: s.optional(
     s.array(NOTE_BACKLINK_SCHEMA, {
       description: 'Notes across mounted Vaults that link to this note via standard Markdown links',
     }),
   ),
-  sourceConversation: s.optional(NOTE_SOURCE_CONVERSATION_SCHEMA),
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
   size: s.integer({ description: 'Full file size in UTF-8 bytes' }),
   sha256: s.string({ description: 'SHA-256 content digest of the full file for optimistic CAS saving' }),
@@ -381,7 +351,7 @@ export const GREP_INPUT_SCHEMA = s.object({
 export const GREP_MATCH_SCHEMA = s.object({
   line: s.integer({
     minimum: 1,
-    description: '1-based line number in the raw Markdown file (including frontmatter)',
+    description: '1-based line number in the Markdown file',
   }),
   text: s.string({ description: 'Redacted matching line text (bounded to 500 characters)' }),
   before: s.optional(
@@ -435,7 +405,7 @@ export const EDIT_INPUT_SCHEMA = s.object({
     s.string({
       minLength: 1,
       description:
-        'Markdown text to append at the end of the note body before any trailing raw record block (mutually exclusive with oldText/newText and edits)',
+        'Markdown text to append at the end of the note (mutually exclusive with oldText/newText and edits)',
     }),
   ),
   expectedSha256: s.optional(
@@ -500,9 +470,8 @@ export const CREATE_INPUT_SCHEMA = s.object({
   ),
   title: s.optional(s.string({ description: 'Optional initial note filename title (without .md extension)' })),
   content: s.optional(
-    s.string({ description: 'Optional initial Markdown body content (zero YAML frontmatter unless tags are provided)' }),
+    s.string({ description: 'Optional initial standard Markdown content' }),
   ),
-  tags: s.optional(s.array(s.string(), { description: 'Optional initial frontmatter tags' })),
 })
 
 export const IMPORT_NOTE_INPUT_SCHEMA = s.object({
@@ -530,7 +499,7 @@ export const IMPORT_NOTE_INPUT_SCHEMA = s.object({
     s.integer({
       minimum: 1,
       description:
-        'Optional conversation ID used to authorize artifactId reads, resolve relative sourcePath, and record frontmatter source provenance (defaults to current conversation context)',
+        'Optional conversation ID used to authorize artifactId reads and resolve relative sourcePath (defaults to current conversation context)',
     }),
   ),
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
@@ -546,11 +515,6 @@ export const IMPORT_NOTE_INPUT_SCHEMA = s.object({
       description: 'Optional note filename title without .md extension (defaults to the source filename stem)',
     }),
   ),
-  tags: s.optional(
-    s.array(s.string(), {
-      description: 'Optional frontmatter tags to add or merge with any existing frontmatter tags',
-    }),
-  ),
 })
 
 export const IMPORT_NOTE_OUTPUT_SCHEMA = s.object({
@@ -561,11 +525,9 @@ export const IMPORT_NOTE_OUTPUT_SCHEMA = s.object({
   target: s.string({
     description: 'Declarative deep-link navigation target to open the imported note directly',
   }),
-  tags: s.array(s.string(), { description: 'Normalized frontmatter tags present on the imported note' }),
   sourceKind: s.enum(['artifact', 'file'] as const, {
     description: 'Origin kind of the imported note ("artifact" or "file")',
   }),
-  sourceConversation: s.optional(NOTE_SOURCE_CONVERSATION_SCHEMA),
   sha256: s.string({ description: 'SHA-256 digest of the persisted note content' }),
   modifiedAt: s.number({ description: 'File modified timestamp in epoch milliseconds' }),
   size: s.integer({ description: 'Persisted file size in UTF-8 bytes' }),
@@ -734,18 +696,11 @@ export const DELETE_FOLDER_OUTPUT_SCHEMA = s.object({
 })
 
 export const SEARCH_INPUT_SCHEMA = s.object({
-  query: s.string({ description: 'Search query text matching note title, tags, path, or body content' }),
+  query: s.string({ description: 'Search query text matching note title, path, or body content' }),
   vault: s.optional(VAULT_ID_PARAM_SCHEMA),
-  tag: s.optional(s.string({ minLength: 1, description: 'Optional tag filter applied to indexed notes' })),
   folder: s.optional(
     s.string({
       description: 'Optional Vault-relative POSIX folder prefix filter (e.g. "inbox" or "projects/alpha")',
-    }),
-  ),
-  sourceConversationId: s.optional(
-    s.integer({
-      minimum: 1,
-      description: 'Optional originating conversation ID filter matching captured notes frontmatter source',
     }),
   ),
   limit: s.optional(
@@ -772,17 +727,10 @@ export const SEARCH_NOTE_HIT_SCHEMA = s.object({
     description: 'Declarative deep-link navigation target to open the matching note directly',
   }),
   title: s.string({ description: 'Resolved display title of the matching note' }),
-  tags: s.array(s.string(), { description: 'Normalized frontmatter tags' }),
   excerpt: s.string({ description: 'Plain-text note excerpt' }),
   snippet: s.string({ description: 'Plain-text snippet centered around the first matching term' }),
   modifiedAt: s.number({ description: 'Last modified timestamp in epoch milliseconds' }),
   score: s.number({ description: 'Deterministic relevance ranking score' }),
-  sourceConversationId: s.optional(
-    s.integer({
-      minimum: 1,
-      description: 'Optional originating conversation ID parsed from frontmatter source URL',
-    }),
-  ),
 })
 
 export const SEARCH_OUTPUT_SCHEMA = s.object({
@@ -819,7 +767,7 @@ export const CAPTURE_CONVERSATION_OUTPUT_SCHEMA = s.object({
   path: s.string({ description: 'Vault-relative POSIX path of the newly created note' }),
   title: s.string({ description: 'Resolved display title of the captured note' }),
   target: s.string({ description: 'Deep-link screen target to open the captured note' }),
-  conversationId: s.integer({ minimum: 1, description: 'Source conversation ID recorded in frontmatter' }),
+  conversationId: s.integer({ minimum: 1, description: 'Captured conversation ID' }),
 })
 
 export const HISTORY_INPUT_SCHEMA = s.object({
@@ -948,15 +896,11 @@ export interface NoteTreeNode {
   children?: NoteTreeNode[]
 }
 
-export type NoteTagCount = Infer<typeof NOTE_TAG_COUNT_SCHEMA>
-
 export interface NotesIndexResult extends Omit<Infer<typeof INDEX_OUTPUT_SCHEMA>, 'tree'> {
   tree: NoteTreeNode[]
 }
 
-export type NoteMetadataField = Infer<typeof NOTE_METADATA_FIELD_SCHEMA>
 export type NoteBacklink = Infer<typeof NOTE_BACKLINK_SCHEMA>
-export type NoteSourceConversation = Infer<typeof NOTE_SOURCE_CONVERSATION_SCHEMA>
 export type NoteReadResult = Infer<typeof READ_OUTPUT_SCHEMA>
 export type NoteSaveResult = Infer<typeof SAVE_OUTPUT_SCHEMA>
 export type CreateNoteInput = Infer<typeof CREATE_INPUT_SCHEMA>

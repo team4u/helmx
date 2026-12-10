@@ -32,7 +32,6 @@ import {
 } from './models.ts'
 import { extractAllNoteAssetPaths, resolveRelativeAssetPath, type VaultAssetBlobCache } from './asset-cache.ts'
 import { notesActionFailed, notesDeletedNotice } from './copy.ts'
-import { splitNoteSegments } from './note-segments.ts'
 import { hasPendingTitleRename, isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 import { invalidateNotesVaultIndex } from './notes-cache.ts'
 import { consumeAssetPathsFromSessionMap } from './useNotesVaultsAndAssets.ts'
@@ -234,7 +233,6 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
         {
           vault: targetVaultId === NOTES_DEFAULT_VAULT_ID ? undefined : targetVaultId,
           folder: undefined,
-          tag: undefined,
           path: targetPath,
         },
         { push: true },
@@ -245,6 +243,12 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
 
   const handleMarkdownLinkClick = useCallback(
     (tabKey: string, href: string, event: MouseEvent<HTMLAnchorElement>): void => {
+      const convMatch = /^conversation:([1-9]\d*)$/.exec(href.trim())
+      if (convMatch !== null) {
+        event.preventDefault()
+        ctx.openSplitScreen(`conversation:${convMatch[1]}`)
+        return
+      }
       const cur = parseNoteTabKey(tabKey)
       const deepLink = parseNotesDeepLinkHref(href)
       if (deepLink !== null) {
@@ -268,7 +272,7 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
         void downloadAsset(resolvedAsset, undefined, cur.vaultId)
       }
     },
-    [downloadAsset, openNoteTarget],
+    [ctx, downloadAsset, openNoteTarget],
   )
 
   // --- Dirty-tab close confirmation & asset reclamation ---
@@ -285,9 +289,7 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
       if (candidates.length === 0) return []
       const cur = sessionsRef.current[tabKey]
       if (cur?.note === undefined) return candidates
-      const savedSegments = splitNoteSegments(cur.note.content)
-      const combined = savedSegments.rawRecord ? `${savedSegments.body}\n\n${savedSegments.rawRecord}` : savedSegments.body
-      const stillReferenced = new Set(extractAllNoteAssetPaths(parseNoteTabKey(tabKey).relPath, combined))
+      const stillReferenced = new Set(extractAllNoteAssetPaths(parseNoteTabKey(tabKey).relPath, cur.note.content))
       return candidates.filter((p) => !stillReferenced.has(p))
     },
     [sessionUploadedAssetsByPathRef, sessionsRef, stagedRemovedAssetsByPathRef],
@@ -531,9 +533,7 @@ export function useNoteTabLifecycle(input: UseNoteTabLifecycleInput): NoteTabLif
       const targetTabKey = makeNoteTabKey(targetVaultId, target.path)
       const existingSession = sessionsRef.current[targetTabKey]
       if (existingSession?.note !== undefined && !existingSession.editing) {
-        const segments = splitNoteSegments(existingSession.note.content)
-        const combined = segments.rawRecord ? `${segments.body}\n\n${segments.rawRecord}` : segments.body
-        if (extractAllNoteAssetPaths(target.path, combined).length === 0) {
+        if (extractAllNoteAssetPaths(target.path, existingSession.note.content).length === 0) {
           setPendingDeleteAssets({ status: 'ready', orphanAssets: [], sharedAssets: [], scanComplete: true })
           return
         }

@@ -243,12 +243,8 @@ describe('notes-hub-widgets', () => {
     resetHappyDom()
   })
 
-  test('extractMarkdownHeadings ignores YAML frontmatter, fenced code blocks, and non-H2..H4 headings with deterministic slugs', () => {
+  test('extractMarkdownHeadings ignores fenced code blocks and non-H2..H4 headings with deterministic slugs', () => {
     const md = [
-      '---',
-      'title: Fake Frontmatter',
-      '## Ignored Inside Frontmatter',
-      '---',
       '# Top Level H1 Ignored',
       '## 架构 **设计**',
       '```markdown',
@@ -267,21 +263,16 @@ describe('notes-hub-widgets', () => {
 
     const headings = mods.extractMarkdownHeadings(md)
     assert.deepEqual(headings, [
-      { id: '架构-设计', level: 2, text: '架构 设计', line: 6 },
-      { id: 'api-contract', level: 3, text: 'API Contract', line: 14 },
-      { id: 'deep-detail', level: 4, text: 'Deep Detail', line: 15 },
-      { id: '架构-设计-2', level: 2, text: '架构 设计', line: 17 },
-      { id: '架构-设计-3', level: 2, text: '架构 设计', line: 18 },
+      { id: '架构-设计', level: 2, text: '架构 设计', line: 2 },
+      { id: 'api-contract', level: 3, text: 'API Contract', line: 10 },
+      { id: 'deep-detail', level: 4, text: 'Deep Detail', line: 11 },
+      { id: '架构-设计-2', level: 2, text: '架构 设计', line: 13 },
+      { id: '架构-设计-3', level: 2, text: '架构 设计', line: 14 },
     ])
   })
 
-  test('locateSelectionLineRange returns exact 1-based lines (including frontmatter) only when strictly unique, and honest excerpt fallback on 0 or >=2 matches', () => {
+  test('locateSelectionLineRange returns exact 1-based lines only when strictly unique, and honest excerpt fallback on 0 or >=2 matches', () => {
     const raw = [
-      '---',
-      'title: Cache Strategy',
-      'tags: [perf]',
-      '---',
-      '',
       '## Overview',
       'We use **two-tier** `cache_key` lookup via [CacheSpec](specs/cache.md).',
       'Second line continues the explanation cleanly.',
@@ -289,19 +280,19 @@ describe('notes-hub-widgets', () => {
       'Repeated phrase appears here.',
     ].join('\n')
 
-    // 1. Unique single-line match with inline markdown & snake_case preserved -> line 7 (1-based incl. frontmatter)
+    // 1. Unique single-line match with inline markdown & snake_case preserved -> line 2
     const exactSingle = mods.locateSelectionLineRange(
       raw,
       'two-tier cache_key lookup via CacheSpec',
     )
-    assert.deepEqual(exactSingle, { kind: 'exact', startLine: 7, endLine: 7 })
+    assert.deepEqual(exactSingle, { kind: 'exact', startLine: 2, endLine: 2 })
 
-    // 2. Unique multi-line match spanning lines 7..8
+    // 2. Unique multi-line match spanning lines 2..3
     const exactMulti = mods.locateSelectionLineRange(
       raw,
       'lookup via CacheSpec.\nSecond line continues',
     )
-    assert.deepEqual(exactMulti, { kind: 'exact', startLine: 7, endLine: 8 })
+    assert.deepEqual(exactMulti, { kind: 'exact', startLine: 2, endLine: 3 })
 
     // 3. Ambiguous (>= 2 matches) -> honest excerpt fallback
     const ambiguous = mods.locateSelectionLineRange(raw, 'Repeated phrase appears here.')

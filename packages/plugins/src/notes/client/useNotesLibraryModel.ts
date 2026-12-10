@@ -30,7 +30,6 @@ import {
   NOTES_CLIENT_META_DOC,
   NOTES_DEFAULT_VAULT_ID,
   collectAllDirPaths,
-  computeScopedTagCounts,
   filterNoteTree,
   filterNotesByFolder,
   filterScopedNotes,
@@ -50,7 +49,6 @@ import {
   type NoteRenameResult,
   type NoteSearchHit,
   type NoteSummary,
-  type NoteTagCount,
   type NoteTreeNode,
   type NotesIndexResult,
   type NotesSearchResult,
@@ -61,7 +59,7 @@ import type { NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import type { NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NOTES_COPY } from './copy.ts'
-import { buildCopyableNoteMarkdown } from './note-segments.ts'
+import { buildCopyableNoteMarkdown } from './note-title.ts'
 import { isNoteSessionDirty, type NoteTabSession } from './note-session.ts'
 import { consumePendingInitialEdit, invalidateNotesCacheForMetaRev } from './notes-cache.ts'
 import { useNotesVaultsAndAssets } from './useNotesVaultsAndAssets.ts'
@@ -125,7 +123,6 @@ export interface NotesLibraryModel {
   activeVaultNodeId: string
   activeVaultOffline: boolean
   folder: string
-  tagFilter: string
   query: string
   selectedPath: string
   activeTabKey: string
@@ -141,7 +138,6 @@ export interface NotesLibraryModel {
   index: NotesIndexResult | undefined
   totalNoteCount: number
   scopedNoteCount: number
-  scopedTags: NoteTagCount[]
   filteredNotes: NoteSummary[]
   searchSnippetsByPath: Readonly<Record<string, string>>
   globalSearchMatchCount: number
@@ -160,8 +156,6 @@ export interface NotesLibraryModel {
   renameVault: (id: string, label: string) => Promise<NotesVaultInfo>
   setVaultAutoCommit: (id: string, autoCommit: boolean) => Promise<NotesVaultInfo>
   removeVault: (id: string) => Promise<void>
-  setTagFilter: (tag: string) => void
-  selectTagFromNote: (tag: string) => void
   setQuery: (query: string) => void
   resetFilters: () => void
   rescueSearchInAllNotes: () => void
@@ -183,7 +177,6 @@ export interface NotesLibraryModel {
   handleBeforeHostTabClose: () => Promise<boolean>
   refresh: () => void
   openAssistant: () => void
-  openSourceConversation: (conversationId: number) => void
   openNoteTarget: (vaultId: string, relPath: string) => void
   askAiForNote: (tabKey: string) => void
   askAiForSelection: (tabKey: string, selectionText: string) => void
@@ -201,7 +194,7 @@ export interface NotesLibraryModel {
   ) => Promise<string | null>
   saveEdit: (tabKey: string) => Promise<void>
   reloadNote: (tabKey: string) => void
-  copyNoteContent: (tabKey: string, mode?: 'clean' | 'raw') => Promise<boolean>
+  copyNoteContent: (tabKey: string) => Promise<boolean>
   copyNotePath: (notePath: string) => Promise<void>
   requestDelete: (target: PendingDeleteTarget | null) => void
   confirmDelete: () => void
@@ -262,7 +255,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const urlVaultParam = params['vault']
   const hasExplicitUrlVault = typeof urlVaultParam === 'string' && urlVaultParam.trim() !== ''
   const folder = normalizeFolderParam(params['folder'])
-  const tagFilter = params['tag'] ?? ''
   const selectedPath = params['path'] ?? ''
   const activeVaultId = hasExplicitUrlVault
     ? normalizeClientVaultId(urlVaultParam)
@@ -370,7 +362,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     activeVaultIdRef,
     folder,
     selectedPath,
-    tagFilter,
     setPersistedVaultId,
     clearPersistedVaultId,
     updateParams,
@@ -707,7 +698,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   }, [createParam, updateParams, editorDomain.createNote, editorDomain.creatingRef])
 
   const copyNoteContent = useCallback(
-    async (tabKey: string, mode: 'clean' | 'raw' = 'clean'): Promise<boolean> => {
+    async (tabKey: string): Promise<boolean> => {
       const sess = sessionsRef.current[tabKey]
       const raw = sess?.editing ? sess.draftContent : sess?.note?.content
       if (raw === undefined) return false
@@ -715,13 +706,9 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
         (sess?.editing ? sess.draftTitle?.trim() : undefined) ||
         sess?.note?.title ||
         getNoteBasenameTitle(parseNoteTabKey(tabKey).relPath)
-      const payload = mode === 'raw' ? raw : buildCopyableNoteMarkdown(raw, effectiveTitle)
+      const payload = buildCopyableNoteMarkdown(raw, effectiveTitle)
       const ok = await copyToClipboard(payload)
-      const notice = ok
-        ? mode === 'raw'
-          ? NOTES_COPY.rawMarkdownCopied
-          : NOTES_COPY.contentCopied
-        : NOTES_COPY.copyContentFailed
+      const notice = ok ? NOTES_COPY.contentCopied : NOTES_COPY.copyContentFailed
       ctx.notify(resolveLocalizedText(notice, locale), ok ? 'info' : 'error')
       return ok
     },
@@ -751,7 +738,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
 
   // --- Derived list view + debounced FTS5 full-text search supplement ---
   const trimmedQuery = vaultDomain.query.trim()
-  const activeSearchKey = trimmedQuery !== '' ? `${activeVaultId}\0${tagFilter.trim()}\0${trimmedQuery}` : ''
+  const activeSearchKey = trimmedQuery !== '' ? `${activeVaultId}\0${trimmedQuery}` : ''
   const [remoteSearchState, setRemoteSearchState] = useState<{ key: string; hits: NoteSearchHit[] } | null>(null)
   const searchReqSeqRef = useRef(0)
 
@@ -764,14 +751,12 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     const reqSeq = searchReqSeqRef.current + 1
     searchReqSeqRef.current = reqSeq
     const key = activeSearchKey
-    const activeTag = tagFilter.trim()
     const timer = setTimeout(() => {
       void (async () => {
         try {
           const res = (await ctx.callAction('search', {
             ...vaultActionParam(activeVaultId),
             query: trimmedQuery,
-            ...(activeTag !== '' ? { tag: activeTag } : {}),
             limit: 100,
           })) as NotesSearchResult | undefined
           if (searchReqSeqRef.current !== reqSeq) return
@@ -786,7 +771,7 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     return () => {
       clearTimeout(timer)
     }
-  }, [ctx, activeVaultId, activeSearchKey, trimmedQuery, tagFilter, vaultDomain.index, vaultDomain.activeVaultOffline])
+  }, [ctx, activeVaultId, activeSearchKey, trimmedQuery, vaultDomain.index, vaultDomain.activeVaultOffline])
 
   const remoteHits = useMemo(
     () => (remoteSearchState !== null && remoteSearchState.key === activeSearchKey ? remoteSearchState.hits : []),
@@ -796,17 +781,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
   const remoteHitPathSet = useMemo(() => new Set(remoteHits.map((h) => h.path)), [remoteHits])
 
   const scopedNotes = useMemo(() => filterNotesByFolder(vaultDomain.allNotes, folder), [vaultDomain.allNotes, folder])
-  const scopedTags = useMemo(() => computeScopedTagCounts(scopedNotes), [scopedNotes])
 
   const localFilteredNotes = useMemo(
-    () => filterScopedNotes(vaultDomain.allNotes, { folder, tag: tagFilter, query: vaultDomain.query }),
-    [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query],
+    () => filterScopedNotes(vaultDomain.allNotes, { folder, query: vaultDomain.query }),
+    [vaultDomain.allNotes, folder, vaultDomain.query],
   )
 
   const filteredNotes = useMemo(() => {
     if (trimmedQuery === '' || remoteHits.length === 0) return localFilteredNotes
     const seen = new Set(localFilteredNotes.map((n) => n.path))
-    const activeTag = tagFilter.trim()
     const merged: NoteSummary[] = [...localFilteredNotes]
     for (const hit of remoteHits) {
       if (seen.has(hit.path)) continue
@@ -816,18 +799,16 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
           path: hit.path,
           title: hit.title,
           excerpt: hit.excerpt,
-          tags: hit.tags,
           modifiedAt: hit.modifiedAt,
           size: 0,
           folder: getParentFolder(hit.path),
         }
       if (!isNoteInFolder(summary, folder)) continue
-      if (activeTag !== '' && !summary.tags.includes(activeTag)) continue
       seen.add(summary.path)
       merged.push(summary)
     }
     return merged
-  }, [localFilteredNotes, remoteHits, trimmedQuery, folder, tagFilter, vaultDomain.summaryByPath])
+  }, [localFilteredNotes, remoteHits, trimmedQuery, folder, vaultDomain.summaryByPath])
 
   const searchSnippetsByPath = useMemo<Readonly<Record<string, string>>>(() => {
     if (trimmedQuery === '' || remoteHits.length === 0) return {}
@@ -846,32 +827,15 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     return map
   }, [trimmedQuery, remoteHits, vaultDomain.summaryByPath])
 
-  const globalMatchesKeepingTag = useMemo(() => {
-    if (folder === '' || trimmedQuery === '' || filteredNotes.length > 0) return 0
-    const activeTag = tagFilter.trim()
-    const matchedPaths = new Set<string>()
-    for (const item of vaultDomain.allNotes) {
-      if ((activeTag === '' || item.tags.includes(activeTag)) && matchesSearchQuery(item, vaultDomain.query)) {
-        matchedPaths.add(item.path)
-      }
-    }
-    for (const hit of remoteHits) {
-      if (activeTag === '' || hit.tags.includes(activeTag)) matchedPaths.add(hit.path)
-    }
-    return matchedPaths.size
-  }, [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query, trimmedQuery, filteredNotes.length, remoteHits])
-
   const globalSearchMatchCount = useMemo(() => {
     if (folder === '' || trimmedQuery === '' || filteredNotes.length > 0) return 0
-    if (globalMatchesKeepingTag > 0) return globalMatchesKeepingTag
-    if (tagFilter.trim() === '') return 0
     const matchedPaths = new Set<string>()
     for (const item of vaultDomain.allNotes) {
       if (matchesSearchQuery(item, vaultDomain.query)) matchedPaths.add(item.path)
     }
     for (const hit of remoteHits) matchedPaths.add(hit.path)
     return matchedPaths.size
-  }, [vaultDomain.allNotes, folder, tagFilter, vaultDomain.query, trimmedQuery, filteredNotes.length, globalMatchesKeepingTag, remoteHits])
+  }, [vaultDomain.allNotes, folder, vaultDomain.query, trimmedQuery, filteredNotes.length, remoteHits])
 
   const filteredTree = useMemo(
     () =>
@@ -902,12 +866,8 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
       setTabState(nextTabs)
     }
     lastSyncedPathRef.current = ''
-    updateParams(
-      tagFilter !== '' && globalMatchesKeepingTag === 0
-        ? { folder: undefined, tag: undefined, path: undefined }
-        : { folder: undefined, path: undefined },
-    )
-  }, [editorDomain.flushEditingTabIfDirty, globalMatchesKeepingTag, tagFilter, updateParams])
+    updateParams({ folder: undefined, path: undefined })
+  }, [editorDomain.flushEditingTabIfDirty, updateParams])
 
   const activeTabKey = tabState.activeKey
   const activeSession = activeTabKey !== '' ? sessionsByPath[activeTabKey] : undefined
@@ -923,7 +883,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     activeVaultNodeId: vaultDomain.activeVaultNodeId,
     activeVaultOffline: vaultDomain.activeVaultOffline,
     folder,
-    tagFilter,
     query: vaultDomain.query,
     selectedPath: activeTabKey === '' ? '' : parseNoteTabKey(activeTabKey).relPath,
     activeTabKey,
@@ -939,7 +898,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     index: vaultDomain.index,
     totalNoteCount: vaultDomain.allNotes.length,
     scopedNoteCount: scopedNotes.length,
-    scopedTags,
     filteredNotes,
     searchSnippetsByPath,
     globalSearchMatchCount,
@@ -958,8 +916,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     renameVault: vaultDomain.renameVault,
     setVaultAutoCommit: vaultDomain.setVaultAutoCommit,
     removeVault: vaultDomain.removeVault,
-    setTagFilter: vaultDomain.setTagFilter,
-    selectTagFromNote: vaultDomain.selectTagFromNote,
     setQuery: vaultDomain.setQuery,
     resetFilters: vaultDomain.resetFilters,
     rescueSearchInAllNotes,
@@ -981,7 +937,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     handleBeforeHostTabClose: tabDomain.handleBeforeHostTabClose,
     refresh,
     openAssistant: editorDomain.openAssistant,
-    openSourceConversation: editorDomain.openSourceConversation,
     openNoteTarget: tabDomain.openNoteTarget,
     askAiForNote: editorDomain.askAiForNote,
     askAiForSelection: editorDomain.askAiForSelection,

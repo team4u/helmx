@@ -554,7 +554,6 @@ export const SAMPLE_INDEX = {
       path: 'topics/overview.md',
       title: 'Vault Overview',
       excerpt: 'Read the linked guide for details.',
-      tags: ['guide'],
       modifiedAt: MODIFIED_OVERVIEW_MS,
       size: 180,
       folder: 'topics',
@@ -563,8 +562,6 @@ export const SAMPLE_INDEX = {
       path: 'inbox/2026-04/20260412-1030-idea.md',
       title: 'Quick Architecture Idea',
       excerpt: 'Separate mechanism from policy cleanly.',
-      tags: ['arch', 'helmx'],
-      capturedAt: CAPTURED_IDEA_ISO,
       modifiedAt: MODIFIED_IDEA_MS,
       size: 240,
       folder: 'inbox/2026-04',
@@ -573,7 +570,6 @@ export const SAMPLE_INDEX = {
       path: 'topics/linked.md',
       title: 'Linked Guide',
       excerpt: 'Arrived via relative Markdown link.',
-      tags: ['guide'],
       modifiedAt: MODIFIED_LINKED_MS,
       size: 90,
       folder: 'topics',
@@ -582,8 +578,6 @@ export const SAMPLE_INDEX = {
       path: 'inbox/2026-04/20260411-0800-book.md',
       title: 'Reading Clipping',
       excerpt: 'Short quote worth revisiting later.',
-      tags: ['reading'],
-      capturedAt: '2026-04-11T08:00:00Z',
       modifiedAt: MODIFIED_BOOK_MS,
       size: 120,
       folder: 'inbox/2026-04',
@@ -643,12 +637,6 @@ export const SAMPLE_INDEX = {
       ],
     },
   ],
-  tags: [
-    { tag: 'guide', count: 2 },
-    { tag: 'arch', count: 1 },
-    { tag: 'helmx', count: 1 },
-    { tag: 'reading', count: 1 },
-  ],
 }
 
 export interface SampleNoteFixture {
@@ -659,9 +647,6 @@ export interface SampleNoteFixture {
   startLine: number
   endLine: number
   hasMore: boolean
-  tags: string[]
-  capturedAt?: string
-  extraFields?: Array<{ key: string; value?: string; items?: string[] }>
   modifiedAt: number
   size: number
   sha256: string
@@ -682,7 +667,7 @@ export function noteLineMeta(content: string): {
 }
 
 const IDEA_CONTENT =
-  '---\ntitle: "Quick Architecture Idea"\ntags: ["arch", "helmx"]\n---\n\nSeparate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'
+  'Separate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'
 const BOOK_CONTENT = '# Reading Clipping\n\nShort quote worth revisiting later.'
 const OVERVIEW_CONTENT = '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).'
 const LINKED_CONTENT = '# Linked Guide\n\nArrived via relative Markdown link.'
@@ -693,8 +678,6 @@ export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
     title: 'Quick Architecture Idea',
     content: IDEA_CONTENT,
     ...noteLineMeta(IDEA_CONTENT),
-    tags: ['arch', 'helmx'],
-    capturedAt: CAPTURED_IDEA_ISO,
     modifiedAt: MODIFIED_IDEA_MS,
     size: 240,
     sha256: 'sha-idea-1',
@@ -704,8 +687,6 @@ export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
     title: 'Reading Clipping',
     content: BOOK_CONTENT,
     ...noteLineMeta(BOOK_CONTENT),
-    tags: ['reading'],
-    capturedAt: '2026-04-11T08:00:00Z',
     modifiedAt: MODIFIED_BOOK_MS,
     size: 120,
     sha256: 'sha-book-1',
@@ -715,7 +696,6 @@ export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
     title: 'Vault Overview',
     content: OVERVIEW_CONTENT,
     ...noteLineMeta(OVERVIEW_CONTENT),
-    tags: ['guide'],
     modifiedAt: MODIFIED_OVERVIEW_MS,
     size: 180,
     sha256: 'sha-overview-1',
@@ -725,7 +705,6 @@ export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
     title: 'Linked Guide',
     content: LINKED_CONTENT,
     ...noteLineMeta(LINKED_CONTENT),
-    tags: ['guide'],
     modifiedAt: MODIFIED_LINKED_MS,
     size: 90,
     sha256: 'sha-linked-1',

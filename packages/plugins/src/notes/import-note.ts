@@ -16,18 +16,12 @@ import {
   type ScopedNodeFs,
 } from '@helmx/protocol'
 import { getConversationOrUndefined, hasControlChar } from '../shared-helpers.js'
-import {
-  extractSourceConversationFromFields,
-  formatDefaultInboxFolder,
-  formatSourceConversationUrl,
-} from './capture.js'
+import { formatDefaultInboxFolder } from './capture.js'
 import {
   NOTES_MAX_FILE_BYTES,
   type ImportNoteInput,
-  type NoteSourceConversation,
 } from './contracts.js'
 import { assertConversationCwdGuard } from './cwd-guard.js'
-import { parseNoteMarkdown } from './frontmatter.js'
 import {
   normalizeNodeIdParam,
   resolveVaultPathShape,
@@ -48,7 +42,6 @@ export interface ResolvedImportSource {
   readonly sourceKind: 'artifact' | 'file'
   readonly rawContent: string
   readonly defaultTitle: string
-  readonly sourceConversationId?: number
 }
 
 const KNOWN_TEXT_EXT_RE = /\.(?:md|markdown|txt)$/i
@@ -57,11 +50,6 @@ function stripKnownTextExtension(filename: string): string {
   const trimmed = filename.trim()
   const stripped = trimmed.replace(KNOWN_TEXT_EXT_RE, '').trim()
   return stripped !== '' ? stripped : trimmed
-}
-
-function dedupeCleanTags(tags?: readonly string[]): string[] {
-  if (!Array.isArray(tags)) return []
-  return [...new Set(tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean))]
 }
 
 /**
@@ -96,109 +84,6 @@ export function decodeStrictUtf8NoteText(bytes: Uint8Array, sourceLabel: string)
     )
   }
   return text
-}
-
-/**
- * Losslessly merge optional `tags` and/or `source` URL into Markdown content:
- * - Preserves existing YAML frontmatter fields verbatim (never creates duplicate `---` blocks);
- * - Preserves an existing `source:` key if already present;
- * - Preserves BOM, line endings (LF/CRLF), and body verbatim;
- * - Returns `rawContent` untouched when no metadata additions are needed.
- */
-export function mergeImportedNoteFrontmatter(
-  rawContent: string,
-  options: { tags?: readonly string[]; sourceUrl?: string } = {},
-): string {
-  const extraTags = dedupeCleanTags(options.tags)
-  const sourceUrl = typeof options.sourceUrl === 'string' && options.sourceUrl.trim() !== '' ? options.sourceUrl.trim() : undefined
-  if (extraTags.length === 0 && sourceUrl === undefined) return rawContent
-
-  const bom = rawContent.startsWith('\uFEFF') ? '\uFEFF' : ''
-  const withoutBom = bom !== '' ? rawContent.slice(1) : rawContent
-  const eol = withoutBom.includes('\r\n') ? '\r\n' : '\n'
-  const normalized = withoutBom.replace(/\r\n?/g, '\n')
-
-  let hasFrontmatter = false
-  let fmLines: string[] = []
-  let closeLine = '---'
-  let rest = ''
-
-  if (normalized.startsWith('---')) {
-    const firstNewline = normalized.indexOf('\n')
-    if (firstNewline !== -1 && normalized.slice(0, firstNewline).trim() === '---') {
-      const afterOpen = normalized.slice(firstNewline + 1).split('\n')
-      const closeIdx = afterOpen.findIndex((line) => {
-        const t = line.trim()
-        return t === '---' || t === '...'
-      })
-      if (closeIdx !== -1) {
-        hasFrontmatter = true
-        fmLines = afterOpen.slice(0, closeIdx)
-        closeLine = afterOpen[closeIdx]!
-        rest = afterOpen.slice(closeIdx + 1).join('\n')
-      }
-    }
-  }
-
-  if (!hasFrontmatter) {
-    const headerLines = [
-      '---',
-      ...(extraTags.length > 0 ? [`tags: ${JSON.stringify(extraTags)}`] : []),
-      ...(sourceUrl !== undefined ? [`source: ${JSON.stringify(sourceUrl)}`] : []),
-      '---',
-    ]
-    const bodyOut = withoutBom
-    if (bodyOut === '') return `${bom}${headerLines.join(eol)}${eol}${eol}`
-    const leadingSep = bodyOut.startsWith('\r\n') || bodyOut.startsWith('\n') ? eol : `${eol}${eol}`
-    return `${bom}${headerLines.join(eol)}${leadingSep}${bodyOut}`
-  }
-
-  const parsed = parseNoteMarkdown(rawContent, 'imported.md')
-  const mergedTags = dedupeCleanTags([...parsed.tags, ...extraTags])
-  const needsTagUpdate = extraTags.length > 0 && mergedTags.length > parsed.tags.length
-  const hasExistingSource = fmLines.some((line) => /^[ \t]*source\s*:/i.test(line) && !/^[ \t]+/.test(line))
-  const needsSourceInsert = sourceUrl !== undefined && !hasExistingSource
-
-  if (!needsTagUpdate && !needsSourceInsert) return rawContent
-
-  const nextFmLines: string[] = []
-  let tagsReplaced = false
-  for (let i = 0; i < fmLines.length; i += 1) {
-    const line = fmLines[i]!
-    if (needsTagUpdate && !tagsReplaced && /^tags\s*:/i.test(line)) {
-      nextFmLines.push(`tags: ${JSON.stringify(mergedTags)}`)
-      tagsReplaced = true
-      const rawValue = line.slice(line.indexOf(':') + 1).trim()
-      if (rawValue === '') {
-        // Consume contiguous block-list items belonging to the existing `tags:` key.
-        while (i + 1 < fmLines.length) {
-          const peek = fmLines[i + 1]!
-          const peekTrim = peek.trim()
-          if (peekTrim === '' || peekTrim.startsWith('#')) {
-            i += 1
-            continue
-          }
-          if (/^\s*-\s+/.test(peek)) {
-            i += 1
-            continue
-          }
-          break
-        }
-      }
-      continue
-    }
-    nextFmLines.push(line)
-  }
-
-  if (needsTagUpdate && !tagsReplaced) {
-    nextFmLines.push(`tags: ${JSON.stringify(mergedTags)}`)
-  }
-  if (needsSourceInsert) {
-    nextFmLines.push(`source: ${JSON.stringify(sourceUrl)}`)
-  }
-
-  const reassembledRest = rest === '' ? '' : `${eol}${rest.replace(/\n/g, eol)}`
-  return `${bom}---${eol}${nextFmLines.join(eol)}${eol}${closeLine}${reassembledRest}`
 }
 
 async function readStreamToBytes(
@@ -288,7 +173,6 @@ export async function readImportNoteSource(
       sourceKind: 'artifact',
       rawContent,
       defaultTitle: stripKnownTextExtension(metadata.name || rawArtifactId),
-      sourceConversationId: effectiveConversationId,
     }
   }
 
@@ -374,52 +258,36 @@ export async function readImportNoteSource(
     sourceKind: 'file',
     rawContent,
     defaultTitle: stripKnownTextExtension(baseName),
-    ...(effectiveConversationId !== undefined ? { sourceConversationId: effectiveConversationId } : {}),
   }
 }
 
 export async function importVaultNoteWithFs(
   fs: ScopedNodeFs,
   source: ResolvedImportSource,
-  input: Pick<ImportNoteInput, 'folder' | 'title' | 'tags'>,
+  input: Pick<ImportNoteInput, 'folder' | 'title'>,
   deps: {
     redact: (text: string) => string
     now?: () => Date
     defaultToRoot?: boolean
     signal?: AbortSignal
   },
-): Promise<{ note: RawNoteReadResult; sourceConversation?: NoteSourceConversation }> {
+): Promise<RawNoteReadResult> {
   const now = deps.now ? deps.now() : new Date()
   const requestedFolder = input.folder !== undefined ? normalizeNoteFolderRelPath(input.folder) : ''
   const targetFolder = requestedFolder !== '' ? requestedFolder : deps.defaultToRoot === true ? '' : formatDefaultInboxFolder(now)
 
   const explicitTitle = typeof input.title === 'string' ? input.title.trim() : ''
   const effectiveTitle = explicitTitle !== '' ? explicitTitle : source.defaultTitle
-  const sourceUrl =
-    source.sourceConversationId !== undefined
-      ? formatSourceConversationUrl(source.sourceConversationId)
-      : undefined
 
-  const mergedContent = mergeImportedNoteFrontmatter(source.rawContent, {
-    ...(input.tags !== undefined ? { tags: input.tags } : {}),
-    ...(sourceUrl !== undefined ? { sourceUrl } : {}),
-  })
-
-  const note = await writeUniqueMarkdownNoteWithFs(
+  return writeUniqueMarkdownNoteWithFs(
     fs,
     {
       folder: targetFolder,
       title: effectiveTitle,
-      fullContent: mergedContent,
+      fullContent: source.rawContent,
       now,
       emptySlugFallback: 'Untitled',
     },
     deps,
   )
-
-  const sourceConversation = extractSourceConversationFromFields(note.extraFields)
-  return {
-    note,
-    ...(sourceConversation !== undefined ? { sourceConversation } : {}),
-  }
 }

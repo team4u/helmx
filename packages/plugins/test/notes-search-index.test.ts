@@ -208,30 +208,25 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
       })
       idx.upsertSingleNote('default', {
         path: 'topics/微服务架构中的缓存策略.md',
-        content: '---\ntags: ["架构"]\n---\n\n结合本地与分布式策略。',
+        content: '结合本地与分布式策略。',
         modifiedAt: 3_000,
         size: 95,
       })
       idx.upsertSingleNote('default', {
         path: 'topics/接口限流.md',
-        content: '---\ntags: ["缓存", "网关"]\n---\n\n令牌桶算法实现细节。',
+        content: '令牌桶算法实现细节，支持配合缓存降级。',
         modifiedAt: 4_000,
         size: 80,
       })
       idx.upsertSingleNote('default', {
         path: '缓存/容量评估.md',
-        content: '---\ntags: ["运维"]\n---\n\n常规内存预算估算。',
+        content: '常规内存预算估算。',
         modifiedAt: 5_000,
         size: 70,
       })
       idx.upsertSingleNote('default', {
         path: 'topics/鉴权网关设计.md',
         content: [
-          '---',
-          'tags: ["安全"]',
-          'source: "helmx://conversation/42"',
-          '---',
-          '',
           '这是一段较长的前导说明用于测试摘要窗口截取逻辑，确保在长文本中能够准确居中定位目标关键词，避免把用户关心的上下文截断在窗口之外。',
           '在核心鉴权路径里我们引入了多级缓存与令牌签名校验机制，同时处理 100%_wildcard 特殊字符测试。',
         ].join('\n'),
@@ -240,14 +235,13 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
       })
       idx.upsertSingleNote('work-docs', {
         path: 'adr/Microservice Auth ADR.md',
-        content:
-          '---\ntags: ["security", "微服务"]\n---\n\nJWT token validation and 鉴权 gateway design for 微服务架构.',
+        content: 'JWT token validation and 鉴权 gateway design for 微服务架构.',
         modifiedAt: 7_000,
         size: 130,
       })
 
       // 1. 2-char Chinese word `缓存` -> strict tier ranking:
-      //    title exact > title prefix > title match > tag match > path match > body match.
+      //    title exact > title prefix > title match > path match > body match (modifiedAt DESC tiebreak).
       const cacheHits = idx.search({ query: '缓存' })
       assert.deepEqual(
         cacheHits.map((h) => h.path),
@@ -255,9 +249,9 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
           'topics/缓存.md',
           'topics/缓存穿透防护方案.md',
           'topics/微服务架构中的缓存策略.md',
-          'topics/接口限流.md',
           '缓存/容量评估.md',
           'topics/鉴权网关设计.md',
+          'topics/接口限流.md',
         ],
       )
 
@@ -275,11 +269,10 @@ test('search-index: hybrid CJK + ASCII FTS5 trigram & short-term LIKE search, in
         ['work-docs:adr/Microservice Auth ADR.md'],
       )
 
-      // 4. Vault filter & tag filter & sourceConversationId surfacing.
-      const bodyOnlyHits = idx.search({ query: '鉴权', vault: 'default', tag: '安全' })
+      // 4. Vault filter.
+      const bodyOnlyHits = idx.search({ query: '鉴权', vault: 'default' })
       assert.equal(bodyOnlyHits.length, 1)
       assert.equal(bodyOnlyHits[0]!.path, 'topics/鉴权网关设计.md')
-      assert.equal(bodyOnlyHits[0]!.sourceConversationId, 42)
 
       // 5. Snippet centered around match in long body (bounded ~140 chars).
       const snippetHits = idx.search({ query: '多级缓存' })
@@ -497,7 +490,6 @@ test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserve
       idx.upsertSingleNote('default', {
         path: 'docs/target.md',
         title: 'Target Note',
-        tags: ['arch'],
         content: targetContent,
         modifiedAt: 1000,
         size: Buffer.byteLength(targetContent, 'utf8'),
@@ -506,7 +498,6 @@ test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserve
       idx.upsertSingleNote('default', {
         path: 'docs/source.md',
         title: 'Source Note',
-        tags: [],
         content: sourceContent,
         modifiedAt: 1001,
         size: Buffer.byteLength(sourceContent, 'utf8'),
@@ -522,7 +513,6 @@ test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserve
       idx.upsertSingleNote('remote-v1', {
         path: 'offline.md',
         title: 'Offline Cached Note',
-        tags: ['remote'],
         content: '# Offline Cached Note\n\nCached before node disconnect.',
         modifiedAt: 1002,
         size: 54,
@@ -534,37 +524,31 @@ test('SP-6c: NotesSearchIndex keeps FTS5 schema v1, backlink graph, and preserve
       assert.equal(preservedTitleHits.length, 1)
       assert.equal(preservedTitleHits[0]?.path, 'offline.md')
 
-      // searchPage: folder prefix, sourceConversationId filter, and offset + hasMore pagination.
-      const captured = '---\ntitle: "Captured Note"\nsource: "helmx://conversation/42"\n---\n\nFTS5 captured note body.'
+      // searchPage: folder prefix and offset + hasMore pagination.
+      const captured = 'FTS5 captured note body.\n\n> 来源：[对话 #42](conversation:42)\n'
       idx.upsertSingleNote('default', {
         path: 'inbox/2026-12/captured.md',
         title: 'Captured Note',
-        tags: ['capture'],
         content: captured,
         modifiedAt: 1005,
         size: Buffer.byteLength(captured, 'utf8'),
       })
-      const secondNote = '---\ntitle: "Topic Note"\n---\n\nFTS5 topic note body.'
+      const secondNote = 'FTS5 topic note body.'
       idx.upsertSingleNote('default', {
         path: 'topics/second.md',
         title: 'Topic Note',
-        tags: ['arch'],
         content: secondNote,
         modifiedAt: 1004,
         size: Buffer.byteLength(secondNote, 'utf8'),
       })
-      const thirdNote = '---\ntitle: "Project Note"\n---\n\nOther project content.'
+      const thirdNote = 'Other project content.'
       idx.upsertSingleNote('default', {
         path: 'projects/third.md',
         title: 'Project Note',
-        tags: [],
         content: thirdNote,
         modifiedAt: 1003,
         size: Buffer.byteLength(thirdNote, 'utf8'),
       })
-      const bySource = idx.searchPage({ query: '', sourceConversationId: 42 })
-      assert.equal(bySource.hasMore, false)
-      assert.deepEqual(bySource.hits.map((h) => h.path), ['inbox/2026-12/captured.md'])
 
       const byFolder = idx.searchPage({ query: 'FTS5', folder: 'inbox' })
       assert.equal(byFolder.hasMore, false)

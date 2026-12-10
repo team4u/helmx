@@ -57,7 +57,7 @@ const ACTIVE_HEADING_THRESHOLD_PX = 64
 
 const normalizeDomHeadingText = (raw: string): string => raw.replace(/\s+/g, ' ').trim()
 const isExcludedHeadingNode = (el: HTMLElement): boolean =>
-  el.closest('.notes-outline-popover') !== null || el.closest('.notes-raw-record') !== null
+  el.closest('.notes-outline-popover') !== null
 
 const getProseSearchRoot = (container: HTMLElement | null): ParentNode =>
   container

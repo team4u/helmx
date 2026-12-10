@@ -1,10 +1,10 @@
 /**
  * Unified Note Card Stream (`NoteStreamView`):
- * Hairline Quiet Surface paper canvas with folder-scope breadcrumb, searchable `# Tags`
- * Popover filter, incremental card batches, and cross-folder search rescue.
+ * Hairline Quiet Surface paper canvas with folder-scope breadcrumb, incremental
+ * card batches, and cross-folder search rescue.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Button,
   DropdownMenu,
@@ -16,12 +16,6 @@ import {
   EmptyState,
   HelmxIcon,
   IconButton,
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverItem,
-  PopoverPortal,
-  PopoverTrigger,
   SearchBox,
   Stack,
   useArrowItemNavigation,
@@ -35,7 +29,6 @@ import {
   formatRelativeFolderLabel,
   splitFolderSegments,
   type NoteSummary,
-  type NoteTagCount,
 } from './models.ts'
 import {
   NOTES_COPY,
@@ -48,10 +41,7 @@ export interface NoteStreamViewProps {
   locale: HelmxLocale
   folder: string
   totalNoteCount: number
-  scopedNoteCount: number
   notes: readonly NoteSummary[]
-  tags: readonly NoteTagCount[]
-  tagFilter: string
   query: string
   searchSnippetsByPath?: Readonly<Record<string, string>>
   globalSearchMatchCount: number
@@ -60,7 +50,6 @@ export interface NoteStreamViewProps {
   portalContainer?: HTMLElement | null
   foldersTrigger?: ReactNode
   onQueryChange?: (query: string) => void
-  onSelectTag: (tag: string) => void
   onSelectFolder: (folder: string) => void
   onSelectAllNotes: () => void
   onOpenNotePinned: (notePath: string) => void
@@ -73,16 +62,11 @@ export interface NoteStreamViewProps {
   onRequestDeleteNote?: (notePath: string, title: string) => void
 }
 
-const MAX_VISIBLE_CARD_TAGS = 3
-
 export function NoteStreamView({
   locale,
   folder,
   totalNoteCount,
-  scopedNoteCount,
   notes,
-  tags,
-  tagFilter,
   query,
   searchSnippetsByPath,
   globalSearchMatchCount,
@@ -91,7 +75,6 @@ export function NoteStreamView({
   portalContainer,
   foldersTrigger,
   onQueryChange,
-  onSelectTag,
   onSelectFolder,
   onSelectAllNotes,
   onOpenNotePinned,
@@ -105,8 +88,6 @@ export function NoteStreamView({
 }: NoteStreamViewProps): ReactNode {
   const t = usePluginTranslator()
   const [visibleCount, setVisibleCount] = useState(NOTES_STREAM_BATCH_SIZE)
-  const [tagPopoverOpen, setTagPopoverOpen] = useState(false)
-  const [tagSearch, setTagSearch] = useState('')
   const stageRef = useRef<HTMLDivElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const streamNav = useArrowItemNavigation<HTMLDivElement>({
@@ -119,35 +100,16 @@ export function NoteStreamView({
 
   useEffect(() => {
     setVisibleCount(NOTES_STREAM_BATCH_SIZE)
-  }, [folder, tagFilter, query])
-
-  const handleTagPopoverOpenChange = (open: boolean): void => {
-    setTagPopoverOpen(open)
-    if (!open) setTagSearch('')
-  }
+  }, [folder, query])
 
   const folderSegments = splitFolderSegments(folder)
-  const hasFilters = tagFilter !== '' || query.trim() !== ''
+  const hasFilters = query.trim() !== ''
   const showCrossFolderRescue =
     notes.length === 0 && folder !== '' && query.trim() !== '' && globalSearchMatchCount > 0
 
-  const tagItems: readonly NoteTagCount[] =
-    tagFilter !== '' && !tags.some((item) => item.tag === tagFilter)
-      ? [{ tag: tagFilter, count: 0 }, ...tags]
-      : tags
-
-  const normalizedTagSearch = tagSearch.trim().toLowerCase()
-  const filteredTagItems = useMemo(
-    () =>
-      normalizedTagSearch === ''
-        ? tagItems
-        : tagItems.filter((item) => item.tag.toLowerCase().includes(normalizedTagSearch)),
-    [tagItems, normalizedTagSearch],
-  )
-
-  const showScopeLabel = totalNoteCount > 0 || folderSegments.length > 0 || tagFilter !== ''
+  const showScopeLabel = totalNoteCount > 0 || folderSegments.length > 0
   const showStreamSearch = onQueryChange !== undefined && (totalNoteCount > 0 || query.trim() !== '')
-  const showStreamHeader = showScopeLabel || showStreamSearch || foldersTrigger !== undefined || tagItems.length > 0
+  const showStreamHeader = showScopeLabel || showStreamSearch || foldersTrigger !== undefined
   const visibleNotes = notes.slice(0, visibleCount)
   const remainingCount = Math.max(0, notes.length - visibleNotes.length)
 
@@ -273,8 +235,6 @@ export function NoteStreamView({
             const shortTs = formatNoteShortTimestamp(item.modifiedAt)
             const fullTs = formatModifiedTimestamp(item.modifiedAt, locale)
             const relFolder = formatRelativeFolderLabel(item.folder, folder)
-            const visibleTags = item.tags.slice(0, MAX_VISIBLE_CARD_TAGS)
-            const extraTagCount = Math.max(0, item.tags.length - MAX_VISIBLE_CARD_TAGS)
             const matchSnippet = query.trim() !== '' ? searchSnippetsByPath?.[item.path] : undefined
             const previewText =
               matchSnippet !== undefined && matchSnippet !== ''
@@ -347,32 +307,17 @@ export function NoteStreamView({
                     </DropdownMenuPortal>
                   </DropdownMenu>
                 ) : null}
-                {relFolder !== '' || visibleTags.length > 0 ? (
+                {relFolder !== '' ? (
                   <div className="notes-card-meta flex-row flex-wrap">
-                    {relFolder !== '' ? (
-                      <button
-                        type="button"
-                        className="notes-card-folder"
-                        title={item.folder}
-                        onClick={() => onSelectFolder(item.folder)}
-                      >
-                        <HelmxIcon name="folder" size={11} />
-                        <span className="mono truncate">{relFolder}</span>
-                      </button>
-                    ) : null}
-                    {visibleTags.map((tag) => (
-                      <button
-                        key={tag}
-                        type="button"
-                        className={`notes-card-tag${tagFilter === tag ? ' is-active' : ''}`}
-                        onClick={() => onSelectTag(tag)}
-                      >
-                        {`#${tag}`}
-                      </button>
-                    ))}
-                    {extraTagCount > 0 ? (
-                      <span className="notes-card-tag-more text-muted tabular-nums">{`+${extraTagCount}`}</span>
-                    ) : null}
+                    <button
+                      type="button"
+                      className="notes-card-folder"
+                      title={item.folder}
+                      onClick={() => onSelectFolder(item.folder)}
+                    >
+                      <HelmxIcon name="folder" size={11} />
+                      <span className="mono truncate">{relFolder}</span>
+                    </button>
                   </div>
                 ) : null}
               </article>
@@ -437,106 +382,18 @@ export function NoteStreamView({
               ) : null}
             </div>
 
-            {showStreamSearch || tagFilter !== '' || tagItems.length > 0 ? (
+            {showStreamSearch ? (
               <div className="notes-stream-filters">
-                {tagFilter !== '' ? (
-                  <span className="notes-active-tag-chip">
-                    <span className="notes-active-tag-label truncate">{`#${tagFilter}`}</span>
-                    <IconButton
-                      icon="x"
-                      size="xs"
-                      variant="ghost"
-                      label={t(NOTES_COPY.clearTagFilter)}
-                      onClick={() => onSelectTag('')}
-                    />
-                  </span>
-                ) : null}
-
-                {tagItems.length > 0 ? (
-                  <Popover open={tagPopoverOpen} onOpenChange={handleTagPopoverOpenChange}>
-                    <PopoverTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon="list-filter"
-                        className={`notes-tag-popover-trigger${tagFilter !== '' ? ' is-filtered' : ''}`}
-                        aria-label={t(NOTES_COPY.tagFilterLabel)}
-                      >
-                        {t(NOTES_COPY.tagFilterButton)}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverPortal container={portalContainer ?? undefined}>
-                      <PopoverContent portalled={false} align="end" sideOffset={6} className="notes-tag-popover flex-col">
-                        <PopoverHeader
-                          title={t(NOTES_COPY.tagFilterButton)}
-                          subtitle={<span className="tabular-nums">{scopedNoteCount}</span>}
-                          divider
-                        />
-                        {tagItems.length > 6 ? (
-                          <div className="notes-tag-popover-search shrink-0">
-                            <SearchBox
-                              surface="subtle"
-                              size="sm"
-                              value={tagSearch}
-                              onChange={setTagSearch}
-                              placeholder={t(NOTES_COPY.tagSearchPlaceholder)}
-                              ariaLabel={t(NOTES_COPY.tagSearchPlaceholder)}
-                            />
-                          </div>
-                        ) : null}
-                        <div className="notes-tag-popover-list flex-col">
-                          {normalizedTagSearch === '' ? (
-                            <PopoverItem
-                              active={tagFilter === ''}
-                              selected={tagFilter === ''}
-                              trailing={<span className="notes-tag-popover-count text-muted tabular-nums">{scopedNoteCount}</span>}
-                              onClick={() => {
-                                onSelectTag('')
-                                handleTagPopoverOpenChange(false)
-                              }}
-                            >
-                              {t(NOTES_COPY.allTags)}
-                            </PopoverItem>
-                          ) : null}
-                          {filteredTagItems.length === 0 ? (
-                            <div className="notes-tag-popover-empty text-muted">{t(NOTES_COPY.noMatchingTags)}</div>
-                          ) : (
-                            filteredTagItems.map((item) => {
-                              const selected = tagFilter === item.tag
-                              return (
-                                <PopoverItem
-                                  key={item.tag}
-                                  active={selected}
-                                  selected={selected}
-                                  trailing={<span className="notes-tag-popover-count text-muted tabular-nums">{item.count}</span>}
-                                  onClick={() => {
-                                    onSelectTag(item.tag)
-                                    handleTagPopoverOpenChange(false)
-                                  }}
-                                >
-                                  {`#${item.tag}`}
-                                </PopoverItem>
-                              )
-                            })
-                          )}
-                        </div>
-                      </PopoverContent>
-                    </PopoverPortal>
-                  </Popover>
-                ) : null}
-
-                {showStreamSearch ? (
-                  <div className="notes-stream-search">
-                    <SearchBox
-                      surface="subtle"
-                      size="sm"
-                      value={query}
-                      onChange={onQueryChange}
-                      placeholder={t(NOTES_COPY.searchPlaceholder)}
-                      ariaLabel={t(NOTES_COPY.searchPlaceholder)}
-                    />
-                  </div>
-                ) : null}
+                <div className="notes-stream-search">
+                  <SearchBox
+                    surface="subtle"
+                    size="sm"
+                    value={query}
+                    onChange={onQueryChange}
+                    placeholder={t(NOTES_COPY.searchPlaceholder)}
+                    ariaLabel={t(NOTES_COPY.searchPlaceholder)}
+                  />
+                </div>
               </div>
             ) : null}
           </div>

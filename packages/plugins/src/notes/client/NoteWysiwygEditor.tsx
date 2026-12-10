@@ -5,10 +5,8 @@
  * Pure WYSIWYG editing surface:
  * - Filename = Title (sole title source): renders the editable `24px` filename title
  *   at the top of the paper, committing atomic `notes.rename` on blur / Enter / Save / Done;
- * - Zero-YAML by default: inline `#tag` chips write minimal `tags:` on demand and strip the
- *   empty `---\n---` block when all tags are removed;
- * - Preserves lossless 3-segment splitting (frontmatter + body + read-only `### 原始记录`),
- *   `[[` standard Markdown link completion, asset drag/paste upload, and transient AI selection rewrite.
+ * - 100% standard Markdown: edits the full note content directly with `[[` standard
+ *   Markdown link completion, asset drag/paste upload, and transient AI selection rewrite.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './editor.css'
@@ -26,7 +24,6 @@ import {
 } from 'react'
 import {
   Button,
-  HelmxIcon,
   MarkdownEditor,
   UiLocaleProvider,
   resolveLocalizedText,
@@ -35,8 +32,8 @@ import {
   type MarkdownEditorLoader,
   type MarkdownEditorResolvedImage,
 } from '@helmx/ui'
-import { MarkdownView, usePluginLocale } from '@helmx/plugin-client'
-import { NOTES_COPY, NOTES_EDITOR_COPY, notesRemoveTagAria } from './copy.ts'
+import { usePluginLocale } from '@helmx/plugin-client'
+import { NOTES_COPY, NOTES_EDITOR_COPY } from './copy.ts'
 import {
   extractNoteAssetLinks,
   removeAssetReferencesFromMarkdown,
@@ -50,11 +47,6 @@ import {
 } from './NoteLinkCompleter.tsx'
 import { SelectionRewriteCard, type SelectionRewritePresetId } from './SelectionRewriteCard.tsx'
 import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle } from './models.ts'
-import {
-  joinNoteSegments,
-  splitNoteSegments,
-  upsertFrontmatterTags,
-} from './note-segments.ts'
 import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteRewriteRequest {
@@ -181,8 +173,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     [locale],
   )
 
-  const segments = useMemo(() => splitNoteSegments(draftContent), [draftContent])
-  const [rawOpen, setRawOpen] = useState(false)
   const [uploadingCount, setUploadingCount] = useState(0)
 
   const [linkState, setLinkState] = useState<{
@@ -209,18 +199,14 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
-  const tagInputRef = useRef<HTMLInputElement | null>(null)
-  const [addingTag, setAddingTag] = useState(false)
-  const [tagDraft, setTagDraft] = useState('')
   const didAutoFocusRef = useRef(false)
   const skipNextTitleBlurCommitRef = useRef(false)
-  const originalTrailingNewlineRef = useRef(splitNoteSegments(originalContent).body.endsWith('\n'))
+  const originalTrailingNewlineRef = useRef(originalContent.endsWith('\n'))
   const prevReloadSeqRef = useRef(reloadSeq)
 
   const latestRef = useRef({
     props,
     vaultId,
-    segments,
     draftContent,
     linkOpen: linkState.open,
     rewriteOpen: rewriteState.open,
@@ -228,7 +214,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   latestRef.current = {
     props,
     vaultId,
-    segments,
     draftContent,
     linkOpen: linkState.open,
     rewriteOpen: rewriteState.open,
@@ -242,8 +227,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   useEffect(() => {
     if (reloadSeq === prevReloadSeqRef.current) return
     prevReloadSeqRef.current = reloadSeq
-    originalTrailingNewlineRef.current = splitNoteSegments(originalContent).body.endsWith('\n')
-    setRawOpen(false)
+    originalTrailingNewlineRef.current = originalContent.endsWith('\n')
   }, [reloadSeq, originalContent])
 
   useEffect(() => {
@@ -267,12 +251,11 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleEditorChange = useCallback(
     (nextValue: string): void => {
-      const segs = latestRef.current.segments
-      const normalizedBody =
-        segs.rawRecordSuffix === '' && !originalTrailingNewlineRef.current && nextValue.endsWith('\n')
+      const normalized =
+        !originalTrailingNewlineRef.current && nextValue.endsWith('\n')
           ? nextValue.slice(0, -1)
           : nextValue
-      commitFullDraft(joinNoteSegments({ ...segs, body: normalizedBody }))
+      commitFullDraft(normalized)
     },
     [commitFullDraft],
   )
@@ -289,10 +272,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     }
   }, [displayTitleValue])
 
-  useEffect(() => {
-    if (addingTag) tagInputRef.current?.focus()
-  }, [addingTag])
-
   const handleTitleChange = useCallback((event: ChangeEvent<HTMLTextAreaElement>): void => {
     const cleanTitle = event.target.value.replace(/[\r\n]+/g, ' ')
     latestRef.current.props.onTitleDraftChange?.(cleanTitle)
@@ -305,90 +284,6 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
     }
     void latestRef.current.props.onCommitTitleRename?.({ nextFocus: null })
   }, [])
-
-  const commitTagsUpdate = useCallback(
-    (nextTags: readonly string[]): void => {
-      const segs = latestRef.current.segments
-      commitFullDraft(
-        joinNoteSegments({
-          ...segs,
-          frontmatterPrefix: upsertFrontmatterTags(segs.frontmatterPrefix, nextTags, segs.eol),
-        }),
-      )
-    },
-    [commitFullDraft],
-  )
-
-  const handleAddTagValue = useCallback(
-    (raw: string): void => {
-      const incoming = raw
-        .split(/[,，]+/)
-        .map((item) => item.trim().replace(/^#+/, '').trim())
-        .filter(Boolean)
-      if (incoming.length === 0) return
-      const existing = latestRef.current.segments.frontmatterTags
-      const merged = [...existing]
-      for (const tag of incoming) {
-        if (!merged.includes(tag)) merged.push(tag)
-      }
-      if (merged.length !== existing.length) {
-        commitTagsUpdate(merged)
-      }
-    },
-    [commitTagsUpdate],
-  )
-
-  const handleRemoveTag = useCallback(
-    (tag: string): void => {
-      const existing = latestRef.current.segments.frontmatterTags
-      const next = existing.filter((item) => item !== tag)
-      if (next.length !== existing.length) {
-        commitTagsUpdate(next)
-      }
-    },
-    [commitTagsUpdate],
-  )
-
-  const handleTagInputKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLInputElement>): void => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
-        event.preventDefault()
-        event.stopPropagation()
-        if (tagDraft.trim() !== '') {
-          handleAddTagValue(tagDraft)
-          setTagDraft('')
-        } else if (event.key === 'Enter') {
-          setAddingTag(false)
-        }
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        event.nativeEvent.stopPropagation()
-        setTagDraft('')
-        setAddingTag(false)
-        return
-      }
-      if (event.key === 'Backspace' && tagDraft === '') {
-        const existing = latestRef.current.segments.frontmatterTags
-        if (existing.length > 0) {
-          event.preventDefault()
-          commitTagsUpdate(existing.slice(0, -1))
-        }
-      }
-    },
-    [commitTagsUpdate, handleAddTagValue, tagDraft],
-  )
-
-  const handleTagInputBlur = useCallback((): void => {
-    if (tagDraft.trim() !== '') {
-      handleAddTagValue(tagDraft)
-    }
-    setTagDraft('')
-    setAddingTag(false)
-  }, [handleAddTagValue, tagDraft])
 
   const triggerSaveShortcut = useCallback((): void => {
     if (latestRef.current.props.isDirty) latestRef.current.props.onSave()
@@ -441,11 +336,10 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       const original = rewriteState.originalText
       setRewriteState((s) => ({ ...s, open: false, loading: false, error: null, proposedText: null }))
 
-      const segs = splitNoteSegments(latestRef.current.draftContent)
-      const replacedBody = replaceLastOccurrenceBeforeOffset(segs.body, original, proposedText)
-      if (replacedBody !== null && editorRef.current !== null) editorRef.current.applyMarkdownEdit(replacedBody)
+      const replaced = replaceLastOccurrenceBeforeOffset(latestRef.current.draftContent, original, proposedText)
+      if (replaced !== null && editorRef.current !== null) editorRef.current.applyMarkdownEdit(replaced)
       else if (editorRef.current !== null) editorRef.current.insertText(proposedText)
-      else if (replacedBody !== null) commitFullDraft(joinNoteSegments({ ...segs, body: replacedBody }))
+      else if (replaced !== null) commitFullDraft(replaced)
     },
     [commitFullDraft, rewriteState.originalText],
   )
@@ -465,11 +359,15 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       )
       const rawTriggerToken = `[[${trigger.query}`
 
-      const segs = splitNoteSegments(latestRef.current.draftContent)
-      const nextBody = replaceLastOccurrenceBeforeOffset(segs.body, rawTriggerToken, mdLink, trigger.textBeforeLength)
-      if (nextBody !== null && editorRef.current !== null) editorRef.current.applyMarkdownEdit(nextBody)
+      const nextContent = replaceLastOccurrenceBeforeOffset(
+        latestRef.current.draftContent,
+        rawTriggerToken,
+        mdLink,
+        trigger.textBeforeLength,
+      )
+      if (nextContent !== null && editorRef.current !== null) editorRef.current.applyMarkdownEdit(nextContent)
       else if (editorRef.current !== null) editorRef.current.replaceBeforeCursor(rawTriggerToken.length, mdLink)
-      else if (nextBody !== null) commitFullDraft(joinNoteSegments({ ...segs, body: nextBody }))
+      else if (nextContent !== null) commitFullDraft(nextContent)
     },
     [closeLinkCompleter, commitFullDraft],
   )
@@ -682,9 +580,9 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         }
         return
       }
-      const segs = splitNoteSegments(latestRef.current.draftContent)
-      const sep = segs.body === '' || segs.body.endsWith('\n') ? '' : '\n\n'
-      commitFullDraft(joinNoteSegments({ ...segs, body: `${segs.body}${sep}${markdownSnippet}` }))
+      const current = latestRef.current.draftContent
+      const sep = current === '' || current.endsWith('\n') ? '' : '\n\n'
+      commitFullDraft(`${current}${sep}${markdownSnippet}`)
     },
     [commitFullDraft],
   )
@@ -713,22 +611,19 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   )
 
   const editableAttachmentLinks = useMemo(
-    () => (notePath && !segments.hasUnclosedFrontmatter ? extractNoteAssetLinks(notePath, segments.body) : []),
-    [notePath, segments.hasUnclosedFrontmatter, segments.body],
+    () => (notePath ? extractNoteAssetLinks(notePath, draftContent) : []),
+    [notePath, draftContent],
   )
 
   const handleRemoveAttachment = useCallback(
     (assetPath: string): void => {
       if (!notePath) return
-      const segs = splitNoteSegments(latestRef.current.draftContent)
-      if (segs.hasUnclosedFrontmatter) return
-      const stripped = removeAssetReferencesFromMarkdown(notePath, segs.body, assetPath)
+      const stripped = removeAssetReferencesFromMarkdown(notePath, latestRef.current.draftContent, assetPath)
       if (stripped.removedCount === 0) return
 
       latestRef.current.props.onStageRemoveAsset?.(assetPath)
-      const nextFull = joinNoteSegments({ ...segs, body: stripped.markdown })
       if (editorRef.current !== null) editorRef.current.applyMarkdownEdit(stripped.markdown)
-      else commitFullDraft(nextFull)
+      else commitFullDraft(stripped.markdown)
     },
     [commitFullDraft, notePath],
   )
@@ -758,72 +653,8 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           {titleError}
         </div>
       ) : null}
-      <div className="notes-wysiwyg-tags-row" role="group" aria-label={t(NOTES_EDITOR_COPY.tagsGroupLabel)}>
-        {segments.frontmatterTags.map((tag) => (
-          <span key={tag} className="notes-wysiwyg-tag-chip">
-            <span className="notes-wysiwyg-tag-text truncate">{`#${tag}`}</span>
-            <button
-              type="button"
-              className="notes-wysiwyg-tag-remove"
-              aria-label={notesRemoveTagAria(tag, locale)}
-              onClick={() => handleRemoveTag(tag)}
-            >
-              <HelmxIcon name="x" size={11} />
-            </button>
-          </span>
-        ))}
-        {addingTag ? (
-          <input
-            ref={tagInputRef}
-            type="text"
-            className="notes-wysiwyg-tag-input"
-            value={tagDraft}
-            placeholder={t(NOTES_EDITOR_COPY.addTagPlaceholder)}
-            aria-label={t(NOTES_EDITOR_COPY.addTag)}
-            onChange={(event) => setTagDraft(event.target.value)}
-            onKeyDown={handleTagInputKeyDown}
-            onBlur={handleTagInputBlur}
-          />
-        ) : (
-          <button
-            type="button"
-            className="notes-wysiwyg-tag-add-btn"
-            onClick={() => setAddingTag(true)}
-          >
-            <HelmxIcon name="plus" size={11} />
-            <span>{t(NOTES_EDITOR_COPY.addTag)}</span>
-          </button>
-        )}
-      </div>
     </div>
   )
-
-  const rawRecordSection = segments.rawRecord ? (
-    <div className="notes-wysiwyg-raw-record flex-col gap-2 divider-t shrink-0">
-      <div className="notes-wysiwyg-raw-head flex-row-md flex-wrap">
-        <button
-          type="button"
-          className="notes-wysiwyg-raw-toggle"
-          aria-expanded={rawOpen}
-          onClick={() => setRawOpen((open) => !open)}
-        >
-          <HelmxIcon name={rawOpen ? 'chevron-down' : 'chevron-right'} size={13} />
-          <span>{t(NOTES_EDITOR_COPY.rawRecordHeading)}</span>
-        </button>
-        <span className="notes-wysiwyg-raw-note">{t(NOTES_EDITOR_COPY.rawRecordReadOnly)}</span>
-      </div>
-      {rawOpen ? (
-        <div className="notes-wysiwyg-raw-body">
-          <MarkdownView
-            text={segments.rawRecord}
-            className="notes-wysiwyg-raw-markdown"
-            onLinkClick={onLinkClick}
-            resolveImage={resolveImageSrc}
-          />
-        </div>
-      ) : null}
-    </div>
-  ) : null
 
   const rewriteCardSection = rewriteState.open ? (
     <SelectionRewriteCard
@@ -862,14 +693,13 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           variant="document"
           className="notes-wysiwyg-root"
           allowSourceMode={false}
-          value={segments.body}
+          value={draftContent}
           onChange={handleEditorChange}
           headerSlot={headerSlot}
           belowEditorSlot={
-            rewriteCardSection || rawRecordSection || editableAttachmentsSection ? (
+            rewriteCardSection || editableAttachmentsSection ? (
               <>
                 {rewriteCardSection}
-                {rawRecordSection}
                 {editableAttachmentsSection}
               </>
             ) : undefined

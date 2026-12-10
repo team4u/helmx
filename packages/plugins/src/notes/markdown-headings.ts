@@ -3,12 +3,12 @@
  * line-aligned UTF-8 truncation helper, and bounded remaining-sections outline formatter
  * for `builtin:notes`.
  *
- * Mirrors the YAML frontmatter and CommonMark fenced code block (` ``` ` / `~~~`)
+ * Mirrors the CommonMark fenced code block (` ``` ` / `~~~`)
  * state machine of `client/toc.ts` (`client/` keeps a contained copy because
  * `@helmx/plugin-build` enforces `clientRoot` containment).
  *
  * Line numbers returned by `extractRawMarkdownHeadings` are strictly 1-based line
- * numbers in the raw Markdown file (including YAML frontmatter lines), matching
+ * numbers in the Markdown file, matching
  * `builtin:notes.read` (`offset`/`limit`), `builtin:notes.grep`, and `#L<start>-L<end>`.
  */
 
@@ -17,7 +17,7 @@ export type MarkdownHeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 export interface RawMarkdownHeading {
   level: MarkdownHeadingLevel
   text: string
-  /** 1-based line number in the raw Markdown string (including YAML frontmatter). */
+  /** 1-based line number in the Markdown string. */
   line: number
 }
 
@@ -96,27 +96,8 @@ export function cleanHeadingDisplayText(raw: string): string {
 }
 
 /**
- * Compute the 0-based line index immediately after YAML frontmatter (if present
- * at line 0, tolerating an optional leading UTF-8 BOM). Returns `0` when there
- * is no valid closing frontmatter fence.
- */
-export function findFrontmatterEndLineIndex(lines: readonly string[]): number {
-  if (lines.length < 2) return 0
-  const firstLine = (lines[0] ?? '').replace(/^\uFEFF/, '')
-  if (!/^---[ \t]*$/.test(firstLine)) return 0
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i] ?? ''
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(line)) {
-      return i + 1
-    }
-  }
-  return 0
-}
-
-/**
- * Extract ATX headings from raw Markdown while ignoring YAML frontmatter and
- * fenced code blocks (` ``` ` / `~~~`). Line numbers are strictly 1-based
- * against the raw input (including frontmatter).
+ * Extract ATX headings from standard Markdown while ignoring fenced code blocks (` ``` ` / `~~~`).
+ * Line numbers are strictly 1-based against the input.
  */
 export function extractRawMarkdownHeadings(
   markdown: string,
@@ -125,14 +106,14 @@ export function extractRawMarkdownHeadings(
   if (markdown === '') return []
   const minLevel = options.minLevel ?? 1
   const maxLevel = options.maxLevel ?? 3
-  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
-  const startIdx = findFrontmatterEndLineIndex(lines)
+  const cleaned = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown
+  const lines = cleaned.replace(/\r\n?/g, '\n').split('\n')
 
   const headings: RawMarkdownHeading[] = []
   let activeFenceChar: '`' | '~' | null = null
   let activeFenceLen = 0
 
-  for (let i = startIdx; i < lines.length; i += 1) {
+  for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
 
     if (activeFenceChar !== null) {

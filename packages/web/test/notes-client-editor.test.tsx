@@ -53,14 +53,9 @@ describe('notes-client-editor', () => {
     resetNotesCacheForTests()
   })
 
-  test('WYSIWYG editor integration: pure WYSIWYG (no Source toggle), filename title rename, single rawRecord preview, and Mod+S single-fire save preserving extraFields & rawRecord', async () => {
+  test('WYSIWYG editor integration: pure WYSIWYG (no Source toggle), filename title rename, inline editable ### 原始记录, and Mod+S single-fire save', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const richContent = [
-      '---',
-      'tags: ["arch", "helmx"]',
-      'source: "https://helmx.dev/design"',
-      '---',
-      '',
       'Separate mechanism from policy cleanly.',
       '',
       '---',
@@ -74,7 +69,6 @@ describe('notes-client-editor', () => {
       'inbox/2026-04/20260412-1030-idea.md': {
         ...SAMPLE_NOTES['inbox/2026-04/20260412-1030-idea.md']!,
         content: richContent,
-        extraFields: [{ key: 'source', value: 'https://helmx.dev/design' }],
       },
     }
 
@@ -142,13 +136,10 @@ describe('notes-client-editor', () => {
       assert.ok(stageHost.querySelector('button[aria-label="Insert table"]') !== null)
       assert.ok(stageHost.querySelector('button[aria-label="Horizontal rule"]') !== null)
 
-      // `### 原始记录` rendered ONCE inside NoteWysiwygEditor
+      // `### 原始记录` lives directly inside editable WYSIWYG ProseMirror content (no read-only toggle)
       assert.equal(stageHost.querySelectorAll('.notes-raw-record-toggle').length, 0)
-      assert.equal(stageHost.querySelectorAll('.notes-wysiwyg-raw-toggle').length, 1)
-      await act(async () => {
-        ;(stageHost.querySelector('.notes-wysiwyg-raw-toggle') as HTMLButtonElement).click()
-      })
-      assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
+      assert.equal(stageHost.querySelectorAll('.notes-wysiwyg-raw-toggle').length, 0)
+      assert.ok((pm.textContent ?? '').includes('Original spoken ramble verbatim.'))
 
       // Bold toolbar button + Heading button + frameless filename title Input + Mod+S saves body & renames file atomically
       const boldBtn = stageHost.querySelector('button[aria-label="Bold"]') as HTMLButtonElement
@@ -181,10 +172,9 @@ describe('notes-client-editor', () => {
       const saveCalls = harness.logs.actions.filter((a) => a.actionId === 'save')
       assert.equal(saveCalls.length, 1)
       const savedContent = String(saveCalls[0]!.input['content'] ?? '')
-      assert.equal(savedContent.includes('title:'), false, 'save must never inject YAML title:')
-      assert.ok(savedContent.includes('source: "https://helmx.dev/design"'))
-      assert.ok(savedContent.includes('**Separate mechanism from policy cleanly.**'))
-      assert.ok(savedContent.endsWith('---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'))
+      assert.equal(savedContent.startsWith('---'), false, 'save must stay 100% pure standard Markdown')
+      assert.ok(savedContent.includes('**Separate mechanism from policy cleanly.'))
+      assert.ok(savedContent.includes('Original spoken ramble verbatim.**'))
 
       const renameCalls = harness.logs.actions.filter((a) => a.actionId === 'rename')
       assert.equal(renameCalls.length, 1)
@@ -258,7 +248,7 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Zero-YAML plain notes: body-only edits stay 100% YAML-free, double-clicking title renames file via notes.rename, and adding/removing tags strips empty YAML back to zero-YAML', async () => {
+  test('Pure standard Markdown plain notes: body-only edits stay 100% YAML-free and double-clicking title renames file via notes.rename', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const plainContent = 'Just a raw plain note without frontmatter or H1.'
     const customNotes: Record<string, typeof SAMPLE_NOTES[string]> = {
@@ -268,7 +258,6 @@ describe('notes-client-editor', () => {
         title: 'plain',
         content: plainContent,
         ...noteLineMeta(plainContent),
-        tags: [],
         modifiedAt: MODIFIED_OVERVIEW_MS,
         size: plainContent.length,
         sha256: 'sha-plain-1',
@@ -282,7 +271,6 @@ describe('notes-client-editor', () => {
           path: 'topics/plain.md',
           title: 'plain',
           excerpt: plainContent,
-          tags: [],
           modifiedAt: MODIFIED_OVERVIEW_MS,
           size: plainContent.length,
           folder: 'topics',
@@ -369,31 +357,6 @@ describe('notes-client-editor', () => {
       assert.equal(renameCalls.length, 1)
       assert.deepEqual(renameCalls[0]!.input, { path: 'topics/plain.md', title: 'Renamed Plain Note' })
       assert.equal(mountedPlain.getParams()['path'], 'topics/Renamed Plain Note.md')
-      assert.equal(customNotes['topics/Renamed Plain Note.md']!.content.startsWith('---'), false)
-
-      // 3. Adding a tag creates minimal `tags:` YAML; removing the last tag strips empty `---` back to 100% zero-YAML!
-      await act(async () => {
-        buttonByText(stageHost, 'Edit').click()
-      })
-      await waitForProseMirror(stageHost)
-      await act(async () => {
-        ;(stageHost.querySelector('.notes-wysiwyg-tag-add-btn') as HTMLButtonElement).click()
-      })
-      const tagInput = stageHost.querySelector('.notes-wysiwyg-tag-input') as HTMLInputElement
-      await act(async () => {
-        setInputValue(tagInput, 'temp')
-      })
-      await act(async () => {
-        tagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-      })
-      await act(async () => {
-        ;(stageHost.querySelector('button[aria-label="Remove tag temp"]') as HTMLButtonElement).click()
-      })
-      await act(async () => {
-        buttonByText(stageHost, 'Done').click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
       assert.equal(customNotes['topics/Renamed Plain Note.md']!.content.startsWith('---'), false)
     } finally {
       mountedPlain.unmount()
@@ -483,7 +446,6 @@ describe('notes-client-editor', () => {
                 path: p,
                 title: doc.title,
                 excerpt: '',
-                tags: doc.tags,
                 modifiedAt: doc.modifiedAt,
                 size: doc.size,
                 folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
@@ -749,7 +711,6 @@ describe('notes-client-editor', () => {
         },
       ],
       tree: SAMPLE_INDEX.tree,
-      tags: SAMPLE_INDEX.tags,
     }
     const notesByPath: Record<string, typeof specialNote> = {
       ...(SAMPLE_NOTES as Record<string, typeof specialNote>),
@@ -881,7 +842,6 @@ describe('notes-client-editor', () => {
                 path: p,
                 title: doc.title,
                 excerpt: '',
-                tags: doc.tags,
                 modifiedAt: doc.modifiedAt,
                 size: doc.size,
                 folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
@@ -1165,16 +1125,11 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Auto-save lifecycle: debounced save keeps Milkdown & rawOpen intact, coalesces in-flight edits with fresh sha256, pauses on 409, and flushes on tab switch/close', async () => {
+  test('Auto-save lifecycle: debounced save keeps Milkdown mounted, coalesces in-flight edits with fresh sha256, pauses on 409, and flushes on tab switch/close', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const editorCounters = { mounts: 0, destroys: 0 }
     const noteStore = structuredClone(SAMPLE_NOTES)
     const richIdea = [
-      '---',
-      'title: "Quick Architecture Idea"',
-      'tags: ["arch"]',
-      '---',
-      '',
       'First body.',
       '',
       '---',
@@ -1233,12 +1188,7 @@ describe('notes-client-editor', () => {
       })
       const pm = await waitForProseMirror(stageHost)
       assert.equal(editorCounters.mounts, 1)
-
-      // Expand `Original record` before auto-save -> must remain expanded across auto-save!
-      await act(async () => {
-        ;(stageHost.querySelector('.notes-wysiwyg-raw-toggle') as HTMLButtonElement).click()
-      })
-      assert.ok((stageHost.textContent ?? '').includes('Raw ramble preserved.'))
+      assert.ok((pm.textContent ?? '').includes('Raw ramble preserved.'))
 
       // 1. Edit body -> debounced auto-save fires automatically, inputs NEVER disabled, Milkdown NOT remounted
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
@@ -1250,7 +1200,6 @@ describe('notes-client-editor', () => {
       assert.equal(editorCounters.mounts, 1, 'auto-save must not remount Milkdown')
       assert.equal(editorCounters.destroys, 0)
       assert.equal(titleInput.disabled, false, 'title input must never be disabled during/after auto-save')
-      assert.ok((stageHost.textContent ?? '').includes('Raw ramble preserved.'), 'rawOpen must stay expanded after auto-save')
       assert.ok((stageHost.querySelector('.notes-autosave-status')?.textContent ?? '').includes('Saved'))
 
       // Undo history survives auto-save!
@@ -1667,20 +1616,19 @@ describe('notes-client-editor', () => {
     }
   })
 
-  test('Editing UX upgrades: inline tag add/remove, frontmatter-without-title editing, and direct Markdown paste rendering in WYSIWYG', async () => {
+  test('Editing UX upgrades: direct Markdown paste rendering in WYSIWYG, filename title rename, and single Copy full note action', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
-    const fmNoTitleContent = '---\ntags: ["arch"]\nsource: "manual"\n---\n\nInitial paragraph.'
+    const initialContent = 'Initial paragraph.'
     const noteStore: Record<string, typeof SAMPLE_NOTES[string]> = {
       ...structuredClone(SAMPLE_NOTES),
-      'topics/fm-no-title.md': {
-        path: 'topics/fm-no-title.md',
-        title: 'fm-no-title',
-        content: fmNoTitleContent,
-        ...noteLineMeta(fmNoTitleContent),
-        tags: ['arch'],
+      'topics/plain-ux.md': {
+        path: 'topics/plain-ux.md',
+        title: 'plain-ux',
+        content: initialContent,
+        ...noteLineMeta(initialContent),
         modifiedAt: MODIFIED_OVERVIEW_MS,
-        size: fmNoTitleContent.length,
-        sha256: 'sha-fm-no-title-1',
+        size: initialContent.length,
+        sha256: 'sha-plain-ux-1',
       },
     }
     const customIndex = {
@@ -1688,12 +1636,11 @@ describe('notes-client-editor', () => {
       notes: [
         ...structuredClone(SAMPLE_INDEX.notes),
         {
-          path: 'topics/fm-no-title.md',
-          title: 'fm-no-title',
+          path: 'topics/plain-ux.md',
+          title: 'plain-ux',
           excerpt: 'Initial paragraph.',
-          tags: ['arch'],
           modifiedAt: MODIFIED_OVERVIEW_MS,
-          size: fmNoTitleContent.length,
+          size: initialContent.length,
           folder: 'topics',
         },
       ],
@@ -1715,8 +1662,8 @@ describe('notes-client-editor', () => {
         if (actionId === 'save') {
           const p = String(input['path'] ?? '')
           const content = String(input['content'] ?? '')
-          noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: 'sha-fm-no-title-2' }
-          return { path: p, content, sha256: 'sha-fm-no-title-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
+          noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: 'sha-plain-ux-2' }
+          return { path: p, content, sha256: 'sha-plain-ux-2', modifiedAt: MODIFIED_OVERVIEW_MS + 1000, size: content.length }
         }
         if (actionId === 'rename') {
           const oldPath = String(input['path'] ?? '')
@@ -1740,7 +1687,7 @@ describe('notes-client-editor', () => {
       },
     })
 
-    const mounted = await harness.mount({ path: 'topics/fm-no-title.md' })
+    const mounted = await harness.mount({ path: 'topics/plain-ux.md' })
     try {
       const { stageHost } = mounted
       await act(async () => {
@@ -1748,34 +1695,14 @@ describe('notes-client-editor', () => {
       })
       const pm = await waitForProseMirror(stageHost)
 
-      // 1. Frontmatter without `title:` still renders full editable title & existing `#arch` tag
+      // 1. Frameless filename title editing
       const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement | null
-      assert.ok(titleInput !== null && titleInput.value === 'fm-no-title')
+      assert.ok(titleInput !== null && titleInput.value === 'plain-ux')
       await act(async () => {
         setTextareaValue(titleInput, 'Structured Notes UX')
       })
 
-      // 2. Add a new tag `#ux` and remove `#arch` inline in WYSIWYG
-      const addTagBtn = stageHost.querySelector('.notes-wysiwyg-tag-add-btn') as HTMLButtonElement | null
-      assert.ok(addTagBtn !== null)
-      await act(async () => {
-        addTagBtn.click()
-      })
-      const tagInput = stageHost.querySelector('.notes-wysiwyg-tag-input') as HTMLInputElement | null
-      assert.ok(tagInput !== null)
-      await act(async () => {
-        setInputValue(tagInput, 'ux')
-      })
-      await act(async () => {
-        tagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-      })
-      const removeArchBtn = stageHost.querySelector('button[aria-label="Remove tag arch"]') as HTMLButtonElement | null
-      assert.ok(removeArchBtn !== null)
-      await act(async () => {
-        removeArchBtn.click()
-      })
-
-      // 3. Paste Markdown directly in WYSIWYG -> renders heading & list nodes immediately
+      // 2. Paste Markdown directly in WYSIWYG -> renders heading & list nodes immediately
       const pasteEvent = new Event('paste', { bubbles: true, cancelable: true })
       Object.defineProperty(pasteEvent, 'clipboardData', {
         value: {
@@ -1799,16 +1726,14 @@ describe('notes-client-editor', () => {
       await act(async () => {})
 
       const saved = String(harness.logs.actions.find((a) => a.actionId === 'save')?.input['content'] ?? '')
-      assert.equal(saved.includes('title:'), false, 'title rename must not inject title: into YAML')
-      assert.ok(saved.includes('tags: ["ux"]'))
-      assert.ok(saved.includes('source: "manual"'))
+      assert.equal(saved.startsWith('---'), false, 'saved note must stay 100% standard Markdown')
       assert.ok(saved.includes('## Pasted Section'))
       assert.ok(saved.includes('**Direct**'))
       const renameCall = harness.logs.actions.find((a) => a.actionId === 'rename')
       assert.ok(renameCall !== undefined)
-      assert.deepEqual(renameCall.input, { path: 'topics/fm-no-title.md', title: 'Structured Notes UX' })
+      assert.deepEqual(renameCall.input, { path: 'topics/plain-ux.md', title: 'Structured Notes UX' })
 
-      // 4. After saving a note with YAML frontmatter, TabStrip `...` menu exposes both Copy full note and Copy raw source
+      // 3. TabStrip `...` menu exposes single Copy full note action promoting filename title to H1
       const copied: string[] = []
       const origClipboardDesc = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
       Object.defineProperty(navigator, 'clipboard', {
@@ -1823,20 +1748,14 @@ describe('notes-client-editor', () => {
         const tabMenuTrigger = stageHost.querySelector('.notes-tabstrip .helmx-tab-strip-menu-btn') as HTMLButtonElement | null
         assert.ok(tabMenuTrigger !== null)
         await openDropdownMenu(tabMenuTrigger)
+        const menuLabels = [...document.body.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent ?? '')
+        assert.equal(menuLabels.some((l) => l.includes('Copy raw source')), false)
         await clickMenuItemByText(document.body, 'Copy full note')
         await flushMacrotask()
         await act(async () => {})
         assert.equal(copied.length, 1)
         assert.ok(copied[0]!.startsWith('# Structured Notes UX\n\n'))
-        assert.equal(copied[0]!.includes('source:'), false)
-
-        await openDropdownMenu(tabMenuTrigger)
-        await clickMenuItemByText(document.body, 'Copy raw source')
-        await flushMacrotask()
-        await act(async () => {})
-        assert.equal(copied.length, 2)
-        assert.ok(copied[1]!.includes('tags: ["ux"]'))
-        assert.ok(copied[1]!.includes('source: "manual"'))
+        assert.ok(copied[0]!.includes('## Pasted Section'))
       } finally {
         if (origClipboardDesc !== undefined) {
           Object.defineProperty(navigator, 'clipboard', origClipboardDesc)

@@ -129,7 +129,6 @@ import {
   CAPTURE_DISTILL_SYSTEM_PROMPT,
   CAPTURE_MAX_TOKENS,
   buildCapturedNoteMarkdown,
-  extractSourceConversationFromFields,
   formatDefaultInboxFolder,
   parseCaptureArgs,
   parseCaptureModelOutput,
@@ -767,13 +766,13 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       registerNotesAction<IndexNotesInput, NotesIndexResult>({
         id: 'index',
-        description: 'Scan a local or remote Notes Vault and return all visible notes, directory tree, and tag counts',
+        description: 'Scan a local or remote Notes Vault and return all visible notes and directory tree',
         idempotent: true,
         inputSchema: INDEX_INPUT_SCHEMA,
         outputSchema: INDEX_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'index'],
-          description: 'Scan a Notes Vault (all visible notes, directory tree, and tag counts)',
+          description: 'Scan a Notes Vault (all visible notes and directory tree)',
         },
         handler: (input, context) =>
           withResolvedVault(input?.vault, async (target) => {
@@ -790,7 +789,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
                 target: buildVaultDeepLinkTarget(target.id),
                 notes: [],
                 tree: [],
-                tags: [],
               }
             }
             const candidates = treeSnap.entries.map((entry) => ({
@@ -814,13 +812,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               folderFilter !== undefined && folderFilter !== ''
                 ? treeSnap.dirs.filter((d) => d === folderFilter || d.startsWith(`${folderFilter}/`))
                 : treeSnap.dirs
-            const tagCounts = new Map<string, number>()
-            for (const note of notes) {
-              for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
-            }
-            const tags = [...tagCounts.entries()]
-              .map(([tag, count]) => ({ tag, count }))
-              .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
             return {
               vault: target.id,
               nodeId: target.nodeId,
@@ -828,7 +819,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               target: buildVaultDeepLinkTarget(target.id),
               notes,
               tree: buildVaultTree(notes, dirs),
-              tags,
             }
           }),
       })
@@ -856,11 +846,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           const page = indexSync.get().searchPage({
             query: rawQuery,
             ...(input.vault !== undefined ? { vault: input.vault } : {}),
-            ...(input.tag !== undefined ? { tag: input.tag } : {}),
             ...(input.folder !== undefined ? { folder: input.folder } : {}),
-            ...(input.sourceConversationId !== undefined
-              ? { sourceConversationId: input.sourceConversationId }
-              : {}),
             ...(input.limit !== undefined ? { limit: input.limit } : {}),
             ...(input.offset !== undefined ? { offset: input.offset } : {}),
           })
@@ -873,13 +859,13 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       registerNotesAction<ReadNoteInput, NoteReadResult>({
         id: 'read',
-        description: 'Read and parse a single Markdown note from a local or remote Notes Vault with optional 1-based line pagination (offset/limit), backlinks, and source conversation metadata',
+        description: 'Read a single standard Markdown note from a local or remote Notes Vault with optional 1-based line pagination (offset/limit) and backlinks',
         idempotent: true,
         inputSchema: READ_INPUT_SCHEMA,
         outputSchema: READ_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'read'],
-          description: 'Read and parse a single Markdown note from a Notes Vault (supports --offset and --limit)',
+          description: 'Read a single Markdown note from a Notes Vault (supports --offset and --limit)',
           positional: [{ field: 'path', required: true }],
         },
         handler: (input, context) =>
@@ -904,14 +890,12 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             } catch {
               // Backlinks are derived metadata; never fail a valid note read if index sync errs.
             }
-            const sourceConversation = extractSourceConversationFromFields(note.extraFields)
             return {
               vault: target.id,
               nodeId: target.nodeId,
               ...note,
               target: buildNoteDeepLinkTarget(note.path, target.id),
               backlinks,
-              ...(sourceConversation !== undefined ? { sourceConversation } : {}),
             }
           }),
       })
@@ -941,7 +925,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       registerNotesAction<EditNoteInput, EditNoteResult>({
         id: 'edit',
-        description: 'Apply targeted exact unique replacement(s) or three-segment-aware body-end append to a Markdown note with optimistic CAS protection',
+        description: 'Apply targeted exact unique replacement(s) or end-of-note append to a Markdown note with optimistic CAS protection',
         idempotent: false,
         inputSchema: EDIT_INPUT_SCHEMA,
         outputSchema: EDIT_OUTPUT_SCHEMA,
@@ -999,7 +983,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               syncIndexAfterUpsert(target.id, {
                 path: result.path,
                 title: result.title,
-                tags: result.tags,
                 content: result.content,
                 sha256: result.sha256,
                 modifiedAt: result.modifiedAt,
@@ -1036,7 +1019,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           return withResolvedVault(
             input.vault,
             async (target) => {
-              const { note, sourceConversation } = await importVaultNoteWithFs(target.fs, source, input, {
+              const note = await importVaultNoteWithFs(target.fs, source, input, {
                 redact,
                 defaultToRoot: !target.isDefault,
                 signal: context.signal,
@@ -1044,7 +1027,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
               syncIndexAfterUpsert(target.id, {
                 path: note.path,
                 title: note.title,
-                tags: note.tags,
                 content: note.content,
                 sha256: note.sha256,
                 modifiedAt: note.modifiedAt,
@@ -1056,9 +1038,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
                 path: note.path,
                 title: note.title,
                 target: buildNoteDeepLinkTarget(note.path, target.id),
-                tags: note.tags,
                 sourceKind: source.sourceKind,
-                ...(sourceConversation !== undefined ? { sourceConversation } : {}),
                 sha256: note.sha256,
                 modifiedAt: note.modifiedAt,
                 size: note.size,
@@ -1363,9 +1343,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             const fullContent = buildCapturedNoteMarkdown({
               title: distilled.title,
               conversationId,
-              ...(prepared.lastEntryId !== undefined ? { entryId: prepared.lastEntryId } : {}),
               summaryBody: distilled.summaryBody,
-              tags: distilled.tags,
             })
 
             if (target.isDefault) {
@@ -1384,7 +1362,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             syncIndexAfterUpsert(target.id, {
               path: created.path,
               title: created.title,
-              tags: created.tags,
               content: created.content,
               sha256: created.sha256,
               modifiedAt: created.modifiedAt,
@@ -1826,8 +1803,8 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         label: { en: 'Notes Library', 'zh-CN': '笔记库' },
         icon: 'book-open',
         description: {
-          en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder or tags, and read or edit Markdown notes.',
-          'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录或标签筛选，并阅读或编辑 Markdown 文档。',
+          en: 'Browse all Vault notes in a unified directory tree and recent card stream, filter by folder, and read or edit standard Markdown notes.',
+          'zh-CN': '在统一目录树与最近笔记流中浏览全部 Vault 笔记，按目录筛选，并阅读或编辑标准 Markdown 文档。',
         },
         keywords: ['notes', 'vault', 'capture', 'inbox', '笔记', '知识库'],
         workspaceTabs: {

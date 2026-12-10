@@ -31,7 +31,6 @@ import {
   collectAncestorDirPaths,
   getNoteBasenameTitle,
   getParentFolder,
-  isNoteInFolder,
   makeNoteTabKey,
   normalizeClientVaultId,
   normalizeFolderParam,
@@ -110,7 +109,6 @@ export interface UseNotesVaultsAndAssetsInput {
   activeVaultIdRef: RefObject<string>
   folder: string
   selectedPath: string
-  tagFilter: string
   setPersistedVaultId: (v: string) => void
   clearPersistedVaultId: () => void
   updateParams: (patch: Record<string, string | undefined>, options?: { push?: boolean }) => void
@@ -165,8 +163,6 @@ export interface NotesVaultsAndAssetsApi {
   writeExpandedDirs: (nextDirs: readonly string[]) => void
   expandDirAndAncestors: (dirPath: string) => void
   toggleDir: (dirPath: string) => void
-  setTagFilter: (nextTag: string) => void
-  selectTagFromNote: (tag: string) => void
   setQuery: (nextQuery: string) => void
   resetFilters: () => void
   selectAllNotes: () => void
@@ -186,7 +182,6 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
     activeVaultIdRef,
     folder,
     selectedPath,
-    tagFilter,
     setPersistedVaultId,
     clearPersistedVaultId,
     updateParams,
@@ -368,7 +363,7 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
     if (!cachedVaults.loaded || activeVaultId === NOTES_DEFAULT_VAULT_ID) return
     if (vaults.some((v) => v.id === activeVaultId)) return
     clearPersistedVaultId()
-    updateParams({ vault: undefined, folder: undefined, tag: undefined, path: undefined })
+    updateParams({ vault: undefined, folder: undefined, path: undefined })
   }, [vaults, cachedVaults.loaded, activeVaultId, clearPersistedVaultId, updateParams])
 
   const selectVault = useCallback(
@@ -388,7 +383,6 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
       updateParams({
         vault: normalized === NOTES_DEFAULT_VAULT_ID ? undefined : normalized,
         folder: undefined,
-        tag: undefined,
         path: undefined,
       })
     },
@@ -593,7 +587,7 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
     [assetCache],
   )
 
-  // --- Sidebar / list view persisted state & folder/tag navigation ---
+  // --- Sidebar / list view persisted state & folder navigation ---
   const [persistedExpandedDirs, setPersistedExpandedDirs, clearPersistedExpandedDirs] = usePersistedState<string[]>(
     'expanded-dirs',
     () => sanitizeExpandedNoteDirs([...collectAncestorDirPaths(folder), ...collectAncestorDirPaths(getParentFolder(selectedPath))]),
@@ -653,38 +647,6 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
     lastSyncedPathRef.current = ''
   }, [lastSyncedPathRef, setTabState, tabStateRef])
 
-  const setTagFilter = useCallback(
-    (nextTag: string): void => {
-      updateParams({ tag: nextTag === '' ? undefined : nextTag })
-    },
-    [updateParams],
-  )
-
-  const selectTagFromNote = useCallback(
-    (tag: string): void => {
-      flushEditingTabIfDirtyRef.current(tabStateRef.current.activeKey, '')
-      const nextTag = tag.trim()
-      if (isMultiDocNoteTab) {
-        ctx.openScreen(buildClientNotesListTarget(activeVaultIdRef.current, nextTag ? { tag: nextTag } : undefined), {
-          history: 'push',
-        })
-        return
-      }
-      deactivateActiveTabForList()
-      const keepFolder =
-        folder === '' ||
-        nextTag === '' ||
-        allNotes.length === 0 ||
-        allNotes.some((n) => isNoteInFolder(n, folder) && n.tags.includes(nextTag))
-      updateParams({
-        ...(keepFolder ? {} : { folder: undefined }),
-        tag: nextTag === '' ? undefined : nextTag,
-        path: undefined,
-      })
-    },
-    [activeVaultIdRef, allNotes, ctx, deactivateActiveTabForList, flushEditingTabIfDirtyRef, folder, isMultiDocNoteTab, tabStateRef, updateParams],
-  )
-
   const setQuery = useCallback(
     (nextQuery: string): void => {
       if (nextQuery === '') clearQueryPersisted()
@@ -701,8 +663,7 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
 
   const resetFilters = useCallback((): void => {
     clearQueryPersisted()
-    if (tagFilter !== '') updateParams({ tag: undefined })
-  }, [clearQueryPersisted, tagFilter, updateParams])
+  }, [clearQueryPersisted])
 
   const toggleDir = useCallback(
     (dirPath: string): void => {
@@ -750,11 +711,9 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
       }
       deactivateActiveTabForList()
       if (normalized === folder && selectedPath === '') return
-      const keepTag =
-        tagFilter !== '' && allNotes.some((n) => isNoteInFolder(n, normalized) && n.tags.includes(tagFilter))
-      updateParams({ folder: normalized, tag: keepTag ? tagFilter : undefined, path: undefined })
+      updateParams({ folder: normalized, path: undefined })
     },
-    [activeVaultIdRef, allNotes, ctx, deactivateActiveTabForList, expandDirAndAncestors, flushEditingTabIfDirtyRef, folder, isMultiDocNoteTab, selectAllNotes, selectedPath, tabStateRef, tagFilter, updateParams],
+    [activeVaultIdRef, ctx, deactivateActiveTabForList, expandDirAndAncestors, flushEditingTabIfDirtyRef, folder, isMultiDocNoteTab, selectAllNotes, selectedPath, tabStateRef, updateParams],
   )
 
   return {
@@ -794,8 +753,6 @@ export function useNotesVaultsAndAssets(input: UseNotesVaultsAndAssetsInput): No
     writeExpandedDirs,
     expandDirAndAncestors,
     toggleDir,
-    setTagFilter,
-    selectTagFromNote,
     setQuery,
     resetFilters,
     selectAllNotes,

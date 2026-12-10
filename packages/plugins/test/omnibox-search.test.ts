@@ -1259,7 +1259,6 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.equal(captureHit.icon, 'file-text')
     assert.deepEqual(captureHit.badge, { en: 'Note', 'zh-CN': '笔记' })
     assert.ok(typeof captureHit.subtitle === 'string' && captureHit.subtitle.includes(capOlderRel))
-    assert.ok(captureHit.subtitle.includes('#运维'))
     assert.equal(
       captureHit.target,
       `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(capOlderRel)}`,
@@ -1268,7 +1267,7 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.deepEqual([...capParams.keys()], ['path'])
     assert.equal(capParams.get('path'), capOlderRel)
 
-    // Search topics note by tag -> unified deep link (?path=), icon, and badge
+    // Search topics note by keyword -> unified deep link (?path=), icon, and badge
     const docHits = await provider.search({ query: 'sqlite', limit: 8 }, new AbortController().signal)
     assert.equal(docHits.length, 1)
     const docHit = docHits[0]!
@@ -1276,7 +1275,6 @@ test('builtin:notes helmx.search: searches & suggests Vault notes with tab-aware
     assert.equal(docHit.icon, 'file-text')
     assert.deepEqual(docHit.badge, { en: 'Note', 'zh-CN': '笔记' })
     assert.ok(typeof docHit.subtitle === 'string' && docHit.subtitle.includes(docOlderRel))
-    assert.ok(docHit.subtitle.includes('#sqlite'))
     assert.equal(
       docHit.target,
       `screen:${NOTES_PLUGIN_ID}/${NOTES_SCREEN_ID}?path=${encodeURIComponent(docOlderRel)}`,

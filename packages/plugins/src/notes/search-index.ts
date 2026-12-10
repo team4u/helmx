@@ -12,7 +12,6 @@ import path from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { HelmxError, splitSearchTerms, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
-import { extractSourceConversationFromFields } from './capture.js'
 import {
   NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
@@ -21,13 +20,13 @@ import {
   type NotesVaultInfo,
   type SearchNoteHit,
 } from './contracts.js'
-import { parseNoteMarkdown } from './frontmatter.js'
+import { parseNoteMarkdown } from './note-markdown.js'
 import { extractStandardMarkdownNoteLinks } from './markdown-links.js'
 import { buildNoteDeepLinkTarget, normalizeVaultIdParam } from './sources.js'
 import { normalizeNoteFolderRelPath, normalizeNoteRelPath } from './vault.js'
 
 export const NOTES_SEARCH_INDEX_FILENAME = 'notes-index.sqlite' as const
-export const NOTES_INDEX_SCHEMA_VERSION = 2 as const
+export const NOTES_INDEX_SCHEMA_VERSION = 3 as const
 const SYNC_CONCURRENT_READS = 8
 
 const DEFAULT_SEARCH_LIMIT = 20
@@ -46,7 +45,6 @@ export interface NotesIndexScanCandidate {
   size: number
   mtimeMs?: number
   title?: string
-  tags?: readonly string[]
   excerpt?: string
   preview?: string
   body?: string
@@ -100,7 +98,6 @@ export interface NotesAllVaultsSyncSummary {
 export interface UpsertSingleNoteInput {
   path: string
   title?: string
-  tags?: readonly string[]
   body?: string
   content?: string
   sha256?: string
@@ -115,9 +112,7 @@ export interface NotesSearchQuery {
   query: string
   vault?: string
   vaultIds?: ReadonlyArray<string>
-  tag?: string
   folder?: string
-  sourceConversationId?: number
   limit?: number
   offset?: number
 }
@@ -131,12 +126,10 @@ export interface NotesSearchHit {
   vault: string
   path: string
   title: string
-  tags: string[]
   excerpt: string
   snippet: string
   modifiedAt: number
   score: number
-  sourceConversationId?: number
 }
 
 export interface NoteBacklinkItem {
@@ -161,12 +154,11 @@ CREATE TABLE IF NOT EXISTS note_index_meta (key TEXT PRIMARY KEY, value TEXT NOT
 CREATE TABLE IF NOT EXISTS note_files (
   vault_id TEXT NOT NULL, rel_path TEXT NOT NULL, mtime_ms INTEGER NOT NULL,
   size INTEGER NOT NULL, sha256 TEXT NOT NULL, title TEXT NOT NULL,
-  tags_json TEXT NOT NULL, source_conv_id INTEGER, excerpt TEXT NOT NULL,
-  preview TEXT NOT NULL DEFAULT '',
+  excerpt TEXT NOT NULL, preview TEXT NOT NULL DEFAULT '',
   modified_at INTEGER NOT NULL, PRIMARY KEY (vault_id, rel_path)
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS note_fts USING fts5(
-  vault_id UNINDEXED, rel_path UNINDEXED, title, tags_text, body, tokenize='trigram'
+  vault_id UNINDEXED, rel_path UNINDEXED, title, body, tokenize='trigram'
 );
 CREATE TABLE IF NOT EXISTS note_links (
   from_vault TEXT NOT NULL, from_path TEXT NOT NULL,
@@ -180,22 +172,22 @@ const REQUIRED_TABLES = ['note_index_meta', 'note_files', 'note_fts', 'note_link
 
 const SQL = {
   upsertFile: `INSERT INTO note_files (
-    vault_id, rel_path, mtime_ms, size, sha256, title, tags_json, source_conv_id, excerpt, preview, modified_at
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    vault_id, rel_path, mtime_ms, size, sha256, title, excerpt, preview, modified_at
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(vault_id, rel_path) DO UPDATE SET
     mtime_ms = excluded.mtime_ms, size = excluded.size, sha256 = excluded.sha256,
-    title = excluded.title, tags_json = excluded.tags_json, source_conv_id = excluded.source_conv_id,
-    excerpt = excluded.excerpt, preview = excluded.preview, modified_at = excluded.modified_at`,
+    title = excluded.title, excerpt = excluded.excerpt, preview = excluded.preview,
+    modified_at = excluded.modified_at`,
   deleteFile: 'DELETE FROM note_files WHERE vault_id = ? AND rel_path = ?',
   deleteFts: 'DELETE FROM note_fts WHERE vault_id = ? AND rel_path = ?',
-  insertFts: 'INSERT INTO note_fts (vault_id, rel_path, title, tags_text, body) VALUES (?, ?, ?, ?, ?)',
+  insertFts: 'INSERT INTO note_fts (vault_id, rel_path, title, body) VALUES (?, ?, ?, ?)',
   deleteLinks: 'DELETE FROM note_links WHERE from_vault = ? AND from_path = ?',
   insertLink: 'INSERT INTO note_links (from_vault, from_path, to_vault, to_path, raw_target) VALUES (?, ?, ?, ?, ?)',
   deleteVaultFiles: 'DELETE FROM note_files WHERE vault_id = ?',
   deleteVaultFts: 'DELETE FROM note_fts WHERE vault_id = ?',
   deleteVaultLinks: 'DELETE FROM note_links WHERE from_vault = ?',
   listVaultFiles: 'SELECT rel_path, mtime_ms, size FROM note_files WHERE vault_id = ?',
-  listVaultSummaries: `SELECT rel_path, title, tags_json, excerpt, preview, modified_at, size
+  listVaultSummaries: `SELECT rel_path, title, excerpt, preview, modified_at, size
     FROM note_files WHERE vault_id = ?
     ORDER BY modified_at DESC, rel_path ASC`,
   listDistinctVaults: 'SELECT DISTINCT vault_id FROM note_files',
@@ -212,10 +204,10 @@ const SQL = {
 } as const
 
 const CANDIDATE_SELECT_PREFIX =
-  'f.vault_id, f.rel_path, f.title, f.tags_text, f.body, nf.tags_json, nf.excerpt, nf.modified_at, nf.source_conv_id'
+  'f.vault_id, f.rel_path, f.title, f.body, nf.excerpt, nf.modified_at'
 
 const LIKE_TERM_EXPR =
-  "(lower(f.title) LIKE ? ESCAPE '\\' OR lower(f.tags_text) LIKE ? ESCAPE '\\' OR lower(nf.rel_path) LIKE ? ESCAPE '\\' OR lower(f.body) LIKE ? ESCAPE '\\')"
+  "(lower(f.title) LIKE ? ESCAPE '\\' OR lower(nf.rel_path) LIKE ? ESCAPE '\\' OR lower(f.body) LIKE ? ESCAPE '\\')"
 
 const sha256Hex = (input: string): string => createHash('sha256').update(input, 'utf8').digest('hex')
 const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (ch) => ch.toLowerCase())
@@ -266,18 +258,6 @@ function parseQueryTerms(rawQuery: string): {
 function normalizeLimit(limit: number | undefined): number {
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit < 1) return DEFAULT_SEARCH_LIMIT
   return Math.min(MAX_SEARCH_LIMIT, Math.floor(limit))
-}
-
-function parseTagsJson(raw: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (Array.isArray(parsed)) {
-      return parsed.filter((item): item is string => typeof item === 'string' && item !== '')
-    }
-  } catch {
-    // Corrupted JSON cell falls back cleanly to empty tags.
-  }
-  return []
 }
 
 function normalizePlainText(raw: string): string {
@@ -336,12 +316,9 @@ interface SearchCandidateRow {
   vault_id: string
   rel_path: string
   title: string
-  tags_text: string
   body: string
-  tags_json: string
   excerpt: string
   modified_at: number
-  source_conv_id: number | null
   fts_rank: number | null
 }
 
@@ -349,32 +326,25 @@ function scoreCandidate(
   row: SearchCandidateRow,
   cleanedQuery: string,
   terms: readonly string[],
-  tags: readonly string[],
 ): number {
   const qLower = cleanedQuery.toLowerCase()
   const termLowers = terms.map((t) => t.toLowerCase())
   const titleLower = row.title.toLowerCase()
   const pathLower = row.rel_path.toLowerCase()
   const bodyLower = row.body.toLowerCase()
-  const tagsLower = tags.map((t) => t.toLowerCase())
 
   const allInTitle = termLowers.every((t) => titleLower.includes(t))
   const anyInTitle = termLowers.some((t) => titleLower.includes(t))
-  const exactTag = tagsLower.some((tag) => tag === qLower)
-  const allInTags = termLowers.every((t) => tagsLower.some((tag) => tag.includes(t)))
-  const anyInTags = termLowers.some((t) => tagsLower.some((tag) => tag.includes(t)))
   const allInPath = termLowers.every((t) => pathLower.includes(t))
   const anyInPath = termLowers.some((t) => pathLower.includes(t))
   const anyInBody = termLowers.some((t) => bodyLower.includes(t))
 
-  // Strict tier ordering: title (700..1000) > tag (500..600) > path (350..400) > body BM25 (200..295).
+  // Strict tier ordering: title (700..1000) > path (350..400) > body BM25 (200..295).
   let base: number
   if (titleLower === qLower) base = 1000
   else if (titleLower.startsWith(qLower)) base = 900
   else if (titleLower.includes(qLower) || allInTitle) base = 800
   else if (anyInTitle) base = 700
-  else if (exactTag || allInTags) base = 600
-  else if (anyInTags) base = 500
   else if (pathLower.includes(qLower) || allInPath) base = 400
   else if (anyInPath) base = 350
   else {
@@ -387,10 +357,7 @@ function scoreCandidate(
   }
 
   let secondaryBonus = 0
-  if (base >= 700) {
-    if (anyInTags) secondaryBonus += 10
-    if (anyInBody) secondaryBonus += 10
-  } else if (base >= 350 && anyInBody) {
+  if (base >= 350 && anyInBody) {
     secondaryBonus += 10
   }
   return base + secondaryBonus
@@ -400,7 +367,6 @@ function candidateMatchesAllTerms(row: SearchCandidateRow, terms: readonly strin
   if (terms.length === 0) return true
   const haystacks = [
     row.title.toLowerCase(),
-    row.tags_text.toLowerCase(),
     row.rel_path.toLowerCase(),
     row.body.toLowerCase(),
   ]
@@ -416,7 +382,7 @@ function buildLikeTermClauses(likeTerms: readonly string[]): { clauses: string[]
   for (const term of likeTerms) {
     const pattern = `%${escapeLikePattern(asciiLower(term))}%`
     clauses.push(LIKE_TERM_EXPR)
-    params.push(pattern, pattern, pattern, pattern)
+    params.push(pattern, pattern, pattern)
   }
   return { clauses, params }
 }
@@ -428,8 +394,6 @@ interface PreparedNoteRow {
   size: number
   sha256: string
   title: string
-  tags: string[]
-  sourceConvId: number | null
   excerpt: string
   preview: string
   modifiedAt: number
@@ -444,7 +408,6 @@ function prepareNoteRow(
     content?: string
     body?: string
     title?: string
-    tags?: readonly string[]
     excerpt?: string
     preview?: string
     sha256?: string
@@ -454,31 +417,22 @@ function prepareNoteRow(
   },
 ): PreparedNoteRow {
   let title: string
-  let tags: string[]
   let excerpt: string
   let preview: string
   let searchBody: string
   let linkSourceText: string
-  let sourceConvId: number | null = null
 
   if (input.content !== undefined) {
     const parsed = parseNoteMarkdown(input.content, relPath)
     title = input.title?.trim() || parsed.title
-    tags = input.tags !== undefined ? [...input.tags] : parsed.tags
     excerpt = input.excerpt ?? parsed.excerpt
     preview = input.preview ?? parsed.preview
-    const combinedBody =
-      parsed.rawRecord !== undefined && parsed.rawRecord !== ''
-        ? `${parsed.body}\n\n${parsed.rawRecord}`
-        : parsed.body
-    searchBody = input.body ?? combinedBody
-    linkSourceText = combinedBody
-    sourceConvId = extractSourceConversationFromFields(parsed.extraFields)?.conversationId ?? null
+    searchBody = input.body ?? parsed.body
+    linkSourceText = parsed.body
   } else {
     const rawBody = input.body ?? ''
     const fallbackName = path.posix.basename(relPath).replace(/\.md$/i, '') || relPath
     title = input.title?.trim() || fallbackName
-    tags = input.tags !== undefined ? [...input.tags] : []
     excerpt = input.excerpt ?? clipPlainText(normalizePlainText(rawBody), 160)
     preview = input.preview ?? excerpt
     searchBody = rawBody
@@ -492,8 +446,6 @@ function prepareNoteRow(
     size: Math.max(0, Math.round(input.size)),
     sha256: input.sha256 || sha256Hex(input.content ?? searchBody),
     title,
-    tags,
-    sourceConvId,
     excerpt,
     preview,
     modifiedAt: Math.round(input.modifiedAt),
@@ -644,14 +596,12 @@ export class NotesSearchIndex {
       row.size,
       row.sha256,
       row.title,
-      JSON.stringify(row.tags),
-      row.sourceConvId,
       row.excerpt,
       row.preview,
       row.modifiedAt,
     )
     this.stmt(SQL.deleteFts).run(row.vaultId, row.relPath)
-    this.stmt(SQL.insertFts).run(row.vaultId, row.relPath, row.title, row.tags.join(' '), row.searchBody)
+    this.stmt(SQL.insertFts).run(row.vaultId, row.relPath, row.title, row.searchBody)
     this.stmt(SQL.deleteLinks).run(row.vaultId, row.relPath)
     if (row.links.length > 0) {
       const insertLink = this.stmt(SQL.insertLink)
@@ -760,7 +710,6 @@ export class NotesSearchIndex {
               prepareNoteRow(normVault, relPath, {
                 body: candidate.body ?? candidate.searchBody ?? '',
                 ...(candidate.title !== undefined ? { title: candidate.title } : {}),
-                ...(candidate.tags !== undefined ? { tags: candidate.tags } : {}),
                 ...(candidate.excerpt !== undefined ? { excerpt: candidate.excerpt } : {}),
                 ...(candidate.preview !== undefined ? { preview: candidate.preview } : {}),
                 modifiedAt: candidate.modifiedAt,
@@ -801,7 +750,6 @@ export class NotesSearchIndex {
     const rows = this.stmt(SQL.listVaultSummaries).all(normVault) as Array<{
       rel_path: string
       title: string
-      tags_json: string
       excerpt: string
       preview: string
       modified_at: number
@@ -814,7 +762,6 @@ export class NotesSearchIndex {
         title: row.title,
         excerpt: row.excerpt,
         ...(row.preview !== '' ? { preview: row.preview } : {}),
-        tags: parseTagsJson(row.tags_json),
         modifiedAt: row.modified_at,
         size: row.size,
         folder: slashIdx === -1 ? '' : row.rel_path.slice(0, slashIdx),
@@ -880,7 +827,6 @@ export class NotesSearchIndex {
       ...(note.content !== undefined ? { content: note.content } : {}),
       ...(note.body !== undefined ? { body: note.body } : {}),
       ...(note.title !== undefined ? { title: note.title } : {}),
-      ...(note.tags !== undefined ? { tags: note.tags } : {}),
       ...(note.excerpt !== undefined ? { excerpt: note.excerpt } : {}),
       ...(note.preview !== undefined ? { preview: note.preview } : {}),
       ...(note.sha256 !== undefined ? { sha256: note.sha256 } : {}),
@@ -919,30 +865,10 @@ export class NotesSearchIndex {
       options.vault !== undefined && options.vault.trim() !== ''
         ? normalizeVaultIdParam(options.vault)
         : undefined
-    const tagFilter =
-      typeof options.tag === 'string' && options.tag.trim() !== ''
-        ? options.tag.trim().toLowerCase()
-        : undefined
     const folderFilter =
       options.folder !== undefined && options.folder.trim() !== ''
         ? normalizeNoteFolderRelPath(options.folder)
         : undefined
-    let sourceConversationIdFilter: number | undefined
-    if (options.sourceConversationId !== undefined) {
-      if (
-        typeof options.sourceConversationId !== 'number' ||
-        !Number.isSafeInteger(options.sourceConversationId) ||
-        options.sourceConversationId < 1
-      ) {
-        throw new HelmxError(
-          'validation_error',
-          'sourceConversationId must be a positive safe integer',
-          400,
-          { sourceConversationId: options.sourceConversationId },
-        )
-      }
-      sourceConversationIdFilter = options.sourceConversationId
-    }
 
     const { cleanedQuery, terms, trigramTerms, shortTerms } = parseQueryTerms(options.query ?? '')
 
@@ -957,24 +883,16 @@ export class NotesSearchIndex {
       filterClauses.push(`AND nf.vault_id IN (${normalizedIds.map(() => '?').join(', ')})`)
       filterParams.push(...normalizedIds)
     }
-    if (tagFilter !== undefined) {
-      filterClauses.push('AND EXISTS (SELECT 1 FROM json_each(nf.tags_json) je WHERE lower(je.value) = ?)')
-      filterParams.push(tagFilter)
-    }
     if (folderFilter !== undefined && folderFilter !== '') {
       filterClauses.push("AND nf.rel_path LIKE ? ESCAPE '\\'")
       filterParams.push(`${escapeLikePattern(folderFilter)}/%`)
-    }
-    if (sourceConversationIdFilter !== undefined) {
-      filterClauses.push('AND nf.source_conv_id = ?')
-      filterParams.push(sourceConversationIdFilter)
     }
     const filterSql = filterClauses.join(' ')
 
     if (terms.length === 0) {
       const rows = this.db
         .prepare(
-          `SELECT nf.vault_id, nf.rel_path, nf.title, nf.tags_json, nf.excerpt, nf.modified_at, nf.source_conv_id
+          `SELECT nf.vault_id, nf.rel_path, nf.title, nf.excerpt, nf.modified_at
            FROM note_files nf WHERE 1 = 1 ${filterSql}
            ORDER BY nf.modified_at DESC, nf.rel_path ASC, nf.vault_id ASC LIMIT ? OFFSET ?`,
         )
@@ -982,10 +900,8 @@ export class NotesSearchIndex {
         vault_id: string
         rel_path: string
         title: string
-        tags_json: string
         excerpt: string
         modified_at: number
-        source_conv_id: number | null
       }>
 
       const hasMore = rows.length > limit
@@ -995,12 +911,10 @@ export class NotesSearchIndex {
           vault: row.vault_id,
           path: row.rel_path,
           title: row.title,
-          tags: parseTagsJson(row.tags_json),
           excerpt: row.excerpt,
           snippet: clipPlainText(row.excerpt, SNIPPET_MAX_CHARS),
           modifiedAt: row.modified_at,
           score: Math.max(1, 100 - (offset + idx)),
-          ...(row.source_conv_id !== null ? { sourceConversationId: row.source_conv_id } : {}),
         })),
         hasMore,
       }
@@ -1022,7 +936,7 @@ export class NotesSearchIndex {
       addCandidates(
         this.db
           .prepare(
-            `SELECT ${CANDIDATE_SELECT_PREFIX}, bm25(note_fts, 0.0, 0.0, 4.0, 2.0, 1.0) AS fts_rank
+            `SELECT ${CANDIDATE_SELECT_PREFIX}, bm25(note_fts, 0.0, 0.0, 4.0, 1.0) AS fts_rank
              FROM note_fts f JOIN note_files nf ON nf.vault_id = f.vault_id AND nf.rel_path = f.rel_path
              WHERE note_fts MATCH ? ${shortWhere} ${filterSql}
              ORDER BY fts_rank ASC, nf.modified_at DESC LIMIT ?`,
@@ -1062,17 +976,14 @@ export class NotesSearchIndex {
     const scored: NotesSearchHit[] = []
     for (const row of candidatesByKey.values()) {
       if (!candidateMatchesAllTerms(row, terms)) continue
-      const tags = parseTagsJson(row.tags_json)
       scored.push({
         vault: row.vault_id,
         path: row.rel_path,
         title: row.title,
-        tags,
         excerpt: row.excerpt,
         snippet: buildPlainSnippet(row.body, row.excerpt, terms),
         modifiedAt: row.modified_at,
-        score: scoreCandidate(row, cleanedQuery, terms, tags),
-        ...(row.source_conv_id !== null ? { sourceConversationId: row.source_conv_id } : {}),
+        score: scoreCandidate(row, cleanedQuery, terms),
       })
     }
 
@@ -1140,12 +1051,10 @@ export function redactSearchHit(
     path: hit.path,
     target: buildNoteDeepLinkTarget(hit.path, hit.vault),
     title: compactOneLine(redact(hit.title)) ?? redact(hit.path),
-    tags: hit.tags.map((tag) => redact(tag)),
     excerpt: redact(hit.excerpt),
     snippet: redact(hit.snippet),
     modifiedAt: hit.modifiedAt,
     score: hit.score,
-    ...(hit.sourceConversationId !== undefined ? { sourceConversationId: hit.sourceConversationId } : {}),
   }
 }
 

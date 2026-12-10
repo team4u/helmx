@@ -56,7 +56,7 @@ describe('notes-client-interactions', () => {
     resetNotesCacheForTests()
   })
 
-  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, relative folder hide, and Tags Popover', async () => {
+  test('Unified stream: zero Emoji/native controls/nested buttons/ScreenToolbar/MasterDetail, on-demand TabStrip, compact dates, and relative folder hide', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     const harness = createHarness({
       locale: 'en',
@@ -125,59 +125,7 @@ describe('notes-client-interactions', () => {
       // Inside inbox/2026-04, redundant folder badges on cards are hidden & TabStrip stays hidden
       assert.ok(stageHost.querySelector('.notes-tabstrip') === null)
       assert.equal(stageHost.querySelectorAll('.notes-card-folder').length, 0, 'cards inside active folder must omit redundant folder badge')
-
-      // Tag filter Popover is dynamically scoped to inbox/2026-04 (arch, helmx, reading; NO guide!)
-      const tagTrigger = stageHost.querySelector('.notes-tag-popover-trigger') as HTMLButtonElement | null
-      assert.ok(tagTrigger !== null, 'single-row stream header must render Tags filter trigger')
-      await act(async () => {
-        tagTrigger.click()
-      })
-      await act(async () => {})
-      const tagPopover = stageHost.querySelector('.notes-tag-popover')
-      assert.ok(tagPopover !== null, 'clicking Tags opens .notes-tag-popover')
-      const tagPopoverLabels = [...tagPopover.querySelectorAll('.popover-item')].map((el) => el.textContent ?? '')
-      assert.ok(tagPopoverLabels.some((label) => label.includes('#arch')))
-      assert.ok(tagPopoverLabels.some((label) => label.includes('#reading')))
-      assert.equal(
-        tagPopoverLabels.some((label) => label.includes('#guide')),
-        false,
-        'tag popover items must be scoped to active folder only',
-      )
-
-      // Selecting #reading from Popover updates URL `tag` via replace, shows active tag chip, and filters cards
-      const readingItem = [...tagPopover.querySelectorAll('.popover-item')].find((el) =>
-        (el.textContent ?? '').includes('#reading'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(readingItem !== undefined)
-      await act(async () => {
-        readingItem.click()
-      })
-      await act(async () => {})
-      assert.equal(mounted.getParams()['tag'], 'reading')
-      assert.equal(harness.logs.paramUpdates.at(-1)?.push, undefined, 'tag update must use replace')
-      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
-      assert.ok((stageHost.querySelector('.notes-active-tag-chip')?.textContent ?? '').includes('#reading'))
-
-      // Clearing tag chip resets tag filter; clicking card #tag applies tag filter directly
-      const clearChipBtn = stageHost.querySelector('button[aria-label="Clear tag filter"]') as HTMLButtonElement | null
-      assert.ok(clearChipBtn !== null)
-      await act(async () => {
-        clearChipBtn.click()
-      })
-      await act(async () => {})
-      assert.equal(mounted.getParams()['tag'], undefined)
       assert.equal(stageHost.querySelectorAll('.notes-card').length, 2)
-
-      const archCardTag = [...stageHost.querySelectorAll('.notes-card-tag')].find((el) =>
-        (el.textContent ?? '').includes('#arch'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(archCardTag !== undefined)
-      await act(async () => {
-        archCardTag.click()
-      })
-      await act(async () => {})
-      assert.equal(mounted.getParams()['tag'], 'arch')
-      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
 
       // Clicking All Notes in stream subfolder breadcrumb resets folder
       const breadcrumbAllBtn = stageHost.querySelector('.notes-stream-breadcrumb .notes-breadcrumb-btn') as HTMLButtonElement | null
@@ -187,6 +135,7 @@ describe('notes-client-interactions', () => {
       })
       await act(async () => {})
       assert.equal(mounted.getParams()['folder'], undefined)
+      assert.equal(stageHost.querySelectorAll('.notes-card').length, 4)
     } finally {
       mounted.unmount()
     }
@@ -671,7 +620,7 @@ describe('notes-client-interactions', () => {
     }
   })
 
-  test('Reader & Editor: minimal paper header, duplicate H1 dedup, clickable reader tags, ... note menu (copy path/reload/delete), collapsible raw record, CAS save & 409 conflict', async () => {
+  test('Reader & Editor: minimal paper header, pure Markdown body rendering, ... note menu (copy path/reload/delete), CAS save & 409 conflict', async () => {
     setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
     let failConflictOnce = true
     const noteStore = structuredClone(SAMPLE_NOTES)
@@ -840,7 +789,7 @@ describe('notes-client-interactions', () => {
         'clicking relative .md link kept both overview and linked notes open while returning to list view',
       )
 
-      // Open inbox idea note to check compact modifiedAt + cross-day capturedAt + clickable tag + collapsible raw record
+      // Open inbox idea note to check compact modifiedAt and inline standard Markdown rendering (including `### 原始记录`)
       const ideaCardMain = [...stageHost.querySelectorAll('.notes-card-main')].find((el) =>
         (el.textContent ?? '').includes('Quick Architecture Idea'),
       ) as HTMLButtonElement
@@ -858,33 +807,7 @@ describe('notes-client-interactions', () => {
       assert.ok(readerMetaText.includes(formatExpectedShortDate(MODIFIED_IDEA_MS)), 'reader shows compact modifiedAt')
       const readerTimeEl = visibleIdeaSurface.querySelector('.notes-reader-time') as HTMLElement | null
       assert.ok((readerTimeEl?.getAttribute('title') ?? '').includes(formatExpectedLocalMinute(MODIFIED_IDEA_MS)))
-      assert.equal((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'), false, 'raw record starts collapsed')
-
-      // Clicking `#arch` tag inside reader jumps back to stream filtered by `arch`
-      const readerArchTag = [...stageHost.querySelectorAll('.notes-reader-tag')].find((el) =>
-        (el.textContent ?? '').includes('#arch'),
-      ) as HTMLButtonElement | undefined
-      assert.ok(readerArchTag !== undefined)
-      await act(async () => {
-        readerArchTag.click()
-      })
-      await act(async () => {})
-      assert.equal(mounted.getParams()['path'], undefined)
-      assert.equal(mounted.getParams()['tag'], 'arch')
-      assert.equal(stageHost.querySelectorAll('.notes-card').length, 1)
-
-      // Re-open Quick Architecture Idea to test raw record + CAS save + 409 conflict + Delete via `...` menu
-      const filteredIdeaCard = stageHost.querySelector('.notes-card-main') as HTMLButtonElement
-      await act(async () => {
-        filteredIdeaCard.click()
-      })
-      await flushMacrotask()
-      await act(async () => {})
-
-      await act(async () => {
-        buttonByText(stageHost, 'Original record').click()
-      })
-      assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'))
+      assert.ok((stageHost.textContent ?? '').includes('Original spoken ramble verbatim.'), '### 原始记录 renders inline as standard Markdown')
 
       // Edit in pure WYSIWYG -> Cmd/Ctrl+S -> 409 conflict -> Done retry succeeds with expectedSha256 & returns to reading mode
       await act(async () => {
@@ -1409,74 +1332,6 @@ describe('notes-client-interactions', () => {
         buttonByText(mounted.stageHost, 'Assistant').click()
       })
       assert.deepEqual(harness.logs.splitScreens, ['agent:notes'])
-    } finally {
-      mounted.unmount()
-    }
-  })
-
-  test('NoteBodySurface collapses custom extraFields behind Properties toggle and expands KvGrid on click', async () => {
-    setBuiltinClientStub({ docs: { meta: { rev: 0 } }, conversations: [] })
-    const extraContent = '---\ntitle: Clipping With Source\nsource: https://example.com\n---\n\nBody text.'
-    const extraNote = {
-      path: 'topics/clipping.md',
-      title: 'Clipping With Source',
-      content: extraContent,
-      ...noteLineMeta(extraContent),
-      tags: ['arch'],
-      extraFields: [
-        { key: 'source', value: 'https://example.com' },
-        { key: 'reviewers', items: ['alice', 'bob'] },
-      ],
-      modifiedAt: MODIFIED_OVERVIEW_MS,
-      size: 128,
-      sha256: 'sha-extra-1',
-    }
-    const indexWithClipping = {
-      ...structuredClone(SAMPLE_INDEX),
-      notes: [
-        ...structuredClone(SAMPLE_INDEX.notes),
-        {
-          path: 'topics/clipping.md',
-          title: 'Clipping With Source',
-          excerpt: 'Body text.',
-          tags: ['arch'],
-          modifiedAt: MODIFIED_OVERVIEW_MS,
-          size: 128,
-          folder: 'topics',
-        },
-      ],
-    }
-    const harness = createHarness({
-      locale: 'en',
-      hostedSidebar: true,
-      conversations: [],
-      onAction: (actionId) => {
-        if (actionId === 'index') return indexWithClipping
-        if (actionId === 'read') return extraNote
-        return {}
-      },
-    })
-
-    const mounted = await harness.mount({ path: 'topics/clipping.md' })
-    try {
-      assert.ok(mounted.stageHost.querySelector('.notes-extra-meta-card') === null)
-      const toggle = mounted.stageHost.querySelector('.notes-extra-meta-toggle') as HTMLButtonElement | null
-      assert.ok(toggle !== null, 'extraFields must render collapsible Properties toggle')
-      assert.equal(toggle.getAttribute('aria-expanded'), 'false')
-      assert.ok((toggle.textContent ?? '').includes('Properties (2)'))
-      assert.ok(mounted.stageHost.querySelector('.notes-extra-meta-panel') === null, 'Properties panel starts collapsed')
-
-      await act(async () => {
-        toggle.click()
-      })
-      assert.equal(toggle.getAttribute('aria-expanded'), 'true')
-      const panel = mounted.stageHost.querySelector('.notes-extra-meta-panel')
-      assert.ok(panel !== null, 'clicking Properties expands .notes-extra-meta-panel')
-      assert.ok(panel.querySelector('.kv-grid') !== null)
-      assert.ok(panel.textContent?.includes('source'))
-      assert.ok(panel.textContent?.includes('https://example.com'))
-      const badges = Array.from(panel.querySelectorAll('.badge')).map((el) => el.textContent)
-      assert.deepEqual(badges, ['alice', 'bob'])
     } finally {
       mounted.unmount()
     }

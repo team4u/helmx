@@ -47,10 +47,9 @@ import {
   notesVaultAutoCommitNotice,
 } from './copy.ts'
 import {
-  splitNoteSegments,
   validateClientNoteTitle,
   type NoteTitleValidationError,
-} from './note-segments.ts'
+} from './note-title.ts'
 import {
   hasPendingTitleRename,
   isNoteContentDirty,
@@ -213,7 +212,6 @@ export interface NoteEditorSessionApi {
   reloadNote: (tabKey: string) => void
   historyDrawer: NoteHistoryDrawerModel
   openAssistant: () => void
-  openSourceConversation: (conversationId: number) => void
   askAiForNote: (tabKey: string) => void
   askAiForSelection: (tabKey: string, selectionText: string) => void
   searchNotesForLink: (query: string) => Promise<NoteLinkCompleterItem[]>
@@ -332,7 +330,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                 }
                 selfSaveAckTimestampsRef.current.push(Date.now())
                 const savedContent = res.content
-                const savedSegments = splitNoteSegments(savedContent)
                 const nextTitle = currentAfter.note.title || getNoteBasenameTitle(targetNote.path)
                 const lineCount = countSavedNoteLines(savedContent)
                 const stillDirty = currentAfter.editing && currentAfter.draftContent !== snapshotContent
@@ -345,7 +342,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
                   endLine: lineCount,
                   hasMore: false,
                   title: nextTitle,
-                  tags: savedSegments.frontmatterTags,
                   sha256: res.sha256,
                   modifiedAt: res.modifiedAt,
                   size: res.size,
@@ -857,11 +853,8 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         const uploaded = consumeAssetPathsFromSessionMap(sessionUploadedAssetsByPathRef.current, finalTabKey)
         const latest = sessionsRef.current[finalTabKey]
         const savedTitle = latest?.note?.title ?? resolveNoteLabel(finalTabKey)
-        const savedSegments = splitNoteSegments(latest?.note?.content ?? latest?.draftContent ?? '')
-        const combinedSaved = savedSegments.rawRecord
-          ? `${savedSegments.body}\n\n${savedSegments.rawRecord}`
-          : savedSegments.body
-        const stillReferenced = new Set(extractAllNoteAssetPaths(parseNoteTabKey(finalTabKey).relPath, combinedSaved))
+        const savedContent = latest?.note?.content ?? latest?.draftContent ?? ''
+        const stillReferenced = new Set(extractAllNoteAssetPaths(parseNoteTabKey(finalTabKey).relPath, savedContent))
         const candidates = [...new Set([...stagedRemoved, ...uploaded])].filter((p) => !stillReferenced.has(p))
 
         clearAutoSaveTimer(finalTabKey)
@@ -1219,13 +1212,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     else ctx.openSplitScreen(target)
   }, [conversations, isSplit, ctx])
 
-  const openSourceConversation = useCallback(
-    (conversationId: number): void => {
-      ctx.openSplitScreen(`conversation:${conversationId}`)
-    },
-    [ctx],
-  )
-
   const askAiForNote = useCallback(
     (tabKey: string): void => {
       const sess = sessionsRef.current[tabKey]
@@ -1319,7 +1305,6 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
     reloadNote,
     historyDrawer,
     openAssistant,
-    openSourceConversation,
     askAiForNote,
     askAiForSelection,
     searchNotesForLink,

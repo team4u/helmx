@@ -3,13 +3,7 @@
  */
 import { HelmxError, isPlainObject, type ConversationEntry } from '@helmx/protocol'
 import { lastAssistantText } from '../entry-text.js'
-import type { NoteMetadataField } from './contracts.js'
 import { normalizeVaultIdParam } from './sources.js'
-
-export interface NoteSourceConversation {
-  conversationId: number
-  entryId?: number
-}
 
 export interface ParsedCaptureArgs {
   vault?: string
@@ -19,10 +13,7 @@ export interface ParsedCaptureArgs {
 export interface BuildCapturedNoteMarkdownInput {
   title: string
   conversationId: number
-  entryId?: number
   summaryBody: string
-  rawTranscriptExcerpt?: string
-  tags?: readonly string[]
 }
 
 export interface PreparedCaptureTranscript {
@@ -33,11 +24,9 @@ export interface PreparedCaptureTranscript {
 
 export interface ParsedCaptureModelOutput {
   title: string
-  tags: string[]
   summaryBody: string
 }
 
-const SOURCE_CONV_URL_RE = /^helmx:\/\/conversation\/([1-9]\d*)(?:#entry-([1-9]\d*))?$/
 const VAULT_PREFIX_RE = /^(?:--vault=|--vault\s+|vault:)([^\s]+)(?:\s+([\s\S]*))?$/
 const DEFAULT_CAPTURE_TRANSCRIPT_MAX_CHARS = 48_000
 const MAX_TITLE_CODE_POINTS = 60
@@ -46,15 +35,14 @@ const TRAILING_CAPTURE_COMMAND_RE = /^\/capture(?:\s+[\s\S]*)?$/i
 export const CAPTURE_MAX_TOKENS = 4_096
 
 export const CAPTURE_DISTILL_SYSTEM_PROMPT = [
-  'You are a personal knowledge archivist distilling a conversation into a concise, high-signal Markdown note.',
+  'You are a personal knowledge archivist distilling a conversation into a concise, high-signal standard Markdown note.',
   'Return ONLY a valid JSON object matching this exact shape (no commentary before or after):',
-  '{"title":"Short specific title","tags":["tag1","tag2"],"summaryBody":"Clean Markdown body without YAML frontmatter"}',
+  '{"title":"Short specific title","summaryBody":"Clean standard Markdown body without YAML frontmatter"}',
   'Rules:',
   '- Match the primary language of the conversation.',
   '- Keep concrete decisions, conclusions, commands, code snippets, file paths, and key facts from across the entire conversation (head, middle, and tail).',
   '- Never include conversational filler, greetings, or boilerplate headings.',
   '- If a Focus Hint is provided, prioritize and organize the note around that semantic focus.',
-  '- Use 1 to 5 concise tags.',
 ].join('\n')
 
 const AI_FLUFF_PREFIX_PATTERNS: readonly RegExp[] = [
@@ -69,39 +57,6 @@ function assertPositiveSafeInt(value: number, name: string): void {
   }
 }
 
-export function parseSourceConversationUrl(raw: unknown): NoteSourceConversation | undefined {
-  if (typeof raw !== 'string') return undefined
-  const match = SOURCE_CONV_URL_RE.exec(raw.trim())
-  if (match === null) return undefined
-  const conversationId = Number(match[1])
-  if (!Number.isSafeInteger(conversationId) || conversationId < 1) return undefined
-  if (match[2] === undefined) return { conversationId }
-  const entryId = Number(match[2])
-  return Number.isSafeInteger(entryId) && entryId >= 1 ? { conversationId, entryId } : undefined
-}
-
-export function extractSourceConversationFromFields(
-  extraFields?: ReadonlyArray<NoteMetadataField>,
-): NoteSourceConversation | undefined {
-  if (!Array.isArray(extraFields)) return undefined
-  for (const field of extraFields) {
-    if (field.key.toLowerCase() === 'source' && field.value !== undefined) {
-      const parsed = parseSourceConversationUrl(field.value)
-      if (parsed !== undefined) return parsed
-    }
-  }
-  return undefined
-}
-
-export function formatSourceConversationUrl(conversationId: number, entryId?: number): string {
-  assertPositiveSafeInt(conversationId, 'conversationId')
-  if (entryId !== undefined) {
-    assertPositiveSafeInt(entryId, 'entryId')
-    return `helmx://conversation/${conversationId}#entry-${entryId}`
-  }
-  return `helmx://conversation/${conversationId}`
-}
-
 export function parseCaptureArgs(rawArgs?: string): ParsedCaptureArgs {
   if (typeof rawArgs !== 'string') return {}
   const trimmed = rawArgs.trim()
@@ -114,11 +69,6 @@ export function parseCaptureArgs(rawArgs?: string): ParsedCaptureArgs {
   }
   return { hint: trimmed }
 }
-
-const dedupeCleanTags = (tags?: readonly string[]): string[] =>
-  Array.isArray(tags)
-    ? [...new Set(tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean))]
-    : []
 
 function stripAiFluff(text: string): string {
   let out = text.trim()
@@ -137,24 +87,11 @@ function stripAiFluff(text: string): string {
 }
 
 export function buildCapturedNoteMarkdown(input: BuildCapturedNoteMarkdownInput): string {
-  const sourceUrl = formatSourceConversationUrl(input.conversationId, input.entryId)
-  const tags = dedupeCleanTags(input.tags)
+  assertPositiveSafeInt(input.conversationId, 'conversationId')
   const body = stripAiFluff(input.summaryBody.replace(/\r\n?/g, '\n'))
-  const rawExcerpt =
-    typeof input.rawTranscriptExcerpt === 'string'
-      ? input.rawTranscriptExcerpt.replace(/\r\n?/g, '\n').trim()
-      : ''
-
-  const fmLines = [
-    '---',
-    ...(tags.length > 0 ? [`tags: ${JSON.stringify(tags)}`] : []),
-    `source: ${JSON.stringify(sourceUrl)}`,
-    '---',
-  ]
-  const sections: string[] = [fmLines.join('\n')]
-  if (body !== '') sections.push(body)
-  if (rawExcerpt !== '') sections.push(`---\n\n### 原始记录\n\n${rawExcerpt}`)
-  return `${sections.join('\n\n')}\n`
+  const sourceLine = `> 来源：[对话 #${input.conversationId}](conversation:${input.conversationId})`
+  if (body === '') return `${sourceLine}\n`
+  return `${body}\n\n${sourceLine}\n`
 }
 
 function truncateCodePoints(text: string, maxCodePoints: number): string {
@@ -315,19 +252,7 @@ export function parseCaptureModelOutput(rawText: string): ParsedCaptureModelOutp
     )
   }
 
-  let tags: string[] = []
-  if (parsed.tags !== undefined) {
-    if (!Array.isArray(parsed.tags) || !parsed.tags.every((item) => typeof item === 'string')) {
-      throw new HelmxError(
-        'invalid_model_output',
-        'Model output "tags" for conversation capture must be an array of strings',
-        502,
-      )
-    }
-    tags = dedupeCleanTags(parsed.tags)
-  }
-
-  return { title: truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS), tags, summaryBody: rawBody }
+  return { title: truncateCodePoints(rawTitle, MAX_TITLE_CODE_POINTS), summaryBody: rawBody }
 }
 
 export function formatDefaultInboxFolder(date: Date): string {

@@ -2,7 +2,7 @@
  * Presentation of search-index hits for the `Mod+K` Omnibox provider and composer `@` completion.
  *
  * Pure functions over `NotesSearchHit`: keyword-only query handling, index-score mapping,
- * surface-scope (`?vault=` / `?folder=` / `?tag=`) boost and ordering, and redacted item
+ * surface-scope (`?vault=` / `?folder=`) boost and ordering, and redacted item
  * builders. All text leaves through the injected `redact` (SecretStash) before reaching the UI.
  */
 import type { ComposerCompletionItem, ContextReference, PluginSearchItem } from '@helmx/protocol'
@@ -46,15 +46,14 @@ function normalizeFolderScope(raw: string | undefined): string {
   return raw.trim().replace(/^\/+|\/+$/g, '')
 }
 
-/** Whether `hit` belongs to the active Library scope (vault / folder / tag params); false when no scope is active. */
+/** Whether `hit` belongs to the active Library scope (vault / folder params); false when no scope is active. */
 export function matchesSurfaceScopeHit(
   hit: NotesSearchHit,
   params: Record<string, string> | undefined,
 ): boolean {
   const activeVault = params?.vault?.trim() ?? ''
   const activeFolder = normalizeFolderScope(params?.folder)
-  const activeTag = params?.tag?.trim() ?? ''
-  if (activeVault === '' && activeFolder === '' && activeTag === '') return false
+  if (activeVault === '' && activeFolder === '') return false
   const expectedVault = activeVault !== '' ? activeVault : NOTES_DEFAULT_VAULT_ID
   if (hit.vault !== expectedVault) return false
   const hitFolder = parentFolderOf(hit.path)
@@ -63,9 +62,6 @@ export function matchesSurfaceScopeHit(
     hitFolder !== activeFolder &&
     !hitFolder.startsWith(`${activeFolder}/`)
   ) {
-    return false
-  }
-  if (activeTag !== '' && !hit.tags.includes(activeTag)) {
     return false
   }
   return true
@@ -135,9 +131,6 @@ function buildSearchSubtitleFromHit(
     )
   }
   parts.push(hit.path)
-  if (hit.tags.length > 0) {
-    parts.push(hit.tags.slice(0, 4).map((tag) => `#${tag}`).join(' '))
-  }
   const preview = hit.snippet !== '' ? hit.snippet : hit.excerpt
   if (preview !== '') {
     parts.push(preview)

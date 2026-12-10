@@ -51,7 +51,6 @@ import { isNoteSessionDirty } from './note-session.ts'
 import { useNotesLibraryModel, type NotesLibraryScreenProps } from './useNotesLibraryModel.ts'
 import { getNoteBasenameTitle, parseFolderNotEmptyError, parseNoteTabKey } from './models.ts'
 import { extractMarkdownHeadings } from './toc.ts'
-import { splitNoteSegments } from './note-segments.ts'
 import {
   isNotesShortcutScopeActive,
   readActiveProseSelection,
@@ -217,15 +216,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
 
   const activeHeadings = useMemo(() => {
     if (activeContentForDerived === undefined) return []
-    const segs = splitNoteSegments(activeContentForDerived)
-    if (segs.hasUnclosedFrontmatter) return []
-    return extractMarkdownHeadings(segs.body)
+    return extractMarkdownHeadings(activeContentForDerived)
   }, [activeContentForDerived])
-
-  const activeHasFrontmatter = useMemo(
-    () => activeContentForDerived !== undefined && splitNoteSegments(activeContentForDerived).frontmatterPrefix !== '',
-    [activeContentForDerived],
-  )
 
   const hasActiveNote = activeNoteTabKey !== '' && activeNote !== undefined
 
@@ -291,8 +283,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
       const note = session?.note
       if (note === undefined) return null
       const isEditing = session?.editing === true
-      const rawContent = isEditing ? session?.draftContent : note.content
-      const hasFrontmatter = rawContent !== undefined && splitNoteSegments(rawContent).frontmatterPrefix !== ''
       const tabVaultId = session?.vaultId ?? parseNoteTabKey(item.key).vaultId
       const run = (fn: () => void) => () => {
         closeMenu()
@@ -307,14 +297,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
             {t(NOTES_COPY.versionHistory)}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuItem icon="copy" onSelect={run(() => void model.copyNoteContent(item.key, 'clean'))}>
+          <DropdownMenuItem icon="copy" onSelect={run(() => void model.copyNoteContent(item.key))}>
             {t(NOTES_COPY.copyContent)}
           </DropdownMenuItem>
-          {hasFrontmatter ? (
-            <DropdownMenuItem icon="file-code" onSelect={run(() => void model.copyNoteContent(item.key, 'raw'))}>
-              {t(NOTES_COPY.copyRawMarkdown)}
-            </DropdownMenuItem>
-          ) : null}
           <DropdownMenuItem icon="link" onSelect={run(() => void model.copyNotePath(note.path))}>
             {t(NOTES_COPY.copyPath)}
           </DropdownMenuItem>
@@ -447,9 +432,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         portalContainer={portalContainer}
         onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
         onSelectFolder={model.selectFolder}
-        onSelectTag={model.selectTagFromNote}
         onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
-        onOpenSourceConversation={model.openSourceConversation}
         onOpenNoteTarget={model.openNoteTarget}
         onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}
         onDoubleClickTitleToEdit={() => model.startEdit(tabKey, 'title')}
@@ -477,17 +460,13 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     locale: model.locale,
     folder: model.folder,
     totalNoteCount: model.totalNoteCount,
-    scopedNoteCount: model.scopedNoteCount,
     notes: model.filteredNotes,
-    tags: model.scopedTags,
-    tagFilter: model.tagFilter,
     query: model.query,
     searchSnippetsByPath: model.searchSnippetsByPath,
     globalSearchMatchCount: model.globalSearchMatchCount,
     creating: model.creating,
     portalContainer,
     onQueryChange: model.setQuery,
-    onSelectTag: model.setTagFilter,
     onSelectFolder: model.selectFolder,
     onSelectAllNotes: model.selectAllNotes,
     onOpenNotePinned: model.openNotePinned,
@@ -535,14 +514,9 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
               {t(NOTES_COPY.versionHistory)}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem icon="copy" disabled={activeNote === undefined} onSelect={() => void model.copyNoteContent(activeNoteTabKey, 'clean')}>
+            <DropdownMenuItem icon="copy" disabled={activeNote === undefined} onSelect={() => void model.copyNoteContent(activeNoteTabKey)}>
               {t(NOTES_COPY.copyContent)}
             </DropdownMenuItem>
-            {activeHasFrontmatter ? (
-              <DropdownMenuItem icon="file-code" disabled={activeNote === undefined} onSelect={() => void model.copyNoteContent(activeNoteTabKey, 'raw')}>
-                {t(NOTES_COPY.copyRawMarkdown)}
-              </DropdownMenuItem>
-            ) : null}
             <DropdownMenuItem icon="link" onSelect={() => void model.copyNotePath(docNotePath)}>
               {t(NOTES_COPY.copyPath)}
             </DropdownMenuItem>

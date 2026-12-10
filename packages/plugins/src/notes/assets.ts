@@ -19,7 +19,6 @@ import {
 import { hasControlChar } from '../shared-helpers.js'
 import { extractNoteAssetReferences } from './asset-refs.js'
 import { VAULT_ID_PARAM_SCHEMA } from './contracts.js'
-import { parseNoteMarkdown } from './frontmatter.js'
 import { MARKDOWN_EXT_RE, encodeMarkdownLinkPath, escapeMarkdownLinkLabel } from './text-primitives.js'
 import {
   normalizeNoteRelPath,
@@ -988,9 +987,7 @@ export async function queryVaultAssetsWithFs(
 
   if (notePath !== undefined) {
     const note = await readVaultNoteWithFs(fs, notePath, { signal })
-    const parsed = parseNoteMarkdown(note.content, note.path)
-    const combined = parsed.rawRecord ? `${parsed.body}\n\n${parsed.rawRecord}` : parsed.body
-    const refs = extractNoteAssetReferences(note.path, combined)
+    const refs = extractNoteAssetReferences(note.path, note.content)
     assets = await Promise.all(refs.map((ref) => inspectReferencedAssetSummaryWithFs(fs, ref.assetPath, signal)))
   } else {
     assets = await listVaultAssetsWithFs(fs, scanNodeTree, { signal })

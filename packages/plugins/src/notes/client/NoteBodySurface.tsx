@@ -16,12 +16,9 @@ import {
   type RefObject,
 } from 'react'
 import {
-  Badge,
   Button,
   Callout,
   EmptyState,
-  HelmxIcon,
-  KvGrid,
   LoadingState,
   Stack,
   type MarkdownEditorLoader,
@@ -30,7 +27,6 @@ import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helm
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { NOTES_DEFAULT_VAULT_ID, type NoteReadResult } from './models.ts'
 import { extractNoteAssetLinks, type UploadedVaultAsset } from './asset-cache.ts'
-import { splitNoteSegments } from './note-segments.ts'
 import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
@@ -40,7 +36,7 @@ import {
   type SelectionAnchorRect,
   type SelectionAskBarPlacement,
 } from './SelectionAskBar.tsx'
-import { NOTES_COPY, notesPropertiesToggleLabel } from './copy.ts'
+import { NOTES_COPY } from './copy.ts'
 
 const PROSE_DBLCLICK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote'
 const PROSE_DBLCLICK_IGNORE_SELECTOR = 'a, button, pre, code, input, textarea'
@@ -151,8 +147,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   } = props
 
   const t = usePluginTranslator()
-  const [propsOpen, setPropsOpen] = useState(false)
-  const [rawOpen, setRawOpen] = useState(false)
   const [selectionState, setSelectionState] = useState<ReadingSelectionState>(EMPTY_SELECTION)
   const readerProseRef = useRef<HTMLDivElement | null>(null)
   const lastPointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
@@ -187,8 +181,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   }, [])
 
   useEffect(() => {
-    setPropsOpen(false)
-    setRawOpen(false)
     clearSelectionBar(false)
   }, [sessionKey, note?.path, editing, clearSelectionBar])
 
@@ -305,19 +297,10 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     [clearSelectionBar, editing, onDoubleClickParagraph],
   )
 
-  const noteSegments = useMemo(
-    () => (note !== undefined ? splitNoteSegments(note.content) : undefined),
+  const attachmentLinks = useMemo(
+    () => (note !== undefined ? extractNoteAssetLinks(note.path, note.content) : []),
     [note],
   )
-
-  const attachmentLinks = useMemo(() => {
-    if (note === undefined || noteSegments === undefined) return []
-    const combined =
-      noteSegments.rawRecord !== undefined && noteSegments.rawRecord !== ''
-        ? `${noteSegments.body}\n\n${noteSegments.rawRecord}`
-        : noteSegments.body
-    return extractNoteAssetLinks(note.path, combined)
-  }, [note, noteSegments])
 
   if (loading && note === undefined) {
     return (
@@ -406,10 +389,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     )
   }
 
-  const noteBody = noteSegments?.body ?? ''
-  const noteRawRecord = noteSegments?.rawRecord
-  const extraFields = note.extraFields
-
   return (
     <div className="notes-reader-wrap flex-col w-full min-w-0">
       <div
@@ -420,11 +399,11 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
         onMouseUp={handleProsePointerUp}
         onDoubleClick={handleProseDoubleClick}
       >
-        {noteBody.trim() === '' ? (
+        {note.content.trim() === '' ? (
           <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
         ) : (
           <MarkdownView
-            text={noteBody}
+            text={note.content}
             className="notes-markdown-body"
             onLinkClick={onLinkClick}
             resolveImage={resolveImage}
@@ -445,74 +424,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           }}
           onDismiss={() => clearSelectionBar(true)}
         />
-      ) : null}
-
-      {extraFields !== undefined && extraFields.length > 0 ? (
-        <div className="notes-extra-meta flex-col gap-2 divider-t">
-          <button
-            type="button"
-            className="notes-extra-meta-toggle"
-            aria-expanded={propsOpen}
-            onClick={() => setPropsOpen((open) => !open)}
-          >
-            <HelmxIcon name={propsOpen ? 'chevron-down' : 'chevron-right'} size={13} />
-            <span>{notesPropertiesToggleLabel(extraFields.length, locale)}</span>
-          </button>
-          {propsOpen ? (
-            <div className="notes-extra-meta-panel">
-              <KvGrid
-                className="notes-extra-meta-grid"
-                items={extraFields.map((field) => ({
-                  key: <span className="notes-extra-meta-key mono text-muted">{field.key}</span>,
-                  value:
-                    field.items !== undefined ? (
-                      field.items.length > 0 ? (
-                        <div className="notes-extra-meta-tags flex-row flex-wrap gap-1">
-                          {field.items.map((item, idx) => (
-                            <Badge key={`${field.key}:${idx}:${item}`} tone="neutral">
-                              {item}
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="notes-extra-meta-empty text-muted">--</span>
-                      )
-                    ) : field.value !== undefined && field.value.includes('\n') ? (
-                      <pre className="notes-extra-meta-block mono selectable">{field.value}</pre>
-                    ) : field.value !== undefined && field.value !== '' ? (
-                      <span className="notes-extra-meta-scalar selectable">{field.value}</span>
-                    ) : (
-                      <span className="notes-extra-meta-empty text-muted">--</span>
-                    ),
-                }))}
-              />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {noteRawRecord !== undefined && noteRawRecord !== '' ? (
-        <div className="notes-raw-record flex-col gap-2 divider-t">
-          <button
-            type="button"
-            className="notes-raw-record-toggle"
-            aria-expanded={rawOpen}
-            onClick={() => setRawOpen((open) => !open)}
-          >
-            <HelmxIcon name={rawOpen ? 'chevron-down' : 'chevron-right'} size={13} />
-            <span>{t(NOTES_COPY.rawRecordHeading)}</span>
-          </button>
-          {rawOpen ? (
-            <div className="notes-raw-record-body">
-              <MarkdownView
-                text={noteRawRecord}
-                className="notes-markdown-body"
-                onLinkClick={onLinkClick}
-                resolveImage={resolveImage}
-              />
-            </div>
-          ) : null}
-        </div>
       ) : null}
 
       <NoteAttachmentsStrip mode="read" locale={locale} items={attachmentLinks} onDownload={onDownloadAsset} />

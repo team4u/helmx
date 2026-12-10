@@ -1,7 +1,7 @@
 /**
  * Pure Markdown heading extractor for `NoteOutlinePopover` (H2–H4).
  *
- * Ignores YAML frontmatter and fenced code blocks, strips simple inline
+ * Ignores fenced code blocks, strips simple inline
  * Markdown syntax from display labels, and generates deterministic slug IDs
  * with `-2`, `-3`, ... suffixes for duplicate headings.
  *
@@ -57,30 +57,12 @@ export function slugifyHeadingText(text: string): string {
 }
 
 /**
- * Compute the 0-based line index immediately after YAML frontmatter (if present
- * at line 0). Returns `0` when there is no valid closing frontmatter fence.
- */
-function findFrontmatterEndLine(lines: readonly string[]): number {
-  if (lines.length < 2) return 0
-  const firstLine = (lines[0] ?? '').replace(/^\uFEFF/, '')
-  if (!/^---[ \t]*$/.test(firstLine)) return 0
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i] ?? ''
-    if (/^(?:---|\.\.\.)[ \t]*$/.test(line)) {
-      return i + 1
-    }
-  }
-  return 0
-}
-
-/**
- * Extract H2–H4 ATX headings from Markdown, ignoring YAML frontmatter and
- * fenced code blocks (` ``` ` / `~~~`).
+ * Extract H2–H4 ATX headings from standard Markdown, ignoring fenced code blocks (` ``` ` / `~~~`).
  */
 export function extractMarkdownHeadings(markdown: string): MarkdownHeadingItem[] {
   if (markdown === '') return []
-  const lines = markdown.split(/\r?\n/)
-  const startIdx = findFrontmatterEndLine(lines)
+  const cleaned = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown
+  const lines = cleaned.split(/\r?\n/)
 
   const headings: MarkdownHeadingItem[] = []
   const usedIds = new Set<string>()
@@ -89,7 +71,7 @@ export function extractMarkdownHeadings(markdown: string): MarkdownHeadingItem[]
   let activeFenceChar: '`' | '~' | null = null
   let activeFenceLen = 0
 
-  for (let i = startIdx; i < lines.length; i += 1) {
+  for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
 
     if (activeFenceChar !== null) {

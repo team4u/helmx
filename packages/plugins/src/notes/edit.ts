@@ -11,8 +11,6 @@ import {
 } from './contracts.js'
 import { mapScopedFsNoteError, normalizeNoteRelPath, splitNoteLines } from './vault.js'
 
-const RAW_RECORD_SPLIT_RE = /(?:^|\r?\n)---[ \t]*(?:\r?\n){1,2}###[ \t]+原始记录[ \t]*(?:\r?\n|$)/g
-
 type NormalizedEditMode =
   | { kind: 'replace'; edits: NoteTextEdit[] }
   | { kind: 'append'; append: string }
@@ -121,41 +119,6 @@ function validateEditParams(input: EditNoteInput): NormalizedEditParams {
   return { relPath, mode: { kind: 'append', append: input.append }, ...shaField }
 }
 
-function locateFrontmatterPrefixEnd(text: string): { afterFm: number; hasUnclosedFrontmatter: boolean } {
-  if (!text.startsWith('---')) return { afterFm: 0, hasUnclosedFrontmatter: false }
-  const firstNewline = text.indexOf('\n')
-  if (firstNewline === -1 || text.slice(0, firstNewline).trim() !== '---') {
-    return { afterFm: 0, hasUnclosedFrontmatter: false }
-  }
-
-  let cursor = firstNewline + 1
-  let closeLineEnd = -1
-  while (cursor <= text.length) {
-    const nextNewline = text.indexOf('\n', cursor)
-    const lineEnd = nextNewline === -1 ? text.length : nextNewline
-    const trimmed = text.slice(cursor, lineEnd).trim()
-    if (trimmed === '---' || trimmed === '...') {
-      closeLineEnd = lineEnd
-      break
-    }
-    if (nextNewline === -1) break
-    cursor = nextNewline + 1
-  }
-
-  if (closeLineEnd === -1) return { afterFm: 0, hasUnclosedFrontmatter: true }
-  let prefixEnd = closeLineEnd
-  while (prefixEnd < text.length) {
-    if (text[prefixEnd] === '\r' && text[prefixEnd + 1] === '\n') {
-      prefixEnd += 2
-    } else if (text[prefixEnd] === '\n') {
-      prefixEnd += 1
-    } else {
-      break
-    }
-  }
-  return { afterFm: prefixEnd, hasUnclosedFrontmatter: false }
-}
-
 export function appendToNoteBody(rawContent: string, appendText: string): string {
   const hasBom = rawContent.startsWith('\uFEFF')
   const withoutBom = hasBom ? rawContent.slice(1) : rawContent
@@ -164,35 +127,6 @@ export function appendToNoteBody(rawContent: string, appendText: string): string
   const trimmedBothAppend = normAppend.replace(/^\n+|\n+$/g, '')
   const formattedAppend = eol === '\r\n' ? trimmedBothAppend.replace(/\n/g, '\r\n') : trimmedBothAppend
   const wrapBom = (s: string): string => (hasBom ? `\uFEFF${s}` : s)
-
-  const { afterFm, hasUnclosedFrontmatter } = locateFrontmatterPrefixEnd(withoutBom)
-
-  if (!hasUnclosedFrontmatter) {
-    const rest = withoutBom.slice(afterFm)
-    let lastMatchIndex: number | undefined
-    RAW_RECORD_SPLIT_RE.lastIndex = 0
-    let m: RegExpExecArray | null
-    while ((m = RAW_RECORD_SPLIT_RE.exec(rest)) !== null) {
-      lastMatchIndex = m.index
-    }
-    if (lastMatchIndex !== undefined) {
-      let suffixStart = afterFm + lastMatchIndex
-      while (suffixStart > afterFm) {
-        if (withoutBom[suffixStart - 1] === '\n') {
-          suffixStart -= suffixStart >= afterFm + 2 && withoutBom[suffixStart - 2] === '\r' ? 2 : 1
-        } else {
-          break
-        }
-      }
-      const beforeSuffix = withoutBom.slice(0, suffixStart)
-      const rawRecordSuffix = withoutBom.slice(suffixStart)
-      const suffixLeadingNewlines = rawRecordSuffix.startsWith(`${eol}${eol}`)
-        ? rawRecordSuffix
-        : `${eol}${eol}${rawRecordSuffix.replace(/^(?:\r?\n)+/, '')}`
-      const needsSep = suffixStart > afterFm || (beforeSuffix !== '' && !beforeSuffix.endsWith(eol))
-      return wrapBom(`${needsSep ? `${beforeSuffix}${eol}${eol}` : beforeSuffix}${formattedAppend}${suffixLeadingNewlines}`)
-    }
-  }
 
   if (withoutBom === '') return wrapBom(eol === '\r\n' ? normAppend.replace(/\n/g, '\r\n') : normAppend)
   const trailing = withoutBom.endsWith('\n') || normAppend.endsWith('\n') ? eol : ''

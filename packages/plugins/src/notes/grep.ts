@@ -9,7 +9,7 @@
  *   `400 validation_error`;
  * - Applies `SecretStash` redaction to needles (returning empty matches if any needle contains
  *   a registered secret) and to every scanned line so secrets cannot be leaked or oracle-probed;
- * - Line numbers are strictly 1-based raw file line numbers (including YAML frontmatter),
+ * - Line numbers are strictly 1-based line numbers in the Markdown file,
  *   matching `builtin:notes.read(offset, limit)` and `#L<start>-L<end>`;
  * - Bounds each returned line to `<= 500` characters and total serialized match payload to `<= 32 KiB`.
  */

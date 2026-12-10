@@ -16,7 +16,6 @@ import {
   type NoteSaveResult,
   type NotesIndexResult,
   type NoteSummary,
-  type NoteTagCount,
   type NoteTreeNode,
   type RenameNoteInput,
 } from './contracts.js'
@@ -25,7 +24,7 @@ import {
   parseNoteMarkdown,
   sanitizeNoteFilenameTitle,
   validateNoteFilenameTitle,
-} from './frontmatter.js'
+} from './note-markdown.js'
 import {
   rewriteMovedNoteOutgoingLinks,
   rewriteRelativeNoteLinksByMap,
@@ -398,7 +397,7 @@ export async function scanVaultNotesWithFs(
   options: { signal?: AbortSignal; includeBody?: boolean; maxSearchBodyChars?: number } = {},
 ): Promise<ScannedVaultResult> {
   const { signal, includeBody = false, maxSearchBodyChars = 16_384 } = options
-  const empty: ScannedVaultResult = { vaultDir: fs.rootPath, notes: [], dirs: [], tree: [], tags: [], allNotes: [] }
+  const empty: ScannedVaultResult = { vaultDir: fs.rootPath, notes: [], dirs: [], tree: [], allNotes: [] }
   if (signal?.aborted) return empty
 
   const snap = await scanVaultTreeEntriesWithFs(fs, { signal })
@@ -423,7 +422,6 @@ export async function scanVaultNotesWithFs(
       title: parsed.title,
       excerpt: parsed.excerpt,
       ...(parsed.preview !== '' ? { preview: parsed.preview } : {}),
-      tags: parsed.tags,
       modifiedAt: Math.round(read.mtimeMs),
       size: read.size,
       folder: slashIdx === -1 ? '' : entry.relPath.slice(0, slashIdx),
@@ -438,15 +436,7 @@ export async function scanVaultNotesWithFs(
     .map(({ searchBody: _ignored, ...summary }) => summary)
     .sort((a, b) => b.modifiedAt - a.modifiedAt || a.path.localeCompare(b.path))
 
-  const tagCounts = new Map<string, number>()
-  for (const note of allNotes) {
-    for (const tag of note.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
-  }
-  const tags: NoteTagCount[] = [...tagCounts.entries()]
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
-
-  return { vaultDir: fs.rootPath, notes, dirs, tree: buildVaultTree(notes, dirs), tags, allNotes }
+  return { vaultDir: fs.rootPath, notes, dirs, tree: buildVaultTree(notes, dirs), allNotes }
 }
 
 export async function scanVaultAssetReferencesWithFs(
@@ -485,9 +475,7 @@ export async function scanVaultAssetReferencesWithFs(
       return
     }
     scannedNoteCount += 1
-    const parsed = parseNoteMarkdown(read.content, entry.relPath)
-    const combined = parsed.rawRecord ? `${parsed.body}\n\n${parsed.rawRecord}` : parsed.body
-    for (const ref of extractNoteAssetReferences(entry.relPath, combined)) {
+    for (const ref of extractNoteAssetReferences(entry.relPath, read.content)) {
       let holders = referencesByAsset.get(ref.assetPath)
       if (holders === undefined) {
         holders = []
@@ -572,8 +560,6 @@ export async function readVaultNoteWithFs(
     startLine,
     endLine,
     hasMore,
-    tags: parsed.tags,
-    ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
     modifiedAt: Math.round(read.mtimeMs),
     size: read.size,
     sha256: read.sha256,
@@ -646,8 +632,6 @@ export async function writeUniqueMarkdownNoteWithFs(
         startLine: totalLines === 0 ? 0 : 1,
         endLine: totalLines,
         hasMore: false,
-        tags: parsed.tags,
-        ...(parsed.extraFields !== undefined ? { extraFields: parsed.extraFields } : {}),
         modifiedAt: Math.round(written.mtimeMs),
         size: written.size,
         sha256: written.sha256,
@@ -677,21 +661,11 @@ export async function createVaultNoteWithFs(
   const targetFolder = requestedFolder !== '' ? requestedFolder : deps.defaultToRoot === true ? '' : formatDefaultInboxFolder(now)
 
   const cleanTitle = typeof input.title === 'string' ? input.title.trim() : ''
-  const cleanTags = Array.isArray(input.tags)
-    ? [...new Set(input.tags.filter((t): t is string => typeof t === 'string').map((t) => t.trim()).filter(Boolean))]
-    : []
   const initialBody = typeof input.content === 'string' ? input.content : ''
-  // Zero-YAML by default: only emit minimal frontmatter when tags are explicitly provided.
-  const rawContent =
-    cleanTags.length > 0
-      ? initialBody === ''
-        ? `---\ntags: ${JSON.stringify(cleanTags)}\n---\n\n`
-        : `---\ntags: ${JSON.stringify(cleanTags)}\n---\n\n${initialBody}`
-      : initialBody
 
   return writeUniqueMarkdownNoteWithFs(
     fs,
-    { folder: targetFolder, title: cleanTitle, fullContent: rawContent, now, emptySlugFallback: 'Untitled' },
+    { folder: targetFolder, title: cleanTitle, fullContent: initialBody, now, emptySlugFallback: 'Untitled' },
     deps,
   )
 }
@@ -887,9 +861,7 @@ export async function deleteVaultNoteWithFs(
       if (options.deleteOrphanAssets === true) {
         try {
           const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
-          const parsed = parseNoteMarkdown(read.content, relPath)
-          const combined = parsed.rawRecord ? `${parsed.body}\n\n${parsed.rawRecord}` : parsed.body
-          candidateAssets = extractNoteAssetReferences(relPath, combined).map((ref) => ref.assetPath)
+          candidateAssets = extractNoteAssetReferences(relPath, read.content).map((ref) => ref.assetPath)
         } catch (err) {
           if (err instanceof HelmxError && err.code === 'payload_too_large') {
             noteScanSkipped = true
@@ -1234,9 +1206,7 @@ export async function deleteVaultFolderWithFs(
           if (deps.signal?.aborted) return
           try {
             const read = await fs.readText(relPath, { maxBytes: NOTES_MAX_FILE_BYTES, signal: deps.signal })
-            const parsed = parseNoteMarkdown(read.content, relPath)
-            const combined = parsed.rawRecord ? `${parsed.body}\n\n${parsed.rawRecord}` : parsed.body
-            for (const ref of extractNoteAssetReferences(relPath, combined)) {
+            for (const ref of extractNoteAssetReferences(relPath, read.content)) {
               candidateAssetSet.add(ref.assetPath)
             }
           } catch (err) {

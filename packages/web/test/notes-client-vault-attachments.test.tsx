@@ -131,7 +131,6 @@ describe('notes-client-vault-attachments', () => {
                 path: p,
                 title: doc.title,
                 excerpt: '',
-                tags: doc.tags,
                 modifiedAt: doc.modifiedAt,
                 size: doc.size,
                 folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
@@ -953,18 +952,12 @@ describe('notes-client-vault-attachments', () => {
     }
   })
 
-  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, sourceConversation chip, Outline popover, Backlinks, History CAS restore, and double-click prose edit', async () => {
+  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, standard conversation:<id> link navigation, Outline popover, Backlinks, History CAS restore, and double-click prose edit', async () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
     assert.equal(typeof clientMod['NotesLibraryScreen'], 'function', 'client.tsx must export NotesLibraryScreen')
     assert.equal(typeof clientMod['ComposerCaptureMenuItem'], 'function', 'client.tsx must export ComposerCaptureMenuItem')
 
     const noteContent = [
-      '---',
-      'title: "Architecture Spec"',
-      'tags: ["arch"]',
-      'source: "helmx://conversation/42"',
-      '---',
-      '',
       '## Overview',
       '',
       'Core architecture paragraph for reading and editing.',
@@ -972,6 +965,8 @@ describe('notes-client-vault-attachments', () => {
       '## Details',
       '',
       'Detailed design notes.',
+      '',
+      '> 来源：[对话 #42](conversation:42)',
     ].join('\n')
 
     const saveCalls: Array<Record<string, unknown>> = []
@@ -992,7 +987,6 @@ describe('notes-client-vault-attachments', () => {
                 path: 'topics/overview.md',
                 title: 'Architecture Spec',
                 excerpt: 'Core architecture paragraph.',
-                tags: ['arch'],
                 modifiedAt: 1_710_000_000_000,
                 size: noteContent.length,
                 folder: 'topics',
@@ -1001,7 +995,6 @@ describe('notes-client-vault-attachments', () => {
                 path: 'topics/linked.md',
                 title: 'Linked Reference',
                 excerpt: 'Mentions Architecture Spec.',
-                tags: [],
                 modifiedAt: 1_709_000_000_000,
                 size: 64,
                 folder: 'topics',
@@ -1019,7 +1012,6 @@ describe('notes-client-vault-attachments', () => {
                 ],
               },
             ],
-            tags: [{ tag: 'arch', count: 1 }],
           }
         }
         if (actionId === 'read' && input['path'] === 'topics/overview.md') {
@@ -1028,11 +1020,9 @@ describe('notes-client-vault-attachments', () => {
             title: 'Architecture Spec',
             content: noteContent,
             ...noteLineMeta(noteContent),
-            tags: ['arch'],
             modifiedAt: 1_710_000_000_000,
             size: noteContent.length,
             sha256: 'sha-current-v2',
-            sourceConversation: { conversationId: 42 },
             backlinks: [
               {
                 vault: 'default',
@@ -1065,7 +1055,7 @@ describe('notes-client-vault-attachments', () => {
           return {
             rev: String(input['rev'] ?? ''),
             path: String(input['path'] ?? ''),
-            content: '---\ntitle: "Architecture Spec"\n---\n\nOld historical version.\n',
+            content: 'Old historical version.\n',
           }
         }
         if (actionId === 'save') {
@@ -1088,12 +1078,13 @@ describe('notes-client-vault-attachments', () => {
       await flushMacrotask()
       await act(async () => {})
 
-      // 1) Clickable sourceConversation chip opens conversation:42 in split screen
-      const sourceChip = stageHost.querySelector('.notes-source-conv-chip') as HTMLButtonElement | null
-      assert.ok(sourceChip !== null, 'sourceConversation chip must render in reading metadata line')
-      assert.ok((sourceChip.textContent ?? '').includes('#42'))
+      // 1) Clicking standard Markdown `conversation:42` link opens conversation:42 in split screen
+      const convLink = [...stageHost.querySelectorAll('a')].find((a) =>
+        a.getAttribute('href') === 'conversation:42',
+      ) as HTMLAnchorElement | undefined
+      assert.ok(convLink !== undefined, 'standard Markdown conversation:42 link must render in reading body')
       await act(async () => {
-        sourceChip.click()
+        convLink.click()
       })
       assert.equal(harness.logs.splitScreens.at(-1), 'conversation:42')
 

@@ -29,7 +29,7 @@ import type { UploadedVaultAsset } from './asset-cache.ts'
 import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
-import { NOTES_COPY, notesSourceConversationLabel } from './copy.ts'
+import { NOTES_COPY } from './copy.ts'
 
 export interface NoteReaderPaneProps {
   locale: HelmxLocale
@@ -56,9 +56,7 @@ export interface NoteReaderPaneProps {
   portalContainer?: HTMLElement | null
   onReaderBodyRef?: (el: HTMLDivElement | null) => void
   onSelectFolder: (dirPath: string) => void
-  onSelectTag: (tag: string) => void
   onAskSelection?: (selectionText: string) => void
-  onOpenSourceConversation?: (conversationId: number) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onDoubleClickToEdit?: () => void
   onDoubleClickTitleToEdit?: () => void
@@ -105,9 +103,7 @@ export function NoteReaderPane({
   portalContainer,
   onReaderBodyRef,
   onSelectFolder,
-  onSelectTag,
   onAskSelection,
-  onOpenSourceConversation,
   onOpenNoteTarget,
   onDoubleClickToEdit,
   onDoubleClickTitleToEdit,
@@ -185,12 +181,7 @@ export function NoteReaderPane({
   const timeTitle =
     fullModifiedTs !== '' ? `${t(NOTES_COPY.updatedAtLabel)} ${fullModifiedTs}` : ''
 
-  const sourceConvId = activeNote?.sourceConversation?.conversationId
-  const hasMetaRow =
-    parentSegments.length > 0 ||
-    shortModifiedTs !== '' ||
-    sourceConvId !== undefined ||
-    (activeNote !== undefined && activeNote.tags.length > 0)
+  const hasMetaRow = parentSegments.length > 0 || shortModifiedTs !== ''
 
   return (
     <div className="notes-reader-surface flex-col flex-1">
@@ -238,32 +229,6 @@ export function NoteReaderPane({
                     <span className="notes-reader-time nowrap shrink-0 tabular-nums" title={timeTitle || undefined}>
                       {shortModifiedTs}
                     </span>
-                  ) : null}
-
-                  {sourceConvId !== undefined ? (
-                    <button
-                      type="button"
-                      className="notes-source-conv-chip tabular-nums"
-                      onClick={() => onOpenSourceConversation?.(sourceConvId)}
-                    >
-                      <HelmxIcon name="message-square" size={11} />
-                      <span>{notesSourceConversationLabel(sourceConvId, locale)}</span>
-                    </button>
-                  ) : null}
-
-                  {activeNote !== undefined && activeNote.tags.length > 0 ? (
-                    <div className="notes-reader-tags flex-wrap">
-                      {activeNote.tags.map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          className="notes-reader-tag"
-                          onClick={() => onSelectTag(tag)}
-                        >
-                          {`#${tag}`}
-                        </button>
-                      ))}
-                    </div>
                   ) : null}
                 </div>
               ) : null}

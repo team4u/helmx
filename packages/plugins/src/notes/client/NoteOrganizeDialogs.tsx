@@ -34,7 +34,7 @@ import {
   validateClientFolderPath,
   type ClientFolderValidationError,
 } from './models.ts'
-import { validateClientNoteTitle, type NoteTitleValidationError } from './note-segments.ts'
+import { validateClientNoteTitle, type NoteTitleValidationError } from './note-title.ts'
 
 export type FolderDialogMode =
   | { kind: 'create'; parentFolder: string }

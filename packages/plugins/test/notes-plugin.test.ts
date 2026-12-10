@@ -47,7 +47,7 @@ import {
   parseNoteMarkdown,
   sanitizeNoteFilenameTitle,
   validateNoteFilenameTitle,
-} from '../src/notes/frontmatter.js'
+} from '../src/notes/note-markdown.js'
 import { rewriteRelativeNoteLinksInMarkdown } from '../src/notes/markdown-links.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
@@ -99,37 +99,23 @@ import {
 } from './helpers/notes-test-harness.js'
 import { assertRejectsCode, deferred, openMinimalRuntime, sameRealPath, waitFor } from './helpers/plugin-test-env.js'
 
-test('frontmatter parser: filename is sole title source while parsing tags, custom fields, and trailing raw record without throwing', () => {
+test('note-markdown parser: filename is sole title source and full standard Markdown body/excerpt/preview are preserved cleanly', () => {
   const richNote = [
-    '---', 'tags: ["架构", "笔记:记录", "Helmx"]', '---', '',
     '先保留一条正文分隔线：', '', '---', '', '核心结论：保持机制与策略分离。', '',
     '---', '', '### 原始记录', '', '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。',
   ].join('\n')
   const parsed = parseNoteMarkdown(richNote, 'inbox/2026-04/架构评审 Helmx 微内核边界.md')
   assert.equal(parsed.title, '架构评审 Helmx 微内核边界')
-  assert.deepEqual(parsed.tags, ['架构', '笔记:记录', 'Helmx'])
-  assert.ok(parsed.body.includes('核心结论：保持机制与策略分离。') && !parsed.body.includes('### 原始记录'))
-  assert.equal(parsed.rawRecord, '今天开会聊了很多，先记下来：机制一定留在内核，策略放插件。')
+  assert.ok(parsed.body.includes('核心结论：保持机制与策略分离。'))
+  assert.ok(parsed.body.includes('### 原始记录'))
   assert.ok(parsed.excerpt.length > 0)
 
-  const parsedMulti = parseNoteMarkdown(
-    '---\ntags:\n  - 后端\n  - \'OAuth:PKCE\'\n  - "中文标签"\n  - 后端\n---\n\n# 正文小节\n\n正文第一段。',
-    'topics/认证与会话设计.md',
-  )
-  assert.equal(parsedMulti.title, '认证与会话设计')
-  assert.deepEqual(parsedMulti.tags, ['后端', 'OAuth:PKCE', '中文标签'])
-  assert.equal(parsedMulti.rawRecord, undefined)
-
-  // Unclosed frontmatter still derives title cleanly from filename without throwing.
-  assert.equal(parseNoteMarkdown('---\ntags: "unclosed\n\n# 真实标题\n\n内容', 'topics/fallback-name.md').title, 'fallback-name')
-
-  const parsedPlain = parseNoteMarkdown('只有一句短笔记，没有标题。', 'inbox/2026-04/短笔记.md')
+  const parsedPlain = parseNoteMarkdown('\uFEFF只有一句短笔记，没有标题。', 'inbox/2026-04/短笔记.md')
   assert.equal(parsedPlain.title, '短笔记')
   assert.equal(parsedPlain.body, '只有一句短笔记，没有标题。')
   assert.equal(parsedPlain.preview, '只有一句短笔记，没有标题。')
-  assert.equal(parsedPlain.extraFields, undefined)
 
-  // Multi-line card preview keeps paragraphs, bullet/task lists, and code lines while stripping duplicate H1 & raw record.
+  // Multi-line card preview keeps paragraphs, bullet/task lists, and code lines while stripping duplicate H1.
   const structuredNote = [
     '# 周会要点',
     '',
@@ -141,38 +127,18 @@ test('frontmatter parser: filename is sole title source while parsing tags, cust
     '```bash',
     'pnpm verify',
     '```',
-    '',
-    '---',
-    '',
-    '### 原始记录',
-    '',
-    '口述原始内容不应进入预览。',
   ].join('\n')
   const parsedStructured = parseNoteMarkdown(structuredNote, 'inbox/2026-04/周会要点.md')
   assert.equal(
     parsedStructured.preview,
     ['第一段：重点 与 说明文档。', '', '• 第一条清单', '[x] 已完成事项', '', 'pnpm verify'].join('\n'),
   )
-  assert.equal(parsedStructured.preview.includes('口述原始内容'), false)
 
   // Long note preview caps line count cleanly with trailing ellipsis.
   const longLines = Array.from({ length: 24 }, (_, idx) => `第 ${idx + 1} 行正文内容`).join('\n')
   const parsedLong = parseNoteMarkdown(longLines, 'topics/长文.md')
   assert.ok(parsedLong.preview.endsWith('…'))
   assert.ok(parsedLong.preview.split('\n').length <= 14)
-
-  // External vaults' custom fields (including legacy title) remain preserved read-only in extraFields.
-  const parsedClipping = parseNoteMarkdown(
-    '---\nsource: "https://example.com/microkernel"\ntags: ["架构"]\nreviewers:\n  - alice\n  - bob\nsummary: |\n  第一点\n  第二点\n---\n\n剪藏正文。',
-    'inbox/2026-04/clipping.md',
-  )
-  assert.equal(parsedClipping.title, 'clipping')
-  assert.deepEqual(parsedClipping.tags, ['架构'])
-  assert.deepEqual(parsedClipping.extraFields, [
-    { key: 'source', value: 'https://example.com/microkernel' },
-    { key: 'reviewers', items: ['alice', 'bob'] },
-    { key: 'summary', value: '第一点\n第二点' },
-  ])
 })
 
 test('filename title validation, sanitization, and relative Markdown link rewriting', () => {
@@ -398,7 +364,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   // 1) index
   const idx = await h.invoke<NotesIndexResult>('index')
   assert.ok(sameRealPath(idx.vaultDir, h.vaultDir))
-  assert.deepEqual(Object.keys(idx).sort(), ['nodeId', 'notes', 'tags', 'target', 'tree', 'vault', 'vaultDir'])
+  assert.deepEqual(Object.keys(idx).sort(), ['nodeId', 'notes', 'target', 'tree', 'vault', 'vaultDir'])
   assert.equal(idx.vault, NOTES_DEFAULT_VAULT_ID)
   assert.equal(idx.nodeId, 'local')
   assert.equal(idx.target, 'screen:builtin:notes/library')
@@ -407,7 +373,7 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   for (const note of idx.notes) {
     assert.deepEqual(
       Object.keys(note).sort(),
-      ['excerpt', 'folder', 'modifiedAt', 'path', 'preview', 'size', 'tags', 'title'],
+      ['excerpt', 'folder', 'modifiedAt', 'path', 'preview', 'size', 'title'],
     )
   }
   assert.equal(idx.notes.some((n) => n.path.includes('.obsidian') || n.path.includes('escape.md')), false)
@@ -421,7 +387,6 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   )
   assert.deepEqual(idx.tree[0]!.children?.[0]?.children?.map((c) => c.path), ['inbox/2026-04/20260410-0900-older.md', 'inbox/2026-04/20260412-1100-newer.md'])
   assert.equal(idx.tree[2]!.children?.[0]?.path, 'topics/design.md')
-  assert.deepEqual(idx.tags, [{ tag: '产品', count: 2 }, { tag: '想法', count: 2 }, { tag: '架构', count: 1 }])
 
   // 2) read
   const readRes = await h.invoke<NoteReadResult>('read', { path: 'inbox/2026-04/20260412-1100-newer.md' })
@@ -481,14 +446,11 @@ test('Vault CRUD, CAS conflict, secret redaction, symlink escape guard, and remo
   const createdCustom = await h.invoke<NoteReadResult>('create', {
     folder: 'topics/notes',
     title: 'Design Draft: v1',
-    tags: ['arch', 'arch', 'design'],
     content: `Initial body with ${secretValue}`,
   })
   assert.equal(createdCustom.path, 'topics/notes/Design Draft- v1.md')
   assert.equal(createdCustom.title, 'Design Draft- v1')
-  assert.deepEqual(createdCustom.tags, ['arch', 'design'])
-  assert.equal(createdCustom.content.includes('title:'), false)
-  assert.equal(createdCustom.content.includes('captured_at:'), false)
+  assert.equal(createdCustom.content.startsWith('---'), false)
   assert.equal(createdCustom.content.includes(secretValue), false)
 
   const createdPlainZeroYaml = await h.invoke<NoteReadResult>('create', {
@@ -866,7 +828,6 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
     fauxAssistantMessage('Redis caching reduces p99 latency by 60% when TTL is tuned carefully.'),
     fauxAssistantMessage(JSON.stringify({
       title: 'Redis latency notes',
-      tags: ['redis', 'cache'],
       summaryBody: '# Redis latency notes\n\nRedis caching reduces p99 latency by 60% when TTL is tuned carefully.',
     })),
   ])
@@ -894,7 +855,7 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
   // 1) Cross-vault FTS5 & backlinks
   await h.invoke('add_vault', { path: extVaultDir, id: 'handbook', label: 'Handbook' })
   assert.ok((await h.invoke<SearchNotesResult>('search', { query: '缓存' })).hits.some((hit) => hit.path === 'topics/cache-architecture.md'))
-  assert.deepEqual((await h.invoke<SearchNotesResult>('search', { query: '鉴权', tag: '鉴权' })).hits.map((hit) => hit.path), ['topics/gateway-notes.md'])
+  assert.deepEqual((await h.invoke<SearchNotesResult>('search', { query: '鉴权' })).hits.map((hit) => hit.path), ['topics/gateway-notes.md'])
 
   const readWithBacklinks = await h.invoke<NoteReadResult>('read', { path: 'topics/cache-architecture.md' })
   assert.deepEqual(readWithBacklinks.backlinks?.map((b) => `${b.vault}:${b.path}`).sort(), ['default:topics/gateway-notes.md', 'handbook:service-handbook.md'])
@@ -929,10 +890,9 @@ test('Phase 2 Knowledge Hub: FTS5 search, backlinks, #L line-slice context refs,
   assert.ok(h.readRev() > revBeforeCapture)
 
   const capturedRead = await h.invoke<NoteReadResult>('read', { path: captured.path })
-  assert.equal(capturedRead.sourceConversation?.conversationId, conv.id)
   assert.equal(capturedRead.title, 'Redis latency notes')
-  assert.equal(capturedRead.content.includes('title:'), false)
-  assert.equal(capturedRead.content.includes('captured_at:'), false)
+  assert.equal(capturedRead.content.startsWith('---'), false)
+  assert.ok(capturedRead.content.includes(`> 来源：[对话 #${conv.id}](conversation:${conv.id})`))
   assert.ok(parseNoteMarkdown(capturedRead.content, capturedRead.path).body.includes('Redis caching reduces p99 latency by 60% when TTL is tuned carefully.'))
   assert.ok((await h.invoke<SearchNotesResult>('search', { query: 'p99 latency' })).hits.some((hit) => hit.path === captured.path))
 
@@ -1265,8 +1225,8 @@ test('builtin:notes.read pagination, verbatim roundtrip invariant, empty file, o
   assert.deepEqual({ content: emptyFull.content, totalLines: emptyFull.totalLines, startLine: emptyFull.startLine, endLine: emptyFull.endLine, hasMore: emptyFull.hasMore }, { content: '', totalLines: 0, startLine: 0, endLine: 0, hasMore: false })
 
   const page1 = await h.invoke<NoteReadResult>('read', { path: 'topics/crlf.md', offset: 1, limit: 5 })
-  assert.deepEqual({ startLine: page1.startLine, endLine: page1.endLine, totalLines: page1.totalLines, hasMore: page1.hasMore, title: page1.title, tags: page1.tags, size: page1.size, sha256: page1.sha256 }, {
-    startLine: 1, endLine: 5, totalLines: 8, hasMore: true, title: 'crlf', tags: ['crlf'], size: full.size, sha256: full.sha256,
+  assert.deepEqual({ startLine: page1.startLine, endLine: page1.endLine, totalLines: page1.totalLines, hasMore: page1.hasMore, title: page1.title, size: page1.size, sha256: page1.sha256 }, {
+    startLine: 1, endLine: 5, totalLines: 8, hasMore: true, title: 'crlf', size: full.size, sha256: full.sha256,
   })
 
   const page2 = await h.invoke<NoteReadResult>('read', { path: 'topics/crlf.md', offset: 6, limit: 5 })
@@ -1515,11 +1475,10 @@ test('builtin:notes.edit: single/batch snapshot replace, overlap/0/multi-hit dia
   await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Middle v2.', newText: 'Middle v3.', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
   await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', append: 'Should conflict', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
 
-  // 5) Three-segment-aware append (LF raw record & CRLF plain)
+  // 5) Standard end-of-note append (LF & CRLF)
   assert.equal((await h.invoke<EditNoteResult>('edit', { path: 'topics/with-raw-record.md', append: '## Follow-up\n\nAppended insight.' })).appliedEdits, 1)
-  const parsedAfterAppend = parseNoteMarkdown(await readFile(path.join(h.vaultDir, 'topics/with-raw-record.md'), 'utf-8'), 'topics/with-raw-record.md')
-  assert.equal(parsedAfterAppend.body, 'Summary paragraph.\n\n## Follow-up\n\nAppended insight.')
-  assert.equal(parsedAfterAppend.rawRecord, 'Original verbatim transcript.')
+  const afterAppend = await readFile(path.join(h.vaultDir, 'topics/with-raw-record.md'), 'utf-8')
+  assert.ok(afterAppend.endsWith('Original verbatim transcript.\n\n## Follow-up\n\nAppended insight.\n'))
 
   await h.invoke('edit', { path: 'topics/plain-crlf.md', append: 'Paragraph 2.\nLine 2b.' })
   assert.equal(await readFile(path.join(h.vaultDir, 'topics/plain-crlf.md'), 'utf-8'), '---\r\ntitle: "Plain"\r\n---\r\n\r\nParagraph 1.\r\n\r\nParagraph 2.\r\nLine 2b.\r\n')

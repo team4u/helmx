@@ -22,12 +22,6 @@ export const NOTES_COPY = {
   loadingNote: { en: 'Loading note...', 'zh-CN': '正在读取笔记...' },
   retry: { en: 'Retry', 'zh-CN': '重试' },
   closeTab: { en: 'Close tab', 'zh-CN': '关闭标签' },
-  allTags: { en: 'All', 'zh-CN': '全部' },
-  tagFilterLabel: { en: 'Filter notes by tag', 'zh-CN': '按标签筛选笔记' },
-  tagFilterButton: { en: 'Tags', 'zh-CN': '标签' },
-  tagSearchPlaceholder: { en: 'Filter tags...', 'zh-CN': '筛选标签...' },
-  clearTagFilter: { en: 'Clear tag filter', 'zh-CN': '清除标签筛选' },
-  noMatchingTags: { en: 'No matching tags', 'zh-CN': '没有匹配的标签' },
   emptyVaultTitle: { en: 'No notes yet', 'zh-CN': '还没有笔记' },
   emptyVaultHint: {
     en: 'Open Notes Assistant to jot down thoughts, clippings, or documents into your Vault.',
@@ -62,7 +56,6 @@ export const NOTES_COPY = {
   cancel: { en: 'Cancel', 'zh-CN': '取消' },
   save: { en: 'Save', 'zh-CN': '保存' },
   delete: { en: 'Delete', 'zh-CN': '删除' },
-  rawRecordHeading: { en: 'Original record', 'zh-CN': '原始记录' },
   updatedAtLabel: { en: 'Updated', 'zh-CN': '更新于' },
   saveConflictTitle: { en: 'Modified on disk', 'zh-CN': '文件已在磁盘上更新' },
   saveConflictBody: {
@@ -100,8 +93,6 @@ export const NOTES_COPY = {
   copyContent: { en: 'Copy full note', 'zh-CN': '复制全文' },
   contentCopied: { en: 'Copied note content', 'zh-CN': '已复制全文' },
   copyContentFailed: { en: 'Failed to copy note content', 'zh-CN': '复制全文失败' },
-  copyRawMarkdown: { en: 'Copy raw source', 'zh-CN': '复制原始源码' },
-  rawMarkdownCopied: { en: 'Copied raw Markdown source', 'zh-CN': '已复制原始源码' },
   copyPath: { en: 'Copy path', 'zh-CN': '复制路径' },
   pathCopied: { en: 'Copied path', 'zh-CN': '已复制路径' },
   copyPathFailed: { en: 'Failed to copy path', 'zh-CN': '复制路径失败' },
@@ -219,12 +210,7 @@ export const NOTES_EDITOR_COPY = {
     en: 'A note with this title already exists in this folder',
     'zh-CN': '当前目录已存在同名笔记',
   },
-  tagsGroupLabel: { en: 'Note tags', 'zh-CN': '笔记标签' },
-  addTag: { en: 'Add tag', 'zh-CN': '添加标签' },
-  addTagPlaceholder: { en: 'Add tag...', 'zh-CN': '输入标签后回车...' },
   uploadingAttachment: { en: 'Uploading attachment...', 'zh-CN': '正在上传附件...' },
-  rawRecordHeading: { en: 'Original record', 'zh-CN': '原始记录' },
-  rawRecordReadOnly: { en: 'Read-only · preserved on save', 'zh-CN': '只读 · 保存时原样保留' },
 } as const satisfies Record<string, LocalizedText>
 
 const loc = (locale: HelmxLocale, en: string, zh: string): string =>
@@ -237,9 +223,6 @@ export const notesRemoteNodeOfflineHint = (nodeId: string, locale: HelmxLocale):
     `Node "${nodeId}" is currently offline. Notes in this vault will resume automatically as soon as the node reconnects.`,
     `节点「${nodeId}」当前处于离线状态。节点重新上线后，该笔记库将自动恢复访问。`,
   )
-
-export const notesSourceConversationLabel = (conversationId: number, locale: HelmxLocale): string =>
-  loc(locale, `From conversation #${conversationId}`, `来自对话 #${conversationId}`)
 
 export const notesHistoryRestoredNotice = (shortRev: string, locale: HelmxLocale): string =>
   loc(locale, `Restored note to revision ${shortRev}`, `已将笔记恢复至版本 ${shortRev}`)
@@ -300,9 +283,6 @@ export const notesDeletedNotice = (title: string, locale: HelmxLocale, deletedAs
 export const notesRemoveAttachmentAria = (name: string, locale: HelmxLocale): string =>
   loc(locale, `Remove attachment ${name}`, `移除附件 ${name}`)
 
-export const notesRemoveTagAria = (tag: string, locale: HelmxLocale): string =>
-  loc(locale, `Remove tag ${tag}`, `移除标签 ${tag}`)
-
 export const notesDeleteOrphanCheckboxLabel = (count: number, locale: HelmxLocale): string =>
   loc(
     locale,
@@ -354,9 +334,6 @@ export const notesAssetUploadFailed = (err: unknown, locale: HelmxLocale): strin
 
 export const notesAssetDownloadFailed = (err: unknown, locale: HelmxLocale): string =>
   loc(locale, `Failed to download attachment: ${errMsg(err)}`, `附件下载失败：${errMsg(err)}`)
-
-export const notesPropertiesToggleLabel = (count: number, locale: HelmxLocale): string =>
-  loc(locale, `Properties (${count})`, `属性 (${count})`)
 
 export const notesNewNoteShortcutTitle = (locale: HelmxLocale): string =>
   loc(locale, 'New Note (N)', '新建笔记 (N)')

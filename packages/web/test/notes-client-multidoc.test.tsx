@@ -403,7 +403,6 @@ describe('notes-client-multidoc', () => {
                 path: createdDoc.path,
                 title: createdDoc.title,
                 excerpt: '',
-                tags: [],
                 modifiedAt: createdDoc.modifiedAt,
                 size: createdDoc.size,
                 folder: 'inbox/2026-12',
@@ -683,7 +682,7 @@ describe('notes-client-multidoc', () => {
         options: { tabMode: 'pinned', history: 'push' },
       })
 
-      // Clicking folder breadcrumb and #tag opens list tab with folder/tag params via ctx.openScreen
+      // Clicking folder breadcrumb opens list tab with folder param via ctx.openScreen
       const folderCrumb = stageHost.querySelector('.notes-reader-folder-crumb .notes-breadcrumb-btn') as HTMLButtonElement | null
       assert.ok(folderCrumb !== null)
       await act(async () => {
@@ -691,16 +690,6 @@ describe('notes-client-multidoc', () => {
       })
       assert.deepEqual(harness.logs.openScreens.at(-1), {
         target: 'screen:builtin:notes/library?folder=topics',
-        options: { history: 'push' },
-      })
-
-      const tagBtn = stageHost.querySelector('.notes-reader-tag') as HTMLButtonElement | null
-      assert.ok(tagBtn !== null)
-      await act(async () => {
-        tagBtn.click()
-      })
-      assert.deepEqual(harness.logs.openScreens.at(-1), {
-        target: 'screen:builtin:notes/library?tag=guide',
         options: { history: 'push' },
       })
 
@@ -930,7 +919,6 @@ describe('notes-client-multidoc', () => {
             path: 'topics/brand-new.md',
             title: 'Brand New From Sync',
             excerpt: 'Synced across tabs.',
-            tags: ['sync'],
             modifiedAt: MODIFIED_OVERVIEW_MS + 9000,
             size: 40,
             folder: 'topics',
