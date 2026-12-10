@@ -59,6 +59,8 @@ export function ArtifactPreviewSurface({
       toolbarSlotProps={toolbarSlotProps}
       markdownControls={{
         markdown: preview.markdown,
+        view: preview.view,
+        onViewChange: preview.setView,
         text: preview.text,
         outlineCount: preview.markdownOutline.length,
         activeHeadingIndex: preview.activeMarkdownHeading,
@@ -74,7 +76,7 @@ export function ArtifactPreviewSurface({
           textState={preview.textState}
           isTextLike={preview.isTextLike}
           markdown={preview.markdown}
-          view="rich"
+          view={preview.view}
           language={preview.language}
           conversationId={conversationId}
           markdownPreviewRef={preview.markdownPreviewRef}

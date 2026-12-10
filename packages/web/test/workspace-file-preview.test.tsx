@@ -771,8 +771,8 @@ describe('WorkspaceFilePreviewModal', () => {
     try {
       await flush()
       assert.ok(
-        document.querySelector('.helmx-tabs-segmented') === null,
-        'Markdown preview renders rich text directly without view-mode switcher',
+        document.querySelector('.helmx-tabs-segmented.helmx-tabs-sm') !== null,
+        'Markdown preview mode switcher uses sm SegmentedControl',
       )
       const chips = [...document.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
       const apiChip = chips.find((c) => (c.textContent ?? '').includes('API'))
@@ -974,9 +974,13 @@ describe('WorkspaceFilePreviewModal', () => {
       assert.equal(line3.getAttribute('data-highlighted'), 'true')
       assert.equal(line1?.getAttribute('data-highlighted') ?? null, null)
 
-      assert.ok(document.querySelector('.helmx-tabs-segmented') === null, 'no view-mode switcher rendered')
+      const sourceSeg = document.querySelector<HTMLElement>('.helmx-tabs-segmented')
       const sourceOutlineTrigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
-      assert.ok(sourceOutlineTrigger !== null, 'outline trigger stays visible in #L source view')
+      assert.ok(sourceSeg !== null && sourceOutlineTrigger !== null, 'outline trigger stays visible in source view')
+      assert.ok(
+        (sourceSeg.compareDocumentPosition(sourceOutlineTrigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        'outline trigger follows segmented control in source view',
+      )
 
       const scrolledInSource: HTMLElement[] = []
       const origScrollIntoView = HTMLElement.prototype.scrollIntoView
@@ -1002,27 +1006,26 @@ describe('WorkspaceFilePreviewModal', () => {
         HTMLElement.prototype.scrollIntoView = origScrollIntoView
       }
 
+      const richTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) =>
+        el.textContent?.includes('Rich text'),
+      )
+      assert.ok(richTab !== undefined, 'Rich text tab rendered')
       await act(async () => {
-        mounted.root.render(
-          e(
-            HostStoreProviders,
-            { value: store },
-            e(WorkspaceFilePreviewModal, {
-              conversationId: 4,
-              path: 'CHANGELOG.md',
-              onClose: () => {},
-              inline: true,
-            }),
-          ),
-        )
+        richTab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }))
+        richTab.click()
       })
       await flush()
 
-      assert.ok(document.querySelector('.artifact-markdown-preview') !== null, 'renders rich Markdown preview without startLine')
+      assert.ok(document.querySelector('.artifact-markdown-preview') !== null, 'switches to rich Markdown preview')
       assert.ok(document.querySelector('.preview-modal-code') === null)
       assert.equal(document.querySelector('.artifact-markdown-preview h2')?.textContent, 'v0.6.0')
-      assert.ok(document.querySelector('.helmx-tabs-segmented') === null, 'no view-mode switcher rendered in rich view')
-      assert.ok(document.querySelector('.conversation-outline-trigger') !== null, 'outline trigger remains visible in rich view')
+      const richSeg = document.querySelector<HTMLElement>('.helmx-tabs-segmented')
+      const richOutlineTrigger = document.querySelector<HTMLButtonElement>('.conversation-outline-trigger')
+      assert.ok(richSeg !== null && richOutlineTrigger !== null, 'outline trigger remains visible in rich view')
+      assert.ok(
+        (richSeg.compareDocumentPosition(richOutlineTrigger) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        'outline trigger stays after segmented control in rich view',
+      )
     } finally {
       mounted.unmount()
       shim.restore()

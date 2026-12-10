@@ -8,6 +8,7 @@ import {
   CopyButton,
   HelmxIcon,
   LoadingState,
+  SegmentedControl,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -16,6 +17,8 @@ import type { FilePreviewLoadState } from './use-file-preview.js'
 
 export interface PreviewMarkdownControlsProps {
   markdown: boolean
+  view: 'rich' | 'source'
+  onViewChange: (view: 'rich' | 'source') => void
   text: string | null
   outlineCount: number
   activeHeadingIndex: number | undefined
@@ -23,22 +26,40 @@ export interface PreviewMarkdownControlsProps {
 }
 
 /**
- * Shared Markdown outline popover reused across embedded preview surfaces and preview modals.
+ * Shared Markdown view-mode segmented switch (`Rich` / `Source`) + outline popover
+ * reused across both embedded preview surfaces and preview modals.
  */
 export function PreviewMarkdownControls({
   markdown,
+  view,
+  onViewChange,
   text,
   outlineCount,
   activeHeadingIndex,
   onSelectHeading,
 }: PreviewMarkdownControlsProps): ReactNode {
-  if (!markdown || outlineCount === 0) return null
+  const { t } = useWebLocale()
+  if (!markdown) return null
   return (
-    <MarkdownOutlinePopover
-      text={text ?? ''}
-      activeHeadingIndex={activeHeadingIndex}
-      onSelectHeading={onSelectHeading}
-    />
+    <>
+      <SegmentedControl<'rich' | 'source'>
+        size="sm"
+        value={view}
+        onValueChange={(v) => onViewChange(v)}
+        aria-label={t('conv.artifact.viewModeAria')}
+        items={[
+          { value: 'rich', label: t('conv.artifact.viewRich') },
+          { value: 'source', label: t('conv.artifact.viewSource') },
+        ]}
+      />
+      {outlineCount > 0 ? (
+        <MarkdownOutlinePopover
+          text={text ?? ''}
+          activeHeadingIndex={activeHeadingIndex}
+          onSelectHeading={onSelectHeading}
+        />
+      ) : null}
+    </>
   )
 }
 

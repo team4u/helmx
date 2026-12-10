@@ -126,9 +126,11 @@ export function WorkspaceFilePreviewModal({
         ) : undefined
       }
       toolbarStart={
-        preview.markdown && preview.markdownOutline.length > 0 ? (
+        preview.markdown ? (
           <PreviewMarkdownControls
             markdown={preview.markdown}
+            view={preview.view}
+            onViewChange={preview.setView}
             text={preview.text}
             outlineCount={preview.markdownOutline.length}
             activeHeadingIndex={preview.activeMarkdownHeading}

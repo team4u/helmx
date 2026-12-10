@@ -83,6 +83,8 @@ export function WorkspaceFileSurface({
       toolbarSlotProps={toolbarSlotProps}
       markdownControls={{
         markdown: preview.markdown,
+        view: preview.view,
+        onViewChange: preview.setView,
         text: preview.text,
         outlineCount: preview.markdownOutline.length,
         activeHeadingIndex: preview.activeMarkdownHeading,

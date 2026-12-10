@@ -40,6 +40,7 @@ export interface UseWorkspaceFilePreviewResult {
   readonly refreshError: string | null
   readonly staleVisible: boolean
   readonly view: 'rich' | 'source'
+  readonly setView: (view: 'rich' | 'source') => void
   readonly fileName: string
   readonly workspaceBaseDir: string | undefined
   readonly resolvedPath: string | undefined
@@ -103,8 +104,7 @@ export function useWorkspaceFilePreview({
     resetKey,
     loadWorkspaceFile,
   )
-  // Markdown defaults to rich view; explicit `#L` line jumps render line-numbered source so highlightLines stays accurate.
-  const view: 'rich' | 'source' = startLine !== undefined ? 'source' : 'rich'
+  const [view, setView] = useState<'rich' | 'source'>(() => (startLine !== undefined ? 'source' : 'rich'))
   const modalBodyRef = useRef<HTMLDivElement | null>(null)
   const markdownPreviewRef = useRef<HTMLDivElement | null>(null)
 
@@ -119,6 +119,10 @@ export function useWorkspaceFilePreview({
   const watchedSummary = useConversationSummary(conversationId)
   const onWindowModeChangeRef = useRef(onWindowModeChange)
   onWindowModeChangeRef.current = onWindowModeChange
+
+  useEffect(() => {
+    setView(startLine !== undefined ? 'source' : 'rich')
+  }, [conversationId, path, startLine])
 
   useEffect(() => {
     lastFocusAttemptAtRef.current = 0
@@ -244,6 +248,7 @@ export function useWorkspaceFilePreview({
     refreshError,
     staleVisible: refreshError !== null && state.phase === 'loaded',
     view,
+    setView,
     fileName,
     workspaceBaseDir,
     resolvedPath,

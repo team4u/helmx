@@ -73,9 +73,11 @@ export function ArtifactPreviewModal({
       modalBodyRef={preview.modalBodyRef}
       toolbarSlotProps={toolbarSlotProps}
       toolbarStart={
-        preview.markdown && preview.markdownOutline.length > 0 ? (
+        preview.markdown ? (
           <PreviewMarkdownControls
             markdown={preview.markdown}
+            view={preview.view}
+            onViewChange={preview.setView}
             text={preview.text}
             outlineCount={preview.markdownOutline.length}
             activeHeadingIndex={preview.activeMarkdownHeading}
@@ -93,7 +95,7 @@ export function ArtifactPreviewModal({
           textState={preview.textState}
           isTextLike={preview.isTextLike}
           markdown={preview.markdown}
-          view="rich"
+          view={preview.view}
           language={preview.language}
           conversationId={conversationId}
           markdownPreviewRef={preview.markdownPreviewRef}
