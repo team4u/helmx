@@ -962,3 +962,140 @@ test('ModelPickerControl SSR: variant="field" renders standard 32px/28px bordere
   assert.match(composerHtml, /class="btn btn-ghost btn-sm composer-model-button"/)
   assert.doesNotMatch(composerHtml, /helmx-model-picker-field/)
 })
+
+test('ModelPickerControl keyboard & ARIA: combobox/listbox roles, Home/End, ArrowLeft/Right thinking level cycling, modifier/IME guards, and Esc clear-then-close', async () => {
+  const handle: CatalogHandle = { slice: { models: CATALOG_MODELS }, listeners: new Set() }
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const applied: Array<{ model: string; level: string | null }> = []
+
+  const setSearchVal = (input: HTMLInputElement, value: string): void => {
+    const proto = Object.getPrototypeOf(input)
+    Object.getOwnPropertyDescriptor(proto, 'value')?.set?.call(input, value)
+    const reactPropsKey = Object.keys(input).find((k) => k.startsWith('__reactProps$'))
+    assert.ok(reactPropsKey !== undefined)
+    const props = (input as unknown as Record<string, Record<string, unknown>>)[reactPropsKey]!
+    ;(props['onChange'] as (ev: { target: Element; currentTarget: Element }) => void)({
+      target: input,
+      currentTarget: input,
+    })
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: makePort(handle) },
+          e(ModelPickerControl, {
+            effectiveModel: 'openai/gpt-4o-mini',
+            activeThinkingLevel: 'medium',
+            resetLabel: 'Reset',
+            resetTitle: 'Reset',
+            buttonTitle: 'Current model',
+            onApply: (model, level) => {
+              applied.push({ model, level })
+            },
+            onResetDefault: () => {},
+          }),
+        ),
+      )
+    })
+
+    const trigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
+    await act(async () => {
+      trigger.click()
+    })
+
+    const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    const searchInput = popover.querySelector<HTMLInputElement>('.composer-model-search-input input')!
+    const listbox = popover.querySelector<HTMLElement>('[role="listbox"]')!
+    const options = Array.from(popover.querySelectorAll<HTMLElement>('[role="option"]'))
+
+    assert.equal(searchInput.getAttribute('role'), 'combobox')
+    assert.equal(searchInput.getAttribute('aria-expanded'), 'true')
+    assert.equal(searchInput.getAttribute('aria-controls'), listbox.id)
+    assert.equal(searchInput.getAttribute('aria-activedescendant'), null)
+    assert.equal(options.length, 3, 'three available & enabled models render as role="option"')
+    assert.equal(options[1]!.getAttribute('aria-selected'), 'true')
+    assert.equal(options[0]!.getAttribute('aria-selected'), 'false')
+    for (const btn of popover.querySelectorAll<HTMLButtonElement>('.composer-model-row-main, .composer-model-level-chip')) {
+      assert.equal(btn.tabIndex, -1, 'row buttons and thinking chips stay out of sequential Tab order')
+    }
+
+    // Modifier chords & IME composing are ignored
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }))
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', shiftKey: true, bubbles: true, cancelable: true }))
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', isComposing: true, bubbles: true, cancelable: true }))
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', keyCode: 229, bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput.getAttribute('aria-activedescendant'), null)
+
+    // End jumps to last option, Home jumps to first option
+    await act(async () => {
+      popover.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput.getAttribute('aria-activedescendant'), options[2]!.id)
+    assert.equal(options[2]!.classList.contains('popover-item-active'), true)
+
+    await act(async () => {
+      popover.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput.getAttribute('aria-activedescendant'), options[0]!.id)
+
+    // ArrowRight/ArrowLeft cycle thinking levels on highlighted model row (['off', 'low', 'high'])
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.equal(options[0]!.querySelector('[data-kbd-active="true"]')?.textContent, 'off')
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    assert.equal(options[0]!.querySelector('[data-kbd-active="true"]')?.textContent, 'low')
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.equal(options[0]!.querySelector('[data-kbd-active="true"]')?.textContent, 'off')
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    assert.equal(options[0]!.querySelector('[data-kbd-active="true"]')?.textContent, 'high')
+
+    // Enter confirms highlighted model + keyboard-selected thinking level
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(applied, [{ model: 'anthropic/claude-3-7-sonnet', level: 'high' }])
+    assert.ok(document.body.querySelector('.composer-model-popover') === null, 'Enter closes popover')
+
+    // Reopen and verify clearOnEscape: 1st Esc clears query & keeps popover open, 2nd Esc closes popover
+    await act(async () => {
+      trigger.click()
+    })
+    const popover2 = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    const searchInput2 = popover2.querySelector<HTMLInputElement>('.composer-model-search-input input')!
+    await act(async () => {
+      searchInput2.focus()
+      setSearchVal(searchInput2, 'sonnet')
+    })
+    assert.equal(searchInput2.value, 'sonnet')
+
+    await act(async () => {
+      searchInput2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput2.value, '', 'first Escape clears search query')
+    assert.ok(document.body.querySelector('.composer-model-popover') !== null, 'first Escape keeps popover open')
+
+    await act(async () => {
+      searchInput2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.body.querySelector('.composer-model-popover') === null, 'second Escape closes popover')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

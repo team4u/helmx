@@ -112,6 +112,42 @@ const validateOptionalDescription = (spec: Record<string, unknown>, id: string, 
   }
 };
 
+/**
+ * Resolve a command's `screenIds` into canonical `<pluginId>/<screenId>` scope keys.
+ * Returns `null` when `screenIds` is omitted/empty (global scope). Unqualified entries
+ * belong to the declaring plugin's own screens (so e.g. `builtin:notes` `library` and
+ * `builtin:workflow` `library` stay disjoint), while entries already containing `/`
+ * retain their explicit target qualification.
+ */
+export function resolveCommandShortcutScopes(
+  pluginId: string,
+  rawScreenIds: unknown,
+): ReadonlySet<string> | null {
+  if (!Array.isArray(rawScreenIds) || rawScreenIds.length === 0) return null
+  const out = new Set<string>()
+  for (const item of rawScreenIds) {
+    if (typeof item === 'string' && item.length > 0) {
+      out.add(item.includes('/') ? item : `${pluginId}/${item}`)
+    }
+  }
+  return out.size > 0 ? out : null
+}
+
+/**
+ * Two command shortcut scopes collide when either is global (`null`) or their
+ * qualified screen sets intersect; disjoint non-empty screen scopes do not collide.
+ */
+export function commandShortcutScopesOverlap(
+  a: ReadonlySet<string> | null,
+  b: ReadonlySet<string> | null,
+): boolean {
+  if (a === null || b === null) return true
+  for (const screenId of a) {
+    if (b.has(screenId)) return true
+  }
+  return false
+}
+
 // ---------------------------------------------------------------------------
 // Early-phase surfaces (commandPalette / plugin.slot)
 // ---------------------------------------------------------------------------
@@ -140,17 +176,30 @@ function validateCommandPaletteSpec(spec: Record<string, unknown>, id: string, c
 
   const shortcut = spec['shortcut'] as string | undefined;
   if (shortcut !== undefined) {
-    const parsed = parsePluginCommandShortcut(shortcut);
+    const allowBareKey = (screenIds?.length ?? 0) > 0;
+    const parsed = parsePluginCommandShortcut(shortcut, { allowBareKey });
     if (parsed === null) {
-      failCtx(ctx, `shortcut "${shortcut}" must be a valid single chord (<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|punctuation>)`, { pluginId, id, shortcut });
+      failCtx(
+        ctx,
+        allowBareKey
+          ? `shortcut "${shortcut}" must be a valid single chord (<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|punctuation>) or screen-scoped bare letter (<A-Z>)`
+          : `shortcut "${shortcut}" must be a valid single chord (<Mod|Ctrl>[+Alt][+Shift]+<A-Z|0-9|punctuation>)`,
+        { pluginId, id, shortcut },
+      );
     }
     if (isReservedPluginCommandShortcut(parsed)) {
       failCtx(ctx, `shortcut "${shortcut}" conflicts with a host reserved shortcut`, { pluginId, id, shortcut });
     }
     const key = pluginShortcutConflictKey(parsed);
+    const scopes = resolveCommandShortcutScopes(pluginId, screenIds);
     for (const u of ctx.siblings) {
-      const existing = u.surface === 'commandPalette' ? (u.spec as { shortcut?: unknown }).shortcut : undefined;
-      if (typeof existing === 'string' && pluginShortcutConflictKey(existing) === key) {
+      if (u.surface !== 'commandPalette') continue;
+      const existingSpec = u.spec as { shortcut?: unknown; screenIds?: unknown };
+      const existing = existingSpec.shortcut;
+      if (typeof existing !== 'string') continue;
+      const existingScopes = resolveCommandShortcutScopes(pluginId, existingSpec.screenIds);
+      const existingKey = pluginShortcutConflictKey(existing, { allowBareKey: existingScopes !== null });
+      if (existingKey === key && commandShortcutScopesOverlap(scopes, existingScopes)) {
         throw new HelmxError('duplicate_command_shortcut', `plugin ${pluginId} duplicate declaration shortcut ${shortcut}`, 409, { pluginId, shortcut });
       }
     }

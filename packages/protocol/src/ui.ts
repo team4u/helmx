@@ -359,7 +359,7 @@ export interface CommandSpec extends UiSpecBase {
   argField?: string
   /** Display copy describing the command (resolved by the active UI locale). */
   description?: LocalizedText
-  /** Short display shortcut label shown in the command palette and shortcuts modal (e.g. 'Ctrl+.'; max 32 chars). */
+  /** Short display shortcut label shown in the command palette and shortcuts modal (e.g. 'Ctrl+.', or screen-scoped bare 'N' when `screenIds` is non-empty; max 32 chars). */
   shortcut?: string
   /** Quick commands reuse the ctx.action endpoint. */
   actionId?: string
@@ -632,19 +632,9 @@ const COMMAND_TARGET_MAX_LENGTH = 512
 const COMMAND_SCREEN_ID_MAX_LENGTH = 256
 const COMMAND_SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 
-/** `UI_SURFACES.commandPalette.normalize`: canonicalizes valid non-reserved `shortcut`, trims single-line `target`, and strips malformed `surfaces`/`screenIds` instead of trusting raw wire values. */
+/** `UI_SURFACES.commandPalette.normalize`: canonicalizes valid non-reserved `shortcut` (allowing bare single-letter keys only when `screenIds` is non-empty), trims single-line `target`, and strips malformed `surfaces`/`screenIds` instead of trusting raw wire values. */
 function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unknown>): CommandSpec {
   let spec = baseUnknown as CommandSpec
-  if (Object.hasOwn(rawSpec, 'shortcut')) {
-    const rawShortcut = rawSpec['shortcut']
-    const parsed = typeof rawShortcut === 'string' ? parsePluginCommandShortcut(rawShortcut) : null
-    if (parsed !== null && !isReservedPluginCommandShortcut(parsed)) {
-      if (parsed.canonical !== rawShortcut) spec = { ...spec, shortcut: parsed.canonical }
-    } else {
-      const { shortcut: _ignored, ...rest } = spec
-      spec = rest
-    }
-  }
   if (Object.hasOwn(rawSpec, 'target')) {
     const rawTarget = rawSpec['target']
     const trimmed = typeof rawTarget === 'string' ? rawTarget.trim() : ''
@@ -683,6 +673,20 @@ function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unkn
       new Set(rawScreenIds).size !== rawScreenIds.length
     ) {
       const { screenIds: _ignored, ...rest } = spec
+      spec = rest
+    }
+  }
+  if (Object.hasOwn(rawSpec, 'shortcut')) {
+    const rawShortcut = rawSpec['shortcut']
+    const allowBareKey = Array.isArray(spec.screenIds) && spec.screenIds.length > 0
+    const parsed =
+      typeof rawShortcut === 'string'
+        ? parsePluginCommandShortcut(rawShortcut, { allowBareKey })
+        : null
+    if (parsed !== null && !isReservedPluginCommandShortcut(parsed)) {
+      if (parsed.canonical !== rawShortcut) spec = { ...spec, shortcut: parsed.canonical }
+    } else {
+      const { shortcut: _ignored, ...rest } = spec
       spec = rest
     }
   }
@@ -1093,7 +1097,7 @@ export interface PluginClientContext {
  *      useToolActivity / useTimelineToolCalls / useConversations / useConversation /
  *      usePlugins / usePluginConfig / useScreenParams / useScreenDrawer /
  *      useHostModels / useHostNodes / useHostProfiles / useSharedNowMs / usePluginAction /
- *      usePanelShortcut / useComposerCommand;
+ *      usePluginCommand / usePanelShortcut / useComposerCommand;
  *    - host-coupled widgets & helpers: ModelPickerControl / formatModelShortName /
  *      resolveEffectiveThinkingLevel / resolveDefaultChainThinkingLevel /
  *      MarkdownView / MarkdownText / CodeBlockView / ToolCallDetails;
@@ -1414,6 +1418,7 @@ export const PLUGIN_CLIENT_SHARED_EXPORTS = [
   'resolveDirectoryPickerCopy',
   'cleanStringListValues',
   'usePanelShortcut',
+  'usePluginCommand',
   'useComposerCommand',
   'PluginSlot',
   'PluginScope',
