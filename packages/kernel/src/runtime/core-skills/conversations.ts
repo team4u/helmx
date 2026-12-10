@@ -27,24 +27,29 @@ Inside Agent turns, call structured internal actions via \`run_action\` instead 
 - Discover all reachable core actions live: \`run_action({ discover: true, pluginId: "core:conversations" })\` (or \`pluginId: "core:"\` / \`pluginId: "builtin:"\`, optionally narrowed with \`query\`).
 - Inspect the exact \`inputSchema\` / \`outputSchema\` of any action without side effects: \`run_action({ actionId: "core:conversations.<id>", describe: true })\`.
 
-## Recommended Conversation Recall Workflow (\`search -> get -> entry\`)
+## Recommended Conversation Recall Workflow (\`search / grep -> get -> entry\`)
 
 Follow a progressive funnel so you retrieve exact evidence without flooding context:
 
-1. **Full-text search (\`core:conversations.search\`)**
+1. **Full-text search across conversations (\`core:conversations.search\`)**
    - Input: \`{ q, conversationId?, limit?, offset?, maxPerConversation?, profileId?, ownedBy?, topLevelOnly?, tag?, updatedAfter?, updatedBefore? }\`
-   - Searches across conversations via FTS5 and returns \`{ hits, hasMore }\` (each hit includes \`conversationId\`, optional \`entryId\`, \`title\`, \`profileId\`, \`ownedBy\`, \`updatedAt\`, \`snippet\`, \`highlights\`).
-   - Pass \`conversationId\` to search within a single long conversation without paging through every turn; use \`offset\` when \`hasMore\` is true; use \`maxPerConversation\` (\`1..20\`) to keep one thread from crowding out others.
+   - Searches conversation titles and user/assistant message bodies via FTS5 and returns \`{ hits, hasMore }\` (each hit includes \`conversationId\`, optional \`entryId\`, \`title\`, \`profileId\`, \`ownedBy\`, \`updatedAt\`, \`snippet\`, \`highlights\`).
+   - Pass \`conversationId\` to search within a single conversation without paging through every turn; use \`offset\` when \`hasMore\` is true; use \`maxPerConversation\` (\`1..20\`) to keep one thread from crowding out others in cross-conversation searches.
    - Narrow scope when known with \`profileId\`, \`ownedBy\` (\`"human" | "helmx"\`), \`topLevelOnly: true\`, \`tag\`, or \`updatedAfter\` / \`updatedBefore\` (epoch ms).
-2. **Browse or filter roster (\`core:conversations.list\`)**
+2. **Single-conversation grep (\`core:conversations.grep\`)**
+   - Input: \`{ conversationId, pattern, regex?, ignoreCase?, scope?, afterResetOnly?, limit?, cursor? }\`
+   - Chronologically greps a single conversation across redacted visible entries — **including tool calls/outputs (e.g. bash error stacks) and thinking blocks** that FTS5 does not index.
+   - \`scope\`: optional comma-separated subset of \`user,assistant,tool,thinking\` (defaults to all); \`regex: true\` enables safe regex matching; \`afterResetOnly: true\` skips pre-reset history; pass \`nextCursor\` as \`cursor\` when \`hasMore\` is true.
+   - Returns \`{ conversationId, hits: [{ entryId, kind, role, toolName?, matchCount, snippets }], hasMore, nextCursor?, scannedEntries }\`; follow up with \`core:conversations.entry\` on hit \`entryId\`s for full untruncated content.
+3. **Browse or filter roster (\`core:conversations.list\`)**
    - Input: \`{ profileId?, status?, tag?, ownedBy?, parentConversationId?, topLevelOnly?, all?, q?, nodeId?, cwd?, sort?, limit?, offset? }\`
    - Enumerates conversations when you need to find recent threads (including empty/title-only conversations) by keywords (\`q\` matches title, cwd, profileId, tags), role, status (\`working | blocked | done | idle | error\`), tag, ownership, parent, node, or workspace prefix (\`cwd\`).
    - Use \`sort: "updatedAt"\` with \`limit\` / \`offset\` to browse recently active conversations without flooding context. Mirrors \`GET /api/conversations\` defaults (top-level human conversations unless \`all\`, \`parentConversationId\`, \`tag\`, or \`ownedBy\` is specified).
-3. **Inspect conversation timeline (\`core:conversations.get\`)**
+4. **Inspect conversation timeline (\`core:conversations.get\`)**
    - Input: \`{ conversationId, limit?, turns?, cursor?, view? }\`
    - Fetches conversation metadata plus paginated recent timeline entries (\`limit\` \`1..500\` or turn-aligned \`turns\` \`1..50\`, mutually exclusive; pass the returned opaque \`nextCursor\` as \`cursor\` to walk older history). Set \`view: "compact"\` when scanning tool calls, \`durationMs\`, timestamps, or \`[Artifact] id=...\` markers across many entries to avoid output spills; omit or use \`"full"\` for standard detail pages.
-4. **Read full hit entry (\`core:conversations.entry\`) & list artifacts (\`core:conversations.artifacts_list\`)**
-   - \`core:conversations.entry\`: \`{ conversationId, entryId }\` — fetches the complete, untruncated content of a specific timeline entry returned by \`search\` or \`get\`.
+5. **Read full hit entry (\`core:conversations.entry\`) & list artifacts (\`core:conversations.artifacts_list\`)**
+   - \`core:conversations.entry\`: \`{ conversationId, entryId }\` — fetches the complete, untruncated content of a specific timeline entry returned by \`search\`, \`grep\`, or \`get\`.
    - \`core:conversations.artifacts_list\`: \`{ conversationId }\` — lists artifact metadata (\`id\`, \`kind\`, \`name\`, \`mimeType\`, \`size\`, \`createdAt\`) for any conversation. To inspect or search a text artifact from any live conversation, call \`read_artifact({ id, offset?, limit?, query? })\` directly; for binary downloads use \`helmx artifacts get <id> [--output <path>]\` in \`bash\` — never look up its internal \`path\` on local disk.
 
 ## Conversation Lifecycle Actions (\`core:conversations.*\`)

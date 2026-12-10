@@ -18,6 +18,7 @@
     "conversations file",
     "conversations fork",
     "conversations get",
+    "conversations grep",
     "conversations list",
     "conversations promote",
     "conversations reset",
@@ -301,6 +302,34 @@
         "limit",
         "turns",
         "view"
+      ]
+    },
+    {
+      "key": "conversations.grep",
+      "http": "GET /api/conversations/:id/grep",
+      "queryParams": [
+        "afterResetOnly",
+        "cursor",
+        "ignoreCase",
+        "limit",
+        "pattern",
+        "regex",
+        "scope"
+      ],
+      "cliCommand": "conversations grep",
+      "cliPositionals": [
+        "conversationId:opt",
+        "pattern:req"
+      ],
+      "inputFields": [
+        "afterResetOnly",
+        "conversationId",
+        "cursor",
+        "ignoreCase",
+        "limit",
+        "pattern",
+        "regex",
+        "scope"
       ]
     },
     {
@@ -1466,6 +1495,15 @@
         "profileId",
         "text",
         "topic"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:mentions:list_conversations",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "limit",
+        "query"
       ]
     },
     {
@@ -2742,6 +2780,20 @@
       ]
     },
     {
+      "qualifiedId": "core:conversations:grep",
+      "visibility": "public",
+      "inputFields": [
+        "afterResetOnly",
+        "conversationId",
+        "cursor",
+        "ignoreCase",
+        "limit",
+        "pattern",
+        "regex",
+        "scope"
+      ]
+    },
+    {
       "qualifiedId": "core:conversations:list",
       "visibility": "public",
       "inputFields": [
@@ -3268,6 +3320,7 @@
     "builtin:magpie:plugin.slot:magpie-provider-detail",
     "builtin:magpie:settings.panel:magpie-panel",
     "builtin:memory:plugin.slot:profile-memory-section",
+    "builtin:mentions:composer.completer:conversation-mentions",
     "builtin:mentions:composer.completer:role-mentions",
     "builtin:mentions:composer.completer:workspace-files",
     "builtin:mermaid:markdown.codeBlock:mermaid-diagram",

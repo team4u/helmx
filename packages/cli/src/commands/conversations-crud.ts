@@ -14,6 +14,7 @@ import {
   validateConversationPaginationInput,
   validateConversationRuntimeModelInput,
   type ConversationBulkDeleteResponse,
+  type ConversationGrepResponse,
   type ConversationSummary,
 } from '@helmx/protocol'
 import { flagValue } from '../args.js'
@@ -40,6 +41,7 @@ type ConversationCrudKey =
   | 'conversations.list'
   | 'conversations.get'
   | 'conversations.entry'
+  | 'conversations.grep'
   | 'conversations.create'
   | 'conversations.update'
   | 'conversations.runtime_model'
@@ -55,6 +57,7 @@ const CRUD_KEYS = new Set<ConversationCrudKey>([
   'conversations.list',
   'conversations.get',
   'conversations.entry',
+  'conversations.grep',
   'conversations.create',
   'conversations.update',
   'conversations.runtime_model',
@@ -267,6 +270,64 @@ export function conversationCrudCommands(): CommandSpec[] {
           const entryId = parsePositiveInt((second ?? first) as string, 'entryId')
           const hub = await ctx.hub()
           printResult(ctx, await hub.get<unknown>(`/api/conversations/${id}/entries/${entryId}`))
+        },
+      },
+
+      'conversations grep': {
+        description:
+          'Grep within a single conversation across user/assistant/tool/thinking entries (GET /api/conversations/:id/grep)',
+        flags: [
+          ...convFlags,
+          { name: 'regex', type: 'boolean', help: 'treat pattern as a regular expression' },
+          { name: 'ignore-case', type: 'boolean', help: 'case-insensitive match (default true; pass --ignore-case=false for case-sensitive)' },
+          { name: 'scope', type: 'string', help: 'comma-separated scopes: user,assistant,tool,thinking' },
+          { name: 'after-reset-only', type: 'boolean', help: 'only match entries after the latest reset boundary' },
+          { name: 'limit', type: 'string', help: 'maximum matching entries per page (1-100, default 20)' },
+          { name: 'cursor', type: 'string', help: 'continuation cursor from a previous grep page' },
+        ],
+        positional: '[id] <pattern>',
+        async run(ctx: CommandContext) {
+          const first = ctx.positionals[0]
+          const second = ctx.positionals[1]
+          assertNoExtraPositionals(ctx.positionals, 2)
+          if (second === undefined && first === undefined) {
+            throw new CliError(
+              'missing <pattern> positional argument ([id] <pattern>; use --current for target conversation)',
+              'missing_positional',
+            )
+          }
+          const id = resolveConversationTarget(ctx.flags, second === undefined ? undefined : first, ctx.env)
+          const pattern = (second ?? first) as string
+          const query = new URLSearchParams({ pattern })
+          if (ctx.flags.has('regex')) query.set('regex', String(ctx.flags.get('regex') === true))
+          if (ctx.flags.has('ignore-case')) query.set('ignoreCase', String(ctx.flags.get('ignore-case') === true))
+          const scope = flagValue<string>(ctx.flags, 'scope')
+          if (scope !== undefined) query.set('scope', scope)
+          if (ctx.flags.has('after-reset-only')) {
+            query.set('afterResetOnly', String(ctx.flags.get('after-reset-only') === true))
+          }
+          const rawLimit = flagValue<string>(ctx.flags, 'limit')
+          if (rawLimit !== undefined) query.set('limit', String(parsePositiveInt(rawLimit, 'limit')))
+          const cursor = flagValue<string>(ctx.flags, 'cursor')
+          if (cursor !== undefined) query.set('cursor', cursor)
+          const hub = await ctx.hub()
+          const res = await hub.get<ConversationGrepResponse>(`/api/conversations/${id}/grep?${query.toString()}`)
+          if (ctx.json) {
+            ctx.io.out(`${JSON.stringify(res)}\n`)
+            return
+          }
+          if (res.hits.length === 0) {
+            ctx.io.out(`(no matches in #${res.conversationId}; scanned ${res.scannedEntries} entries)\n`)
+            return
+          }
+          for (const hit of res.hits) {
+            const roleLabel = hit.toolName ? `${hit.role}:${hit.toolName}` : hit.role
+            ctx.io.out(`entry:${hit.entryId} [${roleLabel}] (${hit.matchCount})\n`)
+            for (const snippet of hit.snippets) ctx.io.out(`  ${snippet}\n`)
+          }
+          if (res.hasMore && res.nextCursor) {
+            ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
+          }
         },
       },
 

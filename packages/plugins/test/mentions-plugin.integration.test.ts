@@ -207,7 +207,7 @@ function parseItems(raw: string): MentionItem[] {
 // 1. UI 贡献与动作清单：composer.completer('@') + idempotent 动作
 // ---------------------------------------------------------------------------
 
-test('协作1: builtin:mentions 注册 @ 补全源（role-mentions 与 workspace-files）与幂等动作清单', async () => {
+test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace-files 与 conversation-mentions）与幂等动作清单', async () => {
   const env = await makeCollabEnv()
   try {
     const host = env.app.kernel.plugins!
@@ -215,7 +215,7 @@ test('协作1: builtin:mentions 注册 @ 补全源（role-mentions 与 workspace
     const completers = host.listUi().filter(
       (u) => u.pluginId === 'builtin:mentions' && u.surface === 'composer.completer',
     )
-    assert.equal(completers.length, 2, 'plugins.listUi 应包含 builtin:mentions 的 2 个 composer.completer 贡献')
+    assert.equal(completers.length, 3, 'plugins.listUi 应包含 builtin:mentions 的 3 个 composer.completer 贡献')
 
     type CompleterSpec = {
       id?: unknown

@@ -118,6 +118,16 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
       compactConversation: async (id: number) => ({ taskId: 1, conversation: makeConversation(id) }),
       forkConversation: async (id: number) => makeConversation(id + 100),
       readConversationFile: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
+      grepConversation: async (id: number) => ({
+        conversationId: id,
+        pattern: '',
+        regex: false,
+        ignoreCase: false,
+        scopes: ['user', 'assistant', 'tool', 'thinking'],
+        hits: [],
+        scannedEntries: 0,
+        hasMore: false,
+      }),
       search: async () => ({ hits: [], hasMore: false }),
     },
     asks: {

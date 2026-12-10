@@ -1647,8 +1647,9 @@ test('builtin:plan.handoff: validates inputs/node/scope, prefers plan draft or a
   assert.ok(h.sentInputs[0]!.text.includes('Move token parsing to middleware.'))
   assert.ok(h.sentInputs[0]!.text.includes('Please double-check expiry'))
   assert.ok(h.sentInputs[0]!.text.includes('conversation:1'))
+  assert.ok(h.sentInputs[0]!.text.includes('core:conversations.grep'))
 
-  // 2) No plan -> serializes bounded neutral <upstream_context> via /handoff args syntax
+  // 2) No plan -> serializes lightweight <upstream_context> with explicit self-read guidance via /handoff args syntax
   const resTurns = await h.act<PlanHandoffResult>(
     'handoff',
     { args: '@reviewer verify race condition' },
@@ -1659,6 +1660,9 @@ test('builtin:plan.handoff: validates inputs/node/scope, prefers plan draft or a
   const sent2 = h.sentInputs[1]!
   assert.equal(sent2.conversationId, resTurns.conversationId)
   assert.ok(sent2.text.includes('<upstream_context'))
+  assert.ok(sent2.text.includes('core:conversations.grep'))
+  assert.ok(sent2.text.includes('core:conversations.get'))
+  assert.ok(sent2.text.includes('core:conversations.entry'))
   assert.ok(sent2.text.includes('Investigate flaky test [REDACTED]'))
   assert.ok(sent2.text.includes('Suspect race in cache'))
   assert.ok(sent2.text.includes('verify race condition'))

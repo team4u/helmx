@@ -52,9 +52,9 @@ export const PLAN_MARKDOWN_MAX_BYTES = 98_304
 export const PLAN_SUMMARY_MAX_CHARS = 300
 export const PLAN_HANDOFF_MAX_BYTES = 131_072
 export const PLAN_HANDOFF_NOTE_MAX_CHARS = 8_000
-export const PLAN_HANDOFF_RECENT_TURNS = 8
-export const PLAN_HANDOFF_MESSAGE_MAX_CHARS = 4_000
-export const PLAN_HANDOFF_CONTEXT_MAX_BYTES = 48_000
+export const PLAN_HANDOFF_RECENT_TURNS = 3
+export const PLAN_HANDOFF_MESSAGE_MAX_CHARS = 2_000
+export const PLAN_HANDOFF_CONTEXT_MAX_BYTES = 16_000
 
 /**
  * Strict tool whitelist enforced during planning mode (read-only research, kernel `ask_user`,

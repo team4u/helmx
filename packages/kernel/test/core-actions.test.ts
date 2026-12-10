@@ -2145,6 +2145,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
           'delete',
           'bulk_delete',
           'artifacts_list',
+          'grep',
         ],
       )
 
@@ -2542,6 +2543,172 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
       const delMissing = await apiCall(kernel, 'DELETE', '/api/skills/ops-playbook')
       assert.equal(delMissing.status, 404)
       assert.equal(delMissing.code, 'not_found')
+    } finally {
+      await kernel.close()
+    }
+  })
+
+  it('core:conversations.grep covers user/assistant/tool/thinking, redacts before match, respects reset/pagination, single-conv search default, and core:conversation context refs', async () => {
+    const kernel = await openRuntime(join(root, 'grep-and-conv-ref'))
+    try {
+      const secretVal = 'ghp_GREP_SUPER_SECRET_999'
+      kernel.stash.addRedaction(secretVal)
+
+      const conv = await kernel.conversations.createConversation({
+        title: 'Grep Target Thread',
+        profileId: 'assistant',
+      })
+      const other = await kernel.conversations.createConversation({
+        title: 'Consumer Thread',
+        profileId: 'assistant',
+      })
+      const art = await kernel.services.artifacts.writeUploaded(conv.id, {
+        name: 'build-error.log',
+        bytes: Buffer.from('ECONNREFUSED on port 5432', 'utf8'),
+        mimeType: 'text/plain',
+      })
+
+      // Turn 1 (pre-reset): contains a secret and a unique pre-reset marker
+      kernel.__faux.setResponses([
+        fauxAssistantMessage('Pre-reset reply with needle_alpha and ' + secretVal),
+        fauxAssistantMessage([
+          { type: 'thinking', thinking: 'internal reasoning mentioning needle_think' },
+          { type: 'text', text: 'Post-reset reply #1 with needle_multi and needle_beta' },
+        ] as never),
+        fauxAssistantMessage('Post-reset reply #2 with needle_multi'),
+        fauxAssistantMessage('Post-reset reply #3 with needle_multi'),
+      ])
+
+      await kernel.conversations.submitInput(conv.id, `Investigate pre_reset_marker ${secretVal}`, {
+        origin: 'human',
+      })
+      await kernel.conversations.waitForIdle(conv.id)
+
+      // Reset before subsequent turns
+      await kernel.conversations.resetConversation(conv.id)
+
+      await kernel.conversations.submitInput(conv.id, 'Turn 2 mentions needle_multi and needle_beta', {
+        origin: 'human',
+      })
+      await kernel.conversations.waitForIdle(conv.id)
+
+      await kernel.conversations.submitInput(conv.id, 'Turn 3 mentions needle_multi again', {
+        origin: 'human',
+      })
+      await kernel.conversations.waitForIdle(conv.id)
+
+      await kernel.conversations.submitInput(conv.id, 'Turn 4 mentions needle_multi once more', {
+        origin: 'human',
+      })
+      await kernel.conversations.waitForIdle(conv.id)
+
+      // 1) Grep finds thinking block via scope=thinking
+      const thinkRes = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=needle_think&scope=thinking`,
+      )
+      assert.equal(thinkRes.status, 200)
+      assert.equal(thinkRes.body.hits.length, 1)
+      assert.equal(thinkRes.body.hits[0].role, 'thinking')
+      assert.ok(thinkRes.body.hits[0].snippets[0].includes('needle_think'))
+
+      // 2) Secret redaction BEFORE matching: searching raw secret returns 0 hits
+      const secretProbe = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=${encodeURIComponent(secretVal)}`,
+      )
+      assert.equal(secretProbe.status, 200)
+      assert.equal(secretProbe.body.hits.length, 0)
+
+      // 3) afterResetOnly skips pre-reset entries
+      const beforeReset = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=pre_reset_marker`,
+      )
+      assert.equal(beforeReset.status, 200)
+      assert.equal(beforeReset.body.hits.length, 1)
+
+      const afterReset = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=pre_reset_marker&afterResetOnly=true`,
+      )
+      assert.equal(afterReset.status, 200)
+      assert.equal(afterReset.body.hits.length, 0)
+
+      // 4) Chronological cursor pagination + regex mode + unsafe nested-quantifier rejection
+      const page1 = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=needle_(alpha|beta)&regex=true&limit=1`,
+      )
+      assert.equal(page1.status, 200)
+      assert.equal(page1.body.hits.length, 1)
+      assert.equal(page1.body.hasMore, true)
+      assert.ok(typeof page1.body.nextCursor === 'string')
+
+      const page2 = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=needle_(alpha|beta)&regex=true&limit=10&cursor=${encodeURIComponent(page1.body.nextCursor)}`,
+      )
+      assert.equal(page2.status, 200)
+      assert.ok(page2.body.hits.length >= 1)
+      assert.ok(page2.body.hits[0].entryId > page1.body.hits[0].entryId)
+
+      const badRegex = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=${encodeURIComponent('(a+)+')}&regex=true`,
+      )
+      assert.equal(badRegex.status, 400)
+      assert.equal(badRegex.code, 'validation_error')
+
+      const badScope = await apiCall(
+        kernel,
+        'GET',
+        `/api/conversations/${conv.id}/grep?pattern=needle&scope=invalid_role`,
+      )
+      assert.equal(badScope.status, 400)
+      assert.equal(badScope.code, 'validation_error')
+
+      // 5) Single-conversation FTS search without explicit maxPerConversation returns > 2 hits
+      const singleConvSearch = await apiCall(
+        kernel,
+        'GET',
+        `/api/search?q=needle_multi&conversationId=${conv.id}`,
+      )
+      assert.equal(singleConvSearch.status, 200)
+      assert.ok(
+        singleConvSearch.body.hits.length >= 3,
+        `single-conversation search should not default-cap at 2 (got ${singleConvSearch.body.hits.length})`,
+      )
+
+      // 6) core:conversation context reference resolves to lightweight pointer + grep/get/entry guidance (never full transcript)
+      kernel.__faux.setResponses([fauxAssistantMessage('Received pointer')])
+      await kernel.conversations.submitInput(other.id, 'Inspect referenced thread', {
+        origin: 'human',
+        references: [
+          {
+            provider: 'core:conversation',
+            id: String(conv.id),
+            label: `#${conv.id} Grep Target Thread`,
+            target: `conversation:${conv.id}`,
+          },
+        ],
+      })
+      await kernel.conversations.waitForIdle(other.id)
+      const otherDetail = await kernel.conversations.getConversationDetail(other.id, { limit: 20 })
+      const userEntry = otherDetail.entries.find((e) => e.kind === 'helmx.input' || e.kind === 'pi.user')
+      const modelJson = JSON.stringify(userEntry?.model ?? '')
+      assert.ok(modelJson.includes('provider=\\"core:conversation\\"') || modelJson.includes('core:conversation'))
+      assert.ok(modelJson.includes('core:conversations.grep'))
+      assert.ok(modelJson.includes('build-error.log'))
+      assert.ok(modelJson.includes(art.id))
+      assert.ok(!modelJson.includes('needle_think'), 'conversation pointer must not inline raw transcript bodies')
     } finally {
       await kernel.close()
     }

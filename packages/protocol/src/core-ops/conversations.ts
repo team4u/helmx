@@ -510,6 +510,39 @@ export const CONVERSATION_CORE_OPERATIONS = [
       exposeToPrompt: false,
     },
   },
+  {
+    key: 'conversations.grep',
+    domain: 'conversations',
+    id: 'grep',
+    description:
+      'Grep within a single conversation across redacted visible entries (user, assistant, tool calls/outputs, and thinking); supports literal substring or safe regex, scope filter, afterResetOnly, chronological order, and cursor pagination',
+    inputSchema: s.object({
+      conversationId: SAFE_POSITIVE_INT,
+      pattern: s.string({ minLength: 1, maxLength: 500 }),
+      regex: s.optional(s.boolean()),
+      ignoreCase: s.optional(s.boolean()),
+      scope: s.optional(s.string({ minLength: 1, maxLength: 100 })),
+      afterResetOnly: s.optional(s.boolean()),
+      limit: s.optional(s.integer({ minimum: 1, maximum: 100 })),
+      cursor: s.optional(NON_EMPTY_STRING),
+    }),
+    outputSchema: CORE_OBJECT_OUTPUT_SCHEMA,
+    http: {
+      ...CORE_HTTP_ROUTES['conversations.grep'],
+      pathValidators: { id: 'positiveInt' },
+    },
+    cli: {
+      command: ['conversations', 'grep'],
+      positional: [
+        { field: 'conversationId', required: false, label: 'id' },
+        { field: 'pattern', required: true, label: 'pattern' },
+      ],
+    },
+    action: {
+      idempotent: true,
+      exposeToPrompt: false,
+    },
+  },
 ] as const satisfies readonly CoreOperationSpec[]
 
 export type ConversationCoreOperation = (typeof CONVERSATION_CORE_OPERATIONS)[number]

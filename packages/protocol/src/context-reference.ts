@@ -9,6 +9,9 @@ import type { ConversationSummary } from './conversation.js'
 /** Built-in provider ID for workspace file references resolved by the kernel from `(nodeId, cwd)`. */
 export const CORE_WORKSPACE_REF_PROVIDER = 'core:workspace' as const
 
+/** Built-in provider ID for cross-conversation pointer references resolved by the kernel (`#123` -> metadata + self-read guidance). */
+export const CORE_CONVERSATION_REF_PROVIDER = 'core:conversation' as const
+
 /** Capability ID registered via `ctx.provide(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, resolver)` for plugin-backed context references. */
 export const HELMX_CONTEXT_RESOLVER_CAPABILITY_ID = 'helmx.context-resolver' as const
 

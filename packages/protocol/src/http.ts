@@ -181,6 +181,47 @@ export interface ConversationSearchResponse {
   hasMore: boolean
 }
 
+/** Searchable entry scopes for single-conversation grep (`core:conversations.grep`). */
+export const CONVERSATION_GREP_SCOPES = ['user', 'assistant', 'tool', 'thinking'] as const
+export type ConversationGrepScope = (typeof CONVERSATION_GREP_SCOPES)[number]
+
+/** Query and pagination options for `GET /api/conversations/:id/grep` and `core:conversations.grep`. */
+export interface ConversationGrepOptions {
+  /** Literal substring or regular expression pattern to match (1..500 chars). */
+  pattern: string
+  /** Interpret `pattern` as a regular expression (default false: literal substring). */
+  regex?: boolean
+  /** Case-insensitive matching (default true). */
+  ignoreCase?: boolean
+  /** Optional comma-separated scopes (`user,assistant,tool,thinking`; defaults to all). */
+  scope?: string
+  /** Restrict scan to entries strictly after the latest `pi.reset` boundary (default false). */
+  afterResetOnly?: boolean
+  /** Maximum matching entries to return per page (1..100; default 20). */
+  limit?: number
+  /** Opaque continuation cursor returned by a previous `conversations.grep` page. */
+  cursor?: string
+}
+
+/** Single matching entry returned by `core:conversations.grep`. */
+export interface ConversationGrepHit {
+  entryId: number
+  kind: string
+  role: ConversationGrepScope
+  toolName?: string
+  matchCount: number
+  snippets: string[]
+}
+
+/** Paginated response of `GET /api/conversations/:id/grep` and `core:conversations.grep`. */
+export interface ConversationGrepResponse {
+  conversationId: number
+  hits: ConversationGrepHit[]
+  hasMore: boolean
+  nextCursor?: string
+  scannedEntries: number
+}
+
 /** Single source of truth for static core CLI command paths (bidirectionally locked with @helmx/cli coreCommands() and the built-in skill SKILL.md). */
 export const CORE_CLI_COMMAND_PATHS = [
   'setup',
@@ -196,6 +237,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'conversations list',
   'conversations get',
   'conversations entry',
+  'conversations grep',
   'conversations file',
   'conversations create',
   'conversations update',

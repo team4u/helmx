@@ -8,9 +8,16 @@
  */
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Harness } from '@earendil-works/pi-durable'
-import type { ConversationDetail, ConversationEntry, ConversationSummary } from '@helmx/protocol'
+import type {
+  ConversationDetail,
+  ConversationEntry,
+  ConversationGrepOptions,
+  ConversationGrepResponse,
+  ConversationSummary,
+} from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import type { SecretStash } from '../services/index.js'
+import { grepConversationEntries } from './conversation-grep.js'
 import { assistantTextOfModel, entryModelText, toConversationEntry } from './entries.js'
 import { projectCompactDetailEntry, projectDetailEntry, stripEntrySignatures } from './entry-projection.js'
 import { coveredByRewind, rewindIntervalOf, type RewindInterval } from './conversation-rewind.js'
@@ -229,6 +236,27 @@ export class ConversationDetailService {
       })
     }
     return stripEntrySignatures(toConversationEntry(raw))
+  }
+
+  /**
+   * Single-conversation chronological grep across redacted visible entries
+   * (user, assistant, tool calls/outputs, and thinking), respecting `helmx.rewind` visibility.
+   */
+  async grepConversation(
+    id: number,
+    options: ConversationGrepOptions,
+  ): Promise<ConversationGrepResponse> {
+    const summary = this.host.getConversation(id)
+    const conversation = await getSdkConversation(this.host.harness, id, BACKGROUND_CONTEXT)
+    if (!conversation) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+    const rewindCuts = await this.resolveRewindIntervals(id, summary, conversation)
+    return grepConversationEntries({
+      conversationId: id,
+      conversation,
+      rewindCuts,
+      options,
+      redact: (text) => this.host.stash.redact(text),
+    })
   }
 
   /** Encode pagination cursor: base64url(JSON {conversationId, cursor}). */

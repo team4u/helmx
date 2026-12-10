@@ -31,6 +31,8 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
     'Web @ composer completer / CLI query; agents receive <available_profiles> via before_turn',
   'builtin:mentions.list_workspace_files':
     'Web @ composer completer / CLI workspace file picker; agents inspect workspace files directly via read/bash',
+  'builtin:mentions.list_conversations':
+    'Web # composer completer / CLI conversation picker; agents list conversations directly via core:conversations.list',
   'builtin:title.generate':
     '/title slash command and auto-title hook; agents update titles directly via core:conversations.update',
   'builtin:context-receipt.get':

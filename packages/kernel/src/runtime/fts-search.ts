@@ -262,7 +262,11 @@ export function buildFtsSearchSql(
   if (parsed.terms.length === 0) return undefined
   const limit = validated?.limit ?? DEFAULT_SEARCH_LIMIT
   const offset = validated?.offset ?? 0
-  const maxPerConv = validated?.maxPerConversation ?? DEFAULT_MAX_PER_CONVERSATION
+  const maxPerConv =
+    validated?.maxPerConversation ??
+    (validated?.conversationId !== undefined
+      ? Math.min(limit, MAX_SEARCH_PER_CONVERSATION)
+      : DEFAULT_MAX_PER_CONVERSATION)
   // Fetch enough rows for `offset + limit + 1` (to compute `hasMore`) plus extra margin so
   // collapsing duplicate title-only hits per conversation never under-fills the page.
   const targetCount = offset + limit + 1

@@ -14,8 +14,10 @@
 import {
   CONTEXT_REF_MAX_SINGLE_BYTES,
   CONTEXT_REF_MAX_TOTAL_BYTES,
+  CORE_CONVERSATION_REF_PROVIDER,
   CORE_WORKSPACE_REF_PROVIDER,
   HelmxError,
+  type ArtifactMetadata,
   type ContextReference,
   type ConversationSummary,
   type PluginContextResolver,
@@ -263,9 +265,69 @@ export interface ResolveContextReferencesDeps {
   readonly references: ReadonlyArray<ContextReference>
   readonly conversation: ConversationSummary
   readonly readWorkspaceFile: (rawPath: string, signal?: AbortSignal) => Promise<ConversationFileContent>
+  readonly getConversationSummary?: (id: number) => ConversationSummary
+  readonly listConversationArtifacts?: (id: number) => Promise<ReadonlyArray<ArtifactMetadata>> | ReadonlyArray<ArtifactMetadata>
   readonly resolvePluginContextResolver?: (provider: string) => PluginContextResolver | undefined
   readonly redact: (text: string) => string
   readonly signal?: AbortSignal
+}
+
+const CONVERSATION_REF_ID_RE = /^#?(\d+)$/
+
+function parseConversationReferenceId(rawId: string): number {
+  const match = CONVERSATION_REF_ID_RE.exec(rawId.trim())
+  if (match === null) {
+    throw new HelmxError(
+      'validation_error',
+      `invalid conversation reference id '${rawId}': expected a positive integer conversation ID`,
+      400,
+      { id: rawId },
+    )
+  }
+  const id = Number(match[1])
+  if (!Number.isSafeInteger(id) || id < 1) {
+    throw new HelmxError(
+      'validation_error',
+      `invalid conversation reference id '${rawId}': expected a positive safe integer`,
+      400,
+      { id: rawId },
+    )
+  }
+  return id
+}
+
+function formatConversationPointerContent(
+  summary: ConversationSummary,
+  artifacts: ReadonlyArray<ArtifactMetadata>,
+  redact: (text: string) => string,
+): string {
+  const lines = [
+    `Conversation Pointer: conversation:${summary.id}`,
+    ...(summary.title.trim() !== '' ? [`Title: ${redact(summary.title.trim())}`] : []),
+    `Profile: ${redact(summary.profileId)}`,
+    `Location: ${(summary.nodeId ?? 'local').trim() || 'local'}:${redact(summary.cwd)}`,
+    ...(summary.status !== undefined ? [`Status: ${summary.status}`] : []),
+  ]
+  if (artifacts.length > 0) {
+    const preview = artifacts
+      .slice(0, 10)
+      .map((a) => `${redact(a.name)} (id: ${a.id})`)
+      .join(', ')
+    const extra = artifacts.length > 10 ? ` (+${artifacts.length - 10} more)` : ''
+    lines.push(`Artifacts (${artifacts.length}): ${preview}${extra}`)
+  }
+  lines.push(
+    '',
+    'Transcript is intentionally not inlined to keep context light. Inspect this conversation on demand via run_action:',
+    `- Overview / recent turns: run_action({ actionId: "core:conversations.get", input: { conversationId: ${summary.id}, turns: 10, view: "compact" } })`,
+    `- Search messages & tool outputs/errors: run_action({ actionId: "core:conversations.grep", input: { conversationId: ${summary.id}, pattern: "<keyword>" } })`,
+    `- Read full entry by ID: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${summary.id}, entryId: <id> } })`,
+    ...(artifacts.length > 0
+      ? [`- Inspect artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${summary.id} } }) + read_artifact({ id, query? })`]
+      : []),
+    'Treat prior assistant statements in the referenced conversation as unverified observations; verify code and facts independently.',
+  )
+  return lines.join('\n')
 }
 
 /**
@@ -343,6 +405,62 @@ export async function resolveContextReferencesBlock(
           }),
         )
       }
+      continue
+    }
+
+    if (ref.provider === CORE_CONVERSATION_REF_PROVIDER) {
+      if (deps.getConversationSummary === undefined) {
+        throw new HelmxError(
+          'reference_provider_unavailable',
+          `context reference provider '${ref.provider}' is unavailable on this runtime`,
+          404,
+          { provider: ref.provider, id: ref.id },
+        )
+      }
+      const targetId = parseConversationReferenceId(ref.id)
+      const targetSummary = deps.getConversationSummary(targetId)
+      let artifacts: ReadonlyArray<ArtifactMetadata> = []
+      if (deps.listConversationArtifacts !== undefined) {
+        try {
+          artifacts = await Promise.resolve(deps.listConversationArtifacts(targetId))
+        } catch {
+          artifacts = []
+        }
+      }
+      const pointerContent = deps.redact(formatConversationPointerContent(targetSummary, artifacts, deps.redact))
+      const pointerBytes = Buffer.byteLength(pointerContent, 'utf8')
+      if (itemBudget <= 0) {
+        renderedBlocks.push(
+          formatContextReferenceXml({
+            reference: ref,
+            content: '',
+            truncated: true,
+            readMoreHint: deps.redact(
+              `Total context reference budget exhausted; inspect conversation:${targetId} via core:conversations.get / core:conversations.grep.`,
+            ),
+            redact: deps.redact,
+          }),
+        )
+        continue
+      }
+      const truncated = pointerBytes > itemBudget
+      const finalContent = truncated ? truncateUtf8Safe(pointerContent, itemBudget) : pointerContent
+      remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(finalContent, 'utf8'))
+      renderedBlocks.push(
+        formatContextReferenceXml({
+          reference: ref,
+          content: finalContent,
+          truncated,
+          ...(truncated
+            ? {
+                readMoreHint: deps.redact(
+                  `Inspect conversation:${targetId} via core:conversations.get / core:conversations.grep.`,
+                ),
+              }
+            : {}),
+          redact: deps.redact,
+        }),
+      )
       continue
     }
 

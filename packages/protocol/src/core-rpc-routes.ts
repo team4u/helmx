@@ -52,6 +52,8 @@ import type {
   ConversationBulkDeleteResponse,
   ConversationCompactResponse,
   ConversationForkRequest,
+  ConversationGrepOptions,
+  ConversationGrepResponse,
   ConversationPromoteQueuedRequest,
   ConversationPromoteQueuedResponse,
   ConversationRuntimeModelRequest,
@@ -205,6 +207,13 @@ export const CORE_HTTP_ROUTES = {
     method: 'GET',
     path: '/api/conversations/:id/entries/:entryId',
     pathParams: { id: 'conversationId', entryId: 'entryId' } as const,
+    bodyMode: 'none',
+  },
+  'conversations.grep': {
+    method: 'GET',
+    path: '/api/conversations/:id/grep',
+    pathParams: { id: 'conversationId' } as const,
+    queryParams: ['pattern', 'regex', 'ignoreCase', 'scope', 'afterResetOnly', 'limit', 'cursor'] as const,
     bodyMode: 'none',
   },
   'conversations.create': {
@@ -721,6 +730,10 @@ export interface CoreRpcContract {
   'conversations.entry': {
     input: { conversationId: number; entryId: number }
     output: ConversationEntry
+  }
+  'conversations.grep': {
+    input: { conversationId: number } & ConversationGrepOptions
+    output: ConversationGrepResponse
   }
   'conversations.create': {
     input: ConversationInit

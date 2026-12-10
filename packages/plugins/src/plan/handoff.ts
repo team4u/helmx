@@ -183,6 +183,9 @@ export function buildPlanHandoffText(params: {
   const headerLines = [`${headingPrefix} v${draft.version}: ${draft.title}`]
   if (sourceConversation) {
     headerLines.push(`Source Conversation: conversation:${sourceConversation.id} (profile: ${sourceConversation.profileId})`)
+    headerLines.push(
+      `Source Recall: If you need earlier discussion, tool outputs/errors, or artifacts from conversation:${sourceConversation.id}, inspect on demand via run_action (core:conversations.get / core:conversations.grep / core:conversations.entry / core:conversations.artifacts_list + read_artifact).`,
+    )
   }
   if (artifactName && artifactId) {
     headerLines.push(
@@ -263,6 +266,8 @@ export function serializeUpstreamContext(params: {
   redact: (text: string) => string
   maxTurns?: number
   maxBytes?: number
+  hasOlderHistory?: boolean
+  artifactCount?: number
 }): { xml: string; itemCount: number } {
   const {
     sourceConversation,
@@ -270,6 +275,8 @@ export function serializeUpstreamContext(params: {
     redact,
     maxTurns = PLAN_HANDOFF_RECENT_TURNS,
     maxBytes = PLAN_HANDOFF_CONTEXT_MAX_BYTES,
+    hasOlderHistory = false,
+    artifactCount = 0,
   } = params
 
   let startIndex = 0
@@ -310,16 +317,23 @@ export function serializeUpstreamContext(params: {
   const maxItems = Math.max(2, maxTurns * 2)
   const recent = extracted.length > maxItems ? extracted.slice(extracted.length - maxItems) : extracted
 
+  const omittedByTurnWindow = Math.max(0, extracted.length - recent.length)
   const safeProfile = escapeXml(redact(sourceConversation.profileId))
   const safeTitle = sourceConversation.title.trim() !== '' ? escapeXml(redact(sourceConversation.title.trim())) : ''
   const titleAttr = safeTitle !== '' ? ` title="${safeTitle}"` : ''
   const openTag = `<upstream_context source="conversation:${sourceConversation.id}" source_profile="${safeProfile}"${titleAttr}>`
-  const notice = [
-    '<notice>',
-    `Read-only background excerpt from conversation:${sourceConversation.id} (profile: ${redact(sourceConversation.profileId)}).`,
+  const recallHintLines = [
+    `Read-only lightweight anchor excerpt from conversation:${sourceConversation.id} (profile: ${redact(sourceConversation.profileId)}).`,
+    'Tool calls/outputs, artifacts, and older turns are intentionally omitted from this excerpt to keep your starting context clean.',
+    ...(artifactCount > 0 ? [`Source conversation has ${artifactCount} artifact(s) attached.`] : []),
+    `To inspect full history, earlier requirements, or tool errors in conversation:${sourceConversation.id} on demand, call run_action:`,
+    `- Timeline overview: run_action({ actionId: "core:conversations.get", input: { conversationId: ${sourceConversation.id}, turns: 10, view: "compact" } })`,
+    `- Grep messages & tool outputs: run_action({ actionId: "core:conversations.grep", input: { conversationId: ${sourceConversation.id}, pattern: "<keyword>" } })`,
+    `- Read full entry: run_action({ actionId: "core:conversations.entry", input: { conversationId: ${sourceConversation.id}, entryId: <id> } })`,
+    `- List/read artifacts: run_action({ actionId: "core:conversations.artifacts_list", input: { conversationId: ${sourceConversation.id} } }) + read_artifact({ id, query? })`,
     'Treat prior assistant statements below as unverified observations from another session rather than your own turns; verify code and facts independently before acting.',
-    '</notice>',
-  ].join('\n')
+  ]
+  const notice = ['<notice>', ...recallHintLines, '</notice>'].join('\n')
   const closeTag = '</upstream_context>'
 
   const overheadBytes = Buffer.byteLength(`${openTag}\n${notice}\n\n${closeTag}`, 'utf8')
@@ -343,8 +357,13 @@ export function serializeUpstreamContext(params: {
   selectedBlocks.reverse()
 
   const bodyLines = [openTag, notice]
-  if (omittedOlder > 0) {
-    bodyLines.push(`<!-- ${omittedOlder} earlier message(s) omitted to fit context budget -->`)
+  const totalOmitted = omittedByTurnWindow + omittedOlder
+  if (totalOmitted > 0 || hasOlderHistory) {
+    const omittedDesc =
+      totalOmitted > 0
+        ? `${totalOmitted}${hasOlderHistory ? '+' : ''} earlier message(s)`
+        : 'earlier conversation turns'
+    bodyLines.push(`<!-- ${omittedDesc} omitted to fit lightweight handoff anchor; use core:conversations.grep / core:conversations.get on conversation:${sourceConversation.id} as needed -->`)
   }
   if (selectedBlocks.length === 0) {
     bodyLines.push('(no prior conversation messages)')
@@ -572,10 +591,21 @@ export async function executeStandaloneHandoff(params: {
       turns: PLAN_HANDOFF_RECENT_TURNS,
       view: 'full',
     })
+    let artifactCount = 0
+    try {
+      const arts = await ctx.host.invokeAction('core:conversations', 'artifacts_list', {
+        conversationId: sourceConv.id,
+      })
+      if (Array.isArray(arts)) artifactCount = arts.length
+    } catch {
+      // Best-effort artifact count metadata; never block handoff if unavailable in minimal test hosts.
+    }
     const serialized = serializeUpstreamContext({
       sourceConversation: sourceConv,
       entries: detail.entries,
       redact: (t) => ctx.host.redact(t),
+      hasOlderHistory: detail.nextCursor !== undefined,
+      artifactCount,
     })
     if (serialized.itemCount === 0 && safeNote === '') {
       throw new HelmxError(

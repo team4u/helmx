@@ -36,6 +36,7 @@ export type ConversationCommandsDeps = {
     | 'getConversation'
     | 'getConversationDetail'
     | 'getConversationEntry'
+    | 'grepConversation'
     | 'createConversation'
     | 'updateConversation'
     | 'setConversationRuntimeModel'
@@ -150,6 +151,17 @@ export function createConversationCommands(
 
     'conversations.entry': (input) =>
       conversations.getConversationEntry(input.conversationId as number, input.entryId as number),
+
+    'conversations.grep': (input) =>
+      conversations.grepConversation(input.conversationId as number, {
+        pattern: input.pattern as string,
+        ...(input.regex !== undefined ? { regex: input.regex as boolean } : {}),
+        ...(input.ignoreCase !== undefined ? { ignoreCase: input.ignoreCase as boolean } : {}),
+        ...(input.scope !== undefined ? { scope: input.scope as string } : {}),
+        ...(input.afterResetOnly !== undefined ? { afterResetOnly: input.afterResetOnly as boolean } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit as number } : {}),
+        ...(input.cursor !== undefined ? { cursor: input.cursor as string } : {}),
+      }),
 
     'conversations.create': (input) => {
       const { ownedBy, ...rest } = input as Record<string, unknown> & { ownedBy?: ConversationOwnership }

@@ -9,6 +9,7 @@
  * - Registers the composer `@` completion sources `role-mentions` (priority 100) and `workspace-files` (priority 60).
  */
 import {
+  CORE_CONVERSATION_REF_PROVIDER,
   HelmxError,
   isPluginSummaryActive,
   s,
@@ -40,6 +41,7 @@ export const MENTIONS_PLUGIN_ID = 'builtin:mentions'
 export const MENTIONS_CATALOG_SECTION_ID = 'mentions.catalog'
 export const MENTIONS_COMPLETER_ID = 'role-mentions'
 export const WORKSPACE_FILES_COMPLETER_ID = 'workspace-files'
+export const CONVERSATION_MENTIONS_COMPLETER_ID = 'conversation-mentions'
 
 /** Catalog injection hook priority: below default 0 so it runs after tool-stripping hooks. */
 const CATALOG_HOOK_PRIORITY = -100
@@ -368,6 +370,99 @@ export function createMentionsPlugin(): PluginDefinition {
         trigger: '@',
         priority: 60,
         source: { kind: 'action', actionId: 'list_workspace_files' },
+      })
+
+      const listConversationsInputSchema = s.object({
+        query: s.optional(
+          s.string({
+            description: 'Optional filter matched case-insensitively against conversation id (#id), title, profileId, or tags',
+          }),
+        ),
+        conversationId: s.optional(
+          s.number({
+            description: 'Optional calling conversation ID to exclude from completion candidates',
+          }),
+        ),
+        limit: s.optional(s.integer({ minimum: 1, maximum: 50 })),
+      })
+
+      const listConversationsOutputSchema = s.object({
+        items: s.array(
+          s.object({
+            id: s.string(),
+            label: s.string(),
+            insertText: s.string(),
+            hint: s.string(),
+            icon: s.string(),
+            reference: s.object({
+              provider: s.string(),
+              id: s.string(),
+              label: s.string(),
+              hint: s.string(),
+              icon: s.string(),
+              target: s.string(),
+            }),
+          }),
+        ),
+      })
+
+      ctx.action<
+        Infer<typeof listConversationsInputSchema>,
+        Infer<typeof listConversationsOutputSchema>
+      >({
+        id: 'list_conversations',
+        visibility: 'public',
+        description:
+          'List recent conversations as # context-reference completion items (lightweight pointers resolved via core:conversation without inlining full transcripts)',
+        inputSchema: listConversationsInputSchema,
+        outputSchema: listConversationsOutputSchema,
+        exposeToPrompt: false,
+        idempotent: true,
+        handler(input, context) {
+          const selfConvId = resolveMentionConversationId(input, context)
+          const rawQuery = (input.query ?? '').trim().toLowerCase()
+          const normalizedQuery = rawQuery.startsWith('#') ? rawQuery.slice(1) : rawQuery
+          const maxItems = input.limit ?? 20
+          const all = ctx.host.listConversations({ sort: 'updatedAt', limit: 200 })
+          const items = []
+          for (const conv of all) {
+            if (selfConvId !== undefined && conv.id === selfConvId) continue
+            const idStr = String(conv.id)
+            const title = conv.title.trim() || `Conversation #${conv.id}`
+            if (normalizedQuery !== '') {
+              const tags = Array.isArray(conv.tags) ? conv.tags.join(' ') : ''
+              const haystack = `${idStr} #${idStr} ${title} ${conv.profileId} ${tags}`.toLowerCase()
+              if (!haystack.includes(normalizedQuery)) continue
+            }
+            const label = `#${conv.id} ${title}`
+            const hint = `@${conv.profileId}`
+            items.push({
+              id: idStr,
+              label,
+              insertText: '',
+              hint,
+              icon: 'message-square',
+              reference: {
+                provider: CORE_CONVERSATION_REF_PROVIDER,
+                id: idStr,
+                label,
+                hint,
+                icon: 'message-square',
+                target: `conversation:${conv.id}`,
+              },
+            })
+            if (items.length >= maxItems) break
+          }
+          return { items }
+        },
+      })
+
+      ctx.ui.composerCompleter({
+        id: CONVERSATION_MENTIONS_COMPLETER_ID,
+        label: { en: 'Conversations', 'zh-CN': '引用会话' },
+        trigger: '#',
+        priority: 100,
+        source: { kind: 'action', actionId: 'list_conversations' },
       })
     },
   }

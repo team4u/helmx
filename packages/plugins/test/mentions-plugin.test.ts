@@ -22,6 +22,7 @@ import { ProfileService } from '@helmx/platform'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
+  CONVERSATION_MENTIONS_COMPLETER_ID,
   IGNORED_WORKSPACE_DIRS,
   MENTIONS_CATALOG_SECTION_ID,
   MENTIONS_COMPLETER_ID,
@@ -438,12 +439,12 @@ test('list_mentionable：上下文身份、Workflow 启停、待命 profileId、
   }
 })
 
-test('composerCompleter：@ 触发 action 源声明进入 listUi，停用后完整移除，重启用恢复', async () => {
+test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用后完整移除，重启用恢复', async () => {
   const env = await makeEnv()
   try {
     type CompleterSpecLike = { id: string; label: { en: string; 'zh-CN': string }; trigger: string; source: { kind: string; actionId: string }; priority?: number }
     const specs = env.host.listUi().filter((u) => u.surface === 'composer.completer' && u.pluginId === MENTIONS_PLUGIN_ID).map((c) => c.spec as CompleterSpecLike)
-    assert.equal(specs.length, 2)
+    assert.equal(specs.length, 3)
 
     const roleSpec = specs.find((s) => s.id === MENTIONS_COMPLETER_ID)
     assert.ok(roleSpec && roleSpec.trigger === '@' && roleSpec.source.kind === 'action' && roleSpec.source.actionId === 'list_mentionable' && roleSpec.priority === 100)
@@ -452,12 +453,29 @@ test('composerCompleter：@ 触发 action 源声明进入 listUi，停用后完�
     assert.ok(filesSpec && filesSpec.trigger === '@' && filesSpec.source.kind === 'action' && filesSpec.source.actionId === 'list_workspace_files' && filesSpec.priority === 60)
     assert.deepEqual(filesSpec.label, { en: 'Workspace Files', 'zh-CN': '工作区文件' })
 
+    const convSpec = specs.find((s) => s.id === CONVERSATION_MENTIONS_COMPLETER_ID)
+    assert.ok(convSpec && convSpec.trigger === '#' && convSpec.source.kind === 'action' && convSpec.source.actionId === 'list_conversations' && convSpec.priority === 100)
+    assert.deepEqual(convSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
+
+    const listAll = (await env.host.invokeAction(
+      MENTIONS_PLUGIN_ID,
+      'list_conversations',
+      { query: '' },
+      { conversationId: 1 },
+    )) as { items: Array<{ id: string; insertText: string; reference: { provider: string; id: string; target: string } }> }
+    assert.ok(listAll.items.every((item) => item.id !== '1'))
+    if (listAll.items.length > 0) {
+      assert.equal(listAll.items[0]!.insertText, '')
+      assert.equal(listAll.items[0]!.reference.provider, 'core:conversation')
+      assert.equal(listAll.items[0]!.reference.target, `conversation:${listAll.items[0]!.id}`)
+    }
+
     await env.host.disable(MENTIONS_PLUGIN_ID)
     assert.deepEqual(env.host.listUi().filter((u) => u.pluginId === MENTIONS_PLUGIN_ID), [])
     assert.equal(env.host.listActions().some((a) => a.pluginId === MENTIONS_PLUGIN_ID), false)
 
     await env.host.enable(MENTIONS_PLUGIN_ID)
-    assert.equal(env.host.listUi().filter((u) => u.surface === 'composer.completer' && u.pluginId === MENTIONS_PLUGIN_ID).length, 2)
+    assert.equal(env.host.listUi().filter((u) => u.surface === 'composer.completer' && u.pluginId === MENTIONS_PLUGIN_ID).length, 3)
   } finally {
     await env.close()
   }

@@ -1,6 +1,6 @@
-# 角色点名与工作区文件引用（`builtin:mentions`）
+# 角色点名、工作区文件与会话引用（`builtin:mentions`）
 
-`builtin:mentions` 在输入框提供 `@` 补全（角色点名 `role-mentions` 与工作区文件引用 `workspace-files`），并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话既可以通过 `@角色ID` 把子任务交给合适的专业角色，也可以通过 `@文件路径` 直接把工作区本地或远端节点上的文件作为上下文引用附带进当前消息。
+`builtin:mentions` 在输入框提供 `@` 补全（角色点名 `role-mentions` 与工作区文件引用 `workspace-files`）和 `#` 补全（会话引用 `conversation-mentions`），并在当前回合具备派工能力时向模型注入可协作的角色目录（`<available_profiles>`），让主对话既可以通过 `@角色ID` 把子任务交给合适的专业角色，也可以通过 `@文件路径` 附带工作区文件或通过 `#会话` 附带跨会话轻量指针引用（按需经 `core:conversations.{get,grep,entry,artifacts_list}` 自主回查，不整段灌入上下文）。
 
 ## 为什么好用 / 适用场景
 
@@ -70,14 +70,19 @@ helmx mentions list_workspace_files --profile-id coder --query index --json
 - **跨平台路径与排序**：所有相对路径统一规范为 POSIX `/`；空查询返回最多 `30` 条（优先根目录与浅层文档及源码文件）；非空查询按空格分词进行大小写无关匹配，按「文件名精确/前缀命中 > 文件名子串命中 > 路径命中」排序，返回最多 `30` 条。
 - **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { provider: 'core:workspace', id: relPath, label, hint, icon }`。
 
+### 4. 输入框 `#` 会话引用补全（`conversation-mentions`，`priority: 100`）
+
+通过 `ctx.ui.composerCompleter` 注册触发字符为 `#`、优先级 `100` 的补全源 `conversation-mentions`，数据源绑定到本插件幂等动作 `list_conversations`。输入 `#` 后可按会话 ID、标题、角色或标签过滤近期会话（自动排除当前会话自身），选中后附带 `provider: 'core:conversation'` 的结构化上下文引用徽章；发送时由内核解析为轻量元数据指针与产物清单摘要，并引导模型通过 `core:conversations.get`、`core:conversations.grep`、`core:conversations.entry` 与 `core:conversations.artifacts_list` 按需精准回读，绝不直接整段塞入历史记录。
+
 ## 动作、工具与 CLI 速查
 
-本插件不注册模型工具，注册 2 个公开幂等 `ctx.action`（`visibility: 'public'`，`exposeToPrompt: false`，`idempotent: true`）：
+本插件不注册模型工具，注册 3 个公开幂等 `ctx.action`（`visibility: 'public'`，`exposeToPrompt: false`，`idempotent: true`）：
 
 | 动作 | CLI 命令 | 参数与解析规则 |
 | :--- | :--- | :--- |
 | `list_mentionable` | `helmx mentions list_mentionable` | 参数：`{ query?, conversationId?, profileId? }`。目标角色解析优先级：调用上下文 `context.conversationId`（Web 会话内自动携带，服务端会话角色唯一生效）> 显式 `input.conversationId` > 显式 `input.profileId`（用于待命草稿态或 CLI）；三者皆缺报 `400 validation_error`，目标 Profile 不存在报 `404 not_found` |
 | `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline` |
+| `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `#` 引用的其他会话（自动排除 `context.conversationId` / `input.conversationId` 自身），返回 `core:conversation` 结构化上下文引用条目 |
 
 ## 配置、数据边界与停用语义
 

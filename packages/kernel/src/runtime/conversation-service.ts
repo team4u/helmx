@@ -19,6 +19,8 @@ import type {
   ConversationDetail,
   ConversationEntry,
   ConversationForkSource,
+  ConversationGrepOptions,
+  ConversationGrepResponse,
   ConversationInit,
   ConversationInputResult,
   ConversationListFilter,
@@ -435,6 +437,7 @@ export class ConversationService {
       lastRunFailureFirst: (id) => this.tracker.lastRunFailureFirst(id),
       loadSkillForConversation: this.o.toolDeps.loadSkillForConversation,
       getConversationSummary: (id) => this.getConversation(id),
+      listConversationArtifacts: (id) => this.o.artifactsSvc.list(id),
       readConversationFile: (id, rawPath, signal) =>
         this.readConversationFile(id, rawPath, { scope: 'workspace', ...(signal !== undefined ? { signal } : {}) }),
       resolvePluginContextResolver: this.o.resolvePluginContextResolver,
@@ -642,6 +645,10 @@ export class ConversationService {
 
   async getConversationEntry(id: number, entryId: number): Promise<ConversationEntry> {
     return this.detailOps.getConversationEntry(id, entryId)
+  }
+
+  async grepConversation(id: number, options: ConversationGrepOptions): Promise<ConversationGrepResponse> {
+    return this.detailOps.grepConversation(id, options)
   }
 
   async getConversationSubmission(

@@ -18,6 +18,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { Models } from '@earendil-works/pi-ai'
 import { InboxDoc, LiveDoc, type EntryId, type Harness } from '@earendil-works/pi-durable'
 import type {
+  ArtifactMetadata,
   ConversationInput,
   ConversationSummary,
   GuardedMutationExpectation,
@@ -104,6 +105,8 @@ export interface ConversationSubmitHost {
   ) => Promise<{ text: string; references?: readonly string[] }>
   /** Conversation summary reader for context reference resolution. */
   readonly getConversationSummary?: (id: number) => ConversationSummary
+  /** Artifact metadata reader for `core:conversation` pointer references. */
+  readonly listConversationArtifacts?: (id: number) => Promise<ReadonlyArray<ArtifactMetadata>> | ReadonlyArray<ArtifactMetadata>
   /** Workspace file reader for `core:workspace` context references. */
   readonly readConversationFile?: (
     id: number,
@@ -400,6 +403,10 @@ export class ConversationSubmit {
         references: prepared.finalInput.references,
         conversation: conversationSummary,
         readWorkspaceFile: (rawPath, signal) => host.readConversationFile!(id, rawPath, signal),
+        getConversationSummary: host.getConversationSummary,
+        ...(host.listConversationArtifacts !== undefined
+          ? { listConversationArtifacts: host.listConversationArtifacts }
+          : {}),
         resolvePluginContextResolver: host.resolvePluginContextResolver,
         redact: host.redact,
       })
