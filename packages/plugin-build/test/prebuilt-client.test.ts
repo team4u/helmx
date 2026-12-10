@@ -430,8 +430,10 @@ test('artifact republication is atomic for lock-free readers: a read pinned betw
   // for a same-process handle opened with FILE_SHARE_DELETE), so the held-reader half is POSIX-only.
   const reader = process.platform !== 'win32' ? await open(entryPath, 'r') : null
 
-  // The guard runs once per artifact file (entry, .gz, chunk, .gz), each time after that temp sibling is
-  // fully written and right before its rename: this pins the read interleaving at the commit point.
+  // The guard runs before every rename attempt: at least once per artifact file (entry, .gz, chunk, .gz),
+  // each time after that temp sibling is fully written and right before its rename. This pins the read
+  // interleaving at the commit point. Transient-lock retries (Windows AV / indexer) re-invoke it, so the
+  // call count is a lower bound rather than exactly one per file.
   let commits = 0
   await publish(NEW_ENTRY, NEW_CHUNK, () => {
     commits += 1
@@ -440,7 +442,10 @@ test('artifact republication is atomic for lock-free readers: a read pinned betw
     const chunk = readFileSync(chunkPath, 'utf8')
     assert.ok(chunk === OLD_CHUNK || chunk === NEW_CHUNK, `half-written chunk observed: ${JSON.stringify(chunk)}`)
   })
-  assert.equal(commits, first.files.length, 'every artifact file must be published through the guarded rename')
+  assert.ok(
+    commits >= first.files.length,
+    `every artifact file must be published through the guarded rename (got ${commits} guard calls for ${first.files.length} files)`,
+  )
   if (reader !== null) {
     const heldBytes = await reader.readFile()
     await reader.close()
