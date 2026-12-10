@@ -139,20 +139,21 @@
   transition: background 80ms ease, color 80ms ease;
 }
 
-.popover-item:focus-visible:not(:disabled),
 .popover-item-active {
   background: var(--bg-hover);
   color: var(--fg);
-  outline: none;
-  box-shadow: none;
+}
+
+.popover-item:focus-visible:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 
 @media (hover: hover) {
   .popover-item:hover:not(:disabled) {
     background: var(--bg-hover);
     color: var(--fg);
-    outline: none;
-    box-shadow: none;
   }
 }
 
@@ -168,14 +169,13 @@
 .popover-item-danger:focus-visible:not(:disabled) {
   background: var(--err-bg);
   color: var(--err);
-  box-shadow: none;
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 
 @media (hover: hover) {
   .popover-item-danger:hover:not(:disabled) {
     background: var(--err-bg);
     color: var(--err);
-    box-shadow: none;
   }
 }
 
@@ -239,7 +239,6 @@
   font-size: 12px;
   text-align: left;
   cursor: pointer;
-  outline: none;
   user-select: none;
   box-sizing: border-box;
   transition: background 80ms ease, color 80ms ease;
@@ -321,19 +320,20 @@
   color: var(--accent);
 }
 
-.helmx-dropdown-item[data-highlighted],
+.helmx-dropdown-item[data-highlighted] {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
 .helmx-dropdown-item:focus-visible:not([data-disabled]) {
   background: var(--bg-hover);
   color: var(--fg);
-  outline: none;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 @media (hover: hover) {
   .helmx-dropdown-item:hover:not([data-disabled]) {
     background: var(--bg-hover);
     color: var(--fg);
-    outline: none;
-    box-shadow: none;
   }
 }
 
@@ -347,19 +347,20 @@
   color: var(--err);
 }
 
-.helmx-dropdown-item-danger[data-highlighted],
+.helmx-dropdown-item-danger[data-highlighted] {
+  background: var(--err-bg, rgba(224, 75, 59, 0.1));
+  color: var(--err);
+}
+
 .helmx-dropdown-item-danger:focus-visible:not([data-disabled]) {
   background: var(--err-bg, rgba(224, 75, 59, 0.1));
   color: var(--err);
-  outline: none;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 @media (hover: hover) {
   .helmx-dropdown-item-danger:hover:not([data-disabled]) {
     background: var(--err-bg, rgba(224, 75, 59, 0.1));
     color: var(--err);
-    outline: none;
-    box-shadow: none;
   }
 }
 

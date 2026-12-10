@@ -15,11 +15,22 @@
  *
  * This file only exports components and TS types (Fast Refresh friendly).
  */
-import { useContext, type AriaAttributes, type AriaRole, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import {
+  useCallback,
+  useContext,
+  useRef,
+  type AriaAttributes,
+  type AriaRole,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MutableRefObject,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
-import { ScreenToolbarContext } from './primitive-helpers.js'
+import { isImeComposingEvent, ScreenToolbarContext } from './primitive-helpers.js'
 
 export type SearchBoxVariant = 'default' | 'toolbar'
 export type SearchBoxSize = 'sm' | 'md'
@@ -131,6 +142,18 @@ export function SearchBox(props: SearchBoxProps): ReactNode {
     ariaExpanded,
     ariaActiveDescendant,
   } = props
+  const internalInputRef = useRef<HTMLInputElement | null>(null)
+  const assignInputRef = useCallback(
+    (node: HTMLInputElement | null) => {
+      internalInputRef.current = node
+      if (typeof inputRef === 'function') {
+        inputRef(node)
+      } else if (inputRef !== undefined && inputRef !== null) {
+        ;(inputRef as MutableRefObject<HTMLInputElement | null>).current = node
+      }
+    },
+    [inputRef],
+  )
   const escapeClearEnabled = clearOnEscape ?? (variant === 'toolbar' || inScreenToolbar)
   const resolvedIcon = icon !== undefined ? icon : <HelmxIcon name="search" size={size === 'sm' ? 13 : 14} />
 
@@ -149,7 +172,7 @@ export function SearchBox(props: SearchBoxProps): ReactNode {
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     onKeyDown?.(event)
     if (!escapeClearEnabled || disabled || event.defaultPrevented) return
-    if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+    if (isImeComposingEvent(event)) return
     if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       event.preventDefault()
       event.stopPropagation()
@@ -166,7 +189,7 @@ export function SearchBox(props: SearchBoxProps): ReactNode {
     <div className={containerClass} style={style}>
       {resolvedIcon}
       <input
-        ref={inputRef}
+        ref={assignInputRef}
         // Shared search-box spec: never type="search" (native clear X would
         // double the custom clear button and stack a second focus ring).
         type="text"
@@ -194,6 +217,7 @@ export function SearchBox(props: SearchBoxProps): ReactNode {
           disabled={disabled}
           onClick={() => {
             onChange('')
+            internalInputRef.current?.focus({ preventScroll: true })
             onCleared?.()
           }}
         >

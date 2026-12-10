@@ -124,6 +124,8 @@ export type {
   RunPluginActionOptions,
   UsePluginActionResult,
 } from './ui/use-plugin-action.js'
+export { usePluginCommand } from './ui/use-plugin-command.js'
+export type { UsePluginCommandOptions } from './ui/use-plugin-command.js'
 export { useScreenDrawer } from './ui/use-screen-drawer.js'
 export type {
   ScreenDrawerMode,

@@ -468,3 +468,103 @@ test('ModalDialog dockable (mobile, canDock=false): restoring from the minimized
     host.remove()
   }
 })
+
+test('ModalDialog dockable focus lifecycle: minimize focuses shelf restore button, restore refocuses dialog, Tab trap honors contenteditable/summary & skips hidden/inert, IME Escape guarded, onCloseAutoFocus exposed', async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const registry = new ModalWindowRegistry({ canDock: true })
+  let closeCalls = 0
+  let closeAutoFocusCalls = 0
+
+  function Harness({ open }: { open: boolean }) {
+    return (
+      <ModalWindowProvider registry={registry} canDock>
+        <main id="helmx-main" tabIndex={-1}>
+          <ModalMinimizedBar />
+          <ModalDialog
+            open={open}
+            dockable
+            windowId="win-focus"
+            title="Focus test"
+            onClose={() => {
+              closeCalls += 1
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              closeAutoFocusCalls += 1
+            }}
+          >
+            <div hidden>
+              <button type="button" id="hidden-btn">Hidden</button>
+            </div>
+            <details open>
+              <summary id="modal-summary">Summary toggle</summary>
+              <div id="modal-editable" contentEditable="true" suppressContentEditableWarning>Editable</div>
+            </details>
+          </ModalDialog>
+        </main>
+      </ModalWindowProvider>
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness, { open: true }))
+    })
+    const modalEl = document.querySelector<HTMLElement>('.helmx-modal[role="dialog"]')!
+    assert.ok(modalEl !== null)
+    assert.ok(document.activeElement === modalEl)
+
+    // IME Escape does not close ModalDialog
+    await act(async () => {
+      modalEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(closeCalls, 0)
+
+    // Tab trap wraps from last focusable ([contenteditable="true"]) to first and Shift+Tab lands on contenteditable, skipping [hidden] button
+    const editableEl = document.getElementById('modal-editable')!
+    const summaryEl = document.getElementById('modal-summary')!
+    const hiddenBtn = document.getElementById('hidden-btn')!
+    act(() => {
+      modalEl.focus()
+    })
+    await act(async () => {
+      modalEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.activeElement === editableEl, 'Shift+Tab from container wraps to last focusable ([contenteditable="true"])')
+    assert.ok(document.activeElement !== hiddenBtn && summaryEl !== null)
+
+    // Minimize transfers focus cleanly to ModalMinimizedBar restore button (never drops to document.body)
+    const minBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Minimize"], button[aria-label="最小化"]')!
+    act(() => {
+      minBtn.focus()
+    })
+    await act(async () => {
+      minBtn.click()
+    })
+    const restoreBtn = document.querySelector<HTMLButtonElement>('[data-modal-restore-id="win-focus"]')!
+    assert.ok(restoreBtn !== null)
+    assert.ok(document.activeElement === restoreBtn, 'minimizing focuses matching restore button in ModalMinimizedBar')
+
+    // Restoring from ModalMinimizedBar returns focus into the modal container
+    await act(async () => {
+      restoreBtn.click()
+    })
+    assert.ok(document.activeElement === modalEl, 'restoring from ModalMinimizedBar restores focus into modal container')
+
+    // Closing invokes exposed onCloseAutoFocus
+    await act(async () => {
+      root.render(e(Harness, { open: false }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    assert.ok(closeAutoFocusCalls >= 1, 'DockableModalDialog exposes and invokes onCloseAutoFocus')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+  }
+})

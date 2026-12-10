@@ -48,6 +48,8 @@ import { buildTabDisplayGroups, hasRenderableMenuItems } from './tab-group-model
 import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import { TabSwitcherDialog, type TabSwitcherSection } from './TabSwitcherDialog.js'
 import { Tooltip } from './Tooltip.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
+import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { useHorizontalOverflow } from './use-horizontal-overflow.js'
 import { useTabStripReorder } from './use-tab-strip-reorder.js'
 
@@ -416,7 +418,7 @@ export function TabStrip({
 
   const handleTabListKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey) {
+      if (event.defaultPrevented || isImeComposingEvent(event) || event.ctrlKey || event.metaKey) {
         return
       }
       const key = event.key
@@ -453,6 +455,19 @@ export function TabStrip({
       if (event.altKey || event.shiftKey) {
         return
       }
+
+      if ((key === 'Delete' || key === 'Backspace') && onClose !== undefined) {
+        const currentItem = items[currentIdx]!
+        if (currentItem.fixed === true) return
+        event.preventDefault()
+        const nextFocusItem = items[currentIdx + 1] ?? items[currentIdx - 1]
+        if (nextFocusItem !== undefined) {
+          pendingKeyboardFocusKeyRef.current = nextFocusItem.key
+        }
+        onClose(currentItem.key)
+        return
+      }
+
       if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') {
         return
       }
@@ -473,7 +488,7 @@ export function TabStrip({
       setRovingKey(nextKey)
       focusTabButton(nextKey)
     },
-    [items, focusTabButton, onReorder],
+    [items, focusTabButton, onReorder, onClose],
   )
 
   const handleTabListFocusCapture = useCallback((event: ReactFocusEvent<HTMLDivElement>) => {
@@ -649,6 +664,15 @@ export function TabStrip({
     />
   )
 
+  const overflowNav = useArrowItemNavigation<HTMLDivElement>({
+    itemSelector: '.helmx-tab-strip-popover-item',
+    rowSelector: '.helmx-tab-strip-popover-row',
+    rowActionSelector: '.helmx-tab-strip-popover-close',
+    orientation: 'vertical',
+    roving: true,
+    enabled: visible && overflowOpen,
+  })
+
   const renderPopoverRow = (item: TabStripItem): ReactNode => {
     const isActive = item.key === activeKey
     const closable = item.fixed !== true && onClose !== undefined
@@ -665,6 +689,7 @@ export function TabStrip({
         <PopoverItem
           active={isActive}
           selected={isActive}
+          aria-current={isActive ? 'true' : undefined}
           className="helmx-tab-strip-popover-item"
           icon={popoverLeading}
           trailing={popoverIndicator ?? undefined}
@@ -812,7 +837,7 @@ export function TabStrip({
                   <button
                     type="button"
                     className="helmx-tab-strip-close"
-                    tabIndex={isTabStop ? 0 : -1}
+                    tabIndex={-1}
                     aria-label={`${resolvedLabels.close} ${item.label}`}
                     onClick={(event) => {
                       event.stopPropagation()
@@ -926,7 +951,12 @@ export function TabStrip({
                     subtitle={resolvedLabels.openTabsCount(items.length)}
                     divider
                   />
-                  <div className="helmx-tab-strip-popover-list">
+                  <div
+                    ref={overflowNav.containerRef}
+                    className="helmx-tab-strip-popover-list"
+                    onKeyDown={overflowNav.onKeyDown}
+                    onFocusCapture={overflowNav.onFocusCapture}
+                  >
                     {resolvedOverflowGroups !== null
                       ? resolvedOverflowGroups.map((group) => (
                           <div

@@ -226,6 +226,7 @@ export function SchemaFieldControl({
         checked={checked}
         invalid={invalid}
         disabled={disabled}
+        aria-label={ariaLabel}
         onChange={onChange}
         label={spec.switchLabel ?? (checked ? copy.switchOn : copy.switchOff)}
       />
@@ -258,6 +259,7 @@ export function SchemaFieldControl({
         rows={spec.rows ?? 3}
         invalid={invalid}
         disabled={disabled}
+        aria-label={ariaLabel}
         placeholder={placeholder}
         value={formatStringListDraft(value)}
         onChange={(e) => onChange(splitStringListDraft(e.target.value))}
@@ -302,6 +304,7 @@ export function SchemaFieldControl({
         size={size}
         invalid={invalid}
         disabled={disabled}
+        aria-label={ariaLabel}
         min={spec.minimum}
         max={spec.maximum}
         step={spec.integer === true ? 1 : 'any'}
@@ -356,6 +359,7 @@ export function SchemaFieldControl({
       type={spec.secret === true ? 'password' : 'text'}
       invalid={invalid}
       disabled={disabled}
+      aria-label={ariaLabel}
       placeholder={placeholder}
       value={scalar}
       onChange={(e) => onChange(e.target.value)}

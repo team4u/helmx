@@ -24,6 +24,7 @@ import { HelmxIcon } from '../icons.js'
 import { IconButton } from './Button.js'
 import { uiCopy } from '../ui-copy.js'
 import { useUiTranslator } from '../ui-locale-context.js'
+import { findFallbackFocusTarget } from './primitive-helpers.js'
 import {
   clampModalDockRatio,
   DEFAULT_MODAL_DOCK_RATIO,
@@ -230,7 +231,7 @@ export function ModalMinimizedBar({
       aria-label={regionLabel ?? t(uiCopy.minimizedWindowsRegion)}
       onPointerDown={(event) => registry.noteShelfPointerDown(event.nativeEvent)}
     >
-      {snap.minimizedEntries.map((entry) => {
+      {snap.minimizedEntries.map((entry, idx) => {
         const label = entry.titleText !== '' ? entry.titleText : t(uiCopy.restoreWindow)
         const renderedIcon =
           typeof entry.icon === 'string'
@@ -243,6 +244,7 @@ export function ModalMinimizedBar({
             <button
               type="button"
               className="helmx-modal-minimized-restore"
+              data-modal-restore-id={entry.id}
               title={`${t(uiCopy.restoreWindow)}: ${label}`}
               aria-label={`${t(uiCopy.restoreWindow)}: ${label}`}
               onClick={() => registry.restore(entry.id)}
@@ -259,7 +261,24 @@ export function ModalMinimizedBar({
               className="helmx-modal-minimized-close"
               label={`${t(uiCopy.close)}: ${label}`}
               disabled={entry.closeDisabled}
-              onClick={entry.close}
+              onClick={() => {
+                const siblingEntry = snap.minimizedEntries[idx + 1] ?? snap.minimizedEntries[idx - 1]
+                entry.close()
+                if (typeof document !== 'undefined') {
+                  if (siblingEntry !== undefined) {
+                    const siblingBtn = Array.from(
+                      document.querySelectorAll<HTMLButtonElement>('[data-modal-restore-id]'),
+                    ).find((btn) => btn.getAttribute('data-modal-restore-id') === siblingEntry.id)
+                    if (siblingBtn !== undefined && siblingBtn.isConnected) {
+                      siblingBtn.focus({ preventScroll: true })
+                      return
+                    }
+                  }
+                  if (document.activeElement === document.body || document.activeElement === null) {
+                    findFallbackFocusTarget()?.focus({ preventScroll: true })
+                  }
+                }
+              }}
             />
           </div>
         )

@@ -38,6 +38,8 @@ import {
 import { isPlainObject } from '@helmx/protocol'
 import { assertConversationScope, jsonClone } from './shared.js'
 import {
+  commandShortcutScopesOverlap,
+  resolveCommandShortcutScopes,
   validateUiSpecEarly,
   validateUiSpecLate,
   type UiSpecContext,
@@ -255,13 +257,13 @@ export class UiRegistry {
    */
   assertCrossPluginUnique(pluginId: string, activePluginIds: Iterable<string>): void {
     const slashOwners = new Map<string, string>();
-    const shortcutOwners = new Map<string, string>();
+    const shortcutOwners = new Map<string, Array<{ pluginId: string; scopes: ReadonlySet<string> | null }>>();
     const sweep = (ownerPluginId: string): void => {
       const list = this.ui.get(ownerPluginId);
       if (!list) return;
       for (const u of list) {
         if (u.surface !== 'commandPalette') continue;
-        const spec = u.spec as { slash?: unknown; shortcut?: unknown };
+        const spec = u.spec as { slash?: unknown; shortcut?: unknown; screenIds?: unknown };
         if (typeof spec.slash === 'string') {
           const prev = slashOwners.get(spec.slash);
           if (prev !== undefined) {
@@ -275,18 +277,24 @@ export class UiRegistry {
           slashOwners.set(spec.slash, ownerPluginId);
         }
         if (typeof spec.shortcut === 'string') {
-          const conflictKey = pluginShortcutConflictKey(spec.shortcut);
+          const scopes = resolveCommandShortcutScopes(ownerPluginId, spec.screenIds);
+          const conflictKey = pluginShortcutConflictKey(spec.shortcut, { allowBareKey: scopes !== null });
           if (conflictKey !== null) {
-            const prev = shortcutOwners.get(conflictKey);
-            if (prev !== undefined) {
-              throw new HelmxError(
-                'duplicate_command_shortcut',
-                `plugin ${ownerPluginId} declaration command shortcut ${spec.shortcut} already by plugin ${prev} occupy`,
-                409,
-                { pluginId: ownerPluginId, shortcut: spec.shortcut, ownerPluginId: prev },
-              );
+            const entries = shortcutOwners.get(conflictKey);
+            if (entries !== undefined) {
+              const collision = entries.find((entry) => commandShortcutScopesOverlap(entry.scopes, scopes));
+              if (collision !== undefined) {
+                throw new HelmxError(
+                  'duplicate_command_shortcut',
+                  `plugin ${ownerPluginId} declaration command shortcut ${spec.shortcut} already by plugin ${collision.pluginId} occupy`,
+                  409,
+                  { pluginId: ownerPluginId, shortcut: spec.shortcut, ownerPluginId: collision.pluginId },
+                );
+              }
+              entries.push({ pluginId: ownerPluginId, scopes });
+            } else {
+              shortcutOwners.set(conflictKey, [{ pluginId: ownerPluginId, scopes }]);
             }
-            shortcutOwners.set(conflictKey, ownerPluginId);
           }
         }
       }

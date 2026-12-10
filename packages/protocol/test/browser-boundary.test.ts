@@ -289,7 +289,7 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
   assert.ok(canonicalized !== undefined && canonicalized.surface === 'commandPalette')
   assert.equal(canonicalized.spec.shortcut, 'Mod+Shift+P')
 
-  for (const badShortcut of ['', '   ', 'A'.repeat(32), 'Ctrl+K', 'Mod+K', 'Shift+A', 'A'.repeat(33), 42, null, undefined]) {
+  for (const badShortcut of ['', '   ', 'A'.repeat(32), 'Ctrl+K', 'Mod+K', 'Mod+G', 'Ctrl+G', 'N', 'Shift+A', 'A'.repeat(33), 42, null, undefined]) {
     const stripped = parsePluginUiContribution({
       pluginId: 'demo:plugin',
       surface: 'commandPalette',
@@ -299,6 +299,34 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
     assert.equal(stripped.spec.shortcut, undefined)
     assert.equal(Object.hasOwn(stripped.spec, 'shortcut'), false)
   }
+
+  // Screen-scoped commands (non-empty screenIds) may declare bare single-letter shortcuts; reserved bare keys are stripped
+  const scopedBare = parsePluginUiContribution({
+    pluginId: 'demo:plugin',
+    surface: 'commandPalette',
+    spec: { id: 'c4-bare', title: 'New Note', shortcut: 'n', screenIds: ['library'] },
+  })
+  assert.ok(scopedBare !== undefined && scopedBare.surface === 'commandPalette')
+  assert.equal(scopedBare.spec.shortcut, 'N')
+
+  for (const badBare of ['/', 'Escape', 'Enter', 'Space', 'Tab', '0', '.']) {
+    const stripped = parsePluginUiContribution({
+      pluginId: 'demo:plugin',
+      surface: 'commandPalette',
+      spec: { id: 'c4-bad-bare', title: 'Bad Bare', shortcut: badBare, screenIds: ['library'] },
+    })
+    assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
+    assert.equal(Object.hasOwn(stripped.spec, 'shortcut'), false)
+  }
+
+  const invalidScreenIdsBare = parsePluginUiContribution({
+    pluginId: 'demo:plugin',
+    surface: 'commandPalette',
+    spec: { id: 'c4-empty-screens', title: 'Bad Scope', shortcut: 'N', screenIds: [] },
+  })
+  assert.ok(invalidScreenIdsBare !== undefined && invalidScreenIdsBare.surface === 'commandPalette')
+  assert.equal(Object.hasOwn(invalidScreenIdsBare.spec, 'screenIds'), false)
+  assert.equal(Object.hasOwn(invalidScreenIdsBare.spec, 'shortcut'), false)
 
   // Command target parsing: trims non-empty single-line strings <= 512 chars, strips invalid values
   const targetClean = parsePluginUiContribution({
@@ -599,11 +627,12 @@ test('skills.kits_* core operations keep the original HTTP/CLI contract and dele
   )
 })
 
-test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single-chord grammar, reserved list, and IME code matching', () => {
+test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single-chord grammar, platform Mod, bare keys, reserved list, and IME code matching', () => {
   const dot = parsePluginCommandShortcut('Ctrl+.')
   assert.deepEqual(dot, {
     canonical: 'Ctrl+.',
     primary: 'ctrl',
+    bare: false,
     alt: false,
     shift: false,
     key: '.',
@@ -613,24 +642,67 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
   assert.equal(parsePluginCommandShortcut('shift+alt+mod+p')?.canonical, 'Mod+Alt+Shift+P')
   assert.equal(parsePluginCommandShortcut('Mod+0')?.code, 'Digit0')
 
+  // Screen-scoped bare keys (A-Z only, rejected without allowBareKey)
+  assert.equal(parsePluginCommandShortcut('N'), null)
+  assert.deepEqual(parsePluginCommandShortcut('n', { allowBareKey: true }), {
+    canonical: 'N',
+    primary: 'none',
+    bare: true,
+    alt: false,
+    shift: false,
+    key: 'N',
+    keyLower: 'n',
+    code: 'KeyN',
+  })
+  for (const badBare of ['/', 'Escape', 'Enter', 'Space', 'Tab', '0', '.', 'NA', 'Shift+N']) {
+    assert.equal(
+      parsePluginCommandShortcut(badBare, { allowBareKey: true }),
+      null,
+      `expected invalid bare shortcut "${badBare}" to return null`,
+    )
+  }
+
   for (const bad of ['', '   ', 'K', 'Shift+A', 'Alt+Shift+P', 'Mod+Ctrl+P', 'Mod+Mod+P', 'Mod+Shift+F1', 'Ctrl+K L']) {
     assert.equal(parsePluginCommandShortcut(bad), null, `expected invalid shortcut "${bad}" to return null`)
   }
 
-  for (const reserved of ['Mod+K', 'Ctrl+K', 'Mod+/', 'Mod+J', 'Mod+I', 'Mod+B', 'Mod+Shift+O', 'Ctrl+Shift+O', 'Ctrl+;', 'Ctrl+L', 'Mod+L', 'Ctrl+O']) {
+  for (const reserved of ['Mod+K', 'Ctrl+K', 'Mod+/', 'Mod+J', 'Mod+I', 'Mod+B', 'Mod+G', 'Ctrl+G', 'Mod+Shift+O', 'Ctrl+Shift+O', 'Ctrl+;', 'Ctrl+L', 'Mod+L', 'Ctrl+O']) {
     assert.equal(isReservedPluginCommandShortcut(reserved), true, `expected ${reserved} to be reserved`)
     assert.equal(matchesPluginCommandShortcut({ key: '.', code: 'Period', ctrlKey: true, metaKey: true }, reserved), false)
   }
   assert.equal(isReservedPluginCommandShortcut('Ctrl+.'), false)
+  assert.equal(isReservedPluginCommandShortcut('N', { allowBareKey: true }), false)
   assert.equal(pluginShortcutConflictKey('Mod+P'), pluginShortcutConflictKey('Ctrl+P'))
+  assert.notEqual(
+    pluginShortcutConflictKey('N', { allowBareKey: true }),
+    pluginShortcutConflictKey('Mod+N'),
+    'bare key conflict bucket must remain disjoint from Mod/Ctrl chords',
+  )
 
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true }, 'Ctrl+.'), true)
   assert.equal(matchesPluginCommandShortcut({ key: '。', code: 'Period', ctrlKey: true }, 'Ctrl+.'), true)
-  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'Period', ctrlKey: true, isComposing: false }, 'Ctrl+.'), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'Period', keyCode: 229, ctrlKey: true, isComposing: false }, 'Ctrl+.'), true)
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, isComposing: true }, 'Ctrl+.'), false)
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, metaKey: true }, 'Ctrl+.'), false)
-  assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, shiftKey: true }, 'Mod+Shift+P'), true)
-  assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, shiftKey: true }, 'Mod+Shift+P'), true)
+
+  // Strict platform Mod semantics: Apple requires metaKey && !ctrlKey; non-Apple requires ctrlKey && !metaKey
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: true }), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, ctrlKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: false }), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: false }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, metaKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: false }), false)
+
+  // Bare key matching: requires allowBareKey and rejects any held modifier or IME composition / keyCode 229
+  assert.equal(matchesPluginCommandShortcut({ key: 'n' }, 'N'), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'n' }, 'N', { allowBareKey: true }), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'N', code: 'KeyN' }, 'n', { allowBareKey: true }), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'n', shiftKey: true }, 'N', { allowBareKey: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'n', ctrlKey: true }, 'N', { allowBareKey: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'n', metaKey: true }, 'N', { allowBareKey: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'n', altKey: true }, 'N', { allowBareKey: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'n', isComposing: true }, 'N', { allowBareKey: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'KeyN', keyCode: 229, isComposing: false }, 'N', { allowBareKey: true }), false)
 
   // Platform shortcut display formatting
   assert.equal(formatShortcutDisplay('Mod+K', { apple: true }), '⌘K')
@@ -650,6 +722,8 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
   assert.equal(formatShortcutDisplay('Ctrl+.', { apple: true }), 'Ctrl+.')
   assert.equal(formatShortcutDisplay('Ctrl+Shift+/', { apple: true }), 'Ctrl+Shift+/')
   assert.equal(formatShortcutDisplay('Ctrl+Shift+/', { apple: false }), 'Ctrl+Shift+/')
+  assert.equal(formatShortcutDisplay('n', { apple: true }), 'N')
+  assert.equal(formatShortcutDisplay('n', { apple: false }), 'N')
   assert.equal(formatShortcutDisplay('Esc × 2', { apple: true }), 'Esc × 2')
   assert.equal(typeof isApplePlatform(), 'boolean')
 })

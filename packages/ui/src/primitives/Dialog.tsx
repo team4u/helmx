@@ -1,6 +1,11 @@
 import React from 'react'
 import * as RadixDialog from '@radix-ui/react-dialog'
-import { OverlayLayerContext, useDialogFocusReturn, useOverlayLayer } from './primitive-helpers.js'
+import {
+  isImeComposingEvent,
+  OverlayLayerContext,
+  useDialogFocusReturn,
+  useOverlayLayer,
+} from './primitive-helpers.js'
 import { useUiScopeId } from '../ui-scope-context.js'
 
 const DialogInlineContext = React.createContext<boolean>(false)
@@ -141,6 +146,7 @@ export const DialogContent = React.forwardRef<
   tabIndex,
   onOpenAutoFocus,
   onCloseAutoFocus,
+  onEscapeKeyDown,
   onPointerDownOutside,
   onInteractOutside,
   ...props
@@ -177,6 +183,13 @@ export const DialogContent = React.forwardRef<
       style={layeredStyle}
       onOpenAutoFocus={focusReturn.onOpenAutoFocus}
       onCloseAutoFocus={focusReturn.onCloseAutoFocus}
+      onEscapeKeyDown={(event) => {
+        if (isImeComposingEvent(event)) {
+          event.preventDefault()
+          return
+        }
+        onEscapeKeyDown?.(event)
+      }}
       onPointerDownOutside={(event) => {
         if (shouldExemptDialogOutsideEvent(contentRef.current, event)) {
           event.preventDefault()

@@ -45,9 +45,8 @@
 }
 
 .helmx-select-trigger:focus-visible {
-  outline: none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .helmx-select-trigger:disabled {
@@ -61,7 +60,6 @@
 }
 
 .helmx-select-trigger[aria-invalid='true']:focus-visible {
-  outline: none;
   border-color: var(--err);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
 }
@@ -191,6 +189,11 @@
   user-select: none;
 }
 
+.helmx-select-multi-check {
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
 .helmx-select-sm .helmx-select-trigger {
   height: var(--control-h-sm);
   padding: 0 7px 0 8px;
@@ -235,19 +238,20 @@
 }
 
 .helmx-select-option[data-highlighted],
-.helmx-select-option:focus-visible:not(:disabled):not([data-disabled]),
 .helmx-select-option.highlighted:not(:disabled) {
   background: var(--bg-hover);
   color: var(--fg);
-  outline: none;
-  box-shadow: none;
+}
+
+.helmx-select-option:focus-visible:not(:disabled):not([data-disabled]) {
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 2px var(--border-focus);
 }
 @media (hover: hover) {
   .helmx-select-option:hover:not(:disabled):not([data-disabled]) {
     background: var(--bg-hover);
     color: var(--fg);
-    outline: none;
-    box-shadow: none;
   }
 }
 

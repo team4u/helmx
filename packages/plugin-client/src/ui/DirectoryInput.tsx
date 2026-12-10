@@ -2,7 +2,7 @@
  * Shared working directory / file form control (`DirectoryInput`).
  * Exports only the component and its props type (Fast Refresh compliant).
  */
-import { useContext, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { Button, Input } from '@helmx/ui'
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
@@ -71,6 +71,9 @@ export function DirectoryInput({
   const hostPort = useContext(PluginClientHostContext)
   const nodes = useOptionalHostNodes()
   const [pickerOpen, setPickerOpen] = useState(false)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const shouldFocusInputOnCloseRef = useRef(false)
 
   const copy = useMemo(
     () => mergeDirectoryPickerCopy(resolveDirectoryPickerCopy(localeProp ?? hostLocale), copyOverride),
@@ -97,9 +100,35 @@ export function DirectoryInput({
     setPickerOpen(false)
   }, [resetKey])
 
+  useEffect(() => {
+    if (pickerOpen || !shouldFocusInputOnCloseRef.current) return
+    shouldFocusInputOnCloseRef.current = false
+    const focusInput = (): void => {
+      const input = inputRef.current
+      if (input !== null && input.isConnected && !input.disabled) {
+        input.focus({ preventScroll: true })
+      }
+    }
+    focusInput()
+    if (typeof window === 'undefined') return
+    const timer = window.setTimeout(() => {
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      if (
+        active === null ||
+        active === document.body ||
+        active === document.documentElement ||
+        active === triggerRef.current
+      ) {
+        focusInput()
+      }
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [pickerOpen])
+
   return (
     <div className={className ? `cwd-picker-row ${className}` : 'cwd-picker-row'}>
       <Input
+        ref={inputRef}
         id={id}
         name={name}
         type="text"
@@ -116,6 +145,7 @@ export function DirectoryInput({
         onKeyDown={onKeyDown}
       />
       <Button
+        ref={triggerRef}
         type="button"
         size={size}
         icon={mode === 'file' ? 'file' : 'folder-open'}
@@ -138,6 +168,7 @@ export function DirectoryInput({
         listDirs={listDirsProp}
         onClose={() => setPickerOpen(false)}
         onSelect={(dir) => {
+          shouldFocusInputOnCloseRef.current = true
           setPickerOpen(false)
           onChange(dir)
         }}

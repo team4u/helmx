@@ -353,3 +353,77 @@ test('ConfirmDialog 支持在 description 下方渲染可选 children 内容', (
   assert.ok(html.includes('custom-confirm-extra'))
   assert.ok(html.includes('同时删除关联附件'))
 })
+
+test('ConfirmDialog 焦点回收与 IME Escape 保护：受控关闭恢复触发器焦点，IME 组合态 Escape 不误关闭', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+
+  let openState = false
+  let cancelCount = 0
+
+  function Harness({ open }: { open: boolean }) {
+    return e(
+      'main',
+      { id: 'helmx-main', tabIndex: -1 },
+      e('button', { type: 'button', id: 'confirm-opener' }, 'Delete'),
+      e(ConfirmDialog, {
+        open,
+        inline: true,
+        onOpenChange: (next: boolean) => {
+          openState = next
+        },
+        title: '确认删除？',
+        description: '不可恢复',
+        danger: true,
+        onConfirm: () => {},
+        onCancel: () => {
+          cancelCount += 1
+        },
+      }),
+    )
+  }
+
+  try {
+    await act(async () => {
+      root.render(e(Harness, { open: false }))
+    })
+    const opener = document.getElementById('confirm-opener') as HTMLButtonElement
+    act(() => {
+      opener.focus()
+    })
+    assert.ok(document.activeElement === opener)
+
+    openState = true
+    await act(async () => {
+      root.render(e(Harness, { open: true }))
+    })
+    const alertContent = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+    assert.ok(alertContent !== null)
+
+    // IME composition Escape (both isComposing and keyCode=229) must not close or call onCancel
+    const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })
+    const key229Esc = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true })
+    await act(async () => {
+      alertContent.dispatchEvent(imeEsc)
+      alertContent.dispatchEvent(key229Esc)
+    })
+    assert.equal(openState, true, 'IME Escape must keep ConfirmDialog open')
+    assert.equal(cancelCount, 0, 'IME Escape must not invoke onCancel')
+
+    // Closing ConfirmDialog restores focus to opener (never drops to document.body)
+    openState = false
+    await act(async () => {
+      root.render(e(Harness, { open: false }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    assert.ok(document.activeElement === opener, 'controlled ConfirmDialog restores focus to opener on close')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

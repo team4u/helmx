@@ -184,6 +184,13 @@ export {
   subscribeOverlayStack,
   getOpenOverlayCount,
   useHasOpenOverlay,
+  isImeComposingEvent,
+  useDialogFocusReturn,
+} from './primitives/primitive-helpers.js'
+export type {
+  ImeComposingEventLike,
+  DialogFocusReturnOptions,
+  DialogFocusReturnHandlers,
 } from './primitives/primitive-helpers.js'
 export { ModalDialog } from './primitives/ModalDialog.js'
 export type { ModalDialogProps, ModalDialogSize } from './primitives/ModalDialog.js'

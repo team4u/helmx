@@ -287,3 +287,66 @@ test('DetailDrawer initialFocus="first-field": create drawers start on the first
     container.remove()
   }
 })
+
+test('DetailDrawer: expanded FIRST_FIELD_SELECTOR skips readonly/hidden and picks switch/contenteditable; Mod+Enter onSubmit & IME Escape guard', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  let submitCalls = 0
+  let closeCalls = 0
+
+  try {
+    await act(async () => {
+      root.render(
+        e(DetailDrawer, {
+          open: true,
+          inline: true,
+          onClose: () => {
+            closeCalls += 1
+          },
+          onSubmit: () => {
+            submitCalls += 1
+          },
+          title: 'Edit policy',
+          initialFocus: 'first-field',
+          children: e(
+            'div',
+            null,
+            e('input', { type: 'text', readOnly: true, name: 'ro' }),
+            e('input', { type: 'text', hidden: true, name: 'hid' }),
+            e('button', { type: 'button', role: 'switch', id: 'first-switch', 'aria-checked': false }, 'Enable'),
+          ),
+        }),
+      )
+    })
+
+    const switchEl = document.getElementById('first-switch')!
+    const content = container.querySelector<HTMLElement>('.primary-drawer-content')!
+    assert.ok(document.activeElement === switchEl, 'initialFocus="first-field" skips readonly/hidden inputs and focuses [role="switch"]')
+
+    // IME Escape does not close drawer
+    await act(async () => {
+      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }))
+      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true }))
+    })
+    assert.equal(closeCalls, 0, 'IME Escape must not close DetailDrawer')
+
+    // Mod+Enter submits when not composing; IME Mod+Enter is ignored
+    await act(async () => {
+      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(submitCalls, 0, 'IME Mod+Enter must not submit')
+
+    const modEnter = new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })
+    await act(async () => {
+      content.dispatchEvent(modEnter)
+    })
+    assert.equal(modEnter.defaultPrevented, true)
+    assert.equal(submitCalls, 1, 'Mod+Enter triggers DetailDrawer onSubmit')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

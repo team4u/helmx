@@ -9,7 +9,7 @@ import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 
 ensureHappyDom()
 const ReactDOMClient = await import('react-dom/client')
-const { Select, UiLocaleProvider } = await import('../src/index.js')
+const { MultiSelect, Select, UiLocaleProvider } = await import('../src/index.js')
 
 const e = React.createElement
 
@@ -232,7 +232,8 @@ test('Select multiple: 渲染多选触发器、全选与清空操作栏及复选
   assert.match(html, /aria-label="模型多选"/)
   assert.match(html, /Select all/)
   assert.match(html, /Clear/)
-  assert.match(html, /role="checkbox"/)
+  assert.doesNotMatch(html, /role="checkbox"/, 'MultiSelect options must not nest focusable role="checkbox" inside role="option"')
+  assert.match(html, /helmx-select-multi-check/)
   assert.match(html, /Model 1/)
   assert.match(html, /Model 2/)
   assert.match(html, /200K/)
@@ -307,17 +308,7 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
       root.render(renderSelect())
     })
 
-    const checkboxes = container.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')
-    assert.equal(checkboxes.length, 5)
-    await act(async () => {
-      checkboxes[0]!.click()
-    })
-    assert.deepEqual(changes, [['a']], 'clicking Checkbox must invoke onValuesChange once, not twice')
-
-    await act(async () => {
-      root.render(renderSelect())
-    })
-
+    assert.equal(container.querySelectorAll('[role="option"] [role="checkbox"]').length, 0, 'no nested focusable checkbox inside role="option"')
     const viewport = container.querySelector<HTMLElement>('.helmx-select-viewport')
     const listbox = container.querySelector<HTMLElement>('[role="listbox"]')
     const trigger = container.querySelector<HTMLButtonElement>('.helmx-select-trigger')
@@ -330,9 +321,18 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
     assert.equal(searchCombobox.getAttribute('aria-controls'), listbox.id)
     assert.equal(listbox.getAttribute('aria-activedescendant'), null, 'no active descendant before navigation')
 
+    const optionRows = container.querySelectorAll<HTMLElement>('[role="option"]')
+    assert.equal(optionRows.length, 5)
     await act(async () => {
-      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      optionRows[0]!.click()
     })
+    assert.deepEqual(changes, [['a']], 'clicking option row must invoke onValuesChange once, not twice')
+
+    await act(async () => {
+      root.render(renderSelect())
+    })
+    assert.equal(listbox.getAttribute('aria-activedescendant'), optionRows[0]!.id, 'clicking option updates active descendant to clicked option')
+
     await act(async () => {
       viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
@@ -361,6 +361,16 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
     })
     assert.deepEqual(changes[changes.length - 1], ['a', 'c'], 'Enter toggles highlighted option')
 
+    // IME composition and modifier keys are ignored by MultiSelect key handler
+    await act(async () => {
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }))
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true }))
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', shiftKey: true, bubbles: true, cancelable: true }))
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+    })
+    assert.equal(listbox.getAttribute('aria-activedescendant'), highlighted.id, 'modifier chords do not hijack MultiSelect navigation')
+    assert.deepEqual(changes[changes.length - 1], ['a', 'c'], 'IME composing Enter does not toggle option')
+
     const searchInput = container.querySelector<HTMLInputElement>('.helmx-select-search input')
     assert.ok(searchInput !== null)
     const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
@@ -379,6 +389,76 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
       setLocale('zh-CN')
     })
     assert.equal(container.querySelector('.helmx-select-empty')?.textContent, '无匹配选项')
+
+    // Escape in MultiSelect search box clears non-empty query via clearOnEscape
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput.value, '', 'clearOnEscape clears MultiSelect search query on Escape')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
+test('MultiSelect (non-inline popover): 1st Escape clears non-empty search query and keeps popover open; 2nd Escape closes popover in one press', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const options: SelectOption<string>[] = [
+    { value: 'a', label: 'Alpha' },
+    { value: 'b', label: 'Beta' },
+    { value: 'c', label: 'Charlie' },
+    { value: 'd', label: 'Delta' },
+    { value: 'e', label: 'Echo' },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(MultiSelect, {
+          value: [],
+          options,
+          onChange: () => {},
+          'aria-label': 'Filter tags',
+        }),
+      )
+    })
+
+    const trigger = container.querySelector<HTMLButtonElement>('.helmx-select-trigger')
+    assert.ok(trigger !== null)
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+
+    await act(async () => {
+      trigger.click()
+    })
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true', 'clicking trigger opens popover')
+
+    const searchInput = document.body.querySelector<HTMLInputElement>('.helmx-select-search input')
+    assert.ok(searchInput !== null, 'non-inline MultiSelect renders search input inside popover')
+
+    const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    await act(async () => {
+      searchInput.focus()
+      nativeValueSetter?.call(searchInput, 'alp')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    assert.equal(searchInput.value, 'alp')
+
+    // 1st Escape: clears non-empty query and keeps popover open
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput.value, '', '1st Escape clears search query')
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true', '1st Escape keeps popover open')
+
+    // 2nd Escape (with empty query): closes popover immediately without extra Escape
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false', '2nd Escape closes popover in a single press')
   } finally {
     await act(async () => {
       root.unmount()

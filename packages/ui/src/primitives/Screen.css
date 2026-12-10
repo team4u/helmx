@@ -73,15 +73,12 @@
   cursor: pointer;
 }
 .pane-title-btn:focus-visible {
-  outline: none;
   background: var(--bg-hover);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 @media (hover: hover) {
   .pane-title-btn:hover {
-    outline: none;
     background: var(--bg-hover);
-    box-shadow: none;
   }
 }
 
@@ -316,10 +313,9 @@
 }
 
 .screen-section-toggle:focus-visible {
-  outline: none;
   background: var(--bg-hover);
   color: var(--fg);
-  box-shadow: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 .screen-section-chevron {
