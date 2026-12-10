@@ -103,8 +103,8 @@ export interface SidebarItemSpec extends UiSpecBase {
   /**
    * Doc-driven attention badge declaration: the host subscribes to this
    * plugin's public doc and renders a generic count badge (or quiet activity
-   * dot) on the sidebar view row and the activity-rail quick entry — no
-   * plugin-id special casing anywhere.
+   * dot) on the sidebar view row and a pure StatusLight dot on the
+   * activity-rail quick entry — no plugin-id special casing anywhere.
    */
   badge?: SidebarItemBadgeSpec
   /**

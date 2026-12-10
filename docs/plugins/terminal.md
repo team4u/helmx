@@ -5,7 +5,7 @@
 ## 为什么好用 / 适用场景
 
 - **零原生依赖、免 SSH 直连远端节点**：复用 EnvFabric 专用子进程双向管道通道（`openPipeProcess` / `/ws/node-pipe`），`@helmx/node` 维持零 C++ 编译（仅 `birpc` + `ws` 两个纯 JS 依赖），关闭浏览器、Hub 重启甚至 `@helmx/node` 自升级期间，节点上的 `tmux` pane 业务进程与 PTY 持续运行。
-- **证据化状态引擎与冷静状态灯**：将客观进程态（`processState`）、带来源与置信度的观测信号（`agentSignal`）与用户未读态（`unreadAttention`）彻底拆分，面向 `agy`、`claude`、`codex` 与通用 Shell 构建分层证据化状态机；前端 100% 对齐 Conversation 状态灯语义（空闲/未知/已读退出零绿灯、零「运行中」噪声胶囊），同步透传至顶层 `WorkspaceTabBar`、`TabStrip`、侧栏、节点槽位与 Activity Rail 角标；点开终端只清未读，不篡改等待人工确认的 `needs_attention` 态。
+- **证据化状态引擎与冷静状态灯**：将客观进程态（`processState`）、带来源与置信度的观测信号（`agentSignal`）与用户未读态（`unreadAttention`）彻底拆分，面向 `agy`、`claude`、`codex` 与通用 Shell 构建分层证据化状态机；前端 100% 对齐 Conversation 状态灯语义（空闲/未知/已读退出零绿灯、零「运行中」噪声胶囊），同步透传至顶层 `WorkspaceTabBar`、`TabStrip`、侧栏、节点槽位与 Activity Rail 状态灯；点开终端只清未读，不篡改等待人工确认的 `needs_attention` 态。
 - **极简 Quiet Surface 视口与全端一致输入体验**：全屏与右侧工作台各自只保留一条统一顶栏（零重复头部栏），搜索栏、已复制提示与回底按钮均以零占位浮层悬停于画布四角；桌面端提供零重排悬浮 `SendBox`（支持 `[+]` 插入 `@ 文件` 与图片上传、行首 `/` 唤出自定义快捷宏补全、ESC/`0x9b` 消毒、40ms 提交延迟、仅插入模式与 `Esc` 收起）以及可固定（Pin/Unpin）的桌面端快捷宏浮层 `DesktopShortcutPopover` 与统一的右侧「快捷按键与宏」管理抽屉（`TerminalShortcutsDrawer`，内含「快捷宏」与「移动按键栏」双页签，服务端 `preferences` 跨设备持久化同步）；移动端采用一体式 `--bg-subtle` 底坞托盘承载同族微圆角 `SendBox`、7×2 对齐网格/单行边缘渐隐按键栏（始终保留用户展开/收起状态与切换按钮，完整支持 `Ctrl` / `Alt` / `Shift` 三态状态机）与三页签底部扩展坞（`快捷宏` | `功能键 Fn & 符号` | `裸键 ABC`，三处同步暴露粘滞修饰键用于临时组合键且硬锁 xterm 隐藏输入框）。
 - **与 Helmx 编排和工作台深度融合**：既可在顶层标签与 Helmx 对话、`builtin:changes` 原生左右分屏，也可在对话右侧工作台一键就地拉起、在链接抽屉中对远端 `localhost` 端口一键联动 `builtin:port-forward`、通过 `@` 注入脱敏后的终端输出上下文、在 `Mod+K` 秒搜并跳转待确认终端，或交由主力助理与 `builtin:workflow` 经五端平权 `ctx.action` 编排与交接。
 

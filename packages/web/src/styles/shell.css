@@ -71,31 +71,6 @@
   .rail-btn-active:hover { background: var(--nav-active-bg); color: var(--nav-active-fg); }
 }
 
-.rail-quick-badge {
-  position: absolute;
-  top: 0;
-  right: 0;
-  min-width: 13px;
-  height: 13px;
-  padding: 0 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  font-size: 9px;
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: var(--fg-on-solid);
-  box-sizing: border-box;
-  pointer-events: none;
-}
-.rail-quick-badge[data-tone='error'] { background: var(--err); }
-.rail-quick-badge[data-tone='warn'] { background: var(--warn); }
-.rail-quick-badge[data-tone='accent'] { background: var(--accent); }
-.rail-quick-badge[data-tone='ok'] { background: var(--ok); }
-.rail-quick-badge[data-tone='neutral'] { background: var(--fg-muted); }
-
 .activity-rail-quick {
   display: flex;
   flex-direction: column;

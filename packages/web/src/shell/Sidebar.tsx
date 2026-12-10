@@ -532,12 +532,7 @@ function ActivityRail({
                   }}
                 >
                   <HelmxIcon name={entry.icon} size={16} />
-                  {badge !== null && !badge.dot && badge.count > 0 && (
-                    <span className="rail-quick-badge" data-tone={badge.tone}>
-                      {sidebarBadgeCountLabel(badge.count)}
-                    </span>
-                  )}
-                  {badge !== null && badge.dot && (
+                  {badge !== null && (
                     <StatusLight
                       tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
                       size="sm"

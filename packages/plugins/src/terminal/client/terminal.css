@@ -310,7 +310,6 @@
 .term-viewport-root {
   --term-canvas-bg: #1e1e1e;
   --term-canvas-fg: #f8f8f2;
-  --term-scrollbar-thumb: rgba(248, 248, 242, 0.22);
   position: relative;
   display: flex;
   flex-direction: column;
@@ -324,13 +323,11 @@
 .term-viewport-root[data-canvas-theme='light'] {
   --term-canvas-bg: #f4f4f6;
   --term-canvas-fg: #2e313d;
-  --term-scrollbar-thumb: rgba(46, 49, 61, 0.20);
 }
 
 .term-viewport-root[data-canvas-theme='dark'] {
   --term-canvas-bg: #1e1e1e;
   --term-canvas-fg: #f8f8f2;
-  --term-scrollbar-thumb: rgba(248, 248, 242, 0.22);
 }
 
 .term-viewport-root[data-canvas-theme='light'] .term-canvas-host { color-scheme: light; }
@@ -386,8 +383,18 @@
   background-color: var(--term-canvas-bg);
 }
 
+/* Override xterm 6.0's inline 14px DOM scrollbar to match Helmx's global 8px track / 4px floating thumb. */
+.term-canvas-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 8px !important;
+}
+
 .term-canvas-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
-  border-radius: 999px;
+  box-sizing: border-box;
+  width: 8px !important;
+  left: 0 !important;
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background-clip: padding-box !important;
 }
 
 .term-canvas-host .xterm .composition-view {

@@ -1029,17 +1029,29 @@ function badgeScenarioStore(overrides: { doc?: Record<string, unknown>; specBadg
   })
 }
 
-test('Sidebar renders sidebar.item badge on the rail quick entry and the views row with honest summary', () => {
+test('Sidebar renders sidebar.item badge as a pure StatusLight dot on the rail quick entry and compact badge on the views row', () => {
   const html = renderSidebar(
     badgeScenarioStore({ doc: { attentionCount: 3, badgeTone: 'error', badgeSummary: '2 awaiting review · 1 needs attention' } }),
   )
-  // Rail 快捷入口：计数徽标 + tone + summary 进 aria/tooltip
-  const quickBtn = html.match(/<button[^>]*class="rail-btn rail-quick-btn[^"]*"[^>]*>/)?.[0] ?? ''
+  // Rail 快捷入口：与会话空间一致，只渲染无数字 StatusLight 圆点，明细留在 aria/tooltip
+  const quickBtn = html.match(/<button[^>]*class="rail-btn rail-quick-btn[^"]*"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ''
   assert.ok(quickBtn.includes('aria-label="App Center · 2 awaiting review · 1 needs attention"'), `rail quick button carries the badge summary (got: ${quickBtn})`)
   assert.ok(
-    html.includes('class="rail-quick-badge" data-tone="error"') && html.includes('>3</span>'),
-    'the rail quick entry renders the count badge with the doc-provided tone',
+    quickBtn.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-failed rail-quick-dot" data-tone="failed" aria-hidden="true"'),
+    'the rail quick entry renders a pure StatusLight dot matching the conversations rail indicator',
   )
+  assert.ok(!html.includes('rail-quick-badge'), 'the rail quick entry never renders a numeric count badge')
+  assert.ok(!quickBtn.includes('>3<'), 'the rail quick button omits numeric counts')
+
+  // 完成态（count > 0, tone = ok）：同样只亮绿色 done 状态灯，无数字
+  const doneHtml = renderSidebar(badgeScenarioStore({ doc: { attentionCount: 1, badgeTone: 'ok' } }))
+  const doneQuickBtn = doneHtml.match(/<button[^>]*class="rail-btn rail-quick-btn[^"]*"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ''
+  assert.ok(
+    doneQuickBtn.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-done rail-quick-dot" data-tone="done" aria-hidden="true"'),
+    'completed attention renders a pure done StatusLight dot on the rail quick entry',
+  )
+  assert.ok(!doneQuickBtn.includes('>1<'), 'completed attention omits numeric counts on the rail quick entry')
+
   // quickEntry 项不重复进入视图行列表
   assert.equal(html.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="App Center[^"]*"[^>]*>/), null)
   // 普通视图行（views 空间）：紧凑语义徽标 + summary aria
@@ -1058,7 +1070,7 @@ test('Sidebar renders the quiet StatusLight dot when the count is zero and hasRu
     dotHtml.includes('class="helmx-status-light helmx-status-light-sm helmx-status-light-working sidebar-view-badge-dot" data-tone="working" aria-hidden="true"'),
     'the views row renders the unified sm StatusLight dot',
   )
-  assert.ok(!dotHtml.includes('rail-quick-badge" data-tone'), 'no count badge when the count is zero')
+  assert.ok(!dotHtml.includes('rail-quick-badge'), 'no count badge on the rail quick entry')
 
   const silentHtml = renderSidebar(badgeScenarioStore({ doc: { attentionCount: 0, hasRunning: false } }))
   assert.ok(!silentHtml.includes('rail-quick-dot'), 'no dot when the doc is silent')
@@ -1091,14 +1103,15 @@ test('useSidebarBadges discovers and loads the badge doc itself; plugin disable 
       root.render(e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar)))
     })
     assert.deepEqual(docUrls, ['/api/plugins/demo-desk/docs/app-center'], 'the sidebar hook loads the declared badge doc on demand')
-    assert.ok(container.querySelector('.rail-quick-badge') !== null, 'the fetched doc drives the rendered rail quick badge')
+    assert.ok(container.querySelector('.rail-quick-dot[data-tone="blocked"]') !== null, 'the fetched doc drives the rendered rail quick StatusLight dot')
+    assert.ok(container.querySelector('.rail-quick-badge') === null, 'the rail quick entry never renders a numeric count badge')
     assert.ok(container.querySelector('.sidebar-view-badge') !== null, 'the fetched doc drives the rendered views row badge')
 
     // Simulate the SSE path of a disabled plugin: contributions vanish -> badge residue zeroed.
     await act(async () => {
       store.updateLive((state) => ({ ...state, uiContributions: [] }))
     })
-    assert.equal(container.querySelectorAll('.rail-quick-badge').length, 0, 'a disabled plugin leaves no phantom badge')
+    assert.equal(container.querySelectorAll('.rail-quick-dot').length, 0, 'a disabled plugin leaves no phantom rail dot')
     assert.equal(container.querySelectorAll('.sidebar-view-badge').length, 0, 'a disabled plugin leaves no phantom view badge')
   } finally {
     globalThis.fetch = originalFetch
