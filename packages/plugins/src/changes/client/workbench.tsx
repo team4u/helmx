@@ -8,7 +8,7 @@ import './styles.css'
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { resolveLocalizedText, usePersistedState, type LocalizedText, type SelectOption } from '@helmx/ui'
-import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
+import { usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
 import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
 import { ChangesInspectorStage } from './ChangesInspectorStage.tsx'
 import { CHG_COPY } from './copy.ts'
@@ -27,10 +27,14 @@ import {
 import { useChangesInspectorModel } from './useChangesInspectorModel.ts'
 
 const CURRENT_WORKSPACE_VALUE = '__workspace__'
+const NARROW_WORKBENCH_MAX_WIDTH = 680
 
 export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
+  const screenParams = useScreenParams()
+  const isRouteHosted = screenParams !== null
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const conversationId = props.conversation?.id ?? ctx.conversationId
   const scopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
@@ -62,6 +66,16 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
 
   const effectiveSelection = pendingParamApply ? pendingParamApply.selection : selection
   const effectiveSearchQuery = pendingParamApply?.clearSearch === true ? '' : searchQuery
+  const routeFile =
+    isRouteHosted && typeof screenParams.params.file === 'string' && screenParams.params.file !== ''
+      ? screenParams.params.file
+      : undefined
+  const activeFilePath = isRouteHosted
+    ? (pendingParamApply !== null ? pendingParamApply.selection.file : routeFile)
+    : effectiveSelection.file
+
+  const screenParamsRef = useRef(screenParams)
+  screenParamsRef.current = screenParams
 
   useEffect(() => {
     const prev = syncedParamsRef.current
@@ -71,7 +85,16 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
     syncedParamsRef.current = { conversationId, params: props.params }
     if (changedParams && hasExplicitWorkbenchParams(props.params)) {
       const applied = applyExplicitWorkbenchParams(selection, props.params!, { resetTarget: prev === null || changedConv })
-      if (!workbenchSelectionsEqual(selection, applied.selection)) setSelection(applied.selection)
+      const scope = screenParamsRef.current
+      if (scope !== null) {
+        const { file: nextRouteFile, ...persistedWithoutFile } = applied.selection
+        if (!workbenchSelectionsEqual(selection, persistedWithoutFile)) setSelection(persistedWithoutFile)
+        if ((scope.params.file ?? undefined) !== nextRouteFile) {
+          scope.setParams({ file: nextRouteFile })
+        }
+      } else if (!workbenchSelectionsEqual(selection, applied.selection)) {
+        setSelection(applied.selection)
+      }
       if (applied.clearSearch && searchQuery !== '') clearSearchQuery()
     }
   }, [conversationId, props.params, selection, searchQuery, setSelection, clearSearchQuery])
@@ -88,7 +111,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
     workspaceScope: effectiveSelection.workspaceScope,
     ...(effectiveSelection.commit !== undefined ? { commit: effectiveSelection.commit } : {}),
     ...(effectiveSelection.base !== undefined ? { base: effectiveSelection.base } : {}),
-    ...(effectiveSelection.file !== undefined ? { filePath: effectiveSelection.file } : {}),
+    ...(activeFilePath !== undefined ? { filePath: activeFilePath } : {}),
     autoSelectFirstFile: true,
     searchQuery: effectiveSearchQuery,
     ...(conversationId !== undefined ? { fallbackConversationId: conversationId, resetKey: conversationId } : {}),
@@ -124,11 +147,38 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
     return opts
   }, [showTargetSelector, conversationWorktrees, activeWorktreeId, locale])
 
-  const setFile = (file: string): void => setSelection((prev) => ({ ...prev, file }))
+  const clearRouteFile = (): void => {
+    if (screenParams !== null && screenParams.params.file !== undefined) {
+      screenParams.setParams({ file: undefined })
+    }
+  }
+
+  const selectFile = (file: string): void => {
+    if (screenParams !== null) {
+      const stageWidth = stageRef.current?.clientWidth ?? 0
+      const isNarrowDrillDown =
+        stageWidth > 0 &&
+        stageWidth <= NARROW_WORKBENCH_MAX_WIDTH &&
+        activeFilePath === undefined &&
+        model.activeFiles.length > 1
+      screenParams.setParams({ file }, isNarrowDrillDown ? { push: true } : undefined)
+      return
+    }
+    setSelection((prev) => ({ ...prev, file }))
+  }
+
+  const stepFile = (file: string): void => {
+    if (screenParams !== null) {
+      screenParams.setParams({ file })
+      return
+    }
+    setSelection((prev) => ({ ...prev, file }))
+  }
 
   return (
     <ChangesInspectorStage
       mode="workbench"
+      stageRef={stageRef}
       selection={activeSelection}
       model={model}
       targetSelectLabel={t(CHG_COPY.workbenchTargetLabel)}
@@ -138,6 +188,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
       searchQuery={effectiveSearchQuery}
       onSearchQueryChange={(q) => (q === '' ? clearSearchQuery() : setSearchQuery(q))}
       onSelectTarget={(next) => {
+        clearRouteFile()
         if (next === CURRENT_WORKSPACE_VALUE) {
           clearSearchQuery()
           setSelection((prev) => ({ worktreeScope: prev.worktreeScope, workspaceScope: prev.workspaceScope }))
@@ -147,6 +198,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
         }
       }}
       onChangeScope={(nextScope) => {
+        clearRouteFile()
         clearSearchQuery()
         setSelection((prev) => {
           if (prev.wt !== undefined) {
@@ -170,6 +222,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
         })
       }}
       onSelectCommit={(nextCommit) => {
+        clearRouteFile()
         clearSearchQuery()
         setSelection((prev) => {
           const commit = nextCommit === '' ? undefined : nextCommit
@@ -183,16 +236,21 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
           }
         })
       }}
-      onSelectFile={setFile}
-      onStepFile={setFile}
-      onBackToFiles={() =>
+      onSelectFile={selectFile}
+      onStepFile={stepFile}
+      onBackToFiles={() => {
+        if (screenParams !== null) {
+          screenParams.setParams({ file: undefined })
+          return
+        }
         setSelection((prev) => {
           const { file: _dropped, ...rest } = prev
           return rest
         })
-      }
+      }}
       onInspectRecentCommits={() => {
         if (!activeCommits[0]) return
+        clearRouteFile()
         clearSearchQuery()
         setSelection((prev) => ({
           ...(prev.wt !== undefined ? { wt: prev.wt } : {}),

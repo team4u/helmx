@@ -299,10 +299,18 @@ export function createStoreNavActions(
     } else if (active?.kind === 'workbench' && active.conversationId !== undefined) {
       frameConversationId = active.conversationId
     }
-    const nextFrame: RightStageFrame =
+    const baseFrame: Extract<RightStageFrame, { kind: 'workbench' }> =
       frameConversationId !== undefined
         ? { kind: 'workbench', conversationId: frameConversationId, tab }
         : { kind: 'workbench', tab }
+    const existingKey = rightStageFrameKey(baseFrame)
+    const existingTab = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === existingKey)
+    const preservedParams =
+      opts?.params === undefined && existingTab?.kind === 'workbench' && existingTab.params !== undefined
+        ? existingTab.params
+        : undefined
+    const nextFrame: RightStageFrame =
+      preservedParams !== undefined ? { ...baseFrame, params: preservedParams } : baseFrame
     const nextStage = openRightStageTab(nav.rightStage, nextFrame, { mode: 'pinned' })
     const nextParams =
       opts?.params !== undefined
@@ -678,6 +686,24 @@ export function createStoreNavActions(
     }
     const nav = host.getNavSlice()
     const activeRight = activeRightStageFrame(nav.rightStage)
+    if (opts?.split && activeRight?.kind === 'workbench') {
+      if (validEntries.length === 0) return
+      const nextParams: Record<string, string> = { ...(activeRight.params ?? {}) }
+      for (const [rawKey, rawValue] of validEntries) {
+        if (rawValue === undefined) delete nextParams[rawKey]
+        else if (rawValue !== '') nextParams[rawKey] = rawValue
+      }
+      const params = Object.keys(nextParams).length === 0 ? undefined : nextParams
+      const updatedFrame: RightStageFrame = {
+        kind: 'workbench',
+        ...(activeRight.conversationId !== undefined ? { conversationId: activeRight.conversationId } : {}),
+        tab: activeRight.tab,
+        ...(params !== undefined ? { params } : {}),
+      }
+      if (opts.push) host.setPendingHistoryMode('push')
+      host.patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, updatedFrame) })
+      return
+    }
     const currentTarget = opts?.split
       ? activeRight !== undefined && (activeRight.kind === 'screen' || activeRight.kind === 'overview')
         ? activeRight

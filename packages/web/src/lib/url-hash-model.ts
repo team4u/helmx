@@ -213,12 +213,17 @@ function extractScreenParams(
   return Object.keys(result).length === 0 ? undefined : result
 }
 
-/** Serialize screen params in lexicographic order (escaping handled by URLSearchParams). */
+/** Serialize screen/workbench route params in lexicographic order (escaping handled by URLSearchParams). */
 function formatScreenParams(
-  target: ResolvedTarget,
+  target: ResolvedTarget | RightStageFrame,
   prefix: string,
 ): Array<[string, string]> {
-  if ((target.kind !== 'screen' && target.kind !== 'overview') || target.params === undefined) return []
+  if (
+    (target.kind !== 'screen' && target.kind !== 'overview' && target.kind !== 'workbench') ||
+    target.params === undefined
+  ) {
+    return []
+  }
   return Object.keys(target.params)
     .filter((key) => SCREEN_PARAM_KEY_PATTERN.test(key) && !isPrototypeParamKey(key) && target.params![key] !== '')
     .sort()
@@ -293,7 +298,14 @@ export function formatRightFrameToken(
   }
   if (frame.kind === 'workbench') {
     const tab = normalizeWorkbenchTab(frame.tab)
-    return frame.conversationId !== undefined ? `wb@${frame.conversationId}/${tab}` : `wb/${tab}`
+    const base = frame.conversationId !== undefined ? `wb@${frame.conversationId}/${tab}` : `wb/${tab}`
+    if (options?.includeScreenParams === true) {
+      const paramPairs = formatScreenParams(frame, SPLIT_SCREEN_PARAM_PREFIX)
+      if (paramPairs.length > 0) {
+        return `${base}?${new URLSearchParams(paramPairs).toString()}`
+      }
+    }
+    return base
   }
   if (frame.kind === 'file') {
     const query = new URLSearchParams()
@@ -319,18 +331,35 @@ export function parseRightFrameToken(raw: string): RightStageFrame | null {
     return conversationId !== null ? { kind: 'conversation', conversationId } : null
   }
   if (raw.startsWith('wb@')) {
-    const rest = raw.slice(3)
+    const qIdx = raw.indexOf('?')
+    const pathPart = qIdx === -1 ? raw : raw.slice(0, qIdx)
+    const rest = pathPart.slice(3)
     const slash = rest.indexOf('/')
     if (slash <= 0) return null
     const conversationId = parsePositiveInt(rest.slice(0, slash))
     const tab = rest.slice(slash + 1)
     if (conversationId === null || !isValidRightTabToken(tab)) return null
-    return { kind: 'workbench', conversationId, tab: normalizeWorkbenchTab(tab) }
+    const wbParams =
+      qIdx === -1 ? undefined : extractScreenParams(new URLSearchParams(raw.slice(qIdx + 1)), SPLIT_SCREEN_PARAM_PREFIX)
+    return {
+      kind: 'workbench',
+      conversationId,
+      tab: normalizeWorkbenchTab(tab),
+      ...(wbParams !== undefined ? { params: wbParams } : {}),
+    }
   }
   if (raw.startsWith('wb/')) {
-    const tab = raw.slice(3)
+    const qIdx = raw.indexOf('?')
+    const pathPart = qIdx === -1 ? raw : raw.slice(0, qIdx)
+    const tab = pathPart.slice(3)
     if (!isValidRightTabToken(tab)) return null
-    return { kind: 'workbench', tab: normalizeWorkbenchTab(tab) }
+    const wbParams =
+      qIdx === -1 ? undefined : extractScreenParams(new URLSearchParams(raw.slice(qIdx + 1)), SPLIT_SCREEN_PARAM_PREFIX)
+    return {
+      kind: 'workbench',
+      tab: normalizeWorkbenchTab(tab),
+      ...(wbParams !== undefined ? { params: wbParams } : {}),
+    }
   }
   if (raw.startsWith('file@')) {
     const qIdx = raw.indexOf('?')
@@ -369,7 +398,10 @@ function parseRightFrameTokens(
   for (let i = tokens.length - 1; i >= 0; i -= 1) {
     const parsed = parseRightFrameToken(tokens[i]!)
     if (parsed !== null) {
-      if (sspParams !== undefined && (parsed.kind === 'screen' || parsed.kind === 'overview')) {
+      if (
+        sspParams !== undefined &&
+        (parsed.kind === 'screen' || parsed.kind === 'overview' || parsed.kind === 'workbench')
+      ) {
         return { ...parsed, params: sspParams }
       }
       return parsed
@@ -499,7 +531,11 @@ export function formatLocationHash(state: WorkspaceLocationState): string {
   if (state.rightFrame !== null) {
     const normalizedRight = normalizeRightStageFrame(state.rightFrame)
     query.push(['right', formatRightFrameToken(normalizedRight)])
-    if (normalizedRight.kind === 'screen' || normalizedRight.kind === 'overview') {
+    if (
+      normalizedRight.kind === 'screen' ||
+      normalizedRight.kind === 'overview' ||
+      normalizedRight.kind === 'workbench'
+    ) {
       query.push(...formatScreenParams(normalizedRight, SPLIT_SCREEN_PARAM_PREFIX))
     }
   }

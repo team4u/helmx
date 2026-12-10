@@ -11,7 +11,12 @@
  *   per-conversation companion memory.
  */
 
-import { isSameResolvedTarget, type ResolvedTarget } from './types.js'
+import {
+  isPrototypeParamKey,
+  isSameResolvedTarget,
+  SCREEN_PARAM_KEY_PATTERN,
+  type ResolvedTarget,
+} from './types.js'
 
 export const DEFAULT_WORKBENCH_TAB = 'artifacts'
 export const MAX_RIGHT_STAGE_TABS = 12
@@ -22,7 +27,7 @@ export type RightStageTabMode = 'pinned' | 'preview'
 
 export type RightStageFrame =
   | { kind: 'conversation'; conversationId: number }
-  | { kind: 'workbench'; conversationId?: number; tab: string }
+  | { kind: 'workbench'; conversationId?: number; tab: string; params?: Record<string, string> }
   | { kind: 'file'; conversationId: number; path: string; startLine?: number; endLine?: number }
   | { kind: 'artifact'; artifactId: string; conversationId?: number }
   | Exclude<ResolvedTarget, { kind: 'conversation' }>
@@ -59,6 +64,37 @@ function normalizePositiveInt(value: number | undefined): number | undefined {
   return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
+function normalizeFrameParams(
+  raw: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (raw === undefined) return undefined
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      SCREEN_PARAM_KEY_PATTERN.test(key) &&
+      !isPrototypeParamKey(key) &&
+      typeof value === 'string' &&
+      value !== ''
+    ) {
+      out[key] = value
+    }
+  }
+  return Object.keys(out).length === 0 ? undefined : out
+}
+
+function areFrameParamsEqual(
+  a: Record<string, string> | undefined,
+  b: Record<string, string> | undefined,
+): boolean {
+  const keysA = a ? Object.keys(a) : []
+  const keysB = b ? Object.keys(b) : []
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (a![key] !== b?.[key]) return false
+  }
+  return true
+}
+
 export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFrame {
   if (frame.kind === 'conversation') {
     return { kind: 'conversation', conversationId: frame.conversationId }
@@ -66,9 +102,13 @@ export function normalizeRightStageFrame(frame: RightStageFrame): RightStageFram
   if (frame.kind === 'workbench') {
     const tab = normalizeWorkbenchTab(frame.tab)
     const conversationId = normalizePositiveInt(frame.conversationId)
-    return conversationId !== undefined
-      ? { kind: 'workbench', conversationId, tab }
-      : { kind: 'workbench', tab }
+    const params = normalizeFrameParams(frame.params)
+    return {
+      kind: 'workbench',
+      ...(conversationId !== undefined ? { conversationId } : {}),
+      tab,
+      ...(params !== undefined ? { params } : {}),
+    }
   }
   if (frame.kind === 'file') {
     const startLine = normalizePositiveInt(frame.startLine)
@@ -133,7 +173,11 @@ export function isSameRightStageFrame(a: RightStageFrame, b: RightStageFrame): b
     return true
   }
   if (na.kind === 'workbench' && nb.kind === 'workbench') {
-    return na.conversationId === nb.conversationId && na.tab === nb.tab
+    return (
+      na.conversationId === nb.conversationId &&
+      na.tab === nb.tab &&
+      areFrameParamsEqual(na.params, nb.params)
+    )
   }
   if (na.kind === 'file' && nb.kind === 'file') {
     return (

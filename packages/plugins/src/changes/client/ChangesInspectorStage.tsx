@@ -5,7 +5,7 @@
  * automatically to container width (`@container (max-width: 680px)`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
   Badge,
   Button,
@@ -57,6 +57,7 @@ export interface ChangesInspectorStageProps {
   onBackToFiles: () => void
   onInspectRecentCommits?: () => void
   masterWidth?: number
+  stageRef?: RefObject<HTMLDivElement | null>
 }
 
 function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
@@ -120,6 +121,7 @@ export function ChangesInspectorStage({
   onBackToFiles,
   onInspectRecentCommits,
   masterWidth = mode === 'workbench' ? 260 : 300,
+  stageRef,
 }: ChangesInspectorStageProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
@@ -479,7 +481,7 @@ export function ChangesInspectorStage({
   }
 
   return (
-    <div className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
+    <div ref={stageRef} className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
       {activeSelection !== undefined ? (
         <div className="chg-wb-toolbar flex-col shrink-0">
           <div className="flex-between">

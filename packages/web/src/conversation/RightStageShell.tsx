@@ -27,6 +27,8 @@ import {
   type TabStripLabels,
   type TabSwitcherSection,
 } from '@helmx/ui'
+import { ScreenParamsContext } from '@helmx/plugin-client'
+import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import {
@@ -333,6 +335,8 @@ function RightStageTabBar({
   )
 }
 
+const EMPTY_WORKBENCH_ROUTE_PARAMS: Readonly<Record<string, string>> = Object.freeze({})
+
 function FlattenedWorkbenchFrame({
   frame,
   primaryConversationId,
@@ -352,21 +356,39 @@ function FlattenedWorkbenchFrame({
   const conversation = summary ?? detail
   const tabs = useWorkbenchTabs(convId, conversation)
   const { workbenchParams } = useWorkbenchState()
+  const { setScreenParams } = useStoreActions()
+  const routeParams = frame.params ?? EMPTY_WORKBENCH_ROUTE_PARAMS
+  const setWorkbenchRouteParams = useCallback(
+    (patch: Record<string, string | undefined>, options?: { push?: boolean }) => {
+      setScreenParams(patch, { split: true, ...(options?.push === true ? { push: true } : {}) })
+    },
+    [setScreenParams],
+  )
+  const workbenchParamScope = useMemo<ScreenParamsScope>(
+    () => ({
+      params: routeParams,
+      setParams: setWorkbenchRouteParams,
+      isSplit: true,
+    }),
+    [routeParams, setWorkbenchRouteParams],
+  )
   return (
-    <div className="right-stage-wb-frame">
-      <div className="helmx-workbench-view" data-workbench-panel={frame.tab}>
-        <WorkbenchSurfaceBody
-          conversationId={convId}
-          conversation={conversation}
-          activeTab={frame.tab}
-          tabs={tabs}
-          params={workbenchParams}
-          onResetInvalidTab={onResetInvalidTab}
-          onDirtyChange={onDirtyChange}
-          active={isActive}
-        />
+    <ScreenParamsContext.Provider value={workbenchParamScope}>
+      <div className="right-stage-wb-frame">
+        <div className="helmx-workbench-view" data-workbench-panel={frame.tab}>
+          <WorkbenchSurfaceBody
+            conversationId={convId}
+            conversation={conversation}
+            activeTab={frame.tab}
+            tabs={tabs}
+            params={workbenchParams}
+            onResetInvalidTab={onResetInvalidTab}
+            onDirtyChange={onDirtyChange}
+            active={isActive}
+          />
+        </div>
       </div>
-    </div>
+    </ScreenParamsContext.Provider>
   )
 }
 

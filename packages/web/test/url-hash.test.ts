@@ -3,12 +3,15 @@ import { test } from 'vitest'
 import { parseScreenTargetQuery } from '../src/lib/types.js'
 import {
   formatLocationHash,
+  formatRightFrameToken,
   hashHasPrimaryTarget,
   isSameLocationState,
   parseLocationHash,
+  parseRightFrameToken,
   shouldPushLocationHistory,
   type WorkspaceLocationState,
 } from '../src/lib/url-hash-model.js'
+import { rightStageFrameKey } from '../src/lib/right-stage-model.js'
 import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '../src/lib/types.js'
 
 const conversation = (conversationId: number): WorkspaceLocationState => ({
@@ -1132,4 +1135,37 @@ test('parse/format/equality/history: skill-preview 深链弹窗与 node 参数�
   const skillsHash = formatLocationHash(skillsCenterWithSkillModal)
   assert.equal(skillsHash, '#/settings/skills?node=prod&modal=skill&id=git-commit')
   assert.deepEqual(roundtrip(skillsCenterWithSkillModal), skillsCenterWithSkillModal)
+})
+
+test('workbench rightFrame supports ssp.* params roundtrip, WorkspaceScene token serialization (slash-safe tab id), and replace-by-default history policy', () => {
+  const tab = 'plugin:builtin:changes/changes'
+  const baseState: WorkspaceLocationState = {
+    ...conversation(12),
+    rightFrame: { kind: 'workbench', tab },
+  }
+  const drillDownState: WorkspaceLocationState = {
+    ...conversation(12),
+    rightFrame: { kind: 'workbench', tab, params: { file: 'packages/web/src/styles/timeline.css' } },
+  }
+
+  // 1) Address-bar hash roundtrip via ssp.*
+  const formatted = formatLocationHash(drillDownState)
+  assert.equal(
+    formatted,
+    '#/c/12?right=wb%2Fplugin%3Abuiltin%3Achanges%2Fchanges&ssp.file=packages%2Fweb%2Fsrc%2Fstyles%2Ftimeline.css',
+  )
+  assert.deepEqual(parseLocationHash(formatted), drillDownState)
+
+  // 2) State equality detects ssp.file change (so popstate back to list is never ignored),
+  //    while default history policy stays replace unless caller explicitly requests push
+  assert.equal(isSameLocationState(baseState, drillDownState), false)
+  assert.equal(shouldPushLocationHistory(baseState, drillDownState), false)
+  assert.equal(shouldPushLocationHistory(drillDownState, baseState), false)
+
+  // 3) WorkspaceScene token serialization with includeScreenParams preserves slash-containing tab IDs
+  const scopedFrame = { kind: 'workbench' as const, conversationId: 12, tab, params: { file: 'src/a.ts' } }
+  const token = formatRightFrameToken(scopedFrame, { includeScreenParams: true })
+  assert.equal(token, 'wb@12/plugin:builtin:changes/changes?ssp.file=src%2Fa.ts')
+  assert.deepEqual(parseRightFrameToken(token), scopedFrame)
+  assert.equal(rightStageFrameKey(scopedFrame), rightStageFrameKey({ kind: 'workbench', conversationId: 12, tab }))
 })

@@ -1099,4 +1099,76 @@ describe('changes-client-interactions', () => {
       dirtySlot.unmount()
     }
   })
+
+  test('ChangesWorkbenchPanel under ScreenParamsContext: narrow <=680px pushes history on file drill-down, wide >680px replaces without pushing, and back/scope clear ssp.file', async () => {
+    const harness = createChangesHarness({
+      conversationId: 1,
+      conversations: [makeConv(1)],
+      onAction: handleSampleAction,
+    })
+
+    const mounted = await harness.mount(e(components.ChangesWorkbenchPanel, { conversation: makeConv(1) }))
+    try {
+      const stage = mounted.container.querySelector<HTMLDivElement>('.chg-wb-stage')
+      assert.ok(stage !== null, 'expected .chg-wb-stage')
+
+      // 1) Wide desktop (> 680px): file click uses replace (push omitted)
+      Object.defineProperty(stage, 'clientWidth', { value: 900, configurable: true })
+      const rowApp = [...mounted.container.querySelectorAll<HTMLButtonElement>('.chg-file-row')].find((b) =>
+        (b.textContent ?? '').includes('app.ts'),
+      )
+      assert.ok(rowApp !== undefined)
+      await act(async () => {
+        rowApp.click()
+        await flushMacrotask()
+      })
+      assert.deepEqual(harness.logs.paramUpdates.at(-1), { patch: { file: 'src/app.ts' } })
+
+      // Simulate popstate / back returning to empty ssp.file
+      await mounted.setParams({})
+
+      // 2) Narrow mobile (<= 680px): list -> diff drill-down pushes history
+      Object.defineProperty(stage, 'clientWidth', { value: 390, configurable: true })
+      await act(async () => {
+        rowApp.click()
+        await flushMacrotask()
+      })
+      assert.deepEqual(harness.logs.paramUpdates.at(-1), { patch: { file: 'src/app.ts' }, push: true })
+
+      // 3) Next-file step while in diff replaces (no extra history push)
+      const nextBtn = mounted.container.querySelector<HTMLButtonElement>(
+        'button[aria-label*="Next"], button[aria-label*="下一个"]',
+      )
+      assert.ok(nextBtn !== null)
+      await act(async () => {
+        nextBtn.click()
+        await flushMacrotask()
+      })
+      assert.deepEqual(harness.logs.paramUpdates.at(-1), { patch: { file: 'assets/logo.png' } })
+
+      // 4) Back button clears ssp.file (replace / symmetric back)
+      const backBtn = mounted.container.querySelector<HTMLButtonElement>('.chg-mobile-back')
+      assert.ok(backBtn !== null)
+      await act(async () => {
+        backBtn.click()
+        await flushMacrotask()
+      })
+      assert.deepEqual(harness.logs.paramUpdates.at(-1), { patch: { file: undefined } })
+
+      // 5) Switching scope clears ssp.file so stale file doesn't leak across scopes
+      await act(async () => {
+        rowApp.click()
+        await flushMacrotask()
+      })
+      assert.deepEqual(harness.logs.paramUpdates.at(-1), { patch: { file: 'src/app.ts' }, push: true })
+      const commitTab = buttonByText(mounted.container, 'Commits')
+      await act(async () => {
+        commitTab.click()
+        await flushMacrotask()
+      })
+      assert.deepEqual(harness.logs.paramUpdates.at(-1), { patch: { file: undefined } })
+    } finally {
+      await mounted.unmount()
+    }
+  })
 })
