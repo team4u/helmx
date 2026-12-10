@@ -5,9 +5,10 @@
  *
  * `write`/`edit`: writes text atomically and performs exact/fuzzy replacements. Existing targets resolve via
  * `canonicalPath` so symlink writes hit real files and align mutex keys; new files write at lexical
- * absolute paths; read-modify-write windows share per-node canonical path mutexes via `@helmx/envfabric` `file-mutation-queue`
- * with plugin APIs. On success, `edit` computes real line-level diffs inside the lock prior to writing
- * (sole implementation in `runtime/tool-edit-diff.ts`; matches `@helmx/protocol` `EDIT_TOOL_RESULT_SCHEMA`).
+ * absolute paths; read-modify-write windows share the unified per-node canonical path mutex via
+ * `@helmx/envfabric` `file-mutation-queue` with `ScopedNodeFs` and `withTargetLock`. On success, `edit`
+ * computes real line-level diffs inside the lock prior to writing (sole implementation in
+ * `runtime/tool-edit-diff.ts`; matches `@helmx/protocol` `EDIT_TOOL_RESULT_SCHEMA`).
  */
 import type { JsonValue } from '@earendil-works/chord/json'
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable'
@@ -121,8 +122,9 @@ export function createWriteTool(deps: HelmxToolDeps): ToolRegistration<typeof wr
           return toolTextError(`invalid_path: ${initialResolved.reason}`)
         }
         const bytes = Buffer.byteLength(args.content, 'utf8')
-        // Mutex queue serializes read-modify-write windows across tools and plugins (see `@helmx/envfabric` `file-mutation-queue.ts`);
-        // creates missing parent directories recursively using target path shape rules (`win32` backslash separators).
+        // Unified mutex queue serializes read-modify-write windows across tools, `ScopedNodeFs`, and `withTargetLock`
+        // (see `@helmx/envfabric` `file-mutation-queue.ts`); creates missing parent directories recursively using
+        // target path shape rules (`win32` backslash separators).
         return await writableEnv.withMutationQueue(
           initialResolved.abs,
           async () => {

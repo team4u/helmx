@@ -473,3 +473,214 @@ describe('atomic write permissions, dangling symlinks, wait-window retarget, and
     }
   })
 })
+
+describe('unified file lock between built-in write/edit tools and ScopedNodeFs', () => {
+  it('built-in edit tool waits on unified lock held by ScopedNodeFs.updateTextCas and observes its commit without race', async () => {
+    const dir = join(rootDir, 'unified-lock-hold')
+    mkdirSync(dir, { recursive: true })
+    const target = join(dir, 'shared.md')
+    writeFileSync(target, 'status=initial\nbody=keep\n', 'utf8')
+
+    const fabric = createEnvFabric({})
+    await ensureDataDir(dir)
+    const stash = new SecretStash()
+    const deps: HelmxToolDeps = {
+      envFabric: fabric.execution,
+      dataDir: dir,
+      defaultCwd: dir,
+      hubUrl: 'http://127.0.0.1:3202',
+      redact: (t) => stash.redact(t),
+      artifacts: new ArtifactService(dir, new InMemoryArtifactRepository(), stash),
+    }
+    const scopedFs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
+    const editTool = createEditTool(deps)
+
+    let enteredUpdater!: () => void
+    const updaterEntered = new Promise<void>((resolve) => { enteredUpdater = resolve })
+    let releaseUpdater!: () => void
+    const updaterGate = new Promise<void>((resolve) => { releaseUpdater = resolve })
+
+    const updatePromise = scopedFs.updateTextCas('shared.md', async ({ content }) => {
+      enteredUpdater()
+      await updaterGate
+      return content.replace('status=initial', 'status=from-scoped-fs')
+    })
+    await updaterEntered
+
+    const expectedKey = `node:local\u0000${realpathSync.native(target)}`
+    let off: (() => void) | undefined
+    const editQueued = new Promise<void>((resolve) => {
+      off = onFileMutationEnqueue((event) => {
+        if (event.waiting && event.key === expectedKey) {
+          off?.()
+          resolve()
+        }
+      })
+    })
+
+    // Kernel `edit` targets text that only exists AFTER `updateTextCas` commits: if it bypassed the lock,
+    // it would fail with edit_failed not_found or race on disk; under the unified lock it queues and succeeds.
+    const editPromise = editTool.execute(
+      { path: 'shared.md', oldText: 'status=from-scoped-fs', newText: 'status=from-kernel-edit' },
+      makeApi(dir),
+      BACKGROUND_CONTEXT,
+    )
+    try {
+      await Promise.race([
+        editQueued,
+        editPromise.then(() => {
+          throw new Error('kernel edit unexpectedly settled before queuing behind ScopedNodeFs.updateTextCas')
+        }),
+      ])
+    } finally {
+      off?.()
+    }
+
+    releaseUpdater()
+    const [updateRes, editRes] = await Promise.all([updatePromise, editPromise])
+    assert.equal(updateRes.changed, true)
+    assert.equal(!!editRes.isError, false)
+    assert.equal(readFileSync(target, 'utf8'), 'status=from-kernel-edit\nbody=keep\n')
+  })
+
+  it('concurrent built-in write/edit tools and ScopedNodeFs (writeTextCas, editText, updateTextCas) serialize cleanly with zero lost updates', async () => {
+    const dir = join(rootDir, 'unified-lock-concurrent')
+    mkdirSync(dir, { recursive: true })
+    const target = join(dir, 'doc.md')
+
+    const fabric = createEnvFabric({})
+    await ensureDataDir(dir)
+    const stash = new SecretStash()
+    const deps: HelmxToolDeps = {
+      envFabric: fabric.execution,
+      dataDir: dir,
+      defaultCwd: dir,
+      hubUrl: 'http://127.0.0.1:3202',
+      redact: (t) => stash.redact(t),
+      artifacts: new ArtifactService(dir, new InMemoryArtifactRepository(), stash),
+    }
+    const scopedFs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
+    const writeTool = createWriteTool(deps)
+    const editTool = createEditTool(deps)
+
+    // 1. Seed via built-in `write` tool, then immediately queue `ScopedNodeFs.writeTextCas` behind a held lock
+    //    to verify `write` and `writeTextCas` strictly serialize without interleaving.
+    const initialBody = [
+      'slot-kernel-0=pending',
+      'slot-kernel-1=pending',
+      'slot-kernel-2=pending',
+      'slot-kernel-3=pending',
+      'slot-scoped-0=pending',
+      'slot-scoped-1=pending',
+      'slot-scoped-2=pending',
+      'slot-scoped-3=pending',
+      'counter=0',
+      '',
+    ].join('\n')
+
+    const seeded = await writeTool.execute(
+      { path: 'doc.md', content: 'stale-seed\n' },
+      makeApi(dir),
+      BACKGROUND_CONTEXT,
+    )
+    assert.equal(!!seeded.isError, false)
+
+    const casSeeded = await scopedFs.writeTextCas('doc.md', initialBody)
+    assert.equal(casSeeded.sha256.length, 64)
+
+    // 2. Fire 12 concurrent mutations on the SAME file across kernel `edit` (4),
+    //    `ScopedNodeFs.editText` (4), and `ScopedNodeFs.updateTextCas` (4).
+    const tasks: Array<Promise<void>> = []
+
+    for (let i = 0; i < 4; i += 1) {
+      tasks.push(
+        editTool
+          .execute(
+            { path: 'doc.md', oldText: `slot-kernel-${i}=pending`, newText: `slot-kernel-${i}=done` },
+            makeApi(dir),
+            BACKGROUND_CONTEXT,
+          )
+          .then((res) => {
+            assert.equal(!!res.isError, false, `kernel edit ${i} failed: ${JSON.stringify(res.output)}`)
+          }),
+      )
+      tasks.push(
+        scopedFs
+          .editText('doc.md', [{ oldText: `slot-scoped-${i}=pending`, newText: `slot-scoped-${i}=done` }])
+          .then((res) => {
+            assert.equal(res.changed, true)
+            assert.equal(res.totalReplacements, 1)
+          }),
+      )
+      tasks.push(
+        scopedFs
+          .updateTextCas('doc.md', async ({ content }) => {
+            // Yield inside the lock so any lock-bypass bug would immediately lose counter increments.
+            await Promise.resolve()
+            return content.replace(/counter=(\d+)/, (_, n: string) => `counter=${Number(n) + 1}`)
+          })
+          .then((res) => {
+            assert.equal(res.changed, true)
+          }),
+      )
+    }
+
+    await Promise.all(tasks)
+
+    const finalText = readFileSync(target, 'utf8')
+    for (let i = 0; i < 4; i += 1) {
+      assert.ok(finalText.includes(`slot-kernel-${i}=done`), `missing kernel edit ${i} in:\n${finalText}`)
+      assert.ok(finalText.includes(`slot-scoped-${i}=done`), `missing scopedFs edit ${i} in:\n${finalText}`)
+    }
+    assert.ok(finalText.includes('counter=4'), `lost counter update in:\n${finalText}`)
+
+    // 3. Verify built-in `write` tool queued behind `ScopedNodeFs.updateTextCas` does not overwrite mid-transaction.
+    let holdEntered!: () => void
+    const entered = new Promise<void>((resolve) => { holdEntered = resolve })
+    let releaseHold!: () => void
+    const gate = new Promise<void>((resolve) => { releaseHold = resolve })
+    const order: string[] = []
+
+    const scopedOp = scopedFs.updateTextCas('doc.md', async ({ content }) => {
+      order.push('scoped-start')
+      holdEntered()
+      await gate
+      order.push('scoped-commit')
+      return `${content}tail=from-scoped\n`
+    })
+    await entered
+
+    const expectedKey = `node:local\u0000${realpathSync.native(target)}`
+    let offWrite: (() => void) | undefined
+    const writeQueued = new Promise<void>((resolve) => {
+      offWrite = onFileMutationEnqueue((event) => {
+        if (event.waiting && event.key === expectedKey) {
+          offWrite?.()
+          resolve()
+        }
+      })
+    })
+    const writeOp = writeTool
+      .execute({ path: 'doc.md', content: 'final-overwrite\n' }, makeApi(dir), BACKGROUND_CONTEXT)
+      .then((res) => {
+        order.push('write-done')
+        return res
+      })
+    try {
+      await Promise.race([
+        writeQueued,
+        writeOp.then(() => {
+          throw new Error('kernel write settled before queuing behind ScopedNodeFs.updateTextCas')
+        }),
+      ])
+    } finally {
+      offWrite?.()
+    }
+
+    releaseHold()
+    const [, writeRes] = await Promise.all([scopedOp, writeOp])
+    assert.equal(!!writeRes.isError, false)
+    assert.deepEqual(order, ['scoped-start', 'scoped-commit', 'write-done'])
+    assert.equal(readFileSync(target, 'utf8'), 'final-overwrite\n')
+  })
+})

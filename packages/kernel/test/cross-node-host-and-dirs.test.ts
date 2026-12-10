@@ -202,6 +202,39 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
   const created = await fs.createExclusive('notes/demo.md', '# v1\n', { mkdirParents: true })
   assert.ok(created.sha256.length === 64)
 
+  // Verify `updateTextCas` and `editText` forward through `createControlledScopedNodeFs` with task tracking.
+  let enterUpdater!: () => void
+  const updaterEntered = new Promise<void>((resolve) => { enterUpdater = resolve })
+  let releaseUpdater!: () => void
+  const updaterGate = new Promise<void>((resolve) => { releaseUpdater = resolve })
+  const inFlightUpdate = fs.updateTextCas(
+    'notes/demo.md',
+    async ({ content }) => {
+      enterUpdater()
+      await updaterGate
+      return `${content}line-2\n`
+    },
+    { expectedSha256: created.sha256 },
+  )
+  await updaterEntered
+  await assert.rejects(
+    () => runtime.plugins.disable('test:cross-node-fs'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'plugin_has_live_tasks' && e.status === 409,
+  )
+  releaseUpdater()
+  const updated = await inFlightUpdate
+  assert.equal(updated.changed, true)
+  assert.equal(updated.content, '# v1\nline-2\n')
+
+  const edited = await fs.editText(
+    'notes/demo.md',
+    [{ oldText: 'line-2', newText: 'line-2-edited' }],
+    { expectedSha256: updated.sha256 },
+  )
+  assert.equal(edited.changed, true)
+  assert.equal(edited.totalReplacements, 1)
+  assert.equal(edited.content, '# v1\nline-2-edited\n')
+
   const scanned = await capturedHost.scanNodeTree('local', repoDir, { extensions: ['.md'] })
   assert.deepEqual(
     scanned.entries.map((e) => e.relPath),
@@ -219,12 +252,20 @@ test('ctx.host cross-node FS, tree scan, target lock, and readOnlyGitHistory wor
   const hist = await capturedHost.readOnlyGitHistory.listFileHistory('local', repoDir, 'notes/demo.md')
   assert.equal(hist.entries.length, 1)
   const rev = await capturedHost.readOnlyGitHistory.readFileRevision('local', repoDir, 'notes/demo.md', commitRes.rev!)
-  assert.equal(rev.content, '# v1\n')
+  assert.equal(rev.content, '# v1\nline-2-edited\n')
 
   // Disabling plugin invalidates stale handles (epoch guard).
   await runtime.plugins.disable('test:cross-node-fs')
   await assert.rejects(
     async () => fs.readText('notes/demo.md'),
+    (e: unknown) => e instanceof HelmxError && e.status === 409,
+  )
+  await assert.rejects(
+    async () => fs.updateTextCas('notes/demo.md', ({ content }) => content),
+    (e: unknown) => e instanceof HelmxError && e.status === 409,
+  )
+  await assert.rejects(
+    async () => fs.editText('notes/demo.md', [{ oldText: '# v1', newText: '# v2' }]),
     (e: unknown) => e instanceof HelmxError && e.status === 409,
   )
   await assert.rejects(

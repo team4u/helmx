@@ -119,6 +119,33 @@ function createControlledScopedNodeFs(
     stat: (relPath, signal) => run('stat', () => fs.stat(relPath, signal)),
     readText: (relPath, opts) => run('readText', () => fs.readText(relPath, opts)),
     writeTextCas: (relPath, content, opts) => run('writeTextCas', () => fs.writeTextCas(relPath, content, opts)),
+    updateTextCas: (relPath, updater, opts) =>
+      run('updateTextCas', () =>
+        fs.updateTextCas(
+          relPath,
+          (snapshot) => {
+            deps.assertContextUsable(state, epoch, 'host.scopedFs.updateTextCas.updater');
+            return updater(snapshot);
+          },
+          opts,
+        ),
+      ),
+    editText: (relPath, edits, opts) =>
+      run('editText', () =>
+        fs.editText(
+          relPath,
+          edits,
+          opts?.transformContent !== undefined
+            ? {
+                ...opts,
+                transformContent: (content) => {
+                  deps.assertContextUsable(state, epoch, 'host.scopedFs.editText.transformContent');
+                  return opts.transformContent!(content);
+                },
+              }
+            : opts,
+        ),
+      ),
     createExclusive: (relPath, content, opts) => run('createExclusive', () => fs.createExclusive(relPath, content, opts)),
     writeBinary: (relPath, bytes, opts) => run('writeBinary', () => fs.writeBinary(relPath, bytes, opts)),
     openBinaryStream: (relPath, opts) => run('openBinaryStream', () => fs.openBinaryStream(relPath, opts)),

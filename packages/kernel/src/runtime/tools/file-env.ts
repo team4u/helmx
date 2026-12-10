@@ -1,7 +1,8 @@
 /**
  * Unified execution environment adapter for `write`/`edit`: wraps a single `ExecutionEnv`
- * (the `@helmx/envfabric` substrate for local or remote nodes) with `@helmx/envfabric` `file-mutation-queue`
- * canonical lock semantics, strict UTF-8 snapshot decoding, and pre-write byte verification.
+ * (the `@helmx/envfabric` substrate for local or remote nodes) with `@helmx/envfabric`'s unified
+ * `file-mutation-queue` canonical lock (shared with `ScopedNodeFs` and `withTargetLock`),
+ * strict UTF-8 snapshot decoding, and pre-write byte verification.
  */
 import type { Context } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -49,7 +50,7 @@ export interface WritableFileEnv {
   writeFile(path: string, content: string, context: Context): Promise<void>
   /** Recursively ensure parent directory exists. */
   ensureDir(path: string, context: Context): Promise<void>
-  /** Read-modify-write mutex window (shared local/remote canonical namespace; see `@helmx/envfabric` `file-mutation-queue.ts`). */
+  /** Read-modify-write mutex window (unified canonical namespace shared with `ScopedNodeFs` and `withTargetLock`; see `@helmx/envfabric` `file-mutation-queue.ts`). */
   withMutationQueue<T>(path: string, fn: () => Promise<T>, context: Context): Promise<T>
 }
 
