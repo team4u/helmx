@@ -60,6 +60,11 @@ export const profilesMessages = {
     'zh-CN': '跟随全局默认模型配置',
   },
   'profiles.card.defaultCwd': { en: '{nodeId} · default working directory', 'zh-CN': '{nodeId} · 默认工作目录' },
+  'profiles.card.inheritNode': { en: 'Inherit node (local)', 'zh-CN': '继承节点（默认本机）' },
+  'profiles.card.inheritNodeDefaultCwd': {
+    en: 'Inherit node · default working directory',
+    'zh-CN': '继承节点 · 默认工作目录',
+  },
   'profiles.card.systemPillTitle': { en: 'Built-in system profile', 'zh-CN': '系统内置角色' },
   'profiles.card.systemPill': { en: 'System', 'zh-CN': '系统' },
   'profiles.card.noDescription': { en: 'No description', 'zh-CN': '暂无描述' },
@@ -114,8 +119,12 @@ export const profilesMessages = {
     'zh-CN': '系统内置角色，受保护',
   },
   'profiles.drawer.unboundNode': {
-    en: 'Unbound (local node)',
-    'zh-CN': '未绑定（本机 local）',
+    en: 'Inherit caller node (defaults to local)',
+    'zh-CN': '继承调用方节点（默认本机）',
+  },
+  'profiles.drawer.nodeHint': {
+    en: 'Unset inherits the caller’s node when borrowed across profiles (e.g. /btw, handoff, subagents) and defaults to local for new chats. Pinning to local or a remote node always runs this profile on that node.',
+    'zh-CN': '不绑定时，跨角色借用（如 /btw、handoff、子代理）会继承调用方节点，直接新建对话默认在本机运行；显式固定到本机或远端节点则始终在该节点执行。',
   },
   'profiles.drawer.unknownNode': { en: '{id} (unknown node)', 'zh-CN': '{id}（未知节点）' },
   'profiles.drawer.error.idRequired': { en: 'Enter a profile ID', 'zh-CN': '请输入角色 ID' },
@@ -321,6 +330,24 @@ export const profilesMessages = {
   'profiles.drawer.skills.searchAria': { en: 'Search skills', 'zh-CN': '搜索技能' },
   'profiles.drawer.skills.clearSearch': { en: 'Clear search', 'zh-CN': '清空搜索' },
   'profiles.drawer.skills.noMatches': { en: 'No matching skills', 'zh-CN': '没有匹配的技能' },
+  'profiles.drawer.activity.title': { en: 'Activity', 'zh-CN': '近期运行' },
+  'profiles.drawer.activity.viewAll': { en: 'View all in Overview', 'zh-CN': '在总览中查看全部' },
+  'profiles.drawer.activity.needsAttentionCount': {
+    en: 'Needs attention {count}',
+    'zh-CN': '需处理 {count}',
+  },
+  'profiles.drawer.activity.workingCount': { en: 'Working {count}', 'zh-CN': '运行中 {count}' },
+  'profiles.drawer.activity.totalCount': { en: 'Total {count}', 'zh-CN': '总会话 {count}' },
+  'profiles.drawer.activity.recentListAria': {
+    en: 'Recent conversations for this profile',
+    'zh-CN': '此角色的近期会话',
+  },
+  'profiles.drawer.activity.automated': { en: 'Automated', 'zh-CN': '自动化' },
+  'profiles.drawer.activity.human': { en: 'Human', 'zh-CN': '人工' },
+  'profiles.drawer.activity.empty': {
+    en: 'No conversations for this profile yet.',
+    'zh-CN': '此角色暂无会话记录。',
+  },
   'profiles.drawer.delete': { en: 'Delete profile', 'zh-CN': '删除角色' },
   'profiles.drawer.save': { en: 'Save profile', 'zh-CN': '保存角色' },
   'profiles.drawer.deleteConfirm.body': {

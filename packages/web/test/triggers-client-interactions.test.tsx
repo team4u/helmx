@@ -11,7 +11,11 @@ import { describe, beforeAll, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { PluginClientContext as PluginClientContextType, ScreenProps } from '@helmx/protocol'
+import type {
+  PluginClientContext as PluginClientContextType,
+  ProfileDetailSlotProps,
+  ScreenProps,
+} from '@helmx/protocol'
 import { resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
 import { PluginClientContext } from '@helmx/plugin-client'
 import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './helpers/builtin-clients.js'
@@ -23,6 +27,7 @@ const e = React.createElement
 interface Components {
   TriggersManagerScreen: (p: Partial<ScreenProps> & { inlineDrawer?: boolean }) => React.ReactElement
   TriggersSettingsPanel: () => React.ReactElement
+  ProfileTriggersSection: (p: ProfileDetailSlotProps) => React.ReactElement | null
 }
 
 function setInputValue(input: HTMLInputElement, value: string): void {
@@ -45,13 +50,20 @@ describe("triggers-client-interactions", () => {
 
   beforeAll(async () => {
     mountSharedPluginNamespaces()
-    const [managerMod, settingsMod] = await Promise.all([
+    const [managerMod, settingsMod, profileSectionMod] = await Promise.all([
       importBuiltinClientModule('builtin:triggers', 'manager.tsx'),
       importBuiltinClientModule('builtin:triggers', 'settings.tsx'),
+      importBuiltinClientModule('builtin:triggers', 'profile-section.tsx'),
     ])
+    assert.deepEqual(
+      Object.keys(profileSectionMod).filter((k) => k !== '__helmxClientCss').sort(),
+      ['ProfileTriggersSection'],
+      'profile-section.tsx must remain Fast Refresh compliant (component export only)',
+    )
     components = {
       TriggersManagerScreen: managerMod['TriggersManagerScreen'] as Components['TriggersManagerScreen'],
       TriggersSettingsPanel: settingsMod['TriggersSettingsPanel'] as Components['TriggersSettingsPanel'],
+      ProfileTriggersSection: profileSectionMod['ProfileTriggersSection'] as Components['ProfileTriggersSection'],
     }
   })
 
@@ -613,6 +625,163 @@ describe("triggers-client-interactions", () => {
       assert.match(setHost.textContent ?? '', /打开触发器管理/)
     } finally {
       unmountSet()
+    }
+  })
+
+  test('ProfileTriggersSection：新建态隐藏、按 profileId 过滤（含默认 assistant 与排除显式会话）、触发与导航、空态与中文', async () => {
+    setBuiltinClientStub({
+      docs: {
+        crons: {
+          version: 1,
+          jobs: [
+            { id: 'implicit-default', schedule: '0 9 * * *', text: '巡检', mode: 'isolated', keepLast: 10, enabled: true, timezone: 'UTC', catchUp: false, lastRunAt: 1_800_000_000_000 },
+            { id: 'coder-broken', schedule: '*/15 * * * *', text: '检查', mode: 'dedicated', profileId: 'coder', enabled: false, timezone: 'UTC', catchUp: false, lastError: 'node offline' },
+            { id: 'explicit-conv-cron', schedule: '0 8 * * *', text: '注入会话', targetConversationId: 42, enabled: true, timezone: 'UTC', catchUp: false },
+          ],
+        },
+        webhooks: {
+          webhooks: [
+            { id: 'default-hook', hasSecret: true, description: '默认入站', mode: 'isolated', keepLast: 5, createdAt: 1_800_000_000_000 },
+            { id: 'coder-ci', hasSecret: true, description: 'CI 告警', mode: 'isolated', profileId: 'coder', keepLast: 10, createdAt: 1_800_000_000_000 },
+            { id: 'explicit-conv-hook', hasSecret: true, targetConversationId: 42, createdAt: 1_800_000_000_000 },
+          ],
+        },
+      },
+      conversations: [
+        {
+          id: 951,
+          title: 'Webhook · coder-ci',
+          profileId: 'coder',
+          ownedBy: 'helmx',
+          tags: ['trigger', 'webhook:coder-ci'],
+          cwd: '/tmp',
+          model: 'faux/faux-1',
+          thinkingLevel: '',
+          status: 'error',
+          lastError: 'hook failed',
+          stateChangeSeq: 1,
+          completionSeq: 1,
+          unread: false,
+          pinned: false,
+          pendingAskCount: 0,
+          createdAt: 1_800_000_100_000,
+          updatedAt: 1_800_000_105_000,
+        },
+      ],
+    })
+
+    try {
+      // 1. Create mode returns null (zero clutter)
+      const spyNew = makeSpyCtx()
+      const newMount = await mount(
+        spyNew,
+        e(components.ProfileTriggersSection, { profileId: 'assistant', isNew: true, disabled: false }),
+      )
+      try {
+        assert.equal(newMount.host.textContent, '')
+        assert.ok(newMount.host.querySelector('[data-profile-triggers-section]') === null)
+      } finally {
+        newMount.unmount()
+      }
+
+      // 2. Default 'assistant' matches items with omitted profileId, excludes explicit targetConversationId & other profiles
+      const spyAssistant = makeSpyCtx()
+      const assistantMount = await mount(
+        spyAssistant,
+        e(components.ProfileTriggersSection, { profileId: 'assistant', isNew: false, disabled: false }),
+      )
+      try {
+        const cronRows = assistantMount.host.querySelectorAll('[data-profile-trigger-kind="cron"]')
+        const hookRows = assistantMount.host.querySelectorAll('[data-profile-trigger-kind="webhook"]')
+        assert.equal(cronRows.length, 1)
+        assert.equal(hookRows.length, 1)
+        assert.ok(assistantMount.host.querySelector('[data-profile-trigger-id="implicit-default"]') !== null)
+        assert.ok(assistantMount.host.querySelector('[data-profile-trigger-id="default-hook"]') !== null)
+        assert.ok(assistantMount.host.querySelector('[data-profile-trigger-id="explicit-conv-cron"]') === null)
+        assert.ok(assistantMount.host.querySelector('[data-profile-trigger-id="explicit-conv-hook"]') === null)
+        assert.ok(assistantMount.host.querySelector('[data-profile-trigger-id="coder-broken"]') === null)
+        assert.match(assistantMount.host.textContent ?? '', /0 9 \* \* \*/)
+        assert.match(assistantMount.host.textContent ?? '', /\/webhook\/default-hook/)
+        assert.equal(/\p{Extended_Pictographic}/u.test(assistantMount.host.textContent ?? ''), false)
+
+        // Quick Trigger button triggers cron_trigger and notifies
+        const triggerBtn = assistantMount.host.querySelector<HTMLButtonElement>(
+          '[data-profile-trigger-id="implicit-default"] .helmx-list-row-trailing button',
+        )
+        assert.ok(triggerBtn !== null)
+        await act(async () => {
+          triggerBtn.click()
+        })
+        await act(async () => {})
+        assert.deepEqual(spyAssistant.actionCalls, [{ actionId: 'cron_trigger', input: { id: 'implicit-default' } }])
+        assert.equal(spyAssistant.notifications.length, 1)
+
+        // Clicking cron row navigates directly to that cron in Trigger Manager
+        const rowBtn = assistantMount.host.querySelector<HTMLButtonElement>(
+          '[data-profile-trigger-id="implicit-default"] .helmx-list-row-trigger',
+        )
+        assert.ok(rowBtn !== null)
+        await act(async () => {
+          rowBtn.click()
+        })
+        assert.equal(
+          spyAssistant.screenCalls.at(-1),
+          'screen:builtin:triggers/manager?tab=cron&trigger=cron%3Aimplicit-default',
+        )
+
+        // Header "Open in Triggers" button navigates to Trigger Manager
+        const openMgrBtn = [...assistantMount.host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+          (b.textContent ?? '').includes('Open in Triggers'),
+        )
+        assert.ok(openMgrBtn !== undefined)
+        await act(async () => {
+          openMgrBtn.click()
+        })
+        assert.equal(spyAssistant.screenCalls.at(-1), 'screen:builtin:triggers/manager')
+      } finally {
+        assistantMount.unmount()
+      }
+
+      // 3. Profile 'coder': disabled cron badge + error indicator + webhook run failure status light
+      const spyCoder = makeSpyCtx('zh-CN')
+      const coderMount = await mount(
+        spyCoder,
+        e(components.ProfileTriggersSection, { profileId: 'coder', isNew: false, disabled: false }),
+      )
+      try {
+        assert.match(coderMount.host.textContent ?? '', /触发器/)
+        assert.match(coderMount.host.textContent ?? '', /停用/)
+        assert.match(coderMount.host.textContent ?? '', /node offline/)
+        assert.match(coderMount.host.textContent ?? '', /\/webhook\/coder-ci/)
+        assert.match(coderMount.host.textContent ?? '', /hook failed/)
+        assert.match(coderMount.host.textContent ?? '', /打开管理/)
+        assert.ok(
+          coderMount.host.querySelector('[data-profile-trigger-id="coder-ci"] .helmx-status-light[data-tone="failed"]') !== null,
+        )
+        assert.equal(/\p{Extended_Pictographic}/u.test(coderMount.host.textContent ?? ''), false)
+      } finally {
+        coderMount.unmount()
+      }
+
+      // 4. Profile with no triggers: quiet empty row + single secondary button to Trigger Manager
+      const spyEmpty = makeSpyCtx()
+      const emptyMount = await mount(
+        spyEmpty,
+        e(components.ProfileTriggersSection, { profileId: 'unused-profile', isNew: false, disabled: false }),
+      )
+      try {
+        assert.match(emptyMount.host.textContent ?? '', /No cron jobs or webhooks bound to this profile yet/)
+        const buttons = emptyMount.host.querySelectorAll<HTMLButtonElement>('button')
+        assert.equal(buttons.length, 1, 'empty state renders a single secondary button')
+        await act(async () => {
+          buttons[0]!.click()
+        })
+        assert.deepEqual(spyEmpty.screenCalls, ['screen:builtin:triggers/manager'])
+      } finally {
+        emptyMount.unmount()
+      }
+    } finally {
+      setBuiltinClientStub({ docs: { crons: CRONS_DOC, webhooks: WEBHOOKS_DOC }, conversations: SAMPLE_RUNS })
     }
   })
 })

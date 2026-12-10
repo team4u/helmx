@@ -96,7 +96,7 @@ Cron 与 Webhook 共享同一套投递层（`delivery.ts`），事件正文先�
 
 ### 5. Web 界面、Omnibox 与受管技能
 
-- **管理主屏与抽屉**：提供左栏「触发器管理」（`TriggersManagerScreen`）、设置面板概览（`TriggersSettingsPanel`）与命令面板入口 `triggers-open-webhooks`；详情抽屉直接关联实时会话列表展示最近运行记录。
+- **管理主屏、抽屉与角色详情插槽**：提供左栏「触发器管理」（`TriggersManagerScreen`）、设置面板概览（`TriggersSettingsPanel`）、命令面板入口 `triggers-open-webhooks`，以及注入角色详情抽屉（`PROFILE_DETAIL_SECTION_SLOT` / `builtin:profile/detail-section`）的 `ProfileTriggersSection` 分节——按 `mode !== undefined && (item.profileId ?? 'assistant') === profileId` 聚合该角色绑定的 Cron 定时任务与 Webhook 端点（新建角色时不渲染），展示状态灯、表达式或端点路径、最近运行/错误与停用标记，支持行内一键触发或跳转至触发器管理页；详情抽屉直接关联实时会话列表展示最近运行记录。
 - **Omnibox 搜索与空态推荐（`helmx.search`）**：提供 `meta`、`search` 与空态 `suggest`——按 ID、描述、Cron 表达式、Profile 或端点路径检索触发器，并在触发器管理界面自动获 `primary` 亲和度，空态按「异常 Cron（启用优先）> 正常启用 Cron > Webhook 端点 > 已停用 Cron」顺序推荐条目（所有索引摘要先过脱敏，绝不含密钥）。
 - **受管技能 `triggers`**：随插件启动自举，指导 Agent 在对话中优先通过 `run_action` 安全管理 Cron 任务以及查询/更新/删除 Webhook（并明确禁止在会话内创建 Webhook）。
 

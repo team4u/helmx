@@ -110,6 +110,21 @@ export const TRIGGERS_SETTINGS_NOTE: LocalizedText = {
 }
 export const TRIGGERS_OPEN_MANAGER: LocalizedText = { en: 'Open trigger manager', 'zh-CN': '打开触发器管理' }
 
+/** Profile detail slot copy (`PROFILE_DETAIL_SECTION_SLOT`). */
+export const TRIGGERS_PROFILE_SECTION: LocalizedText = { en: 'Triggers', 'zh-CN': '触发器' }
+export const TRIGGERS_PROFILE_OPEN_MANAGER: LocalizedText = { en: 'Open in Triggers', 'zh-CN': '打开管理' }
+export const TRIGGERS_PROFILE_TRIGGER_SHORT: LocalizedText = { en: 'Trigger', 'zh-CN': '触发' }
+export const TRIGGERS_PROFILE_EMPTY: LocalizedText = {
+  en: 'No cron jobs or webhooks bound to this profile yet.',
+  'zh-CN': '暂未绑定到此角色的 Cron 定时任务或 Webhook 端点。',
+}
+export function triggersProfileLastRun(formattedTime: string, locale: HelmxLocale): string {
+  return resolveLocalizedText(
+    { en: `Last run ${formattedTime}`, 'zh-CN': `上次运行 ${formattedTime}` },
+    locale,
+  )
+}
+
 /** Row action failure banner prefix; the backend error message passes through verbatim. */
 export function triggersActionFailed(actionId: string, message: string, locale: HelmxLocale): string {
   return resolveLocalizedText(

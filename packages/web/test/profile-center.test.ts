@@ -21,7 +21,13 @@ import {
 import { ProfileCard } from '../src/profiles/ProfileCard.js'
 import { ProfileDetailDrawer } from '../src/profiles/ProfileDetailDrawer.js'
 import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
-import type { NodeInfo, PluginSummary, PluginUiContribution } from '@helmx/protocol/browser'
+import {
+  buildProfileActivityView,
+  buildProfileOverviewTarget,
+} from '../src/profiles/profile-detail/profile-activity-model.js'
+import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
+import { formatLocationHash } from '../src/lib/url-hash-model.js'
+import type { ConversationSummary, NodeInfo, PluginSummary, PluginUiContribution } from '@helmx/protocol/browser'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { makeTestStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -505,7 +511,8 @@ test('ProfileDetailDrawer: default node binding renders existing values with an 
       }),
     ),
   )
-  assert.match(unboundNode, /Unbound \(local node\)/)
+  assert.match(unboundNode, /Inherit caller node \(defaults to local\)/)
+  assert.match(unboundNode, /Unset inherits the caller/)
   assert.doesNotMatch(unboundNode, /Unknown node/)
   assert.doesNotMatch(bound, EMOJI_REGEX, 'bound-node drawer output must contain no emoji')
   assert.doesNotMatch(unknown, EMOJI_REGEX, 'unknown-node fallback output must contain no emoji')
@@ -778,11 +785,19 @@ test('profile-center-model: effective model / global inheritance, node cwd and a
   assert.deepEqual(formatProfileLocation({ id: 'x', nodeId: 'gpu-1', cwd: '/srv/app' }), {
     nodeId: 'gpu-1',
     isRemoteNode: true,
+    isPinnedNode: true,
     cwd: '/srv/app',
+  })
+  assert.deepEqual(formatProfileLocation({ id: 'x', nodeId: 'local' }), {
+    nodeId: 'local',
+    isRemoteNode: false,
+    isPinnedNode: true,
+    cwd: undefined,
   })
   assert.deepEqual(formatProfileLocation({ id: 'x' }), {
     nodeId: 'local',
     isRemoteNode: false,
+    isPinnedNode: false,
     cwd: undefined,
   })
 
@@ -1287,4 +1302,190 @@ test('ProfileCenter dual tabs (Profiles | Global templates) and TemplateDetailDr
   assert.doesNotMatch(drawerNewHtml, /Delete template/)
   assert.doesNotMatch(drawerNewHtml, /<select\b/i)
   assert.doesNotMatch(drawerNewHtml, EMOJI_REGEX)
+})
+
+// ---------------------------------------------------------------------------
+// 5. Profile Activity section, #/overview deep link & honest nodeId display
+// ---------------------------------------------------------------------------
+
+function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
+  return {
+    id,
+    title: `Conversation #${id}`,
+    profileId: 'code-reviewer',
+    ownedBy: 'human',
+    tags: [],
+    cwd: '/w',
+    model: 'deepseek-r1',
+    thinkingLevel: '',
+    status: 'done',
+    stateChangeSeq: 1,
+    completionSeq: 1,
+    unread: false,
+    pinned: false,
+    pendingAskCount: 0,
+    createdAt: 1_000 + id * 10,
+    updatedAt: 1_000 + id * 10,
+    ...overrides,
+  }
+}
+
+test('profile-activity-model: honest live counts, priority ordering (needs_attention > running > newest), limit & overview target', () => {
+  const conversations: ConversationSummary[] = [
+    makeConv(1, { title: 'Old done', status: 'done', updatedAt: 100 }),
+    makeConv(2, { title: 'Running task', status: 'working', doing: 'Running tests', updatedAt: 200 }),
+    makeConv(3, { title: 'Blocked task', status: 'blocked', pendingAskCount: 1, updatedAt: 150 }),
+    makeConv(4, { title: 'Automated cron run', ownedBy: 'helmx', status: 'error', lastError: 'boom', updatedAt: 120 }),
+    makeConv(5, { title: 'Newest done', status: 'done', updatedAt: 500 }),
+    makeConv(6, { title: 'Recent idle', status: 'idle', updatedAt: 400 }),
+    makeConv(7, { title: 'Mid done', status: 'done', updatedAt: 300 }),
+    makeConv(8, { title: 'Child of #2', parentConversationId: 2, status: 'done', updatedAt: 999 }),
+    makeConv(9, { title: 'Archived', tags: [ARCHIVED_TAG], status: 'done', updatedAt: 950 }),
+    makeConv(10, { title: 'Other profile', profileId: 'custom-worker', status: 'working', updatedAt: 999 }),
+  ]
+
+  const view = buildProfileActivityView({
+    profileId: 'code-reviewer',
+    conversations,
+    background: new Map(),
+    profiles: mockProfiles,
+    plugins: [],
+    t: enT,
+  })
+
+  assert.equal(view.needsAttentionCount, 2, 'blocked (#3) + error (#4)')
+  assert.equal(view.workingCount, 1, 'working (#2)')
+  assert.equal(view.totalCount, 7, 'non-archived root conversations for code-reviewer (excludes child #8, archived #9, other profile #10)')
+  assert.equal(view.recentCards.length, 5, 'capped at default limit 5')
+  assert.deepEqual(
+    view.recentCards.map((c) => c.root.id),
+    [3, 4, 2, 5, 6],
+    'prioritizes needs_attention (newest first), then running, then newest remaining',
+  )
+  assert.equal(view.recentCards[1]!.automated, true)
+  assert.equal(view.recentCards[0]!.automated, false)
+
+  const target = buildProfileOverviewTarget('code-reviewer')
+  assert.deepEqual(target, { kind: 'overview', params: { profile: 'code-reviewer', source: 'all' } })
+  const hash = formatLocationHash({ primaryTarget: target, rightFrame: null, activeModal: null })
+  assert.equal(hash, '#/overview?sp.profile=code-reviewer&sp.source=all')
+})
+
+test('ProfileDetailDrawer: Activity section renders live counts, navigates to conversation & #/overview with profile filter, and hides on create', async () => {
+  const conversations: ConversationSummary[] = [
+    makeConv(21, { title: 'Review PR #42', status: 'blocked', pendingAskCount: 1, updatedAt: 300 }),
+    makeConv(22, { title: 'Nightly audit', ownedBy: 'helmx', status: 'working', doing: 'Scanning', updatedAt: 400 }),
+    makeConv(23, { title: 'Completed check', status: 'done', updatedAt: 200 }),
+  ]
+
+  const mounted = await mountWithTestStore(
+    e(ProfileDetailDrawer, {
+      profile: mockProfiles[3]!, // code-reviewer
+      isNew: false,
+      open: true,
+      inline: true,
+      onClose: () => {},
+    }),
+    {
+      locale: 'en',
+      profiles: mockProfiles,
+      models: mockModels,
+      skills: mockSkills,
+      conversations,
+      primaryTarget: { kind: 'profiles', profileId: 'code-reviewer' },
+    },
+  )
+  const { container: host, store } = mounted
+  try {
+    const section = host.querySelector('[data-profile-activity="code-reviewer"]')
+    assert.ok(section !== null, 'Activity section renders in edit mode')
+    const text = section.textContent ?? ''
+    assert.match(text, /Activity/)
+    assert.match(text, /Needs attention 1/)
+    assert.match(text, /Working 1/)
+    assert.match(text, /Total 3/)
+    assert.match(text, /Review PR #42/)
+    assert.match(text, /Nightly audit/)
+    assert.match(text, /Automated/)
+    assert.match(text, /Human/)
+    assert.doesNotMatch(text, EMOJI_REGEX, 'Activity section must contain no emoji')
+
+    // Click conversation row -> navigates via store openTarget to conversation
+    const convBtn = section.querySelector<HTMLButtonElement>(
+      '[data-profile-activity-conv-id="21"] .helmx-list-row-trigger',
+    )
+    assert.ok(convBtn !== null)
+    await act(async () => {
+      convBtn.click()
+    })
+    assert.deepEqual(store.getSnapshot().primaryTarget, { kind: 'conversation', conversationId: 21 })
+
+    // Click "View all in Overview" -> navigates via single Hash model to #/overview with profile filter
+    const viewAllBtn = [...section.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      (b.textContent ?? '').includes('View all in Overview'),
+    )
+    assert.ok(viewAllBtn !== undefined)
+    await act(async () => {
+      viewAllBtn.click()
+    })
+    assert.deepEqual(store.getSnapshot().primaryTarget, {
+      kind: 'overview',
+      params: { profile: 'code-reviewer', source: 'all' },
+    })
+
+    // Switch to zh-CN and verify localized Activity + inherit node copy
+    await act(async () => {
+      store.setLocale('zh-CN')
+    })
+    const zhText = host.textContent ?? ''
+    assert.match(zhText, /近期运行/)
+    assert.match(zhText, /在总览中查看全部/)
+    assert.match(zhText, /需处理 1/)
+    assert.match(zhText, /运行中 1/)
+    assert.match(zhText, /总会话 3/)
+    assert.match(zhText, /继承调用方节点（默认本机）/)
+    assert.doesNotMatch(zhText, EMOJI_REGEX)
+  } finally {
+    localStorage.removeItem('helmx:locale')
+    await mounted.unmount()
+  }
+
+  // Create mode omits Activity section (zero clutter)
+  const createHtml = renderToStaticMarkup(
+    e(
+      HostStoreProviders,
+      { value: makeTestStore({ profiles: mockProfiles, conversations }) },
+      e(ProfileDetailDrawer, {
+        profile: null,
+        isNew: true,
+        open: true,
+        inline: true,
+        onClose: () => {},
+      }),
+    ),
+  )
+  assert.doesNotMatch(createHtml, /data-profile-activity/, 'create mode must omit Activity section')
+})
+
+test('ProfileCard: distinguishes unset inherit node vs explicitly pinned local node', () => {
+  const inheritHtml = renderToStaticMarkup(
+    renderCardElement(
+      e(ProfileCard, {
+        profile: { id: 'borrowable', name: 'Borrowable' },
+        onSelect: () => {},
+      }),
+    ),
+  )
+  assert.match(inheritHtml, /Inherit node · default working directory/)
+
+  const pinnedLocalHtml = renderToStaticMarkup(
+    renderCardElement(
+      e(ProfileCard, {
+        profile: { id: 'local-only', name: 'Local Only', nodeId: 'local' },
+        onSelect: () => {},
+      }),
+    ),
+  )
+  assert.match(pinnedLocalHtml, /local · default working directory/)
+  assert.doesNotMatch(pinnedLocalHtml, /Inherit node/)
 })

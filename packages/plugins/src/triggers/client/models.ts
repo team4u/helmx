@@ -151,3 +151,26 @@ export const parseCronJobs = (doc: { jobs?: unknown } | undefined): CronJobRow[]
 
 export const parseWebhooks = (doc: { webhooks?: unknown } | undefined): WebhookRow[] =>
   Array.isArray(doc?.webhooks) ? (doc.webhooks as WebhookRow[]) : []
+
+const DEFAULT_TRIGGER_PROFILE_ID = 'assistant'
+
+/** Filter automated cron jobs bound to a specific Profile (excludes explicit targetConversationId items). */
+export function selectProfileCronJobs(jobs: ReadonlyArray<CronJobRow>, profileId: string): CronJobRow[] {
+  const target = profileId.trim()
+  if (target === '') return []
+  return jobs.filter((job) => job.mode !== undefined && (job.profileId ?? DEFAULT_TRIGGER_PROFILE_ID) === target)
+}
+
+/** Filter automated webhook endpoints bound to a specific Profile (excludes explicit targetConversationId items). */
+export function selectProfileWebhooks(hooks: ReadonlyArray<WebhookRow>, profileId: string): WebhookRow[] {
+  const target = profileId.trim()
+  if (target === '') return []
+  return hooks.filter((hook) => hook.mode !== undefined && (hook.profileId ?? DEFAULT_TRIGGER_PROFILE_ID) === target)
+}
+
+/** Build the navigation target URI to Trigger Manager (optionally deep-linking to a single trigger). */
+export function triggerManagerScreenTarget(selection?: TriggerDetailSelection): string {
+  const base = 'screen:builtin:triggers/manager'
+  if (selection === undefined) return base
+  return `${base}?tab=${selection.kind}&trigger=${encodeURIComponent(encodeTriggerSelection(selection))}`
+}
