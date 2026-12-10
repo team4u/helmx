@@ -14,7 +14,7 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理在详情会话抽屉内停止，多步工作流与外部运行时在展开详情底部或运行抽屉底部经二次确认中止）。
-- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount` 与入口状态灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；快捷预设与无必填参定义行尾一键运行默认**不强弹抽屉**，只在启动时弹出附带「查看」深链的通知，独立运行进入等待审批或完成/失败/中止时自动推送带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
+- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount` 与入口状态灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；全站所有独立工作流入口（`⌘K` 全局搜索原地 `Alt+Enter` 运行且保留 `confirmBeforeRun` 确认、快捷预设与无必填参定义行尾一键运行、定义抽屉填参后提交运行）统一走**免抽屉通知模式**：启动时由服务端单真源推送带「查看」深链（`?run=<id>`）与稳定 `tag` 的启动通知（`browser: false` 不打扰系统通知，定义抽屉提交后自动关闭，全局搜索不离开当前页面），进入等待审批或完成/失败/中止时以同 `tag` 原位更新为带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
 
 ### CLI 速用示例
 
@@ -157,7 +157,7 @@ sequenceDiagram
 ### 停用与失败语义
 
 - **停用硬阻断**：有任务处于 `running` 状态时停用报 `409 plugin_has_live_tasks`，`--force` 不可绕过；停用时先停止发布 `runs` / `run-badges`，再按 `isClosing && effectiveAutoRecover` 执行 `suspend()`（写 `phase: 'suspended'` 并保持租约）或 `close()`（中止收敛为 `aborted`）并刷新 KV。
-- **失败保护**：连续崩溃超过 `MAX_CRASH_RECOVERIES = 3` 触发 `crash_recovery_limit` 熔断；索引结构损坏报 `workflow_index_corrupt`；父会话中止后在 `turn_settled` 级联取消子树运行（中止子会话前经 `abortConversationGuarded` 复核归属）；停用本插件不影响独立的 [`builtin:worktree`](worktree.md) 继续工作。
+- **失败保护**：连续崩溃超过 `MAX_CRASH_RECOVERIES = 3` 触发 `crash_recovery_limit` 熔断；索引结构损坏报 `workflow_index_corrupt`；父会话中止当前回合不连坐取消已进入后台的子代理与工作流（同步调用随 `context.signal` 中止；子代理子会话自身中止经 `turn_settled` 取消承载它的单子代理运行及其后代，显式 `workflow.abort` 与删除会话仍级联取消子树运行，中止子会话前均经 `abortConversationGuarded` 复核归属）；停用本插件不影响独立的 [`builtin:worktree`](worktree.md) 继续工作。
 
 ## 源码与测试入口 + 相关文档
 

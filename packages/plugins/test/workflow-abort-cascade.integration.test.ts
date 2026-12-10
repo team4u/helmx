@@ -2,8 +2,8 @@
  * 工作流级联取消端到端集成验收（真实 KernelRuntime + faux provider）。
  *
  * 覆盖（全部真实链路，绝不 mock WorkflowService / spawnAgent）：
- * - 父会话 abort（turn aborted）→ builtin:workflow turn_settled 钩子级联取消
- *   该会话子树内属于它的后台 run；受管（helmx-owned）子会话经内核
+ * - 主会话 abort（turn aborted）不连坐取消已进入后台的 subagent / SubagentWorkflow；
+ *   显式 workflow.abort 仍级联取消目标 run 及其后代，受管（helmx-owned）子会话经内核
  *   abortConversationGuarded 原子复核被中止；
  * - human 红线（真实内核）：ownership 翻转 human 的后代在「后台 run 取消」
  *   与「同步 spawn 信号桥」两条真实路径上均不被中止；
@@ -97,7 +97,7 @@ function resetCase(env: Env, onEmpty: 'hang' | 'end'): void {
           resolve(fauxAssistantMessage('hang-released'))
         })
       })
-    if (text.includes('HANG-CHILD')) {
+    if (text.includes('HANG-CHILD') && !text.includes('otherRunningTasks')) {
       return hang()
     }
     const next = env.parentQueue.shift()
@@ -152,64 +152,99 @@ function childConversations(conversations: ConversationSummary[], parent: number
   return conversations.filter((c) => c.parentConversationId === parent)
 }
 
-test('父会话 abort 级联：子树后台 run 取消、受管子会话被中止、取消后不复活、投影聚合', async () => {
+test('主会话 abort 不取消已启动的后台子代理与工作流，显式 abort 仍级联中止受管子会话并投影', async () => {
   const env = sharedEnv
   resetCase(env, 'hang')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-1' })).id
+  const bgWorkflowScript =
+    'export const meta = { name: "bg-wf", description: "t" }\nconst a = await agent("HANG-CHILD 后台工作流节点", { label: "wf-node" }); return a'
   env.parentQueue.push(
     fauxAssistantMessage(
-      [fauxToolCall('subagent', { prompt: 'HANG-CHILD 后台任务', background: true }, { id: 'call-bg-cascade' })],
+      [
+        fauxToolCall('subagent', { prompt: 'HANG-CHILD 后台任务', label: 'bg-subagent', background: true }, { id: 'call-bg-subagent' }),
+        fauxToolCall('SubagentWorkflow', { script: bgWorkflowScript, background: true }, { id: 'call-bg-workflow' }),
+      ],
       { stopReason: 'toolUse' },
     ),
   )
-  await env.kernel.conversations.submitInput(rootId, '派一个后台子代理')
+  await env.kernel.conversations.submitInput(rootId, '派一个后台子代理和一个后台工作流')
 
-  let bgRun: WorkflowRunSummary | undefined
-  let child: ConversationSummary | undefined
+  let bgSubagentRun: WorkflowRunSummary | undefined
+  let bgWorkflowRun: WorkflowRunSummary | undefined
+  let children: ConversationSummary[] = []
   await until(async () => {
-    bgRun = (await listRuns(env)).find((r) => r.kind === 'subagent' && r.conversationId === rootId)
-    child = childConversations(env.kernel.conversations.listConversations(), rootId)[0]
-    return bgRun !== undefined && child !== undefined
-  }, '后台 run 与子会话出现')
-  const childId = child!.id
-  const runId = bgRun!.id
+    const runs = await listRuns(env)
+    bgSubagentRun = runs.find((r) => r.kind === 'subagent' && r.conversationId === rootId)
+    bgWorkflowRun = runs.find((r) => r.kind === 'workflow' && r.conversationId === rootId)
+    children = childConversations(env.kernel.conversations.listConversations(), rootId)
+    return bgSubagentRun !== undefined && bgWorkflowRun !== undefined && children.length >= 2
+  }, '后台子代理、后台工作流与两个受管子会话均已启动')
+  const subagentRunId = bgSubagentRun!.id
+  const workflowRunId = bgWorkflowRun!.id
+  const childIds = children.map((c) => c.id)
 
-  // 父回合仍在途（下一轮模型调用挂起）：中止父会话 → turn aborted → 级联。
+  // 主会话仍在途（下一轮模型调用挂起）：中止主会话 → 仅中止主会话当前回合，不连坐取消后台任务。
   await env.kernel.conversations.abortConversation(rootId)
-  await until(async () => {
-    const run = (await listRuns(env)).find((r) => r.id === runId)
-    return run !== undefined && run.status === 'aborted'
-  }, '后台 run 级联取消至 aborted')
-  await until(
-    () => env.settled.some((s) => s.conversationId === childId && s.outcome === 'aborted'),
-    '受管（helmx-owned）子会话经守卫中止后回合 aborted',
-  )
   await env.kernel.conversations.waitForIdle(rootId).catch(() => {})
-
-  // 不复活：无 agent report 重新唤醒父会话（无新 helmx.input、水位稳定）。
-  const inputsBefore = (await inputEntries(env, rootId)).filter((e) => e.kind === 'helmx.input').length
-  const seqBefore = env.kernel.conversations.getConversation(rootId).completionSeq
-  await new Promise((r) => setTimeout(r, 80))
-  const inputsAfter = (await inputEntries(env, rootId)).filter((e) => e.kind === 'helmx.input').length
-  assert.equal(inputsAfter, inputsBefore, '取消边界内的结算汇报不得重新投递输入（防复活）')
-  assert.equal(inputsBefore, 1, '父会话只有最初一条输入（后台 run 的 aborted 汇报被跳过）')
-  assert.equal(env.kernel.conversations.getConversation(rootId).completionSeq, seqBefore, '取消后无新回合')
-  assert.equal(
-    env.settled.some((s) => s.conversationId === rootId && s.outcome === 'aborted'),
-    true,
-    '父会话回合 aborted（级联由 turn_settled 触发）',
-  )
-
-  // 投影：aborted run 仍在根会话分片（结果可查）；角标聚合子树 run。分片与角标是 run 终态之后的异步投影，
-  // 并行负载下（Windows 分诊块）会落后于 `runs` 已报的 aborted，因此有界等待投影收敛，而不是固定 80ms 后
-  // 立即断言；上面的不复活窗口仍为固定 80ms，不因等待而放宽。
   await until(
-    () => readShard(env, rootId).some((r) => r.id === runId && r.status === 'aborted'),
-    '根分片含 aborted run（供 UI 查询）',
+    () => env.settled.some((s) => s.conversationId === rootId && s.outcome === 'aborted'),
+    '主会话当前回合已结算 aborted',
   )
-  await until(() => readBadges(env)[String(rootId)]?.count === 1, '角标聚合根会话子树 run')
-  assert.equal(readShard(env, rootId).some((r) => r.id === runId && r.status === 'aborted'), true, '根分片含 aborted run（供 UI 查询）')
-  assert.equal(readBadges(env)[String(rootId)]?.count, 1, '角标聚合根会话子树 run')
+
+  await new Promise((r) => setTimeout(r, 80))
+  const runsAfterParentAbort = await listRuns(env)
+  assert.equal(
+    runsAfterParentAbort.find((r) => r.id === subagentRunId)?.status,
+    'running',
+    '主会话 abort 不得取消已启动的后台子代理',
+  )
+  assert.equal(
+    runsAfterParentAbort.find((r) => r.id === workflowRunId)?.status,
+    'running',
+    '主会话 abort 不得取消已启动的后台工作流',
+  )
+  for (const childId of childIds) {
+    assert.equal(
+      env.kernel.conversations.getConversation(childId).status,
+      'working',
+      `主会话 abort 后受管子会话 #${childId} 应继续运行`,
+    )
+    assert.equal(
+      env.settled.some((s) => s.conversationId === childId),
+      false,
+      `主会话 abort 不得触发受管子会话 #${childId} 结算`,
+    )
+  }
+
+  // 显式取消两个后台 run → 均结算为 aborted，受管子会话经守卫中止，且投影正确收敛。
+  // 切换 onEmpty='end' 让主会话自然消化两条 aborted 结算汇报，避免残留回合跨用例污染后续 sharedEnv 测试。
+  env.onEmpty = 'end'
+  await env.kernel.plugins.invokeAction('builtin:workflow', 'abort', { runId: subagentRunId })
+  await env.kernel.plugins.invokeAction('builtin:workflow', 'abort', { runId: workflowRunId })
+  await until(async () => {
+    const runs = await listRuns(env)
+    return (
+      runs.find((r) => r.id === subagentRunId)?.status === 'aborted' &&
+      runs.find((r) => r.id === workflowRunId)?.status === 'aborted'
+    )
+  }, '显式 abort 后后台子代理与工作流均收敛为 aborted')
+  for (const childId of childIds) {
+    await until(
+      () => env.settled.some((s) => s.conversationId === childId && s.outcome === 'aborted'),
+      `受管子会话 #${childId} 经守卫中止后回合 aborted`,
+    )
+  }
+
+  // 投影：aborted run 仍在根会话分片（结果可查）；角标聚合根会话直接发起的 run。
+  await until(
+    () =>
+      readShard(env, rootId).some((r) => r.id === subagentRunId && r.status === 'aborted') &&
+      readShard(env, rootId).some((r) => r.id === workflowRunId && r.status === 'aborted'),
+    '根分片含两个 aborted run（供 UI 查询）',
+  )
+  await until(() => readBadges(env)[String(rootId)]?.count === 2, '角标聚合根会话两个后台 run')
+  assert.equal(readBadges(env)[String(rootId)]?.count, 2, '角标聚合根会话两个后台 run')
+  await env.kernel.conversations.waitForIdle(rootId)
 })
 
 test('human 红线（后台路径）：归属翻转 human 的子会话在 run 取消后不被中止', async () => {
@@ -346,14 +381,17 @@ test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/
   assert.equal(badgesBefore[String(rootId)]?.count, 1, '根角标一级口径：只计自己直接发起的 run')
   assert.equal(badgesBefore[String(childD!)]?.count, 1, 'D 角标只计自己发起的 run')
 
-  // 中止 D（其回合在途挂起）→ turn aborted → 级联取消 D 子树内的二级 run；
-  // 一级 run（发起者是 rootId，不在 D 子树内）不被该边界取消。
+  // 中止 D（其回合在途挂起）→ turn aborted → abortSubagentRunByChildConversation 取消承载 D 的一级后台 run，
+  // 并级联取消 D 子树内的二级 run 及孙会话 D2。
   const inputsDBefore = (await inputEntries(env, childD!)).filter((e) => e.kind === 'helmx.input').length
   await env.kernel.conversations.abortConversation(childD!)
   await until(async () => {
-    const run = (await listRuns(env)).find((r) => r.id === level2.run.id)
-    return run !== undefined && run.status === 'aborted'
-  }, '二级 run 级联取消至 aborted')
+    const runs = await listRuns(env)
+    return (
+      runs.find((r) => r.id === level1Run!.id)?.status === 'aborted' &&
+      runs.find((r) => r.id === level2.run.id)?.status === 'aborted'
+    )
+  }, '承载 D 的一级 run 与其子树二级 run 均级联取消至 aborted')
   await until(
     () => env.settled.some((s) => s.conversationId === childD2! && s.outcome === 'aborted'),
     '孙会话 D2（helmx-owned）经守卫中止',

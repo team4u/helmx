@@ -972,10 +972,13 @@ export function MobileControls({
         <SendBox
           mode="mobile"
           terminalId={terminalId}
+          activePresetId={activePresetId}
+          preferencesOverride={prefs}
           disabled={sendDisabled ?? disabled}
           onBlockedAttempt={onBlockedAttempt}
           getXterm={getXterm}
           onSendSequence={onSendSequence}
+          onRunKeybinding={handleRunKeybinding}
           activeModifiers={effectiveModifiers}
           onModifierIntercept={onSendSequence}
           onConsumeOnceModifiers={consumeOnceModifiers}

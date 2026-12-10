@@ -62,6 +62,30 @@ function resolveResultPreviewLine(summary: WorkflowRunSummary): string | undefin
   return firstNonEmptyLine(raw)
 }
 
+/** Build a localized `NotificationEvent` when a standalone workflow run starts, or `null` if ineligible. */
+export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): NotificationEvent | null {
+  if (summary.kind !== 'workflow' || summary.conversationId !== undefined) return null
+  if (summary.status !== 'running') return null
+
+  const displayName = resolveDisplayName(summary)
+  return {
+    type: 'notification',
+    level: 'info',
+    title: {
+      en: `Workflow started: ${displayName}`,
+      'zh-CN': `工作流已启动：${displayName}`,
+    },
+    body: {
+      en: `Run ${summary.id}`,
+      'zh-CN': `运行 ID：${summary.id}`,
+    },
+    view: standaloneRunViewTarget(summary.id),
+    tag: standaloneRunNoticeTag(summary.id),
+    browser: false,
+    suppressWhenViewing: true,
+  }
+}
+
 /** Build a localized `NotificationEvent` for a settled standalone workflow run, or `null` if ineligible. */
 export function buildStandaloneSettlementNotification(summary: WorkflowRunSummary): NotificationEvent | null {
   if (summary.kind !== 'workflow' || summary.conversationId !== undefined) return null

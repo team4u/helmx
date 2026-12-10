@@ -6,6 +6,7 @@ import { afterAll, describe, it } from 'vitest'
 import type { WorkflowPreset, WorkflowRunSummary } from '../src/contracts.js'
 import { WorkflowService, type WorkflowKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
 import {
+  buildStandaloneLaunchNotification,
   buildStandalonePendingAskNotification,
   buildStandaloneSettlementNotification,
   findActiveStandaloneRunForConversation,
@@ -63,6 +64,63 @@ function makeStubHost(): WorkflowServiceHost {
 }
 
 describe('standalone workflow notifications', () => {
+  it('builds localized launch notifications for standalone running runs without desktop OS noise', () => {
+    const started = buildStandaloneLaunchNotification({
+      id: 'wf_launch_1',
+      name: 'sync-ledger',
+      presetId: 'preset_sync',
+      presetName: '每日对账',
+      kind: 'workflow',
+      status: 'running',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+    assert.deepEqual(started, {
+      type: 'notification',
+      level: 'info',
+      title: { en: 'Workflow started: 每日对账', 'zh-CN': '工作流已启动：每日对账' },
+      body: { en: 'Run wf_launch_1', 'zh-CN': '运行 ID：wf_launch_1' },
+      view: standaloneRunViewTarget('wf_launch_1'),
+      tag: standaloneRunNoticeTag('wf_launch_1'),
+      browser: false,
+      suppressWhenViewing: true,
+    })
+    assert.equal(
+      buildStandaloneLaunchNotification({
+        id: 'wf_launch_conv',
+        name: 'audit',
+        kind: 'workflow',
+        conversationId: 42,
+        status: 'running',
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      }),
+      null,
+    )
+    assert.equal(
+      buildStandaloneLaunchNotification({
+        id: 'wf_launch_sub',
+        name: 'audit',
+        kind: 'subagent',
+        status: 'running',
+        createdAt: 1_000,
+        updatedAt: 1_000,
+      }),
+      null,
+    )
+    assert.equal(
+      buildStandaloneLaunchNotification({
+        id: 'wf_launch_done',
+        name: 'audit',
+        kind: 'workflow',
+        status: 'completed',
+        createdAt: 1_000,
+        updatedAt: 1_200,
+      }),
+      null,
+    )
+  })
+
   it('builds localized settlement notifications for standalone completed/failed/aborted runs', () => {
     const completed = buildStandaloneSettlementNotification({
       id: 'wf_1',
@@ -174,13 +232,23 @@ describe('standalone workflow notifications', () => {
     })
   })
 
-  it('exposes resultPreview on WorkflowPresetLastRun after a standalone preset run settles', async () => {
+  it('fires onRunStarted before onRunSettled and exposes resultPreview on WorkflowPresetLastRun', async () => {
     const dataDir = makeTempDir('helmx-wf-preset-preview-')
+    const lifecycleEvents: string[] = []
+    const host: WorkflowServiceHost = {
+      ...makeStubHost(),
+      onRunStarted: (summary) => {
+        lifecycleEvents.push(`started:${summary.id}:${summary.status}`)
+      },
+      onRunSettled: (summary) => {
+        lifecycleEvents.push(`settled:${summary.id}:${summary.status}`)
+      },
+    }
     const service = new WorkflowService({
       dataDir,
       kv: makeKv(),
       presetsKv: makeKv<WorkflowPreset>(),
-      host: makeStubHost(),
+      host,
     })
     try {
       await service.init()
@@ -198,6 +266,10 @@ describe('standalone workflow notifications', () => {
       const started = await service.run({ preset: 'preset_quick' })
       await service.wait(started.id)
 
+      assert.deepEqual(lifecycleEvents, [
+        `started:${started.id}:running`,
+        `settled:${started.id}:completed`,
+      ])
       const presets = service.listPresets()
       assert.equal(presets.length, 1)
       assert.equal(presets[0]?.lastRun?.id, started.id)

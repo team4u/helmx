@@ -77,6 +77,8 @@ export const CHG_COPY = {
   absentFileTitle: L('File no longer exists', '文件已不存在'),
   unchangedFileTitle: L('No diff in the current scope', '当前范围内该文件无差异'),
   copyPath: L('Copy path', '复制路径'),
+  openFullFile: L('Open full file', '打开完整文件'),
+  viewGitDiff: L('Git diff', '查看改动'),
   copyCommand: L('Copy git command', '复制复核命令'),
   backToFiles: L('Files', '文件'),
   backToFilesTitle: L('Back to files', '返回文件列表'),
@@ -182,4 +184,19 @@ export function chgSlotBrief(
 
 export function chgInspectTitle(targetLabel: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return resolveLocalizedText(L(`View changes: ${targetLabel}`, `查看改动：${targetLabel}`), locale)
+}
+
+export function chgPreviewGitDiffTitle(
+  additions: number,
+  deletions: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  const stats: string[] = []
+  if (additions > 0) stats.push(`+${additions}`)
+  if (deletions > 0) stats.push(`−${deletions}`)
+  const suffix = stats.length > 0 ? ` (${stats.join(' ')})` : ''
+  return resolveLocalizedText(
+    L(`Inspect Git diff in Changes${suffix}`, `在改动面板查看 Git 差异${suffix}`),
+    locale,
+  )
 }

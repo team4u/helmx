@@ -59,6 +59,7 @@ import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import {
   resolveIntentNavigation,
   type OmniboxItem,
+  type OmniboxPluginActionIntent,
   type OmniboxPreviewCommand,
   type OmniboxScope,
   type OmniboxScopeCounts,
@@ -102,6 +103,10 @@ export interface OmniboxCatalog {
   hasMoreLocal: boolean
   previewCmd: OmniboxPreviewCommand | null
   setPreviewCmd: (next: OmniboxPreviewCommand | null) => void
+  pendingConfirmAction: OmniboxPluginActionIntent | null
+  confirmActionPending: boolean
+  confirmPendingAction: () => void
+  cancelPendingAction: () => void
   openShortcutsModal: () => void
   executeItem: (item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => void
   closeWorkspaceTabFromOmnibox: (tabKey: string) => void
@@ -142,6 +147,9 @@ export function useOmniboxCatalog({
   const { locale, t } = useWebLocale()
 
   const [previewCmd, setPreviewCmd] = useState<OmniboxPreviewCommand | null>(null)
+  const [pendingConfirmAction, setPendingConfirmAction] = useState<OmniboxPluginActionIntent | null>(null)
+  const [confirmActionPending, setConfirmActionPending] = useState(false)
+  const confirmInFlightRef = useRef(false)
   const [frecencyEntries, setFrecencyEntries] = useState<FrecencyEntry[]>(() => loadFrecencyEntries())
   const skipCloseAutoFocusRef = useRef(false)
   const pendingCloseTabKeyRef = useRef<string | null>(null)
@@ -382,6 +390,47 @@ export function useOmniboxCatalog({
     ],
   )
 
+  const runPluginSecondaryAction = useCallback(
+    async (intent: OmniboxPluginActionIntent): Promise<void> => {
+      try {
+        await actions.invokePluginAction(intent.pluginId, intent.actionId, intent.input)
+        if (intent.successNotice !== undefined) {
+          actions.pushNotice({
+            type: 'notification',
+            level: 'info',
+            title: intent.successNotice,
+          })
+        }
+      } catch (err: unknown) {
+        actions.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: t('modals.palette.cmdFailed'),
+          body: err instanceof Error ? err.message : String(err),
+        })
+      }
+    },
+    [actions, t],
+  )
+
+  const confirmPendingAction = useCallback(() => {
+    if (pendingConfirmAction === null || confirmInFlightRef.current) return
+    const targetAction = pendingConfirmAction
+    confirmInFlightRef.current = true
+    setConfirmActionPending(true)
+    void runPluginSecondaryAction(targetAction).finally(() => {
+      confirmInFlightRef.current = false
+      setConfirmActionPending(false)
+      setPendingConfirmAction(null)
+      close()
+    })
+  }, [pendingConfirmAction, runPluginSecondaryAction, close])
+
+  const cancelPendingAction = useCallback(() => {
+    if (confirmInFlightRef.current) return
+    setPendingConfirmAction(null)
+  }, [])
+
   const executeItem = useCallback(
     (item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => {
       const intent =
@@ -397,6 +446,16 @@ export function useOmniboxCatalog({
       }
       if (intent.type === 'preview') {
         setPreviewCmd({ pluginId: intent.pluginId, spec: intent.spec })
+        return
+      }
+      if (intent.type === 'plugin-action') {
+        if (intent.confirm !== undefined) {
+          skipCloseAutoFocusRef.current = true
+          setPendingConfirmAction(intent)
+          return
+        }
+        close()
+        void runPluginSecondaryAction(intent)
         return
       }
       if (intent.type === 'workbench') {
@@ -450,7 +509,7 @@ export function useOmniboxCatalog({
         intent.run()
       }
     },
-    [actions, activePanel, close, query],
+    [actions, activePanel, close, query, runPluginSecondaryAction],
   )
 
   // Dismiss Omnibox cleanly when a dirty-tab close guard vetoes and activates that tab.
@@ -522,6 +581,10 @@ export function useOmniboxCatalog({
     hasMoreLocal: view.hasMoreLocal,
     previewCmd,
     setPreviewCmd,
+    pendingConfirmAction,
+    confirmActionPending,
+    confirmPendingAction,
+    cancelPendingAction,
     openShortcutsModal,
     executeItem,
     closeWorkspaceTabFromOmnibox,

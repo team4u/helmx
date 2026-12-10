@@ -1814,7 +1814,7 @@ describe('omnibox-model', () => {
     assert.equal(convSearch.rows[2]?.conv?.id, 12)
   })
 
-  test('buildAsyncPluginResourceItems maps declarative secondaryAction into Alt+Enter navigate intent and drops invalid targets', () => {
+  test('buildAsyncPluginResourceItems maps declarative secondaryAction (navigate & plugin-action) and drops invalid targets', () => {
     const plugins: PluginSummary[] = [
       {
         id: 'builtin:workflow',
@@ -1838,9 +1838,29 @@ describe('omnibox-model', () => {
           secondaryAction: {
             label: { en: 'Run', 'zh-CN': '运行' },
             icon: 'play',
-            target: 'screen:builtin:workflow/library?preset=deploy&autorun=1',
+            actionId: 'run',
+            input: { preset: 'deploy' },
+            confirm: {
+              title: { en: 'Confirm preset run', 'zh-CN': '确认运行预设' },
+              description: { en: 'Deploy to prod', 'zh-CN': '发布到生产环境' },
+              confirmText: { en: 'Run preset', 'zh-CN': '确认运行' },
+            },
           },
           score: 96,
+        },
+        {
+          pluginId: 'builtin:workflow',
+          itemId: 'preset:nav-secondary',
+          id: 'builtin:workflow/preset:nav-secondary',
+          kind: 'resource',
+          title: 'Open Runs',
+          target: 'screen:builtin:workflow/library?preset=nav',
+          secondaryAction: {
+            label: { en: 'Runs', 'zh-CN': '运行记录' },
+            icon: 'git-branch',
+            target: 'screen:builtin:workflow/library?tab=runs',
+          },
+          score: 90,
         },
         {
           pluginId: 'builtin:workflow',
@@ -1861,21 +1881,36 @@ describe('omnibox-model', () => {
       'zh-CN',
     )
 
-    assert.equal(items.length, 2)
+    assert.equal(items.length, 3)
     assert.deepEqual(items[0]?.secondaryAction, {
       label: '运行',
       icon: 'play',
+      intent: {
+        type: 'plugin-action',
+        pluginId: 'builtin:workflow',
+        actionId: 'run',
+        input: { preset: 'deploy' },
+        confirm: {
+          title: '确认运行预设',
+          description: '发布到生产环境',
+          confirmText: '确认运行',
+        },
+      },
+    })
+    assert.deepEqual(items[1]?.secondaryAction, {
+      label: '运行记录',
+      icon: 'git-branch',
       intent: {
         type: 'navigate',
         target: {
           kind: 'screen',
           pluginId: 'builtin:workflow',
           screenId: 'library',
-          params: { preset: 'deploy', autorun: '1' },
+          params: { tab: 'runs' },
         },
       },
     })
-    assert.equal(items[1]?.secondaryAction, undefined)
+    assert.equal(items[2]?.secondaryAction, undefined)
   })
 
   test('quoted exact phrase parsing, dedicated-scope Load More expansion, overview jump action, and in-memory query history', () => {

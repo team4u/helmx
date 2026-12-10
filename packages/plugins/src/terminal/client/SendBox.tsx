@@ -1,13 +1,14 @@
 /**
  * Quiet Surface Composer-grade Quick Input `SendBox` with `@` Workspace File Completion,
- * active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput` passthrough, bracketed-paste warning,
- * ArrowUp/Down history recall, and arbitrary attachment upload.
+ * `/` Shortcut Macro Completion, active 3-modifier (`Ctrl`/`Alt`/`Shift`) `beforeinput`
+ * passthrough, bracketed-paste warning, ArrowUp/Down history recall, and arbitrary attachment upload.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './terminal-input.css'
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -16,6 +17,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import {
   Button,
@@ -53,9 +55,13 @@ import {
   applyAtMentionSelection,
   applyMobileModifiersToInput,
   clampSendBoxHeight,
+  createKeybindingRunner,
   dispatchSendBoxText,
   extractAtMentionContext,
+  extractKeybindingSendBoxText,
   extractSendBoxModifiedInput,
+  extractSlashShortcutContext,
+  filterSlashKeybindings,
   formatActiveModifiersLabel,
   hasActiveMobileModifier,
   hasLockedMobileModifier,
@@ -64,17 +70,25 @@ import {
   parseWorkspaceFileList,
   pushSendBoxHistory,
   type AtMentionContext,
+  type KeybindingRunner,
   type MobileModifierState,
+  type TerminalKeybinding,
+  type TerminalPreferencesDoc,
   type WorkspaceFileItem,
   type XtermSendBoxTarget,
 } from './keybindings.ts'
+import { useTerminalPreferences } from './live-docs.ts'
+import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export interface SendBoxProps {
   terminalId?: string
+  activePresetId?: string
+  preferencesOverride?: TerminalPreferencesDoc
   disabled?: boolean
   mode?: 'desktop' | 'mobile'
   getXterm?: () => XtermSendBoxTarget | null
   onSendSequence: (sequence: string) => void
+  onRunKeybinding?: (binding: TerminalKeybinding) => void
   onFocus?: () => void
   onClose?: () => void
   autoFocus?: boolean
@@ -159,12 +173,63 @@ function spliceWithLeadingSpace(
   }
 }
 
+interface SendBoxCompletionPopoverProps {
+  anchorRef: RefObject<HTMLDivElement | null>
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  ariaLabel: string
+  testId: string
+  className: string
+  onClose: () => void
+  children: ReactNode
+}
+
+function SendBoxCompletionPopover({
+  anchorRef,
+  inputRef,
+  ariaLabel,
+  testId,
+  className,
+  onClose,
+  children,
+}: SendBoxCompletionPopoverProps): ReactNode {
+  return (
+    <Popover open onOpenChange={(next) => !next && onClose()}>
+      <PopoverAnchor virtualRef={anchorRef} />
+      <PopoverPortal>
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          collisionPadding={8}
+          className={className}
+          aria-label={ariaLabel}
+          data-testid={testId}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => e.preventDefault()}
+          onEscapeKeyDown={(e) => e.preventDefault()}
+          onInteractOutside={(e) => {
+            const inputEl = inputRef.current
+            if (inputEl && e.target instanceof Node && inputEl.contains(e.target)) {
+              e.preventDefault()
+            }
+          }}
+        >
+          {children}
+        </PopoverContent>
+      </PopoverPortal>
+    </Popover>
+  )
+}
+
 export function SendBox({
   terminalId,
+  activePresetId,
+  preferencesOverride,
   disabled = false,
   mode = 'mobile',
   getXterm,
   onSendSequence,
+  onRunKeybinding,
   onFocus,
   onClose,
   autoFocus = false,
@@ -181,6 +246,7 @@ export function SendBox({
 }: SendBoxProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
+  const prefs = useTerminalPreferences(preferencesOverride)
 
   const draftScopeKey = terminalId ? `term:${terminalId}` : undefined
   const [text, setPersistedText, clearPersistedText] = usePersistedState<string>(
@@ -223,6 +289,8 @@ export function SendBox({
   const [mentionItems, setMentionItems] = useState<WorkspaceFileItem[]>([])
   const [mentionLoading, setMentionLoading] = useState(false)
   const [mentionError, setMentionError] = useState(false)
+  const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(null)
+  const [slashActiveIndex, setSlashActiveIndex] = useState(0)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -246,6 +314,13 @@ export function SendBox({
   disabledRef.current = disabled
   const onSendSequenceRef = useRef(onSendSequence)
   onSendSequenceRef.current = onSendSequence
+  const onRunKeybindingRef = useRef(onRunKeybinding)
+  onRunKeybindingRef.current = onRunKeybinding
+  const fallbackRunnerRef = useRef<KeybindingRunner | null>(null)
+  useEffect(() => () => fallbackRunnerRef.current?.cancel(), [])
+  useEffect(() => {
+    if (disabled) fallbackRunnerRef.current?.cancel()
+  }, [disabled])
   const onModifierInterceptRef = useRef(onModifierIntercept)
   onModifierInterceptRef.current = onModifierIntercept
   const onConsumeOnceModifiersRef = useRef(onConsumeOnceModifiers)
@@ -262,6 +337,8 @@ export function SendBox({
     setMention(null)
     setMentionItems([])
     setMentionError(false)
+    setDismissedSlashText(null)
+    setSlashActiveIndex(0)
     setPendingMultiLineSubmit(null)
   }, [terminalId])
 
@@ -326,6 +403,7 @@ export function SendBox({
     onConsumePendingInsertRef.current?.(pendingInsert.seq)
     if (insertion === '') return
     historyIdxRef.current = -1
+    setDismissedSlashText(null)
     setPendingMultiLineSubmit(null)
     setText((prev) => {
       const el = textareaRef.current
@@ -396,7 +474,79 @@ export function SendBox({
     [mention, text, setText],
   )
 
-  const mentionsOpen = mention !== null && Boolean(terminalId)
+  const slashContext =
+    !disabled && !hasActiveMods && dismissedSlashText !== text
+      ? extractSlashShortcutContext(text)
+      : null
+  const slashPartitioned = useMemo(
+    () =>
+      slashContext !== null
+        ? filterSlashKeybindings(prefs.keybindings, slashContext.query, {
+            mode,
+            activePresetId,
+          })
+        : null,
+    [slashContext, prefs.keybindings, mode, activePresetId],
+  )
+  const slashItems = slashPartitioned?.flat ?? []
+  const slashOpen = slashContext !== null && slashItems.length > 0
+  const slashItemKeys = slashItems.map((kb) => kb.id).join('|')
+
+  useEffect(() => {
+    setSlashActiveIndex(0)
+  }, [slashOpen, slashItemKeys])
+
+  const selectSlashBinding = useCallback(
+    (binding: TerminalKeybinding): void => {
+      if (disabled) return
+      historyIdxRef.current = -1
+      historyDraftRef.current = ''
+      setPendingMultiLineSubmit(null)
+      setMention(null)
+      setMentionItems([])
+      setMentionError(false)
+
+      if (binding.target === 'sendbox') {
+        const nextText = extractKeybindingSendBoxText(binding)
+        setDismissedSlashText(extractSlashShortcutContext(nextText) !== null ? nextText : null)
+        setText(nextText)
+        if (textareaRef.current) focusAndSetCaret(textareaRef.current, nextText.length)
+        return
+      }
+
+      setDismissedSlashText(null)
+      setText('')
+      const el = textareaRef.current
+      if (el) {
+        el.style.height = `${MIN_SENDBOX_HEIGHT}px`
+        el.style.overflowY = 'hidden'
+      }
+      if (onRunKeybindingRef.current) {
+        onRunKeybindingRef.current(binding)
+      } else {
+        if (fallbackRunnerRef.current === null) {
+          fallbackRunnerRef.current = createKeybindingRunner((seq) => onSendSequenceRef.current(seq))
+        }
+        void fallbackRunnerRef.current.run(binding)
+      }
+      if (el) focusAndSetCaret(el, 0)
+    },
+    [disabled, setText],
+  )
+
+  const slashListNav = useListKeyboardNav({
+    count: slashItems.length,
+    initialIndex: 0,
+    activeIndex: slashActiveIndex,
+    onActiveIndexChange: setSlashActiveIndex,
+    enabled: slashOpen,
+    onSelect: (index) => {
+      const picked = slashItems[index]
+      if (picked) selectSlashBinding(picked)
+    },
+  })
+
+  const mentionsOpen = !slashOpen && mention !== null && Boolean(terminalId)
   const listNav = useListKeyboardNav({
     count: mentionItems.length,
     initialIndex: 0,
@@ -433,6 +583,7 @@ export function SendBox({
           historyDraftRef.current = ''
           setText('')
           setMention(null)
+          setDismissedSlashText(null)
           setPendingMultiLineSubmit(null)
           const el = textareaRef.current
           if (el) {
@@ -592,6 +743,7 @@ export function SendBox({
     }
 
     historyIdxRef.current = -1
+    setDismissedSlashText(null)
     setText(nextValue)
     setPendingMultiLineSubmit(null)
     setMention(extractAtMentionContext(nextValue, e.target.selectionStart ?? nextValue.length))
@@ -619,6 +771,30 @@ export function SendBox({
       Date.now() - lastCompositionEndRef.current < 50 ||
       e.keyCode === 229
     if (isComposing) return
+
+    if (slashOpen) {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setDismissedSlashText(text)
+        return
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault()
+        const picked = slashItems[slashListNav.activeIndex >= 0 ? slashListNav.activeIndex : 0]
+        if (picked) selectSlashBinding(picked)
+        return
+      }
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'Home' ||
+        e.key === 'End' ||
+        e.key === 'Enter'
+      ) {
+        slashListNav.onKeyDown(e)
+        return
+      }
+    }
 
     if (mentionsOpen) {
       if (e.key === 'Escape') {
@@ -673,6 +849,7 @@ export function SendBox({
           if (nextIdx !== historyIdxRef.current) {
             e.preventDefault()
             historyIdxRef.current = nextIdx
+            setDismissedSlashText(null)
             setText(history[nextIdx] ?? '')
             setPendingMultiLineSubmit(null)
             setMention(null)
@@ -680,6 +857,7 @@ export function SendBox({
           }
         } else if (e.key === 'ArrowDown' && historyIdxRef.current >= 0 && onLastLine) {
           e.preventDefault()
+          setDismissedSlashText(null)
           if (historyIdxRef.current >= history.length - 1) {
             historyIdxRef.current = -1
             setText(historyDraftRef.current)
@@ -709,74 +887,131 @@ export function SendBox({
       data-mode={mode}
     >
       <div className="term-sendbox-inner">
-        {mentionsOpen && mention ? (
-          <Popover open onOpenChange={(next) => !next && setMention(null)}>
-            <PopoverAnchor virtualRef={cardRef} />
-            <PopoverPortal>
-              <PopoverContent
-                side="top"
-                align="start"
-                sideOffset={6}
-                collisionPadding={8}
-                className="term-sendbox-mentions"
-                aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-                data-testid="terminal-sendbox-mentions"
-                onOpenAutoFocus={(e) => e.preventDefault()}
-                onCloseAutoFocus={(e) => e.preventDefault()}
-                onEscapeKeyDown={(e) => e.preventDefault()}
-                onInteractOutside={(e) => {
-                  const inputEl = textareaRef.current
-                  if (inputEl && e.target instanceof Node && inputEl.contains(e.target)) {
-                    e.preventDefault()
-                  }
-                }}
-              >
-                <PopoverHeader
-                  title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-                  subtitle={mention.query ? `@${mention.query}` : '@'}
-                  divider
+        {slashOpen && slashContext && slashPartitioned ? (
+          <SendBoxCompletionPopover
+            anchorRef={cardRef}
+            inputRef={textareaRef}
+            ariaLabel={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
+            testId="terminal-sendbox-slash"
+            className="term-sendbox-mentions term-sendbox-slash"
+            onClose={() => setDismissedSlashText(text)}
+          >
+            <PopoverHeader
+              title={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
+              subtitle={slashContext.query ? `/${slashContext.query}` : '/'}
+              trailing={
+                <Kbd size="sm" desktopOnly>
+                  {t(TERMINAL_INPUT_COPY.popoverNavHint)}
+                </Kbd>
+              }
+              divider
+            />
+            <div
+              className="term-sendbox-mentions-list"
+              role="listbox"
+              aria-label={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
+            >
+              {slashPartitioned.hasScoped &&
+              slashPartitioned.recommended.length > 0 &&
+              slashPartitioned.others.length > 0 ? (
+                <div className="term-shortcut-section-label">
+                  {t(TERMINAL_INPUT_COPY.kbRecommendedSection)}
+                </div>
+              ) : null}
+              {slashPartitioned.recommended.map((kb, idx) => (
+                <ShortcutPopoverItem
+                  key={kb.id}
+                  binding={kb}
+                  optionRole
+                  active={slashListNav.activeIndex === idx}
+                  disabled={disabled}
+                  itemRef={slashListNav.getItemRef(idx)}
+                  onHover={() => setSlashActiveIndex(idx)}
+                  onSelect={selectSlashBinding}
                 />
-                {mentionLoading ? (
-                  <LoadingState
-                    className="term-sendbox-mentions-status"
-                    label={t(TERMINAL_INPUT_COPY.mentionsLoading)}
-                  />
-                ) : mentionError ? (
-                  <div className="term-sendbox-mentions-status" role="alert">
-                    <Callout tone="err">{t(TERMINAL_INPUT_COPY.mentionsUnavailable)}</Callout>
+              ))}
+              {slashPartitioned.others.length > 0 ? (
+                <>
+                  <div className="term-shortcut-section-label">
+                    {t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}
                   </div>
-                ) : mentionItems.length === 0 ? (
-                  <EmptyState
-                    compact
-                    className="term-sendbox-mentions-status"
-                    title={t(TERMINAL_INPUT_COPY.mentionsEmpty)}
-                  />
-                ) : (
-                  <div
-                    className="term-sendbox-mentions-list"
-                    role="listbox"
-                    aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+                  {slashPartitioned.others.map((kb, idx) => {
+                    const flatIndex = slashPartitioned.recommended.length + idx
+                    return (
+                      <ShortcutPopoverItem
+                        key={kb.id}
+                        binding={kb}
+                        optionRole
+                        active={slashListNav.activeIndex === flatIndex}
+                        disabled={disabled}
+                        itemRef={slashListNav.getItemRef(flatIndex)}
+                        onHover={() => setSlashActiveIndex(flatIndex)}
+                        onSelect={selectSlashBinding}
+                      />
+                    )
+                  })}
+                </>
+              ) : null}
+            </div>
+          </SendBoxCompletionPopover>
+        ) : mentionsOpen && mention ? (
+          <SendBoxCompletionPopover
+            anchorRef={cardRef}
+            inputRef={textareaRef}
+            ariaLabel={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+            testId="terminal-sendbox-mentions"
+            className="term-sendbox-mentions"
+            onClose={() => setMention(null)}
+          >
+            <PopoverHeader
+              title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+              subtitle={mention.query ? `@${mention.query}` : '@'}
+              trailing={
+                <Kbd size="sm" desktopOnly>
+                  {t(TERMINAL_INPUT_COPY.popoverNavHint)}
+                </Kbd>
+              }
+              divider
+            />
+            {mentionLoading ? (
+              <LoadingState
+                className="term-sendbox-mentions-status"
+                label={t(TERMINAL_INPUT_COPY.mentionsLoading)}
+              />
+            ) : mentionError ? (
+              <div className="term-sendbox-mentions-status" role="alert">
+                <Callout tone="err">{t(TERMINAL_INPUT_COPY.mentionsUnavailable)}</Callout>
+              </div>
+            ) : mentionItems.length === 0 ? (
+              <EmptyState
+                compact
+                className="term-sendbox-mentions-status"
+                title={t(TERMINAL_INPUT_COPY.mentionsEmpty)}
+              />
+            ) : (
+              <div
+                className="term-sendbox-mentions-list"
+                role="listbox"
+                aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
+              >
+                {mentionItems.map((item, idx) => (
+                  <PopoverItem
+                    key={item.path}
+                    ref={listNav.getItemRef(idx)}
+                    role="option"
+                    aria-selected={listNav.activeIndex === idx}
+                    active={listNav.activeIndex === idx}
+                    icon={item.icon || 'file'}
+                    meta={item.dir !== '' ? item.dir : undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => selectMentionItem(item)}
                   >
-                    {mentionItems.map((item, idx) => (
-                      <PopoverItem
-                        key={item.path}
-                        ref={listNav.getItemRef(idx)}
-                        role="option"
-                        aria-selected={listNav.activeIndex === idx}
-                        active={listNav.activeIndex === idx}
-                        icon={item.icon || 'file'}
-                        meta={item.dir !== '' ? item.dir : undefined}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => selectMentionItem(item)}
-                      >
-                        <span className="mono">{item.path}</span>
-                      </PopoverItem>
-                    ))}
-                  </div>
-                )}
-              </PopoverContent>
-            </PopoverPortal>
-          </Popover>
+                    <span className="mono">{item.path}</span>
+                  </PopoverItem>
+                ))}
+              </div>
+            )}
+          </SendBoxCompletionPopover>
         ) : null}
 
         {pendingMultiLineSubmit !== null ? (

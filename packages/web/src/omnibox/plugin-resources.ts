@@ -14,7 +14,13 @@ import {
 import { resolveTargetString, type QualifiedUiSpec } from '../lib/types.js'
 import { targetToWorkspaceTabKey } from '../shell/workspace-tabs-model.js'
 import { dedupeStrings, extractLocalizedStrings, resolveOptionalLocalizedText } from './item-helpers.js'
-import type { DedicatedOmniboxScope, OmniboxItem, OmniboxKind, OmniboxSecondaryAction } from './types.js'
+import type {
+  DedicatedOmniboxScope,
+  OmniboxActionConfirm,
+  OmniboxItem,
+  OmniboxKind,
+  OmniboxSecondaryAction,
+} from './types.js'
 
 export function buildAsyncPluginResourceItems(
   hits: ReadonlyArray<OmniboxPluginHit>,
@@ -59,18 +65,56 @@ export function buildAsyncPluginResourceItems(
     let secondaryAction: OmniboxSecondaryAction | undefined
     if (hit.secondaryAction !== undefined) {
       const secondaryLabel = resolveLocalizedText(hit.secondaryAction.label, locale).trim()
-      const secondaryTarget = resolveTargetString(hit.secondaryAction.target, [...conversations])
-      if (secondaryLabel !== '' && secondaryTarget !== null) {
-        secondaryAction = {
-          label: secondaryLabel,
-          ...(hit.secondaryAction.icon !== undefined ? { icon: hit.secondaryAction.icon } : {}),
-          intent: {
-            type: 'navigate',
-            target: secondaryTarget,
-            ...(typeof hit.secondaryAction.focusAnchor === 'string' && hit.secondaryAction.focusAnchor.trim() !== ''
-              ? { focusAnchor: hit.secondaryAction.focusAnchor.trim() }
-              : {}),
-          },
+      if (secondaryLabel !== '') {
+        if ('actionId' in hit.secondaryAction && typeof hit.secondaryAction.actionId === 'string') {
+          const actionId = hit.secondaryAction.actionId.trim()
+          if (actionId !== '') {
+            let confirm: OmniboxActionConfirm | undefined
+            if (hit.secondaryAction.confirm !== undefined) {
+              const confirmTitle = resolveLocalizedText(hit.secondaryAction.confirm.title, locale).trim()
+              if (confirmTitle !== '') {
+                const confirmDescription = resolveOptionalLocalizedText(hit.secondaryAction.confirm.description, locale)
+                const confirmText = resolveOptionalLocalizedText(hit.secondaryAction.confirm.confirmText, locale)
+                confirm = {
+                  title: confirmTitle,
+                  ...(confirmDescription !== undefined ? { description: confirmDescription } : {}),
+                  ...(confirmText !== undefined ? { confirmText } : {}),
+                  ...(hit.secondaryAction.confirm.danger !== undefined
+                    ? { danger: hit.secondaryAction.confirm.danger }
+                    : {}),
+                }
+              }
+            }
+            const successNotice = resolveOptionalLocalizedText(hit.secondaryAction.successNotice, locale)
+            secondaryAction = {
+              label: secondaryLabel,
+              ...(hit.secondaryAction.icon !== undefined ? { icon: hit.secondaryAction.icon } : {}),
+              intent: {
+                type: 'plugin-action',
+                pluginId: hit.pluginId,
+                actionId,
+                ...(hit.secondaryAction.input !== undefined ? { input: hit.secondaryAction.input } : {}),
+                ...(confirm !== undefined ? { confirm } : {}),
+                ...(successNotice !== undefined ? { successNotice } : {}),
+              },
+            }
+          }
+        } else if ('target' in hit.secondaryAction && typeof hit.secondaryAction.target === 'string') {
+          const secondaryTarget = resolveTargetString(hit.secondaryAction.target, [...conversations])
+          if (secondaryTarget !== null) {
+            secondaryAction = {
+              label: secondaryLabel,
+              ...(hit.secondaryAction.icon !== undefined ? { icon: hit.secondaryAction.icon } : {}),
+              intent: {
+                type: 'navigate',
+                target: secondaryTarget,
+                ...(typeof hit.secondaryAction.focusAnchor === 'string' &&
+                hit.secondaryAction.focusAnchor.trim() !== ''
+                  ? { focusAnchor: hit.secondaryAction.focusAnchor.trim() }
+                  : {}),
+              },
+            }
+          }
         }
       }
     }

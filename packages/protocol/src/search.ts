@@ -76,13 +76,38 @@ export interface PluginSearchSuggestQuery {
   surface: OmniboxSurfaceContext
 }
 
-/** Optional declarative secondary navigation action on a plugin `helmx.search` item (e.g. `Alt+Enter`). */
-export interface PluginSearchItemSecondaryAction {
+/** Optional confirmation dialog descriptor for a declarative `helmx.search` action secondaryAction. */
+export interface PluginSearchItemActionConfirm {
+  title: LocalizedText
+  description?: LocalizedText
+  confirmText?: LocalizedText
+  danger?: boolean
+}
+
+/** Declarative secondary navigation action on a plugin `helmx.search` item (e.g. `Alt+Enter`). */
+export interface PluginSearchItemNavigateSecondaryAction {
   label: LocalizedText
   target: string
   icon?: string
   focusAnchor?: string
+  actionId?: never
 }
+
+/** Declarative in-place plugin action secondaryAction on a `helmx.search` item (e.g. `Alt+Enter`). */
+export interface PluginSearchItemActionSecondaryAction {
+  label: LocalizedText
+  actionId: string
+  input?: Record<string, unknown>
+  icon?: string
+  confirm?: PluginSearchItemActionConfirm
+  successNotice?: LocalizedText
+  target?: never
+}
+
+/** Optional declarative secondary action on a plugin `helmx.search` item (`target` navigation OR in-place `actionId` execution). */
+export type PluginSearchItemSecondaryAction =
+  | PluginSearchItemNavigateSecondaryAction
+  | PluginSearchItemActionSecondaryAction
 
 /** Single search item returned by a plugin `helmx.search` provider. */
 export interface PluginSearchItem {

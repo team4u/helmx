@@ -49,6 +49,7 @@ export interface DiffContentProps {
 
 export interface DiffViewerProps {
   filePath?: string
+  missingFilePath?: string
   oldPath?: string
   status?: GitDiffFileStatus
   loading?: boolean
@@ -63,6 +64,8 @@ export interface DiffViewerProps {
   onNextFile?: () => void
   onRetry?: () => void
   onBack?: () => void
+  onOpenFullFile?: () => void
+  openingFullFile?: boolean
 }
 
 const FOLD_THRESHOLD_ROWS = 350
@@ -238,6 +241,7 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const {
     filePath,
+    missingFilePath,
     oldPath,
     status,
     loading,
@@ -252,13 +256,20 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
     onNextFile,
     onRetry,
     onBack,
+    onOpenFullFile,
+    openingFullFile,
   } = props
   const [wrapLines, setWrapLines] = useState(false)
 
   if (filePath === undefined) {
     return (
       <div className="chg-viewer-empty">
-        <EmptyState compact icon="file-diff" title={t(CHG_COPY.selectFileHint)} />
+        <EmptyState
+          compact
+          icon="file-diff"
+          title={t(missingFilePath !== undefined ? CHG_COPY.unchangedFileTitle : CHG_COPY.selectFileHint)}
+          hint={missingFilePath !== undefined ? <span className="mono">{missingFilePath}</span> : undefined}
+        />
       </div>
     )
   }
@@ -337,6 +348,16 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
             label={t(wrapLines ? CHG_COPY.unwrapLines : CHG_COPY.wrapLines)}
             onClick={() => setWrapLines((v) => !v)}
           />
+          {onOpenFullFile ? (
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="external-link"
+              pending={openingFullFile}
+              label={t(CHG_COPY.openFullFile)}
+              onClick={onOpenFullFile}
+            />
+          ) : null}
           <CopyButton text={filePath} label={t(CHG_COPY.copyPath)} className="btn btn-ghost btn-xs" />
         </div>
       </div>

@@ -138,7 +138,7 @@ function PendingDiffView({ pending }: { pending: PendingEditDiff | undefined }):
   )
 }
 
-function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
+export function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
   const { t } = useWebLocale()
   const [expanded, setExpanded] = useState(false)
   const rows = useMemo(() => decorateAppliedDiffRows(diff.rows), [diff])

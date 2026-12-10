@@ -66,6 +66,22 @@ export interface OmniboxItemAffinity {
   entityId?: string
 }
 
+export interface OmniboxActionConfirm {
+  title: string
+  description?: string
+  confirmText?: string
+  danger?: boolean
+}
+
+export interface OmniboxPluginActionIntent {
+  type: 'plugin-action'
+  pluginId: string
+  actionId: string
+  input?: Record<string, unknown>
+  confirm?: OmniboxActionConfirm
+  successNotice?: string
+}
+
 export type OmniboxIntent =
   | {
       type: 'activate-tab'
@@ -102,6 +118,7 @@ export type OmniboxIntent =
       pluginId: string
       spec: CommandSpec
     }
+  | OmniboxPluginActionIntent
 
 export interface OmniboxSecondaryAction {
   label: string

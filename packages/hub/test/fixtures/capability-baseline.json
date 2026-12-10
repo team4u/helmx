@@ -3202,6 +3202,7 @@
     "builtin:acp:sidebar.item:acp-agents",
     "builtin:btw:commandPalette:btw",
     "builtin:btw:plugin.slot:btw-dock",
+    "builtin:changes:plugin.slot:preview-file-diff",
     "builtin:changes:plugin.slot:swarm-worktree-actions",
     "builtin:changes:plugin.slot:workflow-trace-inspect",
     "builtin:changes:plugin.slot:workflow-worktree-inspect",

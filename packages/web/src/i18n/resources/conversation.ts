@@ -587,6 +587,15 @@ export const conversationMessages = {
   'conv.workspaceFile.lineRange': { en: 'L{start}-{end}', 'zh-CN': '第 {start}-{end} 行' },
   'conv.turn.modifiedFilesAria': { en: 'Modified files in this turn', 'zh-CN': '本轮修改的文件' },
   'conv.turn.moreModifiedFiles': { en: '+{count} more', 'zh-CN': '+{count} 个文件' },
+  'conv.turn.clickToInspectDiff': { en: 'Inspect turn diff: {path}', 'zh-CN': '查看本轮改动：{path}' },
+  'conv.turn.clickToInspectDiffMulti': {
+    en: 'Inspect turn diff ({count} edits): {path}',
+    'zh-CN': '查看本轮改动（共 {count} 次编辑）：{path}',
+  },
+  'conv.turn.openFullFile': { en: 'Open file', 'zh-CN': '打开完整文件' },
+  'conv.turn.editStepsCount': { en: '{count} edits', 'zh-CN': '{count} 次编辑' },
+  'conv.turn.editStepHeading': { en: 'Edit #{index}', 'zh-CN': '第 {index} 次编辑' },
+  'conv.turn.diffPreviewAria': { en: 'Turn diff preview: {path}', 'zh-CN': '本轮改动预览：{path}' },
   'conv.bash.commandFilesAria': { en: 'Files referenced in command', 'zh-CN': '命令中提到的文件' },
 
   // --- Workbench drawer & model ---------------------------------------------------------------------------

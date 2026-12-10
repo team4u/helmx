@@ -557,3 +557,87 @@ export function formatInspectGitCommand(params: {
   }
   return `git diff HEAD -- ${quoted}`
 }
+
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:/
+
+function isAbsolutePathLike(p: string): boolean {
+  return p.startsWith('/') || WINDOWS_DRIVE_RE.test(p)
+}
+
+function normalizePosixPath(raw: string): string {
+  const slash = raw.replace(/\\/g, '/')
+  let prefix = ''
+  let rest = slash
+  if (WINDOWS_DRIVE_RE.test(slash)) {
+    prefix = slash.slice(0, 2)
+    rest = slash.slice(2)
+    if (rest.startsWith('/')) {
+      prefix += '/'
+      rest = rest.slice(1)
+    }
+  } else if (slash.startsWith('/')) {
+    prefix = '/'
+    rest = slash.slice(1)
+  }
+  const stack: string[] = []
+  for (const part of rest.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (stack.length > 0 && stack.at(-1) !== '..') stack.pop()
+      else if (prefix === '') stack.push('..')
+      continue
+    }
+    stack.push(part)
+  }
+  return `${prefix}${stack.join('/')}`
+}
+
+/** Joins an authoritative repository or worktree root with a repo-relative POSIX file path. */
+export function joinRepoFilePath(rootDir: string, repoRelPath: string): string {
+  const cleanRoot = normalizePosixPath(rootDir).replace(/\/+$/, '')
+  const cleanRel = repoRelPath.replace(/\\/g, '/').replace(/^\/+/, '')
+  if (cleanRoot === '') return cleanRel
+  if (cleanRel === '') return cleanRoot
+  return `${cleanRoot}/${cleanRel}`
+}
+
+/**
+ * Resolves a workspace file preview's `(path, resolvedPath)` relative to `repoRoot`.
+ * Returns `undefined` when the file lies outside `repoRoot` or cannot be normalized.
+ */
+export function resolveRepoRelativeFilePath(params: {
+  repoRoot: string
+  cwd: string
+  path: string
+  resolvedPath?: string
+}): string | undefined {
+  const normRoot = normalizePosixPath(params.repoRoot).replace(/\/+$/, '')
+  if (normRoot === '' || !isAbsolutePathLike(normRoot)) return undefined
+
+  const candidate =
+    params.resolvedPath !== undefined && isAbsolutePathLike(params.resolvedPath)
+      ? params.resolvedPath
+      : isAbsolutePathLike(params.path)
+        ? params.path
+        : `${params.cwd.replace(/\\/g, '/').replace(/\/+$/, '')}/${params.path}`
+  const normFull = normalizePosixPath(candidate)
+  const rootPrefix = `${normRoot}/`
+  const matches = WINDOWS_DRIVE_RE.test(normRoot)
+    ? normFull.toLowerCase().startsWith(rootPrefix.toLowerCase())
+    : normFull.startsWith(rootPrefix)
+  if (!matches) return undefined
+  const rel = normFull.slice(rootPrefix.length)
+  return rel !== '' ? rel : undefined
+}
+
+/** Returns the first 1-based changed line number in the new file for a structured diff result. */
+export function firstDiffStartLine(result: GitDiffFileResult | undefined): number | undefined {
+  if (result?.kind !== 'diff') return undefined
+  for (const hunk of result.hunks) {
+    for (const row of hunk.rows) {
+      if (row.kind === 'add' && row.newLine !== undefined && row.newLine > 0) return row.newLine
+    }
+    if (hunk.newStart > 0) return hunk.newStart
+  }
+  return undefined
+}

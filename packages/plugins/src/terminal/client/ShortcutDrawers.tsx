@@ -16,7 +16,6 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  Badge,
   Button,
   Callout,
   ConfirmDialog,
@@ -24,11 +23,9 @@ import {
   EmptyState,
   HelmxIcon,
   IconButton,
-  Kbd,
   Popover,
   PopoverContent,
   PopoverHeader,
-  PopoverItem,
   PopoverPortal,
   PopoverTrigger,
   SearchBox,
@@ -49,7 +46,6 @@ import {
   DEFAULT_AGENT_KEYBINDINGS,
   DEFAULT_MOBILE_TOOLBAR_IDS,
   MAX_KEYBINDING_STEPS,
-  SHORTCUT_ICON_OPTIONS,
   TERMINAL_INPUT_COPY,
   buildMacroStepsFromChord,
   buildMacroStepsFromCommand,
@@ -58,11 +54,11 @@ import {
   extractKeybindingSendBoxText,
   formatKeybindingStepsSummary,
   inferMacroEditorDraft,
-  isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   keyboardEventToKeyStep,
   parseDesktopShortcutPinned,
   partitionKeybindingsByPreset,
+  resolveShortcutIcon,
   suggestMacroLabel,
   type KeybindingQuickTemplate,
   type KeybindingRunner,
@@ -77,6 +73,7 @@ import {
 import { useTerminalPreferences } from './live-docs.ts'
 import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
+import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export type TerminalShortcutsDrawerTab = 'macros' | 'keybar'
 
@@ -102,12 +99,6 @@ function matchesShortcutQuery(kb: TerminalKeybinding, rawQuery: string): boolean
     kb.id.toLowerCase().includes(q) ||
     formatKeybindingStepsSummary(kb.steps).toLowerCase().includes(q)
   )
-}
-
-function resolveShortcutIcon(icon: string | undefined): HelmxIconName {
-  return icon && (SHORTCUT_ICON_OPTIONS as readonly string[]).includes(icon)
-    ? (icon as HelmxIconName)
-    : 'zap'
 }
 
 function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
@@ -259,42 +250,17 @@ export function DesktopShortcutPopover({
     },
   })
 
-  const renderBindingItem = (kb: TerminalKeybinding, flatIndex: number): ReactNode => {
-    const isRunning = runningId === kb.id
-    const summary = formatKeybindingStepsSummary(kb.steps)
-    const redundant = isShortcutSummaryRedundant(kb.label, summary)
-    const compactKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
-    return (
-      <PopoverItem
-        key={kb.id}
-        ref={listNav.getItemRef(flatIndex)}
-        disabled={disabled}
-        active={isRunning || listNav.activeIndex === flatIndex}
-        title={redundant ? kb.label : `${kb.label} — ${summary}`}
-        icon={
-          isRunning ? (
-            <HelmxIcon name="loader" size={14} className="term-shortcut-running-spin" />
-          ) : (
-            resolveShortcutIcon(kb.icon)
-          )
-        }
-        meta={!compactKbd && !redundant ? summary : undefined}
-        trailing={
-          isRunning ? (
-            <Badge tone="accent">{t(TERMINAL_INPUT_COPY.runningMacro)}</Badge>
-          ) : kb.target === 'sendbox' ? (
-            <Badge tone="neutral">{t(TERMINAL_INPUT_COPY.kbInsertIntoSendBoxBadge)}</Badge>
-          ) : compactKbd ? (
-            <Kbd size="sm">{summary}</Kbd>
-          ) : undefined
-        }
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => handleRunBinding(kb)}
-      >
-        {kb.label}
-      </PopoverItem>
-    )
-  }
+  const renderBindingItem = (kb: TerminalKeybinding, flatIndex: number): ReactNode => (
+    <ShortcutPopoverItem
+      key={kb.id}
+      binding={kb}
+      active={listNav.activeIndex === flatIndex}
+      disabled={disabled}
+      running={runningId === kb.id}
+      itemRef={listNav.getItemRef(flatIndex)}
+      onSelect={handleRunBinding}
+    />
+  )
 
   return (
     <Popover

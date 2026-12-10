@@ -31,7 +31,10 @@ import type {
   WorkflowSpawnResult,
 } from '../dsl/index.js'
 import type { RunsProjection } from '../projection.js'
-import { buildStandaloneSettlementNotification } from '../standalone-notify.js'
+import {
+  buildStandaloneLaunchNotification,
+  buildStandaloneSettlementNotification,
+} from '../standalone-notify.js'
 import { runTargetNodeScript } from './node-script-runner.js'
 import type { ActiveRun, WorkflowServiceHost } from './types.js'
 
@@ -438,6 +441,20 @@ export function createWorkflowEngineHost(deps: {
             })
           } catch {
             // Avoid infinite recursion if notification delivery itself fails.
+          }
+        }
+      }
+    },
+    onRunStarted: async (summary) => {
+      if (!projection.isStopping() && !host.isClosing) {
+        const notice = buildStandaloneLaunchNotification(summary)
+        if (notice !== null) {
+          try {
+            await host.emitEvent('notification', notice)
+          } catch (notifyError) {
+            process.stderr.write(
+              `builtin:workflow: standalone launch notification failed (${summary.id}): ${errorMessageOf(notifyError)}\n`,
+            )
           }
         }
       }

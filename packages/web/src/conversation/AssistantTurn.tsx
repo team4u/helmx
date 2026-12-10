@@ -1,11 +1,12 @@
 import { memo, useContext, useMemo, useState } from 'react'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol/browser'
-import { Button, CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
+import { Badge, Button, CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, TraceRow } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
+import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
 import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
 import { isAssistantTurnBusy, assistantModelFullLabel, assistantModelShortLabel, type AssistantModelIdentity, type AssistantTurn, type ProcessShortcutCommand } from './timeline-model.js'
@@ -74,75 +75,178 @@ function TurnTouchedFilesBar({ files }: { files: readonly TurnTouchedFile[] }) {
   const { openArtifactPreview } = useStoreActions()
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const [expanded, setExpanded] = useState(false)
+  const [activeKey, setActiveKey] = useState<string | null>(null)
   if (files.length === 0) return null
 
   const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
   const visible = expanded ? files : files.slice(0, MAX_VISIBLE_TOUCHED_FILES)
+  const activeFile =
+    activeKey !== null
+      ? files.find(
+          (file) =>
+            `${file.conversationId}:${file.path}` === activeKey &&
+            file.edits !== undefined &&
+            file.edits.length > 0,
+        )
+      : undefined
+  const activeOpening =
+    activeFile !== undefined &&
+    openingKey === workspaceFileRequestKey({ conversationId: activeFile.conversationId, path: activeFile.path })
+
+  const openTouchedFile = (file: TurnTouchedFile): void => {
+    if (file.artifactId !== undefined) {
+      openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId })
+      return
+    }
+    void openFile({
+      conversationId: file.conversationId,
+      path: file.path,
+      ...(file.startLine !== undefined ? { startLine: file.startLine } : {}),
+    })
+  }
 
   return (
-    <div className="turn-touched-files" aria-label={t('conv.turn.modifiedFilesAria')}>
-      {visible.map((file) => {
-        const key = `${file.conversationId}:${file.path}`
-        const isOpening = openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
-        const hasDiffStats = file.addedLines !== undefined || file.removedLines !== undefined
-        const iconName = isOpening ? 'loader' : file.kind === 'write' ? 'file-text' : 'file-diff'
-        const title = file.outsideCwd
-          ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})`
-          : file.path
-        return (
-          <button
-            key={key}
-            type="button"
-            className="turn-touched-file-chip"
-            aria-busy={isOpening || undefined}
-            title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: title })}
-            onClick={() => {
-              if (file.artifactId !== undefined) {
-                openArtifactPreview({ artifactId: file.artifactId, conversationId: file.conversationId })
-                return
-              }
-              void openFile({
-                conversationId: file.conversationId,
-                path: file.path,
-                ...(file.startLine !== undefined ? { startLine: file.startLine } : {}),
-              })
-            }}
+    <div
+      className="turn-touched-files-wrap"
+      onKeyDown={(ev) => {
+        if (ev.key === 'Escape' && activeFile !== undefined) {
+          ev.stopPropagation()
+          setActiveKey(null)
+        }
+      }}
+    >
+      <div className="turn-touched-files" aria-label={t('conv.turn.modifiedFilesAria')}>
+        {visible.map((file) => {
+          const key = `${file.conversationId}:${file.path}`
+          const hasInlineDiff = file.edits !== undefined && file.edits.length > 0
+          const isActive = activeFile !== undefined && key === activeKey
+          const isOpening =
+            !hasInlineDiff &&
+            openingKey === workspaceFileRequestKey({ conversationId: file.conversationId, path: file.path })
+          const hasDiffStats = file.addedLines !== undefined || file.removedLines !== undefined
+          const iconName = isOpening ? 'loader' : hasInlineDiff || file.kind === 'edit' ? 'file-diff' : 'file-text'
+          const titlePath = file.outsideCwd
+            ? `${file.path} (${t('conv.workspaceFile.outsideCwdBadge')})`
+            : file.path
+          const title = hasInlineDiff
+            ? file.edits!.length > 1
+              ? t('conv.turn.clickToInspectDiffMulti', { count: file.edits!.length, path: titlePath })
+              : t('conv.turn.clickToInspectDiff', { path: titlePath })
+            : t('conv.attachment.clickToPreviewWorkspaceFile', { path: titlePath })
+          return (
+            <button
+              key={key}
+              type="button"
+              className={isActive ? 'turn-touched-file-chip is-active' : 'turn-touched-file-chip'}
+              aria-busy={isOpening || undefined}
+              aria-expanded={hasInlineDiff ? isActive : undefined}
+              title={title}
+              onClick={() => {
+                if (hasInlineDiff) {
+                  setActiveKey((prev) => (prev === key ? null : key))
+                  return
+                }
+                openTouchedFile(file)
+              }}
+            >
+              <HelmxIcon name={iconName} size={11} className={isOpening ? 'spin' : undefined} aria-hidden="true" />
+              <span className="turn-touched-file-path mono">{file.displayPath}</span>
+              {hasDiffStats ? (
+                <span className="turn-touched-file-stats mono tabular-nums">
+                  {file.addedLines !== undefined && file.addedLines > 0 ? (
+                    <span className="trace-row-stats-add">+{file.addedLines}</span>
+                  ) : null}
+                  {file.removedLines !== undefined && file.removedLines > 0 ? (
+                    <span className="trace-row-stats-remove">−{file.removedLines}</span>
+                  ) : null}
+                </span>
+              ) : file.kind === 'write' && file.lineCount !== undefined ? (
+                <span className="turn-touched-file-stats mono tabular-nums">
+                  {t('conv.stats.linesCount', { count: file.lineCount })}
+                </span>
+              ) : null}
+            </button>
+          )
+        })}
+        {hiddenCount > 0 ? (
+          <Button
+            variant="inline"
+            size="xs"
+            onClick={() => setExpanded(true)}
           >
-            <HelmxIcon name={iconName} size={11} className={isOpening ? 'spin' : undefined} aria-hidden="true" />
-            <span className="turn-touched-file-path mono">{file.displayPath}</span>
-            {hasDiffStats ? (
-              <span className="turn-touched-file-stats mono tabular-nums">
-                {file.addedLines !== undefined && file.addedLines > 0 ? (
-                  <span className="trace-row-stats-add">+{file.addedLines}</span>
-                ) : null}
-                {file.removedLines !== undefined && file.removedLines > 0 ? (
-                  <span className="trace-row-stats-remove">−{file.removedLines}</span>
-                ) : null}
-              </span>
-            ) : file.kind === 'write' && file.lineCount !== undefined ? (
-              <span className="turn-touched-file-stats mono tabular-nums">
-                {t('conv.stats.linesCount', { count: file.lineCount })}
-              </span>
-            ) : null}
-          </button>
-        )
-      })}
-      {hiddenCount > 0 ? (
-        <Button
-          variant="inline"
-          size="xs"
-          onClick={() => setExpanded(true)}
+            {t('conv.turn.moreModifiedFiles', { count: hiddenCount })}
+          </Button>
+        ) : expanded && files.length > MAX_VISIBLE_TOUCHED_FILES ? (
+          <Button
+            variant="inline"
+            size="xs"
+            onClick={() => setExpanded(false)}
+          >
+            {t('common.collapse')}
+          </Button>
+        ) : null}
+      </div>
+      {activeFile !== undefined && activeFile.edits !== undefined ? (
+        <div
+          className="turn-touched-diff-panel"
+          role="region"
+          aria-label={t('conv.turn.diffPreviewAria', { path: activeFile.path })}
         >
-          {t('conv.turn.moreModifiedFiles', { count: hiddenCount })}
-        </Button>
-      ) : expanded && files.length > MAX_VISIBLE_TOUCHED_FILES ? (
-        <Button
-          variant="inline"
-          size="xs"
-          onClick={() => setExpanded(false)}
-        >
-          {t('common.collapse')}
-        </Button>
+          <div className="turn-touched-diff-head">
+            <div className="turn-touched-diff-title">
+              <HelmxIcon name="file-diff" size={12} aria-hidden="true" />
+              <span className="turn-touched-diff-path mono" title={activeFile.path}>
+                {activeFile.path}
+              </span>
+              {activeFile.outsideCwd ? (
+                <Badge tone="warn">{t('conv.workspaceFile.outsideCwdBadge')}</Badge>
+              ) : null}
+              {activeFile.edits.length > 1 ? (
+                <Badge tone="neutral" className="tabular-nums">
+                  {t('conv.turn.editStepsCount', { count: activeFile.edits.length })}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="turn-touched-diff-actions">
+              <Button
+                variant="secondary"
+                size="xs"
+                icon="external-link"
+                pending={activeOpening}
+                onClick={() => openTouchedFile(activeFile)}
+              >
+                {t('conv.turn.openFullFile')}
+              </Button>
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="x"
+                label={t('common.close')}
+                onClick={() => setActiveKey(null)}
+              />
+            </div>
+          </div>
+          <div className="turn-touched-diff-body">
+            {activeFile.edits.length === 1 ? (
+              <AppliedDiffView diff={activeFile.edits[0]!.diff} />
+            ) : (
+              activeFile.edits.map((entry, idx) => (
+                <div key={idx} className="turn-touched-diff-step">
+                  <div className="turn-touched-diff-step-head mono tabular-nums">
+                    <span>{t('conv.turn.editStepHeading', { index: idx + 1 })}</span>
+                    {entry.diff.addedLines > 0 ? (
+                      <span className="trace-row-stats-add">+{entry.diff.addedLines}</span>
+                    ) : null}
+                    {entry.diff.removedLines > 0 ? (
+                      <span className="trace-row-stats-remove">−{entry.diff.removedLines}</span>
+                    ) : null}
+                  </div>
+                  <AppliedDiffView diff={entry.diff} />
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       ) : null}
     </div>
   )

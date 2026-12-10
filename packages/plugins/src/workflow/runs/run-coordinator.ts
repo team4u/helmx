@@ -481,6 +481,16 @@ export class RunCoordinatorCore {
     }
   }
 
+  async notifyRunStarted(summary: WorkflowRunSummary): Promise<void> {
+    const { onRunStarted } = this.deps.host
+    if (onRunStarted === undefined) return
+    try {
+      await onRunStarted({ ...summary })
+    } catch (startError) {
+      writeRedactedStderr(this.deps.redact, `workflow ${summary.id}: onRunStarted failed`, startError)
+    }
+  }
+
   private async notifyRunSettled(run: ActiveRun, spec: RunSettlementSpec): Promise<void> {
     const { onRunSettled, onBackgroundAgentSettled } = this.deps.host
     if (onRunSettled !== undefined) {
@@ -1639,7 +1649,9 @@ export class WorkflowService {
         this.core.resolveActiveDone(run)
         throw error
       }
-      this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
+      const startedSummary = this.core.liveSummaryOf(run)
+      this.core.emitEventSafe('workflow.updated', { run: startedSummary })
+      await this.core.notifyRunStarted(startedSummary)
       this.dslDriver.driveWorkflowRun(run, parent, writer, {
         script,
         args,
@@ -1648,7 +1660,7 @@ export class WorkflowService {
         retryFailedCalls: replayHeader?.status === 'failed',
         resumeJournalIoErrors,
       })
-      return this.core.liveSummaryOf(run)
+      return startedSummary
     } finally {
       if (replayHeader !== undefined) this.core.resumingLocks.delete(replayHeader.id)
     }

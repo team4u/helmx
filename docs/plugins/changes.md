@@ -40,7 +40,7 @@ helmx changes file --current --file-path packages/plugins/src/changes.ts --conte
   - 当文件数达到搜索阈值（`>= 8`，`SEARCH_VISIBILITY_THRESHOLD = 8`）时自动显示文件筛选框，支持文件列表 `ArrowUp` / `ArrowDown` 键盘切换与一键复制路径；
   - 宽容器（`@container > 680px`）渲染左右双栏（左栏文件列表 + 右侧吸顶行号彩色 Diff，工作台模式默认 `240px`、独立屏模式 `300px`）；
   - 窄容器（`@container <= 680px`）自动折叠为单栏视图：仅单文件改动时直接进入 Diff，顶部提供 `< i/n >` 快速翻页与「返回文件列表」按钮，同时 `screen` 模式将筛选与文件切换同步到 URL 参数 `?wt` / `?conv` / `?scope` / `?commit` / `?base` / `?file`。
-  - 支持增删行词级高亮（`computeWordDiffSegments`）、横向滚动 / `wrap-text` 自动换行切换，以及超过阈值时自动折叠保护。
+  - 支持增删行词级高亮（`computeWordDiffSegments`）、横向滚动 / `wrap-text` 自动换行切换、一键「打开完整文件」（按当前工作区 `repoRoot` 或受管工作树权威目录拼接路径并跳到首个变更行，已删除文件或无会话上下文时自动隐藏），以及超过阈值时自动折叠保护；显式指定 `file` 参数在当前范围无差异时诚实提示，不静默跳转到其他文件。
 
 ### 2. 入口模式差异（`workbench` vs `screen`）
 
@@ -63,13 +63,15 @@ flowchart LR
 - **单文件预算与路径安全**：第二阶段先通过 `--numstat` 检查，超过 `4,000` 行或 `256 KiB` 显式返回 `too_large`（并附可直接复制在节点终端运行的 `git diff` / `git show` 命令），二进制返回 `binary`，已移除或无差异返回 `absent` / `unchanged`，符号链接指向仓库外或非常规文件返回 `special_file`（`symlink_outside_repo`）。前端维护最多 `64` 项 LRU 单文件缓存（`MAX_FILE_CACHE_ENTRIES = 64`）。
 - **权威坐标锁定**：`inspect_workspace` 与 `inspect_workspace_file` 从不接受客户端传入任意系统路径，始终以 `conversationId`（或 `--current`）在后端从 `ctx.host.getConversation` 读取权威 `(nodeId, cwd)`，文件参数严格校检为仓内相对 POSIX 路径。
 
-### 4. 跨插件只读插槽（零静态依赖）
+### 4. 跨插件与预览只读插槽（零静态依赖）
 
-本插件向协同兄弟插件贡献三个纯只读 UI 插槽，全部统一调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
+本插件共注册四个纯只读 UI 插槽：
 
-- `builtin:workflow/worktree-inspect`（工作台任务详情条）
-- `builtin:workflow/worktree-trace-inspect`（时间线子代理轨迹行图标按钮）
-- `builtin:swarm/worktree-actions`（成员行、保留待合入分支行与看板 `worktreeSnapshot` 图标按钮）
+- 向协同兄弟插件贡献三个工作树检视按钮，全部统一调用 `ctx.openWorkbench('plugin:builtin:changes/changes', { wt })`（无会话上下文时回退打开分屏检视 `screen:builtin:changes/inspector?wt=...`）：
+  - `builtin:workflow/worktree-inspect`（工作台任务详情条）
+  - `builtin:workflow/worktree-trace-inspect`（时间线子代理轨迹行图标按钮）
+  - `builtin:swarm/worktree-actions`（成员行、保留待合入分支行与看板 `worktreeSnapshot` 图标按钮）
+- 向宿主文件预览工具栏（`builtin:preview/toolbar`，`PreviewFileDiffSlot`）贡献「查看改动」按钮：仅当预览的工作区文件按 `repoRoot` 路径对齐后确实存在于当前未提交改动列表时才渲染，点击直达工作台「改动」页签并选中该文件（非 Git 仓、仓外文件、干净文件与产物均不渲染）。
 
 ## 动作、工具与 CLI 速查
 
@@ -85,7 +87,7 @@ flowchart LR
 ## 配置、数据边界与停用语义
 
 - **配置与持久存储**：无插件配置项，也不创建任何 `ctx.kv`、`ctx.doc` 或 `ctx.sessionDoc`；所有探测实时执行（单次 Git 探测超时 `120,000` ms），路径与异常消息均经 `ctx.host.redact` 脱敏。
-- **停用语义**：停用本插件后，工作台「改动」面板、分屏检视台、`helmx changes` 命令、`⌘K` 深链以及向 `builtin:workflow` / `builtin:swarm` 贡献的三个工作树检视插槽全部即时消失；停用 `builtin:worktree` 不影响本插件检视普通会话工作区。
+- **停用语义**：停用本插件后，工作台「改动」面板、分屏检视台、`helmx changes` 命令、`⌘K` 深链以及向 `builtin:workflow` / `builtin:swarm` / `builtin:preview/toolbar` 贡献的四个只读插槽全部即时消失；停用 `builtin:worktree` 不影响本插件检视普通会话工作区。
 
 ## 源码与测试入口 + 相关文档
 

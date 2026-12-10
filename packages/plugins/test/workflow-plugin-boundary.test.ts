@@ -655,6 +655,7 @@ test('builtin:worktree 不注册前端工作树 UI 插槽，builtin:changes 注�
         ['workflow-worktree-inspect', 'builtin:workflow/worktree-inspect', 'slots.tsx', 'WorkflowWorktreeInspectSlot'],
         ['workflow-trace-inspect', 'builtin:workflow/worktree-trace-inspect', 'slots.tsx', 'WorktreeTraceInspectSlot'],
         ['swarm-worktree-actions', 'builtin:swarm/worktree-actions', 'slots.tsx', 'SwarmWorktreeActionsSlot'],
+        ['preview-file-diff', 'builtin:preview/toolbar', 'slots.tsx', 'PreviewFileDiffSlot'],
       ],
     )
   } finally {

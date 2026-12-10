@@ -57,6 +57,7 @@ export interface WorkflowServiceHost {
   hasProfile?(profileId: string): boolean | Promise<boolean>
   isProfileRestrictedToCwd?(profileId: string): boolean | Promise<boolean>
   emitEvent(type: string, payload: unknown): void
+  onRunStarted?(summary: WorkflowRunSummary): Promise<void> | void
   onRunSettled?(summary: WorkflowRunSummary): Promise<void> | void
   onBackgroundAgentSettled?(
     summary: WorkflowRunSummary,

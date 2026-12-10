@@ -449,25 +449,10 @@ export function presetRunConfirmDesc(
     : `Launch preset "${name}" (${workflowName} on ${target})?`
 }
 
-export function presetRunStartedNotice(
-  name: string,
-  runId: string | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  const suffix = runId !== undefined ? ` (${runId})` : ''
-  return zh(locale) ? `已启动预设「${name}」${suffix}` : `Started preset "${name}"${suffix}`
-}
-
 export function libImportOverwriteDesc(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale)
     ? `工作流「${name}」已存在。确认覆盖更新其源码定义吗？历史运行记录与预设绑定会保留。`
     : `Workflow "${name}" already exists. Overwrite its saved definition? Run history and preset bindings will be kept.`
-}
-
-export function libAutorunBlockedNotice(name: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
-  return zh(locale)
-    ? `工作流「${name}」需要填写必填参数或存在元数据异常，已为你打开运行表单。`
-    : `Workflow "${name}" requires arguments or has a metadata issue; opened the launch form instead.`
 }
 
 export function resumeInitiatedNotice(newRunId: string | undefined, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
@@ -529,15 +514,6 @@ export function libPickConversationFirst(locale: HelmxLocale = DEFAULT_HELMX_LOC
 
 export function libRunStarted(name: string, convId: string, locale: HelmxLocale = DEFAULT_HELMX_LOCALE): string {
   return zh(locale) ? `已在会话 #${convId} 启动工作流 ${name}` : `Started workflow ${name} in conversation #${convId}`
-}
-
-export function libRunStartedStandalone(
-  name: string,
-  runId: string | undefined,
-  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
-): string {
-  const suffix = runId !== undefined ? ` (${runId})` : ''
-  return zh(locale) ? `已独立启动工作流 ${name}${suffix}` : `Started standalone workflow ${name}${suffix}`
 }
 
 export function libRunsSubtitle(

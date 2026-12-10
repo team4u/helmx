@@ -17,6 +17,7 @@ import {
   createLocaleTranslator,
   type ComposerController,
   type HelmxLocale,
+  type OpenWorkspaceFileOptions,
   type PluginClientContext as PluginClientContextType,
 } from '@helmx/protocol/browser'
 import type {
@@ -250,6 +251,31 @@ export function createPluginClientContext(
     },
     openConversationDrawer: (targetConversationId) => port.openConversationDrawer(targetConversationId),
     openArtifact: (artifactId) => port.openArtifactPreview(artifactId, conversationId),
+    ...(port.openWorkspaceFile !== undefined
+      ? {
+          openWorkspaceFile: (options: OpenWorkspaceFileOptions) => {
+            const target = options.conversationId ?? conversationId
+            if (target === undefined) {
+              return Promise.reject(
+                new Error(
+                  'openWorkspaceFile has no target conversation: the current slot has no conversation context and options.conversationId was not given',
+                ),
+              )
+            }
+            assertConversationId(target, 'conversationId')
+            const trimmedPath = typeof options.path === 'string' ? options.path.trim() : ''
+            if (trimmedPath === '') {
+              return Promise.reject(new Error('openWorkspaceFile requires a non-empty path'))
+            }
+            return port.openWorkspaceFile!({
+              conversationId: target,
+              path: trimmedPath,
+              ...(options.startLine !== undefined ? { startLine: options.startLine } : {}),
+              ...(options.endLine !== undefined ? { endLine: options.endLine } : {}),
+            })
+          },
+        }
+      : {}),
     openWorkbench: (panelId, params) => {
       const resolvedTab = resolveWorkbenchPanelTabId(pluginId, panelId)
       if (port.openWorkbench !== undefined) {

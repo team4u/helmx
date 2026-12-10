@@ -973,6 +973,17 @@ export interface CloseScreenOptions {
   force?: boolean
 }
 
+export interface OpenWorkspaceFileOptions {
+  /** Workspace-relative or absolute node path to preview. */
+  readonly path: string
+  /** Target conversation supplying `(nodeId, cwd)` authorization (defaults to current slot conversation). */
+  readonly conversationId?: number
+  /** Optional 1-based start line to highlight and scroll into view. */
+  readonly startLine?: number
+  /** Optional 1-based end line of highlight range. */
+  readonly endLine?: number
+}
+
 /** Optional fields for `PluginClientContext.notify` to attach body copy, a View deep-link, or a dedupe tag. */
 export interface PluginNotifyOptions {
   body?: string
@@ -1034,6 +1045,8 @@ export interface PluginClientContext {
   openConversationDrawer(conversationId: number): void
   /** Opens the artifact preview modal. */
   openArtifact(artifactId: string): void
+  /** Opens a workspace or node file preview in the right stage (or modal on narrow viewports). */
+  openWorkspaceFile?(options: OpenWorkspaceFileOptions): Promise<boolean>
   /**
    * Opens a workbench panel in the right stage (or switches to it in-place when inspecting a conversation there).
    * - `panelId`: local panel ID registered by this plugin (automatically qualified to

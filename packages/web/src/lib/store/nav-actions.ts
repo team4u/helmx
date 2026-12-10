@@ -311,12 +311,16 @@ export function createStoreNavActions(
             params: Object.freeze({ ...opts.params }),
           }
         : null
+    const dismissPreviewModal =
+      nav.activeModal !== null &&
+      (nav.activeModal.kind === 'workspace-file' || nav.activeModal.kind === 'artifact-preview')
     host.patchNav({
       rightStage: nextStage,
       rightCollapsed: false,
       focusedPanel: 'split',
       workbenchTab: tab,
       workbenchParams: nextParams,
+      ...(dismissPreviewModal ? { activeModal: null } : {}),
     })
   }
 

@@ -11,12 +11,17 @@
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import './styles.css'
-import type { MouseEvent, ReactNode } from 'react'
-import type { PluginClientContext } from '@helmx/protocol/browser'
-import { IconButton } from '@helmx/ui'
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import type { PluginClientContext, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
+import { Button, HelmxIcon, IconButton, resolveLocalizedText } from '@helmx/ui'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
-import { chgInspectTitle } from './copy.ts'
-import { buildChangesScreenTarget } from './diff-model.ts'
+import type { GitDiffFileEntry } from '../../contracts-types.js'
+import { CHG_COPY, chgInspectTitle, chgPreviewGitDiffTitle } from './copy.ts'
+import {
+  buildChangesScreenTarget,
+  parseWorkspaceInspectResult,
+  resolveRepoRelativeFilePath,
+} from './diff-model.ts'
 
 const CHANGES_WORKBENCH_TAB_ID = 'plugin:builtin:changes/changes'
 
@@ -115,4 +120,91 @@ export function SwarmWorktreeActionsSlot(props: SwarmWorktreeActionsSlotProps): 
 
   const inspectLabel = chgInspectTitle(branch ?? resolvedWtId, locale)
   return renderCompactWorktreeInspectButton(ctx, resolvedWtId, inspectLabel, 'chg-compact-slot-btn')
+}
+
+/**
+ * Preview toolbar action (`PREVIEW_TOOLBAR_SLOT`) contributed by `builtin:changes`.
+ *
+ * Honesty gate: only renders when the previewed workspace file actually resides inside the
+ * conversation's Git repository AND appears in the current uncommitted working-tree changes
+ * (after normalizing `conversation.cwd` / `resolvedPath` against `repoRoot`).
+ */
+export function PreviewFileDiffSlot(props: PreviewToolbarSlotProps): ReactNode {
+  const { source, loaded, surface } = props
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const [matched, setMatched] = useState<{ key: string; entry: GitDiffFileEntry } | null>(null)
+  const mountedRef = useRef(true)
+
+  const eligible = source.kind === 'workspace-file' && loaded && source.conversationId > 0
+  const sourceKey =
+    source.kind === 'workspace-file'
+      ? `${source.conversationId}:${source.resolvedPath ?? source.path}:${source.nodeId ?? ''}`
+      : ''
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!eligible || source.kind !== 'workspace-file') return
+    let cancelled = false
+    void ctx
+      .callAction(
+        'inspect_workspace',
+        { conversationId: source.conversationId, scope: 'working' },
+        { conversationId: source.conversationId },
+      )
+      .then((raw) => {
+        if (cancelled || !mountedRef.current) return
+        const parsed = parseWorkspaceInspectResult(raw)
+        if (!parsed || !parsed.isGitRepo) {
+          setMatched(null)
+          return
+        }
+        const repoRel = resolveRepoRelativeFilePath({
+          repoRoot: parsed.repoRoot,
+          cwd: parsed.cwd,
+          path: source.path,
+          ...(source.resolvedPath !== undefined ? { resolvedPath: source.resolvedPath } : {}),
+        })
+        const entry = repoRel !== undefined ? parsed.files.find((f) => f.path === repoRel) : undefined
+        setMatched(entry !== undefined ? { key: sourceKey, entry } : null)
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) setMatched(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [eligible, source, sourceKey, ctx])
+
+  if (!eligible || matched === null || matched.key !== sourceKey) return null
+
+  const label = resolveLocalizedText(CHG_COPY.viewGitDiff, locale)
+  const title = chgPreviewGitDiffTitle(matched.entry.additions, matched.entry.deletions, locale)
+  const className = surface === 'modal' ? 'preview-toolbar-action-btn' : 'preview-surface-changes-btn'
+
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      icon={<HelmxIcon name="file-diff" size={12} />}
+      className={className}
+      data-changes-preview-diff="true"
+      title={title}
+      aria-label={label}
+      onClick={() => {
+        ctx.openWorkbench(CHANGES_WORKBENCH_TAB_ID, {
+          scope: 'working',
+          file: matched.entry.path,
+        })
+      }}
+    >
+      <span className="pane-action-label">{label}</span>
+    </Button>
+  )
 }
