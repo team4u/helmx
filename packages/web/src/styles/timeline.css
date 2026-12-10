@@ -2,7 +2,7 @@
  * 聊天时间线滚动区、人类/外部/排队消息、流式脉冲、悬停条与上下文边界
  * ========================================================================== */
 
-.timeline-container { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.timeline-container { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .timeline-container:has(> .timeline-scroll:focus-visible)::before {
   content: '';
   position: absolute;
@@ -27,7 +27,9 @@
 }
 .timeline-scroll {
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: auto;
   padding: 20px var(--conversation-gutter) 28px;
@@ -41,6 +43,7 @@
 .timeline-center-slot,
 .timeline-inner {
   width: 100%;
+  min-width: 0;
   max-width: var(--conversation-max-width);
   margin: 0 auto;
   display: flex;
@@ -60,7 +63,7 @@
   font-size: 12px;
 }
 .timeline-center-slot .timeline-starters { justify-content: center; }
-.timeline-human-wrap { display: flex; flex-direction: column; align-items: stretch; }
+.timeline-human-wrap { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
 
 .tl-cv-xs { content-visibility: auto; contain-intrinsic-size: auto 48px; }
 .tl-cv-sm { content-visibility: auto; contain-intrinsic-size: auto 120px; }
@@ -119,11 +122,12 @@
 .timeline-scroll-bottom-btn--pill .timeline-scroll-bottom-dot { position: static; flex-shrink: 0; box-shadow: none; }
 
 /* 人类输入胶囊 */
-.msg-human-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; position: relative; }
+.msg-human-row { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; position: relative; min-width: 0; }
 .msg-attachments-wrap { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 100%; min-width: 0; }
 .msg-origin-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted); }
 
 .msg-human-pill {
+  min-width: 0;
   max-width: min(88%, 840px);
   padding: 9px 14px;
   background: var(--human-pill-bg);
@@ -613,6 +617,7 @@
 .trace-expanded-body.context-divider-expanded {
   font-family: inherit;
   max-height: min(460px, 56vh);
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: auto;
 }

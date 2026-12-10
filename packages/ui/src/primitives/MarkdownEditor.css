@@ -46,6 +46,7 @@
   flex: 1 1 auto;
   min-height: 240px;
   max-height: var(--helmx-md-max-height);
+  overflow-x: hidden;
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -107,6 +108,7 @@
 .helmx-md-root--field .helmx-md-surface {
   min-height: calc(var(--helmx-md-min-rows) * 1.6em + 16px);
   max-height: var(--helmx-md-max-height);
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -158,6 +160,7 @@
 .helmx-md-root--composer .helmx-md-surface {
   min-height: calc(var(--helmx-md-min-rows) * 1.55em + 12px);
   max-height: var(--helmx-md-max-height);
+  overflow-x: hidden;
   overflow-y: auto;
   background: transparent;
 }

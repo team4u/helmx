@@ -94,7 +94,9 @@
 .notes-vault-autocommit-hint { font-size: 11.5px; }
 
 .notes-sidebar-scroll {
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 4px 6px 16px;
   gap: 10px;
@@ -257,7 +259,9 @@
 
 /* ---- Mode A: Hairline Quiet Surface Card Stream ---- */
 .notes-stream-stage {
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 18px var(--conversation-gutter, 24px) 36px;
   background: var(--bg);
@@ -340,7 +344,7 @@
 .notes-stream-more { display: flex; justify-content: center; padding-top: 8px; }
 
 /* ---- Mode B: Quiet Surface Centered Paper Reader & Editor ---- */
-.notes-reader-body { min-height: 0; overflow-y: auto; }
+.notes-reader-body { min-width: 0; min-height: 0; overflow-x: hidden; overflow-y: auto; }
 .notes-reader-paper {
   /* 纸面留白放在滚动容器内部：避免粘性工具栏在顶栏下方露出正文缝隙；宽度与会话时间线对齐。 */
   --notes-paper-gutter: var(--conversation-gutter, 24px);

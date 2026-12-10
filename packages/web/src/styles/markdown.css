@@ -2,8 +2,8 @@
  * AI 正文 Markdown 排版、表格、代码块高亮与产物预览
  * ========================================================================== */
 
-.msg-ai-block { display: flex; flex-direction: column; gap: 8px; position: relative; padding: 2px 0; }
-.msg-ai-body { color: var(--prose-fg); font-family: var(--font-sans); font-size: 14px; line-height: 1.68; overflow-wrap: break-word; text-wrap: pretty; }
+.msg-ai-block { display: flex; flex-direction: column; gap: 8px; position: relative; padding: 2px 0; min-width: 0; max-width: 100%; }
+.msg-ai-body { color: var(--prose-fg); font-family: var(--font-sans); font-size: 14px; line-height: 1.68; min-width: 0; max-width: 100%; overflow-x: clip; overflow-clip-margin: 4px; overflow-wrap: break-word; text-wrap: pretty; }
 .msg-ai-body ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 .msg-ai-body p { margin: 0 0 11px; }
 
@@ -22,6 +22,7 @@
   color: var(--prose-link);
   text-decoration-color: color-mix(in srgb, var(--prose-link) 38%, transparent);
   text-underline-offset: 3px;
+  overflow-wrap: anywhere;
   transition: color var(--dur-fast) ease, text-decoration-color var(--dur-fast) ease;
 }
 @media (hover: hover) {
@@ -44,9 +45,7 @@
 .msg-ai-body a.attachment-chip.helmx-target-link:active { background: var(--bg-active); }
 .msg-ai-body .helmx-target-link--unavailable { opacity: 0.48; cursor: not-allowed; }
 .msg-ai-body .md-code-file-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  display: inline-block;
   padding: 0 4px 0 3px;
   margin: 0 1px;
   border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
@@ -55,12 +54,21 @@
   color: inherit;
   font: inherit;
   line-height: 1.45;
+  text-align: left;
   vertical-align: baseline;
   cursor: pointer;
+  min-width: 0;
   max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
-.msg-ai-body .md-code-file-link > svg { flex-shrink: 0; color: var(--fg-muted); }
+.msg-ai-body .md-code-file-link > svg {
+  display: inline-block;
+  vertical-align: -0.125em;
+  margin-right: 3px;
+  color: var(--fg-muted);
+}
 .msg-ai-body .md-code-file-link > code {
   background: transparent;
   border: none;
@@ -72,6 +80,10 @@
   text-decoration-style: dotted;
   text-decoration-color: color-mix(in srgb, var(--prose-link) 45%, transparent);
   text-underline-offset: 2px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  cursor: pointer;
 }
 .msg-ai-body .md-code-file-link:active { background: var(--bg-active); }
 .msg-ai-body .md-code-file-link:focus-visible {
@@ -187,6 +199,7 @@
   background: var(--prose-code-bg);
   border: 1px solid var(--prose-code-border);
   border-radius: 4px;
+  overflow-wrap: anywhere;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
@@ -217,6 +230,9 @@
   font-size: 13.5px;
   font-variant-numeric: tabular-nums;
   word-break: normal;
+  overflow-wrap: break-word;
+}
+.msg-ai-body table:not(.helmx-table) :is(a, code:not(pre code)) {
   overflow-wrap: break-word;
 }
 .msg-ai-body > table:not(.helmx-table) {

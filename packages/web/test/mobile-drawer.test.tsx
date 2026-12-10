@@ -225,6 +225,37 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       'horizontally overflowing container excludes swipe even at scrollLeft=0',
     )
 
+    // 纵向主滚动容器显式 overflow-x: hidden（如 .timeline-scroll）不因历史子项宽而阻断壳层手势；
+    // 其内部显式 overflow-x: auto 的局部横滑区（如表格/代码块容器）仍正常豁免。
+    const verticalStage = document.createElement('div')
+    verticalStage.className = 'timeline-scroll'
+    Object.defineProperty(verticalStage, 'scrollWidth', { value: 600, configurable: true })
+    Object.defineProperty(verticalStage, 'clientWidth', { value: 320, configurable: true })
+    const stagePara = document.createElement('p')
+    const innerTableScroll = document.createElement('div')
+    innerTableScroll.className = 'msg-md-table-scroll'
+    Object.defineProperty(innerTableScroll, 'scrollWidth', { value: 520, configurable: true })
+    Object.defineProperty(innerTableScroll, 'clientWidth', { value: 320, configurable: true })
+    verticalStage.appendChild(stagePara)
+    verticalStage.appendChild(innerTableScroll)
+    shell.appendChild(verticalStage)
+    const verticalStageStyle = (el: Element) =>
+      el === verticalStage
+        ? { overflowX: 'hidden', touchAction: 'auto' }
+        : el === innerTableScroll
+          ? { overflowX: 'auto', touchAction: 'auto' }
+          : { overflowX: 'visible', touchAction: 'auto' }
+    assert.equal(
+      isSwipeExcludedTarget(stagePara, shell, verticalStageStyle),
+      false,
+      'vertical-only scroll container with overflow-x: hidden must not block mobile drawer swipe',
+    )
+    assert.equal(
+      isSwipeExcludedTarget(innerTableScroll, shell, verticalStageStyle),
+      true,
+      'nested intentional horizontal scroll container inside vertical stage still excludes swipe',
+    )
+
     // 显式逃生舱 data-swipe-ignore
     const ignored = document.createElement('div')
     ignored.setAttribute('data-swipe-ignore', '')

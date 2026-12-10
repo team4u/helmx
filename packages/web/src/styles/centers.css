@@ -211,7 +211,9 @@
 }
 
 .skill-reader-scroll {
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 .skill-reader-scroll:focus-visible {
