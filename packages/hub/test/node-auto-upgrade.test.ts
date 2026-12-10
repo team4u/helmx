@@ -25,6 +25,7 @@ import {
   resolveLocalizedText,
   type HelmxEvent,
   type LocalizedText,
+  type NodeAutoUpgradeStatus,
   type NodeHeartbeatInput,
   type NodeInfo,
   type NodeInstallMode,
@@ -47,6 +48,12 @@ import {
 
 const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> =>
   kitWaitFor(cond, { timeoutMs, intervalMs: 10, message: `wait timed out: ${what}` })
+
+/**
+ * Tolerance when comparing a `Date.now()` sample against a published `nextRetryAt`: the retry timer runs on a
+ * monotonic clock and may fire a hair early, while wall-clock samples can lag by one coarse system clock tick.
+ */
+const BACKOFF_DEADLINE_SLACK_MS = 25
 
 let rootDir: string
 
@@ -81,10 +88,13 @@ async function connectFixtureNode(
   FixtureNode & {
     setPlan(plan: FixturePlan): void
     upgradeCalls: NodeUpgradeRpcInput[]
+    /** Wall-clock arrival time of each `nodeUpgrade` call (to check backoff deadlines against real time). */
+    upgradeCallTimes: number[]
     checkCalls: number
   }
 > {
   const upgradeCalls: NodeUpgradeRpcInput[] = []
+  const upgradeCallTimes: number[] = []
   let checkCalls = 0
   const candidateClosers: Array<() => void> = []
   const state = {
@@ -98,6 +108,7 @@ async function connectFixtureNode(
     nodeUpgrade: async (input: NodeUpgradeRpcInput) => {
       const callIndex = upgradeCalls.length
       upgradeCalls.push(input)
+      upgradeCallTimes.push(Date.now())
       const plan = state.plan
       if (plan === undefined) {
         return { ok: false, error: { code: 'unknown', message: 'fixture did not configure an upgrade plan' } }
@@ -129,6 +140,7 @@ async function connectFixtureNode(
   return {
     nodeId,
     upgradeCalls,
+    upgradeCallTimes,
     get checkCalls() {
       return checkCalls
     },
@@ -567,7 +579,9 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
       nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 140, retryMaxMs: 300 },
     }),
     openHubApp(dirReconn, {
-      nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 500, retryMaxMs: 1_000, now: () => reconnNow },
+      // The injected clock drives `backoffUntil`; a 10s base keeps the real-time timer re-armed on reconnect
+      // far longer than any event-loop stall, so the "no retry before expiry" check below cannot race it.
+      nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 10_000, retryMaxMs: 10_000, now: () => reconnNow },
     }),
   ])
   try {
@@ -579,6 +593,20 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
       // 1. Recoverable failure -> failed state with backoff -> retries after retryBaseMs and succeeds.
       (async () => {
         let attemptSeen = 0
+        // `failed` lives for exactly one backoff window: capture it from the `node.changed` stream, because a live
+        // poll may observe it too late (or miss it) once the event loop is starved.
+        const failedPhases: NodeAutoUpgradeStatus[] = []
+        const offFailedPhases = app.kernel.events.subscribe((frame) => {
+          const event = frame.event
+          if (
+            event.type === 'node.changed' &&
+            'node' in event &&
+            event.node.id === 'retry-backoff-node' &&
+            event.node.autoUpgrade?.status === 'failed'
+          ) {
+            failedPhases.push(event.node.autoUpgrade)
+          }
+        })
         const retryNode = await provisionNode(app.hub.url, app.token, 'retry-backoff-node', '0.0.1', {
           installMode: 'release',
           initialPlan: {
@@ -608,19 +636,20 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
         })
         try {
           await waitFor(() => retryNode.upgradeCalls.length === 1, 10_000, 'first attempt fires')
-          await waitFor(
-            () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-backoff-node')?.autoUpgrade?.status === 'failed',
-            10_000,
-            'failed status exposed after transient error',
-          )
-          const failedInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-backoff-node')
-          assert.equal(failedInfo?.autoUpgrade?.attempts, 1)
-          assert.equal(typeof failedInfo?.autoUpgrade?.nextRetryAt, 'number')
-          // Must not hammer immediately during backoff window.
-          await delay(35)
-          assert.equal(retryNode.upgradeCalls.length, 1, 'must respect backoff window before retrying')
           // Backoff expires -> attempt 2 runs and converges.
           await waitFor(() => retryNode.upgradeCalls.length === 2, 10_000, 'backoff timer triggers retry attempt 2')
+
+          const [firstFailure] = failedPhases
+          assert.equal(firstFailure?.attempts, 1, 'failed status exposed after transient error with a single attempt')
+          const nextRetryAt = firstFailure?.nextRetryAt
+          assert.ok(nextRetryAt !== undefined, 'failed status must publish the armed backoff deadline')
+          // Must not hammer: attempt 2 reaches the node no earlier than the published backoff deadline.
+          const attemptTwoAt = retryNode.upgradeCallTimes[1]
+          assert.ok(attemptTwoAt !== undefined)
+          assert.ok(
+            attemptTwoAt >= nextRetryAt - BACKOFF_DEADLINE_SLACK_MS,
+            `attempt 2 must respect the backoff window: ${attemptTwoAt - nextRetryAt}ms relative to nextRetryAt`,
+          )
           await waitFor(
             () => {
               const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-backoff-node')
@@ -630,6 +659,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
             'node converges on retry attempt 2',
           )
         } finally {
+          offFailedPhases()
           retryNode.close()
         }
       })(),
@@ -658,7 +688,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
           'offline node must clear armed timer nextRetryAt while preserving backoffUntil',
         )
 
-        // Reconnect BEFORE backoffUntil (500ms) expires -> must NOT hammer immediately; re-arms timer.
+        // Reconnect BEFORE backoffUntil (10s) expires -> must NOT hammer immediately; re-arms timer.
         reconnNow += 100
         const earlyConn = await connectFixtureNode(reconnWs, 'reconn-node', firstConn.nodeToken, '0.0.1', {
           installMode: 'release',
@@ -682,7 +712,7 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
         )
 
         // Reconnect AFTER backoffUntil expires -> retries immediately and converges.
-        reconnNow += 500
+        reconnNow += 10_000
         const secondConn = await connectFixtureNode(reconnWs, 'reconn-node', firstConn.nodeToken, '0.0.1', {
           installMode: 'release',
           initialPlan: {
