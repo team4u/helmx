@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 // `UiPopoverItem` avoids colliding with the exported slash-menu `PopoverItem` data type below.
 import { Badge, EmptyState, HelmxIcon, Kbd, PopoverHeader, PopoverItem as UiPopoverItem } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -38,6 +38,10 @@ export interface CommandPopoverProps {
   anchorRef: { current: HTMLElement | null }
   /** Owner composer input (<textarea>): interactions/focus returning to it never dismiss the popover. */
   inputRef?: { current: HTMLElement | null }
+  /** Optional listbox id linked to the owner combobox's `aria-controls`. */
+  listboxId?: string
+  /** Reports the active `[role="option"]` element id for the owner combobox's `aria-activedescendant`. */
+  onActiveOptionIdChange?: (optionId: string | undefined) => void
 }
 
 export function CommandPopover({
@@ -47,8 +51,12 @@ export function CommandPopover({
   onClose,
   anchorRef,
   inputRef,
+  listboxId,
+  onActiveOptionIdChange,
 }: CommandPopoverProps) {
   const { t } = useWebLocale()
+  const fallbackListboxId = useId()
+  const effectiveListboxId = listboxId ?? fallbackListboxId
   const [active, setActive] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
 
@@ -93,14 +101,26 @@ export function CommandPopover({
   }
 
   const anchor = anchorRef.current
+  const activeOptionId =
+    anchor !== null && visible.length > 0 && visible[active] !== undefined
+      ? `${effectiveListboxId}-opt-${active}`
+      : undefined
+
+  useEffect(() => {
+    onActiveOptionIdChange?.(activeOptionId)
+    return () => {
+      onActiveOptionIdChange?.(undefined)
+    }
+  }, [activeOptionId, onActiveOptionIdChange])
 
   useEffect(() => {
     if (anchor === null) return
     const onKey = (e: KeyboardEvent): void => {
       if (anchorRef.current === null) return
       // Never intercept while IME is composing (syllables may contain triggers;
-      // Enter belongs to candidate confirmation).
+      // Enter belongs to candidate confirmation) or when modifier keys are held.
       if (isImeComposing(e)) return
+      if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return
       if (visible.length === 0) {
         if (e.key === 'Enter' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Escape') {
           e.preventDefault()
@@ -138,7 +158,7 @@ export function CommandPopover({
 
   const body =
     visible.length === 0 ? (
-      <div className="composer-completion-state" role="status">
+      <div id={effectiveListboxId} className="composer-completion-state" role="status">
         <EmptyState compact title={t('composer.command.noMatches')} />
       </div>
     ) : (
@@ -146,10 +166,11 @@ export function CommandPopover({
         <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t('composer.kbd.navConfirmClose')}</Kbd>}>
           {t('composer.command.header')}
         </PopoverHeader>
-        <div ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="composer-completion-list">
+        <div id={effectiveListboxId} ref={listRef} role="listbox" aria-label={t('composer.command.header')} className="composer-completion-list">
           {visible.map((item, idx) => (
             <UiPopoverItem
               key={item.id}
+              id={`${effectiveListboxId}-opt-${idx}`}
               role="option"
               aria-selected={idx === active}
               active={idx === active}

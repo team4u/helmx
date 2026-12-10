@@ -34,6 +34,7 @@ import { useStandbyPluginCommands } from './agent-standby/use-standby-plugin-com
 import { useStandbyProfileNavigation } from './agent-standby/use-standby-profile-navigation.js'
 import { useStandbyProfileScope } from './agent-standby/use-standby-profile-scope.js'
 import { useStandbySend } from './agent-standby/use-standby-send.js'
+import type { TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
 
 export interface AgentStandbyPaneProps {
   profileId: string
@@ -58,6 +59,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   const draft = useStandbyDraft(draftKey)
   const paneRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const configLocked = draft.sending || draft.conversationId !== undefined
   const {
     assetsLoaded,
@@ -80,6 +82,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     humanSelectable,
     sending: draft.sending,
     textareaRef,
+    templateComposerRef: templateHandleRef,
     paneRef,
   })
 
@@ -203,6 +206,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             onRunPluginCommandDirect={commands.runPluginCommandDirect}
             isSplit={isSplit}
             textareaRef={textareaRef}
+            templateHandleRef={templateHandleRef}
             onSend={submitDraft}
             onAddFiles={addFiles}
             onApplyStarter={applyStarter}

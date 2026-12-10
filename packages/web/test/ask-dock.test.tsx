@@ -377,10 +377,14 @@ describe("ask-dock", () => {
     const fenceCard = cards[1]!
     assert.equal(fenceCard.querySelector('.ask-dock-desc')?.textContent, 'Summary line before fence')
     const snapToggle = fenceCard.querySelector<HTMLButtonElement>('.ask-dock-snapshot-btn')!
+    assert.equal(snapToggle.getAttribute('aria-expanded'), 'false', 'snapshot toggle reports aria-expanded=false when collapsed')
     await act(async () => {
       snapToggle.click()
     })
-    const snapText = fenceCard.querySelector('.ask-dock-snapshot-pre code')?.textContent ?? ''
+    assert.equal(snapToggle.getAttribute('aria-expanded'), 'true', 'snapshot toggle reports aria-expanded=true when expanded')
+    const snapPre = fenceCard.querySelector<HTMLElement>('.ask-dock-snapshot-pre')
+    assert.equal(snapPre?.tabIndex, 0, '.ask-dock-snapshot-pre is keyboard-focusable for scrolling')
+    const snapText = snapPre?.querySelector('code')?.textContent ?? ''
     assert.equal(snapText, 'line-1\nline-2', 'fenced snapshot strips opening and closing triple backticks')
     assert.equal(snapText.includes('```'), false)
 
@@ -1388,12 +1392,30 @@ describe("ask-dock", () => {
     const store = makeStore({ pendingAsks: [winAsk] })
     await renderAskDock(store, 1)
 
-    // Move focus back to outside element so AskCard window listener handles keys
-    const outside = document.createElement('div')
-    outside.tabIndex = 0
-    document.body.appendChild(outside)
-    outside.focus()
-    assert.ok(document.activeElement === outside)
+    // Move focus to a scrollable/interactive region outside AskCard (e.g. .timeline-scroll):
+    // window shortcuts MUST NEVER hijack ArrowUp/Down, PageUp/Down, or 1-9 while reading context!
+    const timelineScroll = document.createElement('div')
+    timelineScroll.className = 'timeline-scroll'
+    timelineScroll.tabIndex = 0
+    document.body.appendChild(timelineScroll)
+    timelineScroll.focus()
+    assert.ok(document.activeElement === timelineScroll)
+
+    const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+    for (const key of ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', '2']) {
+      let ev!: KeyboardEvent
+      await act(async () => {
+        ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        timelineScroll.dispatchEvent(ev)
+      })
+      assert.equal(ev.defaultPrevented, false, `${key} in .timeline-scroll must not be hijacked by AskCard`)
+      assert.ok(document.activeElement === timelineScroll)
+    }
+    assert.equal(radios[1]?.getAttribute('aria-checked'), 'false')
+
+    // Blur to neutral document.body so AskCard window listener handles keys
+    timelineScroll.blur()
+    assert.ok(document.activeElement === document.body)
 
     // Suppressed when an alertdialog / modal overlay is open
     const hydrateNav = store as unknown as { patchNav: (patch: Record<string, unknown>) => void }
@@ -1403,7 +1425,6 @@ describe("ask-dock", () => {
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }))
     })
-    const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
     assert.equal(radios[1]?.getAttribute('aria-checked'), 'false', 'blocked while modal is open')
 
     // Suppressed when right panel has focus instead of primary panel
@@ -1426,17 +1447,17 @@ describe("ask-dock", () => {
     await act(async () => {
       hydrateNav.patchNav({ focusedPanel: 'primary', rightStage: { tabs: [], activeKey: '', mru: [] } })
     })
-    outside.focus()
+    assert.ok(document.activeElement === document.body)
 
-    // ArrowDown from outside moves focus into AskDock and selects option 1
+    // ArrowDown from neutral focus moves focus into AskDock and selects option 1
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
     })
     assert.ok(document.activeElement === radios[0], 'window ArrowDown focuses first radio')
     assert.equal(radios[0]?.getAttribute('aria-checked'), 'true')
 
-    // Blur back outside, pick '2' via window, then 'Enter' via window submits
-    outside.focus()
+    // Blur back to neutral focus, pick '2' via window, then 'Enter' via window submits
+    radios[0]!.blur()
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }))
     })
@@ -1446,7 +1467,7 @@ describe("ask-dock", () => {
     })
     assert.equal(posts.length, 1)
     assert.deepEqual(posts[0]?.body, { answers: { env: 'prod' } })
-    outside.remove()
+    timelineScroll.remove()
   })
 
   test('single-select ArrowDown selects option and Enter on focused option submits immediately', async () => {
@@ -1911,12 +1932,13 @@ describe("ask-dock", () => {
     assert.equal(confirmBtns.length, 2)
     assert.ok(document.activeElement === confirmBtns[0])
 
-    // Move focus outside
-    const outside = document.createElement('div')
-    outside.tabIndex = 0
-    document.body.appendChild(outside)
-    outside.focus()
-    assert.ok(document.activeElement === outside)
+    // Pure confirm AskCard displays the 1 / 2 shortcut hint in footer
+    const hintText = document.querySelector('.ask-dock-shortcut-hint')?.textContent ?? ''
+    assert.match(hintText, /1 \/ 2/, 'pure confirm AskCard renders 1 / 2 shortcut hint')
+
+    // Blur to neutral document.body so window listener can re-enter confirm buttons
+    confirmBtns[0]!.blur()
+    assert.ok(document.activeElement === document.body)
 
     // Window ArrowDown enters primary Approve button without submitting
     await act(async () => {
@@ -1936,8 +1958,8 @@ describe("ask-dock", () => {
     })
     assert.ok(document.activeElement === confirmBtns[0], 'ArrowRight wraps Reject to Approve')
 
-    // Window '2' focuses Reject safely without auto-submitting; click confirms rejection
-    outside.focus()
+    // Window '2' from neutral focus focuses Reject safely without auto-submitting; click confirms rejection
+    confirmBtns[0]!.blur()
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }))
     })
@@ -1949,7 +1971,6 @@ describe("ask-dock", () => {
     })
     assert.equal(posts.length, 1)
     assert.deepEqual(posts[0]?.body, { answers: { approved: 'false' } })
-    outside.remove()
   })
 
   test('resolving last Ask invokes onFocusReturn; when stacked, resolving first auto-focuses second Ask instead', async () => {
@@ -2087,5 +2108,33 @@ describe("ask-dock", () => {
       setInputValue(input, '')
     })
     assert.equal(getComposerDirtySummary().anyDirty, false, 'reverting to baseline clears dirty flag')
+  })
+
+  test('select-field AskCard auto-focuses .helmx-select-trigger combobox on mount', async () => {
+    installFetch()
+    const selectAsk: AskSpec = {
+      id: 'ask-select-focus',
+      conversationId: 1,
+      kind: 'approval',
+      title: 'Choose region',
+      fields: [
+        {
+          name: 'region',
+          label: 'Region',
+          type: 'select',
+          required: true,
+          options: [
+            { value: 'us', label: 'US' },
+            { value: 'eu', label: 'EU' },
+          ],
+        },
+      ],
+      status: 'pending',
+      createdAt: 400,
+    }
+    await renderAskDock(makeStore({ pendingAsks: [selectAsk] }), 1)
+    const selectTrigger = document.querySelector<HTMLButtonElement>('.ask-dock .helmx-select-trigger')
+    assert.ok(selectTrigger !== null)
+    assert.ok(document.activeElement === selectTrigger, 'select-field AskCard auto-focuses .helmx-select-trigger')
   })
 })

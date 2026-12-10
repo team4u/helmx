@@ -380,7 +380,12 @@ export function WorkbenchSurfaceBody({
 
   return (
     <div className="workbench-surface-container">
-      <div className={`workbench-body${activeLayout === 'full-bleed' ? ' is-full-bleed' : ''}`}>
+      <div
+        className={`workbench-body${activeLayout === 'full-bleed' ? ' is-full-bleed' : ''}`}
+        tabIndex={0}
+        role="region"
+        aria-label={activePanel?.label ?? t('conv.workbench.artifactsTab')}
+      >
         {conversationId === undefined ? (
           <EmptyState compact title={t('conv.workbench.noActiveConversation')} />
         ) : (

@@ -13,7 +13,7 @@
  *   primitives (business classes `.composer-completion-*`, `.popover-item-*` stay local).
  * Component files export only components and TS types (Fast Refresh rule).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { EmptyState, HelmxIcon, Kbd, LoadingState, PopoverHeader, PopoverItem } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -34,10 +34,26 @@ export interface CompletionPopoverProps {
   anchorRef: { current: HTMLElement | null }
   /** Owner composer input (<textarea>): interactions/focus returning to it never dismiss the popover. */
   inputRef?: { current: HTMLElement | null }
+  /** Optional listbox id linked to the owner combobox's `aria-controls`. */
+  listboxId?: string
+  /** Reports the active `[role="option"]` element id for the owner combobox's `aria-activedescendant`. */
+  onActiveOptionIdChange?: (optionId: string | undefined) => void
 }
 
-export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, anchorRef, inputRef }: CompletionPopoverProps) {
+export function CompletionPopover({
+  open,
+  trigger,
+  snapshot,
+  onPick,
+  onClose,
+  anchorRef,
+  inputRef,
+  listboxId,
+  onActiveOptionIdChange,
+}: CompletionPopoverProps) {
   const { t } = useWebLocale()
+  const fallbackListboxId = useId()
+  const effectiveListboxId = listboxId ?? fallbackListboxId
   const [activeIndex, setActiveIndex] = useState(0)
   const listRef = useRef<HTMLDivElement | null>(null)
 
@@ -92,14 +108,28 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
     }
   }, [open, activeIndex, visible.length])
 
+  const activeOptionId =
+    open && visible.length > 0 && visible[activeIndex] !== undefined
+      ? `${effectiveListboxId}-opt-${activeIndex}`
+      : undefined
+
+  useEffect(() => {
+    onActiveOptionIdChange?.(activeOptionId)
+    return () => {
+      onActiveOptionIdChange?.(undefined)
+    }
+  }, [activeOptionId, onActiveOptionIdChange])
+
   // Keyboard navigation: capture-phase global listener (same mechanism as the
-  // existing slash popover); never intercept while composing.
+  // existing slash popover); never intercept while composing or when modifier
+  // keys are held (Alt+↑/↓, Shift+Enter, Shift+Tab, etc.).
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
       // Do not intercept any key during IME composition (syllables may contain
       // trigger symbols; Enter confirms the composition candidate).
       if (isImeComposing(event)) return
+      if (event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
@@ -125,7 +155,7 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
         event.stopPropagation()
         event.stopImmediatePropagation()
         setActiveIndex((i) => (i - 1 + visible.length) % visible.length)
-      } else if (event.key === 'Enter') {
+      } else if (event.key === 'Enter' || event.key === 'Tab') {
         event.preventDefault()
         event.stopPropagation()
         event.stopImmediatePropagation()
@@ -154,6 +184,7 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
         {triggerTitle}
       </PopoverHeader>
       <div
+        id={effectiveListboxId}
         ref={listRef}
         role="listbox"
         aria-label={t('composer.completion.listAria', { title: triggerTitle })}
@@ -176,6 +207,7 @@ export function CompletionPopover({ open, trigger, snapshot, onPick, onClose, an
                 return (
                   <PopoverItem
                     key={entry.key}
+                    id={`${effectiveListboxId}-opt-${index}`}
                     role="option"
                     aria-selected={index === activeIndex}
                     active={index === activeIndex}

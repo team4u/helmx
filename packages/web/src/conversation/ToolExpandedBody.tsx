@@ -118,7 +118,7 @@ function PendingDiffView({ pending }: { pending: PendingEditDiff | undefined }):
   const visible = expanded ? pending.rows : pending.rows.slice(0, DIFF_FOLD_ROWS)
   const hidden = pending.rows.length - visible.length
   return (
-    <div className="trace-diff trace-diff-pending">
+    <div tabIndex={0} className="trace-diff trace-diff-pending">
       {visible.map((row: PendingDiffRow, index: number) => <DiffRowView key={index} row={row} numbered={false} />)}
       {pending.rows.length > DIFF_FOLD_ROWS ? (
         <FoldToggleButton
@@ -145,7 +145,7 @@ function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
   const visible = expanded ? rows : rows.slice(0, DIFF_FOLD_ROWS)
   const hidden = rows.length - visible.length
   return (
-    <div className="trace-diff">
+    <div tabIndex={0} className="trace-diff">
       {visible.map((row: AppliedDiffRowView, index: number) => (
         <Fragment key={index}>
           {row.kind === 'context' &&
@@ -235,7 +235,7 @@ function ErrorPreBlock({ tool, resultFetch }: { tool: ToolTrace; resultFetch: To
   const { t } = useWebLocale()
   return (
     <>
-      <pre className="code-block-pre trace-error-pre">
+      <pre tabIndex={0} className="code-block-pre trace-error-pre">
         {tool.resultText !== undefined && tool.resultText !== '' ? tool.resultText : t('conv.edit.noErrorDetails')}
       </pre>
       {tool.resultTruncation !== undefined ? <TruncatedOutputFooter tool={tool} resultFetch={resultFetch} /> : null}
@@ -305,7 +305,7 @@ function SectionBlock({
         <span className="trace-section-label">{label}</span>
         {action}
       </div>
-      <pre className="code-block-pre">{text}</pre>
+      <pre tabIndex={0} className="code-block-pre">{text}</pre>
       {footer}
     </div>
   )
@@ -580,7 +580,7 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
       {data.isSpill ? (
         <>
           <div className="trace-section-label">{t('conv.read.withArtifacts')}{pathSuffix}</div>
-          <pre className="code-block-pre">{shown}</pre>
+          <pre tabIndex={0} className="code-block-pre">{shown}</pre>
           {footer}
           {!truncated ? <span className="trace-tool-note">{t('conv.read.headPreviewNote')}</span> : null}
         </>
@@ -689,7 +689,7 @@ function BashToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
             <div className="trace-section-label">{t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.bash.output')}</div>
             {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.bash.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
           </div>
-          <pre className="code-block-pre">{expanded ? data.output : slice.visible}</pre>
+          <pre tabIndex={0} className="code-block-pre">{expanded ? data.output : slice.visible}</pre>
           <OutputFoldOrTruncFooter
             tool={tool}
             resultFetch={resultFetch}
@@ -720,7 +720,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
             className="trace-kv"
             items={kv.map((entry) => ({
               key: entry.key,
-              value: entry.block ? <pre className="trace-kv-block code-block-pre">{entry.value}</pre> : entry.value,
+              value: entry.block ? <pre tabIndex={0} className="trace-kv-block code-block-pre">{entry.value}</pre> : entry.value,
             }))}
           />
         </>
@@ -731,7 +731,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
             <span className="trace-section-label">{t('conv.generic.output')}</span>
             <ResultCopyGate text={tool.resultText!} label={t('conv.generic.copyOutput')} tool={tool} resultFetch={resultFetch} />
           </div>
-          <pre className="code-block-pre">{resultExpanded ? tool.resultText : slice.visible}</pre>
+          <pre tabIndex={0} className="code-block-pre">{resultExpanded ? tool.resultText : slice.visible}</pre>
           <OutputFoldOrTruncFooter
             tool={tool}
             resultFetch={resultFetch}

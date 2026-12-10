@@ -489,7 +489,7 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
       data-overflow-left={overflow.left ? 'true' : undefined}
       data-overflow-right={overflow.right ? 'true' : undefined}
     >
-      <div ref={scrollRef} className="msg-md-table-scroll">
+      <div ref={scrollRef} tabIndex={0} role="region" className="msg-md-table-scroll">
         <table ref={tableRef}>{children}</table>
       </div>
     </div>
@@ -760,7 +760,7 @@ export const MarkdownView = memo(function MarkdownView({
         if (block === null) {
           return (
             <InsideCodeBlockContext.Provider value={true}>
-              <pre className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
+              <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
             </InsideCodeBlockContext.Provider>
           )
         }
@@ -774,7 +774,7 @@ export const MarkdownView = memo(function MarkdownView({
                 <div className="code-block-header">
                   <span>{block.language === '' ? 'text' : block.language}</span>
                 </div>
-                <pre className="code-block-pre selectable">
+                <pre tabIndex={0} className="code-block-pre selectable">
                   <code>{block.code}</code>
                 </pre>
               </div>
@@ -881,8 +881,14 @@ export const MarkdownView = memo(function MarkdownView({
                 const targetEl =
                   findElementByIdWithin(event.currentTarget.closest('.msg-ai-body'), targetId) ??
                   (typeof document !== 'undefined' ? document.getElementById(targetId) : null)
-                if (targetEl !== null && typeof targetEl.scrollIntoView === 'function') {
-                  targetEl.scrollIntoView({ behavior: 'smooth', block: /^H[1-6]$/.test(targetEl.tagName) ? 'start' : 'nearest' })
+                if (targetEl !== null) {
+                  if (typeof targetEl.scrollIntoView === 'function') {
+                    targetEl.scrollIntoView({ behavior: 'smooth', block: /^H[1-6]$/.test(targetEl.tagName) ? 'start' : 'nearest' })
+                  }
+                  if (!targetEl.hasAttribute('tabindex')) {
+                    targetEl.setAttribute('tabindex', '-1')
+                  }
+                  targetEl.focus({ preventScroll: true })
                 }
               }}
             >

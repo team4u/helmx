@@ -308,16 +308,41 @@ describe('TemplateSlotComposer & starter integration', () => {
       // Auto-focus skips default slot 0 and lands on missing required slot 1!
       assert.ok(document.activeElement === contentTextarea, 'auto-focus lands on first missing required slot')
 
-      // Tab cycles from slot 1 -> wraps to slot 0; Shift+Tab cycles back to slot 1.
+      // Non-wrapping Tab / Shift+Tab: Shift+Tab moves from last slot to slot 0, Tab moves slot 0 -> slot 1;
+      // at boundaries (Tab on last slot, Shift+Tab on first slot) focus is left to leave naturally.
+      let boundaryTab!: KeyboardEvent
       await act(async () => {
-        dispatchKey(contentTextarea, 'Tab')
+        boundaryTab = dispatchKey(contentTextarea, 'Tab')
       })
-      assert.ok(document.activeElement === sourceInput, 'Tab wraps to first slot')
+      assert.equal(boundaryTab.defaultPrevented, false, 'Tab on last slot does not trap/wrap focus')
+      assert.ok(document.activeElement === contentTextarea)
 
       await act(async () => {
-        dispatchKey(sourceInput, 'Tab', { shiftKey: true })
+        dispatchKey(contentTextarea, 'Tab', { shiftKey: true })
       })
-      assert.ok(document.activeElement === contentTextarea, 'Shift+Tab wraps back to last slot')
+      assert.ok(document.activeElement === sourceInput, 'Shift+Tab moves from slot 1 to slot 0')
+
+      let boundaryShiftTab!: KeyboardEvent
+      await act(async () => {
+        boundaryShiftTab = dispatchKey(sourceInput, 'Tab', { shiftKey: true })
+      })
+      assert.equal(boundaryShiftTab.defaultPrevented, false, 'Shift+Tab on first slot does not trap/wrap focus')
+      assert.ok(document.activeElement === sourceInput)
+
+      await act(async () => {
+        dispatchKey(sourceInput, 'Tab')
+      })
+      assert.ok(document.activeElement === contentTextarea, 'Tab moves from slot 0 to slot 1')
+
+      // Mod+I (`focus-composer`) focuses first missing required slot even when <textarea> is unmounted.
+      sourceInput.focus()
+      assert.ok(document.activeElement === sourceInput)
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', { detail: { action: 'focus-composer', panel: 'primary' } }),
+        )
+      })
+      assert.ok(document.activeElement === contentTextarea, 'Mod+I calls focusFirstSlot() in template slot mode')
 
       // Press Enter while required slot `原文内容` is empty -> blocks send, focuses missing slot, marks invalid.
       await act(async () => {
@@ -983,33 +1008,35 @@ describe('TemplateSlotComposer & starter integration', () => {
       1,
       'only one separator divides profile starters and global templates inside scroll wrapper',
     )
-    const labelRows = [...scrollBox.querySelectorAll<HTMLElement>('.composer-plus-menu-label-row')]
-    assert.equal(labelRows.length, 1, 'only the first visible template group header carries the slash affordance row')
-
-    const slashTrigger = scrollBox.querySelector<HTMLButtonElement>(
-      'button.composer-plus-menu-slash-trigger:not(.composer-plus-menu-manage-trigger)',
+    const menuRoot = document.body.querySelector<HTMLElement>('.composer-plus-menu')!
+    assert.ok(menuRoot !== null)
+    assert.equal(
+      scrollBox.querySelectorAll('button[tabindex="-1"]').length,
+      0,
+      'no keyboard-unreachable tabIndex=-1 buttons inside template labels',
     )
-    assert.ok(slashTrigger !== null, 'empty draft exposes clickable .composer-plus-menu-slash-trigger')
-    assert.ok(scrollBox.querySelector('.composer-plus-menu-slash-hint') === null)
-    const manageTrigger = scrollBox.querySelector<HTMLButtonElement>('button.composer-plus-menu-manage-trigger')
-    assert.ok(manageTrigger !== null, 'templates label row exposes compact manage trigger alongside slash affordance')
-    assert.equal(manageTrigger.textContent?.trim(), 'Manage')
 
-    // Click `.composer-plus-menu-slash-trigger` -> closes `+` menu, inserts `/`, opens CommandPopover, sets caret to 1.
+    const slashItem = menuRoot.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]')
+    assert.ok(slashItem !== null, 'empty draft exposes keyboard-reachable / search DropdownMenuItem')
+    assert.equal(slashItem.getAttribute('aria-disabled'), null)
+    const manageItem = menuRoot.querySelector<HTMLElement>('.composer-plus-menu-manage-item[role="menuitem"]')
+    assert.ok(manageItem !== null, 'exposes keyboard-reachable Manage templates DropdownMenuItem')
+
+    // Click `.composer-plus-menu-slash-item` -> closes `+` menu, inserts `/`, opens CommandPopover, sets caret to 1.
     await act(async () => {
-      slashTrigger.click()
+      slashItem.click()
     })
     await flushMacrotask(0)
-    assert.ok(document.body.querySelector('.composer-plus-menu') === null, 'clicking slash trigger closes + menu')
-    assert.equal(readComposerText(ta), '/', 'clicking slash trigger inserts / into empty draft')
-    assert.ok(document.activeElement === ta, 'composer receives focus after closing + menu via slash trigger')
+    assert.ok(document.body.querySelector('.composer-plus-menu') === null, 'clicking slash item closes + menu')
+    assert.equal(readComposerText(ta), '/', 'clicking slash item inserts / into empty draft')
+    assert.ok(document.activeElement === ta, 'composer receives focus after closing + menu via slash item')
     assert.ok(document.body.querySelector('.composer-completion-popover') !== null, 'CommandPopover opens for /')
     await act(async () => {
       appendComposerText(ta, 'a')
     })
     assert.equal(readComposerText(ta), '/a', 'caret landed at 1 after /')
 
-    // Close CommandPopover, type non-empty draft, re-open `+` menu -> renders non-clickable `.composer-plus-menu-slash-hint`.
+    // Close CommandPopover, type non-empty draft, re-open `+` menu -> `/ search` item is disabled and does not mutate draft.
     await act(async () => {
       dispatchKey(ta, 'Escape')
       setComposerText(ta, 'existing draft')
@@ -1019,18 +1046,13 @@ describe('TemplateSlotComposer & starter integration', () => {
         new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'primary' } }),
       )
     })
-    const scrollBoxNonEmpty = document.body.querySelector<HTMLElement>('.composer-plus-menu-templates-scroll')!
-    assert.ok(scrollBoxNonEmpty !== null)
-    assert.ok(
-      scrollBoxNonEmpty.querySelector('button.composer-plus-menu-slash-trigger:not(.composer-plus-menu-manage-trigger)') ===
-        null,
-    )
-    const slashHint = scrollBoxNonEmpty.querySelector<HTMLElement>('span.composer-plus-menu-slash-hint')
-    assert.ok(slashHint !== null, 'non-empty draft renders non-clickable .composer-plus-menu-slash-hint')
+    const slashItemNonEmpty = document.body.querySelector<HTMLElement>('.composer-plus-menu-slash-item[role="menuitem"]')
+    assert.ok(slashItemNonEmpty !== null)
+    assert.equal(slashItemNonEmpty.getAttribute('aria-disabled'), 'true', 'non-empty draft disables quick / search item')
     await act(async () => {
-      slashHint.click()
+      slashItemNonEmpty.click()
     })
-    assert.equal(readComposerText(ta), 'existing draft', 'clicking non-clickable hint does not mutate draft')
+    assert.equal(readComposerText(ta), 'existing draft', 'clicking disabled slash item does not mutate draft')
   })
 
   test('ModelPickerControl presetScopeMode switches [会话 | 临时] immediately without re-picking model and keeps reset button on both tabs', async () => {
@@ -1521,9 +1543,9 @@ describe('TemplateSlotComposer & starter integration', () => {
         new CustomEvent('helmx:shortcut', { detail: { action: 'toggle-plus-menu', panel: 'split' } }),
       )
     })
-    const manageBtn = document.body.querySelector<HTMLButtonElement>('button.composer-plus-menu-manage-trigger')
-    assert.ok(manageBtn !== null, 'renders compact Manage trigger in label row when templates exist')
-    assert.equal(manageBtn.textContent?.trim(), '管理')
+    const manageBtn = document.body.querySelector<HTMLElement>('.composer-plus-menu-manage-item[role="menuitem"]')
+    assert.ok(manageBtn !== null, 'renders keyboard-reachable Manage templates DropdownMenuItem when templates exist')
+    assert.match(manageBtn.textContent ?? '', /管理提示模板/)
     assert.equal(manageBtn.title, '管理通用模板')
     await act(async () => {
       manageBtn.click()
@@ -1638,7 +1660,10 @@ describe('TemplateSlotComposer & starter integration', () => {
       assert.ok(document.body.querySelector('.composer-plus-menu-starters') !== null, 'helmx conversation exposes profile starters')
       const globalGroup = document.body.querySelector<HTMLElement>('.composer-plus-menu-global-templates')
       assert.ok(globalGroup !== null, 'helmx conversation exposes global templates')
-      assert.ok(document.body.querySelector('button.composer-plus-menu-manage-trigger') !== null, 'helmx conversation exposes manage templates trigger')
+      assert.ok(
+        document.body.querySelector('.composer-plus-menu-manage-item[role="menuitem"]') !== null,
+        'helmx conversation exposes keyboard-reachable manage templates menuitem',
+      )
 
       const item = globalGroup.querySelector<HTMLElement>('[role="menuitem"]')!
       assert.ok(item !== null)

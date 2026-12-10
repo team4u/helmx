@@ -23,6 +23,7 @@ import { AskCardFieldList } from './AskCardFieldList.js'
 import { AskCardFooter } from './AskCardFooter.js'
 import { AskCardHeader, type AskSourceInfo } from './AskCardHeader.js'
 import { AskCardSnapshot } from './AskCardSnapshot.js'
+import { resolveConfirmStepIndex } from './ask-dock-keyboard-model.js'
 import { useAskCardAnswers } from './use-ask-card-answers.js'
 import { useAskCardFocus } from './use-ask-card-focus.js'
 import { useAskCardKeyboard } from './use-ask-card-keyboard.js'
@@ -159,13 +160,15 @@ export function AskCard({
 
   const activeField = isStepper ? ask.fields[safeActiveStep] : undefined
   const activeChoiceField = resolveAskKeyboardChoiceTarget(ask, isStepper, safeActiveStep)?.field
-  const shortcutHintKey = isStepper
-    ? 'composer.ask.shortcutHintStepper'
-    : activeChoiceField !== undefined && isMultiChoiceField(activeChoiceField)
-      ? 'composer.ask.shortcutHintMulti'
-      : 'composer.ask.shortcutHint'
-  const showShortcutHint =
-    activeChoiceField !== undefined || (isStepper && activeField !== undefined)
+  const hasConfirmShortcut =
+    activeChoiceField === undefined && resolveConfirmStepIndex(ask, isStepper, safeActiveStep) >= 0
+  const shortcutHint = isStepper && activeField !== undefined
+    ? t('composer.ask.shortcutHintStepper')
+    : activeChoiceField !== undefined
+      ? t(isMultiChoiceField(activeChoiceField) ? 'composer.ask.shortcutHintMulti' : 'composer.ask.shortcutHint')
+      : hasConfirmShortcut
+        ? '1 / 2 · ←→ · Enter · Esc'
+        : null
 
   const goToPrevStep = (): void => setActiveStep((step) => Math.max(0, step - 1))
   const goToNextStep = (): void => setActiveStep((step) => Math.min(lastStepIndex, step + 1))
@@ -238,7 +241,7 @@ export function AskCard({
         missingRequiredCount={missingRequired.length}
         submitting={submitting}
         submitLocked={submitLocked}
-        shortcutHint={showShortcutHint ? t(shortcutHintKey) : null}
+        shortcutHint={shortcutHint}
         cancelBtnRef={cancelBtnRef}
         onCancel={() => void cancel()}
         onNextStep={goToNextStep}

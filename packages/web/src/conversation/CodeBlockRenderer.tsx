@@ -49,7 +49,7 @@ function CodeBlockError({
           <Button size="sm" onClick={onRetry}>{t('conv.codeblock.retryLoading')}</Button>
         </div>
       </div>
-      <pre className="code-block-pre code-block-pre-flush selectable">
+      <pre tabIndex={0} className="code-block-pre code-block-pre-flush selectable">
         <code>{code}</code>
       </pre>
     </>

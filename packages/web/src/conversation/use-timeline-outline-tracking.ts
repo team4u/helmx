@@ -280,6 +280,7 @@ export function useTimelineOutlineTracking({
     }
     scrollEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
     armScrollCalibration(scrollEl, 'start')
+    targetWrapper.focus({ preventScroll: true })
     setLocalHighlightEntryId(outlineScrollRequest.entryId)
     if (anchorTrackingEnabled) {
       outlineJumpLockRef.current = true

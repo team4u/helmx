@@ -64,13 +64,18 @@
   min-width: 0;
   transition: background 80ms ease, color 80ms ease;
 }
-.conversation-outline-item:focus-visible,
-.conversation-outline-item.is-selected { background: var(--bg-hover); outline: none; box-shadow: none; }
+.conversation-outline-item.is-selected { background: var(--bg-hover); }
 @media (hover: hover) {
-  .conversation-outline-item:hover { background: var(--bg-hover); outline: none; box-shadow: none; }
+  .conversation-outline-item:hover { background: var(--bg-hover); }
 }
 .conversation-outline-item.is-current { background: var(--nav-active-bg); color: var(--nav-active-fg); }
 .conversation-outline-item.is-current .conversation-outline-turn-badge { color: var(--accent, var(--fg)); font-weight: 600; }
+.conversation-outline-item:focus-visible,
+.conversation-outline-item.is-current:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
 
 .conversation-outline-turn-badge { font-size: 11px; color: var(--fg-muted); flex-shrink: 0; min-width: 20px; }
 .conversation-outline-origin-icon { color: var(--fg-muted); }

@@ -111,9 +111,10 @@ export const Composer = memo(function Composer({
   const globalTemplates = useTemplates()
   const { locale, t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const panel = isSplit ? 'split' : 'primary'
 
-  useFocusComposerShortcut({ textareaRef, panel, staged })
+  useFocusComposerShortcut({ textareaRef, templateComposerRef: templateHandleRef, panel, staged })
 
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
@@ -229,7 +230,6 @@ export const Composer = memo(function Composer({
       ),
     [sendState.applySlashTemplate],
   )
-  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const sendWithTemplateValidation = useCallback(
     async (busyMode?: WhenBusy, strict?: boolean): Promise<void> => {
       if (sendState.templateSession !== undefined && templateHandleRef.current && !templateHandleRef.current.validateAndFocusMissing()) {

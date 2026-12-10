@@ -12,6 +12,7 @@ import { isEditableShortcutTarget } from '../../shell/shortcuts-model.js'
 import { resolveAskKeyboardChoiceTarget } from '../ask-dock-model.js'
 import type { FocusChoiceOptionRequest } from '../AskDockFields.js'
 import {
+  canWindowAskShortcutHandle,
   focusConfirmButtonByDigit,
   handleArrowKeys,
   handleEnterAdvance,
@@ -95,6 +96,7 @@ export function useAskCardKeyboard(options: AskCardKeyboardOptions): AskCardKeyb
       if (sourceOrigin === 'window') {
         if (!isWindowShortcutOwner()) return
         if (targetEl !== null && formEl.contains(targetEl)) return
+        if (!canWindowAskShortcutHandle(document.activeElement, formEl)) return
       }
 
       const curStep = safeActiveStepRef.current
