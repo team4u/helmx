@@ -1,23 +1,107 @@
-/* Shared Quiet Surface card for Markdown YAML frontmatter metadata. */
-.md-frontmatter-card { margin-bottom: 14px; }
-.md-frontmatter-card:last-child { margin-bottom: 0; }
-.md-frontmatter-card .helmx-card-header { padding: 8px 12px; }
-.md-frontmatter-card .helmx-card-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); }
-.md-frontmatter-card .helmx-card-body { padding: 10px 12px; }
-.md-frontmatter-grid { gap: 7px 14px; }
-.md-frontmatter-key { font-size: 11.5px; color: var(--fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
-.md-frontmatter-scalar { color: var(--fg); line-height: 1.5; white-space: pre-wrap; }
-.md-frontmatter-empty { color: var(--fg-muted); }
-.md-frontmatter-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+/* Shared Quiet Surface compact property box for Markdown YAML frontmatter.
+ * Aligns 1:1 with `.code-block-wrap` / `.helmx-md-frontmatter` (6px radius, 1px hairline border,
+ * 26px quiet header bar) and keeps typography clearly subordinate to document prose. */
+.md-frontmatter-card {
+  margin: 0 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  overflow: clip;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.md-frontmatter-card[data-variant='elevated'] {
+  background: var(--bg-elevated);
+}
+
+.md-frontmatter-card:last-child {
+  margin-bottom: 0;
+}
+
+.md-frontmatter-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 26px;
+  padding: 0 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  user-select: none;
+}
+
+.md-frontmatter-title {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--fg-muted);
+  line-height: 1;
+}
+
+.md-frontmatter-lang {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+  opacity: 0.72;
+  line-height: 1;
+}
+
+.md-frontmatter-body {
+  padding: 6px 10px;
+}
+
+.md-frontmatter-grid {
+  grid-template-columns: fit-content(136px) minmax(0, 1fr);
+  gap: 3px 12px;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.md-frontmatter-key {
+  font-size: 11px;
+  color: var(--fg-muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.md-frontmatter-scalar {
+  font-size: 12px;
+  color: var(--fg-secondary);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.md-frontmatter-empty {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.md-frontmatter-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-frontmatter-tags .badge {
+  height: 18px;
+  min-height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: var(--radius-xs);
+}
+
 .md-frontmatter-block {
   margin: 0;
-  padding: 6px 8px;
+  padding: 4px 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius-xs);
   background: var(--bg);
-  color: var(--fg);
-  font-size: 12px;
-  line-height: 1.5;
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

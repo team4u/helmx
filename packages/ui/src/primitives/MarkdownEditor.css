@@ -687,17 +687,17 @@
 .helmx-md-frontmatter-textarea {
   display: block;
   width: 100%;
-  min-height: 36px;
+  min-height: 32px;
   max-height: 320px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 7px 10px;
   border: none;
   border-radius: 0;
   background: transparent;
-  color: var(--fg);
+  color: var(--fg-secondary);
   font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12px;
+  line-height: 1.55;
   tab-size: 2;
   white-space: pre;
   overflow-x: auto;

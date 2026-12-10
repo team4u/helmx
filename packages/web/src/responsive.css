@@ -58,7 +58,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .code-block-pre:not(.code-lines-pre):not(.code-diff-pre) { padding: 8px 10px; }
   .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
   .code-line-text { padding-left: 8px; }
-  .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 6px 10px; }
+  .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 3px 10px; }
   .composer-shell { padding-inline: var(--conversation-gutter); padding-bottom: max(8px, env(safe-area-inset-bottom)); }
   .composer-textarea { max-height: 120px; }
   .composer-toolbar .composer-picker-root { max-width: 100%; }
@@ -268,7 +268,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .code-block-pre:not(.code-lines-pre):not(.code-diff-pre) { padding: 8px 10px; }
   .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
   .code-line-text { padding-left: 8px; }
-  .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 6px 10px; }
+  .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 3px 10px; }
   /* 技能阅读器：移动端单行极致紧凑工具条（元数据表格与正文统一内容流，无移动端专属结构） */
   .skill-reader-toolbar { flex-wrap: nowrap; padding: 6px 8px; gap: 6px; }
   .skill-reader-file { flex: 1 1 auto; min-width: 0; }

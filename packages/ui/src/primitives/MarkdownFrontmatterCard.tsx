@@ -1,14 +1,16 @@
 /**
  * Shared Quiet Surface card for Markdown YAML frontmatter metadata
- * (`MarkdownFrontmatterCard`): renders scalars cleanly (with `tabular-nums`
- * for ISO timestamps), flow/list arrays as sharp `<Badge>` pills, and
- * multi-line / nested blocks as compact monospace text inside `<Card>`.
+ * (`MarkdownFrontmatterCard`): compact 26px hairline header + tight tabular
+ * `<KvGrid>` that stays visually subordinate to prose and immune to `.msg-ai-body`
+ * heading rules. Renders scalars cleanly (with `tabular-nums` for ISO timestamps),
+ * flow/list arrays as compact `<Badge>` pills, and multi-line / nested blocks as
+ * monospace text.
  *
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import type { ReactNode } from 'react'
 import { Badge } from './InlineTags.js'
-import { Card, type CardVariant } from './Card.js'
+import type { CardVariant } from './Card.js'
 import { KvGrid } from '../primitives.js'
 import type { MarkdownFrontmatterField } from './markdown-frontmatter-model.js'
 
@@ -62,16 +64,29 @@ export function MarkdownFrontmatterCard({
   if (fields.length === 0) return null
 
   const rootClass = className ? `md-frontmatter-card ${className}` : 'md-frontmatter-card'
+  const hasTitle = title !== undefined && title !== null && title !== false && title !== ''
 
   return (
-    <Card variant={variant} title={title} className={rootClass}>
-      <KvGrid
-        className="md-frontmatter-grid"
-        items={fields.map((field) => ({
-          key: <span className="md-frontmatter-key mono">{field.key}</span>,
-          value: renderFieldValue(field),
-        }))}
-      />
-    </Card>
+    <section
+      className={rootClass}
+      data-variant={variant}
+      aria-label={typeof title === 'string' ? title : undefined}
+    >
+      {hasTitle ? (
+        <div className="md-frontmatter-header">
+          <span className="md-frontmatter-title">{title}</span>
+          <span className="md-frontmatter-lang mono" aria-hidden="true">yaml</span>
+        </div>
+      ) : null}
+      <div className="md-frontmatter-body">
+        <KvGrid
+          className="md-frontmatter-grid"
+          items={fields.map((field) => ({
+            key: <span className="md-frontmatter-key mono">{field.key}</span>,
+            value: renderFieldValue(field),
+          }))}
+        />
+      </div>
+    </section>
   )
 }
