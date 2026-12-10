@@ -10,6 +10,7 @@ import {
   MODEL_THINKING_LEVELS,
   escapeXml,
   isJsonObject,
+  isPluginSummaryActive,
   isProfileOwnerActive,
   type ArtifactMetadata,
   type ConversationEntry,
@@ -75,7 +76,7 @@ function truncateChars(text: string, maxChars: number, suffix = ''): string {
 }
 
 function enabledPluginIdSet(ctx: HelmxPluginContext): Set<string> {
-  return new Set(ctx.host.listPlugins().filter((p) => p.enabled).map((p) => p.id))
+  return new Set(ctx.host.listPlugins().filter((p) => isPluginSummaryActive(p)).map((p) => p.id))
 }
 
 /** List all Profiles whose managing owner is currently active. */

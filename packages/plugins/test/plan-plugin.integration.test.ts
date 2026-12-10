@@ -1438,25 +1438,26 @@ test('T11: planning mode rejects non-idempotent run_action calls while preservin
 
 test('T9: cross-profile approve_handoff and standalone builtin:plan.handoff route via resolveSpawnTarget with honest node_offline fast-fail', async () => {
   const { kernel } = sharedEnv.app
-  await kernel.profiles.save({
-    id: 'reviewer',
-    name: 'Reviewer',
-    system: 'Independent code reviewer.',
-  })
-  await kernel.profiles.save({
-    id: 'remote-offline',
-    name: 'Remote Offline',
-    nodeId: 'offline-node-1',
-    cwd: '/remote/repo',
-    system: 'Remote worker on offline node.',
-  })
-  await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
-    id: 'coder',
-    model: 'faux/coder',
-    description: 'Execution coder tier',
-  })
-  await kernel.models.setDisabledModels('faux', ['disabled-target'])
-  await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
+  try {
+    await kernel.profiles.save({
+      id: 'reviewer',
+      name: 'Reviewer',
+      system: 'Independent code reviewer.',
+    })
+    await kernel.profiles.save({
+      id: 'remote-offline',
+      name: 'Remote Offline',
+      nodeId: 'offline-node-1',
+      cwd: '/remote/repo',
+      system: 'Remote worker on offline node.',
+    })
+    await kernel.plugins.invokeAction(TIERS_PLUGIN_ID, 'set', {
+      id: 'coder',
+      model: 'faux/coder',
+      description: 'Execution coder tier',
+    })
+    await kernel.models.setDisabledModels('faux', ['disabled-target'])
+    await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
 
   // 1) Cross-profile plan_propose approve_handoff:
   //    First answer fails on disabled model -> stays in planning, zero artifacts, zero new conversations;
@@ -1626,4 +1627,9 @@ test('T9: cross-profile approve_handoff and standalone builtin:plan.handoff rout
   assert.ok(planPromptJson.includes('Migrate session storage atomically.'))
   assert.ok(planPromptJson.includes('Focus on transaction boundaries'))
   assert.ok(planPromptJson.includes(`conversation:${convPlanHandoff.id}`))
+  } finally {
+    await kernel.models.setDisabledModels('faux', [])
+    await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
+    await kernel.profiles.delete('remote-offline').catch(() => {})
+  }
 })

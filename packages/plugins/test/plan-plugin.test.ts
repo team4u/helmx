@@ -151,6 +151,7 @@ async function openPlanHarness(
     onlineNodes?: Set<string>
     conversationEntries?: Map<number, ConversationEntry[]>
     registerDisabledPluginId?: string
+    registerFailedPluginId?: string
   } = {},
 ): Promise<PlanHarness> {
   const dataDir = await makeTempDir('helmx-plan-unit-')
@@ -428,6 +429,25 @@ async function openPlanHarness(
       definePlugin() {},
     })
     await host.disable(options.registerDisabledPluginId)
+  }
+  if (options.registerFailedPluginId !== undefined) {
+    const depId = `${options.registerFailedPluginId}-dep`
+    await host.register({
+      id: depId,
+      name: 'Failed Owner Dep',
+      description: 'Test dependency to force-fail owner plugin',
+      version: '0.1.0',
+      definePlugin() {},
+    })
+    await host.register({
+      id: options.registerFailedPluginId,
+      name: 'Failed Owner',
+      description: 'Test plugin that becomes enabled=true status=failed',
+      version: '0.1.0',
+      dependencies: [depId],
+      definePlugin() {},
+    })
+    await host.disable(depId, { force: true })
   }
   await host.register(
     createPlanPlugin(
@@ -1410,11 +1430,17 @@ test('plan_propose: executionProfileId lists active profiles only and cross-prof
       { id: 'assistant', name: 'Assistant', system: 'Main assistant' },
       { id: 'reviewer', name: 'Code Reviewer', cwd: '/repo/review', system: 'Reviewer' },
       { id: 'ghost-role', name: 'Ghost Role', managedByPlugin: 'ext:disabled-owner', system: 'Disabled owner' },
+      { id: 'failed-role', name: 'Failed Role', managedByPlugin: 'ext:failed-owner', system: 'Failed owner' },
       { id: 'remote-offline', name: 'Remote Offline', nodeId: 'node-off', cwd: '/remote/work', system: 'Remote' },
     ],
     onlineNodes: new Set(['local']),
     registerDisabledPluginId: 'ext:disabled-owner',
+    registerFailedPluginId: 'ext:failed-owner',
   })
+
+  const failedSummary = h.host.list().find((p) => p.id === 'ext:failed-owner')
+  assert.equal(failedSummary?.enabled, true)
+  assert.equal(failedSummary?.status, 'failed')
 
   await h.act('set_mode', { conversationId: 1, mode: 'planning' })
   await h.save('Cross-Profile Feature', '## Goal\nShip cleanly with SECRET_TOKEN redacted.')
@@ -1430,6 +1456,14 @@ test('plan_propose: executionProfileId lists active profiles only and cross-prof
   assert.ok(optionValues.includes('reviewer'))
   assert.ok(optionValues.includes('remote-offline'))
   assert.equal(optionValues.includes('ghost-role'), false, 'disabled plugin owner profile must be filtered out')
+  assert.equal(optionValues.includes('failed-role'), false, 'enabled=true status=failed plugin owner profile must be filtered out')
+
+  // Standalone handoff must also reject profiles whose owning plugin is enabled=true status=failed
+  await assertRejectsCode(
+    () => h.act<PlanHandoffResult>('handoff', { conversationId: 1, profileId: 'failed-role' }),
+    'profile_inactive',
+    400,
+  )
 
   // 2) Offline target node fails fast (409 node_offline) and stays in planning with zero artifacts or leaked conversations
   h.answerAsk(h.createdAsks[0]!.id!, { decision: 'approve_handoff', executionProfileId: 'remote-offline' })
