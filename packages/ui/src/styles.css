@@ -14,6 +14,7 @@
 @import './primitives/SearchBox.css' layer(ui-primitives);
 @import './primitives/Input.css' layer(ui-primitives);
 @import './primitives/MarkdownEditor.css' layer(ui-primitives);
+@import './primitives/MarkdownFrontmatterCard.css' layer(ui-primitives);
 @import './primitives/Field.css' layer(ui-primitives);
 @import './primitives/Toggle.css' layer(ui-primitives);
 @import './primitives/Select.css' layer(ui-primitives);

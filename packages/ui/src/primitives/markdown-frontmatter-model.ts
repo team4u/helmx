@@ -1,6 +1,7 @@
 /**
- * Pure YAML frontmatter extraction and structured field parser for rich-text
- * Markdown previews (`FilePreviewBody`, `SkillDetailDrawer`, and `outline-model`).
+ * Pure YAML frontmatter extraction, structured field parser, and lossless
+ * composer for rich-text Markdown previews & editors (`SkillReaderView`,
+ * `FilePreviewBody`, `outline-model`, and `builtin:notes`).
  *
  * Guarantees:
  * - Zero React/DOM dependencies (Fast Refresh & SSR safe);
@@ -20,8 +21,25 @@ export type MarkdownFrontmatterField =
 export interface ExtractedMarkdownFrontmatter {
   fields: MarkdownFrontmatterField[]
   body: string
+  /** Raw YAML lines between opening `---` and closing `---`/`...` (normalized to `\n`). */
+  rawYaml: string
+  /** Closing fence token preserved for lossless round-trip. */
+  closeFence: '---' | '...'
+  /** Whether the original text started with a UTF-8 BOM (`\uFEFF`). */
+  hasBom: boolean
+  /** Line ending detected from the frontmatter opening fence. */
+  lineEnding: '\r\n' | '\n'
   /** 0-indexed closing fence line index in the original text. */
   closeFenceLine: number
+}
+
+export interface ComposeMarkdownWithFrontmatterOptions {
+  rawYaml: string
+  body: string
+  closeFence?: '---' | '...'
+  hasBom?: boolean
+  lineEnding?: '\r\n' | '\n'
+  trailingNewline?: boolean
 }
 
 const TOP_LEVEL_KEY_RE = /^([A-Za-z_][A-Za-z0-9_.-]*)\s*:(.*)$/
@@ -294,6 +312,9 @@ function parseYamlFieldsStrict(fmLines: readonly string[]): MarkdownFrontmatterF
  */
 export function extractMarkdownFrontmatter(text: string): ExtractedMarkdownFrontmatter | null {
   if (typeof text !== 'string' || text === '') return null
+  const hasBom = text.startsWith('\uFEFF')
+  const firstNewlineIdx = text.indexOf('\n')
+  const lineEnding: '\r\n' | '\n' = firstNewlineIdx > 0 && text[firstNewlineIdx - 1] === '\r' ? '\r\n' : '\n'
   const lines = text.split(/\r?\n/)
   const firstLine = (lines[0] ?? '').replace(/^\uFEFF/, '')
   if (firstLine.trim() !== '---') return null
@@ -303,15 +324,55 @@ export function extractMarkdownFrontmatter(text: string): ExtractedMarkdownFront
   )
   if (closeFenceLine === -1) return null
 
-  const fields = parseYamlFieldsStrict(lines.slice(1, closeFenceLine))
+  const rawYamlLines = lines.slice(1, closeFenceLine)
+  const fields = parseYamlFieldsStrict(rawYamlLines)
   if (fields === null) return null
 
+  const closeFence: '---' | '...' = lines[closeFenceLine]!.trim() === '...' ? '...' : '---'
   const rest = lines.slice(closeFenceLine + 1)
   while (rest.length > 0 && rest[0]!.trim() === '') rest.shift()
 
   return {
     fields,
     body: rest.join('\n'),
+    rawYaml: rawYamlLines.join('\n'),
+    closeFence,
+    hasBom,
+    lineEnding,
     closeFenceLine,
   }
+}
+
+/**
+ * Re-compose a Markdown document from an optional raw YAML frontmatter block and body.
+ * When `rawYaml` is blank/whitespace-only, emits pure standard Markdown (`body`) with zero
+ * empty `---\n---` wrapper.
+ */
+export function composeMarkdownWithFrontmatter(options: ComposeMarkdownWithFrontmatterOptions): string {
+  const {
+    rawYaml,
+    body,
+    closeFence = '---',
+    hasBom = false,
+    lineEnding = '\n',
+    trailingNewline = false,
+  } = options
+  const bom = hasBom ? '\uFEFF' : ''
+  const normalizedBody = body.replace(/\r\n?/g, lineEnding)
+  const cleanedYaml = rawYaml.replace(/\r\n?/g, '\n').replace(/\n+$/g, '')
+
+  if (cleanedYaml.trim() === '') {
+    if (normalizedBody === '') return ''
+    return trailingNewline && !normalizedBody.endsWith(lineEnding)
+      ? `${bom}${normalizedBody}${lineEnding}`
+      : `${bom}${normalizedBody}`
+  }
+
+  const normalizedYaml = cleanedYaml.replace(/\n/g, lineEnding)
+  const fenceBlock = `${bom}---${lineEnding}${normalizedYaml}${lineEnding}${closeFence}`
+  if (normalizedBody === '') {
+    return trailingNewline ? `${fenceBlock}${lineEnding}` : fenceBlock
+  }
+  const joined = `${fenceBlock}${lineEnding}${lineEnding}${normalizedBody}`
+  return trailingNewline && !joined.endsWith(lineEnding) ? `${joined}${lineEnding}` : joined
 }

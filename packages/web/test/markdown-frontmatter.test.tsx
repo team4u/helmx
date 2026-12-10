@@ -5,7 +5,11 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createWebTranslator } from '../src/i18n/catalog.js'
-import { extractMarkdownFrontmatter } from '../src/conversation/markdown-frontmatter-model.js'
+import {
+  composeMarkdownWithFrontmatter,
+  extractMarkdownFrontmatter,
+  MarkdownFrontmatterCard,
+} from '@helmx/ui'
 import {
   buildMarkdownOutline,
   extractMarkdownHeadingLines,
@@ -16,7 +20,6 @@ import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 ;(globalThis as Record<string, unknown>).React = React
 
 const { FilePreviewBody } = await import('../src/conversation/FilePreviewBody.js')
-const { MarkdownFrontmatterCard } = await import('../src/conversation/MarkdownFrontmatterCard.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
@@ -70,14 +73,42 @@ describe('markdown-frontmatter-model', () => {
     assert.deepEqual(dots, {
       fields: [{ key: 'name', kind: 'scalar', value: 'demo' }],
       body: '正文',
+      rawYaml: 'name: demo',
+      closeFence: '...',
+      hasBom: false,
+      lineEnding: '\n',
       closeFenceLine: 2,
     })
     const emptyFm = extractMarkdownFrontmatter('---\n   \n---\n# 标题')
     assert.deepEqual(emptyFm, {
       fields: [],
       body: '# 标题',
+      rawYaml: '   ',
+      closeFence: '---',
+      hasBom: false,
+      lineEnding: '\n',
       closeFenceLine: 2,
     })
+
+    // Lossless re-composition and blank-YAML stripping
+    assert.equal(
+      composeMarkdownWithFrontmatter({ rawYaml: 'title: Demo\ntags: [a, b]', body: 'Hello world' }),
+      '---\ntitle: Demo\ntags: [a, b]\n---\n\nHello world',
+    )
+    assert.equal(
+      composeMarkdownWithFrontmatter({ rawYaml: '   \n', body: 'Pure body' }),
+      'Pure body',
+    )
+    assert.equal(
+      composeMarkdownWithFrontmatter({
+        rawYaml: 'name: demo',
+        body: 'Body',
+        closeFence: '...',
+        hasBom: true,
+        lineEnding: '\r\n',
+      }),
+      '\uFEFF---\r\nname: demo\r\n...\r\n\r\nBody',
+    )
   })
 
   test('anti-swallow guards: ordinary --- rules, prose, headings, unclosed fences, and ---- return null', () => {
@@ -250,6 +281,47 @@ describe('FilePreviewBody & MarkdownFrontmatterCard rendering', () => {
     assert.ok(card !== null)
     assert.ok(card.textContent?.includes('--'))
     assert.ok(card.querySelector('pre.md-frontmatter-block')?.textContent?.includes('a: 1\nb: 2'))
+
+    await act(async () => {
+      root.unmount()
+    })
+  })
+
+  test('MarkdownView natively renders YAML frontmatter with MarkdownFrontmatterCard for all callers (Notes, Skills, FilePreview)', async () => {
+    const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    const store = makeTestStore()
+
+    const doc = [
+      '---',
+      'title: External Note',
+      'tags: [obsidian, md]',
+      '---',
+      '',
+      'Actual note body.',
+    ].join('\n')
+
+    await act(async () => {
+      root.render(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(MarkdownView, { text: doc, className: 'notes-markdown-body' }),
+        ),
+      )
+    })
+
+    const card = host.querySelector('.notes-markdown-body .md-frontmatter-card')
+    assert.ok(card !== null, 'MarkdownView must render MarkdownFrontmatterCard natively')
+    assert.ok(card.textContent?.includes('External Note'))
+    assert.deepEqual(
+      Array.from(card.querySelectorAll('.badge')).map((el) => el.textContent),
+      ['obsidian', 'md'],
+    )
+    assert.equal(host.querySelectorAll('.notes-markdown-body h2').length, 0, 'must never produce Setext h2 from ---')
+    assert.ok(host.textContent?.includes('Actual note body.'))
 
     await act(async () => {
       root.unmount()

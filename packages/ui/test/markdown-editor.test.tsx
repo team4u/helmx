@@ -1682,4 +1682,85 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     const atomCtx = editorRef.current!.getCursorContext()
     assert.equal(atomCtx.hasTextSelection, false, 'atom-only NodeSelection must report hasTextSelection=false')
   })
+
+  test('WYSIWYG mode isolates leading YAML frontmatter into an editable yaml code block and supports lossless edit & one-click removal', async () => {
+    const editorRef = React.createRef<MarkdownEditorHandle>()
+    let latestVal = [
+      '---',
+      'title: Legacy Note',
+      'tags: [alpha, beta]',
+      '---',
+      '',
+      'Body paragraph.',
+    ].join('\n')
+
+    function FrontmatterHarness() {
+      const [val, setVal] = React.useState(latestVal)
+      return (
+        <MarkdownEditor
+          ref={editorRef}
+          variant="document"
+          allowSourceMode={false}
+          value={val}
+          onChange={(next) => {
+            latestVal = next
+            setVal(next)
+          }}
+        />
+      )
+    }
+
+    const { host } = mount(<FrontmatterHarness />)
+    await waitForCondition(() => host.querySelector('.helmx-md-prosemirror') !== null, 'editor mounted')
+
+    // 1. YAML frontmatter renders as an isolated yaml code block, NOT as <hr> + Setext <h2> inside ProseMirror
+    const fmBlock = host.querySelector('.helmx-md-frontmatter')
+    assert.ok(fmBlock !== null, 'leading YAML frontmatter must render inside .helmx-md-frontmatter')
+    const fmTextarea = fmBlock.querySelector<HTMLTextAreaElement>('textarea.helmx-md-frontmatter-textarea')
+    assert.ok(fmTextarea !== null)
+    assert.equal(fmTextarea.value, 'title: Legacy Note\ntags: [alpha, beta]')
+    const pm = host.querySelector('.helmx-md-prosemirror')!
+    assert.equal(pm.querySelectorAll('h2').length, 0, 'Milkdown must not turn YAML fence into Setext h2')
+    assert.equal(pm.querySelectorAll('hr').length, 0, 'Milkdown must not turn YAML fence into hr')
+    assert.ok(pm.textContent?.includes('Body paragraph.'))
+
+    // 2. Editing YAML (including an in-progress incomplete line without `:`) keeps the YAML code block mounted
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setter.call(fmTextarea, 'title: Updated Note\nauthor')
+      fmTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    assert.ok(host.querySelector('.helmx-md-frontmatter') !== null, 'in-progress YAML line must not collapse editor')
+    assert.ok(latestVal.startsWith('---\ntitle: Updated Note\nauthor\n---\n\nBody paragraph.'))
+
+    // 3. Editing body via Milkdown preserves the YAML frontmatter block
+    await act(async () => {
+      editorRef.current?.insertText(' More text.')
+      await Promise.resolve()
+    })
+    assert.ok(latestVal.includes('---\ntitle: Updated Note\nauthor\n---'))
+    assert.ok(latestVal.includes('More text.'))
+
+    // 4. Clicking Remove strips YAML frontmatter cleanly and leaves pure Markdown
+    const removeBtn = host.querySelector<HTMLButtonElement>('.helmx-md-frontmatter-remove')!
+    assert.ok(removeBtn !== null)
+    await act(async () => {
+      removeBtn.click()
+    })
+    assert.ok(host.querySelector('.helmx-md-frontmatter') === null, 'Remove button must hide frontmatter block')
+    assert.equal(latestVal.startsWith('---'), false)
+    assert.ok(latestVal.includes('Body paragraph.'))
+
+    // 5. Plain Markdown document without frontmatter renders zero .helmx-md-frontmatter
+    const plain = mount(
+      <MarkdownEditor
+        variant="document"
+        allowSourceMode={false}
+        value={'# Plain Note\n\nJust standard Markdown.'}
+        onChange={() => {}}
+      />,
+    )
+    await waitForCondition(() => plain.host.querySelector('.helmx-md-prosemirror') !== null, 'plain mounted')
+    assert.ok(plain.host.querySelector('.helmx-md-frontmatter') === null)
+  })
 })

@@ -8,6 +8,8 @@
  * Pure `.ts` module (Fast Refresh friendly).
  */
 
+import { extractMarkdownFrontmatter } from '@helmx/ui'
+
 export interface MarkdownHeadingItem {
   id: string
   level: 2 | 3 | 4
@@ -63,6 +65,8 @@ export function extractMarkdownHeadings(markdown: string): MarkdownHeadingItem[]
   if (markdown === '') return []
   const cleaned = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown
   const lines = cleaned.split(/\r?\n/)
+  const frontmatter = extractMarkdownFrontmatter(markdown)
+  const startIndex = frontmatter !== null ? frontmatter.closeFenceLine + 1 : 0
 
   const headings: MarkdownHeadingItem[] = []
   const usedIds = new Set<string>()
@@ -71,7 +75,7 @@ export function extractMarkdownHeadings(markdown: string): MarkdownHeadingItem[]
   let activeFenceChar: '`' | '~' | null = null
   let activeFenceLen = 0
 
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = startIndex; i < lines.length; i += 1) {
     const line = lines[i] ?? ''
 
     if (activeFenceChar !== null) {

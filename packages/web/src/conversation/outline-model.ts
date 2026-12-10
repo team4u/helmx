@@ -2,8 +2,8 @@
  * Conversation outline pure-function layer (zero React/DOM deps).
  */
 import type { ContextReference, ConversationEntry, InputOrigin } from '@helmx/protocol/browser'
+import { extractMarkdownFrontmatter } from '@helmx/ui'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
-import { extractMarkdownFrontmatter } from './markdown-frontmatter-model.js'
 import { extractAstHeadingsUpToH3 } from './markdown-model.js'
 import {
   parseHelmxInputData,

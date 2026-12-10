@@ -38,6 +38,10 @@ import { useFieldControlProps } from './field-context.js'
 import { Input, Textarea } from './Input.js'
 import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from './keep-alive-context.js'
 import { LoadingState } from './FeedbackPrimitives.js'
+import {
+  composeMarkdownWithFrontmatter,
+  extractMarkdownFrontmatter,
+} from './markdown-frontmatter-model.js'
 import { Popover, PopoverContent, PopoverPortal, PopoverTrigger } from './Popover.js'
 import { SegmentedControl } from './Tabs.js'
 import {
@@ -149,6 +153,62 @@ const INITIAL_ACTIVE_STATE: MarkdownEditorActiveState = {
   taskList: false,
   blockquote: false,
   linkHref: null,
+}
+
+interface FrontmatterEditorState {
+  active: boolean
+  rawYaml: string
+  closeFence: '---' | '...'
+  hasBom: boolean
+  lineEnding: '\r\n' | '\n'
+}
+
+const INACTIVE_FRONTMATTER: FrontmatterEditorState = {
+  active: false,
+  rawYaml: '',
+  closeFence: '---',
+  hasBom: false,
+  lineEnding: '\n',
+}
+
+function parseEditorFrontmatter(
+  text: string,
+  enabled: boolean,
+): { frontmatter: FrontmatterEditorState; body: string } {
+  if (!enabled) return { frontmatter: INACTIVE_FRONTMATTER, body: text }
+  const extracted = extractMarkdownFrontmatter(text)
+  if (extracted === null) return { frontmatter: INACTIVE_FRONTMATTER, body: text }
+  return {
+    frontmatter: {
+      active: true,
+      rawYaml: extracted.rawYaml,
+      closeFence: extracted.closeFence,
+      hasBom: extracted.hasBom,
+      lineEnding: extracted.lineEnding,
+    },
+    body: extracted.body,
+  }
+}
+
+function frontmatterStatesEqual(a: FrontmatterEditorState, b: FrontmatterEditorState): boolean {
+  return (
+    a.active === b.active &&
+    a.rawYaml === b.rawYaml &&
+    a.closeFence === b.closeFence &&
+    a.hasBom === b.hasBom &&
+    a.lineEnding === b.lineEnding
+  )
+}
+
+function composeEditorMarkdown(fm: FrontmatterEditorState, body: string): string {
+  if (!fm.active) return body
+  return composeMarkdownWithFrontmatter({
+    rawYaml: fm.rawYaml,
+    body,
+    closeFence: fm.closeFence,
+    hasBom: fm.hasBom,
+    lineEnding: fm.lineEnding,
+  })
 }
 
 const FENCE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/
@@ -339,6 +399,26 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       hardBreakStyle ?? (variant === 'composer' ? 'newline' : 'backslash')
     const showToolbar = toolbarVisible ?? variant !== 'composer'
     const canEdit = !disabled && !readOnly
+    const supportsFrontmatter = variant !== 'composer'
+
+    const initialParsedRef = useRef<{ frontmatter: FrontmatterEditorState; body: string } | null>(null)
+    if (initialParsedRef.current === null) {
+      initialParsedRef.current = parseEditorFrontmatter(value, supportsFrontmatter)
+    }
+    const [frontmatter, setFrontmatter] = useState<FrontmatterEditorState>(
+      () => initialParsedRef.current!.frontmatter,
+    )
+    const frontmatterRef = useRef<FrontmatterEditorState>(frontmatter)
+    frontmatterRef.current = frontmatter
+    const bodyValueRef = useRef<string>(initialParsedRef.current.body)
+    const supportsFrontmatterRef = useRef<boolean>(supportsFrontmatter)
+    supportsFrontmatterRef.current = supportsFrontmatter
+    const frontmatterTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+    const syncFrontmatterState = useCallback((nextFm: FrontmatterEditorState): void => {
+      frontmatterRef.current = nextFm
+      setFrontmatter((prev) => (frontmatterStatesEqual(prev, nextFm) ? prev : nextFm))
+    }, [])
 
     const [uncontrolledMode, setUncontrolledMode] = useState<MarkdownEditorMode>(() =>
       forceSourceFallback ? 'source' : !allowSourceMode ? 'wysiwyg' : defaultMode,
@@ -581,6 +661,8 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const replaceAllPlainTextImpl = useCallback((nextText: string): void => {
       if (effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null) {
+        syncFrontmatterState(INACTIVE_FRONTMATTER)
+        bodyValueRef.current = nextText
         editorRef.current.replaceAllPlainText(nextText)
         return
       }
@@ -588,7 +670,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       commitSourceTextEdit(nextText, nextCaret, nextCaret, {
         trackEmitted: sourceTextareaRef.current !== null,
       })
-    }, [commitSourceTextEdit])
+    }, [commitSourceTextEdit, syncFrontmatterState])
 
     const focusEditor = useCallback((pos?: 'start' | 'end'): void => {
       if (effectiveModeRef.current === 'wysiwyg') {
@@ -635,8 +717,18 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const applyMarkdownEditImpl = useCallback((nextValue: string): void => {
       if (effectiveModeRef.current === 'wysiwyg') {
+        const parsed = parseEditorFrontmatter(nextValue, supportsFrontmatterRef.current)
+        syncFrontmatterState(parsed.frontmatter)
+        bodyValueRef.current = parsed.body
         if (editorRef.current !== null) {
-          editorRef.current.applyMarkdownEdit(nextValue)
+          if (parsed.body !== editorRef.current.getMarkdown()) {
+            editorRef.current.applyMarkdownEdit(parsed.body)
+          } else {
+            const nextFull = composeEditorMarkdown(parsed.frontmatter, parsed.body)
+            valueRef.current = nextFull
+            lastEmittedValueRef.current = nextFull
+            onChangeRef.current(nextFull)
+          }
           return
         }
         valueRef.current = nextValue
@@ -650,7 +742,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       const nextStart = Math.max(0, Math.min(rawStart, nextValue.length))
       const nextEnd = Math.max(nextStart, Math.min(rawEnd, nextValue.length))
       commitSourceTextEdit(nextValue, nextStart, nextEnd, { focus: false })
-    }, [commitSourceTextEdit])
+    }, [commitSourceTextEdit, syncFrontmatterState])
 
     useImperativeHandle(
       ref,
@@ -672,7 +764,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         setMode,
         getMarkdown: () =>
           effectiveModeRef.current === 'wysiwyg' && editorRef.current !== null
-            ? editorRef.current.getMarkdown()
+            ? composeEditorMarkdown(frontmatterRef.current, editorRef.current.getMarkdown())
             : valueRef.current,
       }),
       [
@@ -889,15 +981,22 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         lastEmittedValueRef.current = null
         return
       }
-      if (pendingEmitted !== null && value === pendingEmitted) {
+      if (
+        pendingEmitted !== null &&
+        (value === pendingEmitted ||
+          (pendingEmitted.endsWith('\n') && value === pendingEmitted.slice(0, -1)))
+      ) {
         lastEmittedValueRef.current = null
         return
       }
       lastEmittedValueRef.current = null
+      const parsed = parseEditorFrontmatter(value, supportsFrontmatterRef.current)
+      syncFrontmatterState(parsed.frontmatter)
+      bodyValueRef.current = parsed.body
       const inst = editorRef.current
       if (inst === null) return
-      if (value !== inst.getMarkdown()) {
-        inst.setMarkdown(value)
+      if (parsed.body !== inst.getMarkdown()) {
+        inst.setMarkdown(parsed.body)
       }
     })
 
@@ -926,9 +1025,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         mountedLoaderRef.current === activeLoader
       ) {
         editorRef.current.setEditable(canEditRef.current)
-        if (valueRef.current !== editorRef.current.getMarkdown()) {
+        const resumedParsed = parseEditorFrontmatter(valueRef.current, supportsFrontmatterRef.current)
+        syncFrontmatterState(resumedParsed.frontmatter)
+        bodyValueRef.current = resumedParsed.body
+        if (resumedParsed.body !== editorRef.current.getMarkdown()) {
           lastEmittedValueRef.current = null
-          editorRef.current.setMarkdown(valueRef.current)
+          editorRef.current.setMarkdown(resumedParsed.body)
         }
         setActiveState(editorRef.current.getActiveState())
         setEditorLoading(false)
@@ -946,7 +1048,11 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
       const abortController = new AbortController()
       let localInstance: MarkdownWysiwygEditorInstance | null = null
-      const initialMarkdown = valueRef.current
+      const initialFullValue = valueRef.current
+      const initialParsed = parseEditorFrontmatter(initialFullValue, supportsFrontmatterRef.current)
+      syncFrontmatterState(initialParsed.frontmatter)
+      bodyValueRef.current = initialParsed.body
+      const initialMarkdown = initialParsed.body
       setEditorLoading(true)
 
       void (async () => {
@@ -980,11 +1086,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 setCodeLangPicker(req)
               }
             },
-            onUserMarkdownChange: (nextMarkdown) => {
+            onUserMarkdownChange: (nextBody) => {
               if (abortController.signal.aborted) return
-              lastEmittedValueRef.current = nextMarkdown
-              valueRef.current = nextMarkdown
-              onChangeRef.current(nextMarkdown)
+              bodyValueRef.current = nextBody
+              const nextFull = composeEditorMarkdown(frontmatterRef.current, nextBody)
+              lastEmittedValueRef.current = nextFull
+              valueRef.current = nextFull
+              onChangeRef.current(nextFull)
               if (editorRef.current !== null) {
                 syncQuickPickRef.current(editorRef.current.getCursorContext(), { allowOpen: true })
               }
@@ -1033,9 +1141,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           }
 
           // Catch up if controlled `value` changed while the async chunk was loading.
-          if (valueRef.current !== initialMarkdown) {
+          if (valueRef.current !== initialFullValue) {
+            const latestParsed = parseEditorFrontmatter(valueRef.current, supportsFrontmatterRef.current)
+            syncFrontmatterState(latestParsed.frontmatter)
+            bodyValueRef.current = latestParsed.body
             lastEmittedValueRef.current = null
-            instance.setMarkdown(valueRef.current)
+            instance.setMarkdown(latestParsed.body)
           }
 
           localInstance = instance
@@ -1166,6 +1277,88 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
         }
       },
       [recordSourceSelection],
+    )
+
+    useEffect(() => {
+      const el = frontmatterTextareaRef.current
+      if (el === null || typeof window === 'undefined' || effectiveMode !== 'wysiwyg' || !frontmatter.active) return
+      el.style.height = 'auto'
+      if (el.scrollHeight > 0) {
+        el.style.height = `${el.scrollHeight}px`
+      }
+    }, [effectiveMode, frontmatter.active, frontmatter.rawYaml])
+
+    const handleFrontmatterChange = useCallback(
+      (event: ChangeEvent<HTMLTextAreaElement>): void => {
+        const nextFm: FrontmatterEditorState = {
+          ...frontmatterRef.current,
+          rawYaml: event.target.value,
+        }
+        syncFrontmatterState(nextFm)
+        const currentBody = editorRef.current !== null ? editorRef.current.getMarkdown() : bodyValueRef.current
+        const nextFull = composeEditorMarkdown(nextFm, currentBody)
+        lastEmittedValueRef.current = nextFull
+        valueRef.current = nextFull
+        onChangeRef.current(nextFull)
+      },
+      [syncFrontmatterState],
+    )
+
+    const handleRemoveFrontmatter = useCallback((): void => {
+      const nextFm: FrontmatterEditorState = {
+        ...INACTIVE_FRONTMATTER,
+        hasBom: frontmatterRef.current.hasBom,
+        lineEnding: frontmatterRef.current.lineEnding,
+      }
+      syncFrontmatterState(nextFm)
+      const currentBody = editorRef.current !== null ? editorRef.current.getMarkdown() : bodyValueRef.current
+      const nextFull = composeEditorMarkdown(nextFm, currentBody)
+      lastEmittedValueRef.current = nextFull
+      valueRef.current = nextFull
+      onChangeRef.current(nextFull)
+      focusEditor('start')
+    }, [focusEditor, syncFrontmatterState])
+
+    const handleFrontmatterKeyDown = useCallback(
+      (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+        const native = event.nativeEvent
+        if (native.isComposing || event.keyCode === 229) return
+        if (
+          event.key === 'ArrowDown' &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          event.currentTarget.selectionStart === event.currentTarget.value.length &&
+          event.currentTarget.selectionEnd === event.currentTarget.value.length
+        ) {
+          event.preventDefault()
+          focusEditor('start')
+          return
+        }
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+          if (onSaveRef.current !== undefined) {
+            event.preventDefault()
+            event.stopPropagation()
+            onSaveRef.current()
+            return
+          }
+        }
+        if (onEditorKeyDownRef.current !== undefined) {
+          const ta = event.currentTarget
+          const ctx = computeSourceCursorContext(ta.value, ta.selectionStart ?? 0, ta.selectionEnd ?? 0)
+          const handled = onEditorKeyDownRef.current(native, {
+            ...ctx,
+            inStructuredBlock: true,
+            mode: 'wysiwyg',
+          })
+          if (handled === true || native.defaultPrevented || event.defaultPrevented) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }
+      },
+      [focusEditor],
     )
 
     const handleRootKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
@@ -1568,12 +1761,48 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 if (!canEdit) return
                 const target = e.target
                 if (!(target instanceof Element)) return
-                if (target.closest('.helmx-md-prosemirror, button, a, input, textarea, select, [role="button"]')) {
+                if (target.closest('.helmx-md-prosemirror, .helmx-md-frontmatter, button, a, input, textarea, select, [role="button"]')) {
                   return
                 }
                 focusEditor('end')
               }}
             >
+              {frontmatter.active ? (
+                <div className="helmx-md-codeblock helmx-md-frontmatter">
+                  <div className="helmx-md-codeblock-header helmx-md-frontmatter-header">
+                    <span className="helmx-md-frontmatter-lang">
+                      <span>yaml</span>
+                      <span className="helmx-md-frontmatter-sep" aria-hidden="true">·</span>
+                      <span className="helmx-md-frontmatter-title">{t(MARKDOWN_EDITOR_COPY.frontmatterTitle)}</span>
+                    </span>
+                    {canEdit ? (
+                      <div className="helmx-md-codeblock-actions">
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          icon="trash-2"
+                          className="helmx-md-frontmatter-remove"
+                          onClick={handleRemoveFrontmatter}
+                        >
+                          {t(MARKDOWN_EDITOR_COPY.frontmatterRemove)}
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                  <textarea
+                    ref={frontmatterTextareaRef}
+                    rows={Math.max(1, frontmatter.rawYaml.split('\n').length)}
+                    spellCheck={false}
+                    disabled={disabled}
+                    readOnly={readOnly}
+                    aria-label={t(MARKDOWN_EDITOR_COPY.frontmatterTextareaLabel)}
+                    className="helmx-md-frontmatter-textarea mono"
+                    value={frontmatter.rawYaml}
+                    onChange={handleFrontmatterChange}
+                    onKeyDown={handleFrontmatterKeyDown}
+                  />
+                </div>
+              ) : null}
               {editorLoading ? (
                 <div className="helmx-md-loading">
                   <LoadingState label={t(MARKDOWN_EDITOR_COPY.loadingEditor)} />

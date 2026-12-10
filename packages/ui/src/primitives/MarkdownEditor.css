@@ -643,6 +643,76 @@
   isolation: isolate;
 }
 
+/* ---- Leading YAML Frontmatter Code-Block Editor (WYSIWYG mode) ---- */
+.helmx-md-frontmatter {
+  margin: 10px 12px 2px;
+  transition: border-color var(--dur-fast) ease;
+}
+
+.helmx-md-root--document .helmx-md-frontmatter {
+  margin: 4px 0 12px;
+}
+
+.helmx-md-frontmatter:focus-within {
+  border-color: var(--accent);
+}
+
+.helmx-md-frontmatter-header {
+  position: static;
+}
+
+.helmx-md-frontmatter-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.helmx-md-frontmatter-sep {
+  color: var(--fg-muted);
+}
+
+.helmx-md-frontmatter-title {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+
+.helmx-md-frontmatter-remove {
+  height: 20px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.helmx-md-frontmatter-textarea {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  max-height: 320px;
+  margin: 0;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  tab-size: 2;
+  white-space: pre;
+  overflow-x: auto;
+  overflow-y: auto;
+  resize: none;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.helmx-md-frontmatter-textarea:disabled,
+.helmx-md-frontmatter-textarea:read-only {
+  opacity: 0.8;
+  cursor: default;
+}
+
 .helmx-md-codeblock-header {
   position: sticky;
   top: 0;

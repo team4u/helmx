@@ -97,6 +97,9 @@ export const MARKDOWN_EDITOR_COPY = {
   codePlainText: { en: 'plain text', 'zh-CN': '纯文本 (text)' },
   codeUseCustomPrefix: { en: 'Use custom:', 'zh-CN': '使用自定义语言：' },
   codeNoMatch: { en: 'No matching language', 'zh-CN': '无匹配语言' },
+  frontmatterTitle: { en: 'Metadata', 'zh-CN': '元数据' },
+  frontmatterRemove: { en: 'Remove', 'zh-CN': '移除' },
+  frontmatterTextareaLabel: { en: 'YAML frontmatter', 'zh-CN': 'YAML 元数据' },
 } as const satisfies Record<string, LocalizedText>
 
 export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY

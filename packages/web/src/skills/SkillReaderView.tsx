@@ -19,8 +19,6 @@ import {
   Select,
   type SelectOption,
 } from '@helmx/ui'
-import { extractMarkdownFrontmatter } from '../conversation/markdown-frontmatter-model.js'
-import { MarkdownFrontmatterCard } from '../conversation/MarkdownFrontmatterCard.js'
 import { CodeBlockView, MarkdownView } from '../conversation/MarkdownView.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { skillsApi } from './skill-center-model.js'
@@ -170,8 +168,6 @@ export function SkillReaderView({
         meta: f.meta,
       }))
 
-  const frontmatter = richText && content !== '' ? extractMarkdownFrontmatter(content) : null
-  const richBodyText = frontmatter !== null ? frontmatter.body : content
   const sourceLanguage = skillFileLanguage(activePath)
   const lineCount = content === '' ? 0 : content.split('\n').length
 
@@ -295,16 +291,11 @@ export function SkillReaderView({
             />
           ) : richText ? (
             <div className="skill-reader-doc selectable">
-              {frontmatter !== null && frontmatter.fields.length > 0 ? (
-                <MarkdownFrontmatterCard
-                  fields={frontmatter.fields}
-                  title={t('skills.reader.metadataHeading')}
-                  variant="elevated"
-                />
-              ) : null}
-              {richBodyText !== '' || frontmatter === null ? (
-                <MarkdownView text={richBodyText} />
-              ) : null}
+              <MarkdownView
+                text={content}
+                frontmatterTitle={t('skills.reader.metadataHeading')}
+                frontmatterVariant="elevated"
+              />
             </div>
           ) : (
             <div className="skill-reader-code flex-col">

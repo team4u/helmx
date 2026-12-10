@@ -1,0 +1,23 @@
+/* Shared Quiet Surface card for Markdown YAML frontmatter metadata. */
+.md-frontmatter-card { margin-bottom: 14px; }
+.md-frontmatter-card:last-child { margin-bottom: 0; }
+.md-frontmatter-card .helmx-card-header { padding: 8px 12px; }
+.md-frontmatter-card .helmx-card-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); }
+.md-frontmatter-card .helmx-card-body { padding: 10px 12px; }
+.md-frontmatter-grid { gap: 7px 14px; }
+.md-frontmatter-key { font-size: 11.5px; color: var(--fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.md-frontmatter-scalar { color: var(--fg); line-height: 1.5; white-space: pre-wrap; }
+.md-frontmatter-empty { color: var(--fg-muted); }
+.md-frontmatter-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.md-frontmatter-block {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

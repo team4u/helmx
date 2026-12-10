@@ -13,6 +13,8 @@
  * Pure `.ts` module (Fast Refresh friendly).
  */
 
+import { extractMarkdownFrontmatter } from '@helmx/ui'
+
 export type SelectionLineRangeResult =
   | {
       kind: 'exact'
@@ -113,6 +115,8 @@ export function locateSelectionLineRange(
 
   const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
   const lines = cleaned.split(/\r?\n/)
+  const frontmatter = extractMarkdownFrontmatter(rawContent)
+  const startIndex = frontmatter !== null ? frontmatter.closeFenceLine + 1 : 0
 
   const spans: LineSpan[] = []
   const parts: string[] = []
@@ -120,7 +124,7 @@ export function locateSelectionLineRange(
   let inCodeFenceChar: '`' | '~' | null = null
   let inCodeFenceLen = 0
 
-  for (let i = 0; i < lines.length; i += 1) {
+  for (let i = startIndex; i < lines.length; i += 1) {
     const rawLine = lines[i] ?? ''
 
     if (inCodeFenceChar !== null) {

@@ -2,12 +2,14 @@
  * Shared Quiet Surface card for Markdown YAML frontmatter metadata
  * (`MarkdownFrontmatterCard`): renders scalars cleanly (with `tabular-nums`
  * for ISO timestamps), flow/list arrays as sharp `<Badge>` pills, and
- * multi-line / nested blocks as compact monospace text inside `<Card variant="subtle">`.
+ * multi-line / nested blocks as compact monospace text inside `<Card>`.
  *
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import type { ReactNode } from 'react'
-import { Badge, Card, KvGrid, type CardVariant } from '@helmx/ui'
+import { Badge } from './InlineTags.js'
+import { Card, type CardVariant } from './Card.js'
+import { KvGrid } from '../primitives.js'
 import type { MarkdownFrontmatterField } from './markdown-frontmatter-model.js'
 
 export interface MarkdownFrontmatterCardProps {

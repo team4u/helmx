@@ -23,6 +23,7 @@
  */
 import { createContext, useContext } from 'react'
 import type { ComponentType, MouseEvent, ReactNode } from 'react'
+import type { CardVariant } from '@helmx/ui'
 import type {
   AskSpec,
   CloseScreenOptions,
@@ -125,6 +126,10 @@ export interface MarkdownViewProps {
    * knowledge (lookup, labels, click behaviour). Without a renderer a marker falls back to an ordinary link.
    */
   renderInlineToken?: (token: MarkdownInlineToken) => ReactNode
+  /** Optional heading override for rendered YAML frontmatter cards (defaults to localized Metadata). */
+  frontmatterTitle?: ReactNode
+  /** Optional Card surface variant for rendered YAML frontmatter cards (defaults to `'subtle'`). */
+  frontmatterVariant?: CardVariant
 }
 
 /** SDK CodeBlockViewProps (host syntax-highlighted code block props contract). */

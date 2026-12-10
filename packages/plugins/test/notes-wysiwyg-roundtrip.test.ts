@@ -21,6 +21,8 @@ import {
   buildCopyableNoteMarkdown,
   validateClientNoteTitle,
 } from '../src/notes/client/note-title.ts'
+import { extractMarkdownHeadings } from '../src/notes/client/toc.ts'
+import { parseNoteMarkdown } from '../src/notes/note-markdown.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const notesClientRoot = resolve(here, '../src/notes/client')
@@ -45,6 +47,32 @@ test('note-title: validateClientNoteTitle enforces safe filename rules and build
   assert.equal(
     buildCopyableNoteMarkdown('\uFEFFBody line.\r\n\r\n---\r\n\r\n### 原始记录\r\n\r\nRaw note.', 'Design Spec'),
     '# Design Spec\n\nBody line.\n\n---\n\n### 原始记录\n\nRaw note.',
+  )
+
+  // External Markdown files with leading YAML frontmatter keep raw body & filename title while
+  // skipping YAML keys/comments in list excerpt/preview and TOC outline extraction.
+  const externalNote = [
+    '---',
+    '# YAML comment should not become heading',
+    'title: Ignored YAML Title',
+    'tags: [obsidian, external]',
+    '---',
+    '',
+    '## Real Section',
+    '',
+    'Actual prose summary line.',
+  ].join('\n')
+  const parsed = parseNoteMarkdown(externalNote, 'topics/External Doc.md')
+  assert.equal(parsed.title, 'External Doc')
+  assert.ok(parsed.body.startsWith('---\n# YAML comment'))
+  assert.equal(parsed.excerpt.includes('Ignored YAML Title'), false)
+  assert.ok(parsed.excerpt.includes('Actual prose summary line.'))
+  assert.equal(parsed.preview.includes('tags:'), false)
+  assert.ok(parsed.preview.includes('Actual prose summary line.'))
+  const headings = extractMarkdownHeadings(externalNote)
+  assert.deepEqual(
+    headings.map((h) => ({ level: h.level, text: h.text, line: h.line })),
+    [{ level: 2, text: 'Real Section', line: 7 }],
   )
 })
 

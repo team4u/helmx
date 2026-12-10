@@ -205,14 +205,44 @@ function buildPreview(
   return out.join('\n')
 }
 
+const FRONTMATTER_TOP_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.-]*\s*:/
+
+/**
+ * Strip a strict leading YAML frontmatter fence purely for list excerpt / preview
+ * generation so external `.md` files with frontmatter show prose instead of YAML keys.
+ */
+function stripLeadingFrontmatterForSummary(normalizedBody: string): string {
+  if (!normalizedBody.startsWith('---')) return normalizedBody
+  const lines = normalizedBody.split('\n')
+  if ((lines[0] ?? '').trim() !== '---') return normalizedBody
+  const closeIdx = lines.findIndex((line, idx) => idx > 0 && (line.trim() === '---' || line.trim() === '...'))
+  if (closeIdx === -1) return normalizedBody
+
+  const fmLines = lines.slice(1, closeIdx)
+  let sawKey = false
+  for (const line of fmLines) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    if (line.length - line.trimStart().length > 0) {
+      if (!sawKey) return normalizedBody
+      continue
+    }
+    if (!FRONTMATTER_TOP_KEY_RE.test(line)) return normalizedBody
+    sawKey = true
+  }
+  if (!sawKey && fmLines.some((line) => line.trim() !== '')) return normalizedBody
+  return lines.slice(closeIdx + 1).join('\n').trim()
+}
+
 export function parseNoteMarkdown(rawContent: string, relPath: string): ParsedNoteMarkdown {
   const cleaned = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent
   const body = cleaned.replace(/\r\n?/g, '\n').trim()
+  const summarySource = stripLeadingFrontmatterForSummary(body)
   const title = deriveFilenameTitle(relPath)
   return {
     title,
     body,
-    excerpt: buildExcerpt(body, title),
-    preview: buildPreview(body, title),
+    excerpt: buildExcerpt(summarySource, title),
+    preview: buildPreview(summarySource, title),
   }
 }

@@ -3,8 +3,6 @@ import { Callout, ZoomPanStage } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
 import { MAX_PREVIEW_TEXT_BYTES } from './artifact-preview-text.js'
-import { extractMarkdownFrontmatter } from './markdown-frontmatter-model.js'
-import { MarkdownFrontmatterCard } from './MarkdownFrontmatterCard.js'
 import { CodeBlockView, MarkdownView } from './MarkdownView.js'
 import type { CodeLineRange } from './syntax-code-model.js'
 import type { FilePreviewTextState } from './use-file-preview.js'
@@ -116,23 +114,13 @@ export function FilePreviewBody({
     )
   }
   if (markdown && view === 'rich' && text !== null) {
-    const frontmatter = extractMarkdownFrontmatter(text)
-    const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
       <div ref={markdownPreviewRef} className="artifact-markdown-preview">
-        {frontmatter !== null && frontmatter.fields.length > 0 ? (
-          <MarkdownFrontmatterCard
-            fields={frontmatter.fields}
-            title={t('conv.preview.metadataHeading')}
-          />
-        ) : null}
-        {bodyText !== '' || frontmatter === null ? (
-          <MarkdownView
-            text={bodyText}
-            conversationId={conversationId}
-            workspaceBaseDir={workspaceBaseDir}
-          />
-        ) : null}
+        <MarkdownView
+          text={text}
+          conversationId={conversationId}
+          workspaceBaseDir={workspaceBaseDir}
+        />
       </div>
     )
   }

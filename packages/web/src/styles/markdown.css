@@ -435,26 +435,3 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .preview-modal-video { width: 100%; max-height: 64vh; }
 .preview-modal-pdf { width: 100%; height: 64vh; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .preview-modal-code { flex: 0 0 auto; min-width: 0; }
-
-/* Frontmatter 元数据卡片 */
-.md-frontmatter-card { margin-bottom: 14px; }
-.md-frontmatter-card .helmx-card-header { padding: 8px 12px; }
-.md-frontmatter-card .helmx-card-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); }
-.md-frontmatter-card .helmx-card-body { padding: 10px 12px; }
-.md-frontmatter-grid { gap: 7px 14px; }
-.md-frontmatter-key { font-size: 11.5px; color: var(--fg-muted); line-height: 1.5; overflow-wrap: anywhere; }
-.md-frontmatter-scalar { color: var(--fg); line-height: 1.5; white-space: pre-wrap; }
-.md-frontmatter-empty { color: var(--fg-muted); }
-.md-frontmatter-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.md-frontmatter-block {
-  margin: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xs);
-  background: var(--bg);
-  color: var(--fg);
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}

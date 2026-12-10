@@ -355,6 +355,17 @@ export type {
   MarkdownEditorProps,
   MarkdownEditorVariant,
 } from './primitives/MarkdownEditor.js'
+export { MarkdownFrontmatterCard } from './primitives/MarkdownFrontmatterCard.js'
+export type { MarkdownFrontmatterCardProps } from './primitives/MarkdownFrontmatterCard.js'
+export {
+  extractMarkdownFrontmatter,
+  composeMarkdownWithFrontmatter,
+} from './primitives/markdown-frontmatter-model.js'
+export type {
+  ComposeMarkdownWithFrontmatterOptions,
+  ExtractedMarkdownFrontmatter,
+  MarkdownFrontmatterField,
+} from './primitives/markdown-frontmatter-model.js'
 export { TemplateSlotBuilderPopover } from './primitives/TemplateSlotInserter.js'
 export type { TemplateSlotBuilderPopoverProps } from './primitives/TemplateSlotInserter.js'
 export {

@@ -9,7 +9,12 @@ import {
   parseNavigationTarget,
   type ParsedNavigationTarget,
 } from '@helmx/protocol/browser'
-import { HelmxIcon, type HelmxIconName } from '@helmx/ui'
+import {
+  extractMarkdownFrontmatter,
+  HelmxIcon,
+  MarkdownFrontmatterCard,
+  type HelmxIconName,
+} from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
 import type { MarkdownInlineToken, MarkdownInlineTokenPlugin, MarkdownViewProps } from '@helmx/plugin-client'
 import {
@@ -720,6 +725,8 @@ export const MarkdownView = memo(function MarkdownView({
   resolveImage,
   inlineTokenPlugins = NO_INLINE_TOKEN_PLUGINS,
   renderInlineToken,
+  frontmatterTitle,
+  frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
   const { openArtifactPreview } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
@@ -953,11 +960,22 @@ export const MarkdownView = memo(function MarkdownView({
   if (!useBlocks) {
     lastSplitTextRef.current = null
     headingCacheRef.current = null
+    const frontmatter = extractMarkdownFrontmatter(text)
+    const bodyText = frontmatter !== null ? frontmatter.body : text
     return (
       <div className={rootClass}>
-        <Markdown remarkPlugins={wholeDocumentPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
-          {text}
-        </Markdown>
+        {frontmatter !== null && frontmatter.fields.length > 0 ? (
+          <MarkdownFrontmatterCard
+            fields={frontmatter.fields}
+            title={frontmatterTitle ?? t('conv.preview.metadataHeading')}
+            variant={frontmatterVariant}
+          />
+        ) : null}
+        {bodyText !== '' || frontmatter === null ? (
+          <Markdown remarkPlugins={wholeDocumentPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
+            {bodyText}
+          </Markdown>
+        ) : null}
       </div>
     )
   }
