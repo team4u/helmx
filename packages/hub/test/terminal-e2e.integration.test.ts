@@ -730,7 +730,11 @@ test(
     assert.equal(envRestart.item.generation, 2)
     assertNoLaunchConfig(envRestart.item as unknown as Record<string, unknown>)
 
-    // Presets are global: conversation-bound preset writes are refused.
+    // Global terminal configuration writes (presets & shortcut preferences):
+    // - refused fail-closed (`403 path_outside_workspace`) under `Profile.restrictToCwd` or unknown conversations;
+    // - allowed on equal footing for unrestricted conversations (`restrictToCwd !== true`).
+    const scopeRefused = (err: unknown): boolean =>
+      err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403
     await kernel.profiles.save({ id: 'scoped-worker', name: 'Scoped Worker', tags: [], skills: [], restrictToCwd: true })
     const scopedDir = join(workDir, 'scoped')
     await mkdir(scopedDir, { recursive: true })
@@ -742,23 +746,101 @@ test(
     const presetsBeforeGuard = kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value
     await assert.rejects(
       kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_save', { id: 'rogue', name: 'Rogue' }, { conversationId: scopedConv.id }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 403,
+      scopeRefused,
     )
     await assert.rejects(
       kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_delete', { id: 'shell' }, { conversationId: scopedConv.id }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 403,
+      scopeRefused,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(
+        TERMINAL_PLUGIN_ID,
+        'preferences_save',
+        { upsertKeybindings: [{ id: 'kb-rogue', label: 'Rogue', steps: [{ kind: 'text', value: 'echo rogue' }] }] },
+        { conversationId: scopedConv.id },
+      ),
+      scopeRefused,
     )
     assert.deepEqual(kernel.plugins.getPublicDoc(TERMINAL_PLUGIN_ID, TERMINAL_PRESETS_DOC).value, presetsBeforeGuard)
 
+    // Unrestricted conversation: full agent parity on preset_save / preset_delete / incremental preferences_save.
+    await kernel.profiles.save({ id: 'open-assistant', name: 'Open Assistant', tags: [], skills: [] })
+    const openConv = await kernel.conversations.createConversation({
+      title: 'unrestricted terminal config parity',
+      profileId: 'open-assistant',
+      cwd: workDir,
+    })
+    const savedCustomPreset = (await kernel.plugins.invokeAction(
+      TERMINAL_PLUGIN_ID,
+      'preset_save',
+      { id: 'pi-cli', name: 'Pi CLI', command: 'pi', probeBinary: 'pi', statusStrategy: 'agent-heuristic' },
+      { conversationId: openConv.id },
+    )) as { item: { id: string; name: string } }
+    assert.equal(savedCustomPreset.item.id, 'pi-cli')
+    const deletedCustomPreset = (await kernel.plugins.invokeAction(
+      TERMINAL_PLUGIN_ID,
+      'preset_delete',
+      { id: 'pi-cli' },
+      { conversationId: openConv.id },
+    )) as { deleted: boolean }
+    assert.equal(deletedCustomPreset.deleted, true)
+
+    const prefsBeforePatch = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preferences_get', {})) as {
+      keybindings: Array<{ id: string; processes?: string[] }>
+    }
+    const prefsAfterUpsert = (await kernel.plugins.invokeAction(
+      TERMINAL_PLUGIN_ID,
+      'preferences_save',
+      {
+        upsertKeybindings: [
+          {
+            id: 'kb-pi-model',
+            label: '/model',
+            processes: ['pi'],
+            steps: [
+              { kind: 'text', value: '/model' },
+              { kind: 'delay', delayMs: 40 },
+              { kind: 'key', value: 'Enter' },
+            ],
+            showInDesktop: true,
+          },
+        ],
+      },
+      { conversationId: openConv.id },
+    )) as { keybindings: Array<{ id: string; processes?: string[] }> }
+    assert.equal(prefsAfterUpsert.keybindings.length, prefsBeforePatch.keybindings.length + 1)
+    assert.deepEqual(
+      prefsAfterUpsert.keybindings.find((kb) => kb.id === 'kb-pi-model')?.processes,
+      ['pi'],
+    )
+    const prefsAfterRemove = (await kernel.plugins.invokeAction(
+      TERMINAL_PLUGIN_ID,
+      'preferences_save',
+      { removeKeybindingIds: ['kb-pi-model'] },
+      { conversationId: openConv.id },
+    )) as { keybindings: Array<{ id: string }> }
+    assert.equal(prefsAfterRemove.keybindings.length, prefsBeforePatch.keybindings.length)
+
     // Fail-closed: a conversation that cannot be resolved never widens to unrestricted access.
-    const scopeRefused = (err: unknown): boolean =>
-      err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403
     await assert.rejects(
       kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'complete_terminals', { conversationId: 999_999 }),
       scopeRefused,
     )
     await assert.rejects(
       kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {}, { conversationId: 999_999 }),
+      scopeRefused,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'preset_save', { id: 'ghost', name: 'Ghost' }, { conversationId: 999_999 }),
+      scopeRefused,
+    )
+    await assert.rejects(
+      kernel.plugins.invokeAction(
+        TERMINAL_PLUGIN_ID,
+        'preferences_save',
+        { removeKeybindingIds: ['kb-shift-tab'] },
+        { conversationId: 999_999 },
+      ),
       scopeRefused,
     )
 

@@ -1660,8 +1660,86 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
     )
     assert.equal(saved.keybindings.length, 1)
     assert.equal(saved.keybindings[0]?.icon, 'terminal')
+    assert.deepEqual(saved.keybindings[0]?.steps[1], { kind: 'delay', value: '40', delayMs: 40 })
     assert.deepEqual(saved.mobileToolbarIds, ['esc', 'ctrl', 'alt', 'shift', 'kb:kb-git-status'])
     assert.equal(saved.updatedAt, 1_700_000_000_000)
+
+    // Incremental upsertKeybindings & removeKeybindingIds preserve unrelated entries, allow delay without value, and prune dangling kb:<id> toolbar refs
+    const upserted = applyPreferencesSave(
+      saved,
+      {
+        upsertKeybindings: [
+          {
+            id: 'kb-pi-tree',
+            label: '/tree',
+            processes: ['pi'],
+            steps: [
+              { kind: 'text', value: '/tree' },
+              { kind: 'delay', delayMs: 40 },
+              { kind: 'key', value: 'Enter' },
+            ],
+            showInDesktop: true,
+          },
+          {
+            id: 'kb-git-status',
+            label: 'Git Status Short',
+            icon: 'terminal',
+            steps: [{ kind: 'text', value: 'git status -sb' }],
+            showInDesktop: true,
+          },
+        ],
+      },
+      1_700_000_001_000,
+    )
+    assert.deepEqual(upserted.keybindings.map((kb) => kb.id), ['kb-git-status', 'kb-pi-tree'])
+    assert.equal(upserted.keybindings[0]?.label, 'Git Status Short')
+    assert.deepEqual(upserted.keybindings[1]?.processes, ['pi'])
+    assert.deepEqual(upserted.keybindings[1]?.steps[1], { kind: 'delay', value: '40', delayMs: 40 })
+    assert.deepEqual(upserted.mobileToolbarIds, ['esc', 'ctrl', 'alt', 'shift', 'kb:kb-git-status'])
+
+    const removed = applyPreferencesSave(
+      upserted,
+      { removeKeybindingIds: ['kb-git-status'] },
+      1_700_000_002_000,
+    )
+    assert.deepEqual(removed.keybindings.map((kb) => kb.id), ['kb-pi-tree'])
+    assert.deepEqual(removed.mobileToolbarIds, ['esc', 'ctrl', 'alt', 'shift'])
+
+    // Rejects mixing full replacement `keybindings` with incremental patch fields
+    assert.throws(
+      () =>
+        applyPreferencesSave(
+          removed,
+          {
+            keybindings: removed.keybindings,
+            upsertKeybindings: [{ id: 'kb-extra', label: 'Extra', steps: [{ kind: 'key', value: 'Enter' }] }],
+          },
+          1_700_000_003_000,
+        ),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+
+    // Rejects incremental upsert overflowing MAX_KEYBINDINGS
+    const fullDoc = applyPreferencesSave(
+      defaults,
+      {
+        keybindings: Array.from({ length: 64 }, (_, i) => ({
+          id: `kb-item-${i}`,
+          label: `Item ${i}`,
+          steps: [{ kind: 'key' as const, value: 'Enter' }],
+        })),
+      },
+      1_700_000_004_000,
+    )
+    assert.throws(
+      () =>
+        applyPreferencesSave(
+          fullDoc,
+          { upsertKeybindings: [{ id: 'kb-overflow', label: 'Overflow', steps: [{ kind: 'key', value: 'Enter' }] }] },
+          1_700_000_005_000,
+        ),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
 
     // Rejects invalid keybinding ids, duplicate ids, non-allowlisted keys, bad icons, NUL bytes, and count overflow
     assert.throws(

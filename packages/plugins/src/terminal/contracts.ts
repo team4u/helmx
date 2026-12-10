@@ -802,10 +802,26 @@ const KEYBINDING_STEP_KIND_SCHEMA = s.enum(['key', 'text', 'delay', 'raw'] as co
   description: 'Step execution kind (allowlisted named key, literal text, delay, or raw sequence)',
 })
 
+const KEYBINDING_STEP_INPUT_SCHEMA = s.object({
+  kind: KEYBINDING_STEP_KIND_SCHEMA,
+  value: s.optional(
+    s.string({
+      description: 'Named key, text payload, or raw sequence (optional for delay steps when delayMs is provided)',
+    }),
+  ),
+  delayMs: s.optional(
+    s.integer({
+      minimum: 0,
+      maximum: MAX_STEP_DELAY_MS,
+      description: 'Delay duration in milliseconds (0 to 5000)',
+    }),
+  ),
+})
+
 const KEYBINDING_STEP_SCHEMA = s.object({
   kind: KEYBINDING_STEP_KIND_SCHEMA,
   value: s.string({
-    description: 'Named key, text payload, raw sequence, or empty string for delay steps',
+    description: 'Named key, text payload, raw sequence, or normalized delay milliseconds string',
   }),
   delayMs: s.optional(
     s.integer({
@@ -819,6 +835,29 @@ const KEYBINDING_STEP_SCHEMA = s.object({
 const KEYBINDING_TARGET_SCHEMA = s.enum(['terminal', 'sendbox'] as const, {
   description:
     'Execution target: terminal sends directly to PTY, sendbox inserts text into SendBox for editing',
+})
+
+const KEYBINDING_INPUT_SCHEMA = s.object({
+  id: s.string({ description: 'Unique keybinding identifier' }),
+  label: s.string({ description: 'Short display label for the keycap or shortcut button' }),
+  icon: s.optional(s.string({ description: 'Optional HelmxIcon name displayed beside the shortcut label' })),
+  steps: s.array(KEYBINDING_STEP_INPUT_SCHEMA, {
+    minItems: 1,
+    maxItems: MAX_KEYBINDING_STEPS,
+    description: 'Ordered macro execution steps',
+  }),
+  showInDesktop: s.optional(
+    s.boolean({ description: 'Whether this shortcut is displayed in the desktop shortcut popover' }),
+  ),
+  processes: s.optional(
+    s.array(s.string(), {
+      maxItems: 16,
+      description:
+        'Optional normalized process names or preset IDs where this shortcut applies (empty or omitted means common across all processes)',
+    }),
+  ),
+  target: s.optional(KEYBINDING_TARGET_SCHEMA),
+  builtin: s.optional(s.boolean({ description: 'Whether this shortcut originated from built-in defaults' })),
 })
 
 const KEYBINDING_SCHEMA = s.object({
@@ -849,9 +888,24 @@ export const PREFERENCES_GET_INPUT_SCHEMA = SCHEMA_PRIMITIVES.emptyObject
 export const PREFERENCES_SAVE_INPUT_SCHEMA = asObjectSchema(
   s.object({
     keybindings: s.optional(
-      s.array(KEYBINDING_SCHEMA, {
+      s.array(KEYBINDING_INPUT_SCHEMA, {
         maxItems: MAX_KEYBINDINGS,
-        description: 'Updated list of server-synced terminal macro keybindings',
+        description:
+          'Full replacement list of server-synced terminal macro keybindings (mutually exclusive with upsertKeybindings and removeKeybindingIds)',
+      }),
+    ),
+    upsertKeybindings: s.optional(
+      s.array(KEYBINDING_INPUT_SCHEMA, {
+        maxItems: MAX_KEYBINDINGS,
+        description:
+          'Incrementally insert or update keybindings by id without overwriting unrelated shortcuts (mutually exclusive with keybindings)',
+      }),
+    ),
+    removeKeybindingIds: s.optional(
+      s.array(s.string(), {
+        maxItems: MAX_KEYBINDINGS,
+        description:
+          'Keybinding IDs to remove incrementally; also prunes matching kb:<id> entries from mobileToolbarIds unless mobileToolbarIds is explicitly provided (mutually exclusive with keybindings)',
       }),
     ),
     mobileToolbarIds: s.optional(
@@ -1034,8 +1088,10 @@ export type TerminalSession = Infer<typeof TERMINAL_SESSION_SCHEMA>
 export type TerminalViewItem = Infer<typeof TERMINAL_VIEW_ITEM_SCHEMA>
 export type TerminalWorkspaceFileItem = Infer<typeof WORKSPACE_FILE_ITEM_SCHEMA>
 export type TerminalKeybindingStepKind = Infer<typeof KEYBINDING_STEP_KIND_SCHEMA>
+export type TerminalKeybindingStepInput = Infer<typeof KEYBINDING_STEP_INPUT_SCHEMA>
 export type TerminalKeybindingStep = Infer<typeof KEYBINDING_STEP_SCHEMA>
 export type TerminalKeybindingTarget = Infer<typeof KEYBINDING_TARGET_SCHEMA>
+export type TerminalKeybindingInput = Infer<typeof KEYBINDING_INPUT_SCHEMA>
 export type TerminalKeybinding = Infer<typeof KEYBINDING_SCHEMA>
 export type TerminalPreferencesDoc = Infer<typeof PREFERENCES_OUTPUT_SCHEMA>
 export type NodeTmuxCapabilities = Infer<typeof NODE_TMUX_CAPABILITIES_SCHEMA>

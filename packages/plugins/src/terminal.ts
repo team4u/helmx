@@ -729,14 +729,22 @@ export function createTerminalPlugin(): PluginDefinition {
         return resolveScopeGuardForConversation(conv)
       }
 
-      /** Presets are global: callers bound to a conversation must not mutate them. */
-      const assertGlobalPresetWriteAllowed = (context: PluginActionContext): void => {
-        if (context.conversationId !== undefined) {
+      /**
+       * Global terminal presets & shortcut preferences are writable from CLI, Web UI,
+       * and unrestricted conversations, while restricted conversations (`Profile.restrictToCwd`)
+       * and unverified/missing conversations are refused fail-closed with `403 path_outside_workspace`.
+       */
+      const assertGlobalConfigWriteAllowed = async (
+        context: PluginActionContext,
+        actionName: string,
+      ): Promise<void> => {
+        const scope = await resolveScopeGuard(context)
+        if (scope?.restricted === true) {
           throw new HelmxError(
-            'validation_error',
-            `preset_save/preset_delete modify global terminal presets and cannot be called from a conversation-scoped context (conversation #${context.conversationId}); call them from the CLI or the Terminals screen`,
+            'path_outside_workspace',
+            `path_outside_workspace: ${actionName} modifies global terminal configuration and is not allowed under Profile.restrictToCwd (conversation #${context.conversationId})`,
             403,
-            { conversationId: context.conversationId },
+            { conversationId: context.conversationId, action: actionName },
           )
         }
       }
@@ -1091,8 +1099,8 @@ export function createTerminalPlugin(): PluginDefinition {
         outputSchema: PRESET_SAVE_OUTPUT_SCHEMA,
         cliCommand: ['terminal', 'preset-save'],
         cliDescription: 'Save or override a declarative terminal preset',
-        handler(input, context) {
-          assertGlobalPresetWriteAllowed(context)
+        async handler(input, context) {
+          await assertGlobalConfigWriteAllowed(context, 'preset_save')
           return manager.presetSave(input)
         },
       })
@@ -1105,8 +1113,8 @@ export function createTerminalPlugin(): PluginDefinition {
         outputSchema: PRESET_DELETE_OUTPUT_SCHEMA,
         cliCommand: ['terminal', 'preset-delete'],
         cliDescription: 'Delete a custom terminal preset or reset a built-in override',
-        handler(input, context) {
-          assertGlobalPresetWriteAllowed(context)
+        async handler(input, context) {
+          await assertGlobalConfigWriteAllowed(context, 'preset_delete')
           return manager.presetDelete(input)
         },
       })
@@ -1212,13 +1220,15 @@ export function createTerminalPlugin(): PluginDefinition {
 
       registerAction<TerminalPreferencesSaveInput, TerminalPreferencesDoc>({
         id: 'preferences_save',
-        description: 'Save server-synced terminal keybindings and mobile toolbar preferences',
+        description:
+          'Save server-synced terminal keybindings and mobile toolbar preferences (supports full replacement or incremental upsertKeybindings/removeKeybindingIds)',
         idempotent: false,
         inputSchema: PREFERENCES_SAVE_INPUT_SCHEMA,
         outputSchema: PREFERENCES_OUTPUT_SCHEMA,
         cliCommand: ['terminal', 'preferences-save'],
         cliDescription: 'Save server-synced terminal keybindings and mobile toolbar preferences',
-        handler(input) {
+        async handler(input, context) {
+          await assertGlobalConfigWriteAllowed(context, 'preferences_save')
           const run = preferencesWriteTail.then(async () => {
             const next = applyPreferencesSave(preferencesDoc.get(), input, Date.now())
             preferencesDoc.set(next)

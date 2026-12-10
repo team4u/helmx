@@ -2087,7 +2087,9 @@
       "visibility": "public",
       "inputFields": [
         "keybindings",
-        "mobileToolbarIds"
+        "mobileToolbarIds",
+        "removeKeybindingIds",
+        "upsertKeybindings"
       ]
     },
     {

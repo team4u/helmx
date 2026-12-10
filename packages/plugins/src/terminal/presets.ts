@@ -31,7 +31,9 @@ import {
   isAllowedNamedKey,
   type PresetSaveInput,
   type TerminalKeybinding,
+  type TerminalKeybindingInput,
   type TerminalKeybindingStep,
+  type TerminalKeybindingStepInput,
   type TerminalLaunchConfig,
   type TerminalLaunchDoc,
   type TerminalPreferencesDoc,
@@ -650,11 +652,18 @@ export function normalizePreferencesDoc(raw: TerminalPreferencesDoc | undefined)
   return { keybindings, mobileToolbarIds, updatedAt }
 }
 
-function validateKeybindingStep(raw: TerminalKeybindingStep, index: number): TerminalKeybindingStep {
+function validateKeybindingStep(raw: TerminalKeybindingStepInput, index: number): TerminalKeybindingStep {
   if (raw === null || typeof raw !== 'object') throw validationError(`steps[${index}] must be an object`)
   const { kind, value, delayMs } = raw
   if (kind !== 'key' && kind !== 'text' && kind !== 'delay' && kind !== 'raw') {
     throw validationError(`steps[${index}].kind must be one of key, text, delay, raw`)
+  }
+  if (kind === 'delay') {
+    if (value !== undefined && typeof value !== 'string') {
+      throw validationError(`steps[${index}].value must be a string when provided`)
+    }
+    const ms = assertValidDelayMs(delayMs, `steps[${index}].delayMs`)
+    return { kind: 'delay', value: String(ms), delayMs: ms }
   }
   if (typeof value !== 'string') throw validationError(`steps[${index}].value must be a string`)
 
@@ -663,9 +672,6 @@ function validateKeybindingStep(raw: TerminalKeybindingStep, index: number): Ter
       throw validationError(`steps[${index}].value '${value}' is not in the allowed named-key allowlist`, { key: value })
     }
     return { kind: 'key', value }
-  }
-  if (kind === 'delay') {
-    return { kind: 'delay', value: '', delayMs: assertValidDelayMs(delayMs, `steps[${index}].delayMs`) }
   }
   if (value.length === 0 || value.length > MAX_STEP_TEXT_LENGTH) {
     throw validationError(`steps[${index}].value must be 1..${MAX_STEP_TEXT_LENGTH} characters`)
@@ -676,7 +682,7 @@ function validateKeybindingStep(raw: TerminalKeybindingStep, index: number): Ter
     : { kind, value }
 }
 
-export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): TerminalKeybinding[] {
+export function validateKeybindingsList(raw: readonly TerminalKeybindingInput[]): TerminalKeybinding[] {
   if (!Array.isArray(raw)) throw validationError('keybindings must be an array')
   if (raw.length > MAX_KEYBINDINGS) throw validationError(`keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`)
 
@@ -709,7 +715,7 @@ export function validateKeybindingsList(raw: readonly TerminalKeybinding[]): Ter
     if (!Array.isArray(item.steps) || item.steps.length === 0 || item.steps.length > MAX_KEYBINDING_STEPS) {
       throw validationError(`keybindings[${i}].steps must contain 1..${MAX_KEYBINDING_STEPS} steps`)
     }
-    const steps = item.steps.map((s: TerminalKeybindingStep, idx: number) => validateKeybindingStep(s, idx))
+    const steps = item.steps.map((s: TerminalKeybindingStepInput, idx: number) => validateKeybindingStep(s, idx))
     const showInDesktop = typeof item.showInDesktop === 'boolean' ? item.showInDesktop : undefined
 
     let processes: string[] | undefined
@@ -776,16 +782,96 @@ export function validateMobileToolbarIds(raw: readonly string[]): string[] {
   return result
 }
 
+function validateRemoveKeybindingIds(raw: readonly string[]): string[] {
+  if (!Array.isArray(raw)) throw validationError('removeKeybindingIds must be an array of strings')
+  if (raw.length > MAX_KEYBINDINGS) {
+    throw validationError(`removeKeybindingIds exceeds maximum count of ${MAX_KEYBINDINGS}`)
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const entry = raw[i]
+    if (typeof entry !== 'string' || !KEYBINDING_ID_PATTERN.test(entry.trim())) {
+      throw validationError(`Invalid removeKeybindingIds[${i}] value '${String(entry)}'`)
+    }
+    const id = entry.trim()
+    if (!seen.has(id)) {
+      seen.add(id)
+      result.push(id)
+    }
+  }
+  return result
+}
+
 export function applyPreferencesSave(
   current: TerminalPreferencesDoc | undefined,
   input: TerminalPreferencesSaveInput,
   nowMs: number,
 ): TerminalPreferencesDoc {
+  const hasFullKeybindings = input.keybindings !== undefined
+  const hasIncrementalKeybindings =
+    input.upsertKeybindings !== undefined || input.removeKeybindingIds !== undefined
+  if (hasFullKeybindings && hasIncrementalKeybindings) {
+    throw validationError(
+      'keybindings cannot be combined with upsertKeybindings or removeKeybindingIds; use either full replacement or incremental patch fields',
+    )
+  }
+
   const base = normalizePreferencesDoc(current)
+  let nextKeybindings = base.keybindings
+  let prunedToolbarIds: Set<string> | undefined
+
+  if (hasFullKeybindings) {
+    nextKeybindings = validateKeybindingsList(input.keybindings!)
+  } else if (hasIncrementalKeybindings) {
+    const removeIds = new Set(
+      input.removeKeybindingIds !== undefined ? validateRemoveKeybindingIds(input.removeKeybindingIds) : [],
+    )
+    const upserts =
+      input.upsertKeybindings !== undefined ? validateKeybindingsList(input.upsertKeybindings) : []
+    const upsertMap = new Map(upserts.map((kb) => [kb.id, kb]))
+
+    const merged: TerminalKeybinding[] = []
+    const seen = new Set<string>()
+    for (const existing of base.keybindings) {
+      if (removeIds.has(existing.id) && !upsertMap.has(existing.id)) continue
+      const replacement = upsertMap.get(existing.id)
+      if (replacement !== undefined) {
+        merged.push(replacement)
+      } else {
+        merged.push(existing)
+      }
+      seen.add(existing.id)
+    }
+    for (const item of upserts) {
+      if (!seen.has(item.id)) {
+        merged.push(item)
+        seen.add(item.id)
+      }
+    }
+    if (merged.length > MAX_KEYBINDINGS) {
+      throw validationError(`keybindings exceeds maximum count of ${MAX_KEYBINDINGS}`)
+    }
+    nextKeybindings = merged
+
+    if (removeIds.size > 0 && input.mobileToolbarIds === undefined) {
+      prunedToolbarIds = new Set<string>()
+      for (const removedId of removeIds) {
+        if (!seen.has(removedId)) prunedToolbarIds.add(`kb:${removedId}`)
+      }
+    }
+  }
+
+  const nextMobileToolbarIds =
+    input.mobileToolbarIds !== undefined
+      ? validateMobileToolbarIds(input.mobileToolbarIds)
+      : prunedToolbarIds !== undefined && prunedToolbarIds.size > 0
+        ? base.mobileToolbarIds.filter((entry) => !prunedToolbarIds.has(entry))
+        : base.mobileToolbarIds
+
   return {
-    keybindings: input.keybindings !== undefined ? validateKeybindingsList(input.keybindings) : base.keybindings,
-    mobileToolbarIds:
-      input.mobileToolbarIds !== undefined ? validateMobileToolbarIds(input.mobileToolbarIds) : base.mobileToolbarIds,
+    keybindings: nextKeybindings,
+    mobileToolbarIds: nextMobileToolbarIds,
     updatedAt: nowMs,
   }
 }

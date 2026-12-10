@@ -93,7 +93,7 @@ helmx terminal workspaces --limit 20 --json
 - **`preset_models` 实时探测与回退**：对 `agy` 预设按 `(nodeId, presetId)` 带 `120s` TTL 缓存执行纯 argv `agy models` 探测并解析可用模型列表；探测失败、超时或节点离线时诚实返回 `probed: false`、`probeReason` 及静态推荐列表，绝不伪造实时结果。
 - 严格纯 argv 传参（绝不拼 `sh -c`），模型参数严格校验 `MODEL_ID_PATTERN` 防止选项注入，禁用 `HELMX_TOKEN`、`HELMX_EXECUTION_SCOPE`、`HELMX_TERMINAL_ID`、`HELMX_TMUX_SOCKET`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES` 等保留环境变量；创建时仅注入 `HELMX_TERMINAL_ID` 与 `HELMX_TMUX_SOCKET`。
 - **资源绑定 WS Ticket + `Origin` 强校验**：浏览器通过 Bearer 鉴权的 `POST /api/plugins/builtin%3Aterminal/channels/attach/ticket` 换取绑定 `{ terminalId }` 的 `10s` 单次 Ticket，`/ws/plugins/builtin%3Aterminal/attach` 在 `upgrade` 阶段拒绝 `Origin: null` 与跨站第三方源（`403`），首帧纯 Ticket 认证严禁篡改授权目标。
-- **`Profile.restrictToCwd` 与 Plan Mode**：受限会话调用 `create` / `list` / `read` / `send` / `wait` / `restart` / `rename` / `close` / `probe_node` / `list_workspace_files` 全链路校验同节点与词法/规范工作目录边界（越界报 `403 path_outside_workspace`）且禁止任意非预设命令覆写；Plan Mode 自动拦截全部非幂等写动作。
+- **`Profile.restrictToCwd` 与 Plan Mode**：受限会话调用 `create` / `list` / `read` / `send` / `wait` / `restart` / `rename` / `close` / `probe_node` / `list_workspace_files` 全链路校验同节点与词法/规范工作目录边界（越界报 `403 path_outside_workspace`）且禁止任意非预设命令覆写；`preset_save` / `preset_delete` / `preferences_save` 允许普通非受限会话、CLI 与 Web UI 平权调用，在 `Profile.restrictToCwd` 受限会话或无法核验作用域时 fail-closed 拒绝（`403 path_outside_workspace`）；Plan Mode 自动拦截全部非幂等写动作。
 - **平台边界**：原生 `win32` 节点显式返回 `400 terminal_platform_unsupported`；Windows 浏览器或 Windows Hub 连接 POSIX 远端节点完全正常可用。
 
 ### 3. 证据化三轴状态引擎与数据面脱敏
@@ -122,13 +122,13 @@ helmx terminal workspaces --limit 20 --json
 | `rename` | `helmx terminal rename --id <id> --title <str>` | 否 | 修改终端标题（`1..120` 可打印字符） |
 | `close` | `helmx terminal close --id <id>` | 否 | 销毁远端 `tmux` 会话并移除记录；仅在确认远端会话已不存在或 `kill-session` 成功后才删除，节点离线或未确认时保留 `closing` 墓碑由 `reconcile` 重试（`tombstoned: true`） |
 | `presets_list` | `helmx terminal presets` | 是 | 列出全部生效的内置与自定义 Preset（公开投影不含 `command`/`args`/`env`） |
-| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `statusStrategy`、`blockedPatterns`、`workingPatterns`、`modelFlag`、`defaultModel`、`models`、`env`，保存后策略即时热更新到运行中终端）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；禁止在对话作用域内调用 |
-| `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写；禁止在对话作用域内调用 |
+| `preset_save` | `helmx terminal preset-save --id <id> --name <name>` | 否 | 新增或覆写声明式 CLI Preset（支持 `statusStrategy`、`blockedPatterns`、`workingPatterns`、`modelFlag`、`defaultModel`、`models`、`env`，保存后策略即时热更新到运行中终端）；`command`/`args`/`env` 私有存储且不回显，已存在预设省略即保留原值；非受限会话平权可写，`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
+| `preset_delete` | `helmx terminal preset-delete --id <id>` | 否 | 删除自定义 Preset 或重置内置 Preset 覆写；非受限会话平权可写，`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
 | `preset_models` | `helmx terminal preset-models --preset-id <id> [--node-id <id>] [--refresh]` | 是 | 列出指定 Preset 的静态推荐模型与节点实时 CLI 探测模型（`agy models`，120s 缓存） |
 | `list_workspace_files` | `helmx terminal workspace-files --id <id> [--query <q>] [--limit <n>]` | 是 | 检索终端工作目录内的文件候选（驱动 `SendBox` `@` 补全，受 `restrictToCwd` 守卫） |
 | `complete_terminals` | `helmx terminal complete` | 是 | 返回 `@` 补全器结构化 `ContextReference` 候选项 |
 | `preferences_get` | `helmx terminal preferences` | 是 | 获取服务端同步的快捷宏列表与移动端工具栏配置 |
-| `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步，支持 `processes` 进程作用域（留空为公共快捷键）与 `target: 'terminal' \| 'sendbox'`）与移动端工具栏顺序（上限 `32` 项） |
+| `preferences_save` | `helmx terminal preferences-save` | 否 | 校验并保存服务端同步的快捷宏（上限 `64` 条、每条 `1..32` 步，`delay` 步骤可省略 `value`，支持 `processes` 进程作用域（留空为公共快捷键）与 `target: 'terminal' \| 'sendbox'`）与移动端工具栏顺序（上限 `32` 项）；支持全量 `keybindings` 覆盖或互斥的增量 `upsertKeybindings` / `removeKeybindingIds`（删除时联动清理 `mobileToolbarIds` 中的 `kb:<id>`）；`Profile.restrictToCwd` 受限会话报 `403 path_outside_workspace` |
 | `clear` | `helmx terminal clear --id <id>` | 否 | 清空正常缓冲区的终端画面与 `tmux` 历史回滚（`alternateScreen` 模式下仅重绘不抹除历史） |
 | `prune_exited` | `helmx terminal prune-exited [--node-id <id>] [--only-clean]` | 否 | 按作用域批量关闭已退出终端并销毁隔离 `tmux` 会话（`--only-clean` 仅清理 `exitCode === 0`） |
 
