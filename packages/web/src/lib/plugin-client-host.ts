@@ -34,6 +34,8 @@ import {
 import { mergeContextReferences } from '../conversation/context-references.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { collectSlotItems } from '../ui/plugin-slot-model.js'
+import { openWorkspaceFileVerified } from '../conversation/preview-modal/workspace-file-opener.js'
+import { createWebTranslator } from '../i18n/catalog.js'
 import { isNarrowViewportForSplit, matchesUiScope } from './types.js'
 
 /** 从真实 HelmxExternalStore 构造引用稳定的宿主端口句柄（单 store 生命周期内构造一次即可）。 */
@@ -263,6 +265,22 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
         artifactId,
         ...(conversationId !== undefined ? { conversationId } : {}),
       }),
+    openWorkspaceFile: async (options) => {
+      const res = await openWorkspaceFileVerified(
+        {
+          conversationId: options.conversationId,
+          path: options.path,
+          ...(options.startLine !== undefined ? { startLine: options.startLine } : {}),
+          ...(options.endLine !== undefined ? { endLine: options.endLine } : {}),
+        },
+        {
+          openFilePreview: store.actions.openFilePreview,
+          pushNotice: store.actions.pushNotice,
+          t: createWebTranslator(store.getLocale()),
+        },
+      )
+      return res.ok
+    },
     openWorkbench: (options) => store.actions.openRightWorkbench(options),
     setWorkbenchOpen: (open) => store.actions.setWorkbenchOpen(open),
     setWorkbenchTab: (tab) => store.actions.setWorkbenchTab(tab),

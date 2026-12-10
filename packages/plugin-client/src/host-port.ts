@@ -334,6 +334,13 @@ export interface PluginClientNavigationPort {
   openAgentStandby(profileId: string, options?: OpenAgentStandbyOptions): void
   openConversationDrawer(conversationId: number): void
   openArtifactPreview(artifactId: string, conversationId?: number): void
+  /** Optional: opens a workspace or node file preview (prefetched & normalized by the host). */
+  openWorkspaceFile?(options: {
+    conversationId: number
+    path: string
+    startLine?: number
+    endLine?: number
+  }): Promise<boolean>
   /** Atomic workbench open + tab selection + optional transient focus params. */
   openWorkbench?(options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void
   setWorkbenchOpen(open: boolean): void

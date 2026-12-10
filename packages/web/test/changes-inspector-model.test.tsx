@@ -1062,4 +1062,128 @@ describe('changes-inspector-model', () => {
       wbSinceUi.unmount()
     }
   })
+
+  test('diff-model path helpers and useChangesInspectorModel explicit-file miss + authoritative file-open target', async () => {
+    const {
+      joinRepoFilePath,
+      resolveRepoRelativeFilePath,
+      firstDiffStartLine,
+      parseGitDiffFileResult,
+    } = await import('../../plugins/src/changes/client/diff-model.js')
+
+    // Path alignment helpers (subdirectory cwd, outside repoRoot, traversal, Windows drive)
+    assert.equal(joinRepoFilePath('/repo/main/', '/packages/web/src/App.tsx'), '/repo/main/packages/web/src/App.tsx')
+    assert.equal(joinRepoFilePath('C:\\repo\\main\\', 'src/a.ts'), 'C:/repo/main/src/a.ts')
+    assert.equal(
+      resolveRepoRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main/packages/web',
+        path: 'src/App.tsx',
+      }),
+      'packages/web/src/App.tsx',
+    )
+    assert.equal(
+      resolveRepoRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main/packages/web',
+        path: 'src/App.tsx',
+        resolvedPath: '/repo/main/packages/web/src/App.tsx',
+      }),
+      'packages/web/src/App.tsx',
+    )
+    assert.equal(
+      resolveRepoRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main',
+        path: '../outside/secret.txt',
+      }),
+      undefined,
+      'files escaping repoRoot must return undefined',
+    )
+    assert.equal(
+      resolveRepoRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main',
+        path: '/etc/nginx/nginx.conf',
+        resolvedPath: '/etc/nginx/nginx.conf',
+      }),
+      undefined,
+    )
+    assert.equal(firstDiffStartLine(parseGitDiffFileResult(makeDiffFileResult('src/a.ts'))), 1)
+    assert.equal(firstDiffStartLine({ kind: 'unchanged', filePath: 'src/a.ts' }), undefined)
+
+    // Explicit filePath missing from activeFiles must NOT silently fall back to activeFiles[0]
+    const conv1 = makeConv(1, { nodeId: 'local' })
+    const remoteWt = {
+      ...makeWorktreeRecord('wt-remote', 1),
+      nodeId: 'node-remote',
+      path: '/remote/.helmx-worktrees/wt-remote',
+      conversationId: undefined,
+    }
+    const harness = createModelHarness({
+      conversationId: 1,
+      conversations: [conv1],
+      onAction: (pluginId, actionId, input) => {
+        if (pluginId === 'builtin:worktree' && actionId === 'list_worktrees') {
+          return { worktrees: [remoteWt] }
+        }
+        if (pluginId === 'builtin:worktree' && actionId === 'inspect_worktree') {
+          return { ...makeWorktreeInspect(), record: remoteWt }
+        }
+        if (actionId === 'inspect_workspace') return makeWorkspaceResult()
+        if (actionId === 'inspect_workspace_file') return makeDiffFileResult(String(input['filePath']))
+        return {}
+      },
+    })
+
+    const mounted = await harness.mountHook({
+      selection: { kind: 'workspace', conversationId: 1 },
+      worktreeScope: 'all',
+      workspaceScope: 'working',
+      filePath: 'src/clean-file.ts',
+      autoSelectFirstFile: true,
+      searchQuery: '',
+      fallbackConversationId: 1,
+      resetKey: 1,
+    })
+    try {
+      assert.equal(mounted.model.explicitFile, undefined)
+      assert.equal(mounted.model.isExplicitFileMissing, true)
+      assert.equal(mounted.model.requestedFilePath, 'src/clean-file.ts')
+      assert.equal(mounted.model.selectedFileEntry, undefined, 'must not silently open unrelated activeFiles[0]')
+      assert.equal(mounted.model.fileOpenConversationId, 1)
+      assert.equal(mounted.model.fileOpenRootPath, '/repo/main')
+      assert.equal(
+        harness.actionCalls.filter((c) => c.actionId === 'inspect_workspace_file').length,
+        0,
+        'must not fetch diff for an unrelated file when explicit filePath missed',
+      )
+
+      // Remote worktree with no child conversation and mismatched parent nodeId must disable file opening
+      await mounted.updateOptions({
+        selection: { kind: 'worktree', worktreeId: 'wt-remote' },
+        worktreeScope: 'all',
+        workspaceScope: 'working',
+        autoSelectFirstFile: true,
+        searchQuery: '',
+        fallbackConversationId: 1,
+        resetKey: 1,
+      })
+      assert.equal(mounted.model.fileOpenConversationId, undefined)
+      assert.equal(mounted.model.fileOpenRootPath, undefined)
+
+      // Pure terminal workspace selection has no conversationId and must not expose fileOpenConversationId
+      await mounted.updateOptions({
+        selection: { kind: 'workspace', terminalId: 'term-1' },
+        worktreeScope: 'all',
+        workspaceScope: 'working',
+        autoSelectFirstFile: true,
+        searchQuery: '',
+        resetKey: 'term-1',
+      })
+      assert.equal(mounted.model.fileOpenConversationId, undefined)
+    } finally {
+      mounted.unmount()
+    }
+  })
 })

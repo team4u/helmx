@@ -7,7 +7,7 @@
  * - On-demand split/fullscreen Changes Inspector (`screen:builtin:changes/inspector`) scoped to the active conversation or worktree;
  * - Decoupled UI slots contributed to `builtin:workflow` and `builtin:swarm` (`workflow-worktree-inspect`, `workflow-trace-inspect`, `swarm-worktree-actions`).
  */
-import type { PluginDefinition } from '@helmx/protocol'
+import { PREVIEW_TOOLBAR_SLOT, type PluginDefinition } from '@helmx/protocol'
 import { resolvePluginClientAssets } from './asset-paths.js'
 import {
   CHANGES_PANEL_ID,
@@ -72,6 +72,12 @@ export function createChangesPlugin(): PluginDefinition {
         target: `${SWARM_PLUGIN_ID}/worktree-actions`,
         priority: 100,
         client: { module: 'slots.tsx', export: 'SwarmWorktreeActionsSlot' },
+      })
+      ctx.ui.slot({
+        id: 'preview-file-diff',
+        target: PREVIEW_TOOLBAR_SLOT,
+        priority: 90,
+        client: { module: 'slots.tsx', export: 'PreviewFileDiffSlot' },
       })
     },
   }

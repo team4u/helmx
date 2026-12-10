@@ -6,6 +6,7 @@
  * can open modified files in one click without expanding process traces or waiting for
  * the model to manually format a link.
  */
+import type { ToolEditDiff } from '@helmx/protocol/browser'
 import { checkEditToolResult } from './edit-diff-model.js'
 import { firstChangedDiffLine, inputPathOf, writeBodyData } from './tool-body-model.js'
 import type { AssistantTurn, ToolTrace } from './timeline-model.js'
@@ -14,6 +15,11 @@ import {
   resolveWorkspaceFileRef,
   type WorkspaceConversationNode,
 } from './workspace-file-url.js'
+
+export interface TurnTouchedFileEdit {
+  readonly diff: ToolEditDiff
+  readonly startLine?: number
+}
 
 export interface TurnTouchedFile {
   readonly conversationId: number
@@ -26,6 +32,8 @@ export interface TurnTouchedFile {
   readonly lineCount?: number
   readonly startLine?: number
   readonly artifactId?: string
+  /** Chronological validated edit diffs from this turn (never synthetically merged). */
+  readonly edits?: ReadonlyArray<TurnTouchedFileEdit>
 }
 
 export interface ExtractTurnTouchedFilesOptions {
@@ -72,6 +80,7 @@ export function extractTurnTouchedFiles(
       lineCount?: number
       startLine?: number
       artifactId?: string
+      edits?: TurnTouchedFileEdit[]
     }
   >()
 
@@ -85,6 +94,7 @@ export function extractTurnTouchedFiles(
     let removedLines: number | undefined
     let lineCount: number | undefined
     let startLine: number | undefined
+    let editRecord: TurnTouchedFileEdit | undefined
 
     if (tool.toolName === 'edit') {
       const checked = checkEditToolResult(tool.presentationMeta)
@@ -93,6 +103,10 @@ export function extractTurnTouchedFiles(
         addedLines = checked.value.diff.addedLines
         removedLines = checked.value.diff.removedLines
         startLine = firstChangedDiffLine(checked.value.diff)
+        editRecord = {
+          diff: checked.value.diff,
+          ...(startLine !== undefined ? { startLine } : {}),
+        }
       } else {
         rawPath = inputPathOf(tool.input)
       }
@@ -124,6 +138,7 @@ export function extractTurnTouchedFiles(
         ...(lineCount !== undefined ? { lineCount } : {}),
         ...(startLine !== undefined ? { startLine } : {}),
         ...(artifactId !== undefined ? { artifactId } : {}),
+        ...(editRecord !== undefined ? { edits: [editRecord] } : {}),
       })
       continue
     }
@@ -133,12 +148,17 @@ export function extractTurnTouchedFiles(
       if (addedLines !== undefined) existing.addedLines = (existing.addedLines ?? 0) + addedLines
       if (removedLines !== undefined) existing.removedLines = (existing.removedLines ?? 0) + removedLines
       if (startLine !== undefined) existing.startLine = startLine
+      if (editRecord !== undefined) {
+        if (existing.edits === undefined) existing.edits = [editRecord]
+        else existing.edits.push(editRecord)
+      }
     } else {
       existing.kind = 'write'
       if (lineCount !== undefined) existing.lineCount = lineCount
       existing.addedLines = undefined
       existing.removedLines = undefined
       existing.startLine = undefined
+      existing.edits = undefined
     }
     if (artifactId !== undefined) existing.artifactId = artifactId
   }
@@ -154,5 +174,6 @@ export function extractTurnTouchedFiles(
     ...(entry.lineCount !== undefined ? { lineCount: entry.lineCount } : {}),
     ...(entry.startLine !== undefined ? { startLine: entry.startLine } : {}),
     ...(entry.artifactId !== undefined ? { artifactId: entry.artifactId } : {}),
+    ...(entry.edits !== undefined && entry.edits.length > 0 ? { edits: entry.edits } : {}),
   }))
 }

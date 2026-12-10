@@ -22,8 +22,10 @@ import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type {
   ConversationSummary,
+  OpenWorkspaceFileOptions,
   PluginClientContext as PluginClientContextType,
   PluginSummary,
+  PreviewToolbarSlotProps,
   ScreenProps,
 } from '@helmx/protocol/browser'
 import type { PluginClientHostPort } from '@helmx/plugin-client'
@@ -55,6 +57,7 @@ interface ChangesClientComponents {
     parentConversationId?: number
     mode?: 'member' | 'retained' | 'snapshot'
   }) => React.ReactElement
+  PreviewFileDiffSlot: (p: PreviewToolbarSlotProps) => React.ReactElement | null
 }
 
 let components: ChangesClientComponents
@@ -94,6 +97,7 @@ interface HarnessLogs {
   screens: string[]
   splitScreens: string[]
   workbenchOpens: Array<{ panelId?: string; conversationId?: number; params?: Record<string, unknown> }>
+  workspaceFileOpens: OpenWorkspaceFileOptions[]
   workbenchCloses: number
   events: string[]
   paramUpdates: Array<{ patch: Record<string, string | undefined>; push?: boolean }>
@@ -113,6 +117,7 @@ function createChangesHarness(options: {
     screens: [],
     splitScreens: [],
     workbenchOpens: [],
+    workspaceFileOpens: [],
     workbenchCloses: 0,
     events: [],
     paramUpdates: [],
@@ -188,6 +193,10 @@ function createChangesHarness(options: {
     openAgentStandby: () => {},
     openConversationDrawer: () => {},
     openArtifactPreview: () => {},
+    openWorkspaceFile: async (opts) => {
+      logs.workspaceFileOpens.push(opts)
+      return true
+    },
     openWorkbench: (opts) => {
       logs.events.push(`openWorkbench:${opts?.tab ?? ''}`)
       logs.workbenchOpens.push({
@@ -235,6 +244,13 @@ function createChangesHarness(options: {
     openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
     openConversationDrawer: () => {},
     openArtifact: () => {},
+    openWorkspaceFile: (opts) =>
+      port.openWorkspaceFile!({
+        conversationId: opts.conversationId ?? options.conversationId ?? 1,
+        path: opts.path,
+        ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
+        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
+      }),
     openWorkbench: (panelId, params) => {
       const resolved =
         panelId === undefined || panelId.trim() === ''
@@ -526,6 +542,7 @@ describe('changes-client-interactions', () => {
       ChangesInspectorScreen: screenMod['ChangesInspectorScreen'] as ChangesClientComponents['ChangesInspectorScreen'],
       ChangesWorkbenchPanel: wbMod['ChangesWorkbenchPanel'] as ChangesClientComponents['ChangesWorkbenchPanel'],
       SwarmWorktreeActionsSlot: slotsMod['SwarmWorktreeActionsSlot'] as ChangesClientComponents['SwarmWorktreeActionsSlot'],
+      PreviewFileDiffSlot: slotsMod['PreviewFileDiffSlot'] as ChangesClientComponents['PreviewFileDiffSlot'],
     }
   })
 
@@ -870,6 +887,216 @@ describe('changes-client-interactions', () => {
       assert.equal(h.logs.submissions.length, 0)
     } finally {
       wb.unmount()
+    }
+  })
+
+  test('DiffViewer Open full file (workspace + worktree authoritative path, hidden for deleted) & PreviewFileDiffSlot dirty-only repoRoot gate', async () => {
+    const conv = makeConv(1, { cwd: '/repo/main/packages/web' })
+    const subdirWorkspace = {
+      ...SAMPLE_WORKSPACE_WORKING,
+      cwd: '/repo/main/packages/web',
+      repoRoot: '/repo/main',
+      files: [
+        { path: 'packages/web/src/App.tsx', status: 'M', additions: 3, deletions: 1, binary: false, untracked: false },
+        { path: 'packages/web/src/removed.ts', status: 'D', additions: 0, deletions: 4, binary: false, untracked: false },
+      ],
+    }
+
+    const h = createChangesHarness({
+      conversationId: 1,
+      conversations: [conv],
+      onAction: (pluginId, actionId, input) => {
+        if (actionId === 'inspect_workspace') return subdirWorkspace
+        if (actionId === 'inspect_workspace_file') {
+          const fp = String(input['filePath'] ?? '')
+          if (fp === 'packages/web/src/removed.ts') {
+            return {
+              kind: 'diff',
+              filePath: fp,
+              status: 'D',
+              additions: 0,
+              deletions: 4,
+              hunks: [],
+            }
+          }
+          return {
+            kind: 'diff',
+            filePath: fp,
+            status: 'M',
+            additions: 3,
+            deletions: 1,
+            hunks: [
+              {
+                oldStart: 10,
+                oldLines: 2,
+                newStart: 10,
+                newLines: 4,
+                header: '@@ -10,2 +10,4 @@',
+                rows: [
+                  { kind: 'context', oldLine: 10, newLine: 10, text: 'export function App() {' },
+                  { kind: 'add', newLine: 11, text: '  const ok = true' },
+                ],
+              },
+            ],
+          }
+        }
+        return handleSampleAction(pluginId, actionId, input)
+      },
+    })
+
+    // 1. DiffViewer -> Open full file in workspace passes authoritative repoRoot path + first changed line
+    const wb = await h.mount(
+      e(components.ChangesWorkbenchPanel, { conversation: conv, params: { file: 'packages/web/src/App.tsx' } }),
+    )
+    try {
+      const openBtn = wb.container.querySelector<HTMLButtonElement>('button[aria-label="Open full file"]')
+      assert.ok(openBtn !== null, 'Open full file button renders for modified workspace file')
+      await act(async () => {
+        openBtn.click()
+        await flushMacrotask(0)
+      })
+      assert.deepEqual(h.logs.workspaceFileOpens, [
+        { conversationId: 1, path: '/repo/main/packages/web/src/App.tsx', startLine: 11 },
+      ])
+
+      // Deleted file must NOT offer Open full file
+      await act(async () => {
+        buttonByText(wb.container, 'removed.ts').click()
+        await flushMacrotask(0)
+      })
+      assert.ok(
+        wb.container.querySelector('button[aria-label="Open full file"]') === null,
+        'Open full file button must be hidden for deleted files',
+      )
+
+      // Worktree file uses authoritative worktree path & child conversationId (never parent repo path)
+      h.logs.workspaceFileOpens.length = 0
+      await wb.rerender(
+        e(components.ChangesWorkbenchPanel, {
+          conversation: conv,
+          params: { wt: SAMPLE_WORKTREE_INSPECT.record.id, file: 'wt-file.ts' },
+        }),
+      )
+      const wtOpenBtn = wb.container.querySelector<HTMLButtonElement>('button[aria-label="Open full file"]')
+      assert.ok(wtOpenBtn !== null, 'Open full file renders for worktree file')
+      await act(async () => {
+        wtOpenBtn.click()
+        await flushMacrotask(0)
+      })
+      assert.deepEqual(h.logs.workspaceFileOpens, [
+        {
+          conversationId: SAMPLE_WORKTREE_INSPECT.record.conversationId,
+          path: `${SAMPLE_WORKTREE_INSPECT.record.path}/wt-file.ts`,
+          startLine: 1,
+        },
+      ])
+
+      // Explicit missing file param shows honest empty state instead of unrelated file diff
+      await wb.rerender(
+        e(components.ChangesWorkbenchPanel, {
+          conversation: conv,
+          params: { wt: SAMPLE_WORKTREE_INSPECT.record.id, file: 'already-committed.ts' },
+        }),
+      )
+      assert.match(wb.container.textContent ?? '', /No diff in the current scope/)
+      assert.match(wb.container.textContent ?? '', /already-committed\.ts/)
+    } finally {
+      wb.unmount()
+    }
+
+    // 2. PreviewFileDiffSlot: dirty file inside subdir cwd renders button and passes repoRoot-relative path
+    h.logs.workbenchOpens.length = 0
+    const dirtySlot = await h.mount(
+      e(components.PreviewFileDiffSlot, {
+        source: {
+          kind: 'workspace-file',
+          conversationId: 1,
+          path: 'src/App.tsx',
+          resolvedPath: '/repo/main/packages/web/src/App.tsx',
+          nodeId: 'local',
+        },
+        name: 'App.tsx',
+        mime: 'text/typescript',
+        markdown: false,
+        loaded: true,
+        surface: 'surface',
+      }),
+    )
+    try {
+      const btn = dirtySlot.container.querySelector<HTMLButtonElement>('button[data-changes-preview-diff="true"]')
+      assert.ok(btn !== null, 'PreviewFileDiffSlot renders for dirty file inside repoRoot')
+      await act(async () => {
+        btn.click()
+      })
+      assert.deepEqual(h.logs.workbenchOpens, [
+        {
+          panelId: 'plugin:builtin:changes/changes',
+          conversationId: 1,
+          params: { scope: 'working', file: 'packages/web/src/App.tsx' },
+        },
+      ])
+
+      // Clean file (not in inspect_workspace.files) -> renders nothing
+      await dirtySlot.rerender(
+        e(components.PreviewFileDiffSlot, {
+          source: {
+            kind: 'workspace-file',
+            conversationId: 1,
+            path: 'src/Clean.tsx',
+            resolvedPath: '/repo/main/packages/web/src/Clean.tsx',
+            nodeId: 'local',
+          },
+          name: 'Clean.tsx',
+          mime: 'text/typescript',
+          markdown: false,
+          loaded: true,
+          surface: 'surface',
+        }),
+      )
+      assert.ok(
+        dirtySlot.container.querySelector('button[data-changes-preview-diff="true"]') === null,
+        'PreviewFileDiffSlot must stay hidden for clean/unmodified files',
+      )
+
+      // File outside repoRoot -> renders nothing
+      await dirtySlot.rerender(
+        e(components.PreviewFileDiffSlot, {
+          source: {
+            kind: 'workspace-file',
+            conversationId: 1,
+            path: '/etc/hosts',
+            resolvedPath: '/etc/hosts',
+            nodeId: 'local',
+          },
+          name: 'hosts',
+          mime: 'text/plain',
+          markdown: false,
+          loaded: true,
+          surface: 'surface',
+        }),
+      )
+      assert.ok(
+        dirtySlot.container.querySelector('button[data-changes-preview-diff="true"]') === null,
+        'PreviewFileDiffSlot must stay hidden for files outside repoRoot',
+      )
+
+      // Artifact preview -> renders nothing
+      await dirtySlot.rerender(
+        e(components.PreviewFileDiffSlot, {
+          source: { kind: 'artifact', artifactId: 'art-1', conversationId: 1 },
+          name: 'report.md',
+          mime: 'text/markdown',
+          markdown: true,
+          loaded: true,
+          surface: 'surface',
+        }),
+      )
+      assert.ok(
+        dirtySlot.container.querySelector('button[data-changes-preview-diff="true"]') === null,
+        'PreviewFileDiffSlot must stay hidden for artifacts',
+      )
+    } finally {
+      dirtySlot.unmount()
     }
   })
 })

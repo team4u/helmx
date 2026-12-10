@@ -68,6 +68,8 @@ export interface ChangesInspectorModel {
   worktrees: ManagedWorktreeSummaryView[]
   scopedWorktrees: ManagedWorktreeSummaryView[]
   scopedConversationId: number | undefined
+  fileOpenConversationId: number | undefined
+  fileOpenRootPath: string | undefined
   targetKey: string
   activeScope: WorktreeDiffScope | WorkspaceDiffScope
   effectiveWorkspaceScope: WorkspaceDiffScope
@@ -90,6 +92,8 @@ export interface ChangesInspectorModel {
   activeCommits: GitDiffCommitEntry[]
   showSearch: boolean
   explicitFile: GitDiffFileEntry | undefined
+  requestedFilePath: string | undefined
+  isExplicitFileMissing: boolean
   selectedFileEntry: GitDiffFileEntry | undefined
 
   activeFileCacheKey: string
@@ -353,10 +357,36 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     () => (filePath !== undefined ? activeFiles.find((f) => f.path === filePath) : undefined),
     [activeFiles, filePath],
   )
+  const isExplicitFileMissing =
+    filePath !== undefined && hasReadySummary && activeFiles.length > 0 && explicitFile === undefined
   const selectedFileEntry = useMemo(() => {
+    if (filePath !== undefined && explicitFile === undefined) return undefined
     if (!autoSelectFirstFile) return explicitFile
     return activeFiles.length === 0 ? undefined : (explicitFile ?? filteredFiles[0] ?? activeFiles[0])
-  }, [autoSelectFirstFile, activeFiles, explicitFile, filteredFiles])
+  }, [autoSelectFirstFile, activeFiles, explicitFile, filePath, filteredFiles])
+
+  const fileOpenTarget = useMemo<{ conversationId?: number; rootPath?: string }>(() => {
+    if (currentWorktree?.exists) {
+      const rootPath = currentWorktree.record.path
+      const recConvId = currentWorktree.record.conversationId
+      if (recConvId !== undefined && recConvId > 0) {
+        return { conversationId: recConvId, rootPath }
+      }
+      const wtNodeId = currentWorktree.record.nodeId || 'local'
+      const watchedNodeId = watchedConv.summary?.nodeId || 'local'
+      if (scopedConversationId !== undefined && watchedConv.summary !== undefined && watchedNodeId === wtNodeId) {
+        return { conversationId: scopedConversationId, rootPath }
+      }
+      return {}
+    }
+    if (currentWorkspace?.isGitRepo && stableSelection?.kind === 'workspace' && stableSelection.conversationId !== undefined) {
+      return {
+        conversationId: stableSelection.conversationId,
+        rootPath: currentWorkspace.repoRoot,
+      }
+    }
+    return {}
+  }, [currentWorktree, currentWorkspace, scopedConversationId, stableSelection, watchedConv.summary])
 
   const activeFileCacheKey =
     stableSelection && selectedFileEntry
@@ -517,6 +547,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     worktrees,
     scopedWorktrees,
     scopedConversationId,
+    fileOpenConversationId: fileOpenTarget.conversationId,
+    fileOpenRootPath: fileOpenTarget.rootPath,
     targetKey,
     activeScope,
     effectiveWorkspaceScope,
@@ -537,6 +569,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     activeCommits,
     showSearch,
     explicitFile,
+    requestedFilePath: filePath,
+    isExplicitFileMissing,
     selectedFileEntry,
     activeFileCacheKey,
     fileLoading,

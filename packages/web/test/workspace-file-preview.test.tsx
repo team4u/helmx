@@ -1557,6 +1557,7 @@ describe('WorkspaceFilePreviewModal', () => {
     assert.equal(extracted[0]!.path, '/etc/nginx/nginx.conf')
     assert.equal(extracted[0]!.outsideCwd, true)
     assert.equal(extracted[0]!.startLine, 18)
+    assert.equal(extracted[0]!.edits?.length, 1, 'preserves validated ToolEditDiff for inline turn diff preview')
 
     resetBody()
     const turnMount = mount(
@@ -1581,15 +1582,197 @@ describe('WorkspaceFilePreviewModal', () => {
       )
       assert.match(chip.textContent ?? '', /nginx\/nginx\.conf/)
       assert.match(chip.textContent ?? '', /\+2/)
+      assert.equal(chip.getAttribute('aria-expanded'), 'false')
+      // Clicking an edit chip toggles the inline turn diff panel first instead of jumping straight to full file.
       await act(async () => {
         chip.click()
+        await flush()
+      })
+      assert.equal(opened.length, 0, 'clicking an edit chip opens inline diff before full-file preview')
+      assert.equal(chip.getAttribute('aria-expanded'), 'true')
+      const diffPanel = turnMount.host.querySelector<HTMLElement>('.turn-touched-diff-panel')
+      assert.ok(diffPanel !== null, 'inline turn diff panel renders below touched file chips')
+      assert.match(diffPanel.textContent ?? '', /listen 8080;/)
+      assert.ok(diffPanel.querySelector('.trace-diff') !== null, 'reuses AppliedDiffView trace-diff markup')
+
+      // Clicking "Open file" inside the inline diff panel opens the workspace file preview at startLine.
+      const openFullBtn = [...diffPanel.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        /Open file|打开完整文件/.test(b.textContent ?? ''),
+      )
+      assert.ok(openFullBtn !== undefined, 'inline diff panel exposes Open file action')
+      await act(async () => {
+        openFullBtn.click()
         await flush()
       })
       assert.deepEqual(opened, [
         { kind: 'workspace-file', conversationId: 40, path: '/etc/nginx/nginx.conf', startLine: 18 },
       ])
+
+      // Clicking the active edit chip again collapses the inline diff panel cleanly.
+      await act(async () => {
+        chip.click()
+        await flush()
+      })
+      assert.ok(turnMount.host.querySelector('.turn-touched-diff-panel') === null, 'second click collapses diff panel')
     } finally {
       turnMount.unmount()
+      resetBody()
+    }
+
+    // Multi-edit honest chronological segmentation, accordion switching, write direct-open, and write-supersedes-edit
+    opened.length = 0
+    const multiTurn = {
+      kind: 'assistant' as const,
+      key: 'turn-multi',
+      entryIds: ['a-multi'],
+      live: false,
+      segments: [
+        {
+          kind: 'step-group' as const,
+          key: 'g-multi',
+          stepCount: 5,
+          steps: [
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-e1',
+                toolName: 'edit',
+                status: 'done' as const,
+                isError: false,
+                input: { path: 'src/alpha.ts' },
+                presentationMeta: {
+                  path: 'src/alpha.ts',
+                  nodeId: 'local',
+                  replaced: true,
+                  diff: {
+                    rows: [
+                      { kind: 'remove', oldLine: 2, text: 'const a = 1' },
+                      { kind: 'add', newLine: 2, text: 'const a = 2' },
+                    ],
+                    addedLines: 1,
+                    removedLines: 1,
+                    firstChangedLine: 2,
+                    truncated: false,
+                  },
+                },
+              },
+            },
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-e2',
+                toolName: 'edit',
+                status: 'done' as const,
+                isError: false,
+                input: { path: 'src/alpha.ts' },
+                presentationMeta: {
+                  path: 'src/alpha.ts',
+                  nodeId: 'local',
+                  replaced: true,
+                  diff: {
+                    rows: [
+                      { kind: 'add', newLine: 10, text: 'export const b = 3' },
+                    ],
+                    addedLines: 1,
+                    removedLines: 0,
+                    firstChangedLine: 10,
+                    truncated: false,
+                  },
+                },
+              },
+            },
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-e3',
+                toolName: 'edit',
+                status: 'done' as const,
+                isError: false,
+                input: { path: 'src/beta.ts' },
+                presentationMeta: {
+                  path: 'src/beta.ts',
+                  nodeId: 'local',
+                  replaced: true,
+                  diff: {
+                    rows: [{ kind: 'add', newLine: 1, text: 'export const beta = true' }],
+                    addedLines: 1,
+                    removedLines: 0,
+                    firstChangedLine: 1,
+                    truncated: false,
+                  },
+                },
+              },
+            },
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-w1',
+                toolName: 'write',
+                status: 'done' as const,
+                isError: false,
+                input: { path: 'docs/new.md', content: '# Title\nbody\n' },
+              },
+            },
+            // Edit followed by full write on the same file supersedes earlier edits honestly.
+            {
+              kind: 'tool' as const,
+              tool: {
+                key: 't-w2',
+                toolName: 'write',
+                status: 'done' as const,
+                isError: false,
+                input: { path: 'src/beta.ts', content: 'export const beta = "rewritten"\n' },
+              },
+            },
+          ],
+        },
+        { kind: 'text' as const, key: 'txt-multi', text: 'Updated files.' },
+      ],
+    }
+
+    const multiExtracted = extractTurnTouchedFiles(multiTurn, { conversationId: 40, conversationCwd: '/repo' })
+    assert.equal(multiExtracted.length, 3)
+    assert.equal(multiExtracted[0]!.path, 'src/alpha.ts')
+    assert.equal(multiExtracted[0]!.edits?.length, 2, 'keeps both sequential edits without synthetic merge')
+    assert.equal(multiExtracted[1]!.path, 'src/beta.ts')
+    assert.equal(multiExtracted[1]!.kind, 'write')
+    assert.equal(multiExtracted[1]!.edits, undefined, 'subsequent full write supersedes prior edit diffs')
+    assert.equal(multiExtracted[2]!.path, 'docs/new.md')
+    assert.equal(multiExtracted[2]!.kind, 'write')
+
+    const multiMount = mount(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(AssistantTurnView, {
+          turn: multiTurn,
+          conversation,
+          onForkFromHere: async () => {},
+        }),
+      ),
+    )
+    try {
+      const chips = [...multiMount.host.querySelectorAll<HTMLButtonElement>('button.turn-touched-file-chip')]
+      assert.equal(chips.length, 3)
+      // Clicking multi-edit chip shows segmented #1 / #2 edits honestly
+      await act(async () => {
+        chips[0]!.click()
+        await flush()
+      })
+      const panel = multiMount.host.querySelector<HTMLElement>('.turn-touched-diff-panel')
+      assert.ok(panel !== null)
+      assert.equal(panel.querySelectorAll('.turn-touched-diff-step').length, 2)
+      assert.match(panel.textContent ?? '', /const a = 2/)
+      assert.match(panel.textContent ?? '', /export const b = 3/)
+
+      // Clicking a write chip directly opens workspace file preview (no diff drawer)
+      await act(async () => {
+        chips[2]!.click()
+        await flush()
+      })
+      assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 40, path: 'docs/new.md' }])
+    } finally {
+      multiMount.unmount()
       resetBody()
     }
 

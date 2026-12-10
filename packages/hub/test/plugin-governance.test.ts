@@ -511,7 +511,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(changesManifest.ui.find((u) => u.surface === 'sidebar.item'), undefined)
     assert.equal(changesManifest.ui.find((u) => u.surface === 'screen')?.spec.id, 'inspector')
     assert.equal(changesManifest.ui.find((u) => u.surface === 'workbench.panel')?.spec.id, 'changes')
-    assert.equal(changesManifest.ui.filter((u) => u.surface === 'plugin.slot').length, 3)
+    assert.equal(changesManifest.ui.filter((u) => u.surface === 'plugin.slot').length, 4)
     assert.equal(changesManifest.actions.find((a) => a.id === 'inspect_workspace')?.idempotent, true)
     assert.equal(changesManifest.actions.find((a) => a.id === 'inspect_workspace_file')?.idempotent, true)
 

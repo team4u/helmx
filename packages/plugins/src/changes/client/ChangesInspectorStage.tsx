@@ -5,7 +5,7 @@
  * automatically to container width (`@container (max-width: 680px)`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useMemo, type KeyboardEvent, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -24,7 +24,7 @@ import {
   type LocalizedText,
   type SelectOption,
 } from '@helmx/ui'
-import { usePluginLocale } from '@helmx/plugin-client'
+import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import {
   CHG_COPY,
   chgCommitsAheadBadge,
@@ -34,7 +34,7 @@ import {
   chgUntrackedBadge,
 } from './copy.ts'
 import { DiffViewer } from './DiffViewer.tsx'
-import { splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
+import { firstDiffStartLine, joinRepoFilePath, splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
 import { ALL_COMMITTED_VALUE } from './inspector-helpers.ts'
 import type { ChangesInspectorModel } from './useChangesInspectorModel.ts'
 
@@ -116,8 +116,11 @@ export function ChangesInspectorStage({
   onInspectRecentCommits,
   masterWidth = mode === 'workbench' ? 260 : 300,
 }: ChangesInspectorStageProps): ReactNode {
+  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
+  const [openingFullFile, setOpeningFullFile] = useState(false)
+  const openingFileRef = useRef(false)
 
   const {
     activeScope,
@@ -136,7 +139,11 @@ export function ChangesInspectorStage({
     activeCommits,
     showSearch,
     explicitFile,
+    requestedFilePath,
+    isExplicitFileMissing,
     selectedFileEntry,
+    fileOpenConversationId,
+    fileOpenRootPath,
     fileLoading,
     fileError,
     activeFileResult,
@@ -150,6 +157,38 @@ export function ChangesInspectorStage({
     refresh,
     reloadSelectedFile,
   } = model
+
+  const effectiveFileStatus =
+    (activeFileResult && 'status' in activeFileResult ? activeFileResult.status : undefined) ??
+    selectedFileEntry?.status
+  const canOpenFullFile =
+    ctx.openWorkspaceFile !== undefined &&
+    selectedFileEntry !== undefined &&
+    fileOpenConversationId !== undefined &&
+    fileOpenRootPath !== undefined &&
+    effectiveFileStatus !== 'D' &&
+    activeFileResult?.kind !== 'absent' &&
+    activeFileResult?.kind !== 'special_file'
+
+  const handleOpenFullFile = (): void => {
+    if (!canOpenFullFile || openingFileRef.current || ctx.openWorkspaceFile === undefined) return
+    const fullPath = joinRepoFilePath(fileOpenRootPath!, selectedFileEntry!.path)
+    const startLine = firstDiffStartLine(activeFileResult)
+    openingFileRef.current = true
+    setOpeningFullFile(true)
+    void Promise.resolve(
+      ctx.openWorkspaceFile({
+        conversationId: fileOpenConversationId!,
+        path: fullPath,
+        ...(startLine !== undefined ? { startLine } : {}),
+      }),
+    )
+      .catch(() => {})
+      .finally(() => {
+        openingFileRef.current = false
+        setOpeningFullFile(false)
+      })
+  }
 
   const isSingleFile = activeFiles.length === 1
   const isNarrowDiff = !isSingleFile && explicitFile !== undefined
@@ -363,6 +402,7 @@ export function ChangesInspectorStage({
         detail={
           <DiffViewer
             filePath={selectedFileEntry?.path}
+            missingFilePath={isExplicitFileMissing ? requestedFilePath : undefined}
             oldPath={selectedFileEntry?.oldPath}
             status={selectedFileEntry?.status}
             loading={fileLoading}
@@ -377,6 +417,8 @@ export function ChangesInspectorStage({
             onNextFile={selectedIndex >= 0 && selectedIndex < navFiles.length - 1 ? () => stepFile(1) : undefined}
             onRetry={() => void reloadSelectedFile(true)}
             onBack={isNarrowDiff ? onBackToFiles : undefined}
+            onOpenFullFile={canOpenFullFile ? handleOpenFullFile : undefined}
+            openingFullFile={openingFullFile}
           />
         }
       />

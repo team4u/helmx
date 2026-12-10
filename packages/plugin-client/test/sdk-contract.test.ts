@@ -2453,3 +2453,37 @@ test('useComposerCommand: registers under PluginClientContext, keeps fresh closu
   }
 })
 
+test('createPluginClientContext: openWorkspaceFile forwards valid requests and rejects missing conversationId or empty path', async () => {
+  const log = makePortLog()
+  const opened: Array<{ conversationId: number; path: string; startLine?: number; endLine?: number }> = []
+  const portWithout = makePort(log)
+  const ctxWithout = SDK.createPluginClientContext(portWithout, 'builtin:changes', 7)
+  assert.equal(ctxWithout.openWorkspaceFile, undefined, 'omits openWorkspaceFile when host port does not supply it')
+
+  const port = makePort(log, {
+    overrides: {
+      openWorkspaceFile: async (opts) => {
+        opened.push(opts)
+        return true
+      },
+    },
+  })
+  const ctxWithConv = SDK.createPluginClientContext(port, 'builtin:changes', 7)
+  assert.equal(await ctxWithConv.openWorkspaceFile?.({ path: '  src/app.ts  ', startLine: 12 }), true)
+  assert.equal(await ctxWithConv.openWorkspaceFile?.({ conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 }), true)
+  assert.deepEqual(opened, [
+    { conversationId: 7, path: 'src/app.ts', startLine: 12 },
+    { conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 },
+  ])
+  await assert.rejects(
+    () => ctxWithConv.openWorkspaceFile!({ path: '   ' }),
+    /openWorkspaceFile requires a non-empty path/,
+  )
+
+  const ctxNoConv = SDK.createPluginClientContext(port, 'builtin:changes')
+  await assert.rejects(
+    () => ctxNoConv.openWorkspaceFile!({ path: 'src/app.ts' }),
+    /openWorkspaceFile has no target conversation/,
+  )
+})
+
