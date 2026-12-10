@@ -26,21 +26,24 @@ export interface SwitchProps {
 /**
  * Minimal slide switch component (28px x 16px, full WAI-ARIA switch semantics).
  */
-export function Switch({
-  checked,
-  onChange,
-  disabled = false,
-  invalid,
-  required,
-  label,
-  id,
-  name,
-  title,
-  className = '',
-  style,
-  'aria-label': ariaLabel,
-  'aria-describedby': ariaDescribedBy,
-}: SwitchProps) {
+export const Switch = React.forwardRef<HTMLButtonElement, SwitchProps>(function Switch(
+  {
+    checked,
+    onChange,
+    disabled = false,
+    invalid,
+    required,
+    label,
+    id,
+    name,
+    title,
+    className = '',
+    style,
+    'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedBy,
+  },
+  ref,
+) {
   const control = useToggleControl({
     checked,
     onChange,
@@ -59,6 +62,7 @@ export function Switch({
   return (
     <span className={wrapClass} style={style} title={title}>
       <button
+        ref={ref}
         type="button"
         role="switch"
         id={control.controlId}
@@ -83,7 +87,8 @@ export function Switch({
       ) : null}
     </span>
   )
-}
+})
+Switch.displayName = 'Switch'
 
 export interface CheckboxProps {
   checked: boolean
@@ -105,22 +110,25 @@ export interface CheckboxProps {
 /**
  * Minimal checkbox component (15px x 15px, checked/indeterminate vector icons, full WAI-ARIA semantics).
  */
-export function Checkbox({
-  checked,
-  onChange,
-  disabled = false,
-  indeterminate = false,
-  invalid,
-  required,
-  label,
-  id,
-  name,
-  title,
-  className = '',
-  style,
-  'aria-label': ariaLabel,
-  'aria-describedby': ariaDescribedBy,
-}: CheckboxProps) {
+export const Checkbox = React.forwardRef<HTMLButtonElement, CheckboxProps>(function Checkbox(
+  {
+    checked,
+    onChange,
+    disabled = false,
+    indeterminate = false,
+    invalid,
+    required,
+    label,
+    id,
+    name,
+    title,
+    className = '',
+    style,
+    'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedBy,
+  },
+  ref,
+) {
   const control = useToggleControl({
     checked,
     onChange,
@@ -139,6 +147,7 @@ export function Checkbox({
   return (
     <span className={wrapClass} style={style} title={title}>
       <button
+        ref={ref}
         type="button"
         role="checkbox"
         id={control.controlId}
@@ -167,4 +176,5 @@ export function Checkbox({
       ) : null}
     </span>
   )
-}
+})
+Checkbox.displayName = 'Checkbox'

@@ -19,6 +19,7 @@
  */
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -49,6 +50,7 @@ import { SearchBox } from './SearchBox.js'
 import { buildTabDisplayGroups, hasRenderableMenuItems } from './tab-group-model.js'
 import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import type { TabStripItem } from './tab-strip-model.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 
 /** Alias for a tab item rendered inside `<TabSwitcherDialog>` (carries optional `subtitle`). */
@@ -217,6 +219,8 @@ export function TabSwitcherDialog({
   className,
 }: TabSwitcherDialogProps): ReactNode {
   const t = useUiTranslator()
+  const baseId = useId()
+  const listboxId = `${baseId}-list`
   const contentRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const onOpenChangeRef = useRef(onOpenChange)
@@ -463,8 +467,15 @@ export function TabSwitcherDialog({
     listNav.setActiveIndex(initialIndex)
   }, [open, query, initialIndex, listNav.setActiveIndex])
 
+  const getOptionId = (index: number): string => `${baseId}-opt-${index}`
+  const activeOptionId =
+    listNav.activeIndex >= 0 && listNav.activeIndex < totalVisibleCount
+      ? getOptionId(listNav.activeIndex)
+      : undefined
+
   const handleContentKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || isImeComposingEvent(event)) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const target = event.target
     const isSearchInput =
       searchInputRef.current !== null && target === searchInputRef.current
@@ -472,6 +483,12 @@ export function TabSwitcherDialog({
     const isInsideList =
       target instanceof Element && target.closest('.helmx-tab-switcher-list') !== null
     if (!isSearchInput && !isContainer && !isInsideList) return
+
+    const isSecondaryRowAction =
+      target instanceof Element &&
+      target.closest(
+        '.helmx-tab-switcher-close, .helmx-tab-switcher-action-btn, .helmx-tab-switcher-group-dir-btn, .helmx-tab-switcher-group-close',
+      ) !== null
 
     if (
       event.key === 'ArrowDown' ||
@@ -483,8 +500,25 @@ export function TabSwitcherDialog({
       return
     }
 
-    if (event.key === 'Enter' && (isSearchInput || isContainer)) {
+    if (event.key === 'Enter' && !isSecondaryRowAction) {
       listNav.onKeyDown(event)
+      return
+    }
+
+    if (
+      (event.key === 'Delete' || event.key === 'Backspace') &&
+      onClose !== undefined &&
+      !isSecondaryRowAction &&
+      (!isSearchInput || query === '')
+    ) {
+      const highlighted =
+        listNav.activeIndex >= 0 && listNav.activeIndex < entries.length
+          ? entries[listNav.activeIndex]
+          : undefined
+      if (highlighted !== undefined && highlighted.item.fixed !== true) {
+        event.preventDefault()
+        onClose(highlighted.item.key)
+      }
     }
   }
 
@@ -525,6 +559,7 @@ export function TabSwitcherDialog({
     return (
       <div
         key={item.key}
+        id={getOptionId(index)}
         ref={setRowRef}
         role="listitem"
         className={joinClass(
@@ -697,6 +732,11 @@ export function TabSwitcherDialog({
                   surface="frameless"
                   size="md"
                   clearOnEscape={false}
+                  inputRole="combobox"
+                  ariaAutocomplete="list"
+                  ariaExpanded={open}
+                  ariaControls={listboxId}
+                  ariaActiveDescendant={activeOptionId}
                   inputRef={searchInputRef}
                   placeholder={resolvedSearchPlaceholder}
                   ariaLabel={resolvedSearchAriaLabel}
@@ -709,7 +749,7 @@ export function TabSwitcherDialog({
               </div>
             )}
 
-            <div className="helmx-tab-switcher-body">
+            <div id={listboxId} className="helmx-tab-switcher-body">
               {entries.length === 0 && filteredExtraSections.length === 0 ? (
                 <EmptyState
                   compact
@@ -815,6 +855,7 @@ export function TabSwitcherDialog({
                           return (
                             <div
                               key={item.key}
+                              id={getOptionId(flatIndex)}
                               ref={listNav.getItemRef(flatIndex)}
                               role="listitem"
                               className={joinClass(

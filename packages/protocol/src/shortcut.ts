@@ -4,10 +4,12 @@
  */
 
 export interface ParsedPluginShortcut {
-  /** Normalized canonical chord label for UI display and persistence (e.g. `Ctrl+.` or `Mod+Shift+P`). */
+  /** Normalized canonical chord label for UI display and persistence (e.g. `Ctrl+.`, `Mod+Shift+P`, or bare `N`). */
   readonly canonical: string
-  /** Primary modifier: `'mod'` (`Cmd` on Apple, `Ctrl` elsewhere) or `'ctrl'` (`Ctrl` everywhere). */
-  readonly primary: 'mod' | 'ctrl'
+  /** Primary modifier: `'mod'` (`Cmd` on Apple, `Ctrl` elsewhere), `'ctrl'` (`Ctrl` everywhere), or `'none'` (screen-scoped bare key). */
+  readonly primary: 'mod' | 'ctrl' | 'none'
+  /** True when the shortcut is a screen-scoped single-letter bare key with no modifiers. */
+  readonly bare: boolean
   readonly alt: boolean
   readonly shift: boolean
   /** Canonical key token (uppercase `A`-`Z`, `0`-`9`, or single punctuation character). */
@@ -18,9 +20,26 @@ export interface ParsedPluginShortcut {
   readonly code: string
 }
 
+export interface ParsePluginCommandShortcutOptions {
+  /**
+   * Allow a screen-scoped single-letter bare key (`A`-`Z`, normalized to uppercase).
+   * Host-reserved bare keys (`/`, `Escape`, `Enter`, `Space`, `Tab`), digits, and punctuation
+   * are always rejected as bare keys. Defaults to `false` (global commands strictly require `Mod` or `Ctrl`).
+   */
+  allowBareKey?: boolean
+}
+
+export interface MatchPluginCommandShortcutOptions {
+  /** Override platform detection (primarily for tests); defaults to `isApplePlatform()`. */
+  apple?: boolean
+  /** Allow matching a screen-scoped single-letter bare key (`A`-`Z`). Defaults to `false`. */
+  allowBareKey?: boolean
+}
+
 export interface PluginShortcutKeyEventLike {
   readonly key?: string
   readonly code?: string
+  readonly keyCode?: number
   readonly ctrlKey?: boolean
   readonly metaKey?: boolean
   readonly altKey?: boolean
@@ -61,17 +80,39 @@ function parseShortcutKeyToken(token: string): { key: string; keyLower: string; 
 }
 
 /**
- * Parse a single plugin command shortcut chord (`<Mod|Ctrl>[+Alt][+Shift]+<Key>`, max 32 chars).
- * Rejects bare keys, missing primary modifier, duplicate/mutually-exclusive modifiers,
+ * Parse a single plugin command shortcut chord (`<Mod|Ctrl>[+Alt][+Shift]+<Key>`, max 32 chars),
+ * or — when `options.allowBareKey` is `true` for screen-scoped commands — a single ASCII letter
+ * bare key (`A`-`Z`, normalized to uppercase).
+ * Rejects reserved bare keys (`/`, `Escape`, `Enter`, `Space`, `Tab`), non-letter bare keys,
+ * missing primary modifier on global commands, duplicate/mutually-exclusive modifiers,
  * multi-chord strings, control characters, and unsupported key tokens.
  */
-export function parsePluginCommandShortcut(raw: string): ParsedPluginShortcut | null {
+export function parsePluginCommandShortcut(
+  raw: string,
+  options?: ParsePluginCommandShortcutOptions,
+): ParsedPluginShortcut | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_SHORTCUT_LENGTH) return null
   if (CONTROL_OR_WHITESPACE_RE.test(trimmed)) return null
 
   const parts = trimmed.split('+')
+  if (parts.length === 1) {
+    if (options?.allowBareKey !== true) return null
+    const token = parts[0] ?? ''
+    if (!/^[a-zA-Z]$/.test(token)) return null
+    const upper = token.toUpperCase()
+    return {
+      canonical: upper,
+      primary: 'none',
+      bare: true,
+      alt: false,
+      shift: false,
+      key: upper,
+      keyLower: upper.toLowerCase(),
+      code: `Key${upper}`,
+    }
+  }
   if (parts.length < 2 || parts.length > 4) return null
 
   const keyToken = parts[parts.length - 1]
@@ -112,6 +153,7 @@ export function parsePluginCommandShortcut(raw: string): ParsedPluginShortcut | 
   return {
     canonical: canonicalParts.join('+'),
     primary,
+    bare: false,
     alt,
     shift,
     key: parsedKey.key,
@@ -120,13 +162,26 @@ export function parsePluginCommandShortcut(raw: string): ParsedPluginShortcut | 
   }
 }
 
-/** Canonical host-reserved chords that plugin commands cannot claim. */
+/**
+ * Canonical host-reserved chords that plugin commands cannot claim.
+ *
+ * Host-reserved non-Mod / single-key navigation family (outside plugin chord syntax,
+ * documented here as the protocol reference):
+ * - `F6` / `Shift+F6`: cycle top-level focus landmarks (sidebar / primary pane / split pane)
+ * - `Alt+[` / `Alt+]`: switch previous / next workspace tab
+ * - `Alt+W`: close active workspace or right-stage tab
+ * - `Alt+Shift+T`: reopen recently closed tab
+ * - `Alt+↑` / `Alt+↓`: switch previous / next conversation in sidebar order
+ * - `/`: focus search / filter on browse surfaces (never claimable as a bare key)
+ * - `Escape`, `Enter`, `Space`, `Tab`: universal UI interaction keys (never claimable as bare keys)
+ */
 export const RESERVED_PLUGIN_COMMAND_SHORTCUTS = Object.freeze([
   'Mod+K',
   'Mod+/',
   'Mod+J',
   'Mod+I',
   'Mod+B',
+  'Mod+G',
   'Mod+Shift+O',
   'Ctrl+;',
   'Ctrl+L',
@@ -135,11 +190,18 @@ export const RESERVED_PLUGIN_COMMAND_SHORTCUTS = Object.freeze([
 
 /**
  * Conflict-bucket key treating `Mod` and `Ctrl` equivalently because `Mod`
- * resolves to `Ctrl` on Linux and Windows.
+ * resolves to `Ctrl` on Linux and Windows; screen-scoped bare keys occupy a
+ * separate `bare|...|<code>` bucket so they never collide with `Mod`/`Ctrl` chords.
  */
-export function pluginShortcutConflictKey(shortcut: string | ParsedPluginShortcut): string | null {
-  const parsed = typeof shortcut === 'string' ? parsePluginCommandShortcut(shortcut) : shortcut
+export function pluginShortcutConflictKey(
+  shortcut: string | ParsedPluginShortcut,
+  options?: ParsePluginCommandShortcutOptions,
+): string | null {
+  const parsed = typeof shortcut === 'string' ? parsePluginCommandShortcut(shortcut, options) : shortcut
   if (parsed === null) return null
+  if (parsed.bare || parsed.primary === 'none') {
+    return `bare|||${parsed.code}`
+  }
   return `primary|${parsed.alt ? 'alt' : ''}|${parsed.shift ? 'shift' : ''}|${parsed.code}`
 }
 
@@ -150,31 +212,48 @@ const RESERVED_SHORTCUT_CONFLICT_KEYS: ReadonlySet<string> = new Set(
 )
 
 /** Returns true when a valid shortcut chord collides with a host-reserved binding. */
-export function isReservedPluginCommandShortcut(shortcut: string | ParsedPluginShortcut): boolean {
-  const key = pluginShortcutConflictKey(shortcut)
+export function isReservedPluginCommandShortcut(
+  shortcut: string | ParsedPluginShortcut,
+  options?: ParsePluginCommandShortcutOptions,
+): boolean {
+  const key = pluginShortcutConflictKey(shortcut, options)
   return key !== null && RESERVED_SHORTCUT_CONFLICT_KEYS.has(key)
 }
 
 /**
- * Match a keyboard event against a declared plugin command shortcut chord.
- * Returns `false` when composing (`event.isComposing`), invalid, or reserved;
- * supports IME layouts via physical `event.code` fallback.
+ * Match a keyboard event against a declared plugin command shortcut chord or screen-scoped bare key.
+ * Returns `false` when composing (`event.isComposing`), invalid, or reserved; enforces strict
+ * platform `Mod` semantics (`metaKey && !ctrlKey` on Apple, `ctrlKey && !metaKey` elsewhere),
+ * rejects any held modifiers and IME `keyCode === 229` for bare keys, and supports idle IME
+ * modifier chords (`key: 'Process', keyCode: 229, isComposing: false`) via physical `event.code`.
  */
 export function matchesPluginCommandShortcut(
   event: PluginShortcutKeyEventLike,
-  shortcut: string,
+  shortcut: string | ParsedPluginShortcut,
+  options?: MatchPluginCommandShortcutOptions,
 ): boolean {
   if (event.isComposing === true) return false
-  const parsed = parsePluginCommandShortcut(shortcut)
+  const parsed =
+    typeof shortcut === 'string'
+      ? parsePluginCommandShortcut(shortcut, { allowBareKey: options?.allowBareKey })
+      : shortcut
   if (parsed === null || isReservedPluginCommandShortcut(parsed)) return false
+  if (parsed.bare && typeof shortcut === 'string' && options?.allowBareKey !== true) return false
 
   if (Boolean(event.altKey) !== parsed.alt) return false
   if (Boolean(event.shiftKey) !== parsed.shift) return false
 
   const ctrl = Boolean(event.ctrlKey)
   const meta = Boolean(event.metaKey)
-  if (parsed.primary === 'mod') {
-    if (!ctrl && !meta) return false
+  if (parsed.bare || parsed.primary === 'none') {
+    if (event.keyCode === 229 || ctrl || meta || Boolean(event.altKey) || Boolean(event.shiftKey)) return false
+  } else if (parsed.primary === 'mod') {
+    const apple = options?.apple ?? isApplePlatform()
+    if (apple) {
+      if (!meta || ctrl) return false
+    } else {
+      if (!ctrl || meta) return false
+    }
   } else {
     if (!ctrl || meta) return false
   }
@@ -243,7 +322,9 @@ export function formatShortcutDisplay(
   const trimmed = chord.trim()
   if (trimmed === '') return ''
   const parts = splitShortcutChordTokens(trimmed)
-  if (parts.length < 2) return trimmed
+  if (parts.length < 2) {
+    return /^[a-zA-Z]$/.test(trimmed) ? trimmed.toUpperCase() : trimmed
+  }
 
   const keyRaw = parts[parts.length - 1] ?? ''
   const key = keyRaw.length === 1 ? keyRaw.toUpperCase() : keyRaw

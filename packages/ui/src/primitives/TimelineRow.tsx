@@ -201,7 +201,6 @@ export function TimelineRow({
           <div
             className="helmx-timeline-row-actions"
             onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
           >
             {actions}
           </div>

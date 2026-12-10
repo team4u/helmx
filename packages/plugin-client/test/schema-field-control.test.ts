@@ -514,3 +514,25 @@ test('buildResourceSelectOptions preserves unset option and unknown current valu
     ],
   )
 })
+
+test('SchemaFieldControl forwards ariaLabel to Input (text/number), Textarea, and Switch', () => {
+  const textHtml = renderToString(
+    e(SchemaFieldControl, { spec: { kind: 'text' }, value: '', ariaLabel: 'API Base URL', onChange: () => {} }),
+  )
+  assert.match(textHtml, /<input[^>]*aria-label="API Base URL"/)
+
+  const numberHtml = renderToString(
+    e(SchemaFieldControl, { spec: { kind: 'number', integer: true }, value: '5', ariaLabel: 'Max Retries', onChange: () => {} }),
+  )
+  assert.match(numberHtml, /<input[^>]*type="number"[^>]*aria-label="Max Retries"|<input[^>]*aria-label="Max Retries"[^>]*type="number"/)
+
+  const textareaHtml = renderToString(
+    e(SchemaFieldControl, { spec: { kind: 'string-list' }, value: ['a'], ariaLabel: 'Allowed Paths', onChange: () => {} }),
+  )
+  assert.match(textareaHtml, /<textarea[^>]*aria-label="Allowed Paths"/)
+
+  const switchHtml = renderToString(
+    e(SchemaFieldControl, { spec: { kind: 'boolean' }, value: true, ariaLabel: 'Enable Telemetry', onChange: () => {} }),
+  )
+  assert.match(switchHtml, /role="switch"[^>]*aria-label="Enable Telemetry"/)
+})

@@ -72,6 +72,20 @@ test('valid specs pass across all early and late UI surfaces', () => {
       'commandPalette',
       { id: 'scoped-cmd', target: 'screen:p1/main', surfaces: ['screen', 'conversation', 'plugins'], screenIds: ['main', 'p1/detail'] },
     ],
+    [
+      'commandPalette',
+      { id: 'scoped-bare-n', shortcut: 'N', screenIds: ['library'], actionId: 'act' },
+      [{ pluginId: 'p1', surface: 'commandPalette', spec: { id: 'other-screen-n', shortcut: 'N', screenIds: ['archive'], actionId: 'act' } }],
+    ],
+    [
+      'commandPalette',
+      { id: 'scoped-bare-lower', shortcut: 'e', screenIds: ['library'], actionId: 'act' },
+    ],
+    [
+      'commandPalette',
+      { id: 'scoped-chord-disjoint', shortcut: 'Mod+P', screenIds: ['archive'], actionId: 'act' },
+      [{ pluginId: 'p1', surface: 'commandPalette', spec: { id: 'other-screen-p', shortcut: 'Ctrl+P', screenIds: ['library'], actionId: 'act' } }],
+    ],
     ['commandPalette', { id: 'btw', slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask' }],
     ['commandPalette', { id: 'btw-local', slash: 'btw2', acceptsArgs: true, actionId: 'ask' }],
     ['plugin.slot', { id: 's1', target: 'owner/panel', client: VALID_CLIENT }],
@@ -144,6 +158,28 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['commandPalette', { id: 'c1', slash: 'new', actionId: 'act' }, 'conflicts with a host reserved command'],
     ['commandPalette', { id: 'c1', slash: 'chart', actionId: 'act' }, 'duplicate declaration slash', 'duplicate_command_slash', slashSibling, 409],
     ['commandPalette', { id: 'c1', shortcut: 'Mod+P', actionId: 'act' }, 'duplicate declaration shortcut', 'duplicate_command_shortcut', shortcutSibling, 409],
+    [
+      'commandPalette',
+      { id: 'c1-scoped-collides-global', shortcut: 'Mod+P', screenIds: ['library'], actionId: 'act' },
+      'duplicate declaration shortcut',
+      'duplicate_command_shortcut',
+      shortcutSibling,
+      409,
+    ],
+    [
+      'commandPalette',
+      { id: 'c1-scoped-overlap', shortcut: 'n', screenIds: ['library', 'editor'], actionId: 'act' },
+      'duplicate declaration shortcut',
+      'duplicate_command_shortcut',
+      [{ pluginId: 'p1', surface: 'commandPalette', spec: { id: 'c0', shortcut: 'N', screenIds: ['editor'], actionId: 'act' } }],
+      409,
+    ],
+    ['commandPalette', { id: 'c1-global-bare', shortcut: 'N', actionId: 'act' }, 'must be a valid single chord'],
+    ...['/', 'Escape', 'Enter', 'Space', 'Tab', '0', '.'].map<InvalidSpecCase>((shortcut) => [
+      'commandPalette',
+      { id: 'c1-bad-bare', shortcut, screenIds: ['library'], actionId: 'act' },
+      'must be a valid single chord',
+    ]),
     ['commandPalette', { id: 'c1', slash: 'chart' }, 'must bind actionId when declaring slash'],
     ['commandPalette', { id: 'slash-target', slash: 'open', target: 'screen:p1/main' }, 'must bind actionId when declaring slash'],
     ['commandPalette', { id: 'untriggerable', title: 'Nothing' }, 'must provide at least one of actionId, client, or target'],
@@ -161,7 +197,7 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
       { id: 'c1', shortcut, actionId: 'act' },
       'must be a valid single chord',
     ]),
-    ...['Mod+K', 'Ctrl+K', 'Ctrl+;', 'Mod+Shift+O', 'Ctrl+L'].map<InvalidSpecCase>((shortcut) => [
+    ...['Mod+K', 'Ctrl+K', 'Mod+G', 'Ctrl+G', 'Ctrl+;', 'Mod+Shift+O', 'Ctrl+L'].map<InvalidSpecCase>((shortcut) => [
       'commandPalette',
       { id: 'c1', shortcut, actionId: 'act' },
       'conflicts with a host reserved shortcut',

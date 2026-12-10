@@ -113,6 +113,7 @@ export function ModelPickerControl({
     enableShortcut,
     nextTurnMode,
     initialMode,
+    showThinkingLevels,
     allowTiers,
     disabled,
     pending,
@@ -177,6 +178,12 @@ export function ModelPickerControl({
   const hasStagedNextTurnInComposer = !isFieldVariant && state.hasStagedNextTurn
   const hasRuntimeOverride = !isFieldVariant && runtimeOverride && !state.hasStagedNextTurn
   const popoverId = useId()
+  const listboxId = `${popoverId}-listbox`
+  const optionIdFor = (idx: number): string => `${popoverId}-opt-${idx}`
+  const activeDescendantId =
+    state.activeIndex >= 0 && state.activeIndex < state.filtered.navItems.length
+      ? optionIdFor(state.activeIndex)
+      : undefined
   const resolvedPopoverSide = popoverSide ?? (isFieldVariant ? 'bottom' : 'top')
   const rootClassName = [
     'composer-picker-root',
@@ -355,9 +362,19 @@ export function ModelPickerControl({
             onInteractOutside={() => {
               state.interactedOutsideRef.current = true
             }}
+            onKeyDown={state.handlePopoverKeyDown}
             onEscapeKeyDown={(event) => {
               // Stop Esc from bubbling to the global double-Esc abort handler
               event.stopPropagation()
+              if (event.isComposing || event.keyCode === 229) {
+                event.preventDefault()
+                return
+              }
+              if (state.query !== '') {
+                event.preventDefault()
+                state.setQuery('')
+                state.searchInputRef.current?.focus({ preventScroll: true })
+              }
             }}
           >
             <div className="composer-model-header">
@@ -365,15 +382,20 @@ export function ModelPickerControl({
                 <SearchBox
                   variant="default"
                   clearable={false}
-                  clearOnEscape={false}
+                  clearOnEscape={state.query !== ''}
                   className="search-box composer-model-search-input"
                   icon={<HelmxIcon name="search" size={13} />}
                   inputRef={state.searchInputRef}
                   ariaLabel={copy.searchAria}
                   placeholder={copy.searchPlaceholder}
+                  inputRole="combobox"
+                  ariaAutocomplete="list"
+                  ariaControls={listboxId}
+                  ariaExpanded={state.open}
+                  ariaActiveDescendant={activeDescendantId}
                   value={state.query}
                   onChange={state.setQuery}
-                  onKeyDown={state.handleSearchKeyDown}
+                  onCleared={() => state.searchInputRef.current?.focus({ preventScroll: true })}
                 />
               </div>
               {hasScopeSwitcher || canRefresh ? (
@@ -425,7 +447,17 @@ export function ModelPickerControl({
               ) : null}
             </div>
 
-            <div className="composer-model-scroll" onMouseLeave={() => state.setActiveIndex(-1)}>
+            <div
+              id={listboxId}
+              role="listbox"
+              tabIndex={-1}
+              aria-label={copy.listHeader}
+              className="composer-model-scroll"
+              onMouseLeave={() => {
+                state.setActiveIndex(-1)
+                state.setActiveLevelIndex(-1)
+              }}
+            >
               {state.filtered.filteredTiers.length > 0 ? (
                 <>
                   <PopoverHeader>
@@ -448,13 +480,21 @@ export function ModelPickerControl({
                     return (
                       <div
                         key={tierRef}
+                        id={optionIdFor(idx)}
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={isCurrent}
                         ref={(node) => state.setItemRef(idx, node)}
                         data-current={isCurrent ? 'true' : undefined}
                         className={`popover-item composer-model-row${idx === state.activeIndex ? ' popover-item-active' : ''}`}
-                        onMouseEnter={() => state.setActiveIndex(idx)}
+                        onMouseEnter={() => {
+                          state.setActiveIndex(idx)
+                          state.setActiveLevelIndex(-1)
+                        }}
                       >
                         <button
                           type="button"
+                          tabIndex={-1}
                           className="composer-model-row-main"
                           title={formatModelPickerCopy(copy.tierRowTitle, { tier: tierRef, model: tier.model })}
                           disabled={disabled}
@@ -489,13 +529,21 @@ export function ModelPickerControl({
                 return (
                   <div
                     key={model.id}
+                    id={optionIdFor(idx)}
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={isCurrent}
                     ref={(node) => state.setItemRef(idx, node)}
                     data-current={isCurrent ? 'true' : undefined}
                     className={`popover-item composer-model-row${idx === state.activeIndex ? ' popover-item-active' : ''}`}
-                    onMouseEnter={() => state.setActiveIndex(idx)}
+                    onMouseEnter={() => {
+                      state.setActiveIndex(idx)
+                      state.setActiveLevelIndex(-1)
+                    }}
                   >
                     <button
                       type="button"
+                      tabIndex={-1}
                       className="composer-model-row-main"
                       title={formatModelPickerCopy(copy.rowDefaultTitle, { model: model.id })}
                       disabled={disabled}
@@ -510,19 +558,28 @@ export function ModelPickerControl({
                     </button>
                     {rowSupportsThinking ? (
                       <span className="segmented-control composer-model-row-levels" role="group" aria-label={copy.thinkingHeader}>
-                        {levels.map((level) => (
-                          <button
-                            key={level}
-                            type="button"
-                            className="segmented-control-btn composer-model-level-chip"
-                            disabled={disabled}
-                            aria-pressed={isCurrent && level === activeRowLevel ? 'true' : undefined}
-                            title={formatModelPickerCopy(copy.levelChipTitle, { model: model.id, level })}
-                            onClick={() => state.applySelection(model.id, level)}
-                          >
-                            {level}
-                          </button>
-                        ))}
+                        {levels.map((level, levelIdx) => {
+                          const isKbdActiveLevel = idx === state.activeIndex && levelIdx === state.activeLevelIndex
+                          return (
+                            <button
+                              key={level}
+                              type="button"
+                              tabIndex={-1}
+                              className={
+                                isKbdActiveLevel
+                                  ? 'segmented-control-btn composer-model-level-chip is-active'
+                                  : 'segmented-control-btn composer-model-level-chip'
+                              }
+                              data-kbd-active={isKbdActiveLevel ? 'true' : undefined}
+                              disabled={disabled}
+                              aria-pressed={isCurrent && level === activeRowLevel ? 'true' : undefined}
+                              title={formatModelPickerCopy(copy.levelChipTitle, { model: model.id, level })}
+                              onClick={() => state.applySelection(model.id, level)}
+                            >
+                              {level}
+                            </button>
+                          )
+                        })}
                       </span>
                     ) : null}
                   </div>

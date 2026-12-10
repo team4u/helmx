@@ -6,13 +6,15 @@
  * - Accessible sibling-slot click pattern: clickable rows render a `<button aria-pressed>`
  *   primary trigger alongside sibling `trailing` (always visible: badges, timestamps, Switch)
  *   and `actions` (hover/focus-revealed on pointer devices, visibly accessible on touch) slots
- *   whose click/keydown events stop propagation — never nesting buttons inside `role="button"`;
+ *   whose clicks stop propagation while keydown events bubble for composite arrow navigation
+ *   and host shortcuts — never nesting buttons inside `role="button"`;
  * - Non-interactive rows (when `onSelect` is omitted or `interactive={false}`) render a static
  *   non-button row body with full slot alignment.
  */
 import * as React from 'react'
 import { joinClass } from '../join-class.js'
 import { shouldTriggerSurfaceClick } from './primitive-helpers.js'
+import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 
 export type ListDensity = 'default' | 'compact'
 export type ListRowTone = 'default' | 'warn' | 'danger'
@@ -22,6 +24,8 @@ export interface ListProps extends React.ComponentPropsWithoutRef<'div'> {
   density?: ListDensity
   /** Accessible label for the list container (forwarded to `aria-label` when explicit `aria-label` is omitted). */
   label?: string
+  /** Enable built-in vertical roving arrow-key navigation across interactive `ListRow` triggers & trailing actions (default `true`). */
+  keyboardNav?: boolean
 }
 
 export interface ListRowProps
@@ -69,6 +73,21 @@ export interface ListRowProps
   children?: React.ReactNode
 }
 
+const LIST_ROW_TRIGGER_SELECTOR = '.helmx-list-row-trigger'
+const LIST_ROW_SELECTOR = '.helmx-list-row'
+const LIST_ROW_ACTION_SELECTOR = [
+  '.helmx-list-row-trailing button',
+  '.helmx-list-row-trailing a[href]',
+  '.helmx-list-row-trailing [role="switch"]',
+  '.helmx-list-row-trailing [role="checkbox"]',
+  '.helmx-list-row-trailing [role="combobox"]',
+  '.helmx-list-row-actions button',
+  '.helmx-list-row-actions a[href]',
+  '.helmx-list-row-actions [role="switch"]',
+  '.helmx-list-row-actions [role="checkbox"]',
+  '.helmx-list-row-actions [role="combobox"]',
+].join(', ')
+
 const LIST_ROW_TONE_CLASS: Record<ListRowTone, string | undefined> = {
   default: undefined,
   warn: 'helmx-list-row-warn',
@@ -83,17 +102,39 @@ export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
   {
     density = 'default',
     label,
+    keyboardNav = true,
     'aria-label': ariaLabel,
     role = 'list',
     className,
+    onKeyDown,
+    onFocusCapture,
     children,
     ...rest
   },
   ref,
 ) {
+  const nav = useArrowItemNavigation<HTMLDivElement>({
+    itemSelector: LIST_ROW_TRIGGER_SELECTOR,
+    rowSelector: LIST_ROW_SELECTOR,
+    rowActionSelector: LIST_ROW_ACTION_SELECTOR,
+    orientation: 'vertical',
+    roving: true,
+    enabled: keyboardNav,
+  })
+  const assignRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
+      if (typeof ref === 'function') {
+        ref(node)
+      } else if (ref !== null) {
+        ;(ref as React.MutableRefObject<HTMLDivElement | null>).current = node
+      }
+    },
+    [nav.containerRef, ref],
+  )
   return (
     <div
-      ref={ref}
+      ref={assignRef}
       role={role}
       aria-label={ariaLabel ?? label}
       className={joinClass(
@@ -101,6 +142,14 @@ export const List = React.forwardRef<HTMLDivElement, ListProps>(function List(
         density === 'compact' ? 'helmx-list-compact' : undefined,
         className,
       )}
+      onKeyDown={(event) => {
+        onKeyDown?.(event)
+        nav.onKeyDown(event)
+      }}
+      onFocusCapture={(event) => {
+        onFocusCapture?.(event)
+        nav.onFocusCapture(event)
+      }}
       {...rest}
     >
       {children}
@@ -209,7 +258,6 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
           <div
             className="helmx-list-row-trailing"
             onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
           >
             {trailing}
           </div>
@@ -223,7 +271,6 @@ export const ListRow = React.forwardRef<HTMLDivElement, ListRowProps>(function L
           <div
             className="helmx-list-row-actions"
             onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
           >
             {actions}
           </div>

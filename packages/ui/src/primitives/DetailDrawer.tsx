@@ -19,19 +19,38 @@
  *
  * This file only exports components and TS types (Fast Refresh friendly).
  */
-import { useRef, type ReactNode } from 'react'
+import { useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { HelmxIcon } from '../icons.js'
 import { useUiTranslator } from '../ui-locale-context.js'
 import { uiCopy } from '../ui-copy.js'
 import { joinClass } from '../join-class.js'
 import { Dialog, DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogTitle } from './Dialog.js'
+import { isImeComposingEvent } from './primitive-helpers.js'
 
 const FIRST_FIELD_SELECTOR = [
-  'input:not([type="hidden"]):not([disabled])',
-  'textarea:not([disabled])',
-  'select:not([disabled])',
-  '[role="combobox"]:not([disabled])',
+  'input:not([type="hidden"]):not([disabled]):not([readonly]):not([hidden])',
+  'textarea:not([disabled]):not([readonly]):not([hidden])',
+  'select:not([disabled]):not([hidden])',
+  '[contenteditable="true"]:not([aria-disabled="true"]):not([hidden])',
+  '[role="combobox"]:not([disabled]):not([aria-disabled="true"]):not([hidden])',
+  '[role="switch"]:not([disabled]):not([aria-disabled="true"]):not([hidden])',
+  '[role="checkbox"]:not([disabled]):not([aria-disabled="true"]):not([hidden])',
 ].join(', ')
+
+function findFirstFocusableField(container: HTMLElement | null): HTMLElement | null {
+  if (container === null) return null
+  for (const el of Array.from(container.querySelectorAll<HTMLElement>(FIRST_FIELD_SELECTOR))) {
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]') !== null) continue
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(el)
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+        continue
+      }
+    }
+    return el
+  }
+  return null
+}
 
 export interface DetailDrawerProps {
   /** Whether the drawer is open (fully controlled; onClose fires on Escape / outside click / close button). */
@@ -91,6 +110,11 @@ export interface DetailDrawerProps {
    * in this shell.
    */
   onEscapeKeyDown?: (event: KeyboardEvent) => void
+  /**
+   * Optional submit handler triggered by `Mod+Enter` (Cmd+Enter / Ctrl+Enter)
+   * inside the drawer when not composing in an IME.
+   */
+  onSubmit?: () => void
 }
 
 /**
@@ -125,7 +149,18 @@ export function DetailDrawer(props: DetailDrawerProps): ReactNode {
     children,
     aux,
     onEscapeKeyDown,
+    onSubmit,
   } = props
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (onSubmit === undefined || event.defaultPrevented || isImeComposingEvent(event)) return
+    if (event.key !== 'Enter') return
+    if (event.altKey || event.shiftKey) return
+    if (event.metaKey === event.ctrlKey) return
+    event.preventDefault()
+    onSubmit()
+  }
+
   return (
     <Dialog
       open={open}
@@ -142,15 +177,22 @@ export function DetailDrawer(props: DetailDrawerProps): ReactNode {
           className={joinClass('primary-drawer-content', className)}
           aria-label={ariaLabel}
           aria-describedby={undefined}
+          onKeyDown={handleKeyDown}
           onOpenAutoFocus={(event) => {
             event.preventDefault()
             const firstField =
               initialFocus === 'first-field'
-                ? bodyRef.current?.querySelector<HTMLElement>(FIRST_FIELD_SELECTOR)
+                ? findFirstFocusableField(bodyRef.current)
                 : null
             ;(firstField ?? contentRef.current)?.focus({ preventScroll: true })
           }}
-          onEscapeKeyDown={onEscapeKeyDown}
+          onEscapeKeyDown={(event) => {
+            if (isImeComposingEvent(event)) {
+              event.preventDefault()
+              return
+            }
+            onEscapeKeyDown?.(event)
+          }}
         >
           <div className="primary-drawer-header">
             <div className="primary-drawer-header-left">

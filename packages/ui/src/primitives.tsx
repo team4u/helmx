@@ -825,7 +825,7 @@ export interface ScreenToolbarProps {
 export function ScreenToolbar(props: ScreenToolbarProps): ReactNode {
   const { children, actions, label, className } = props
   return (
-    <div className={joinClass('screen-toolbar', className)} aria-label={label}>
+    <div role="toolbar" className={joinClass('screen-toolbar', className)} aria-label={label}>
       <ScreenToolbarContext.Provider value={true}>
         {children}
         {actions !== undefined && <div className="screen-toolbar-actions">{actions}</div>}
@@ -925,7 +925,7 @@ export function DataTable(props: DataTableProps): ReactNode {
   } = props
   const colSpan = inferColSpan(columns, children)
   return (
-    <div className="helmx-table-wrap">
+    <div className="helmx-table-wrap" role="region" tabIndex={0} aria-label={label}>
       <table className={joinClass('helmx-table', className)} aria-label={label}>
         {loading ? (
           <tbody>
