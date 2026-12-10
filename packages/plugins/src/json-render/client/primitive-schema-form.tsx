@@ -2,7 +2,7 @@
  * Declarative `SchemaForm` primitive for builtin:json-render (Fast Refresh compliant).
  * Renders JSON Schema (`type: 'object'`) via `@helmx/plugin-client` `<SchemaForm />` and dispatches actions.
  */
-import { useId, useMemo, type FormEvent, type ReactNode } from 'react'
+import { useId, useMemo, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { Button, Callout, Card } from '@helmx/ui'
 import {
   SchemaForm,
@@ -93,8 +93,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
     })
   }
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault()
+  const submitForm = (): void => {
     if (pending || !hasAction) return
     const result = validateAndBuildSchemaFormPayload(extracted.fields, draft.values, ctx.locale, { touched: draft.touched })
     if (!result.ok) {
@@ -109,6 +108,20 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
     ctx.runAction(node.props['action'], { ...ctx.scope, $form: result.payload, $value: result.payload }, pendingKey)
   }
 
+  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    submitForm()
+  }
+
+  const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>): void => {
+    if (event.defaultPrevented) return
+    if (event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return
+    if (event.key !== 'Enter' || event.altKey || event.shiftKey) return
+    if (event.metaKey === event.ctrlKey) return
+    event.preventDefault()
+    submitForm()
+  }
+
   const buttonText = pending
     ? tr(ctx, JSON_RENDER_INPUT_SUBMITTING)
     : succeeded
@@ -116,7 +129,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
       : submitLabel || tr(ctx, JSON_RENDER_INPUT_SUBMIT)
 
   const formBody = (
-    <form className="flex-col gap-3" onSubmit={handleSubmit} noValidate>
+    <form className="flex-col gap-3" onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} noValidate>
       <SchemaForm
         fields={extracted.fields}
         values={draft.values}

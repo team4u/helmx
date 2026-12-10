@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
@@ -184,6 +185,54 @@ export function MacroListView({
     if (drag && drag.from !== drag.over) onReorder(drag.from, drag.over)
   }
 
+  const handleKeyboardReorder = (
+    kbId: string,
+    from: number,
+    delta: -1 | 1,
+    focusKind: 'handle' | 'up' | 'down',
+  ): void => {
+    const to = from + delta
+    if (to < 0 || to >= bindings.length || saving || listSearch.trim() !== '') return
+    onReorder(from, to)
+    const restoreFocus = (): void => {
+      const root = listRef.current
+      if (!root) return
+      const selector =
+        focusKind === 'handle'
+          ? `[data-macro-handle-id="${kbId}"]`
+          : focusKind === 'up'
+            ? `[data-macro-move-up-id="${kbId}"]`
+            : `[data-macro-move-down-id="${kbId}"]`
+      const preferred = root.querySelector<HTMLElement>(selector)
+      if (preferred && !(preferred as HTMLButtonElement).disabled) {
+        preferred.focus()
+        return
+      }
+      const fallback = root.querySelector<HTMLElement>(
+        `[data-macro-handle-id="${kbId}"], [data-macro-move-up-id="${kbId}"]:not([disabled]), [data-macro-move-down-id="${kbId}"]:not([disabled])`,
+      )
+      fallback?.focus()
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(restoreFocus)
+    else setTimeout(restoreFocus, 0)
+  }
+
+  const handleRowReorderKeyDown = (
+    kbId: string,
+    index: number,
+    focusKind: 'handle' | 'up' | 'down',
+    e: ReactKeyboardEvent<HTMLElement>,
+  ): void => {
+    if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      handleKeyboardReorder(kbId, index, -1, focusKind)
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      handleKeyboardReorder(kbId, index, 1, focusKind)
+    }
+  }
+
   if (bindings.length === 0) {
     return (
       <EmptyState
@@ -258,7 +307,9 @@ export function MacroListView({
                     <button
                       type="button"
                       className="term-toolbar-drag-handle term-macro-drag-handle"
+                      data-macro-handle-id={kb.id}
                       aria-label={t(TERMINAL_INPUT_COPY.toolbarActiveHint)}
+                      onKeyDown={(e) => handleRowReorderKeyDown(kb.id, originalIndex, 'handle', e)}
                       onPointerDown={(e) => handlePointerDown(originalIndex, e)}
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerEnd}
@@ -296,14 +347,40 @@ export function MacroListView({
                     }
                     onSelect={() => onEdit(kb)}
                     actions={
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        icon="trash-2"
-                        label={t(TERMINAL_INPUT_COPY.kbDelete)}
-                        disabled={saving}
-                        onClick={() => onDelete(kb)}
-                      />
+                      <>
+                        {canDrag ? (
+                          <>
+                            <IconButton
+                              variant="ghost"
+                              size="xs"
+                              icon="arrow-up"
+                              label={t(TERMINAL_INPUT_COPY.kbMoveUp)}
+                              disabled={saving || originalIndex === 0}
+                              data-macro-move-up-id={kb.id}
+                              data-testid={`terminal-kb-move-up-${kb.id}`}
+                              onClick={() => handleKeyboardReorder(kb.id, originalIndex, -1, 'up')}
+                            />
+                            <IconButton
+                              variant="ghost"
+                              size="xs"
+                              icon="arrow-down"
+                              label={t(TERMINAL_INPUT_COPY.kbMoveDown)}
+                              disabled={saving || originalIndex === bindings.length - 1}
+                              data-macro-move-down-id={kb.id}
+                              data-testid={`terminal-kb-move-down-${kb.id}`}
+                              onClick={() => handleKeyboardReorder(kb.id, originalIndex, 1, 'down')}
+                            />
+                          </>
+                        ) : null}
+                        <IconButton
+                          variant="ghost"
+                          size="xs"
+                          icon="trash-2"
+                          label={t(TERMINAL_INPUT_COPY.kbDelete)}
+                          disabled={saving}
+                          onClick={() => onDelete(kb)}
+                        />
+                      </>
                     }
                   />
                 </div>
@@ -1049,6 +1126,22 @@ export function MobileKeybarEditor({
                     onDragEnd={() => {
                       setDragIdx(null)
                       setDragOverIdx(null)
+                    }}
+                    onKeyDown={(e) => {
+                      if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return
+                      const delta = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
+                      if (delta === 0) return
+                      const target = index + delta
+                      if (target < 0 || target >= draftIds.length) return
+                      e.preventDefault()
+                      onMoveItem(index, target)
+                      const refocus = (): void => {
+                        trayRef.current
+                          ?.querySelector<HTMLElement>(`[data-testid="terminal-keybar-preview-item-${id}"]`)
+                          ?.focus()
+                      }
+                      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(refocus)
+                      else setTimeout(refocus, 0)
                     }}
                     onPointerDown={(e) => handleCapPointerDown(index, e)}
                     onPointerMove={handleCapPointerMove}

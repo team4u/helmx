@@ -24,6 +24,7 @@ import {
   PopoverTrigger,
   SearchBox,
   Stack,
+  useArrowItemNavigation,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
@@ -108,6 +109,13 @@ export function NoteStreamView({
   const [tagSearch, setTagSearch] = useState('')
   const stageRef = useRef<HTMLDivElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
+  const streamNav = useArrowItemNavigation<HTMLDivElement>({
+    itemSelector: '.notes-card-main',
+    rowSelector: '.notes-card',
+    rowActionSelector: '.notes-card-more-btn',
+    orientation: 'vertical',
+    roving: true,
+  })
 
   useEffect(() => {
     setVisibleCount(NOTES_STREAM_BATCH_SIZE)
@@ -254,7 +262,13 @@ export function NoteStreamView({
 
     return (
       <>
-        <div className="notes-card-stream flex-col" role="list">
+        <div
+          ref={streamNav.containerRef}
+          className="notes-card-stream flex-col"
+          role="list"
+          onKeyDown={streamNav.onKeyDown}
+          onFocusCapture={streamNav.onFocusCapture}
+        >
           {visibleNotes.map((item) => {
             const shortTs = formatNoteShortTimestamp(item.modifiedAt)
             const fullTs = formatModifiedTimestamp(item.modifiedAt, locale)

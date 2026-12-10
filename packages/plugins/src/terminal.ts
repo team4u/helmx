@@ -1706,6 +1706,58 @@ export function createTerminalPlugin(): PluginDefinition {
         target: `screen:${TERMINAL_PLUGIN_ID}/${TERMINAL_SCREEN_ID}?attention=next`,
         keywords: ['terminal', 'attention', 'unread', 'jump', 'next', 'approval', '终端', '待确认', '跳转'],
       })
+      ctx.ui.command({
+        id: 'search-terminal',
+        title: { en: 'Search Terminal Output', 'zh-CN': '搜索终端输出' },
+        description: {
+          en: 'Open the in-terminal scrollback search bar for the active terminal.',
+          'zh-CN': '在当前终端打开输出回溯搜索栏。',
+        },
+        icon: 'search',
+        shortcut: 'Mod+Shift+F',
+        target: 'command:search-terminal',
+        screenIds: [TERMINAL_SCREEN_ID],
+        keywords: ['terminal', 'search', 'find', 'scrollback', '终端', '搜索', '查找'],
+      })
+      ctx.ui.command({
+        id: 'toggle-sendbox',
+        title: { en: 'Toggle Quick Input Box', 'zh-CN': '切换快捷输入框' },
+        description: {
+          en: 'Toggle the multiline Quick Input SendBox below the active terminal.',
+          'zh-CN': '展开或收起当前终端下方的多行快捷输入框。',
+        },
+        icon: 'message-square',
+        shortcut: 'Mod+Shift+E',
+        target: 'command:toggle-sendbox',
+        screenIds: [TERMINAL_SCREEN_ID],
+        keywords: ['terminal', 'sendbox', 'input', 'compose', '终端', '输入框'],
+      })
+      ctx.ui.command({
+        id: 'open-macros',
+        title: { en: 'Open Terminal Macros', 'zh-CN': '打开终端快捷宏' },
+        description: {
+          en: 'Open the desktop shortcut macro palette for the active terminal.',
+          'zh-CN': '打开当前终端的快捷宏命令面板。',
+        },
+        icon: 'zap',
+        shortcut: 'Mod+Shift+M',
+        target: 'command:open-macros',
+        screenIds: [TERMINAL_SCREEN_ID],
+        keywords: ['terminal', 'macros', 'shortcuts', 'keybindings', '终端', '快捷宏', '快捷键'],
+      })
+      ctx.ui.command({
+        id: 'clear-terminal',
+        title: { en: 'Clear Terminal', 'zh-CN': '清屏终端' },
+        description: {
+          en: 'Clear the active terminal screen and tmux scrollback buffer.',
+          'zh-CN': '清空当前终端屏幕与 tmux 回溯缓冲区。',
+        },
+        icon: 'eraser',
+        shortcut: 'Mod+Shift+L',
+        target: 'command:clear-terminal',
+        screenIds: [TERMINAL_SCREEN_ID],
+        keywords: ['terminal', 'clear', 'scrollback', 'reset', '终端', '清屏'],
+      })
     },
   }
 }

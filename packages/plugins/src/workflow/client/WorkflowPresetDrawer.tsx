@@ -81,6 +81,14 @@ export interface WorkflowPresetDrawerProps {
 
 type PresetDrawerTab = 'config' | 'runs'
 
+function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    event.nativeEvent?.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
 export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNode {
   const {
     preset,
@@ -268,7 +276,14 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && drawerTab === 'config') {
+    if (isImeComposing(event)) return
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === 'Enter' &&
+      drawerTab === 'config'
+    ) {
       event.preventDefault()
       handleSave()
     }
@@ -378,7 +393,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     <DetailDrawer
       open
       inline={inline}
-      initialFocus={isCreate ? 'first-field' : undefined}
+      initialFocus="first-field"
       onClose={onClose}
       className="wf-lib-drawer"
       title={isCreate ? t(COPY.presetsNewTitle) : preset.name}

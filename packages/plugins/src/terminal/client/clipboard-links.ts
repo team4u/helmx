@@ -598,6 +598,16 @@ export interface TerminalKeyHandlerOptions {
   readClipboardContentImpl?: () => Promise<ClipboardContentResult>
 }
 
+const MAC_CMD_HOST_PASSTHROUGH_KEYS = new Set(['k', 'b', 'j', 'i', '/', 'g'])
+const MAC_CMD_HOST_PASSTHROUGH_CODES = new Set([
+  'KeyK',
+  'KeyB',
+  'KeyJ',
+  'KeyI',
+  'Slash',
+  'KeyG',
+])
+
 export function createTerminalKeyEventHandler(
   options: TerminalKeyHandlerOptions,
 ): (event: KeyboardEvent) => boolean {
@@ -608,6 +618,8 @@ export function createTerminalKeyEventHandler(
 
   return (e: KeyboardEvent): boolean => {
     if (e.type !== 'keydown') return true
+    // Let IME composition proceed undisturbed inside xterm.
+    if (e.isComposing) return true
 
     const lowerKey = e.key.toLowerCase()
     const isMac = resolveIsMac()
@@ -617,17 +629,50 @@ export function createTerminalKeyEventHandler(
     const isUiPrimary = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
     const isUiShiftChord = isUiPrimary && e.shiftKey && !e.altKey
 
-    // 1. Host global command pass-throughs (never leak into PTY):
-    //    - macOS Cmd+K -> Host Omnibox (Ctrl+K stays in PTY for readline kill-line!)
-    //    - Mod+Alt+T -> New Terminal command
-    //    - Mod+Shift+A -> Jump to Next Attention Terminal command
-    if (isMac && isUiPrimary && !e.shiftKey && !e.altKey && lowerKey === 'k') {
+    // 1. Host global command & navigation pass-throughs (never leak into PTY):
+    //    - F6 / Shift+F6 -> Universal Focus Escape Hatch / top-level region switcher
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'F6' || e.code === 'F6')) {
       return false
     }
-    if (isUiPrimary && e.altKey && !e.shiftKey && lowerKey === 't') {
+    //    - macOS Cmd+K / Cmd+B / Cmd+J / Cmd+I / Cmd+/ / Cmd+G / Cmd+Shift+O
+    //      (`metaKey && !ctrlKey` is completely disjoint from POSIX Ctrl!)
+    if (isMac && isUiPrimary && !e.altKey) {
+      if (
+        !e.shiftKey &&
+        (MAC_CMD_HOST_PASSTHROUGH_KEYS.has(lowerKey) || MAC_CMD_HOST_PASSTHROUGH_CODES.has(e.code))
+      ) {
+        return false
+      }
+      if (e.shiftKey && (lowerKey === 'o' || e.code === 'KeyO')) {
+        return false
+      }
+    }
+    //    - Cross-platform non-PTY host navigation chords (NEVER stealing raw Ctrl+<letter> on Linux/Windows):
+    //      Alt+W, Alt+↑/↓, Alt+[, Alt+], Alt+Shift+T, Mod+Alt+T, Mod+Shift+A
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (
+        !e.shiftKey &&
+        (lowerKey === 'w' ||
+          e.code === 'KeyW' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.key === '[' ||
+          e.key === ']' ||
+          e.code === 'BracketLeft' ||
+          e.code === 'BracketRight')
+      ) {
+        return false
+      }
+      if (e.shiftKey && (lowerKey === 't' || e.code === 'KeyT')) {
+        return false
+      }
+    }
+    if (isUiPrimary && e.altKey && !e.shiftKey && (lowerKey === 't' || e.code === 'KeyT')) {
       return false
     }
-    if (isUiShiftChord && lowerKey === 'a') {
+    if (isUiShiftChord && (lowerKey === 'a' || e.code === 'KeyA')) {
       return false
     }
 

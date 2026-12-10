@@ -429,6 +429,11 @@ function WorkflowLibraryDrawer(props: {
       open
       inline={props.inline}
       onClose={onClose}
+      onSubmit={
+        drawerTab === 'run' && !(runMode === 'conversation' && conversationOptions.length === 0) && !runCtl.pending
+          ? handleRun
+          : undefined
+      }
       className="wf-lib-drawer"
       title={item.name}
       titleExtra={

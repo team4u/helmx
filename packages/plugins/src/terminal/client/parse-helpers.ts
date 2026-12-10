@@ -103,3 +103,55 @@ export function readUniqueStringList(rec: Record<string, unknown>, key: string, 
 export function opt<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
   return value !== undefined ? ({ [key]: value } as Record<K, V>) : {}
 }
+
+export interface ImeComposingEventLike {
+  readonly isComposing?: boolean
+  readonly keyCode?: number
+  readonly nativeEvent?: {
+    readonly isComposing?: boolean
+    readonly keyCode?: number
+  }
+}
+
+/** True while an IME composition session is active (covering `isComposing` and WebKit/Safari `keyCode === 229`). */
+export function isImeComposingEvent(event: ImeComposingEventLike | null | undefined): boolean {
+  if (event == null) return false
+  return (
+    event.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.isComposing === true ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
+/**
+ * True when `el` is connected and not hidden inside `<Activity mode="hidden">`,
+ * `hidden`, `inert`, `aria-hidden="true"`, or `display: none` / `visibility: hidden`.
+ */
+export function isTerminalElementVisible(el: Element | null): boolean {
+  if (el === null || !el.isConnected) return false
+  const win = el.ownerDocument?.defaultView
+  let cur: Element | null = el
+  while (cur !== null) {
+    if ((cur as HTMLElement).hidden === true) return false
+    if (cur.getAttribute('aria-hidden') === 'true') return false
+    if (cur.hasAttribute('inert')) return false
+    if ((cur as HTMLElement).style?.display === 'none') return false
+    if (win !== null && win !== undefined && typeof win.getComputedStyle === 'function') {
+      try {
+        const computed = win.getComputedStyle(cur)
+        if (
+          computed.display === 'none' ||
+          computed.visibility === 'hidden' ||
+          computed.visibility === 'collapse'
+        ) {
+          return false
+        }
+      } catch {
+        // Ignore detached or cross-realm elements.
+      }
+    }
+    cur = cur.parentElement
+  }
+  return true
+}

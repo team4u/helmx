@@ -150,6 +150,13 @@ export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactN
                 setReplayArgs(e.target.value)
                 setReplayError(undefined)
               }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                if (e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !pending) {
+                  e.preventDefault()
+                  handleReplay()
+                }
+              }}
             />
             <Button
               variant="primary"

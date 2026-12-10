@@ -18,6 +18,7 @@ import {
   Kbd,
   SearchBox,
   formatShortcutDisplay,
+  useScreenTabHost,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -29,6 +30,7 @@ import {
 } from './types.ts'
 import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { copyTextPreservingFocus, formatTerminalShortcut, openSafeExternalUrl } from './clipboard-links.ts'
+import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
 import type { ScrollbackStateSnapshot, SearchResultsSnapshot } from './xterm-manager.ts'
 import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
 
@@ -263,6 +265,7 @@ export function TerminalMoreMenu({
 export interface TextSelectionOverlayProps {
   text: string
   terminal: TerminalListItem
+  active?: boolean
   onClose: () => void
   onExtractLinks?: () => void
   onAskHelmx: (selectedText: string) => void
@@ -271,14 +274,18 @@ export interface TextSelectionOverlayProps {
 export function TextSelectionOverlay({
   text,
   terminal,
+  active = true,
   onClose,
   onExtractLinks,
   onAskHelmx,
 }: TextSelectionOverlayProps): ReactNode {
   const t = usePluginTranslator()
+  const { active: screenActive } = useScreenTabHost()
+  const overlayRef = useRef<HTMLDivElement | null>(null)
   const preRef = useRef<HTMLPreElement | null>(null)
   const [copied, setCopied] = useState(false)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const isActiveOverlay = active && screenActive
 
   useEffect(() => () => {
     if (copiedTimerRef.current !== null) clearTimeout(copiedTimerRef.current)
@@ -289,8 +296,10 @@ export function TextSelectionOverlay({
   }, [text])
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    if (!isActiveOverlay || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || isImeComposingEvent(event)) return
+      if (!isTerminalElementVisible(overlayRef.current)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()
@@ -298,7 +307,7 @@ export function TextSelectionOverlay({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  }, [isActiveOverlay, onClose])
 
   const readSelectedOrFallback = (): string => {
     const rawSelection = typeof window !== 'undefined' ? window.getSelection()?.toString() : ''
@@ -328,6 +337,7 @@ export function TextSelectionOverlay({
 
   return (
     <div
+      ref={overlayRef}
       className="term-select-overlay flex-col"
       role="region"
       aria-label={t(TERMINAL_COPY.selectOverlayTitle)}
@@ -509,6 +519,7 @@ export function ViewportSearchPill({
           placeholder={t(TERMINAL_COPY.searchPlaceholder)}
           onChange={onQueryChange}
           onKeyDown={(e) => {
+            if (isImeComposingEvent(e)) return
             if (e.key === 'Enter') {
               e.preventDefault()
               onSearch(e.shiftKey ? 'prev' : 'next')

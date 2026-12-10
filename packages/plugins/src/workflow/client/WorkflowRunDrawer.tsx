@@ -633,7 +633,8 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
                   placeholder={t(COPY.replayArgsPlaceholder)}
                   className="mono"
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !actionCtl.pending) {
+                    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                    if (e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !actionCtl.pending) {
                       e.preventDefault()
                       handleReplaySubmit()
                     }

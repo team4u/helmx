@@ -37,6 +37,8 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
   const lastRef = useRef({ theme, code, retryCount })
   const scaleRef = useRef(scale)
   scaleRef.current = scale
+  const stageContainerRef = useRef<HTMLDivElement | null>(null)
+  const autoFocusedStageRef = useRef(false)
 
   useEffect(() => {
     if (svg) { seqRef.current += 1; setRenderedSvg(svg); setError(null) }
@@ -73,6 +75,19 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
     [renderedSvg],
   )
 
+  useEffect(() => {
+    if (view !== 'diagram' || prepared === null) {
+      autoFocusedStageRef.current = false
+      return
+    }
+    if (autoFocusedStageRef.current) return
+    const stageEl = stageContainerRef.current?.querySelector<HTMLElement>('.helmx-zoom-stage')
+    if (stageEl) {
+      autoFocusedStageRef.current = true
+      stageEl.focus({ preventScroll: true })
+    }
+  }, [view, prepared])
+
   const resetView = useCallback(() => {
     scaleRef.current = 1
     setScale(1)
@@ -100,6 +115,14 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
       title={t(C.previewTitle)}
       closeLabel={t(C.closeTitle)}
       className="mermaid-preview-modal"
+      onOpenAutoFocus={(event) => {
+        const stageEl = stageContainerRef.current?.querySelector<HTMLElement>('.helmx-zoom-stage')
+        if (stageEl) {
+          event.preventDefault()
+          autoFocusedStageRef.current = true
+          stageEl.focus({ preventScroll: true })
+        }
+      }}
       headerActions={
         <div className="flex-row flex-wrap">
           <Badge tone="neutral" mono className="tabular-nums">{Math.round(scale * 100)}%</Badge>
@@ -123,23 +146,26 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
       {view === 'source' ? (
         <pre className="code-block-pre selectable mermaid-source-pre"><code>{code}</code></pre>
       ) : prepared !== null ? (
-        <ZoomPanStage
-          scale={scale}
-          onScaleChange={setScale}
-          offset={offset}
-          onOffsetChange={setOffset}
-          minScale={MIN_SCALE}
-          maxScale={MAX_SCALE}
-          wheelStep={STEP}
-          intrinsicSize={prepared.intrinsicSize}
-          allowUpscale
-          fitPadding={FIT_PADDING}
-          doubleTapToggleZoom
-          enableKeyboardShortcuts
-          className="mermaid-modal-stage"
-        >
-          <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: prepared.svg }} />
-        </ZoomPanStage>
+        <div ref={stageContainerRef} className="flex-col flex-1 min-h-0">
+          <ZoomPanStage
+            scale={scale}
+            onScaleChange={setScale}
+            offset={offset}
+            onOffsetChange={setOffset}
+            minScale={MIN_SCALE}
+            maxScale={MAX_SCALE}
+            wheelStep={STEP}
+            intrinsicSize={prepared.intrinsicSize}
+            allowUpscale
+            fitPadding={FIT_PADDING}
+            doubleTapToggleZoom
+            enableKeyboardShortcuts
+            aria-label={t(C.previewTitle)}
+            className="mermaid-modal-stage"
+          >
+            <div className="mermaid-svg-layer" dangerouslySetInnerHTML={{ __html: prepared.svg }} />
+          </ZoomPanStage>
+        </div>
       ) : error !== null ? (
         <div className="mermaid-modal-status">
           <Callout tone="err" title={t(C.renderFailed)}>

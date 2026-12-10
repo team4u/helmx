@@ -21,6 +21,7 @@ import {
   Select,
   Stack,
   resolveLocalizedText,
+  useArrowItemNavigation,
   type LocalizedText,
   type SelectOption,
 } from '@helmx/ui'
@@ -56,6 +57,10 @@ export interface ChangesInspectorStageProps {
   onBackToFiles: () => void
   onInspectRecentCommits?: () => void
   masterWidth?: number
+}
+
+function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent?.isComposing === true || event.keyCode === 229 || event.nativeEvent?.keyCode === 229
 }
 
 function ChangesSummaryBadges({ model }: { model: ChangesInspectorModel }): ReactNode {
@@ -172,16 +177,20 @@ export function ChangesInspectorStage({
     if (nextFile) onStepFile(nextFile.path)
   }
 
-  const handleFileListKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (filteredFiles.length === 0 || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
-    e.preventDefault()
-    const idx = selectedFileEntry ? filteredFiles.findIndex((f) => f.path === selectedFileEntry.path) : -1
-    const nextIdx =
-      e.key === 'ArrowDown'
-        ? Math.min(filteredFiles.length - 1, idx < 0 ? 0 : idx + 1)
-        : Math.max(0, idx <= 0 ? 0 : idx - 1)
-    const nextFile = filteredFiles[nextIdx]
-    if (nextFile) onSelectFile(nextFile.path)
+  const fileNav = useArrowItemNavigation<HTMLDivElement>({
+    itemSelector: '.chg-file-row',
+    orientation: 'vertical',
+    roving: true,
+  })
+
+  const handleDetailKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (!isNarrowDiff || e.defaultPrevented || isImeComposing(e)) return
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onBackToFiles()
+    }
   }
 
   const hasStageContent =
@@ -312,11 +321,18 @@ export function ChangesInspectorStage({
               </div>
             ) : null}
             <div
+              ref={fileNav.containerRef}
               className="chg-files-list flex-col"
               role="listbox"
               aria-label="Changed files"
-              tabIndex={0}
-              onKeyDown={handleFileListKeyDown}
+              tabIndex={-1}
+              onKeyDown={fileNav.onKeyDown}
+              onFocusCapture={(e) => {
+                fileNav.onFocusCapture(e)
+                if (e.target instanceof HTMLElement && e.target.closest('.chg-file-row') !== null) {
+                  e.target.scrollIntoView?.({ block: 'nearest' })
+                }
+              }}
             >
               {activeFiles.length === 0 ? (
                 <EmptyState compact title={t(CHG_COPY.noFiles)} />
@@ -361,23 +377,25 @@ export function ChangesInspectorStage({
           </>
         }
         detail={
-          <DiffViewer
-            filePath={selectedFileEntry?.path}
-            oldPath={selectedFileEntry?.oldPath}
-            status={selectedFileEntry?.status}
-            loading={fileLoading}
-            error={fileError}
-            result={activeFileResult}
-            diffBase={activeDiffBase}
-            baseCommit={activeBaseCommit}
-            selectedCommit={activeSelectedCommit}
-            fileIndex={selectedIndex}
-            totalFiles={navFiles.length}
-            onPrevFile={selectedIndex > 0 ? () => stepFile(-1) : undefined}
-            onNextFile={selectedIndex >= 0 && selectedIndex < navFiles.length - 1 ? () => stepFile(1) : undefined}
-            onRetry={() => void reloadSelectedFile(true)}
-            onBack={isNarrowDiff ? onBackToFiles : undefined}
-          />
+          <div className="flex-col flex-1 min-h-0" tabIndex={-1} data-testid="changes-diff-detail" onKeyDown={handleDetailKeyDown}>
+            <DiffViewer
+              filePath={selectedFileEntry?.path}
+              oldPath={selectedFileEntry?.oldPath}
+              status={selectedFileEntry?.status}
+              loading={fileLoading}
+              error={fileError}
+              result={activeFileResult}
+              diffBase={activeDiffBase}
+              baseCommit={activeBaseCommit}
+              selectedCommit={activeSelectedCommit}
+              fileIndex={selectedIndex}
+              totalFiles={navFiles.length}
+              onPrevFile={selectedIndex > 0 ? () => stepFile(-1) : undefined}
+              onNextFile={selectedIndex >= 0 && selectedIndex < navFiles.length - 1 ? () => stepFile(1) : undefined}
+              onRetry={() => void reloadSelectedFile(true)}
+              onBack={isNarrowDiff ? onBackToFiles : undefined}
+            />
+          </div>
         }
       />
     )

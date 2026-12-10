@@ -23,8 +23,10 @@ import {
   PopoverItem,
   resolveLocalizedText,
   useListKeyboardNav,
+  useScreenTabHost,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import { isImeComposingEvent, isVisibleElement } from './shortcuts.ts'
 
 export interface NoteLinkCompleterItem {
   vault: string
@@ -78,6 +80,8 @@ export function NoteLinkCompleter({
   onClose,
   className,
 }: NoteLinkCompleterProps): ReactNode {
+  const { active: screenActive } = useScreenTabHost()
+  const rootRef = useRef<HTMLDivElement | null>(null)
   const onPickRef = useRef(onPick)
   onPickRef.current = onPick
   const onCloseRef = useRef(onClose)
@@ -111,9 +115,12 @@ export function NoteLinkCompleter({
   navKeyDownRef.current = nav.onKeyDown
 
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return
+    if (!open || !screenActive || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing || event.keyCode === 229) {
+      if (isImeComposingEvent(event)) {
+        return
+      }
+      if (!isVisibleElement(rootRef.current, { checkInert: true, checkVisibilityStyle: true })) {
         return
       }
       if (event.key === 'Escape') {
@@ -136,7 +143,7 @@ export function NoteLinkCompleter({
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [open])
+  }, [open, screenActive])
 
   if (!open) {
     return null
@@ -164,6 +171,7 @@ export function NoteLinkCompleter({
 
   return (
     <div
+      ref={rootRef}
       className={rootClass}
       style={positionStyle}
       role="dialog"

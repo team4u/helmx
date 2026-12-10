@@ -34,6 +34,14 @@ const STATUS_BADGE: Readonly<Record<TierAvailabilityStatus, { tone: BadgeTone; c
   unavailable: { tone: 'warn', copy: C.statusUnavailable },
 }
 
+function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    event.nativeEvent?.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.keyCode === 229
+  )
+}
+
 export interface TierDetailDrawerProps {
   open: boolean
   mode: 'create' | 'edit'
@@ -92,7 +100,8 @@ export function TierDetailDrawer({
   const canSave = !busy && (mode === 'create' || dirty)
 
   const handleFormKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSave) {
+    if (isImeComposing(e)) return
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && canSave) {
       e.preventDefault()
       onSave()
     }
@@ -103,6 +112,7 @@ export function TierDetailDrawer({
       open={open}
       onClose={onClose}
       inline={inline}
+      initialFocus={missingEditingTarget ? 'container' : 'first-field'}
       className="tiers-drawer-shell"
       bodyClassName="tiers-drawer"
       title={

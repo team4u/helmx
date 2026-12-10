@@ -17,7 +17,7 @@ import {
   type RefObject,
 } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
-import { useKeepAliveBoundary, usePersistedState, type KeepAliveBoundaryHandle } from '@helmx/ui'
+import { useKeepAliveBoundary, usePersistedState, useScreenTabHost, type KeepAliveBoundaryHandle } from '@helmx/ui'
 import {
   useHostProfiles,
   usePluginContext,
@@ -50,6 +50,7 @@ import {
   type TerminalThemeMode,
 } from './types.ts'
 import { TerminalWsClient, type TerminalWsClientOptions } from './ws-client.ts'
+import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
 import {
   XtermManager,
   stripTerminalQueryResponses,
@@ -194,6 +195,8 @@ export function TerminalViewport({
   const profiles = useHostProfiles()
   const { plugins } = usePlugins()
   const viewportId = useId()
+  const { active: screenActive } = useScreenTabHost()
+  const effectiveActive = active && screenActive
   const keepAliveBoundary = useKeepAliveBoundary()
   const keepAliveBoundaryRef = useRef(keepAliveBoundary)
   keepAliveBoundaryRef.current = keepAliveBoundary
@@ -581,12 +584,15 @@ export function TerminalViewport({
   }
 
   useEffect(() => {
-    if (!pendingMobileLink || typeof document === 'undefined' || typeof window === 'undefined') return
+    if (!effectiveActive || !pendingMobileLink || typeof document === 'undefined' || typeof window === 'undefined') return
     const handleKeyDown = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || isImeComposingEvent(e)) return
+      if (!isTerminalElementVisible(mobileLinkPillRef.current)) return
       if (e.key === 'Escape') { e.preventDefault(); setPendingMobileLink(null) }
     }
     const handleOutside = (e: Event): void => {
       const pill = mobileLinkPillRef.current
+      if (!isTerminalElementVisible(pill)) return
       if (pill && e.target && pill.contains(e.target as Node)) return
       setPendingMobileLink(null)
     }
@@ -598,7 +604,7 @@ export function TerminalViewport({
       document.removeEventListener('pointerdown', handleOutside)
       document.removeEventListener('mousedown', handleOutside)
     }
-  }, [pendingMobileLink])
+  }, [effectiveActive, pendingMobileLink])
 
   const pendingMobileLinkMeta = useMemo(() => {
     if (!pendingMobileLink) return null
@@ -1502,6 +1508,7 @@ export function TerminalViewport({
           <TextSelectionOverlay
             text={selectSnapshot}
             terminal={terminal}
+            active={effectiveActive}
             onClose={() => setSelectMode(false)}
             onExtractLinks={() => { setSelectMode(false); handleOpenUrlDrawer() }}
             onAskHelmx={handleAskHelmx}
