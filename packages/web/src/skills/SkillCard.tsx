@@ -101,7 +101,6 @@ export function SkillCard({
             title={t('skills.card.copyCommandTitle', { command: slashCommand })}
             aria-label={t('skills.card.copyCommandTitle', { command: slashCommand })}
             onClick={(e) => void handleCopyCommand(e)}
-            onKeyDown={(e) => e.stopPropagation()}
           >
             {copied ? t('skills.card.copied') : slashCommand}
           </Button>

@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **Quiet Surface 单一真源**：CSS 固定 6 层 `@layer`；零 Emoji（统一 `HelmxIcon`）；三档高度 `32/28/22px`、`Button` 5 变体默认 `secondary`；全仓禁原生 `<select>` 与手写浮层。
 >   - **精确三类弹窗 + 3 档阅读标尺**：区分 URL 持久化弹窗（产物/工作区文件）、瞬态 `ActiveModal`（Omnibox/快捷键/更新日志）与局部 `<ModalDialog>`（目录选择器/图片灯箱）。
->   - **工程硬门禁**：所有 `:hover` 必须包在 `@media (hover: hover)` 内；`.tsx` 严守 Fast Refresh 只导组件与 TS 类型；全量设置写用 `PUT`，局部修改用 `PATCH`。
+>   - **工程硬门禁**：所有 `:hover` 必须包在 `@media (hover: hover)` 内；5 项键盘/焦点静态门禁（`focus-ring-erasure`、`no-positive-tabindex`、`no-nested-interactive`、`no-unconditional-keydown-stop`、`no-raw-global-keydown-in-plugin`）在 `pnpm check:hygiene` 与 `helmx plugins doctor` 双端 1:1 强制拦截；`.tsx` 严守 Fast Refresh 只导组件与 TS 类型；全量设置写用 `PUT`，局部修改用 `PATCH`。
 
 ---
 
@@ -48,6 +48,10 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
    - 常规内容与局部浮层：`--z-base`（`1`）-> `--z-composer-popover`（`40`）-> `--z-pane-popover`（`50`）
    - 状态横幅与移动端侧栏：`--z-banner`（`65`）-> `--z-mobile-nav`（`70`）-> `--z-mobile-backdrop`（`71`）-> `--z-mobile-drawer`（`72`）
    - 弹出菜单与模态系统：`--z-popover`（`80`）-> `--z-loading-overlay`（`95`）-> `--z-modal` / `--z-tooltip`（`100`）-> `--z-error-overlay`（`105`）-> `--z-dialog-top`（`120`）-> `--z-toast`（`9000`）
+4. **双令牌焦点环（WCAG >= 3:1）与键盘可达容器**：
+   - [tokens.css](../../packages/ui/src/tokens.css) 锁定统一高对比度焦点令牌：浅色主题 `--border-focus: #52525e`、`--focus-ring: rgba(28, 28, 33, 0.58)`（柔和态 `--focus-ring-soft: rgba(28, 28, 33, 0.50)`）；深色主题 `--border-focus: #9a9aa8`、`--focus-ring: rgba(255, 255, 255, 0.56)`（柔和态 `--focus-ring-soft: rgba(255, 255, 255, 0.44)`），并在 [base.css](../../packages/ui/src/base.css) 中通过 `@media (forced-colors: active)` 锁定 `outline: 2px solid CanvasText !important` 保障系统高对比度模式永不被覆盖；
+   - **长滚动只读容器**：独立可滚动阅读区域（如 `.timeline-scroll`、`.workbench-body`、`.preview-modal-body`、`.skill-reader-scroll`）设置 `tabIndex={0}` 与 `role="region"`（配合 `box-shadow: inset 0 0 0 2px var(--focus-ring)`），确保键盘用户聚焦后可直接用 `PageUp`/`PageDown`/方向键翻页阅读；
+   - **可缩放平移舞台（`<ZoomPanStage>`）**：舞台根节点内置 `tabIndex={0}`、`role="region"` 与容器级 `onKeyDown`，聚焦后支持四向方向键平移画布以及 `+`/`-`/`0` 缩放与重置。
 
 ---
 
@@ -104,6 +108,12 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
    - **`>= 1024px`（`RIGHT_STAGE_INLINE_MIN_WIDTH`）**：右侧统一舞台切换为非模态内联分栏（`.helmx-right-pane`），工作台与会话视图均按容器查询 `@container` 随实际分配宽度自适应排版；`< 1024px` 时统一降级为单层叠加对话框（`.right-stage-overlay-dialog`）。
 2. **触控设备可达性**：在 `(max-width: 680px), (pointer: coarse)` 下增大高频按钮点击热区（如抽屉关闭按钮保障 `44px x 44px`），不把关键操作按钮藏在仅桌面端鼠标悬停才触发的隐式面板中。
 3. **`:hover` 媒介门禁（CI 强制检查）**：全部 CSS 中的 `:hover` 规则**必须置于 `@media (hover: hover) { ... }` 内**（或配套 `@media (hover: none)` 显式覆盖），杜绝移动端点击后持续粘滞悬停底色。
+4. **全键盘与焦点静态卫生门禁（`pnpm check:hygiene` 与 `helmx plugins doctor` 1:1 强制拦截）**：
+   - **`focus-ring-erasure`**（CSS）：禁止 `:focus-visible` 规则同时擦除 `outline`（`none`/`0`）与 `box-shadow: none` 且既无显式焦点边框/令牌（`border-color`、`border`、`--border-focus`、`--accent`、`--focus-ring`），又无同样式表内的 `:has(<selector>)` 委托焦点环或 `<selector>::after`/`::before` 焦点指示条（`:focus:not(:focus-visible)` 不受限）；
+   - **`no-positive-tabindex`**（TSX）：禁止任何大于 `0` 的静态正整数 `tabIndex`（仅允许 `0` 或 `-1` 维持自然 DOM Tab 序）；
+   - **`no-nested-interactive`**（TSX）：禁止在 JSX 子树中静态嵌套交互元素（`button`、`a`、`Button`、`IconButton`），行内次级动作必须采用兄弟槽位；
+   - **`no-unconditional-keydown-stop`**（TSX）：禁止 `onKeyDown` 箭头/函数表达式无条件调用 `*.stopPropagation()` / `*.stopImmediatePropagation()`（必须按具体按键或条件门控，以免阻断全局快捷键与 `<List>`/`<CardGrid>` 方向键漫游）；
+   - **`no-raw-global-keydown-in-plugin`**（TSX，插件客户端专用）：禁止插件客户端代码直挂裸 `window`/`document`/`globalThis.addEventListener('keydown'|'keyup', ...)`，应改用 `ctx.ui.command` + `usePluginCommand` 或容器级 `onKeyDown`；仅当捕获期按键录制或非聚焦浮层确无法在容器层完成时，允许在同行或上一行附带带非空原因的窄豁免注释 `// helmx-hygiene-allow(no-raw-global-keydown-in-plugin): <原因>`（且处理器内必须门控 `screenActive`、DOM 可见性与 IME）。
 
 ---
 

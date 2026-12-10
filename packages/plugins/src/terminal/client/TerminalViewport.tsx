@@ -596,6 +596,7 @@ export function TerminalViewport({
       if (pill && e.target && pill.contains(e.target as Node)) return
       setPendingMobileLink(null)
     }
+    // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): dismiss floating mobile link confirmation pill on Esc while focus stays in xterm (gated by effectiveActive/visibility/IME)
     window.addEventListener('keydown', handleKeyDown)
     document.addEventListener('pointerdown', handleOutside)
     document.addEventListener('mousedown', handleOutside)

@@ -52,7 +52,7 @@ import {
   runManagedCommand,
   runSequentiallyDetailed,
 } from '../../../../scripts/lib/spawn-checked.mjs'
-import { collectSourceCssFiles, findUngatedHoverRules } from '../../../../scripts/lib/css-hygiene.mjs'
+import { collectSourceCssFiles, findFocusRingErasureRules, findUngatedHoverRules } from '../../../../scripts/lib/css-hygiene.mjs'
 import { analyzeUiSource, collectSourceUiFiles } from '../../../../scripts/lib/ui-hygiene.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
@@ -1488,6 +1488,140 @@ export function LegacyClean({ active, variant, suffix }: { active: boolean; vari
   )
 
   assert.deepEqual(clean.violations, [])
+})
+
+test('css-hygiene: findFocusRingErasureRules rejects :focus-visible erasing both outline & box-shadow without focus ring/border or delegation, while allowing explicit rings, borders, :not(:focus-visible), :has() delegation, and ::after focus bars', () => {
+  const bad = findFocusRingErasureRules(`/* 1: clean comment */
+.bad-both:focus-visible { outline: none; box-shadow: none; }
+.bad-zero:focus-visible { outline: 0; background: var(--bg-hover); box-shadow: none !important; }
+.bad-has-no-ring:focus-visible { outline: none; box-shadow: none; }
+.parent:has(.bad-has-no-ring:focus-visible) { background: var(--bg-hover); }
+.bad-partial-a:focus-visible,
+.bad-partial-b:focus-visible { outline: none; box-shadow: none; }
+.wrap:has(.bad-partial-a:focus-visible) { box-shadow: 0 0 0 2px var(--focus-ring); }
+`)
+  assert.deepEqual(
+    bad.map((v) => ({ line: v.line, selector: v.selector })),
+    [
+      { line: 2, selector: '.bad-both:focus-visible' },
+      { line: 3, selector: '.bad-zero:focus-visible' },
+      { line: 4, selector: '.bad-has-no-ring:focus-visible' },
+      { line: 6, selector: '.bad-partial-a:focus-visible, .bad-partial-b:focus-visible' },
+    ],
+  )
+
+  const clean = findFocusRingErasureRules(`/* 1 */
+.ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+.ok-border:focus-visible { outline: none; box-shadow: none; border-color: var(--border-focus); }
+.ok-border-shorthand:focus-visible { outline: 0; box-shadow: none; border: 1px solid var(--accent); }
+.ok-outline-only:focus-visible { outline: none; }
+.ok-not-focus-visible:focus:not(:focus-visible) { outline: none; box-shadow: none; }
+.row:has(.row-btn:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.row-btn:focus-visible { outline: none; box-shadow: none; }
+.resizer:focus-visible { outline: none; box-shadow: none; }
+.resizer:focus-visible::after { opacity: 1; background: var(--accent); }
+@keyframes spin { from { outline: none; box-shadow: none; } to { opacity: 1; } }
+`)
+  assert.deepEqual(clean, [])
+})
+
+test('ui-hygiene: keyboard hygiene rules enforce no-positive-tabindex, no-nested-interactive, no-unconditional-keydown-stop, and no-raw-global-keydown-in-plugin', () => {
+  const badPlugin = analyzeUiSource(
+    ts,
+    'packages/plugins/src/demo/client/index.tsx',
+    `import { Button, IconButton } from '@helmx/ui'
+export function BadKeyboard({ active }: { active: boolean }) {
+  window.addEventListener('keydown', () => {})
+  document.addEventListener("keyup", () => {})
+  globalThis.window?.addEventListener(\`keydown\`, () => {})
+  // helmx-hygiene-allow(no-raw-global-keydown-in-plugin):
+  window.addEventListener('keydown', () => {})
+  return (
+    <div tabIndex={1} onKeyDown={(e) => e.stopPropagation()}>
+      <span tabIndex="2" onKeyDown={(e) => { e.stopPropagation() }} />
+      <div tabIndex={active ? 3 : -1} onKeyDown={function (e) { e.preventDefault(); e.stopImmediatePropagation() }} />
+      <button type="button">
+        <span><a href="#x">Nested link</a></span>
+        <Button>Nested button</Button>
+      </button>
+      <a href="#y"><IconButton icon="x" label="Close" /></a>
+    </div>
+  )
+}
+`,
+  )
+  assert.deepEqual(
+    badPlugin.violations.map((v) => ({ line: v.line, rule: v.rule })),
+    [
+      { line: 3, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 4, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 5, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 7, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 9, rule: 'no-positive-tabindex' },
+      { line: 9, rule: 'no-unconditional-keydown-stop' },
+      { line: 10, rule: 'no-positive-tabindex' },
+      { line: 10, rule: 'no-unconditional-keydown-stop' },
+      { line: 11, rule: 'no-positive-tabindex' },
+      { line: 11, rule: 'no-unconditional-keydown-stop' },
+      { line: 13, rule: 'no-nested-interactive' },
+      { line: 14, rule: 'no-nested-interactive' },
+      { line: 16, rule: 'no-nested-interactive' },
+    ],
+  )
+
+  const cleanPlugin = analyzeUiSource(
+    ts,
+    'packages/plugins/src/demo/client/clean.tsx',
+    `import { Button, IconButton, Screen } from '@helmx/ui'
+export function CleanKeyboard({ active, refEl }: { active: boolean; refEl: HTMLElement | null }) {
+  refEl?.addEventListener('keydown', () => {})
+  window.addEventListener('resize', () => {})
+  window.removeEventListener('keydown', () => {})
+  // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): capture-phase macro chord recorder
+  window.addEventListener('keydown', () => {}, true)
+  return (
+    <Screen title="Ok" actions={<Button>Sibling action</Button>}>
+      <div
+        tabIndex={active ? 0 : -1}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape') e.stopPropagation()
+        }}
+      >
+        <div
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') return
+            e.stopPropagation()
+          }}
+        />
+        <div
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            e.key === 'Enter' && e.stopPropagation()
+          }}
+        />
+        <Button onClick={() => {}} tooltip={<a href="#help">Help</a>}>Open</Button>
+        <IconButton icon="x" label="Close" />
+      </div>
+    </Screen>
+  )
+}
+`,
+  )
+  assert.deepEqual(cleanPlugin.violations, [])
+
+  // Host @helmx/web files are exempt from plugin-only no-raw-global-keydown-in-plugin
+  const hostWeb = analyzeUiSource(
+    ts,
+    'packages/web/src/shell/global-keys.tsx',
+    `export function HostShell() {
+  window.addEventListener('keydown', () => {})
+  document.addEventListener('keyup', () => {})
+  return <div tabIndex={0} />
+}
+`,
+  )
+  assert.deepEqual(hostWeb.violations, [])
 })
 
 test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx and packages/plugins/src/*/client/**/*.tsx, sorted', () => {

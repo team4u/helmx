@@ -166,15 +166,25 @@ flowchart LR
 
 ## 6. 全局导航快捷键体系
 
-`use-global-shortcuts.ts` 与 `shortcuts-model.ts` 集中维护宿主快捷键（含 `Mod+B` 折叠桌面端侧栏、`Mod+Shift+O` 新建话题以及命令面板/快捷键总览等），并与协议保留集合 `RESERVED_PLUGIN_COMMAND_SHORTCUTS` 严格对齐：
+[use-global-shortcuts.ts](../../packages/web/src/lib/use-global-shortcuts.ts) 与 [shortcuts-model.ts](../../packages/web/src/shell/shortcuts-model.ts) 集中维护宿主单源快捷键，并与协议层 [shortcut.ts](../../packages/protocol/src/shortcut.ts) 的 `RESERVED_PLUGIN_COMMAND_SHORTCUTS`（`Mod+K`、`Mod+/`、`Mod+J`、`Mod+I`、`Mod+B`、`Mod+G`、`Mod+Shift+O`、`Ctrl+;`、`Ctrl+L`、`Ctrl+O`）严格对齐：
 
-- 在输入框组合输入法（IME `isComposing`）阶段自动抑制快捷键触发；
-- 系统保留按键由内核在插件注册阶段提前拒绝冲突，确保跨浏览器与跨插件场景下全局导航和弦的响应永远确定可靠；
-- `Alt+↑` / `Alt+↓` 按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析，不回绕；未打开的目标会话以单槽 `preview` 打开避免扫读爆标签），导航后把焦点交回目标会话输入框；`Alt+W` 关闭当前聚焦的主工作区标签或右侧分屏标签（不与浏览器 `Mod+W` 关窗快捷键冲突，兼顾 macOS `Option+W` 物理键码 `KeyW`）。
+- **严格平台 `Mod` 语义（`isModModifier`）**：Apple 平台仅匹配 `Cmd`（`metaKey && !ctrlKey`），Linux/Windows 仅匹配 `Ctrl`（`ctrlKey && !metaKey`）——绝不劫持 macOS 下的 POSIX `Ctrl+<key>` 终端/编辑和弦；输入法组合期（IME `isComposing`）自动抑制快捷键触发，系统保留按键在插件注册阶段由内核提前拒绝冲突；
+- **全局导航与视图控制和弦**：
+  - **`F6` / `Shift+F6`（顶层焦点区域循环 & 终端逃生舱）**：按确定性可见区域序（`sidebar` -> `primary` -> `split` -> `docked` -> `minimized-bar`）正/反向切换焦点并同步更新 `focusedPanel`；`builtin:terminal` 在 xterm 键盘钩子中对裸 `F6`/`Shift+F6`（以及 macOS `Cmd+*` 和跨平台 `Alt+W`/`Alt+↑/↓`/`Alt+[/]`/`Alt+Shift+T` 宿主导航和弦）显式返回 `false` 放行，确保焦点进入 PTY 终端后始终存在无鼠标逃生路径；
+  - **`Alt+[` / `Alt+]`（同舞台前后标签切换）**：按当前聚焦面板（`primary` 主工作区标签条或 `split` 右侧舞台标签条）循环切换相邻标签；
+  - **`Alt+W` / `Alt+Shift+T`（关闭 / 恢复最近关闭标签）**：`Alt+W` 关闭当前聚焦主标签或右侧分屏标签（避开浏览器 `Mod+W`，兼顾 macOS `Option+W` 物理键码 `KeyW`）；`Alt+Shift+T` 恢复最近关闭的工作区标签（`recentlyClosed`）；
+  - **`Alt+↑` / `Alt+↓`（工作集相邻会话扫读）**：按侧栏工作集显示顺序切换上一条 / 下一条会话（`SidebarConversationList` 经 `store.setSidebarWorkingSet` 发布可见根会话顺序，`resolveAdjacentConversationId` 纯函数解析、不回绕；未打开的目标会话以单槽 `preview` 打开避免扫读爆标签），导航后把焦点交回目标会话输入框；
+  - **裸 `/`（当前面板工具栏检索聚焦）**：焦点不在可编辑控件且无打开浮层时，优先聚焦当前聚焦面板内 `<ScreenToolbar>` 的 `<SearchBox>` 输入框，缺失时回退至可见侧栏过滤输入框或筛选切换按钮；
+  - **`Mod+G`（会话大纲浮层切换）**：按当前聚焦面板（含右屏会话或内联伴生工作台回落主会话）派发 `helmx:shortcut`（`action: 'toggle-outline'`）开关对话大纲弹出层；
+  - **`Mod+K` / `Mod+/` / `Mod+B` / `Mod+J` / `Mod+I` / `Mod+Shift+O` / `Ctrl+L` / `Ctrl+;` / `Ctrl+O`**：分别对应命令面板、快捷键总览、折叠侧栏、展开/收起右侧舞台、聚焦输入框、新建话题/待命页切角色、模型切换器、输入框 `+` 菜单与过程分组折叠。
+- **统一 `Escape` 分层退出栈**：自顶向下按确定优先级消费，任一层命中即停止向下泄漏——① IME 组合态 / 已被子组件 `defaultPrevented` / 已打开模态与弹层（`hasAnyOpenOverlay`）/ 顶栏行内重命名输入（`isInlineInputEscapeTarget`）与非模态侧边停靠检视窗（`isDockedWindowEscapeTarget`）仅清空 `Esc × 2` 预备态而不穿透；② 右侧舞台放大态（`rightMaximized`，且焦点不在右侧可编辑控件内）优先还原分屏；③ 焦点在右侧分屏工作台或斜体预览标签（且非右侧可编辑控件）时关闭该右侧标签；④ 当前聚焦面板为运行中/阻塞/压缩中的会话时触发 `Esc × 2` 两次确认中止；⑤ 主舞台聚焦但右侧存在斜体预览标签（且非右侧可编辑控件）时关闭该预览标签。
+- **作用域化插件命令（`CommandSpec`）与 `ShortcutsModal` 当前视图投影**：
+  - 插件通过 `ctx.ui.command({ id, title, shortcut, screenIds?, surfaces?, target?: 'command:<id>' | ... })` 声明快捷键：声明非空 `screenIds` 时允许页面作用域裸单键（如 `N`），仅当激活面板停留在所属插件的对应 Screen 且焦点不在可编辑控件/浮层内时触发；`target: 'command:<id>'` 声明纯前端命令路由，宿主触发快捷键或 Omnibox 执行时统一派发 `helmx:shortcut`（`action: 'run-plugin-command'`, `panel`, `pluginId`, `commandId`），客户端通过 `@helmx/plugin-client` 的 `usePluginCommand(commandId, handler, { enabled?, containerRef? })` 消费（自动门控 `useScreenTabHost().active` 与 `[data-helmx-panel]` 面板归属，确保 `<Activity mode="hidden">` 后台页签与另一分栏永不误触发）；
+  - [ShortcutsModal.tsx](../../packages/web/src/modals/ShortcutsModal.tsx) 消费 `buildShortcutCatalog({ pluginCommands, composerCompleters, activeTarget, locale })` 单一真源，按当前激活目标自动投影 **`current-view`（当前视图，聚合匹配 `screenIds` 的插件快捷键）** 以及 `navigation` / `conversation` / `composer` / `lists` 五组目录，零插件 ID 硬编码。
 
 ### 6.1 全键盘操作契约
 
-- **列表与网格漫游**：`@helmx/ui` `useArrowItemNavigation({ itemSelector, orientation: 'vertical' | 'grid', roving })` 用方向键在真实可聚焦项间移动焦点；`roving: true` 时容器只保留一个 Tab 停靠点（WAI-ARIA composite：初值取 `aria-current="page"` 项，之后跟随焦点）。侧栏三个空间（会话工作集 / 视图 / 设置）均启用 roving，行尾 `...` 与分屏按钮 `tabIndex=-1`、由 `→` 到达、`←` 返回；`CardGrid` 内建 `SelectCard` 触发器的四向漫游但不改 Tab 顺序；会话总览卡片网格同样四向漫游。带修饰键的事件（含 `Alt+↑/↓`）一律不拦截。
+- **列表与网格单停靠点漫游**：`@helmx/ui` `useArrowItemNavigation({ itemSelector, rowSelector, rowActionSelector, orientation: 'vertical' | 'grid', roving })` 用方向键在真实可聚焦项间移动焦点；`roving: true` 时容器只保留一个 Tab 停靠点（WAI-ARIA composite：初值取 `aria-current="page"` 项，之后跟随焦点）。`<List>` 与 `<CardGrid>` 默认启用 `keyboardNav = true` 单停靠点漫游，`→` 步入行尾/卡片操作区（`tabIndex=-1`）、`←` 返回主触发器；侧栏三个空间（会话工作集 / 视图 / 设置）与会话总览卡片网格同样遵循该契约；带修饰键的事件（含 `Alt+↑/↓`）一律不拦截。
 - **弹层焦点归还**：Radix ≥ 1.3 的模态关闭只回焦 `DialogTrigger`，而 Helmx 抽屉/弹窗均为 URL 驱动无 trigger；`DialogContent` / `ModalDialog` 统一经 `useDialogFocusReturn` 记录打开前的焦点元素并在关闭时归还（消费方 `onCloseAutoFocus` 调 `preventDefault` 可接管）。
-- **抽屉首焦点**：`DetailDrawer initialFocus="first-field"` 让新建/编辑表单抽屉直接聚焦首个表单控件（角色、新建节点），只读详情保持聚焦容器以播报标题。
-- **跳转链接与时间线**：`App` 首个 Tab 停靠点是「跳到主内容」（聚焦 `<main tabIndex=-1>`）；`.timeline-scroll` 为 `role="region"` 的 Tab 停靠点，聚焦后 PageUp / PageDown 可翻页阅读。
+- **抽屉首焦点与表单提交**：`DetailDrawer` 只读详情保持 `initialFocus="container"`（播报标题）；新建/编辑表单抽屉传 `initialFocus="first-field"` 自动聚焦首个可用表单控件，并通过 `onSubmit` 原生支持 `Mod+Enter` 提交（内置 `isImeComposingEvent` 输入法防误触）。
+- **跳转链接、可滚动区与缩放画布**：`App` 首个 Tab 停靠点是「跳到主内容」（聚焦 `<main tabIndex=-1>`）；长滚动阅读容器（`.timeline-scroll`、`.workbench-body`、`.preview-modal-body`、`.skill-reader-scroll`）与 `<ZoomPanStage>` 均为 `tabIndex={0}` + `role="region"` 停靠点，聚焦后分别支持 `PageUp`/`PageDown` 翻页与四向方向键平移。

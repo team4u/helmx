@@ -305,6 +305,7 @@ export function TextSelectionOverlay({
         onClose()
       }
     }
+    // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): dismiss non-focusable <pre> text selection overlay on Esc (gated by screenActive/visibility/IME)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [isActiveOverlay, onClose])

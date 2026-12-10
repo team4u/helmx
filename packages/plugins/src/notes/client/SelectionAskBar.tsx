@@ -130,6 +130,7 @@ export function SelectionAskBar({
         onDismiss()
       }
     }
+    // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): dismiss floating reading-selection bar on Esc while prose selection owns focus (gated by visible/screenActive/visibility/IME)
     document.addEventListener('keydown', handleKeyDown)
     return () => {
       document.removeEventListener('keydown', handleKeyDown)

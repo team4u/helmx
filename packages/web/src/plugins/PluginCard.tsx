@@ -151,9 +151,6 @@ export function PluginCard({
                 e.stopPropagation()
                 void onUpdate()
               }}
-              onKeyDown={(e) => {
-                e.stopPropagation()
-              }}
             />
           )}
           {primaryScreen !== null && actions !== null && (
@@ -171,9 +168,6 @@ export function PluginCard({
                     pluginId: primaryScreen.pluginId,
                     screenId: primaryScreen.screenId,
                   })
-                }}
-                onKeyDown={(e) => {
-                  e.stopPropagation()
                 }}
               >
                 {t('plugins.openView')}
@@ -196,18 +190,12 @@ export function PluginCard({
                     { split: true },
                   )
                 }}
-                onKeyDown={(e) => {
-                  e.stopPropagation()
-                }}
               />
             </>
           )}
           <div
             className="plugin-card-switch-wrap shrink-0"
             onClick={(e) => {
-              e.stopPropagation()
-            }}
-            onKeyDown={(e) => {
               e.stopPropagation()
             }}
           >

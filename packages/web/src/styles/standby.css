@@ -80,7 +80,7 @@
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .agent-standby-profile-trigger[aria-expanded="true"] { background: var(--bg-hover); border-color: var(--border-strong); }
-.agent-standby-profile-trigger:focus-visible { outline: none; background: var(--bg-hover); color: var(--fg); box-shadow: none; }
+.agent-standby-profile-trigger:focus-visible { outline: none; background: var(--bg-hover); border-color: var(--border-focus); color: var(--fg); box-shadow: 0 0 0 2px var(--focus-ring); }
 .agent-standby-profile-trigger-chevron {
   flex-shrink: 0;
   color: var(--fg-muted);

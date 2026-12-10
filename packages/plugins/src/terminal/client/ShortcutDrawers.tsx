@@ -725,6 +725,7 @@ export function TerminalShortcutsDrawer({
         appendSteps([step])
       }
     }
+    // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): capture-phase macro chord recorder while recording is active (gated by screenActive/visibility/IME)
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [open, screenActive, editing, recording, editorMode, appendSteps])

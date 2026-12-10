@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as ts from 'typescript';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
+import { collectSourceCssFiles, findFocusRingErasureRules, findUngatedHoverRules } from '../../../scripts/lib/css-hygiene.mjs';
 import { analyzeUiSource, collectSourceUiFiles } from '../../../scripts/lib/ui-hygiene.mjs';
 import { doctorPluginDir } from '../src/plugin-doctor.js';
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../src/plugin-ui-hygiene.js';
@@ -306,6 +307,74 @@ export function MainScreen() {
       expectedLocation: 'client/styles.css:2:hover-media-gate',
       expectedRule: 'hover-media-gate',
     },
+    {
+      id: 'ext-bad-css-focus-ring-erasure',
+      tsx: `import './styles.css'
+export function MainScreen() {
+  return <button type="button" className="row-btn">Row</button>
+}
+`,
+      css: `.row-btn:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+`,
+      expectedLocation: 'client/styles.css:1:focus-ring-erasure',
+      expectedRule: 'focus-ring-erasure',
+    },
+    {
+      id: 'ext-bad-positive-tabindex',
+      tsx: `export function MainScreen() {
+  return (
+    <div tabIndex={2}>Bad tab order</div>
+  )
+}
+`,
+      expectedLocation: 'client/index.tsx:3:no-positive-tabindex',
+      expectedRule: 'no-positive-tabindex',
+    },
+    {
+      id: 'ext-bad-nested-interactive',
+      tsx: `import { Button, IconButton } from '@helmx/ui'
+export function MainScreen() {
+  return (
+    <Button>
+      <IconButton icon="x" label="Remove" />
+    </Button>
+  )
+}
+`,
+      expectedLocation: 'client/index.tsx:5:no-nested-interactive',
+      expectedRule: 'no-nested-interactive',
+    },
+    {
+      id: 'ext-bad-unconditional-keydown-stop',
+      tsx: `export function MainScreen() {
+  return (
+    <div onKeyDown={(e) => e.stopPropagation()}>
+      Content
+    </div>
+  )
+}
+`,
+      expectedLocation: 'client/index.tsx:3:no-unconditional-keydown-stop',
+      expectedRule: 'no-unconditional-keydown-stop',
+    },
+    {
+      id: 'ext-bad-raw-global-keydown',
+      tsx: `import { useEffect } from 'react'
+export function MainScreen() {
+  useEffect(() => {
+    const fn = () => {}
+    window.addEventListener('keydown', fn)
+    return () => window.removeEventListener('keydown', fn)
+  }, [])
+  return <div>View</div>
+}
+`,
+      expectedLocation: 'client/index.tsx:5:no-raw-global-keydown-in-plugin',
+      expectedRule: 'no-raw-global-keydown-in-plugin',
+    },
   ];
 
   for (const tc of cases) {
@@ -439,4 +508,97 @@ export function EdgeCorpus({ active, variant, suffix }: { active: boolean; varia
     }
   }
   assert.deepEqual(mismatches, [], `zero-dep scanner drifted from AST scanner:\n${mismatches.join('\n')}`);
+});
+
+test('plugin-ui-hygiene keyboard TSX & CSS scanners match in-repo AST/CSS scanners 1:1 across edge corpus and all repo CSS files', () => {
+  const kbCorpus = `import { Button, IconButton, Screen } from '@helmx/ui'
+export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | null }) {
+  window.addEventListener('keydown', () => {})
+  document.addEventListener('keyup', () => {})
+  globalThis.document?.addEventListener(\`keydown\`, () => {})
+  // helmx-hygiene-allow(no-raw-global-keydown-in-plugin):
+  window.addEventListener('keydown', () => {})
+  // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): capture-phase macro recorder
+  window.addEventListener('keydown', () => {}, true)
+  el?.addEventListener('keydown', () => {})
+  window.addEventListener('resize', () => {})
+  return (
+    <Screen title="T" actions={<Button><a href="#nested">Bad</a></Button>}>
+      <div tabIndex={1} onKeyDown={(e) => e.stopPropagation()} />
+      <div tabIndex="2" onKeyDown={(e) => { e.stopPropagation() }} />
+      <div tabIndex={active ? 3 : -1} onKeyDown={function (e) { e.preventDefault(); e.stopImmediatePropagation() }} />
+      <div tabIndex={0} onKeyDown={(e) => { if (e.key !== 'Escape') e.stopPropagation() }} />
+      <div tabIndex={-1} onKeyDown={(e) => { if (e.key === 'Escape') return; e.stopPropagation() }} />
+      <div tabIndex={active ? 0 : -1} onKeyDown={(e) => { e.key === 'Enter' && e.stopPropagation() }} />
+      <button type="button">
+        <span><IconButton icon="x" label="Close" /></span>
+      </button>
+      <Button tooltip={<a href="#ok">Ok</a>}>Trigger</Button>
+    </Screen>
+  )
+}
+`;
+
+  const zeroDepKb = scanPluginTsxUiHygiene('client/kb.tsx', kbCorpus);
+  const astKb = analyzeUiSource(ts, 'client/kb.tsx', kbCorpus).violations;
+  assert.deepEqual(zeroDepKb, astKb, 'zero-dep TSX scanner must match AST scanner on keyboard edge corpus');
+  assert.deepEqual(
+    zeroDepKb.map((v) => ({ line: v.line, rule: v.rule })),
+    [
+      { line: 3, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 4, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 5, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 7, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 13, rule: 'no-nested-interactive' },
+      { line: 14, rule: 'no-positive-tabindex' },
+      { line: 14, rule: 'no-unconditional-keydown-stop' },
+      { line: 15, rule: 'no-positive-tabindex' },
+      { line: 15, rule: 'no-unconditional-keydown-stop' },
+      { line: 16, rule: 'no-positive-tabindex' },
+      { line: 16, rule: 'no-unconditional-keydown-stop' },
+      { line: 21, rule: 'no-nested-interactive' },
+    ],
+  );
+
+  const cssCorpus = `.bad-a:focus-visible { outline: none; box-shadow: none; }
+.bad-b:focus-visible { outline: 0; background: var(--bg-hover); box-shadow: none !important; }
+.ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus-ring); }
+.ok-border:focus-visible { outline: none; box-shadow: none; border-color: var(--border-focus); }
+.ok-not:focus:not(:focus-visible) { outline: none; box-shadow: none; }
+.row:has(.row-btn:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-ring); }
+.row-btn:focus-visible { outline: none; box-shadow: none; }
+.resizer:focus-visible { outline: none; box-shadow: none; }
+.resizer:focus-visible::after { opacity: 1; background: var(--accent); }
+.ungated:hover { color: red; }
+`;
+  const zeroDepCss = scanPluginCssUiHygiene('client/kb.css', cssCorpus);
+  const expectedCss = [
+    ...findUngatedHoverRules(cssCorpus).map((v) => ({ line: v.line, rule: 'hover-media-gate' })),
+    ...findFocusRingErasureRules(cssCorpus).map((v) => ({ line: v.line, rule: 'focus-ring-erasure' })),
+  ].sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+  assert.deepEqual(
+    zeroDepCss.map((v) => ({ line: v.line, rule: v.rule })),
+    expectedCss,
+  );
+  assert.deepEqual(expectedCss, [
+    { line: 1, rule: 'focus-ring-erasure' },
+    { line: 2, rule: 'focus-ring-erasure' },
+    { line: 10, rule: 'hover-media-gate' },
+  ]);
+
+  const repoCssFiles = collectSourceCssFiles(repoRoot);
+  assert.ok(repoCssFiles.length > 0, 'expected repo CSS files for cross-validation');
+  const cssMismatches: string[] = [];
+  for (const rel of repoCssFiles) {
+    const css = readFileSync(join(repoRoot, rel), 'utf8');
+    const zeroDep = scanPluginCssUiHygiene(rel, css).map((v) => ({ line: v.line, rule: v.rule }));
+    const repoScan = [
+      ...findUngatedHoverRules(css).map((v) => ({ line: v.line, rule: 'hover-media-gate' })),
+      ...findFocusRingErasureRules(css).map((v) => ({ line: v.line, rule: 'focus-ring-erasure' })),
+    ].sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+    if (JSON.stringify(zeroDep) !== JSON.stringify(repoScan)) {
+      cssMismatches.push(`${rel}\n  repo: ${JSON.stringify(repoScan)}\n  zeroDep: ${JSON.stringify(zeroDep)}`);
+    }
+  }
+  assert.deepEqual(cssMismatches, [], `zero-dep CSS scanner drifted from css-hygiene.mjs:\n${cssMismatches.join('\n')}`);
 });

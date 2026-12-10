@@ -139,6 +139,7 @@ export function NoteLinkCompleter({
         navKeyDownRef.current(event)
       }
     }
+    // helmx-hygiene-allow(no-raw-global-keydown-in-plugin): capture-phase [[ link completer navigation while caret stays in editor (gated by open/screenActive/visibility/IME)
     document.addEventListener('keydown', handleKeyDown, true)
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true)

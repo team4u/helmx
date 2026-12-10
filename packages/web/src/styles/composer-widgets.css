@@ -134,6 +134,7 @@
 .composer-model-popover .popover-item.composer-model-row[data-current='true'] { background: var(--bg-subtle); }
 .composer-model-popover .popover-item.composer-model-row:has(.composer-model-row-main:focus-visible),
 .composer-model-popover .popover-item.composer-model-row.popover-item-active { background: var(--nav-list-hover-bg); color: var(--fg); }
+.composer-model-popover .popover-item.composer-model-row:has(.composer-model-row-main:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-ring); }
 @media (hover: hover) {
   .composer-model-popover .popover-item.composer-model-row:hover { background: var(--nav-list-hover-bg); color: var(--fg); }
   .composer-model-popover .composer-model-row-levels { opacity: 0; transition: opacity var(--dur-fast) ease; }

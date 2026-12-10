@@ -5,8 +5,8 @@
  * Rules are documented in the scripts/lib/test-hygiene.mjs header comment:
  *   no-node-test-import / skip-without-reason / suite-timeout-env /
  *   unsafe-dom-assert / cross-package-test-helper（AGENTS §5）。
- *   hover-media-gate（scripts/lib/css-hygiene.mjs，AGENTS §5：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；逗号 OR 列表与 not 分支不算门禁）。
- *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class（scripts/lib/ui-hygiene.mjs，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名）。
+ *   hover-media-gate / focus-ring-erasure（scripts/lib/css-hygiene.mjs，AGENTS §5 & docs/conventions/web-frontend.md：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；:focus-visible 禁同时擦除 outline 与 box-shadow 且无显式焦点框或同表委托环）。
+ *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class / no-positive-tabindex / no-nested-interactive / no-unconditional-keydown-stop / no-raw-global-keydown-in-plugin（scripts/lib/ui-hygiene.mjs，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名、禁正数 tabIndex、禁静态嵌套交互元素、禁 onKeyDown 无条件 stopPropagation、插件客户端禁裸 window/document keydown/keyup 监听）。
  * All rules run uniformly in both whole-repo mode and --changed/--files mode with zero
  * baseline exemptions and fail unconditionally.
  *
@@ -30,7 +30,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectChangedFiles, GitChangeError } from './lib/git-changes.mjs';
-import { collectSourceCssFiles, findUngatedHoverRules } from './lib/css-hygiene.mjs';
+import { collectSourceCssFiles, findFocusRingErasureRules, findUngatedHoverRules } from './lib/css-hygiene.mjs';
 import { analyzeUiSource, collectSourceUiFiles } from './lib/ui-hygiene.mjs';
 import {
   analyzeTestSource,
@@ -42,7 +42,7 @@ import {
 } from './lib/test-hygiene.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HYGIENE_CACHE_SCHEMA_VERSION = 5;
+const HYGIENE_CACHE_SCHEMA_VERSION = 6;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
 const RULE_SOURCE_FILES = [
   'scripts/check-test-hygiene.mjs',
@@ -316,9 +316,10 @@ for (const rel of files) {
   totals.helperImports += report.stats.helperImports;
 }
 
-// CSS :hover 门禁与模式无关：源码样式表体量很小，--changed/--files 模式下同样全量扫描。
+// CSS 卫生门禁（:hover 门禁 + :focus-visible 焦点环擦除）与模式无关：源码样式表体量很小，--changed/--files 模式下同样全量扫描。
 const cssFiles = collectSourceCssFiles(repoRoot);
 let ungatedHoverRules = 0;
+let focusRingErasureRules = 0;
 for (const rel of cssFiles) {
   const abs = path.join(repoRoot, rel);
   const cacheKey = toPosixPath(rel);
@@ -336,7 +337,21 @@ for (const rel of cssFiles) {
       console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
       process.exit(2);
     }
-    cssViolations = findUngatedHoverRules(source);
+    const hoverViolations = findUngatedHoverRules(source).map((v) => ({
+      file: rel,
+      line: v.line,
+      rule: 'hover-media-gate',
+      message: `":hover" rule must sit inside @media (hover: hover) (touch screens keep :hover stuck after a tap) or an explicit @media (hover: none) override: ${v.selector}`,
+    }));
+    const focusViolations = findFocusRingErasureRules(source).map((v) => ({
+      file: rel,
+      line: v.line,
+      rule: 'focus-ring-erasure',
+      message: `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring): ${v.selector}`,
+    }));
+    cssViolations = [...hoverViolations, ...focusViolations].sort(
+      (a, b) => a.line - b.line || a.rule.localeCompare(b.rule),
+    );
     if (fp) {
       cache.cssEntries[cacheKey] = {
         mtimeMs: fp.mtimeMs,
@@ -347,13 +362,9 @@ for (const rel of cssFiles) {
     }
   }
   for (const violation of cssViolations) {
-    ungatedHoverRules += 1;
-    allViolations.push({
-      file: rel,
-      line: violation.line,
-      rule: 'hover-media-gate',
-      message: `":hover" rule must sit inside @media (hover: hover) (touch screens keep :hover stuck after a tap) or an explicit @media (hover: none) override: ${violation.selector}`,
-    });
+    if (violation.rule === 'hover-media-gate') ungatedHoverRules += 1;
+    else if (violation.rule === 'focus-ring-erasure') focusRingErasureRules += 1;
+    allViolations.push(violation);
   }
 }
 
@@ -436,7 +447,7 @@ const ruleSummary = Object.entries(byRule)
 console.error(
   `[check-hygiene] stats: test/it ${totals.testCalls} (skip ${totals.skipCalls}, todo ${totals.todoCalls});` +
     ` cross-package test helper imports: ${totals.helperImports};` +
-    ` css files: ${cssFiles.length}, css hover rules ungated: ${ungatedHoverRules};` +
+    ` css files: ${cssFiles.length}, css hover rules ungated: ${ungatedHoverRules}, css focus ring erasures: ${focusRingErasureRules};` +
     ` ui files: ${uiFiles.length}, ui violations: ${uiViolationCount}`,
 );
 if (allViolations.length > 0) {

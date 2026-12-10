@@ -149,7 +149,6 @@ export function ProfileCard({
                 : t('profiles.card.startConversationTitle', { name: displayName })
             }
             onClick={handleChatClick}
-            onKeyDown={(e) => e.stopPropagation()}
           >
             {t('profiles.card.conversationAction')}
           </Button>
