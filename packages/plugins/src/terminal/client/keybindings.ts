@@ -33,6 +33,8 @@ export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
 export const CTRL_DOUBLE_TAP_MS = MODIFIER_DOUBLE_TAP_MS
 export const MAX_KEYBINDING_STEPS = 32
+export const MAX_STEP_TEXT_LENGTH = 4000
+export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
 export const MIN_DELAY_MS = 10
 export const MAX_DELAY_MS = 5000
 
@@ -458,7 +460,7 @@ function parseKeybindingStep(raw: unknown): TerminalKeybindingStep | null {
     const trimmed = rawValue.trim()
     return isAllowedNamedKey(trimmed) ? { kind: 'key', value: trimmed } : null
   }
-  return rawValue === '' ? null : { kind, value: rawValue.slice(0, 512) }
+  return rawValue === '' ? null : { kind, value: rawValue.slice(0, MAX_STEP_TEXT_LENGTH) }
 }
 
 function cloneDefaultKeybindings(): TerminalKeybinding[] {
@@ -1145,6 +1147,22 @@ export function filterSlashKeybindings(
   }
 }
 
+/**
+ * Filter configured `target === 'sendbox'` shortcut snippets for the SendBox `+` menu,
+ * ordered with current-preset recommendations first.
+ */
+export function selectSendBoxSnippetKeybindings(
+  bindings: readonly TerminalKeybinding[],
+  options?: { mode?: 'desktop' | 'mobile'; activePresetId?: string },
+): TerminalKeybinding[] {
+  const sendBoxOnly = bindings.filter(
+    (kb) => kb.target === 'sendbox' && (options?.mode !== 'desktop' || kb.showInDesktop !== false),
+  )
+  if (sendBoxOnly.length === 0) return []
+  const partitioned = partitionKeybindingsByPreset(sendBoxOnly, options?.activePresetId)
+  return [...partitioned.recommended, ...partitioned.others]
+}
+
 export interface KeybindingQuickTemplate {
   id: string
   label: string
@@ -1184,8 +1202,13 @@ export const TERMINAL_INPUT_COPY = {
   sendBoxInsertDesc: { en: 'Insert into terminal without pressing Enter', 'zh-CN': '仅粘贴到终端，不发送回车' },
   sendBoxSendOptions: { en: 'Send options', 'zh-CN': '发送选项' },
   sendBoxAttachFile: { en: 'Upload attachment (insert path)', 'zh-CN': '上传附件并插入路径' },
-  sendBoxAddMenu: { en: 'Reference file or upload attachment', 'zh-CN': '引用文件或上传附件' },
+  sendBoxAddMenu: { en: 'Insert file, attachment, or snippet', 'zh-CN': '引用文件、附件或快捷片段' },
   sendBoxMentionFile: { en: 'Reference workspace file (@)', 'zh-CN': '引用工作区文件 (@)' },
+  sendBoxSnippetsHeading: { en: 'Quick Snippets', 'zh-CN': '快捷片段' },
+  sendBoxSaveAsSnippet: { en: 'Save draft as quick snippet', 'zh-CN': '将当前内容存为快捷片段' },
+  sendBoxManageSnippets: { en: 'Manage shortcuts & snippets', 'zh-CN': '管理快捷宏与片段' },
+  sendBoxSlotCountBadge: { en: 'fields', 'zh-CN': '项待填' },
+  kbSlotHelperHint: { en: 'Supports {{var}}, {{var=default}}, {{var:a|b}}, {{path@file}}, {{dir@directory}} slots when filling Quick Input.', 'zh-CN': '填入快捷输入时支持 {{变量}}、{{变量=默认}}、{{选项:a|b}}、{{路径@file}}、{{目录@directory}} 等交互式填空变量。' },
   sendBoxDirectoryUnsupported: { en: 'Directories cannot be uploaded directly; please archive them first.', 'zh-CN': '暂不支持直接上传文件夹，请压缩后再上传。' },
   sendBoxMultiLineWarn: { en: 'Bracketed paste is off; multi-line input may execute immediately.', 'zh-CN': '当前终端未启用括号粘贴模式，多行文本可能立即逐行执行。' },
   sendBoxSendAnyway: { en: 'Send anyway', 'zh-CN': '仍然发送' },

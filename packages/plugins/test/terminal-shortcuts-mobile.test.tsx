@@ -3135,4 +3135,218 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.deepEqual(compMatches.recommended.map((kb) => kb.id), ['kb-comp-exact', 'kb-compact'])
     assert.deepEqual(compMatches.others.map((kb) => kb.id), ['kb-codex-check'])
   })
+
+  test('SendBox expands slotted sendbox snippets into shared TemplateSlotComposer via + menu and / completion, validates, dispatches, and supports edit-as-text', async () => {
+    const sent: string[] = []
+    let savedDraftText: string | null = null
+    let openedManagerCount = 0
+    const prefs: TerminalPreferencesDoc = {
+      keybindings: [
+        ...DEFAULT_SHORTCUTS,
+        {
+          id: 'kb-slot-diff',
+          label: 'Diff Review',
+          icon: 'sparkles',
+          target: 'sendbox',
+          showInDesktop: true,
+          presetIds: ['claude'],
+          steps: [
+            {
+              kind: 'text',
+              value: 'Review {{branch:main|dev}} file {{target@file}} focus {{topic}}',
+            },
+          ],
+        },
+        {
+          id: 'kb-plain-snippet',
+          label: 'Git Status',
+          icon: 'terminal',
+          target: 'sendbox',
+          showInDesktop: true,
+          steps: [{ kind: 'text', value: 'git status -sb' }],
+        },
+      ],
+      mobileToolbarIds: [...DEFAULT_MOBILE_TOOLBAR_IDS],
+      updatedAt: 1,
+    }
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: prefs,
+      },
+    })
+
+    const mounted = await mountInHost(
+      React.createElement(SendBox, {
+        mode: 'desktop',
+        terminalId: 'term-slot-1',
+        nodeId: 'local',
+        activePresetId: 'claude',
+        preferencesOverride: prefs,
+        onSendSequence: (seq) => sent.push(seq),
+        onOpenShortcutsManager: () => {
+          openedManagerCount += 1
+        },
+        onSaveDraftAsMacro: (draft) => {
+          savedDraftText = draft
+        },
+      }),
+      harness,
+    )
+
+    try {
+      // 1. Trigger via `/` completion -> opens shared compact TemplateSlotComposer
+      const input = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(input !== null)
+      await act(async () => {
+        setNativeControlValue(input, '/Diff')
+      })
+      const slashOption = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sendbox-slash"] [role="option"]',
+      )
+      assert.ok(slashOption !== null, 'slotted sendbox shortcut appears in / completion')
+      await act(async () => {
+        slashOption.click()
+      })
+
+      const slotComposer = mounted.container.querySelector(
+        '[data-testid="terminal-sendbox-template-slots"] [data-template-slot-composer="true"]',
+      )
+      assert.ok(slotComposer !== null, 'slotted snippet enters shared TemplateSlotComposer')
+      assert.equal(slotComposer.getAttribute('data-compact'), 'true')
+      assert.equal(mounted.container.querySelectorAll('select').length, 0, 'zero native <select>')
+      assert.ok(slotComposer.querySelector('[data-slot-name="branch"][data-slot-kind="enum"]') !== null)
+      assert.ok(slotComposer.querySelector('[data-slot-name="target"][data-slot-format="file"]') !== null)
+
+      // 2. Clicking Send before filling required slots blocks dispatch and shows missing error
+      const sendBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sendbox-send"]',
+      )
+      assert.ok(sendBtn !== null && !sendBtn.disabled)
+      await act(async () => {
+        sendBtn.click()
+        await new Promise((r) => setTimeout(r, 50))
+      })
+      assert.equal(sent.length, 0, 'missing required slot prevents sending')
+      assert.ok((slotComposer.querySelector('.template-slot-error')?.textContent ?? '').includes('target'))
+
+      // 3. Fill required slots and submit -> renders final text through bracketed paste + Enter
+      const fileInput = slotComposer.querySelector<HTMLInputElement>('[data-slot-name="target"] input')
+      const topicInput = slotComposer.querySelector<HTMLInputElement>('input[data-slot-name="topic"]')
+      assert.ok(fileInput !== null && topicInput !== null)
+      await act(async () => {
+        setNativeControlValue(fileInput, 'src/index.ts')
+        setNativeControlValue(topicInput, 'error handling')
+      })
+      await act(async () => {
+        sendBtn.click()
+        await new Promise((r) => setTimeout(r, 60))
+      })
+
+      assert.ok(
+        sent.some((chunk) => chunk.includes('Review main file src/index.ts focus error handling')),
+        'rendered template payload dispatched to terminal',
+      )
+      assert.ok(sent.includes('\r'), 'Enter submitted after paste')
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-sendbox-template-slots"]') === null,
+        'sending exits TemplateSlotComposer back to plain textarea',
+      )
+
+      // 4. Open `+` menu -> pick slotted snippet -> switch to Edit as text -> save draft as snippet
+      const addBtn = mounted.container.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sendbox-add-menu"]',
+      )
+      assert.ok(addBtn !== null, '+ menu renders when sendbox snippets exist')
+      await act(async () => {
+        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        addBtn.click()
+      })
+      const snippetItem = document.body.querySelector<HTMLElement>(
+        '[data-testid="terminal-sendbox-snippet-kb-slot-diff"]',
+      )
+      assert.ok(snippetItem !== null, 'sendbox snippet item rendered in + menu')
+      await act(async () => {
+        snippetItem.click()
+      })
+      assert.ok(
+        mounted.container.querySelector('[data-testid="terminal-sendbox-template-slots"]') !== null,
+      )
+
+      const editAsTextBtn = mounted.container.querySelector<HTMLButtonElement>('.template-slot-edit-btn')
+      assert.ok(editAsTextBtn !== null)
+      await act(async () => {
+        editAsTextBtn.click()
+      })
+      const expandedTextarea = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(expandedTextarea !== null)
+      assert.equal(expandedTextarea.value, 'Review main file  focus ')
+
+      // Save draft & manage shortcuts callbacks from + menu
+      await act(async () => {
+        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        addBtn.click()
+      })
+      const saveSnippetItem = document.body.querySelector<HTMLElement>(
+        '[data-testid="terminal-sendbox-save-snippet"]',
+      )
+      assert.ok(saveSnippetItem !== null)
+      await act(async () => {
+        saveSnippetItem.click()
+      })
+      assert.equal(savedDraftText, 'Review main file  focus ')
+
+      await act(async () => {
+        addBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
+        addBtn.click()
+      })
+      const manageItem = document.body.querySelector<HTMLElement>(
+        '[data-testid="terminal-sendbox-manage-snippets"]',
+      )
+      assert.ok(manageItem !== null)
+      await act(async () => {
+        manageItem.click()
+      })
+      assert.equal(openedManagerCount, 1)
+    } finally {
+      await mounted.unmount()
+      harness.uiStore.dispose()
+    }
+  })
+
+  test('TerminalShortcutsDrawer seeds sendbox macro creation from SendBox draft and exposes filtered TemplateSlotBuilderPopover', async () => {
+    const harness = createHarness({ locale: 'zh-CN' })
+    const mounted = await mountInHost(
+      React.createElement(TerminalShortcutsDrawer, {
+        open: true,
+        inline: true,
+        initialTab: 'macros',
+        initialCreateSeed: { text: 'git diff {{base:main|dev}}', presetId: 'claude' },
+        onClose: () => {},
+      }),
+      harness,
+    )
+
+    try {
+      const commandInput = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-kb-command-input"]',
+      )
+      assert.ok(commandInput !== null, 'create editor opens pre-seeded in command mode')
+      assert.equal(commandInput.value, 'git diff {{base:main|dev}}')
+
+      const insertVarTrigger = mounted.container.querySelector<HTMLButtonElement>('.helmx-md-slot-trigger')
+      assert.ok(
+        insertVarTrigger !== null,
+        'TemplateSlotBuilderPopover trigger is shown for sendbox-target macros',
+      )
+    } finally {
+      await mounted.unmount()
+      harness.uiStore.dispose()
+    }
+  })
 })

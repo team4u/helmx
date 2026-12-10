@@ -476,6 +476,9 @@ button.attachment-chip:focus-visible:not(:disabled),
 
 /* Interactive template slot composer */
 .template-slot-composer { display: flex; flex-direction: column; gap: 6px; padding: 8px 14px 6px; }
+.template-slot-composer--compact { gap: 4px; padding: 6px 10px 4px; }
+.template-slot-composer--compact .template-slot-body { font-size: 14px; line-height: 1.65; max-height: 120px; }
+.template-slot-composer--compact .template-slot-textarea { min-height: 44px; max-height: 96px; }
 .template-slot-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
 .template-slot-heading { display: inline-flex; align-items: center; gap: 5px; min-width: 0; font-size: 11.5px; font-weight: 500; color: var(--fg-muted); }
 .template-slot-heading > svg { flex-shrink: 0; color: var(--fg-subtle); }

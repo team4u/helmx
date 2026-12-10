@@ -22,6 +22,7 @@ import {
   EmptyState,
   Field,
   HelmxIcon,
+  HelperText,
   IconButton,
   Input,
   Kbd,
@@ -31,6 +32,7 @@ import {
   SegmentedControl,
   Stack,
   Switch,
+  TemplateSlotBuilderPopover,
   Textarea,
   ToggleChip,
   ToggleChipGroup,
@@ -45,6 +47,7 @@ import {
   MAX_KEYBINDING_STEPS,
   SHORTCUT_ICON_OPTIONS,
   TERMINAL_INPUT_COPY,
+  TERMINAL_TEMPLATE_SLOT_FORMATS,
   clampDelayMs,
   formatKeybindingStep,
   formatKeybindingStepsSummary,
@@ -475,6 +478,33 @@ export function MacroEditorForm({
   const [delayDraft, setDelayDraft] = useState('40')
   const [rawDraft, setRawDraft] = useState('')
   const [showRawBuilder, setShowRawBuilder] = useState(() => steps.some((s) => s.kind === 'raw'))
+  const [slotBuilderOpen, setSlotBuilderOpen] = useState(false)
+  const commandTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const handleInsertSlotToken = (token: string): void => {
+    const el = commandTextareaRef.current
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart
+      const end = el.selectionEnd
+      const nextCursor = start + token.length
+      onCommandDraftChange((prev) => ({
+        ...prev,
+        text: `${prev.text.slice(0, start)}${token}${prev.text.slice(end)}`,
+      }))
+      setTimeout(() => {
+        if (el.isConnected) {
+          el.focus()
+          try {
+            el.setSelectionRange(nextCursor, nextCursor)
+          } catch {
+            /* ignore detached selection errors */
+          }
+        }
+      }, 0)
+      return
+    }
+    onCommandDraftChange((prev) => ({ ...prev, text: `${prev.text}${token}` }))
+  }
 
   const recordButton = !isCoarsePointer ? (
     <Button
@@ -542,14 +572,32 @@ export function MacroEditorForm({
         <Card variant="subtle">
           <Stack gap="md">
             <Field label={t(TERMINAL_INPUT_COPY.kbTextInput)} required>
-              <Textarea
-                mono
-                rows={2}
-                value={commandDraft.text}
-                placeholder={t(TERMINAL_INPUT_COPY.kbCommandPlaceholder)}
-                data-testid="terminal-kb-command-input"
-                onChange={(e) => onCommandDraftChange((prev) => ({ ...prev, text: e.target.value }))}
-              />
+              <Stack gap="xs">
+                {commandDraft.dispatch === 'sendbox' ? (
+                  <div className="flex-row-sm flex-wrap">
+                    <TemplateSlotBuilderPopover
+                      open={slotBuilderOpen}
+                      onOpenChange={setSlotBuilderOpen}
+                      showTriggerButton
+                      allowedFormats={TERMINAL_TEMPLATE_SLOT_FORMATS}
+                      onInsertToken={handleInsertSlotToken}
+                      onCancelFocusEditor={() => commandTextareaRef.current?.focus()}
+                    />
+                  </div>
+                ) : null}
+                <Textarea
+                  ref={commandTextareaRef}
+                  mono
+                  rows={commandDraft.dispatch === 'sendbox' ? 4 : 2}
+                  value={commandDraft.text}
+                  placeholder={t(TERMINAL_INPUT_COPY.kbCommandPlaceholder)}
+                  data-testid="terminal-kb-command-input"
+                  onChange={(e) => onCommandDraftChange((prev) => ({ ...prev, text: e.target.value }))}
+                />
+                {commandDraft.dispatch === 'sendbox' ? (
+                  <HelperText>{t(TERMINAL_INPUT_COPY.kbSlotHelperHint)}</HelperText>
+                ) : null}
+              </Stack>
             </Field>
             <Field label={t(TERMINAL_INPUT_COPY.kbTargetField)} htmlFor={false}>
               <SegmentedControl<MacroCommandDispatchMode>

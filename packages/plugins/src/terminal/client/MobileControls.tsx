@@ -373,6 +373,7 @@ export interface MobileControlsProps {
   modifiers?: MobileModifierState
   onModifiersChange?: (next: MobileModifierState) => void
   terminalId?: string
+  nodeId?: string
   activePresetId?: string
   getXterm?: () => XtermSendBoxTarget | null
   onPanelOpenChange?: (locked: boolean) => void
@@ -380,6 +381,7 @@ export interface MobileControlsProps {
   preferences?: TerminalPreferencesDoc
   onOpenToolbarManager?: () => void
   onOpenKeybindingManager?: () => void
+  onSaveDraftAsMacro?: (text: string) => void
   onUploadAttachments?: (files: readonly File[]) => Promise<readonly string[]>
 }
 
@@ -408,6 +410,7 @@ export function MobileControls({
   modifiers: modifiersProp,
   onModifiersChange,
   terminalId,
+  nodeId,
   activePresetId,
   getXterm,
   onPanelOpenChange,
@@ -415,6 +418,7 @@ export function MobileControls({
   preferences: preferencesProp,
   onOpenToolbarManager,
   onOpenKeybindingManager,
+  onSaveDraftAsMacro,
   onUploadAttachments,
 }: MobileControlsProps): ReactNode {
   const t = usePluginTranslator()
@@ -972,6 +976,7 @@ export function MobileControls({
         <SendBox
           mode="mobile"
           terminalId={terminalId}
+          nodeId={nodeId}
           activePresetId={activePresetId}
           preferencesOverride={prefs}
           disabled={sendDisabled ?? disabled}
@@ -979,6 +984,8 @@ export function MobileControls({
           getXterm={getXterm}
           onSendSequence={onSendSequence}
           onRunKeybinding={handleRunKeybinding}
+          onOpenShortcutsManager={onOpenKeybindingManager}
+          onSaveDraftAsMacro={onSaveDraftAsMacro}
           activeModifiers={effectiveModifiers}
           onModifierIntercept={onSendSequence}
           onConsumeOnceModifiers={consumeOnceModifiers}

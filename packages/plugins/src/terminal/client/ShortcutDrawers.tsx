@@ -516,12 +516,18 @@ export function DesktopMacroStrip({
 // TerminalShortcutsDrawer & Tab Aliases
 // ---------------------------------------------------------------------------
 
+export interface TerminalShortcutCreateSeed {
+  readonly text: string
+  readonly presetId?: string
+}
+
 export interface TerminalShortcutsDrawerProps {
   open: boolean
   inline?: boolean
   onClose: () => void
   initialTab?: TerminalShortcutsDrawerTab
   initialMode?: 'list' | 'create'
+  initialCreateSeed?: TerminalShortcutCreateSeed | null
   preferencesOverride?: TerminalPreferencesDoc
   presets?: readonly TerminalPreset[]
 }
@@ -532,6 +538,7 @@ export function TerminalShortcutsDrawer({
   onClose,
   initialTab = 'macros',
   initialMode = 'list',
+  initialCreateSeed = null,
   preferencesOverride,
   presets,
 }: TerminalShortcutsDrawerProps): ReactNode {
@@ -578,23 +585,31 @@ export function TerminalShortcutsDrawer({
     setOptimisticBindings(null)
   }, [prefs.keybindings])
 
-  const openCreateEditor = useCallback((opts?: { pinMobile?: boolean }): void => {
-    setActiveTab('macros')
-    setEditing('create')
-    setEditorMode('command')
-    setCommandDraft({ text: '', dispatch: 'execute' })
-    setChordDraft({ ctrl: false, alt: false, shift: false, key: '' })
-    setSteps([])
-    setSelectedStepIdx(null)
-    setLabel('')
-    setLabelTouched(false)
-    setIcon('zap')
-    setShowInDesktop(true)
-    setPinToMobileBar(Boolean(opts?.pinMobile))
-    setPresetIds([])
-    setRecording(false)
-    setErrorMessage(null)
-  }, [])
+  const openCreateEditor = useCallback(
+    (opts?: { pinMobile?: boolean; seed?: TerminalShortcutCreateSeed | null }): void => {
+      const seed = opts?.seed ?? null
+      setActiveTab('macros')
+      setEditing('create')
+      setEditorMode('command')
+      setCommandDraft(
+        seed !== null
+          ? { text: seed.text, dispatch: 'sendbox' }
+          : { text: '', dispatch: 'execute' },
+      )
+      setChordDraft({ ctrl: false, alt: false, shift: false, key: '' })
+      setSteps([])
+      setSelectedStepIdx(null)
+      setLabel('')
+      setLabelTouched(false)
+      setIcon('zap')
+      setShowInDesktop(true)
+      setPinToMobileBar(Boolean(opts?.pinMobile))
+      setPresetIds(seed?.presetId ? [seed.presetId] : [])
+      setRecording(false)
+      setErrorMessage(null)
+    },
+    [],
+  )
 
   const openEditEditor = useCallback(
     (binding: TerminalKeybinding): void => {
@@ -638,10 +653,13 @@ export function TerminalShortcutsDrawer({
       setRecording(false)
       setDraftIds([...prefs.mobileToolbarIds])
       setSelectedKeybarId(null)
-      if (initialTab === 'macros' && initialMode === 'create') openCreateEditor()
-      else setEditing(null)
+      if (initialTab === 'macros' && (initialMode === 'create' || initialCreateSeed !== null)) {
+        openCreateEditor({ seed: initialCreateSeed })
+      } else {
+        setEditing(null)
+      }
     }
-  }, [open, initialTab, initialMode, prefs.mobileToolbarIds, openCreateEditor])
+  }, [open, initialTab, initialMode, initialCreateSeed, prefs.mobileToolbarIds, openCreateEditor])
 
   useEffect(() => {
     if (!open) return

@@ -87,8 +87,22 @@
   box-sizing: border-box;
 }
 
+.term-sendbox-row--slots {
+  border-top: 1px solid var(--border);
+  align-items: center;
+}
+
+.term-sendbox-slot-wrap {
+  min-width: 0;
+}
+
 .term-sendbox-attach-btn { flex-shrink: 0; }
 .term-sendbox-add-popover { min-width: 224px; }
+.term-sendbox-add-scroll {
+  max-height: min(200px, 34dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 
 .term-sendbox-textarea {
   flex: 1 1 auto;

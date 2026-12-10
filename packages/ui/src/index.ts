@@ -355,6 +355,8 @@ export type {
   MarkdownEditorProps,
   MarkdownEditorVariant,
 } from './primitives/MarkdownEditor.js'
+export { TemplateSlotBuilderPopover } from './primitives/TemplateSlotInserter.js'
+export type { TemplateSlotBuilderPopoverProps } from './primitives/TemplateSlotInserter.js'
 export {
   createMarkdownEditorLoader,
   preloadMarkdownEditorRuntime,

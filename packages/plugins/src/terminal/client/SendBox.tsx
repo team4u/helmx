@@ -20,11 +20,15 @@ import {
   type RefObject,
 } from 'react'
 import {
+  Badge,
   Button,
   Callout,
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   HelmxIcon,
@@ -41,7 +45,17 @@ import {
   useListKeyboardNav,
   usePersistedState,
 } from '@helmx/ui'
-import { usePluginContext, usePluginTranslator } from '@helmx/plugin-client'
+import {
+  TemplateSlotComposer,
+  createTemplateSession,
+  parsePromptTemplate,
+  renderTemplateText,
+  updateTemplateSessionValue,
+  usePluginContext,
+  usePluginTranslator,
+  type TemplateSessionState,
+  type TemplateSlotComposerHandle,
+} from '@helmx/plugin-client'
 import {
   dataTransferHasFileDrag,
   extractDroppedFiles,
@@ -52,6 +66,7 @@ import {
   MAX_SENDBOX_HEIGHT,
   MIN_SENDBOX_HEIGHT,
   TERMINAL_INPUT_COPY,
+  TERMINAL_TEMPLATE_SLOT_FORMATS,
   applyAtMentionSelection,
   applyMobileModifiersToInput,
   clampSendBoxHeight,
@@ -69,6 +84,8 @@ import {
   parsePersistedSendBoxHistory,
   parseWorkspaceFileList,
   pushSendBoxHistory,
+  resolveShortcutIcon,
+  selectSendBoxSnippetKeybindings,
   type AtMentionContext,
   type KeybindingRunner,
   type MobileModifierState,
@@ -82,6 +99,7 @@ import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export interface SendBoxProps {
   terminalId?: string
+  nodeId?: string
   activePresetId?: string
   preferencesOverride?: TerminalPreferencesDoc
   disabled?: boolean
@@ -89,6 +107,8 @@ export interface SendBoxProps {
   getXterm?: () => XtermSendBoxTarget | null
   onSendSequence: (sequence: string) => void
   onRunKeybinding?: (binding: TerminalKeybinding) => void
+  onOpenShortcutsManager?: () => void
+  onSaveDraftAsMacro?: (text: string) => void
   onFocus?: () => void
   onClose?: () => void
   autoFocus?: boolean
@@ -223,6 +243,7 @@ function SendBoxCompletionPopover({
 
 export function SendBox({
   terminalId,
+  nodeId,
   activePresetId,
   preferencesOverride,
   disabled = false,
@@ -230,6 +251,8 @@ export function SendBox({
   getXterm,
   onSendSequence,
   onRunKeybinding,
+  onOpenShortcutsManager,
+  onSaveDraftAsMacro,
   onFocus,
   onClose,
   autoFocus = false,
@@ -291,13 +314,23 @@ export function SendBox({
   const [mentionError, setMentionError] = useState(false)
   const [dismissedSlashText, setDismissedSlashText] = useState<string | null>(null)
   const [slashActiveIndex, setSlashActiveIndex] = useState(0)
+  const [templateSession, setTemplateSession] = useState<TemplateSessionState | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const skipAddMenuCloseFocusRef = useRef(false)
   const cardRef = useRef<HTMLDivElement | null>(null)
   const textRef = useRef(text)
   textRef.current = text
+  const activeTemplateParsed = useMemo(
+    () => (templateSession !== null ? parsePromptTemplate(templateSession.template) : null),
+    [templateSession],
+  )
+  const templateSessionRef = useRef(templateSession)
+  templateSessionRef.current = templateSession
+  const activeTemplateParsedRef = useRef(activeTemplateParsed)
+  activeTemplateParsedRef.current = activeTemplateParsed
   const composingRef = useRef(false)
   const lastCompositionEndRef = useRef(0)
   const lastInterceptedAtRef = useRef(0)
@@ -340,6 +373,7 @@ export function SendBox({
     setDismissedSlashText(null)
     setSlashActiveIndex(0)
     setPendingMultiLineSubmit(null)
+    setTemplateSession(null)
   }, [terminalId])
 
   const dispatchInterceptedRawKey = useCallback((rawKey: string): void => {
@@ -396,27 +430,101 @@ export function SendBox({
     if (el) focusAndSetCaret(el, textRef.current.length)
   }, [autoFocus])
 
+  const applySendBoxSnippetText = useCallback(
+    (snippetText: string): boolean => {
+      historyIdxRef.current = -1
+      historyDraftRef.current = ''
+      setPendingMultiLineSubmit(null)
+      setMention(null)
+      setMentionItems([])
+      setMentionError(false)
+      const created = createTemplateSession(snippetText)
+      if (created !== null) {
+        setTemplateSession(created.session)
+        setDismissedSlashText(null)
+        setText('')
+        return true
+      }
+      setTemplateSession(null)
+      setDismissedSlashText(extractSlashShortcutContext(snippetText) !== null ? snippetText : null)
+      setText(snippetText)
+      setTimeout(() => {
+        if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, snippetText.length)
+      }, 0)
+      return false
+    },
+    [setText],
+  )
+
+  const renderActiveTemplateSnapshot = useCallback((): string => {
+    const sess = templateSessionRef.current
+    const parsed = activeTemplateParsedRef.current
+    if (sess !== null && parsed !== null) {
+      return renderTemplateText(parsed, sess.values)
+    }
+    return textRef.current
+  }, [])
+
+  const handleTemplateSlotChange = useCallback((name: string, value: string): void => {
+    setPendingMultiLineSubmit(null)
+    setTemplateSession((prev) => (prev === null ? null : updateTemplateSessionValue(prev, name, value).session))
+  }, [])
+
+  const handleTemplateEditAsText = useCallback((): void => {
+    const expanded = renderActiveTemplateSnapshot()
+    setTemplateSession(null)
+    setPendingMultiLineSubmit(null)
+    setDismissedSlashText(extractSlashShortcutContext(expanded) !== null ? expanded : null)
+    setText(expanded)
+    setTimeout(() => {
+      if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, expanded.length)
+    }, 0)
+  }, [renderActiveTemplateSnapshot, setText])
+
+  const handleTemplateClear = useCallback((): void => {
+    setTemplateSession(null)
+    setPendingMultiLineSubmit(null)
+    setDismissedSlashText(null)
+    setText('')
+    setTimeout(() => {
+      if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, 0)
+    }, 0)
+  }, [setText])
+
   useEffect(() => {
     if (!pendingInsert || pendingInsert.seq === lastInsertSeqRef.current) return
     lastInsertSeqRef.current = pendingInsert.seq
     const insertion = pendingInsert.text
     onConsumePendingInsertRef.current?.(pendingInsert.seq)
     if (insertion === '') return
+    if (templateSessionRef.current === null && textRef.current === '' && createTemplateSession(insertion) !== null) {
+      applySendBoxSnippetText(insertion)
+      return
+    }
+    const baseText =
+      templateSessionRef.current !== null ? renderActiveTemplateSnapshot() : null
+    if (baseText !== null) {
+      setTemplateSession(null)
+    }
     historyIdxRef.current = -1
     setDismissedSlashText(null)
     setPendingMultiLineSubmit(null)
     setText((prev) => {
-      const el = textareaRef.current
+      const source = baseText ?? prev
+      const el = baseText === null ? textareaRef.current : null
       if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
         const start = el.selectionStart
         const nextCursor = start + insertion.length
         setTimeout(() => focusAndSetCaret(el, nextCursor), 0)
-        return `${prev.slice(0, start)}${insertion}${prev.slice(el.selectionEnd)}`
+        return `${source.slice(0, start)}${insertion}${source.slice(el.selectionEnd)}`
       }
-      setTimeout(() => textareaRef.current?.focus(), 0)
-      return prev === '' ? insertion : `${prev}${insertion}`
+      const next = source === '' ? insertion : `${source}${insertion}`
+      setTimeout(() => {
+        if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, next.length)
+      }, 0)
+      return next
     })
-  }, [pendingInsert, setText])
+  }, [pendingInsert, setText, applySendBoxSnippetText, renderActiveTemplateSnapshot])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -475,7 +583,7 @@ export function SendBox({
   )
 
   const slashContext =
-    !disabled && !hasActiveMods && dismissedSlashText !== text
+    !disabled && !hasActiveMods && templateSession === null && dismissedSlashText !== text
       ? extractSlashShortcutContext(text)
       : null
   const slashPartitioned = useMemo(
@@ -507,10 +615,7 @@ export function SendBox({
       setMentionError(false)
 
       if (binding.target === 'sendbox') {
-        const nextText = extractKeybindingSendBoxText(binding)
-        setDismissedSlashText(extractSlashShortcutContext(nextText) !== null ? nextText : null)
-        setText(nextText)
-        if (textareaRef.current) focusAndSetCaret(textareaRef.current, nextText.length)
+        applySendBoxSnippetText(extractKeybindingSendBoxText(binding))
         return
       }
 
@@ -531,7 +636,7 @@ export function SendBox({
       }
       if (el) focusAndSetCaret(el, 0)
     },
-    [disabled, setText],
+    [disabled, setText, applySendBoxSnippetText],
   )
 
   const slashListNav = useListKeyboardNav({
@@ -546,7 +651,7 @@ export function SendBox({
     },
   })
 
-  const mentionsOpen = !slashOpen && mention !== null && Boolean(terminalId)
+  const mentionsOpen = !slashOpen && templateSession === null && mention !== null && Boolean(terminalId)
   const listNav = useListKeyboardNav({
     count: mentionItems.length,
     initialIndex: 0,
@@ -559,16 +664,24 @@ export function SendBox({
 
   const executeDispatch = useCallback(
     async (submit: boolean, confirmMultiLine = false): Promise<void> => {
+      const activeSess = templateSessionRef.current
+      const payloadText = activeSess !== null ? renderActiveTemplateSnapshot() : text
       if (disabled) {
-        if (text.length > 0) onBlockedAttempt?.()
+        if (activeSess !== null || payloadText.length > 0) onBlockedAttempt?.()
         return
       }
-      if (sending || uploadingAttachments || text.length === 0) return
+      if (sending || uploadingAttachments) return
+      if (activeSess !== null) {
+        if (templateHandleRef.current && !templateHandleRef.current.validateAndFocusMissing()) {
+          return
+        }
+      }
+      if (payloadText.length === 0) return
       setSending(true)
       try {
         const result = await dispatchSendBoxText({
           term: getXterm?.() ?? null,
-          text,
+          text: payloadText,
           submit,
           sendSequence: onSendSequence,
           confirmMultiLine,
@@ -578,9 +691,10 @@ export function SendBox({
           return
         }
         if (result.dispatched) {
-          setHistory((prev) => pushSendBoxHistory(prev, text))
+          setHistory((prev) => pushSendBoxHistory(prev, payloadText))
           historyIdxRef.current = -1
           historyDraftRef.current = ''
+          setTemplateSession(null)
           setText('')
           setMention(null)
           setDismissedSlashText(null)
@@ -595,30 +709,44 @@ export function SendBox({
         setSending(false)
       }
     },
-    [disabled, sending, uploadingAttachments, text, getXterm, onSendSequence, setHistory, setText, onBlockedAttempt],
+    [
+      disabled,
+      sending,
+      uploadingAttachments,
+      text,
+      getXterm,
+      onSendSequence,
+      setHistory,
+      setText,
+      onBlockedAttempt,
+      renderActiveTemplateSnapshot,
+    ],
   )
 
   const insertUploadedAttachmentPaths = useCallback(
     async (files: readonly File[]): Promise<void> => {
       if (!onUploadAttachments || disabled || files.length === 0) return
-      const el = textareaRef.current
-      const snapshotText = textRef.current
+      const fromTemplate = templateSessionRef.current !== null
+      const snapshotText = fromTemplate ? renderActiveTemplateSnapshot() : textRef.current
+      const el = fromTemplate ? null : textareaRef.current
       const start = el?.selectionStart ?? snapshotText.length
       const end = el?.selectionEnd ?? start
       setUploadingCount((prev) => prev + 1)
       try {
         const formatted = formatAttachedPathsForTerminal(await onUploadAttachments(files))
         if (formatted.length === 0) return
+        if (templateSessionRef.current !== null) {
+          setTemplateSession(null)
+        }
         setText((prev) => {
-          const useOriginalRange = prev === snapshotText
-          const insertStart = useOriginalRange ? start : (el?.selectionStart ?? prev.length)
+          const base = fromTemplate ? snapshotText : prev
+          const useOriginalRange = !fromTemplate && base === snapshotText
+          const insertStart = useOriginalRange ? start : (el?.selectionStart ?? base.length)
           const insertEnd = useOriginalRange ? end : (el?.selectionEnd ?? insertStart)
-          const { next, cursor } = spliceWithLeadingSpace(prev, insertStart, insertEnd, formatted)
-          if (el) {
-            queueMicrotask(() => {
-              if (el.isConnected) focusAndSetCaret(el, cursor)
-            })
-          }
+          const { next, cursor } = spliceWithLeadingSpace(base, insertStart, insertEnd, formatted)
+          setTimeout(() => {
+            if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, cursor)
+          }, 0)
           return next
         })
         setPendingMultiLineSubmit(null)
@@ -626,11 +754,11 @@ export function SendBox({
         setUploadingCount((prev) => Math.max(0, prev - 1))
       }
     },
-    [disabled, onUploadAttachments, setText],
+    [disabled, onUploadAttachments, setText, renderActiveTemplateSnapshot],
   )
 
   const handlePaste = useCallback(
-    (e: ReactClipboardEvent<HTMLTextAreaElement>): void => {
+    (e: ReactClipboardEvent<Element>): void => {
       if (!onUploadAttachments || disabled) return
       const files = extractPastedFilesFromClipboardData(e.clipboardData)
       if (files.length === 0) return
@@ -679,20 +807,20 @@ export function SendBox({
 
   const handleTriggerAtMention = useCallback((): void => {
     if (disabled || !terminalId) return
-    const el = textareaRef.current
-    const current = textRef.current
+    const fromTemplate = templateSessionRef.current !== null
+    const current = fromTemplate ? renderActiveTemplateSnapshot() : textRef.current
+    if (fromTemplate) setTemplateSession(null)
+    const el = fromTemplate ? null : textareaRef.current
     const start = el?.selectionStart ?? current.length
     const { next, cursor } = spliceWithLeadingSpace(current, start, el?.selectionEnd ?? start, '@')
     historyIdxRef.current = -1
     setText(next)
     setPendingMultiLineSubmit(null)
     setMention(extractAtMentionContext(next, cursor))
-    if (el) {
-      queueMicrotask(() => {
-        if (el.isConnected) focusAndSetCaret(el, cursor)
-      })
-    }
-  }, [disabled, terminalId, setText])
+    setTimeout(() => {
+      if (textareaRef.current?.isConnected) focusAndSetCaret(textareaRef.current, cursor)
+    }, 0)
+  }, [disabled, terminalId, setText, renderActiveTemplateSnapshot])
 
   const handleBeforeInput = (e: FormEvent<HTMLTextAreaElement>): void => {
     const nativeEvent = e.nativeEvent as InputEvent
@@ -878,7 +1006,21 @@ export function SendBox({
     }
   }
 
-  const dispatchDisabled = disabled || sending || uploadingAttachments || text.length === 0
+  const sendBoxSnippets = useMemo(
+    () => selectSendBoxSnippetKeybindings(prefs.keybindings, { mode, activePresetId }),
+    [prefs.keybindings, mode, activePresetId],
+  )
+  const draftTextForSave =
+    templateSession !== null
+      ? (activeTemplateParsed !== null ? renderTemplateText(activeTemplateParsed, templateSession.values) : '')
+      : text
+  const canSaveDraftAsSnippet = Boolean(onSaveDraftAsMacro) && draftTextForSave.trim() !== ''
+  const hasPlusMenuExtras =
+    sendBoxSnippets.length > 0 || canSaveDraftAsSnippet || Boolean(onOpenShortcutsManager)
+  const showUnifiedPlusMenu =
+    hasPlusMenuExtras || (Boolean(onUploadAttachments) && Boolean(terminalId))
+  const dispatchDisabled =
+    disabled || sending || uploadingAttachments || (templateSession === null && text.length === 0)
 
   return (
     <div
@@ -1070,7 +1212,25 @@ export function SendBox({
             </div>
           ) : null}
 
-          <div className="term-sendbox-row">
+          {templateSession !== null ? (
+            <div className="term-sendbox-slot-wrap" data-testid="terminal-sendbox-template-slots">
+              <TemplateSlotComposer
+                compact
+                session={templateSession}
+                browseNodeId={nodeId ?? 'local'}
+                allowedFormats={TERMINAL_TEMPLATE_SLOT_FORMATS}
+                disabled={disabled || sending}
+                handleRef={templateHandleRef}
+                onSlotChange={handleTemplateSlotChange}
+                onSubmit={() => void executeDispatch(true)}
+                onEditAsText={handleTemplateEditAsText}
+                onClear={handleTemplateClear}
+                onPasteFiles={handlePaste}
+              />
+            </div>
+          ) : null}
+
+          <div className={`term-sendbox-row${templateSession !== null ? ' term-sendbox-row--slots' : ''}`}>
             {onUploadAttachments ? (
               <input
                 ref={fileInputRef}
@@ -1084,7 +1244,7 @@ export function SendBox({
               />
             ) : null}
 
-            {onUploadAttachments && terminalId ? (
+            {showUnifiedPlusMenu ? (
               <DropdownMenu
                 onOpenChange={(open) => {
                   if (open) skipAddMenuCloseFocusRef.current = false
@@ -1120,28 +1280,108 @@ export function SendBox({
                       e.preventDefault()
                       return
                     }
+                    if (templateSessionRef.current !== null) {
+                      e.preventDefault()
+                      templateHandleRef.current?.focusFirstSlot()
+                      return
+                    }
                     if (!textareaRef.current || disabled) return
                     e.preventDefault()
                     textareaRef.current.focus()
                   }}
                 >
-                  <DropdownMenuItem
-                    icon="at-sign"
-                    data-testid="terminal-sendbox-mention-trigger"
-                    onSelect={handleTriggerAtMention}
-                  >
-                    {t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    icon="paperclip"
-                    data-testid="terminal-sendbox-attach-file"
-                    onSelect={() => {
-                      skipAddMenuCloseFocusRef.current = true
-                      fileInputRef.current?.click()
-                    }}
-                  >
-                    {t(TERMINAL_INPUT_COPY.sendBoxAttachFile)}
-                  </DropdownMenuItem>
+                  {terminalId ? (
+                    <DropdownMenuItem
+                      icon="at-sign"
+                      data-testid="terminal-sendbox-mention-trigger"
+                      onSelect={handleTriggerAtMention}
+                    >
+                      {t(TERMINAL_INPUT_COPY.sendBoxMentionFile)}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {onUploadAttachments ? (
+                    <DropdownMenuItem
+                      icon="paperclip"
+                      data-testid="terminal-sendbox-attach-file"
+                      onSelect={() => {
+                        skipAddMenuCloseFocusRef.current = true
+                        fileInputRef.current?.click()
+                      }}
+                    >
+                      {t(TERMINAL_INPUT_COPY.sendBoxAttachFile)}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {sendBoxSnippets.length > 0 ? (
+                    <>
+                      {terminalId || onUploadAttachments ? <DropdownMenuSeparator /> : null}
+                      <div className="term-sendbox-add-scroll">
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>
+                            {t(TERMINAL_INPUT_COPY.sendBoxSnippetsHeading)}
+                          </DropdownMenuLabel>
+                          {sendBoxSnippets.map((kb) => {
+                            const snippetText = extractKeybindingSendBoxText(kb)
+                            const parsed = parsePromptTemplate(snippetText)
+                            return (
+                              <DropdownMenuItem
+                                key={kb.id}
+                                icon={parsed.hasSlots ? 'sliders' : resolveShortcutIcon(kb.icon)}
+                                trailing={
+                                  parsed.hasSlots ? (
+                                    <Badge tone="neutral">
+                                      {parsed.slots.length}
+                                    </Badge>
+                                  ) : undefined
+                                }
+                                data-testid={`terminal-sendbox-snippet-${kb.id}`}
+                                onSelect={() => {
+                                  const enteredSlots = applySendBoxSnippetText(snippetText)
+                                  if (enteredSlots) skipAddMenuCloseFocusRef.current = true
+                                }}
+                              >
+                                {kb.label}
+                              </DropdownMenuItem>
+                            )
+                          })}
+                        </DropdownMenuGroup>
+                      </div>
+                    </>
+                  ) : null}
+                  {canSaveDraftAsSnippet || onOpenShortcutsManager ? (
+                    <>
+                      {terminalId || onUploadAttachments || sendBoxSnippets.length > 0 ? (
+                        <DropdownMenuSeparator />
+                      ) : null}
+                      {canSaveDraftAsSnippet ? (
+                        <DropdownMenuItem
+                          icon="bookmark-plus"
+                          data-testid="terminal-sendbox-save-snippet"
+                          onSelect={() => {
+                            skipAddMenuCloseFocusRef.current = true
+                            onSaveDraftAsMacro?.(
+                              templateSessionRef.current !== null
+                                ? templateSessionRef.current.template
+                                : draftTextForSave,
+                            )
+                          }}
+                        >
+                          {t(TERMINAL_INPUT_COPY.sendBoxSaveAsSnippet)}
+                        </DropdownMenuItem>
+                      ) : null}
+                      {onOpenShortcutsManager ? (
+                        <DropdownMenuItem
+                          icon="sliders"
+                          data-testid="terminal-sendbox-manage-snippets"
+                          onSelect={() => {
+                            skipAddMenuCloseFocusRef.current = true
+                            onOpenShortcutsManager()
+                          }}
+                        >
+                          {t(TERMINAL_INPUT_COPY.sendBoxManageSnippets)}
+                        </DropdownMenuItem>
+                      ) : null}
+                    </>
+                  ) : null}
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : onUploadAttachments ? (
@@ -1172,37 +1412,41 @@ export function SendBox({
               />
             ) : null}
 
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={text}
-              disabled={disabled && hasActiveMods}
-              onChange={handleChange}
-              onKeyDown={handleKeyDown}
-              onBeforeInput={handleBeforeInput}
-              onPaste={handlePaste}
-              onFocus={onFocus}
-              onCompositionStart={() => {
-                composingRef.current = true
-              }}
-              onCompositionEnd={() => {
-                composingRef.current = false
-                lastCompositionEndRef.current = Date.now()
-              }}
-              autoCapitalize="off"
-              autoCorrect="off"
-              autoComplete="off"
-              spellCheck={false}
-              enterKeyHint="send"
-              aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
-              placeholder={
-                disabled && hasActiveMods
-                  ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
-                  : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
-              }
-              className="term-sendbox-textarea"
-              data-testid="terminal-sendbox-input"
-            />
+            {templateSession !== null ? (
+              <div className="flex-1" />
+            ) : (
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={text}
+                disabled={disabled && hasActiveMods}
+                onChange={handleChange}
+                onKeyDown={handleKeyDown}
+                onBeforeInput={handleBeforeInput}
+                onPaste={handlePaste}
+                onFocus={onFocus}
+                onCompositionStart={() => {
+                  composingRef.current = true
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false
+                  lastCompositionEndRef.current = Date.now()
+                }}
+                autoCapitalize="off"
+                autoCorrect="off"
+                autoComplete="off"
+                spellCheck={false}
+                enterKeyHint="send"
+                aria-label={t(TERMINAL_INPUT_COPY.sendBoxTitle)}
+                placeholder={
+                  disabled && hasActiveMods
+                    ? t(TERMINAL_INPUT_COPY.sendBoxPlaceholderDisabled)
+                    : t(TERMINAL_INPUT_COPY.sendBoxPlaceholder)
+                }
+                className="term-sendbox-textarea"
+                data-testid="terminal-sendbox-input"
+              />
+            )}
 
             <SplitButton
               variant="contrast"

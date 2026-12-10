@@ -29,6 +29,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
+import type { TemplateSlotFormat } from '@helmx/protocol/browser'
 import { Callout } from '../callout.js'
 import { joinClass } from '../join-class.js'
 import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
@@ -49,8 +50,8 @@ import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
   MARKDOWN_TOOLBAR_GROUPS,
-  TEMPLATE_SLOT_PRESETS,
   buildPresetQuickToken,
+  filterTemplateSlotPresets,
   hasTrailingDoubleBraceTrigger,
   type MarkdownToolbarIconSpec,
 } from './markdown-editor/config.js'
@@ -114,6 +115,8 @@ export interface MarkdownEditorProps {
   hardBreakStyle?: MarkdownHardBreakStyle
   highlightTemplateSlots?: boolean
   enableTemplateSlotInserter?: boolean
+  /** Optional allowlist of `@format` slot presets shown in the template slot inserter. */
+  templateSlotFormats?: ReadonlyArray<TemplateSlotFormat>
   toolbarVisible?: boolean
   /** Allow switching to Markdown Source mode (`true` by default; `false` hides the mode toggle for pure WYSIWYG surfaces). */
   allowSourceMode?: boolean
@@ -281,6 +284,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       hardBreakStyle,
       highlightTemplateSlots = false,
       enableTemplateSlotInserter = false,
+      templateSlotFormats,
       toolbarVisible,
       allowSourceMode = true,
       forceSourceFallback = false,
@@ -713,7 +717,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       [],
     )
 
-    const quickPickTotalItems = TEMPLATE_SLOT_PRESETS.length + 1
+    const visibleSlotPresets = useMemo(
+      () => filterTemplateSlotPresets(templateSlotFormats),
+      [templateSlotFormats],
+    )
+    const visibleSlotPresetsRef = useRef(visibleSlotPresets)
+    visibleSlotPresetsRef.current = visibleSlotPresets
+    const quickPickTotalItems = visibleSlotPresets.length + 1
 
     const handlePickQuickPreset = useCallback(
       (token: string): void => {
@@ -741,9 +751,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       loop: true,
       enabled: quickPickOpen && enableTemplateSlotInserter,
       onSelect: (index) => {
-        if (index >= 0 && index < TEMPLATE_SLOT_PRESETS.length) {
-          handlePickQuickPreset(buildPresetQuickToken(TEMPLATE_SLOT_PRESETS[index]!))
-        } else if (index === TEMPLATE_SLOT_PRESETS.length) {
+        const presets = visibleSlotPresetsRef.current
+        if (index >= 0 && index < presets.length) {
+          handlePickQuickPreset(buildPresetQuickToken(presets[index]!))
+        } else if (index === presets.length) {
           handleOpenCustomFromQuickPick()
         }
       },
@@ -770,12 +781,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
       if (event.key === 'Tab') {
         const idx = quickPickNavRef.current.activeIndex
-        if (idx >= 0 && idx < TEMPLATE_SLOT_PRESETS.length) {
+        const presets = visibleSlotPresetsRef.current
+        if (idx >= 0 && idx < presets.length) {
           event.preventDefault()
-          handlePickQuickPreset(buildPresetQuickToken(TEMPLATE_SLOT_PRESETS[idx]!))
+          handlePickQuickPreset(buildPresetQuickToken(presets[idx]!))
           return true
         }
-        if (idx === TEMPLATE_SLOT_PRESETS.length) {
+        if (idx === presets.length) {
           event.preventDefault()
           handleOpenCustomFromQuickPick()
           return true
@@ -1496,6 +1508,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                   onOpenChange={setBuilderOpen}
                   disabled={toolbarDisabled}
                   showTriggerButton
+                  allowedFormats={templateSlotFormats}
                   portalContainer={portalContainer}
                   onInsertToken={insertTextImpl}
                   onCancelFocusEditor={() => focusEditor()}
@@ -1522,6 +1535,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             onOpenChange={setBuilderOpen}
             disabled={!canEdit}
             showTriggerButton={false}
+            allowedFormats={templateSlotFormats}
             portalContainer={portalContainer}
             onInsertToken={insertTextImpl}
             onCancelFocusEditor={() => focusEditor()}
@@ -1596,6 +1610,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             <TemplateSlotQuickPick
               open={quickPickOpen}
               activeIndex={quickPickNav.activeIndex}
+              allowedFormats={templateSlotFormats}
               onActiveIndexChange={quickPickNav.setActiveIndex}
               getItemRef={quickPickNav.getItemRef}
               onPickPresetToken={handlePickQuickPreset}

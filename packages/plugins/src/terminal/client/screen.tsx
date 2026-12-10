@@ -91,7 +91,11 @@ import {
 import { TerminalOverviewStage } from './TerminalOverviewStage.tsx'
 import { TerminalTitlePopover } from './TerminalTitlePopover.tsx'
 import { CreateTerminalDrawer, PresetManagerDrawer } from './TerminalDrawers.tsx'
-import { DesktopShortcutPopover, TerminalShortcutsDrawer } from './ShortcutDrawers.tsx'
+import {
+  DesktopShortcutPopover,
+  TerminalShortcutsDrawer,
+  type TerminalShortcutCreateSeed,
+} from './ShortcutDrawers.tsx'
 
 export interface TerminalWorkspaceScreenProps extends Partial<ScreenProps> {
   inlineDrawer?: boolean
@@ -463,6 +467,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const [sidebarPopoverOpen, setSidebarPopoverOpen] = useState(false)
   const [titlePopoverOpen, setTitlePopoverOpen] = useState(false)
   const [shortcutsPopoverOpen, setShortcutsPopoverOpen] = useState(false)
+  const [pendingMacroSeed, setPendingMacroSeed] = useState<TerminalShortcutCreateSeed | null>(null)
   const [createDrawerInitialNodeId, setCreateDrawerInitialNodeId] = useState<string | undefined>()
   const [createDrawerInitialCwd, setCreateDrawerInitialCwd] = useState<string | undefined>()
   const [createDrawerInitialPresetId, setCreateDrawerInitialPresetId] = useState<string | undefined>()
@@ -1041,7 +1046,14 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               shortcutsPinned={shortcutsPinned}
               onUnpinShortcuts={() => setShortcutsPinned(false)}
               onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
-              onOpenShortcutsManager={() => drawer.openItem('shortcuts')}
+              onOpenShortcutsManager={() => {
+                setPendingMacroSeed(null)
+                drawer.openItem('shortcuts')
+              }}
+              onSaveDraftAsMacro={(draftText) => {
+                setPendingMacroSeed({ text: draftText, presetId: activeTerminal.presetId })
+                drawer.openItem('shortcuts')
+              }}
               onOpenToolbarManager={() => drawer.openItem('toolbar')}
               onViewportStateChange={setViewportState}
               onRuntimeUpdate={handleRuntimeUpdate}
@@ -1151,8 +1163,12 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           open={keybindingDrawerOpen || toolbarDrawerOpen}
           inline={props.inlineDrawer}
           initialTab={toolbarDrawerOpen ? 'keybar' : 'macros'}
+          initialCreateSeed={keybindingDrawerOpen ? pendingMacroSeed : null}
           presets={presets}
-          onClose={() => drawer.close()}
+          onClose={() => {
+            setPendingMacroSeed(null)
+            drawer.close()
+          }}
           preferencesOverride={preferences}
         />
 

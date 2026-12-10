@@ -163,6 +163,7 @@ export interface TerminalViewportProps {
   onUnpinShortcuts?: () => void
   onOpenShortcutsPopover?: () => void
   onOpenShortcutsManager?: () => void
+  onSaveDraftAsMacro?: (text: string) => void
   onOpenToolbarManager?: () => void
   onViewportStateChange?: (state: TerminalViewportUiState) => void
   onRuntimeUpdate?: (detail: TerminalRuntimeDetail) => void
@@ -185,6 +186,7 @@ export function TerminalViewport({
   onUnpinShortcuts,
   onOpenShortcutsPopover,
   onOpenShortcutsManager,
+  onSaveDraftAsMacro,
   onOpenToolbarManager,
   onViewportStateChange,
   onRuntimeUpdate,
@@ -1515,6 +1517,7 @@ export function TerminalViewport({
           <SendBox
             mode="desktop"
             terminalId={terminal.id}
+            nodeId={terminal.nodeId}
             activePresetId={terminal.presetId}
             preferencesOverride={preferences}
             disabled={inputLocked}
@@ -1522,6 +1525,8 @@ export function TerminalViewport({
             getXterm={getXterm}
             onSendSequence={handleSendMobileSequence}
             onRunKeybinding={handleRunDesktopKeybinding}
+            onOpenShortcutsManager={onOpenShortcutsManager}
+            onSaveDraftAsMacro={onSaveDraftAsMacro}
             onClose={() => {
               setDesktopSendBoxOpen(false)
               if (!latestRef.current.xtermNativeKeyboardDisabled) managerRef.current?.focus()
@@ -1554,6 +1559,7 @@ export function TerminalViewport({
         defaultSendBoxOpen={isMobileLayout}
         osKeyboardOpen={mobileKeyboardOpen}
         terminalId={terminal.id}
+        nodeId={terminal.nodeId}
         activePresetId={terminal.presetId}
         modifiers={modifiers}
         onModifiersChange={setModifiers}
@@ -1565,6 +1571,7 @@ export function TerminalViewport({
         onOpenSelectMode={handleOpenSelectMode}
         onOpenToolbarManager={onOpenToolbarManager}
         onOpenKeybindingManager={onOpenShortcutsManager}
+        onSaveDraftAsMacro={onSaveDraftAsMacro}
         onUploadAttachments={uploadTerminalAttachments}
       />
 

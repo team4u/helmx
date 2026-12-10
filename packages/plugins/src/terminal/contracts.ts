@@ -101,7 +101,7 @@ export const MAX_KEYBINDINGS = 64
 export const MAX_KEYBINDING_STEPS = 32
 export const MAX_MOBILE_TOOLBAR_IDS = 32
 export const MAX_STEP_DELAY_MS = 5_000
-export const MAX_STEP_TEXT_LENGTH = 512
+export const MAX_STEP_TEXT_LENGTH = 4000
 
 /** Valid CLI model identifier passed to preset `modelFlag`. */
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/

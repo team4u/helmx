@@ -86,6 +86,10 @@ const SDK_SEMANTIC_CLASS_ALLOWLIST: Readonly<Record<string, string>> = {
   // ModelPicker 刷新按钮 / 档位 chip 的语义锚点，视觉由 btn / segmented-control-btn 家族承担。
   'composer-model-refresh-btn': 'ModelPicker refresh button semantic anchor; visuals carried by btn family',
   'composer-model-level-chip': 'ModelPicker level chip semantic anchor; visuals carried by segmented-control-btn',
+  // TemplateSlotComposer 行内空态与头部操作按钮的语义锚点，视觉由 Button/IconButton 与 template-slot-inline 承担。
+  'is-empty': 'TemplateSlotComposer empty inline slot semantic state marker',
+  'template-slot-edit-btn': 'TemplateSlotComposer edit-as-text action semantic anchor; visuals carried by Button',
+  'template-slot-clear-btn': 'TemplateSlotComposer clear action semantic anchor; visuals carried by IconButton',
 }
 
 /** 递归收集目录下的 .ts/.tsx 源文件。 */

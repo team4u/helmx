@@ -249,7 +249,7 @@ describe('builtin:terminal contracts & schemas', () => {
     assert.equal(MAX_KEYBINDING_STEPS, 32)
     assert.equal(MAX_MOBILE_TOOLBAR_IDS, 32)
     assert.equal(MAX_STEP_DELAY_MS, 5_000)
-    assert.equal(MAX_STEP_TEXT_LENGTH, 512)
+    assert.equal(MAX_STEP_TEXT_LENGTH, 4000)
     assert.equal(DEFAULT_TERMINAL_KEYBINDINGS.length, 6)
     assert.deepEqual(
       DEFAULT_TERMINAL_KEYBINDINGS.map((k) => k.id),

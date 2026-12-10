@@ -416,6 +416,17 @@ export function findTemplateSlotPreset(id: string): TemplateSlotPresetDescriptor
   return TEMPLATE_SLOT_PRESETS.find((item) => item.id === id) ?? TEMPLATE_SLOT_PRESETS[0]!
 }
 
+/** Filter slot presets to base slots plus typed `@format` presets in `allowedFormats` (when provided). */
+export function filterTemplateSlotPresets(
+  allowedFormats?: ReadonlyArray<TemplateSlotFormat>,
+): ReadonlyArray<TemplateSlotPresetDescriptor> {
+  if (allowedFormats === undefined) return TEMPLATE_SLOT_PRESETS
+  const allowed = new Set<TemplateSlotFormat>(allowedFormats)
+  return TEMPLATE_SLOT_PRESETS.filter(
+    (preset) => preset.format === undefined || allowed.has(preset.format),
+  )
+}
+
 /** Build the quick-pick canonical token for a preset (`{{input}}`, `{{dir@directory}}`, etc.). */
 export function buildPresetQuickToken(preset: TemplateSlotPresetDescriptor): string {
   return (

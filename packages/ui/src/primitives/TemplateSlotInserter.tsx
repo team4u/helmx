@@ -18,7 +18,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import type { LocalizedText } from '@helmx/protocol/browser'
+import type { LocalizedText, TemplateSlotFormat } from '@helmx/protocol/browser'
 import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button } from './Button.js'
 import { Input } from './Input.js'
@@ -35,9 +35,9 @@ import { Select, type SelectOption } from './Select.js'
 import type { UseListKeyboardNavKeyEvent } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
-  TEMPLATE_SLOT_PRESETS,
   buildCustomSlotToken,
   buildPresetQuickToken,
+  filterTemplateSlotPresets,
   findTemplateSlotPreset,
   type TemplateSlotPresetId,
 } from './markdown-editor/config.js'
@@ -47,6 +47,7 @@ export interface TemplateSlotBuilderPopoverProps {
   onOpenChange: (open: boolean) => void
   disabled?: boolean
   showTriggerButton: boolean
+  allowedFormats?: ReadonlyArray<TemplateSlotFormat>
   portalContainer?: HTMLElement | null
   onInsertToken: (token: string) => void
   onCancelFocusEditor?: () => void
@@ -55,6 +56,7 @@ export interface TemplateSlotBuilderPopoverProps {
 export interface TemplateSlotQuickPickProps {
   open: boolean
   activeIndex: number
+  allowedFormats?: ReadonlyArray<TemplateSlotFormat>
   onActiveIndexChange: (index: number) => void
   getItemRef: (index: number) => (node: HTMLElement | null) => void
   onPickPresetToken: (token: string) => void
@@ -68,6 +70,7 @@ export function TemplateSlotBuilderPopover({
   onOpenChange,
   disabled = false,
   showTriggerButton,
+  allowedFormats,
   portalContainer,
   onInsertToken,
   onCancelFocusEditor,
@@ -89,39 +92,46 @@ export function TemplateSlotBuilderPopover({
   const [defaultValue, setDefaultValue] = useState<string>('')
   const [enumOptionsText, setEnumOptionsText] = useState<string>('a|b')
 
-  const activePreset = useMemo(() => findTemplateSlotPreset(presetId), [presetId])
+  const visiblePresets = useMemo(
+    () => filterTemplateSlotPresets(allowedFormats),
+    [allowedFormats],
+  )
+  const effectivePresetId: TemplateSlotPresetId = visiblePresets.some((item) => item.id === presetId)
+    ? presetId
+    : (visiblePresets[0]?.id ?? 'required')
+  const activePreset = useMemo(() => findTemplateSlotPreset(effectivePresetId), [effectivePresetId])
 
   const presetOptions = useMemo<ReadonlyArray<SelectOption>>(
     () =>
-      TEMPLATE_SLOT_PRESETS.map((item) => ({
+      visiblePresets.map((item) => ({
         value: item.id,
         label: resolveLocalizedText(item.label, locale),
       })),
-    [locale],
+    [visiblePresets, locale],
   )
 
   const previewToken = useMemo(
     () =>
       buildCustomSlotToken({
-        presetId,
+        presetId: effectivePresetId,
         name,
         defaultValue,
         enumOptionsText,
       }),
-    [presetId, name, defaultValue, enumOptionsText],
+    [effectivePresetId, name, defaultValue, enumOptionsText],
   )
 
   const fallbackPreview = useMemo(() => {
     const sampleName = name.trim() !== '' ? name.trim() : activePreset.sampleName
     return (
       buildCustomSlotToken({
-        presetId,
+        presetId: effectivePresetId,
         name: sampleName,
         defaultValue: defaultValue !== '' ? defaultValue : (activePreset.sampleDefault ?? ''),
         enumOptionsText: enumOptionsText.trim() !== '' ? enumOptionsText : 'a|b',
       }) ?? activePreset.syntaxHint
     )
-  }, [activePreset, presetId, name, defaultValue, enumOptionsText])
+  }, [activePreset, effectivePresetId, name, defaultValue, enumOptionsText])
 
   useEffect(() => {
     if (!open) return
@@ -215,7 +225,7 @@ export function TemplateSlotBuilderPopover({
               <Select
                 id={presetFieldId}
                 size="sm"
-                value={presetId}
+                value={effectivePresetId}
                 options={presetOptions}
                 aria-label={t(MARKDOWN_EDITOR_COPY.presetLabel)}
                 onChange={(e) => setPresetId(e.target.value as TemplateSlotPresetId)}
@@ -308,6 +318,7 @@ export function TemplateSlotBuilderPopover({
 export function TemplateSlotQuickPick({
   open,
   activeIndex,
+  allowedFormats,
   onActiveIndexChange,
   getItemRef,
   onPickPresetToken,
@@ -318,6 +329,10 @@ export function TemplateSlotQuickPick({
     (entry: LocalizedText) => resolveLocalizedText(entry, locale),
     [locale],
   )
+  const visiblePresets = useMemo(
+    () => filterTemplateSlotPresets(allowedFormats),
+    [allowedFormats],
+  )
 
   const preventFocusSteal = useCallback((event: MouseEvent<HTMLElement>): void => {
     event.preventDefault()
@@ -325,7 +340,7 @@ export function TemplateSlotQuickPick({
 
   if (!open) return null
 
-  const customIdx = TEMPLATE_SLOT_PRESETS.length
+  const customIdx = visiblePresets.length
 
   return (
     <div
@@ -337,7 +352,7 @@ export function TemplateSlotQuickPick({
     >
       <PopoverHeader title={t(MARKDOWN_EDITOR_COPY.quickPickTitle)} divider />
       <div className="helmx-md-quickpick-list">
-        {TEMPLATE_SLOT_PRESETS.map((preset, index) => {
+        {visiblePresets.map((preset, index) => {
           const token = buildPresetQuickToken(preset)
           const isActive = activeIndex === index
           return (
