@@ -472,7 +472,11 @@ function HelmxShellInner({
       const focusInsideRight =
         rightPane !== null && active instanceof Node && rightPane.contains(active)
       if ((justOpened || justFocusedSplit || switchedFrame) && rightPane !== null && !focusInsideRight) {
-        focusVisibleElementInContainer(rightPane)
+        // Focus the non-chrome pane container (`tabIndex=-1`, mirroring overlay `DialogContent`)
+        // instead of the first header tab button so opening/switching right-stage frames keeps
+        // panel keyboard routing intact without lighting up a spurious focus box on the tab bar
+        // or popping up a touch soft keyboard.
+        rightPane.focus({ preventScroll: true })
       }
       return
     }

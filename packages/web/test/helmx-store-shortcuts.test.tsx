@@ -1434,6 +1434,7 @@ describe("helmx-store-shortcuts", () => {
     await waitForCondition(() => host!.querySelector('[data-helmx-panel="split"]:not([hidden])') !== null)
     const rightPaneAfterExpand = host!.querySelector<HTMLElement>('[data-helmx-panel="split"]')!
     assert.ok(rightPaneAfterExpand.contains(document.activeElement), 'expanding right stage via Mod+J moves real DOM focus into .helmx-right-pane')
+    assert.ok(document.activeElement === rightPaneAfterExpand, 'expanding right stage focuses the pane container rather than prematurely highlighting the header tab button')
     assert.equal(rightPaneAfterExpand.getAttribute('data-helmx-panel-focused'), 'true')
   })
 
