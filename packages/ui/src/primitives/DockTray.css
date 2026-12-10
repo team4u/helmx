@@ -166,9 +166,14 @@ button.dock-tray-row-clickable {
   }
 }
 
-button.dock-tray-row-clickable:focus-visible {
+.dock-tray-row:has(button.dock-tray-row-clickable:focus-visible) {
   background: var(--bg-hover);
   box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
+button.dock-tray-row-clickable:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .dock-tray-row-title {

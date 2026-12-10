@@ -285,7 +285,19 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
   line-height: normal;
   cursor: pointer;
 }
-.composer-file-ref-preview:focus-visible { outline: none; color: var(--fg); border-radius: var(--radius-xs); box-shadow: 0 0 0 1px var(--border-focus); }
+button.attachment-chip:focus-visible:not(:disabled),
+.composer-att-thumb-btn:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.attachment-chip:has(.composer-att-preview-trigger:focus-visible),
+.composer-file-ref-chip:has(.composer-file-ref-preview:focus-visible) {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.composer-att-preview-trigger:focus-visible,
+.composer-file-ref-preview:focus-visible { outline: none; color: var(--fg); box-shadow: none; }
 .attachment-chip-image { padding: 3px 6px 3px 4px; }
 .composer-att-thumb-btn {
   display: inline-flex;
@@ -318,6 +330,7 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
   border: none;
   outline: none;
   background: transparent;
+  box-shadow: none;
   resize: none;
   font-size: 15px;
   line-height: 1.55;
@@ -351,6 +364,12 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
 }
 .composer-toolbar .composer-model-has-next-turn .composer-model-button { color: var(--fg); }
 .composer-toolbar .composer-model-button[data-state='open'] { background: var(--bg-muted); color: var(--fg); }
+.composer-toolbar .composer-model-button:focus-visible:not(:disabled) {
+  outline: none;
+  background: var(--bg-muted);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
 @media (hover: hover) {
   .composer-toolbar .composer-model-button:hover:not(:disabled) { background: var(--bg-muted); color: var(--fg); }
   .composer-model-next-turn-clear:hover:not(:disabled) { color: var(--fg); background: var(--bg-hover); }
@@ -512,7 +531,7 @@ button.attachment-chip:disabled { opacity: 0.48; cursor: not-allowed; }
 }
 .template-slot-multiline-sizer { visibility: hidden; white-space: pre-wrap; pointer-events: none; overflow: hidden; }
 .template-slot-input,
-.template-slot-textarea { width: 100%; border: none; outline: none; background: transparent; color: var(--fg); }
+.template-slot-textarea { width: 100%; border: none; outline: none; background: transparent; box-shadow: none; color: var(--fg); }
 .template-slot-textarea { resize: none; overflow-y: auto; }
 .template-slot-input::placeholder,
 .template-slot-textarea::placeholder { color: var(--fg-muted); opacity: 0.85; }

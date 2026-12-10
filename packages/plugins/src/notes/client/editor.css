@@ -114,7 +114,7 @@
 .notes-wysiwyg-tag-remove:focus-visible {
   outline: none;
   color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 .notes-wysiwyg-tag-add-btn {
   display: inline-flex;
@@ -136,7 +136,7 @@
   outline: none;
   color: var(--fg);
   border-color: var(--border-focus);
-  box-shadow: inset 0 0 0 1px var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 .notes-wysiwyg-tag-input {
   width: 120px;
@@ -176,7 +176,7 @@
 .notes-wysiwyg-raw-toggle:focus-visible {
   outline: none;
   color: var(--fg);
-  box-shadow: inset 0 0 0 1.5px var(--border-focus);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 @media (hover: hover) {
   .notes-wysiwyg-raw-toggle:hover { background: var(--bg-hover); color: var(--fg); }

@@ -100,6 +100,11 @@
   font-weight: 600;
   color: var(--fg);
 }
+.jr-accordion-trigger:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
 
 .jr-accordion-body { padding: 2px 12px 12px 31px; }
 

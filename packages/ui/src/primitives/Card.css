@@ -124,7 +124,8 @@
   box-sizing: border-box;
 }
 
-.helmx-select-card:focus-visible:not(.is-disabled) {
+.helmx-select-card:focus-visible:not(.is-disabled),
+.helmx-select-card:has(.helmx-select-card-trigger:focus-visible):not(.is-disabled) {
   border-color: var(--border-focus);
   background: var(--bg-subtle);
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
@@ -141,7 +142,8 @@
   box-shadow: 0 0 0 1px var(--accent);
 }
 
-.helmx-select-card.is-selected:focus-visible:not(.is-disabled) {
+.helmx-select-card.is-selected:focus-visible:not(.is-disabled),
+.helmx-select-card.is-selected:has(.helmx-select-card-trigger:focus-visible):not(.is-disabled) {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--focus-ring-soft);
 }
@@ -252,8 +254,8 @@
 }
 
 .helmx-select-card-trigger:focus-visible {
-  background: var(--bg-hover);
-  box-shadow: inset 0 0 0 1px var(--border-focus);
+  outline: none;
+  box-shadow: none;
 }
 
 /* CardGrid：响应式卡片网格，min(100%, ...) 保证窄分屏/移动端不横向溢出 */

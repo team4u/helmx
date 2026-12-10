@@ -99,6 +99,7 @@
   border: none;
   outline: none;
   background: transparent;
+  box-shadow: none;
   resize: none;
   color: var(--fg);
   font-family: var(--font-sans);

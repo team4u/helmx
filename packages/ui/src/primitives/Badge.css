@@ -100,7 +100,8 @@ a.helmx-toolbar-pill:focus-visible {
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
-.helmx-toolbar-pill:has(:focus-visible) {
+.helmx-toolbar-pill:has(:focus-visible),
+.helmx-toolbar-pill:has(.helmx-toolbar-pill-main:focus-visible, .helmx-toolbar-pill-clear:focus-visible) {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
@@ -191,8 +192,9 @@ button.helmx-toolbar-pill[aria-busy='true']:disabled {
 }
 
 .helmx-toolbar-pill-main:focus-visible {
+  outline: none;
   background: var(--bg-hover);
-  box-shadow: inset 0 0 0 1px var(--border-focus);
+  box-shadow: none;
 }
 
 .helmx-toolbar-pill-main:disabled {
@@ -225,9 +227,10 @@ button.helmx-toolbar-pill[aria-busy='true']:disabled {
 }
 
 .helmx-toolbar-pill-clear:focus-visible {
+  outline: none;
   opacity: 1;
   background: var(--bg-hover);
-  box-shadow: inset 0 0 0 1px var(--border-focus);
+  box-shadow: none;
 }
 
 .helmx-toolbar-pill-clear:disabled {

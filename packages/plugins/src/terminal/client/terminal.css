@@ -199,6 +199,13 @@
   cursor: pointer;
 }
 
+.term-node-group-toggle:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
 .term-node-group-count {
   margin-left: auto;
   color: var(--fg-muted);
@@ -232,6 +239,18 @@
   transition: none;
 }
 
+.term-sidebar-row:has(.term-sidebar-row-main:focus-visible) {
+  --term-row-bg: var(--nav-list-hover-bg);
+  background: var(--term-row-bg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
+.term-sidebar-row--active:has(.term-sidebar-row-main:focus-visible) {
+  --term-row-bg: var(--nav-list-active-bg);
+  background: var(--term-row-bg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
 .term-sidebar-row-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -244,6 +263,11 @@
   color: var(--fg);
   text-align: left;
   cursor: pointer;
+}
+
+.term-sidebar-row-main:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .term-sidebar-row-text {

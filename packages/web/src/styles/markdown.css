@@ -74,6 +74,12 @@
   text-underline-offset: 2px;
 }
 .msg-ai-body .md-code-file-link:active { background: var(--bg-active); }
+.msg-ai-body .md-code-file-link:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
 @media (hover: hover) {
   .msg-ai-body .md-code-file-link:hover {
     background: var(--bg-hover);
@@ -345,6 +351,11 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   cursor: zoom-in;
   vertical-align: middle;
   line-height: 0;
+}
+.msg-md-img-btn:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 @media (hover: hover) {
   .msg-md-img-btn:hover { border-color: var(--border-strong); }

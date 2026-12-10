@@ -43,6 +43,11 @@
   text-align: left;
   cursor: pointer;
 }
+.chg-file-row:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
 @media (hover: hover) {
   .chg-file-row:hover { background: var(--bg-hover); }
 }

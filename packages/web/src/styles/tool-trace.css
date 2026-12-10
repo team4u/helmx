@@ -91,6 +91,7 @@
   padding: 0;
   margin: 0;
   border: none;
+  border-radius: var(--radius-xs);
   background: transparent;
   font-family: var(--font-mono);
   font-size: inherit;

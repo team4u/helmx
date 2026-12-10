@@ -12,6 +12,11 @@
   background: var(--bg-subtle);
   max-width: 200px;
 }
+.attachment-image-thumb:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
 @media (hover: hover) {
   .attachment-image-thumb:hover { border-color: var(--border-strong); }
 }
