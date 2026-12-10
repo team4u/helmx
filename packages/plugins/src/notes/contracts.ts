@@ -428,7 +428,7 @@ export const EDIT_INPUT_SCHEMA = s.object({
       minItems: 1,
       maxItems: NOTES_EDIT_MAX_BATCH_EDITS,
       description:
-        'Atomic ordered list of exact unique text replacements (1-50 items; mutually exclusive with oldText/newText and append)',
+        'Atomic list of non-overlapping exact unique text replacements applied against the current note snapshot (1-50 items; mutually exclusive with oldText/newText and append)',
     }),
   ),
   append: s.optional(

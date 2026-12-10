@@ -358,6 +358,8 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
       let unsubNodeChanged: (() => void) | null = null
       let bootstrapSyncController: AbortController | null = null
       let bootstrapSyncPromise: Promise<void> | null = null
+      let turnSettledController: AbortController | null = null
+      const pendingTurnSettledSyncs = new Set<Promise<void>>()
 
       const getConfig = (): NotesPluginConfig => ctx.getConfig() as NotesPluginConfig
       const redact = (text: string): string => ctx.host.redact(text)
@@ -422,10 +424,35 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         return { onlineVaultIds, vaultMap: new Map(vaults.map((v) => [v.id, v])) }
       }
 
+      const reconcileDefaultVaultOnTurnSettled = async (): Promise<void> => {
+        if (stopped) return
+        const signal = turnSettledController?.signal
+        if (signal?.aborted) return
+        try {
+          const { nodeId, vaultDir } = await registry.resolveDefaultVaultCoordinates()
+          if (stopped || signal?.aborted || !registry.isNodeOnline(nodeId)) return
+          const diff = await indexSync.syncVault(
+            { id: NOTES_DEFAULT_VAULT_ID, nodeId, path: vaultDir },
+            signal,
+          )
+          if (stopped || signal?.aborted) return
+          const changedPaths = [...diff.updatedPaths, ...diff.removedPaths]
+          if (changedPaths.length > 0) {
+            autoCommit.schedule(NOTES_DEFAULT_VAULT_ID, changedPaths)
+          }
+        } catch {
+          // Best-effort reconcile on turn settlement: never disrupt turn completion.
+        } finally {
+          if (!stopped) bumpMetaRev()
+        }
+      }
+
       ctx.service({
         id: 'notes-bootstrap',
         async start() {
           stopped = false
+          turnSettledController?.abort()
+          turnSettledController = new AbortController()
           indexSync.start()
           autoCommit.start()
           await ctx.host.skills.ensureSkill(readNotesSkillAsset())
@@ -476,9 +503,15 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           unsubNodeChanged = null
           bootstrapSyncController?.abort()
           bootstrapSyncController = null
+          turnSettledController?.abort()
+          turnSettledController = null
           if (bootstrapSyncPromise !== null) {
             await bootstrapSyncPromise
             bootstrapSyncPromise = null
+          }
+          if (pendingTurnSettledSyncs.size > 0) {
+            await Promise.allSettled([...pendingTurnSettledSyncs])
+            pendingTurnSettledSyncs.clear()
           }
           await autoCommit.stop()
           indexSync.stop()
@@ -505,9 +538,15 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         },
       })
 
-      ctx.hook.onTurnSettled((payload) => {
+      ctx.hook.onTurnSettled(async (payload) => {
+        if (stopped) return
         const liveConv = getConversationOrUndefined(ctx.host, payload.conversation.id)
-        if ((liveConv ?? payload.conversation).profileId === NOTES_PROFILE_ID) bumpMetaRev()
+        if ((liveConv ?? payload.conversation).profileId !== NOTES_PROFILE_ID) return
+        const task = reconcileDefaultVaultOnTurnSettled().finally(() => {
+          pendingTurnSettledSyncs.delete(task)
+        })
+        pendingTurnSettledSyncs.add(task)
+        await task
       })
 
       registerNotesAction<Record<string, never>, NotesVaultsResult>({
@@ -876,7 +915,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           withResolvedVault(input.vault, async (target) => {
             const result = await editVaultNoteWithFs(target.fs, input, {
               redact,
-              withTargetLock,
               ...(context.signal !== undefined ? { signal: context.signal } : {}),
             })
             syncIndexAfterUpsert(target.id, {

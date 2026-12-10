@@ -16,9 +16,9 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, symlink, utimes, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'vitest'
-import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 import { createEnvFabric } from '@helmx/envfabric'
-import { KernelRuntime } from '@helmx/kernel'
+import { KernelRuntime, pluginDataDir } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -34,7 +34,6 @@ import {
   type ConversationActionGuardCapability,
   type PluginContextResolver,
   type PluginSearchProvider,
-  type ScopedNodeFs,
 } from '@helmx/protocol'
 import { extractSystemSummary, PROFILE_SUMMARY_MAX_CODEPOINTS } from '../src/mentions/catalog.js'
 import {
@@ -52,6 +51,7 @@ import {
 import { rewriteRelativeNoteLinksInMarkdown } from '../src/notes/markdown-links.js'
 import {
   NOTES_DEFAULT_VAULT_ID,
+  NOTES_MAX_FILE_BYTES,
   NOTES_PLUGIN_ID,
   NOTES_PROFILE_ID,
   NOTES_SKILL_ID,
@@ -76,6 +76,7 @@ import {
 import { DEFAULT_NOTES_STARTERS, DEFAULT_NOTES_SYSTEM_MD } from '../src/notes/defaults.js'
 import { createNotesPlugin } from '../src/notes.js'
 import { createPlanPlugin } from '../src/plan.js'
+import { NotesSearchIndex, resolveNotesIndexDbPath } from '../src/notes/search-index.js'
 import { editVaultNoteWithFs } from '../src/notes/edit.js'
 import { extractRawMarkdownHeadings, formatRemainingSectionsOutline } from '../src/notes/markdown-headings.js'
 import {
@@ -231,6 +232,8 @@ test('normalizeNoteRelPath & default assets: validates paths, starter labels <= 
 
   const summary = extractSystemSummary(DEFAULT_NOTES_SYSTEM_MD)
   assert.ok(summary !== undefined && summary.length > 0 && [...summary].length <= PROFILE_SUMMARY_MAX_CODEPOINTS && !summary.endsWith('…'))
+  assert.equal(DEFAULT_NOTES_SYSTEM_MD.includes('`glob`'), false)
+  assert.ok(DEFAULT_NOTES_SYSTEM_MD.includes('builtin:notes.search'))
 })
 
 test('bootstrap & lifecycle: isolates default Vault in dataDir, registers managed profile/skill, preserves user edits across restart, and blocks custom notes preemption', async (t) => {
@@ -255,6 +258,8 @@ test('bootstrap & lifecycle: isolates default Vault in dataDir, registers manage
     const skillMd = await rt1.kernel.skills.readFile(NOTES_SKILL_ID, 'SKILL.md')
     assert.equal(parseSkillFrontmatter(skillMd).managedByPlugin, NOTES_PLUGIN_ID)
     assert.ok(skillMd.includes('### 原始记录') && skillMd.includes('register_artifact'))
+    assert.equal(skillMd.includes('`glob`'), false)
+    assert.ok(skillMd.includes('notes_edit_overlap'))
     for (const actionId of ['index', 'read', 'save', 'delete', 'list_assets', 'import_asset', 'delete_asset']) {
       assert.ok(skillMd.includes(`builtin:notes.${actionId}`))
     }
@@ -1420,7 +1425,7 @@ test('builtin:notes.grep: literal single/multi-keyword search, case sensitivity,
   }
 })
 
-test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnostics, 3-segment raw-record append, BOM/CRLF preservation, CAS retry, pipeline, and Plan Mode guard', async (t) => {
+test('builtin:notes.edit: single/batch snapshot replace, overlap/0/multi-hit diagnostics, exact matching, 3-segment raw-record append, BOM/CRLF, single-file serialization, and Plan Mode guard', async (t) => {
   const secret = 'sk-notes-edit-secret-777'
   const h = await openNotesTestVault(t, {
     prefix: 'helmx-notes-edit-',
@@ -1429,7 +1434,9 @@ test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnost
       'topics/editable.md': '\uFEFF---\r\ntitle: "Editable"\r\ntags: ["doc"]\r\n---\r\n\r\nFirst line.\r\nUnique target line.\r\nRepeated token.\r\nMiddle.\r\nRepeated token.\r\n',
       'topics/with-raw-record.md': '---\ntitle: "Spoken Capture"\n---\n\nSummary paragraph.\n\n---\n\n### 原始记录\n\nOriginal verbatim transcript.\n',
       'topics/plain-crlf.md': '---\r\ntitle: "Plain"\r\n---\r\n\r\nParagraph 1.\r\n',
-      'topics/cas-retry.md': '---\ntitle: "CAS"\n---\n\nAlpha\nBeta\n',
+      'topics/concurrent.md': '---\ntitle: "Concurrent"\n---\n\nSlot A: init\nSlot B: init\nSlot C: init\n',
+      'topics/snapshot-swap.md': 'Alpha\nBeta\n“Smart Quote”\n',
+      'topics/corrupt-utf8.md': new Uint8Array([0xff, 0xfe, 0x80, 0x81]),
     },
   })
   h.kernel.stash.addRedaction(secret)
@@ -1449,13 +1456,15 @@ test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnost
   assert.equal(h.readRev(), revBefore + 1)
   assert.ok((await h.invoke<SearchNotesResult>('search', { query: 'uniquefuzzytoken' })).hits.some((x) => x.path === 'topics/editable.md'))
 
-  // 2) 0-match & ambiguous line diagnostics
-  await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Non-existent snippet', newText: 'Replacement' }), 'notes_edit_not_found', 400)
+  // 2) 0-match & ambiguous line diagnostics (relative path only)
+  const notFoundErr = (await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Non-existent snippet', newText: 'Replacement' }), 'notes_edit_not_found', 400)) as HelmxError
+  assert.equal(notFoundErr.message.includes(h.vaultDir), false)
   const ambiguousErr = (await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Repeated token.', newText: 'Disambiguated' }), 'notes_edit_ambiguous', 409)) as HelmxError
   assert.deepEqual((ambiguousErr.details as Record<string, unknown> | undefined)?.['lines'], [8, 10])
   assert.ok(ambiguousErr.message.includes('8, 10'))
+  assert.equal(ambiguousErr.message.includes(h.vaultDir), false)
 
-  // 3) Atomic batch rollback & valid batch
+  // 3) Atomic batch rollback, snapshot non-overlapping batch, overlap 409, exact matching (fuzzy: false), invalid UTF-8 & size limit
   const beforeBatchDisk = await readFile(crlfPath, 'utf-8')
   await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', edits: [{ oldText: 'First line.', newText: 'Rollback' }, { oldText: 'Missing', newText: 'No' }] }), 'notes_edit_not_found', 400)
   assert.equal(await readFile(crlfPath, 'utf-8'), beforeBatchDisk)
@@ -1463,8 +1472,48 @@ test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnost
   const afterBatchDisk = await readFile(crlfPath, 'utf-8')
   assert.ok(afterBatchDisk.includes('First line v2.\r\n') && afterBatchDisk.includes('Middle v2.\r\n'))
 
-  // 4) Explicit expectedSha256 conflict
+  // Overlapping edits fail atomically with 409 notes_edit_overlap leaving disk unchanged
+  const overlapErr = (await assertRejectsCode(
+    () => h.invoke('edit', { path: 'topics/editable.md', edits: [{ oldText: 'First line v2.', newText: 'X' }, { oldText: 'line v2.', newText: 'Y' }] }),
+    'notes_edit_overlap',
+    409,
+  )) as HelmxError
+  assert.equal(overlapErr.message.includes(h.vaultDir), false)
+  assert.equal(await readFile(crlfPath, 'utf-8'), afterBatchDisk)
+
+  // Snapshot-based batch swaps against original snapshot (Alpha->Beta & Beta->Gamma => Beta/Gamma, not Gamma/Gamma)
+  const swapRes = await h.invoke<EditNoteResult>('edit', {
+    path: 'topics/snapshot-swap.md',
+    edits: [
+      { oldText: 'Alpha', newText: 'Beta' },
+      { oldText: 'Beta', newText: 'Gamma' },
+    ],
+  })
+  assert.equal(swapRes.appliedEdits, 2)
+  assert.equal(await readFile(path.join(h.vaultDir, 'topics/snapshot-swap.md'), 'utf-8'), 'Beta\nGamma\n“Smart Quote”\n')
+
+  // Strict exact matching (fuzzy: false): ASCII straight quotes must NOT match curly smart quotes
+  await assertRejectsCode(
+    () => h.invoke('edit', { path: 'topics/snapshot-swap.md', oldText: '"Smart Quote"', newText: '"Replaced"' }),
+    'notes_edit_not_found',
+    400,
+  )
+
+  // Invalid UTF-8 -> 400 validation_error; oversized output -> 413 notes_file_too_large
+  await assertRejectsCode(
+    () => h.invoke('edit', { path: 'topics/corrupt-utf8.md', oldText: 'a', newText: 'b' }),
+    'validation_error',
+    400,
+  )
+  await assertRejectsCode(
+    () => h.invoke('edit', { path: 'topics/snapshot-swap.md', oldText: 'Beta', newText: 'x'.repeat(NOTES_MAX_FILE_BYTES + 128) }),
+    'notes_file_too_large',
+    413,
+  )
+
+  // 4) Explicit expectedSha256 conflict on both replace and append modes
   await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Middle v2.', newText: 'Middle v3.', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
+  await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', append: 'Should conflict', expectedSha256: '0'.repeat(64) }), 'conflict', 409)
 
   // 5) Three-segment-aware append (LF raw record & CRLF plain)
   assert.equal((await h.invoke<EditNoteResult>('edit', { path: 'topics/with-raw-record.md', append: '## Follow-up\n\nAppended insight.' })).appliedEdits, 1)
@@ -1475,27 +1524,23 @@ test('builtin:notes.edit: single/batch atomic replace, 0/multi-hit line diagnost
   await h.invoke('edit', { path: 'topics/plain-crlf.md', append: 'Paragraph 2.\nLine 2b.' })
   assert.equal(await readFile(path.join(h.vaultDir, 'topics/plain-crlf.md'), 'utf-8'), '---\r\ntitle: "Plain"\r\n---\r\n\r\nParagraph 1.\r\n\r\nParagraph 2.\r\nLine 2b.\r\n')
 
-  // 6) Implicit CAS retry on concurrent write conflict
-  const casPath = path.join(h.vaultDir, 'topics/cas-retry.md')
+  // 6) Real single-file serialization via ScopedNodeFs.editText / updateTextCas (zero lost updates under concurrency)
+  const concurrentPath = path.join(h.vaultDir, 'topics/concurrent.md')
   const realFs = h.kernel.envFabric.scopedFs({ nodeId: 'local', rootPath: h.vaultDir })
-  let injectedRace = false
-  const racingFs: ScopedNodeFs = {
-    ...realFs,
-    async writeTextCas(relPath, content, options) {
-      if (!injectedRace) {
-        injectedRace = true
-        await writeFile(casPath, '---\ntitle: "CAS"\n---\n\nAlpha\nBeta\nExternal line\n', 'utf-8')
-      }
-      return realFs.writeTextCas(relPath, content, options)
-    },
-  }
-  const retried = await editVaultNoteWithFs(racingFs, { path: 'topics/cas-retry.md', oldText: 'Beta', newText: 'Beta Updated' }, {
-    redact: (s) => s,
-    withTargetLock: (ref, fn, opts) => h.kernel.envFabric.withTargetLock(ref, fn, opts),
-  })
-  assert.equal(injectedRace, true)
-  assert.equal(retried.appliedEdits, 1)
-  assert.equal(await readFile(casPath, 'utf-8'), '---\ntitle: "CAS"\n---\n\nAlpha\nBeta Updated\nExternal line\n')
+  const concurrentResults = await Promise.all([
+    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', oldText: 'Slot A: init', newText: 'Slot A: done' }, { redact: (s) => s }),
+    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', oldText: 'Slot B: init', newText: 'Slot B: done' }, { redact: (s) => s }),
+    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', oldText: 'Slot C: init', newText: 'Slot C: done' }, { redact: (s) => s }),
+    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', append: 'Appended line 1' }, { redact: (s) => s }),
+    editVaultNoteWithFs(realFs, { path: 'topics/concurrent.md', append: 'Appended line 2' }, { redact: (s) => s }),
+  ])
+  assert.equal(concurrentResults.length, 5)
+  const finalConcurrentDisk = await readFile(concurrentPath, 'utf-8')
+  assert.ok(finalConcurrentDisk.includes('Slot A: done\n'))
+  assert.ok(finalConcurrentDisk.includes('Slot B: done\n'))
+  assert.ok(finalConcurrentDisk.includes('Slot C: done\n'))
+  assert.ok(finalConcurrentDisk.includes('Appended line 1'))
+  assert.ok(finalConcurrentDisk.includes('Appended line 2'))
 
   // 7) Invalid mode combinations -> 400 validation_error
   for (const bad of [
@@ -1710,4 +1755,119 @@ test('Folder lifecycle (create_folder/rename_folder/delete_folder), empty folder
   )
   assert.equal(existsSync(path.join(h.vaultDir, 'assets/2026-12/only-alpha.png')), false)
   assert.equal(existsSync(path.join(h.vaultDir, 'assets/2026-12/shared.png')), true)
+})
+
+test('onTurnSettled dual-track reconcile: direct kernel write/edit/delete in notes turn syncs FTS5/backlinks and schedules .md autoCommit', async (t) => {
+  const h = await openNotesTestVault(t, {
+    prefix: 'helmx-notes-dual-track-',
+    pluginOptions: { autoCommitDebounceMs: 60 },
+  })
+
+  // Seed one committed note via notes.create so baseline FTS5 & Git history exist.
+  const seeded = await h.invoke<NoteReadResult>('create', {
+    folder: 'topics',
+    title: 'Seeded Note',
+    content: 'Original baseline content.\n',
+  })
+  await waitFor(
+    async () => (await h.invoke<NoteHistoryResult>('history', { path: seeded.path })).entries.length >= 1,
+    { timeoutMs: 5_000, intervalMs: 30, message: 'seeded note baseline auto-commit' },
+  )
+
+  const notesConv = await h.kernel.conversations.createConversation({
+    profileId: NOTES_PROFILE_ID,
+    title: 'direct file tools in notes turn',
+  })
+  const revBeforeTurn = h.readRev()
+
+  // Model directly invokes kernel `write` and `edit` tools inside the notes conversation (bypassing builtin:notes.*).
+  h.faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxToolCall('write', {
+          path: 'topics/Direct Tool Note.md',
+          content: 'Created directly with kernel write tool: directturnftstoken.\n',
+        }),
+        fauxToolCall('edit', {
+          path: seeded.path,
+          oldText: 'Original baseline content.',
+          newText: 'Updated via kernel edit tool: directeditedtoken. See [Direct Tool Note](./Direct%20Tool%20Note.md).',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage('Done updating notes directly.'),
+  ])
+  await h.kernel.conversations.submitInput(notesConv.id, '直接写入和编辑两篇笔记')
+  await h.kernel.conversations.waitForIdle(notesConv.id)
+
+  assert.ok(h.readRev() > revBeforeTurn, 'onTurnSettled must bump meta.rev after reconcile')
+
+  // Verify FTS5 & backlinks were ALREADY persisted into notes-index.sqlite by onTurnSettled (before invoking search/read).
+  const dbPath = resolveNotesIndexDbPath(pluginDataDir(h.dataDir, NOTES_PLUGIN_ID))
+  const inspectIndex = (): NotesSearchIndex => new NotesSearchIndex(dbPath)
+  const idxAfterEdit = inspectIndex()
+  try {
+    assert.equal(
+      idxAfterEdit.search({ query: 'directturnftstoken' }).some((hit) => hit.path === 'topics/Direct Tool Note.md'),
+      true,
+      'onTurnSettled must index direct kernel write into FTS5 immediately',
+    )
+    assert.equal(
+      idxAfterEdit.search({ query: 'directeditedtoken' }).some((hit) => hit.path === seeded.path),
+      true,
+      'onTurnSettled must re-index direct kernel edit into FTS5 immediately',
+    )
+    assert.equal(
+      idxAfterEdit.getBacklinks(NOTES_DEFAULT_VAULT_ID, 'topics/Direct Tool Note.md').some((b) => b.path === seeded.path),
+      true,
+      'onTurnSettled must index backlinks created by direct kernel edit',
+    )
+  } finally {
+    idxAfterEdit.close()
+  }
+
+  // Verify autoCommit scheduled & committed both newly written and directly edited .md notes.
+  await waitFor(
+    async () => {
+      const [hNew, hSeed] = await Promise.all([
+        h.invoke<NoteHistoryResult>('history', { path: 'topics/Direct Tool Note.md' }),
+        h.invoke<NoteHistoryResult>('history', { path: seeded.path }),
+      ])
+      return hNew.entries.length >= 1 && hSeed.entries.length >= 2
+    },
+    { timeoutMs: 5_000, intervalMs: 30, message: 'onTurnSettled must auto-commit direct write/edit .md files' },
+  )
+
+  // Verify direct deletion in a notes turn removes the note from FTS5 and schedules Git removal commit.
+  const headBeforeDelete = await runGit(h.vaultDir, ['rev-parse', 'HEAD'])
+  h.faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxToolCall('bash', {
+          command: 'rm "topics/Direct Tool Note.md"',
+        }),
+      ],
+      { stopReason: 'toolUse' },
+    ),
+    fauxAssistantMessage('Deleted direct note.'),
+  ])
+  await h.kernel.conversations.submitInput(notesConv.id, '删除刚创建的笔记')
+  await h.kernel.conversations.waitForIdle(notesConv.id)
+
+  const idxAfterDelete = inspectIndex()
+  try {
+    assert.equal(
+      idxAfterDelete.search({ query: 'directturnftstoken' }).some((hit) => hit.path === 'topics/Direct Tool Note.md'),
+      false,
+      'onTurnSettled must prune directly deleted .md note from FTS5 immediately',
+    )
+  } finally {
+    idxAfterDelete.close()
+  }
+  await waitFor(
+    async () => (await runGit(h.vaultDir, ['rev-parse', 'HEAD'])) !== headBeforeDelete,
+    { timeoutMs: 5_000, intervalMs: 30, message: 'onTurnSettled must auto-commit direct .md deletion' },
+  )
+  assert.equal((await runGit(h.vaultDir, ['ls-files'])).includes('topics/Direct Tool Note.md'), false)
 })

@@ -82,6 +82,13 @@ export interface NotesVaultSyncSummary {
   removed: number
 }
 
+export interface NotesVaultSyncChangePaths {
+  updatedPaths: string[]
+  removedPaths: string[]
+}
+
+export interface NotesVaultSyncSummaryWithChanges extends NotesVaultSyncSummary, NotesVaultSyncChangePaths {}
+
 export interface NotesAllVaultsSyncSummary {
   syncedVaults: number
   updatedNotes: number
@@ -671,6 +678,20 @@ export class NotesSearchIndex {
     hooks: NotesIndexVaultSyncHooks,
     scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>,
   ): Promise<NotesVaultSyncSummary> {
+    const result = await this.syncVaultWithChanges(vaultId, hooks, scannedNotes)
+    return {
+      vaultId: result.vaultId,
+      updated: result.updated,
+      skipped: result.skipped,
+      removed: result.removed,
+    }
+  }
+
+  async syncVaultWithChanges(
+    vaultId: string,
+    hooks: NotesIndexVaultSyncHooks,
+    scannedNotes?: ReadonlyArray<NotesIndexScanCandidate>,
+  ): Promise<NotesVaultSyncSummaryWithChanges> {
     this.assertOpen()
     const normVault = normalizeVaultIdParam(vaultId)
     const candidates: ReadonlyArray<NotesIndexScanCandidate> =
@@ -764,7 +785,14 @@ export class NotesSearchIndex {
       })
     }
 
-    return { vaultId: normVault, updated: toUpsert.length, skipped, removed: toRemove.length }
+    return {
+      vaultId: normVault,
+      updated: toUpsert.length,
+      skipped,
+      removed: toRemove.length,
+      updatedPaths: toUpsert.map((row) => row.relPath),
+      removedPaths: toRemove,
+    }
   }
 
   listVaultSummaries(vaultId: string): NoteSummary[] {
@@ -1192,7 +1220,7 @@ export interface NotesIndexSync {
   start(): void
   get(): NotesSearchIndex
   syncAllVaults(signal?: AbortSignal, opts?: { force?: boolean }): Promise<NotesVaultInfo[]>
-  syncVault(vault: { id: string; nodeId: string; path: string }, signal?: AbortSignal): Promise<void>
+  syncVault(vault: { id: string; nodeId: string; path: string }, signal?: AbortSignal): Promise<NotesVaultSyncChangePaths>
   markSynced(vaultId: string): void
   invalidateSyncTtl(vaultIds: Iterable<string>): void
   stop(): void
@@ -1259,10 +1287,11 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
       })
     },
     async syncVault(vault, signal) {
-      await runSerialized(async () => {
-        if (signal?.aborted || stopped) return
-        await get().syncVault(vault.id, makeSyncTarget(vault, signal))
+      return runSerialized(async () => {
+        if (signal?.aborted || stopped) return { updatedPaths: [], removedPaths: [] }
+        const diff = await get().syncVaultWithChanges(vault.id, makeSyncTarget(vault, signal))
         lastVaultSyncMs.set(vault.id, Date.now())
+        return { updatedPaths: diff.updatedPaths, removedPaths: diff.removedPaths }
       })
     },
     markSynced(vaultId) {
