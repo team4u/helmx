@@ -47,6 +47,12 @@ export const SHORTCUT_ICON_OPTIONS: readonly HelmxIconName[] = [
   'arrow-down', 'corner-down-left', 'corner-down-right', 'key', 'code',
 ]
 
+export function resolveShortcutIcon(icon: string | undefined): HelmxIconName {
+  return icon && (SHORTCUT_ICON_OPTIONS as readonly string[]).includes(icon)
+    ? (icon as HelmxIconName)
+    : 'zap'
+}
+
 function buildAllowedNamedKeys(): ReadonlySet<string> {
   const keys = new Set<string>([
     'Enter', 'Escape', 'Tab', 'BTab', 'BSpace',
@@ -1062,6 +1068,83 @@ export function applyAtMentionSelection(
   }
 }
 
+export interface SlashShortcutContext { query: string }
+
+const SLASH_SHORTCUT_PATTERN = /^\/([^\s/]*)$/
+
+/**
+ * Detect a `/` shortcut-macro query only when the entire input is a single
+ * leading slash token without whitespace, newlines, or a second slash
+ * (so paths like `/usr/local`, `cd /tmp`, or multi-word commands never trigger).
+ */
+export function extractSlashShortcutContext(value: string): SlashShortcutContext | null {
+  const match = SLASH_SHORTCUT_PATTERN.exec(value)
+  return match !== null ? { query: match[1] ?? '' } : null
+}
+
+function rankSlashShortcutLabelMatch(label: string, normalizedQuery: string): 0 | 1 | 2 | null {
+  const normalizedLabel = label.trim().toLowerCase().replace(/^\/+/, '')
+  if (normalizedLabel === normalizedQuery) return 0
+  if (normalizedLabel.startsWith(normalizedQuery)) return 1
+  if (normalizedLabel.includes(normalizedQuery)) return 2
+  return null
+}
+
+export interface FilteredSlashKeybindings {
+  recommended: TerminalKeybinding[]
+  others: TerminalKeybinding[]
+  flat: TerminalKeybinding[]
+  hasScoped: boolean
+}
+
+/**
+ * Filter and rank configured terminal shortcuts for SendBox `/` completion:
+ * - desktop mode honors `showInDesktop !== false`; mobile mode shows all shortcuts;
+ * - matches strictly against `label` (never internal `id` or `steps` body) to
+ *   avoid hijacking native CLI slash commands such as `/model` or `/status`;
+ * - preserves preset recommendation grouping while ranking exact > prefix > substring.
+ */
+export function filterSlashKeybindings(
+  bindings: readonly TerminalKeybinding[],
+  rawQuery: string,
+  options?: { mode?: 'desktop' | 'mobile'; activePresetId?: string },
+): FilteredSlashKeybindings {
+  const visible = options?.mode === 'desktop'
+    ? bindings.filter((kb) => kb.showInDesktop !== false)
+    : [...bindings]
+  const q = rawQuery.trim().toLowerCase().replace(/^\/+/, '')
+  const partitioned = partitionKeybindingsByPreset(visible, options?.activePresetId)
+
+  if (q === '') {
+    return {
+      recommended: partitioned.recommended,
+      others: partitioned.others,
+      flat: [...partitioned.recommended, ...partitioned.others],
+      hasScoped: partitioned.hasScoped,
+    }
+  }
+
+  const filterAndRank = (list: readonly TerminalKeybinding[]): TerminalKeybinding[] => {
+    const scored: Array<{ kb: TerminalKeybinding; rank: 0 | 1 | 2; index: number }> = []
+    for (let i = 0; i < list.length; i += 1) {
+      const kb = list[i]!
+      const rank = rankSlashShortcutLabelMatch(kb.label, q)
+      if (rank !== null) scored.push({ kb, rank, index: i })
+    }
+    scored.sort((a, b) => a.rank - b.rank || a.index - b.index)
+    return scored.map((entry) => entry.kb)
+  }
+
+  const recommended = filterAndRank(partitioned.recommended)
+  const others = filterAndRank(partitioned.others)
+  return {
+    recommended,
+    others,
+    flat: [...recommended, ...others],
+    hasScoped: partitioned.hasScoped,
+  }
+}
+
 export interface KeybindingQuickTemplate {
   id: string
   label: string
@@ -1093,7 +1176,7 @@ export const KEYBINDING_QUICK_TEMPLATES: readonly KeybindingQuickTemplate[] = [
 
 export const TERMINAL_INPUT_COPY = {
   sendBoxTitle: { en: 'Quick Input', 'zh-CN': '快捷输入栏' },
-  sendBoxPlaceholder: { en: 'Type command or text, @ to mention files…', 'zh-CN': '输入命令或文本，输入 @ 引用文件…' },
+  sendBoxPlaceholder: { en: 'Type command or text, @ files, / shortcuts…', 'zh-CN': '输入命令或文本，@ 引用文件，/ 快捷宏…' },
   sendBoxPlaceholderDisabled: { en: 'Reconnecting... draft is preserved', 'zh-CN': '正在重连，可继续草拟输入...' },
   sendBoxSend: { en: 'Send', 'zh-CN': '发送' },
   sendBoxSendDesc: { en: 'Paste text and press Enter', 'zh-CN': '粘贴文本并立即回车执行' },
@@ -1113,6 +1196,8 @@ export const TERMINAL_INPUT_COPY = {
   mentionsLoading: { en: 'Searching files...', 'zh-CN': '正在搜索文件...' },
   mentionsEmpty: { en: 'No matching files', 'zh-CN': '无匹配文件' },
   mentionsUnavailable: { en: 'Workspace file list unavailable (node may be offline)', 'zh-CN': '无法获取工作区文件列表（节点可能离线）' },
+  slashShortcutsHeader: { en: 'Shortcuts', 'zh-CN': '快捷宏' },
+  popoverNavHint: { en: '↑↓ · ↵ · Esc', 'zh-CN': '↑↓ · ↵ · Esc' },
   toggleSendBox: { en: 'Quick Input', 'zh-CN': '快捷输入' },
   toggleShortcutDeck: { en: 'Shortcuts', 'zh-CN': '快捷宏面板' },
   keybarLabel: { en: 'Terminal Quick Keys', 'zh-CN': '终端快捷按键栏' },

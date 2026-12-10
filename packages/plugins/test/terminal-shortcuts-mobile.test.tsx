@@ -44,6 +44,8 @@ const {
   dispatchSendBoxText,
   extractAtMentionContext,
   extractSendBoxModifiedInput,
+  extractSlashShortcutContext,
+  filterSlashKeybindings,
   formatKeybindingStepsSummary,
   formatShortcutSteps,
   inferMacroEditorDraft,
@@ -3042,5 +3044,95 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       harness.uiStore.dispose()
       reloadedHarness.uiStore.dispose()
     }
+  })
+
+  test('extractSlashShortcutContext and filterSlashKeybindings enforce leading-only trigger, label-only ranking, preset grouping, and mode visibility', () => {
+    assert.deepEqual(extractSlashShortcutContext('/'), { query: '' })
+    assert.deepEqual(extractSlashShortcutContext('/com'), { query: 'com' })
+    assert.deepEqual(extractSlashShortcutContext('/compact'), { query: 'compact' })
+    assert.deepEqual(extractSlashShortcutContext('/代码审查'), { query: '代码审查' })
+
+    // Paths, spaces, newlines, and mid-draft tokens never trigger
+    assert.equal(extractSlashShortcutContext(''), null)
+    assert.equal(extractSlashShortcutContext('/usr/local'), null)
+    assert.equal(extractSlashShortcutContext('/compact focus'), null)
+    assert.equal(extractSlashShortcutContext('cd /tmp'), null)
+    assert.equal(extractSlashShortcutContext(' /'), null)
+    assert.equal(extractSlashShortcutContext('/a\nb'), null)
+    assert.equal(extractSlashShortcutContext('@src/index.ts'), null)
+
+    const sampleBindings = [
+      {
+        id: 'custom-1733812345',
+        label: '代码审查',
+        icon: 'sparkles',
+        target: 'sendbox' as const,
+        steps: [{ kind: 'text' as const, value: '请检查 model 层和 status 状态机与 git diff' }],
+        showInDesktop: true,
+      },
+      {
+        id: 'kb-shift-tab',
+        label: 'Shift+Tab',
+        icon: 'zap',
+        steps: [{ kind: 'key' as const, value: 'BTab' }],
+        showInDesktop: true,
+      },
+      {
+        id: 'kb-compact',
+        label: '/compact',
+        icon: 'sparkles',
+        steps: [
+          { kind: 'text' as const, value: '/compact' },
+          { kind: 'delay' as const, value: '40', delayMs: 40 },
+          { kind: 'key' as const, value: 'Enter' },
+        ],
+        showInDesktop: true,
+        presetIds: ['claude'],
+      },
+      {
+        id: 'kb-codex-check',
+        label: 'check-comp',
+        icon: 'code',
+        steps: [{ kind: 'text' as const, value: 'check' }],
+        showInDesktop: true,
+        presetIds: ['codex'],
+      },
+      {
+        id: 'kb-comp-exact',
+        label: 'comp',
+        icon: 'check',
+        steps: [{ kind: 'text' as const, value: 'comp' }],
+        showInDesktop: true,
+      },
+      {
+        id: 'kb-enter',
+        label: 'Enter',
+        icon: 'corner-down-left',
+        steps: [{ kind: 'key' as const, value: 'Enter' }],
+        showInDesktop: false,
+      },
+    ]
+
+    // Desktop hides showInDesktop: false; mobile keeps all
+    const desktopAll = filterSlashKeybindings(sampleBindings, '', { mode: 'desktop', activePresetId: 'claude' })
+    assert.equal(desktopAll.flat.some((kb) => kb.id === 'kb-enter'), false)
+    assert.equal(desktopAll.hasScoped, true)
+    assert.deepEqual(desktopAll.others.map((kb) => kb.id), ['kb-codex-check'])
+
+    const mobileAll = filterSlashKeybindings(sampleBindings, '', { mode: 'mobile', activePresetId: 'claude' })
+    assert.equal(mobileAll.flat.some((kb) => kb.id === 'kb-enter'), true)
+
+    // Strictly label-only: never matches internal IDs, delay values, or long prompt steps text
+    assert.equal(filterSlashKeybindings(sampleBindings, 'custom', { mode: 'desktop' }).flat.length, 0)
+    assert.equal(filterSlashKeybindings(sampleBindings, '1733', { mode: 'desktop' }).flat.length, 0)
+    assert.equal(filterSlashKeybindings(sampleBindings, '40ms', { mode: 'desktop' }).flat.length, 0)
+    assert.equal(filterSlashKeybindings(sampleBindings, 'model', { mode: 'desktop' }).flat.length, 0)
+    assert.equal(filterSlashKeybindings(sampleBindings, 'status', { mode: 'desktop' }).flat.length, 0)
+    assert.equal(filterSlashKeybindings(sampleBindings, 'diff', { mode: 'desktop' }).flat.length, 0)
+
+    // Exact > Prefix > Substring ranking inside each preset section
+    const compMatches = filterSlashKeybindings(sampleBindings, 'comp', { mode: 'desktop', activePresetId: 'claude' })
+    assert.deepEqual(compMatches.recommended.map((kb) => kb.id), ['kb-comp-exact', 'kb-compact'])
+    assert.deepEqual(compMatches.others.map((kb) => kb.id), ['kb-codex-check'])
   })
 })

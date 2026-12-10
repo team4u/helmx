@@ -84,11 +84,14 @@ import {
   INITIAL_MOBILE_MODIFIERS,
   applyMobileModifiersToInput,
   consumeOneShotModifiers,
+  createKeybindingRunner,
   dispatchSendBoxText,
   hasActiveMobileModifier,
   syncXtermTextareaMobileLock,
+  type KeybindingRunner,
   type MobileBottomPanel,
   type MobileModifierState,
+  type TerminalKeybinding,
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
 import { MobileControls } from './MobileControls.tsx'
@@ -1324,6 +1327,28 @@ export function TerminalViewport({
     connectionPhase === 'authenticating' ||
     isTerminalConnError ||
     terminal.processState === 'offline'
+
+  const sendMobileSequenceRef = useRef(handleSendMobileSequence)
+  sendMobileSequenceRef.current = handleSendMobileSequence
+  const desktopKeybindingRunnerRef = useRef<KeybindingRunner | null>(null)
+  if (desktopKeybindingRunnerRef.current === null) {
+    desktopKeybindingRunnerRef.current = createKeybindingRunner((seq) => sendMobileSequenceRef.current(seq))
+  }
+  useEffect(() => () => desktopKeybindingRunnerRef.current?.cancel(), [])
+  useEffect(() => {
+    if (inputLocked) desktopKeybindingRunnerRef.current?.cancel()
+  }, [inputLocked])
+
+  const handleRunDesktopKeybinding = useCallback(
+    (binding: TerminalKeybinding): void => {
+      if (inputLocked) {
+        revealTransientStatusNow()
+        return
+      }
+      void desktopKeybindingRunnerRef.current?.run(binding)
+    },
+    [inputLocked, revealTransientStatusNow],
+  )
   const isGraceGatedTransientState =
     !isNodeRestarting &&
     !isTerminalConnError &&
@@ -1483,10 +1508,13 @@ export function TerminalViewport({
           <SendBox
             mode="desktop"
             terminalId={terminal.id}
+            activePresetId={terminal.presetId}
+            preferencesOverride={preferences}
             disabled={inputLocked}
             onBlockedAttempt={revealTransientStatusNow}
             getXterm={getXterm}
             onSendSequence={handleSendMobileSequence}
+            onRunKeybinding={handleRunDesktopKeybinding}
             onClose={() => {
               setDesktopSendBoxOpen(false)
               if (!latestRef.current.xtermNativeKeyboardDisabled) managerRef.current?.focus()

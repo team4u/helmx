@@ -6055,6 +6055,217 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
+  test('SendBox / shortcuts render through the shared Radix Popover surface, group by preset, delegate execution, protect native CLI commands, and honor Escape/disabled/modifiers', async () => {
+    let closeCalls = 0
+    const sent: string[] = []
+    const executedBindings: string[] = []
+    const prefs = {
+      keybindings: [
+        {
+          id: 'kb-shift-tab',
+          label: 'Shift+Tab',
+          icon: 'zap',
+          steps: [{ kind: 'key' as const, value: 'BTab' }],
+          showInDesktop: true,
+        },
+        {
+          id: 'kb-compact',
+          label: '/compact',
+          icon: 'sparkles',
+          steps: [
+            { kind: 'text' as const, value: '/compact' },
+            { kind: 'delay' as const, value: '40', delayMs: 40 },
+            { kind: 'key' as const, value: 'Enter' },
+          ],
+          showInDesktop: true,
+          presetIds: ['claude'],
+        },
+        {
+          id: 'kb-review-tpl',
+          label: 'review-tpl',
+          icon: 'code',
+          target: 'sendbox' as const,
+          steps: [{ kind: 'text' as const, value: '/review' }],
+          showInDesktop: true,
+          presetIds: ['claude'],
+        },
+        {
+          id: 'kb-codex-only',
+          label: 'codex-help',
+          icon: 'terminal',
+          steps: [{ kind: 'text' as const, value: '/help' }],
+          showInDesktop: true,
+          presetIds: ['codex'],
+        },
+        {
+          id: 'kb-mobile-only',
+          label: 'Enter',
+          icon: 'corner-down-left',
+          steps: [{ kind: 'key' as const, value: 'Enter' }],
+          showInDesktop: false,
+        },
+      ],
+      mobileToolbarIds: [],
+      updatedAt: 1,
+    }
+    const harness = createHarness({ locale: 'en' })
+    const mounted = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-slash-1',
+        activePresetId: 'claude',
+        preferencesOverride: prefs,
+        mode: 'desktop',
+        getXterm: () => ({ modes: { bracketedPasteMode: true } }),
+        onSendSequence: (sequence) => sent.push(sequence),
+        onRunKeybinding: (binding) => executedBindings.push(binding.id),
+        onClose: () => {
+          closeCalls += 1
+        },
+      }),
+      harness,
+    )
+    const typeIntoSendBox = async (value: string): Promise<void> => {
+      const ta = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      await act(async () => {
+        ta.focus()
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          'value',
+        )?.set
+        if (setter !== undefined) setter.call(ta, value)
+        else ta.value = value
+        ta.setSelectionRange(value.length, value.length)
+        ta.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const press = async (key: string): Promise<void> => {
+      const ta = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+      await act(async () => {
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+      })
+    }
+    const slashLayer = (): HTMLElement | null =>
+      document.body.querySelector<HTMLElement>('[data-testid="terminal-sendbox-slash"]')
+
+    try {
+      const ta = mounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(ta !== null)
+
+      // Seed one history item so ArrowUp/Down priority can be verified while slash popover is open.
+      await typeIntoSendBox('echo prev-history')
+      await press('Enter')
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      sent.length = 0
+
+      // 1. Typing `/` opens the shared Radix Popover portal with desktop filtering & preset grouping.
+      await typeIntoSendBox('/')
+      const layer = slashLayer()
+      assert.ok(layer !== null, 'slash popover opens on leading /')
+      assert.ok(layer.classList.contains('helmx-popover-content'))
+      assert.ok(mounted.container.contains(layer) === false, 'portal renders outside SendBox layout')
+      assert.ok(document.activeElement === ta, 'opening slash popover preserves textarea focus')
+      assert.ok(layer.querySelector('.popover-header-trailing kbd') !== null, 'header shows Kbd nav hint')
+      const sectionLabels = Array.from(layer.querySelectorAll('.term-shortcut-section-label')).map(
+        (el) => el.textContent?.trim(),
+      )
+      assert.deepEqual(sectionLabels, ['Recommended for this preset', 'Other presets'])
+      const options = Array.from(layer.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+      assert.equal(options.length, 4, 'desktop mode hides showInDesktop=false shortcut')
+      assert.equal(options[0]?.dataset.active, 'true', 'first matching shortcut is highlighted immediately')
+
+      // 2. ArrowDown navigates list instead of recalling history; Enter executes terminal macro without polluting history.
+      await press('ArrowDown')
+      assert.equal(options[1]?.dataset.active, 'true')
+      assert.equal(ta.value, '/', 'ArrowDown never recalls history while slash popover is open')
+      await press('Enter')
+      assert.ok(slashLayer() === null)
+      assert.equal(ta.value, '', 'terminal macro clears /query')
+      assert.deepEqual(executedBindings, ['kb-compact'])
+      assert.ok(document.activeElement === ta, 'focus remains on textarea after macro run')
+
+      // ArrowUp recalls only real sent text ('echo prev-history'), never the '/...' slash query.
+      await press('ArrowUp')
+      assert.equal(ta.value, 'echo prev-history')
+      await typeIntoSendBox('')
+
+      // 3. Selecting a sendbox-target macro via Tab fills text and suppresses immediate re-open when result starts with '/'.
+      await typeIntoSendBox('/rev')
+      assert.ok(slashLayer() !== null)
+      await press('Tab')
+      assert.equal(ta.value, '/review')
+      assert.ok(slashLayer() === null, 'filling a /review sendbox macro does not immediately re-open popover')
+      assert.ok(document.activeElement === ta)
+
+      // 4. Native CLI command with no matching shortcut hides popover and passes Enter straight through.
+      await typeIntoSendBox('/clear')
+      assert.ok(slashLayer() === null, 'no matching shortcut hides popover cleanly')
+      await press('Enter')
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60))
+      })
+      assert.equal(sent.some((chunk) => chunk.includes('/clear')), true)
+      assert.equal(executedBindings.length, 1, 'native /clear never runs any shortcut macro')
+      sent.length = 0
+
+      // 5. Paths & multi-word commands never open the slash popover.
+      await typeIntoSendBox('/usr/local')
+      assert.ok(slashLayer() === null)
+      await typeIntoSendBox('cd /tmp')
+      assert.ok(slashLayer() === null)
+      await typeIntoSendBox('echo /compact')
+      assert.ok(slashLayer() === null)
+
+      // 6. Escape dismisses only the slash popover while preserving text; Enter sends raw text; second Escape closes SendBox.
+      await typeIntoSendBox('/com')
+      assert.ok(slashLayer() !== null)
+      await press('Escape')
+      assert.ok(slashLayer() === null, 'first Escape closes only the slash popover')
+      assert.equal(closeCalls, 0, 'first Escape does not close SendBox')
+      assert.equal(ta.value, '/com', 'Escape preserves typed text')
+      await press('Escape')
+      assert.equal(closeCalls, 1, 'second Escape reaches SendBox onClose')
+    } finally {
+      await mounted.unmount().catch(() => {})
+    }
+
+    // 7. Mobile mode shows all shortcuts (including showInDesktop=false) and suppresses popover when disabled or modifiers active.
+    const mobileMounted = await mountInHost(
+      React.createElement(SendBox, {
+        terminalId: 'term-slash-mobile',
+        preferencesOverride: prefs,
+        mode: 'mobile',
+        activeModifiers: { ctrl: 'once', alt: 'off', shift: 'off' },
+        onSendSequence: () => {},
+      }),
+      harness,
+    )
+    try {
+      const mobileTa = mobileMounted.container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="terminal-sendbox-input"]',
+      )
+      assert.ok(mobileTa !== null)
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
+        if (setter !== undefined) setter.call(mobileTa, '/')
+        else mobileTa.value = '/'
+        mobileTa.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      assert.ok(slashLayer() === null, 'active mobile modifier suppresses slash popover')
+    } finally {
+      await mobileMounted.unmount().catch(() => {})
+    }
+  })
+
   test('createTerminalKeyEventHandler preserves PTY Ctrl+F/K/- across macOS and Linux/Windows while firing workspace chords', () => {
     let searchCalls = 0
     let zoomDirs: string[] = []
