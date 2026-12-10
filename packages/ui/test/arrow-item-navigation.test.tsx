@@ -524,3 +524,77 @@ test('DialogContent: closing a trigger-less dialog returns focus to the previous
   })
   assert.ok(document.activeElement === other, 'prevented close auto-focus keeps the consumer choice')
 })
+
+test('DialogContent: passive scroll region restores to enclosing pane after pointer focus, but directly when keyboard focus-visible', async () => {
+  let open = false
+  const DialogHost = (): React.ReactElement =>
+    e(
+      'main',
+      { id: 'helmx-main', tabIndex: -1 },
+      e(
+        'div',
+        { className: 'helmx-primary-pane', 'data-helmx-panel': 'primary', tabIndex: -1 },
+        e('div', { className: 'timeline-scroll', role: 'region', tabIndex: 0, 'aria-label': 'Conversation' }, 'Hello'),
+      ),
+      e(
+        Dialog,
+        { open, onOpenChange: (value: boolean) => setOpen(value) },
+        e(
+          DialogPortal,
+          null,
+          e(
+            DialogContent,
+            { className: 'helmx-modal' },
+            e(DialogTitle, null, 'Omnibox'),
+            e('input', { type: 'text', className: 'search-input' }),
+          ),
+        ),
+      ),
+    )
+
+  const host = mount(e(DialogHost))
+  const pane = host.querySelector<HTMLElement>('.helmx-primary-pane')!
+  const scrollRegion = host.querySelector<HTMLElement>('.timeline-scroll')!
+  const setOpen = (value: boolean): void => {
+    open = value
+    act(() => {
+      root?.render(e(DialogHost))
+    })
+  }
+
+  let focusVisible = false
+  const originalMatches = scrollRegion.matches.bind(scrollRegion)
+  scrollRegion.matches = (selector: string) =>
+    selector === ':focus-visible' ? focusVisible : originalMatches(selector)
+
+  // 1) Pointer focus (:focus-visible === false) on passive scroll region -> returns to enclosing pane
+  act(() => {
+    scrollRegion.focus()
+  })
+  assert.ok(document.activeElement === scrollRegion)
+  setOpen(true)
+  setOpen(false)
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.ok(
+    document.activeElement === pane,
+    'closing dialog returns pointer-focused passive scroll region to enclosing panel container',
+  )
+
+  // 2) Keyboard focus (:focus-visible === true) on passive scroll region -> restores directly to scroll region
+  focusVisible = true
+  act(() => {
+    scrollRegion.focus()
+  })
+  assert.ok(document.activeElement === scrollRegion)
+  setOpen(true)
+  setOpen(false)
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.ok(
+    document.activeElement === scrollRegion,
+    'closing dialog restores keyboard focus-visible scroll region directly',
+  )
+})

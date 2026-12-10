@@ -259,8 +259,38 @@ function readActiveElement(): HTMLElement | null {
     : null
 }
 
+function elementMatchesFocusVisible(element: HTMLElement): boolean {
+  if (typeof element.matches !== 'function') return true
+  try {
+    return element.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
+function isPassiveScrollRegion(element: HTMLElement): boolean {
+  return element.getAttribute('role') === 'region' && element.getAttribute('tabindex') === '0'
+}
+
+function findPassiveFocusHost(previous: HTMLElement, excludeRoot?: HTMLElement | null): HTMLElement | null {
+  const host =
+    previous.closest<HTMLElement>(
+      '[data-helmx-panel], [role="dialog"], [role="alertdialog"], main#helmx-main, main',
+    ) ??
+    (typeof document !== 'undefined'
+      ? (document.querySelector<HTMLElement>('main#helmx-main') ?? document.querySelector<HTMLElement>('main'))
+      : null)
+  if (host === null || host === previous) return null
+  if (!isElementVisiblyFocusable(host, excludeRoot)) return null
+  if (!host.hasAttribute('tabindex')) {
+    host.tabIndex = -1
+  }
+  return host
+}
+
 interface CapturedFocusAnchor {
   previous: HTMLElement | null
+  previousWasFocusVisible: boolean
   container: HTMLElement | null
   ancestors: HTMLElement[]
   preferredIndex: number
@@ -269,8 +299,15 @@ interface CapturedFocusAnchor {
 function captureFocusAnchor(excludeRoot?: HTMLElement | null): CapturedFocusAnchor {
   const previous = readActiveElement()
   if (previous === null) {
-    return { previous: null, container: null, ancestors: [], preferredIndex: 0 }
+    return {
+      previous: null,
+      previousWasFocusVisible: false,
+      container: null,
+      ancestors: [],
+      preferredIndex: 0,
+    }
   }
+  const previousWasFocusVisible = elementMatchesFocusVisible(previous)
   const container = previous.closest<HTMLElement>(FOCUS_FALLBACK_CONTAINER_SELECTOR)
   const ancestors: HTMLElement[] = []
   let cur = previous.parentElement
@@ -284,13 +321,14 @@ function captureFocusAnchor(excludeRoot?: HTMLElement | null): CapturedFocusAnch
     const idx = siblings.indexOf(previous)
     if (idx >= 0) preferredIndex = idx
   }
-  return { previous, container, ancestors, preferredIndex }
+  return { previous, previousWasFocusVisible, container, ancestors, preferredIndex }
 }
 
 export function useDialogFocusReturn(options: DialogFocusReturnOptions): DialogFocusReturnHandlers {
   const { onOpenAutoFocus, onCloseAutoFocus, focusContainerOnOpen, contentRef } = options
   const focusAnchorRef = useRef<CapturedFocusAnchor>({
     previous: null,
+    previousWasFocusVisible: false,
     container: null,
     ancestors: [],
     preferredIndex: 0,
@@ -333,6 +371,18 @@ export function useDialogFocusReturn(options: DialogFocusReturnOptions): DialogF
       const anchor = focusAnchorRef.current
       const previous = anchor.previous
       if (previous !== null && isElementVisiblyFocusable(previous, contentRef.current)) {
+        // When focus only rested on a pointer-clicked passive scroll region (e.g. `.timeline-scroll`),
+        // restoring directly to it after closing a dialog with an <input> / Escape would falsely promote
+        // it to `:focus-visible`. Return focus to its enclosing pane (`tabIndex=-1`) instead so keyboard
+        // context stays intact without flashing a container focus indicator; true keyboard focus restores as-is.
+        if (isPassiveScrollRegion(previous) && !anchor.previousWasFocusVisible) {
+          const passiveHost = findPassiveFocusHost(previous, contentRef.current)
+          if (passiveHost !== null) {
+            event.preventDefault()
+            passiveHost.focus({ preventScroll: true })
+            return
+          }
+        }
         event.preventDefault()
         previous.focus({ preventScroll: true })
         return
