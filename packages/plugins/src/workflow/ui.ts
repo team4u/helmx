@@ -58,13 +58,14 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     badge: { doc: WORKFLOW_RUN_BADGES_DOC, byConversationField: 'byConversation' },
     client: { module: 'workbench.tsx', export: 'WorkflowWorkbenchPanel' },
   })
-  // 工作流库：跨会话可复用资产的独立视图空间（定义管理不属会话 workbench）。
+  // 工作流库：跨会话可复用资产的独立视图空间（定义管理不属会话 workbench），作为一级侧边栏快捷入口位于终端（order 20）下方，不重复进视图列表。
   ctx.ui.sidebarItem({
     id: 'workflow-library',
     label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
     icon: 'workflow',
     target: `screen:${WORKFLOW_PLUGIN_ID}/${WORKFLOW_LIBRARY_SCREEN_ID}`,
-    order: 16,
+    order: 21,
+    quickEntry: true,
     badge: {
       doc: WORKFLOW_RUNS_SIGNAL_DOC,
       countField: 'standaloneRunningCount',

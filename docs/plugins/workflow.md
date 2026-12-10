@@ -14,7 +14,7 @@
 
 - **对话内派工**：直接让助理委派独立子任务（触发 `subagent`）或执行多步并行编排（触发 `SubagentWorkflow`）；当存在运行中的后台原生子代理时，模型工具列表会自动提供 `workflow_steer` 与 `workflow_switch_model`。
 - **工作台与活动托盘**：右侧工作台「工作流与子代理」（`workbenchPanel: tasks`）通过共享 `<ExecutionCard>` + `<ModelBadge>` 汇总本会话及后代发起的执行树、模型与有效思考强度（`thinkingLevel`）及运行结果；有任务在途或受阻时，输入框上方出现活动托盘可一键展开查看进度与跳转详情（为防移动端误触，卡片头与托盘行不放中止按钮；原生子代理在详情会话抽屉内停止，多步工作流与外部运行时在展开详情底部或运行抽屉底部经二次确认中止）。
-- **全屏「工作流库」**：左侧导航进入「工作流库」（`screen:builtin:workflow/library`，带独立在途任务数角标 `standaloneRunningCount` 与入口状态灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；全站所有独立工作流入口（`⌘K` 全局搜索原地 `Alt+Enter` 运行且保留 `confirmBeforeRun` 确认、快捷预设与无必填参定义行尾一键运行、定义抽屉填参后提交运行）统一走**免抽屉通知模式**：启动时由服务端单真源推送带「查看」深链（`?run=<id>`）与稳定 `tag` 的启动通知（`browser: false` 不打扰系统通知，定义抽屉提交后自动关闭，全局搜索不离开当前页面），进入等待审批或完成/失败/中止时以同 `tag` 原位更新为带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
+- **全屏「工作流库」**：从左侧一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不在「视图」列表中重复展示；`screen:builtin:workflow/library`，带独立在途任务 `standaloneRunningCount` 与状态指示灯：运行中蓝色，等待审批黄色）或按 `⌘K` Omnibox 搜索快捷预设与工作流名称，提供「工作流定义 / 运行记录」双视图。存在快捷预设时，定义页顶部直接展示可折叠的「快捷预设」列表（双端同步 `nodeId`/`cwd`/`profileId`/`args`、按 `presetId` 隔离的最近状态灯与行内结果/错误摘要、一键运行与可选高危二次确认）；全站所有独立工作流入口（`⌘K` 全局搜索原地 `Alt+Enter` 运行且保留 `confirmBeforeRun` 确认、快捷预设与无必填参定义行尾一键运行、定义抽屉填参后提交运行）统一走**免抽屉通知模式**：启动时由服务端单真源推送带「查看」深链（`?run=<id>`）与稳定 `tag` 的启动通知（`browser: false` 不打扰系统通知，定义抽屉提交后自动关闭，全局搜索不离开当前页面），进入等待审批或完成/失败/中止时以同 `tag` 原位更新为带 `resultPreview`/错误摘要的通知（页面前台非盯屏弹 Toast、后台静默通知开启时同步弹系统通知，已打开该运行抽屉时自动抑制页面内重复 Toast）；运行记录行亦直接透出结果/错误摘要，右侧 `WorkflowRunDrawer` 专注承接长文结果、实时步骤观察、`pendingAsk` 子会话一键审批、Abort/Resume、全新重跑（`rerunFromRunId`）、断点重放（`resumeFromRunId`）与「带结果进对话」。
 
 ### CLI 速用示例
 
@@ -101,7 +101,7 @@ sequenceDiagram
   - `toolView` `subagent-card` / `workflow-card` / `switch-model-card`：将调用收口为公共 `<TimelineRow>` + `<ModelBadge>`（`props.disclosure` 承接宿主输入/输出折叠；子会话 / 工作台跳转经 `navigation` 兄弟按钮，`PluginSlot` 注入的 worktree 检视动作包在 `<TimelineRowAction>` 内），只消费有界 `presentationMeta` 与共享 1Hz 时钟；
   - `slot` `active-tray`（`COMPOSER_DOCK_SLOT`）：仅在有在途或受阻任务时挂载，空闲返回 `null`；
   - `workbenchPanel` `tasks`：订阅按会话分片的 `runs`（单卡折叠仅渲染 `resultPreview`，展开结果才调 `inspect` 按需拉取并缓存完整 `result`），并通过 `<PluginSlot name="worktree-inspect" />` 与 `worktree-trace-inspect` 对接 [`builtin:changes`](changes.md)；
-  - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：左侧「工作流库」附 `standaloneRunningCount` 角标与 `tone` 语义色（运行中 `accent` / 等待审批 `warn`）；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三抽屉（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。
+  - `sidebarItem` + `screen` `library` + `command` + `helmx.search`：一级侧边栏「工作流库」独立快捷入口（`quickEntry: true`，`order: 21`，位于终端下方、不重复进入视图列表）附 `standaloneRunningCount` 与 `tone` 语义色状态指示灯（运行中 `accent` / 等待审批 `warn`）；全屏视图支持顶置「快捷预设」卡片面板（一键运行与 `confirmBeforeRun` 二次确认）、无必填参定义行尾一键运行、工作流定义/运行记录双视图、`meta.inputSchema` 表单、独立运行启动、单一互斥三抽屉（定义 / 预设 / `WorkflowRunDrawer` 实时观察、参数展示、全新重跑、断点重放与存为预设）；配套 `screenIds: ['library']` 上下文命令（`view-definitions`、`view-runs`）以及支持空态 `suggest`（快捷预设优先于定义）的 `helmx.search` 提供方。
 
 ## 动作、工具与 CLI 速查
 

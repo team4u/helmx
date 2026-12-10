@@ -453,7 +453,10 @@ test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRun
     const sidebarItems = host.listUi().filter((u) => u.pluginId === WORKFLOW_PLUGIN_ID && u.surface === 'sidebar.item')
     const libItem = sidebarItems.find((u) => (u.spec as { id?: string }).id === 'workflow-library')
     assert.ok(libItem !== undefined)
-    assert.deepEqual((libItem.spec as { badge?: unknown }).badge, {
+    const libSpec = libItem.spec as { quickEntry?: unknown; order?: unknown; badge?: unknown }
+    assert.equal(libSpec.quickEntry, true, 'workflow library is promoted to top-level Activity Rail quickEntry (excluded from Views list)')
+    assert.equal(libSpec.order, 21, 'workflow library sits directly below Terminal (order 20) in Activity Rail')
+    assert.deepEqual(libSpec.badge, {
       doc: 'runs-signal',
       countField: 'standaloneRunningCount',
       toneField: 'tone',
