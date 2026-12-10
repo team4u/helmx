@@ -222,17 +222,17 @@ export function isReservedPluginCommandShortcut(
 
 /**
  * Match a keyboard event against a declared plugin command shortcut chord or screen-scoped bare key.
- * Returns `false` when composing (`event.isComposing` or `event.keyCode === 229`), invalid, or reserved;
- * enforces strict platform `Mod` semantics (`metaKey && !ctrlKey` on Apple, `ctrlKey && !metaKey`
- * elsewhere), rejects any held modifiers for bare keys, and supports IME layouts via physical
- * `event.code` fallback.
+ * Returns `false` when composing (`event.isComposing`), invalid, or reserved; enforces strict
+ * platform `Mod` semantics (`metaKey && !ctrlKey` on Apple, `ctrlKey && !metaKey` elsewhere),
+ * rejects any held modifiers and IME `keyCode === 229` for bare keys, and supports idle IME
+ * modifier chords (`key: 'Process', keyCode: 229, isComposing: false`) via physical `event.code`.
  */
 export function matchesPluginCommandShortcut(
   event: PluginShortcutKeyEventLike,
   shortcut: string | ParsedPluginShortcut,
   options?: MatchPluginCommandShortcutOptions,
 ): boolean {
-  if (event.isComposing === true || event.keyCode === 229) return false
+  if (event.isComposing === true) return false
   const parsed =
     typeof shortcut === 'string'
       ? parsePluginCommandShortcut(shortcut, { allowBareKey: options?.allowBareKey })
@@ -246,7 +246,7 @@ export function matchesPluginCommandShortcut(
   const ctrl = Boolean(event.ctrlKey)
   const meta = Boolean(event.metaKey)
   if (parsed.bare || parsed.primary === 'none') {
-    if (ctrl || meta || Boolean(event.altKey) || Boolean(event.shiftKey)) return false
+    if (event.keyCode === 229 || ctrl || meta || Boolean(event.altKey) || Boolean(event.shiftKey)) return false
   } else if (parsed.primary === 'mod') {
     const apple = options?.apple ?? isApplePlatform()
     if (apple) {

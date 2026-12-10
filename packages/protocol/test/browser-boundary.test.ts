@@ -681,9 +681,8 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
 
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true }, 'Ctrl+.'), true)
   assert.equal(matchesPluginCommandShortcut({ key: '。', code: 'Period', ctrlKey: true }, 'Ctrl+.'), true)
-  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'Period', ctrlKey: true, isComposing: false }, 'Ctrl+.'), true)
+  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'Period', keyCode: 229, ctrlKey: true, isComposing: false }, 'Ctrl+.'), true)
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, isComposing: true }, 'Ctrl+.'), false)
-  assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, keyCode: 229 }, 'Ctrl+.'), false)
   assert.equal(matchesPluginCommandShortcut({ key: '.', ctrlKey: true, metaKey: true }, 'Ctrl+.'), false)
 
   // Strict platform Mod semantics: Apple requires metaKey && !ctrlKey; non-Apple requires ctrlKey && !metaKey
@@ -694,7 +693,7 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
   assert.equal(matchesPluginCommandShortcut({ key: 'p', metaKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: false }), false)
   assert.equal(matchesPluginCommandShortcut({ key: 'p', ctrlKey: true, metaKey: true, shiftKey: true }, 'Mod+Shift+P', { apple: false }), false)
 
-  // Bare key matching: requires allowBareKey and rejects any held modifier
+  // Bare key matching: requires allowBareKey and rejects any held modifier or IME composition / keyCode 229
   assert.equal(matchesPluginCommandShortcut({ key: 'n' }, 'N'), false)
   assert.equal(matchesPluginCommandShortcut({ key: 'n' }, 'N', { allowBareKey: true }), true)
   assert.equal(matchesPluginCommandShortcut({ key: 'N', code: 'KeyN' }, 'n', { allowBareKey: true }), true)
@@ -703,6 +702,7 @@ test('parsePluginCommandShortcut & matchesPluginCommandShortcut: enforces single
   assert.equal(matchesPluginCommandShortcut({ key: 'n', metaKey: true }, 'N', { allowBareKey: true }), false)
   assert.equal(matchesPluginCommandShortcut({ key: 'n', altKey: true }, 'N', { allowBareKey: true }), false)
   assert.equal(matchesPluginCommandShortcut({ key: 'n', isComposing: true }, 'N', { allowBareKey: true }), false)
+  assert.equal(matchesPluginCommandShortcut({ key: 'Process', code: 'KeyN', keyCode: 229, isComposing: false }, 'N', { allowBareKey: true }), false)
 
   // Platform shortcut display formatting
   assert.equal(formatShortcutDisplay('Mod+K', { apple: true }), '⌘K')
