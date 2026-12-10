@@ -392,6 +392,9 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     })
     const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: vault })
 
+    const detailsOf = (e: HelmxError): Record<string, unknown> =>
+      typeof e.details === 'object' && e.details !== null ? (e.details as Record<string, unknown>) : {}
+
     // 1. BOM + CRLF preservation & CAS matching
     await fs.createExclusive('notes/doc.md', '\uFEFFline1\r\n“smart”\r\nline3\r\n', { mkdirParents: true })
     const initial = await fs.readText('notes/doc.md')
@@ -403,7 +406,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
         e instanceof HelmxError &&
         e.code === 'conflict' &&
         e.status === 409 &&
-        e.details?.['actualSha256'] === initial.sha256,
+        detailsOf(e)['actualSha256'] === initial.sha256,
     )
 
     // Default fuzzy: false rejects smart quotes (400 edit_not_found, relative path only, never leaks vault absPath)
@@ -413,8 +416,8 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
         e instanceof HelmxError &&
         e.code === 'edit_not_found' &&
         e.status === 400 &&
-        e.details?.['path'] === 'notes/doc.md' &&
-        e.details?.['editIndex'] === 0 &&
+        detailsOf(e)['path'] === 'notes/doc.md' &&
+        detailsOf(e)['editIndex'] === 0 &&
         e.message.includes('notes/doc.md') &&
         !e.message.includes(vault),
     )
@@ -444,15 +447,17 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     await fs.createExclusive('notes/dup.md', `head\n${secret} dup\nmid\n${secret} dup\n`, { mkdirParents: true })
     await assert.rejects(
       () => fs.editText('notes/dup.md', [{ oldText: `${secret} dup`, newText: 'once' }], { redact }),
-      (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'edit_ambiguous' &&
-        e.status === 409 &&
-        e.details?.['matchCount'] === 2 &&
-        Array.isArray(e.details?.['lines']) &&
-        (e.details['lines'] as number[]).join(',') === '2,4' &&
-        !e.message.includes(secret) &&
-        !e.message.includes(vault),
+      (e: unknown) => {
+        if (!(e instanceof HelmxError) || e.code !== 'edit_ambiguous' || e.status !== 409) return false
+        const details = detailsOf(e)
+        return (
+          details['matchCount'] === 2 &&
+          Array.isArray(details['lines']) &&
+          (details['lines'] as number[]).join(',') === '2,4' &&
+          !e.message.includes(secret) &&
+          !e.message.includes(vault)
+        )
+      },
     )
 
     // 3. Overlap (409 edit_overlap)
@@ -467,8 +472,8 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
         e instanceof HelmxError &&
         e.code === 'edit_overlap' &&
         e.status === 409 &&
-        e.details?.['editIndex'] === 0 &&
-        e.details?.['conflictingEditIndex'] === 1,
+        detailsOf(e)['editIndex'] === 0 &&
+        detailsOf(e)['conflictingEditIndex'] === 1,
     )
 
     // 4. Embedded match guard on replaceAll (409 edit_embedded_match)
@@ -479,7 +484,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
         e instanceof HelmxError &&
         e.code === 'edit_embedded_match' &&
         e.status === 409 &&
-        e.details?.['surroundingToken'] === 'createContext',
+        detailsOf(e)['surroundingToken'] === 'createContext',
     )
 
     // 5. transformContent (e.g. secret redaction before disk write) + maxBytes (413)
