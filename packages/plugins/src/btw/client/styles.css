@@ -1,4 +1,4 @@
-/* builtin:btw composer dock styles (.btw-* over Helmx Quiet Surface tokens + Utilities.css). */
+/* builtin:btw composer dock, join popover, and timeline card styles over Helmx Quiet Surface tokens. */
 
 .btw-session-strip {
   height: 28px;
@@ -9,7 +9,56 @@
   background: var(--bg-subtle);
   box-sizing: border-box;
   color: var(--fg-secondary);
+  gap: var(--space-2);
 }
 
 .btw-session-strip-icon { color: var(--fg-muted); }
 .btw-dock-error { border-color: var(--err-border); }
+
+.btw-join-popover {
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 0;
+}
+
+.btw-join-body {
+  padding: var(--space-3);
+}
+
+.btw-join-checklist {
+  max-height: 180px;
+  overflow-y: auto;
+  padding: var(--space-1) 0;
+}
+
+.btw-join-checklist:focus-visible {
+  outline: none;
+  box-shadow: inset 2px 0 0 var(--border-focus);
+}
+
+.btw-join-check-item {
+  align-items: flex-start;
+  font-size: var(--control-font-sm, 12px);
+}
+
+.btw-join-preview {
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.btw-join-dismiss-opt {
+  font-size: var(--control-font-sm, 12px);
+  color: var(--fg-secondary);
+}
+
+.btw-join-footer {
+  padding-top: var(--space-1);
+}
+
+.btw-join-expanded {
+  cursor: var(--cursor-text, text);
+}

@@ -10,6 +10,8 @@ import { randomUUID } from 'node:crypto'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
+  isPluginSummaryActive,
+  isProfileOwnerActive,
   type ConversationActionGuardCapability,
   type ConversationEntry,
   type ConversationSummary,
@@ -27,8 +29,12 @@ import {
 } from '../shared-helpers.js'
 import {
   BTW_ACTION_ASK,
+  BTW_JOIN_REPORT_RENDERER,
   BTW_MAX_ERROR_CHARS,
-  BTW_MAX_QUESTION_CHARS,
+  BTW_MAX_JOIN_PAYLOAD_CHARS,
+  BTW_MAX_NOTE_CHARS,
+  BTW_MAX_SELECTED_ITEMS,
+  BTW_MAX_SELECTED_ITEM_CHARS,
   BTW_PLUGIN_ID,
   BTW_READ_ONLY_TOOLS,
   BTW_TAG,
@@ -36,10 +42,13 @@ import {
   normalizeBtwIdleTtlMs,
   normalizeBtwModel,
   normalizeBtwTimeoutMs,
+  parseBtwAskQuery,
   resolvePromotedBtwTitle,
   type BtwAskInput,
   type BtwAskResult,
   type BtwDismissOutput,
+  type BtwJoinInput,
+  type BtwJoinOutput,
   type BtwKeepOutput,
   type BtwKvRecord,
   type BtwPluginConfig,
@@ -51,10 +60,16 @@ import {
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS,
   BTW_PLAN_MODE_SECTION,
   BTW_PLAN_MODE_SECTION_ID,
+  buildCrossProfileBtwPrompt,
   extractBtwTurnSnapshot,
   extractEntryToolUpdates,
+  extractLatestSettledAssistantReply,
+  formatBtwJoinPayload,
   mergeToolCalls,
+  parseUpstreamPlanView,
   sliceEntriesAfterBaseline,
+  summarizeBtwJoinPreview,
+  type UpstreamPlanContext,
 } from './prompt.js'
 
 const SETTLE_GRACE_MS = 2_000
@@ -77,6 +92,9 @@ interface ManagedBtwSession {
   readonly runId: string
   readonly parentConversationId: number
   readonly btwConversationId: number
+  readonly profileId: string
+  readonly parentProfileId: string
+  readonly crossProfile: boolean
   readonly question: string
   readonly readOnly: boolean
   readonly keepOpen: boolean
@@ -84,6 +102,7 @@ interface ManagedBtwSession {
   readonly prefixInherited: boolean
   readonly startedAt: number
   readonly initialTempTitle: string
+  initialBaselineEntryId: string | undefined
   lastActivityAt: number
   idleTimer: ReturnType<typeof setTimeout> | undefined
   releaseManage: (() => void) | undefined
@@ -149,6 +168,8 @@ function buildAskResult(
     answer: fields.answer ?? '',
     toolCalls: fields.toolCalls ?? run.toolCalls.map((t) => ({ ...t })),
     ...(session.effectiveModel !== undefined ? { model: session.effectiveModel } : {}),
+    profileId: session.profileId,
+    crossProfile: session.crossProfile,
     prefixInherited: session.prefixInherited,
     startedAt: run.startedAt,
     ...(fields.settledAt !== undefined ? { settledAt: fields.settledAt } : {}),
@@ -165,6 +186,9 @@ const toSessionState = (s: ManagedBtwSession): BtwSessionState => ({
   question: s.question,
   readOnly: s.readOnly,
   startedAt: s.startedAt,
+  profileId: s.profileId,
+  parentProfileId: s.parentProfileId,
+  ...(s.initialBaselineEntryId !== undefined ? { baselineEntryId: s.initialBaselineEntryId } : {}),
 })
 
 const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
@@ -176,6 +200,8 @@ const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
   startedAt: s.startedAt,
   lastActivityAt: s.lastActivityAt,
   initialTempTitle: s.initialTempTitle,
+  profileId: s.profileId,
+  parentProfileId: s.parentProfileId,
 })
 
 export class BtwRunner {
@@ -545,12 +571,27 @@ export class BtwRunner {
     })
   }
 
+  private async readParentPlanContext(parentConversationId: number): Promise<UpstreamPlanContext | undefined> {
+    const planPlugin = this.deps.ctx.host.listPlugins().find((p) => p.id === 'builtin:plan')
+    if (planPlugin === undefined || !isPluginSummaryActive(planPlugin)) return undefined
+    try {
+      const raw = await this.deps.ctx.host.invokeAction(
+        'builtin:plan',
+        'get',
+        { conversationId: parentConversationId },
+        { conversationId: parentConversationId },
+      )
+      return parseUpstreamPlanView(raw)
+    } catch {
+      // Gracefully skip when builtin:plan is unavailable or parent is ineligible (e.g. non-top-level).
+      return undefined
+    }
+  }
+
   async ask(targetConversationId: number, input: BtwAskInput): Promise<BtwAskResult> {
     if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
-    const rawQuestion = typeof input.question === 'string' ? input.question.trim() : ''
-    if (rawQuestion === '' || rawQuestion.length > BTW_MAX_QUESTION_CHARS) {
-      throw new HelmxError('validation_error', `question must be a non-empty string within ${BTW_MAX_QUESTION_CHARS} characters`, 400)
-    }
+    const parsedQuery = parseBtwAskQuery(input.question, input.profileId)
+    const rawQuestion = parsedQuery.question
 
     const keepOpen = input.keepOpen === true
     const parentConversationId = this.resolveParentId(targetConversationId)
@@ -561,35 +602,89 @@ export class BtwRunner {
       const config = this.deps.getConfig()
       const effectiveModel = normalizeBtwModel(input.model) ?? normalizeBtwModel(config.model)
       const timeoutMs = normalizeBtwTimeoutMs(input.timeoutMs, normalizeBtwTimeoutMs(config.timeoutMs))
+      const effectiveProfileId = parsedQuery.profileId ?? parent.profileId
+      const isCrossProfile = effectiveProfileId !== parent.profileId
 
-      // Replace any prior managed #btw on this parent before forking cleanly from parent's latest anchor.
+      let resolvedCrossTarget: { nodeId: string; sourceCwd: string } | undefined
+      let crossParentEntries: ConversationEntry[] = []
+      let crossPlanContext: UpstreamPlanContext | undefined
+
+      // Validate cross-profile target and resolve node/cwd BEFORE destroying any existing #btw.
+      if (isCrossProfile) {
+        const targetProfile = await this.deps.ctx.host.profiles.get(effectiveProfileId)
+        if (targetProfile === undefined) {
+          throw new HelmxError('not_found', `Profile '${effectiveProfileId}' not found`, 404, {
+            profileId: effectiveProfileId,
+          })
+        }
+        const activePluginIds = new Set(
+          this.deps.ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id),
+        )
+        if (!isProfileOwnerActive(targetProfile.managedByPlugin, activePluginIds)) {
+          throw new HelmxError(
+            'profile_owner_inactive',
+            `Profile '${effectiveProfileId}' is unavailable because its managing plugin '${targetProfile.managedByPlugin ?? 'unknown'}' is inactive`,
+            409,
+            {
+              profileId: effectiveProfileId,
+              ...(targetProfile.managedByPlugin !== undefined ? { managedByPlugin: targetProfile.managedByPlugin } : {}),
+            },
+          )
+        }
+
+        // Fail fast on offline nodes / cwd scope violations; never fall back to local.
+        resolvedCrossTarget = await this.deps.ctx.host.resolveSpawnTarget({
+          parentConversationId,
+          profileId: effectiveProfileId,
+          fork: false,
+        })
+
+        const parentDetail = await this.deps.ctx.host.getConversationDetail(parentConversationId, { limit: 100 })
+        crossParentEntries = parentDetail.entries
+        crossPlanContext = await this.readParentPlanContext(parentConversationId)
+      }
+
+      // Replace any prior managed #btw on this parent before creating/forking cleanly.
       const existing = this.managedByParent.get(parentConversationId)
       if (existing !== undefined) await this.destroyManagedSession(existing)
 
       const readOnly = isSourceReadOnlyGuarded(this.deps.ctx, parentConversationId)
-      const requestInheritPrefix = !readOnly && (effectiveModel === undefined || effectiveModel === parent.model)
-      const tempTitle = formatBtwTempTitle(rawQuestion)
+      const requestInheritPrefix =
+        !isCrossProfile && !readOnly && (effectiveModel === undefined || effectiveModel === parent.model)
+      const tempTitle = formatBtwTempTitle(rawQuestion, isCrossProfile ? effectiveProfileId : undefined)
 
       let btwSummary: ConversationSummary
       let forkedFromHistory = false
-      try {
-        btwSummary = await this.deps.ctx.host.forkConversation(parentConversationId, {
-          ownedBy: 'helmx',
-          title: tempTitle,
-          inheritPromptPrefix: requestInheritPrefix,
-        })
-        forkedFromHistory = true
-      } catch (err: unknown) {
-        if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') throw err
+      if (isCrossProfile) {
         btwSummary = await this.deps.ctx.host.createConversation({
-          profileId: parent.profileId,
-          cwd: parent.cwd,
-          nodeId: parent.nodeId,
-          model: effectiveModel ?? parent.model,
-          ...(parent.thinkingLevel !== undefined ? { thinkingLevel: parent.thinkingLevel } : {}),
+          profileId: effectiveProfileId,
+          cwd: resolvedCrossTarget!.sourceCwd,
+          nodeId: resolvedCrossTarget!.nodeId,
+          ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
           title: tempTitle,
           ownedBy: 'helmx',
+          tags: [BTW_TAG],
         })
+      } else {
+        try {
+          btwSummary = await this.deps.ctx.host.forkConversation(parentConversationId, {
+            ownedBy: 'helmx',
+            title: tempTitle,
+            inheritPromptPrefix: requestInheritPrefix,
+          })
+          forkedFromHistory = true
+        } catch (err: unknown) {
+          if (!(err instanceof HelmxError) || err.code !== 'fork_empty_history') throw err
+          btwSummary = await this.deps.ctx.host.createConversation({
+            profileId: parent.profileId,
+            cwd: parent.cwd,
+            nodeId: parent.nodeId,
+            model: effectiveModel ?? parent.model,
+            ...(parent.thinkingLevel !== undefined ? { thinkingLevel: parent.thinkingLevel } : {}),
+            title: tempTitle,
+            ownedBy: 'helmx',
+          })
+        }
       }
 
       const btwId = btwSummary.id
@@ -615,13 +710,17 @@ export class BtwRunner {
         runId,
         parentConversationId,
         btwConversationId: btwId,
+        profileId: effectiveProfileId,
+        parentProfileId: parent.profileId,
+        crossProfile: isCrossProfile,
         question: this.deps.ctx.host.redact(rawQuestion),
         readOnly,
         keepOpen,
-        effectiveModel: effectiveModel ?? parent.model,
-        prefixInherited: forkedFromHistory && requestInheritPrefix,
+        effectiveModel: effectiveModel ?? btwSummary.model ?? (isCrossProfile ? undefined : parent.model),
+        prefixInherited: !isCrossProfile && forkedFromHistory && requestInheritPrefix,
         startedAt,
         initialTempTitle: tempTitle,
+        initialBaselineEntryId: undefined,
         lastActivityAt: startedAt,
         idleTimer: undefined,
         releaseManage: undefined,
@@ -651,7 +750,9 @@ export class BtwRunner {
         }
 
         const baseline = await this.deps.ctx.host.getConversationDetail(btwId, { limit: 1 })
-        runRecord.baselineEntryId = baseline.entries[baseline.entries.length - 1]?.id
+        const baselineId = baseline.entries[baseline.entries.length - 1]?.id
+        runRecord.baselineEntryId = baselineId
+        sessionRecord.initialBaselineEntryId = baselineId
         if (keepOpen) this.setBtwDocPointer(sessionRecord)
 
         runRecord.timer = this.scheduleTimer(() => {
@@ -659,9 +760,21 @@ export class BtwRunner {
           void this.cancelActiveRun(sessionRecord, runRecord, 'timeout').catch(() => undefined)
         }, timeoutMs)
 
+        const submittedText = isCrossProfile
+          ? buildCrossProfileBtwPrompt({
+              parentConversationId,
+              parentProfileId: parent.profileId,
+              targetProfileId: effectiveProfileId,
+              parentEntries: crossParentEntries,
+              ...(crossPlanContext !== undefined ? { plan: crossPlanContext } : {}),
+              question: rawQuestion,
+              redact: (text) => this.deps.ctx.host.redact(text),
+            })
+          : rawQuestion
+
         await this.deps.ctx.host.submitInputGuarded(
           btwId,
-          rawQuestion,
+          submittedText,
           { origin: 'agent', whenBusy: 'reject', requestId: `btw:${runId}` },
           { expectedOwnership: 'helmx' },
         )
@@ -783,6 +896,170 @@ export class BtwRunner {
       this.resolveRunIfUnsettled(session, run, { status: 'completed', includeBtwConversationId: true })
 
       return { kept: true, conversationId: btwId, title: nextTitle }
+    })
+  }
+
+  async join(targetConversationId: number, input: BtwJoinInput = {}): Promise<BtwJoinOutput> {
+    if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
+
+    let normalizedNote: string | undefined
+    if (input.note !== undefined) {
+      if (typeof input.note !== 'string') {
+        throw new HelmxError('validation_error', 'note must be a string', 400)
+      }
+      const trimmed = input.note.trim()
+      if (trimmed.length > BTW_MAX_NOTE_CHARS) {
+        throw new HelmxError('validation_error', `note must be within ${BTW_MAX_NOTE_CHARS} characters`, 400)
+      }
+      if (trimmed !== '') normalizedNote = trimmed
+    }
+
+    let normalizedSelected: string[] | undefined
+    if (input.selected !== undefined) {
+      if (!Array.isArray(input.selected) || input.selected.length === 0 || input.selected.length > BTW_MAX_SELECTED_ITEMS) {
+        throw new HelmxError(
+          'validation_error',
+          `selected must be a non-empty array of 1..${BTW_MAX_SELECTED_ITEMS} strings`,
+          400,
+        )
+      }
+      const cleaned: string[] = []
+      for (const rawItem of input.selected) {
+        if (typeof rawItem !== 'string') {
+          throw new HelmxError('validation_error', 'every selected item must be a non-empty string', 400)
+        }
+        const trimmed = rawItem.trim()
+        if (trimmed === '' || trimmed.length > BTW_MAX_SELECTED_ITEM_CHARS) {
+          throw new HelmxError(
+            'validation_error',
+            `each selected item must be 1..${BTW_MAX_SELECTED_ITEM_CHARS} characters`,
+            400,
+          )
+        }
+        cleaned.push(trimmed)
+      }
+      normalizedSelected = cleaned
+    }
+
+    const session = this.findManagedByTarget(targetConversationId)
+    if (session === undefined) {
+      throw new HelmxError(
+        'btw_not_found',
+        `No active /btw session found for conversation #${targetConversationId}`,
+        404,
+        { conversationId: targetConversationId },
+      )
+    }
+
+    return this.parentQueue.enqueue(session.parentConversationId, async () => {
+      if (this.stopping) throw new HelmxError('plugin_stopping', 'builtin:btw plugin is stopping', 409)
+      if (this.managedByChild.get(session.btwConversationId) !== session) {
+        throw new HelmxError(
+          'btw_not_found',
+          `No active /btw session found for conversation #${targetConversationId}`,
+          404,
+          { conversationId: targetConversationId },
+        )
+      }
+
+      let btwConv: ConversationSummary
+      try {
+        btwConv = this.deps.ctx.host.getConversation(session.btwConversationId)
+      } catch (err: unknown) {
+        if (isConversationNotFoundError(err)) {
+          await this.detachAndClearSession(session)
+          throw new HelmxError(
+            'btw_not_found',
+            `Temporary /btw conversation #${session.btwConversationId} no longer exists`,
+            404,
+            { btwConversationId: session.btwConversationId },
+          )
+        }
+        throw err
+      }
+
+      // Ensure parent still exists before preparing payload.
+      this.deps.ctx.host.getConversation(session.parentConversationId)
+
+      if (session.inFlightTurn || session.activeRun !== undefined || btwConv.status === 'working' || btwConv.status === 'blocked') {
+        throw new HelmxError(
+          'btw_in_flight',
+          `Cannot join /btw conversation #${session.btwConversationId} while it is ${btwConv.status === 'blocked' ? 'blocked' : 'working'}`,
+          409,
+          { btwConversationId: session.btwConversationId, status: btwConv.status },
+        )
+      }
+
+      const redact = (text: string): string => this.deps.ctx.host.redact(text)
+      const btwEntries = await this.fetchTurnEntries(session.btwConversationId, session.initialBaselineEntryId)
+      const latestReply = extractLatestSettledAssistantReply(btwEntries, redact)
+      if (latestReply === '') {
+        throw new HelmxError(
+          'btw_no_reply',
+          `No settled assistant reply available yet in /btw conversation #${session.btwConversationId}`,
+          409,
+          { btwConversationId: session.btwConversationId },
+        )
+      }
+
+      const safeNote = normalizedNote !== undefined ? redact(normalizedNote) : undefined
+      const safeSelected = normalizedSelected?.map((item) => redact(item))
+      const fromProfileId = btwConv.profileId || session.profileId
+      const bodyForDisplay =
+        safeSelected !== undefined ? safeSelected.map((item) => `- ${item}`).join('\n') : latestReply
+      const boundedExcerpt =
+        bodyForDisplay.length <= BTW_MAX_JOIN_PAYLOAD_CHARS
+          ? bodyForDisplay
+          : `${bodyForDisplay.slice(0, BTW_MAX_JOIN_PAYLOAD_CHARS - 1).trimEnd()}…`
+
+      const payload = formatBtwJoinPayload({
+        fromProfileId,
+        btwConversationId: session.btwConversationId,
+        question: session.question,
+        body: latestReply,
+        ...(safeNote !== undefined ? { note: safeNote } : {}),
+        ...(safeSelected !== undefined ? { selected: safeSelected } : {}),
+      })
+      const summary = summarizeBtwJoinPreview({
+        ...(safeNote !== undefined ? { note: safeNote } : {}),
+        ...(safeSelected !== undefined ? { selected: safeSelected } : {}),
+        body: latestReply,
+      })
+
+      const shouldDismiss = input.dismiss === true
+      const requestId = `btw-join:${session.runId}:${randomUUID()}`
+      await this.deps.ctx.host.deliverAgentReport(session.parentConversationId, payload, {
+        whenBusy: 'followUp',
+        requestId,
+        meta: {
+          renderer: BTW_JOIN_REPORT_RENDERER,
+          fromProfileId,
+          parentProfileId: session.parentProfileId,
+          btwConversationId: session.btwConversationId,
+          question: session.question,
+          ...(safeNote !== undefined ? { note: safeNote } : {}),
+          ...(safeSelected !== undefined ? { selected: safeSelected, selectedCount: safeSelected.length } : {}),
+          excerpt: boundedExcerpt,
+          summary,
+          dismissed: shouldDismiss,
+        },
+      })
+
+      if (shouldDismiss) {
+        await this.destroyManagedSession(session)
+      } else {
+        this.touchSessionActivity(session)
+      }
+
+      return {
+        joined: true,
+        parentConversationId: session.parentConversationId,
+        btwConversationId: session.btwConversationId,
+        fromProfileId,
+        dismissed: shouldDismiss,
+        requestId,
+        ...(safeSelected !== undefined ? { selectedCount: safeSelected.length } : {}),
+      }
     })
   }
 

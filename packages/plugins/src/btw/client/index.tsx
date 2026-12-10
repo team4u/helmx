@@ -4,3 +4,4 @@
 import './styles.css'
 
 export { BtwDockTray } from './BtwDockTray.tsx'
+export { BtwJoinReportCard } from './BtwJoinReportCard.tsx'

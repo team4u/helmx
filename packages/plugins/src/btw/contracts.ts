@@ -1,7 +1,14 @@
 /**
  * builtin:btw shared contracts, constants, JSON schemas, and pure validation helpers.
  */
-import { s, type ConversationScope, type Infer, type LocalizedText } from '@helmx/protocol/browser'
+import {
+  HelmxError,
+  assertProfileId,
+  s,
+  type ConversationScope,
+  type Infer,
+  type LocalizedText,
+} from '@helmx/protocol/browser'
 import type { PluginClientAssets } from '../asset-paths.js'
 
 export const BTW_PLUGIN_ID = 'builtin:btw' as const
@@ -11,11 +18,14 @@ export const BTW_COMMAND_ID = 'btw' as const
 export const BTW_COMMAND_SLASH = 'btw' as const
 export const BTW_COMMAND_SHORTCUT = 'Ctrl+Shift+/' as const
 export const BTW_SLOT_ID = 'btw-dock' as const
+export const BTW_JOIN_RENDERER_ID = 'btw-join-report' as const
+export const BTW_JOIN_REPORT_RENDERER = 'btw:join-report' as const
 
 export const BTW_ACTION_ASK = 'ask' as const
 export const BTW_ACTION_STOP = 'stop' as const
 export const BTW_ACTION_DISMISS = 'dismiss' as const
 export const BTW_ACTION_KEEP = 'keep' as const
+export const BTW_ACTION_JOIN = 'join' as const
 
 export const BTW_DEFAULT_TIMEOUT_MS = 120_000 as const
 export const BTW_MIN_TIMEOUT_MS = 5_000 as const
@@ -27,6 +37,13 @@ export const BTW_MAX_QUESTION_CHARS = 16_000 as const
 export const BTW_MAX_ERROR_CHARS = 500 as const
 export const BTW_MAX_TOOL_SUMMARY_CHARS = 160 as const
 export const BTW_MAX_TITLE_QUESTION_CHARS = 48 as const
+export const BTW_MAX_NOTE_CHARS = 4_000 as const
+export const BTW_MAX_SELECTED_ITEMS = 50 as const
+export const BTW_MAX_SELECTED_ITEM_CHARS = 2_000 as const
+export const BTW_MAX_JOIN_PAYLOAD_CHARS = 32_000 as const
+export const BTW_UPSTREAM_CONTEXT_MAX_TURNS = 10 as const
+export const BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS = 12_000 as const
+export const BTW_UPSTREAM_PLAN_MAX_CHARS = 8_000 as const
 export const BTW_TAG = 'btw' as const
 export const BTW_TEMP_TITLE_PREFIX = 'btw: ' as const
 
@@ -54,6 +71,12 @@ export interface BtwSessionState {
   question: string
   readOnly: boolean
   startedAt: number
+  /** Target Profile ID answering `#btw` (projected so UI can display cross-profile indicators). */
+  profileId?: string
+  /** Parent conversation's Profile ID (when `profileId !== parentProfileId`, the thread is cross-profile). */
+  parentProfileId?: string
+  /** Entry ID snapshot taken before `#btw`'s first turn so client/server isolate `#btw`'s own turns. */
+  baselineEntryId?: string
 }
 
 export interface BtwPluginConfig {
@@ -81,6 +104,8 @@ export interface BtwKvRecord {
   startedAt: number
   lastActivityAt: number
   initialTempTitle: string
+  profileId?: string
+  parentProfileId?: string
 }
 
 export const BTW_PLUGIN_NAME: LocalizedText = {
@@ -99,8 +124,13 @@ export const BTW_COMMAND_TITLE: LocalizedText = {
 }
 
 export const BTW_COMMAND_DESCRIPTION: LocalizedText = {
-  en: 'Open a temporary forked side thread without writing into this conversation',
-  'zh-CN': '发起不写入当前对话历史的临时分叉旁问',
+  en: 'Open a temporary forked or cross-profile (@profile) side thread without writing into this conversation',
+  'zh-CN': '发起不写入当前对话历史的临时分叉或跨角色（@profile）旁问',
+}
+
+export const BTW_JOIN_RENDERER_TITLE: LocalizedText = {
+  en: 'Peer Assist (/btw)',
+  'zh-CN': '旁问回灌 (/btw)',
 }
 
 export const BTW_TOOL_CALL_SUMMARY_SCHEMA = s.object({
@@ -146,6 +176,10 @@ export const BTW_ASK_OUTPUT_SCHEMA = s.object({
     description: 'Tools invoked during the side question turn',
   }),
   model: s.optional(s.string({ description: 'Effective model identifier used for the run' })),
+  profileId: s.optional(s.string({ description: 'Effective Profile ID answering the side question' })),
+  crossProfile: s.optional(
+    s.boolean({ description: 'Whether the side question targeted a different Profile than the parent conversation' }),
+  ),
   prefixInherited: s.boolean({ description: 'Whether the parent prompt prefix was frozen for cache reuse' }),
   startedAt: s.number({ description: 'Start timestamp in epoch milliseconds' }),
   settledAt: s.optional(s.number({ description: 'Settlement timestamp in epoch milliseconds' })),
@@ -167,9 +201,18 @@ export const BTW_ASK_INPUT_SCHEMA = s.object({
   question: s.string({
     minLength: 1,
     maxLength: BTW_MAX_QUESTION_CHARS,
-    description: 'Side question text to ask without writing into the parent conversation history',
+    description:
+      'Side question text to ask without writing into the parent conversation history (supports leading "@<profileId> <question>" for cross-profile assist)',
   }),
   conversationId: CONVERSATION_ID_PROP,
+  profileId: s.optional(
+    s.string({
+      minLength: 1,
+      maxLength: 64,
+      description:
+        'Optional target Profile ID for cross-profile inline assist (omitted or matching parent keeps the same-profile prefix-cached fork)',
+    }),
+  ),
   model: s.optional(
     s.string({
       minLength: 1,
@@ -249,6 +292,50 @@ export const BTW_KEEP_OUTPUT_SCHEMA = s.object({
 })
 export type BtwKeepOutput = Infer<typeof BTW_KEEP_OUTPUT_SCHEMA>
 
+export const BTW_JOIN_INPUT_SCHEMA = s.object({
+  conversationId: CONVERSATION_ID_PROP,
+  note: s.optional(
+    s.string({
+      maxLength: BTW_MAX_NOTE_CHARS,
+      description: 'Optional human note prepended to the peer assist report delivered to the parent conversation',
+    }),
+  ),
+  selected: s.optional(
+    s.array(
+      s.string({
+        minLength: 1,
+        maxLength: BTW_MAX_SELECTED_ITEM_CHARS,
+        description: 'Selected checklist point or excerpt to send back to the parent conversation',
+      }),
+      {
+        minItems: 1,
+        maxItems: BTW_MAX_SELECTED_ITEMS,
+        description:
+          'Optional subset of selected items/excerpts to send instead of the full latest settled reply (JSON string array in CLI)',
+      },
+    ),
+  ),
+  dismiss: s.optional(
+    s.boolean({
+      description: 'When true, dismisses and deletes the temporary #btw thread after delivering the report to the parent',
+    }),
+  ),
+})
+export type BtwJoinInput = Infer<typeof BTW_JOIN_INPUT_SCHEMA>
+
+export const BTW_JOIN_OUTPUT_SCHEMA = s.object({
+  joined: s.boolean({ description: 'Whether the peer assist payload was delivered to the parent conversation' }),
+  parentConversationId: s.integer({ minimum: 1, description: 'Parent conversation ID that received the report' }),
+  btwConversationId: s.integer({ minimum: 1, description: 'Source #btw conversation ID' }),
+  fromProfileId: s.string({ description: 'Profile ID of the #btw conversation that produced the reply' }),
+  dismissed: s.boolean({ description: 'Whether the temporary #btw conversation was dismissed after joining' }),
+  requestId: s.string({ description: 'Idempotent delivery request ID passed to deliverAgentReport' }),
+  selectedCount: s.optional(
+    s.integer({ minimum: 1, description: 'Number of selected points delivered when selective join was used' }),
+  ),
+})
+export type BtwJoinOutput = Infer<typeof BTW_JOIN_OUTPUT_SCHEMA>
+
 /** Clamp configured or per-call timeout strictly within `[BTW_MIN_TIMEOUT_MS, BTW_MAX_TIMEOUT_MS]`. */
 export function normalizeBtwTimeoutMs(raw: unknown, fallback: number = BTW_DEFAULT_TIMEOUT_MS): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback
@@ -270,23 +357,81 @@ export function normalizeBtwModel(raw: unknown): string | undefined {
   return trimmed === '' ? undefined : trimmed
 }
 
+export interface ParsedBtwAskQuery {
+  profileId?: string
+  question: string
+}
+
+const BTW_LEADING_PROFILE_RE = /^@([a-z0-9][a-z0-9-]{0,63})(?:(?:\s+)([\s\S]*))?$/
+
+/**
+ * Parse optional leading `@<profileId> <question>` from a `/btw` question string when
+ * `explicitProfileId` is omitted, while validating any explicit `profileId` via `assertProfileId`.
+ *
+ * Non-profile `@` tokens (such as `@helmx/protocol ...` or `@Decorator ...`) stay untouched.
+ */
+export function parseBtwAskQuery(rawQuestion: string, explicitProfileId?: string): ParsedBtwAskQuery {
+  const trimmedQuestion = typeof rawQuestion === 'string' ? rawQuestion.trim() : ''
+  if (explicitProfileId !== undefined) {
+    const trimmedProfile = explicitProfileId.trim()
+    assertProfileId(trimmedProfile)
+    if (trimmedQuestion === '' || trimmedQuestion.length > BTW_MAX_QUESTION_CHARS) {
+      throw new HelmxError(
+        'validation_error',
+        `question must be a non-empty string within ${BTW_MAX_QUESTION_CHARS} characters`,
+        400,
+      )
+    }
+    return { profileId: trimmedProfile, question: trimmedQuestion }
+  }
+
+  if (trimmedQuestion === '' || trimmedQuestion.length > BTW_MAX_QUESTION_CHARS) {
+    throw new HelmxError(
+      'validation_error',
+      `question must be a non-empty string within ${BTW_MAX_QUESTION_CHARS} characters`,
+      400,
+    )
+  }
+
+  const match = BTW_LEADING_PROFILE_RE.exec(trimmedQuestion)
+  if (match !== null) {
+    const profileId = match[1]!
+    const rest = (match[2] ?? '').trim()
+    if (rest === '') {
+      throw new HelmxError(
+        'validation_error',
+        `question is required after @${profileId}`,
+        400,
+        { profileId },
+      )
+    }
+    return { profileId, question: rest }
+  }
+
+  return { question: trimmedQuestion }
+}
+
 /** Format a compact single-line conversation title for the temporary `#btw` session. */
-export function formatBtwTempTitle(question: string): string {
+export function formatBtwTempTitle(question: string, crossProfileId?: string): string {
+  const prefix =
+    crossProfileId !== undefined && crossProfileId !== '' ? `btw(@${crossProfileId}): ` : BTW_TEMP_TITLE_PREFIX
   const collapsed = question.replace(/\s+/g, ' ').trim()
   if (collapsed.length <= BTW_MAX_TITLE_QUESTION_CHARS) {
-    return `${BTW_TEMP_TITLE_PREFIX}${collapsed}`
+    return `${prefix}${collapsed}`
   }
-  return `${BTW_TEMP_TITLE_PREFIX}${collapsed.slice(0, BTW_MAX_TITLE_QUESTION_CHARS - 1).trimEnd()}…`
+  return `${prefix}${collapsed.slice(0, BTW_MAX_TITLE_QUESTION_CHARS - 1).trimEnd()}…`
 }
+
+const BTW_TEMP_TITLE_PREFIX_RE = /^btw(?:\(@[a-z0-9][a-z0-9-]{0,63}\))?:\s+/
 
 /**
  * Compute the promoted title when converting `#btw` to a permanent human conversation:
- * - Strips the temporary `'btw: '` prefix when the title is still the auto-generated `initialTempTitle`.
+ * - Strips the temporary `'btw: '` or `'btw(@<profileId>): '` prefix when still the auto-generated `initialTempTitle`.
  * - Preserves user-edited titles verbatim.
  */
 export function resolvePromotedBtwTitle(currentTitle: string, initialTempTitle: string): string {
-  if (currentTitle === initialTempTitle && currentTitle.startsWith(BTW_TEMP_TITLE_PREFIX)) {
-    const stripped = currentTitle.slice(BTW_TEMP_TITLE_PREFIX.length).trim()
+  if (currentTitle === initialTempTitle && BTW_TEMP_TITLE_PREFIX_RE.test(currentTitle)) {
+    const stripped = currentTitle.replace(BTW_TEMP_TITLE_PREFIX_RE, '').trim()
     if (stripped !== '') return stripped
   }
   return currentTitle

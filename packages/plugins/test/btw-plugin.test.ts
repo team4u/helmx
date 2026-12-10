@@ -21,6 +21,7 @@ import {
 import {
   BTW_DEFAULT_IDLE_TTL_MS,
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS,
+  BTW_JOIN_REPORT_RENDERER,
   BTW_MAX_IDLE_TTL_MS,
   BTW_MAX_TIMEOUT_MS,
   BTW_MIN_IDLE_TTL_MS,
@@ -28,13 +29,18 @@ import {
   BTW_PLAN_MODE_SECTION_ID,
   BTW_PLUGIN_ID,
   BTW_TAG,
+  buildCrossProfileBtwPrompt,
   extractBtwTurnSnapshot,
   extractEntryToolUpdates,
+  extractLatestSettledAssistantReply,
+  formatBtwJoinPayload,
   formatBtwTempTitle,
   mergeToolCalls,
   normalizeBtwIdleTtlMs,
   normalizeBtwModel,
   normalizeBtwTimeoutMs,
+  parseBtwAskQuery,
+  parseUpstreamPlanView,
   resolvePromotedBtwTitle,
   sliceEntriesAfterBaseline,
   type BtwKvRecord,
@@ -45,9 +51,14 @@ import {
   btwParentTrayStatusLight,
   deriveBtwTraySnippet,
   extractBtwConversationId,
+  extractLatestBtwReplyFromDetail,
+  extractMarkdownChecklistItems,
   isBtwConversation,
+  parseBtwJoinReportEntry,
   parseBtwParentPointer,
   parseBtwSessionState,
+  parseBtwSlashArgs,
+  resolveBtwCrossProfileId,
   shouldShowBtwParentTray,
 } from '../src/btw/client/models.ts'
 import { BTW_COPY, btwActionFailedNotice, btwTrayOpenAria } from '../src/btw/client/copy.ts'
@@ -123,6 +134,36 @@ describe('btw-plugin pure helpers & client models', () => {
     assert.equal(tempTitle, 'btw: check logs')
     assert.equal(resolvePromotedBtwTitle(tempTitle, tempTitle), 'check logs')
     assert.equal(resolvePromotedBtwTitle('User Renamed Investigation', tempTitle), 'User Renamed Investigation')
+
+    const crossTitle = formatBtwTempTitle('audit lock order', 'reviewer')
+    assert.equal(crossTitle, 'btw(@reviewer): audit lock order')
+    assert.equal(resolvePromotedBtwTitle(crossTitle, crossTitle), 'audit lock order')
+    assert.equal(resolvePromotedBtwTitle('Manual Review Note', crossTitle), 'Manual Review Note')
+
+    // @<profileId> query parsing
+    assert.deepEqual(parseBtwAskQuery('plain question'), { question: 'plain question' })
+    assert.deepEqual(parseBtwAskQuery('  @reviewer   Check lock order  '), {
+      profileId: 'reviewer',
+      question: 'Check lock order',
+    })
+    assert.deepEqual(parseBtwAskQuery('@helmx/protocol where is s.object?'), {
+      question: '@helmx/protocol where is s.object?',
+    })
+    assert.deepEqual(parseBtwAskQuery('@Deprecated why?'), {
+      question: '@Deprecated why?',
+    })
+    assert.deepEqual(parseBtwAskQuery('@reviewer literal text', 'planner'), {
+      profileId: 'planner',
+      question: '@reviewer literal text',
+    })
+    assert.throws(
+      () => parseBtwAskQuery('@reviewer'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
+    assert.throws(
+      () => parseBtwAskQuery('check this', 'tier/strong'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    )
 
     const longTitle = formatBtwTempTitle('x'.repeat(80))
     assert.ok(longTitle.endsWith('…'))
@@ -279,21 +320,202 @@ describe('btw-plugin pure helpers & client models', () => {
 
     assert.ok(btwTrayOpenAria('check logs', 'zh-CN').includes('check logs'))
     assert.ok(btwActionFailedNotice('keep', 'denied', 'en').includes('denied'))
+    assert.ok(btwActionFailedNotice('join', 'busy', 'en').includes('busy'))
     assert.ok(!/[\u{1F300}-\u{1FAFF}]/u.test(JSON.stringify(BTW_COPY)))
+
+    // Cross-profile client helpers & checklist extraction
+    assert.deepEqual(parseBtwSlashArgs('@reviewer check race'), { profileId: 'reviewer', question: 'check race' })
+    assert.deepEqual(parseBtwSlashArgs('@helmx/ui button'), { question: '@helmx/ui button' })
+    assert.equal(
+      resolveBtwCrossProfileId({ ...ptr, profileId: 'reviewer', parentProfileId: 'assistant' }),
+      'reviewer',
+    )
+    assert.equal(
+      resolveBtwCrossProfileId({ ...ptr, profileId: 'assistant', parentProfileId: 'assistant' }),
+      undefined,
+    )
+
+    const mdReply = [
+      'Findings:',
+      '- First race in queue',
+      '* [x] Second issue with lock',
+      '1. Third numbered item',
+      '```ts',
+      '- not a checklist item inside code fence',
+      '```',
+      '- Fourth item after fence',
+    ].join('\n')
+    assert.deepEqual(extractMarkdownChecklistItems(mdReply), [
+      'First race in queue',
+      'Second issue with lock',
+      'Third numbered item',
+      'Fourth item after fence',
+    ])
+
+    const detailWithBaseline = {
+      ...makeConv(88),
+      entries: [
+        {
+          id: 'p1',
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Parent old answer' }] }],
+        },
+        { id: 'b1', kind: 'helmx.input', data: { text: 'Question' } },
+      ],
+    }
+    assert.equal(
+      extractLatestBtwReplyFromDetail(detailWithBaseline, { ...ptr, baselineEntryId: 'p1' }),
+      '',
+      'must not mistake parent entries before baselineEntryId for a #btw reply',
+    )
+    const parsedJoin = parseBtwJoinReportEntry({
+      id: 'j1',
+      kind: 'helmx.input',
+      data: {
+        text: '<peer_assist from="@reviewer">Body</peer_assist>',
+        meta: {
+          renderer: BTW_JOIN_REPORT_RENDERER,
+          fromProfileId: 'reviewer',
+          btwConversationId: 88,
+          question: 'Audit locks',
+          note: 'Focus on item 1',
+          selected: ['Fix lock A', 'Release in finally'],
+          excerpt: '- Fix lock A\n- Release in finally',
+          summary: 'Focus on item 1',
+          dismissed: false,
+        },
+      },
+    })
+    assert.equal(parsedJoin.fromProfileId, 'reviewer')
+    assert.equal(parsedJoin.btwConversationId, 88)
+    assert.deepEqual(parsedJoin.selected, ['Fix lock A', 'Release in finally'])
+  })
+
+  test('cross-profile upstream context builder and peer_assist join formatter', () => {
+    const secret = 'sk-top-secret-42'
+    const redact = (s: string): string => s.replaceAll(secret, '[REDACTED]')
+    const plan = parseUpstreamPlanView({
+      mode: 'planning',
+      awaitingApproval: false,
+      draft: {
+        title: `Migration ${secret}`,
+        markdown: `1. Step A\n2. Token ${secret}`,
+        version: 2,
+        updatedAt: 1_000,
+      },
+      approved: {
+        title: 'Previous Approved',
+        version: 1,
+        artifactId: 'art-1',
+        artifactName: 'plan.md',
+        approvedAt: 900,
+        handoffUsed: false,
+      },
+    })
+    assert.ok(plan !== undefined)
+    assert.equal(plan.mode, 'planning')
+    assert.equal(plan.approvedArtifactId, 'art-1')
+
+    const parentEntries: ConversationEntry[] = [
+      { id: 'old-1', kind: 'helmx.input', data: { origin: 'human', text: 'PRE_RESET_LEAK' } },
+      { id: 'rst-1', kind: 'helmx.reset' },
+      { id: 'u1', kind: 'helmx.input', data: { origin: 'human', text: `Use key ${secret}` } },
+      {
+        id: 'a1',
+        kind: 'pi.assistant',
+        model: [
+          { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `Parent claims ${secret} is safe` }] },
+        ],
+      },
+    ]
+
+    const prompt = buildCrossProfileBtwPrompt({
+      parentConversationId: 10,
+      parentProfileId: 'assistant',
+      targetProfileId: 'reviewer',
+      parentEntries,
+      plan,
+      question: 'Is this lock order safe?',
+      redact,
+    })
+
+    assert.ok(prompt.includes('parent_conversation_id="10"'))
+    assert.ok(prompt.includes('parent_profile="assistant"'))
+    assert.ok(prompt.includes('target_profile="reviewer"'))
+    assert.ok(prompt.includes('<active_plan mode="planning" title="Migration [REDACTED]">'))
+    assert.ok(prompt.includes('<approved_plan title="Previous Approved" artifact_id="art-1" artifact_name="plan.md" />'))
+    assert.ok(prompt.includes('[User]: Use key [REDACTED]'))
+    assert.ok(prompt.includes('[Parent @assistant]: Parent claims [REDACTED] is safe'))
+    assert.ok(!prompt.includes('PRE_RESET_LEAK'), 'entries prior to helmx.reset must not leak')
+    assert.ok(!prompt.includes(secret), 'secrets must be redacted from upstream context')
+    assert.ok(prompt.endsWith('\n\nIs this lock order safe?'))
+
+    const latestReply = extractLatestSettledAssistantReply(
+      [
+        {
+          id: 'e1',
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: `First ${secret}` }] }],
+        },
+        {
+          id: 'e2',
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', stopReason: 'error', errorMessage: 'boom', content: [{ type: 'text', text: 'bad' }] }],
+        },
+      ],
+      redact,
+    )
+    assert.equal(latestReply, 'First [REDACTED]')
+
+    const joinPayload = formatBtwJoinPayload({
+      fromProfileId: 'reviewer',
+      btwConversationId: 88,
+      question: 'Check locks',
+      body: 'Full body',
+      note: 'Apply point 1 first',
+      selected: ['Fix lock order', 'Add unit test'],
+    })
+    assert.ok(joinPayload.includes('<peer_assist from="@reviewer" btw_conversation_id="88" question="Check locks">'))
+    assert.ok(joinPayload.includes('<human_note>\nApply point 1 first\n</human_note>'))
+    assert.ok(joinPayload.includes('<selected_points count="2">\n- Fix lock order\n- Add unit test\n</selected_points>'))
   })
 })
 
 describe('BtwRunner lifecycle & guards', () => {
-  function createRunnerHarness(opts: { parentReadOnly?: boolean; idleTtlMs?: number } = {}) {
+  function createRunnerHarness(opts: {
+    parentReadOnly?: boolean
+    idleTtlMs?: number
+    profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; nodeId?: string; cwd?: string; model?: string }>
+    plugins?: Array<{ id: string; enabled: boolean }>
+    planView?: unknown
+    resolveSpawnError?: Error
+  } = {}) {
     const kvMap = new Map<string, BtwKvRecord>()
     const docMap = new Map<number, BtwSessionState | null>()
     const convs = new Map<number, ConversationSummary>([[10, makeConv(10, { title: 'Parent' })]])
+    const entriesByConv = new Map<number, ConversationEntry[]>()
     let nextChildId = 700
     let nowValue = 5_000
     let parentReadOnly = opts.parentReadOnly === true
 
+    const profilesMap = new Map(
+      Object.entries(
+        opts.profiles ?? {
+          assistant: { id: 'assistant', name: 'Assistant' },
+          reviewer: { id: 'reviewer', name: 'Reviewer', cwd: '/review-repo', nodeId: 'remote-1', model: 'faux/reviewer-1' },
+        },
+      ),
+    )
+    const pluginsList = opts.plugins ?? [
+      { id: BTW_PLUGIN_ID, enabled: true },
+      { id: 'builtin:plan', enabled: opts.planView !== undefined },
+    ]
+
     const submitted: Array<{ id: number; text: string }> = []
     const forkParents: number[] = []
+    const createdInits: Array<Record<string, unknown>> = []
+    const resolvedTargets: Array<Record<string, unknown>> = []
+    const deliveredReports: Array<{ conversationId: number; text: string; opts: Record<string, unknown> }> = []
     const deletedIds: number[] = []
     const abortedIds: number[] = []
     const ownershipChanges: Array<{ id: number; owner: 'human' | 'helmx' }> = []
@@ -383,8 +605,46 @@ describe('BtwRunner lifecycle & guards', () => {
         },
         getConversationDetail: async (id: number) => ({
           ...(convs.get(id) ?? makeConv(id)),
-          entries: [],
+          entries: entriesByConv.get(id) ?? [],
         }),
+        createConversation: async (init: Record<string, unknown>) => {
+          createdInits.push(init)
+          const id = ++nextChildId
+          const child = makeConv(id, {
+            title: (init['title'] as string | undefined) ?? `btw #${id}`,
+            profileId: (init['profileId'] as string | undefined) ?? 'assistant',
+            cwd: (init['cwd'] as string | undefined) ?? '/repo',
+            nodeId: (init['nodeId'] as string | undefined) ?? 'local',
+            model: (init['model'] as string | undefined) ?? 'faux/faux-1',
+            tags: Array.isArray(init['tags']) ? [...(init['tags'] as string[])] : [],
+            ownedBy: (init['ownedBy'] as 'human' | 'helmx' | undefined) ?? 'helmx',
+            status: 'working',
+          })
+          convs.set(id, child)
+          return child
+        },
+        profiles: {
+          get: async (id: string) => profilesMap.get(id),
+          list: async () => [...profilesMap.values()],
+        },
+        listPlugins: () => pluginsList,
+        resolveSpawnTarget: async (input: { parentConversationId: number; profileId?: string; fork?: boolean }) => {
+          resolvedTargets.push(input)
+          if (opts.resolveSpawnError !== undefined) throw opts.resolveSpawnError
+          const prof = input.profileId !== undefined ? profilesMap.get(input.profileId) : undefined
+          return {
+            nodeId: prof?.nodeId ?? 'local',
+            sourceCwd: prof?.cwd ?? '/repo',
+            parentCwd: convs.get(input.parentConversationId)?.cwd,
+          }
+        },
+        invokeAction: async (pluginId: string, actionId: string) => {
+          if (pluginId === 'builtin:plan' && actionId === 'get') return opts.planView
+          throw new HelmxError('not_found', `unknown action ${pluginId}.${actionId}`, 404)
+        },
+        deliverAgentReport: async (conversationId: number, text: string, reportOpts: Record<string, unknown>) => {
+          deliveredReports.push({ conversationId, text, opts: reportOpts })
+        },
         submitInputGuarded: async (id: number, text: string) => {
           submitted.push({ id, text })
         },
@@ -415,8 +675,12 @@ describe('BtwRunner lifecycle & guards', () => {
       kvMap,
       docMap,
       convs,
+      entriesByConv,
       submitted,
       forkParents,
+      createdInits,
+      resolvedTargets,
+      deliveredReports,
       deletedIds,
       abortedIds,
       ownershipChanges,
@@ -599,5 +863,173 @@ describe('BtwRunner lifecycle & guards', () => {
     await h.runner.stopAll()
     assert.equal(h.convs.has(keptId), false, 'stopAll must clean up idle kept #btw sessions')
     assert.equal(h.kvMap.size, 0)
+  })
+
+  test('cross-profile ask validates profile/owner/node, builds upstream_context with plan, and preserves same-profile fast path', async () => {
+    const h = createRunnerHarness({
+      profiles: {
+        assistant: { id: 'assistant', name: 'Assistant' },
+        reviewer: { id: 'reviewer', name: 'Reviewer', nodeId: 'node-r', cwd: '/review', model: 'faux/rev-1' },
+        'disabled-prof': { id: 'disabled-prof', name: 'Disabled', managedByPlugin: 'ext:disabled-plugin' },
+      },
+      plugins: [
+        { id: BTW_PLUGIN_ID, enabled: true },
+        { id: 'builtin:plan', enabled: true },
+        { id: 'ext:disabled-plugin', enabled: false },
+      ],
+      planView: {
+        mode: 'planning',
+        awaitingApproval: false,
+        draft: { title: 'Lock Refactor', markdown: '1. Acquire A then B', version: 1, updatedAt: 100 },
+      },
+    })
+    h.entriesByConv.set(10, [
+      { id: 'p-u1', kind: 'helmx.input', data: { origin: 'human', text: 'Plan the lock refactor' } },
+      {
+        id: 'p-a1',
+        kind: 'pi.assistant',
+        model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Let us lock B then A.' }] }],
+      },
+    ])
+
+    // 1. Explicit same-profile still takes fork fast path
+    const sameRes = await h.runner.ask(10, {
+      question: 'same profile check',
+      profileId: 'assistant',
+      keepOpen: true,
+      wait: false,
+    })
+    assert.equal(sameRes.crossProfile, false)
+    assert.equal(sameRes.profileId, 'assistant')
+    assert.equal(sameRes.prefixInherited, true)
+    assert.equal(h.forkParents.length, 1)
+    assert.equal(h.createdInits.length, 0)
+    const sameBtwId = sameRes.btwConversationId!
+
+    // 2. Unknown profile fails fast with 404 without destroying existing #btw
+    await assert.rejects(
+      h.runner.ask(10, { question: '@missing-role check this', keepOpen: true, wait: false }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+    assert.equal(h.convs.has(sameBtwId), true, 'failed cross-profile validation must not destroy existing #btw')
+
+    // 3. Profile managed by inactive plugin fails explicitly with 409
+    await assert.rejects(
+      h.runner.ask(10, { question: 'check', profileId: 'disabled-prof', keepOpen: true, wait: false }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'profile_owner_inactive' && err.status === 409,
+    )
+
+    // 4. Valid cross-profile via `/btw @reviewer ...` creates helmx conversation on resolved (nodeId, sourceCwd)
+    const crossRes = await h.runner.ask(10, {
+      question: '@reviewer Check lock ordering',
+      keepOpen: true,
+      wait: false,
+    })
+    assert.equal(crossRes.crossProfile, true)
+    assert.equal(crossRes.profileId, 'reviewer')
+    assert.equal(crossRes.prefixInherited, false)
+    assert.equal(crossRes.question, 'Check lock ordering')
+    assert.equal(h.createdInits.length, 1)
+    assert.equal(h.createdInits[0]!['profileId'], 'reviewer')
+    assert.equal(h.createdInits[0]!['nodeId'], 'node-r')
+    assert.equal(h.createdInits[0]!['cwd'], '/review')
+    assert.equal(h.createdInits[0]!['ownedBy'], 'helmx')
+    assert.deepEqual(h.resolvedTargets[0], { parentConversationId: 10, profileId: 'reviewer', fork: false })
+
+    // Verify submitted user message has anti-sycophancy <upstream_context> + <active_plan> + neutral <transcript>
+    const submittedCross = h.submitted.at(-1)!
+    assert.ok(submittedCross.text.includes('<upstream_context parent_conversation_id="10" parent_profile="assistant" target_profile="reviewer">'))
+    assert.ok(submittedCross.text.includes('<active_plan mode="planning" title="Lock Refactor">'))
+    assert.ok(submittedCross.text.includes('[Parent @assistant]: Let us lock B then A.'))
+    assert.ok(submittedCross.text.endsWith('\n\nCheck lock ordering'))
+
+    // SessionDoc projects profileId and parentProfileId
+    const ptr = h.docMap.get(10)
+    assert.equal(ptr?.profileId, 'reviewer')
+    assert.equal(ptr?.parentProfileId, 'assistant')
+
+    // Offline node fails fast honestly without falling back to local
+    const offlineHarness = createRunnerHarness({
+      resolveSpawnError: new HelmxError('node_offline', 'node remote-1 is offline', 409),
+    })
+    await assert.rejects(
+      offlineHarness.runner.ask(10, { question: '@reviewer test offline', keepOpen: true, wait: false }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+    )
+    assert.equal(offlineHarness.createdInits.length, 0)
+  })
+
+  test('join enforces working/no-reply guardrails, delivers peer_assist report, supports selective points and optional dismiss', async () => {
+    const h = createRunnerHarness()
+
+    // No active #btw -> 404
+    await assert.rejects(
+      h.runner.join(10),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_not_found' && err.status === 404,
+    )
+
+    const cross = await h.runner.ask(10, { question: '@reviewer check edge cases', keepOpen: true, wait: false })
+    const btwId = cross.btwConversationId!
+
+    // Working -> 409 btw_in_flight
+    await assert.rejects(
+      h.runner.join(btwId),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_in_flight' && err.status === 409,
+    )
+
+    // Idle with NO settled assistant reply yet -> 409 btw_no_reply
+    h.convs.set(btwId, { ...h.convs.get(btwId)!, status: 'idle' })
+    h.runner.handleTurnSettled(btwId, 'aborted')
+    await new Promise((r) => setImmediate(r))
+    await assert.rejects(
+      h.runner.join(btwId),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_no_reply' && err.status === 409,
+    )
+
+    // Add settled reply on #btw
+    h.entriesByConv.set(btwId, [
+      { id: 'u1', kind: 'helmx.input', data: { text: 'q' } },
+      {
+        id: 'a1',
+        kind: 'pi.assistant',
+        model: [
+          {
+            role: 'assistant',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: '- Fix lock order\n- Guard empty input' }],
+          },
+        ],
+      },
+    ])
+
+    // Full join (keeps #btw open)
+    const res1 = await h.runner.join(10, { note: 'Please review' })
+    assert.equal(res1.joined, true)
+    assert.equal(res1.parentConversationId, 10)
+    assert.equal(res1.btwConversationId, btwId)
+    assert.equal(res1.fromProfileId, 'reviewer')
+    assert.equal(res1.dismissed, false)
+    assert.equal(h.convs.has(btwId), true, 'join without dismiss must keep #btw open')
+    assert.equal(h.deliveredReports.length, 1)
+    assert.equal(h.deliveredReports[0]!.conversationId, 10)
+    assert.ok(h.deliveredReports[0]!.text.includes('<peer_assist from="@reviewer"'))
+    assert.ok(h.deliveredReports[0]!.text.includes('Please review'))
+    assert.equal(h.deliveredReports[0]!.opts['whenBusy'], 'followUp')
+    assert.equal(
+      (h.deliveredReports[0]!.opts['meta'] as Record<string, unknown>)['renderer'],
+      BTW_JOIN_REPORT_RENDERER,
+    )
+
+    // Selective join with dismiss: true
+    const res2 = await h.runner.join(btwId, {
+      selected: ['Fix lock order'],
+      dismiss: true,
+    })
+    assert.equal(res2.joined, true)
+    assert.equal(res2.selectedCount, 1)
+    assert.equal(res2.dismissed, true)
+    assert.equal(h.convs.has(btwId), false, 'join with dismiss:true must delete #btw')
+    assert.equal(h.docMap.get(10) ?? null, null)
+    assert.ok(h.deliveredReports[1]!.text.includes('<selected_points count="1">\n- Fix lock order\n</selected_points>'))
   })
 })

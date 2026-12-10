@@ -1,10 +1,14 @@
 /**
  * Pure prompt-guard constants and timeline-entry extraction helpers for `builtin:btw`.
  */
-import { isJsonObject, type ConversationEntry } from '@helmx/protocol'
+import { escapeXml, isJsonObject, type ConversationEntry } from '@helmx/protocol'
 import {
   BTW_MAX_ERROR_CHARS,
+  BTW_MAX_JOIN_PAYLOAD_CHARS,
   BTW_MAX_TOOL_SUMMARY_CHARS,
+  BTW_UPSTREAM_CONTEXT_MAX_TURNS,
+  BTW_UPSTREAM_PLAN_MAX_CHARS,
+  BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS,
   type BtwToolCallSummary,
   type BtwUsageSummary,
 } from './contracts.js'
@@ -241,4 +245,251 @@ export function extractBtwTurnSnapshot(
     ...(hasUsage ? { usage: usageAcc } : {}),
     ...(lastFailedMessage !== undefined ? { error: lastFailedMessage } : {}),
   }
+}
+
+function extractEntryAssistantText(entry: ConversationEntry, redact: (text: string) => string): string {
+  if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model)) return ''
+  const chunks: string[] = []
+  for (const msg of entry.model) {
+    if (!isJsonObject(msg) || msg['role'] !== 'assistant') continue
+    const stopReason = msg['stopReason']
+    if (stopReason === 'error' || stopReason === 'aborted') continue
+    const content = msg['content']
+    if (!Array.isArray(content)) continue
+    const texts: string[] = []
+    for (const block of content) {
+      if (!isJsonObject(block)) continue
+      if (block['type'] === 'text' && typeof block['text'] === 'string' && block['text'] !== '') {
+        texts.push(block['text'])
+      }
+    }
+    if (texts.length > 0) chunks.push(redact(texts.join('\n')))
+  }
+  return chunks.join('\n\n').trim()
+}
+
+/**
+ * Extract the latest settled (non-error, non-aborted) assistant reply text from `#btw`'s own
+ * post-baseline entries. Returns `''` when no settled assistant reply exists yet.
+ */
+export function extractLatestSettledAssistantReply(
+  btwEntries: ReadonlyArray<ConversationEntry>,
+  redact: (text: string) => string,
+): string {
+  for (let i = btwEntries.length - 1; i >= 0; i -= 1) {
+    const entry = btwEntries[i]!
+    if (entry.kind !== 'pi.assistant') continue
+    const text = extractEntryAssistantText(entry, redact)
+    if (text !== '') return text
+  }
+  return ''
+}
+
+export interface UpstreamPlanContext {
+  mode: string
+  draftTitle?: string
+  draftMarkdown?: string
+  approvedTitle?: string
+  approvedArtifactId?: string
+  approvedArtifactName?: string
+}
+
+/** Parse the response of `builtin:plan` `get` action into a bounded optional plan summary. */
+export function parseUpstreamPlanView(raw: unknown): UpstreamPlanContext | undefined {
+  if (!isJsonObject(raw)) return undefined
+  const mode = typeof raw['mode'] === 'string' ? raw['mode'] : 'normal'
+  const draftRaw = isJsonObject(raw['draft']) ? raw['draft'] : undefined
+  const approvedRaw = isJsonObject(raw['approved']) ? raw['approved'] : undefined
+
+  const draftTitle =
+    draftRaw !== undefined && typeof draftRaw['title'] === 'string' && draftRaw['title'].trim() !== ''
+      ? draftRaw['title'].trim()
+      : undefined
+  const draftMarkdown =
+    draftRaw !== undefined && typeof draftRaw['markdown'] === 'string' && draftRaw['markdown'].trim() !== ''
+      ? draftRaw['markdown'].trim()
+      : undefined
+
+  const approvedTitle =
+    approvedRaw !== undefined && typeof approvedRaw['title'] === 'string' && approvedRaw['title'].trim() !== ''
+      ? approvedRaw['title'].trim()
+      : undefined
+  const approvedArtifactId =
+    approvedRaw !== undefined && typeof approvedRaw['artifactId'] === 'string' && approvedRaw['artifactId'].trim() !== ''
+      ? approvedRaw['artifactId'].trim()
+      : undefined
+  const approvedArtifactName =
+    approvedRaw !== undefined && typeof approvedRaw['artifactName'] === 'string' && approvedRaw['artifactName'].trim() !== ''
+      ? approvedRaw['artifactName'].trim()
+      : undefined
+
+  if (draftMarkdown === undefined && approvedTitle === undefined && approvedArtifactId === undefined) {
+    return undefined
+  }
+
+  return {
+    mode,
+    ...(draftTitle !== undefined ? { draftTitle } : {}),
+    ...(draftMarkdown !== undefined ? { draftMarkdown } : {}),
+    ...(approvedTitle !== undefined ? { approvedTitle } : {}),
+    ...(approvedArtifactId !== undefined ? { approvedArtifactId } : {}),
+    ...(approvedArtifactName !== undefined ? { approvedArtifactName } : {}),
+  }
+}
+
+export interface CrossProfileBtwPromptInput {
+  parentConversationId: number
+  parentProfileId: string
+  targetProfileId: string
+  parentEntries: ReadonlyArray<ConversationEntry>
+  plan?: UpstreamPlanContext
+  question: string
+  redact: (text: string) => string
+  maxTurns?: number
+  maxTranscriptChars?: number
+  maxPlanChars?: number
+}
+
+/**
+ * Build a pure-code (zero extra LLM call) anti-sycophancy `<upstream_context>` packet placed
+ * inside the cross-profile user message so parent assistant replies are NEVER passed as `role: 'assistant'`.
+ */
+export function buildCrossProfileBtwPrompt(input: CrossProfileBtwPromptInput): string {
+  const maxTurns = input.maxTurns ?? BTW_UPSTREAM_CONTEXT_MAX_TURNS
+  const maxTranscriptChars = input.maxTranscriptChars ?? BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS
+  const maxPlanChars = input.maxPlanChars ?? BTW_UPSTREAM_PLAN_MAX_CHARS
+  const { redact } = input
+
+  // Slice after latest reset entry so cleared history does not leak into cross-profile context.
+  let resetIdx = -1
+  for (let i = input.parentEntries.length - 1; i >= 0; i -= 1) {
+    if (input.parentEntries[i]?.kind === 'helmx.reset') {
+      resetIdx = i
+      break
+    }
+  }
+  const activeEntries = resetIdx >= 0 ? input.parentEntries.slice(resetIdx + 1) : input.parentEntries
+
+  const neutralLines: string[] = []
+  for (const entry of activeEntries) {
+    if (entry.kind === 'helmx.input' && isJsonObject(entry.data)) {
+      const rawText = typeof entry.data['text'] === 'string' ? entry.data['text'].trim() : ''
+      if (rawText === '') continue
+      const label = entry.data['origin'] === 'human' ? '[User]' : '[Input]'
+      neutralLines.push(`${label}: ${redact(rawText)}`)
+      continue
+    }
+    if (entry.kind === 'pi.assistant') {
+      const assistantText = extractEntryAssistantText(entry, redact)
+      if (assistantText === '') continue
+      neutralLines.push(`[Parent @${input.parentProfileId}]: ${assistantText}`)
+    }
+  }
+
+  const tail = neutralLines.slice(-Math.max(1, maxTurns))
+  const boundedReverse: string[] = []
+  let remaining = maxTranscriptChars
+  for (let i = tail.length - 1; i >= 0; i -= 1) {
+    const line = tail[i]!
+    const cost = line.length + 2
+    if (boundedReverse.length > 0 && cost > remaining) break
+    const text = boundedReverse.length === 0 && line.length > maxTranscriptChars ? truncateText(line, maxTranscriptChars) : line
+    boundedReverse.push(text)
+    remaining -= text.length + 2
+    if (remaining <= 0) break
+  }
+  const transcriptBody = boundedReverse.length > 0 ? boundedReverse.reverse().join('\n\n') : '(no prior turns)'
+
+  const packetLines: string[] = [
+    `<upstream_context parent_conversation_id="${input.parentConversationId}" parent_profile="${escapeXml(input.parentProfileId)}" target_profile="${escapeXml(input.targetProfileId)}">`,
+    `You are providing an independent cross-profile second opinion for parent conversation #${input.parentConversationId} (profile @${input.parentProfileId}).`,
+    'Evaluate the question and any upstream claims critically from your own perspective rather than deferring to the parent assistant.',
+    `If you need more detail beyond this excerpt, inspect parent conversation #${input.parentConversationId} entries or artifacts using read-only tools.`,
+  ]
+
+  if (input.plan !== undefined) {
+    if (input.plan.draftMarkdown !== undefined) {
+      const titleAttr = input.plan.draftTitle !== undefined ? ` title="${escapeXml(redact(input.plan.draftTitle))}"` : ''
+      const boundedPlan = truncateText(redact(input.plan.draftMarkdown), maxPlanChars)
+      packetLines.push(`<active_plan mode="${escapeXml(input.plan.mode)}"${titleAttr}>`)
+      packetLines.push(boundedPlan)
+      packetLines.push('</active_plan>')
+    }
+    if (input.plan.approvedTitle !== undefined || input.plan.approvedArtifactId !== undefined) {
+      const attrs = [
+        ...(input.plan.approvedTitle !== undefined ? [`title="${escapeXml(redact(input.plan.approvedTitle))}"`] : []),
+        ...(input.plan.approvedArtifactId !== undefined ? [`artifact_id="${escapeXml(input.plan.approvedArtifactId)}"`] : []),
+        ...(input.plan.approvedArtifactName !== undefined ? [`artifact_name="${escapeXml(redact(input.plan.approvedArtifactName))}"`] : []),
+      ]
+      packetLines.push(`<approved_plan ${attrs.join(' ')} />`)
+    }
+  }
+
+  packetLines.push('<transcript>')
+  packetLines.push(transcriptBody)
+  packetLines.push('</transcript>')
+  packetLines.push('</upstream_context>')
+  packetLines.push('')
+  packetLines.push(input.question.trim())
+
+  return packetLines.join('\n')
+}
+
+export interface FormatBtwJoinPayloadInput {
+  fromProfileId: string
+  btwConversationId: number
+  question: string
+  body: string
+  note?: string
+  selected?: ReadonlyArray<string>
+  maxChars?: number
+}
+
+/**
+ * Format a selective or full `#btw` peer-assist report as a clean `<peer_assist from="@<profileId>">` payload
+ * delivered back to the parent conversation via `deliverAgentReport`.
+ */
+export function formatBtwJoinPayload(input: FormatBtwJoinPayloadInput): string {
+  const maxChars = input.maxChars ?? BTW_MAX_JOIN_PAYLOAD_CHARS
+  const header = `<peer_assist from="@${escapeXml(input.fromProfileId)}" btw_conversation_id="${input.btwConversationId}" question="${escapeXml(truncateText(input.question.replace(/\s+/g, ' ').trim(), 200))}">`
+  const footer = '</peer_assist>'
+  const parts: string[] = [header]
+
+  if (input.note !== undefined && input.note.trim() !== '') {
+    parts.push('<human_note>')
+    parts.push(input.note.trim())
+    parts.push('</human_note>')
+  }
+
+  if (input.selected !== undefined && input.selected.length > 0) {
+    parts.push(`<selected_points count="${input.selected.length}">`)
+    parts.push(input.selected.map((item) => `- ${item}`).join('\n'))
+    parts.push('</selected_points>')
+  } else {
+    parts.push(input.body.trim())
+  }
+
+  parts.push(footer)
+  const full = parts.join('\n')
+  if (full.length <= maxChars) return full
+
+  const overhead = header.length + footer.length + 32
+  const innerBudget = Math.max(120, maxChars - overhead)
+  const inner = parts.slice(1, -1).join('\n')
+  return `${header}\n${truncateText(inner, innerBudget)}\n${footer}`
+}
+
+/** Single-line summary digest for `meta.summary` on `btw:join-report` timeline entries. */
+export function summarizeBtwJoinPreview(input: {
+  note?: string
+  selected?: ReadonlyArray<string>
+  body: string
+}): string {
+  const raw =
+    input.note !== undefined && input.note.trim() !== ''
+      ? input.note
+      : input.selected !== undefined && input.selected.length > 0
+        ? input.selected.join(' · ')
+        : input.body
+  return truncateText(raw.replace(/\s+/g, ' ').trim(), 180)
 }

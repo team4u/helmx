@@ -21,9 +21,11 @@ import type {
   CallActionOptions,
   ComposerController,
   ComposerScopeProps,
+  ConversationDetail,
   ConversationLive,
   ConversationSummary,
   PluginClientContext as PluginClientContextType,
+  TimelineRendererProps,
 } from '@helmx/protocol'
 import type {
   PluginClientHostPort,
@@ -33,6 +35,7 @@ import type {
 import { BTW_COPY } from '../../plugins/src/btw/client/copy.ts'
 import {
   BTW_COMMAND_ID,
+  BTW_JOIN_REPORT_RENDERER,
   BTW_PLUGIN_ID,
   BTW_SESSION_DOC,
   BTW_TAG,
@@ -59,9 +62,11 @@ const BTW_CLIENT_ROOT = fileURLToPath(new URL('../../plugins/src/btw/client', im
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
 type BtwDockTrayComponent = (p: Partial<ComposerScopeProps>) => React.ReactElement | null
+type BtwJoinReportCardComponent = (p: TimelineRendererProps) => React.ReactElement | null
 
 let rawModule: Record<string, unknown>
 let BtwDockTray: BtwDockTrayComponent
+let BtwJoinReportCard: BtwJoinReportCardComponent
 
 describe('btw-client-interactions', () => {
   beforeAll(
@@ -70,6 +75,7 @@ describe('btw-client-interactions', () => {
       const mod = await importCompiledPluginClient(BTW_PLUGIN_ID, BTW_CLIENT_ROOT, 'index.tsx')
       rawModule = mod
       BtwDockTray = mod['BtwDockTray'] as BtwDockTrayComponent
+      BtwJoinReportCard = mod['BtwJoinReportCard'] as BtwJoinReportCardComponent
     },
   )
 
@@ -138,6 +144,16 @@ describe('btw-client-interactions', () => {
         if (actionId === 'dismiss') return { dismissed: true, btwConversationId: nextBtwId }
         if (actionId === 'stop') return { stopped: true, btwConversationId: nextBtwId, keptOpen: true }
         if (actionId === 'keep') return { kept: true, conversationId: nextBtwId, title: 'Saved title' }
+        if (actionId === 'join') {
+          return {
+            joined: true,
+            parentConversationId: 10,
+            btwConversationId: nextBtwId,
+            fromProfileId: 'reviewer',
+            dismissed: Boolean((input as { dismiss?: boolean } | undefined)?.dismiss),
+            requestId: 'btw-join:req-1',
+          }
+        }
         return {
           id: 'run-1',
           parentConversationId: 10,
@@ -184,6 +200,8 @@ describe('btw-client-interactions', () => {
     const docListeners = new Map<string, Set<() => void>>()
     const summaryMap = new Map<number, ConversationSummary>()
     const summaryListeners = new Map<number, Set<() => void>>()
+    const detailMap = new Map<number, ConversationDetail | undefined>()
+    const detailListeners = new Map<number, Set<() => void>>()
     const convListListeners = new Set<() => void>()
     let convListSnapshot: ConversationSummary[] = []
     const liveStates = new Map<number, ConversationLive | undefined>()
@@ -212,6 +230,10 @@ describe('btw-client-interactions', () => {
       liveStates.set(conversationId, value)
       for (const listener of [...(liveListeners.get(conversationId) ?? [])]) listener()
     }
+    const setConversationDetail = (conversationId: number, detail: ConversationDetail | undefined): void => {
+      detailMap.set(conversationId, detail)
+      for (const listener of [...(detailListeners.get(conversationId) ?? [])]) listener()
+    }
 
     const noopUnsub = (): void => {}
     const EMPTY_ASKS: [] = []
@@ -239,8 +261,18 @@ describe('btw-client-interactions', () => {
           set?.delete(listener)
         }
       },
-      getConversationDetail: () => undefined,
-      subscribeConversationDetail: () => noopUnsub,
+      getConversationDetail: (id: number) => detailMap.get(id),
+      subscribeConversationDetail: (id: number, listener: () => void) => {
+        let set = detailListeners.get(id)
+        if (!set) {
+          set = new Set()
+          detailListeners.set(id, set)
+        }
+        set.add(listener)
+        return () => {
+          set?.delete(listener)
+        }
+      },
       getConversationLive: (id: number) => liveStates.get(id),
       subscribeConversationLive: (id: number, listener: () => void) => {
         let set = liveListeners.get(id)
@@ -277,9 +309,12 @@ describe('btw-client-interactions', () => {
       loadConversationDetail: async (id: number) => {
         loadDetailCalls.push(id)
       },
+      markdown: {
+        view: ({ text }: { text: string }) => e('div', { className: 'stub-markdown' }, text),
+      },
     } as unknown as PluginClientHostPort
 
-    return { hostPort, setDocValue, setConversationSummary, setLiveValue, loadDetailCalls }
+    return { hostPort, setDocValue, setConversationSummary, setConversationDetail, setLiveValue, loadDetailCalls }
   }
 
   async function mountTray(
@@ -323,7 +358,7 @@ describe('btw-client-interactions', () => {
 
   test('Fast Refresh exports and zero Emoji (CSS hover gating is owned by pnpm check:hygiene)', () => {
     const exports = Object.keys(rawModule).filter((k) => k !== '__esModule' && k !== '__helmxClientCss')
-    assert.deepEqual(exports.sort(), ['BtwDockTray'])
+    assert.deepEqual(exports.sort(), ['BtwDockTray', 'BtwJoinReportCard'])
     assert.equal(EMOJI_RE.test(JSON.stringify(BTW_COPY)), false)
   })
 
@@ -534,5 +569,241 @@ describe('btw-client-interactions', () => {
     assert.deepEqual(openedDrawers, [99])
 
     await mounted.unmount()
+  })
+
+  test('Cross-profile /btw @reviewer ask, parent tray badge, #btw Send to main checklist Popover, and BtwJoinReportCard', async () => {
+    // 1. Parent `/btw @reviewer ...` extracts profileId and renders @reviewer badge in parent tray
+    const { ctx: parentCtx, actionCalls: parentCalls } = makeSpyCtx({ conversationId: 10, locale: 'en' }, 88)
+    const parentMounted = await mountTray(parentCtx, {
+      conversation: makeConv(10, { profileId: 'assistant' }),
+      composer: makeComposer(''),
+    })
+
+    await act(async () => {
+      parentMounted.commandRegistry.invoke(BTW_PLUGIN_ID, BTW_COMMAND_ID, {
+        args: '@reviewer Check lock order',
+        source: 'slash',
+      })
+    })
+    assert.equal(parentCalls.length, 1)
+    assert.deepEqual(parentCalls[0]!.input, {
+      question: 'Check lock order',
+      profileId: 'reviewer',
+      conversationId: 10,
+      keepOpen: true,
+      wait: false,
+    })
+
+    await act(async () => {
+      parentMounted.harness.setDocValue(10, {
+        id: 'run-cross',
+        parentConversationId: 10,
+        btwConversationId: 88,
+        question: 'Check lock order',
+        readOnly: false,
+        startedAt: 1_000,
+        profileId: 'reviewer',
+        parentProfileId: 'assistant',
+      } satisfies BtwSessionState)
+      parentMounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG], status: 'working', unread: false }),
+      )
+    })
+    assert.ok(parentMounted.host.textContent?.includes('@reviewer'), 'parent tray must show cross-profile @reviewer badge')
+    await parentMounted.unmount()
+
+    // 2. #btw strip displays @reviewer badge and [Send to main] popover when idle with settled reply
+    const { ctx: btwCtx, actionCalls: btwCalls, notices } = makeSpyCtx({ conversationId: 88, locale: 'zh-CN' }, 88)
+    const btwConvWorking = makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG], status: 'working' })
+    const btwMounted = await mountTray(btwCtx, { conversation: btwConvWorking, composer: makeComposer('') })
+
+    await act(async () => {
+      btwMounted.harness.setDocValue(88, {
+        id: 'run-cross',
+        parentConversationId: 10,
+        btwConversationId: 88,
+        question: 'Check lock order',
+        readOnly: false,
+        startedAt: 1_000,
+        profileId: 'reviewer',
+        parentProfileId: 'assistant',
+      } satisfies BtwSessionState)
+      btwMounted.harness.setConversationDetail(88, {
+        ...btwConvWorking,
+        entries: [
+          { id: 'u1', kind: 'helmx.input', data: { text: 'Check lock order' } },
+          {
+            id: 'a1',
+            kind: 'pi.assistant',
+            model: [
+              {
+                role: 'assistant',
+                stopReason: 'stop',
+                content: [
+                  { type: 'text', text: '- Invert lock order A->B\n- Clear timeout on error\n- Add unit test' },
+                ],
+              },
+            ],
+          },
+        ],
+      })
+    })
+    assert.ok(btwMounted.host.textContent?.includes('@reviewer'))
+    assert.ok(btwMounted.host.textContent?.includes('跨角色旁问 · 不记入主对话'))
+    assert.equal(
+      [...btwMounted.host.querySelectorAll('button')].some((b) => b.textContent?.includes('回灌主对话')),
+      false,
+      'Send to main must be hidden while #btw is working',
+    )
+
+    // Switch #btw to idle -> [回灌主对话] button appears
+    await act(async () => {
+      btwMounted.harness.setConversationSummary(
+        makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG], status: 'idle' }),
+      )
+    })
+    const joinTrigger = [...btwMounted.host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('回灌主对话'),
+    )
+    assert.ok(joinTrigger !== undefined, 'Send to main button must render when idle with settled reply')
+
+    await act(async () => {
+      joinTrigger.click()
+    })
+
+    // Popover shows 3 checked checklist items + dismiss checkbox + note input
+    const checkboxes = [...btwMounted.host.querySelectorAll<HTMLButtonElement>('button[role="checkbox"]')]
+    assert.equal(checkboxes.length, 4, 'expected 3 checklist checkboxes + 1 dismiss checkbox')
+    assert.equal(checkboxes[0]!.getAttribute('aria-checked'), 'true')
+    assert.equal(checkboxes[1]!.getAttribute('aria-checked'), 'true')
+    assert.equal(checkboxes[2]!.getAttribute('aria-checked'), 'true')
+    assert.equal(checkboxes[3]!.getAttribute('aria-checked'), 'false')
+
+    // Uncheck the second point, enter a note, and submit
+    await act(async () => {
+      checkboxes[1]!.click()
+    })
+    assert.equal(checkboxes[1]!.getAttribute('aria-checked'), 'false')
+
+    const noteInput = btwMounted.host.querySelector<HTMLInputElement>('input[type="text"]')
+    assert.ok(noteInput !== null)
+    const nativeValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+    await act(async () => {
+      nativeValueSetter?.call(noteInput, '先落这两条')
+      noteInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const sendBtn = [...btwMounted.host.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.textContent?.trim() === '发送',
+    )
+    assert.ok(sendBtn !== undefined)
+    await act(async () => {
+      sendBtn.click()
+    })
+
+    assert.equal(btwCalls.length, 1)
+    assert.equal(btwCalls[0]!.actionId, 'join')
+    assert.deepEqual(btwCalls[0]!.input, {
+      conversationId: 88,
+      note: '先落这两条',
+      selected: ['Invert lock order A->B', 'Add unit test'],
+    })
+    assert.equal(notices.length, 1)
+    assert.equal(EMOJI_RE.test(btwMounted.host.textContent ?? ''), false)
+    await btwMounted.unmount()
+
+    // 3. BtwJoinReportCard renders TimelineRow header, toggles disclosure, and jumps to live #btw
+    const { ctx: cardCtx, openedDrawers: cardDrawers } = makeSpyCtx({ conversationId: 10, locale: 'en' })
+    const cardHarness = createHarness()
+    cardHarness.setConversationSummary(makeConv(88, { ownedBy: 'helmx', profileId: 'reviewer', tags: [BTW_TAG] }))
+    const cardHost = document.createElement('div')
+    document.body.appendChild(cardHost)
+    const cardRoot = createRoot(cardHost)
+    const joinEntry = {
+      id: 'entry-join-1',
+      kind: 'helmx.input',
+      data: {
+        text: '<peer_assist from="@reviewer">Body</peer_assist>',
+        meta: {
+          renderer: BTW_JOIN_REPORT_RENDERER,
+          fromProfileId: 'reviewer',
+          btwConversationId: 88,
+          question: 'Check lock order',
+          note: 'Focus on item 1',
+          selected: ['Invert lock order A->B', 'Add unit test'],
+          excerpt: '- Invert lock order A->B\n- Add unit test',
+          summary: 'Focus on item 1',
+          dismissed: false,
+        },
+      },
+    }
+
+    await act(async () => {
+      cardRoot.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: cardHarness.hostPort },
+          e(
+            PluginClientContext.Provider,
+            { value: cardCtx },
+            e(BtwJoinReportCard, { entry: joinEntry, conversationId: 10 }),
+          ),
+        ),
+      )
+    })
+
+    assert.ok(cardHost.textContent?.includes('Peer assist'))
+    assert.ok(cardHost.textContent?.includes('@reviewer'))
+    assert.ok(cardHost.textContent?.includes('2 points'))
+    assert.ok(cardHost.textContent?.includes('Focus on item 1'))
+    assert.equal(EMOJI_RE.test(cardHost.textContent ?? ''), false)
+
+    // Initially collapsed; clicking disclosure expands expanded body
+    const toggleBtn = cardHost.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+    assert.ok(toggleBtn !== null)
+    await act(async () => {
+      toggleBtn.click()
+    })
+    assert.ok(cardHost.querySelector('button[aria-expanded="true"]') !== null)
+    assert.ok(cardHost.textContent?.includes('Invert lock order A->B'))
+    assert.ok(cardHost.textContent?.includes('#88'))
+
+    // Navigation jump opens #btw drawer (`button.helmx-timeline-row-body` carries `title={navigation.label}`)
+    const navBtn = cardHost.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body[title="Open side thread"]')
+    assert.ok(navBtn !== null)
+    await act(async () => {
+      navBtn.click()
+    })
+    assert.deepEqual(cardDrawers, [88])
+
+    // Dismissed report omits navigation jump (no dead drawer link)
+    await act(async () => {
+      cardRoot.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: cardHarness.hostPort },
+          e(
+            PluginClientContext.Provider,
+            { value: cardCtx },
+            e(BtwJoinReportCard, {
+              entry: {
+                ...joinEntry,
+                data: {
+                  ...joinEntry.data,
+                  meta: { ...joinEntry.data.meta, dismissed: true },
+                },
+              },
+              conversationId: 10,
+            }),
+          ),
+        ),
+      )
+    })
+    assert.ok(cardHost.querySelector('button.helmx-timeline-row-body[title="Open side thread"]') === null)
+
+    await act(async () => {
+      cardRoot.unmount()
+    })
+    cardHost.remove()
   })
 })

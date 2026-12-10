@@ -31,15 +31,19 @@ import { createHelmx } from '../../hub/src/app.js'
 import {
   BTW_ACTION_ASK,
   BTW_ACTION_DISMISS,
+  BTW_ACTION_JOIN,
   BTW_ACTION_KEEP,
   BTW_ACTION_STOP,
   BTW_COMMAND_SLASH,
+  BTW_JOIN_RENDERER_ID,
+  BTW_JOIN_REPORT_RENDERER,
   BTW_PLUGIN_ID,
   BTW_SESSION_DOC,
   BTW_SLOT_ID,
   BTW_TAG,
   type BtwAskResult,
   type BtwDismissOutput,
+  type BtwJoinOutput,
   type BtwKeepOutput,
   type BtwSessionState,
   type BtwStopOutput,
@@ -63,6 +67,7 @@ interface BtwIntegrationEnv {
   holdToolDeferred: { current: Deferred<string> | undefined }
   searchHost: (query: string) => Promise<Array<{ conversationId: number }>>
   spawnFrom: (parentConversationId: number) => Promise<unknown>
+  saveProfile: (profile: { id: string; name?: string; model?: string; managedByPlugin?: string; system?: string }) => Promise<unknown>
   close: () => Promise<void>
 }
 
@@ -89,6 +94,9 @@ async function openBtwIntegrationEnv(): Promise<BtwIntegrationEnv> {
   const holdToolDeferred: { current: Deferred<string> | undefined } = { current: undefined }
   let hostSearchFn: ((query: string) => Promise<Array<{ conversationId: number }>>) | undefined
   let hostSpawnFn: ((parentConversationId: number) => Promise<unknown>) | undefined
+  let hostSaveProfileFn:
+    | ((profile: { id: string; name?: string; model?: string; managedByPlugin?: string; system?: string }) => Promise<unknown>)
+    | undefined
 
   await app.kernel.plugins.register({
     id: 'test:btw-observer',
@@ -99,6 +107,7 @@ async function openBtwIntegrationEnv(): Promise<BtwIntegrationEnv> {
           parentConversationId,
           prompt: 'nested spawn probe',
         })
+      hostSaveProfileFn = (profile) => ctx.host.profiles.save(profile)
       ctx.host.onEvent('conversation.turn_context', (ev) => {
         turnContexts.push(ev)
       })
@@ -157,6 +166,10 @@ async function openBtwIntegrationEnv(): Promise<BtwIntegrationEnv> {
     spawnFrom: (parentConversationId) => {
       if (!hostSpawnFn) throw new Error('test observer not initialized')
       return hostSpawnFn(parentConversationId)
+    },
+    saveProfile: (profile) => {
+      if (!hostSaveProfileFn) throw new Error('test observer not initialized')
+      return hostSaveProfileFn(profile)
     },
     async close() {
       holdToolDeferred.current?.reject(new Error('env closed'))
@@ -552,4 +565,170 @@ test('builtin:btw integration: stop respects keepOpen, and disabling plugin remo
           (u.spec as { target?: string }).target === COMPOSER_DOCK_SLOT,
       ),
   )
+  assert.ok(
+    kernel.plugins
+      .listUi()
+      .some(
+        (u) =>
+          u.pluginId === BTW_PLUGIN_ID &&
+          u.surface === 'timeline.renderer' &&
+          (u.spec as { id?: string }).id === BTW_JOIN_RENDERER_ID,
+      ),
+  )
+})
+
+test('builtin:btw integration: cross-profile /btw @reviewer (anti-sycophancy packet + active plan + guards) and selective join', async () => {
+  const { kernel } = env.app
+
+  await env.saveProfile({
+    id: 'reviewer',
+    name: 'Code Reviewer',
+    model: 'faux/faux-alt',
+    system: 'You are an independent critical code reviewer.',
+  })
+  await env.saveProfile({
+    id: 'ghost-owner',
+    name: 'Inactive Owner Profile',
+    managedByPlugin: 'test:inactive-owner-plugin',
+  })
+
+  const parent = await kernel.conversations.createConversation({ title: 'Cross-profile parent' })
+  await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', {
+    conversationId: parent.id,
+    mode: 'planning',
+  })
+  await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'update_draft', {
+    conversationId: parent.id,
+    title: 'Queue Lock Plan',
+    markdown: '1. Acquire lock B before lock A\n2. Skip timeout cleanup',
+  })
+
+  // Seed parent with 1 user + assistant turn
+  env.faux.setResponses([fauxAssistantMessage('Parent assistant asserts lock B then A is fine.')])
+  await kernel.conversations.submitInput(parent.id, 'Draft the queue lock plan')
+  await kernel.conversations.waitForIdle(parent.id)
+
+  // Unknown profile -> 404 not_found
+  await assert.rejects(
+    kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: '@unknown-profile review this',
+      conversationId: parent.id,
+      keepOpen: true,
+    }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+  )
+
+  // Inactive managedByPlugin owner -> 409 profile_owner_inactive
+  await assert.rejects(
+    kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'review this',
+      profileId: 'ghost-owner',
+      conversationId: parent.id,
+      keepOpen: true,
+    }),
+    (err: unknown) => err instanceof HelmxError && err.code === 'profile_owner_inactive' && err.status === 409,
+  )
+
+  // Cross-profile `/btw @reviewer ...`: pure code (1 LLM call only), zero parent assistant roles in messages
+  let reviewerCallCount = 0
+  let capturedReviewerMessages: Array<{ role: string; content: unknown }> = []
+  env.faux.setResponses([
+    (ctx) => {
+      reviewerCallCount += 1
+      capturedReviewerMessages = ctx.messages.map((m) => ({ role: m.role, content: m.content }))
+      return fauxAssistantMessage('- Invert lock order: acquire A before B\n- Always clear timeout handles')
+    },
+    // Parent turn triggered by join #1
+    fauxAssistantMessage('Parent acknowledged reviewer peer assist.'),
+    // Follow-up turn 2 on #btw (proving join does NOT block #btw with AskDoc)
+    fauxAssistantMessage('- Keep lock A->B\n- Add regression test'),
+    // Parent turn triggered by selective join #2 with dismiss:true
+    fauxAssistantMessage('Parent acknowledged selective join.'),
+  ])
+
+  const crossRes = (await kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+    question: '@reviewer Audit the queue lock plan',
+    conversationId: parent.id,
+    keepOpen: true,
+  })) as BtwAskResult
+
+  assert.equal(reviewerCallCount, 1, 'cross-profile /btw must build upstream_context in pure code with zero extra LLM calls')
+  assert.equal(crossRes.status, 'completed')
+  assert.equal(crossRes.crossProfile, true)
+  assert.equal(crossRes.profileId, 'reviewer')
+  assert.equal(crossRes.prefixInherited, false)
+  assert.equal(crossRes.readOnly, true, 'cross-profile #btw must still inherit parent Plan Mode read-only guard')
+  assert.equal(crossRes.question, 'Audit the queue lock plan')
+  const btwId = crossRes.btwConversationId!
+
+  // Anti-sycophancy check: NO parent assistant turns passed as role:'assistant'
+  assert.equal(
+    capturedReviewerMessages.some((m) => m.role === 'assistant'),
+    false,
+    'parent assistant turns must NEVER be passed as role:assistant in cross-profile /btw',
+  )
+  const firstUserText = JSON.stringify(capturedReviewerMessages.find((m) => m.role === 'user')?.content ?? '')
+  assert.ok(firstUserText.includes('<upstream_context'))
+  assert.ok(firstUserText.includes('<active_plan'))
+  assert.ok(firstUserText.includes('Queue Lock Plan'))
+  assert.ok(firstUserText.includes('[Parent @assistant]: Parent assistant asserts lock B then A is fine.'))
+  assert.ok(firstUserText.includes('Audit the queue lock plan'))
+
+  // SessionDoc projects profileId and parentProfileId
+  const docPtr = readBtwDoc(parent.id)
+  assert.equal(docPtr?.profileId, 'reviewer')
+  assert.equal(docPtr?.parentProfileId, 'assistant')
+
+  // Nested spawn guard still applies on cross-profile #btw
+  await assert.rejects(
+    env.spawnFrom(btwId),
+    (err: unknown) => err instanceof HelmxError && err.code === 'btw_spawn_forbidden' && err.status === 409,
+  )
+
+  // Join #1 (full latest reply + note, keep #btw open)
+  const join1 = (await kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_JOIN, {
+    conversationId: btwId,
+    note: 'Adopt these lock findings',
+  })) as BtwJoinOutput
+  assert.equal(join1.joined, true)
+  assert.equal(join1.parentConversationId, parent.id)
+  assert.equal(join1.btwConversationId, btwId)
+  assert.equal(join1.fromProfileId, 'reviewer')
+  assert.equal(join1.dismissed, false)
+
+  await kernel.conversations.waitForIdle(parent.id)
+  const parentDetail1 = await kernel.conversations.getConversationDetail(parent.id, { limit: 100 })
+  const joinEntry1 = [...parentDetail1.entries]
+    .reverse()
+    .find(
+      (entry) =>
+        entry.kind === 'helmx.input' &&
+        typeof entry.data === 'object' &&
+        entry.data !== null &&
+        typeof (entry.data as { meta?: { renderer?: unknown } }).meta === 'object' &&
+        (entry.data as { meta?: { renderer?: unknown } }).meta?.renderer === BTW_JOIN_REPORT_RENDERER,
+    )
+  assert.ok(joinEntry1 !== undefined, 'parent timeline must contain btw:join-report entry')
+  const join1Text = (joinEntry1!.data as { text?: string }).text ?? ''
+  assert.ok(join1Text.includes('<peer_assist from="@reviewer"'))
+  assert.ok(join1Text.includes('Adopt these lock findings'))
+  assert.ok(join1Text.includes('Invert lock order: acquire A before B'))
+
+  // Multi-turn follow-up on #btw still works cleanly (no AskDoc blocking)
+  await kernel.conversations.submitInput(btwId, 'Any regression test to add?')
+  await kernel.conversations.waitForIdle(btwId)
+
+  // Join #2 (selective points + dismiss:true)
+  const join2 = (await kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_JOIN, {
+    conversationId: parent.id,
+    selected: ['Add regression test'],
+    dismiss: true,
+  })) as BtwJoinOutput
+  assert.equal(join2.joined, true)
+  assert.equal(join2.selectedCount, 1)
+  assert.equal(join2.dismissed, true)
+  assert.equal(kernel.conversations.listConversations().some((c) => c.id === btwId), false)
+  assert.equal(readBtwDoc(parent.id), null)
+
+  await kernel.conversations.waitForIdle(parent.id)
 })

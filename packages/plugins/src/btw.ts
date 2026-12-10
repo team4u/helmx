@@ -15,6 +15,7 @@ import { resolveTargetConversationId } from './shared-helpers.js'
 import {
   BTW_ACTION_ASK,
   BTW_ACTION_DISMISS,
+  BTW_ACTION_JOIN,
   BTW_ACTION_KEEP,
   BTW_ACTION_STOP,
   BTW_ASK_INPUT_SCHEMA,
@@ -29,6 +30,11 @@ import {
   BTW_DISMISS_INPUT_SCHEMA,
   BTW_DISMISS_OUTPUT_SCHEMA,
   BTW_ELIGIBLE_SCOPE,
+  BTW_JOIN_INPUT_SCHEMA,
+  BTW_JOIN_OUTPUT_SCHEMA,
+  BTW_JOIN_RENDERER_ID,
+  BTW_JOIN_RENDERER_TITLE,
+  BTW_JOIN_REPORT_RENDERER,
   BTW_KEEP_INPUT_SCHEMA,
   BTW_KEEP_OUTPUT_SCHEMA,
   BTW_KV_NAMESPACE,
@@ -47,6 +53,8 @@ import {
   type BtwAskResult,
   type BtwDismissInput,
   type BtwDismissOutput,
+  type BtwJoinInput,
+  type BtwJoinOutput,
   type BtwKeepInput,
   type BtwKeepOutput,
   type BtwKvRecord,
@@ -61,6 +69,7 @@ import { BtwRunner } from './btw/runner.js'
 export {
   BTW_ACTION_ASK,
   BTW_ACTION_DISMISS,
+  BTW_ACTION_JOIN,
   BTW_ACTION_KEEP,
   BTW_ACTION_STOP,
   BTW_ASK_INPUT_SCHEMA,
@@ -73,12 +82,20 @@ export {
   BTW_DISMISS_INPUT_SCHEMA,
   BTW_DISMISS_OUTPUT_SCHEMA,
   BTW_ELIGIBLE_SCOPE,
+  BTW_JOIN_INPUT_SCHEMA,
+  BTW_JOIN_OUTPUT_SCHEMA,
+  BTW_JOIN_RENDERER_ID,
+  BTW_JOIN_REPORT_RENDERER,
   BTW_KEEP_INPUT_SCHEMA,
   BTW_KEEP_OUTPUT_SCHEMA,
   BTW_KV_NAMESPACE,
   BTW_MAX_ERROR_CHARS,
   BTW_MAX_IDLE_TTL_MS,
+  BTW_MAX_JOIN_PAYLOAD_CHARS,
+  BTW_MAX_NOTE_CHARS,
   BTW_MAX_QUESTION_CHARS,
+  BTW_MAX_SELECTED_ITEMS,
+  BTW_MAX_SELECTED_ITEM_CHARS,
   BTW_MAX_TIMEOUT_MS,
   BTW_MAX_TITLE_QUESTION_CHARS,
   BTW_MAX_TOOL_SUMMARY_CHARS,
@@ -92,15 +109,21 @@ export {
   BTW_STOP_OUTPUT_SCHEMA,
   BTW_TAG,
   BTW_TEMP_TITLE_PREFIX,
+  BTW_UPSTREAM_CONTEXT_MAX_TURNS,
+  BTW_UPSTREAM_PLAN_MAX_CHARS,
+  BTW_UPSTREAM_TRANSCRIPT_MAX_CHARS,
   formatBtwTempTitle,
   normalizeBtwIdleTtlMs,
   normalizeBtwModel,
   normalizeBtwTimeoutMs,
+  parseBtwAskQuery,
   resolvePromotedBtwTitle,
   type BtwAskInput,
   type BtwAskResult,
   type BtwDismissInput,
   type BtwDismissOutput,
+  type BtwJoinInput,
+  type BtwJoinOutput,
   type BtwKeepInput,
   type BtwKeepOutput,
   type BtwKvRecord,
@@ -113,16 +136,25 @@ export {
   type BtwToolCallStatus,
   type BtwToolCallSummary,
   type BtwUsageSummary,
+  type ParsedBtwAskQuery,
 } from './btw/contracts.js'
 export {
   BTW_DISALLOWED_SIDE_EFFECT_TOOLS,
   BTW_PLAN_MODE_SECTION,
   BTW_PLAN_MODE_SECTION_ID,
+  buildCrossProfileBtwPrompt,
   extractBtwTurnSnapshot,
   extractEntryToolUpdates,
+  extractLatestSettledAssistantReply,
+  formatBtwJoinPayload,
   mergeToolCalls,
+  parseUpstreamPlanView,
   sliceEntriesAfterBaseline,
+  summarizeBtwJoinPreview,
+  type CrossProfileBtwPromptInput,
   type ExtractedBtwTurnSnapshot,
+  type FormatBtwJoinPayloadInput,
+  type UpstreamPlanContext,
 } from './btw/prompt.js'
 
 export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinition {
@@ -270,7 +302,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
       ctx.action<BtwAskInput, BtwAskResult>({
         id: BTW_ACTION_ASK,
         description:
-          'Ask a temporary /btw side question in a forked conversation without modifying the parent history (--conversation-id or --current; pass --keep-open to keep the side thread open for follow-up)',
+          'Ask a temporary /btw side question in a same-profile forked or cross-profile (@<profileId> / --profile-id) side conversation without modifying the parent history (--conversation-id or --current; pass --keep-open to keep open)',
         visibility: 'public',
         exposeToPrompt: false,
         idempotent: false,
@@ -278,7 +310,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           command: ['btw', 'ask'],
           positional: [{ field: 'question', required: true }],
           timeoutMs: 0,
-          description: 'Ask a temporary /btw side question against the target conversation',
+          description: 'Ask a temporary /btw side question (supports --profile-id or leading @<profileId>)',
         },
         inputSchema: BTW_ASK_INPUT_SCHEMA,
         outputSchema: BTW_ASK_OUTPUT_SCHEMA,
@@ -345,6 +377,25 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         },
       })
 
+      ctx.action<BtwJoinInput, BtwJoinOutput>({
+        id: BTW_ACTION_JOIN,
+        description:
+          'Deliver the latest settled #btw reply (or selected points + optional note) back to the parent conversation as a peer assist report (--conversation-id or --current)',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        cli: {
+          command: ['btw', 'join'],
+          description: 'Send the settled /btw answer (or selected points) back to the parent conversation',
+        },
+        inputSchema: BTW_JOIN_INPUT_SCHEMA,
+        outputSchema: BTW_JOIN_OUTPUT_SCHEMA,
+        async handler(input, context) {
+          const targetId = resolveTargetConversationId(input.conversationId, context)
+          return runner.join(targetId, input)
+        },
+      })
+
       ctx.ui.command({
         id: BTW_COMMAND_ID,
         title: BTW_COMMAND_TITLE,
@@ -367,6 +418,13 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
           order: 25,
           scope: BTW_ELIGIBLE_SCOPE,
           client: { module: 'index.tsx', export: 'BtwDockTray' },
+        })
+        ctx.ui.timelineRenderer({
+          id: BTW_JOIN_RENDERER_ID,
+          title: BTW_JOIN_RENDERER_TITLE,
+          kinds: ['helmx.input'],
+          matchMeta: { renderer: BTW_JOIN_REPORT_RENDERER },
+          client: { module: 'index.tsx', export: 'BtwJoinReportCard' },
         })
       }
     },
