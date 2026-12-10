@@ -81,6 +81,8 @@ a:focus,
 [role="tab"]:focus,
 [role="switch"]:focus,
 [role="checkbox"]:focus,
+[role="combobox"]:focus,
+[role="separator"]:focus,
 [role="dialog"]:focus,
 [role="alertdialog"]:focus,
 summary:focus {
@@ -92,19 +94,27 @@ button:focus-visible,
 [role="tab"]:focus-visible,
 [role="switch"]:focus-visible,
 [role="checkbox"]:focus-visible,
+[role="combobox"]:focus-visible,
+[role="separator"]:focus-visible,
 [tabindex]:not([tabindex="-1"]):focus-visible,
 summary:focus-visible {
-  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 a:focus-visible {
   text-decoration: underline;
   text-underline-offset: 3px;
+  border-radius: var(--radius-xs);
+  box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
+/* !important in ui-base beats later cascade layers (ui-primitives/host/plugin) so forced-colors focus outline is never erased. */
 @media (forced-colors: active) {
   button:focus-visible,
   a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
   [tabindex]:not([tabindex="-1"]):focus-visible,
   [role="button"]:focus-visible,
   [role="radio"]:focus-visible,
@@ -113,9 +123,11 @@ a:focus-visible {
   [role="tab"]:focus-visible,
   [role="switch"]:focus-visible,
   [role="checkbox"]:focus-visible,
+  [role="combobox"]:focus-visible,
+  [role="separator"]:focus-visible,
   summary:focus-visible {
-    outline: 2px solid CanvasText;
-    outline-offset: 2px;
+    outline: 2px solid CanvasText !important;
+    outline-offset: 2px !important;
   }
 }
 

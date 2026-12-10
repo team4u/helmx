@@ -1004,3 +1004,88 @@ test('TabSwitcherDialog forwards portalContainer and onCloseAutoFocus to Radix d
     portalTarget.remove()
   }
 })
+
+test('TabSwitcherDialog keyboard standard: unified Enter with highlighted item, Delete/Backspace closes closable tab, search box combobox + aria-activedescendant', async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  const restoreViewport = mockViewport({ coarse: false, width: 1280 })
+  const activated: string[] = []
+  const closed: string[] = []
+
+  const items: TabStripItem[] = [
+    { key: 'home', label: 'Home', fixed: true },
+    { key: 't1', label: 'Alpha' },
+    { key: 't2', label: 'Beta' },
+    { key: 't3', label: 'Gamma' },
+    { key: 't4', label: 'Delta' },
+    { key: 't5', label: 'Epsilon' },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(TabSwitcherDialog, {
+          open: true,
+          onOpenChange: () => {},
+          items,
+          activeKey: 't1',
+          onActivate: (k) => activated.push(k),
+          onClose: (k) => closed.push(k),
+        }),
+      )
+    })
+
+    const dialog = document.body.querySelector<HTMLElement>('.helmx-tab-switcher[role="dialog"]')!
+    const searchInput = dialog.querySelector<HTMLInputElement>('.helmx-tab-switcher-search input')!
+    assert.equal(searchInput.getAttribute('role'), 'combobox')
+    const activeDescId = searchInput.getAttribute('aria-activedescendant')
+    assert.ok(activeDescId !== null && activeDescId.length > 0)
+    assert.equal(document.getElementById(activeDescId)?.getAttribute('data-tab-key'), 't1')
+
+    // ArrowDown highlights 't2', Delete closes highlighted closable tab 't2'
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    assert.equal(
+      document.getElementById(searchInput.getAttribute('aria-activedescendant') ?? '')?.getAttribute('data-tab-key'),
+      't2',
+    )
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(closed, ['t2'])
+
+    // Home highlights fixed tab 'home' -> Delete/Backspace does not close it
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(closed, ['t2'])
+
+    // Unified Enter: even when focus is on another row button, Enter activates the highlighted row ('t3')
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    const firstRowBtn = dialog.querySelector<HTMLButtonElement>('.helmx-tab-switcher-item')!
+    act(() => {
+      firstRowBtn.focus()
+    })
+    await act(async () => {
+      firstRowBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    assert.deepEqual(activated, ['t3'], 'Enter inside list activates highlighted item')
+  } finally {
+    restoreViewport()
+    act(() => root.unmount())
+    host.remove()
+  }
+})

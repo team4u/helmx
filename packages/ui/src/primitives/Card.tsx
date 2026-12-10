@@ -69,11 +69,18 @@ export interface CardGridProps extends React.ComponentPropsWithoutRef<'div'> {
   minWidth?: CardGridMinWidth
   /** Grid gap tier mapped to `--space-*` tokens (default `'md'`: 12px). */
   gap?: CardGridGap
-  /** Disable the built-in arrow-key focus roving between `SelectCard` main triggers (default enabled). */
-  arrowNavigation?: boolean
+  /** Enable built-in roving arrow-key navigation across `SelectCard` triggers & card actions (default `true`). */
+  keyboardNav?: boolean
 }
 
 const SELECT_CARD_TRIGGER_SELECTOR = '.helmx-select-card-trigger'
+const SELECT_CARD_ROW_SELECTOR = '.helmx-select-card'
+const SELECT_CARD_ACTION_SELECTOR = [
+  '.helmx-card-actions button',
+  '.helmx-card-actions a[href]',
+  '.helmx-card-footer button',
+  '.helmx-card-footer a[href]',
+].join(', ')
 
 const CARD_VARIANT_CLASS: Record<CardVariant, string> = {
   elevated: 'helmx-card',
@@ -250,7 +257,6 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
           <div
             className="helmx-card-actions"
             onClick={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
           >
             {actions}
           </div>
@@ -264,17 +270,31 @@ export const SelectCard = React.forwardRef<HTMLElement, SelectCardProps>(functio
 })
 
 export const CardGrid = React.forwardRef<HTMLDivElement, CardGridProps>(function CardGrid(
-  { minWidth = 'md', gap = 'md', className, children, arrowNavigation = true, onKeyDown, ...rest },
+  { minWidth = 'md', gap = 'md', className, children, keyboardNav = true, onKeyDown, onFocusCapture, ...rest },
   ref,
 ) {
-  const { onKeyDown: onArrowKeyDown } = useArrowItemNavigation({
+  const nav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: SELECT_CARD_TRIGGER_SELECTOR,
+    rowSelector: SELECT_CARD_ROW_SELECTOR,
+    rowActionSelector: SELECT_CARD_ACTION_SELECTOR,
     orientation: 'grid',
-    enabled: arrowNavigation,
+    roving: true,
+    enabled: keyboardNav,
   })
+  const assignRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      ;(nav.containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node
+      if (typeof ref === 'function') {
+        ref(node)
+      } else if (ref !== null) {
+        ;(ref as React.MutableRefObject<HTMLDivElement | null>).current = node
+      }
+    },
+    [nav.containerRef, ref],
+  )
   return (
     <div
-      ref={ref}
+      ref={assignRef}
       className={joinClass(
         'helmx-card-grid',
         CARD_GRID_MIN_WIDTH_CLASS[minWidth],
@@ -283,7 +303,11 @@ export const CardGrid = React.forwardRef<HTMLDivElement, CardGridProps>(function
       )}
       onKeyDown={(event) => {
         onKeyDown?.(event)
-        onArrowKeyDown(event)
+        nav.onKeyDown(event)
+      }}
+      onFocusCapture={(event) => {
+        onFocusCapture?.(event)
+        nav.onFocusCapture(event)
       }}
       {...rest}
     >

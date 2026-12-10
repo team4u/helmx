@@ -22,6 +22,7 @@
  */
 import {
   useContext,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -39,7 +40,11 @@ import { joinClass } from '../join-class.js'
 import { hasRenderable } from '../has-renderable.js'
 import { FieldContext } from './field-context.js'
 import { ModalShell } from './ModalShell.js'
-import { OverlayLayerContext } from './primitive-helpers.js'
+import {
+  findFallbackFocusTarget,
+  isImeComposingEvent,
+  OverlayLayerContext,
+} from './primitive-helpers.js'
 import {
   extractModalWindowTitleText,
   formatModalDockWidthCss,
@@ -114,6 +119,8 @@ export interface ModalDialogProps {
   'aria-label'?: string
   /** Override Radix open auto-focus behavior (defaults to focusing the modal container, not the close button). */
   onOpenAutoFocus?: DialogContentProps['onOpenAutoFocus']
+  /** Override Radix close auto-focus behavior (call `event.preventDefault()` to manage focus manually). */
+  onCloseAutoFocus?: DialogContentProps['onCloseAutoFocus']
   /** Optional Escape key hook passed through to `DialogContent` when not `closeDisabled`. */
   onEscapeKeyDown?: DialogContentProps['onEscapeKeyDown']
   /** Modal body content. */
@@ -133,13 +140,39 @@ const FOCUSABLE_SELECTOR = [
   'input:not([disabled]):not([type="hidden"])',
   'textarea:not([disabled])',
   'select:not([disabled])',
+  'summary',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ')
 
 function listDialogFocusables(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true',
-  )
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') return false
+    if (el.getAttribute('tabindex') === '-1') return false
+    if (el.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      let cur: HTMLElement | null = el
+      while (cur !== null && cur !== container) {
+        const style = window.getComputedStyle(cur)
+        if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+          return false
+        }
+        cur = cur.parentElement
+      }
+    }
+    return true
+  })
+}
+
+function findMinimizedRestoreButton(windowId: string): HTMLButtonElement | null {
+  if (typeof document === 'undefined') return null
+  for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-modal-restore-id]'))) {
+    if (btn.getAttribute('data-modal-restore-id') === windowId && btn.isConnected) {
+      return btn
+    }
+  }
+  return null
 }
 
 function DockableFrameWrapper({
@@ -224,6 +257,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     bodyClassName,
     'aria-label': ariaLabel,
     onOpenAutoFocus,
+    onCloseAutoFocus,
     onEscapeKeyDown,
     children,
   } = props
@@ -303,7 +337,46 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
     }
   }, [open, effectiveMode, isMinimized])
 
+  const prevMinimizedRef = useRef<boolean>(isMinimized)
+  const hadFocusInsideRef = useRef<boolean>(false)
+
+  useEffect(() => {
+    const wasMinimized = prevMinimizedRef.current
+    prevMinimizedRef.current = isMinimized
+    if (!open) {
+      hadFocusInsideRef.current = false
+      return
+    }
+    if (!wasMinimized && isMinimized) {
+      const active = typeof document !== 'undefined' ? document.activeElement : null
+      const focusLostOrInside =
+        hadFocusInsideRef.current ||
+        active === null ||
+        active === document.body ||
+        active === document.documentElement ||
+        (active instanceof Node && contentRef.current?.contains(active) === true)
+      hadFocusInsideRef.current = false
+      if (focusLostOrInside) {
+        const restoreBtn = findMinimizedRestoreButton(windowId)
+        if (restoreBtn !== null) {
+          restoreBtn.focus({ preventScroll: true })
+        } else {
+          findFallbackFocusTarget({ excludeRoot: contentRef.current })?.focus({ preventScroll: true })
+        }
+      }
+      return
+    }
+    if (wasMinimized && !isMinimized) {
+      contentRef.current?.focus({ preventScroll: true })
+    }
+  }, [open, isMinimized, windowId])
+
   const requestMode = (nextMode: ModalWindowMode): void => {
+    if (nextMode === 'minimized' && typeof document !== 'undefined') {
+      const active = document.activeElement
+      hadFocusInsideRef.current =
+        active instanceof Node && contentRef.current?.contains(active) === true
+    }
     if (registry !== null) {
       registry.setMode(windowId, nextMode)
     } else {
@@ -419,6 +492,9 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
             aria-label={ariaLabel}
             {...(hasDescription ? {} : { 'aria-describedby': undefined })}
             onScrollCapture={handleScrollCapture}
+            onFocusCapture={() => {
+              if (!isMinimized) hadFocusInsideRef.current = true
+            }}
             onKeyDown={handleModalTabKeyDown}
             onOpenAutoFocus={(event) => {
               if (onOpenAutoFocus !== undefined) {
@@ -430,11 +506,12 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
                 contentRef.current?.focus({ preventScroll: true })
               }
             }}
+            onCloseAutoFocus={onCloseAutoFocus}
             onFocusOutside={(event) => {
               event.preventDefault()
             }}
             onEscapeKeyDown={(event) => {
-              if (!isModalSurface || closeDisabled) {
+              if (isImeComposingEvent(event) || !isModalSurface || closeDisabled) {
                 event.preventDefault()
                 return
               }
@@ -518,6 +595,7 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
     bodyClassName,
     'aria-label': ariaLabel,
     onOpenAutoFocus,
+    onCloseAutoFocus,
     onEscapeKeyDown,
     children,
   } = props
@@ -554,8 +632,9 @@ function StandardModalDialog(props: ModalDialogProps): ReactNode {
               event.preventDefault()
               contentRef.current?.focus({ preventScroll: true })
             }}
+            onCloseAutoFocus={onCloseAutoFocus}
             onEscapeKeyDown={(event) => {
-              if (closeDisabled) {
+              if (isImeComposingEvent(event) || closeDisabled) {
                 event.preventDefault()
                 return
               }

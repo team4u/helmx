@@ -16,7 +16,19 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
-import { CardGrid, Dialog, DialogContent, DialogPortal, DialogTitle, SelectCard, useArrowItemNavigation } from '../src/index.js'
+import {
+  CardGrid,
+  Dialog,
+  DialogContent,
+  DialogPortal,
+  DialogTitle,
+  List,
+  ListRow,
+  SelectCard,
+  Switch,
+  useArrowItemNavigation,
+  useListKeyboardNav,
+} from '../src/index.js'
 import { applyRovingTabIndex, resolveGridNavigationNeighbor } from '../src/primitives/use-arrow-item-navigation.js'
 
 const e = React.createElement
@@ -209,7 +221,7 @@ test('applyRovingTabIndex: preferred wins, then aria-current, then the previous 
   assert.ok(applyRovingTabIndex([]) === null)
 })
 
-test('CardGrid: SelectCard triggers rove with all four arrow keys out of the box', () => {
+test('CardGrid: roving tabindex + SelectCard actions via ArrowRight/ArrowLeft + spatial grid navigation + keyboardNav opt-out', () => {
   const host = mount(
     e(
       CardGrid,
@@ -220,21 +232,230 @@ test('CardGrid: SelectCard triggers rove with all four arrow keys out of the box
     ),
   )
   const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-select-card-trigger'))
-  assert.ok(triggers.length === 3)
+  const actions = Array.from(host.querySelectorAll<HTMLButtonElement>('.extra'))
+  assert.ok(triggers.length === 3 && actions.length === 3)
   const rects = [rect(0, 0), rect(120, 0), rect(120, 60)]
   triggers.forEach((item, index) => {
     item.getBoundingClientRect = () => rects[index]! as DOMRect
   })
+
+  // Roving tabindex: single Tab entry on first trigger; trailing actions are tabIndex=-1
+  assert.ok(tabIndexOf(triggers[0]!) === 0 && tabIndexOf(triggers[1]!) === -1 && tabIndexOf(triggers[2]!) === -1)
+  assert.ok(actions.every((btn) => tabIndexOf(btn) === -1))
+
   act(() => {
     triggers[0]!.focus()
   })
+  // First ArrowRight enters card 0's trailing action; second ArrowRight moves to card 1's trigger
   key(triggers[0]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === triggers[1])
+  assert.ok(document.activeElement === actions[0], 'ArrowRight enters card trailing action')
+  key(actions[0]!, { key: 'ArrowLeft' })
+  assert.ok(document.activeElement === triggers[0], 'ArrowLeft returns to primary card trigger')
+  key(triggers[0]!, { key: 'ArrowRight' })
+  key(actions[0]!, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === triggers[1], 'ArrowRight from last card action advances to right neighbor card')
+  assert.ok(tabIndexOf(triggers[1]!) === 0 && tabIndexOf(triggers[0]!) === -1)
   key(triggers[1]!, { key: 'ArrowDown' })
   assert.ok(document.activeElement === triggers[2])
   key(triggers[2]!, { key: 'ArrowUp' })
   assert.ok(document.activeElement === triggers[1])
-  assert.ok(triggers.every((trigger) => trigger.tabIndex === 0), 'grid roving is additive: Tab order stays untouched')
+
+  // Shift+Arrow is never hijacked
+  const shiftEv = key(triggers[1]!, { key: 'ArrowDown', shiftKey: true })
+  assert.equal(shiftEv.defaultPrevented, false)
+  assert.ok(document.activeElement === triggers[1])
+})
+
+test('List: built-in vertical roving + trailing row actions via ArrowRight/ArrowLeft + no stopPropagation on actions + keyboardNav opt-out', () => {
+  const observedAtParent: string[] = []
+  const host = mount(
+    e(
+      'div',
+      { onKeyDown: (ev: React.KeyboardEvent) => observedAtParent.push(ev.key) },
+      e(
+        List,
+        { label: 'Rules' },
+        e(ListRow, {
+          title: 'Rule 1',
+          onSelect: () => undefined,
+          trailing: e(Switch, { checked: true, onChange: () => undefined, 'aria-label': 'Enable Rule 1' }),
+          actions: e('button', { type: 'button', className: 'row-del' }, 'Delete 1'),
+        }),
+        e(ListRow, {
+          title: 'Rule 2',
+          selected: true,
+          onSelect: () => undefined,
+          actions: e('button', { type: 'button', className: 'row-del' }, 'Delete 2'),
+        }),
+      ),
+    ),
+  )
+  const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-list-row-trigger'))
+  const switchBtn = host.querySelector<HTMLButtonElement>('[role="switch"]')!
+  const delButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.row-del'))
+
+  // Initial roving stop recognizes aria-pressed="true" (selected Rule 2)
+  assert.ok(tabIndexOf(triggers[1]!) === 0 && tabIndexOf(triggers[0]!) === -1)
+  assert.ok(tabIndexOf(switchBtn) === -1 && delButtons.every((b) => tabIndexOf(b) === -1))
+
+  act(() => {
+    triggers[0]!.focus()
+  })
+  key(triggers[0]!, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === switchBtn, 'ArrowRight enters first trailing control')
+  key(switchBtn, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === delButtons[0], 'second ArrowRight advances to row action')
+  key(delButtons[0]!, { key: 'ArrowDown' })
+  assert.ok(document.activeElement === triggers[1], 'ArrowDown from trailing action moves to next row trigger')
+  key(triggers[1]!, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === delButtons[1])
+  key(delButtons[1]!, { key: 'ArrowLeft' })
+  assert.ok(document.activeElement === triggers[1], 'ArrowLeft returns to row primary trigger')
+
+  // Keydown from row actions bubbles up to parent (zero unconditional stopPropagation)
+  observedAtParent.length = 0
+  key(delButtons[1]!, { key: 'k', metaKey: true })
+  assert.deepEqual(observedAtParent, ['k'])
+})
+
+test('useArrowItemNavigation: horizontal mode, [hidden] filtering, aria-selected stop, and useListKeyboardNav modifiers + isDisabled', () => {
+  function HorizontalBar() {
+    const nav = useArrowItemNavigation<HTMLDivElement>({
+      itemSelector: '.tool-btn',
+      orientation: 'horizontal',
+      roving: true,
+    })
+    return e(
+      'div',
+      { ref: nav.containerRef, role: 'toolbar', onKeyDown: nav.onKeyDown, onFocusCapture: nav.onFocusCapture },
+      e('button', { type: 'button', className: 'tool-btn' }, 'One'),
+      e('button', { type: 'button', className: 'tool-btn', hidden: true }, 'Hidden'),
+      e('button', { type: 'button', className: 'tool-btn', 'aria-selected': 'true' }, 'Two'),
+      e('button', { type: 'button', className: 'tool-btn' }, 'Three'),
+    )
+  }
+
+  const host = mount(e(HorizontalBar))
+  const btns = Array.from(host.querySelectorAll<HTMLButtonElement>('.tool-btn'))
+  assert.ok(tabIndexOf(btns[2]!) === 0 && tabIndexOf(btns[0]!) === -1 && tabIndexOf(btns[3]!) === -1)
+  act(() => {
+    btns[0]!.focus()
+  })
+  key(btns[0]!, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === btns[2], 'horizontal ArrowRight skips [hidden] item')
+  key(btns[2]!, { key: 'ArrowRight' })
+  assert.ok(document.activeElement === btns[3])
+  key(btns[3]!, { key: 'ArrowLeft' })
+  assert.ok(document.activeElement === btns[2])
+
+  // Verify useListKeyboardNav ignores defaultPrevented/modifiers and skips disabled indices
+  const selected: number[] = []
+  let latestNav: ReturnType<typeof useListKeyboardNav> | null = null
+  function ListNavHarness() {
+    latestNav = useListKeyboardNav({
+      count: 4,
+      initialIndex: 0,
+      isDisabled: (i) => i === 1 || i === 3,
+      onSelect: (i) => selected.push(i),
+    })
+    return e('div', { 'data-active': latestNav.activeIndex })
+  }
+  mount(e(ListNavHarness))
+  const makeEv = (init: Partial<Parameters<ReturnType<typeof useListKeyboardNav>['onKeyDown']>[0]>) => {
+    let prevented = Boolean(init.defaultPrevented)
+    return {
+      key: 'ArrowDown',
+      ...init,
+      get defaultPrevented() {
+        return prevented
+      },
+      preventDefault() {
+        prevented = true
+      },
+    }
+  }
+  act(() => {
+    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', shiftKey: true }))
+    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', ctrlKey: true }))
+    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', defaultPrevented: true }))
+  })
+  assert.equal(latestNav!.activeIndex, 0, 'modifier and defaultPrevented events ignored')
+  act(() => {
+    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown' }))
+  })
+  assert.equal(latestNav!.activeIndex, 2, 'ArrowDown skips disabled index 1')
+  act(() => {
+    latestNav!.onKeyDown(makeEv({ key: 'End' }))
+  })
+  assert.equal(latestNav!.activeIndex, 2, 'End lands on last enabled index 2 (skipping disabled 3)')
+  act(() => {
+    latestNav!.onKeyDown(makeEv({ key: 'Enter' }))
+  })
+  assert.deepEqual(selected, [2])
+})
+
+test('DialogContent: when previously focused trigger unmounts before close, falls back to surviving sibling or main#helmx-main (never body)', async () => {
+  let state = { open: false, showFirst: true, showSecond: true }
+  const Harness = (): React.ReactElement =>
+    e(
+      'main',
+      { id: 'helmx-main', tabIndex: -1 },
+      e(
+        'div',
+        { role: 'list' },
+        state.showFirst ? e('button', { type: 'button', className: 'row-a' }, 'Row A') : null,
+        state.showSecond ? e('button', { type: 'button', className: 'row-b' }, 'Row B') : null,
+      ),
+      e(
+        Dialog,
+        { open: state.open, onOpenChange: () => undefined },
+        e(
+          DialogPortal,
+          null,
+          e(
+            DialogContent,
+            { className: 'helmx-modal' },
+            e(DialogTitle, null, 'Delete item'),
+          ),
+        ),
+      ),
+    )
+
+  const host = mount(e(Harness))
+  const rerender = () => {
+    act(() => {
+      root?.render(e(Harness))
+    })
+  }
+
+  // Case 1: Row A deleted while dialog open -> focus falls back to surviving sibling Row B
+  const rowA = host.querySelector<HTMLButtonElement>('.row-a')!
+  act(() => {
+    rowA.focus()
+  })
+  state = { open: true, showFirst: true, showSecond: true }
+  rerender()
+  state = { open: false, showFirst: false, showSecond: true }
+  rerender()
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  const rowB = host.querySelector<HTMLButtonElement>('.row-b')!
+  assert.ok(document.activeElement === rowB, 'focus falls back to surviving sibling when trigger unmounts')
+
+  // Case 2: All items deleted -> focus falls back to main#helmx-main (never document.body)
+  act(() => {
+    rowB.focus()
+  })
+  state = { open: true, showFirst: false, showSecond: true }
+  rerender()
+  state = { open: false, showFirst: false, showSecond: false }
+  rerender()
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  const mainEl = host.querySelector<HTMLElement>('main#helmx-main')!
+  assert.ok(document.activeElement === mainEl, 'focus falls back to main#helmx-main instead of document.body')
 })
 
 test('DialogContent: closing a trigger-less dialog returns focus to the previously focused element unless prevented', async () => {

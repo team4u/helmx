@@ -50,6 +50,8 @@ const UI_HOST_EXPORTS = [
   'subscribeOverlayStack',
   'getOpenOverlayCount',
   'useHasOpenOverlay',
+  'isImeComposingEvent',
+  'useDialogFocusReturn',
   'DEFAULT_MODAL_DOCK_RATIO',
   'MIN_MODAL_DOCK_RATIO',
   'MAX_MODAL_DOCK_RATIO',

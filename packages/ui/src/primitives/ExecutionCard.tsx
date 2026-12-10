@@ -193,7 +193,6 @@ export function ExecutionCard({
           <div
             className="helmx-exec-card-actions"
             onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
           >
             {actions}
           </div>

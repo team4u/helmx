@@ -105,7 +105,6 @@
 }
 
 .helmx-toggle-chip:focus-visible:not(:disabled) {
-  outline: none;
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
