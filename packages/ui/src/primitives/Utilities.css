@@ -13,6 +13,7 @@
 .items-start { align-items: flex-start; }
 .shrink-0 { flex-shrink: 0; }
 .min-w-0 { min-width: 0; }
+.min-h-0 { min-height: 0; }
 .w-full { width: 100%; }
 
 .gap-1 { gap: var(--space-1); }

@@ -544,6 +544,7 @@
   --helmx-master-width: 280px;
   display: grid;
   grid-template-columns: var(--helmx-master-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   flex: 1 1 0%;
   min-height: 0;
   min-width: 0;
@@ -571,6 +572,7 @@
 @container (max-width: 680px) {
   .helmx-master-detail {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
     flex: 1 0 auto;
     overflow: visible;
   }

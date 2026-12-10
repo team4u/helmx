@@ -18,6 +18,8 @@
 .chg-screen > .screen-toolbar-bar-inline { padding: 8px 12px; }
 .chg-target-select-wrap { min-width: 210px; max-width: 320px; }
 .chg-commit-select-wrap { min-width: 190px; max-width: 300px; }
+.chg-target-select-wrap > .helmx-select,
+.chg-commit-select-wrap > .helmx-select { width: 100%; max-width: 100%; }
 .chg-stage-state,
 .chg-viewer-empty,
 .chg-viewer-state { padding: 20px; }
@@ -25,6 +27,8 @@
 
 .chg-files-list {
   flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 4px;
   gap: 2px;
@@ -201,6 +205,9 @@
   .chg-diff-num-old,
   .chg-diff-num-new { display: none; }
 
+  .chg-wb-stage > .helmx-master-detail.chg-split-stage {
+    grid-template-rows: minmax(0, 1fr);
+  }
   .chg-wb-stage > .helmx-master-detail.chg-split-stage,
   .chg-wb-stage .chg-main-diff,
   .chg-wb-stage .chg-viewer {
@@ -208,25 +215,25 @@
     min-height: 0;
     overflow: hidden;
   }
+  /* 不覆盖 Screen.css 的 [data-mobile-pane] display: none，避免窄屏把文件列表与 Diff 同时上下堆叠 */
   .chg-wb-stage .helmx-master-detail-master,
   .chg-wb-stage .helmx-master-detail-detail {
     height: 100%;
     min-height: 0;
     overflow: hidden;
-    display: flex;
-    flex-direction: column;
   }
   .chg-wb-stage .chg-files-list,
   .chg-wb-stage .chg-viewer-body {
     flex: 1 1 0%;
     min-height: 0;
+    overflow-x: hidden;
     overflow-y: auto;
   }
   .chg-wb-stage .chg-viewer-body,
   .chg-viewer-body { padding: 0; }
 
   .chg-target-select-wrap,
-  .chg-commit-select-wrap { min-width: 0; max-width: none; flex: 1 1 180px; }
+  .chg-commit-select-wrap { min-width: 0; max-width: 100%; flex: 1 1 180px; }
   .chg-screen .chg-files-list { overflow: visible; }
   .chg-file-row { min-height: 40px; padding: 7px 10px; }
   .chg-screen .chg-main-diff,
