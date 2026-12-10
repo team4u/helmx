@@ -28,6 +28,7 @@ Helmx 当前版本为 `v0.8.0`。首次接触 Helmx，按「快速上手」完�
 | 指南 | 覆盖内容 |
 | --- | --- |
 | [日常对话与工作台体验](guides/daily-conversation.md) | 插话与排队、队列撤回与编辑重发、分叉、失败原地续跑、`ask_user`、大纲、图片/图表灯箱、目录浏览、`Mod+K` 与快捷键 |
+| [全键盘操作指南](guides/keyboard-first.md) | `F6` 焦点区域循环、侧栏与卡片方向键漫游、标签切换与找回、`Esc` 分层退出、弹窗与抽屉焦点闭环、「当前视图」裸键与终端逃生舱 |
 | [角色、技能与长期记忆](guides/profiles-skills-memory.md) | Profile 定制与工作目录护栏、跨节点技能发现、`@` 点名协作、`MEMORY.md` 与每日 Dream 整理 |
 | [聊天渠道、卡片与微应用](guides/channels-and-apps.md) | 微信/飞书/Telegram/Discord 等人类交互渠道（`ctx.humanChannel`）、` ```ui ` 交互卡片、Mermaid 与 `plugin-dev` 微应用 |
 | [跨机器节点、端口映射与运维](guides/remote-nodes-and-ops.md) | `@helmx/node` 无 SSH 接入、持久/临时端口转发、节点自动升级与重试、Hub 后台备包切换与离线变更日志 |

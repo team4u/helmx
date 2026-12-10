@@ -33,19 +33,22 @@ Each walkthrough gives the exact clicks and prompts, plus a result you can check
 - **Inspection & navigation**: Jump through long conversations with **Outline**, preview cross-worktree files and diffs inline, zoom images and Mermaid diagrams in a fullscreen lightbox, choose **Copy final reply** or **Copy full response**, and browse folders across any node with **Browse** (`helmx nodes dirs`).
 - **Workbench, split view & model scope**: Wide screens dock the **Workbench** (**Changes**, **Steps**, **Artifacts**, **Plan**, **Swarm**, **Workflow**) alongside **Split** view; monitor all threads from **Conversation overview** (`#/overview`). Press `Ctrl+L` to toggle the model picker between **Session** (conversation scope) and **Temp** (temporary next-message override), or assign reusable `tier/<id>` semantic model tiers.
 - **Long tasks & artifact search**: Shell commands support up to 30-minute timeouts (2 minutes default), with oversized output spilling to searchable artifacts (`read_artifact` keyword jump and 32 KiB pages).
+- **Keyboard-first, no mouse**: `F6` / `Shift+F6` cycles focus between the sidebar, main stage, and right split; lists and card grids rove with the arrow keys; `Esc` exits one layer at a time, and `F6` always gets you out of a terminal. Press `⌘/` for the shortcut catalog that follows the current page.
 
 | Shortcut / Command | Action |
 | --- | --- |
 | `⌘K` / `Ctrl+K` (`helmx omnibox search`) | Global search across messages, pages, commands, and plugin resources |
 | `⌘⇧O` / `Ctrl+Shift+O` | Start new topic (press again on standby to switch profile) |
 | `Alt+↑` / `Alt+↓` | Jump to the previous / next conversation with focus back in the composer |
+| `F6` / `Shift+F6` | Cycle focus between sidebar, main stage, right split, and docked windows |
+| `Alt+[` / `Alt+]`, `Alt+W`, `Alt+Shift+T` | Switch tabs, close the focused tab, reopen the last closed tab |
 | `Ctrl+.` / `/plan` | Enter read-only Plan mode |
 | `Ctrl+Shift+/` / `/btw <q>` | Open a temporary forked side thread in the right stage without polluting history (promote or discard anytime) |
 | `Ctrl+L` / `⌘J` (`Ctrl+J`) | Switch model or toggle right Workbench |
 | `↑` (empty draft) / `Esc × 2` | Recall queued message or edit history / Abort running turn |
 | `⌘/` / `Ctrl+/` | Open full keyboard shortcuts catalog |
 
-[Daily conversation guide (Chinese)](docs/guides/daily-conversation.md) · [Omnibox & navigation (Chinese)](docs/conventions/web-navigation.md)
+[Daily conversation guide (Chinese)](docs/guides/daily-conversation.md) · [Keyboard-first guide (Chinese)](docs/guides/keyboard-first.md) · [Omnibox & navigation (Chinese)](docs/conventions/web-navigation.md)
 
 ## Plan first, then execute
 
