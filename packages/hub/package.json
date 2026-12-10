@@ -31,9 +31,9 @@
     "@helmx/protocol": "workspace:*"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/chord": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-durable": "1.9.0",
     "@helmx/node": "workspace:*",
     "@helmx/test-kit": "workspace:*",
     "@types/ws": "^8.18.0",

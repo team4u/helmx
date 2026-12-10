@@ -22,8 +22,8 @@
     "test": "node ../../scripts/test-suites.mjs --package protocol"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0"
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-durable": "1.9.0"
   },
   "dependencies": {
     "typebox": "^1.0.0"

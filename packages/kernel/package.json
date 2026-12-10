@@ -22,10 +22,10 @@
     "test": "node ../../scripts/test-suites.mjs --package kernel"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/chord": "1.9.0",
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-durable": "1.9.0",
+    "@earendil-works/pi-schema": "1.9.0",
     "@helmx/protocol": "workspace:*",
     "@helmx/env-io": "workspace:*",
     "@helmx/envfabric": "workspace:*",
