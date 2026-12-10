@@ -22,7 +22,12 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 
-import { HelmxError, type ConversationSummary, type ExternalTriggerEnvelope } from '@helmx/protocol'
+import {
+  HelmxError,
+  PROFILE_DETAIL_SECTION_SLOT,
+  type ConversationSummary,
+  type ExternalTriggerEnvelope,
+} from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
 import { createHubHandler } from '@helmx/hub-http'
 import { createDeliveryDispatch } from '../src/triggers/delivery.js'
@@ -555,12 +560,16 @@ test('triggers11: disable 后路由撤下、动作拒绝；doc 404', async () =>
   }
 })
 
-test('triggers12: UI 贡献——管理视图与设置面板为 client 单轨', async () => {
+test('triggers12: UI 贡献——管理视图、设置面板与角色详情插槽为 client 单轨', async () => {
   const ui = sharedEnv.app.kernel.plugins.listUi().filter((u) => u.pluginId === TRIGGERS)
-  assert.deepEqual(ui.map((u) => u.surface).sort(), ['commandPalette', 'screen', 'settings.panel', 'sidebar.item'])
+  assert.deepEqual(
+    ui.map((u) => u.surface).sort(),
+    ['commandPalette', 'plugin.slot', 'screen', 'settings.panel', 'sidebar.item'],
+  )
   for (const [surface, expectedRef] of Object.entries({
     screen: { module: 'manager.tsx', export: 'TriggersManagerScreen' },
     'settings.panel': { module: 'settings.tsx', export: 'TriggersSettingsPanel' },
+    'plugin.slot': { module: 'profile-section.tsx', export: 'ProfileTriggersSection' },
   })) {
     const spec = ui.find((u) => u.surface === surface)!.spec as { json?: unknown; docs?: unknown; client?: unknown }
     assert.equal(spec.json, undefined)
@@ -568,6 +577,9 @@ test('triggers12: UI 贡献——管理视图与设置面板为 client 单轨', 
     assert.deepEqual(spec.client, expectedRef)
   }
   assert.equal((ui.find((u) => u.surface === 'screen')!.spec as { id: string }).id, 'manager')
+  const slotSpec = ui.find((u) => u.surface === 'plugin.slot')!.spec as { id: string; target: string }
+  assert.equal(slotSpec.id, 'profile-triggers-section')
+  assert.equal(slotSpec.target, PROFILE_DETAIL_SECTION_SLOT)
   for (const item of ui) assert.equal(/\p{Extended_Pictographic}/u.test(JSON.stringify(item.spec)), false)
 })
 

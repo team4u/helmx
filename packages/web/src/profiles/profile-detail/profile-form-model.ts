@@ -2,6 +2,8 @@
  * 角色详情抽屉表单的纯数据模型（无组件导出）：表单初值、异步详情合并、脏检查、校验与提交。
  * fetch / dirty / busy / confirm 生命周期归 `ui/use-resource-editor.ts`，这里只保留角色域规则。
  */
+import type { NodeInfo } from '@helmx/protocol/browser'
+import type { SelectOption } from '@helmx/ui'
 import type { Profile, StarterDraft } from '../profile-center-model.js'
 import {
   buildProfileSavePayload,
@@ -12,6 +14,7 @@ import {
   validateStarterDrafts,
 } from '../profile-center-model.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
+import { buildNodeSelectOptions } from '../../modals/nodes-modal-model.js'
 
 export interface StarterFormItem extends StarterDraft {
   /** Stable client-side React key for mutable starter rows. */
@@ -23,7 +26,7 @@ export interface ProfileFormState {
   name: string
   model: string
   thinkingLevel: string
-  /** 绑定的默认计算节点 ID；空串 = 未绑定（回退本机 local）。 */
+  /** 绑定的默认计算节点 ID；空串 = 继承调用方节点（缺省回退本机 local，保存时省略 nodeId）。 */
   nodeId: string
   cwd: string
   /** Profile.restrictToCwd 护栏：文件工具与子代理 cwd 限定在会话工作目录内。 */
@@ -210,4 +213,28 @@ export function settleProfileForm(
     source: saved,
     systemEdited: current.system === submitted.system ? false : current.systemEdited,
   }
+}
+
+/**
+ * Build default-node select options with honest inherit-vs-pin semantics:
+ * 1. `''` ("Inherit caller node (defaults to local)") is always first;
+ * 2. `'local'` (explicit local pin) is always available even before live node data arrives;
+ * 3. Remote nodes follow deduplicated; unknown pinned IDs stay preserved via fallback entry.
+ */
+export function buildProfileNodeSelectOptions(input: {
+  nodes: ReadonlyArray<NodeInfo>
+  selectedNodeId: string
+  t: WebMessageTranslator
+}): SelectOption<string>[] {
+  const hasLocal = input.nodes.some((node) => node.id === 'local' || node.kind === 'local')
+  const nodesWithLocal: ReadonlyArray<NodeInfo> = hasLocal
+    ? input.nodes
+    : [{ id: 'local', kind: 'local', online: true } as NodeInfo, ...input.nodes]
+  return buildNodeSelectOptions({
+    nodes: nodesWithLocal,
+    selectedNodeId: input.selectedNodeId,
+    t: input.t,
+    unboundLabel: input.t('profiles.drawer.unboundNode'),
+    unknownNodeLabel: (id) => input.t('profiles.drawer.unknownNode', { id }),
+  })
 }

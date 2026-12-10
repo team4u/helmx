@@ -11,6 +11,7 @@
  */
 import {
   HELMX_SEARCH_CAPABILITY_ID,
+  PROFILE_DETAIL_SECTION_SLOT,
   type PluginDefinition,
   type PluginSearchItem,
   type PluginSearchProvider,
@@ -237,6 +238,12 @@ export function createTriggersPlugin(): PluginDefinition {
         icon: 'webhook',
         target: `screen:${TRIGGERS_PLUGIN_ID}/${TRIGGERS_SCREEN_ID}?tab=webhook`,
         keywords: ['webhook', 'webhooks', 'hook', 'trigger', 'inbound', '触发器', '入站', '端点'],
+      })
+      ctx.ui.slot({
+        id: 'profile-triggers-section',
+        target: PROFILE_DETAIL_SECTION_SLOT,
+        order: 20,
+        client: { module: 'profile-section.tsx', export: 'ProfileTriggersSection' },
       })
     },
   }

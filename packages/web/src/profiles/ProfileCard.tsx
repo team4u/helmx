@@ -101,9 +101,13 @@ export function ProfileCard({
       : t('profiles.card.inheritModel', { model: effectiveModel.model }) + thinkingSuffix
     : t('profiles.card.followGlobalTitle')
 
-  const locationText = location.cwd
-    ? `${location.nodeId} · ${location.cwd}`
-    : t('profiles.card.defaultCwd', { nodeId: location.nodeId })
+  const locationText = location.isPinnedNode
+    ? location.cwd
+      ? `${location.nodeId} · ${location.cwd}`
+      : t('profiles.card.defaultCwd', { nodeId: location.nodeId })
+    : location.cwd
+      ? `${t('profiles.card.inheritNode')} · ${location.cwd}`
+      : t('profiles.card.inheritNodeDefaultCwd')
 
   return (
     <SelectCard

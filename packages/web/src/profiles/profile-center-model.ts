@@ -230,17 +230,24 @@ export function resolveEffectiveProfileModel(
   return { source: 'unset' }
 }
 
-/** Format the profile's default compute node and working directory location. */
-export function formatProfileLocation(profile: Profile): {
+export interface ProfileLocationInfo {
   nodeId: string
   isRemoteNode: boolean
+  /** True when the profile explicitly pins a compute node (`'local'` or remote); false when unset (inherits caller node). */
+  isPinnedNode: boolean
   cwd?: string
-} {
-  const nodeId = profile.nodeId?.trim() || 'local'
+}
+
+/** Format the profile's default compute node and working directory location. */
+export function formatProfileLocation(profile: Profile): ProfileLocationInfo {
+  const pinned = profile.nodeId?.trim() || ''
+  const isPinnedNode = pinned !== ''
+  const nodeId = isPinnedNode ? pinned : 'local'
   const cwd = profile.cwd?.trim() || undefined
   return {
     nodeId,
-    isRemoteNode: nodeId !== 'local',
+    isRemoteNode: isPinnedNode && nodeId !== 'local',
+    isPinnedNode,
     cwd,
   }
 }

@@ -5,8 +5,11 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { Profile } from '@helmx/protocol'
+import type { NodeInfo, Profile } from '@helmx/protocol'
+import { createWebTranslator } from '../src/i18n/catalog.js'
+import { buildProfileSavePayload } from '../src/profiles/profile-center-model.js'
 import {
+  buildProfileNodeSelectOptions,
   createInitialForm,
   isProfileFormDirty,
   mergeHydratedDetailPreservingEdits,
@@ -83,4 +86,83 @@ test('mergeHydratedDetailPreservingEdits：仅回填未编辑字段并刷新 sou
 
   const editedSystem: ProfileFormState = { ...initial, system: 'custom', systemEdited: true }
   assert.equal(mergeHydratedDetailPreservingEdits(editedSystem, initial, hydrated).system, 'custom')
+})
+
+test('nodeId 继承与显式固定三态往返：undefined / local / 远端节点精确保持与重置', () => {
+  // 1. Inherit (nodeId: undefined) round-trip
+  const inheritProfile = makeProfile({ nodeId: undefined })
+  const inheritForm = createInitialForm(inheritProfile, false)
+  assert.equal(inheritForm.nodeId, '')
+  const inheritPayload = buildProfileSavePayload({
+    id: inheritForm.id,
+    name: inheritForm.name,
+    nodeId: inheritForm.nodeId,
+    source: inheritProfile,
+    isNew: false,
+  })
+  assert.equal('nodeId' in inheritPayload, false, 'inherit state omits nodeId from payload')
+  assert.equal(createInitialForm(inheritPayload, false).nodeId, '')
+
+  // 2. Pin to local (nodeId: 'local') round-trip & reset back to inherit
+  const localPinned = makeProfile({ nodeId: 'local' })
+  const localForm = createInitialForm(localPinned, false)
+  assert.equal(localForm.nodeId, 'local')
+  const localPayload = buildProfileSavePayload({
+    id: localForm.id,
+    name: localForm.name,
+    nodeId: localForm.nodeId,
+    source: localPinned,
+    isNew: false,
+  })
+  assert.equal(localPayload.nodeId, 'local', 'explicit local pin preserves nodeId="local"')
+
+  const resetToInherit: ProfileFormState = { ...localForm, nodeId: '' }
+  assert.equal(isProfileFormDirty(resetToInherit, localForm, false), true)
+  const resetPayload = buildProfileSavePayload({
+    id: resetToInherit.id,
+    name: resetToInherit.name,
+    nodeId: resetToInherit.nodeId,
+    source: localPinned,
+    isNew: false,
+  })
+  assert.equal('nodeId' in resetPayload, false, 'resetting to inherit removes nodeId from PUT payload')
+
+  // 3. Pin to remote node & switch from inherit -> local
+  const remotePinned = makeProfile({ nodeId: 'gpu-1' })
+  const remoteForm = createInitialForm(remotePinned, false)
+  assert.equal(remoteForm.nodeId, 'gpu-1')
+  const remotePayload = buildProfileSavePayload({
+    id: remoteForm.id,
+    name: remoteForm.name,
+    nodeId: remoteForm.nodeId,
+    source: remotePinned,
+    isNew: false,
+  })
+  assert.equal(remotePayload.nodeId, 'gpu-1')
+  assert.equal(isProfileFormDirty({ ...inheritForm, nodeId: 'local' }, inheritForm, false), true)
+})
+
+test('buildProfileNodeSelectOptions：继承项置顶、local 始终可选、远端与未知节点完整保留', () => {
+  const enT = createWebTranslator('en')
+  const zhT = createWebTranslator('zh-CN')
+
+  // Even when nodes list is empty (cold start), inherit ('') is first and 'local' is explicitly selectable
+  const cold = buildProfileNodeSelectOptions({ nodes: [], selectedNodeId: '', t: enT })
+  assert.deepEqual(
+    cold.map((o) => o.value),
+    ['', 'local'],
+  )
+  assert.equal(cold[0]!.label, 'Inherit caller node (defaults to local)')
+
+  // With remote + local nodes and an unknown pinned node
+  const nodes: NodeInfo[] = [
+    { id: 'local', kind: 'local', online: true },
+    { id: 'gpu-1', kind: 'byom', online: true },
+  ]
+  const populated = buildProfileNodeSelectOptions({ nodes, selectedNodeId: 'ghost-node', t: zhT })
+  assert.deepEqual(
+    populated.map((o) => o.value),
+    ['', 'local', 'gpu-1', 'ghost-node'],
+  )
+  assert.equal(populated[0]!.label, '继承调用方节点（默认本机）')
 })

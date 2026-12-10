@@ -4,9 +4,8 @@ import { DirectoryInput, ModelPickerControl, useHostModels } from '@helmx/plugin
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useNodes } from '../../lib/store-context.js'
-import { buildNodeSelectOptions } from '../../modals/nodes-modal-model.js'
 import { useModelPickerControlAdapter } from '../../conversation/model-picker-adapter.js'
-import type { ProfileFormState } from './profile-form-model.js'
+import { buildProfileNodeSelectOptions, type ProfileFormState } from './profile-form-model.js'
 
 export interface ProfileBasicFieldsCardProps {
   form: ProfileFormState
@@ -33,15 +32,13 @@ export function ProfileBasicFieldsCard({
   const pickerAdapter = useModelPickerControlAdapter()
   const { locale, t } = useWebLocale()
 
-  // 默认节点下拉选项：未绑定项 + nodes 去重列表；既有值不在节点列表时补「未知节点」回退项
+  // 默认节点下拉选项：继承项（空串）置顶 + 本机显式固定项 + 远端节点列表 + 未知节点回退项
   const nodeOptions = useMemo(
     () =>
-      buildNodeSelectOptions({
+      buildProfileNodeSelectOptions({
         nodes,
         selectedNodeId: form.nodeId,
         t,
-        unboundLabel: t('profiles.drawer.unboundNode'),
-        unknownNodeLabel: (id) => t('profiles.drawer.unknownNode', { id }),
       }),
     [nodes, form.nodeId, t],
   )
@@ -118,6 +115,7 @@ export function ProfileBasicFieldsCard({
         <Field
           label={t('profiles.drawer.field.defaultNode')}
           htmlFor="profile-form-node"
+          hint={t('profiles.drawer.nodeHint')}
           layout="horizontal"
         >
           <Select

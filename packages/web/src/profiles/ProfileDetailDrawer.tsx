@@ -7,6 +7,7 @@ import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
 import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
 import { useResourceEditor } from '../ui/use-resource-editor.js'
 import { isSystemProfile, profileIdValid, profilesApi, type Profile } from './profile-center-model.js'
+import { ProfileActivityCard } from './profile-detail/ProfileActivityCard.js'
 import { ProfileBasicFieldsCard } from './profile-detail/ProfileBasicFieldsCard.js'
 import { ProfileSkillsCard } from './profile-detail/ProfileSkillsCard.js'
 import { ProfileStartersCard } from './profile-detail/ProfileStartersCard.js'
@@ -174,6 +175,10 @@ export function ProfileDetailDrawer({
         resetKey={isNew ? '__new__' : (profileId ?? '')}
         onChange={patch}
       />
+
+      {!isNew && form.id.trim() !== '' ? (
+        <ProfileActivityCard profileId={form.id.trim()} />
+      ) : null}
 
       <ProfileSystemPromptCard
         system={form.system}
