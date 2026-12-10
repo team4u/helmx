@@ -9,7 +9,7 @@ import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 
 ensureHappyDom()
 const ReactDOMClient = await import('react-dom/client')
-const { Select, UiLocaleProvider } = await import('../src/index.js')
+const { MultiSelect, Select, UiLocaleProvider } = await import('../src/index.js')
 
 const e = React.createElement
 
@@ -395,6 +395,70 @@ test('Select multiple: 点击复选框仅触发一次 onChange，支持键盘导
       searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     })
     assert.equal(searchInput.value, '', 'clearOnEscape clears MultiSelect search query on Escape')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})
+
+test('MultiSelect (non-inline popover): 1st Escape clears non-empty search query and keeps popover open; 2nd Escape closes popover in one press', async () => {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  const options: SelectOption<string>[] = [
+    { value: 'a', label: 'Alpha' },
+    { value: 'b', label: 'Beta' },
+    { value: 'c', label: 'Charlie' },
+    { value: 'd', label: 'Delta' },
+    { value: 'e', label: 'Echo' },
+  ]
+
+  try {
+    await act(async () => {
+      root.render(
+        e(MultiSelect, {
+          value: [],
+          options,
+          onChange: () => {},
+          'aria-label': 'Filter tags',
+        }),
+      )
+    })
+
+    const trigger = container.querySelector<HTMLButtonElement>('.helmx-select-trigger')
+    assert.ok(trigger !== null)
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
+
+    await act(async () => {
+      trigger.click()
+    })
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true', 'clicking trigger opens popover')
+
+    const searchInput = document.body.querySelector<HTMLInputElement>('.helmx-select-search input')
+    assert.ok(searchInput !== null, 'non-inline MultiSelect renders search input inside popover')
+
+    const nativeValueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    await act(async () => {
+      searchInput.focus()
+      nativeValueSetter?.call(searchInput, 'alp')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    assert.equal(searchInput.value, 'alp')
+
+    // 1st Escape: clears non-empty query and keeps popover open
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(searchInput.value, '', '1st Escape clears search query')
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true', '1st Escape keeps popover open')
+
+    // 2nd Escape (with empty query): closes popover immediately without extra Escape
+    await act(async () => {
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false', '2nd Escape closes popover in a single press')
   } finally {
     await act(async () => {
       root.unmount()

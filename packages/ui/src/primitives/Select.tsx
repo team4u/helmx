@@ -464,7 +464,7 @@ function MultiSelectInner<T extends string = string>({
           <SearchBox
             size="sm"
             surface="subtle"
-            clearOnEscape={true}
+            clearOnEscape={searchTerm !== ''}
             inputRef={searchInputRef}
             inputRole="combobox"
             ariaExpanded={isOpen}
