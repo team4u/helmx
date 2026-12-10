@@ -84,6 +84,8 @@ function parsePlanApprovedInfo(raw: unknown): PlanApprovedInfo | undefined {
     return undefined
   }
   const executionModel = nonEmpty(raw['executionModel'])
+  const executionProfileId = nonEmpty(raw['executionProfileId'])
+  const handoffConversationId = isPosInt(raw['handoffConversationId']) ? raw['handoffConversationId'] : undefined
   return {
     title,
     version: raw['version'],
@@ -92,6 +94,8 @@ function parsePlanApprovedInfo(raw: unknown): PlanApprovedInfo | undefined {
     approvedAt: raw['approvedAt'],
     handoffUsed: raw['handoffUsed'],
     ...(executionModel ? { executionModel } : {}),
+    ...(executionProfileId ? { executionProfileId } : {}),
+    ...(handoffConversationId !== undefined ? { handoffConversationId } : {}),
   }
 }
 
@@ -132,6 +136,8 @@ export function parsePlanToolPresentationMeta(raw: unknown): PlanToolPresentatio
     const artifactId = nonEmpty(raw['artifactId'])
     const artifactName = nonEmpty(raw['artifactName'])
     const executionModel = nonEmpty(raw['executionModel'])
+    const executionProfileId = nonEmpty(raw['executionProfileId'])
+    const handoffConversationId = isPosInt(raw['handoffConversationId']) ? raw['handoffConversationId'] : undefined
     return {
       kind: 'propose',
       title,
@@ -140,9 +146,16 @@ export function parsePlanToolPresentationMeta(raw: unknown): PlanToolPresentatio
       ...(artifactId ? { artifactId } : {}),
       ...(artifactName ? { artifactName } : {}),
       ...(executionModel ? { executionModel } : {}),
+      ...(executionProfileId ? { executionProfileId } : {}),
+      ...(handoffConversationId !== undefined ? { handoffConversationId } : {}),
     }
   }
   return undefined
+}
+
+export function extractHandoffConversationId(raw: unknown): number | undefined {
+  if (!isPlainObject(raw)) return undefined
+  return isPosInt(raw['conversationId']) ? raw['conversationId'] : undefined
 }
 
 export const extractFallbackToolTitle = (input: unknown): string | undefined =>

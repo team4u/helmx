@@ -8,6 +8,7 @@ import {
   COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
+  MODEL_THINKING_LEVELS,
   s,
   type ConversationActionGuardCapability,
   type Infer,
@@ -16,10 +17,15 @@ import {
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { resolveTargetConversationId } from './shared-helpers.js'
 import {
+  PLAN_ACTION_HANDOFF,
   PLAN_BADGES_DOC,
   PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
   PLAN_ELIGIBLE_SCOPE,
+  PLAN_HANDOFF_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_SLASH,
+  PLAN_HANDOFF_NOTE_MAX_CHARS,
+  PLAN_HANDOFF_OUTPUT_SCHEMA,
   PLAN_MARKDOWN_MAX_BYTES,
   PLAN_MODES,
   PLAN_PANEL_ID,
@@ -32,10 +38,12 @@ import {
   PLAN_TOOL_SAVE,
   type PlanBadgesDoc,
   type PlanConversationRecord,
+  type PlanHandoffResult,
   type PlanPluginConfig,
   type PlanPluginOptions,
   type PlanSessionView,
 } from './plan/contracts.js'
+import { executeStandaloneHandoff } from './plan/handoff.js'
 import { registerPlanHooks } from './plan/hooks.js'
 import { createEmptyPlanSessionView, createPlanStateManager } from './plan/state.js'
 import { registerPlanTools } from './plan/tools.js'
@@ -47,6 +55,9 @@ export {
   PLAN_PANEL_ID,
   PLAN_COMMAND_ID,
   PLAN_COMMAND_SLASH,
+  PLAN_ACTION_HANDOFF,
+  PLAN_HANDOFF_COMMAND_ID,
+  PLAN_HANDOFF_COMMAND_SLASH,
   PLAN_ELIGIBLE_SCOPE,
   PLAN_TOOL_SAVE,
   PLAN_TOOL_PROPOSE,
@@ -57,20 +68,27 @@ export {
   PLAN_MARKDOWN_MAX_BYTES,
   PLAN_SUMMARY_MAX_CHARS,
   PLAN_HANDOFF_MAX_BYTES,
+  PLAN_HANDOFF_NOTE_MAX_CHARS,
+  PLAN_HANDOFF_RECENT_TURNS,
+  PLAN_HANDOFF_MESSAGE_MAX_CHARS,
+  PLAN_HANDOFF_CONTEXT_MAX_BYTES,
   PLAN_MODE_TOOL_WHITELIST,
   PLAN_SAVE_META_SCHEMA,
   PLAN_PROPOSE_META_SCHEMA,
   PLAN_TOOL_META_SCHEMA,
   PLAN_SESSION_VIEW_SCHEMA,
+  PLAN_HANDOFF_OUTPUT_SCHEMA,
   isPlanConversationEligible,
   asPlanDeletedConversationId,
   asConversationEntryEvent,
   parsePlanSlashInput,
+  parseHandoffSlashArgs,
   hasPlanModeInputMeta,
   type PlanMode,
   type PlanDraftSummary,
   type PlanApprovedInfo,
   type PlanSessionView,
+  type PlanHandoffResult,
   type PlanBadgeEntry,
   type PlanBadgesDoc,
   type PlanToolPresentationMeta,
@@ -78,6 +96,7 @@ export {
   type PlanPluginOptions,
   type PlanConversationRecord,
 } from './plan/contracts.js'
+export { serializeUpstreamContext } from './plan/handoff.js'
 export const PLAN_SKILL_ID = 'plan' as const
 
 function readPlanSkillAsset() {
@@ -175,6 +194,14 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         markdown: s.string({ minLength: 1, description: `Plan draft markdown body (1-${PLAN_MARKDOWN_MAX_BYTES} UTF-8 bytes)` }),
         expectedVersion: s.optional(s.integer({ minimum: 0, description: 'Optional optimistic concurrency draft version check' })),
       })
+      const handoffInputSchema = s.object({
+        conversationId: conversationIdProp,
+        profileId: s.optional(s.string({ minLength: 1, maxLength: 64, description: 'Target profile ID to hand off to (required unless provided via @<profileId> in args)' })),
+        note: s.optional(s.string({ maxLength: PLAN_HANDOFF_NOTE_MAX_CHARS, description: 'Optional note or instructions for the target profile' })),
+        args: s.optional(s.string({ maxLength: PLAN_HANDOFF_NOTE_MAX_CHARS, description: 'Optional slash-command argument text (e.g. "@<profileId> <note>")' })),
+        model: s.optional(s.string({ minLength: 1, maxLength: 200, description: 'Optional model ref (provider/model or tier/<id>) for the new conversation' })),
+        thinkingLevel: s.optional(s.enum(MODEL_THINKING_LEVELS, { description: 'Optional thinking level for the new conversation' })),
+      })
 
       ctx.action<Infer<typeof conversationSelectorInputSchema>, PlanSessionView>({
         id: 'toggle',
@@ -218,6 +245,27 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
             ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
           }),
       })
+      ctx.action<Infer<typeof handoffInputSchema>, PlanHandoffResult>({
+        id: PLAN_ACTION_HANDOFF,
+        description:
+          'Hand off the current plan draft/approved plan or recent conversation context to a target profile in a new top-level human conversation (--profile-id, --conversation-id or --current, --note, --model, --thinking-level)',
+        visibility: 'public',
+        exposeToPrompt: false,
+        idempotent: false,
+        cli: {
+          command: ['plan', 'handoff'],
+          description: 'Hand off the current plan or conversation context to a target profile',
+        },
+        inputSchema: handoffInputSchema,
+        outputSchema: PLAN_HANDOFF_OUTPUT_SCHEMA,
+        handler: (input, context) =>
+          executeStandaloneHandoff({
+            ctx,
+            state,
+            sourceConversationId: resolveTargetConversationId(input.conversationId, context),
+            input,
+          }),
+      })
 
       ctx.ui.command({
         id: PLAN_COMMAND_ID,
@@ -230,6 +278,22 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
         input: {},
         scope: PLAN_ELIGIBLE_SCOPE,
         keywords: ['plan', 'planning', 'spec', 'design', '计划', '规划', '方案'],
+      })
+      ctx.ui.command({
+        id: PLAN_HANDOFF_COMMAND_ID,
+        title: { en: 'Handoff to profile', 'zh-CN': '交接给角色' },
+        description: {
+          en: 'Hand off the current plan or recent conversation context to another profile (/handoff @<profileId> [note])',
+          'zh-CN': '将当前计划或近期会话上下文交接给指定角色的新会话（/handoff @<profileId> [说明]）',
+        },
+        icon: 'arrow-right',
+        slash: PLAN_HANDOFF_COMMAND_SLASH,
+        acceptsArgs: true,
+        argField: 'args',
+        actionId: PLAN_ACTION_HANDOFF,
+        scope: PLAN_ELIGIBLE_SCOPE,
+        surfaces: ['conversation'],
+        keywords: ['handoff', 'hand off', 'transfer', 'profile', 'delegate', '交接', '转交', '角色'],
       })
 
       if (hasClientAssets) {

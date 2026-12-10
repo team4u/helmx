@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | 快捷键 | 在主屏、分屏或待命页按 `Ctrl+.` | 最快开关计划模式 |
 | 输入框 `+` 菜单 | 点左下角 `+` 按钮，选择「计划模式」 | 鼠标操作或查看当前开关状态 |
-| 斜杠命令 | 输入 `/plan` 切换模式，或直接发送 `/plan <任务描述>` | 一句话直接切入计划模式并开始调研 |
+| 斜杠命令 | 输入 `/plan` 切换模式，或直接发送 `/plan <任务描述>`；输入 `/handoff @<profileId> [说明]` 将计划或会话上下文交接给指定角色 | 一句话进入计划模式，或一键跨角色交接 |
 | 激活态胶囊 | 开启后模型选择器旁出现「计划 / 待审批」胶囊，点 `×` 退出 | 确认当前处于计划模式或一键退出 |
 
 > [!TIP]
@@ -33,6 +33,9 @@ helmx plan set_mode --current --input '{"mode":"planning"}'
 
 # 人工从脚本/终端修订计划草稿（带 expectedVersion 防并发覆盖）
 helmx plan update_draft --current --input '{"title":"重构导出流程","markdown":"## Goal\n统一导出入口并补齐单测。","expectedVersion":1}'
+
+# 独立跨角色交接（优先交接当前计划草稿/已批准计划，否则序列化近期对话为中性 <upstream_context>）
+helmx plan handoff --profile-id reviewer --current --note "重点核查边界与单测"
 ```
 
 ## 核心能力与工作机制
@@ -83,11 +86,22 @@ flowchart TD
 调用 `plan_propose({ summary })`（`summary` 为 1..300 字符纯文本，拒绝 ```` ``` ```` 代码围栏）会生成 `kind: 'approval'` 的 `AskDoc` 审批单（绑定 `expectedStateSeq` 乐观锁），并在桌面端（`innerWidth > 900`）当 `awaitingApproval` 变为 `true` 时自动展开右侧「执行计划」面板。审批表单支持：
 
 1. **审批决定（`decision`）**：
-   - `approve_handoff`（默认推荐，「批准并在新上下文执行」）：将最新草稿（含审批期间人工编辑版）归档为会话 Artifact `plan-v<N>.md`（`text/markdown`）、切回 `normal` 恢复全量工具、登记 `markExpectedHandoffReset` 并返回 `control: { handoff }`（经 SecretStash 脱敏，UTF-8 上限 `131,072` 字节 / 128 KiB），由内核在同回合追加可见 `pi.reset` 后在干净上下文中继续执行；
+   - `approve_handoff`（默认推荐，「批准并在新上下文执行」）：
+     - **同角色（未选 `executionProfileId` 或等于当前会话 `profileId`）**：将最新草稿（含审批期间人工编辑版）归档为会话 Artifact `plan-v<N>.md`（`text/markdown`）、切回 `normal` 恢复全量工具、登记 `markExpectedHandoffReset` 并返回 `control: { handoff }`（经 SecretStash 脱敏，UTF-8 上限 `131,072` 字节 / 128 KiB），由内核在同回合追加可见 `pi.reset` 后在干净上下文中继续执行；
+     - **跨角色（选中不同于当前会话 `profileId` 的 `executionProfileId`）**：先校验目标角色存在且所属插件活跃（`404`/`400`）、经 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（目标远端节点离线立即报 `409 node_offline`，绝不回退本机）并校验所选 `executionModel` / `executionThinkingLevel`；任意校验失败均停留在 `planning` 模式且不归档产物、不产生残留会话。通过后在源会话 A 归档 `plan-v<N>.md`，在目标角色与 `(nodeId, sourceCwd)` 下创建新的顶层 `ownedBy: 'human'` 会话 B 并提交自包含交接提示词（含计划正文、可选补充说明、`conversation:<sourceId>` 与归档产物引用），源会话 A 退出 `planning` 模式（不做 `pi.reset`）并在 `approved.handoffConversationId` / `approved.executionProfileId` 中记录交接会话，工作台与时间线行提供直接跳转按钮打开会话 B；
    - `approve`（「批准并在当前上下文继续」）：归档 `plan-v<N>.md` 并切回 `normal`，沿用当前上下文在下一回合继续；
    - `revise` / `cancelled` / `superseded`：清除 `pendingAskId`、停留在 `planning` 模式，不生成 Artifact。审批挂起期间用户直接在输入框发新消息，会先以 `'superseded'` 结算挂起审批单并保持 `planning` 模式。
-2. **可选执行模型（`executionModel` 与 `executionThinkingLevel`）**：默认预填插件配置项 `executionModel`（支持 `provider/model` 或 `tier/<id>`）。任一批准决定选中非空模型后，会先通过 `ctx.host.setConversationRuntimeModel(..., { resetOnRunEnd: true })` 执行本轮临时运行期切模（回合结束自动恢复，不覆写会话持久配置）；若切模失败（如 `409 model_disabled` 或 `404 model_tier_not_found`），直接报错并停留在 `planning` 模式，不生成产物也不静默回退。
-3. **可选补充说明（`feedback`）**：审阅意见随批准结果或 `handoff` 文本一并交给执行阶段。
+2. **可选执行角色（`executionProfileId`）**：`select` 字段动态列出经 `isProfileOwnerActive` 过滤的活跃 Profile，默认选中当前会话 `profileId`；仅在 `approve_handoff` 时生效。
+3. **可选执行模型（`executionModel` 与 `executionThinkingLevel`）**：默认预填插件配置项 `executionModel`（支持 `provider/model` 或 `tier/<id>`）。同角色批准选中非空模型后，通过 `ctx.host.setConversationRuntimeModel(..., { resetOnRunEnd: true })` 执行本轮临时运行期切模；跨角色交接则直接应用到新建目标会话 B。若模型校验或切模失败（如 `409 model_disabled` 或 `404 model_tier_not_found`），直接报错并停留在 `planning` 模式，不生成产物也不静默回退。
+4. **可选补充说明（`feedback`）**：审阅意见随批准结果或 `handoff` 文本一并交给执行阶段。
+
+### 6. 独立交接动作（`builtin:plan.handoff`）与 `/handoff` 命令
+
+在任意顶层会话中，无需先走完 `plan_propose` 审批，也可直接通过 `/handoff @<profileId> [说明]` 或 CLI `helmx plan handoff` 将上下文交接给指定角色的新会话：
+
+- **上下文选取**：若源会话存在计划草稿或已批准计划，直接交接该计划（附带源会话 `conversation:<id>` 与可选归档产物引用）；否则自动将 `pi.reset` 之后的有界近期轮次序列化为中性防讨好 `<upstream_context>`（全量经 `ctx.host.redact` 脱敏、零额外 LLM 调用、绝不以 `role: 'assistant'` 注入上游回复）；
+- **目标解析与诚实失败**：校验目标 Profile 存在且活跃，通过 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（远端离线即报 `409 node_offline`），创建新的顶层 `ownedBy: 'human'` 会话并提交交接提示词，返回 `{ conversationId, profileId, nodeId, cwd, sourceConversationId }`；
+- **Web 自动跳转**：在 Composer 执行 `/handoff @<profileId> [说明]` 成功后自动导航打开新会话；无参触发 `/handoff` 时自动在输入框预填 `/handoff `，缺少 `@<profileId>` 时给出明确错误提示。
 
 > [!NOTE]
 > 计划审批通过后直接在当前会话归档计划、切回正常模式并恢复全量工具（可选以全新上下文或临时运行期切模执行），不存在额外的独立编排器交接阶段；如需并行多智能体或固定流水线执行，恢复全量工具后即可直接启用 Swarm 或工作流。
@@ -111,6 +125,7 @@ flowchart TD
 | `set_mode` | `helmx plan set_mode [--conversation-id <id> \| --current] --input '{"mode":"planning"}'` | 显式设置模式（`normal` \| `planning`） |
 | `get` | `helmx plan get [--conversation-id <id> \| --current]` | 读取 `PlanSessionView`（`idempotent: true`，规划模式 `run_action` 可安全调用） |
 | `update_draft` | `helmx plan update_draft [--conversation-id <id> \| --current] --input '{...}'` | 更新草稿标题与正文，支持可选 `expectedVersion` 乐观并发检查（冲突报 `409 plan_draft_conflict`） |
+| `handoff` | `helmx plan handoff [--profile-id <id>] [--conversation-id <id> \| --current] [--note <text>] [--model <ref>] [--thinking-level <level>]` | 将当前计划草稿/已批准计划或有界近期对话（中性 `<upstream_context>`）交接给目标角色的顶层新会话；对话命令 `handoff`（`/handoff @<profileId> [说明]`）绑定此动作 |
 
 HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversationId` 与调用上下文冲突时统一报 `400 validation_error`。
 
@@ -146,6 +161,7 @@ HTTP 端点为 `POST /api/actions/builtin%3Aplan/<actionId>`；入参 `conversat
 | 状态管理与投影水合 | [`packages/plugins/src/plan/state.ts`](../../packages/plugins/src/plan/state.ts) |
 | Hook 与事件监听 | [`packages/plugins/src/plan/hooks.ts`](../../packages/plugins/src/plan/hooks.ts) |
 | 模型工具（`plan_save` / `plan_propose`） | [`packages/plugins/src/plan/tools.ts`](../../packages/plugins/src/plan/tools.ts) |
+| 跨角色交接与上下文序列化 | [`packages/plugins/src/plan/handoff.ts`](../../packages/plugins/src/plan/handoff.ts) |
 | 前端组件与行级对比 | `packages/plugins/src/plan/client/` |
 | 内核 `AskDoc` 与工具 `control` 契约 | [`packages/protocol/src/ask.ts`](../../packages/protocol/src/ask.ts)、[`packages/kernel/src/runtime/asks.ts`](../../packages/kernel/src/runtime/asks.ts)、[`packages/kernel/src/runtime/tools/tool-result-contract.ts`](../../packages/kernel/src/runtime/tools/tool-result-contract.ts) |
 | 单测、集成与前端测试 | [`packages/plugins/test/plan-plugin.test.ts`](../../packages/plugins/test/plan-plugin.test.ts)、[`packages/plugins/test/plan-plugin.integration.test.ts`](../../packages/plugins/test/plan-plugin.integration.test.ts)、[`packages/web/test/plan-client-interactions.test.tsx`](../../packages/web/test/plan-client-interactions.test.tsx) |
