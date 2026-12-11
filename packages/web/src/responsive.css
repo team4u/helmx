@@ -134,6 +134,8 @@ button, a, input, select, textarea { touch-action: manipulation; }
     position: fixed;
     left: 0;
     top: 0;
+    width: 296px;
+    min-width: 296px;
     z-index: var(--z-mobile-drawer);
     transform: translateX(-100%);
     visibility: hidden;
@@ -247,7 +249,8 @@ button, a, input, select, textarea { touch-action: manipulation; }
     justify-content: center;
     border-radius: var(--radius-md);
   }
-  .helmx-split-resizer { display: none; }
+  .helmx-split-resizer,
+  .helmx-sidebar-resizer { display: none; }
   .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
 }
 @media (max-width: 680px) {
