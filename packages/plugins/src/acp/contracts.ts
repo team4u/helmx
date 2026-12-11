@@ -14,12 +14,15 @@ import {
 } from '@helmx/protocol'
 
 export const ACP_PLUGIN_ID = 'builtin:acp' as const
+export const ACP_PROVIDER_ID = 'acp' as const
+export const ACP_DEFAULT_MODEL_SEGMENT = 'default' as const
 export const ACP_SCREEN_ID = 'acp' as const
 export const ACP_SKILL_ID = 'acp' as const
 export const ACP_AGENTS_DOC = 'agents' as const
 export const ACP_STATUS_DOC = 'status' as const
 export const ACP_EXECUTIONS_KV = 'executions' as const
 export const ACP_CATALOG_SECTION_ID = 'acp.available_agents' as const
+export const ACP_WORKSPACE_HANDOFF_SECTION_ID = 'acp.workspace_handoff' as const
 export const ACP_CLIENT_NAME = 'helmx' as const
 export const ACP_CLIENT_VERSION = '0.1.0' as const
 
@@ -530,18 +533,71 @@ export function sanitizeModelOptions(models: readonly AcpModelOption[]): AcpMode
   return out
 }
 
+export function parseAcpModelId(modelId: string): { agentId: string; upstreamModelId: string } | undefined {
+  const slash = modelId.indexOf('/')
+  if (slash <= 0 || slash >= modelId.length - 1) return undefined
+  const agentId = modelId.slice(0, slash).trim()
+  const upstreamModelId = modelId.slice(slash + 1).trim()
+  if (agentId === '' || upstreamModelId === '' || !ACP_AGENT_ID_PATTERN.test(agentId)) return undefined
+  return { agentId, upstreamModelId }
+}
+
+export function parseAcpCanonicalModelRef(
+  canonicalRef: string,
+): { agentId: string; upstreamModelId: string } | undefined {
+  const prefix = `${ACP_PROVIDER_ID}/`
+  if (!canonicalRef.startsWith(prefix)) return undefined
+  return parseAcpModelId(canonicalRef.slice(prefix.length))
+}
+
+/**
+ * Whether an enabled agent with an empty `selectedModels` whitelist is allowed to expose
+ * the synthetic `acp/<agentId>/default` model (true when the CLI has no probed static model list;
+ * false when `lastProbe` discovered concrete models and the user deliberately unchecked all of them).
+ */
+export function isAgentDefaultModelAllowed(agent: AcpAgentConfig): boolean {
+  if (agent.selectedModels.length > 0) return false
+  const probed = agent.lastProbe?.availableModels
+  return probed === undefined || probed.length === 0
+}
+
 export function resolveAgentModelAndThinking(
   agent: AcpAgentConfig,
   requestedModel: string | undefined,
   requestedEffort: string | undefined,
-): { modelOption: AcpModelOption; thinkingLevel?: string } {
+): { modelOption: AcpModelOption; thinkingLevel?: string; isSyntheticDefault: boolean } {
+  const rawEffort = requestedEffort !== undefined && requestedEffort.trim() !== ''
+    ? requestedEffort.trim()
+    : (agent.defaultThinkingLevel !== undefined && agent.defaultThinkingLevel.trim() !== ''
+        ? agent.defaultThinkingLevel.trim()
+        : undefined)
+
   if (agent.selectedModels.length === 0) {
-    throw new HelmxError(
-      'acp_agent_no_models_configured',
-      `ACP agent '${agent.id}' has no models selected in its whitelist; probe and select allowed models before dispatching`,
-      400,
-      { agentId: agent.id },
-    )
+    if (!isAgentDefaultModelAllowed(agent)) {
+      throw new HelmxError(
+        'acp_agent_no_models_configured',
+        `ACP agent '${agent.id}' has no models selected in its whitelist; probe and select allowed models before dispatching`,
+        400,
+        { agentId: agent.id },
+      )
+    }
+    const trimmedReq = requestedModel?.trim() ?? ''
+    if (trimmedReq !== '' && trimmedReq !== ACP_DEFAULT_MODEL_SEGMENT) {
+      throw new HelmxError(
+        'acp_model_not_allowed',
+        `Model '${trimmedReq}' is not allowed for ACP agent '${agent.id}' (only '${ACP_DEFAULT_MODEL_SEGMENT}' is available when no static model list is configured)`,
+        400,
+        { agentId: agent.id, requestedModel: trimmedReq, allowedModels: [ACP_DEFAULT_MODEL_SEGMENT] },
+      )
+    }
+    const syntheticOption: AcpModelOption = {
+      id: ACP_DEFAULT_MODEL_SEGMENT,
+      displayName: `${agent.name} (Default)`,
+    }
+    if (rawEffort === undefined || rawEffort.toLowerCase() === 'off' || rawEffort.toLowerCase() === 'none') {
+      return { modelOption: syntheticOption, isSyntheticDefault: true }
+    }
+    return { modelOption: syntheticOption, thinkingLevel: rawEffort, isSyntheticDefault: true }
   }
 
   const rawModel = requestedModel !== undefined && requestedModel.trim() !== ''
@@ -554,7 +610,7 @@ export function resolveAgentModelAndThinking(
     const allowed = agent.selectedModels.map((m) => m.id).join(', ')
     throw new HelmxError(
       'acp_model_not_allowed',
-      `ACP agent '${agent.id}' does not accept Helmx model tier '${rawModel}'; pass one of its whitelisted model IDs directly (${allowed})`,
+      `ACP agent '${agent.id}' does not accept unresolved model tier '${rawModel}'; resolve to a concrete acp/${agent.id}/<modelId> reference (${allowed})`,
       400,
       { agentId: agent.id, requestedModel: rawModel, allowedModels: agent.selectedModels.map((m) => m.id) },
     )
@@ -571,14 +627,8 @@ export function resolveAgentModelAndThinking(
     )
   }
 
-  const rawEffort = requestedEffort !== undefined && requestedEffort.trim() !== ''
-    ? requestedEffort.trim()
-    : (agent.defaultThinkingLevel !== undefined && agent.defaultThinkingLevel.trim() !== ''
-        ? agent.defaultThinkingLevel.trim()
-        : undefined)
-
   if (rawEffort === undefined || rawEffort.toLowerCase() === 'off' || rawEffort.toLowerCase() === 'none') {
-    return { modelOption }
+    return { modelOption, isSyntheticDefault: false }
   }
 
   const supported = modelOption.supportedThinkingValues
@@ -591,7 +641,7 @@ export function resolveAgentModelAndThinking(
         { agentId: agent.id, model: modelOption.id, effort: rawEffort },
       )
     }
-    return { modelOption }
+    return { modelOption, isSyntheticDefault: false }
   }
 
   const matched = supported.find((v) => v === rawEffort) ??
@@ -605,7 +655,7 @@ export function resolveAgentModelAndThinking(
     )
   }
 
-  return { modelOption, thinkingLevel: matched }
+  return { modelOption, thinkingLevel: matched, isSyntheticDefault: false }
 }
 
 export function sanitizeAgentsDoc(raw: unknown): AcpAgentsDoc {

@@ -1,34 +1,26 @@
 /**
- * Integration tests for `builtin:acp` spawn runtime & Phase 2 Swarm member driver using a real
- * child-process Fake ACP CLI (`acp-fake-cli.mjs`):
- * - `priority: 250` pre-worktree `defaultNodeId` fill + `Profile.restrictToCwd` boundary enforcement;
- * - `priority: 100` `acp:<id>` spawn execution, streaming updates, `onResolved`, `inspect`;
- * - `request.gate` execution & `onGateResult` reporting;
- * - `request.schema` parsed JS return value + 1-shot corrective retry;
- * - `attachments` (image & UTF-8 text + unsupported rejection);
- * - Warm reuse vs `park` -> cold `session/resume` & `session/load` (replay filter) + unconditional model/thinking re-apply;
- * - `409 resume_cwd_conflict`, `409 resume_agent_mismatch`, `409 acp_session_unresumable`;
- * - `AbortSignal` -> `session/cancel`; `agy` soft-error extraction (`502 acp_upstream_error`);
- * - Phase 2 `helmx.swarm-member-driver`: `/api/mcp` HTTP injection, remote `hubUrl` guard,
- *   `mcpCapabilities.http` check, monotonic `stateChangeSeq`/`completionSeq`, `onSettled`,
- *   `switchModel`, `abort`, cold-resume token rotation, and `dispose`.
+ * Runtime tests for `builtin:acp` provider, `priority: 250` model-inheritance target alignment,
+ * `probe`, MCP `hxr~` token lifecycle, slot failure cleanup, live `acp_turns` trace redaction,
+ * and `helmx.swarm-member-driver` using a real child-process Fake ACP CLI (`acp-fake-cli.mjs`).
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, test } from 'vitest'
+import type { AssistantMessage, Message, Provider, TranscriptContext } from '@earendil-works/pi-ai'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   HelmxError,
-  type AgentExecutionInfo,
-  type AgentGateResult,
   type AgentSpawnRequest,
+  type ModelCatalog,
   type OpenPipeProcessInput,
   type PipeProcessHandle,
+  type Profile,
+  type TurnRequestContext,
 } from '@helmx/protocol'
 import {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
@@ -36,15 +28,18 @@ import {
   type SwarmMemberDriverSettledEvent,
 } from '../src/contracts.js'
 import {
-  ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
+  ACP_RUNTIME_DOC,
+  ACP_TURNS_DOC,
   createAcpPlugin,
-  type AcpExecutionRecord,
+  type AcpSessionRuntimeDoc,
+  type AcpTurnsSessionDoc,
 } from '../src/acp.js'
 import {
   MemoryConfigStore,
   MemoryDocStore,
   MemoryKvStore,
+  MemorySessionDocStore,
   cleanupDir,
   deferred,
   makeConversationSummary,
@@ -130,7 +125,14 @@ function readTrace(tracePath: string): Array<Record<string, unknown>> {
   }
 }
 
-describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
+function assistantTextOf(msg: AssistantMessage): string {
+  return msg.content
+    .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+    .map((b) => b.text)
+    .join('')
+}
+
+describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -145,23 +147,33 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     restrictToCwd?: string
     strictRemoteCwd?: boolean
     remoteHubUrl?: string
-    parentProfile?: { id: string; name: string; skills?: string[] }
+    parentProfile?: { id: string; name: string; model?: string; skills?: string[] }
+    extraProfiles?: Profile[]
+    parentModel?: string
+    defaultModel?: string
+    modelTiers?: Array<{ id: string; model: string; available: boolean }>
     isPlanMode?: () => boolean
-    artifacts?: Map<string, { name: string; mimeType: string; bytes: Uint8Array }>
-    gateResult?: { ok: boolean; output: string; exitCode?: number | null; timedOut?: boolean }
     pluginOpts?: Parameters<typeof createAcpPlugin>[0]
   }) {
     const tmp = await makeTempDir('acp-runtime-')
     const pipes = createRealPipeProcessFactory()
     const docStore = new MemoryDocStore()
+    const sessionDocs = new MemorySessionDocStore()
     const configStore = new MemoryConfigStore()
     const kvStore = new MemoryKvStore()
     const secretsMap = new Map<string, string>()
     const secretFailures = new Set<string>()
     const activeRedactions = new Set<string>()
-    const issuedTokens: Array<{ token: string; principal: string; allowActions: readonly string[]; disposed: boolean }> = []
+    const issuedTokens: Array<{
+      token: string
+      principal: string
+      allowActions: string[]
+      disposed: boolean
+    }> = []
     let tokenSeq = 0
-    const gateCalls: Array<{ command: string; cwd?: string; nodeId?: string }> = []
+    let taskSeq = 0
+    let registeredProvider: Provider | undefined
+    const turnCtxBySignal = new WeakMap<AbortSignal, TurnRequestContext>()
 
     const redact = (text: string): string => {
       let out = text
@@ -173,26 +185,68 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
 
     const baseFixture = createPluginHostBackendFixture()
 
+    const profileMap = new Map<string, Profile>()
+    if (overrides?.parentProfile) {
+      profileMap.set(overrides.parentProfile.id, {
+        id: overrides.parentProfile.id,
+        name: overrides.parentProfile.name,
+        ...(overrides.parentProfile.model !== undefined ? { model: overrides.parentProfile.model } : {}),
+        ...(overrides.parentProfile.skills !== undefined ? { skills: overrides.parentProfile.skills } : {}),
+      })
+    }
+    for (const p of overrides?.extraProfiles ?? []) {
+      profileMap.set(p.id, p)
+    }
+
+    const listModels = async (): Promise<ModelCatalog> => ({
+      models: [],
+      thinkingLevels: {},
+      ...(overrides?.defaultModel !== undefined ? { defaultModel: overrides.defaultModel } : {}),
+      ...(overrides?.modelTiers !== undefined ? { modelTiers: overrides.modelTiers } : {}),
+    })
+
+    const issueScopedProcessToken = (scope: {
+      nodeId: string
+      principal?: string
+      allowActions?: readonly string[]
+    }) => {
+      const entry = {
+        token: `hxr~tok${++tokenSeq}~sig`,
+        principal: scope.principal ?? `plugin:builtin:acp:tok${tokenSeq}`,
+        allowActions: [...(scope.allowActions ?? [])],
+        disposed: false,
+      }
+      issuedTokens.push(entry)
+      return {
+        token: entry.token,
+        principal: entry.principal,
+        dispose: () => {
+          entry.disposed = true
+        },
+      }
+    }
+
     const hostBackend = {
       ...baseFixture,
+      listModels,
       profiles: {
         ...baseFixture.profiles,
-        get: async (id: string) =>
-          overrides?.parentProfile && id === overrides.parentProfile.id
-            ? overrides.parentProfile
-            : undefined,
+        get: async (id: string) => profileMap.get(id),
       },
       skills: {
         ...baseFixture.skills,
+        list: async () =>
+          overrides?.parentProfile
+            ? [
+                { id: 'notes', name: 'notes', description: 'Notes', source: 'hub' as const, managedByPlugin: 'builtin:notes' },
+                { id: 'workflow', name: 'workflow', description: 'Workflow', source: 'hub' as const, managedByPlugin: 'builtin:workflow' },
+              ]
+            : [],
         ensureSkill: async () => {},
-        list: async () => [
-          { id: 'notes', name: 'Notes', description: 'Notes', managedByPlugin: 'builtin:notes' },
-          { id: 'workflow', name: 'Workflow', description: 'Workflow', managedByPlugin: 'builtin:workflow' },
-        ],
       },
       secrets: {
         get: async (_pluginId: string, key: string) => {
-          if (secretFailures.has(key)) throw new HelmxError('internal', `secret store unavailable for ${key}`)
+          if (secretFailures.has(key)) throw new HelmxError('internal', `secret store unavailable for ${key}`, 500)
           return secretsMap.get(key)
         },
         set: async (_pluginId: string, key: string, value: string) => {
@@ -210,6 +264,8 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       },
       redact,
       openPipeProcess: pipes.openPipeProcess,
+      resolveTurnRequest: (signal?: AbortSignal) => (signal ? turnCtxBySignal.get(signal) : undefined),
+      issueScopedProcessToken,
       resolveSpawnTarget: async (input: {
         parentConversationId: number
         profileId?: string
@@ -239,7 +295,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
         if (overrides?.strictRemoteCwd && targetNode !== 'local' && input.requestCwd === undefined) {
           throw new HelmxError(
             'validation_error',
-            `spawn targets remote node '${targetNode}' without a cwd (request.cwd, runtime default cwd, and same-node parent cwd are all unavailable; specify cwd explicitly)`,
+            `spawn targets remote node '${targetNode}' without a cwd`,
             400,
             { nodeId: targetNode },
           )
@@ -250,30 +306,13 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
           parentCwd: tmp,
         }
       },
-      getConversation: () => makeConversationSummary({ id: 1, nodeId: 'local', cwd: tmp }),
-      readArtifact: async (_convId: number, artifactId: string) => {
-        const item = overrides?.artifacts?.get(artifactId)
-        if (!item) throw new HelmxError('not_found', `artifact ${artifactId} not found`, 404)
-        return {
-          metadata: {
-            id: artifactId,
-            conversationId: 1,
-            name: item.name,
-            mimeType: item.mimeType,
-            size: item.bytes.length,
-            kind: 'upload' as const,
-            createdAt: Date.now(),
-          },
-          bytes: item.bytes,
-        }
-      },
-      runGate: async (
-        command: string,
-        opts?: { cwd?: string; nodeId?: string },
-      ) => {
-        gateCalls.push({ command, cwd: opts?.cwd, nodeId: opts?.nodeId })
-        return overrides?.gateResult ?? { ok: true, exitCode: 0, output: 'PASS', timedOut: false }
-      },
+      getConversation: (id: number) =>
+        makeConversationSummary({
+          id,
+          nodeId: 'local',
+          cwd: tmp,
+          ...(overrides?.parentModel !== undefined ? { model: overrides.parentModel } : {}),
+        }),
       nodeIpc: {
         isOnline: () => true,
         getNodeHubUrl: (nodeId: string) => {
@@ -289,47 +328,26 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       emitEvent: () => {},
     }
 
-    const issueScopedProcessToken = (scope: {
-      nodeId: string
-      principal?: string
-      allowActions?: readonly string[]
-    }) => {
-      const entry = {
-        token: `hxr~tok${++tokenSeq}~sig`,
-        principal: scope.principal ?? `plugin:builtin:acp:tok${tokenSeq}`,
-        allowActions: [...(scope.allowActions ?? [])],
-        disposed: false,
-      }
-      issuedTokens.push(entry)
-      return {
-        token: entry.token,
-        principal: entry.principal,
-        dispose: () => {
-          entry.disposed = true
-        },
-      }
-    }
-
     const host = new PluginHost({
       dataDir: tmp,
       docs: docStore,
+      sessionDocs,
       config: configStore,
       kv: kvStore,
       buildProvider: createPluginBuildProvider(),
+      providers: {
+        register: async (provider) => {
+          registeredProvider = provider
+          return async () => {
+            registeredProvider = undefined
+          }
+        },
+        assertIdle: () => {},
+      },
       host: hostBackend as never,
     })
 
-    // Expose `issueScopedProcessToken` on `ctx.host` for pre-merge tests (mirrors Track 1 `host-api.ts` wiring).
-    const def = createAcpPlugin(overrides?.pluginOpts)
-    const wrappedDef = {
-      ...def,
-      definePlugin(ctx: Parameters<typeof def.definePlugin>[0]) {
-        ;(ctx.host as unknown as Record<string, unknown>)['issueScopedProcessToken'] = issueScopedProcessToken
-        return def.definePlugin(ctx)
-      },
-    }
-
-    await host.register(wrappedDef, { enabled: true })
+    await host.register(createAcpPlugin(overrides?.pluginOpts), { enabled: true })
     if (overrides?.parentProfile) {
       await host.register(
         {
@@ -390,13 +408,70 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     await host.start()
     await host.reconcile()
 
+    const runProviderTurn = async (params: {
+      conversationId?: number
+      parentConversationId?: number
+      agentId: string
+      modelId?: string
+      reasoning?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+      nodeId?: string
+      cwd?: string
+      prompt: string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>
+      history?: Message[]
+      signal?: AbortSignal
+    }): Promise<AssistantMessage> => {
+      assert.ok(registeredProvider !== undefined, 'ACP provider must be registered')
+      const convId = params.conversationId ?? 1
+      const targetModelId = `${params.agentId}/${params.modelId ?? 'fake-model-1'}`
+      const model = registeredProvider.getModels().find((m) => m.id === targetModelId)
+      assert.ok(model !== undefined, `Expected projected model ${targetModelId}`)
+      const ctrl = new AbortController()
+      if (params.signal) {
+        if (params.signal.aborted) ctrl.abort()
+        else params.signal.addEventListener('abort', () => ctrl.abort(), { once: true })
+      }
+      turnCtxBySignal.set(ctrl.signal, {
+        conversationId: convId,
+        taskId: ++taskSeq,
+        attempt: 1,
+        nodeId: params.nodeId ?? 'local',
+        cwd: params.cwd ?? tmp,
+        profileId: 'assistant',
+        ...(params.parentConversationId !== undefined ? { parentConversationId: params.parentConversationId } : {}),
+        ownedBy: 'human',
+      })
+      const messages: Message[] = [
+        ...(params.history ?? []),
+        { role: 'user', content: params.prompt, timestamp: Date.now() },
+      ]
+      const stream = registeredProvider.streamSimple(
+        model,
+        { messages } as unknown as TranscriptContext,
+        {
+          signal: ctrl.signal,
+          ...(params.reasoning !== undefined && params.reasoning !== 'off' ? { reasoning: params.reasoning } : {}),
+        },
+      )
+      return stream.result()
+    }
+
     cleanups.push(async () => {
       await host.dispose()
       pipes.cleanupAll()
       await cleanupDir(tmp)
     })
 
-    return { host, tmp, pipes, gateCalls, issuedTokens, secretsMap, secretFailures, activeRedactions, kvStore }
+    return {
+      host,
+      tmp,
+      pipes,
+      issuedTokens,
+      secretsMap,
+      secretFailures,
+      activeRedactions,
+      kvStore,
+      runProviderTurn,
+    }
   }
 
   async function saveFakeAgent(
@@ -410,6 +485,12 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       secretEnv?: Record<string, string>
       approvalMode?: 'auto' | 'ask'
       maxConcurrentSessions?: number
+      selectedModels?: Array<{
+        id: string
+        displayName?: string
+        thinkingOptionId?: string
+        supportedThinkingValues?: string[]
+      }>
     },
   ) {
     return host.invokeAction(ACP_PLUGIN_ID, 'save', {
@@ -424,7 +505,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       env: extra?.env ?? {},
       ...(extra?.secretEnv !== undefined ? { secretEnv: extra.secretEnv } : {}),
       approvalMode: extra?.approvalMode ?? 'auto',
-      selectedModels: [
+      selectedModels: extra?.selectedModels ?? [
         {
           id: 'fake-model-1',
           thinkingOptionId: 'thought_level',
@@ -436,23 +517,33 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
           supportedThinkingValues: ['low', 'high'],
         },
       ],
-      defaultModelId: 'fake-model-1',
-      defaultThinkingLevel: 'medium',
+      ...(extra?.selectedModels === undefined
+        ? { defaultModelId: 'fake-model-1', defaultThinkingLevel: 'medium' }
+        : {}),
     })
   }
 
-  test('priority 250 fills defaultNodeId before downstream priority 200 worktree hook and enforces restrictToCwd', async () => {
-    const { host, tmp } = await setupHost()
-    await saveFakeAgent(host, 'remote-agy', { defaultNodeId: 'remote-1' })
+  test('priority 250 resolves full model inheritance chain (explicit, Profile, fork, global default, tier/*) and enforces restrictToCwd', async () => {
+    const { host, tmp } = await setupHost({
+      defaultModel: 'tier/coding',
+      modelTiers: [{ id: 'coding', model: 'acp/remote-agy/fake-model-1', available: true }],
+      extraProfiles: [{ id: 'coder', name: 'Coder', model: 'acp/profile-agy/fake-model-1' }],
+    })
+    const remoteRepo = join(tmp, 'remote-repo')
+    const profileRepo = join(tmp, 'profile-repo')
+    mkdirSync(remoteRepo, { recursive: true })
+    mkdirSync(profileRepo, { recursive: true })
+    await saveFakeAgent(host, 'remote-agy', { defaultNodeId: 'remote-1', defaultCwd: remoteRepo })
+    await saveFakeAgent(host, 'profile-agy', { defaultNodeId: 'remote-1', defaultCwd: profileRepo })
 
-    // Register a mock priority-200 worktree hook to observe what `nodeId` arrives
-    let observedNodeAt200: string | undefined
+    // Observe what arrives at priority 200 (worktree hook position)
+    const observedAt200: Array<{ nodeId?: string; cwd?: string }> = []
     await host.register({
       id: 'test:worktree-observer',
       definePlugin(ctx) {
         ctx.hook.onAgentSpawn(
           async (req, next) => {
-            observedNodeAt200 = req.nodeId
+            observedAt200.push({ nodeId: req.nodeId, cwd: req.cwd })
             return next(req)
           },
           { priority: 200 },
@@ -460,25 +551,23 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       },
     })
 
-    const resolvedInfos: AgentExecutionInfo[] = []
-    const result = await host.runHookAround(
+    // 1. Omitted model -> global defaultModel (`tier/coding` -> `acp/remote-agy/fake-model-1`)
+    await host.runHookAround(
       'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'hello remote',
-        agentType: 'acp:remote-agy',
-        cwd: tmp,
-        onResolved: (info) => resolvedInfos.push(info),
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
+      { parentConversationId: 1, prompt: 'via global tier' } satisfies AgentSpawnRequest,
+      async () => 'ok',
     )
+    assert.deepEqual(observedAt200[0], { nodeId: 'remote-1', cwd: remoteRepo })
 
-    assert.equal(observedNodeAt200, 'remote-1')
-    assert.equal(resolvedInfos.length, 1)
-    assert.equal(resolvedInfos[0]!.nodeId, 'remote-1')
-    assert.ok(typeof result === 'string' && result.includes('hello remote'))
+    // 2. Target Profile.model (`coder` -> `acp/profile-agy/fake-model-1`)
+    await host.runHookAround(
+      'agent_spawn',
+      { parentConversationId: 1, agentType: 'coder', prompt: 'via profile' } satisfies AgentSpawnRequest,
+      async () => 'ok',
+    )
+    assert.deepEqual(observedAt200[1], { nodeId: 'remote-1', cwd: profileRepo })
 
-    // Now verify Profile.restrictToCwd blocks cross-node defaultNodeId at priority 250
+    // 3. Profile.restrictToCwd blocks cross-node defaultNodeId at priority 250
     const restricted = await setupHost({ restrictToNode: 'local' })
     await saveFakeAgent(restricted.host, 'remote-only', { defaultNodeId: 'remote-1' })
     await assert.rejects(
@@ -487,82 +576,56 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
         {
           parentConversationId: 1,
           prompt: 'blocked',
-          agentType: 'acp:remote-only',
+          model: 'acp/remote-only/fake-model-1',
         } satisfies AgentSpawnRequest,
-        async () => 'fallback',
+        async () => 'ok',
       ),
       (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace',
     )
   })
 
-  test('warm reuse, park, cold session/resume & session/load (replay filtered) + model/thinking re-apply + conflict guards', async () => {
-    const { host, tmp } = await setupHost()
+  test('warm reuse, park, cold session/resume & session/load fallback (replay filtered) + model/thinking re-apply', async () => {
+    const { host, tmp, runProviderTurn } = await setupHost()
     const traceFile = join(tmp, 'trace.json')
     await saveFakeAgent(host, 'fake', {
       env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1' },
     })
 
-    const resolved: AgentExecutionInfo[] = []
-    const r1 = (await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'first turn',
-        agentType: 'acp:fake',
-        model: 'fake-model-1',
-        effort: 'low',
-        onResolved: (info) => resolved.push(info),
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    assert.ok(r1.includes('turn=1'))
-    assert.ok(r1.includes('model=fake-model-1'))
-    assert.ok(r1.includes('thinking=low'))
-    const execId = resolved[0]!.executionId!
-    assert.ok(execId.startsWith('acp_'))
+    // Turn 1
+    const u1: Message = { role: 'user', content: 'first turn', timestamp: 1 }
+    const m1 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'fake',
+      modelId: 'fake-model-1',
+      reasoning: 'low',
+      prompt: 'first turn',
+    })
+    assert.equal(m1.stopReason, 'stop')
+    const t1 = assistantTextOf(m1)
+    assert.ok(t1.includes('turn=1'))
+    assert.ok(t1.includes('model=fake-model-1'))
+    assert.ok(t1.includes('thinking=low'))
+    // Non-double-counted usage: 100+20+10+50 = 180
+    assert.equal(m1.usage.totalTokens, 180)
+    const pid1 = t1.match(/pid=(\d+)/)![1]
 
-    // Inspect shows trajectory, toolCalls, usage (non-double-counted: 100+20+10+50 = 180)
-    const inspected = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
-    assert.equal(inspected['status'], 'idle')
-    assert.equal((inspected['usage'] as Record<string, unknown>)['totalTokens'], 180)
-    assert.equal((inspected['toolCalls'] as unknown[]).length, 1)
+    // Turn 2: warm reuse -> same PID, model & thinking re-applied
+    const m2 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'fake',
+      modelId: 'fake-model-2',
+      reasoning: 'high',
+      history: [u1, m1],
+      prompt: 'second warm turn',
+    })
+    assert.equal(m2.stopReason, 'stop')
+    const t2 = assistantTextOf(m2)
+    assert.ok(t2.includes(`pid=${pid1}`))
+    assert.ok(t2.includes('turn=2'))
+    assert.ok(t2.includes('model=fake-model-2'))
+    assert.ok(t2.includes('thinking=high'))
 
-    // Warm resume: reuses same PID
-    const pidMatch1 = r1.match(/pid=(\d+)/)!
-    const r2 = (await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'second warm turn',
-        agentType: 'acp:fake',
-        resume: execId,
-        model: 'fake-model-2',
-        effort: 'high',
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    assert.ok(r2.includes(`pid=${pidMatch1[1]}`))
-    assert.ok(r2.includes('turn=2'))
-    assert.ok(r2.includes('model=fake-model-2'))
-    assert.ok(r2.includes('thinking=high'))
-
-    // Tampering cwd or nodeId on resume throws 409 resume_cwd_conflict
-    await assert.rejects(
-      host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: 'tamper cwd',
-          agentType: 'acp:fake',
-          resume: execId,
-          cwd: '/some/other/dir',
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'resume_cwd_conflict',
-    )
-
-    // Park warm idle process, then cold resume via session/resume
+    // Park warm idle process, then Turn 3 -> cold resume via session/resume
     const parkRes = (await host.invokeAction(ACP_PLUGIN_ID, 'park', {})) as {
       parkedProcesses: number
       busySkipped: number
@@ -570,278 +633,107 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(parkRes.parkedProcesses, 1)
     assert.equal(parkRes.busySkipped, 0)
 
-    const r3 = (await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'third cold resume turn',
-        agentType: 'acp:fake',
-        resume: execId,
-        model: 'fake-model-2',
-        effort: 'high',
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    const pidMatch3 = r3.match(/pid=(\d+)/)!
-    assert.notEqual(pidMatch3[1], pidMatch1[1])
-    assert.ok(r3.includes('model=fake-model-2'))
-    assert.ok(r3.includes('thinking=high'))
-    const trace = readTrace(traceFile)
-    assert.ok(trace.some((e) => e['event'] === 'session/resume'))
-
-    // Now test session/load fallback (resumable=0, loadable=1) filters historical replay chunk
-    await saveFakeAgent(host, 'load-only', {
-      env: { FAKE_ACP_RESUMABLE: '0', FAKE_ACP_LOADABLE: '1' },
+    const u2: Message = { role: 'user', content: 'second warm turn', timestamp: 2 }
+    const m3 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'fake',
+      modelId: 'fake-model-2',
+      reasoning: 'high',
+      history: [u1, m1, u2, m2],
+      prompt: 'third cold resume turn',
     })
-    let loadExecId = ''
-    await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'init load-only',
-        agentType: 'acp:load-only',
-        onResolved: (info) => {
-          loadExecId = info.executionId!
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
-    await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'load-only' })
-    const loadedReply = (await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'after load',
-        agentType: 'acp:load-only',
-        resume: loadExecId,
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    assert.ok(!loadedReply.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'))
-    assert.ok(loadedReply.includes('after load'))
+    assert.equal(m3.stopReason, 'stop')
+    const t3 = assistantTextOf(m3)
+    assert.notEqual(t3.match(/pid=(\d+)/)![1], pid1)
+    assert.ok(t3.includes('model=fake-model-2'))
+    assert.ok(t3.includes('thinking=high'))
+    assert.ok(readTrace(traceFile).some((e) => e['event'] === 'session/resume'))
 
-    // Unresumable agent (resumable=0, loadable=0) -> 409 acp_session_unresumable
-    await saveFakeAgent(host, 'no-resume', {
-      env: { FAKE_ACP_RESUMABLE: '0', FAKE_ACP_LOADABLE: '0' },
-    })
-    let noResumeExecId = ''
-    await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'init no-resume',
-        agentType: 'acp:no-resume',
-        onResolved: (info) => {
-          noResumeExecId = info.executionId!
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
-    await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'no-resume' })
-    await assert.rejects(
-      host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: 'cannot resume',
-          agentType: 'acp:no-resume',
-          resume: noResumeExecId,
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_session_unresumable',
-    )
-  })
-
-  test('cold resume falls back to session/load when session/resume fails and never loads an agent without load support', async () => {
-    const { host, tmp } = await setupHost()
+    // session/resume fails on resumable+loadable -> falls back to session/load with historical replay filtered
     const fallbackTrace = join(tmp, 'load-fallback.json')
-    const resumeOnlyTrace = join(tmp, 'resume-only.json')
     await saveFakeAgent(host, 'resume-fails', {
-      env: { FAKE_ACP_STATE_FILE: fallbackTrace, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '1', FAKE_ACP_FAIL_RESUME: '1' },
+      env: {
+        FAKE_ACP_STATE_FILE: fallbackTrace,
+        FAKE_ACP_RESUMABLE: '1',
+        FAKE_ACP_LOADABLE: '1',
+        FAKE_ACP_FAIL_RESUME: '1',
+      },
     })
-    await saveFakeAgent(host, 'resume-only-fails', {
-      env: { FAKE_ACP_STATE_FILE: resumeOnlyTrace, FAKE_ACP_RESUMABLE: '1', FAKE_ACP_LOADABLE: '0', FAKE_ACP_FAIL_RESUME: '1' },
+    const lm1 = await runProviderTurn({ conversationId: 2, agentId: 'resume-fails', prompt: 'init load' })
+    assert.equal(lm1.stopReason, 'stop')
+    await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'resume-fails' })
+
+    const lm2 = await runProviderTurn({
+      conversationId: 2,
+      agentId: 'resume-fails',
+      history: [{ role: 'user', content: 'init load', timestamp: 1 }, lm1],
+      prompt: 'after failed resume',
     })
-
-    const executionIds: Record<string, string> = {}
-    for (const id of ['resume-fails', 'resume-only-fails']) {
-      await host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: `init ${id}`,
-          agentType: `acp:${id}`,
-          onResolved: (info) => {
-            executionIds[id] = info.executionId!
-          },
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      )
-      await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: id })
-    }
-
-    // Rejected session/resume on a resumable+loadable agent -> session/load fallback with replay filtered
-    const reply = (await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'after failed resume',
-        agentType: 'acp:resume-fails',
-        resume: executionIds['resume-fails']!,
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    assert.ok(reply.includes('after failed resume') && !reply.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), reply)
+    assert.equal(lm2.stopReason, 'stop')
+    const lt2 = assistantTextOf(lm2)
+    assert.ok(lt2.includes('after failed resume') && !lt2.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'))
     const coldStartRpcs = readTrace(fallbackTrace)
       .map((e) => e['event'])
       .filter((event) => event === 'session/resume' || event === 'session/load')
     assert.deepEqual(coldStartRpcs, ['session/resume', 'session/load'])
-
-    // Rejected session/resume on a resume-only agent -> 409 acp_session_unresumable carrying the resume error, no session/load
-    await assert.rejects(
-      host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: 'cannot resume',
-          agentType: 'acp:resume-only-fails',
-          resume: executionIds['resume-only-fails']!,
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) =>
-        err instanceof HelmxError &&
-        err.code === 'acp_session_unresumable' &&
-        err.status === 409 &&
-        err.message.includes('session expired'),
-    )
-    assert.equal(readTrace(resumeOnlyTrace).some((e) => e['event'] === 'session/load'), false)
   })
 
-  test('request.schema returns parsed JS value with 1-shot corrective retry & request.gate executes once', async () => {
-    const { host, gateCalls } = await setupHost()
-    await saveFakeAgent(host, 'schema-retry', {
-      env: { FAKE_ACP_SCHEMA_RETRY: '1' },
-    })
-
-    const gateResults: AgentGateResult[] = []
-    const schema = {
-      type: 'object',
-      properties: { status: { type: 'string' }, count: { type: 'integer' } },
-      required: ['status', 'count'],
-      additionalProperties: false,
-    }
-    const result = await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'return structured json',
-        agentType: 'acp:schema-retry',
-        schema,
-        gate: 'echo ok',
-        onGateResult: (g) => gateResults.push(g),
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
-
-    assert.deepEqual(result, { status: 'ok', count: 42 })
-    assert.equal(gateCalls.length, 1)
-    assert.equal(gateCalls[0]!.command, 'echo ok')
-    assert.equal(gateResults.length, 1)
-    assert.equal(gateResults[0]!.ok, true)
-  })
-
-  test('attachments forward images & UTF-8 text and reject unsupported images', async () => {
-    const artifacts = new Map([
-      ['art-img', { name: 'shot.png', mimeType: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) }],
-      ['art-txt', { name: 'notes.txt', mimeType: 'text/plain', bytes: Buffer.from('hello artifact text', 'utf8') }],
-    ])
-    const { host } = await setupHost({ artifacts })
+  test('image blocks forward when supportsImages=true and degrade cleanly when supportsImages=false', async () => {
+    const { host, runProviderTurn } = await setupHost()
     await saveFakeAgent(host, 'img-ok', { env: { FAKE_ACP_IMAGES: '1' } })
     await saveFakeAgent(host, 'img-no', { env: { FAKE_ACP_IMAGES: '0' } })
 
-    const res = (await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'check attachments',
-        agentType: 'acp:img-ok',
-        attachments: ['art-img', 'art-txt'],
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    assert.ok(res.includes('images=1'))
+    const imgPrompt = [
+      { type: 'text' as const, text: 'check image' },
+      { type: 'image' as const, data: Buffer.from([137, 80, 78, 71]).toString('base64'), mimeType: 'image/png' },
+    ]
+    const okMsg = await runProviderTurn({ conversationId: 1, agentId: 'img-ok', prompt: imgPrompt })
+    assert.equal(okMsg.stopReason, 'stop')
+    assert.ok(assistantTextOf(okMsg).includes('images=1'))
 
-    await assert.rejects(
-      host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: 'reject image',
-          agentType: 'acp:img-no',
-          attachments: ['art-img'],
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_attachment_unsupported',
-    )
+    const noMsg = await runProviderTurn({ conversationId: 2, agentId: 'img-no', prompt: imgPrompt })
+    assert.equal(noMsg.stopReason, 'stop')
+    assert.ok(assistantTextOf(noMsg).includes('images=0'))
   })
 
-  test('AbortSignal sends session/cancel and agy soft-error throws 502 acp_upstream_error', async () => {
-    const { host, tmp } = await setupHost({ pluginOpts: { cancelDrainMs: 150 } })
+  test('AbortSignal sends session/cancel and agy soft-error settles error with redacted log tail', async () => {
+    const { host, tmp, runProviderTurn } = await setupHost({ pluginOpts: { cancelDrainMs: 150 } })
     const traceFile = join(tmp, 'cancel-trace.json')
     await saveFakeAgent(host, 'hang', {
       env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_HANG_MS: '5000' },
     })
 
     const ac = new AbortController()
-    const runPromise = host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'slow work',
-        agentType: 'acp:hang',
-        signal: ac.signal,
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
+    const turnPromise = runProviderTurn({
+      conversationId: 1,
+      agentId: 'hang',
+      prompt: 'slow work',
+      signal: ac.signal,
+    })
     await waitFor(() => readTrace(traceFile).some((e) => e['event'] === 'session/prompt'), { timeoutMs: 3000 })
     ac.abort()
 
-    await assert.rejects(
-      runPromise,
-      (err: unknown) => err instanceof HelmxError && err.code === 'aborted',
-    )
+    const abortedMsg = await turnPromise
+    assert.equal(abortedMsg.stopReason, 'aborted')
     await waitFor(() => readTrace(traceFile).some((e) => e['event'] === 'session/cancel'), { timeoutMs: 3000 })
 
     // agy soft error detection via --log-file
     const softLogPath = join(tmp, 'agy-soft-err.log')
     await saveFakeAgent(host, 'agy-err', {
       args: [FAKE_CLI_PATH, '--log-file', softLogPath],
-      env: { FAKE_ACP_SOFT_ERROR: '1', FAKE_ACP_LOG_SECRET: 'rate limit exceeded on backend' },
+      env: { FAKE_ACP_SOFT_ERROR: '1', FAKE_ACP_LOG_SECRET: 'custom upstream fault detail' },
     })
-    await assert.rejects(
-      host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: 'trigger soft error',
-          agentType: 'acp:agy-err',
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'acp_upstream_error')
-        assert.equal(err.status, 502)
-        assert.ok(err.message.includes('rate limit exceeded on backend'))
-        return true
-      },
-    )
+    const softErrMsg = await runProviderTurn({
+      conversationId: 2,
+      agentId: 'agy-err',
+      prompt: 'trigger soft error',
+    })
+    assert.equal(softErrMsg.stopReason, 'error')
+    assert.ok(softErrMsg.errorMessage?.includes('acp_upstream_error'))
+    assert.ok(softErrMsg.errorMessage?.includes('custom upstream fault detail'))
   })
 
-  test('Phase 2 SwarmMemberDriverCapability: MCP HTTP injection, remote hubUrl guard, CAS, onSettled, cold-resume token rotation', async () => {
+  test('Phase 2 SwarmMemberDriverCapability: MCP HTTP injection, remote hubUrl guard, CAS, onSettled, cold-resume token rotation, and default model', async () => {
     const { host, tmp, issuedTokens } = await setupHost()
     const traceFile = join(tmp, 'swarm-trace.json')
     await saveFakeAgent(host, 'swarm-worker', {
@@ -850,6 +742,10 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     await saveFakeAgent(host, 'no-mcp-http', {
       env: { FAKE_ACP_MCP_HTTP: '0' },
     })
+    await saveFakeAgent(host, 'default-only-swarm', {
+      env: { FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_NO_MODELS: '1' },
+      selectedModels: [],
+    })
 
     const provided = host.consumeCapability<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID)
     assert.equal(provided.length, 1)
@@ -857,15 +753,20 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(driver.supportsAgentType('acp:swarm-worker'), true)
     assert.equal(driver.supportsAgentType('native-profile'), false)
     assert.deepEqual(driver.resolveDefaultTarget?.('acp:swarm-worker'), { nodeId: 'local' })
-    await saveFakeAgent(host, 'remote-swarm-worker', {
-      defaultNodeId: 'remote-1',
-      defaultCwd: '/srv/remote-repo',
-      env: { FAKE_ACP_MCP_HTTP: '1' },
+
+    // Synthetic default model works cleanly when selectedModels is empty
+    const defSpawn = await driver.spawn({
+      groupId: 'grp-def',
+      memberName: 'min',
+      agentType: 'acp:default-only-swarm',
+      parentConversationId: 1,
+      nodeId: 'local',
+      cwd: tmp,
+      principal: 'plugin:builtin:swarm:grp-def:min',
+      allowActions: ['builtin:swarm.board_read'],
     })
-    assert.deepEqual(driver.resolveDefaultTarget?.('acp:remote-swarm-worker'), {
-      nodeId: 'remote-1',
-      cwd: '/srv/remote-repo',
-    })
+    assert.equal(defSpawn.model, 'default')
+    await driver.dispose(defSpawn.executionId)
 
     // Remote node without hubUrl -> 409 acp_remote_hub_url_unconfigured (never falls back to 127.0.0.1!)
     await assert.rejects(
@@ -896,7 +797,6 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       }),
       (err: unknown) => err instanceof HelmxError && err.code === 'acp_mcp_http_unsupported',
     )
-    // Failed spawn must dispose its issued token immediately!
     assert.equal(issuedTokens[issuedTokens.length - 1]!.disposed, true)
 
     // Valid local spawn
@@ -917,7 +817,6 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(initialSnap?.stateChangeSeq, 0)
     assert.equal(initialSnap?.completionSeq, 0)
 
-    // Verify /api/mcp HTTP server with Bearer hxr~ token was injected in session/new
     const traceAfterSpawn = readTrace(traceFile)
     const newEvt = traceAfterSpawn.find((e) => e['event'] === 'session/new')!
     const mcpServers = newEvt['mcpServers'] as Array<Record<string, unknown>>
@@ -932,7 +831,6 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       (err: unknown) => err instanceof HelmxError && err.code === 'state_seq_conflict',
     )
 
-    // Deliver initial brief and await settled event
     const settledEvents: SwarmMemberDriverSettledEvent[] = []
     const unsub = driver.onSettled((ev) => settledEvents.push(ev))
     await driver.deliverInput(spawned.executionId, 'implement feature X', {
@@ -946,15 +844,13 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(settledEvents[0]!.stateChangeSeq, 2)
     assert.ok(settledEvents[0]!.lastReplySummary.includes('active_swarm_group'))
 
-    // switchModel updates model and increments stateChangeSeq
     const switched = await driver.switchModel(spawned.executionId, { model: 'fake-model-2', effort: 'high' })
     assert.equal(switched.model, 'fake-model-2')
     assert.equal(switched.thinkingLevel, 'high')
     const snapAfterSwitch = driver.getLiveSnapshot(spawned.executionId)!
     assert.equal(snapAfterSwitch.stateChangeSeq, 3)
 
-    // Park idle process -> cold resume on next deliverInput MUST rotate a brand-new hxr~ token into session/resume.mcpServers,
-    // and MUST NOT duplicate systemSection when envelope already embeds it!
+    // Park idle process -> cold resume rotates a brand-new hxr~ token into session/resume.mcpServers
     await host.invokeAction(ACP_PLUGIN_ID, 'park', {})
     await driver.deliverInput(
       spawned.executionId,
@@ -966,14 +862,13 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     )
     await waitFor(() => settledEvents.length === 2, { timeoutMs: 5000 })
     const sectionOccurrences = settledEvents[1]!.lastReplySummary.split('<active_swarm_group>rules</active_swarm_group>').length - 1
-    assert.equal(sectionOccurrences, 1, `systemSection must not be duplicated when already embedded in envelope: ${settledEvents[1]!.lastReplySummary}`)
+    assert.equal(sectionOccurrences, 1)
     const secondToken = issuedTokens[issuedTokens.length - 1]!.token
     assert.notEqual(secondToken, firstToken)
     const resumeEvt = readTrace(traceFile).find((e) => e['event'] === 'session/resume')!
     const resumedServers = resumeEvt['mcpServers'] as Array<{ headers: Array<{ value: string }> }>
     assert.equal(resumedServers[0]!.headers[0]!.value, `Bearer ${secondToken}`)
 
-    // inspect returns rich trajectory
     const inspected = await driver.inspect(spawned.executionId)
     assert.equal(inspected.agentType, 'acp:swarm-worker')
     assert.equal(inspected.completionSeq, 2)
@@ -1012,23 +907,20 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(noAuthEvents.some((e) => e['event'] === 'authenticate'), false)
   })
 
-  test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, Option A precedence, restrictToCwd, probe cwd, and non-dirty update', async () => {
+  test('defaultCwd: save validation, pre-worktree cross-node fill, explicit nodeId alignment, no cross-node leak, restrictToCwd, probe cwd, and non-dirty update', async () => {
     const { host, tmp, pipes } = await setupHost({ strictRemoteCwd: true })
     const remoteRepoDir = join(tmp, 'remote-repo')
     const otherRepoDir = join(tmp, 'other-repo')
     const localPinnedDir = join(tmp, 'local-pinned')
-    const { mkdirSync } = await import('node:fs')
     mkdirSync(remoteRepoDir, { recursive: true })
     mkdirSync(otherRepoDir, { recursive: true })
     mkdirSync(localPinnedDir, { recursive: true })
 
-    // 1. save rejects relative defaultCwd
     await assert.rejects(
       saveFakeAgent(host, 'bad-cwd', { defaultNodeId: 'remote-1', defaultCwd: './relative/repo' }),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
     )
 
-    // 2. save remote agent WITH defaultCwd
     const savedRemote = (await saveFakeAgent(host, 'code2-agy', {
       defaultNodeId: 'remote-1',
       defaultCwd: remoteRepoDir,
@@ -1049,23 +941,15 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       },
     })
 
-    // 3. Cross-node spawn omitting both nodeId and cwd succeeds using defaultNodeId + defaultCwd (observed at priority 200)
-    const resolved1: AgentExecutionInfo[] = []
+    // Cross-node spawn omitting nodeId and cwd fills defaultNodeId + defaultCwd
     await host.runHookAround(
       'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'cross-node default cwd',
-        agentType: 'acp:code2-agy',
-        onResolved: (info) => resolved1.push(info),
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
+      { parentConversationId: 1, prompt: 'cross-node', model: 'acp/code2-agy/fake-model-1' } satisfies AgentSpawnRequest,
+      async () => 'ok',
     )
     assert.deepEqual(observedAt200, { nodeId: 'remote-1', cwd: remoteRepoDir })
-    assert.equal(resolved1[0]!.nodeId, 'remote-1')
-    assert.equal(resolved1[0]!.effectiveCwd, remoteRepoDir)
 
-    // 4. Updating defaultCwd while a warm idle process exists does NOT park it (non-dirty)
+    // Updating defaultCwd while idle does NOT park warm processes (non-dirty)
     const updatedRemote = (await saveFakeAgent(host, 'code2-agy', {
       defaultNodeId: 'remote-1',
       defaultCwd: otherRepoDir,
@@ -1073,83 +957,35 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(updatedRemote.agent.defaultCwd, otherRepoDir)
     assert.equal(updatedRemote.parkedProcesses, 0)
 
-    // 5. Explicit nodeId === defaultNodeId without cwd STILL fills defaultCwd (no early-return bug)
+    // Explicit matching nodeId without cwd STILL fills defaultCwd
     observedAt200 = {}
-    const resolved2: AgentExecutionInfo[] = []
     await host.runHookAround(
       'agent_spawn',
       {
         parentConversationId: 1,
-        prompt: 'explicit matching nodeId',
-        agentType: 'acp:code2-agy',
+        prompt: 'matching node',
+        model: 'acp/code2-agy/fake-model-1',
         nodeId: 'remote-1',
-        onResolved: (info) => resolved2.push(info),
       } satisfies AgentSpawnRequest,
-      async () => 'fallback',
+      async () => 'ok',
     )
     assert.deepEqual(observedAt200, { nodeId: 'remote-1', cwd: otherRepoDir })
-    assert.equal(resolved2[0]!.effectiveCwd, otherRepoDir)
 
-    // 6. Explicit request.cwd always overrides defaultCwd
-    const resolved3: AgentExecutionInfo[] = []
+    // Explicit nodeId !== defaultNodeId NEVER leaks defaultCwd across nodes
+    observedAt200 = {}
     await host.runHookAround(
       'agent_spawn',
       {
         parentConversationId: 1,
-        prompt: 'explicit cwd override',
-        agentType: 'acp:code2-agy',
-        cwd: remoteRepoDir,
-        onResolved: (info) => resolved3.push(info),
+        prompt: 'different node',
+        model: 'acp/code2-agy/fake-model-1',
+        nodeId: 'remote-2',
       } satisfies AgentSpawnRequest,
-      async () => 'fallback',
+      async () => 'ok',
     )
-    assert.equal(resolved3[0]!.effectiveCwd, remoteRepoDir)
+    assert.deepEqual(observedAt200, { nodeId: 'remote-2', cwd: undefined })
 
-    // 7. Explicit nodeId !== defaultNodeId NEVER leaks defaultCwd across nodes (400 validation_error, no Profile.cwd)
-    await assert.rejects(
-      host.runHookAround(
-        'agent_spawn',
-        {
-          parentConversationId: 1,
-          prompt: 'different remote node without cwd',
-          agentType: 'acp:code2-agy',
-          nodeId: 'remote-2',
-        } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) =>
-        err instanceof HelmxError &&
-        err.code === 'validation_error' &&
-        err.status === 400 &&
-        !err.message.includes('Profile.cwd'),
-    )
-
-    // 8. Option A same-node precedence: local agent with defaultCwd wins over parentCwd when request.cwd omitted
-    await saveFakeAgent(host, 'local-pinned', {
-      defaultNodeId: 'local',
-      defaultCwd: localPinnedDir,
-    })
-    const resolvedLocal: AgentExecutionInfo[] = []
-    await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'local pinned default cwd',
-        agentType: 'acp:local-pinned',
-        onResolved: (info) => resolvedLocal.push(info),
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
-    assert.equal(resolvedLocal[0]!.effectiveCwd, localPinnedDir)
-
-    // 9. Clearing defaultCwd with empty string removes it cleanly
-    const cleared = (await saveFakeAgent(host, 'local-pinned', {
-      defaultNodeId: 'local',
-      defaultCwd: '',
-    })) as { agent: { defaultCwd?: string } }
-    assert.equal(cleared.agent.defaultCwd, undefined)
-
-    // 10. probe validates optional cwd and reuses existing defaultCwd on matching node
+    // Probe validates optional cwd and reuses existing defaultCwd on matching node
     await assert.rejects(
       host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'code2-agy', cwd: './bad' }),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
@@ -1159,7 +995,7 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
     assert.equal(probeRes.ok, true)
     assert.equal(pipes.openedInputs[beforeProbeCalls]!.input.cwd, otherRepoDir)
 
-    // 11. Profile.restrictToCwd blocks defaultCwd outside parent workspace
+    // Profile.restrictToCwd blocks defaultCwd outside parent workspace
     const restricted = await setupHost({ restrictToCwd: join(tmp, 'sandbox-only') })
     await saveFakeAgent(restricted.host, 'escaped-local', {
       defaultNodeId: 'local',
@@ -1170,18 +1006,18 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
         'agent_spawn',
         {
           parentConversationId: 1,
-          prompt: 'should be blocked by restrictToCwd',
-          agentType: 'acp:escaped-local',
+          prompt: 'blocked',
+          model: 'acp/escaped-local/fake-model-1',
         } satisfies AgentSpawnRequest,
-        async () => 'fallback',
+        async () => 'ok',
       ),
       (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
     )
   })
 
-  test('subagent MCP: injects hxr~ token for default assistant, enforces Plan Mode + warm-resume rotation, and gracefully skips unsupported HTTP MCP', async () => {
+  test('conversation MCP: injects hxr~ token, rotates on Plan Mode, records honest mcpStatus (mounted/unsupported/hub_url_missing), revokes on park', async () => {
     let planMode = false
-    const { host, tmp, issuedTokens } = await setupHost({
+    const { host, tmp, issuedTokens, runProviderTurn } = await setupHost({
       parentProfile: { id: 'assistant', name: 'Assistant' },
       isPlanMode: () => planMode,
     })
@@ -1193,144 +1029,103 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '0' },
     })
 
-    // 1. Default assistant (skills: undefined) receives /api/mcp with builtin:notes.* (excluding builtin:workflow.run)
-    let execId = ''
-    await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'turn 1 with mcp',
-        agentType: 'acp:sub-mcp',
-        onResolved: (info) => {
-          execId = info.executionId!
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
+    // 1. Local supported agent -> mcpStatus: 'mounted', hxr~ token minted
+    const m1 = await runProviderTurn({ conversationId: 1, agentId: 'sub-mcp', prompt: 'turn 1 with mcp' })
+    assert.equal(m1.stopReason, 'stop')
     assert.equal(issuedTokens.length, 1)
     assert.equal(issuedTokens[0]!.disposed, false)
-    assert.deepEqual(issuedTokens[0]!.allowActions, ['builtin:notes.create_note', 'builtin:notes.list_vaults'])
-    const newEvt = readTrace(traceFile).find((e) => e['event'] === 'session/new')!
-    assert.equal((newEvt['mcpServers'] as unknown[]).length, 1)
+    const rt1 = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc
+    assert.equal(rt1.mcpStatus, 'mounted')
+    assert.equal(rt1.processState, 'warm')
 
-    // 2. Parent enters Plan Mode -> warm resume detects allowActions shrinkage, disposes old token, rotates via session/resume with read-only allowActions
+    // 2. Enter Plan Mode -> allowActions shrinks -> old write token disposed, new read-only token minted
     planMode = true
-    await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'turn 2 in plan mode',
-        agentType: 'acp:sub-mcp',
-        resume: execId,
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
+    const m2 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'sub-mcp',
+      history: [{ role: 'user', content: 'turn 1 with mcp', timestamp: 1 }, m1],
+      prompt: 'turn 2 in plan mode',
+    })
+    assert.equal(m2.stopReason, 'stop')
     assert.equal(issuedTokens.length, 2)
-    assert.equal(issuedTokens[0]!.disposed, true, 'old write-capable token must be disposed on Plan Mode rotation')
+    assert.equal(issuedTokens[0]!.disposed, true)
     assert.equal(issuedTokens[1]!.disposed, false)
     assert.deepEqual(issuedTokens[1]!.allowActions, ['builtin:notes.list_vaults'])
-    const resumeEvt = readTrace(traceFile).find((e) => e['event'] === 'session/resume')!
-    assert.equal((resumeEvt['mcpServers'] as unknown[]).length, 1)
 
-    // 3. Park disposes active subagent token
+    // 3. Park revokes active token and flips runtime doc to standby
     await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'sub-mcp' })
     assert.equal(issuedTokens[1]!.disposed, true)
+    const rtAfterPark = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc
+    assert.equal(rtAfterPark.processState, 'standby')
 
-    // 4. Agent with mcpCapabilities.http: false gracefully runs with mcpServers: [] and immediately disposes minted token
-    await host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'run without http mcp',
-        agentType: 'acp:sub-no-http',
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
-    assert.equal(issuedTokens.length, 3)
-    assert.equal(issuedTokens[2]!.disposed, true, 'unused token must be disposed when agent lacks mcpCapabilities.http')
+    // 4. Agent lacking mcpCapabilities.http -> mcpStatus: 'unsupported' and unused token disposed
+    const mNoHttp = await runProviderTurn({ conversationId: 2, agentId: 'sub-no-http', prompt: 'no http' })
+    assert.equal(mNoHttp.stopReason, 'stop')
+    assert.equal(issuedTokens[2]!.disposed, true)
+    const rt2 = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 2).value as AcpSessionRuntimeDoc
+    assert.equal(rt2.mcpStatus, 'unsupported')
+
+    // 5. Remote node without hubUrl -> mcpStatus: 'hub_url_missing' (never falls back to 127.0.0.1!)
+    const mRemoteNoHub = await runProviderTurn({
+      conversationId: 3,
+      agentId: 'sub-mcp',
+      nodeId: 'remote-1',
+      prompt: 'remote without hub url',
+    })
+    assert.equal(mRemoteNoHub.stopReason, 'stop')
+    const rt3 = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 3).value as AcpSessionRuntimeDoc
+    assert.equal(rt3.mcpStatus, 'hub_url_missing')
   })
 
-  test('slot open failures dispose the minted hxr~ token and release the capacity reservation: initialize rejected, secret store down, 429, cold resume without persisted session', async () => {
-    const { host, tmp, issuedTokens, secretFailures, kvStore } = await setupHost({
+  test('slot open failures dispose minted hxr~ token and release capacity reservation: initialize rejected, secret store down, 429', async () => {
+    const { host, tmp, issuedTokens, secretFailures, runProviderTurn } = await setupHost({
       parentProfile: { id: 'assistant', name: 'Assistant' },
     })
     const traceFile = join(tmp, 'open-failure.json')
-    // maxConcurrentSessions: 1 turns a leaked `openingByAgent` reservation into a 429 on the retry below
     const env = { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1' }
-    const spawn = (prompt: string, extra?: Partial<AgentSpawnRequest>) =>
-      host.runHookAround(
-        'agent_spawn',
-        { parentConversationId: 1, prompt, agentType: 'acp:open-fail', ...extra } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      )
     const latestToken = () => issuedTokens[issuedTokens.length - 1]!
 
-    // 1. initialize rejected -> 502 acp_rpc_error, token disposed, no session opened
+    // 1. initialize rejected -> error settled, token disposed, no session opened
     await saveFakeAgent(host, 'open-fail', { env: { ...env, FAKE_ACP_FAIL_INIT: '1' }, maxConcurrentSessions: 1 })
-    await assert.rejects(
-      spawn('init rejected'),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_rpc_error' && err.status === 502,
-    )
+    const r1 = await runProviderTurn({ conversationId: 1, agentId: 'open-fail', prompt: 'init rejected' })
+    assert.equal(r1.stopReason, 'error')
     assert.equal(issuedTokens.length, 1)
-    assert.equal(latestToken().disposed, true, 'minted token must be disposed when initialize is rejected')
+    assert.equal(latestToken().disposed, true)
     assert.equal(readTrace(traceFile).some((e) => e['event'] === 'session/new'), false)
 
     // 2. Secret store failure before launch -> token disposed, reservation released
     await saveFakeAgent(host, 'open-fail', { env, maxConcurrentSessions: 1, secretEnv: { API_KEY: 'sk-fail' } })
     secretFailures.add('env:open-fail:API_KEY')
-    await assert.rejects(spawn('secrets down'), (err: unknown) => err instanceof HelmxError && err.code === 'internal')
+    const r2 = await runProviderTurn({ conversationId: 1, agentId: 'open-fail', prompt: 'secrets down' })
+    assert.equal(r2.stopReason, 'error')
     assert.equal(issuedTokens.length, 2)
-    assert.equal(latestToken().disposed, true, 'minted token must be disposed when secrets cannot be loaded')
+    assert.equal(latestToken().disposed, true)
     secretFailures.clear()
 
-    // Both failures released their reservation: with maxConcurrentSessions: 1 the next open still succeeds
-    assert.ok(((await spawn('retry after failures')) as string).includes('retry after failures'))
+    // Both failures released capacity reservation: with maxConcurrentSessions: 1 next turn succeeds!
+    const r3 = await runProviderTurn({ conversationId: 1, agentId: 'open-fail', prompt: 'retry after failures' })
+    assert.equal(r3.stopReason, 'stop')
+    assert.ok(assistantTextOf(r3).includes('retry after failures'))
     assert.equal(latestToken().disposed, false)
 
-    // 3. Capacity exhausted (429 before any launch) -> token disposed while the busy slot keeps its own
+    // 3. Capacity exhausted (429 before launch) -> token disposed while busy slot keeps its own
     await saveFakeAgent(host, 'open-fail', { env: { ...env, FAKE_ACP_HANG_MS: '400' }, maxConcurrentSessions: 1 })
-    const occupying = spawn('occupy the only slot')
+    const occupying = runProviderTurn({ conversationId: 1, agentId: 'open-fail', prompt: 'occupy only slot' })
     await waitFor(
-      () => readTrace(traceFile).some((e) => e['event'] === 'session/prompt' && e['promptText'] === 'occupy the only slot'),
+      () => readTrace(traceFile).some((e) => e['event'] === 'session/prompt' && e['promptText'] === 'occupy only slot'),
       { timeoutMs: 5000 },
     )
     const busyToken = latestToken()
-    await assert.rejects(
-      spawn('over capacity'),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_capacity_exhausted' && err.status === 429,
-    )
-    assert.equal(latestToken().disposed, true, 'minted token must be disposed when capacity rejects the open')
+    const overCap = await runProviderTurn({ conversationId: 2, agentId: 'open-fail', prompt: 'over capacity' })
+    assert.equal(overCap.stopReason, 'error')
+    assert.ok(overCap.errorMessage?.includes('maxConcurrentSessions'))
+    assert.equal(latestToken().disposed, true)
     assert.equal(busyToken.disposed, false)
     await occupying
-
-    // 4. Cold resume of a record without a persisted acpSessionId -> 409 before any capacity check, token disposed
-    kvStore.put(
-      ACP_PLUGIN_ID,
-      ACP_EXECUTIONS_KV,
-      'acp_no_session',
-      JSON.stringify({
-        executionId: 'acp_no_session',
-        agentId: 'open-fail',
-        parentConversationId: 1,
-        nodeId: 'local',
-        cwd: tmp,
-        model: 'fake-model-1',
-        status: 'completed',
-        toolCalls: [],
-        outputPreview: '',
-        createdAt: 1,
-        updatedAt: Date.now(),
-      } satisfies AcpExecutionRecord),
-    )
-    await assert.rejects(
-      spawn('resume without session', { resume: 'acp_no_session' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_session_unresumable' && err.status === 409,
-    )
-    assert.equal(latestToken().disposed, true, 'minted token must be disposed when the record has no persisted session')
   })
 
-  test('inspect: reads live in-flight trajectory with secret redaction, exposes thinkingLevel and redacted lastError on failure', async () => {
-    const { host, tmp } = await setupHost()
+  test('live activeTurn trace in acp_turns redacts secrets during streaming and on failure', async () => {
+    const { host, tmp, runProviderTurn } = await setupHost()
     const gateFile = join(tmp, 'live-inspect-gate.txt')
     const secretVal = 'sk-live-secret-99887766'
     await saveFakeAgent(host, 'live-inspect', {
@@ -1338,68 +1133,53 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       secretEnv: { MY_SECRET_KEY: secretVal },
     })
 
-    let execId = ''
     let settled = false
-    const spawnPromise = host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'run live streaming turn',
-        agentType: 'acp:live-inspect',
-        effort: 'high',
-        onResolved: (info) => {
-          execId = info.executionId ?? ''
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
+    const turnPromise = runProviderTurn({
+      conversationId: 1,
+      agentId: 'live-inspect',
+      reasoning: 'high',
+      prompt: 'run live streaming turn',
+    })
 
     try {
-      // Wait until executionId is resolved and live updates have arrived in slot.liveRecord
-      await waitFor(async () => {
-        if (!execId) return false
-        try {
-          const snap = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
-          return (
-            snap['status'] === 'running' &&
-            Array.isArray(snap['toolCalls']) &&
-            (snap['toolCalls'] as unknown[]).length > 0 &&
-            typeof snap['outputPreview'] === 'string' &&
-            (snap['outputPreview'] as string).includes('Partial answer')
-          )
-        } catch {
-          return false
-        }
+      await waitFor(() => {
+        const doc = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc | null
+        return (
+          doc?.activeTurn?.status === 'running' &&
+          doc.activeTurn.toolCalls.length > 0 &&
+          doc.activeTurn.outputPreview.includes('Partial answer')
+        )
       }, { timeoutMs: 5000 })
 
-      const liveSnap = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
-      assert.equal(liveSnap['status'], 'running')
-      assert.equal(liveSnap['thinkingLevel'], 'high')
-      const liveJson = JSON.stringify(liveSnap)
-      assert.equal(liveJson.includes(secretVal), false, `live inspect must redact secrets: ${liveJson}`)
-      assert.ok(String(liveSnap['thoughtSummary'] ?? '').includes('Live thinking'))
-      assert.ok(String(liveSnap['thoughtSummary'] ?? '').includes('[REDACTED]'))
-      assert.ok(String(liveSnap['outputPreview'] ?? '').includes('[REDACTED]'))
-      const liveTool = (liveSnap['toolCalls'] as Array<Record<string, unknown>>)[0]!
-      assert.equal(liveTool['toolCallId'], 'tc_live_1')
-      assert.equal(liveTool['status'], 'running')
-      assert.ok(String(liveTool['inputPreview'] ?? '').includes('src/index.ts'))
-      assert.ok(String(liveTool['inputPreview'] ?? '').includes('[REDACTED]'))
+      const liveDoc = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc
+      const liveTurn = liveDoc.activeTurn!
+      assert.equal(liveTurn.status, 'running')
+      assert.equal(liveTurn.thinkingLevel, 'high')
+      assert.equal(JSON.stringify(liveTurn).includes(secretVal), false)
+      assert.ok(liveTurn.thoughtSummary?.includes('Live thinking'))
+      assert.ok(liveTurn.thoughtSummary?.includes('[REDACTED]'))
+      assert.ok(liveTurn.outputPreview.includes('[REDACTED]'))
+      assert.equal(liveTurn.toolCalls[0]!.toolCallId, 'tc_live_1')
+      assert.ok(liveTurn.toolCalls[0]!.inputPreview?.includes('src/index.ts'))
+      assert.ok(liveTurn.toolCalls[0]!.inputPreview?.includes('[REDACTED]'))
 
-      // Release gate with failure and verify lastError is persisted, exposed, and redacted
       writeFileSync(gateFile, 'FAIL', 'utf8')
       settled = true
-      await assert.rejects(spawnPromise)
+      const failedMsg = await turnPromise
+      assert.equal(failedMsg.stopReason, 'error')
+      assert.equal(JSON.stringify(failedMsg).includes(secretVal), false)
 
-      const failedSnap = (await host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId })) as Record<string, unknown>
-      assert.equal(failedSnap['thinkingLevel'], 'high')
-      assert.ok(typeof failedSnap['lastError'] === 'string' && failedSnap['lastError'].includes('Upstream boom'))
-      assert.ok(String(failedSnap['lastError']).includes('[REDACTED]'))
-      assert.equal(JSON.stringify(failedSnap).includes(secretVal), false, 'failed inspect must redact secrets')
+      const afterDoc = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc
+      assert.equal(afterDoc.activeTurn, null)
+      assert.equal(afterDoc.turns.length, 1)
+      assert.equal(afterDoc.turns[0]!.status, 'failed')
+      assert.ok(afterDoc.turns[0]!.lastError?.includes('Upstream boom'))
+      assert.ok(afterDoc.turns[0]!.lastError?.includes('[REDACTED]'))
+      assert.equal(JSON.stringify(afterDoc).includes(secretVal), false)
     } finally {
       if (!settled) {
         writeFileSync(gateFile, 'FAIL', 'utf8')
-        await spawnPromise.catch(() => {})
+        await turnPromise.catch(() => {})
       }
     }
   })
@@ -1407,7 +1187,6 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
   test('lazy on-demand auth: skips authenticate when logged in and prioritizes API key over chatgpt on -32000', async () => {
     const { host, tmp } = await setupHost()
 
-    // 1. Pre-authenticated codex-like server advertises [chatgpt, codex-api-key] -> probe skips authenticate completely
     const loggedInTrace = join(tmp, 'codex-logged-in.json')
     const loggedInProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       nodeId: 'local',
@@ -1420,13 +1199,8 @@ describe('builtin:acp spawn runtime & Phase 2 swarm driver', () => {
       },
     })) as Record<string, unknown>
     assert.equal(loggedInProbe['ok'], true)
-    assert.equal(
-      readTrace(loggedInTrace).filter((e) => e['event'] === 'authenticate').length,
-      0,
-      'pre-authenticated agent must not invoke authenticate eagerly',
-    )
+    assert.equal(readTrace(loggedInTrace).filter((e) => e['event'] === 'authenticate').length, 0)
 
-    // 2. Unauthenticated codex-like server rejects session/new with -32000 -> authenticates with codex-api-key FIRST (never chatgpt)
     const unauthTrace = join(tmp, 'codex-unauth.json')
     const unauthProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
       nodeId: 'local',

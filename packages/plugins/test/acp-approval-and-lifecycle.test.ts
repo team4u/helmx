@@ -1,13 +1,13 @@
 /**
- * Approval, security, prompt-catalog, capacity, and lifecycle tests for `builtin:acp`:
+ * Approval, security, LLM-switchback handoff, capacity, and lifecycle tests for `builtin:acp`:
  * - `approvalMode: 'auto'` auto-approves regular permissions, NEVER auto-approves `interaction_*` or `elicitation`;
- * - `approvalMode: 'ask'` forwards regular permissions to parent `AskDoc` (`kind: 'approval'`);
- * - 120s inactivity watchdog (overridden short for test) pauses during `awaiting_ask` and fires `504 acp_turn_timeout` when silent;
+ * - `approvalMode: 'ask'` forwards regular permissions to conversation `AskDoc` (`kind: 'approval'`);
+ * - 120s inactivity watchdog (overridden short for test) pauses during `awaiting_ask` and fires `acp_turn_timeout` when silent;
  * - `403 acp_secret_context_forbidden` when `conversationId !== undefined` and non-empty `secretEnv` passed to `save`/`probe`;
- * - Full-lifecycle `addRedaction` (redacts secret from stderr/errors/inspect, never stored in `agents` doc or `list` output);
- * - `before_turn`: 0 agents -> zero injection; enabled agents with `subagent` -> byte-constant `<available_acp_agents>`; absent `subagent` -> zero injection;
+ * - Full-lifecycle `addRedaction` (redacts secret from stderr/errors/output/turns doc, never stored in `agents` doc or `list` output);
+ * - `before_turn`: ZERO `<available_acp_agents>` catalog injection; injects `<= 2 KiB` `<acp_workspace_summary>` ONLY when switching to a non-ACP LLM with unsynced `acp_turns`;
  * - `service.liveTasks()` blocks `PluginHost.disable` with `409 plugin_has_live_tasks`, warm idle allows clean disable & cleanup;
- * - `409 acp_agent_busy` blocks `remove` / dirty `save` during active execution;
+ * - `409 acp_agent_busy` blocks `remove` / `save` during active execution;
  * - `maxConcurrentSessions` LRU idle eviction & `429 acp_agent_capacity_exhausted`;
  * - `conversation.deleted` incremental cleanup + `reconcile()` orphan/TTL/deleted-agent cleanup on `ctx.kv('executions')`.
  */
@@ -16,28 +16,30 @@ import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, test } from 'vitest'
+import type { AssistantMessage, Message, Provider, TranscriptContext } from '@earendil-works/pi-ai'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   HelmxError,
-  type AgentExecutionInfo,
-  type AgentSpawnRequest,
   type AskCreateSpec,
   type AskResult,
   type BeforeTurnHookPayload,
   type ConversationSummary,
   type OpenPipeProcessInput,
   type PipeProcessHandle,
+  type TurnRequestContext,
 } from '@helmx/protocol'
 import {
   ACP_AGENTS_DOC,
-  ACP_CATALOG_SECTION_ID,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
+  ACP_TURNS_DOC,
+  ACP_WORKSPACE_HANDOFF_SECTION_ID,
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   createAcpPlugin,
   type AcpExecutionRecord,
+  type AcpTurnsSessionDoc,
   type SwarmMemberDriverCapability,
 } from '../src/acp.js'
 import { ACP_EXECUTION_MAX_ENTRIES } from '../src/acp/contracts.js'
@@ -45,6 +47,7 @@ import {
   MemoryConfigStore,
   MemoryDocStore,
   MemoryKvStore,
+  MemorySessionDocStore,
   cleanupDir,
   deferred,
   makeConversationSummary,
@@ -111,7 +114,14 @@ function createRealPipes() {
   return { openPipeProcess, cleanupAll }
 }
 
-describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => {
+function assistantTextOf(msg: AssistantMessage): string {
+  return msg.content
+    .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+    .map((b) => b.text)
+    .join('')
+}
+
+describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -127,6 +137,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     const tmp = await makeTempDir('acp-lifecycle-')
     const pipes = createRealPipes()
     const docStore = new MemoryDocStore()
+    const sessionDocs = new MemorySessionDocStore()
     const configStore = new MemoryConfigStore()
     const kvStore = new MemoryKvStore()
     const secretsMap = new Map<string, string>()
@@ -137,6 +148,9 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       [2, makeConversationSummary({ id: 2, nodeId: 'local', cwd: tmp })],
     ])
     const eventListeners = new Map<string, Set<(payload: unknown) => Promise<void> | void>>()
+    const turnCtxBySignal = new WeakMap<AbortSignal, TurnRequestContext>()
+    let registeredProvider: Provider | undefined
+    let taskSeq = 0
 
     const redact = (text: string): string => {
       let out = text
@@ -171,6 +185,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       },
       redact,
       openPipeProcess: pipes.openPipeProcess,
+      resolveTurnRequest: (signal?: AbortSignal) => (signal ? turnCtxBySignal.get(signal) : undefined),
       resolveSpawnTarget: async (input: { requestNodeId?: string; requestCwd?: string }) => ({
         nodeId: input.requestNodeId ?? 'local',
         sourceCwd: input.requestCwd ?? tmp,
@@ -200,6 +215,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       emitEvent: () => {},
       nodeIpc: {
         isOnline: () => true,
+        getNodeHubUrl: (nodeId: string) => (nodeId === 'local' ? 'http://127.0.0.1:3202' : undefined),
       },
     }
 
@@ -230,30 +246,66 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     const host = new PluginHost({
       dataDir: tmp,
       docs: docStore,
+      sessionDocs,
       config: configStore,
       kv: kvStore,
       buildProvider: createPluginBuildProvider(),
+      providers: {
+        register: async (provider) => {
+          registeredProvider = provider
+          return async () => {
+            registeredProvider = undefined
+          }
+        },
+        assertIdle: () => {},
+      },
       host: {
         ...hostBackend,
-        nodeIpc: {
-          isOnline: () => true,
-          getNodeHubUrl: (nodeId: string) => (nodeId === 'local' ? 'http://127.0.0.1:3202' : undefined),
-        },
+        issueScopedProcessToken,
       } as never,
     })
-    const def = createAcpPlugin(opts?.pluginOpts)
-    await host.register(
-      {
-        ...def,
-        definePlugin(ctx) {
-          ;(ctx.host as unknown as Record<string, unknown>)['issueScopedProcessToken'] = issueScopedProcessToken
-          return def.definePlugin(ctx)
-        },
-      },
-      { enabled: true },
-    )
+    await host.register(createAcpPlugin(opts?.pluginOpts), { enabled: true })
     await host.start()
     await host.reconcile()
+
+    const runProviderTurn = async (params: {
+      conversationId: number
+      agentId: string
+      modelId?: string
+      prompt: string
+      history?: Message[]
+      signal?: AbortSignal
+    }): Promise<AssistantMessage> => {
+      assert.ok(registeredProvider !== undefined, 'ACP provider should be registered')
+      const targetModelId = `${params.agentId}/${params.modelId ?? 'fake-model-1'}`
+      const model = registeredProvider.getModels().find((m) => m.id === targetModelId)
+      assert.ok(model !== undefined, `Expected projected model ${targetModelId}`)
+      const ctrl = new AbortController()
+      if (params.signal) {
+        if (params.signal.aborted) ctrl.abort()
+        else params.signal.addEventListener('abort', () => ctrl.abort(), { once: true })
+      }
+      const conv = conversations.get(params.conversationId)!
+      turnCtxBySignal.set(ctrl.signal, {
+        conversationId: params.conversationId,
+        taskId: ++taskSeq,
+        attempt: 1,
+        nodeId: conv.nodeId ?? 'local',
+        cwd: conv.cwd,
+        profileId: conv.profileId,
+        ownedBy: 'human',
+      })
+      const messages: Message[] = [
+        ...(params.history ?? []),
+        { role: 'user', content: params.prompt, timestamp: Date.now() },
+      ]
+      const stream = registeredProvider.streamSimple(
+        model,
+        { messages } as unknown as TranscriptContext,
+        { signal: ctrl.signal },
+      )
+      return stream.result()
+    }
 
     cleanups.push(async () => {
       await host.dispose()
@@ -265,6 +317,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       host,
       tmp,
       docStore,
+      sessionDocs,
       kvStore,
       secretsMap,
       activeRedactions,
@@ -272,6 +325,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       conversations,
       emitHostEvent,
       issuedTokens,
+      runProviderTurn,
     }
   }
 
@@ -299,12 +353,9 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       approvalMode: 'auto',
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    const autoReply = (await env.host.runHookAround(
-      'agent_spawn',
-      { parentConversationId: 1, prompt: 'edit', agentType: 'acp:auto-perm' } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
-    assert.ok(autoReply.includes('"optionId":"allow_once"'))
+    const autoMsg = await env.runProviderTurn({ conversationId: 1, agentId: 'auto-perm', prompt: 'edit' })
+    assert.equal(autoMsg.stopReason, 'stop')
+    assert.ok(assistantTextOf(autoMsg).includes('"optionId":"allow_once"'))
     assert.equal(env.askSpecs.length, 0)
 
     // 2. approvalMode: 'auto' + interaction_* -> MUST route to AskDoc (kind: 'question')!
@@ -318,14 +369,11 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       approvalMode: 'auto',
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    const interactReply = (await env.host.runHookAround(
-      'agent_spawn',
-      { parentConversationId: 1, prompt: 'ask db', agentType: 'acp:auto-interact' } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
+    const interactMsg = await env.runProviderTurn({ conversationId: 1, agentId: 'auto-interact', prompt: 'ask db' })
+    assert.equal(interactMsg.stopReason, 'stop')
     assert.equal(env.askSpecs.length, 1)
     assert.equal(env.askSpecs[0]!.kind, 'question')
-    assert.ok(interactReply.includes('"optionId":"postgres"'))
+    assert.ok(assistantTextOf(interactMsg).includes('"optionId":"postgres"'))
 
     // 3. approvalMode: 'auto' + elicitation -> MUST route to AskDoc (kind: 'question')!
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
@@ -338,14 +386,11 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       approvalMode: 'auto',
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    const elicitReply = (await env.host.runHookAround(
-      'agent_spawn',
-      { parentConversationId: 1, prompt: 'confirm env', agentType: 'acp:auto-elicit' } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
+    const elicitMsg = await env.runProviderTurn({ conversationId: 1, agentId: 'auto-elicit', prompt: 'confirm env' })
+    assert.equal(elicitMsg.stopReason, 'stop')
     assert.equal(env.askSpecs.length, 2)
     assert.equal(env.askSpecs[1]!.kind, 'question')
-    assert.ok(elicitReply.includes('"envName":"staging"'))
+    assert.ok(assistantTextOf(elicitMsg).includes('"envName":"staging"'))
 
     // 4. approvalMode: 'ask' + regular permission -> AskDoc (kind: 'approval')
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
@@ -358,24 +403,21 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       approvalMode: 'ask',
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    const askReply = (await env.host.runHookAround(
-      'agent_spawn',
-      { parentConversationId: 1, prompt: 'edit guarded', agentType: 'acp:ask-perm' } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
+    const askMsg = await env.runProviderTurn({ conversationId: 1, agentId: 'ask-perm', prompt: 'edit guarded' })
+    assert.equal(askMsg.stopReason, 'stop')
     assert.equal(env.askSpecs.length, 3)
     assert.equal(env.askSpecs[2]!.kind, 'approval')
-    assert.ok(askReply.includes('"optionId":"reject_once"'))
+    assert.ok(assistantTextOf(askMsg).includes('"optionId":"reject_once"'))
   })
 
-  test('inactivity watchdog pauses during AskDoc wait and fires 504 acp_turn_timeout when silent in running state', async () => {
+  test('inactivity watchdog pauses during AskDoc wait (blocking disable with 409) and settles acp_turn_timeout when silent', async () => {
     const askGate = deferred<AskResult>()
     const env = await setup({
       pluginOpts: { inactivityTimeoutMs: 250, cancelDrainMs: 80 },
       onAsk: async () => askGate.promise,
     })
 
-    // 1. AskDoc wait longer than inactivityTimeoutMs (400ms > 250ms) MUST NOT time out
+    // 1. AskDoc wait longer than inactivityTimeoutMs (380ms > 250ms) MUST NOT time out
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'ask-slow',
       name: 'Ask Slow',
@@ -386,11 +428,7 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       approvalMode: 'ask',
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    const p = env.host.runHookAround(
-      'agent_spawn',
-      { parentConversationId: 1, prompt: 'wait ask', agentType: 'acp:ask-slow' } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
+    const p = env.runProviderTurn({ conversationId: 1, agentId: 'ask-slow', prompt: 'wait ask' })
     await waitFor(() => env.askSpecs.length === 1, { timeoutMs: 3000 })
     // Verify awaiting_ask is reported in liveTasks & blocks plugin disable with 409 plugin_has_live_tasks!
     await assert.rejects(
@@ -399,10 +437,11 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     )
     await new Promise((r) => setTimeout(r, 380))
     askGate.resolve({ id: 'ask-1', status: 'answered', answers: { decision: 'allow_once' } })
-    const res = (await p) as string
-    assert.ok(res.includes('"optionId":"allow_once"'))
+    const res = await p
+    assert.equal(res.stopReason, 'stop')
+    assert.ok(assistantTextOf(res).includes('"optionId":"allow_once"'))
 
-    // 2. Silent hang > 250ms in running state fires 504 acp_turn_timeout
+    // 2. Silent hang > 250ms in running state settles as error with acp_turn_timeout
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'silent-hang',
       name: 'Silent Hang',
@@ -413,14 +452,9 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       approvalMode: 'auto',
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    await assert.rejects(
-      env.host.runHookAround(
-        'agent_spawn',
-        { parentConversationId: 1, prompt: 'hang forever', agentType: 'acp:silent-hang' } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_turn_timeout' && err.status === 504,
-    )
+    const timedOut = await env.runProviderTurn({ conversationId: 1, agentId: 'silent-hang', prompt: 'hang forever' })
+    assert.equal(timedOut.stopReason, 'error')
+    assert.ok(timedOut.errorMessage?.includes('ACP turn halted after side-effect dispatch'))
   })
 
   test('blocks plaintext secretEnv from conversation context (403) and redacts secrets everywhere', async () => {
@@ -478,87 +512,18 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
     assert.ok(!listed.includes('TOP_SECRET_VALUE_999'))
     assert.ok(listed.includes('MY_SECRET_KEY'))
 
-    // Even if the child CLI echoes the secret back, output & inspect are redacted!
-    let execId = ''
-    const reply = (await env.host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'echo secret',
-        agentType: 'acp:sec-agent',
-        onResolved: (info: AgentExecutionInfo) => {
-          execId = info.executionId!
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as string
+    // Even if the child CLI echoes the secret back, streamed AssistantMessage & acp_turns doc are redacted!
+    const msg = await env.runProviderTurn({ conversationId: 1, agentId: 'sec-agent', prompt: 'echo secret' })
+    const reply = assistantTextOf(msg)
     assert.ok(!reply.includes('TOP_SECRET_VALUE_999'))
     assert.ok(reply.includes('[REDACTED]'))
-    const inspected = JSON.stringify(await env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: execId }))
-    assert.ok(!inspected.includes('TOP_SECRET_VALUE_999'))
 
-    // Structured JSON output (`request.schema`) must ALSO redact registered secrets!
-    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
-      id: 'sec-schema',
-      name: 'Secret Schema Agent',
-      enabled: true,
-      command: process.execPath,
-      args: [FAKE_CLI_PATH],
-      env: { FAKE_ACP_SCHEMA_DIRECT: '1' },
-      secretEnv: { MY_SECRET_KEY: 'TOP_SECRET_VALUE_999' },
-      selectedModels: [{ id: 'fake-model-1' }],
-    })
-    const structured = (await env.host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'return secret json',
-        agentType: 'acp:sec-schema',
-        schema: {
-          type: 'object',
-          properties: { status: { type: 'string' }, items: { type: 'array', items: { type: 'string' } } },
-          required: ['status', 'items'],
-          additionalProperties: false,
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )) as { status: string; items: string[] }
-    assert.equal(structured.status, 'direct')
-    assert.ok(!JSON.stringify(structured).includes('TOP_SECRET_VALUE_999'))
-    assert.deepEqual(structured.items, ['a', 'leaked=[REDACTED]'])
+    const turnsDoc = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc
+    assert.ok(!JSON.stringify(turnsDoc).includes('TOP_SECRET_VALUE_999'))
   })
 
-  test('before_turn zero noise when 0 agents, byte-constant <available_acp_agents> when enabled with subagent tool', async () => {
+  test('before_turn injects zero legacy catalog and injects <=2 KiB workspace summary ONLY on non-ACP LLM switchback', async () => {
     const env = await setup()
-    const makePayload = (hasSubagent: boolean): BeforeTurnHookPayload => ({
-      conversation: makeConversationSummary({ id: 1 }),
-      inputs: [],
-      tools: hasSubagent
-        ? [{ name: 'subagent', description: 'spawn', inputSchema: { type: 'object' }, execute: async () => '' }]
-        : [],
-      sections: [],
-      messages: [],
-    })
-
-    const runBeforeTurn = async (hasSubagent: boolean): Promise<BeforeTurnHookPayload> => {
-      const input = makePayload(hasSubagent)
-      const res = await env.host.runHook('before_turn', input)
-      return res.action === 'transform' ? res.value : input
-    }
-
-    // 0 agents -> zero injection
-    const emptyTurn = await runBeforeTurn(true)
-    assert.equal(emptyTurn.sections.length, 0)
-
-    // Save two agents in reverse alphabetical order
-    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
-      id: 'codex',
-      name: 'Codex',
-      enabled: true,
-      command: process.execPath,
-      args: [FAKE_CLI_PATH],
-      selectedModels: [{ id: 'gpt-5-codex' }],
-    })
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'agy',
       name: 'Antigravity',
@@ -568,25 +533,35 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       selectedModels: [{ id: 'fake-model-1', supportedThinkingValues: ['low', 'high'] }],
     })
 
-    // Without `subagent` tool -> zero injection
-    const noSubagentTurn = await runBeforeTurn(false)
-    assert.equal(noSubagentTurn.sections.length, 0)
+    const runBeforeTurn = async (model: string): Promise<BeforeTurnHookPayload> => {
+      const input: BeforeTurnHookPayload = {
+        conversation: makeConversationSummary({ id: 1, model }),
+        inputs: [],
+        tools: [{ name: 'subagent', description: 'spawn', inputSchema: { type: 'object' }, execute: async () => '' }],
+        sections: [],
+        messages: [],
+      }
+      const res = await env.host.runHook('before_turn', input)
+      return res.action === 'transform' ? res.value : input
+    }
 
-    // With `subagent` tool -> injected & strictly byte-constant before vs after execution
-    const beforeExec = await runBeforeTurn(true)
-    const sec1 = beforeExec.sections.find((s) => s.id === ACP_CATALOG_SECTION_ID)
-    assert.ok(sec1 !== undefined)
-    assert.ok(sec1.text.indexOf('acp:agy') < sec1.text.indexOf('acp:codex'))
+    // No ACP turns yet -> zero injection for both LLM and ACP (no legacy <available_acp_agents>)
+    assert.equal((await runBeforeTurn('faux/faux-1')).sections.length, 0)
+    assert.equal((await runBeforeTurn('acp/agy/fake-model-1')).sections.length, 0)
 
-    await env.host.runHookAround(
-      'agent_spawn',
-      { parentConversationId: 1, prompt: 'run once', agentType: 'acp:agy' } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
+    // Run one ACP turn (records tool calls in acp_turns)
+    const msg = await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'inspect repo' })
+    assert.equal(msg.stopReason, 'stop')
 
-    const afterExec = await runBeforeTurn(true)
-    const sec2 = afterExec.sections.find((s) => s.id === ACP_CATALOG_SECTION_ID)
-    assert.equal(sec2?.text, sec1.text)
+    // Staying on ACP -> ZERO injection
+    assert.equal((await runBeforeTurn('acp/agy/fake-model-1')).sections.length, 0)
+
+    // Switching to ordinary LLM -> injects concise <= 2 KiB workspace handoff summary
+    const llmTurn = await runBeforeTurn('faux/faux-1')
+    const sec = llmTurn.sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)
+    assert.ok(sec !== undefined)
+    assert.ok(Buffer.byteLength(sec.text, 'utf8') <= 2048)
+    assert.ok(sec.text.includes('Read files'))
   })
 
   test('capacity LRU idle eviction, 429 exhaustion, 409 acp_agent_busy, conversation.deleted & reconcile cleanup', async () => {
@@ -602,68 +577,57 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       selectedModels: [{ id: 'fake-model-1' }],
     })
 
-    // Start one active execution -> 2nd concurrent fails with 429, remove fails with 409 acp_agent_busy
-    let exec1 = ''
-    const firstTurn = env.host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 1,
-        prompt: 'slot 1',
-        agentType: 'acp:cap1',
-        onResolved: (i) => {
-          exec1 = i.executionId!
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
+    // Start one active turn on conv 1 -> 2nd concurrent on conv 2 fails with 429, remove & save fail with 409 acp_agent_busy
+    const firstTurn = env.runProviderTurn({ conversationId: 1, agentId: 'cap1', prompt: 'slot 1' })
+    await waitFor(
+      () => {
+        const doc = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc | null
+        return doc?.activeTurn?.status === 'running'
+      },
+      { timeoutMs: 3000 },
     )
-    await waitFor(() => exec1 !== '', { timeoutMs: 3000 })
 
-    await assert.rejects(
-      env.host.runHookAround(
-        'agent_spawn',
-        { parentConversationId: 2, prompt: 'slot 2', agentType: 'acp:cap1' } satisfies AgentSpawnRequest,
-        async () => 'fallback',
-      ),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_capacity_exhausted' && err.status === 429,
-    )
+    const secondDuringBusy = await env.runProviderTurn({ conversationId: 2, agentId: 'cap1', prompt: 'slot 2' })
+    assert.equal(secondDuringBusy.stopReason, 'error')
+    assert.ok(secondDuringBusy.errorMessage?.includes('maxConcurrentSessions'))
 
     await assert.rejects(
       env.host.invokeAction(ACP_PLUGIN_ID, 'remove', { id: 'cap1' }),
       (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_busy' && err.status === 409,
     )
-
-    await firstTurn
-
-    // Now slot 1 is idle -> spawning slot 2 evicts idle slot 1 via LRU and succeeds!
-    let exec2 = ''
-    await env.host.runHookAround(
-      'agent_spawn',
-      {
-        parentConversationId: 2,
-        prompt: 'slot 2 after idle',
-        agentType: 'acp:cap1',
-        onResolved: (i) => {
-          exec2 = i.executionId!
-        },
-      } satisfies AgentSpawnRequest,
-      async () => 'fallback',
-    )
-    assert.ok(exec2 !== '' && exec2 !== exec1)
-
-    // conversation.deleted incrementally removes KV records for conversation 1
-    await env.emitHostEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
     await assert.rejects(
-      env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: exec1 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
+      env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+        id: 'cap1',
+        name: 'Cap 1 Renamed',
+        enabled: true,
+        command: process.execPath,
+        args: [FAKE_CLI_PATH],
+        maxConcurrentSessions: 2,
+        selectedModels: [{ id: 'fake-model-1' }],
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_busy' && err.status === 409,
     )
+
+    const firstResult = await firstTurn
+    assert.equal(firstResult.stopReason, 'stop')
+
+    // Now slot 1 is idle -> conv 2 evicts idle slot 1 via LRU and succeeds!
+    const secondAfterIdle = await env.runProviderTurn({
+      conversationId: 2,
+      agentId: 'cap1',
+      prompt: 'slot 2 after idle',
+    })
+    assert.equal(secondAfterIdle.stopReason, 'stop')
 
     // Warm idle processes do NOT block plugin disable!
     await env.host.disable(ACP_PLUGIN_ID)
     assert.equal(env.host.list().find((p) => p.id === ACP_PLUGIN_ID)?.enabled, false)
 
-    // Seed an expired KV entry and remove conversation 2 -> hot-enable runs prepare -> start -> reconcile() and sweeps both!
-    const expiredRec: AcpExecutionRecord = {
-      executionId: 'acp_expired_old',
+    // Re-enable and verify reconcile cleans orphan/TTL/deleted-agent records in executions KV
+    await env.host.enable(ACP_PLUGIN_ID)
+    const now = Date.now()
+    const makeRec = (overrides: Partial<AcpExecutionRecord>): AcpExecutionRecord => ({
+      executionId: 'acp_rec',
       agentId: 'cap1',
       parentConversationId: 2,
       nodeId: 'local',
@@ -672,76 +636,80 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
       status: 'completed',
       toolCalls: [],
       outputPreview: '',
-      createdAt: 1,
-      updatedAt: 1,
-    }
-    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, expiredRec.executionId, JSON.stringify(expiredRec))
-    env.kvStore.put(
-      ACP_PLUGIN_ID,
-      'swarm_members',
-      'acp_orphan_swarm',
-      JSON.stringify({
-        executionId: 'acp_orphan_swarm',
-        groupId: 'grp-orphan',
-        memberName: 'ghost',
-        agentId: 'cap1',
-        agentType: 'acp:cap1',
-        parentConversationId: 2,
-        nodeId: 'local',
-        cwd: env.tmp,
-        model: 'fake-model-1',
-        principal: 'plugin:builtin:swarm:grp-orphan:ghost',
-        allowActions: ['builtin:swarm.board_read'],
-        stateChangeSeq: 0,
-        completionSeq: 0,
-        runDurationMs: 0,
-        updatedAt: Date.now(),
-      }),
-    )
-    env.conversations.delete(2)
+      createdAt: now,
+      updatedAt: now,
+      ...overrides,
+    })
+
+    // Seed KV directly to simulate pre-restart persisted state:
+    // 1) deleted conversation, 2) deleted agent, 3) expired TTL (>7d), 4) surviving 'running' -> converted to 'idle'
+    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_conv', JSON.stringify(makeRec({ executionId: 'acp_orphan_conv', parentConversationId: 999 })))
+    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_agent', JSON.stringify(makeRec({ executionId: 'acp_orphan_agent', agentId: 'removed-agent' })))
+    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_expired', JSON.stringify(makeRec({ executionId: 'acp_expired', updatedAt: now - 8 * 24 * 60 * 60 * 1000 })))
+    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_crashed_run', JSON.stringify(makeRec({ executionId: 'acp_crashed_run', status: 'running' })))
+
+    // Restart plugin to re-hydrate KV and run reconcile()
+    await env.host.disable(ACP_PLUGIN_ID)
     await env.host.enable(ACP_PLUGIN_ID)
 
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_expired_old'), undefined)
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, exec2), undefined)
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', 'acp_orphan_swarm'), undefined)
+    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_conv'), undefined)
+    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_agent'), undefined)
+    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_expired'), undefined)
+    const crashedInspected = (await env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', {
+      executionId: 'acp_crashed_run',
+    })) as { status: string }
+    assert.equal(crashedInspected.status, 'idle')
 
-    // Also verify `conversation.deleted` disposes active Swarm member token and cleans `swarm_members` KV!
-    const driver = env.host.consumeCapability<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID)[0]!.impl
-    const spawnedMember = await driver.spawn({
-      groupId: 'grp-live',
-      memberName: 'worker',
+    // conversation.deleted incrementally removes KV records for conversation 2
+    await env.emitHostEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 2 })
+    await assert.rejects(
+      env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: 'acp_crashed_run' }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
+    )
+
+    // Verify Swarm driver active turn ALSO blocks disable via liveTasks()
+    const swarmCap = env.host.consumeCapability<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID)[0]!.impl
+    const spawned = await swarmCap.spawn({
+      groupId: 'grp-lc',
+      memberName: 'w1',
       agentType: 'acp:cap1',
       parentConversationId: 1,
       nodeId: 'local',
       cwd: env.tmp,
-      principal: 'plugin:builtin:swarm:grp-live:worker',
+      model: 'fake-model-1',
+      principal: 'plugin:builtin:swarm:grp-lc:w1',
       allowActions: ['builtin:swarm.board_read'],
     })
-    assert.ok(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', spawnedMember.executionId) !== undefined)
-    assert.equal(env.issuedTokens[env.issuedTokens.length - 1]!.disposed, false)
-
-    await env.emitHostEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 1 })
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, 'swarm_members', spawnedMember.executionId), undefined)
-    assert.equal(driver.getLiveSnapshot(spawnedMember.executionId), undefined)
-    assert.equal(env.issuedTokens[env.issuedTokens.length - 1]!.disposed, true)
+    const settled = deferred<void>()
+    swarmCap.onSettled(() => settled.resolve())
+    await swarmCap.deliverInput(spawned.executionId, 'swarm work', { requestId: 'req-lc-1' })
+    await assert.rejects(
+      env.host.disable(ACP_PLUGIN_ID),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks',
+    )
+    await settled.promise
+    await swarmCap.dispose(spawned.executionId)
+    await env.host.disable(ACP_PLUGIN_ID)
   })
 
   test('reconcile bounds executions KV to ACP_EXECUTION_MAX_ENTRIES by dropping the stalest records first', async () => {
     const env = await setup()
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
-      id: 'bulk',
-      name: 'Bulk',
+      id: 'cap-ovf',
+      name: 'Cap Overflow',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    // Records must reference a configured agent and a live conversation to survive the orphan/TTL sweep.
-    const base = Date.now() - ACP_EXECUTION_MAX_ENTRIES
-    for (let i = 0; i < ACP_EXECUTION_MAX_ENTRIES + 2; i += 1) {
+
+    const now = Date.now()
+    const total = ACP_EXECUTION_MAX_ENTRIES + 5
+    for (let i = 0; i < total; i += 1) {
+      const id = `acp_ovf_${String(i).padStart(4, '0')}`
       const rec: AcpExecutionRecord = {
-        executionId: `acp_bulk_${String(i).padStart(4, '0')}`,
-        agentId: 'bulk',
+        executionId: id,
+        agentId: 'cap-ovf',
         parentConversationId: 1,
         nodeId: 'local',
         cwd: env.tmp,
@@ -749,19 +717,20 @@ describe('builtin:acp approval, security, prompt-catalog, and lifecycle', () => 
         status: 'completed',
         toolCalls: [],
         outputPreview: '',
-        createdAt: base,
-        updatedAt: base + i,
+        createdAt: now - (total - i) * 1000,
+        updatedAt: now - (total - i) * 1000,
       }
-      env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, rec.executionId, JSON.stringify(rec))
+      env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, id, JSON.stringify(rec))
     }
-    // Hot-enable runs prepare -> start -> reconcile()
+
     await env.host.disable(ACP_PLUGIN_ID)
     await env.host.enable(ACP_PLUGIN_ID)
 
-    const survivors = env.kvStore.list(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV).items.map((item) => item.key)
-    assert.equal(survivors.length, ACP_EXECUTION_MAX_ENTRIES)
-    assert.equal(survivors.includes('acp_bulk_0000'), false, 'stalest record must be dropped')
-    assert.equal(survivors.includes('acp_bulk_0001'), false, 'second stalest record must be dropped')
-    assert.equal(survivors.includes('acp_bulk_0002'), true, 'third record must survive')
+    const remaining = env.kvStore.list(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV).items
+    assert.equal(remaining.length, ACP_EXECUTION_MAX_ENTRIES)
+    for (let i = 0; i < 5; i += 1) {
+      assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, `acp_ovf_${String(i).padStart(4, '0')}`), undefined)
+    }
+    assert.ok(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, `acp_ovf_${String(total - 1).padStart(4, '0')}`) !== undefined)
   })
 })

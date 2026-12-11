@@ -131,7 +131,7 @@ async function openRealHubStack(prefix: string) {
   }
 }
 
-test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + warm resume + park + cold session/resume', async () => {
+test('Phase 1 E2E: real Hub probe/save + subagent(model: acp/...) + real worktree + warm resume + park + cold session/resume', async () => {
   const stack = await openRealHubStack('helmx-acp-p1-e2e-')
   const stateFile = join(stack.rootDir, 'p1-state.json')
   try {
@@ -171,8 +171,7 @@ test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + wa
         fauxAssistantMessage(
           [
             fauxToolCall('subagent', {
-              agentType: 'acp:fake-p1',
-              model: 'fake-model-1',
+              model: 'acp/fake-p1/fake-model-1',
               effort: 'high',
               isolation: 'worktree',
               prompt: 'phase1-initial-worktree-task',
@@ -198,11 +197,13 @@ test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + wa
 
     const initialWakeText = capturedUserTexts[0]!
     assert.ok(initialWakeText.includes('phase1-initial-worktree-task'), `wakeup should include echo: ${initialWakeText}`)
-    const execMatch = initialWakeText.match(/acp_[A-Za-z0-9]+/)
-    assert.ok(execMatch !== null, `wakeup should expose executionId: ${initialWakeText}`)
-    const executionId = execMatch[0]
+    const childConv = kernel.conversations
+      .listConversations()
+      .find((c) => c.parentConversationId === rootConvId)
+    assert.ok(childConv !== undefined, 'Expected native child conversation created for ACP subagent')
+    const childConvId = String(childConv.id)
 
-    // Verify worktree was actually created and bound to executionId
+    // Verify worktree was actually created
     const wtList = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as {
       worktrees: Array<{ id: string; path: string; branch: string }>
     }
@@ -217,24 +218,24 @@ test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + wa
     const initPid = Number(sessionNewEv?.['pid'])
     assert.ok(initPid > 0)
 
-    // Inspect execution via builtin:acp.inspect
-    const inspected = (await kernel.plugins.invokeAction('builtin:acp', 'inspect', {
-      executionId,
-    })) as { executionId: string; cwd: string; status: string; toolCalls: unknown[]; usage?: { inputTokens?: number } }
-    assert.equal(inspected.executionId, executionId)
-    assert.equal(inspected.cwd, worktreePath)
-    assert.equal(inspected.status, 'idle')
-    assert.ok(inspected.toolCalls.length >= 1)
-    assert.equal(inspected.usage?.inputTokens, 100)
+    // Inspect public `acp_turns` trace on child conversation
+    const childTurnsDoc = kernel.plugins.getPublicSessionDoc('builtin:acp', 'acp_turns', childConv.id).value as {
+      activeTurn: unknown
+      turns: Array<{ cwd: string; toolCalls: unknown[]; usage?: { inputTokens?: number } }>
+    }
+    assert.equal(childTurnsDoc.activeTurn, null)
+    assert.equal(childTurnsDoc.turns.length, 1)
+    assert.equal(childTurnsDoc.turns[0]!.cwd, worktreePath)
+    assert.ok(childTurnsDoc.turns[0]!.toolCalls.length >= 1)
+    assert.equal(childTurnsDoc.turns[0]!.usage?.inputTokens, 100)
 
-    // 4. Warm resume on the same executionId (reuses hot process + same worktree)
+    // 4. Warm resume on the same child conversation (reuses hot process + same worktree)
     faux.setResponses([
       () =>
         fauxAssistantMessage(
           [
             fauxToolCall('subagent', {
-              agentType: 'acp:fake-p1',
-              resume: executionId,
+              resume: childConvId,
               prompt: 'phase1-warm-resume-task',
             }),
           ],
@@ -265,9 +266,8 @@ test('Phase 1 E2E: real Hub probe/save + subagent(acp:fake) + real worktree + wa
         fauxAssistantMessage(
           [
             fauxToolCall('subagent', {
-              agentType: 'acp:fake-p1',
-              resume: executionId,
-              model: 'fake-model-2',
+              resume: childConvId,
+              model: 'acp/fake-p1/fake-model-2',
               effort: 'low',
               prompt: 'phase1-cold-resume-task',
             }),
@@ -489,7 +489,7 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
   }
 })
 
-test('Phase 1 E2E MCP: default assistant subagent(acp:fake) mounts /api/mcp, exposes builtin:notes via helmx_action, revokes on park, and rotates on cold resume', async () => {
+test('Phase 1 E2E MCP: default assistant subagent(model: acp/...) mounts /api/mcp, exposes builtin:notes via helmx_action, and revokes on park', async () => {
   const stack = await openRealHubStack('helmx-acp-p1-mcp-')
   const stateFile = join(stack.rootDir, 'p1-mcp-state.json')
   try {
@@ -518,8 +518,7 @@ test('Phase 1 E2E MCP: default assistant subagent(acp:fake) mounts /api/mcp, exp
           [
             fauxToolCall('subagent', {
               label: 'MCP notes check',
-              agentType: 'acp:fake-sub-mcp',
-              model: 'fake-model-1',
+              model: 'acp/fake-sub-mcp/fake-model-1',
               background: false,
               prompt: 'Discover and call builtin:notes via MCP.',
             }),

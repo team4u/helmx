@@ -1,24 +1,30 @@
 /**
- * `builtin:acp`: External ACP (Agent Client Protocol) coding-agent catalog & runtime plugin.
+ * `builtin:acp`: External ACP (Agent Client Protocol) coding-agent catalog & first-class runtime model plugin.
  *
  * Responsibilities:
  * - Explicit Opt-In agent & model-whitelist governance (`ctx.doc('agents')` + `ctx.host.secrets`);
- * - Single-track `onAgentSpawn` driver for `agentType: 'acp:<id>'` (`priority: 250` defaultNodeId
- *   pre-worktree alignment + `priority: 100` execution handler);
- * - Byte-constant `<available_acp_agents>` `before_turn` catalog injection (zero noise when 0 agents);
+ * - First-class runtime model provider (`provider: 'acp'`, `executionMode: 'agent_turn'`,
+ *   `disableAutoCompaction: true`) projecting `acp/<agentId>/<modelId>` (and `acp/<agentId>/default`);
+ * - Non-system cursor sync (`acp_session`), 32 KiB handoff, crash recovery, side-effect non-replay guard,
+ *   and dual-channel tool trace projection (`acp_turns`, `acp_runtime`) + <=2 KiB LLM switchback summary;
+ * - `onAgentSpawn` `priority: 250` model-inheritance target alignment (`defaultNodeId`/`defaultCwd`) &
+ *   same-agent nested synchronous pool capacity guard (`429 acp_nested_capacity_risk`);
  * - 6 public `ctx.action` endpoints (`list`, `probe`, `save`, `remove`, `park`, `inspect`);
- * - Phase 2 `helmx.swarm-member-driver` provider for heterogeneous external Swarm members via `/api/mcp`;
- * - Quiet Surface management screen (`acp`) & settings summary panel.
+ * - `helmx.swarm-member-driver` provider for heterogeneous external Swarm members via `/api/mcp`;
+ * - Quiet Surface management screen (`acp`), settings summary panel, and composer/timeline/model-center slots.
  */
 import {
   HelmxError,
   SCHEMA_PRIMITIVES,
+  isJsonObject,
+  parseModelTierRef,
+  type AgentSpawnRequest,
   type Infer,
+  type ModelCatalog,
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { asDeletedConversationId } from './shared-helpers.js'
-import { renderAvailableAcpAgentsSection } from './acp/catalog-prompt.js'
+import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import {
   ACP_AGENTS_DOC,
   ACP_CATALOG_SECTION_ID,
@@ -34,6 +40,7 @@ import {
   ACP_PLUGIN_ID,
   ACP_PROBE_INPUT_SCHEMA,
   ACP_PROBE_OUTPUT_SCHEMA,
+  ACP_PROVIDER_ID,
   ACP_REMOVE_INPUT_SCHEMA,
   ACP_REMOVE_OUTPUT_SCHEMA,
   ACP_SAVE_INPUT_SCHEMA,
@@ -41,11 +48,13 @@ import {
   ACP_SCREEN_ID,
   ACP_SKILL_ID,
   ACP_STATUS_DOC,
+  ACP_WORKSPACE_HANDOFF_SECTION_ID,
   assertNoSecretEnvFromConversation,
   assertValidAgentId,
   assertValidEnvRecord,
   assertValidNodeIdOrDefault,
   assertValidOptionalCwd,
+  parseAcpCanonicalModelRef,
   resolveAcpRequestedTarget,
   sanitizeAgentsDoc,
   sanitizeModelOptions,
@@ -74,6 +83,25 @@ import {
 import { isAgentConfigDirtyForPool } from './acp/dialects.js'
 import { AcpProcessPool } from './acp/pool.js'
 import {
+  createAcpProvider,
+  type AcpProviderHandle,
+} from './acp/provider.js'
+import {
+  ACP_RUNTIME_DOC,
+  ACP_SESSION_DOC,
+  ACP_TURNS_DOC,
+  type AcpBindingSummary,
+  type AcpConversationBinding,
+  type AcpMcpStatus,
+  type AcpProcessState,
+  type AcpSessionRuntimeDoc,
+  type AcpTurnStatus,
+  type AcpTurnToolCall,
+  type AcpTurnTrace,
+  type AcpTurnUsage,
+  type AcpTurnsSessionDoc,
+} from './acp/session-doc-types.js'
+import {
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
   type SwarmMemberDriverCapability,
@@ -89,29 +117,44 @@ export {
   ACP_CATALOG_SECTION_ID,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
+  ACP_PROVIDER_ID,
+  ACP_RUNTIME_DOC,
   ACP_SCREEN_ID,
+  ACP_SESSION_DOC,
   ACP_SKILL_ID,
   ACP_STATUS_DOC,
+  ACP_TURNS_DOC,
+  ACP_WORKSPACE_HANDOFF_SECTION_ID,
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   type AcpAgentConfig,
   type AcpAgentSummary,
   type AcpAgentsDoc,
   type AcpApprovalMode,
+  type AcpBindingSummary,
+  type AcpConversationBinding,
   type AcpExecutionRecord,
   type AcpInspectInput,
   type AcpInspectOutput,
   type AcpListOutput,
+  type AcpMcpStatus,
   type AcpModelOption,
   type AcpParkInput,
   type AcpParkOutput,
   type AcpProbeInput,
   type AcpProbeOutput,
+  type AcpProcessState,
   type AcpRemoveInput,
   type AcpRemoveOutput,
   type AcpSaveInput,
   type AcpSaveOutput,
+  type AcpSessionRuntimeDoc,
   type AcpStatusDoc,
   type AcpToolCallRecord,
+  type AcpTurnStatus,
+  type AcpTurnToolCall,
+  type AcpTurnTrace,
+  type AcpTurnUsage,
+  type AcpTurnsSessionDoc,
   type AcpUsage,
   type SwarmMemberDriverCapability,
   type SwarmMemberDriverDefaultTarget,
@@ -135,8 +178,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
     id: ACP_PLUGIN_ID,
     name: { en: 'External ACP Agents', 'zh-CN': '外部 ACP 代理' },
     description: {
-      en: 'Explicit opt-in catalog and runtime driver for external ACP coding agents (Claude Code, Codex, Antigravity, or any standard ACP CLI) via subagent, SubagentWorkflow, and Swarm.',
-      'zh-CN': '显式配置的外部 ACP 编码代理目录与运行时驱动（支持 Claude Code / Codex / Antigravity 及任意标准 ACP CLI），单轨接入 subagent、工作流与 Swarm 协作。',
+      en: 'Explicit opt-in catalog and first-class runtime model provider for external ACP coding agents (Claude Code, Codex, Antigravity, or any standard ACP CLI) across main chats, tiers, subagents, workflows, and Swarm.',
+      'zh-CN': '显式配置的外部 ACP 编码代理目录与一等模型运行时驱动（支持 Claude Code / Codex / Antigravity 及任意标准 ACP CLI），贯通主对话、模型档位、subagent、工作流与 Swarm 协作。',
     },
     icon: 'cpu',
     version: '0.1.0',
@@ -147,9 +190,23 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       const executionsKv = ctx.kv<AcpExecutionRecord>(ACP_EXECUTIONS_KV)
       const swarmMembersKv = ctx.kv<PersistedSwarmMemberState>('swarm_members')
 
+      const sessionDoc = ctx.sessionDoc<AcpConversationBinding | null>(ACP_SESSION_DOC, null, {
+        public: false,
+        durable: true,
+      })
+      const turnsDoc = ctx.sessionDoc<AcpTurnsSessionDoc | null>(ACP_TURNS_DOC, null, {
+        public: true,
+        durable: true,
+      })
+      const runtimeDoc = ctx.sessionDoc<AcpSessionRuntimeDoc | null>(ACP_RUNTIME_DOC, null, {
+        public: true,
+        durable: false,
+      })
+
       let writeChain: Promise<unknown> = Promise.resolve()
       let cachedAgents: AcpAgentConfig[] | undefined
       let unsubDeleted: (() => void) | undefined
+      let providerHandle: AcpProviderHandle | undefined
 
       const enqueueWrite = <T>(op: () => Promise<T>): Promise<T> => {
         const run = writeChain.then(op, op)
@@ -182,6 +239,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         getAgent,
         statusDoc,
         executionsKv,
+        onSlotClosed: (slot) => providerHandle?.handleSlotClosed(slot),
         ...(options?.inactivityTimeoutMs !== undefined ? { inactivityTimeoutMs: options.inactivityTimeoutMs } : {}),
         ...(options?.cancelDrainMs !== undefined ? { cancelDrainMs: options.cancelDrainMs } : {}),
         ...(options?.idleSweepIntervalMs !== undefined ? { idleSweepIntervalMs: options.idleSweepIntervalMs } : {}),
@@ -195,12 +253,133 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         swarmMembersKv,
       })
 
+      providerHandle = createAcpProvider({
+        ctx,
+        pool,
+        getAgents: readAgents,
+        getAgent,
+        sessionDoc,
+        turnsDoc,
+        runtimeDoc,
+        resolveTurnRequest: (signal) => ctx.host.resolveTurnRequest(signal),
+      })
+
+      // Register first-class runtime model provider (`provider: 'acp'`).
+      ctx.provider(providerHandle.provider, {
+        executionMode: 'agent_turn',
+        disableAutoCompaction: true,
+        statelessCompletionErrorCode: 'acp_stateless_completion_unsupported',
+      })
+
+      const refreshAcpModelCatalog = async (): Promise<void> => {
+        providerHandle?.syncModels()
+        if (typeof ctx.host.refreshModels !== 'function') return
+        try {
+          await ctx.host.refreshModels({
+            providers: [ACP_PROVIDER_ID],
+            allowNetwork: false,
+            force: true,
+          })
+        } catch (err) {
+          if (
+            err instanceof HelmxError &&
+            (err.code === 'unsupported' ||
+              err.code === 'not_supported' ||
+              err.code === 'runtime_provider_unsupported' ||
+              err.code === 'model_provider_not_found')
+          ) {
+            return
+          }
+          throw err
+        }
+      }
+
       const toSummary = (agent: AcpAgentConfig): AcpAgentSummary => {
         const counts = pool.countsForAgent(agent.id)
         return {
           ...agent,
           activeExecutions: counts.active,
           warmIdleProcesses: counts.idle,
+        }
+      }
+
+      const loadCatalogSafe = async (): Promise<ModelCatalog | undefined> => {
+        if (typeof ctx.host.listModels !== 'function') return undefined
+        try {
+          return await ctx.host.listModels()
+        } catch {
+          return undefined
+        }
+      }
+
+      const resolveConcreteModelRef = async (
+        rawRef: string | undefined,
+        existingCatalog?: ModelCatalog,
+      ): Promise<string | undefined> => {
+        if (rawRef === undefined || rawRef.trim() === '') return undefined
+        const trimmed = rawRef.trim()
+        const tierId = parseModelTierRef(trimmed)
+        if (tierId === undefined) return trimmed
+        const cat = existingCatalog ?? (await loadCatalogSafe())
+        const tier = cat?.modelTiers?.find((t) => t.id === tierId)
+        return tier?.model && tier.model.trim() !== '' ? tier.model.trim() : undefined
+      }
+
+      const isAcpModelRef = async (rawRef: string | undefined): Promise<boolean> => {
+        if (rawRef === undefined || rawRef.trim() === '') return false
+        const trimmed = rawRef.trim()
+        if (parseAcpCanonicalModelRef(trimmed) !== undefined) return true
+        if (parseModelTierRef(trimmed) === undefined) return false
+        const concrete = await resolveConcreteModelRef(trimmed)
+        return concrete !== undefined && parseAcpCanonicalModelRef(concrete) !== undefined
+      }
+
+      const resolveEffectiveSpawnModel = async (
+        request: AgentSpawnRequest,
+      ): Promise<{ profileId: string; concreteModelRef?: string }> => {
+        const parentConv = getConversationOrUndefined(ctx.host, request.parentConversationId)
+        const explicitProfile =
+          request.agentType !== undefined && request.agentType.trim() !== ''
+            ? request.agentType.trim()
+            : undefined
+        const profileId =
+          explicitProfile ??
+          (request.fork === true && parentConv?.profileId !== undefined ? parentConv.profileId : 'assistant')
+        const forkSameProfile = request.fork === true && profileId === parentConv?.profileId
+
+        let profileModel: string | undefined
+        if (typeof ctx.host.profiles?.get === 'function') {
+          try {
+            const profile = await ctx.host.profiles.get(profileId)
+            if (profile?.model && profile.model.trim() !== '') {
+              profileModel = profile.model.trim()
+            }
+          } catch {
+            // Unwired/missing profile: native spawn handles authoritative validation.
+          }
+        }
+
+        const rawExplicit =
+          request.model !== undefined && request.model.trim() !== '' ? request.model.trim() : undefined
+        const rawParent =
+          parentConv?.model !== undefined && parentConv.model.trim() !== '' ? parentConv.model.trim() : undefined
+
+        let winningRaw =
+          request.fork === true
+            ? (rawExplicit ?? (forkSameProfile ? (rawParent ?? profileModel) : (profileModel ?? rawParent)))
+            : (rawExplicit ?? profileModel)
+
+        let catalog: ModelCatalog | undefined
+        if (winningRaw === undefined) {
+          catalog = await loadCatalogSafe()
+          if (catalog?.defaultModel && catalog.defaultModel.trim() !== '') {
+            winningRaw = catalog.defaultModel.trim()
+          }
+        }
+        const concreteModelRef = await resolveConcreteModelRef(winningRaw, catalog)
+        return {
+          profileId,
+          ...(concreteModelRef !== undefined ? { concreteModelRef } : {}),
         }
       }
 
@@ -212,8 +391,10 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         id: 'acp-pool',
         prepare() {
           cachedAgents = sanitizeAgentsDoc(agentsDoc.get()).agents
+          providerHandle?.syncModels()
         },
         async start() {
+          providerHandle?.syncModels()
           swarmDriver.start()
           await pool.start()
           unsubDeleted = ctx.host.onEvent('conversation.deleted', async (payload) => {
@@ -241,6 +422,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           unsubDeleted = undefined
           await swarmDriver.stop()
           await pool.stop()
+          providerHandle?.resetDispatchedGuards()
           await writeChain
           cachedAgents = undefined
         },
@@ -249,26 +431,47 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       })
 
       // -----------------------------------------------------------------------
-      // `onAgentSpawn` Two Hooks:
-      // 1) priority: 250 — pre-worktree `defaultNodeId`/`defaultCwd` fill + `Profile.restrictToCwd` check
-      // 2) priority: 100 — `acp:<id>` execution handler
+      // `onAgentSpawn` (`priority: 250` before `builtin:worktree` `priority: 200`):
+      // - Resolves full effective model inheritance chain (`request.model` -> `Profile.model` ->
+      //   parent model on fork -> global `defaultModel`, dereferencing `tier/*`);
+      // - Enforces `429 acp_nested_capacity_risk` for synchronous nested same-agent spawns;
+      // - Pre-fills missing `nodeId`/`cwd` from `agent.defaultNodeId` & same-node `agent.defaultCwd`
+      //   (validating parent `Profile.restrictToCwd` via `resolveSpawnTarget`).
       // -----------------------------------------------------------------------
 
       ctx.hook.onAgentSpawn(
         async (request) => {
-          if (
-            request.resume !== undefined ||
-            request.reattach !== undefined ||
-            !request.agentType ||
-            !request.agentType.startsWith('acp:')
-          ) {
+          const { profileId, concreteModelRef } = await resolveEffectiveSpawnModel(request)
+          if (concreteModelRef === undefined) {
             return { action: 'continue' }
           }
-          const agentId = request.agentType.slice(4)
-          const agent = getAgent(agentId)
+          const parsedAcp = parseAcpCanonicalModelRef(concreteModelRef)
+          if (!parsedAcp) {
+            return { action: 'continue' }
+          }
+          const agent = getAgent(parsedAcp.agentId)
           if (!agent) {
             return { action: 'continue' }
           }
+
+          // Guard against same-agent synchronous nested pool self-starvation.
+          // Background human subagent dispatches carry `meta['builtin:workflow'].runId` and do not block the parent turn.
+          const parentConv = getConversationOrUndefined(ctx.host, request.parentConversationId)
+          const workflowMeta = isJsonObject(request.meta?.[WORKFLOW_PLUGIN_ID])
+            ? request.meta![WORKFLOW_PLUGIN_ID]
+            : undefined
+          const hasBackgroundRunId =
+            typeof workflowMeta?.['runId'] === 'string' && workflowMeta['runId'].trim() !== ''
+          const isNonBlockingHumanBackground =
+            parentConv?.ownedBy === 'human' && hasBackgroundRunId
+          if (!isNonBlockingHumanBackground) {
+            pool.assertNestedSpawnCapacity(agent, request.parentConversationId)
+          }
+
+          if (request.resume !== undefined || request.reattach !== undefined) {
+            return { action: 'continue' }
+          }
+
           const target = resolveAcpRequestedTarget(agent, {
             nodeId: request.nodeId,
             cwd: request.cwd,
@@ -278,12 +481,15 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           if (!nodeFilled && !cwdFilled) {
             return { action: 'continue' }
           }
+
           await ctx.host.resolveSpawnTarget({
             parentConversationId: request.parentConversationId,
-            profileId: request.agentType,
+            profileId,
             requestNodeId: target.nodeId,
             ...(target.cwd !== undefined ? { requestCwd: target.cwd } : {}),
+            ...(request.fork === true ? { fork: true } : {}),
           })
+
           return {
             action: 'transform',
             value: {
@@ -296,51 +502,49 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         { priority: 250 },
       )
 
-      ctx.hook.onAgentSpawn(
-        async (request) => {
-          if (!request.agentType || !request.agentType.startsWith('acp:')) {
-            return { action: 'continue' }
-          }
-          const agentId = request.agentType.slice(4)
-          const result = await pool.executeAgentSpawn(request, agentId)
-          return { action: 'handled', result }
-        },
-        { priority: 100 },
-      )
-
       // -----------------------------------------------------------------------
-      // `before_turn` Byte-Constant `<available_acp_agents>` Catalog Injection
+      // `before_turn` & `turn_settled`:
+      // Only when switching to a non-`acp/*` LLM and unsynced `acp_turns` exist, inject a
+      // concise <= 2 KiB read-only workspace change summary; zero injection otherwise.
       // -----------------------------------------------------------------------
 
       ctx.hook.onBeforeTurn(
-        (turn) => {
-          const withoutAcp = turn.sections.filter((sec) => sec.id !== ACP_CATALOG_SECTION_ID)
-          const hadAcp = withoutAcp.length !== turn.sections.length
-          const hasSubagent = turn.tools.some((tool) => tool.name === 'subagent')
-          if (!hasSubagent) {
-            return hadAcp
-              ? { action: 'transform', value: { ...turn, sections: withoutAcp } }
+        async (turn) => {
+          const withoutHandoff = turn.sections.filter((sec) => sec.id !== ACP_WORKSPACE_HANDOFF_SECTION_ID)
+          const hadHandoff = withoutHandoff.length !== turn.sections.length
+
+          if (await isAcpModelRef(turn.conversation.model)) {
+            return hadHandoff
+              ? { action: 'transform', value: { ...turn, sections: withoutHandoff } }
               : { action: 'continue' }
           }
-          const rendered = renderAvailableAcpAgentsSection(readAgents())
-          if (rendered === undefined) {
-            return hadAcp
-              ? { action: 'transform', value: { ...turn, sections: withoutAcp } }
+
+          const summary = providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id)
+          if (summary === undefined) {
+            return hadHandoff
+              ? { action: 'transform', value: { ...turn, sections: withoutHandoff } }
               : { action: 'continue' }
           }
+
           return {
             action: 'transform',
             value: {
               ...turn,
-              sections: [...withoutAcp, { id: ACP_CATALOG_SECTION_ID, text: rendered }],
+              sections: [...withoutHandoff, { id: ACP_WORKSPACE_HANDOFF_SECTION_ID, text: summary }],
             },
           }
         },
         { priority: -100 },
       )
 
+      ctx.hook.onTurnSettled(async (payload) => {
+        if (payload.outcome !== 'completed') return
+        if (await isAcpModelRef(payload.conversation.model)) return
+        await providerHandle?.markLlmTurnSettled(payload.conversation.id)
+      })
+
       // -----------------------------------------------------------------------
-      // Phase 2 Swarm Member Driver Capability (`helmx.swarm-member-driver`)
+      // Swarm Member Driver Capability (`helmx.swarm-member-driver`)
       // -----------------------------------------------------------------------
 
       ctx.provide<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID, swarmDriver.capability)
@@ -402,6 +606,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
                 },
               }
               await persistAgents(updated)
+              await refreshAcpModelCatalog()
             })
           }
 
@@ -469,6 +674,15 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               )
             }
 
+            if (existing && pool.hasActiveExecutionsForAgent(id)) {
+              throw new HelmxError(
+                'acp_agent_busy',
+                `ACP agent '${id}' currently has active executions; wait for them to finish before modifying configuration`,
+                409,
+                { id },
+              )
+            }
+
             const secretEnvKeysSet = new Set<string>(existing?.secretEnvKeys ?? [])
             let secretChanged = false
             const secretsToSet: Array<{ varName: string; value: string }> = []
@@ -508,14 +722,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             }
 
             const dirtyForPool = existing ? isAgentConfigDirtyForPool(existing, nextAgent, secretChanged) : false
-            if (existing && dirtyForPool && pool.hasActiveExecutionsForAgent(id)) {
-              throw new HelmxError(
-                'acp_agent_busy',
-                `ACP agent '${id}' currently has active executions; wait for them to finish before modifying runtime configuration`,
-                409,
-                { id },
-              )
-            }
 
             // Persist secrets and register SecretStash redactions first so nothing leaks.
             for (const { varName, value } of secretsToSet) {
@@ -542,6 +748,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             } else {
               pool.publishStatus()
             }
+
+            await refreshAcpModelCatalog()
 
             return {
               agent: toSummary(saved),
@@ -584,6 +792,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
             await persistAgents(prevAgents.filter((a) => a.id !== id))
             pool.publishStatus()
+            await refreshAcpModelCatalog()
 
             return {
               removed: true as const,

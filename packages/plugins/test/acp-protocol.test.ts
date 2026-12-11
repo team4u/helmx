@@ -10,7 +10,22 @@ import { PassThrough } from 'node:stream'
 import { describe, test } from 'vitest'
 import { HelmxError, type PipeProcessHandle } from '@helmx/protocol'
 import { extractAndValidateJsonForSchema } from '../src/acp/ask-bridge.js'
-import { renderAvailableAcpAgentsSection } from '../src/acp/catalog-prompt.js'
+import {
+  ACP_HANDOFF_BUDGET_BYTES,
+  ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES,
+  buildAcpWorkspaceHandoffSummary,
+  buildConversationHistoryHandoff,
+  computeNonSystemPrefixHash,
+  decideAcpTurnRoute,
+  extractNonSystemMessages,
+} from '../src/acp/cursor.js'
+import {
+  formatNonRetryablePostDispatchError,
+  projectAcpModels,
+} from '../src/acp/provider.js'
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai'
+import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
+import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import {
   ACP_CLIENT_NAME,
   assertValidOptionalCwd,
@@ -369,10 +384,29 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
       () => resolveAgentModelAndThinking(sampleAgent, 'gemini-3-pro', 'ultra'),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
     )
+    // Empty selectedModels with probed models rejects as explicit opt-in whitelist empty
     assert.throws(
-      () => resolveAgentModelAndThinking({ ...sampleAgent, selectedModels: [] }, undefined, undefined),
+      () =>
+        resolveAgentModelAndThinking(
+          {
+            ...sampleAgent,
+            selectedModels: [],
+            lastProbe: { at: 1, nodeId: 'local', ok: true, availableModels: [{ id: 'gemini-3-pro' }] },
+          },
+          undefined,
+          undefined,
+        ),
       (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_no_models_configured',
     )
+
+    // Empty selectedModels with NO probed static model list resolves synthetic 'default'
+    const synthetic = resolveAgentModelAndThinking(
+      { ...sampleAgent, selectedModels: [], defaultModelId: undefined, defaultThinkingLevel: undefined },
+      'default',
+      undefined,
+    )
+    assert.equal(synthetic.modelOption.id, 'default')
+    assert.equal(synthetic.isSyntheticDefault, true)
   })
 
   test('extractAndValidateJsonForSchema parses direct, fenced, and balanced JSON values', () => {
@@ -394,54 +428,187 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     assert.equal(r3.ok, false)
   })
 
-  test('renderAvailableAcpAgentsSection is strictly byte-constant, sorted by id, and omits disabled/empty', () => {
-    assert.equal(renderAvailableAcpAgentsSection([]), undefined)
-    assert.equal(renderAvailableAcpAgentsSection([{ ...sampleAgent, enabled: false }]), undefined)
-    assert.equal(renderAvailableAcpAgentsSection([{ ...sampleAgent, selectedModels: [] }]), undefined)
-
-    const agentB: AcpAgentConfig = {
-      ...sampleAgent,
-      id: 'codex',
-      name: 'Codex',
-      selectedModels: [{ id: 'gpt-5-codex' }],
-      defaultModelId: 'gpt-5-codex',
-      defaultThinkingLevel: undefined,
-      lastProbe: { at: 111111, nodeId: 'local', ok: true },
-    }
-
-    const first = renderAvailableAcpAgentsSection([agentB, sampleAgent])
-    const second = renderAvailableAcpAgentsSection([
-      sampleAgent,
-      { ...agentB, lastProbe: { at: 999999999, nodeId: 'local', ok: true } },
+  test('projectAcpModels maps enabled agents, thinkingLevels, helmxContextWindowKnown, location hints, and default fallback', () => {
+    const projected = projectAcpModels([
+      { ...sampleAgent, id: 'disabled-one', enabled: false },
+      {
+        ...sampleAgent,
+        id: 'codex',
+        name: 'Codex',
+        defaultNodeId: 'remote-1',
+        defaultCwd: '/srv/repo',
+        selectedModels: [
+          { id: 'm1', displayName: 'Model 1', supportedThinkingValues: ['low', 'high'] },
+          { id: 'm2', contextWindow: 200_000 },
+        ],
+      },
+      {
+        ...sampleAgent,
+        id: 'minimal-cli',
+        name: 'Minimal CLI',
+        defaultNodeId: 'local',
+        selectedModels: [],
+        defaultModelId: undefined,
+      },
+      {
+        ...sampleAgent,
+        id: 'unchecked-all',
+        name: 'Unchecked All',
+        defaultNodeId: 'local',
+        selectedModels: [],
+        defaultModelId: undefined,
+        lastProbe: { at: 1, nodeId: 'local', ok: true, availableModels: [{ id: 'a' }] },
+      },
     ])
-    assert.ok(first !== undefined)
-    assert.equal(first, second)
-    assert.ok(first.indexOf('acp:agy') < first.indexOf('acp:codex'))
-    assert.ok(!first.includes('999999999'))
 
-    // Remote agent with defaultCwd vs remote agent without defaultCwd
-    const remoteWithCwd: AcpAgentConfig = {
-      ...sampleAgent,
-      id: 'code2-repo',
-      defaultNodeId: 'code2',
-      defaultCwd: '/srv/repo',
+    assert.deepEqual(
+      projected.map((m) => m.id),
+      ['codex/m1', 'codex/m2', 'minimal-cli/default'],
+    )
+    const m1 = projected[0]!
+    assert.equal(m1.provider, 'acp')
+    assert.equal(m1.helmxContextWindowKnown, false)
+    assert.ok(m1.contextWindow > 0 && m1.maxTokens > 0)
+    assert.equal(m1.helmxDefaultNodeId, 'remote-1')
+    assert.equal(m1.helmxDefaultCwd, '/srv/repo')
+    assert.deepEqual(getSupportedThinkingLevels(m1), ['off', 'low', 'high'])
+
+    const m2 = projected[1]!
+    assert.equal(m2.contextWindow, 200_000)
+    assert.equal(m2.helmxContextWindowKnown, true)
+    assert.deepEqual(getSupportedThinkingLevels(m2), ['off'])
+
+    const def = projected[2]!
+    assert.equal(def.id, 'minimal-cli/default')
+    assert.equal(def.helmxContextWindowKnown, false)
+  })
+
+  test('cursor hashing ignores system messages, routes all 4 cases, enforces 32 KiB handoff & 2 KiB LLM summary, and scrubs retryable errors', () => {
+    const sys1: Message = { role: 'system', content: 'sys v1', timestamp: 1 }
+    const sys2: Message = { role: 'system', content: 'sys v2 changed dynamically', timestamp: 2 }
+    const u1: Message = { role: 'user', content: 'hello', timestamp: 3 }
+    const a1: AssistantMessage = {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'hi there' }],
+      api: 'acp-stdio',
+      provider: 'acp',
+      model: 'fake/m1',
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: 4,
     }
-    const remoteNoCwd: AcpAgentConfig = {
-      ...sampleAgent,
-      id: 'code2-raw',
-      defaultNodeId: 'code2',
+    const u2: Message = { role: 'user', content: 'follow up', timestamp: 5 }
+
+    const ns1 = extractNonSystemMessages([sys1, u1, a1, u2])
+    const ns2 = extractNonSystemMessages([sys2, u1, a1, u2])
+    assert.equal(computeNonSystemPrefixHash(ns1, 2), computeNonSystemPrefixHash(ns2, 2))
+
+    const baseBinding = {
+      agentId: 'fake',
+      acpSessionId: 'sess_1',
+      nodeId: 'local',
+      cwd: '/repo',
+      syncedNonSystemCount: 2,
+      syncedNonSystemHash: computeNonSystemPrefixHash(ns1, 2),
+      mcpAllowKey: 'k1',
+      mcpStatus: 'mounted' as const,
+      inFlight: false,
+      resumable: true,
+      loadable: false,
     }
-    const localWithCwd: AcpAgentConfig = {
-      ...sampleAgent,
-      id: 'local-repo',
-      defaultNodeId: 'local',
-      defaultCwd: '/srv/local-repo',
+
+    // Case 1a: warm reuse
+    assert.equal(
+      decideAcpTurnRoute({ binding: baseBinding, hasWarmSlot: true, agentId: 'fake', nodeId: 'local', cwd: '/repo', mcpAllowKey: 'k1', nonSystem: ns2 }).kind,
+      'incremental_warm',
+    )
+    // Case 1b: cold resume
+    assert.equal(
+      decideAcpTurnRoute({ binding: baseBinding, hasWarmSlot: false, agentId: 'fake', nodeId: 'local', cwd: '/repo', mcpAllowKey: 'k1', nonSystem: ns2 }).kind,
+      'incremental_cold_resume',
+    )
+    // Case 3: unresumable evicted rebuild
+    assert.equal(
+      decideAcpTurnRoute({ binding: { ...baseBinding, resumable: false, loadable: false }, hasWarmSlot: false, agentId: 'fake', nodeId: 'local', cwd: '/repo', mcpAllowKey: 'k1', nonSystem: ns2 }).kind,
+      'unresumable_rebuild',
+    )
+    // Case 4: crash recovery when inFlight === true
+    assert.equal(
+      decideAcpTurnRoute({ binding: { ...baseBinding, inFlight: true }, hasWarmSlot: true, agentId: 'fake', nodeId: 'local', cwd: '/repo', mcpAllowKey: 'k1', nonSystem: ns2 }).kind,
+      'crash_recovery',
+    )
+    // Case 2: LLM turn interleaved in tail -> fresh_new (never incremental!)
+    const llmInterleaved = extractNonSystemMessages([sys2, u1, a1, u2, a1, { role: 'user', content: 'back to acp', timestamp: 6 }])
+    assert.equal(
+      decideAcpTurnRoute({ binding: baseBinding, hasWarmSlot: true, agentId: 'fake', nodeId: 'local', cwd: '/repo', mcpAllowKey: 'k1', nonSystem: llmInterleaved }).kind,
+      'fresh_new',
+    )
+
+    // 32 KiB handoff truncation preserves head + tail + explicit omitted marker
+    const hugeMessages = Array.from({ length: 40 }, (_, i) =>
+      i % 2 === 0
+        ? { role: 'user' as const, content: `msg-${i} ${'x'.repeat(2000)}`, timestamp: i }
+        : {
+            role: 'assistant' as const,
+            content: [{ type: 'text' as const, text: `reply-${i} ${'y'.repeat(2000)}` }],
+            api: 'acp-stdio',
+            provider: 'acp',
+            model: 'fake/m1',
+            usage: a1.usage,
+            stopReason: 'stop' as const,
+            timestamp: i,
+          },
+    )
+    const handoff = buildConversationHistoryHandoff(hugeMessages)!
+    assert.ok(Buffer.byteLength(handoff, 'utf8') <= ACP_HANDOFF_BUDGET_BYTES)
+    assert.ok(handoff.includes('msg-0'))
+    assert.ok(handoff.includes('reply-39'))
+    assert.ok(handoff.includes('omitted to fit 32 KiB handoff budget'))
+
+    // <= 2 KiB LLM switchback summary
+    const bigSummary = buildAcpWorkspaceHandoffSummary(
+      [
+        {
+          turnId: 't1',
+          taskId: 1,
+          attempt: 1,
+          agentId: 'fake',
+          agentName: 'Fake ACP',
+          model: 'acp/fake/m1',
+          upstreamModelId: 'm1',
+          nodeId: 'local',
+          cwd: '/repo',
+          status: 'completed',
+          completedToolCount: 15,
+          toolCalls: Array.from({ length: 15 }, (_, i) => ({
+            toolCallId: `tc_${i}`,
+            title: `Edit file_${i}.ts ${'z'.repeat(120)}`,
+            kind: 'edit',
+            status: 'completed',
+            inputPreview: `path=src/file_${i}.ts`,
+            outputPreview: `exit=0 ok ${'w'.repeat(100)}`,
+          })),
+          outputPreview: 'done',
+          mcpStatus: 'mounted',
+          assistantTimestamp: 100,
+          startedAt: 90,
+          updatedAt: 100,
+          finishedAt: 100,
+        },
+      ],
+      (s) => s,
+    )!
+    assert.ok(Buffer.byteLength(bigSummary, 'utf8') <= ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES)
+    assert.ok(bigSummary.includes('<acp_workspace_summary readonly="true">'))
+
+    // Post-dispatch error formatting is strictly non-retryable even on retry-triggering substrings
+    for (const rawErr of [
+      new HelmxError('acp_transport_closed', '502 connection closed / process terminated timeout', 502),
+      new Error('socket hang up ECONNRESET 503 overloaded'),
+    ]) {
+      const msg = formatNonRetryablePostDispatchError(rawErr, (s) => s)
+      assert.equal(isRetryableAssistantError({ stopReason: 'error', errorMessage: msg } as AssistantMessage), false)
     }
-    const rendered = renderAvailableAcpAgentsSection([remoteNoCwd, remoteWithCwd, localWithCwd])!
-    assert.ok(rendered.includes('defaultNode: "code2", defaultCwd: "/srv/repo"'))
-    assert.ok(rendered.includes('defaultNode: "code2" (requires explicit cwd from other nodes)'))
-    assert.ok(rendered.includes('defaultNode: "local", defaultCwd: "/srv/local-repo"'))
-    assert.equal(rendered, renderAvailableAcpAgentsSection([localWithCwd, remoteWithCwd, remoteNoCwd]))
   })
 
   test('defaultCwd validation, resolveAcpRequestedTarget single source, and pool dirty check', () => {

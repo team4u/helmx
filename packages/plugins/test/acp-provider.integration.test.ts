@@ -1,0 +1,821 @@
+/**
+ * Real-Hub integration tests for `builtin:acp` Phase 2A (first-class runtime model provider):
+ * Covers Test Matrix T1, T2, T3, T4, T5, T6, T7, T12 plus strict location rule,
+ * `priority: 250` model-inheritance target alignment, and `429 acp_nested_capacity_risk`.
+ */
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, test } from 'vitest'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
+import { createHelmx } from '../../hub/src/app.js'
+import { createPluginBuildProvider } from '@helmx/plugin-build'
+import {
+  HelmxError,
+  type AgentSpawnRequest,
+  type NotificationEvent,
+  type PluginDefinition,
+} from '@helmx/protocol'
+import {
+  ACP_PLUGIN_ID,
+  ACP_RUNTIME_DOC,
+  ACP_SESSION_DOC,
+  ACP_TURNS_DOC,
+  ACP_WORKSPACE_HANDOFF_SECTION_ID,
+  type AcpConversationBinding,
+  type AcpSessionRuntimeDoc,
+  type AcpTurnsSessionDoc,
+} from '../src/acp.js'
+import { makeFauxProvider, waitFor } from './helpers/plugin-test-env.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const FAKE_ACP_CLI = join(HERE, 'acp-fake-cli.mjs')
+
+function readStateEvents(stateFile: string): Array<Record<string, unknown>> {
+  if (!existsSync(stateFile)) return []
+  try {
+    return JSON.parse(readFileSync(stateFile, 'utf8')) as Array<Record<string, unknown>>
+  } catch {
+    return []
+  }
+}
+
+function readSessionDocRow(
+  dataDir: string,
+  pluginId: string,
+  name: string,
+  conversationId: number,
+): unknown {
+  const db = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
+  try {
+    const row = db
+      .prepare(
+        'SELECT value FROM helmx_plugin_session_docs WHERE plugin_id = ? AND name = ? AND conversation_id = ?',
+      )
+      .get(pluginId, name, conversationId) as { value?: string } | undefined
+    return row?.value !== undefined ? JSON.parse(row.value) : undefined
+  } finally {
+    db.close()
+  }
+}
+
+function writeSessionDocRow(
+  dataDir: string,
+  pluginId: string,
+  name: string,
+  conversationId: number,
+  value: unknown,
+): void {
+  const db = new DatabaseSync(join(dataDir, 'state.sqlite'))
+  try {
+    db.prepare(
+      `INSERT INTO helmx_plugin_session_docs (plugin_id, name, conversation_id, value, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(plugin_id, name, conversation_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(pluginId, name, conversationId, JSON.stringify(value), Date.now())
+  } finally {
+    db.close()
+  }
+}
+
+async function openHubStack(
+  prefix: string,
+  opts?: {
+    dataDir?: string
+    repoDir?: string
+    extraPlugins?: PluginDefinition[]
+  },
+) {
+  const ownsRoot = opts?.dataDir === undefined
+  const rootDir = opts?.dataDir === undefined ? mkdtempSync(join(tmpdir(), prefix)) : dirname(opts.dataDir)
+  const dataDir = opts?.dataDir ?? join(rootDir, 'data')
+  const repoDir = opts?.repoDir ?? join(rootDir, 'repo')
+  mkdirSync(dataDir, { recursive: true })
+  mkdirSync(repoDir, { recursive: true })
+
+  const faux = makeFauxProvider()
+  const app = await createHelmx({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    cwd: repoDir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+    externalSkillRoots: [],
+  })
+  await app.kernel.plugins.disable('builtin:title').catch(() => {})
+  if (opts?.extraPlugins) {
+    for (const plugin of opts.extraPlugins) {
+      await app.kernel.plugins.register(plugin)
+    }
+  }
+
+  const notifications: NotificationEvent[] = []
+  const unsubNotif = app.kernel.events.subscribe((frame) => {
+    if (frame.event.type === 'notification') {
+      notifications.push(frame.event as NotificationEvent)
+    }
+  })
+
+  const rootConv = app.kernel.conversations
+    .listConversations()
+    .find((c) => c.profileId === 'assistant' && c.parentConversationId === undefined)
+  assert.ok(rootConv !== undefined, 'Expected default top-level assistant conversation')
+
+  return {
+    rootDir,
+    dataDir,
+    repoDir,
+    faux,
+    app,
+    kernel: app.kernel,
+    rootConvId: rootConv.id,
+    notifications,
+    async close(keepDisk = false) {
+      unsubNotif()
+      await app.close().catch(() => {})
+      if (ownsRoot && !keepDisk) {
+        rmSync(rootDir, { recursive: true, force: true })
+      }
+    },
+  }
+}
+
+async function saveFakeAcpAgent(
+  kernel: Awaited<ReturnType<typeof openHubStack>>['kernel'],
+  overrides: {
+    id: string
+    name?: string
+    enabled?: boolean
+    defaultNodeId?: string
+    defaultCwd?: string
+    approvalMode?: 'auto' | 'ask'
+    maxConcurrentSessions?: number
+    env?: Record<string, string>
+    selectedModels?: Array<{
+      id: string
+      displayName?: string
+      thinkingOptionId?: string
+      supportedThinkingValues?: string[]
+      contextWindow?: number
+    }>
+  },
+): Promise<void> {
+  await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'save', {
+    id: overrides.id,
+    name: overrides.name ?? `Fake ${overrides.id}`,
+    enabled: overrides.enabled ?? true,
+    defaultNodeId: overrides.defaultNodeId ?? 'local',
+    ...(overrides.defaultCwd !== undefined ? { defaultCwd: overrides.defaultCwd } : {}),
+    command: process.execPath,
+    args: [FAKE_ACP_CLI],
+    env: overrides.env ?? {},
+    approvalMode: overrides.approvalMode ?? 'auto',
+    maxConcurrentSessions: overrides.maxConcurrentSessions ?? 4,
+    selectedModels: overrides.selectedModels ?? [
+      {
+        id: 'fake-model-1',
+        displayName: 'Fake Model 1',
+        thinkingOptionId: 'thought_level',
+        supportedThinkingValues: ['low', 'high'],
+      },
+    ],
+  })
+}
+
+function localizedBodyText(body: NotificationEvent['body']): string {
+  if (typeof body === 'string') return body
+  if (!body) return ''
+  return [body['zh-CN'], body.en].filter((v): v is string => typeof v === 'string').join(' ')
+}
+
+async function waitForConvIdle(
+  kernel: Awaited<ReturnType<typeof openHubStack>>['kernel'],
+  convId: number,
+  expectedMinCompletionSeq: number,
+) {
+  await waitFor(
+    () => {
+      const c = kernel.conversations.getConversation(convId)
+      return (
+        c.completionSeq >= expectedMinCompletionSeq &&
+        (c.status === 'idle' || c.status === 'done' || c.status === 'error')
+      )
+    },
+    { timeoutMs: 15_000 },
+  )
+  return kernel.conversations.getConversation(convId)
+}
+
+describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
+  test('T1: provider catalog projection, thinkingLevels, default fallback, hot refresh, stateless 409 rejection', async () => {
+    const stack = await openHubStack('helmx-acp-t1-')
+    const stateFile = join(stack.rootDir, 't1-state.json')
+    try {
+      const { kernel } = stack
+      const modelsChangedEvents: unknown[] = []
+      const unsub = kernel.events.subscribe((frame) => {
+        if (frame.event.type === 'models.changed') modelsChangedEvents.push(frame.event)
+      })
+
+      const otherDir = join(stack.rootDir, 'other-dir')
+      mkdirSync(otherDir, { recursive: true })
+
+      await saveFakeAcpAgent(kernel, {
+        id: 'fake',
+        defaultNodeId: 'local',
+        defaultCwd: otherDir,
+        env: { FAKE_ACP_STATE_FILE: stateFile },
+        selectedModels: [
+          {
+            id: 'm1',
+            displayName: 'Fake M1',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'high'],
+          },
+        ],
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'bare',
+        defaultNodeId: 'local',
+        env: { FAKE_ACP_NO_MODELS: '1', FAKE_ACP_STATE_FILE: stateFile },
+        selectedModels: [],
+      })
+
+      const catalog = await kernel.models.listModels()
+      const m1Entry = catalog.models.find((m) => m.provider === 'acp' && m.modelId === 'fake/m1')
+      assert.ok(m1Entry !== undefined, 'acp/fake/m1 should be projected in ModelCatalog')
+      assert.equal(m1Entry.available, true)
+      assert.equal(m1Entry.executionMode, 'agent_turn')
+      assert.equal(m1Entry.contextWindow, undefined, 'unprobed ACP contextWindow must be omitted')
+      assert.equal(m1Entry.defaultNodeId, 'local')
+      assert.equal(m1Entry.defaultCwd, otherDir)
+      assert.deepEqual(catalog.thinkingLevels['acp/fake/m1'], ['off', 'low', 'high'])
+
+      const bareDefault = catalog.models.find((m) => m.provider === 'acp' && m.modelId === 'bare/default')
+      assert.ok(bareDefault !== undefined, 'agent with empty selectedModels and no probed list exposes /default')
+      assert.equal(bareDefault.executionMode, 'agent_turn')
+      assert.ok(modelsChangedEvents.length >= 2, 'acp.save should broadcast models.changed')
+
+      // Stateless completeConversationText MUST reject with 409 acp_stateless_completion_unsupported and spawn 0 processes
+      await assert.rejects(
+        kernel.conversations.completeConversationText({
+          model: 'acp/fake/m1',
+          systemPrompt: 'Summarize',
+          text: 'hello',
+        }),
+        (err: unknown) =>
+          err instanceof HelmxError &&
+          err.code === 'acp_stateless_completion_unsupported' &&
+          err.status === 409,
+      )
+      assert.equal(readStateEvents(stateFile).length, 0, 'stateless completion must never spawn ACP CLI')
+
+      // Removing agent removes its models immediately
+      await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'remove', { id: 'bare' })
+      const afterRemove = await kernel.models.listModels()
+      assert.equal(
+        afterRemove.models.find((m) => m.provider === 'acp' && m.modelId === 'bare/default'),
+        undefined,
+      )
+
+      unsub()
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T2: 2 turns on ACP with dynamic system prompt mutation reuse same acpSessionId, stream pure AssistantMessage, and never drift cwd', async () => {
+    let sysCounter = 0
+    const mutatingPlugin: PluginDefinition = {
+      id: 'test:sys-mutator',
+      definePlugin(ctx) {
+        ctx.hook.onBeforeTurn((turn) => {
+          sysCounter += 1
+          const without = turn.sections.filter((s) => s.id !== 'test.dynamic')
+          return {
+            action: 'transform',
+            value: {
+              ...turn,
+              sections: [...without, { id: 'test.dynamic', text: `dynamic-system-tick-${sysCounter}` }],
+            },
+          }
+        })
+      },
+    }
+
+    const stack = await openHubStack('helmx-acp-t2-', { extraPlugins: [mutatingPlugin] })
+    const stateFile = join(stack.rootDir, 't2-state.json')
+    const defaultOtherCwd = join(stack.rootDir, 'different-default-cwd')
+    mkdirSync(defaultOtherCwd, { recursive: true })
+    try {
+      const { kernel, rootConvId, repoDir } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'fake',
+        defaultNodeId: 'local',
+        defaultCwd: defaultOtherCwd,
+        env: { FAKE_ACP_STATE_FILE: stateFile },
+      })
+
+      await kernel.conversations.updateConversation(rootConvId, {
+        model: 'acp/fake/fake-model-1',
+        thinkingLevel: 'high',
+      })
+
+      // Turn 1
+      await kernel.conversations.submitInput(rootConvId, 'first message')
+      const after1 = await waitForConvIdle(kernel, rootConvId, 1)
+      assert.equal(after1.status, 'done')
+
+      // Turn 2 (system prompt mutated by test:sys-mutator -> non-system cursor MUST still match!)
+      await kernel.conversations.submitInput(rootConvId, 'second message')
+      const after2 = await waitForConvIdle(kernel, rootConvId, 2)
+      assert.equal(after2.status, 'done')
+
+      const events = readStateEvents(stateFile)
+      const news = events.filter((e) => e['event'] === 'session/new')
+      const prompts = events.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(news.length, 1, 'should open session/new only once across 2 turns despite system prompt changes')
+      assert.equal(news[0]!['cwd'], repoDir, 'existing conversation must strictly use turnCtx.cwd, never agent.defaultCwd')
+      assert.equal(prompts.length, 2)
+      assert.equal(prompts[0]!['sessionId'], prompts[1]!['sessionId'], 'turn 2 must reuse same acpSessionId')
+      assert.equal(prompts[1]!['promptText'], 'second message', 'turn 2 must send only incremental user prompt')
+
+      // Verify pure AssistantMessage (thinking + text, NO toolCall, NO appended machine summary, real usage)
+      const detail = await kernel.conversations.getConversationDetail(rootConvId)
+      const assistantEntries = detail.entries.filter((e) => e.kind === 'pi.assistant')
+      assert.equal(assistantEntries.length, 2)
+      for (const entry of assistantEntries) {
+        const msg = entry.model?.[0] as {
+          content?: Array<{ type: string; text?: string; thinking?: string }>
+          stopReason?: string
+          usage?: { input: number; output: number; totalTokens: number }
+          responseId?: string
+        }
+        assert.equal(msg.stopReason, 'stop')
+        assert.ok(msg.content?.some((b) => b.type === 'thinking' && b.thinking?.includes('Analyzing')))
+        assert.ok(msg.content?.some((b) => b.type === 'text' && b.text?.includes('echo=')))
+        assert.equal(
+          msg.content?.some((b) => b.type === 'toolCall'),
+          false,
+          'must NOT emit unpaired bare toolCall blocks into AssistantMessage.content',
+        )
+        assert.ok((msg.usage?.totalTokens ?? 0) > 0, 'real ACP token usage must settle on AssistantMessage')
+        assert.ok(typeof msg.responseId === 'string' && msg.responseId.startsWith('acp_turn_'))
+      }
+
+      // Verify dual-channel public sessionDocs (`acp_turns` & `acp_runtime`)
+      const turnsPub = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId)
+      const turnsValue = turnsPub.value as AcpTurnsSessionDoc
+      assert.equal(turnsValue.activeTurn, null)
+      assert.equal(turnsValue.turns.length, 2)
+      assert.equal(turnsValue.turns[0]!.toolCalls.length, 1)
+      assert.equal(turnsValue.turns[0]!.toolCalls[0]!.title, 'Read files')
+
+      const runtimePub = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, rootConvId)
+      const runtimeValue = runtimePub.value as AcpSessionRuntimeDoc
+      assert.equal(runtimeValue.processState, 'warm')
+      assert.equal(runtimeValue.agentId, 'fake')
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T3: cross-model switch LLM -> ACP (handoff) -> LLM (<=2 KiB workspace summary once, then zero injection)', async () => {
+    const observedSections: Array<{ turn: number; sections: Array<{ id: string; text: string }> }> = []
+    let turnNum = 0
+    const observerPlugin: PluginDefinition = {
+      id: 'test:section-observer',
+      definePlugin(ctx) {
+        ctx.hook.onBeforeTurn(
+          (turn) => {
+            turnNum += 1
+            observedSections.push({
+              turn: turnNum,
+              sections: turn.sections.map((s) => ({ id: s.id, text: s.text })),
+            })
+            return { action: 'continue' }
+          },
+          { priority: -200 },
+        )
+      },
+    }
+
+    const stack = await openHubStack('helmx-acp-t3-', { extraPlugins: [observerPlugin] })
+    const stateFile = join(stack.rootDir, 't3-state.json')
+    try {
+      const { kernel, faux, rootConvId } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'fake',
+        env: { FAKE_ACP_STATE_FILE: stateFile },
+      })
+
+      // Turn 1 & 2 on ordinary LLM
+      faux.setResponses([
+        fauxAssistantMessage('llm-reply-1'),
+        fauxAssistantMessage('llm-reply-2'),
+        fauxAssistantMessage('llm-reply-4-after-acp'),
+        fauxAssistantMessage('llm-reply-5-no-repeat'),
+      ])
+      await kernel.conversations.submitInput(rootConvId, 'llm-user-1')
+      await waitForConvIdle(kernel, rootConvId, 1)
+      await kernel.conversations.submitInput(rootConvId, 'llm-user-2')
+      await waitForConvIdle(kernel, rootConvId, 2)
+
+      // Turn 3: switch to ACP
+      await kernel.conversations.updateConversation(rootConvId, { model: 'acp/fake/fake-model-1' })
+      await kernel.conversations.submitInput(rootConvId, 'acp-turn-3-edit')
+      await waitForConvIdle(kernel, rootConvId, 3)
+
+      const prompts = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
+      assert.equal(prompts.length, 1)
+      const p3 = String(prompts[0]!['promptText'])
+      assert.ok(p3.includes('<conversation_history_handoff>'), 'switching LLM->ACP must include handoff block')
+      assert.ok(p3.includes('llm-user-1') && p3.includes('llm-reply-2'))
+      assert.ok(p3.includes('acp-turn-3-edit'))
+
+      // Turn 4: switch back to ordinary LLM -> should inject concise <=2 KiB `<acp_workspace_summary>`
+      await kernel.conversations.updateConversation(rootConvId, { model: 'faux/faux-1' })
+      await kernel.conversations.submitInput(rootConvId, 'llm-turn-4-check')
+      const after4 = await waitForConvIdle(kernel, rootConvId, 4)
+      assert.equal(after4.status, 'done')
+
+      const turn3Sec = observedSections[2]!.sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)
+      assert.equal(turn3Sec, undefined, 'ACP turn itself must receive ZERO workspace handoff injection')
+
+      const turn4Sec = observedSections[3]!.sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)
+      assert.ok(turn4Sec !== undefined, 'LLM turn immediately after ACP must receive workspace summary section')
+      assert.ok(Buffer.byteLength(turn4Sec.text, 'utf8') <= 2048)
+      assert.ok(turn4Sec.text.includes('Read files'))
+
+      // Turn 5: ordinary LLM continues -> already absorbed, ZERO injection!
+      await kernel.conversations.submitInput(rootConvId, 'llm-turn-5-next')
+      await waitForConvIdle(kernel, rootConvId, 5)
+      const turn5Sec = observedSections[4]!.sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)
+      assert.equal(turn5Sec, undefined, 'subsequent LLM turns must receive ZERO repeated injection')
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T4: rewind invalidates non-system cursor and rebuilds fresh session/new', async () => {
+    const stack = await openHubStack('helmx-acp-t4-')
+    const stateFile = join(stack.rootDir, 't4-state.json')
+    try {
+      const { kernel, rootConvId } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'fake',
+        env: { FAKE_ACP_STATE_FILE: stateFile },
+      })
+      await kernel.conversations.updateConversation(rootConvId, { model: 'acp/fake/fake-model-1' })
+
+      await kernel.conversations.submitInput(rootConvId, 'turn-1-alpha')
+      await waitForConvIdle(kernel, rootConvId, 1)
+      await kernel.conversations.submitInput(rootConvId, 'turn-2-beta')
+      await waitForConvIdle(kernel, rootConvId, 2)
+
+      // Find the second user entry to rewind/replace from it
+      const detail = await kernel.conversations.getConversationDetail(rootConvId)
+      const userEntries = detail.entries.filter(
+        (e) => Array.isArray(e.model) && (e.model[0] as { role?: string } | undefined)?.role === 'user',
+      )
+      assert.ok(userEntries.length >= 2)
+      const secondUserEntryId = Number(userEntries[1]!.id)
+
+      await kernel.conversations.submitInput(rootConvId, 'turn-2-rewound-gamma', {
+        replaceFromEntryId: secondUserEntryId,
+      })
+      await waitForConvIdle(kernel, rootConvId, 3)
+
+      const news = readStateEvents(stateFile).filter((e) => e['event'] === 'session/new')
+      assert.equal(news.length, 2, 'rewind must invalidate cursor and open a fresh session/new')
+      assert.notEqual(news[0]!['sessionId'], news[1]!['sessionId'])
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T5: unresumable evicted rebuild emits info notice; persisted inFlight=true crash recovery emits warning notice and resets inFlight=false', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'helmx-acp-t5-'))
+    const dataDir = join(rootDir, 'data')
+    const repoDir = join(rootDir, 'repo')
+    const stateFile = join(rootDir, 't5-state.json')
+    try {
+      // Part A: Unresumable agent parked -> rebuild + info notification
+      const stack1 = await openHubStack('helmx-acp-t5a-', { dataDir, repoDir })
+      const convId = stack1.rootConvId
+      try {
+        await saveFakeAcpAgent(stack1.kernel, {
+          id: 'unres',
+          env: {
+            FAKE_ACP_STATE_FILE: stateFile,
+            FAKE_ACP_RESUMABLE: '0',
+            FAKE_ACP_LOADABLE: '0',
+          },
+        })
+        await stack1.kernel.conversations.updateConversation(convId, { model: 'acp/unres/fake-model-1' })
+
+        await stack1.kernel.conversations.submitInput(convId, 'unres-turn-1')
+        await waitForConvIdle(stack1.kernel, convId, 1)
+
+        // Park warm idle process -> slot is evicted and runtime doc flips to standby
+        const parked = (await stack1.kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'park', {
+          agentId: 'unres',
+        })) as { parkedProcesses: number }
+        assert.equal(parked.parkedProcesses, 1)
+        const runtimeAfterPark = stack1.kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, convId)
+          .value as AcpSessionRuntimeDoc
+        assert.equal(runtimeAfterPark.processState, 'standby')
+
+        // Turn 2 -> prefix matches, but agent cannot cold resume -> fresh session/new + handoff + info notice
+        await stack1.kernel.conversations.submitInput(convId, 'unres-turn-2')
+        await waitForConvIdle(stack1.kernel, convId, 2)
+
+        const news = readStateEvents(stateFile).filter((e) => e['event'] === 'session/new')
+        assert.equal(news.length, 2, 'unresumable evicted process must rebuild via session/new')
+        const infoNotice = stack1.notifications.find(
+          (n) => n.conversationId === convId && n.level === 'info' && localizedBodyText(n.body).includes('不支持跨进程恢复'),
+        )
+        assert.ok(infoNotice !== undefined, 'must emit info notice on unresumable rebuild')
+      } finally {
+        await stack1.close(true)
+      }
+
+      // Part B: Simulate Hub crash mid-flight (`inFlight: true` in SQLite `acp_session`) and restart Hub
+      const persistedBefore = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
+      assert.equal(persistedBefore.inFlight, false)
+      writeSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId, {
+        ...persistedBefore,
+        inFlight: true,
+      })
+
+      const stack2 = await openHubStack('helmx-acp-t5b-', { dataDir, repoDir })
+      try {
+        const beforeSeq = stack2.kernel.conversations.getConversation(convId).completionSeq
+        await stack2.kernel.conversations.submitInput(convId, 'after-crash-recovery')
+        await waitForConvIdle(stack2.kernel, convId, beforeSeq + 1)
+
+        const prompts = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
+        const lastPrompt = String(prompts[prompts.length - 1]!['promptText'])
+        assert.ok(
+          lastPrompt.includes('<interruption_recovery>'),
+          'inFlight=true crash recovery must attach interruption check prompt',
+        )
+        const warnNotice = stack2.notifications.find(
+          (n) => n.conversationId === convId && n.level === 'warning' && localizedBodyText(n.body).includes('意外中断'),
+        )
+        assert.ok(warnNotice !== undefined, 'crash recovery must emit observable warning notification')
+      } finally {
+        await stack2.close(true)
+      }
+
+      const persistedAfter = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
+      assert.equal(persistedAfter.inFlight, false, 'inFlight must reset to false after recovery settlement')
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  test('T6: steer/followUp queue without triggering session/cancel; explicit abortConversation sends session/cancel -> aborted', async () => {
+    const stack = await openHubStack('helmx-acp-t6-')
+    const stateFile = join(stack.rootDir, 't6-state.json')
+    const gateFile = join(stack.rootDir, 't6-gate.txt')
+    try {
+      const { kernel, rootConvId } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'gated',
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile,
+          FAKE_ACP_LIVE_GATE_FILE: gateFile,
+        },
+      })
+      await kernel.conversations.updateConversation(rootConvId, { model: 'acp/gated/fake-model-1' })
+
+      // Start turn 1 and wait until ACP is live in-flight (activeTurn populated)
+      await kernel.conversations.submitInput(rootConvId, 'turn-1-running')
+      await waitFor(
+        () => {
+          const doc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId)
+            .value as AcpTurnsSessionDoc | null
+          return doc?.activeTurn?.status === 'running'
+        },
+        { timeoutMs: 10_000 },
+      )
+
+      // Busy agent modification/removal MUST reject with 409 acp_agent_busy
+      await assert.rejects(
+        kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'remove', { id: 'gated' }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_busy' && err.status === 409,
+      )
+
+      // Queue steer and followUp while turn 1 is active
+      await kernel.conversations.submitInput(rootConvId, 'queued-steer', { whenBusy: 'steer' })
+      await kernel.conversations.submitInput(rootConvId, 'queued-followup', { whenBusy: 'followUp' })
+
+      // Neither steer nor followUp should have sent session/cancel
+      const cancelsBeforeRelease = readStateEvents(stateFile).filter((e) => e['event'] === 'session/cancel')
+      assert.equal(cancelsBeforeRelease.length, 0, 'steer/followUp must NOT trigger session/cancel')
+
+      // Release gate -> turn 1 completes, then queued inputs run sequentially
+      writeFileSync(gateFile, 'OK', 'utf8')
+      await waitFor(
+        () => {
+          const prompts = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
+          const c = kernel.conversations.getConversation(rootConvId)
+          return prompts.length >= 2 && (c.status === 'done' || c.status === 'idle')
+        },
+        { timeoutMs: 15_000 },
+      )
+      assert.equal(
+        readStateEvents(stateFile).filter((e) => e['event'] === 'session/cancel').length,
+        0,
+        'no session/cancel should be emitted during normal queued steer/followUp execution',
+      )
+
+      // Second conversation: explicit abortConversation sends session/cancel and settles aborted
+      const stateFile2 = join(stack.rootDir, 't6-abort-state.json')
+      await saveFakeAcpAgent(kernel, {
+        id: 'hanging',
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile2,
+          FAKE_ACP_HANG_MS: '8000',
+        },
+      })
+      const conv2 = await kernel.conversations.createConversation({
+        title: 'abort-test',
+        model: 'acp/hanging/fake-model-1',
+      })
+      await kernel.conversations.submitInput(conv2.id, 'hang-and-abort')
+      await waitFor(
+        () => readStateEvents(stateFile2).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+      await kernel.conversations.abortConversation(conv2.id)
+      await waitFor(
+        () => {
+          const c = kernel.conversations.getConversation(conv2.id)
+          return c.status === 'idle' || c.status === 'done'
+        },
+        { timeoutMs: 10_000 },
+      )
+      const cancels = readStateEvents(stateFile2).filter((e) => e['event'] === 'session/cancel')
+      assert.ok(cancels.length >= 1, 'explicit abortConversation must send session/cancel')
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T7: side-effect non-replay guard stops auto-retry on post-dispatch crash; manual continue executes as new task', async () => {
+    const stack = await openHubStack('helmx-acp-t7-')
+    const stateFile = join(stack.rootDir, 't7-state.json')
+    const crashOnceFile = join(stack.rootDir, 't7-crash-once.flag')
+    try {
+      const { kernel, rootConvId } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'crasher',
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile,
+          FAKE_ACP_CRASH_ON_PROMPT: '1',
+          FAKE_ACP_CRASH_ONCE_FILE: crashOnceFile,
+        },
+      })
+      await kernel.conversations.updateConversation(rootConvId, { model: 'acp/crasher/fake-model-1' })
+
+      await kernel.conversations.submitInput(rootConvId, 'do-side-effect')
+      await waitFor(
+        () => kernel.conversations.getConversation(rootConvId).status === 'error',
+        { timeoutMs: 15_000 },
+      )
+      const afterCrash = kernel.conversations.getConversation(rootConvId)
+      assert.equal(afterCrash.status, 'error')
+
+      // Strictly 1 session/prompt dispatched — GenerationTask did NOT auto-replay!
+      const promptsAfterCrash = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
+      assert.equal(promptsAfterCrash.length, 1, 'must NOT auto-replay session/prompt after crash')
+
+      // Human manually triggers Continue -> new taskId runs and succeeds
+      await kernel.conversations.continueConversation(rootConvId)
+      await waitFor(
+        () => kernel.conversations.getConversation(rootConvId).status === 'done',
+        { timeoutMs: 15_000 },
+      )
+      const afterContinue = kernel.conversations.getConversation(rootConvId)
+      assert.equal(afterContinue.status, 'done')
+      const promptsAfterContinue = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
+      assert.equal(promptsAfterContinue.length, 2, 'manual Continue should dispatch the 2nd prompt')
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T12 + priority:250 inheritance & nested capacity guard: liveTasks blocks disable, idle disable cleans catalog, delete cascades sessionDocs, nested sync 429', async () => {
+    const stack = await openHubStack('helmx-acp-t12-')
+    const stateFile = join(stack.rootDir, 't12-state.json')
+    const gateFile = join(stack.rootDir, 't12-gate.txt')
+    const defaultCwd = join(stack.rootDir, 'agent-default-cwd')
+    mkdirSync(defaultCwd, { recursive: true })
+    try {
+      const { kernel, rootConvId, dataDir } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'cap1',
+        defaultNodeId: 'local',
+        defaultCwd,
+        maxConcurrentSessions: 1,
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile,
+          FAKE_ACP_LIVE_GATE_FILE: gateFile,
+        },
+      })
+
+      // Priority 250 inheritance test: set global defaultModel -> acp/cap1/fake-model-1, omit model/nodeId/cwd on spawn
+      await kernel.models.setDefaultModel('acp/cap1/fake-model-1')
+      let seenReq: AgentSpawnRequest | undefined
+      await kernel.plugins.runHookAround(
+        'agent_spawn',
+        {
+          parentConversationId: rootConvId,
+          prompt: 'pre-worktree check',
+        } satisfies AgentSpawnRequest,
+        async (req) => {
+          seenReq = req
+          return 'ok'
+        },
+      )
+      assert.equal(seenReq?.nodeId, 'local')
+      assert.equal(seenReq?.cwd, defaultCwd, 'priority 250 must resolve global defaultModel and fill agent.defaultCwd')
+      await kernel.models.setDefaultModel('faux/faux-1')
+
+      // Start an in-flight turn on conv2 (maxConcurrentSessions = 1)
+      const conv2 = await kernel.conversations.createConversation({
+        title: 't12-conv',
+        model: 'acp/cap1/fake-model-1',
+      })
+      await kernel.conversations.submitInput(conv2.id, 'hold-slot-1')
+      await waitFor(
+        () => {
+          const doc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv2.id)
+            .value as AcpTurnsSessionDoc | null
+          return doc?.activeTurn?.status === 'running'
+        },
+        { timeoutMs: 10_000 },
+      )
+
+      // 1) Synchronous nested spawn targeting same agentId while parent holds the only slot -> 429 acp_nested_capacity_risk
+      await assert.rejects(
+        kernel.plugins.runHookAround(
+          'agent_spawn',
+          {
+            parentConversationId: conv2.id,
+            model: 'acp/cap1/fake-model-1',
+            prompt: 'sync nested child',
+          } satisfies AgentSpawnRequest,
+          async () => 'should-not-run',
+        ),
+        (err: unknown) => err instanceof HelmxError && err.code === 'acp_nested_capacity_risk' && err.status === 429,
+      )
+
+      // 2) While turn is in flight, disabling builtin:acp is hard-blocked with 409 plugin_has_live_tasks
+      await assert.rejects(
+        kernel.plugins.disable(ACP_PLUGIN_ID),
+        (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
+      )
+
+      // Release gate and wait for settlement
+      writeFileSync(gateFile, 'OK', 'utf8')
+      await waitForConvIdle(kernel, conv2.id, 1)
+
+      // Verify durable rows exist before delete
+      assert.ok(readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, conv2.id) !== undefined)
+      assert.ok(readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, conv2.id) !== undefined)
+
+      // 3) Deleting conversation atomically cascades both acp_session & acp_turns rows
+      await kernel.conversations.deleteConversation(conv2.id)
+      assert.equal(readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, conv2.id), undefined)
+      assert.equal(readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, conv2.id), undefined)
+
+      // 4) Idle plugin disables cleanly (after turn_settled finishes) and acp/* disappears from ModelCatalog immediately
+      await waitFor(
+        async () => {
+          try {
+            await kernel.plugins.disable(ACP_PLUGIN_ID)
+            return true
+          } catch (err) {
+            if (err instanceof HelmxError && err.code === 'plugin_has_live_tasks') return false
+            throw err
+          }
+        },
+        { timeoutMs: 5_000 },
+      )
+      const catalogAfterDisable = await kernel.models.listModels()
+      assert.equal(
+        catalogAfterDisable.models.some((m) => m.provider === 'acp'),
+        false,
+        'disabling builtin:acp must immediately remove all acp/* models from ModelCatalog',
+      )
+    } finally {
+      await stack.close()
+    }
+  })
+})

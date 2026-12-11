@@ -1,5 +1,5 @@
 /**
- * ACP process pool, execution lifecycle manager, cold/warm resume, `onAgentSpawn` execution,
+ * ACP process pool, execution lifecycle manager, cold/warm resume, conversation/Swarm MCP wiring,
  * `probe`, secret redaction management, and KV reconciliation for `builtin:acp`.
  */
 import {
@@ -7,25 +7,20 @@ import {
   HelmxError,
   errorMessageOf,
   isJsonObject,
-  redactJsonValue,
-  type AgentSpawnRequest,
   type HelmxPluginContext,
   type PluginDocHandle,
   type PluginKvHandle,
   type ScopedProcessTokenHandle,
 } from '@helmx/protocol'
-import { synthesizeExternalProfileAllowActions } from '../external-mcp-allowlist.js'
 import {
-  createKeyedQueue,
+  synthesizeExternalProfileAllowActions,
+  type SynthesizeExternalAllowActionsOptions,
+} from '../external-mcp-allowlist.js'
+import {
   getConversationOrUndefined,
   listAllKvEntries,
 } from '../shared-helpers.js'
-import {
-  buildSchemaPromptSuffix,
-  buildSchemaRetryPrompt,
-  extractAndValidateJsonForSchema,
-  handleAcpInboundRequest,
-} from './ask-bridge.js'
+import { handleAcpInboundRequest } from './ask-bridge.js'
 import {
   ACP_CANCEL_DRAIN_MS,
   ACP_EXECUTION_MAX_ENTRIES,
@@ -36,9 +31,6 @@ import {
   ACP_PROBE_TIMEOUT_MS,
   assertValidOptionalCwd,
   boundExecutionRecord,
-  generateExecutionId,
-  resolveAcpRequestedTarget,
-  resolveAgentModelAndThinking,
   secretEnvKey,
   type AcpAgentConfig,
   type AcpAgentStatusCounts,
@@ -51,6 +43,7 @@ import {
   type AcpToolCallRecord,
   type AcpUsage,
 } from './contracts.js'
+import type { AcpMcpStatus } from './session-doc-types.js'
 import {
   buildInitializeParams,
   extractAgySoftErrorDetail,
@@ -78,6 +71,7 @@ export interface AcpPoolOptions {
   getAgent: (agentId: string) => AcpAgentConfig | undefined
   statusDoc: PluginDocHandle<AcpStatusDoc>
   executionsKv: PluginKvHandle<AcpExecutionRecord>
+  onSlotClosed?: (slot: AcpSessionSlot) => void
   inactivityTimeoutMs?: number
   cancelDrainMs?: number
   idleSweepIntervalMs?: number
@@ -87,6 +81,8 @@ export interface AcpPoolOptions {
 export interface AcpSessionSlot {
   executionId: string
   agentId: string
+  /** Set when this slot backs a first-class Helmx conversation (`acp/*` runtime provider). */
+  conversationId?: number
   parentConversationId: number
   nodeId: string
   cwd: string
@@ -104,20 +100,26 @@ export interface AcpSessionSlot {
   liveRecord?: AcpExecutionRecord
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
+  mcpStatus?: AcpMcpStatus
 }
 
 /** Inputs of a fresh slot open; `openColdResumedSlot` derives the identity fields from `record` instead. */
 export interface AcpFreshSlotOptions {
   agent: AcpAgentConfig
   executionId: string
+  conversationId?: number
   parentConversationId: number
   nodeId: string
   cwd: string
   modelOption: AcpModelOption
   thinkingLevel?: string
+  isSyntheticDefault?: boolean
   dedicated: boolean
   mcpServers: AcpMcpServerHttpSpec[]
   requireMcpHttp?: boolean
+  hubUrlMissing?: boolean
+  /** When set, capacity exhaustion with an active ancestor slot for the same agent throws `429 acp_nested_capacity_risk`. */
+  nestedFromParentConversationId?: number
   /** Handed over on entry: disposed whenever the open fails, owned by the slot once it succeeds. */
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
@@ -138,7 +140,14 @@ export interface AcpTurnRunOptions {
   parentConversationId: number
   record: AcpExecutionRecord
   signal?: AbortSignal
+  /** Skip writing `record` to global `executionsKv` (conversation turns persist in `acp_turns` sessionDoc). */
+  skipPersistExecutionRecord?: boolean
   onProgress?: (record: AcpExecutionRecord, doing?: string | null) => void
+  onThinkingDelta?: (delta: string) => void
+  onTextDelta?: (delta: string) => void
+  onToolCallUpdate?: (toolCalls: AcpToolCallRecord[], activeTool: string | undefined) => void
+  onUsageUpdate?: (usage: AcpUsage) => void
+  onPromptDispatched?: () => void
   onAskStateChange?: (awaitingAsk: boolean) => void
 }
 
@@ -150,32 +159,15 @@ export interface AcpTurnRunResult {
   stopReason?: string
 }
 
-const TEXT_MIME_EXACT = new Set([
-  'application/json',
-  'application/xml',
-  'application/javascript',
-  'application/typescript',
-  'application/x-yaml',
-  'application/yaml',
-  'application/toml',
-  'application/markdown',
-  'application/sql',
-  'application/x-sh',
-])
-
-function isTextMimeType(mimeType: string): boolean {
-  const lower = mimeType.toLowerCase().split(';')[0]!.trim()
-  if (lower.startsWith('text/')) return true
-  if (TEXT_MIME_EXACT.has(lower)) return true
-  if (lower.endsWith('+json') || lower.endsWith('+xml')) return true
-  return false
+export interface AcpConversationMcpPlan {
+  hubUrl?: string
+  allowActions: string[]
+  allowActionsKey: string
+  hubUrlMissing: boolean
 }
 
-function isProbablyUtf8Text(bytes: Uint8Array): boolean {
-  for (let i = 0; i < Math.min(bytes.length, 4096); i += 1) {
-    if (bytes[i] === 0x00) return false
-  }
-  return true
+export function conversationSlotExecutionId(conversationId: number): string {
+  return `conv_${conversationId}`
 }
 
 function truncatePreview(value: unknown, maxLen = 512): string | undefined {
@@ -185,12 +177,17 @@ function truncatePreview(value: unknown, maxLen = 512): string | undefined {
   return raw.length > maxLen ? `${raw.slice(0, maxLen - 3)}...` : raw
 }
 
+type ExtendedAllowActionsOptions = SynthesizeExternalAllowActionsOptions & {
+  isTopLevel?: boolean
+}
+
 export class AcpProcessPool {
   private readonly ctx: HelmxPluginContext
   private readonly getAgents: () => readonly AcpAgentConfig[]
   private readonly getAgent: (agentId: string) => AcpAgentConfig | undefined
   private readonly statusDoc: PluginDocHandle<AcpStatusDoc>
   private readonly executionsKv: PluginKvHandle<AcpExecutionRecord>
+  private readonly onSlotClosed?: (slot: AcpSessionSlot) => void
   private readonly inactivityTimeoutMs: number
   private readonly cancelDrainMs: number
   private readonly idleSweepIntervalMs: number
@@ -199,7 +196,6 @@ export class AcpProcessPool {
   private readonly slots = new Map<string, AcpSessionSlot>()
   private readonly inFlightExecutions = new Set<string>()
   private readonly openingByAgent = new Map<string, number>()
-  private readonly queue = createKeyedQueue<string>()
   private readonly redactions = new Map<string, () => void>()
   private idleTimer: ReturnType<typeof setInterval> | undefined
   private stopped = false
@@ -210,6 +206,7 @@ export class AcpProcessPool {
     this.getAgent = options.getAgent
     this.statusDoc = options.statusDoc
     this.executionsKv = options.executionsKv
+    this.onSlotClosed = options.onSlotClosed
     this.inactivityTimeoutMs = options.inactivityTimeoutMs ?? ACP_INACTIVITY_TIMEOUT_MS
     this.cancelDrainMs = options.cancelDrainMs ?? ACP_CANCEL_DRAIN_MS
     this.idleSweepIntervalMs = options.idleSweepIntervalMs ?? ACP_IDLE_SWEEP_INTERVAL_MS
@@ -239,9 +236,15 @@ export class AcpProcessPool {
     for (const slot of [...this.slots.values()]) {
       this.destroySlot(slot)
     }
-    await this.queue.drain()
     this.releaseAllRedactions()
     this.publishStatus()
+  }
+
+  trackInFlight(key: string): () => void {
+    this.inFlightExecutions.add(key)
+    return () => {
+      this.inFlightExecutions.delete(key)
+    }
   }
 
   liveTasks(): string[] {
@@ -366,7 +369,7 @@ export class AcpProcessPool {
 
   async handleConversationDeleted(conversationId: number): Promise<void> {
     for (const slot of [...this.slots.values()]) {
-      if (slot.parentConversationId === conversationId) {
+      if (slot.parentConversationId === conversationId || slot.conversationId === conversationId) {
         this.destroySlot(slot)
       }
     }
@@ -424,6 +427,69 @@ export class AcpProcessPool {
 
   getSlot(executionId: string): AcpSessionSlot | undefined {
     return this.slots.get(executionId)
+  }
+
+  getConversationSlot(conversationId: number): AcpSessionSlot | undefined {
+    return this.slots.get(conversationSlotExecutionId(conversationId))
+  }
+
+  /**
+   * Returns true if `conversationId` or any ancestor (up to 32 hops) currently holds an active
+   * (`running` or `awaiting_ask`) ACP slot for `agentId`.
+   */
+  hasActiveSlotInAncestorChain(conversationId: number, agentId: string): boolean {
+    const visited = new Set<number>()
+    let cur: number | undefined = conversationId
+    for (let depth = 0; depth < 32 && cur !== undefined; depth += 1) {
+      if (visited.has(cur)) break
+      visited.add(cur)
+      const slot = this.getConversationSlot(cur)
+      if (
+        slot !== undefined &&
+        slot.agentId === agentId &&
+        (slot.status === 'running' || slot.status === 'awaiting_ask')
+      ) {
+        return true
+      }
+      const summary = getConversationOrUndefined(this.ctx.host, cur)
+      cur = summary?.parentConversationId
+    }
+    return false
+  }
+
+  /**
+   * Non-evictable busy slot count for `agentId` (`opening` + `running` + `awaiting_ask` + `dedicated`).
+   */
+  nonEvictableCountForAgent(agentId: string): number {
+    let busy = this.openingByAgent.get(agentId) ?? 0
+    for (const slot of this.slots.values()) {
+      if (slot.agentId !== agentId) continue
+      if (slot.status !== 'idle' || slot.dedicated) busy += 1
+    }
+    return busy
+  }
+
+  /**
+   * Guard against same-agent synchronous nested spawn pool self-starvation:
+   * when an ancestor conversation holds an active slot for `agent.id`, verify that opening a
+   * child slot will not exceed `agent.maxConcurrentSessions` (keeping spare capacity so the
+   * waiting parent cannot deadlock).
+   */
+  assertNestedSpawnCapacity(agent: AcpAgentConfig, parentConversationId: number): void {
+    if (!this.hasActiveSlotInAncestorChain(parentConversationId, agent.id)) return
+    const busyCount = this.nonEvictableCountForAgent(agent.id)
+    if (busyCount + 1 > agent.maxConcurrentSessions) {
+      throw new HelmxError(
+        'acp_nested_capacity_risk',
+        `Nested synchronous spawn for ACP agent '${agent.id}' risks pool self-starvation (${busyCount}/${agent.maxConcurrentSessions} busy slots occupied while parent is running); use background subagent dispatch or increase maxConcurrentSessions`,
+        429,
+        {
+          agentId: agent.id,
+          activeCount: busyCount,
+          maxConcurrentSessions: agent.maxConcurrentSessions,
+        },
+      )
+    }
   }
 
   inspectExecution(executionId: string): AcpInspectOutput {
@@ -633,241 +699,7 @@ export class AcpProcessPool {
   }
 
   // -------------------------------------------------------------------------
-  // `onAgentSpawn` Execution (`agentType: 'acp:<id>'`)
-  // -------------------------------------------------------------------------
-
-  async executeAgentSpawn(request: AgentSpawnRequest, agentId: string): Promise<unknown> {
-    const agent = this.getAgent(agentId)
-    if (!agent) {
-      throw new HelmxError('acp_agent_not_found', `ACP agent '${agentId}' is not configured`, 404, { agentId })
-    }
-    if (!agent.enabled) {
-      throw new HelmxError('acp_agent_disabled', `ACP agent '${agentId}' is disabled`, 409, { agentId })
-    }
-
-    const { modelOption, thinkingLevel } = resolveAgentModelAndThinking(agent, request.model, request.effort)
-
-    let executionId: string
-    let nodeId: string
-    let effectiveCwd: string
-    let existingRecord: AcpExecutionRecord | undefined
-
-    if (request.resume !== undefined) {
-      executionId = request.resume
-      existingRecord = this.executionsKv.get(executionId)
-      if (!existingRecord || existingRecord.parentConversationId !== request.parentConversationId) {
-        throw new HelmxError(
-          'not_found',
-          `ACP execution '${executionId}' not found for parent conversation ${request.parentConversationId}`,
-          404,
-          { executionId, parentConversationId: request.parentConversationId },
-        )
-      }
-      if (existingRecord.agentId !== agentId) {
-        throw new HelmxError(
-          'resume_agent_mismatch',
-          `ACP execution '${executionId}' belongs to agent '${existingRecord.agentId}', not '${agentId}'`,
-          409,
-          { executionId, expectedAgentId: existingRecord.agentId, requestedAgentId: agentId },
-        )
-      }
-      if (request.nodeId !== undefined && request.nodeId !== existingRecord.nodeId) {
-        throw new HelmxError(
-          'resume_cwd_conflict',
-          `Cannot change nodeId on resume (original '${existingRecord.nodeId}', requested '${request.nodeId}')`,
-          409,
-          { executionId, originalNodeId: existingRecord.nodeId, requestedNodeId: request.nodeId },
-        )
-      }
-      if (request.cwd !== undefined && request.cwd !== existingRecord.cwd) {
-        throw new HelmxError(
-          'resume_cwd_conflict',
-          `Cannot change cwd on resume (original '${existingRecord.cwd}', requested '${request.cwd}')`,
-          409,
-          { executionId, originalCwd: existingRecord.cwd, requestedCwd: request.cwd },
-        )
-      }
-      nodeId = existingRecord.nodeId
-      effectiveCwd = existingRecord.cwd
-    } else {
-      const target = resolveAcpRequestedTarget(agent, {
-        nodeId: request.nodeId,
-        cwd: request.cwd,
-      })
-      const resolved = await this.ctx.host.resolveSpawnTarget({
-        parentConversationId: request.parentConversationId,
-        profileId: `acp:${agentId}`,
-        requestNodeId: target.nodeId,
-        ...(target.cwd !== undefined ? { requestCwd: target.cwd } : {}),
-      })
-      nodeId = resolved.nodeId
-      effectiveCwd = resolved.sourceCwd
-      executionId = generateExecutionId()
-    }
-
-    if (this.inFlightExecutions.has(executionId)) {
-      throw new HelmxError(
-        'subagent_in_use',
-        `ACP execution '${executionId}' already has a turn in flight; concurrent re-entry is not allowed`,
-        409,
-        { executionId },
-      )
-    }
-
-    this.inFlightExecutions.add(executionId)
-    try {
-      return await this.queue.enqueue(executionId, async () => {
-        request.onResolved?.({ executionId, nodeId, effectiveCwd })
-
-        const now = Date.now()
-        const record: AcpExecutionRecord = existingRecord
-          ? {
-              ...existingRecord,
-              model: modelOption.id,
-              ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-              status: 'running',
-              updatedAt: now,
-            }
-          : {
-              executionId,
-              agentId,
-              parentConversationId: request.parentConversationId,
-              nodeId,
-              cwd: effectiveCwd,
-              model: modelOption.id,
-              ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-              status: 'running',
-              toolCalls: [],
-              outputPreview: '',
-              createdAt: now,
-              updatedAt: now,
-            }
-
-        let slot = this.slots.get(executionId)
-        if (slot && slot.transport.isClosed) {
-          this.destroySlot(slot)
-          slot = undefined
-        }
-
-        const subagentMcp = await this.resolveSubagentMcpPlan(request.parentConversationId, nodeId)
-        if (slot && slot.allowActionsKey !== undefined && slot.allowActionsKey !== subagentMcp.allowActionsKey) {
-          if (slot.initInfo.resumable || slot.initInfo.loadable) {
-            this.destroySlot(slot)
-            slot = undefined
-          } else if (slot.tokenHandle !== undefined) {
-            slot.tokenHandle.dispose()
-            slot.tokenHandle = undefined
-            slot.allowActionsKey = ''
-          }
-        }
-
-        if (!slot) {
-          const minted = this.mintSubagentMcpSpec(executionId, nodeId, subagentMcp)
-          if (existingRecord !== undefined) {
-            slot = await this.openColdResumedSlot({
-              agent,
-              record,
-              modelOption,
-              thinkingLevel,
-              dedicated: false,
-              mcpServers: minted.mcpServers,
-              ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
-              allowActionsKey: subagentMcp.allowActionsKey,
-              signal: request.signal,
-            })
-          } else {
-            slot = await this.openFreshSlot({
-              agent,
-              executionId,
-              parentConversationId: request.parentConversationId,
-              nodeId,
-              cwd: effectiveCwd,
-              modelOption,
-              thinkingLevel,
-              dedicated: false,
-              mcpServers: minted.mcpServers,
-              ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
-              allowActionsKey: subagentMcp.allowActionsKey,
-              signal: request.signal,
-            })
-          }
-          record.acpSessionId = slot.acpSessionId
-          record.resumable = slot.initInfo.resumable
-          record.loadable = slot.initInfo.loadable
-        } else {
-          // Warm reuse: ensure model/thinking are always synchronized to current request.
-          await this.applyModelAndThinking(slot, modelOption, thinkingLevel, request.signal)
-        }
-
-        await this.persistExecutionRecord(record)
-
-        const promptText =
-          request.schema !== undefined
-            ? `${request.prompt}${buildSchemaPromptSuffix(request.schema)}`
-            : request.prompt
-        const promptBlocks = await this.buildPromptContentBlocks(
-          promptText,
-          request.parentConversationId,
-          request.attachments,
-          slot.initInfo.supportsImages,
-        )
-
-        const turnBase = {
-          slot,
-          agent,
-          parentConversationId: request.parentConversationId,
-          record,
-          signal: request.signal,
-        }
-        let turnResult = await this.runSessionPrompt({ ...turnBase, promptBlocks })
-
-        let finalReturnValue: unknown = this.ctx.host.redact(turnResult.text)
-
-        if (request.schema !== undefined) {
-          const firstCheck = extractAndValidateJsonForSchema(turnResult.text, request.schema)
-          if (firstCheck.ok) {
-            finalReturnValue = firstCheck.value
-          } else if (!slot.transport.isClosed && !request.signal?.aborted) {
-            // Up to 1 corrective retry in the same ACP session.
-            const retryBlocks = [{ type: 'text', text: buildSchemaRetryPrompt(request.schema, firstCheck.reason) }]
-            turnResult = await this.runSessionPrompt({ ...turnBase, promptBlocks: retryBlocks })
-            const secondCheck = extractAndValidateJsonForSchema(turnResult.text, request.schema)
-            finalReturnValue = secondCheck.ok
-              ? secondCheck.value
-              : secondCheck.parsed !== undefined
-                ? secondCheck.parsed
-                : this.ctx.host.redact(turnResult.text)
-          } else {
-            finalReturnValue =
-              firstCheck.parsed !== undefined ? firstCheck.parsed : this.ctx.host.redact(turnResult.text)
-          }
-          finalReturnValue = redactJsonValue(finalReturnValue, (t) => this.ctx.host.redact(t))
-        }
-
-        if (request.gate !== undefined) {
-          const gate = await this.ctx.host.runGate(request.gate, {
-            nodeId,
-            cwd: effectiveCwd,
-            ...(request.gateTimeoutMs !== undefined ? { gateTimeoutMs: request.gateTimeoutMs } : {}),
-            ...(request.signal !== undefined ? { signal: request.signal } : {}),
-          })
-          request.onGateResult?.({
-            ok: gate.exitCode === 0 && !gate.timedOut,
-            exitCode: gate.exitCode,
-            output: gate.output,
-            timedOut: gate.timedOut,
-          })
-        }
-
-        return finalReturnValue
-      })
-    } finally {
-      this.inFlightExecutions.delete(executionId)
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // Shared Session Open / Cold Resume / Prompt Execution (reused by Swarm driver)
+  // Shared Session Open / Cold Resume / Prompt Execution (reused by Provider & Swarm driver)
   // -------------------------------------------------------------------------
 
   async openFreshSlot(opts: AcpFreshSlotOptions): Promise<AcpSessionSlot> {
@@ -944,6 +776,7 @@ export class AcpProcessPool {
     modelOption: AcpModelOption,
     thinkingLevel: string | undefined,
     signal?: AbortSignal,
+    isSyntheticDefault = false,
   ): Promise<void> {
     const request = (method: string, params: Record<string, unknown>): Promise<unknown> =>
       slot.transport.request(
@@ -951,21 +784,23 @@ export class AcpProcessPool {
         { sessionId: slot.acpSessionId, ...params },
         { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
       )
-    // Agents expose either a discovered config option or the legacy `session/set_model`; fall back on method-not-found.
-    const setModel: [string, Record<string, unknown>] = ['session/set_model', { modelId: modelOption.id }]
-    const setConfigOption = (configId: string): [string, Record<string, unknown>] => [
-      'session/set_config_option',
-      { configId, value: modelOption.id },
-    ]
-    const [primaryMethod, primaryParams] = slot.modelConfigOptionId
-      ? setConfigOption(slot.modelConfigOptionId)
-      : setModel
-    const [fallbackMethod, fallbackParams] = slot.modelConfigOptionId ? setModel : setConfigOption('model')
-    try {
-      await request(primaryMethod, primaryParams)
-    } catch (err) {
-      if (!isMethodNotFoundError(err)) throw err
-      await request(fallbackMethod, fallbackParams)
+    if (!isSyntheticDefault) {
+      // Agents expose either a discovered config option or the legacy `session/set_model`; fall back on method-not-found.
+      const setModel: [string, Record<string, unknown>] = ['session/set_model', { modelId: modelOption.id }]
+      const setConfigOption = (configId: string): [string, Record<string, unknown>] => [
+        'session/set_config_option',
+        { configId, value: modelOption.id },
+      ]
+      const [primaryMethod, primaryParams] = slot.modelConfigOptionId
+        ? setConfigOption(slot.modelConfigOptionId)
+        : setModel
+      const [fallbackMethod, fallbackParams] = slot.modelConfigOptionId ? setModel : setConfigOption('model')
+      try {
+        await request(primaryMethod, primaryParams)
+      } catch (err) {
+        if (!isMethodNotFoundError(err)) throw err
+        await request(fallbackMethod, fallbackParams)
+      }
     }
 
     if (thinkingLevel !== undefined && thinkingLevel !== '') {
@@ -1085,6 +920,7 @@ export class AcpProcessPool {
             armWatchdog()
             record.outputPreview = assistantText.slice(0, 8192)
             record.updatedAt = slot.lastActiveAt
+            opts.onTextDelta?.(text)
             opts.onProgress?.(record, null)
           }
         } else if (kind === 'agent_thought_chunk' || kind === 'thought_chunk') {
@@ -1095,6 +931,7 @@ export class AcpProcessPool {
             armWatchdog()
             record.thoughtSummary = thoughtText.slice(-4096)
             record.updatedAt = slot.lastActiveAt
+            opts.onThinkingDelta?.(text)
             opts.onProgress?.(record, 'Thinking')
           }
         } else if (kind === 'tool_call' || kind === 'tool_call_update') {
@@ -1125,14 +962,18 @@ export class AcpProcessPool {
           toolCallsById.set(toolCallId, next)
           slot.lastActiveAt = now
           armWatchdog()
-          record.toolCalls = [...toolCallsById.values()]
+          const toolList = [...toolCallsById.values()]
+          record.toolCalls = toolList
           record.updatedAt = now
-          opts.onProgress?.(record, next.title ?? next.kind ?? 'Running tool')
+          const activeLabel = next.title ?? next.kind ?? 'Running tool'
+          opts.onToolCallUpdate?.(toolList, activeLabel)
+          opts.onProgress?.(record, activeLabel)
         } else if (kind === 'usage_update' || kind === 'usage') {
           const parsed = settleAcpUsage(update['usage'] ?? update)
           if (parsed) {
             settledUsage = parsed
             record.usage = parsed
+            opts.onUsageUpdate?.(parsed)
           }
         }
       },
@@ -1150,7 +991,9 @@ export class AcpProcessPool {
             record.updatedAt = Date.now()
             this.publishStatus()
             opts.onAskStateChange?.(true)
-            void this.persistExecutionRecord(record)
+            if (!opts.skipPersistExecutionRecord) {
+              void this.persistExecutionRecord(record)
+            }
           },
           onLeaveAsk: () => {
             watchdogPaused = false
@@ -1175,7 +1018,9 @@ export class AcpProcessPool {
               startedAt: existingTc?.startedAt ?? now,
               updatedAt: now,
             })
-            record.toolCalls = [...toolCallsById.values()]
+            const toolList = [...toolCallsById.values()]
+            record.toolCalls = toolList
+            opts.onToolCallUpdate?.(toolList, undefined)
             armWatchdog()
           },
         }),
@@ -1194,6 +1039,7 @@ export class AcpProcessPool {
         sessionId: slot.acpSessionId,
         prompt: opts.promptBlocks,
       })
+      opts.onPromptDispatched?.()
       void promptPromise.then(
         (val) => {
           promptSettled = true
@@ -1251,7 +1097,9 @@ export class AcpProcessPool {
       delete record.lastError
       record.updatedAt = now
       this.publishStatus()
-      await this.persistExecutionRecord(record)
+      if (!opts.skipPersistExecutionRecord) {
+        await this.persistExecutionRecord(record)
+      }
 
       return {
         text: assistantText,
@@ -1279,7 +1127,9 @@ export class AcpProcessPool {
         this.destroySlot(slot)
       }
       this.publishStatus()
-      await this.persistExecutionRecord(record)
+      if (!opts.skipPersistExecutionRecord) {
+        await this.persistExecutionRecord(record)
+      }
       throw err
     } finally {
       slot.liveRecord = undefined
@@ -1370,7 +1220,7 @@ export class AcpProcessPool {
     let cleanupLogFile: (() => void) | undefined
     try {
       // Capacity is checked synchronously, before the first await, so concurrent openers cannot overshoot.
-      this.ensureCapacityForAgent(params.agent)
+      this.ensureCapacityForAgent(params.agent, params.nestedFromParentConversationId)
       this.openingByAgent.set(params.agent.id, (this.openingByAgent.get(params.agent.id) ?? 0) + 1)
       openingReserved = true
 
@@ -1404,6 +1254,13 @@ export class AcpProcessPool {
       const useMcp = params.mcpServers.length > 0 && initInfo.supportsMcpHttp
       const tokenHandle = useMcp ? params.tokenHandle : undefined
       if (!useMcp) params.tokenHandle?.dispose()
+      const mcpStatus: AcpMcpStatus = !initInfo.supportsMcpHttp
+        ? 'unsupported'
+        : params.hubUrlMissing
+          ? 'hub_url_missing'
+          : useMcp
+            ? 'mounted'
+            : 'unsupported'
 
       const catalog = await openSession({
         transport,
@@ -1414,6 +1271,7 @@ export class AcpProcessPool {
       const slot: AcpSessionSlot = {
         executionId: params.executionId,
         agentId: params.agent.id,
+        ...(params.conversationId !== undefined ? { conversationId: params.conversationId } : {}),
         parentConversationId: params.parentConversationId,
         nodeId: params.nodeId,
         cwd: params.cwd,
@@ -1428,13 +1286,18 @@ export class AcpProcessPool {
         lastActiveAt: Date.now(),
         dedicated: params.dedicated,
         ...(tokenHandle !== undefined ? { tokenHandle } : {}),
-        ...(params.allowActionsKey !== undefined
-          ? { allowActionsKey: useMcp ? params.allowActionsKey : '' }
-          : {}),
+        ...(params.allowActionsKey !== undefined ? { allowActionsKey: params.allowActionsKey } : {}),
+        mcpStatus,
       }
       transport.setHandlers({ onClose: () => this.retireClosedSlot(slot) })
 
-      await this.applyModelAndThinking(slot, params.modelOption, params.thinkingLevel, params.signal)
+      await this.applyModelAndThinking(
+        slot,
+        params.modelOption,
+        params.thinkingLevel,
+        params.signal,
+        params.isSyntheticDefault === true,
+      )
 
       this.slots.set(params.executionId, slot)
       releaseOpening()
@@ -1518,51 +1381,10 @@ export class AcpProcessPool {
     )
   }
 
-  private async buildPromptContentBlocks(
-    promptText: string,
-    parentConversationId: number,
-    attachments: readonly string[] | undefined,
-    supportsImages: boolean,
-  ): Promise<Array<Record<string, unknown>>> {
-    const blocks: Array<Record<string, unknown>> = [{ type: 'text', text: promptText }]
-    if (!attachments || attachments.length === 0) return blocks
-
-    for (const artifactId of attachments) {
-      const { metadata, bytes } = await this.ctx.host.readArtifact(parentConversationId, artifactId)
-      const mimeType = metadata.mimeType || 'application/octet-stream'
-      if (mimeType.toLowerCase().startsWith('image/')) {
-        if (!supportsImages) {
-          throw new HelmxError(
-            'acp_attachment_unsupported',
-            `ACP agent does not support image attachments (artifact '${metadata.name}', mimeType '${mimeType}')`,
-            400,
-            { artifactId, mimeType },
-          )
-        }
-        blocks.push({
-          type: 'image',
-          data: Buffer.from(bytes).toString('base64'),
-          mimeType,
-        })
-      } else if (isTextMimeType(mimeType) || isProbablyUtf8Text(bytes)) {
-        const decoded = Buffer.from(bytes).toString('utf8')
-        blocks.push({
-          type: 'text',
-          text: `<attachment name="${metadata.name}" mimeType="${mimeType}">\n${decoded}\n</attachment>`,
-        })
-      } else {
-        throw new HelmxError(
-          'acp_attachment_unsupported',
-          `Unsupported binary attachment '${metadata.name}' (${mimeType}) for ACP agent`,
-          400,
-          { artifactId, mimeType },
-        )
-      }
-    }
-    return blocks
-  }
-
-  private ensureCapacityForAgent(agent: AcpAgentConfig): void {
+  private ensureCapacityForAgent(
+    agent: AcpAgentConfig,
+    nestedFromParentConversationId?: number,
+  ): void {
     const agentSlots = [...this.slots.values()].filter((s) => s.agentId === agent.id)
     const openingCount = this.openingByAgent.get(agent.id) ?? 0
     const totalCount = agentSlots.length + openingCount
@@ -1574,6 +1396,22 @@ export class AcpProcessPool {
 
     const needed = totalCount - agent.maxConcurrentSessions + 1
     if (idleCandidates.length < needed) {
+      if (
+        nestedFromParentConversationId !== undefined &&
+        this.hasActiveSlotInAncestorChain(nestedFromParentConversationId, agent.id)
+      ) {
+        const busyCount = this.nonEvictableCountForAgent(agent.id)
+        throw new HelmxError(
+          'acp_nested_capacity_risk',
+          `Nested synchronous spawn for ACP agent '${agent.id}' risks pool self-starvation (${busyCount}/${agent.maxConcurrentSessions} busy slots occupied while parent is running); use background subagent dispatch or increase maxConcurrentSessions`,
+          429,
+          {
+            agentId: agent.id,
+            activeCount: busyCount,
+            maxConcurrentSessions: agent.maxConcurrentSessions,
+          },
+        )
+      }
       throw new HelmxError(
         'acp_agent_capacity_exhausted',
         `ACP agent '${agent.id}' reached maxConcurrentSessions (${agent.maxConcurrentSessions}) with all slots busy`,
@@ -1604,10 +1442,12 @@ export class AcpProcessPool {
     if (changed) this.publishStatus()
   }
 
-  private async resolveSubagentMcpPlan(
-    parentConversationId: number,
-    nodeId: string,
-  ): Promise<{ hubUrl?: string; allowActions: string[]; allowActionsKey: string }> {
+  async resolveConversationMcpPlan(input: {
+    conversationId: number
+    profileId: string
+    nodeId: string
+    isTopLevel: boolean
+  }): Promise<AcpConversationMcpPlan> {
     if (
       typeof this.ctx.host.issueScopedProcessToken !== 'function' ||
       typeof this.ctx.host.profiles?.get !== 'function' ||
@@ -1615,52 +1455,62 @@ export class AcpProcessPool {
       typeof this.ctx.host.listPlugins !== 'function' ||
       typeof this.ctx.host.listActions !== 'function'
     ) {
-      return { allowActions: [], allowActionsKey: '' }
+      return { allowActions: [], allowActionsKey: '', hubUrlMissing: false }
     }
-    const parentConv = getConversationOrUndefined(this.ctx.host, parentConversationId)
-    const profileId = parentConv?.profileId ?? 'assistant'
-    let profile
     let allowActions: string[]
     try {
-      profile = await this.ctx.host.profiles.get(profileId)
+      const profile = await this.ctx.host.profiles.get(input.profileId)
       if (!profile) {
-        return { allowActions: [], allowActionsKey: '' }
+        return { allowActions: [], allowActionsKey: '', hubUrlMissing: false }
       }
-      allowActions = await synthesizeExternalProfileAllowActions(this.ctx, {
+      const allowOpts: ExtendedAllowActionsOptions = {
         profile,
-        conversationId: parentConversationId,
-      })
+        conversationId: input.conversationId,
+        isTopLevel: input.isTopLevel,
+      }
+      allowActions = await synthesizeExternalProfileAllowActions(this.ctx, allowOpts)
     } catch (err) {
       if (err instanceof HelmxError && err.code === 'unsupported' && err.status === 501) {
-        return { allowActions: [], allowActionsKey: '' }
+        return { allowActions: [], allowActionsKey: '', hubUrlMissing: false }
       }
       throw err
     }
-    if (allowActions.length === 0) {
-      return { allowActions: [], allowActionsKey: '' }
-    }
-    const hubUrl = resolveOptionalHubUrlForNode(this.ctx, nodeId)
+    const hubUrl = resolveOptionalHubUrlForNode(this.ctx, input.nodeId)
     if (hubUrl === undefined) {
-      return { allowActions: [], allowActionsKey: '' }
+      return {
+        allowActions,
+        allowActionsKey: `hub_url_missing\0${input.isTopLevel ? 'top' : 'child'}\0${allowActions.join('\n')}`,
+        hubUrlMissing: true,
+      }
+    }
+    if (allowActions.length === 0) {
+      return {
+        hubUrl,
+        allowActions: [],
+        allowActionsKey: `${hubUrl}\0${input.isTopLevel ? 'top' : 'child'}\0`,
+        hubUrlMissing: false,
+      }
     }
     return {
       hubUrl,
       allowActions,
-      allowActionsKey: `${hubUrl}\0${allowActions.join('\n')}`,
+      allowActionsKey: `${hubUrl}\0${input.isTopLevel ? 'top' : 'child'}\0${allowActions.join('\n')}`,
+      hubUrlMissing: false,
     }
   }
 
-  private mintSubagentMcpSpec(
-    executionId: string,
+  mintConversationMcpSpec(
+    conversationId: number,
     nodeId: string,
-    plan: { hubUrl?: string; allowActions: string[] },
+    plan: AcpConversationMcpPlan,
   ): { mcpServers: AcpMcpServerHttpSpec[]; tokenHandle?: ScopedProcessTokenHandle } {
     if (plan.hubUrl === undefined || plan.allowActions.length === 0) {
       return { mcpServers: [] }
     }
     const tokenHandle = this.ctx.host.issueScopedProcessToken({
       nodeId,
-      principal: `plugin:builtin:acp:exec:${executionId}`,
+      principal: `plugin:builtin:acp:conv:${conversationId}`,
+      conversationId,
       allowActions: plan.allowActions,
     })
     return {
@@ -1703,13 +1553,17 @@ export class AcpProcessPool {
     if (this.slots.get(slot.executionId) !== slot) return
     this.slots.delete(slot.executionId)
     this.releaseSlotResources(slot)
+    this.onSlotClosed?.(slot)
     this.publishStatus()
   }
 
   destroySlot(slot: AcpSessionSlot): void {
-    this.slots.delete(slot.executionId)
+    const existed = this.slots.delete(slot.executionId)
     slot.transport.close()
     this.releaseSlotResources(slot)
+    if (existed) {
+      this.onSlotClosed?.(slot)
+    }
   }
 
   publishStatus(): void {

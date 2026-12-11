@@ -1,35 +1,36 @@
 # 外部 ACP 编码代理（`builtin:acp`）
 
-`builtin:acp` 为 Helmx 提供显式 Opt-In 的外部 ACP（Agent Client Protocol）编码代理目录与运行时驱动，支持将标准 stdio ACP CLI（`claude-agent-acp`、`codex-acp`、`agy` 及任意自定义 ACP CLI）单轨接入既有的 `subagent`、`SubagentWorkflow`、`isolation: 'worktree'`、`gate`、`schema` 与 `builtin:swarm` 异构对等协同，无需造平行派工轮子。
+`builtin:acp` 将标准 stdio ACP（Agent Client Protocol）外部编码代理（`claude-agent-acp`、`codex-acp`、`agy` 及任意自定义 ACP CLI）作为**一等运行时模型供应商（`provider: 'acp'`）**接入 Helmx。启用代理并勾选模型后，即以 `acp/<agentId>/<modelId>`（无静态模型列表的 CLI 为 `acp/<agentId>/default`）暴露进全局 `ModelCatalog`，贯通主对话、待命页、Profile、Template、`builtin:tiers`、`subagent`、`SubagentWorkflow`、`isolation: 'worktree'` 与 `builtin:swarm`。
 
 ## 为什么好用 / 适用场景
 
-- **单轨接入既有编排，零平行派工界面**：通过 `onAgentSpawn`（`agentType: 'acp:<id>'`）与 `helmx.swarm-member-driver` 能力直接接入 `builtin:workflow`、`builtin:worktree` 与 `builtin:swarm`，原生复用自动后台唤醒、隔离 Git Worktree、验收门禁 `gate`、结构化输出 `schema`、热/冷 `resume`、`<ExecutionCard>`、工作树 Diff 与 Swarm 编排面板；同时为 `subagent` 与 Swarm 外部成员统一按父/角色 `Profile.skills` 自动挂载 `/api/mcp`（含 `builtin:notes`、`builtin:memory` 等默认激活业务插件与未来第三方插件）。
-- **外部代理满血原生执行**：外部 ACP CLI 直接在目标 `(nodeId, cwd)`（本机或远端 `@helmx/node` 经 `openPipeProcess` `/ws/node-pipe`）中使用自身原生工具读写代码与执行命令。
-- **显式 Opt-In、默认空白零打扰**：默认配置 `agents: []`，不扫描 `$PATH`；已启用代理数为 `0` 时 `before_turn` 零提示词注入；配置并启用代理后注入严格字节恒定的 `<available_acp_agents>` 目录（不含动态运行态字段，避免击穿主会话 Prompt Prefix Cache）。
-- **Swarm 异构外部成员 + Streamable HTTP `/api/mcp`**：支持在 Swarm 协作组中通过 `swarm_dispatch_worker({ agentType: 'acp:<id>' })` 招募外部 ACP 代理作为正式成员；Hub 为每个外部成员签发内存态独立 `hxr~` 受限过程令牌并经标准 ACP `session/new.mcpServers` 注入 `/api/mcp`，成员可直接通过 MCP 发黑板帖、读写协作板并自动唤醒主控或对等成员，归档或结单时立即吊销令牌。
-- **严守合规与诚实边界**：仅使用标准 ACP JSON-RPC 2.0 与官方公开 CLI 参数；`initialize.clientInfo` 如实申报 `{ name: 'helmx', version }`，零二进制补丁、零伪造 IDE 身份、零私有数据库或未公开接口访问、零 `PATH` 劫持。
+- **统一模型寻址与档位路由**：外部 ACP 代理直接进入模型选择器、Profile 与 `builtin:tiers`（如 `tier/coding -> acp/codex/gpt-5.3-codex`），无需维护平行派工参数（旧 `agentType: 'acp:<id>'` 与 `<available_acp_agents>` 冗余提示词已移除）。
+- **单轨接入 `pi-durable` 与跨模型无缝互切**：主对话与原生子会话选用 `acp/*` 模型时继续走唯一 `pi-durable` `GenerationTask` 状态机，支持同一会话内普通 LLM 与 ACP 代理自由互切、非系统消息游标精确对齐、32 KiB 历史交接、崩溃中断恢复与切回 LLM 时的 `<= 2 KiB` 工作区变更摘要注入。
+- **主对话全量 `/api/mcp` 能力平权与严格权限边界**：顶层主会话的 ACP 代理保留自身原生编码工具，同时经统一受限 `hxr~` 令牌（绝不签发全路由 `hxp~`）按 `Profile.skills` 挂载 `/api/mcp`，可发现并调用 `core:*`、业务插件与编排动作（含 `builtin:workflow.subagent`、`builtin:workflow.run_graph`、`swarm`、`worktree`、`plan`、`steps`、`tiers`）；子代理会话继续维持防套娃收紧策略；严守 `409 self_mutation_forbidden` 与只读 Plan Mode `403` 拦截。
+- **界面诚实展示**：模型选择器将 `executionMode === 'agent_turn'` 单独分组并标 `ACP` 徽章、`cpu` 图标，上下文压缩模型选择器自动过滤此类模型；运行中经 `COMPOSER_DOCK_SLOT` 展示单行活动托盘，底部 `COMPOSER_STATUS_SLOT` 展示真实进程态与 `mcpStatus`（隐藏假上下文窗口百分比），已回复消息提供默认折叠的 `<AcpExecutionDrawer>` 工具轨迹入口。
+- **严守合规与诚实边界**：仅使用标准 ACP JSON-RPC 2.0 与官方公开 CLI 参数；`initialize.clientInfo` 如实申报 `{ name: 'helmx', version }`，零二进制补丁、零伪造 IDE 身份、零私有数据库访问、零 `PATH` 劫持。
 
 ## 快速上手
 
 ### 1. Web 界面配置代理
 
-1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」，也可在设置页的「ACP 代理」摘要卡片跳转。
-2. 点击顶栏「新建代理」（或空态页的 **Claude Code** / **Codex** 快捷入口）打开右侧 `<DetailDrawer>`：
-   - 可点击顶部的**快捷预设**（**Claude Code** `claude-agent-acp`、**Codex** `codex-acp`、**Antigravity** `agy acp`、**Grok** `grok agent stdio`）一键预填命令与推荐环境变量（如 Codex 附带 `NO_BROWSER=1`、Antigravity 附带 `AGY_CLI_DISABLE_AUTO_UPDATE=true`），自动复用本机登录态，仅 API Key 模式需在下方添加对应密钥；同时保留已选运行节点与工作目录；
-   - 选择默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`（远端节点留空时，跨节点派工须显式传入 `cwd`）；统一采用标准 ACP 按需惰性鉴权（优先复用本机登录态，仅返回 `-32000`/`-32001` 时按非交互密钥优先尝试 `authenticate`），并自动兼容 `claude-agent-acp` 的 `effort` 思考档位与 `_meta.modelState`；
+1. 点击左侧 Activity Rail 的「**ACP 代理**」（路由 `#/views/builtin:acp/acp`），或按 `Mod+K` 执行「**新建 ACP 代理**」，也可从设置页「ACP 代理」或模型中心 `acp` 供应商抽屉直达。
+2. 点击顶栏「新建代理」打开右侧 `<DetailDrawer>`：
+   - 可点击顶部**快捷预设**（Claude Code、Codex、Antigravity、Grok）一键预填命令与推荐环境变量；
+   - 选择默认运行节点（`local` 或在线远端 `@helmx/node`）及可选默认工作目录 `defaultCwd`；
    - 按需填写非敏感 `env` 与敏感 `secretEnv`（只写不回显，存 `ctx.host.secrets`）；
-   - 选择审批模式：`auto`（普通工具权限自动放行）或 `ask`（转发至父会话 `AskDoc` 审批）；
-   - 点击「探测模型」实时调用 `builtin:acp.probe` 拉取该节点 CLI 版本、恢复/图片/HTTP MCP 能力与可用模型列表；
-   - 勾选开放给派工的模型白名单并指定默认模型，保存生效。
+   - 选择审批模式：`auto`（普通工具权限自动放行）或 `ask`（转发至 `AskDoc` 审批）；
+   - 点击「探测模型」调用 `builtin:acp.probe` 拉取 CLI 版本、恢复/图片/HTTP MCP 能力与可用模型列表；
+   - 勾选开放模型白名单并保存——`acp.save` 立即刷新 `acp` 运行时模型目录并广播 `models.changed`。
+3. 回到对话输入框模型选择器，直接选中 `acp/<agentId>/<modelId>`（或在 `builtin:tiers` 绑定 `tier/<id>`）即可对话或派工。
 
-### 2. CLI 管理与派工
+### 2. CLI 管理与使用
 
 ```bash
 # 探测本机 agy 的版本、能力与可用模型
 helmx acp probe --node-id local --command agy --args '["acp"]' --json
 
-# 保存配置并勾选允许的模型白名单（敏感变量仅在终端 CLI 或 Web UI 录入；远端节点建议同时配置 --default-cwd）
+# 保存配置并勾选允许的模型白名单（自动刷新 acp 模型目录）
 helmx acp save \
   --id agy \
   --name "Antigravity CLI" \
@@ -37,69 +38,70 @@ helmx acp save \
   --default-cwd /srv/repo \
   --command agy \
   --args '["acp"]' \
-  --selected-models '[{"id":"gemini-3-pro","displayName":"Gemini 3 Pro"}]' \
+  --selected-models '[{"id":"gemini-3-pro","displayName":"Gemini 3 Pro","supportedThinkingValues":["low","high"]}]' \
   --default-model-id gemini-3-pro
 
 # 查看已配置代理与活跃/热保活进程计数（密钥仅显示变量名 secretEnvKeys）
 helmx acp list --json
 
-# 优雅回收空闲热保活进程（不中断正在执行的任务）
+# 优雅回收空闲热保活进程（不中断正在执行的回合）
 helmx acp park --agent-id agy
 
-# 检视某次外部执行的工具轨迹、思考摘要、输出预览与 token 用量
+# 检视指定外部执行的工具轨迹、思考摘要、输出预览与 token 用量
 helmx acp inspect --execution-id <executionId> --json
 
-# 删除代理配置、回收空闲进程并清理关联密钥（有在途任务时报 409 acp_agent_busy）
+# 删除代理配置、关闭空闲进程、清理关联密钥并刷新模型目录（在途时报 409 acp_agent_busy）
 helmx acp remove --id agy
 ```
 
-配置启用后，即可直接通过既有编排能力派工：
+配置启用后，即可在所有模型入口统一寻址：
 
-- **单次子代理 / 工作树隔离 / 门禁**：`subagent({ agentType: 'acp:agy', model: '<已勾选模型>', effort?, nodeId?, cwd?, isolation: 'worktree', gate?, schema?, prompt })`（省略 `nodeId` 时回退 `defaultNodeId`；省略 `cwd` 且目标节点等于 `defaultNodeId` 时回退 `defaultCwd`，显式 `cwd` 始终优先；远端节点未配 `defaultCwd` 时须显式传 `cwd`）
-- **多轮追问与重启后冷恢复**：`subagent({ agentType: 'acp:agy', resume: '<executionId>', prompt })`（热进程优先复用，空闲回收或 Hub 重启后自动走 `session/resume` / `session/load` 并无条件重设模型与思考档位；禁止变更 `nodeId`/`cwd`，否则报 `409 resume_cwd_conflict`）
-- **Swarm 异构成员**：`swarm_dispatch_worker({ name: 'coder', agentType: 'acp:agy', model: '<已勾选模型>', nodeId?, cwd?, isolation: 'worktree', prompt })`（需目标 CLI 声明 `mcpCapabilities.http: true`，同样复用 `defaultNodeId` / `defaultCwd` 规则）
+- **主对话**：在输入框选中 `acp/agy/gemini-3-pro`（或指向它的 `tier/coding`）直接多轮对话，支持随时与普通 LLM 互切。
+- **子代理 / 工作流 / Worktree / 门禁 / Schema**：`subagent({ model: 'acp/agy/gemini-3-pro', effort: 'high', isolation: 'worktree', gate, schema, prompt })` 或 `model: 'tier/coding'`（省略 `nodeId`/`cwd` 时由 `priority: 250` 钩子按完整模型继承链预解析并补齐 `defaultNodeId` 与同节点 `defaultCwd`）。
+- **Swarm 异构成员**：`swarm_dispatch_worker({ name: 'coder', model: 'acp/agy/gemini-3-pro', isolation: 'worktree', prompt })` 或 `model: 'tier/coding'`（需目标 CLI 声明 `mcpCapabilities.http: true`）。
 
-## 核心能力与工作机制
+## 核心机制与安全边界
 
-### 1. 两段 `onAgentSpawn` 协同与进程池治理
+### 1. 运行时 Provider 与无状态补全门禁
 
-- **前置节点与目录补齐（`priority: 250`）**：在 `builtin:worktree`（`priority: 200`）之前为新建 `acp:<id>` 请求按单真源规则补齐 `agent.defaultNodeId` 与同节点 `agent.defaultCwd`（仅当目标节点等于 `defaultNodeId` 且未显式传 `cwd` 时生效，绝不跨节点泄漏），并复核父会话 `Profile.restrictToCwd`，确保隔离工作树始终分配在正确节点与目录。
-- **主执行认领（`priority: 100`）**：校验代理启用状态、模型白名单（拒绝 `tier/*` 引用并显式报 `400 acp_model_not_allowed`）、思考档位合法性及 `resume` 目标不可变性。
-- **`detachable: true` + `liveTasks` 精确阻断**：子进程以 `detachable: true` 托管，空闲热保活进程不阻塞插件停用与节点排空；在途（`running` / `awaiting_ask`）执行由 `acp-pool` 的 `liveTasks()` 精确上报，硬阻断停用/重载（`409 plugin_has_live_tasks`）。
-- **单槽位串行与容量上限**：同一 `executionId` 并发重入报 `409 subagent_in_use`；单代理活进程达到 `maxConcurrentSessions`（默认 `4`）时按 LRU 关闭最久未活跃的空闲进程，全忙时报 `429 acp_agent_capacity_exhausted`。
-- **120s 不活跃看门狗与 `agy` 软错误识别**：运行期间连续 `120s` 无有效文本/思考/工具进度自动 `session/cancel` 并抛 `504 acp_turn_timeout`（等待 `AskDoc` 期间暂停计时）；检测到 `agy` 软错误终止且无有效 `usage` 时读取 `--log-file` 尾部并脱敏抛 `502 acp_upstream_error`。
+- `builtin:acp` 通过 `ctx.provider(acpProvider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported' })` 注册单一供应商 `acp`。
+- 上游未上报真实窗口大小时，内部填占位正数并打标 `helmxContextWindowKnown: false`，对外 `ModelCatalogEntry` 省略 `contextWindow`，不伪造上下文百分比；同时透出 `helmxDefaultNodeId` / `helmxDefaultCwd` 供待命页无耦合初始化节点与目录。
+- `completeSimple` / `ctx.host.completeText` 等无状态补全入口（`ctx.host.resolveTurnRequest(signal)` 为 `undefined`）一律拒绝并返回 **`409 acp_stateless_completion_unsupported`**，绝不拉起子进程；`defaultCompactionModel` 拒绝 `agent_turn` 模型（`400 compaction_model_unsupported`），自动阈值压缩对 `acp/*` 动态关闭。
+- 若将全局 `defaultModel` 设为 `acp/*`，建议同时在设置中配置一个可用 LLM 作为 `defaultCompactionModel`（以及按需为 `builtin:title` / `builtin:btw` 配置独立 LLM）。
 
-### 2. 单轨 `AskDoc` 审批与交互提问
+### 2. 节点归属、游标同步与崩溃恢复
 
-- **交互提问永远不自动放行**：标准 ACP `elicitation` 表单请求以及 `agy` 方言的 `interaction_*` 提问请求，无论 `approvalMode` 为 `'auto'` 还是 `'ask'`，一律挂起并经 `ctx.host.createAsk` 在父会话弹出带 CAS 保护的问答表单。
-- **工具权限二选一**：`approvalMode: 'auto'` 自动放行普通权限请求并记入轨迹；`approvalMode: 'ask'` 单轨转父会话 `AskDoc` 审批。
+- **已有会话零漂移**：已有会话的 ACP 回合严格在 `(turnCtx.nodeId, turnCtx.cwd)` 执行，绝不漂移到 `defaultNodeId`/`defaultCwd`。
+- **剔除 `role === 'system'` 的游标哈希**：在私有持久 `ctx.sessionDoc('acp_session', null, { public: false, durable: true })` 保存 `{ agentId, acpSessionId, nodeId, cwd, syncedNonSystemCount, syncedNonSystemHash, mcpAllowKey, mcpStatus, inFlight, resumable, loadable }`，过滤全部 `role === 'system'` 消息以避免动态系统段微调误触发重建。
+- **四路确定性路由**：
+  1. **正常连续多轮**：`inFlight === false`、身份/权限一致、前缀哈希吻合且尾部仅新增用户输入 → 优先热复用（或 `session/resume` / `session/load` 冷恢复），仅发增量用户输入；
+  2. **跨模型切入 / `rewind` / `reset` / `compact` / 目标或权限变更**：销毁旧槽位、`session/new` + 受 **32 KiB** 预算约束的 `<conversation_history_handoff>`（超预算保留首尾并显式标明省略消息数）；
+  3. **不可恢复进程丢失**：热槽位已回收且 `resumable === false && loadable === false` → `session/new` + 历史交接重建，并发出 `info` 通知；
+  4. **半途崩溃恢复**：发 `session/prompt` 前落盘 `inFlight: true`，正常结算置 `false`；检测到 `inFlight: true` 时禁止盲目增量续发，尝试冷恢复（附 `<interruption_recovery>` 提示）或重建并向用户发出可观测通知。
+- **副作用防自动重放护栏**：按 `taskId` 记录是否已发出 `session/prompt`；发出后进程异常退出时返回不可重试终端错误，使回合直接进入 `error` 态待人类核查工作区后再决定是否执行 `continue`，绝不自动重放。
 
-### 3. `/api/mcp` 受限令牌、两级工具折叠与 Swarm 异构驱动
+### 3. 纯净流式输出、轨迹双通道与切回 LLM 衔接
 
-- **每会话独立 `hxr~` 受限令牌（`subagent` 与 Swarm 共用）**：通过 `ctx.host.issueScopedProcessToken` 在 Hub 内存签发绑定不可伪造 `callerPrincipal` 与精确 `allowActions` 白名单的 `hxr~` 令牌，经标准 ACP `session/new.mcpServers` / `session/resume.mcpServers` 注入 `Authorization: Bearer hxr~...`，绝不落盘。
-  - 权限来源按 `Profile.skills` 真语义合成：`skills: undefined`（默认助手 `assistant`）开放全部已激活业务/第三方插件（如 `builtin:notes`、`builtin:memory` 等），`skills: []` 不扩展，`skills: [...]` 按白名单开放；自动排除编排/父会话治理插件（`swarm`、`workflow`、`acp`、`plan`、`worktree`，Swarm 成员额外授予 4 个核心黑板动作），并在父会话处于只读 Plan Mode（`CONVERSATION_ACTION_GUARD_CAPABILITY_ID`）时自动剔除非幂等写动作。
-  - 普通 `subagent` 槽位在 `park`、空闲淘汰、进程退出、会话删除或插件停用时立即吊销令牌，冷恢复或父会话权限变化时自动轮换；目标 CLI 不支持 HTTP MCP 或远端节点未上报 `hubUrl` 时保持纯编码执行不挂载 MCP（绝不回退 `127.0.0.1`）。
-- **两级动态 MCP 投影、`helmx_action` 三步用法与硬安全黑名单**：`/api/mcp` 永久屏蔽 `visibility: 'ui' | 'internal'`、`credentials.*`、`core:asks.answer` / `core:asks.cancel` 与 `action: false` 操作。
-  - 授权动作 `<= 12` 个时，全部直铺为具名 MCP 工具；
-  - 授权动作 `> 12` 个时，若存在 `1..12` 个声明了 `exposeAsTool` 的高频工具（如 Swarm 成员的 4 个 `swarm_board_*` 工具），则保留其直铺，同时挂载元工具 **`helmx_action`**；其余情形折叠为单个 `helmx_action`。
-  - `helmx_action` 的工具描述会动态列出本次已授权的插件清单及动作数（如 `Permitted plugins (26 actions): builtin:notes (11), builtin:memory (4), ...`），外部代理按三步调用：① `{ "discover": true, "pluginId": "builtin:notes" }`（或 `query` 关键字）发现动作 ID 与参数摘要；② 按需 `{ "actionId": "builtin:notes.create_note", "describe": true }` 查看完整 Schema；③ `{ "actionId": "builtin:notes.create_note", "input": { ... } }` 执行。
-- **Swarm 远端 `hubUrl` 诚实门禁与重启轮换**：Swarm 外部成员派往远端 `@helmx/node` 时若未上报可达 `hubUrl`，显式报 `409 acp_remote_hub_url_unconfigured`（绝不回退 `127.0.0.1`）；代理不支持 HTTP MCP 时报 `400 acp_mcp_http_unsupported`；Hub 重启冷恢复时重签 `hxr~` 令牌并随 `session/resume.mcpServers` 刷新；归档或结单时立即销毁会话并吊销令牌。
+- **纯净 `AssistantMessage`**：仅流式发出 `thinking_delta` + `text_delta`，回合以 `stopReason: 'stop'` 与真实 `usage` 结算，不写无配对的裸 `toolCall` 块，也不把机器日志摘要拼进助手正文。
+- **双通道轨迹**：进行中工具进度实时写入公开持久 `ctx.sessionDoc('acp_turns')` 的 `activeTurn`（结算后归档至 `turns`，上限 50 轮），实时进程态写入非持久 `ctx.sessionDoc('acp_runtime')`（重启自动归零为 `standby`）。
+- **按需工作区摘要**：仅在切回非 `acp/*` 模型且存在未被普通 LLM 吸收的 `acp_turns` 工具记录时，`onBeforeTurn` 注入 `<= 2 KiB` 只读 `<acp_workspace_summary>` 段落；连续 ACP 对话或无新轨迹时零注入。
 
-### 4. 机密边界与全局脱敏
+### 4. 统一 `hxr~` 令牌、MCP 诚实状态与嵌套防自锁
 
-- 在对话回合经 `run_action` 调用 `builtin:acp.save` 或 `builtin:acp.probe` 携带非空 `secretEnv` 时，立即拒绝并报 **`403 acp_secret_context_forbidden`**，阻止明文密钥落入会话 SQLite 与 SSE。
-- 所有已保存 `secretEnv` 在 `start()` 与 `save` 阶段登记 `ctx.host.secrets.addRedaction`，并在结构化 `schema` 输出、`stderr`、日志文件与诊断信息中统一替换为 `[REDACTED]`。
+- 主会话与子会话统一仅签发内存态 `hxr~` 受限令牌（绑定 `nodeId`、`conversationId`、不可伪造 `principal` 与精确 `allowActions`），绝不签发全路由 `hxp~`。
+- 目标 CLI 不支持 HTTP MCP 时记录 `mcpStatus: 'unsupported'`，远端节点未上报可达 `hubUrl` 时记录 `mcpStatus: 'hub_url_missing'`（绝不回退 `127.0.0.1`）。
+- 同步阻塞嵌套派发与当前运行父槽位同属一个 `agentId` 的子代理且剩余非可淘汰槽位不足时，在 `onAgentSpawn` (`priority: 250`) 与进程池入口提前返回 **`429 acp_nested_capacity_risk`**，防止容量自锁。
 
 ## 公开动作与 CLI 速查
 
-本插件不注册独立模型派工工具（派工统一复用 `subagent`、`SubagentWorkflow` 与 `swarm_dispatch_worker`），共暴露 **6 个**公开 `ctx.action`（均设 `visibility: 'public'`）并自举受管技能 **`acp`**：
+本插件暴露 **6 个**公开 `ctx.action`（`visibility: 'public'`）并自举受管技能 **`acp`**：
 
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `list` | `helmx acp list` | 是 | 列出全部已配置 ACP 代理摘要（不含明文密钥）及在途/热保活进程计数 |
 | `probe` | `helmx acp probe [--id <id>] [--node-id <id>] [--cwd <path>] [--command <cmd>] [--args <json>]` | 是 | 探测目标节点 ACP CLI 版本、恢复/图片/HTTP MCP 能力与可用模型（对话内禁传 `secretEnv`） |
-| `save` | `helmx acp save --id <id> --name <name> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> [--args <json>] --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录、模型白名单与可选 `secretEnv`（有在途执行改运行参数时报 `409 acp_agent_busy`） |
-| `remove` | `helmx acp remove --id <id>` | 否 | 删除代理配置、关闭空闲进程并清理关联密钥（有在途执行时报 `409 acp_agent_busy`） |
+| `save` | `helmx acp save --id <id> --name <name> [--default-node-id <id>] [--default-cwd <path>] --command <cmd> [--args <json>] --selected-models <json>` | 否 | 新增或更新代理配置、默认节点/目录与模型白名单，立即刷新 `acp` 目录（在途时报 `409 acp_agent_busy`） |
+| `remove` | `helmx acp remove --id <id>` | 否 | 删除代理配置、关闭空闲进程、清理关联密钥并刷新 `acp` 目录（在途时报 `409 acp_agent_busy`） |
 | `park` | `helmx acp park [--agent-id <id>] [--node-id <id>]` | 否 | 优雅关闭空闲热保活进程（可选按代理或节点过滤，跳过在途执行） |
 | `inspect` | `helmx acp inspect --execution-id <id>` | 是 | 查询指定外部执行的工具调用轨迹、思考摘要、输出预览与 token 用量 |
 
@@ -107,9 +109,12 @@ helmx acp remove --id agy
 
 | 存储项 | 载体 | 回收与对账策略 |
 | :--- | :--- | :--- |
-| 代理配置与模型白名单 | `ctx.doc('agents', ..., { public: true, durable: true })` | 低频配置（不含明文密钥），随 `save` / `remove` 更新 |
+| 代理配置与模型白名单 | `ctx.doc('agents', ..., { public: true, durable: true })` | 低频配置（不含明文密钥），随 `save` / `remove` / `probe` 更新并刷新 `acp` 模型目录 |
 | 进程池计数摘要 | `ctx.doc('status', ..., { public: true, durable: false })` | 内存态，仅记录每代理 `{ active, idle }` 计数，不落盘 |
+| 会话绑定游标 | `ctx.sessionDoc('acp_session', null, { public: false, durable: true })` | 单会话私有持久化，随会话删除同事务级联清零 |
+| 工具轨迹与归档 | `ctx.sessionDoc('acp_turns', null, { public: true, durable: true })` | 单会话公开持久化（最多保留 50 轮归档），随会话删除同事务级联清零 |
+| 实时进程与 MCP 状态 | `ctx.sessionDoc('acp_runtime', null, { public: true, durable: false })` | 单会话内存态，进程回收/关闭或 Hub 重启自动回落 `standby` |
 | 敏感环境变量 | `ctx.host.secrets`（`env:<agentId>:<VAR>`） | `0600` 凭据存储 + `SecretStash` 逐值脱敏；`remove`/`stop()` 释放句柄 |
-| 外部执行与 Swarm 成员状态 | `ctx.kv('executions')` / `ctx.kv('swarm_members')` | `conversation.deleted` 增量清理 + `reconcile()` 全量对账淘汰（7 天 TTL / 上限 500 条） |
+| Swarm 外部成员记录 | `ctx.kv('executions')` / `ctx.kv('swarm_members')` | `conversation.deleted` 增量清理 + `reconcile()` 全量对账淘汰（7 天 TTL / 上限 500 条） |
 
-停用 `builtin:acp` 时：若存在在途执行或活跃 Swarm 外部回合，由 `acp-pool` `liveTasks()` 硬阻断 `409 plugin_has_live_tasks`；空闲时优雅关闭全部热保活进程、吊销全部内存 `hxr~` 令牌、释放脱敏句柄，动作、CLI、受管技能、`<available_acp_agents>` 提示段与 UI 贡献即时消失，零残留。
+停用 `builtin:acp` 时：若存在在途回合或挂起 `AskDoc` 审批，由 `RuntimeProviderTracker` 与 `acp-pool` `liveTasks()` 硬阻断 `409 plugin_has_live_tasks`；空闲停用后 `acp/*` 从模型目录与选择器即时消失，关联 `tier/*` 标记不可用，动作、CLI、受管技能与 UI 贡献即时卸载，零残留。

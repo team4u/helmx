@@ -1,38 +1,39 @@
 ---
 name: acp
-description: Use when delegating tasks to configured external ACP coding agents (agentType "acp:<id>") via subagent or SubagentWorkflow, or when inspecting/managing ACP agent configurations and warm process pools via builtin:acp actions.
+description: Use when selecting or delegating to configured external ACP coding agents as first-class models (`acp/<agentId>/<modelId>`, `acp/<agentId>/default`, or `tier/<id>`), or when inspecting/managing ACP agent configurations and warm process pools via `builtin:acp` actions.
 managedByPlugin: builtin:acp
 ---
 
 # External ACP Coding Agents (`builtin:acp`)
 
-`builtin:acp` integrates standard ACP (Agent Client Protocol) coding CLIs (Claude Code, Codex, Antigravity, or any standard stdio ACP CLI) directly into Helmx's existing `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and Swarm collaboration pipelines.
+`builtin:acp` exposes configured external ACP (Agent Client Protocol) coding CLIs (Claude Code, Codex, Antigravity, or any standard stdio ACP CLI) as first-class models under the `acp` provider (`acp/<agentId>/<modelId>`, or `acp/<agentId>/default` when the CLI has no static model list). They work seamlessly in main conversations, Profiles, Templates, `builtin:tiers` (`tier/<id>`), `subagent`, `SubagentWorkflow`, `isolation: 'worktree'`, `gate`, `schema`, and `builtin:swarm`.
 
-## Dispatching External ACP Agents
+## Addressing External ACP Agents
 
-Do NOT look for separate `acp.run` or `acp.send` actions — always dispatch through existing orchestration tools:
+Do NOT use legacy `agentType: "acp:<id>"` or look for separate `acp.run` / `acp.send` actions — always address external ACP agents through the unified model system:
 
-- **Single delegation**: call `subagent({ agentType: "acp:<id>", model: "<whitelisted-model-id>", effort?, nodeId?, cwd?, isolation?: "worktree", gate?, schema?, prompt })`.
-- **Node & working directory (`defaultNodeId` / `defaultCwd`)**: when `nodeId` is omitted, the agent's `defaultNodeId` is used. When `cwd` is omitted and the target node matches `defaultNodeId`, the agent's optional `defaultCwd` is used (overridden by explicit `cwd`, and never leaked across nodes). If targeting a remote node without a `defaultCwd` from another node, pass `cwd` explicitly.
-- **Follow-up / cold resume**: call `subagent({ resume: "<executionId>", agentType: "acp:<id>", prompt })`. Do not change `nodeId` or `cwd` on resume (`409 resume_cwd_conflict`).
-- **Model selection**: pass an exact model ID listed in `<available_acp_agents>`. Never pass Helmx `tier/*` references to ACP agents (`400 acp_model_not_allowed`).
-- **Heterogeneous Swarm workers**: pass `agentType: "acp:<id>"` (with optional `nodeId` / `cwd` when overriding defaults) when recruiting an external worker into a Swarm collaboration group (requires the target ACP agent to advertise HTTP MCP `mcpCapabilities.http: true`).
-- **Automatic Helmx MCP (`/api/mcp`) & `helmx_action`**: both `subagent` and Swarm automatically mount Helmx's `/api/mcp` server with a scoped in-memory `hxr~` token whenever the target ACP agent supports HTTP MCP and a reachable Hub URL exists. Permitted actions are synthesized from the parent/member `Profile.skills` (`undefined` = all active business/third-party plugins such as `builtin:notes`, `[]` = none, `[...]` = explicit allowlist; orchestration/governance plugins and Plan Mode write violations are excluded). When permitted actions exceed 12, non-`exposeAsTool` actions fold into the `helmx_action` meta-tool (its description lists the permitted plugins): call `{ discover: true, pluginId?, query? }` -> `{ actionId, describe: true }` (optional) -> `{ actionId, input }`.
+- **Main conversation & Profiles**: select `acp/<agentId>/<modelId>` (or a `tier/<id>` pointing to it) directly as the conversation model, Profile model, or global default model. You can switch freely between ordinary LLMs and ACP models within the same conversation.
+- **Single delegation & workflows**: call `subagent({ model: "acp/<agentId>/<modelId>", effort?, nodeId?, cwd?, isolation?: "worktree", gate?, schema?, prompt })` or pass `model: "tier/<id>"`. When `nodeId` is omitted, `onAgentSpawn` (`priority: 250`) resolves the effective model inheritance chain (including `tier/*`) and pre-fills `agent.defaultNodeId` and same-node `agent.defaultCwd` before `builtin:worktree` runs.
+- **Existing conversations never drift**: once a conversation exists, ACP turns ALWAYS execute strictly on that conversation's `(nodeId, cwd)` and never drift to `defaultNodeId`/`defaultCwd`.
+- **Heterogeneous Swarm workers**: pass `model: "acp/<agentId>/<modelId>"` (or `tier/<id>`) to `swarm_dispatch_worker` (requires the target ACP agent to advertise HTTP MCP `mcpCapabilities.http: true`).
+- **Unified `hxr~` `/api/mcp` parity**: top-level conversations (`parentConversationId === undefined`) mount `/api/mcp` with a scoped in-memory `hxr~` token granting `core:*` public actions (minus permanent security denylist) plus `Profile.skills`-permitted business & orchestration plugins (workflow subagent/graph dispatch, swarm, worktree, plan, steps, tiers). Child subagent sessions preserve anti-recursion restrictions (excluding orchestration plugins such as swarm, workflow, acp, plan, worktree). Self-mutation (`409 self_mutation_forbidden`) and Plan Mode write guards (`403`) always apply.
+- **Nested capacity safety**: human top-level MCP subagent/workflow dispatches default to background async execution so the parent ACP turn releases its pool slot immediately. Synchronous nested spawns targeting the same `agentId` as an active ancestor slot fail fast with `429 acp_nested_capacity_risk` when pool capacity would self-starve.
 
 ## Public Actions (`run_action`, Action-First)
 
 Inside Agent turns, call `run_action({ actionId, input })` (never shell out to `helmx acp` via `bash`):
 
 - `builtin:acp.list` (`{}`) — list configured ACP agents (secrets omitted, only `secretEnvKeys`), `activeExecutions`, and `warmIdleProcesses`.
-- `builtin:acp.probe` (`{ id?, nodeId?, cwd?, command?, args?, env? }`) — probe an ACP CLI on a target node to discover version, `resumable`, `loadable`, `supportsImages`, and `availableModels`.
-- `builtin:acp.save` (`{ id, name, defaultNodeId?, defaultCwd?, command, args?, selectedModels, ... }`) — create or update an ACP agent configuration and its model whitelist.
-- `builtin:acp.remove` (`{ id }`) — remove an agent configuration and close its warm idle processes (`409 acp_agent_busy` if executions are active).
+- `builtin:acp.probe` (`{ id?, nodeId?, cwd?, command?, args?, env? }`) — probe an ACP CLI on a target node to discover version, `resumable`, `loadable`, `supportsImages`, `supportsMcpHttp`, and `availableModels`.
+- `builtin:acp.save` (`{ id, name, defaultNodeId?, defaultCwd?, command, args?, selectedModels, ... }`) — create or update an ACP agent configuration and refresh the `acp` model catalog (`409 acp_agent_busy` while active turns are running).
+- `builtin:acp.remove` (`{ id }`) — remove an agent configuration, close warm idle processes, delete secrets, and refresh the `acp` model catalog (`409 acp_agent_busy` if active).
 - `builtin:acp.park` (`{ agentId?, nodeId? }`) — gracefully close warm idle ACP processes without interrupting running executions.
-- `builtin:acp.inspect` (`{ executionId }`) — inspect live/persisted ACP tool calls, thought summary, output preview, and token usage.
+- `builtin:acp.inspect` (`{ executionId }`) — inspect ACP Swarm/execution tool calls, thought summary, output preview, and token usage.
 
 ## Security & Operational Guardrails
 
-- **No plaintext secrets in conversation context**: `builtin:acp.save` and `builtin:acp.probe` reject non-empty `secretEnv` when called from a conversation (`403 acp_secret_context_forbidden`). Users must enter secret environment variables via the Web UI (`ACP Agents` screen) or terminal CLI (`helmx acp save`).
-- **No `fork: true`**: external ACP runtimes cannot fork a native Helmx conversation (`400 unsupported_runtime`).
-- **Honest node errors**: offline or draining remote nodes fail explicitly (`409 node_offline` / `503 node_draining`) and never fall back to `local`.
-- **Interactive questions**: ACP `elicitation` and `interaction_*` questions always prompt the user via parent `AskDoc`, even when `approvalMode` is `'auto'`.
+- **No stateless single-shot completion**: `acp/*` models declare `executionMode: 'agent_turn'` and `disableAutoCompaction: true`. Stateless `completeText` / compaction calls reject with `409 acp_stateless_completion_unsupported` (and compaction model config rejects with `400 compaction_model_unsupported`), never spawning an ACP CLI process.
+- **No plaintext secrets in conversation context**: `builtin:acp.save` and `builtin:acp.probe` reject non-empty `secretEnv` when called from a conversation (`403 acp_secret_context_forbidden`). Configure secrets via the Web UI (`ACP Agents` screen) or terminal CLI (`helmx acp save`).
+- **Side-effect non-replay**: if an ACP process faults after `session/prompt` has already been dispatched, the turn settles immediately to `error` without automatic retry so workspace side effects are never blindly replayed.
+- **Honest node & MCP boundaries**: offline or draining remote nodes fail explicitly (`409 node_offline` / `503 node_draining`) and never fall back to `local`; remote nodes without a reported `hubUrl` never fall back to `127.0.0.1` (`mcpStatus: 'hub_url_missing'`).
+- **Interactive questions**: ACP `elicitation` and `interaction_*` questions always prompt the user via `AskDoc`, even when `approvalMode` is `'auto'`.

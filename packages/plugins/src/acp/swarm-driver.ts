@@ -240,7 +240,7 @@ export class AcpSwarmMemberDriver {
 
     const agentId = request.agentType.slice(4)
     const agent = this.requireEnabledAgent(agentId)
-    const { modelOption, thinkingLevel } = resolveAgentModelAndThinking(agent, request.model, request.effort)
+    const { modelOption, thinkingLevel, isSyntheticDefault } = resolveAgentModelAndThinking(agent, request.model, request.effort)
 
     const hubUrl = this.resolveHubUrlForNode(request.nodeId)
     const tokenHandle = this.issueScopedToken({
@@ -261,6 +261,7 @@ export class AcpSwarmMemberDriver {
         cwd: request.cwd,
         modelOption,
         thinkingLevel,
+        isSyntheticDefault,
         dedicated: true,
         mcpServers: [mcpSpec],
         requireMcpHttp: true,
@@ -419,11 +420,11 @@ export class AcpSwarmMemberDriver {
       throw new HelmxError('not_found', `ACP Swarm member '${executionId}' not found`, 404, { executionId })
     }
     const agent = this.requireEnabledAgent(state.agentId)
-    const { modelOption, thinkingLevel } = resolveAgentModelAndThinking(agent, spec.model, spec.effort)
+    const { modelOption, thinkingLevel, isSyntheticDefault } = resolveAgentModelAndThinking(agent, spec.model, spec.effort)
 
     const slot = this.pool.getSlot(executionId)
     if (slot && !slot.transport.isClosed) {
-      await this.pool.applyModelAndThinking(slot, modelOption, thinkingLevel)
+      await this.pool.applyModelAndThinking(slot, modelOption, thinkingLevel, undefined, isSyntheticDefault)
     }
 
     state.model = modelOption.id
@@ -537,7 +538,7 @@ export class AcpSwarmMemberDriver {
 
     try {
       const agent = this.requireEnabledAgent(state.agentId)
-      const { modelOption, thinkingLevel } = resolveAgentModelAndThinking(agent, state.model, state.thinkingLevel)
+      const { modelOption, thinkingLevel, isSyntheticDefault } = resolveAgentModelAndThinking(agent, state.model, state.thinkingLevel)
 
       let record = this.pool.getExecutionRecord(state.executionId)
       if (!record) {
@@ -581,6 +582,7 @@ export class AcpSwarmMemberDriver {
           record,
           modelOption,
           thinkingLevel,
+          isSyntheticDefault,
           dedicated: true,
           mcpServers: [mcpSpec],
           requireMcpHttp: true,

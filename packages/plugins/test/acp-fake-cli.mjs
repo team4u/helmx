@@ -172,6 +172,14 @@ async function handleRequest(id, method, params) {
       const sessionId = `sess_${process.pid}_${++sessionCounter}`
       activeSessions.set(sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
       recordEvent({ event: 'session/new', sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      if (env['FAKE_ACP_NO_MODELS'] === '1') {
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { sessionId, configOptions: [] },
+        })
+        return
+      }
       send({
         jsonrpc: '2.0',
         id,
@@ -267,6 +275,18 @@ async function handleRequest(id, method, params) {
         imageCount: imageBlocks.length,
         promptText: textPrompt,
       })
+
+      if (env['FAKE_ACP_CRASH_ON_PROMPT'] === '1') {
+        const markerFile = env['FAKE_ACP_CRASH_ONCE_FILE']
+        const shouldCrash = !markerFile || !existsSync(markerFile)
+        if (shouldCrash) {
+          if (markerFile) {
+            writeFileSync(markerFile, 'crashed', 'utf8')
+          }
+          process.stderr.write('simulated crash during session/prompt (exit code 1)\n')
+          process.exit(1)
+        }
+      }
 
       if (env['FAKE_ACP_HANG_MS']) {
         const hangMs = Number(env['FAKE_ACP_HANG_MS'])
