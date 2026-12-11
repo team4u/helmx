@@ -1,15 +1,13 @@
 /**
- * Standby composer: the input shell (shared with the active-conversation Composer) bound to
- * the standby draft store — completions, file handlers, attachment chips, plugin menu /
- * toolbar / status slots, env bar, model picker and the send control. The draft itself lives
- * in `standby-model` (per standby key), not in component state.
+ * Standby composer: the input shell (shared with active-conversation `Composer` via
+ * `useComposerShellWiring`) bound to the standby draft store — attachment chips, plugin
+ * menu / toolbar / status slots, env bar, anchored/retry notices, model picker and send control.
  */
-import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
+import { useCallback, useMemo, useRef, type RefObject } from 'react'
 import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
-  CORE_WORKSPACE_REF_PROVIDER,
   type ComposerMenuSlotProps,
   type ComposerStatusSlotProps,
   type ComposerToolbarSlotProps,
@@ -18,63 +16,39 @@ import {
   type ConversationSummary,
   type Profile,
 } from '@helmx/protocol/browser'
-import { HelmxIcon, IconButton } from '@helmx/ui'
+import { Button, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
 import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import { findComposerShortcutCommand, type QualifiedCommand } from '../../lib/commands-model.js'
-import { useGroupedUi, useHelmxExternalStore, useStoreActions, useTemplates } from '../../lib/store-context.js'
-import { useIsMobileViewport } from '../../lib/use-media-query.js'
+import type { QualifiedCommand } from '../../lib/commands-model.js'
+import { useStoreActions } from '../../lib/store-context.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
-import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
-import { isImeComposing } from '../../lib/ime.js'
-import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
-import {
-  ComposerInputShell,
-  type ComposerAttachmentItem,
-  type ComposerReferenceItem,
-} from '../ComposerInputShell.js'
-import { focusComposerInput } from '../composer-controller.js'
-import {
-  buildComposerCompletionGroup,
-  buildComposerDndGroup,
-  buildComposerDraftGroup,
-  buildComposerPlusMenuGroup,
-} from '../composer-shell-props.js'
-import { StandbyModelPicker } from '../StandbyControls.js'
-import { resolveStandbyEffectiveModel, setStandbyDraftInputMeta, updateStandbyDraft, getStandbyDraft, type StandbyDraftState, type StandbyModelDefaultEnv } from '../standby-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
-import { isComposerSubmitEnterEvent } from '../keybindings-model.js'
-import { useComposerAttachments } from '../use-composer-attachments.js'
-import { useComposerCompletions } from '../use-composer-completions.js'
-import { useLocalFilePreviewUrls } from '../use-image-preview-urls.js'
+import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
+import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
+import { useComposerShellWiring, useTemplateExitFocus } from '../composer-shell-props.js'
+import { mergeContextReferences, removeContextReference } from '../context-references.js'
+import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
+import { StandbyEnvBar, StandbyModelPicker } from '../StandbyControls.js'
 import {
-  TemplateSlotComposer,
-  type TemplateSlotComposerHandle,
-} from '../TemplateSlotComposer.js'
-import {
-  mergePromptTemplates,
-  presetOfTemplate,
-  type ApplyStarterOptions,
-  type PromptTemplateModelPreset,
-  type ResolvedPromptTemplate,
-} from '../prompt-templates-model.js'
+  getStandbyDraft,
+  resolveStandbyEffectiveModel,
+  setStandbyDraftInputMeta,
+  updateStandbyDraft,
+  type StandbyDraftState,
+  type StandbyModelDefaultEnv,
+} from '../standby-model.js'
+import { TemplateSlotComposer, type TemplateSlotComposerHandle } from '../TemplateSlotComposer.js'
 import { updateTemplateSessionValue } from '../template-slots-model.js'
-import {
-  contextReferenceKey,
-  contextReferenceTooltip,
-  mergeContextReferences,
-  parseWorkspaceReferenceTarget,
-  removeContextReference,
-} from '../context-references.js'
+import { useLocalFilePreviewUrls } from '../use-image-preview-urls.js'
 import { buildStandbyAttachmentItems } from './standby-attachment-items.js'
-import { StandbyComposerAboveBox } from './StandbyComposerAboveBox.js'
 
 interface StandbyComposerProps {
   draftKey: string
   draft: StandbyDraftState
   profile: Profile
   modelDefaults: ModelCatalogDefaults
+  effectiveModel?: string
   modelDefaultEnv?: StandbyModelDefaultEnv
   envError: string | null
   anchored: boolean
@@ -108,6 +82,7 @@ export function StandbyComposer({
   draft,
   profile,
   modelDefaults,
+  effectiveModel: effectiveModelProp,
   modelDefaultEnv,
   envError,
   anchored,
@@ -127,27 +102,10 @@ export function StandbyComposer({
   onApplySlashTemplate,
   onResetEnvToDefault,
 }: StandbyComposerProps) {
-  const { locale, t } = useWebLocale()
-  const externalStore = useHelmxExternalStore()
-  const { openTarget, openFilePreview } = useStoreActions()
-  const groupedUi = useGroupedUi()
-  const globalTemplates = useTemplates()
-  const isMobile = useIsMobileViewport()
+  const { t } = useWebLocale()
+  const { openTarget } = useStoreActions()
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
-  const menuSlotPluginIds = useMemo(
-    () =>
-      new Set(
-        groupedUi.pluginSlots
-          .filter((entry) => entry.spec.target === COMPOSER_MENU_SLOT)
-          .map((entry) => entry.pluginId),
-      ),
-    [groupedUi.pluginSlots],
-  )
-  const plusMenuCommands = useMemo(
-    () => slashPluginCommands.filter((cmd) => !menuSlotPluginIds.has(cmd.pluginId)),
-    [slashPluginCommands, menuSlotPluginIds],
-  )
   const busy = draft.sending
   const inFlight = busy || runningCommand !== null
   const hasContent =
@@ -157,11 +115,9 @@ export function StandbyComposer({
     draft.uploaded.length > 0
   const sendDisabled = inFlight || !hasContent || envError !== null
   const configLocked = busy || anchored
-  const effectiveModel = anchoredConversation?.model || resolveStandbyEffectiveModel(
-    draft.model,
-    profile.model,
-    modelDefaults.defaultModel,
-  )
+  const effectiveModel =
+    effectiveModelProp ??
+    (anchoredConversation?.model || resolveStandbyEffectiveModel(draft.model, profile.model, modelDefaults.defaultModel))
 
   const readLiveDraft = useCallback((): string => getStandbyDraft(draftKey).text, [draftKey])
   const setDraftState = useCallback((next: string): void => {
@@ -174,21 +130,16 @@ export function StandbyComposer({
     const current = getStandbyDraft(draftKey)
     if (current.sending) return
     const merged = mergeContextReferences(current.references, [ref])
-    if (merged.changed) {
-      updateStandbyDraft(draftKey, { references: merged.references })
-    }
+    if (merged.changed) updateStandbyDraft(draftKey, { references: merged.references })
+  }, [draftKey])
+  const removeReference = useCallback((ref: ContextReference): void => {
+    const current = getStandbyDraft(draftKey)
+    updateStandbyDraft(draftKey, { references: removeContextReference(current.references, ref) })
   }, [draftKey])
 
   const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const templateHandleRef = templateHandleRefProp ?? fallbackTemplateHandleRef
-  const pendingTextareaFocusRef = useRef<'end' | 'start' | null>(null)
-
-  useEffect(() => {
-    if (draft.templateSession !== undefined || pendingTextareaFocusRef.current === null) return
-    const mode = pendingTextareaFocusRef.current
-    pendingTextareaFocusRef.current = null
-    focusComposerInput(textareaRef, mode)
-  }, [draft.templateSession, textareaRef])
+  const scheduleExitFocus = useTemplateExitFocus(draft.templateSession, textareaRef)
 
   const handleTemplateSlotChange = useCallback(
     (name: string, value: string): void => {
@@ -199,14 +150,12 @@ export function StandbyComposer({
     },
     [draftKey],
   )
-
   const handleExitTemplateToPlainText = useCallback((): void => {
-    pendingTextareaFocusRef.current = 'end'
+    scheduleExitFocus('end')
     updateStandbyDraft(draftKey, { templateSession: undefined })
-  }, [draftKey])
-
+  }, [draftKey, scheduleExitFocus])
   const handleClearTemplateSession = useCallback((): void => {
-    pendingTextareaFocusRef.current = 'start'
+    scheduleExitFocus('start')
     const rollback = getStandbyDraft(draftKey).templateModelRollback
     updateStandbyDraft(draftKey, {
       text: '',
@@ -221,214 +170,133 @@ export function StandbyComposer({
           }
         : {}),
     })
-  }, [draftKey])
+  }, [draftKey, scheduleExitFocus])
 
   const handleSend = useCallback((): void => {
     if (getStandbyDraft(draftKey).templateSession !== undefined && templateHandleRef.current !== null) {
       if (!templateHandleRef.current.validateAndFocusMissing()) return
     }
     if (!sendDisabled) onSend()
-  }, [draftKey, onSend, sendDisabled])
+  }, [draftKey, onSend, sendDisabled, templateHandleRef])
 
-  const profileStarters =
-    profile.starters !== undefined && profile.starters.length > 0 ? profile.starters : undefined
-  const mergedTemplates = useMemo(
-    () => mergePromptTemplates(profileStarters, globalTemplates),
-    [profileStarters, globalTemplates],
-  )
-  const handleSelectSlashTemplate = useCallback(
-    (tpl: ResolvedPromptTemplate) => {
-      onApplySlashTemplate?.(
-        tpl.prompt,
-        presetOfTemplate(tpl),
-        tpl.autoSend === true ? { autoSend: true } : undefined,
-      )
-    },
-    [onApplySlashTemplate],
-  )
   const browseNodeId = draft.envCustomized
     ? (draft.envNodeId || 'local')
     : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
-
   const standbyScope = useMemo(
     () => standbySkillScope(draft, profile),
     [draft.envCustomized, draft.envNodeId, draft.envCwd, profile],
   )
 
-  const completions = useComposerCompletions({
+  const slotBase = {
+    ownerPluginId: 'builtin:composer',
+    conversationId: anchoredConversation?.id,
+    scopeTarget,
+  }
+  const draftSlotProps = {
+    effectiveModel,
+    profileId: profile.id,
+    draftMeta: draft.inputMeta,
+    setDraftMeta,
+    disabled: configLocked,
+  }
+
+  const wiring = useComposerShellWiring({
     textareaRef,
     draftText: draft.text,
-    isMobile,
     readLiveDraft,
     setDraftState,
+    ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
+    placeholder: (mobile) =>
+      mobile
+        ? t('composer.standby.placeholderMobile')
+        : t('composer.standby.placeholder', { modV: formatModShortcut('V') }),
+    locked: busy,
+    isSplit,
     conversation: anchoredConversation,
     scopeTarget,
     profile,
     skillScope: standbyScope,
     slashPluginCommands,
+    commandRegistry,
     onRunPluginCommand,
-    templates: onApplySlashTemplate !== undefined ? mergedTemplates : undefined,
-    onSelectTemplate: onApplySlashTemplate !== undefined ? handleSelectSlashTemplate : undefined,
-    locale,
+    onRunPluginCommandDirect: runCommandDirect,
     resetKey: draftKey,
+    references: draft.references,
     onStageReference: stageReference,
-    disabled: busy,
-  })
-
-  const fileHandlers = useComposerAttachments({ onFiles: onAddFiles, disabled: busy })
-
-  const returnFocusToTextarea = useCallback(() => {
-    return focusComposerInput(textareaRef)
-  }, [textareaRef])
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.defaultPrevented || e.nativeEvent.defaultPrevented) return
-    if (completions.shouldDeferKeyToPopover(e)) return
-    if (isComposerSubmitEnterEvent(e) && !isImeComposing(e)) {
-      e.preventDefault()
+    onRemoveReference: removeReference,
+    onFiles: onAddFiles,
+    commandsDisabled: inFlight,
+    startersDisabled: inFlight,
+    renderMenuSlot: (closeMenu) => (
+      <PluginSlot
+        {...slotBase}
+        name={COMPOSER_MENU_SLOT}
+        slotProps={{ ...draftSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps}
+      />
+    ),
+    onApplyStarter,
+    onApplySlashTemplate,
+    onSubmitEnter: () => {
       if (!sendDisabled) onSend()
-    }
-  }
+    },
+  })
 
   const standbyPreviewInput = useMemo(
     () => draft.localFiles.map((att) => ({ key: att.key, file: att.file, mimeType: att.mimeType })),
     [draft.localFiles],
   )
   const imagePreviewUrls = useLocalFilePreviewUrls(standbyPreviewInput)
-
   const attachmentItems = useMemo<ComposerAttachmentItem[]>(
     () => buildStandbyAttachmentItems(draft, draftKey, busy, t, imagePreviewUrls),
     [draft.localFiles, draft.uploaded, draftKey, busy, t, imagePreviewUrls],
   )
-  const referenceItems = useMemo<ComposerReferenceItem[]>(
-    () =>
-      draft.references.map((ref) => {
-        const workspaceTarget =
-          ref.provider === CORE_WORKSPACE_REF_PROVIDER && anchoredConversation !== undefined
-            ? parseWorkspaceReferenceTarget(ref.id)
-            : null
-        const targetUrl =
-          ref.provider !== CORE_WORKSPACE_REF_PROVIDER &&
-          ref.target !== undefined &&
-          ref.target !== ''
-            ? ref.target
-            : undefined
-        const onPreview =
-          workspaceTarget !== null && anchoredConversation !== undefined
-            ? () =>
-                openFilePreview({
-                  conversationId: anchoredConversation.id,
-                  path: workspaceTarget.path,
-                  ...(workspaceTarget.startLine !== undefined ? { startLine: workspaceTarget.startLine } : {}),
-                  ...(workspaceTarget.endLine !== undefined ? { endLine: workspaceTarget.endLine } : {}),
-                })
-            : targetUrl !== undefined
-              ? () => openTarget(targetUrl, { split: true })
-              : undefined
-        return {
-          key: contextReferenceKey(ref),
-          label: ref.label,
-          icon: ref.icon ?? 'file-text',
-          title: contextReferenceTooltip(ref),
-          ...(onPreview !== undefined ? { onPreview } : {}),
-          removeDisabled: busy,
-          onRemove: () => {
-            const current = getStandbyDraft(draftKey)
-            updateStandbyDraft(draftKey, {
-              references: removeContextReference(current.references, ref),
-            })
-          },
-        }
-      }),
-    [draft.references, draftKey, busy, anchoredConversation, openFilePreview, openTarget],
-  )
 
   return (
     <ComposerInputShell
+      {...wiring.shellProps}
       attachments={attachmentItems}
-      references={referenceItems}
-      shortcuts={{
-        panel: isSplit ? 'split' : 'primary',
-        onRunShortcutCommand: (pluginId, commandId, source) => {
-          const cmd = findComposerShortcutCommand(
-            groupedUi.commands,
-            pluginId,
-            commandId,
-            anchoredConversation,
-            {
-              standbyTarget: scopeTarget,
-              hasLocalHandler: (p, id) => commandRegistry?.has(p, id) ?? false,
-            },
-          )
-          if (cmd !== undefined) runCommandDirect(cmd, { source: source ?? 'shortcut' })
-        },
-      }}
-      draft={buildComposerDraftGroup({
-        textareaRef,
-        ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
-        value: draft.text,
-        readOnly: busy,
-        placeholder: isMobile
-          ? t('composer.standby.placeholderMobile')
-          : t('composer.standby.placeholder', { modV: formatModShortcut('V') }),
-        onDraftTextChange: setDraftState,
-        onKeyDown,
-        completions,
-        fileHandlers,
-      })}
-      dnd={buildComposerDndGroup(fileHandlers)}
-      plusMenu={buildComposerPlusMenuGroup(fileHandlers, {
-        uploadButtonLabel: t('composer.plusMenu.upload'),
-        uploadDisabled: busy,
-        disabled: busy,
-        renderSlot: (closeMenu) => (
-          <PluginSlot
-            ownerPluginId="builtin:composer"
-            name={COMPOSER_MENU_SLOT}
-            conversationId={anchoredConversation?.id}
-            scopeTarget={scopeTarget}
-            slotProps={{
-              effectiveModel,
-              profileId: profile.id,
-              draftMeta: draft.inputMeta,
-              setDraftMeta,
-              disabled: configLocked,
-              onCloseMenu: closeMenu,
-            } satisfies ComposerMenuSlotProps}
-          />
-        ),
-        commands: plusMenuCommands,
-        commandsDisabled: inFlight,
-        onRunCommand: runCommandDirect,
-        onManageTemplates: () =>
-          openTarget(
-            { kind: 'profiles', tab: 'templates' },
-            shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0)
-              ? { split: true }
-              : undefined,
-          ),
-        ...(onApplyStarter !== undefined && (profileStarters !== undefined || globalTemplates.length > 0)
-          ? {
-              starters: profileStarters,
-              globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
-              startersDisabled: inFlight,
-              onApplyStarter,
-            }
-          : {}),
-      })}
-      completions={buildComposerCompletionGroup(completions)}
       slots={{
         aboveBox: (
-          <StandbyComposerAboveBox
-            draftKey={draftKey}
-            draft={draft}
-            profile={profile}
-            modelDefaultEnv={modelDefaultEnv}
-            isSplit={isSplit}
-            disabled={configLocked}
-            onResetToDefault={onResetEnvToDefault}
-            onRetry={onSend}
-          />
+          <>
+            <StandbyEnvBar
+              draftKey={draftKey}
+              draft={draft}
+              profile={profile}
+              modelDefaultEnv={modelDefaultEnv}
+              disabled={configLocked}
+              onResetToDefault={onResetEnvToDefault}
+            />
+            {draft.conversationId !== undefined ? (
+              <div className="agent-standby-anchored callout" role="status">
+                <HelmxIcon name="lock" size={12} />
+                <span className="agent-standby-anchored-text">
+                  {t('composer.standby.anchoredNotice', { id: draft.conversationId })}
+                </span>
+                <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      if (draft.conversationId === undefined) return
+                      openTarget(
+                        { kind: 'conversation', conversationId: draft.conversationId },
+                        isSplit ? { split: true } : undefined,
+                      )
+                    }}
+                  >
+                    {t('composer.standby.viewConversation')}
+                  </Button>
+                </Tooltip>
+              </div>
+            ) : null}
+            {draft.error !== null ? (
+              <div className="agent-standby-error callout callout-error" role="alert">
+                <span className="agent-standby-error-text">{draft.error}</span>
+                <Button size="sm" disabled={draft.sending} onClick={onSend}>
+                  {t('common.retry')}
+                </Button>
+              </div>
+            ) : null}
+          </>
         ),
         boxBanner: runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : undefined,
         templateEditor:
@@ -442,7 +310,7 @@ export function StandbyComposer({
               onSubmit={() => handleSend()}
               onEditAsText={handleExitTemplateToPlainText}
               onClear={handleClearTemplateSession}
-              onPasteFiles={fileHandlers.onPaste}
+              onPasteFiles={wiring.onPaste}
             />
           ) : undefined,
         modelPicker: (
@@ -453,23 +321,15 @@ export function StandbyComposer({
             modelDefaults={modelDefaults}
             disabled={configLocked}
             isSplit={isSplit}
-            onReturnFocus={returnFocusToTextarea}
+            onReturnFocus={wiring.returnFocusToTextarea}
           />
         ),
         toolbar: (
           <PluginSlot
-            ownerPluginId="builtin:composer"
+            {...slotBase}
             name={COMPOSER_TOOLBAR_SLOT}
-            conversationId={anchoredConversation?.id}
-            scopeTarget={scopeTarget}
             className="composer-toolbar-slot"
-            slotProps={{
-              effectiveModel,
-              profileId: profile.id,
-              draftMeta: draft.inputMeta,
-              setDraftMeta,
-              disabled: configLocked,
-            } satisfies ComposerToolbarSlotProps}
+            slotProps={draftSlotProps satisfies ComposerToolbarSlotProps}
           />
         ),
         sendControls: (
@@ -490,10 +350,8 @@ export function StandbyComposer({
         ),
         statusRow: (
           <PluginSlot
-            ownerPluginId="builtin:composer"
+            {...slotBase}
             name={COMPOSER_STATUS_SLOT}
-            conversationId={anchoredConversation?.id}
-            scopeTarget={scopeTarget}
             className="composer-status-slot"
             slotProps={{ effectiveModel, profileId: profile.id } satisfies ComposerStatusSlotProps}
           />

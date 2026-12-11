@@ -511,9 +511,9 @@ describe("helmx-store-rerender-isolation", () => {
 
     const unsub1 = store.subscribeConversationLive(1, () => { live1Notifications++ })
     const unsub2 = store.subscribeConversationLive(2, () => { live2Notifications++ })
-    const unsubCat = store.subscribeDomain('catalog', () => { catalogNotifications++ })
-    const unsubConvs = store.subscribeDomain('conversations', () => { conversationsNotifications++ })
-    const unsubErr = store.subscribeDomain('loadErrorsMap', () => { loadErrorsNotifications++ })
+    const unsubCat = store.zustand.subscribe((s) => s.catalog, () => { catalogNotifications++ })
+    const unsubConvs = store.zustand.subscribe((s) => s.live.conversations, () => { conversationsNotifications++ })
+    const unsubErr = store.zustand.subscribe((s) => s.loadErrors, () => { loadErrorsNotifications++ })
 
     store.reportLoad('assets:profiles', undefined)
     assert.equal(loadErrorsNotifications, 0, '缺失错误键时清除错误应为空操作，不触发通知')
@@ -674,13 +674,13 @@ describe("helmx-store-rerender-isolation", () => {
       const external = React.useContext(HelmxExternalStoreContext)
       if (!external) throw new Error('missing HelmxExternalStoreContext')
       const subscribe = React.useCallback(
-        (listener: () => void) => external.subscribePlugin(pluginId, listener),
+        (listener: () => void) => external.zustand.subscribe((s) => s.pluginById.get(pluginId), () => listener()),
         [external, pluginId],
       )
       return React.useSyncExternalStore(
         subscribe,
-        () => external.getPluginSummary(pluginId),
-        () => external.getPluginSummary(pluginId),
+        () => external.zustand.getState().pluginById.get(pluginId),
+        () => external.zustand.getState().pluginById.get(pluginId),
       )
     }
     const PluginAProbe = (): React.ReactNode => {

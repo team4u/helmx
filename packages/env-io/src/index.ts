@@ -20,6 +20,7 @@
  * and the prebuilt `dist-client/` directory reader.
  */
 export * from './atomic-write.js'
+export * from './bounded-file-reader.js'
 export * from './file-io.js'
 export * from './file-lock.js'
 export * from './json-config-file.js'
@@ -36,7 +37,12 @@ export * from './process-utils.js'
 export * from './dir-scan.js'
 export * from './tree-scan.js'
 export * from './keyed-mutex.js'
-export * from './binary-mime.js'
+export {
+  buildSafeContentDisposition,
+  isInlineSafeMime,
+  sniffBinaryMime,
+  type SniffedBinaryMime,
+} from '@helmx/protocol'
 export * from './path-containment.js'
 export * from './pipe-framing.js'
 export * from './text-edit.js'

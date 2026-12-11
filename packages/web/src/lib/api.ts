@@ -3,17 +3,13 @@ import {
   createCoreRpcClient,
   type ActionManifest,
   type ArtifactMetadata,
-  type AskAnswers,
   type AuthStatus,
   type ContextReference,
   type ConversationDetail,
   type ConversationEntry,
   type ConversationInit,
   type ConversationInputResult,
-  type ConversationOwnership,
   type ConversationPatch,
-  type ConversationStatus,
-  type CoreHttpRouteMethod,
   type CoreRpcClient,
   type CoreRpcInput,
   type HelmxLocale,
@@ -24,22 +20,15 @@ import {
   type NodeAutoUpgradeStatus,
   type OmniboxSurfaceContext,
   type OmniboxSurfaceKind,
-  type PluginConfigFieldSchema,
-  type PluginConfigFieldSource,
-  type Profile,
   type PromptModelScope,
   type PromptTemplate,
-  type ProviderConfig,
-  type PublicPluginDoc,
-  type PublicPluginSessionDoc,
   type SetModelFilterBody,
-  type UiPreferences,
   type WhenBusy,
   type WhenPendingAsk,
 } from '@helmx/protocol/browser'
 import { readStorageItem, setOrRemoveStorageItem } from './storage.js'
 
-export { CoreRpcError as ApiClientError } from '@helmx/protocol/browser'
+export { CoreRpcError as ApiClientError, type PluginConfigResponse } from '@helmx/protocol/browser'
 
 export interface SubmitInputPayload {
   text: string
@@ -109,15 +98,6 @@ export const coreRpc: CoreRpcClient = createCoreRpcClient<AuthTokenSnapshot>({
   onUnauthorized: (res, path, snapshot) => notifyUnauthorizedResponse(res, path, snapshot),
 })
 
-export async function apiRequest<T>(
-  method: CoreHttpRouteMethod,
-  path: string,
-  body?: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  return coreRpc.request<T>(method, path, body, signal !== undefined ? { signal } : undefined)
-}
-
 function parsePositiveSafeIntParam(fieldName: string, rawInput: string | number): number {
   const raw = String(rawInput)
   const numeric = typeof rawInput === 'number' ? rawInput : /^[0-9]+$/.test(raw) ? Number(raw) : NaN
@@ -170,23 +150,11 @@ export const authApi = {
     }
     return coreRpc.call('auth.status', undefined, opts)
   },
-  setup: (password: string) => coreRpc.call('auth.setup', { password }),
-  login: (password: string) => coreRpc.call('auth.login', { password }),
 }
 
 // ---------------------------------------------------------------------------
 // Conversations & Artifacts
 // ---------------------------------------------------------------------------
-
-export interface ConversationListFilter {
-  profileId?: string
-  tag?: string
-  status?: ConversationStatus
-  ownedBy?: ConversationOwnership
-  topLevelOnly?: boolean
-  all?: boolean
-  parent?: number
-}
 
 export type WorkspaceFileReadScope = 'workspace' | 'node'
 
@@ -207,21 +175,6 @@ function decodeOptionalHeaderPath(value: string | null): string | undefined {
 }
 
 export const conversationsApi = {
-  list(filter?: ConversationListFilter, opts?: { signal?: AbortSignal }) {
-    return coreRpc.call(
-      'conversations.list',
-      {
-        ...(filter?.profileId ? { profileId: filter.profileId } : {}),
-        ...(filter?.tag ? { tag: filter.tag } : {}),
-        ...(filter?.status ? { status: filter.status } : {}),
-        ...(filter?.ownedBy !== undefined ? { ownedBy: filter.ownedBy } : {}),
-        ...(filter?.topLevelOnly !== undefined ? { topLevelOnly: filter.topLevelOnly } : {}),
-        ...(filter?.all !== undefined ? { all: filter.all } : {}),
-        ...(filter?.parent !== undefined ? { parentConversationId: filter.parent } : {}),
-      },
-      opts,
-    )
-  },
   getDetail(
     id: number,
     opts?: { limit?: number; turns?: number; cursor?: string; signal?: AbortSignal },
@@ -249,7 +202,6 @@ export const conversationsApi = {
   patch: (id: number, patch: ConversationPatch & { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.update', { conversationId: id, ...patch }),
   remove: (id: number) => coreRpc.call('conversations.delete', { conversationId: id }),
-  bulkRemove: (ids: readonly number[]) => coreRpc.call('conversations.bulk_delete', { ids: [...ids] }),
   submitInput(
     id: number,
     input: SubmitInputPayload,
@@ -298,8 +250,6 @@ export const conversationsApi = {
       conversationId: id,
       submissionId: parsePositiveSafeIntParam('submissionId', submissionId),
     }),
-  listArtifacts: (id: number, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('conversations.artifacts_list', { conversationId: id }, opts),
   async uploadArtifact(id: number, file: File): Promise<ArtifactMetadata> {
     const res = await coreRpc.requestRaw('POST', `/api/conversations/${id}/artifacts`, {
       headers: {
@@ -372,11 +322,10 @@ export const artifactsApi = {
 }
 
 // ---------------------------------------------------------------------------
-// Nodes & Asks
+// Nodes
 // ---------------------------------------------------------------------------
 
 export const nodesApi = {
-  list: (opts?: { signal?: AbortSignal }) => coreRpc.call('nodes.list', undefined, opts),
   issueToken: (nodeId: string, hubUrl?: string) =>
     coreRpc.call('nodes.issue', hubUrl !== undefined ? { nodeId, hubUrl } : { nodeId }),
   remove: (nodeId: string) => coreRpc.call('nodes.remove', { id: nodeId }),
@@ -399,18 +348,8 @@ export const nodesApi = {
     ),
 }
 
-export const asksApi = {
-  answer: (askId: string, answers: AskAnswers, expectedStateSeq?: number) =>
-    coreRpc.call('asks.answer', {
-      id: askId,
-      answers,
-      ...(expectedStateSeq !== undefined ? { expectedStateSeq } : {}),
-    }),
-  cancel: (askId: string) => coreRpc.call('asks.cancel', { id: askId }),
-}
-
 // ---------------------------------------------------------------------------
-// Profiles / Providers / Credentials / Models / Skills
+// Templates / Credentials / Models / Skills
 // ---------------------------------------------------------------------------
 
 export type ModelDescriptor = HostModelEntry
@@ -527,25 +466,10 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
 }
 
 export const assetsApi = {
-  listProfiles: (opts?: { signal?: AbortSignal }) => coreRpc.call('profiles.list', undefined, opts),
-  getProfile: (id: string, opts?: { signal?: AbortSignal }) => coreRpc.call('profiles.get', { id }, opts),
-  createProfile: (profile: Profile) =>
-    coreRpc.call('profiles.create', profile as CoreRpcInput<'profiles.create'>),
-  updateProfile: (id: string, profile: Omit<Profile, 'id'> & { id?: string }) =>
-    coreRpc.call('profiles.update', { profileId: id, ...profile } as CoreRpcInput<'profiles.update'>),
-  deleteProfile: (id: string) => coreRpc.call('profiles.delete', { id }),
-
-  listTemplates: (opts?: { signal?: AbortSignal }) => coreRpc.call('templates.list', undefined, opts),
   saveTemplate: (id: string, template: Omit<PromptTemplate, 'id'> & { id?: string }) =>
     coreRpc.call('templates.save', { ...template, id } as CoreRpcInput<'templates.save'>),
-  deleteTemplate: (id: string) => coreRpc.call('templates.delete', { id }),
 
-  listProviders: (opts?: { signal?: AbortSignal }) => coreRpc.call('providers.list', undefined, opts),
-  saveProviders: (providers: ProviderConfig[]) => coreRpc.call('providers.set', { providers }),
-
-  listCredentials: (opts?: { signal?: AbortSignal }) => coreRpc.call('credentials.list', undefined, opts),
   setCredential: (id: string, value: string) => coreRpc.call('credentials.set', { id, value }),
-  deleteCredential: (id: string) => coreRpc.call('credentials.delete', { id }),
 
   listModels: async (opts?: { signal?: AbortSignal }) =>
     normalizeModelCatalogInfo(await coreRpc.call('models.list', undefined, opts)),
@@ -572,7 +496,6 @@ export const assetsApi = {
       defaultCompactionModel?: string
       defaultCompactionThinkingLevel?: string
     }>,
-  listModelProviders: (opts?: { signal?: AbortSignal }) => coreRpc.call('models.providers', undefined, opts),
   refreshModels: (providers?: string[], opts?: { force?: boolean }) =>
     coreRpc.call('models.refresh', {
       ...(providers && providers.length > 0 ? { providers } : {}),
@@ -586,7 +509,6 @@ export const assetsApi = {
     return { ok: res.ok, catalog: normalizeModelCatalogInfo(res.catalog) }
   },
 
-  listSkills: (opts?: { signal?: AbortSignal }) => coreRpc.call('skills.list', undefined, opts),
   listSkillKits: (scope?: { nodeId?: string; cwd?: string }, opts?: { signal?: AbortSignal }) =>
     coreRpc.call(
       'skills.kits_status',
@@ -616,14 +538,8 @@ export const assetsApi = {
 }
 
 // ---------------------------------------------------------------------------
-// Plugins / Actions / Public Docs / Omnibox
+// Plugins / Actions / Omnibox
 // ---------------------------------------------------------------------------
-
-export interface PluginConfigResponse {
-  values: Record<string, unknown>
-  schema: Record<string, PluginConfigFieldSchema>
-  sources?: Record<string, PluginConfigFieldSource>
-}
 
 export const pluginsApi = {
   list: (opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.list', undefined, opts),
@@ -631,7 +547,7 @@ export const pluginsApi = {
   disable: (id: string, opts?: { force?: boolean }) =>
     coreRpc.call('plugins.disable', { id, ...(opts?.force === true ? { force: true } : {}) }),
   getConfig: (id: string, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('plugins.config_get', { id }, opts) as Promise<PluginConfigResponse>,
+    coreRpc.call('plugins.config_get', { id }, opts),
   setConfig: (id: string, values: Record<string, unknown>) =>
     coreRpc.call('plugins.config_set', { id, values: values as CoreRpcInput<'plugins.config_set'>['values'] }),
   install: (source: string, enable?: boolean) =>
@@ -639,13 +555,8 @@ export const pluginsApi = {
   update: (id: string, opts?: { source?: string }) =>
     coreRpc.call('plugins.update', { id, ...(opts?.source !== undefined ? { source: opts.source } : {}) }),
   remove: (id: string) => coreRpc.call('plugins.remove', { id }),
-  getPublicDoc: (pluginId: string, name: string, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('plugins.doc', { pluginId, name }, opts) as Promise<PublicPluginDoc>,
-  getPublicSessionDoc: (pluginId: string, name: string, conversationId: number, opts?: { signal?: AbortSignal }) =>
-    coreRpc.call('plugins.doc', { pluginId, name, conversationId }, opts) as Promise<PublicPluginSessionDoc>,
   listActions: (opts?: { signal?: AbortSignal }) =>
     coreRpc.request<ActionManifest[]>('GET', '/api/actions', undefined, opts),
-  configCatalog: (opts?: { signal?: AbortSignal }) => coreRpc.call('plugins.config_catalog', undefined, opts),
   invokeAction: <T = unknown>(pluginId: string, actionId: string, input: unknown, conversationId?: number) =>
     coreRpc.invokeAction<T>(pluginId, actionId, input, conversationId),
 }
@@ -729,9 +640,4 @@ export const omniboxApi = {
       opts?.signal ? { signal: opts.signal } : undefined,
     )
   },
-}
-
-export const preferencesApi = {
-  getUi: (opts?: { signal?: AbortSignal }) => coreRpc.call('preferences.ui_get', undefined, opts),
-  updateUi: (prefs: UiPreferences) => coreRpc.call('preferences.ui_update', prefs),
 }

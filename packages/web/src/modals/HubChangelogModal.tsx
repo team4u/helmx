@@ -7,7 +7,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Badge, Callout, LoadingState, ModalDialog, type ModalWindowMode } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { apiRequest, ApiClientError } from '../lib/api.js'
+import { ApiClientError, coreRpc } from '../lib/api.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { MarkdownView } from '../conversation/MarkdownView.js'
 
@@ -52,7 +52,7 @@ export function HubChangelogModal({
   useEffect(() => {
     const controller = new AbortController()
     const path = from !== undefined && from !== '' ? `/api/hub-update/changelog?from=${encodeURIComponent(from)}` : '/api/hub-update/changelog'
-    apiRequest<ChangelogResponse>('GET', path, undefined, controller.signal)
+    coreRpc.request<ChangelogResponse>('GET', path, undefined, { signal: controller.signal })
       .then((data) => setState({ phase: 'loaded', data }))
       .catch((error: unknown) => {
         if (controller.signal.aborted) return

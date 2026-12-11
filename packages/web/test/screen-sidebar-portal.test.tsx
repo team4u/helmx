@@ -723,17 +723,17 @@ describe('screen-sidebar-portal', () => {
     const settingsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Settings space"]')!
 
     // 1) Re-clicking active quickEntry (with active plugin sidebar) expands collapsed desktop sidebar
-    assert.equal(store.getSidebarCollapsed(), true)
+    assert.equal(store.getNavSlice().sidebarCollapsed, true)
     await act(async () => {
       quickBtn.click()
     })
-    assert.equal(store.getSidebarCollapsed(), false, 're-clicking active quickEntry expands collapsed sidebar')
+    assert.equal(store.getNavSlice().sidebarCollapsed, false, 're-clicking active quickEntry expands collapsed sidebar')
 
     // 2) While collapsed on quickEntry, clicking Views rail navigates out to regular view
     await act(async () => {
       store.actions.setSidebarCollapsed(true)
     })
-    assert.equal(store.getSidebarCollapsed(), true)
+    assert.equal(store.getNavSlice().sidebarCollapsed, true)
     await act(async () => {
       viewsRailBtn.click()
     })
@@ -748,11 +748,11 @@ describe('screen-sidebar-portal', () => {
     await act(async () => {
       store.actions.setSidebarCollapsed(true)
     })
-    assert.equal(store.getSidebarCollapsed(), true)
+    assert.equal(store.getNavSlice().sidebarCollapsed, true)
     await act(async () => {
       viewsRailBtn.click()
     })
-    assert.equal(store.getSidebarCollapsed(), false, 're-clicking active Views rail expands collapsed sidebar')
+    assert.equal(store.getNavSlice().sidebarCollapsed, false, 're-clicking active Views rail expands collapsed sidebar')
     assert.ok(sidebar.querySelector('.sidebar-group') !== null, 'ViewNavGroup is shown after expanding from plugin sidebar')
 
     // 4) In Settings space while collapsed, re-clicking active Settings rail expands sidebar
@@ -763,11 +763,11 @@ describe('screen-sidebar-portal', () => {
     await act(async () => {
       store.actions.setSidebarCollapsed(true)
     })
-    assert.equal(store.getSidebarCollapsed(), true)
+    assert.equal(store.getNavSlice().sidebarCollapsed, true)
     await act(async () => {
       settingsRailBtn.click()
     })
-    assert.equal(store.getSidebarCollapsed(), false, 're-clicking active Settings rail expands collapsed sidebar')
+    assert.equal(store.getNavSlice().sidebarCollapsed, false, 're-clicking active Settings rail expands collapsed sidebar')
   })
 
   test('split-pane <Screen isSplit sidebar> NEVER steals primary sidebar and reports hosted=false', async () => {

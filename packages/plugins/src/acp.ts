@@ -31,11 +31,11 @@ import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.
 import {
   asConversationEntryEvent,
   asDeletedConversationId,
+  createSerialQueue,
   getConversationOrUndefined,
 } from './shared-helpers.js'
 import {
   ACP_AGENTS_DOC,
-  ACP_CATALOG_SECTION_ID,
   ACP_DEFAULT_IDLE_TIMEOUT_SEC,
   ACP_DEFAULT_MAX_CONCURRENT_SESSIONS,
   ACP_EXECUTIONS_KV,
@@ -123,7 +123,6 @@ import {
 
 export {
   ACP_AGENTS_DOC,
-  ACP_CATALOG_SECTION_ID,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   ACP_PROVIDER_ID,
@@ -218,20 +217,11 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         durable: false,
       })
 
-      let writeChain: Promise<unknown> = Promise.resolve()
+      const writeQueue = createSerialQueue()
       let cachedAgents: AcpAgentConfig[] | undefined
       let unsubDeleted: (() => void) | undefined
       let unsubEntry: (() => void) | undefined
       let providerHandle: AcpProviderHandle | undefined
-
-      const enqueueWrite = <T>(op: () => Promise<T>): Promise<T> => {
-        const run = writeChain.then(op, op)
-        writeChain = run.then(
-          () => undefined,
-          () => undefined,
-        )
-        return run
-      }
 
       const readAgents = (): AcpAgentConfig[] => (cachedAgents ??= sanitizeAgentsDoc(agentsDoc.get()).agents)
       const getAgent = (id: string): AcpAgentConfig | undefined => readAgents().find((a) => a.id === id)
@@ -450,7 +440,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           await swarmDriver.stop()
           await pool.stop()
           providerHandle?.resetDispatchedGuards()
-          await writeChain
+          await writeQueue.drain()
           cachedAgents = undefined
         },
         liveTasks: () => [...pool.liveTasks(), ...swarmDriver.liveTasks()],
@@ -613,7 +603,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
 
           if (input.id) {
             const targetId = input.id.trim()
-            await enqueueWrite(async () => {
+            await writeQueue.enqueue(async () => {
               const current = readAgents()
               const idx = current.findIndex((a) => a.id === targetId)
               if (idx === -1) return
@@ -649,7 +639,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         inputSchema: ACP_SAVE_INPUT_SCHEMA,
         outputSchema: ACP_SAVE_OUTPUT_SCHEMA,
         handler: (input, actionCtx) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
 
             const id = assertValidAgentId(input.id)
@@ -793,7 +783,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         inputSchema: ACP_REMOVE_INPUT_SCHEMA,
         outputSchema: ACP_REMOVE_OUTPUT_SCHEMA,
         handler: (input) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = input.id.trim()
             const prevAgents = readAgents()
             const existing = prevAgents.find((a) => a.id === id)

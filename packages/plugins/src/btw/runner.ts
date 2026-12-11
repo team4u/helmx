@@ -12,13 +12,11 @@ import {
   HelmxError,
   isPluginSummaryActive,
   isProfileOwnerActive,
-  parseModelTierRef,
   type ConversationActionGuardCapability,
   type ConversationEntry,
   type ConversationSummary,
   type HelmxPluginContext,
   type ModelCatalog,
-  type ModelExecutionMode,
   type PluginKvHandle,
   type PluginSessionDocHandle,
   type TurnOutcome,
@@ -29,6 +27,7 @@ import {
   createKeyedQueue,
   errorMessageOf,
   isConversationNotFoundError,
+  resolveCatalogExecutionMode,
 } from '../shared-helpers.js'
 import {
   BTW_ACTION_ASK,
@@ -209,24 +208,6 @@ const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
   parentProfileId: s.parentProfileId,
   ...(s.initialBaselineEntryId !== undefined ? { initialBaselineEntryId: s.initialBaselineEntryId } : {}),
 })
-
-function resolveBtwCatalogExecutionMode(
-  catalog: ModelCatalog,
-  modelRef: string | undefined,
-): ModelExecutionMode {
-  const trimmed = modelRef?.trim()
-  if (!trimmed) return 'llm'
-  const tierId = parseModelTierRef(trimmed)
-  if (tierId !== undefined) {
-    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
-    if (tier === undefined) return 'llm'
-    if (tier.executionMode !== undefined) return tier.executionMode
-    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
-    return target?.executionMode ?? 'llm'
-  }
-  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
-  return entry?.executionMode ?? 'llm'
-}
 
 export class BtwRunner {
   private readonly deps: BtwRunnerDeps
@@ -735,7 +716,7 @@ export class BtwRunner {
               candidateModel = parent.model?.trim() || parentProfileModel || catalog.defaultModel?.trim() || undefined
             }
           }
-          if (candidateModel !== undefined && resolveBtwCatalogExecutionMode(catalog, candidateModel) === 'agent_turn') {
+          if (candidateModel !== undefined && resolveCatalogExecutionMode(catalog, candidateModel) === 'agent_turn') {
             throw new HelmxError(
               'btw_agent_turn_model_unsupported',
               `Cannot run read-only /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure a dedicated read-only LLM model in builtin:btw settings (or pass --model <provider/model>)`,

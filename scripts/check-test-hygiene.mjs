@@ -5,8 +5,8 @@
  * Rules are documented in the scripts/lib/test-hygiene.mjs header comment:
  *   no-node-test-import / skip-without-reason / suite-timeout-env /
  *   unsafe-dom-assert / cross-package-test-helper（AGENTS §5）。
- *   hover-media-gate / focus-ring-erasure（scripts/lib/css-hygiene.mjs，AGENTS §5 & docs/conventions/web-frontend.md：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；:focus-visible 禁同时擦除 outline 与 box-shadow 且无显式焦点框或同表委托环）。
- *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class / no-positive-tabindex / no-nested-interactive / no-unconditional-keydown-stop / no-raw-global-keydown-in-plugin（scripts/lib/ui-hygiene.mjs，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名、禁正数 tabIndex、禁静态嵌套交互元素、禁 onKeyDown 无条件 stopPropagation、插件客户端禁裸 window/document keydown/keyup 监听）。
+ *   hover-media-gate / focus-ring-erasure（packages/plugin-build/src/plugin-ui-hygiene.ts，AGENTS §5 & docs/conventions/web-frontend.md：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；:focus-visible 禁同时擦除 outline 与 box-shadow 且无显式焦点框或同表委托环）。
+ *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class / no-positive-tabindex / no-nested-interactive / no-unconditional-keydown-stop / no-raw-global-keydown-in-plugin（packages/plugin-build/src/plugin-ui-hygiene.ts，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名、禁正数 tabIndex、禁静态嵌套交互元素、禁 onKeyDown 无条件 stopPropagation、插件客户端禁裸 window/document keydown/keyup 监听）。
  * All rules run uniformly in both whole-repo mode and --changed/--files mode with zero
  * baseline exemptions and fail unconditionally.
  *
@@ -30,11 +30,12 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectChangedFiles, GitChangeError } from './lib/git-changes.mjs';
-import { collectSourceCssFiles, findFocusRingErasureRules, findUngatedHoverRules } from './lib/css-hygiene.mjs';
-import { analyzeUiSource, collectSourceUiFiles } from './lib/ui-hygiene.mjs';
+import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../packages/plugin-build/src/plugin-ui-hygiene.ts';
 import {
   analyzeTestSource,
   collectAllTestFiles,
+  collectSourceCssFiles,
+  collectSourceUiFiles,
   isTestFilePath,
   parseTestSourceFile,
   resolveInRepoRelativePath,
@@ -42,13 +43,12 @@ import {
 } from './lib/test-hygiene.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HYGIENE_CACHE_SCHEMA_VERSION = 6;
+const HYGIENE_CACHE_SCHEMA_VERSION = 7;
 const HYGIENE_CACHE_PATH = path.join(repoRoot, 'node_modules', '.cache', 'helmx-test-hygiene-cache.json');
 const RULE_SOURCE_FILES = [
   'scripts/check-test-hygiene.mjs',
   'scripts/lib/test-hygiene.mjs',
-  'scripts/lib/css-hygiene.mjs',
-  'scripts/lib/ui-hygiene.mjs',
+  'packages/plugin-build/src/plugin-ui-hygiene.ts',
 ];
 
 function tryRealpathNative(filePath) {
@@ -337,21 +337,7 @@ for (const rel of cssFiles) {
       console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
       process.exit(2);
     }
-    const hoverViolations = findUngatedHoverRules(source).map((v) => ({
-      file: rel,
-      line: v.line,
-      rule: 'hover-media-gate',
-      message: `":hover" rule must sit inside @media (hover: hover) (touch screens keep :hover stuck after a tap) or an explicit @media (hover: none) override: ${v.selector}`,
-    }));
-    const focusViolations = findFocusRingErasureRules(source).map((v) => ({
-      file: rel,
-      line: v.line,
-      rule: 'focus-ring-erasure',
-      message: `":focus-visible" rule erases both outline and box-shadow without an explicit focus border/ring (border-color, border, --border-focus, --accent, or --focus-ring-soft): ${v.selector}`,
-    }));
-    cssViolations = [...hoverViolations, ...focusViolations].sort(
-      (a, b) => a.line - b.line || a.rule.localeCompare(b.rule),
-    );
+    cssViolations = scanPluginCssUiHygiene(rel, source);
     if (fp) {
       cache.cssEntries[cacheKey] = {
         mtimeMs: fp.mtimeMs,
@@ -388,8 +374,7 @@ for (const rel of uiFiles) {
       console.error(`[check-hygiene] cannot read ${rel}: ${msg}`);
       process.exit(2);
     }
-    const ts = getTs();
-    uiViolations = analyzeUiSource(ts, rel, source).violations;
+    uiViolations = scanPluginTsxUiHygiene(rel, source);
     if (fp) {
       cache.uiEntries[cacheKey] = {
         mtimeMs: fp.mtimeMs,

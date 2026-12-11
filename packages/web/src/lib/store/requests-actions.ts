@@ -11,7 +11,7 @@ import type {
   PluginSummary,
 } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
-import { assetsApi, conversationsApi, nodesApi, pluginsApi } from '../api.js'
+import { assetsApi, conversationsApi, coreRpc, pluginsApi } from '../api.js'
 import { errorText } from '../error-text.js'
 import {
   applyConversationEntry,
@@ -97,22 +97,22 @@ const CATALOG_READS = [
     },
     'assets:models',
   ),
-  catalogRead('shell.assets.providersLoadFailed', (signal) => assetsApi.listProviders({ signal }), (patch, value) => {
+  catalogRead('shell.assets.providersLoadFailed', (signal) => coreRpc.call('providers.list', undefined, { signal }), (patch, value) => {
     patch.providers = value
   }),
-  catalogRead('shell.assets.credentialsLoadFailed', (signal) => assetsApi.listCredentials({ signal }), (patch, value) => {
+  catalogRead('shell.assets.credentialsLoadFailed', (signal) => coreRpc.call('credentials.list', undefined, { signal }), (patch, value) => {
     patch.credentials = value
   }),
-  catalogRead('shell.assets.skillsLoadFailed', (signal) => assetsApi.listSkills({ signal }), (patch, value) => {
+  catalogRead('shell.assets.skillsLoadFailed', (signal) => coreRpc.call('skills.list', undefined, { signal }), (patch, value) => {
     patch.skills = value
   }),
   catalogRead('shell.assets.actionsLoadFailed', (signal) => pluginsApi.listActions({ signal }), (patch, value) => {
     patch.actions = value
   }),
-  catalogRead('shell.assets.pluginConfigCatalogLoadFailed', (signal) => pluginsApi.configCatalog({ signal }), (patch, value) => {
+  catalogRead('shell.assets.pluginConfigCatalogLoadFailed', (signal) => coreRpc.call('plugins.config_catalog', undefined, { signal }), (patch, value) => {
     if (Array.isArray(value)) patch.pluginConfigCatalog = value
   }),
-  catalogRead('shell.assets.templatesLoadFailed', (signal) => assetsApi.listTemplates({ signal }), (patch, value) => {
+  catalogRead('shell.assets.templatesLoadFailed', (signal) => coreRpc.call('templates.list', undefined, { signal }), (patch, value) => {
     if (Array.isArray(value)) patch.templates = value
   }),
 ]
@@ -173,7 +173,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     const isStale = (): boolean => generation !== host.requests.assetGeneration || signal.aborted
 
     // Profiles gate home landing on their own (`profilesLoaded`), so they settle ahead of the rest.
-    const profilesTask = assetsApi.listProfiles({ signal }).then(
+    const profilesTask = coreRpc.call('profiles.list', undefined, { signal }).then(
       (list) => {
         if (isStale()) return
         host.runInBatch(() => {
@@ -272,7 +272,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     return host.requests.runControlled<NodeInfo[]>({
       key: 'nodes',
       exec: async ({ signal, isStale }) => {
-        const sorted = sortNodes(await nodesApi.list({ signal }))
+        const sorted = sortNodes(await coreRpc.call('nodes.list', undefined, { signal }))
         if (isStale()) return undefined
         // SSE `node.changed` may have delivered a fresher list meanwhile; keep it.
         host.updateLive((state) =>
@@ -454,7 +454,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
         }
       },
       exec: async ({ signal, isStale }) => {
-        const list = await conversationsApi.listArtifacts(id, { signal })
+        const list = await coreRpc.call('conversations.artifacts_list', { conversationId: id }, { signal })
         if (isStale()) return undefined
         const reconciled = reconcileArtifactList(host.getConversationArtifactsMap()[id], list)
         host.runInBatch(() => {
@@ -510,7 +510,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     return host.requests.runControlled<unknown>({
       key,
       exec: async ({ signal, isStale }) => {
-        const doc = await pluginsApi.getPublicDoc(pluginId, name, { signal })
+        const doc = await coreRpc.call('plugins.doc', { pluginId, name }, { signal })
         const pluginCurrent = !isStale() && pluginVersion === host.requests.pluginEpoch.get(pluginId)
         if (pluginCurrent && host.getLiveState().plugins.some((p) => p.id === pluginId && isPluginSummaryActive(p))) {
           host.requests.clearDocFailure(key)
@@ -550,7 +550,7 @@ export function createStoreRequestActions(host: StoreRequestsHost): StoreRequest
     ensurePluginDoc(pluginId, name, { force: true })
 
   const getPluginSessionDoc = async (pluginId: string, docName: string, conversationId: number): Promise<unknown> => {
-    const doc = await pluginsApi.getPublicSessionDoc(pluginId, docName, conversationId)
+    const doc = await coreRpc.call('plugins.doc', { pluginId, name: docName, conversationId })
     return doc.value
   }
 

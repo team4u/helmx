@@ -21,7 +21,7 @@ import {
   type SkillSummary,
 } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { isPathWithin, readFileBounded, type BoundedReadFailure } from './bounded-file-reader.js'
+import { isPathWithin, readFileBounded, type BoundedReadFailure } from '@helmx/env-io'
 
 export const NODE_SKILLS_RELATIVE_DIR = '.helmx/skills'
 export const DEFAULT_NODE_MACHINE_SKILL_ROOTS = ['~/.helmx/skills', '~/.agents/skills'] as const
@@ -193,6 +193,7 @@ async function readNodeFileBounded(
     maxBytes: MAX_NODE_SKILL_FILE_BYTES,
     ...(withinDir !== undefined ? { withinDir } : {}),
     decoder: NODE_SKILL_UTF8_DECODER,
+    context: BACKGROUND_CONTEXT,
   })
   if (read.kind === 'refused') {
     return { kind: 'refused', reason: formatNodeFileFailure(safePath, read.failure, redact) }
@@ -699,6 +700,7 @@ async function readNodeSkillFileInner(
       maxBytes: MAX_NODE_SKILL_FILE_BYTES,
       withinDir: skillReal,
       decoder: NODE_SKILL_UTF8_DECODER,
+      context: BACKGROUND_CONTEXT,
     })
     if (read.kind === 'content') {
       return { text: read.text }

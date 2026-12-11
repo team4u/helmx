@@ -186,6 +186,9 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'SKILL_KITS_EXPORT_OPERATION',
     'REQUEST_SCHEMAS',
     'ACTION_SPEC_SCHEMAS',
+    'ACTION_CLI_RESERVED_FLAG_NAMES',
+    'actionCliKebabCase',
+    'validateActionCliExtensions',
     'EVENT_PAYLOAD_SCHEMAS',
     'CONVERSATION_DTO_SCHEMAS',
     'assertBoundedPresentationMeta',
@@ -216,6 +219,9 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'FORK_CWD_RESOLVER_CAPABILITY_ID',
     'OMNIBOX_CORE_OPERATIONS',
     'CORE_OPERATIONS',
+    'isInlineSafeMime',
+    'sniffBinaryMime',
+    'buildSafeContentDisposition',
   ] as const
 
   const browserRecord = browserExports as Record<string, unknown>
@@ -508,6 +514,135 @@ test('validatePluginConfigFieldSchema and validatePluginConfigFieldValue enforce
   const sparse: unknown[] = []
   sparse[1] = 'alpha'
   assert.ok(validatePluginConfigFieldValue(enumTags, sparse) !== undefined)
+})
+
+test('validateActionCliExtensions: enforces shared rules and explicit CLI vs Kernel policy flags', () => {
+  const { ACTION_CLI_RESERVED_FLAG_NAMES, actionCliKebabCase, validateActionCliExtensions } = rootExports
+
+  assert.equal(actionCliKebabCase('resumeFromRunId'), 'resume-from-run-id')
+  assert.equal(ACTION_CLI_RESERVED_FLAG_NAMES.has('current'), true)
+  assert.equal(ACTION_CLI_RESERVED_FLAG_NAMES.has('input'), true)
+
+  const cliPolicy = {
+    subject: 'action demo.run',
+    fail: (msg: string): never => {
+      throw new Error(`CLI:${msg}`)
+    },
+    requireSchemaObjectType: false,
+    requirePropertiesForPositional: false,
+    rejectReservedPositionalFields: true,
+  } as const
+
+  const kernelPolicy = {
+    subject: 'Plugin demo action run',
+    fail: (msg: string): never => {
+      throw new Error(`KERNEL:${msg}`)
+    },
+    requireSchemaObjectType: true,
+    requirePropertiesForPositional: true,
+    rejectReservedPositionalFields: false,
+  } as const
+
+  const baseSchema = {
+    type: 'object',
+    properties: {
+      name: { type: 'string' },
+      script: { type: 'string' },
+      cwd: { type: 'string' },
+      nodeId: { type: 'string' },
+      args: {},
+      wait: { type: 'boolean' },
+      current: { type: 'string' },
+    },
+  }
+
+  // Happy path returns defensive normalized copies under both policies
+  const validCli = {
+    positional: [{ field: 'name', required: true, readFileInto: 'script' }],
+    timeoutMs: 0,
+    defaultCwd: { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['wait'] },
+    resultExtract: { path: ['run', 'result'], requiresFlag: 'wait' },
+    jsonFileFields: ['args'],
+  }
+  const parsed = validateActionCliExtensions(validCli, baseSchema, cliPolicy)
+  assert.deepEqual(parsed.positionals, [{ field: 'name', required: true, readFileInto: 'script' }])
+  assert.equal(parsed.timeoutMs, 0)
+  assert.deepEqual(parsed.defaultCwd, { field: 'cwd', nodeIdField: 'nodeId', unlessFields: ['wait'] })
+  assert.deepEqual(parsed.resultExtract, { path: ['run', 'result'], requiresFlag: 'wait' })
+  assert.deepEqual(parsed.jsonFileFields, [{ field: 'args', flagName: 'args-file' }])
+  assert.notEqual(parsed.positionals, validCli.positional)
+  assert.notEqual(parsed.resultExtract?.path, validCli.resultExtract.path)
+  validateActionCliExtensions(validCli, baseSchema, kernelPolicy)
+
+  // Policy divergence 1: reserved positional field/readFileInto rejected by CLI, allowed by Kernel
+  for (const reservedPos of [
+    [{ field: 'current' }],
+    [{ field: 'name', readFileInto: 'current' }],
+  ]) {
+    assert.throws(
+      () => validateActionCliExtensions({ positional: reservedPos }, baseSchema, cliPolicy),
+      /CLI:.*collides with a reserved flag name/,
+    )
+    validateActionCliExtensions({ positional: reservedPos }, baseSchema, kernelPolicy)
+  }
+
+  // Policy divergence 2: schema without explicit `type: 'object'` allowed by CLI, rejected by Kernel
+  const typelessSchema = { properties: { cwd: { type: 'string' } } }
+  validateActionCliExtensions({ defaultCwd: { field: 'cwd' } }, typelessSchema, cliPolicy)
+  assert.throws(
+    () => validateActionCliExtensions({ defaultCwd: { field: 'cwd' } }, typelessSchema, kernelPolicy),
+    /KERNEL:.*inputSchema is not an object with properties/,
+  )
+
+  // Policy divergence 3: empty `positional: []` on schema without `properties` allowed by CLI, rejected by Kernel
+  validateActionCliExtensions({ positional: [] }, { type: 'object' }, cliPolicy)
+  assert.throws(
+    () => validateActionCliExtensions({ positional: [] }, { type: 'object' }, kernelPolicy),
+    /KERNEL:.*declared cli\.positional, but inputSchema is not an object with properties/,
+  )
+
+  // Shared security & structural invariants: prototype keys, non-plain objects, sparse arrays, flag collisions
+  const sparsePath: string[] = []
+  sparsePath[1] = 'result'
+  const sparseUnless: string[] = []
+  sparseUnless[1] = 'wait'
+  const sparseJsonFiles: string[] = []
+  sparseJsonFiles[1] = 'args'
+
+  const sharedInvalidCases: Array<[unknown, RegExp]> = [
+    [null, /cli must be an object/],
+    [{ defaultCwd: new Date() }, /cli\.defaultCwd must be an object/],
+    [{ defaultCwd: { field: 'cwd', bogus: 1 } }, /unknown key "bogus"/],
+    [{ defaultCwd: { field: 'cwd', unlessFields: sparseUnless } }, /unlessFields\[\] must be a non-empty string/],
+    [{ resultExtract: { path: ['__proto__'] } }, /path segments must be safe non-empty strings/],
+    [{ resultExtract: { path: sparsePath } }, /path segments must be safe non-empty strings/],
+    [{ jsonFileFields: sparseJsonFiles }, /jsonFileFields\[\] must be a non-empty string/],
+    [{ jsonFileFields: ['args', 'args'] }, /duplicates field "args"/],
+    [{ timeoutMs: -1 }, /cli\.timeoutMs/],
+    [{ timeoutMs: Number.NaN }, /cli\.timeoutMs/],
+    [{ positional: [{ field: 'name' }, { field: 'cwd', required: true }] }, /cannot appear after an optional positional/],
+  ]
+  for (const [badCli, match] of sharedInvalidCases) {
+    assert.throws(
+      () => validateActionCliExtensions(badCli as never, baseSchema, cliPolicy),
+      match,
+    )
+    assert.throws(
+      () => validateActionCliExtensions(badCli as never, baseSchema, kernelPolicy),
+      match,
+    )
+  }
+
+  // `result-only` collision with inputSchema property
+  assert.throws(
+    () =>
+      validateActionCliExtensions(
+        { resultExtract: { path: ['out'] } },
+        { type: 'object', properties: { resultOnly: { type: 'boolean' } } },
+        kernelPolicy,
+      ),
+    /result-only.*collides with property "resultOnly"/,
+  )
 })
 
 test('core-ops/plugins & skills: declarative specs stay structurally valid and security-compliant', () => {

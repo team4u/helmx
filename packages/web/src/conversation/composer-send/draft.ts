@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
-import { insertAtCaret, removeTokenBeforeCaret, replaceSlashToken } from '../../lib/commands-model.js'
+import { insertAtCaret } from '../../lib/commands-model.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import {
@@ -19,18 +19,19 @@ import {
   isHistoricalEdit,
   normalizeNextTurnOverride,
   referencesOfEditTarget,
+  resolveSlashTemplateApplication,
+  resolveStarterApplication,
   sameDraftVersion,
   type NextTurnModelOverride,
   type PendingAttachment,
+  type TemplateApplyDecision,
+  type TemplateApplyReasonKey,
 } from '../composer-model.js'
+import { useTemplateExitFocus } from '../composer-shell-props.js'
 import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import { presetOfTemplate, type ApplyStarterOptions, type PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
-import {
-  createTemplateSession,
-  updateTemplateSessionValue,
-  type TemplateSessionState,
-} from '../template-slots-model.js'
+import { updateTemplateSessionValue, type TemplateSessionState } from '../template-slots-model.js'
 import type { ComposerSendCore } from './core.js'
 import {
   clearRecoverableDraft,
@@ -131,15 +132,23 @@ export function useComposerDraft(
   const lastPrefillRef = useRef<ComposerPrefill | null>(null)
   const lastPrefillTickRef = useRef<number | null>(null)
   const prevConversationIdRef = useRef(conversation.id)
-  const pendingTextareaFocusRef = useRef<'end' | 'start' | null>(null)
+  const scheduleExitFocus = useTemplateExitFocus(templateSession, textareaRef)
   const recoverableDraft = useRecoverableDraft(conversation.id)
 
-  useEffect(() => {
-    if (templateSession !== undefined || pendingTextareaFocusRef.current === null) return
-    const mode = pendingTextareaFocusRef.current
-    pendingTextareaFocusRef.current = null
-    focusComposerInput(textareaRef, mode)
-  }, [templateSession, textareaRef])
+  const applyConsumedRecoverableDraft = useCallback(
+    (consumed: RecoverableComposerDraft): void => {
+      const nextEditing = consumed.entryId ?? null
+      const nextAttachments = [...consumed.attachments]
+      const nextReferences = [...(consumed.references ?? [])]
+      setTemplateSession(consumed.templateSession)
+      setText(consumed.text)
+      setEditingEntryId(nextEditing)
+      setAttachments(nextAttachments)
+      setReferences(nextReferences)
+      syncLiveDraft(consumed.text, nextEditing, nextAttachments, nextReferences)
+    },
+    [setAttachments, setEditingEntryId, setReferences, setTemplateSession, setText, syncLiveDraft],
+  )
 
   // Leaving history-edit mode only when the conversation actually switches
   // (<Activity> wake re-runs effects for the same conversation.id and must
@@ -153,7 +162,7 @@ export function useComposerDraft(
       prevConversationIdRef.current = conversation.id
       lastPrefillRef.current = null
       lastPrefillTickRef.current = null
-      pendingTextareaFocusRef.current = null
+      scheduleExitFocus(null)
       commandGenRef.current += 1
       commandPendingRef.current = false
       setText('')
@@ -190,20 +199,11 @@ export function useComposerDraft(
       !commandPendingRef.current
     if (!isClean) return
     const consumed = consumeRecoverableDraft(conversation.id)
-    if (consumed === null) return
-    const nextEditing = consumed.entryId ?? null
-    const nextAttachments = [...consumed.attachments]
-    const nextReferences = [...(consumed.references ?? [])]
-    setText(consumed.text)
-    setTemplateSession(consumed.templateSession)
-    setEditingEntryId(nextEditing)
-    setAttachments(nextAttachments)
-    setReferences(nextReferences)
-    syncLiveDraft(consumed.text, nextEditing, nextAttachments, nextReferences)
+    if (consumed !== null) applyConsumedRecoverableDraft(consumed)
   }, [conversation.id])
 
   const warnStarterBlocked = useCallback(
-    (key: 'composer.draft.handleBeforeStarter' | 'composer.draft.clearTextBeforeTemplate'): void => {
+    (key: TemplateApplyReasonKey): void => {
       pushNotice({
         type: 'notification',
         level: 'warning',
@@ -214,36 +214,25 @@ export function useComposerDraft(
     [conversation.id, pushNotice, t],
   )
 
-  const commitTemplateSession = useCallback(
-    (
-      templateInit: NonNullable<ReturnType<typeof createTemplateSession>>,
-      preset?: PromptTemplateModelPreset,
-    ): void => {
-      setTemplateSession(templateInit.session)
-      setText(templateInit.text)
-      syncLiveDraft(templateInit.text, editingEntryId, attachments)
-      if (preset !== undefined) {
-        onApplyNextTurnOverride?.(preset)
+  const applyTemplateDecision = useCallback(
+    (decision: TemplateApplyDecision, preset?: PromptTemplateModelPreset): void => {
+      if (decision.kind === 'blocked') {
+        warnStarterBlocked(decision.reasonKey)
+        return
       }
-    },
-    [attachments, editingEntryId, onApplyNextTurnOverride, setTemplateSession, setText, syncLiveDraft],
-  )
-
-  const commitPlainStarter = useCallback(
-    (
-      next: string,
-      nextCaret: number,
-      preset?: PromptTemplateModelPreset,
-      shouldAutoSend = false,
-    ): void => {
+      if (decision.kind === 'template') {
+        setTemplateSession(decision.init.session)
+        setText(decision.init.text)
+        syncLiveDraft(decision.init.text, editingEntryId, attachments)
+        if (preset !== undefined) onApplyNextTurnOverride?.(preset)
+        return
+      }
       setTemplateSession(undefined)
-      setText(next)
-      syncLiveDraft(next, editingEntryId, attachments)
-      if (preset !== undefined) {
-        onApplyNextTurnOverride?.(preset)
-      }
+      setText(decision.text)
+      syncLiveDraft(decision.text, editingEntryId, attachments)
+      if (preset !== undefined) onApplyNextTurnOverride?.(preset)
       const canAutoSend =
-        shouldAutoSend &&
+        decision.shouldAutoSend &&
         !workingRef.current &&
         pendingAskCountRef.current === 0 &&
         liveDraftRef.current.targetEntryId === null &&
@@ -257,7 +246,7 @@ export function useComposerDraft(
         autoSendTriggerRef.current(stagedOverride)
         return
       }
-      focusComposerInputWithCaret(textareaRef, nextCaret)
+      focusComposerInputWithCaret(textareaRef, decision.nextCaret)
     },
     [
       attachments,
@@ -270,110 +259,36 @@ export function useComposerDraft(
       setText,
       syncLiveDraft,
       textareaRef,
+      warnStarterBlocked,
     ],
   )
 
   const applyStarter = useCallback(
     (prompt: string, preset?: PromptTemplateModelPreset, options?: ApplyStarterOptions): void => {
-      const live = liveDraftRef.current
-      if (
-        templateSessionRef.current !== undefined ||
-        sendingRef.current ||
-        uploadingRef.current > 0 ||
-        commandPendingRef.current
-      ) {
+      if (sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) {
         warnStarterBlocked('composer.draft.handleBeforeStarter')
         return
       }
-      const onlyIfEmpty = options?.onlyIfEmpty === true
-      const templateInit = createTemplateSession(prompt)
-      const el = textareaRef.current
-      const currentText = live.text
-      const selStart = !onlyIfEmpty && el !== null ? (el.selectionStart ?? currentText.length) : 0
-      const selEnd = !onlyIfEmpty && el !== null ? (el.selectionEnd ?? selStart) : 0
-
-      if (templateInit !== null) {
-        const remainingText = onlyIfEmpty
-          ? currentText.trim()
-          : (currentText.slice(0, selStart) + currentText.slice(selEnd)).trim()
-        if (remainingText !== '') {
-          warnStarterBlocked(onlyIfEmpty ? 'composer.draft.handleBeforeStarter' : 'composer.draft.clearTextBeforeTemplate')
-          return
-        }
-        commitTemplateSession(templateInit, preset)
-        return
-      }
-
-      const draftTextWasEmpty = currentText.trim() === ''
-      const shouldAutoSend = options?.autoSend === true && draftTextWasEmpty
-
-      if (onlyIfEmpty) {
-        if (!draftTextWasEmpty) {
-          warnStarterBlocked('composer.draft.handleBeforeStarter')
-          return
-        }
-        commitPlainStarter(prompt, prompt.length, preset, shouldAutoSend)
-        return
-      }
-
-      if (el === null) {
-        const appended = currentText + prompt
-        commitPlainStarter(appended, appended.length, preset, shouldAutoSend)
-        return
-      }
-      const { next, nextCaret } = insertAtCaret(currentText, selStart, prompt, selEnd)
-      commitPlainStarter(next, nextCaret, preset, shouldAutoSend)
+      applyTemplateDecision(
+        resolveStarterApplication(liveDraftRef.current.text, templateSessionRef.current !== undefined, textareaRef.current, prompt, options),
+        preset,
+      )
     },
-    [
-      commandPendingRef,
-      commitPlainStarter,
-      commitTemplateSession,
-      liveDraftRef,
-      sendingRef,
-      templateSessionRef,
-      textareaRef,
-      uploadingRef,
-      warnStarterBlocked,
-    ],
+    [applyTemplateDecision, commandPendingRef, liveDraftRef, sendingRef, templateSessionRef, textareaRef, uploadingRef, warnStarterBlocked],
   )
 
   const applySlashTemplate = useCallback(
     (prompt: string, preset?: PromptTemplateModelPreset, options?: { autoSend?: boolean }): void => {
-      const live = liveDraftRef.current
-      if (
-        templateSessionRef.current !== undefined ||
-        sendingRef.current ||
-        uploadingRef.current > 0 ||
-        commandPendingRef.current
-      ) {
+      if (sendingRef.current || uploadingRef.current > 0 || commandPendingRef.current) {
         warnStarterBlocked('composer.draft.handleBeforeStarter')
         return
       }
-      const caret = textareaRef.current?.selectionStart ?? live.text.length
-      const remainingText = removeTokenBeforeCaret(live.text, caret).next.trim()
-      const templateInit = createTemplateSession(prompt)
-      if (templateInit !== null) {
-        if (remainingText !== '') {
-          warnStarterBlocked('composer.draft.clearTextBeforeTemplate')
-          return
-        }
-        commitTemplateSession(templateInit, preset)
-        return
-      }
-      const { next, nextCaret } = replaceSlashToken(live.text, caret, prompt)
-      commitPlainStarter(next, nextCaret, preset, options?.autoSend === true && remainingText === '')
+      applyTemplateDecision(
+        resolveSlashTemplateApplication(liveDraftRef.current.text, templateSessionRef.current !== undefined, textareaRef.current, prompt, options),
+        preset,
+      )
     },
-    [
-      commandPendingRef,
-      commitPlainStarter,
-      commitTemplateSession,
-      liveDraftRef,
-      sendingRef,
-      templateSessionRef,
-      textareaRef,
-      uploadingRef,
-      warnStarterBlocked,
-    ],
+    [applyTemplateDecision, commandPendingRef, liveDraftRef, sendingRef, templateSessionRef, textareaRef, uploadingRef, warnStarterBlocked],
   )
 
   // Prefill (edit and resend): any prefill reference change triggers it, and
@@ -465,12 +380,12 @@ export function useComposerDraft(
 
   const exitTemplateToPlainText = useCallback((): void => {
     if (templateSessionRef.current === undefined) return
-    pendingTextareaFocusRef.current = 'end'
+    scheduleExitFocus('end')
     setTemplateSession(undefined)
-  }, [setTemplateSession, templateSessionRef])
+  }, [scheduleExitFocus, setTemplateSession, templateSessionRef])
 
   const clearTemplateSession = useCallback((): void => {
-    pendingTextareaFocusRef.current = 'start'
+    scheduleExitFocus('start')
     setTemplateSession(undefined)
     setText('')
     liveDraftRef.current = {
@@ -478,7 +393,7 @@ export function useComposerDraft(
       text: '',
     }
     onClearTemplatePreset?.()
-  }, [liveDraftRef, onClearTemplatePreset, setTemplateSession, setText])
+  }, [liveDraftRef, onClearTemplatePreset, scheduleExitFocus, setTemplateSession, setText])
 
   const insertTextState = useCallback((fragment: string): void => {
     const wasInTemplate = templateSessionRef.current !== undefined
@@ -491,9 +406,7 @@ export function useComposerDraft(
       const appended = currentText + fragment
       setText(appended)
       syncLiveDraft(appended, editingEntryId, attachments)
-      if (wasInTemplate) {
-        pendingTextareaFocusRef.current = 'end'
-      }
+      if (wasInTemplate) scheduleExitFocus('end')
       return
     }
     const caret = el.selectionStart ?? currentText.length
@@ -501,7 +414,7 @@ export function useComposerDraft(
     setText(next)
     syncLiveDraft(next, editingEntryId, attachments)
     focusComposerInputWithCaret(textareaRef, nextCaret)
-  }, [editingEntryId, attachments, setTemplateSession, syncLiveDraft, templateSessionRef, textareaRef])
+  }, [editingEntryId, attachments, scheduleExitFocus, setTemplateSession, syncLiveDraft, templateSessionRef, textareaRef])
 
   const removeAttachment = useCallback((artifactId: string): void => {
     setAttachments((prev) => {
@@ -547,21 +460,13 @@ export function useComposerDraft(
   const restoreRecoverableDraft = useCallback((): void => {
     const consumed = consumeRecoverableDraft(conversation.id)
     if (consumed === null) return
-    const nextEditing = consumed.entryId ?? null
-    const nextAttachments = [...consumed.attachments]
-    const nextReferences = [...(consumed.references ?? [])]
-    setTemplateSession(consumed.templateSession)
-    setText(consumed.text)
-    setEditingEntryId(nextEditing)
-    setAttachments(nextAttachments)
-    setReferences(nextReferences)
-    syncLiveDraft(consumed.text, nextEditing, nextAttachments, nextReferences)
+    applyConsumedRecoverableDraft(consumed)
     if (consumed.templateSession === undefined) {
       requestAnimationFrame(() => {
         if (mountedRef.current) focusComposerInput(textareaRef, 'end')
       })
     }
-  }, [conversation.id, setReferences, setTemplateSession, syncLiveDraft, textareaRef])
+  }, [applyConsumedRecoverableDraft, conversation.id, textareaRef])
 
   const dismissRecoverableDraft = useCallback((): void => {
     clearRecoverableDraft(conversation.id)

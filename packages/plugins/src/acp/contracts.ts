@@ -21,7 +21,6 @@ export const ACP_SKILL_ID = 'acp' as const
 export const ACP_AGENTS_DOC = 'agents' as const
 export const ACP_STATUS_DOC = 'status' as const
 export const ACP_EXECUTIONS_KV = 'executions' as const
-export const ACP_CATALOG_SECTION_ID = 'acp.available_agents' as const
 export const ACP_WORKSPACE_HANDOFF_SECTION_ID = 'acp.workspace_handoff' as const
 export const ACP_CLIENT_NAME = 'helmx' as const
 export const ACP_CLIENT_VERSION = '0.1.0' as const

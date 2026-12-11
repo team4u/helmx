@@ -4,9 +4,9 @@ import { isPluginSummaryActive as protocolIsPluginSummaryActive } from '@helmx/p
 import type { ConversationDetail, ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol'
 import { applyConversationEntry, applyEventFrame, applyResumedConversationLives, applySnapshot, applyTransientLiveDeltaFrame, applyTransientLiveFrame, clearPendingEntries, emptyLiveState, entryMatchesReference, evictConversationDetails, isPluginSummaryActive, mergeConversationDetail, omitPluginDocLoadErrors, parseResumedConversationLives, reconcilePluginsState, sortNodes, sseClientTimings, SseParser } from '../src/lib/live-state.js'
 import {
-  apiRequest,
   assetsApi,
   conversationsApi,
+  coreRpc,
   getAuthTokenEpoch,
   normalizeModelCatalogInfo,
   setStoredToken,
@@ -1032,14 +1032,14 @@ test('P1-3：setStoredToken 单调递增 authTokenEpoch，使迟到旧纪元 401
   }) as typeof fetch
 
   try {
-    const oldReq = apiRequest('GET', '/api/profiles')
+    const oldReq = coreRpc.request('GET', '/api/profiles')
     setStoredToken('tok-b')
     assert.ok(getAuthTokenEpoch() > e1)
     releaseOldReq(new Response(JSON.stringify({ error: { code: 'unauthorized', message: 'stale' } }), { status: 401 }))
     await assert.rejects(() => oldReq)
     assert.equal(unauthorizedEvents.length, 0, '旧 token 纪元的 401 不得派发 helmx:unauthorized')
 
-    await assert.rejects(() => apiRequest('GET', '/api/profiles'))
+    await assert.rejects(() => coreRpc.request('GET', '/api/profiles'))
     assert.deepEqual(unauthorizedEvents, ['helmx:unauthorized'], '当前 token 纪元的 401 正常派发 helmx:unauthorized')
   } finally {
     setStoredToken(null)

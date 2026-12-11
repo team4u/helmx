@@ -16,7 +16,6 @@ import {
 } from 'react'
 import { HelmxIcon } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
-import { applyCtrlModifier } from './mobile-helpers.ts'
 import {
   TERMINAL_INPUT_COPY,
   applyMobileModifiersToInput,
@@ -31,7 +30,6 @@ export type VirtualKeyboardShiftState = 'off' | 'once' | 'locked'
 
 export interface MobileVirtualKeyboardProps {
   disabled?: boolean
-  ctrlActive?: boolean
   modifiers?: MobileModifierState
   onModifierTap?: (mod: MobileModifierName) => void
   onConsumeModifiers?: () => void
@@ -39,7 +37,6 @@ export interface MobileVirtualKeyboardProps {
   onInput: (sequence: string) => void
   onBackspace: () => void
   onEnter: () => void
-  onConsumeCtrl?: () => void
   onClose?: () => void
   className?: string
 }
@@ -130,7 +127,6 @@ const NO_FOCUS = {
 
 export function MobileVirtualKeyboard({
   disabled = false,
-  ctrlActive = false,
   modifiers,
   onModifierTap,
   onConsumeModifiers,
@@ -138,7 +134,6 @@ export function MobileVirtualKeyboard({
   onInput,
   onBackspace,
   onEnter,
-  onConsumeCtrl,
   onClose,
   className,
 }: MobileVirtualKeyboardProps): ReactNode {
@@ -150,7 +145,6 @@ export function MobileVirtualKeyboard({
   const [backspacePressed, setBackspacePressed] = useState(false)
 
   const shift: VirtualKeyboardShiftState = modifiers ? modifiers.shift : internalShift
-  const effectiveCtrlActive = modifiers ? modifiers.ctrl !== 'off' : ctrlActive
 
   const getModifierAriaLabel = (label: string, mode: MobileModifierMode): string => {
     if (mode === 'locked') {
@@ -216,11 +210,10 @@ export function MobileVirtualKeyboard({
         return
       }
       const resolved = layout === 'abc' && shift !== 'off' ? ch.toUpperCase() : ch
-      onInput(effectiveCtrlActive ? applyCtrlModifier(resolved) : resolved)
-      if (effectiveCtrlActive) onConsumeCtrl?.()
+      onInput(resolved)
       if (shift === 'once') setInternalShift('off')
     },
-    [disabled, modifiers, layout, shift, effectiveCtrlActive, onInput, onConsumeModifiers, onConsumeCtrl],
+    [disabled, modifiers, layout, shift, onInput, onConsumeModifiers],
   )
 
   const handleShiftPress = useCallback((): void => {

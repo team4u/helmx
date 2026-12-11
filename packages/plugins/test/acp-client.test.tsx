@@ -47,12 +47,15 @@ const { AcpActiveTray } = await import('../src/acp/client/active-tray.tsx')
 const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')
 const { AcpTurnTraceSlot } = await import('../src/acp/client/turn-trace-slot.tsx')
 const { AcpProviderDetailSection } = await import('../src/acp/client/provider-detail-section.tsx')
-const { isAcpExternalExecution } = await import('../src/acp/client/execution-models.ts')
+const { isAcpExternalExecution, parseAcpInspectOutput } = await import('../src/acp/client/execution-models.ts')
 const {
   ACP_RUNTIME_SESSION_DOC,
   ACP_TURNS_SESSION_DOC,
   formatAcpContextTokens,
   matchAcpTurnForAssistant,
+  parseAcpRuntimeDoc,
+  parseAcpTurnTrace,
+  parseAcpTurnsDoc,
   resolveAcpContextOccupancy,
   resolveAcpContextPillDisplay,
   resolveEffectiveAcpModel,
@@ -1262,5 +1265,135 @@ describe('builtin:acp Web UI & bundle checks', () => {
     } finally {
       acpMount.unmount()
     }
+  })
+
+  test('ACP execution & turn parsers preserve strict/lenient rules, unknown-field ignoring, raw strings, and numeric bounds', () => {
+    // Strict required fields & invalid status/number rejection
+    assert.equal(parseAcpInspectOutput(null), undefined)
+    assert.equal(
+      parseAcpInspectOutput({
+        executionId: 'acp_1',
+        agentId: 'codex',
+        nodeId: 'local',
+        cwd: '/repo',
+        model: 'acp/codex/o3',
+        status: 'bogus',
+        updatedAt: 100,
+      }),
+      undefined,
+    )
+    assert.equal(
+      parseAcpInspectOutput({
+        executionId: 'acp_1',
+        agentId: 'codex',
+        nodeId: 'local',
+        cwd: '/repo',
+        model: 'acp/codex/o3',
+        status: 'completed',
+        updatedAt: Number.NaN,
+      }),
+      undefined,
+    )
+
+    // Unknown fields ignored; whitespace-only inputPreview kept; untrimmed thoughtSummary/lastError kept; non-finite usage dropped
+    const parsedInspect = parseAcpInspectOutput({
+      executionId: ' acp_1 ',
+      agentId: 'codex',
+      nodeId: 'local',
+      cwd: '/repo',
+      model: 'acp/codex/o3',
+      status: 'completed',
+      updatedAt: 0,
+      extraUnknown: { nested: true },
+      thoughtSummary: '  indented thought  ',
+      lastError: '  raw err  ',
+      toolCalls: [
+        'not-an-object',
+        { title: 'missing-id' },
+        { toolCallId: ' tc_1 ', title: ' read ', inputPreview: ' ', outputPreview: '', startedAt: Number.NaN },
+      ],
+      usage: { inputTokens: 10, outputTokens: Number.POSITIVE_INFINITY, totalTokens: 10 },
+    })
+    assert.ok(parsedInspect !== undefined)
+    assert.equal(parsedInspect.executionId, 'acp_1')
+    assert.equal(parsedInspect.thoughtSummary, '  indented thought  ')
+    assert.equal(parsedInspect.lastError, '  raw err  ')
+    assert.equal(parsedInspect.usage, undefined)
+    assert.deepEqual(parsedInspect.toolCalls, [{ toolCallId: 'tc_1', title: 'read', inputPreview: ' ' }])
+    assert.equal('extraUnknown' in parsedInspect, false)
+
+    // Turn trace: defaults, usage finite bounds, contextUsed>=0 safe int, contextSize>0 safe int
+    const turn = parseAcpTurnTrace({
+      turnId: 't1',
+      taskId: 7,
+      agentId: 'codex',
+      model: 'acp/codex/o3',
+      status: 'completed',
+      toolCalls: [
+        { toolCallId: 'tc_a', status: 'done' },
+        { toolCallId: 'tc_b', status: 'running' },
+      ],
+      usage: { inputTokens: 0, outputTokens: 5, cacheReadTokens: 0, thoughtTokens: Number.NaN, totalTokens: 5 },
+      contextUsed: 0,
+      contextSize: 0,
+      unknownKey: 123,
+    })
+    assert.ok(turn !== undefined)
+    assert.equal(turn.agentName, 'codex')
+    assert.equal(turn.nodeId, 'local')
+    assert.equal(turn.mcpStatus, 'unsupported')
+    assert.equal(turn.completedToolCount, 1)
+    assert.deepEqual(turn.usage, { inputTokens: 0, outputTokens: 5, cacheReadTokens: 0, totalTokens: 5 })
+    assert.equal(turn.contextUsed, 0)
+    assert.equal(turn.contextSize, undefined)
+
+    // Turns doc & runtime doc shared binding parsing + strict processState/mcpStatus validation
+    const turnsDoc = parseAcpTurnsDoc({
+      activeTurn: { invalid: true },
+      turns: [
+        { turnId: 't1', taskId: 1, agentId: 'codex', model: 'acp/codex/o3', status: 'running' },
+        { turnId: '', taskId: 2, agentId: 'codex', model: 'acp/codex/o3', status: 'running' },
+      ],
+      lastBinding: {
+        agentId: 'codex',
+        mcpStatus: 'mounted',
+        contextUsed: -1,
+        contextSize: 1.5,
+      },
+    })
+    assert.ok(turnsDoc !== null)
+    assert.equal(turnsDoc.activeTurn, null)
+    assert.equal(turnsDoc.turns.length, 1)
+    assert.deepEqual(turnsDoc.lastBinding, {
+      agentId: 'codex',
+      agentName: 'codex',
+      nodeId: 'local',
+      cwd: '',
+      mcpStatus: 'mounted',
+      updatedAt: 0,
+    })
+
+    assert.equal(parseAcpRuntimeDoc({ agentId: 'codex', mcpStatus: 'mounted', processState: 'invalid' }), null)
+    assert.deepEqual(
+      parseAcpRuntimeDoc({
+        agentId: 'codex',
+        mcpStatus: 'hub_url_missing',
+        processState: 'warm',
+        contextUsed: 42,
+        contextSize: 200_000,
+        updatedAt: 99,
+      }),
+      {
+        agentId: 'codex',
+        agentName: 'codex',
+        nodeId: 'local',
+        cwd: '',
+        mcpStatus: 'hub_url_missing',
+        processState: 'warm',
+        contextUsed: 42,
+        contextSize: 200_000,
+        updatedAt: 99,
+      },
+    )
   })
 })

@@ -1077,3 +1077,33 @@ test('fault isolation limits: a same-path valid action still runs with a warning
   assert.equal(twinErr.code, 'command_conflict')
   assert.match(twinErr.message, /plugin action command "helmx dup" conflicts with existing command/)
 })
+
+test('offline manifest validation: dynamicCommandOf wraps shared CLI extension errors as CliError(invalid_action_manifest)', () => {
+  const baseProps = {
+    name: { type: 'string' },
+    cwd: { type: 'string' },
+    args: {},
+    wait: { type: 'boolean' },
+    current: { type: 'string' },
+    resultOnly: { type: 'boolean' },
+  }
+  const cases: Array<[unknown, Record<string, unknown>, RegExp]> = [
+    [{ command: ['gadget', 'deploy'], positional: [{ field: 'name', readFileInto: 'current' }] }, baseProps, /collides with a reserved flag name/],
+    [{ command: ['gadget', 'deploy'], defaultCwd: { field: 'wait' } }, baseProps, /cli\.defaultCwd\.field "wait" must be a type: string property/],
+    [{ command: ['gadget', 'deploy'], defaultCwd: { field: 'cwd', bogus: 1 } }, baseProps, /cli\.defaultCwd contains unknown key "bogus"/],
+    [{ command: ['gadget', 'deploy'], resultExtract: { path: ['__proto__'] } }, baseProps, /path segments must be safe non-empty strings/],
+    [{ command: ['gadget', 'deploy'], resultExtract: { path: ['out'] } }, baseProps, /"--result-only" collides with property "resultOnly"/],
+    [{ command: ['gadget', 'deploy'], jsonFileFields: ['args', 'args'] }, baseProps, /cli\.jsonFileFields duplicates field "args"/],
+    [{ command: ['gadget', 'deploy'], jsonFileFields: ['args'] }, { args: {}, argsFile: { type: 'string' } }, /derived flag "--args-file" collides/],
+  ]
+  for (const [cli, properties, match] of cases) {
+    assert.throws(
+      () => dynamicCommandOf(action(cli, properties) as never),
+      (err: unknown) =>
+        err instanceof Error &&
+        'code' in err &&
+        (err as { code?: string }).code === 'invalid_action_manifest' &&
+        match.test(err.message),
+    )
+  }
+})

@@ -8,12 +8,16 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
   HelmxError,
+  buildSafeContentDisposition,
+  isInlineSafeMime,
   s,
+  sniffBinaryMime,
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
   type Infer,
   type ScopedFsBinaryStreamResult,
   type ScopedNodeFs,
+  type SniffedBinaryMime,
   type TargetPathRef,
 } from '@helmx/protocol'
 import { hasControlChar } from '../shared-helpers.js'
@@ -33,73 +37,11 @@ export const NOTES_MAX_SCAN_ASSETS = 2000
 const MAX_REL_PATH_LENGTH = 512
 const MAX_SAFE_FILENAME_UTF8_BYTES = 160
 const MAX_EXTENSION_UTF8_BYTES = 24
-const SNIFF_HEADER_BYTES = 512
 const MAX_COLLISION_ATTEMPTS = 10_000
 const ASSET_SNIFF_CONCURRENCY = 8
 
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
 const WINDOWS_UNSAFE_CHARS_RE = /[<>:"/\\|?*]/g
-
-const INLINE_SAFE_IMAGE_MIMES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-  'image/avif',
-])
-
-const MP4_BRANDS = new Set([
-  'isom', 'iso2', 'iso5', 'iso6', 'mp41', 'mp42',
-  'M4V ', 'avc1', 'dash', 'msnv', '3gp4', '3gp5',
-])
-
-const MAGIC_MIME_TABLE: ReadonlyArray<{ bytes: readonly number[]; mime: string }> = [
-  { bytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], mime: 'image/png' },
-  { bytes: [0xff, 0xd8, 0xff], mime: 'image/jpeg' },
-  { bytes: [0x47, 0x49, 0x46, 0x38, 0x37, 0x61], mime: 'image/gif' },
-  { bytes: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61], mime: 'image/gif' },
-  { bytes: [0x25, 0x50, 0x44, 0x46, 0x2d], mime: 'application/pdf' },
-  { bytes: [0x66, 0x4c, 0x61, 0x43], mime: 'audio/flac' },
-  { bytes: [0x49, 0x44, 0x33], mime: 'audio/mpeg' },
-]
-
-const RIFF_FOURCC_MIME_MAP: Readonly<Record<string, string>> = {
-  WEBP: 'image/webp',
-  WAVE: 'audio/wav',
-  'AVI ': 'video/x-msvideo',
-}
-
-const NON_INLINE_EXT_MIME_MAP: Readonly<Record<string, string>> = {
-  '.svg': 'image/svg+xml',
-  '.svgz': 'image/svg+xml',
-  '.html': 'text/html',
-  '.htm': 'text/html',
-  '.xhtml': 'application/xhtml+xml',
-  '.xml': 'application/xml',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.cjs': 'text/javascript',
-  '.ts': 'text/plain',
-  '.css': 'text/css',
-  '.txt': 'text/plain',
-  '.log': 'text/plain',
-  '.csv': 'text/csv',
-  '.tsv': 'text/tab-separated-values',
-  '.json': 'application/json',
-  '.yaml': 'application/yaml',
-  '.yml': 'application/yaml',
-  '.zip': 'application/zip',
-  '.gz': 'application/gzip',
-  '.tar': 'application/x-tar',
-  '.7z': 'application/x-7z-compressed',
-  '.rar': 'application/vnd.rar',
-  '.doc': 'application/msword',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xls': 'application/vnd.ms-excel',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.ppt': 'application/vnd.ms-powerpoint',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-}
 
 export const NOTE_ASSET_SUMMARY_SCHEMA = s.object({
   path: s.string({ description: 'POSIX relative path under assets/ inside the Vault' }),
@@ -203,9 +145,11 @@ export const DELETE_ASSET_OUTPUT_SCHEMA = s.object({
   deleted: s.literal(true, { description: 'Always true on successful asset deletion' }),
 })
 
-export interface SniffedAssetMime {
-  mime: string
-  inlineSafe: boolean
+export type SniffedAssetMime = SniffedBinaryMime
+export {
+  buildSafeContentDisposition as buildAssetContentDisposition,
+  isInlineSafeMime,
+  sniffBinaryMime as sniffAssetMime,
 }
 
 export type NoteAssetSummary = Infer<typeof NOTE_ASSET_SUMMARY_SCHEMA>
@@ -423,121 +367,6 @@ export function buildRelativeAssetMarkdownLink(
   return `${isImage ? '!' : ''}[${safeLabel}](${encodedRelPath})`
 }
 
-function matchesBytesAt(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
-  if (bytes.byteLength < offset + expected.length) return false
-  for (let i = 0; i < expected.length; i += 1) {
-    if (bytes[offset + i] !== expected[i]) return false
-  }
-  return true
-}
-
-function asciiSlice(bytes: Uint8Array, start: number, end: number): string {
-  const clampedEnd = Math.min(bytes.byteLength, end)
-  let out = ''
-  for (let i = start; i < clampedEnd; i += 1) out += String.fromCharCode(bytes[i]!)
-  return out
-}
-
-function sniffIsoBmff(bytes: Uint8Array): SniffedAssetMime | null {
-  if (bytes.byteLength < 12 || asciiSlice(bytes, 4, 8) !== 'ftyp') return null
-  const boxSize = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0
-  const scanLimit = Math.min(bytes.byteLength, boxSize >= 12 ? boxSize : 64, 64)
-  const brands: string[] = [asciiSlice(bytes, 8, 12)]
-  for (let offset = 16; offset + 4 <= scanLimit; offset += 4) brands.push(asciiSlice(bytes, offset, offset + 4))
-
-  if (brands.some((b) => b === 'avif' || b === 'avis')) return { mime: 'image/avif', inlineSafe: true }
-  const major = brands[0]!
-  if (major === 'M4A ' || major === 'M4B ') return { mime: 'audio/mp4', inlineSafe: true }
-  if (major === 'qt  ') return { mime: 'video/quicktime', inlineSafe: true }
-  if (brands.some((b) => MP4_BRANDS.has(b))) return { mime: 'video/mp4', inlineSafe: true }
-  if (brands.some((b) => b === 'heic' || b === 'heix' || b === 'mif1')) {
-    return { mime: 'image/heic', inlineSafe: false }
-  }
-  return null
-}
-
-function sniffActiveMarkup(bytes: Uint8Array): SniffedAssetMime | null {
-  if (bytes.byteLength === 0) return null
-  const offset = matchesBytesAt(bytes, 0, [0xef, 0xbb, 0xbf]) ? 3 : 0
-  const head = asciiSlice(bytes, offset, offset + SNIFF_HEADER_BYTES).trimStart().toLowerCase()
-  if (head === '') return null
-  if (head.startsWith('<svg') || ((head.startsWith('<?xml') || head.startsWith('<!doctype')) && head.includes('<svg'))) {
-    return { mime: 'image/svg+xml', inlineSafe: false }
-  }
-  if (/^(?:<!doctype html|<html|<script|<head|<body)/.test(head)) {
-    return { mime: 'text/html', inlineSafe: false }
-  }
-  if (head.startsWith('<?xml')) return { mime: 'application/xml', inlineSafe: false }
-  return null
-}
-
-export function isInlineSafeMime(mime: string): boolean {
-  const base = mime.split(';')[0]?.trim().toLowerCase() ?? ''
-  return (
-    INLINE_SAFE_IMAGE_MIMES.has(base) ||
-    base === 'application/pdf' ||
-    base.startsWith('audio/') ||
-    base.startsWith('video/')
-  )
-}
-
-export function sniffAssetMime(bytes: Uint8Array, filename: string): SniffedAssetMime {
-  const lowerExt = path.posix.extname(filename).toLowerCase()
-
-  for (const sig of MAGIC_MIME_TABLE) {
-    if (matchesBytesAt(bytes, 0, sig.bytes)) return { mime: sig.mime, inlineSafe: true }
-  }
-  if (bytes.byteLength >= 12 && asciiSlice(bytes, 0, 4) === 'RIFF') {
-    const riffMime = RIFF_FOURCC_MIME_MAP[asciiSlice(bytes, 8, 12)]
-    if (riffMime !== undefined) return { mime: riffMime, inlineSafe: true }
-  }
-  const iso = sniffIsoBmff(bytes)
-  if (iso !== null) return iso
-
-  if (matchesBytesAt(bytes, 0, [0x1a, 0x45, 0xdf, 0xa3])) {
-    const headerAscii = asciiSlice(bytes, 0, 64).toLowerCase()
-    if (headerAscii.includes('webm')) {
-      return { mime: lowerExt === '.weba' ? 'audio/webm' : 'video/webm', inlineSafe: true }
-    }
-    if (headerAscii.includes('matroska')) return { mime: 'video/x-matroska', inlineSafe: true }
-  }
-  if (bytes.byteLength >= 4 && asciiSlice(bytes, 0, 4) === 'OggS') {
-    return { mime: lowerExt === '.ogv' ? 'video/ogg' : 'audio/ogg', inlineSafe: true }
-  }
-  if (
-    bytes.byteLength >= 4 &&
-    bytes[0] === 0xff &&
-    (bytes[1]! & 0xe0) === 0xe0 &&
-    (bytes[1]! & 0x18) !== 0x08 &&
-    (bytes[1]! & 0x06) === 0x02 &&
-    (bytes[2]! & 0xf0) !== 0xf0 &&
-    (bytes[2]! & 0x0c) !== 0x0c
-  ) {
-    return { mime: 'audio/mpeg', inlineSafe: true }
-  }
-
-  const activeMarkup = sniffActiveMarkup(bytes)
-  if (activeMarkup !== null) return activeMarkup
-
-  const extMime = NON_INLINE_EXT_MIME_MAP[lowerExt]
-  return { mime: extMime ?? 'application/octet-stream', inlineSafe: false }
-}
-
-export function buildAssetContentDisposition(filename: string, inline: boolean): string {
-  const cleaned = stripControlChars(filename).trim() || 'attachment.bin'
-  let asciiFallback = ''
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const code = cleaned.charCodeAt(i)
-    const ch = cleaned[i]!
-    asciiFallback += code < 0x20 || code > 0x7e || ch === '"' || ch === '\\' || ch === ';' ? '_' : ch
-  }
-  const encodedName = encodeURIComponent(cleaned).replace(
-    /[!'()*]/g,
-    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
-  )
-  return `${inline ? 'inline' : 'attachment'}; filename="${asciiFallback || 'attachment.bin'}"; filename*=UTF-8''${encodedName}`
-}
-
 function matchesIfNoneMatch(ifNoneMatch: string | null | undefined, etag: string): boolean {
   if (typeof ifNoneMatch !== 'string' || ifNoneMatch.trim() === '') return false
   for (const part of ifNoneMatch.split(',')) {
@@ -564,7 +393,7 @@ function buildBinaryResponse(
     headers: {
       'content-type': forceDownload ? 'application/octet-stream' : meta.mime,
       'content-length': String(meta.size),
-      'content-disposition': buildAssetContentDisposition(meta.name, !forceDownload),
+      'content-disposition': buildSafeContentDisposition(meta.name, !forceDownload),
       etag: meta.etag,
       'cache-control': 'private, no-cache',
       'x-content-type-options': 'nosniff',
@@ -767,7 +596,7 @@ export async function writeVaultAssetWithFs(
       }
 
       const storedName = path.posix.basename(candidateRel)
-      const sniffed = sniffAssetMime(input.bytes, storedName)
+      const sniffed = sniffBinaryMime(input.bytes, storedName)
       const linkFields =
         normalizedNotePath !== undefined
           ? {

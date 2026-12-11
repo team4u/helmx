@@ -34,6 +34,7 @@ export const FULL_TIER_TRIGGERS = new Set([
   'scripts/test-suites.mjs',
   'scripts/vitest-setup.mjs',
   'scripts/vitest-dom-setup.mjs',
+  'packages/plugin-build/src/plugin-ui-hygiene.ts',
 ]);
 
 /**

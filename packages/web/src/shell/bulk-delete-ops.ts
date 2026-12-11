@@ -14,7 +14,7 @@
  *   another surface in between simply reports `not_found` in `failures`.
  */
 import type { ConversationBulkDeleteResponse } from '@helmx/protocol/browser'
-import { conversationsApi } from '../lib/api.js'
+import { coreRpc } from '../lib/api.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
 /** Bulk delete outcome: per-item counts + the first error summary (for notice copy). */
@@ -27,7 +27,7 @@ export interface BulkDeleteOutcome {
 
 /** Bulk delete via the single bulk endpoint; transport-level failures propagate for the caller to notice. */
 export async function bulkDeleteConversations(ids: readonly number[]): Promise<BulkDeleteOutcome> {
-  const response: ConversationBulkDeleteResponse = await conversationsApi.bulkRemove(ids)
+  const response: ConversationBulkDeleteResponse = await coreRpc.call('conversations.bulk_delete', { ids: [...ids] })
   const first = response.failures[0]
   return {
     attempted: ids.length,

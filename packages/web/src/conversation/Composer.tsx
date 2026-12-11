@@ -5,7 +5,6 @@ import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
-  CORE_WORKSPACE_REF_PROVIDER,
 } from '@helmx/protocol/browser'
 import { Button, HelmxIcon, Kbd } from '@helmx/ui'
 import {
@@ -17,34 +16,25 @@ import {
 } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
-import { findComposerShortcutCommand, pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
-import { useIsMobileViewport } from '../lib/use-media-query.js'
 import {
   useConversationDetail,
   useGroupedUi,
   useHelmxExternalStore,
   useProfilesSlice,
   useStoreActions,
-  useTemplates,
 } from '../lib/store-context.js'
-import { shouldOpenCenterInRightSplit } from '../lib/types.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
-import { ComposerInputShell, type ComposerAttachmentItem, type ComposerReferenceItem } from './ComposerInputShell.js'
-import { contextReferenceKey, contextReferenceTooltip, parseWorkspaceReferenceTarget } from './context-references.js'
-import {
-  buildComposerCompletionGroup,
-  buildComposerDndGroup,
-  buildComposerDraftGroup,
-  buildComposerPlusMenuGroup,
-} from './composer-shell-props.js'
+import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
+import { useComposerShellWiring } from './composer-shell-props.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
-import { focusComposerInput, useComposerController, useFocusComposerShortcut } from './composer-controller.js'
+import { useComposerController, useFocusComposerShortcut } from './composer-controller.js'
 import {
   busyEnterMode,
   canConfigureSessionEnv,
@@ -56,22 +46,10 @@ import {
 import { useComposerSend, type ComposerPrefill } from './composer-send.js'
 import { conversationDurationLabel, conversationDurationNeedsLiveClock } from './conversation-duration-model.js'
 import { useConversationDirtySink } from './conversation-window-model.js'
-import {
-  canRecallOnArrowUp,
-  isComposerSubmitEnterEvent,
-  isPlainArrowUpEvent,
-  latestRecallableQueuedInput,
-} from './keybindings-model.js'
-import {
-  mergePromptTemplates,
-  presetOfTemplate,
-  type PromptTemplateModelPreset,
-  type ResolvedPromptTemplate,
-} from './prompt-templates-model.js'
+import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } from './keybindings-model.js'
+import type { PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
-import { useComposerAttachments } from './use-composer-attachments.js'
-import { useComposerCompletions } from './use-composer-completions.js'
 
 export interface ComposerProps {
   conversation: ConversationSummary
@@ -104,12 +82,11 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { openTarget, openArtifactPreview, openFilePreview } = useStoreActions()
+  const { openArtifactPreview } = useStoreActions()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
-  const globalTemplates = useTemplates()
-  const { locale, t } = useWebLocale()
+  const { t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const panel = isSplit ? 'split' : 'primary'
@@ -118,16 +95,10 @@ export const Composer = memo(function Composer({
 
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
-  const isMobile = useIsMobileViewport()
   const detailEntries =
     detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset') ? undefined : detail?.entries
   const envConfigurable = canConfigureSessionEnv(detailEntries, conversation.status)
-
   const slashPluginCommands = useMemo(() => pluginSlashCommandsFor(groupedUi.commands, conversation), [groupedUi.commands, conversation])
-  const plusMenuCommands = useMemo(() => {
-    const slotIds = new Set(groupedUi.pluginSlots.filter((e) => e.spec.target === COMPOSER_MENU_SLOT).map((e) => e.pluginId))
-    return slashPluginCommands.filter((cmd) => !slotIds.has(cmd.pluginId))
-  }, [slashPluginCommands, groupedUi.pluginSlots])
 
   const [nextTurnState, setNextTurnState] = useState<{ conversationId: number; override: NextTurnModelOverride } | null>(null)
   const nextTurnAllowed = !working && conversation.pendingAskCount === 0
@@ -219,17 +190,7 @@ export const Composer = memo(function Composer({
   )
 
   const conversationProfile = useMemo(() => profiles.find((p) => p.id === conversation.profileId), [profiles, conversation.profileId])
-  const profileStarters = conversationProfile?.starters?.length ? conversationProfile.starters : undefined
-  const mergedTemplates = useMemo(() => mergePromptTemplates(profileStarters, globalTemplates), [profileStarters, globalTemplates])
-  const handleSelectSlashTemplate = useCallback(
-    (tpl: ResolvedPromptTemplate) =>
-      sendState.applySlashTemplate(
-        tpl.prompt,
-        presetOfTemplate(tpl),
-        tpl.autoSend === true ? { autoSend: true } : undefined,
-      ),
-    [sendState.applySlashTemplate],
-  )
+  const conversationScope = useMemo(() => conversationSkillScope(conversation), [conversation.nodeId, conversation.cwd])
   const sendWithTemplateValidation = useCallback(
     async (busyMode?: WhenBusy, strict?: boolean): Promise<void> => {
       if (sendState.templateSession !== undefined && templateHandleRef.current && !templateHandleRef.current.validateAndFocusMissing()) {
@@ -240,28 +201,8 @@ export const Composer = memo(function Composer({
     },
     [sendState.send, sendState.templateSession, t],
   )
-  const conversationScope = useMemo(() => conversationSkillScope(conversation), [conversation.nodeId, conversation.cwd])
-
-  const completions = useComposerCompletions({
-    textareaRef,
-    draftText: sendState.text,
-    isMobile,
-    readLiveDraft: sendState.readLiveDraft,
-    setDraftState: sendState.setDraftState,
-    conversation,
-    profile: conversationProfile,
-    skillScope: conversationScope,
-    slashPluginCommands,
-    onRunPluginCommand: sendState.runPluginCommand,
-    templates: mergedTemplates,
-    onSelectTemplate: handleSelectSlashTemplate,
-    locale,
-    resetKey: conversation.id,
-    onStageReference: sendState.stageReference,
-  })
 
   const handleUploadFiles = useCallback((files: File[]) => void sendState.uploadFiles(files), [sendState.uploadFiles])
-  const fileHandlers = useComposerAttachments({ onFiles: handleUploadFiles })
   const submitDraft = useCallback((whenBusy?: WhenBusy) => sendState.send(whenBusy ?? 'steer', true), [sendState.send])
 
   const composer = useComposerController({
@@ -277,46 +218,77 @@ export const Composer = memo(function Composer({
   })
 
   const composerSlotProps = useMemo<ComposerScopeProps & Record<string, unknown>>(() => ({ conversation, composer }), [conversation, composer])
-  const returnFocusToTextarea = useCallback(() => focusComposerInput(textareaRef), [])
+  const slotBase = { ownerPluginId: 'builtin:composer', conversationId: conversation.id, composer }
+
+  const wiring = useComposerShellWiring({
+    textareaRef,
+    draftText: sendState.text,
+    readLiveDraft: sendState.readLiveDraft,
+    setDraftState: sendState.setDraftState,
+    ariaLabel: t('conv.composer.inputAria'),
+    placeholder: (mobile) => getComposerPlaceholder(working, mobile, t),
+    isSplit,
+    shortcutActive: staged,
+    conversation,
+    profile: conversationProfile,
+    skillScope: conversationScope,
+    slashPluginCommands,
+    commandRegistry,
+    onRunPluginCommand: sendState.runPluginCommand,
+    onRunPluginCommandDirect: sendState.runPluginCommandDirect,
+    resetKey: conversation.id,
+    references: sendState.references,
+    onStageReference: sendState.stageReference,
+    onRemoveReference: sendState.removeReference,
+    referencesDisabled: sendState.sending,
+    onFiles: handleUploadFiles,
+    commandsDisabled: sendState.runningCommand !== null,
+    startersDisabled: sendState.sendInFlight,
+    renderMenuSlot: (closeMenu) => (
+      <PluginSlot
+        {...slotBase}
+        name={COMPOSER_MENU_SLOT}
+        slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>}
+      />
+    ),
+    onApplyStarter: sendState.applyStarter,
+    onApplySlashTemplate: sendState.applySlashTemplate,
+    onSubmitEnter: (e) => {
+      void sendState.send(sendState.editingEntryId !== null ? 'followUp' : working ? busyEnterMode(e.metaKey || e.ctrlKey) : 'followUp')
+    },
+    onExtraKeyDown: (e, completions) => {
+      if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && sendState.editingEntryId !== null) {
+        e.preventDefault()
+        e.stopPropagation()
+        sendState.cancelEdit()
+        return
+      }
+      if (
+        isPlainArrowUpEvent(e) &&
+        !isImeComposing(e) &&
+        sendState.editingEntryId === null &&
+        canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
+      ) {
+        const queued = latestRecallableQueuedInput(externalStore?.getConversationLive(conversation.id)?.queuedInputs)
+        if (queued !== undefined) {
+          e.preventDefault()
+          void sendState.withdrawQueuedInput(queued)
+          return
+        }
+        const target = lastEditableHumanInput(detail?.entries ?? [])
+        if (target !== undefined) {
+          e.preventDefault()
+          sendState.applyHistoryEdit(target)
+        }
+      }
+    },
+  })
 
   const abortTurn = async (): Promise<void> => {
     try {
       await conversationsApi.abort(conversation.id)
     } catch (err) {
       sendState.notifyError(t('conv.composer.abortFailed'), err)
-    }
-  }
-
-  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.defaultPrevented || e.nativeEvent.defaultPrevented || completions.shouldDeferKeyToPopover(e)) return
-    if (e.key === 'Escape' && !completions.slashOpen && !completions.completionOpen && sendState.editingEntryId !== null) {
-      e.preventDefault()
-      e.stopPropagation()
-      sendState.cancelEdit()
-      return
-    }
-    if (isComposerSubmitEnterEvent(e) && !isImeComposing(e)) {
-      e.preventDefault()
-      void sendState.send(sendState.editingEntryId !== null ? 'followUp' : working ? busyEnterMode(e.metaKey || e.ctrlKey) : 'followUp')
-      return
-    }
-    if (
-      isPlainArrowUpEvent(e) &&
-      !isImeComposing(e) &&
-      sendState.editingEntryId === null &&
-      canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
-    ) {
-      const queued = latestRecallableQueuedInput(externalStore?.getConversationLive(conversation.id)?.queuedInputs)
-      if (queued !== undefined) {
-        e.preventDefault()
-        void sendState.withdrawQueuedInput(queued)
-        return
-      }
-      const target = lastEditableHumanInput(detail?.entries ?? [])
-      if (target !== undefined) {
-        e.preventDefault()
-        sendState.applyHistoryEdit(target)
-      }
     }
   }
 
@@ -340,95 +312,16 @@ export const Composer = memo(function Composer({
     [sendState.attachments, imagePreviewUrls, sendState.removeAttachment, openArtifactPreview, conversation.id],
   )
 
-  const referenceItems = useMemo<ComposerReferenceItem[]>(
-    () =>
-      sendState.references.map((ref) => {
-        const ws = ref.provider === CORE_WORKSPACE_REF_PROVIDER ? parseWorkspaceReferenceTarget(ref.id) : null
-        const targetUrl = ref.provider !== CORE_WORKSPACE_REF_PROVIDER && ref.target ? ref.target : undefined
-        const onPreview = ws
-          ? () =>
-              openFilePreview({
-                conversationId: conversation.id,
-                path: ws.path,
-                ...(ws.startLine !== undefined ? { startLine: ws.startLine } : {}),
-                ...(ws.endLine !== undefined ? { endLine: ws.endLine } : {}),
-              })
-          : targetUrl
-            ? () => openTarget(targetUrl, { split: true })
-            : undefined
-        return {
-          key: contextReferenceKey(ref),
-          label: ref.label,
-          icon: ref.icon ?? 'file-text',
-          title: contextReferenceTooltip(ref),
-          ...(onPreview ? { onPreview } : {}),
-          removeDisabled: sendState.sending,
-          onRemove: () => sendState.removeReference(ref),
-        }
-      }),
-    [sendState.references, conversation.id, openFilePreview, openTarget, sendState.sending, sendState.removeReference],
-  )
-
-  const slotBase = { ownerPluginId: 'builtin:composer', conversationId: conversation.id, composer }
-
   return (
     <ComposerCommandContext.Provider value={commandRegistry}>
       <ComposerInputShell
+        {...wiring.shellProps}
         attachments={attachmentItems}
-        references={referenceItems}
-        shortcuts={{
-          panel,
-          active: staged,
-          onRunShortcutCommand: (pluginId, commandId, source) => {
-            const cmd = findComposerShortcutCommand(groupedUi.commands, pluginId, commandId, conversation, {
-              hasLocalHandler: (p, id) => commandRegistry.has(p, id),
-            })
-            if (cmd !== undefined) sendState.runPluginCommandDirect(cmd, { source: source ?? 'shortcut' })
-          },
-        }}
-        draft={buildComposerDraftGroup({
-          textareaRef,
-          ariaLabel: t('conv.composer.inputAria'),
-          value: sendState.text,
-          placeholder: getComposerPlaceholder(working, isMobile, t),
-          onDraftTextChange: sendState.setDraftState,
-          onKeyDown,
-          completions,
-          fileHandlers,
-        })}
-        dnd={buildComposerDndGroup(fileHandlers)}
-        plusMenu={buildComposerPlusMenuGroup(fileHandlers, {
-          uploadButtonLabel: t('composer.plusMenu.upload'),
-          renderSlot: (closeMenu) => (
-            <PluginSlot
-              {...slotBase}
-              name={COMPOSER_MENU_SLOT}
-              slotProps={{ ...composerSlotProps, onCloseMenu: closeMenu } satisfies ComposerMenuSlotProps & Record<string, unknown>}
-            />
-          ),
-          commands: plusMenuCommands,
-          commandsDisabled: sendState.runningCommand !== null,
-          onRunCommand: sendState.runPluginCommandDirect,
-          onManageTemplates: () =>
-            openTarget(
-              { kind: 'profiles', tab: 'templates' },
-              shouldOpenCenterInRightSplit(isSplit, externalStore?.getRightStage().tabs.length ?? 0) ? { split: true } : undefined,
-            ),
-          ...(profileStarters !== undefined || globalTemplates.length > 0
-            ? {
-                starters: profileStarters,
-                globalTemplates: globalTemplates.length > 0 ? globalTemplates : undefined,
-                startersDisabled: sendState.sendInFlight,
-                onApplyStarter: sendState.applyStarter,
-              }
-            : {}),
-        })}
-        completions={buildComposerCompletionGroup(completions)}
         slots={{
           aboveBox: (
             <>
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
-              <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={returnFocusToTextarea} />
+              <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
               ) : null}
@@ -481,10 +374,10 @@ export const Composer = memo(function Composer({
                 onSubmit={(ev) => void sendWithTemplateValidation(working ? busyEnterMode(ev.metaKey || ev.ctrlKey) : 'followUp')}
                 onEditAsText={sendState.exitTemplateToPlainText}
                 onClear={sendState.clearTemplateSession}
-                onPasteFiles={fileHandlers.onPaste}
+                onPasteFiles={wiring.onPaste}
               />
             ) : undefined,
-          modelPicker: <ModelPicker conversation={conversation} isSplit={isSplit} nextTurnMode={nextTurnMode} onReturnFocus={returnFocusToTextarea} />,
+          modelPicker: <ModelPicker conversation={conversation} isSplit={isSplit} nextTurnMode={nextTurnMode} onReturnFocus={wiring.returnFocusToTextarea} />,
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <ComposerSendControls

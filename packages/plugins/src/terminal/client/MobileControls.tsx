@@ -54,7 +54,6 @@ import {
   partitionKeybindingsByProcess,
   resolveMobileToolbarItem,
   syncXtermTextareaMobileLock,
-  type CtrlModifierMode,
   type KeybindingRunner,
   type MobileBottomPanel,
   type MobileDeckKeySpec,
@@ -433,8 +432,6 @@ export interface MobileControlsProps {
   osKeyboardOpen?: boolean
   onSendSequence: (sequence: string) => void
   onOpenSelectMode?: () => void
-  ctrlMode?: CtrlModifierMode
-  onCtrlModeChange?: (next: CtrlModifierMode) => void
   modifiers?: MobileModifierState
   onModifiersChange?: (next: MobileModifierState) => void
   terminalId?: string
@@ -474,8 +471,6 @@ export function MobileControls({
   defaultSendBoxOpen = true,
   onSendSequence,
   onOpenSelectMode,
-  ctrlMode: ctrlModeProp,
-  onCtrlModeChange,
   modifiers: modifiersProp,
   onModifiersChange,
   terminalId,
@@ -541,26 +536,18 @@ export function MobileControls({
     right: false,
   })
 
-  const effectiveModifiers: MobileModifierState = useMemo(() => {
-    if (modifiersProp !== undefined) return modifiersProp
-    if (ctrlModeProp !== undefined) {
-      return { ctrl: ctrlModeProp, alt: internalModifiers.alt, shift: internalModifiers.shift }
-    }
-    return internalModifiers
-  }, [modifiersProp, ctrlModeProp, internalModifiers])
+  const effectiveModifiers: MobileModifierState = modifiersProp ?? internalModifiers
 
   const effectiveModifiersRef = useRef<MobileModifierState>(effectiveModifiers)
   effectiveModifiersRef.current = effectiveModifiers
 
   const updateModifiers = useCallback(
     (next: MobileModifierState): void => {
-      const prev = effectiveModifiersRef.current
       effectiveModifiersRef.current = next
       if (modifiersProp === undefined) setInternalModifiers(next)
       onModifiersChange?.(next)
-      if (next.ctrl !== prev.ctrl) onCtrlModeChange?.(next.ctrl)
     },
-    [modifiersProp, onModifiersChange, onCtrlModeChange],
+    [modifiersProp, onModifiersChange],
   )
 
   const consumeOnceModifiers = useCallback((): void => {

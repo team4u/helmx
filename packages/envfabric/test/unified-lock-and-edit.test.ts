@@ -16,7 +16,7 @@ import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, test } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { FileError, err, ok, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
+import { FileError, err, ok, type BinaryReader, type ExecutionEnv, type FileInfo, type Result } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -545,6 +545,206 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
       )
     }
     assert.equal(await readFile(path.join(outside, 'secret.md'), 'utf8'), 'outside\n')
+    assert.equal(fileMutationQueueSize(), 0)
+  })
+
+  test('in-lock offline recheck, writeTextCas CAS fallbacks, editText transformContent guards, renameDir pre-lock check, and binary stream budget/abort', async (t) => {
+    const dir = useTempDir(t, 'helmx-scoped-edge-guards-')
+    const fabric = createEnvFabric({})
+    t.onTestFinished(async () => {
+      await fabric.dispose()
+    })
+    const localFs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
+    await localFs.createExclusive('a.md', 'hello world\n')
+
+    // 1. editText: pre-transform maxBytes rejects BEFORE invoking transformContent; non-string / Promise return rejected
+    let transformCalled = false
+    await assert.rejects(
+      () =>
+        localFs.editText('a.md', [{ oldText: 'world', newText: 'x'.repeat(64) }], {
+          maxBytes: 24,
+          transformContent: (next) => {
+            transformCalled = true
+            return next
+          },
+        }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'payload_too_large' && e.status === 413,
+    )
+    assert.equal(transformCalled, false)
+
+    await assert.rejects(
+      () =>
+        localFs.editText('a.md', [{ oldText: 'world', newText: 'ok' }], {
+          transformContent: (() => Promise.resolve('async-nope')) as unknown as (content: string) => string,
+        }),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'validation_error' &&
+        e.status === 400 &&
+        e.message === 'transformContent must return a string',
+    )
+
+    // 2. createExclusive / writeBinary maxBytes enforcement
+    await assert.rejects(
+      () => localFs.createExclusive('big.txt', '123456789', { maxBytes: 4 }),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'payload_too_large' &&
+        e.status === 413 &&
+        e.message.includes("content for 'big.txt'"),
+    )
+    await assert.rejects(
+      () => localFs.writeBinary('big.bin', new Uint8Array([1, 2, 3, 4, 5]), { maxBytes: 4 }),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'payload_too_large' &&
+        e.status === 413 &&
+        e.message.includes("binary payload for 'big.bin'"),
+    )
+
+    // 3. renameDir descendant check fails before acquiring canonRoot lock (no lock_reentrant)
+    await localFs.createDir('parent/child', { recursive: true })
+    const canonRoot = await localFs.canonicalRoot()
+    await fabric.execution.withTargetLock({ nodeId: 'local', path: canonRoot }, async () => {
+      await assert.rejects(
+        () => localFs.renameDir('parent', 'parent/child/nested'),
+        (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
+      )
+    })
+
+    // 4. Remote mock: queued waiter sees node_offline after lock release; text-only CAS & disappeared file;
+    //    openBinaryStream mid-stream maxBytes overflow and mid-stream abort both close reader handle.
+    let online = true
+    let writeCount = 0
+    let readerClosedCount = 0
+    let disappearOnRead = false
+    const files = new Map<string, { kind: 'file' | 'directory' | 'symlink'; bytes?: Uint8Array; canonical?: string }>([
+      ['/vault', { kind: 'directory', canonical: '/vault' }],
+      ['/vault/doc.md', { kind: 'file', bytes: new TextEncoder().encode('v1'), canonical: '/vault/doc.md' }],
+      ['/vault/grow.bin', { kind: 'file', bytes: new Uint8Array(6000).fill(0x41), canonical: '/vault/grow.bin' }],
+    ])
+    const baseEnv = makeRemoteMockEnv('edge-node', 'posix', files)
+    const textOnlyEnv: ExecutionEnv = {
+      ...baseEnv,
+      readBinaryFile: undefined as unknown as ExecutionEnv['readBinaryFile'],
+      readTextFile: async (p, ctx) => {
+        if (disappearOnRead) return err(new FileError('not_found', 'gone', p))
+        return baseEnv.readTextFile(p, ctx)
+      },
+      writeFile: async (p, content, ctx) => {
+        writeCount += 1
+        return baseEnv.writeFile(p, content, ctx)
+      },
+      openBinaryReader: async (p): Promise<Result<BinaryReader, FileError>> => {
+        const chunkA = new Uint8Array(4096).fill(0x41)
+        const chunkB = new Uint8Array(4096).fill(0x42)
+        return ok({
+          // Report 6000 bytes upfront (under maxBytes=6000), then actually serve 4096 + 4096 = 8192 bytes.
+          info: async () => ok({ name: 'grow.bin', path: p, kind: 'file', size: 6000, mtimeMs: 12345 }),
+          read: async (offset) => ok(offset === 0 ? chunkA : chunkB),
+          scanLines: async () => err(new FileError('not_supported', 'not supported', p)),
+          close: async () => {
+            readerClosedCount += 1
+          },
+        })
+      },
+    }
+    const withTargetLock = createTargetLock({ nodePlatformOf: () => 'linux' })
+    const remoteFs = createScopedNodeFs(
+      {
+        isOnline: () => online,
+        nodePlatformOf: () => 'linux',
+        envFor: () => textOnlyEnv,
+        scanTree: async () => ({ entries: [], truncated: false }),
+        withTargetLock,
+      },
+      { nodeId: 'edge-node', rootPath: '/vault' },
+    )
+
+    // 4a. writeTextCas without readBinaryFile: missing file, disappeared file, mismatch, then match
+    const detailsOf = (e: HelmxError): Record<string, unknown> =>
+      typeof e.details === 'object' && e.details !== null ? (e.details as Record<string, unknown>) : {}
+    const docSnap = await remoteFs.readText('doc.md')
+    await assert.rejects(
+      () => remoteFs.writeTextCas('missing.md', 'x', { expectedSha256: docSnap.sha256 }),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'conflict' &&
+        e.status === 409 &&
+        detailsOf(e)['actualSha256'] === null &&
+        e.message.includes('does not exist'),
+    )
+    disappearOnRead = true
+    await assert.rejects(
+      () => remoteFs.writeTextCas('doc.md', 'v2', { expectedSha256: docSnap.sha256 }),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'conflict' &&
+        e.status === 409 &&
+        detailsOf(e)['actualSha256'] === null &&
+        e.message.includes('file disappeared before write'),
+    )
+    disappearOnRead = false
+    await assert.rejects(
+      () => remoteFs.writeTextCas('doc.md', 'v2', { expectedSha256: '0'.repeat(64) }),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'conflict' &&
+        e.status === 409 &&
+        detailsOf(e)['actualSha256'] === docSnap.sha256,
+    )
+    const casOk = await remoteFs.writeTextCas('doc.md', 'v2', { expectedSha256: docSnap.sha256 })
+    assert.equal(casOk.size, 2)
+    assert.equal(writeCount, 1)
+
+    // 4b. Queued writer sees node_offline inside withLockedTarget after lock is released
+    const gate = deferred<void>()
+    const entered = deferred<void>()
+    const queued = deferred<void>()
+    const holder = withTargetLock({ nodeId: 'edge-node', path: '/vault/doc.md' }, async () => {
+      entered.resolve()
+      await gate.promise
+    })
+    await entered.promise
+    const offQueue = onFileMutationEnqueue((ev) => {
+      if (ev.waiting && ev.key === 'remote:edge-node\u0000/vault/doc.md') queued.resolve()
+    })
+    const waiter = remoteFs.writeTextCas('doc.md', 'v3')
+    await queued.promise
+    offQueue()
+    online = false
+    gate.resolve()
+    await holder
+    await assert.rejects(
+      () => waiter,
+      (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+    )
+    assert.equal(writeCount, 1)
+    online = true
+
+    // 4c. openBinaryStream mid-stream maxBytes overflow closes reader and errors 413
+    const overStream = await remoteFs.openBinaryStream('grow.bin', { chunkBytes: 4096, maxBytes: 6000 })
+    const overReader = overStream.stream.getReader()
+    const first = await overReader.read()
+    assert.equal(first.done, false)
+    assert.equal(first.value?.byteLength, 4096)
+    await assert.rejects(
+      () => overReader.read(),
+      (e: unknown) => e instanceof HelmxError && e.code === 'payload_too_large' && e.status === 413,
+    )
+    assert.equal(readerClosedCount, 1)
+
+    // 4d. openBinaryStream mid-stream abort closes reader and errors 499
+    const ac = new AbortController()
+    const abortStream = await remoteFs.openBinaryStream('grow.bin', { chunkBytes: 4096, signal: ac.signal })
+    const abortReader = abortStream.stream.getReader()
+    await abortReader.read()
+    ac.abort()
+    await assert.rejects(
+      () => abortReader.read(),
+      (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
+    )
+    assert.equal(readerClosedCount, 2)
     assert.equal(fileMutationQueueSize(), 0)
   })
 })

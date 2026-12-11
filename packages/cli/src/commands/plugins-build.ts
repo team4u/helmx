@@ -5,6 +5,7 @@
  *   optional plaintext `dist-client/`) and runs the full 4-stage `doctorPluginDir` verification
  *   (`@helmx/plugin-build` doctor over the kernel dry-run host) before swapping into place.
  */
+import { nativeRealpathSync, resolveNearestRealpathSync } from '@helmx/env-io'
 import {
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,
@@ -23,7 +24,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CliError } from '../errors.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { isOutsideDir, printResult, repeatedValues, resolveDirArgument } from './shared.js'
+import { printResult, repeatedValues, resolveDirArgument } from './shared.js'
 
 async function readOptionalManifestObject(
   filePath: string,
@@ -64,207 +65,42 @@ function manifestString(
   return undefined
 }
 
-type NearestRealpathResult =
-  | { kind: 'ok'; real: string; ancestorReal: string }
-  | { kind: 'dangling-symlink' }
-  | { kind: 'symlink-loop' }
-  | { kind: 'not-directory' }
-
-function normalizeForOverlap(targetPath: string): string {
-  return process.platform === 'win32' ? targetPath.toLowerCase() : targetPath
+interface HelmxErrorLike extends Error {
+  readonly code: string
+  readonly status: number
+  readonly details?: unknown
 }
 
-async function resolveNearestRealpath(target: string): Promise<NearestRealpathResult> {
-  let cur = path.resolve(target)
-  const trailing: string[] = []
-  let hops = 0
-  for (;;) {
-    try {
-      const ancestorReal = await fsp.realpath(cur)
-      if (trailing.length > 0) {
-        const st = await fsp.stat(ancestorReal)
-        if (!st.isDirectory()) return { kind: 'not-directory' }
-      }
-      const real = trailing.length > 0 ? path.join(ancestorReal, ...trailing) : ancestorReal
-      return { kind: 'ok', real, ancestorReal }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code === 'ELOOP') return { kind: 'symlink-loop' }
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err
-      // A dangling symlink fails realpath with ENOENT; surface it as a symlink escape rather than masking via parent.
-      try {
-        if ((await fsp.lstat(cur)).isSymbolicLink()) return { kind: 'dangling-symlink' }
-      } catch (lstatErr) {
-        if ((lstatErr as NodeJS.ErrnoException).code === 'ELOOP') return { kind: 'symlink-loop' }
-        // Missing component: walk up to nearest existing ancestor.
-      }
-      const parent = path.dirname(cur)
-      if (parent === cur) throw err
-      trailing.unshift(path.basename(cur))
-      cur = parent
-      if (++hops > 4096) throw err
-    }
+/**
+ * Matches `HelmxError` across bundle boundaries: the standalone `dist-cli` bundle inlines its own
+ * `@helmx/protocol` copy while `@helmx/plugin-build` is dynamically loaded from a local release,
+ * so `instanceof HelmxError` alone would miss cross-realm library errors.
+ */
+function asHelmxError(err: unknown): HelmxErrorLike | undefined {
+  if (err instanceof HelmxError) return err
+  if (
+    err instanceof Error &&
+    err.name === 'HelmxError' &&
+    typeof (err as { code?: unknown }).code === 'string' &&
+    typeof (err as { status?: unknown }).status === 'number'
+  ) {
+    return err as HelmxErrorLike
   }
+  return undefined
 }
 
-async function assertPathInsidePluginRoot(
-  pluginDir: string,
-  dirReal: string,
-  rawSubpath: string,
-  resolvedPath: string,
-  field: string,
-): Promise<void> {
-  // Compare lexical containment against pluginDir (same base used by path.resolve) so 8.3 short paths
-  // (e.g. Windows RUNNER~1) or symlinked parent dirs (/var -> /private/var) do not falsely mismatch dirReal.
-  const lexicalEscapes = path.isAbsolute(rawSubpath)
-    ? isOutsideDir(pluginDir, resolvedPath) && isOutsideDir(dirReal, resolvedPath)
-    : isOutsideDir(pluginDir, resolvedPath)
-  if (lexicalEscapes) {
-    throw new CliError(
-      `plugin ${pluginDir} ${field} escapes plugin directory: ${rawSubpath}`,
-      'invalid_plugin_definition',
-    )
-  }
+function runBuildGuard<T>(ioFailurePrefix: string, fn: () => T): T {
   try {
-    const resolved = await resolveNearestRealpath(resolvedPath)
-    if (resolved.kind === 'dangling-symlink' || resolved.kind === 'symlink-loop') {
-      throw new CliError(
-        `plugin ${pluginDir} ${field} symlink escapes plugin directory: ${rawSubpath}`,
-        'invalid_plugin_definition',
-      )
-    }
-    if (resolved.kind === 'not-directory') {
-      throw new CliError(
-        `plugin ${pluginDir} ${field} parent is not a directory: ${rawSubpath}`,
-        'invalid_plugin_definition',
-      )
-    }
-    if (isOutsideDir(dirReal, resolved.real)) {
-      throw new CliError(
-        `plugin ${pluginDir} ${field} symlink escapes plugin directory: ${rawSubpath}`,
-        'invalid_plugin_definition',
-      )
-    }
+    return fn()
   } catch (err) {
     if (err instanceof CliError) throw err
+    const helmxErr = asHelmxError(err)
+    if (helmxErr !== undefined) {
+      throw new CliError(helmxErr.message, helmxErr.code, 1, helmxErr.details)
+    }
     throw new CliError(
-      `failed to resolve ${field} (${resolvedPath}): ${err instanceof Error ? err.message : String(err)}`,
+      `${ioFailurePrefix}: ${err instanceof Error ? err.message : String(err)}`,
       'read_failed',
-    )
-  }
-}
-
-async function resolveOutDirRealForBuild(pluginDir: string, outDir: string): Promise<string> {
-  const resolvedOut = path.resolve(outDir)
-  try {
-    if ((await fsp.lstat(resolvedOut)).isSymbolicLink()) {
-      throw new CliError(
-        `plugin ${pluginDir} outDir cannot be a symbolic link: ${outDir}`,
-        'invalid_plugin_definition',
-      )
-    }
-  } catch (err) {
-    if (err instanceof CliError) throw err
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ELOOP') {
-      throw new CliError(
-        `plugin ${pluginDir} outDir contains a symlink loop: ${outDir}`,
-        'invalid_plugin_definition',
-      )
-    }
-    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-      throw new CliError(
-        `failed to resolve outDir (${outDir}): ${err instanceof Error ? err.message : String(err)}`,
-        'read_failed',
-      )
-    }
-  }
-  let resolved: NearestRealpathResult
-  try {
-    resolved = await resolveNearestRealpath(outDir)
-  } catch (err) {
-    throw new CliError(
-      `failed to resolve outDir (${outDir}): ${err instanceof Error ? err.message : String(err)}`,
-      'read_failed',
-    )
-  }
-  if (resolved.kind === 'dangling-symlink' || resolved.kind === 'symlink-loop') {
-    throw new CliError(
-      `plugin ${pluginDir} outDir contains a dangling or looping symlink: ${outDir}`,
-      'invalid_plugin_definition',
-    )
-  }
-  if (resolved.kind === 'not-directory') {
-    throw new CliError(
-      `plugin ${pluginDir} outDir parent is not a directory: ${outDir}`,
-      'invalid_plugin_definition',
-    )
-  }
-  if (resolved.real === resolved.ancestorReal) {
-    try {
-      const st = await fsp.stat(resolved.real)
-      if (!st.isDirectory()) {
-        throw new CliError(
-          `plugin ${pluginDir} outDir is not a directory: ${outDir}`,
-          'invalid_plugin_definition',
-        )
-      }
-    } catch (err) {
-      if (err instanceof CliError) throw err
-      throw new CliError(
-        `failed to inspect outDir (${outDir}): ${err instanceof Error ? err.message : String(err)}`,
-        'read_failed',
-      )
-    }
-  }
-  if (path.dirname(resolved.real) === resolved.real || path.dirname(path.resolve(outDir)) === path.resolve(outDir)) {
-    throw new CliError(
-      `plugin ${pluginDir} outDir cannot be a filesystem root: ${outDir}`,
-      'invalid_plugin_definition',
-    )
-  }
-  return resolved.real
-}
-
-async function assertBuildOutDirSafe(
-  pluginDir: string,
-  dirReal: string,
-  clientRoot: string,
-  outDir: string,
-): Promise<void> {
-  const outReal = await resolveOutDirRealForBuild(pluginDir, outDir)
-  const outCmp = normalizeForOverlap(outReal)
-  const pluginCmp = normalizeForOverlap(dirReal)
-  // Reject outDir equal to or enclosing pluginDir (which would erase plugin.json / backend files).
-  if (outCmp === pluginCmp || !isOutsideDir(outCmp, pluginCmp)) {
-    throw new CliError(
-      `plugin ${pluginDir} outDir (${outDir}) equals or encloses plugin directory; refusing build to prevent erasing plugin files`,
-      'invalid_plugin_definition',
-    )
-  }
-  let rootReal: string
-  try {
-    rootReal = await fsp.realpath(clientRoot)
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
-      const nearestRoot = await resolveNearestRealpath(clientRoot)
-      if (nearestRoot.kind !== 'ok') return
-      rootReal = nearestRoot.real
-    } else {
-      throw new CliError(
-        `failed to resolve clientRoot (${clientRoot}): ${err instanceof Error ? err.message : String(err)}`,
-        'read_failed',
-      )
-    }
-  }
-  const rootCmp = normalizeForOverlap(rootReal)
-  // Allow outDir strictly nested inside clientRoot (e.g. clientRoot: '.' + default dist-client/);
-  // only reject outDir equal to or enclosing clientRoot.
-  if (outCmp === rootCmp || !isOutsideDir(outCmp, rootCmp)) {
-    throw new CliError(
-      `plugin ${pluginDir} outDir (${outDir}) equals or encloses clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
-      'invalid_plugin_definition',
     )
   }
 }
@@ -273,6 +109,31 @@ interface PluginBuildModuleExports {
   buildPluginClientBundleDir?: (
     options: BuildPluginClientBundleDirOptions,
   ) => Promise<BuildPluginClientBundleDirResult>
+  assertContainedInPluginDir?: (
+    dirLabel: string,
+    dirAbs: string,
+    dirReal: string,
+    rawPath: string,
+    resolvedPath: string,
+    fieldLabel: string,
+    options?: {
+      readonly errorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition'
+      readonly accessErrorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition' | 'read_failed'
+      readonly subjectPrefix?: string
+      readonly dirDetailKey?: 'dirPath' | 'pluginDir'
+      readonly pathDetailKey?: string
+      readonly caseAware?: boolean
+    },
+  ) => void
+  resolveOutDirReal?: (pluginId: string, outDir: string) => string
+  assertOutDirDoesNotEncloseRoot?: (
+    pluginId: string,
+    targetLabel: string,
+    targetReal: string,
+    outDir: string,
+    outReal: string,
+    options?: { readonly reason?: string; readonly details?: Record<string, unknown> },
+  ) => void
   buildPluginStandaloneBundle?: (
     options: BuildPluginStandaloneBundleOptions,
   ) => Promise<BuildPluginStandaloneBundleResult>
@@ -282,6 +143,57 @@ interface PluginBuildModuleExports {
     dir: string,
     options: { buildProvider?: PluginBuildProvider; createDoctorHost: (dataDir: string) => PluginDoctorHost },
   ) => Promise<PluginDoctorReport>
+}
+
+type PluginClientBuildToolchain = Required<
+  Pick<
+    PluginBuildModuleExports,
+    | 'buildPluginClientBundleDir'
+    | 'assertContainedInPluginDir'
+    | 'resolveOutDirReal'
+    | 'assertOutDirDoesNotEncloseRoot'
+  >
+>
+
+function assertPathInsidePluginRoot(
+  compiler: PluginClientBuildToolchain,
+  pluginDir: string,
+  dirReal: string,
+  rawSubpath: string,
+  resolvedPath: string,
+  field: string,
+): void {
+  runBuildGuard(`failed to resolve ${field} (${resolvedPath})`, () => {
+    compiler.assertContainedInPluginDir(pluginDir, pluginDir, dirReal, rawSubpath, resolvedPath, field, {
+      subjectPrefix: 'plugin',
+      accessErrorCode: 'read_failed',
+      dirDetailKey: 'pluginDir',
+    })
+  })
+}
+
+function assertBuildOutDirSafe(
+  compiler: PluginClientBuildToolchain,
+  pluginDir: string,
+  dirReal: string,
+  clientRoot: string,
+  outDir: string,
+): void {
+  const outReal = runBuildGuard(`failed to resolve outDir (${outDir})`, () =>
+    compiler.resolveOutDirReal(pluginDir, outDir),
+  )
+  runBuildGuard(`failed to validate outDir (${outDir})`, () => {
+    compiler.assertOutDirDoesNotEncloseRoot(pluginDir, 'plugin directory', dirReal, outDir, outReal, {
+      reason: 'refusing build to prevent erasing plugin files',
+    })
+  })
+  const nearestRoot = runBuildGuard(`failed to resolve clientRoot (${clientRoot})`, () =>
+    resolveNearestRealpathSync(clientRoot),
+  )
+  if (nearestRoot.kind !== 'ok') return
+  runBuildGuard(`failed to validate outDir (${outDir})`, () => {
+    compiler.assertOutDirDoesNotEncloseRoot(pluginDir, `clientRoot (${clientRoot})`, nearestRoot.real, outDir, outReal)
+  })
 }
 
 /** Kernel exports the only dry-run host factory (`createPluginDoctorHost`); the CLI never bundles kernel statically. */
@@ -319,18 +231,26 @@ async function loadPluginBuildModule(env: NodeJS.ProcessEnv): Promise<PluginBuil
   return importRuntimePackage<PluginBuildModuleExports>(env, pluginBuildPkg, 'plugin compiler')
 }
 
-async function loadPluginBuildCompiler(
-  env: NodeJS.ProcessEnv,
-): Promise<(options: BuildPluginClientBundleDirOptions) => Promise<BuildPluginClientBundleDirResult>> {
+async function loadPluginBuildCompiler(env: NodeJS.ProcessEnv): Promise<PluginClientBuildToolchain> {
   const pluginBuildPkg = ['@helmx', 'plugin-build'].join('/')
   const buildMod = await loadPluginBuildModule(env)
-  if (typeof buildMod.buildPluginClientBundleDir !== 'function') {
+  if (
+    typeof buildMod.buildPluginClientBundleDir !== 'function' ||
+    typeof buildMod.assertContainedInPluginDir !== 'function' ||
+    typeof buildMod.resolveOutDirReal !== 'function' ||
+    typeof buildMod.assertOutDirDoesNotEncloseRoot !== 'function'
+  ) {
     throw new CliError(
-      `plugin client compiler unavailable (${pluginBuildPkg} does not export buildPluginClientBundleDir)`,
+      `plugin client compiler unavailable (${pluginBuildPkg} does not export buildPluginClientBundleDir/assertContainedInPluginDir/resolveOutDirReal/assertOutDirDoesNotEncloseRoot)`,
       'plugin_build_unavailable',
     )
   }
-  return buildMod.buildPluginClientBundleDir
+  return {
+    buildPluginClientBundleDir: buildMod.buildPluginClientBundleDir,
+    assertContainedInPluginDir: buildMod.assertContainedInPluginDir,
+    resolveOutDirReal: buildMod.resolveOutDirReal,
+    assertOutDirDoesNotEncloseRoot: buildMod.assertOutDirDoesNotEncloseRoot,
+  }
 }
 
 async function loadStandaloneBundleToolchain(env: NodeJS.ProcessEnv): Promise<{
@@ -406,8 +326,9 @@ async function runPluginsBuildStandalone(
       },
     })
   } catch (err) {
-    if (err instanceof HelmxError) {
-      throw new CliError(err.message, err.code, 1, err.details)
+    const helmxErr = asHelmxError(err)
+    if (helmxErr !== undefined) {
+      throw new CliError(helmxErr.message, helmxErr.code, 1, helmxErr.details)
     }
     throw err
   }
@@ -462,8 +383,6 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
     return
   }
 
-  const dirReal = await fsp.realpath(pluginDir)
-
   const pluginJson = await readOptionalManifestObject(path.join(pluginDir, 'plugin.json'), 'plugin.json')
   const packageJson = await readOptionalManifestObject(path.join(pluginDir, 'package.json'), 'package.json')
   const helmxFieldRaw = packageJson?.['helmx']
@@ -478,11 +397,16 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
   const rawId = pluginJson?.['id'] ?? helmxField?.['id'] ?? packageJson?.['name']
   const pluginId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : path.basename(pluginDir)
 
+  const compiler = await loadPluginBuildCompiler(ctx.env)
+  const dirReal = runBuildGuard(`failed to resolve plugin directory (${pluginDir})`, () =>
+    nativeRealpathSync(pluginDir),
+  )
+
   const manifestClientRoot = manifestString(pluginJson, helmxField, 'clientRoot')
   let clientRoot: string
   if (manifestClientRoot !== undefined && manifestClientRoot.length > 0) {
     clientRoot = path.resolve(pluginDir, manifestClientRoot)
-    await assertPathInsidePluginRoot(pluginDir, dirReal, manifestClientRoot, clientRoot, 'clientRoot')
+    assertPathInsidePluginRoot(compiler, pluginDir, dirReal, manifestClientRoot, clientRoot, 'clientRoot')
   } else {
     const defaultClientDir = path.join(pluginDir, 'client')
     let defaultClientExists = true
@@ -500,7 +424,7 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
       }
     }
     if (defaultClientExists) {
-      await assertPathInsidePluginRoot(pluginDir, dirReal, 'client', defaultClientDir, 'clientRoot')
+      assertPathInsidePluginRoot(compiler, pluginDir, dirReal, 'client', defaultClientDir, 'clientRoot')
       let isClientDir = false
       try {
         isClientDir = (await fsp.stat(defaultClientDir)).isDirectory()
@@ -527,13 +451,13 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
     const manifestDist = manifestString(pluginJson, helmxField, 'clientDist')
     if (manifestDist !== undefined && manifestDist.length > 0) {
       outDir = path.resolve(pluginDir, manifestDist)
-      await assertPathInsidePluginRoot(pluginDir, dirReal, manifestDist, outDir, 'clientDist')
+      assertPathInsidePluginRoot(compiler, pluginDir, dirReal, manifestDist, outDir, 'clientDist')
     } else {
       outDir = path.join(pluginDir, PREBUILT_CLIENT_DIR_NAME)
-      await assertPathInsidePluginRoot(pluginDir, dirReal, PREBUILT_CLIENT_DIR_NAME, outDir, PREBUILT_CLIENT_DIR_NAME)
+      assertPathInsidePluginRoot(compiler, pluginDir, dirReal, PREBUILT_CLIENT_DIR_NAME, outDir, PREBUILT_CLIENT_DIR_NAME)
     }
   }
-  await assertBuildOutDirSafe(pluginDir, dirReal, clientRoot, outDir)
+  assertBuildOutDirSafe(compiler, pluginDir, dirReal, clientRoot, outDir)
 
   const specSet = new Set<string>()
   for (const list of [pluginJson?.['clientDependencies'], helmxField?.['clientDependencies']]) {
@@ -545,11 +469,10 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
   }
   const npmRoots: PluginClientNpmRoot[] =
     specSet.size > 0 ? [{ specifiers: [...specSet], packageRoot: pluginDir }] : []
-  const buildPluginClientBundleDir = await loadPluginBuildCompiler(ctx.env)
 
   let result: BuildPluginClientBundleDirResult
   try {
-    result = await buildPluginClientBundleDir({
+    result = await compiler.buildPluginClientBundleDir({
       pluginId,
       clientRoot,
       outDir,
@@ -557,8 +480,9 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
       ...(npmRoots.length > 0 ? { npmRoots } : {}),
     })
   } catch (err) {
-    if (err instanceof HelmxError) {
-      throw new CliError(err.message, err.code, 1, err.details)
+    const helmxErr = asHelmxError(err)
+    if (helmxErr !== undefined) {
+      throw new CliError(helmxErr.message, helmxErr.code, 1, helmxErr.details)
     }
     throw err
   }

@@ -18,7 +18,7 @@ import {
   redactJsonValue,
   targetPathShape,
 } from '@helmx/protocol'
-import { readFileBounded } from '../../bounded-file-reader.js'
+import { readFileBounded } from '@helmx/env-io'
 import { assertBoundarySafe, redactPlainValue } from '../dsl/index.js'
 import type { WorkflowServiceHost } from './types.js'
 
@@ -492,6 +492,7 @@ export async function runTargetNodeScript(input: RunNodeScriptInput): Promise<Ru
     const readRes = await readFileBounded(env, resultPath, {
       maxBytes: MAX_RESULT_JSON_BYTES,
       withinDir: tempDir,
+      context: BACKGROUND_CONTEXT,
     })
     if (readRes.kind === 'content') {
       try {

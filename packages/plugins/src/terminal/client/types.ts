@@ -76,10 +76,6 @@ export function resolveDefaultTerminalFontSize(isMobile: boolean): number {
   return isMobile ? TERMINAL_MOBILE_DEFAULT_FONT_SIZE : TERMINAL_DESKTOP_DEFAULT_FONT_SIZE
 }
 
-export function resolveTerminalFontSizeStorageKey(isMobile: boolean): string {
-  return isMobile ? TERMINAL_MOBILE_FONT_SIZE_KEY : TERMINAL_DESKTOP_FONT_SIZE_KEY
-}
-
 // Shared `builtin:terminal` contract types (single source of truth: `../contracts.ts`).
 export type {
   TerminalAgentSignal,
@@ -409,10 +405,6 @@ export function parseEnvText(text: string): TerminalEnvTextParseResult {
     env[key] = raw.slice(eq + 1).trim()
   }
   return { ok: true, env }
-}
-
-export function formatEnvText(env: Record<string, string> | undefined): string {
-  return env ? Object.keys(env).sort().map((key) => `${key}=${env[key] ?? ''}`).join('\n') : ''
 }
 
 export type TerminalPresetModelsTextParseResult =
@@ -1316,13 +1308,6 @@ const PROCESS_STATE_LABELS: Record<TerminalProcessState, LocalizedText> = {
   error: { en: 'Error', 'zh-CN': '异常' },
 }
 
-const AGENT_SIGNAL_LABELS: Record<TerminalAgentSignalKind, LocalizedText> = {
-  unknown: { en: 'Idle', 'zh-CN': '就绪' },
-  working: { en: 'Working', 'zh-CN': '执行中' },
-  needs_attention: { en: 'Needs Attention', 'zh-CN': '待确认' },
-  idle_hint: { en: 'Idle Hint', 'zh-CN': '静默提示' },
-}
-
 const AGENT_SOURCE_LABELS: Record<TerminalAgentSignalSource, LocalizedText> = {
   none: { en: 'None', 'zh-CN': '无信号' },
   hook: { en: 'CLI Hook', 'zh-CN': 'CLI Hook' },
@@ -1333,10 +1318,6 @@ const AGENT_SOURCE_LABELS: Record<TerminalAgentSignalSource, LocalizedText> = {
 
 export function processStateLabel(state: TerminalProcessState, locale: HelmxLocale): string {
   return resolveLocalizedText(PROCESS_STATE_LABELS[state], locale)
-}
-
-export function agentSignalLabel(kind: TerminalAgentSignalKind, locale: HelmxLocale): string {
-  return resolveLocalizedText(AGENT_SIGNAL_LABELS[kind], locale)
 }
 
 export function agentSignalSourceLabel(source: TerminalAgentSignalSource, locale: HelmxLocale): string {

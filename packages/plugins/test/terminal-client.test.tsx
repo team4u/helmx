@@ -8984,7 +8984,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
     assert.equal(p.readSafeInt({ n: 3.5 }, 'n'), undefined)
     assert.equal(p.readEnum({ s: 'working' }, 's', new Set(['working', 'idle'] as const), 'idle'), 'working')
     assert.equal(p.readEnum({ s: 'bogus' }, 's', new Set(['working', 'idle'] as const), 'idle'), 'idle')
-    assert.deepEqual(p.readStringList({ xs: [' a ', '', 42, 'b'] }, 'xs'), ['a', 'b'])
+    assert.deepEqual(p.readUniqueStringList({ xs: [' a ', '', 42, 'b', 'a'] }, 'xs'), ['a', 'b'])
   })
 
   test('CreateTerminalDrawer aggregates cross-node project chips, remembers last-used preset/model, and honors template pre-fill', async () => {

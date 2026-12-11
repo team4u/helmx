@@ -132,14 +132,6 @@ export function useComposerSlashCommands(
               focusComposerInputWithCaret(textareaRef, next.length)
               publishHiddenDirty()
             },
-            appendSpace: () => {
-              if (!isActiveMountedConversation(targetConversationId)) return
-              const next = `${liveDraftRef.current.text} `
-              setText(next)
-              syncLiveDraft(next, currentTarget, attachments)
-              focusComposerInputWithCaret(textareaRef, next.length)
-              publishHiddenDirty()
-            },
             focusEnd: () => {
               if (!isActiveMountedConversation(targetConversationId)) return
               focusComposerInput(textareaRef, 'end')

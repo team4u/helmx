@@ -49,6 +49,7 @@ import {
 } from './plugin-manifest.js';
 import { compressAsset, writeBundleFile } from './client-artifacts.js';
 import {
+  assertOutDirDoesNotEncloseRoot,
   buildPluginClientBundleDir,
   discoverClientModules,
   isPrebuiltArtifactFileName,
@@ -624,30 +625,19 @@ function assertStandaloneOutDirSafe(
   outDir: string,
   outReal: string,
 ): void {
-  const outCmp = normalizeContainmentPath(outReal);
-  const pluginCmp = normalizeContainmentPath(source.dirReal);
   // Reject outDir equal to or enclosing pluginDir (would erase plugin source files).
-  if (outCmp === pluginCmp || isInside(outCmp, pluginCmp)) {
-    throw new HelmxError(
-      'invalid_plugin_definition',
-      `Plugin ${pluginId} bundle outDir (${outDir}) equals or encloses pluginDir (${source.dirAbs}); refusing build to prevent erasing source files`,
-      400,
-      { pluginId, pluginDir: source.dirAbs, outDir },
-    );
-  }
+  assertOutDirDoesNotEncloseRoot(pluginId, `pluginDir (${source.dirAbs})`, source.dirReal, outDir, outReal, {
+    details: { pluginDir: source.dirAbs },
+  });
   if (clientPlan.kind === 'compile') {
-    const rootCmp = normalizeContainmentPath(clientPlan.clientRootReal);
-    if (outCmp === rootCmp || isInside(outCmp, rootCmp)) {
-      throw new HelmxError(
-        'invalid_plugin_definition',
-        `Plugin ${pluginId} bundle outDir (${outDir}) equals or encloses clientRoot; refusing build to prevent erasing client source files`,
-        400,
-        { pluginId, outDir },
-      );
-    }
+    assertOutDirDoesNotEncloseRoot(pluginId, 'clientRoot', clientPlan.clientRootReal, outDir, outReal, {
+      reason: 'refusing build to prevent erasing client source files',
+    });
   } else if (clientPlan.kind === 'copy-prebuilt') {
-    const prebuiltCmp = normalizeContainmentPath(clientPlan.verified.prebuiltDirReal);
-    if (outCmp === prebuiltCmp || isInside(outCmp, prebuiltCmp) || isInside(prebuiltCmp, outCmp)) {
+    if (
+      !isOutsideBase(outReal, clientPlan.verified.prebuiltDirReal) ||
+      !isOutsideBase(clientPlan.verified.prebuiltDirReal, outReal)
+    ) {
       throw new HelmxError(
         'invalid_plugin_definition',
         `Plugin ${pluginId} bundle outDir (${outDir}) overlaps source prebuilt client directory; refusing build`,

@@ -63,7 +63,6 @@ const DefaultWebLinksAddonCtor = (): typeof WebLinksAddon =>
   resolveCjsExport<typeof WebLinksAddon>(webLinksMod, 'WebLinksAddon')
 const DefaultWebglAddonCtor = (): typeof WebglAddon => resolveCjsExport<typeof WebglAddon>(webglMod, 'WebglAddon')
 
-export const RESIZE_DEBOUNCE_MS = 80
 export const REMOTE_REPORT_DEBOUNCE_MS = 150
 export { MOBILE_HEIGHT_SETTLE_MS }
 

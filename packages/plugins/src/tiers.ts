@@ -22,6 +22,7 @@ import {
   normalizeSearchLimit,
   rankSearchCandidates,
 } from './search-utils.js'
+import { createSerialQueue } from './shared-helpers.js'
 import { readTiersSkillAsset } from './tiers/assets.js'
 import {
   MAX_TIERS_COUNT,
@@ -147,14 +148,9 @@ export function createTiersPlugin(): PluginDefinition {
 
       const stateDoc = ctx.doc<TiersStateDoc>(TIERS_STATE_DOC, createEmptyTiersState(), { public: true })
       const tierChangeListeners = new Set<() => Promise<void> | void>()
-      let writeChain: Promise<unknown> = Promise.resolve()
+      const writeQueue = createSerialQueue()
       let cachedState: TiersStateDoc | undefined
 
-      const enqueueWrite = <T>(op: () => Promise<T>): Promise<T> => {
-        const run = writeChain.then(op, op)
-        writeChain = run.then(() => undefined, () => undefined)
-        return run
-      }
       const readState = (): TiersStateDoc => (cachedState ??= sanitizeStateDoc(stateDoc.get()))
       const autoInjectEnabled = (): boolean => (ctx.getConfig() as Partial<TiersPluginConfig>).autoInjectCatalog !== false
       const notifyTiersChanged = async (): Promise<void> => {
@@ -209,7 +205,7 @@ export function createTiersPlugin(): PluginDefinition {
           if (Object.keys(readState().tiers).length > 0) await notifyTiersChanged()
         },
         async stop() {
-          await writeChain
+          await writeQueue.drain()
           cachedState = undefined
         },
         async inUse() {
@@ -246,7 +242,7 @@ export function createTiersPlugin(): PluginDefinition {
         inputSchema: SET_INPUT_SCHEMA,
         outputSchema: SET_OUTPUT_SCHEMA,
         handler: (input: Infer<typeof SET_INPUT_SCHEMA>) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = assertTierId(input.id)
             const spec = normalizeTierSpec(
               {
@@ -276,7 +272,7 @@ export function createTiersPlugin(): PluginDefinition {
         inputSchema: ID_FORCE_INPUT_SCHEMA,
         outputSchema: REMOVE_OUTPUT_SCHEMA,
         handler: (input: Infer<typeof ID_FORCE_INPUT_SCHEMA>) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = assertTierId(input.id)
             const cur = readState()
             if (!Object.hasOwn(cur.tiers, id)) throw new HelmxError('model_tier_not_found', `Model tier '${id}' does not exist`, 404, { id })
@@ -296,7 +292,7 @@ export function createTiersPlugin(): PluginDefinition {
         inputSchema: REPLACE_INPUT_SCHEMA,
         outputSchema: LIST_OUTPUT_SCHEMA,
         handler: (input: Infer<typeof REPLACE_INPUT_SCHEMA>) =>
-          enqueueWrite(() => applyRoster(normalizeTiersRecord(input.tiers), { force: input.force })),
+          writeQueue.enqueue(() => applyRoster(normalizeTiersRecord(input.tiers), { force: input.force })),
       })
 
       ctx.action({
@@ -307,7 +303,7 @@ export function createTiersPlugin(): PluginDefinition {
         inputSchema: SAVE_TEMPLATE_INPUT_SCHEMA,
         outputSchema: SAVE_TEMPLATE_OUTPUT_SCHEMA,
         handler: (input: Infer<typeof SAVE_TEMPLATE_INPUT_SCHEMA>) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = assertTemplateId(input.id)
             const meta = normalizeTemplateMeta({ name: input.name, description: input.description })
             const cur = readState()
@@ -332,7 +328,7 @@ export function createTiersPlugin(): PluginDefinition {
         inputSchema: ID_FORCE_INPUT_SCHEMA,
         outputSchema: LIST_OUTPUT_SCHEMA,
         handler: (input: Infer<typeof ID_FORCE_INPUT_SCHEMA>) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = assertTemplateId(input.id)
             const tpl = readState().templates[id]
             if (!tpl) throw new HelmxError('tier_template_not_found', `Tier template '${id}' does not exist`, 404, { id })
@@ -348,7 +344,7 @@ export function createTiersPlugin(): PluginDefinition {
         inputSchema: DELETE_TEMPLATE_INPUT_SCHEMA,
         outputSchema: DELETE_TEMPLATE_OUTPUT_SCHEMA,
         handler: (input: Infer<typeof DELETE_TEMPLATE_INPUT_SCHEMA>) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = assertTemplateId(input.id)
             const cur = readState()
             if (!Object.hasOwn(cur.templates, id)) throw new HelmxError('tier_template_not_found', `Tier template '${id}' does not exist`, 404, { id })

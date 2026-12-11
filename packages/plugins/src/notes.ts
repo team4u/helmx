@@ -12,11 +12,9 @@ import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   PREVIEW_TOOLBAR_SLOT,
-  parseModelTierRef,
   type ComposerCompletionItem,
   type ConversationEntry,
   type ModelCatalog,
-  type ModelExecutionMode,
   type PluginActionSpec,
   type CommandSpec,
   type PluginContextResolver,
@@ -27,7 +25,11 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit } from './search-utils.js'
-import { getConversationOrUndefined, resolveTargetConversationId } from './shared-helpers.js'
+import {
+  getConversationOrUndefined,
+  resolveCatalogExecutionMode,
+  resolveTargetConversationId,
+} from './shared-helpers.js'
 import {
   ADD_VAULT_INPUT_SCHEMA,
   CAPTURE_CONVERSATION_INPUT_SCHEMA,
@@ -455,24 +457,6 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         })
       }
 
-      const resolveNotesCatalogExecutionMode = (
-        catalog: ModelCatalog,
-        modelRef: string | undefined,
-      ): ModelExecutionMode => {
-        const trimmed = modelRef?.trim()
-        if (!trimmed) return 'llm'
-        const tierId = parseModelTierRef(trimmed)
-        if (tierId !== undefined) {
-          const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
-          if (tier === undefined) return 'llm'
-          if (tier.executionMode !== undefined) return tier.executionMode
-          const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
-          return target?.executionMode ?? 'llm'
-        }
-        const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
-        return entry?.executionMode ?? 'llm'
-      }
-
       const assertNotesStatelessLlmModel = async (
         requestedModel: string | undefined,
         conversationId: number | undefined,
@@ -502,7 +486,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
         }
         if (
           candidateModel !== undefined &&
-          resolveNotesCatalogExecutionMode(catalog, candidateModel) === 'agent_turn'
+          resolveCatalogExecutionMode(catalog, candidateModel) === 'agent_turn'
         ) {
           throw new HelmxError(
             'acp_stateless_completion_unsupported',

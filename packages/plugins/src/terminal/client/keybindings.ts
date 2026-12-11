@@ -26,12 +26,10 @@ import {
 
 export const TERMINAL_PREFERENCES_DOC = 'preferences' as const
 export const DEFAULT_SHORTCUT_STEP_DELAY_MS = 40
-export const DEFAULT_KEYBINDING_STEP_DELAY_MS = DEFAULT_SHORTCUT_STEP_DELAY_MS
 export const DEFAULT_SENDBOX_SUBMIT_DELAY_MS = 40
 export const MIN_SENDBOX_HEIGHT = 30
 export const MAX_SENDBOX_HEIGHT = 120
 export const MODIFIER_DOUBLE_TAP_MS = 350
-export const CTRL_DOUBLE_TAP_MS = MODIFIER_DOUBLE_TAP_MS
 export const MAX_KEYBINDING_STEPS = 32
 export const MAX_STEP_TEXT_LENGTH = 4000
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
@@ -78,8 +76,6 @@ export function isAllowedNamedKey(key: string): boolean { return ALLOWED_NAMED_K
 
 // Preference contract types: single source of truth is `../contracts.ts` (type-only import, erased at build).
 export type { TerminalKeybinding, TerminalKeybindingStep, TerminalKeybindingTarget, TerminalPreferencesDoc }
-export type TerminalShortcutStep = TerminalKeybindingStep
-export type TerminalShortcutItem = TerminalKeybinding
 export type MobileBottomPanel = 'none' | 'sendbox' | 'virtual-keyboard' | 'shortcuts'
 export type MobileDeckTab = 'shortcuts' | 'fn' | 'keyboard'
 export type MacroEditorMode = 'command' | 'chord' | 'sequence'
@@ -94,7 +90,6 @@ export interface InferredMacroDraft {
 }
 export type MobileModifierName = 'ctrl' | 'alt' | 'shift'
 export type MobileModifierMode = 'off' | 'once' | 'locked'
-export type CtrlModifierMode = MobileModifierMode
 export interface MobileModifierState { ctrl: MobileModifierMode; alt: MobileModifierMode; shift: MobileModifierMode }
 export const INITIAL_MOBILE_MODIFIERS: MobileModifierState = { ctrl: 'off', alt: 'off', shift: 'off' }
 export type WorkspaceFileItem = TerminalWorkspaceFileItem
@@ -237,7 +232,6 @@ export const DEFAULT_AGENT_KEYBINDINGS: readonly TerminalKeybinding[] = [
   { id: 'kb-enter', label: 'Enter', icon: 'corner-down-left', steps: [{ kind: 'key', value: 'Enter' }], showInDesktop: false, builtin: true },
 ]
 
-export const DEFAULT_SHORTCUTS: readonly TerminalShortcutItem[] = DEFAULT_AGENT_KEYBINDINGS
 export type BuiltinMobileToolbarSpecialAction = 'sendbox' | 'keyboard' | 'shortcuts' | 'select'
 export type MobileToolbarDisplayMode = 'icon' | 'text'
 
@@ -1007,10 +1001,6 @@ export function isCompactShortcutKbd(steps: readonly TerminalKeybindingStep[], s
   return steps[0]!.kind !== 'text' ? summary.length <= 10 : summary.length <= 6
 }
 
-export function formatShortcutSteps(steps: readonly TerminalShortcutStep[]): string {
-  return formatKeybindingStepsSummary(steps)
-}
-
 export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted || ms <= 0) return Promise.resolve()
   return new Promise<void>((resolve) => {
@@ -1114,23 +1104,6 @@ export function createKeybindingRunner(
   }
 
   return { run, cancel, isRunning: () => activeController !== null, activeId: () => activeBindingId }
-}
-
-export interface RunTerminalShortcutOptions {
-  signal?: AbortSignal
-  stepDelayMs?: number
-  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
-}
-
-export function runTerminalShortcut(
-  shortcutOrSteps: TerminalShortcutItem | readonly TerminalShortcutStep[],
-  sendSequence: (sequence: string) => void,
-  options: RunTerminalShortcutOptions = {},
-): Promise<boolean> {
-  return createKeybindingRunner(sendSequence, {
-    defaultStepDelayMs: options.stepDelayMs ?? DEFAULT_SHORTCUT_STEP_DELAY_MS,
-    ...opt('sleep', options.sleep),
-  }).run(shortcutOrSteps, opt('signal', options.signal))
 }
 
 // ---------------------------------------------------------------------------

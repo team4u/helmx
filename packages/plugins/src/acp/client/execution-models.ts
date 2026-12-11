@@ -57,17 +57,21 @@ const VALID_EXECUTION_STATUSES = new Set<AcpExecutionStatus>([
   'aborted',
 ])
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
+export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function readOptionalNonEmptyString(value: unknown): string | undefined {
+export function readOptionalNonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed !== '' ? trimmed : undefined
 }
 
-function readOptionalFiniteNumber(value: unknown): number | undefined {
+export function readOptionalNonBlankRawString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+export function readOptionalFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
@@ -124,7 +128,7 @@ export function acpToolCallStatusTone(status: string | undefined): StatusLightTo
   return 'idle'
 }
 
-function parseToolCalls(raw: unknown): AcpExecutionToolCall[] {
+export function parseAcpToolCalls(raw: unknown): AcpExecutionToolCall[] {
   if (!Array.isArray(raw)) return []
   const out: AcpExecutionToolCall[] = []
   for (const item of raw) {
@@ -156,7 +160,7 @@ function parseToolCalls(raw: unknown): AcpExecutionToolCall[] {
   return out
 }
 
-function parseUsage(raw: unknown): AcpExecutionUsage | undefined {
+export function parseAcpUsage(raw: unknown): AcpExecutionUsage | undefined {
   if (!isPlainRecord(raw)) return undefined
   const inputTokens = readOptionalFiniteNumber(raw['inputTokens'])
   const outputTokens = readOptionalFiniteNumber(raw['outputTokens'])
@@ -199,14 +203,10 @@ export function parseAcpInspectOutput(raw: unknown): AcpInspectDto | undefined {
     return undefined
   }
   const thinkingLevel = readOptionalNonEmptyString(raw['thinkingLevel'])
-  const thoughtSummary = typeof raw['thoughtSummary'] === 'string' && raw['thoughtSummary'].trim() !== ''
-    ? raw['thoughtSummary']
-    : undefined
+  const thoughtSummary = readOptionalNonBlankRawString(raw['thoughtSummary'])
   const outputPreview = typeof raw['outputPreview'] === 'string' ? raw['outputPreview'] : ''
-  const usage = parseUsage(raw['usage'])
-  const lastError = typeof raw['lastError'] === 'string' && raw['lastError'].trim() !== ''
-    ? raw['lastError']
-    : undefined
+  const usage = parseAcpUsage(raw['usage'])
+  const lastError = readOptionalNonBlankRawString(raw['lastError'])
 
   return {
     executionId,
@@ -216,7 +216,7 @@ export function parseAcpInspectOutput(raw: unknown): AcpInspectDto | undefined {
     model,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     status: statusRaw as AcpExecutionStatus,
-    toolCalls: parseToolCalls(raw['toolCalls']),
+    toolCalls: parseAcpToolCalls(raw['toolCalls']),
     ...(thoughtSummary !== undefined ? { thoughtSummary } : {}),
     outputPreview,
     ...(usage !== undefined ? { usage } : {}),

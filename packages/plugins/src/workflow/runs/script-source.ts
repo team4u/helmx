@@ -22,7 +22,8 @@ import {
   targetPathShape,
   type HostSkillReadOptions,
 } from '@helmx/protocol'
-import { readFileBounded, type BoundedReadFailure } from '../../bounded-file-reader.js'
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
+import { readFileBounded, type BoundedReadFailure } from '@helmx/env-io'
 import type { WorkflowSkillRef } from '../../contracts.js'
 import { MAX_SCRIPT_LENGTH } from '../dsl/index.js'
 import type { WorkflowLibrary } from './library-store.js'
@@ -343,10 +344,12 @@ export async function readNodeScriptFile(params: {
         path: safeResolvedPath,
       })
     }
+    const readContext = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
     read = await readFileBounded(env, resolvedPath, {
       maxBytes: MAX_SCRIPT_READ_BYTES,
       rejectBinary: true,
-      ...(signal !== undefined ? { signal } : {}),
+      context: readContext,
+      closeContext: BACKGROUND_CONTEXT,
     })
   } catch (error) {
     if (error instanceof HelmxError) throw error

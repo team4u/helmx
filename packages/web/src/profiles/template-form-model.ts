@@ -11,7 +11,7 @@ import {
   type PromptTemplate,
 } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { assetsApi } from '../lib/api.js'
+import { assetsApi, coreRpc } from '../lib/api.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import { validateStarterDraft } from './profile-center-model.js'
 
@@ -132,8 +132,7 @@ export function saveTemplateForm(form: TemplateFormState): Promise<PromptTemplat
 }
 
 export const templatesApi = {
-  list: () => assetsApi.listTemplates(),
   save: (id: string, template: Omit<PromptTemplate, 'id'> & { id?: string }) =>
     assetsApi.saveTemplate(id, template),
-  delete: (id: string) => assetsApi.deleteTemplate(id),
+  delete: (id: string) => coreRpc.call('templates.delete', { id }),
 }

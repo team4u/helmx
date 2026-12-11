@@ -1,6 +1,10 @@
 /**
  * Shared magic-byte binary MIME sniffer and RFC 5987 safe `Content-Disposition` builder.
  *
+ * Exported ONLY from `@helmx/protocol` (never from `@helmx/protocol/browser`) so browser bundles
+ * stay unaffected while `@helmx/env-io`, `@helmx/envfabric`, and `@helmx/plugins` share a single
+ * zero-dependency implementation.
+ *
  * Security invariants:
  * - Magic bytes are inspected first (never trusting caller-supplied `Content-Type` headers);
  * - Only verified magic-byte matches on the inline allowlist (`image/png`, `image/jpeg`, `image/gif`,
@@ -19,6 +23,18 @@ const INLINE_SAFE_IMAGE_MIMES = new Set([
   'image/webp',
   'image/avif',
 ])
+
+const MP4_BRANDS = new Set([
+  'isom', 'iso2', 'iso5', 'iso6', 'mp41', 'mp42',
+  'M4V ', 'avc1', 'dash', 'msnv', '3gp4', '3gp5',
+])
+
+const LEADING_MAGIC_MIMES: ReadonlyArray<readonly [readonly number[], string]> = [
+  [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'image/png'],
+  [[0xff, 0xd8, 0xff], 'image/jpeg'],
+  [[0x47, 0x49, 0x46, 0x38, 0x37, 0x61], 'image/gif'],
+  [[0x47, 0x49, 0x46, 0x38, 0x39, 0x61], 'image/gif'],
+]
 
 const NON_INLINE_EXT_MIME_MAP: Readonly<Record<string, string>> = {
   '.svg': 'image/svg+xml',
@@ -57,24 +73,12 @@ export interface SniffedBinaryMime {
   inlineSafe: boolean
 }
 
-function stripControlChars(value: string): string {
-  let out = ''
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code > 0x1f && code !== 0x7f) {
-      out += value[i]!
-    }
-  }
-  return out
-}
-
 function lowerExtensionOf(filename: string | undefined): string {
   if (!filename) return ''
   const slashIdx = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'))
   const base = slashIdx >= 0 ? filename.slice(slashIdx + 1) : filename
   const dotIdx = base.lastIndexOf('.')
-  if (dotIdx <= 0) return ''
-  return base.slice(dotIdx).toLowerCase()
+  return dotIdx <= 0 ? '' : base.slice(dotIdx).toLowerCase()
 }
 
 function matchesBytesAt(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
@@ -88,51 +92,25 @@ function matchesBytesAt(bytes: Uint8Array, offset: number, expected: readonly nu
 function asciiSlice(bytes: Uint8Array, start: number, end: number): string {
   const clampedEnd = Math.min(bytes.byteLength, end)
   let out = ''
-  for (let i = start; i < clampedEnd; i += 1) {
-    out += String.fromCharCode(bytes[i]!)
-  }
+  for (let i = start; i < clampedEnd; i += 1) out += String.fromCharCode(bytes[i]!)
   return out
 }
 
 function sniffIsoBmff(bytes: Uint8Array): SniffedBinaryMime | null {
-  if (bytes.byteLength < 12) return null
-  if (asciiSlice(bytes, 4, 8) !== 'ftyp') return null
-
-  const boxSize =
-    ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0
+  if (bytes.byteLength < 12 || asciiSlice(bytes, 4, 8) !== 'ftyp') return null
+  const boxSize = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0
   const scanLimit = Math.min(bytes.byteLength, boxSize >= 12 ? boxSize : 64, 64)
   const brands: string[] = [asciiSlice(bytes, 8, 12)]
   for (let offset = 16; offset + 4 <= scanLimit; offset += 4) {
     brands.push(asciiSlice(bytes, offset, offset + 4))
   }
-
   if (brands.some((brand) => brand === 'avif' || brand === 'avis')) {
     return { mime: 'image/avif', inlineSafe: true }
   }
   const major = brands[0]!
-  if (major === 'M4A ' || major === 'M4B ') {
-    return { mime: 'audio/mp4', inlineSafe: true }
-  }
-  if (major === 'qt  ') {
-    return { mime: 'video/quicktime', inlineSafe: true }
-  }
-  const mp4Brands = new Set([
-    'isom',
-    'iso2',
-    'iso5',
-    'iso6',
-    'mp41',
-    'mp42',
-    'M4V ',
-    'avc1',
-    'dash',
-    'msnv',
-    '3gp4',
-    '3gp5',
-  ])
-  if (brands.some((brand) => mp4Brands.has(brand))) {
-    return { mime: 'video/mp4', inlineSafe: true }
-  }
+  if (major === 'M4A ' || major === 'M4B ') return { mime: 'audio/mp4', inlineSafe: true }
+  if (major === 'qt  ') return { mime: 'video/quicktime', inlineSafe: true }
+  if (brands.some((brand) => MP4_BRANDS.has(brand))) return { mime: 'video/mp4', inlineSafe: true }
   if (brands.some((brand) => brand === 'heic' || brand === 'heix' || brand === 'mif1')) {
     return { mime: 'image/heic', inlineSafe: false }
   }
@@ -141,42 +119,31 @@ function sniffIsoBmff(bytes: Uint8Array): SniffedBinaryMime | null {
 
 function sniffActiveMarkup(bytes: Uint8Array): SniffedBinaryMime | null {
   if (bytes.byteLength === 0) return null
-  let offset = 0
-  // Skip optional UTF-8 BOM.
-  if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    offset = 3
-  }
+  const offset = matchesBytesAt(bytes, 0, [0xef, 0xbb, 0xbf]) ? 3 : 0
   const head = asciiSlice(bytes, offset, offset + SNIFF_HEADER_BYTES).trimStart().toLowerCase()
   if (head === '') return null
-
   if (
     head.startsWith('<svg') ||
     ((head.startsWith('<?xml') || head.startsWith('<!doctype')) && head.includes('<svg'))
   ) {
     return { mime: 'image/svg+xml', inlineSafe: false }
   }
-  if (
-    head.startsWith('<!doctype html') ||
-    head.startsWith('<html') ||
-    head.startsWith('<script') ||
-    head.startsWith('<head') ||
-    head.startsWith('<body')
-  ) {
+  if (/^(?:<!doctype html|<html|<script|<head|<body)/.test(head)) {
     return { mime: 'text/html', inlineSafe: false }
   }
-  if (head.startsWith('<?xml')) {
-    return { mime: 'application/xml', inlineSafe: false }
-  }
+  if (head.startsWith('<?xml')) return { mime: 'application/xml', inlineSafe: false }
   return null
 }
 
 /** Whether a MIME type belongs to the strict inline-safe allowlist (excludes SVG/HTML/XML/text). */
 export function isInlineSafeMime(mime: string): boolean {
   const base = mime.split(';')[0]?.trim().toLowerCase() ?? ''
-  if (INLINE_SAFE_IMAGE_MIMES.has(base)) return true
-  if (base === 'application/pdf') return true
-  if (base.startsWith('audio/') || base.startsWith('video/')) return true
-  return false
+  return (
+    INLINE_SAFE_IMAGE_MIMES.has(base) ||
+    base === 'application/pdf' ||
+    base.startsWith('audio/') ||
+    base.startsWith('video/')
+  )
 }
 
 /**
@@ -185,22 +152,9 @@ export function isInlineSafeMime(mime: string): boolean {
 export function sniffBinaryMime(bytes: Uint8Array, filename?: string): SniffedBinaryMime {
   const lowerExt = lowerExtensionOf(filename)
 
-  // 1. PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (matchesBytesAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
-    return { mime: 'image/png', inlineSafe: true }
-  }
-
-  // 2. JPEG: FF D8 FF
-  if (matchesBytesAt(bytes, 0, [0xff, 0xd8, 0xff])) {
-    return { mime: 'image/jpeg', inlineSafe: true }
-  }
-
-  // 3. GIF: GIF87a / GIF89a
-  if (
-    matchesBytesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
-    matchesBytesAt(bytes, 0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
-  ) {
-    return { mime: 'image/gif', inlineSafe: true }
+  // 1–3. PNG / JPEG / GIF
+  for (const [sig, mime] of LEADING_MAGIC_MIMES) {
+    if (matchesBytesAt(bytes, 0, sig)) return { mime, inlineSafe: true }
   }
 
   // 4. RIFF containers: WebP / WAV / AVI
@@ -224,22 +178,14 @@ export function sniffBinaryMime(bytes: Uint8Array, filename?: string): SniffedBi
   if (matchesBytesAt(bytes, 0, [0x1a, 0x45, 0xdf, 0xa3])) {
     const headerAscii = asciiSlice(bytes, 0, 64).toLowerCase()
     if (headerAscii.includes('webm')) {
-      return {
-        mime: lowerExt === '.weba' ? 'audio/webm' : 'video/webm',
-        inlineSafe: true,
-      }
+      return { mime: lowerExt === '.weba' ? 'audio/webm' : 'video/webm', inlineSafe: true }
     }
-    if (headerAscii.includes('matroska')) {
-      return { mime: 'video/x-matroska', inlineSafe: true }
-    }
+    if (headerAscii.includes('matroska')) return { mime: 'video/x-matroska', inlineSafe: true }
   }
 
   // 8. OGG: OggS
   if (bytes.byteLength >= 4 && asciiSlice(bytes, 0, 4) === 'OggS') {
-    return {
-      mime: lowerExt === '.ogv' ? 'video/ogg' : 'audio/ogg',
-      inlineSafe: true,
-    }
+    return { mime: lowerExt === '.ogv' ? 'video/ogg' : 'audio/ogg', inlineSafe: true }
   }
 
   // 9. FLAC: fLaC
@@ -269,11 +215,7 @@ export function sniffBinaryMime(bytes: Uint8Array, filename?: string): SniffedBi
 
   // 12. Informational extension fallback — strictly `inlineSafe: false` without verified magic bytes.
   const extMime = NON_INLINE_EXT_MIME_MAP[lowerExt]
-  if (extMime !== undefined) {
-    return { mime: extMime, inlineSafe: false }
-  }
-
-  return { mime: 'application/octet-stream', inlineSafe: false }
+  return { mime: extMime ?? 'application/octet-stream', inlineSafe: false }
 }
 
 /**
@@ -283,18 +225,8 @@ export function sniffBinaryMime(bytes: Uint8Array, filename?: string): SniffedBi
  */
 export function buildSafeContentDisposition(filename: string, inline: boolean): string {
   const disposition = inline ? 'inline' : 'attachment'
-  const cleaned = stripControlChars(filename).trim() || 'attachment.bin'
-  let asciiFallback = ''
-  for (let i = 0; i < cleaned.length; i += 1) {
-    const code = cleaned.charCodeAt(i)
-    const ch = cleaned[i]!
-    if (code < 0x20 || code > 0x7e || ch === '"' || ch === '\\' || ch === ';') {
-      asciiFallback += '_'
-    } else {
-      asciiFallback += ch
-    }
-  }
-  const safeFallback = asciiFallback || 'attachment.bin'
+  const cleaned = filename.replace(/[\x00-\x1f\x7f]/g, '').trim() || 'attachment.bin'
+  const safeFallback = cleaned.replace(/[^\x20-\x7e]|["\\;]/g, '_') || 'attachment.bin'
   const encodedName = encodeURIComponent(cleaned).replace(
     /[!'()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,

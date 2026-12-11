@@ -10,24 +10,17 @@ import {
   type ScreenTabMetaUpdate,
 } from '@helmx/ui'
 import type {
-  ActionManifest,
   ArtifactMetadata,
   AskSpec,
   ConversationDetail,
   ConversationLive,
   ConversationSummary,
-  CredentialSummary,
   HelmxLocale,
   HostModelsSlice,
   HostNodesSlice,
   HostProfilesSlice,
   LocalizedText,
-  NodeInfo,
-  PluginConfigCatalogEntry,
   PluginSummary,
-  PromptTemplate,
-  ProviderConfig,
-  SkillSummary,
   SidebarViewsPreference,
   UiPreferences,
   UsePluginsResult,
@@ -40,7 +33,6 @@ import {
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
 import { resetStandbyDrafts } from '../conversation/standby-model.js'
 import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
-import type { WorkspaceConversationNode } from '../conversation/workspace-file-url.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
 import {
   loadCachedUiPreferences,
@@ -49,10 +41,8 @@ import {
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import {
   authApi,
-  preferencesApi,
+  coreRpc,
   setStoredToken,
-  type ModelCatalogDefaults,
-  type ModelDescriptor,
 } from './api.js'
 import { requestBrowserNotificationPermission } from './browser-notification.js'
 import { errorText } from './error-text.js'
@@ -80,7 +70,6 @@ import {
   type HelmxStoreValue,
   type LocalePreference,
   type ResolvedTarget,
-  type SearchFocusAnchor,
   type ThemeMode,
   type ThemePreference,
   type ToastNotice,
@@ -101,7 +90,6 @@ import {
   deriveNextNavPatch,
   deriveNextPrefsPatch,
   EMPTY_PENDING_ASKS,
-  EMPTY_TREE_WORKSPACES,
   type HelmxZustandState,
   type HelmxZustandStore,
 } from './store/zustand-state.js'
@@ -116,7 +104,6 @@ import type {
   PrefsSlice,
   ProfilesSlice,
   StoreBootLocation,
-  StoreDomainKey,
   StoreListener,
   StoreUpdater,
   WorkbenchParamsState,
@@ -136,7 +123,6 @@ export type {
   PrefsSlice,
   ProfilesSlice,
   StoreBootLocation,
-  StoreDomainKey,
   StoreListener,
   StoreUpdater,
   WorkbenchParamsState,
@@ -151,61 +137,6 @@ interface NoticeTimerEntry {
   timer: ReturnType<typeof setTimeout> | null
   remainingMs: number
   startedAt: number | null
-}
-
-const DOMAIN_SELECTORS: Record<StoreDomainKey, (s: HelmxZustandState) => unknown> = {
-  all: (s) => s,
-  auth: (s) => s.auth,
-  authenticated: (s) => s.auth.authenticated,
-  sseConnected: (s) => s.auth.sseConnected,
-  prefs: (s) => s.prefs,
-  locale: (s) => s.prefs,
-  theme: (s) => s.prefs,
-  quietNotify: (s) => s.prefs.quietNotifyEnabled,
-  catalog: (s) => s.catalog,
-  profiles: (s) => s.profilesSlice,
-  hostProfiles: (s) => s.hostProfilesSlice,
-  models: (s) => s.catalog,
-  hostModels: (s) => s.hostModelsSlice,
-  providers: (s) => s.catalog.providers,
-  credentials: (s) => s.catalog.credentials,
-  skills: (s) => s.catalog.skills,
-  actions: (s) => s.catalog.actions,
-  pluginConfigCatalog: (s) => s.catalog.pluginConfigCatalog,
-  templates: (s) => s.catalog.templates,
-  conversations: (s) => s.live.conversations,
-  workspaceTopology: (s) => s.treeWorkspacesByConv,
-  conversationDetailsMap: (s) => s.live.conversationDetails,
-  conversationLivesMap: (s) => s.live.conversationLives,
-  conversationArtifactsMap: (s) => s.conversationArtifacts,
-  pendingAsks: (s) => s.live.pendingAsks,
-  asks: (s) => s.live.pendingAsks,
-  plugins: (s) => s.live.plugins,
-  groupedUi: (s) => s.groupedUi,
-  pluginsUi: (s) => s.pluginsUiSlice,
-  pluginDocsMap: (s) => s.live.pluginDocs,
-  nodes: (s) => s.live.nodes,
-  hostNodes: (s) => s.hostNodesSlice,
-  loadErrorsMap: (s) => s.loadErrors,
-  nav: (s) => s.nav,
-  locationTargets: (s) => s.locationTargets,
-  primaryTarget: (s) => s.nav.primaryTarget,
-  rightTarget: (s) => s.nav.rightTarget,
-  focusedPanel: (s) => s.nav.focusedPanel,
-  sidebarCollapsed: (s) => s.nav.sidebarCollapsed,
-  pendingEscAbort: (s) => s.nav.pendingEscAbortConversationId,
-  rightStage: (s) => s.nav,
-  rightMaximized: (s) => s.nav.rightMaximized,
-  rightLocked: (s) => s.nav.rightLocked,
-  workspaceTabs: (s) => s.workspaceTabs,
-  workbench: (s) => s.workbench,
-  activeModal: (s) => s.nav.activeModal,
-  locationState: (s) => s.locationState,
-  conversationBackground: (s) => s.conversationBackground,
-  highlightedEntry: (s) => s.nav.highlightedEntry,
-  searchFocusAnchor: (s) => s.nav.searchFocusAnchor,
-  homeLanding: (s) => s.homeLandingPending,
-  notices: (s) => s.notices,
 }
 
 export class HelmxExternalStore {
@@ -577,85 +508,23 @@ export class HelmxExternalStore {
   retainConversationArtifacts = (conversationId: number): (() => void) =>
     this.retainRefCounted(this.artifactListenerCounts, conversationId)
 
-  private subscribeKeyedWithRetention = <T>(
-    conversationId: number,
-    select: (state: HelmxZustandState) => T,
-    retain: (id: number) => () => void,
-    listener: StoreListener,
-  ): (() => void) => {
-    const release = retain(conversationId)
-    const unsub = this.zustand.subscribe((s) => select(s), () => listener())
+  subscribeConversationLive = (conversationId: number, listener: StoreListener): (() => void) =>
+    this.zustand.subscribe((s) => s.live.conversationLives[conversationId], () => listener())
+
+  subscribeConversationDetail = (conversationId: number, listener: StoreListener): (() => void) => {
+    const release = this.retainConversationDetail(conversationId)
+    const unsub = this.zustand.subscribe((s) => s.live.conversationDetails[conversationId], () => listener())
     return () => {
       unsub()
       release()
     }
   }
 
-  subscribeDomain = (key: StoreDomainKey, listener: StoreListener): (() => void) => {
-    if (key === 'models') {
-      return this.zustand.subscribe(
-        (s) => s.catalog,
-        () => listener(),
-        { equalityFn: (a, b) => a.models === b.models && a.modelDefaults === b.modelDefaults },
-      )
-    }
-    if (key === 'theme') {
-      return this.zustand.subscribe(
-        (s) => s.prefs,
-        () => listener(),
-        { equalityFn: (a, b) => a.theme === b.theme && a.themePreference === b.themePreference },
-      )
-    }
-    if (key === 'locale') {
-      return this.zustand.subscribe(
-        (s) => s.prefs,
-        () => listener(),
-        { equalityFn: (a, b) => a.locale === b.locale && a.localePreference === b.localePreference },
-      )
-    }
-    if (key === 'rightStage') {
-      return this.zustand.subscribe(
-        (s) => s.nav,
-        () => listener(),
-        { equalityFn: (a, b) => a.rightStage === b.rightStage && a.rightCollapsed === b.rightCollapsed },
-      )
-    }
-    const selector = DOMAIN_SELECTORS[key]
-    return this.zustand.subscribe(selector, () => listener())
-  }
-
-  subscribeAll = (listener: StoreListener): (() => void) => this.zustand.subscribe(() => listener())
-
-  subscribeConversationLive = (conversationId: number, listener: StoreListener): (() => void) =>
-    this.zustand.subscribe((s) => s.live.conversationLives[conversationId], () => listener())
-
-  subscribeConversationDetail = (conversationId: number, listener: StoreListener): (() => void) =>
-    this.subscribeKeyedWithRetention(
-      conversationId,
-      (s) => s.live.conversationDetails[conversationId],
-      this.retainConversationDetail,
-      listener,
-    )
-
   subscribeConversationSummary = (conversationId: number, listener: StoreListener): (() => void) =>
     this.zustand.subscribe((s) => s.summaryById.get(conversationId), () => listener())
 
-  subscribeConversationArtifacts = (conversationId: number, listener: StoreListener): (() => void) =>
-    this.subscribeKeyedWithRetention(
-      conversationId,
-      (s) => s.conversationArtifacts[conversationId],
-      this.retainConversationArtifacts,
-      listener,
-    )
-
   subscribeConversationPendingAsks = (conversationId: number, listener: StoreListener): (() => void) =>
     this.zustand.subscribe((s) => s.pendingAsksByConv.get(conversationId) ?? EMPTY_PENDING_ASKS, () => listener())
-
-  subscribeHighlightForConversation = (conversationId: number, listener: StoreListener): (() => void) =>
-    this.zustand.subscribe(
-      (s) => (s.nav.highlightedEntry?.conversationId === conversationId ? s.nav.highlightedEntry : null),
-      () => listener(),
-    )
 
   subscribeLoadError = (key: string, listener: StoreListener): (() => void) =>
     this.zustand.subscribe((s) => s.loadErrors[key], () => listener())
@@ -666,50 +535,31 @@ export class HelmxExternalStore {
       () => listener(),
     )
 
-  subscribePlugin = (pluginId: string, listener: StoreListener): (() => void) =>
-    this.zustand.subscribe((s) => s.pluginById.get(pluginId), () => listener())
-
   // ---- Cached Snapshot Getters ----------------------------------------------
 
   getAuthSlice = (): AuthSlice => this.getState().auth
   getAuthenticated = (): boolean => this.getState().auth.authenticated
-  getSseConnected = (): boolean => this.getState().auth.sseConnected
   getPrefsSlice = (): PrefsSlice => this.getState().prefs
   getTheme = (): ThemeMode => this.getState().prefs.theme
   getLocale = (): HelmxLocale => this.getState().prefs.locale
   getCatalogSlice = (): CatalogSlice => this.getState().catalog
   getProfilesSlice = (): ProfilesSlice => this.getState().profilesSlice
-  getModels = (): ModelDescriptor[] => this.getState().catalog.models
-  getModelDefaults = (): ModelCatalogDefaults => this.getState().catalog.modelDefaults
   getHostModelsSlice = (): HostModelsSlice | undefined => this.getState().hostModelsSlice
   getHostNodesSlice = (): HostNodesSlice | undefined => this.getState().hostNodesSlice
   getHostProfilesSlice = (): HostProfilesSlice | undefined => this.getState().hostProfilesSlice
-  getProviders = (): ProviderConfig[] => this.getState().catalog.providers
-  getCredentials = (): CredentialSummary[] => this.getState().catalog.credentials
-  getSkills = (): SkillSummary[] => this.getState().catalog.skills
-  getActionsList = (): ActionManifest[] => this.getState().catalog.actions
-  getPluginConfigCatalog = (): PluginConfigCatalogEntry[] => this.getState().catalog.pluginConfigCatalog
-  getTemplates = (): PromptTemplate[] => this.getState().catalog.templates
   getLiveState = (): LiveState => this.getState().live
   getConversations = (): ConversationSummary[] => this.getState().live.conversations
-  getConversationDetailsMap = (): Record<number, ConversationDetail> => this.getState().live.conversationDetails
-  getConversationLivesMap = (): Record<number, ConversationLive> => this.getState().live.conversationLives
   getConversationArtifactsMap = (): Record<number, ArtifactMetadata[]> => this.getState().conversationArtifacts
-  getPendingAsks = (): AskSpec[] => this.getState().live.pendingAsks
   getPlugins = (): PluginSummary[] => this.getState().live.plugins
-  getPluginSummary = (pluginId: string): PluginSummary | undefined => this.getState().pluginById.get(pluginId)
   getGroupedUi = (): GroupedUiSpecs => this.getState().groupedUi
-  getPluginsUiSlice = (): PluginsUiSlice => this.getState().pluginsUiSlice
   getPluginsSnapshot = (): UsePluginsResult => this.getState().pluginsSnapshot
   getPluginDocsMap = (): Record<string, unknown> => this.getState().live.pluginDocs
-  getNodes = (): NodeInfo[] => this.getState().live.nodes
   getLoadErrorsMap = (): Record<string, string> => this.getState().loadErrors
   getNavSlice = (): NavSlice => this.getState().nav
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.getState().workspaceTabs
   pruneDeletedConversation = (conversationId: number): void => {
     this.workspaceTabs.pruneDeletedConversation(conversationId)
   }
-  getLocationTargetsSlice = (): LocationTargetsSlice => this.getState().locationTargets
   getPrimaryTarget = (): ResolvedTarget => this.getState().nav.primaryTarget
   setSidebarWorkingSet = (ids: readonly number[]): void => {
     this.sidebarWorkingSetIds = ids
@@ -719,31 +569,18 @@ export class HelmxExternalStore {
   getRightTarget = (): ResolvedTarget | null => this.getState().nav.rightTarget
   getRightOpen = (): boolean => this.getState().nav.rightOpen
   getRightMaximized = (): boolean => this.getState().nav.rightMaximized
-  getRightLocked = (): boolean => this.getState().nav.rightLocked
   getFocusedPanel = (): FocusedPanel => this.getState().nav.focusedPanel
-  getSidebarCollapsed = (): boolean => this.getState().nav.sidebarCollapsed
-  getPendingEscAbort = (): number | null => this.getState().nav.pendingEscAbortConversationId
-  getWorkbenchSlice = (): WorkbenchSlice => this.getState().workbench
   getActiveModal = (): ActiveModal => this.getState().nav.activeModal
   getLocationState = (): WorkspaceLocationState => this.getState().locationState
   getConversationBackgroundSlice = (): ConversationBackgroundSlice => this.getState().conversationBackground
-  getHighlightedEntry = (): { conversationId: number; entryId: string } | null => this.getState().nav.highlightedEntry
-  getSearchFocusAnchor = (): SearchFocusAnchor | null => this.getState().nav.searchFocusAnchor
   getHomeLandingPending = (): boolean => this.getState().homeLandingPending
   getNotices = (): ToastNotice[] => this.getState().notices
 
   getConversationLive = (id: number): ConversationLive | undefined => this.getState().live.conversationLives[id]
   getConversationDetail = (id: number): ConversationDetail | undefined => this.getState().live.conversationDetails[id]
   getConversationSummary = (id: number): ConversationSummary | undefined => this.getState().summaryById.get(id)
-  getConversationTreeWorkspaces = (id: number): ReadonlyArray<WorkspaceConversationNode> =>
-    this.getState().treeWorkspacesByConv.get(id) ?? EMPTY_TREE_WORKSPACES
-  getConversationArtifacts = (id: number): ArtifactMetadata[] | undefined => this.getState().conversationArtifacts[id]
   getConversationPendingAsks = (id: number): AskSpec[] =>
     this.getState().pendingAsksByConv.get(id) ?? EMPTY_PENDING_ASKS
-  getHighlightedEntryForConversation = (id: number): { conversationId: number; entryId: string } | null => {
-    const entry = this.getState().nav.highlightedEntry
-    return entry?.conversationId === id ? entry : null
-  }
   getLoadError = (key: string): string | undefined => this.getState().loadErrors[key]
   hasPluginDoc = (docKey: string): boolean => Object.hasOwn(this.getState().live.pluginDocs, docKey)
   getPluginDoc = (docKey: string): unknown => {
@@ -983,7 +820,7 @@ export class HelmxExternalStore {
         const target = this.uiPrefsPendingNext
         this.uiPrefsPendingNext = null
         try {
-          const saved = await preferencesApi.updateUi(target)
+          const saved = await coreRpc.call('preferences.ui_update', target)
           if (this.disposed || this.uiPrefsEpoch !== epoch) return
           const normalized = cloneUiPreferences(saved)
           this.serverUiPreferences = normalized

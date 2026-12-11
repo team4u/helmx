@@ -1,8 +1,8 @@
 /**
  * @helmx/plugins 聚合出口：二十二个内置插件的生产者侧工厂与公开契约。
  *
- * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol 与外部 SDK，绝不依赖
- * @helmx/kernel 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
+ * 消费方向（包拓扑铁律）：本包只依赖 @helmx/protocol、@helmx/env-io 与外部 SDK，绝不依赖
+ * @helmx/kernel 或 @helmx/envfabric 实现；产品组合（注册顺序与缺省启停）由 @helmx/hub 负责。
  * 每个插件另提供 `@helmx/plugins/<name>` 子路径出口，供按需引用。
  */
 export {
@@ -295,7 +295,6 @@ export {
 export {
   createAcpPlugin,
   ACP_AGENTS_DOC,
-  ACP_CATALOG_SECTION_ID,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   ACP_SCREEN_ID,

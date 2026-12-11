@@ -132,12 +132,6 @@ export function useStandbyPluginCommands(input: {
           updateStandbyDraft(draftKey, { text: next })
           focusComposerInputWithCaret(textareaRef, next.length)
         },
-        appendSpace: () => {
-          if (!mountedRef.current) return
-          const next = `${getStandbyDraft(draftKey).text} `
-          updateStandbyDraft(draftKey, { text: next })
-          focusComposerInputWithCaret(textareaRef, next.length)
-        },
         focusEnd: () => {
           if (!mountedRef.current) return
           focusComposerInput(textareaRef, 'end')

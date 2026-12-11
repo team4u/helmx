@@ -12,7 +12,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import { HelmxError, pathRulesForShape, targetPathShape } from '@helmx/protocol'
-import { readFileBounded } from '../bounded-file-reader.js'
+import { readFileBounded } from '@helmx/env-io'
 import {
   mergeDiffFileEntries,
   parseGitLogZ,
@@ -481,6 +481,7 @@ async function probeUntrackedFile(
     maxBytes: MAX_FILE_DIFF_BYTES,
     withinDir: rootCanonical.value,
     rejectBinary: true,
+    context: BACKGROUND_CONTEXT,
   })
   const redactedPath = ports.redact(filePath)
   if (read.kind === 'absent') return { kind: 'absent', filePath: redactedPath }

@@ -1,9 +1,12 @@
 /**
- * Shared TOCTOU-safe bounded UTF-8 file reader for kernel turn context and scoped skill reads.
+ * Shared TOCTOU-safe bounded UTF-8 file reader over any `ExecutionEnv`-shaped environment
+ * (consumed by `@helmx/kernel` turn context / scoped skills and `@helmx/plugins` git-diff / workflow).
+ *
+ * Kept SDK-free (`BoundedFileReaderEnv<TCtx>` structurally matches `@earendil-works/pi-durable/env`'s
+ * `ExecutionEnv` for any `@earendil-works/chord/context` `Context`) so `@helmx/env-io` gains zero
+ * external runtime dependencies and tree-shakes cleanly out of CLI / node bundles.
  */
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { targetPathShape } from '@helmx/protocol'
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
   closeSync,
   constants as fsConstants,
@@ -15,8 +18,49 @@ import {
 } from 'node:fs'
 import { join, sep } from 'node:path'
 
-const DEFAULT_UTF8_DECODER = new TextDecoder('utf-8')
 const BINARY_PROBE_BYTES = 8192
+
+let cachedUtf8Decoder: TextDecoder | undefined
+function getDefaultUtf8Decoder(): TextDecoder {
+  return (cachedUtf8Decoder ??= new TextDecoder('utf-8'))
+}
+
+export type BoundedFileIoResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: { code: string; message: string } }
+
+export interface BoundedFileInfo {
+  kind: string
+  size: number
+  mtimeMs: number
+}
+
+export interface BoundedBinaryReader<TCtx> {
+  info(context: TCtx): Promise<BoundedFileIoResult<BoundedFileInfo>>
+  read(offset: number, length: number, context: TCtx): Promise<BoundedFileIoResult<Uint8Array>>
+  close(context: TCtx): Promise<void>
+}
+
+export interface BoundedFileReaderEnv<TCtx> {
+  readonly id: string
+  canonicalPath(path: string, context: TCtx): Promise<BoundedFileIoResult<string>>
+  openBinaryReader(
+    path: string,
+    options: { noFollow?: boolean } | undefined,
+    context: TCtx,
+  ): Promise<BoundedFileIoResult<BoundedBinaryReader<TCtx>>>
+}
+
+export interface ReadFileBoundedOptions<TCtx> {
+  maxBytes: number
+  withinDir?: string
+  decoder?: TextDecoder
+  rejectBinary?: boolean
+  /** Invocation context passed to every I/O step (e.g. `BACKGROUND_CONTEXT` or `withAbortSignal(signal, BACKGROUND_CONTEXT)`). */
+  context: TCtx
+  /** Uncancelled context passed to `reader.close()` in `finally` (defaults to `context`; pass `BACKGROUND_CONTEXT` whenever `context` may abort). */
+  closeContext?: TCtx
+}
 
 export type BoundedReadFailure =
   | { stage: 'canonical'; code: string; message: string }
@@ -38,7 +82,7 @@ export type BoundedFileReadResult =
   | { kind: 'content'; text: string }
 
 /** Directories and missing paths (including EISDIR) count as normal absence; other errors refuse explicitly. */
-function isAbsentFileError(error: { code: string; message: string }): boolean {
+export function isAbsentFileError(error: { code: string; message: string }): boolean {
   return error.code === 'not_found' || error.code === 'is_directory' || error.message.includes('EISDIR')
 }
 
@@ -47,8 +91,8 @@ export function isPathWithin(target: string, root: string): boolean {
   const shape = targetPathShape(root)
   const normTarget = shape === 'win32' ? target.toLowerCase() : target
   const normRoot = shape === 'win32' ? root.toLowerCase() : root
-  const sep = shape === 'win32' ? '\\' : '/'
-  const prefix = normRoot.endsWith(sep) ? normRoot : normRoot + sep
+  const pathSep = shape === 'win32' ? '\\' : '/'
+  const prefix = normRoot.endsWith(pathSep) ? normRoot : normRoot + pathSep
   return normTarget === normRoot || normTarget.startsWith(prefix)
 }
 
@@ -160,17 +204,19 @@ function verifyLocalOpenedContainment(
 }
 
 /**
- * Bounded TOCTOU-safe UTF-8 read via ExecutionEnv:
+ * Bounded TOCTOU-safe UTF-8 read via an `ExecutionEnv`-shaped reader:
  * canonicalPath -> optional canonical withinDir containment check -> openBinaryReader({ noFollow: true }) ->
  * pre-read handle.info + post-open containment check (local realpath/lstat/fstat/fd, remote canonicalPath re-check) ->
  * bounded handle.read(0, maxBytes + 1) -> post-read handle.info consistency.
  */
-export async function readFileBounded(
-  env: ExecutionEnv,
+export async function readFileBounded<TCtx>(
+  env: BoundedFileReaderEnv<TCtx>,
   path: string,
-  options: { maxBytes: number; withinDir?: string; decoder?: TextDecoder; rejectBinary?: boolean },
+  options: ReadFileBoundedOptions<TCtx>,
 ): Promise<BoundedFileReadResult> {
-  const canonical = await env.canonicalPath(path, BACKGROUND_CONTEXT)
+  const ctx = options.context
+  const closeCtx = options.closeContext ?? options.context
+  const canonical = await env.canonicalPath(path, ctx)
   if (!canonical.ok) {
     if (isAbsentFileError(canonical.error)) return { kind: 'absent' }
     return { kind: 'refused', failure: { stage: 'canonical', code: canonical.error.code, message: canonical.error.message } }
@@ -178,7 +224,7 @@ export async function readFileBounded(
   const realPath = canonical.value
   let canonicalRoot: string | undefined
   if (options.withinDir !== undefined) {
-    const rootCanon = await env.canonicalPath(options.withinDir, BACKGROUND_CONTEXT)
+    const rootCanon = await env.canonicalPath(options.withinDir, ctx)
     if (!rootCanon.ok) {
       if (isAbsentFileError(rootCanon.error)) return { kind: 'absent' }
       return { kind: 'refused', failure: { stage: 'canonical', code: rootCanon.error.code, message: rootCanon.error.message } }
@@ -189,14 +235,14 @@ export async function readFileBounded(
     }
   }
 
-  const openedR = await env.openBinaryReader(realPath, { noFollow: true }, BACKGROUND_CONTEXT)
+  const openedR = await env.openBinaryReader(realPath, { noFollow: true }, ctx)
   if (!openedR.ok) {
     if (isAbsentFileError(openedR.error)) return { kind: 'absent' }
     return { kind: 'refused', failure: { stage: 'open', code: openedR.error.code, message: openedR.error.message } }
   }
   const reader = openedR.value
   try {
-    const infoR = await reader.info(BACKGROUND_CONTEXT)
+    const infoR = await reader.info(ctx)
     if (!infoR.ok) {
       return { kind: 'refused', failure: { stage: 'info', code: infoR.error.code, message: infoR.error.message } }
     }
@@ -214,7 +260,7 @@ export async function readFileBounded(
       } else {
         // Remote node RPC currently exposes no handle-bound fstat/fd path inspection; re-checking canonicalPath
         // on the live target narrows intermediate-symlink swap windows without silent local fallback.
-        const postCanon = await env.canonicalPath(path, BACKGROUND_CONTEXT)
+        const postCanon = await env.canonicalPath(path, ctx)
         if (!postCanon.ok) {
           if (isAbsentFileError(postCanon.error)) return { kind: 'absent' }
           return { kind: 'refused', failure: { stage: 'canonical', code: postCanon.error.code, message: postCanon.error.message } }
@@ -225,7 +271,7 @@ export async function readFileBounded(
       }
     }
 
-    const readR = await reader.read(0, options.maxBytes + 1, BACKGROUND_CONTEXT)
+    const readR = await reader.read(0, options.maxBytes + 1, ctx)
     if (!readR.ok) {
       return { kind: 'refused', failure: { stage: 'read', code: readR.error.code, message: readR.error.message } }
     }
@@ -234,7 +280,7 @@ export async function readFileBounded(
       return { kind: 'refused', failure: { stage: 'read_exceeded', bytesRead: bytes.byteLength, maxBytes: options.maxBytes } }
     }
 
-    const afterR = await reader.info(BACKGROUND_CONTEXT)
+    const afterR = await reader.info(ctx)
     if (!afterR.ok) {
       return { kind: 'refused', failure: { stage: 'after_info', code: afterR.error.code, message: afterR.error.message } }
     }
@@ -257,9 +303,9 @@ export async function readFileBounded(
     if (options.rejectBinary === true && hasNullBytePrefix(bytes)) {
       return { kind: 'refused', failure: { stage: 'binary_file', size: bytes.byteLength } }
     }
-    const decoder = options.decoder ?? DEFAULT_UTF8_DECODER
+    const decoder = options.decoder ?? getDefaultUtf8Decoder()
     return { kind: 'content', text: decoder.decode(bytes) }
   } finally {
-    await reader.close(BACKGROUND_CONTEXT)
+    await reader.close(closeCtx)
   }
 }

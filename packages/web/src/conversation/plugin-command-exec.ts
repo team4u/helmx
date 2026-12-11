@@ -13,7 +13,6 @@ import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/
 export interface SlashPrefillTarget {
   readonly readDraft: () => string
   readonly replaceDraft: (next: string) => void
-  readonly appendSpace: () => void
   readonly focusEnd: () => void
 }
 
@@ -54,7 +53,7 @@ export function prefillSlashCommandPrefix(
   const trimmedStart = draft.trimStart()
   if (trimmedStart === token || trimmedStart.startsWith(prefix)) {
     if (draft.trim() === token && !/\s$/.test(draft)) {
-      target.appendSpace()
+      target.replaceDraft(`${draft} `)
     } else {
       target.focusEnd()
     }

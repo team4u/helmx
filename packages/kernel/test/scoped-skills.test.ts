@@ -1078,7 +1078,8 @@ test('node skill ID / fallback name / references / shadowedSkillIds / diagnostic
 })
 
 test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open intermediate symlink swaps on node:local', async (t) => {
-  const { readFileBounded } = await import('../src/runtime/bounded-file-reader.js')
+  const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context')
+  const { readFileBounded } = await import('@helmx/env-io')
   const { renameSync } = await import('node:fs')
   const base = mkdtempSync(join(tmpdir(), 'helmx-bounded-toctou-'))
   t.onTestFinished(() => rmSync(base, { recursive: true, force: true }))
@@ -1098,6 +1099,7 @@ test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open i
   const uncanonicalOk = await readFileBounded(localEnv, join(realRoot, 'sub', 'note.txt'), {
     maxBytes: 1024,
     withinDir: linkRoot,
+    context: BACKGROUND_CONTEXT,
   })
   assert.deepEqual(uncanonicalOk, { kind: 'content', text: 'SAFE_INSIDE' })
 
@@ -1119,6 +1121,7 @@ test('readFileBounded canonicalizes uncanonical withinDir and blocks post-open i
   const trapped = await readFileBounded(swapEnv, join(realRoot, 'sub', 'note.txt'), {
     maxBytes: 1024,
     withinDir: realRoot,
+    context: BACKGROUND_CONTEXT,
   })
   assert.deepEqual(trapped, { kind: 'refused', failure: { stage: 'outside_dir' } })
 })

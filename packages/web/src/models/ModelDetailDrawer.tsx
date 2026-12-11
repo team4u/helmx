@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { assetsApi, type ModelDescriptor } from '../lib/api.js'
+import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
 import {
   Badge,
   Button,
@@ -273,7 +273,7 @@ export function ModelDetailDrawer({
   const handleDeleteCredential = async () => {
     if (!provider) return
     await runOp('del', 'deleting', async (isCurrent) => {
-      await assetsApi.deleteCredential(provider.id)
+      await coreRpc.call('credentials.delete', { id: provider.id })
       if (!isCurrent()) return
       setDraft((prev) => ({ ...prev, apiKey: '' }))
       if (actions?.refreshAssets) await actions.refreshAssets()

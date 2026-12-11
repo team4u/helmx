@@ -24,10 +24,9 @@ import {
   isAbsoluteTargetPath,
   isCoreNamespace,
   stripBuiltinNamespace,
+  validateActionCliExtensions,
   type ActionManifest,
-  type PluginActionCliDefaultCwdSpec,
   type PluginActionCliPositionalSpec,
-  type PluginActionCliResultExtractSpec,
 } from '@helmx/protocol'
 import path from 'node:path'
 import { booleanPositionalHint, type FlagSpec } from './args.js'
@@ -38,7 +37,6 @@ import type { CommandSpec } from './commands/index.js'
 import { expandHome, readJsonFileOrStdin, resolveConversationTarget } from './commands/shared.js'
 import { printValue } from './output.js'
 import {
-  RESERVED_FLAG_NAMES,
   coercePositionalValue,
   flagsFromSchema,
   kebabCase,
@@ -47,326 +45,6 @@ import {
 } from './schema-flags.js'
 
 export { flagsFromSchema }
-
-const FORBIDDEN_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-
-function manifestLabel(manifest: ActionManifest): string {
-  return `${manifest.pluginId}.${manifest.id}`
-}
-
-/**
- * Validate manifest positional specs at the CLI boundary (independent of server-side checks):
- * - field must exist in inputSchema.properties (otherwise CLI cannot enforce required checks on a broken manifest).
- * - readFileInto target must exist and have type 'string' (file contents are UTF-8 text).
- * - required positionals must be contiguous: no required positional may follow an optional one.
- * - field and readFileInto targets must not duplicate across positionals (prevents silent overwrites).
- * - reserved flag names cannot be used as field/readFileInto targets (reserved properties are only set via --input).
- */
-function validatePositionals(manifest: ActionManifest): PluginActionCliPositionalSpec[] {
-  const raw = manifest.cli?.positional
-  if (raw === undefined) return []
-  if (!Array.isArray(raw)) {
-    throw new CliError(`action ${manifestLabel(manifest)} cli.positional must be an array`, 'invalid_action_manifest')
-  }
-  const properties = schemaPropertiesOf(manifest.inputSchema) ?? {}
-  const allWriteTargets = new Set<string>()
-  let seenOptional = false
-  for (const [index, item] of raw.entries()) {
-    if (item === null || typeof item !== 'object' || Array.isArray(item)) {
-      throw new CliError(`action ${manifestLabel(manifest)} cli.positional[${index}] must be an object`, 'invalid_action_manifest')
-    }
-    const pos = item as Partial<PluginActionCliPositionalSpec>
-    // Reject unknown keys: manifests are external inputs, and typos like `dest` must fail explicitly rather than be silently ignored
-    const allowedKeys = new Set(['field', 'required', 'readFileInto'])
-    for (const key of Object.keys(pos)) {
-      if (!allowedKeys.has(key)) {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional[${index}] contains unknown key "${key}" (only field/required/readFileInto are allowed)`,
-          'invalid_action_manifest',
-        )
-      }
-    }
-    if (typeof pos.field !== 'string' || pos.field.length === 0) {
-      throw new CliError(`action ${manifestLabel(manifest)} cli.positional[${index}].field must be a non-empty string`, 'invalid_action_manifest')
-    }
-    if (pos.required !== undefined && typeof pos.required !== 'boolean') {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.positional[${pos.field}].required must be a boolean`,
-        'invalid_action_manifest',
-      )
-    }
-    if (pos.readFileInto !== undefined && (typeof pos.readFileInto !== 'string' || pos.readFileInto.length === 0)) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.positional[${pos.field}].readFileInto must be a non-empty string field name`,
-        'invalid_action_manifest',
-      )
-    }
-    // Reject prototype-polluting keys: assigning __proto__ on plain objects silently alters the prototype (JSON can contain own __proto__ keys)
-    for (const dangerous of [pos.field, pos.readFileInto]) {
-      if (dangerous !== undefined && FORBIDDEN_FIELD_KEYS.has(dangerous)) {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional field name "${dangerous}" is forbidden (prototype-polluting key)`,
-          'invalid_action_manifest',
-        )
-      }
-    }
-    // Register all write targets for this positional to reject any overlap across positionals
-    const writeTargets: string[] = pos.readFileInto !== undefined ? [pos.field, pos.readFileInto] : [pos.field]
-    for (const t of writeTargets) {
-      if (allWriteTargets.has(t)) {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional writes duplicate field "${t}" (field/readFileInto targets must not overlap)`,
-          'invalid_action_manifest',
-        )
-      }
-      allWriteTargets.add(t)
-    }
-    if (!Object.hasOwn(properties, pos.field)) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.positional field "${pos.field}" does not exist in inputSchema.properties`,
-        'invalid_action_manifest',
-      )
-    }
-    if (RESERVED_FLAG_NAMES.has(kebabCase(pos.field))) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.positional field "${pos.field}" collides with a reserved flag name (reserved properties must be passed via --input, not positionally)`,
-        'invalid_action_manifest',
-      )
-    }
-    if (pos.readFileInto !== undefined) {
-      const targetSchema = properties[pos.readFileInto]
-      if (!Object.hasOwn(properties, pos.readFileInto)) {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional "${pos.field}" readFileInto target "${pos.readFileInto}" does not exist in inputSchema.properties`,
-          'invalid_action_manifest',
-        )
-      }
-      // Target must explicitly declare type: 'string' (enums/const/other types cannot receive file content)
-      const targetDecl = targetSchema as { type?: unknown }
-      if (targetDecl === null || typeof targetDecl !== 'object' || targetDecl.type !== 'string') {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional "${pos.field}" readFileInto target "${pos.readFileInto}" must be a type: string property`,
-          'invalid_action_manifest',
-        )
-      }
-      if (RESERVED_FLAG_NAMES.has(kebabCase(pos.readFileInto))) {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional "${pos.field}" readFileInto target "${pos.readFileInto}" collides with a reserved flag name`,
-          'invalid_action_manifest',
-        )
-      }
-    }
-    if (pos.required === true) {
-      if (seenOptional) {
-        throw new CliError(
-          `action ${manifestLabel(manifest)} cli.positional required field "${pos.field}" cannot appear after an optional positional (required positionals must be contiguous)`,
-          'invalid_action_manifest',
-        )
-      }
-    } else {
-      seenOptional = true
-    }
-  }
-  return raw as PluginActionCliPositionalSpec[]
-}
-
-/** Validate manifest cli.timeoutMs: finite number >= 0 (0 means no timeout). */
-function validateTimeoutMs(manifest: ActionManifest): number | undefined {
-  const raw = manifest.cli?.timeoutMs
-  if (raw === undefined) return undefined
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
-    throw new CliError(
-      `action ${manifestLabel(manifest)} cli.timeoutMs must be a finite number >= 0 (0 means no timeout), got ${JSON.stringify(raw)}`,
-      'invalid_action_manifest',
-    )
-  }
-  return raw
-}
-
-function requireSchemaProperties(manifest: ActionManifest, feature: string): Record<string, unknown> {
-  const properties = schemaPropertiesOf(manifest.inputSchema)
-  if (properties === undefined) {
-    throw new CliError(
-      `action ${manifestLabel(manifest)} declared ${feature}, but inputSchema is not an object with properties`,
-      'invalid_action_manifest',
-    )
-  }
-  return properties
-}
-
-function assertManifestFieldRef(
-  manifest: ActionManifest,
-  raw: unknown,
-  label: string,
-  properties: Record<string, unknown>,
-  expectedType?: 'string' | 'boolean',
-): string {
-  if (typeof raw !== 'string' || raw.length === 0) {
-    throw new CliError(`action ${manifestLabel(manifest)} ${label} must be a non-empty string`, 'invalid_action_manifest')
-  }
-  if (FORBIDDEN_FIELD_KEYS.has(raw)) {
-    throw new CliError(
-      `action ${manifestLabel(manifest)} ${label} "${raw}" is forbidden (prototype-polluting key)`,
-      'invalid_action_manifest',
-    )
-  }
-  if (!Object.hasOwn(properties, raw)) {
-    throw new CliError(
-      `action ${manifestLabel(manifest)} ${label} "${raw}" does not exist in inputSchema.properties`,
-      'invalid_action_manifest',
-    )
-  }
-  if (expectedType !== undefined) {
-    const prop = properties[raw] as { type?: unknown } | null | undefined
-    if (prop === null || typeof prop !== 'object' || prop.type !== expectedType) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} ${label} "${raw}" must be a type: ${expectedType} property`,
-        'invalid_action_manifest',
-      )
-    }
-  }
-  return raw
-}
-
-function validateDefaultCwd(manifest: ActionManifest): PluginActionCliDefaultCwdSpec | undefined {
-  const raw = manifest.cli?.defaultCwd
-  if (raw === undefined) return undefined
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new CliError(`action ${manifestLabel(manifest)} cli.defaultCwd must be an object`, 'invalid_action_manifest')
-  }
-  const allowed = new Set(['field', 'nodeIdField', 'unlessFields'])
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.defaultCwd contains unknown key "${key}"`,
-        'invalid_action_manifest',
-      )
-    }
-  }
-  const properties = requireSchemaProperties(manifest, 'cli.defaultCwd')
-  const spec = raw as Partial<PluginActionCliDefaultCwdSpec>
-  const field = assertManifestFieldRef(manifest, spec.field, 'cli.defaultCwd.field', properties, 'string')
-  let nodeIdField: string | undefined
-  if (spec.nodeIdField !== undefined) {
-    nodeIdField = assertManifestFieldRef(manifest, spec.nodeIdField, 'cli.defaultCwd.nodeIdField', properties, 'string')
-  }
-  let unlessFields: string[] | undefined
-  if (spec.unlessFields !== undefined) {
-    if (!Array.isArray(spec.unlessFields) || spec.unlessFields.length === 0) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.defaultCwd.unlessFields must be a non-empty string array`,
-        'invalid_action_manifest',
-      )
-    }
-    unlessFields = spec.unlessFields.map((item) =>
-      assertManifestFieldRef(manifest, item, 'cli.defaultCwd.unlessFields[]', properties),
-    )
-  }
-  return {
-    field,
-    ...(nodeIdField !== undefined ? { nodeIdField } : {}),
-    ...(unlessFields !== undefined ? { unlessFields } : {}),
-  }
-}
-
-function validateResultExtract(manifest: ActionManifest): PluginActionCliResultExtractSpec | undefined {
-  const raw = manifest.cli?.resultExtract
-  if (raw === undefined) return undefined
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new CliError(`action ${manifestLabel(manifest)} cli.resultExtract must be an object`, 'invalid_action_manifest')
-  }
-  const allowed = new Set(['path', 'requiresFlag'])
-  for (const key of Object.keys(raw)) {
-    if (!allowed.has(key)) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.resultExtract contains unknown key "${key}"`,
-        'invalid_action_manifest',
-      )
-    }
-  }
-  const properties = requireSchemaProperties(manifest, 'cli.resultExtract')
-  const spec = raw as Partial<PluginActionCliResultExtractSpec>
-  if (!Array.isArray(spec.path) || spec.path.length === 0) {
-    throw new CliError(
-      `action ${manifestLabel(manifest)} cli.resultExtract.path must be a non-empty string array`,
-      'invalid_action_manifest',
-    )
-  }
-  for (const seg of spec.path) {
-    if (typeof seg !== 'string' || seg.length === 0 || FORBIDDEN_FIELD_KEYS.has(seg)) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.resultExtract.path segments must be safe non-empty strings`,
-        'invalid_action_manifest',
-      )
-    }
-  }
-  let requiresFlag: string | undefined
-  if (spec.requiresFlag !== undefined) {
-    requiresFlag = assertManifestFieldRef(
-      manifest,
-      spec.requiresFlag,
-      'cli.resultExtract.requiresFlag',
-      properties,
-      'boolean',
-    )
-  }
-  for (const propName of Object.keys(properties)) {
-    if (kebabCase(propName) === 'result-only') {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.resultExtract "--result-only" collides with property "${propName}"`,
-        'invalid_action_manifest',
-      )
-    }
-  }
-  return {
-    path: [...spec.path],
-    ...(requiresFlag !== undefined ? { requiresFlag } : {}),
-  }
-}
-
-function validateJsonFileFields(
-  manifest: ActionManifest,
-  hasResultExtract: boolean,
-): Array<{ field: string; flagName: string }> {
-  const raw = manifest.cli?.jsonFileFields
-  if (raw === undefined) return []
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new CliError(
-      `action ${manifestLabel(manifest)} cli.jsonFileFields must be a non-empty string array`,
-      'invalid_action_manifest',
-    )
-  }
-  const properties = requireSchemaProperties(manifest, 'cli.jsonFileFields')
-  const propFlags = new Set(Object.keys(properties).map(kebabCase))
-  const seenFields = new Set<string>()
-  const seenFlags = new Set<string>()
-  const result: Array<{ field: string; flagName: string }> = []
-  for (const item of raw) {
-    const field = assertManifestFieldRef(manifest, item, 'cli.jsonFileFields[]', properties)
-    if (seenFields.has(field)) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.jsonFileFields duplicates field "${field}"`,
-        'invalid_action_manifest',
-      )
-    }
-    seenFields.add(field)
-    const flagName = `${kebabCase(field)}-file`
-    if (
-      RESERVED_FLAG_NAMES.has(flagName) ||
-      (hasResultExtract && flagName === 'result-only') ||
-      propFlags.has(flagName) ||
-      seenFlags.has(flagName)
-    ) {
-      throw new CliError(
-        `action ${manifestLabel(manifest)} cli.jsonFileFields derived flag "--${flagName}" collides with an existing or reserved flag`,
-        'invalid_action_manifest',
-      )
-    }
-    seenFlags.add(flagName)
-    result.push({ field, flagName })
-  }
-  return result
-}
 
 function extractResponsePath(value: unknown, segments: readonly string[]): unknown {
   let current: unknown = value
@@ -557,11 +235,19 @@ export function dynamicCommandOf(manifest: ActionManifest): DynamicCommand {
       )
     }
   }
-  const positionals = validatePositionals(manifest)
-  const timeoutMs = validateTimeoutMs(manifest)
-  const defaultCwd = validateDefaultCwd(manifest)
-  const resultExtract = validateResultExtract(manifest)
-  const jsonFileFields = validateJsonFileFields(manifest, resultExtract !== undefined)
+  const { positionals, timeoutMs, defaultCwd, resultExtract, jsonFileFields } = validateActionCliExtensions(
+    manifest.cli,
+    manifest.inputSchema,
+    {
+      subject: `action ${manifest.pluginId}.${manifest.id}`,
+      fail: (message) => {
+        throw new CliError(message, 'invalid_action_manifest')
+      },
+      requireSchemaObjectType: false,
+      requirePropertiesForPositional: false,
+      rejectReservedPositionalFields: true,
+    },
+  )
   const { flags, skipped } = flagsFromSchema(manifest.inputSchema)
   const propertyNames = schemaPropertyNames(manifest.inputSchema)
   const jsonFileFlagSpecs: FlagSpec[] = jsonFileFields.map(({ field, flagName }) => ({

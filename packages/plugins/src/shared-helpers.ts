@@ -5,8 +5,11 @@ import {
   HelmxError,
   errorMessageOf,
   isJsonObject,
+  parseModelTierRef,
   type ConversationSummary,
   type HelmxHostApi,
+  type ModelCatalog,
+  type ModelExecutionMode,
   type PluginActionContext,
   type PluginKvHandle,
 } from '@helmx/protocol'
@@ -123,6 +126,46 @@ export function createKeyedQueue<K = string>(): KeyedQueue<K> {
       chains.clear()
     },
   }
+}
+
+export interface SerialQueue {
+  enqueue<T>(fn: () => Promise<T>): Promise<T>
+  drain(): Promise<void>
+}
+
+/** Single-lane FIFO async serializer (tail swallows rejections so later ops still run). */
+export function createSerialQueue(): SerialQueue {
+  let tail: Promise<void> = Promise.resolve()
+  return {
+    enqueue<T>(fn: () => Promise<T>): Promise<T> {
+      const run = tail.then(fn, fn)
+      tail = run.then(() => undefined, () => undefined)
+      return run
+    },
+    drain: (): Promise<void> => tail,
+  }
+}
+
+/**
+ * Resolve the effective `ModelExecutionMode` (`'llm'` or `'agent_turn'`) for a raw model ref
+ * (`<provider>/<modelId>` or `tier/<id>`) against a `ModelCatalog`.
+ */
+export function resolveCatalogExecutionMode(
+  catalog: ModelCatalog,
+  modelRef: string | undefined,
+): ModelExecutionMode {
+  const trimmed = modelRef?.trim()
+  if (!trimmed) return 'llm'
+  const tierId = parseModelTierRef(trimmed)
+  if (tierId !== undefined) {
+    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
+    if (tier === undefined) return 'llm'
+    if (tier.executionMode !== undefined) return tier.executionMode
+    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
+    return target?.executionMode ?? 'llm'
+  }
+  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
+  return entry?.executionMode ?? 'llm'
 }
 
 /**

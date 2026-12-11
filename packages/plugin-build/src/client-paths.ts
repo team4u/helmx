@@ -161,6 +161,8 @@ export function safeFileName(moduleRef: string): string {
 
 export interface PluginContainmentErrorOptions {
   readonly errorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition';
+  readonly accessErrorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition' | 'read_failed';
+  readonly subjectPrefix?: string;
   readonly dirDetailKey?: 'dirPath' | 'pluginDir';
   readonly pathDetailKey?: string;
   readonly caseAware?: boolean;
@@ -177,26 +179,24 @@ export function assertContainedInPluginDir(
   options: PluginContainmentErrorOptions = {},
 ): void {
   const code = options.errorCode ?? 'invalid_plugin_definition';
+  const accessCode = options.accessErrorCode ?? code;
+  const prefix = options.subjectPrefix ?? 'External plugin';
   const dirKey = options.dirDetailKey ?? 'dirPath';
   const pathKey = options.pathDetailKey ?? fieldLabel;
   const caseAware = options.caseAware ?? true;
+  const details = { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath };
   if (isLexicallyOutsideDir(dirAbs, dirReal, rawPath, resolvedPath, { caseAware })) {
-    throw new HelmxError(
-      code,
-      `External plugin ${dirLabel} ${fieldLabel} escapes plugin directory: ${rawPath}`,
-      400,
-      { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath },
-    );
+    throw new HelmxError(code, `${prefix} ${dirLabel} ${fieldLabel} escapes plugin directory: ${rawPath}`, 400, details);
   }
   let resolved: ReturnType<typeof resolveNearestRealpathSync>;
   try {
     resolved = resolveNearestRealpathSync(resolvedPath);
   } catch (err) {
     throw new HelmxError(
-      code,
-      `External plugin ${dirLabel} ${fieldLabel} cannot be accessed: ${err instanceof Error ? err.message : String(err)}`,
+      accessCode,
+      `${prefix} ${dirLabel} ${fieldLabel} cannot be accessed: ${err instanceof Error ? err.message : String(err)}`,
       400,
-      { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath },
+      details,
     );
   }
   if (
@@ -204,12 +204,23 @@ export function assertContainedInPluginDir(
     resolved.kind === 'symlink-loop' ||
     isOutsideBase(dirReal, resolved.real, { caseAware })
   ) {
-    throw new HelmxError(
-      code,
-      `External plugin ${dirLabel} ${fieldLabel} symlink escapes plugin directory: ${rawPath}`,
-      400,
-      { [dirKey]: dirLabel, field: fieldLabel, [pathKey]: rawPath },
-    );
+    throw new HelmxError(code, `${prefix} ${dirLabel} ${fieldLabel} symlink escapes plugin directory: ${rawPath}`, 400, details);
+  }
+  if (resolved.trailing.length > 0) {
+    let ancestorIsDir: boolean;
+    try {
+      ancestorIsDir = statSync(resolved.existingAncestor).isDirectory();
+    } catch (err) {
+      throw new HelmxError(
+        accessCode,
+        `${prefix} ${dirLabel} ${fieldLabel} cannot be accessed: ${err instanceof Error ? err.message : String(err)}`,
+        400,
+        details,
+      );
+    }
+    if (!ancestorIsDir) {
+      throw new HelmxError(code, `${prefix} ${dirLabel} ${fieldLabel} parent is not a directory: ${rawPath}`, 400, details);
+    }
   }
 }
 

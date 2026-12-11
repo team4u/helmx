@@ -8,7 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { AskAnswers, AskSpec } from '@helmx/protocol/browser'
-import { asksApi } from '../../lib/api.js'
+import { coreRpc } from '../../lib/api.js'
 
 export type AskSubmitting = 'answer' | 'cancel' | null
 
@@ -120,7 +120,12 @@ export function useAskCardSubmission({
       if (submitLockedRef.current) return Promise.resolve()
       return runRequest(
         'answer',
-        () => asksApi.answer(ask.id, payload, ask.expectedStateSeq),
+        () =>
+          coreRpc.call('asks.answer', {
+            id: ask.id,
+            answers: payload,
+            ...(ask.expectedStateSeq !== undefined ? { expectedStateSeq: ask.expectedStateSeq } : {}),
+          }),
         { askId: ask.id, expectedStateSeq: ask.expectedStateSeq },
       )
     },
@@ -128,7 +133,7 @@ export function useAskCardSubmission({
   )
 
   const cancel = useCallback(
-    (): Promise<void> => runRequest('cancel', () => asksApi.cancel(ask.id)),
+    (): Promise<void> => runRequest('cancel', () => coreRpc.call('asks.cancel', { id: ask.id })),
     [ask.id, runRequest],
   )
 

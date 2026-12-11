@@ -366,6 +366,62 @@ export function atomicWriteFileSync(
   }
 }
 
+/** Options for `swapDirectoryAtomically`. */
+export interface SwapDirectoryOptions {
+  /** Custom rename implementation (defaults to `renameAtomically`). */
+  rename?: (src: string, dest: string) => Promise<void>
+  /** Optional error factory invoked when both the swap and backup restoration fail. */
+  formatRestoreError?: (info: {
+    swapError: unknown
+    restoreError: unknown
+    targetDir: string
+    backupDir: string
+  }) => Error
+}
+
+/**
+ * Atomically replace `targetDir` with `stagingDir` via park -> move -> restore-on-failure:
+ * parks any existing `targetDir` at `backupDir`, moves `stagingDir` into `targetDir`, restores
+ * `backupDir` if that move fails, and removes `backupDir` once the swap commits.
+ */
+export async function swapDirectoryAtomically(
+  stagingDir: string,
+  targetDir: string,
+  backupDir: string,
+  options?: SwapDirectoryOptions,
+): Promise<void> {
+  const doRename = options?.rename ?? ((src: string, dest: string) => renameAtomically(src, dest))
+  let backedUp = false
+  try {
+    await doRename(targetDir, backupDir)
+    backedUp = true
+  } catch (err) {
+    if (!isEnoent(err)) throw err
+  }
+  try {
+    await doRename(stagingDir, targetDir)
+  } catch (swapError) {
+    if (backedUp) {
+      try {
+        await doRename(backupDir, targetDir)
+      } catch (restoreError) {
+        if (options?.formatRestoreError !== undefined) {
+          throw options.formatRestoreError({ swapError, restoreError, targetDir, backupDir })
+        }
+        const swapMsg = swapError instanceof Error ? swapError.message : String(swapError)
+        const restoreMsg = restoreError instanceof Error ? restoreError.message : String(restoreError)
+        throw new Error(
+          `failed to swap ${targetDir} (${swapMsg}) and failed to restore backup at ${backupDir} (${restoreMsg})`,
+        )
+      }
+    }
+    throw swapError
+  }
+  if (backedUp) {
+    await fsp.rm(backupDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+}
+
 /** Atomic JSON write (UTF-8, 2-space indent, trailing newline for deterministic human diffs). */
 export async function atomicWriteJson(
   path: string,

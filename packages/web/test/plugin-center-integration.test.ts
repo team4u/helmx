@@ -711,7 +711,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
       target: { kind: 'skills', skillId: 'plugin-dev' },
       opts: { split: true },
     })
-    const afterCoreJump = store.getLocationTargetsSlice()
+    const afterCoreJump = store.zustand.getState().locationTargets
     assert.deepEqual(afterCoreJump.primaryTarget, primary, '分屏从 Core 抽屉跳转技能不得覆盖主屏')
     assert.deepEqual(afterCoreJump.rightTarget, { kind: 'skills', skillId: 'plugin-dev' })
 
@@ -739,7 +739,7 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
       target: { kind: 'skills', skillId: 'workflow-guide' },
       opts: { split: true },
     })
-    const afterPluginJump = store.getLocationTargetsSlice()
+    const afterPluginJump = store.zustand.getState().locationTargets
     assert.deepEqual(afterPluginJump.primaryTarget, primary, '分屏从插件抽屉跳转技能不得覆盖主屏')
     assert.deepEqual(afterPluginJump.rightTarget, { kind: 'skills', skillId: 'workflow-guide' })
 
@@ -781,11 +781,11 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
       target: { kind: 'skills', skillId: 'plugin-dev' },
       opts: undefined,
     })
-    assert.deepEqual(primaryStore.getLocationTargetsSlice().primaryTarget, {
+    assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, {
       kind: 'skills',
       skillId: 'plugin-dev',
     })
-    assert.equal(primaryStore.getLocationTargetsSlice().rightTarget, null)
+    assert.equal(primaryStore.zustand.getState().locationTargets.rightTarget, null)
   } finally {
     await act(async () => {
       root.unmount()

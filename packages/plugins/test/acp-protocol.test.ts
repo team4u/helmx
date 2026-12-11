@@ -1,7 +1,7 @@
 /**
  * Unit tests for `builtin:acp` JSON-RPC 2.0 transport, 16 MiB frame ceiling,
  * launch preparation, non-double-counted usage settlement,
- * model/thinking resolution, JSON Schema extraction, and byte-constant prompt catalog.
+ * model/thinking resolution, and byte-constant prompt catalog.
  */
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
@@ -9,7 +9,6 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, test } from 'vitest'
 import { HelmxError, type PipeProcessHandle } from '@helmx/protocol'
-import { extractAndValidateJsonForSchema } from '../src/acp/ask-bridge.js'
 import {
   ACP_HANDOFF_BUDGET_BYTES,
   ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES,
@@ -408,25 +407,6 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     )
     assert.equal(synthetic.modelOption.id, 'default')
     assert.equal(synthetic.isSyntheticDefault, true)
-  })
-
-  test('extractAndValidateJsonForSchema parses direct, fenced, and balanced JSON values', () => {
-    const schema = {
-      type: 'object',
-      properties: { status: { type: 'string' }, count: { type: 'integer' } },
-      required: ['status', 'count'],
-      additionalProperties: false,
-    }
-    const r1 = extractAndValidateJsonForSchema('{"status":"ok","count":3}', schema)
-    assert.equal(r1.ok, true)
-    assert.deepEqual(r1.value, { status: 'ok', count: 3 })
-
-    const r2 = extractAndValidateJsonForSchema('Here is the result:\n```json\n{"status":"ok","count":5}\n```', schema)
-    assert.equal(r2.ok, true)
-    assert.deepEqual(r2.value, { status: 'ok', count: 5 })
-
-    const r3 = extractAndValidateJsonForSchema('{"status":"ok","count":"bad"}', schema)
-    assert.equal(r3.ok, false)
   })
 
   test('projectAcpModels maps enabled agents, thinkingLevels, helmxContextWindowKnown, location hints, and default fallback', () => {

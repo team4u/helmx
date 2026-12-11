@@ -1,10 +1,8 @@
 /**
- * Zero-dependency static UI and CSS hygiene scanner for external plugin `clientRoot`
- * validation inside `doctorPluginDir`.
- *
- * Mirrors the exact 10 rules enforced in-repo by `scripts/lib/ui-hygiene.mjs` and
- * `scripts/lib/css-hygiene.mjs` without depending on `typescript` (which is a dev-only
- * dependency and absent from production `@helmx/kernel` / `@helmx/hub` bundles):
+ * Zero-dependency static UI and CSS hygiene scanner shared as the single source of truth
+ * by `doctorPluginDir` (external plugin `clientRoot` validation) and `scripts/check-test-hygiene.mjs`
+ * (in-repo `pnpm check:hygiene`), without depending on `typescript` (a dev-only dependency
+ * absent from production `@helmx/kernel` / `@helmx/hub` bundles):
  *   1. `no-native-select`: native `<select>` forbidden;
  *   2. `no-search-input`: `<input type="search">` forbidden;
  *   3. `no-ui-emoji`: UI Emoji in JSX text or string/template literals (excluding comments & imports) forbidden;
@@ -50,13 +48,13 @@ const UI_EMOJI_PATTERN =
   /(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\uFE0F|[\u{1F1E6}-\u{1F1FF}]{2}|[0-9#*]\uFE0F?\u20E3|[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2764}])/u;
 
 // Bare `modal` / `modal-*` is SDK-reserved (legacy Dialog/AlertDialog vocabulary superseded by ModalDialog);
-// domain classes must carry their own prefix (e.g. `preview-modal-body`, `mermaid-modal-header`). Mirrors scripts/lib/ui-hygiene.mjs.
+// domain classes must carry their own prefix (e.g. `preview-modal-body`, `mermaid-modal-header`).
 const RAW_CONTROL_CLASS_TOKEN_RE =
   /^(?:btn(?:-[a-z0-9_-]+)?|input(?:-sm)?|section-flat|form-grid|kv-list|tabs-bar|tab-btn|modal(?:-[a-z0-9_-]+)?|dropdown-panel|kbd-hint|card|trace-row(?:-left|-right|-chevron|-link|-error)?|trace-entry(?:-error)?|trace-tool-name|trace-tool-summary|trace-io-toggle(?:-open)?|trace-block(?:-head|-view)?|trace-group-summary(?:-multi|-error)?|trace-group-(?:leading|title|badge|badge-error|meta))$/;
 const TEMPLATE_EXPR_PLACEHOLDER = '___expr___';
 
 // ---------------------------------------------------------------------------
-// CSS :hover media gate (mirrors scripts/lib/css-hygiene.mjs)
+// CSS :hover media gate and :focus-visible focus-ring erasure (2 rules)
 // ---------------------------------------------------------------------------
 
 const HOVER_FEATURE_RE = /\(\s*hover\s*:\s*(hover|none)\s*\)/g;
@@ -408,7 +406,7 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
 }
 
 // ---------------------------------------------------------------------------
-// Zero-dependency TSX UI hygiene scanner (4 rules)
+// Zero-dependency TSX UI hygiene scanner (8 rules)
 // ---------------------------------------------------------------------------
 
 const REGEX_PREFIX_KEYWORDS = new Set([

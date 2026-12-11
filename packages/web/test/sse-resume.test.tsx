@@ -39,7 +39,7 @@ import {
   sessionDocTimings,
   subscribeSessionDoc,
 } from '../src/lib/session-docs.js'
-import { apiRequest, artifactsApi, conversationsApi, setStoredToken } from '../src/lib/api.js'
+import { artifactsApi, conversationsApi, coreRpc, setStoredToken } from '../src/lib/api.js'
 import { controlledEventStream, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 
@@ -2481,7 +2481,7 @@ describe("sse-resume", () => {
       }))
       await h.waitFor((o) => o.sseConnected === true)
       assert.equal(h.store().authenticated, true, '旧纪元 SSE 401 不得退出登录且重连成功')
-      const ping = await apiRequest<{ ok: boolean }>('GET', '/api/ping')
+      const ping = await coreRpc.request<{ ok: boolean }>('GET', '/api/ping')
       assert.equal(ping.ok, true)
       second!.end()
     } finally {

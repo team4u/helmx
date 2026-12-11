@@ -762,7 +762,7 @@ describe('plugin-host-bridge', () => {
     const macNode: NodeInfo = { id: 'mac', kind: 'byom', online: true }
     const json = (body: unknown, status = 200): Response =>
       new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
-    const ids = (): Array<string | undefined> => store.getNodes().map((n) => n.id)
+    const ids = (): Array<string | undefined> => store.getLiveState().nodes.map((n) => n.id)
     const originalFetch = globalThis.fetch
     const tokenBefore = getStoredToken()
     t.onTestFinished(() => {

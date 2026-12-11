@@ -435,8 +435,6 @@ export interface TouchScrollOptions {
   longPressMs?: number
 }
 
-export type TouchInertiaScrollOptions = TouchScrollOptions
-
 export const LONG_PRESS_MS = 320
 let defaultLongPressMsOverride: number | null = null
 
@@ -445,7 +443,6 @@ export function setLongPressMsForTest(ms: number | undefined): void {
   defaultLongPressMsOverride = ms === undefined ? null : Math.max(1, Math.floor(ms))
 }
 export const MOVE_SLOP_PX = 8
-export const LONG_PRESS_MOVE_SLOP_PX = MOVE_SLOP_PX
 /** Distance (px) per discrete SGR mouse-wheel tick in mobile mouse-reporting TUIs (parity with `tern` `STEP = 20`). */
 export const TUI_MOUSE_WHEEL_STEP_PX = 20
 export const MIN_FLICK_VELOCITY_PX_MS = 0.28
@@ -1480,20 +1477,6 @@ export function attachVisualViewportSync(
 }
 
 /**
- * Applies a latched Ctrl modifier to a single ASCII character when possible.
- * Returns the control byte (e.g. 'c' -> '\x03') or the original character if unmappable.
- */
-export function applyCtrlModifier(input: string): string {
-  if (input.length !== 1) return input
-  const code = input.toUpperCase().charCodeAt(0)
-  if (code >= 64 && code <= 95) {
-    return String.fromCharCode(code - 64)
-  }
-  if (input === '?') return '\x7f'
-  return input
-}
-
-/**
  * Unescapes common terminal escape sequences entered by users in custom quick-key editor
  * (e.g. `\\x1b`, `\\r`, `\\n`, `\\t`).
  */
@@ -1504,20 +1487,6 @@ export function decodeKeySequenceInput(raw: string): string {
     .replace(/\\r/g, '\r')
     .replace(/\\n/g, '\n')
     .replace(/\\t/g, '\t')
-}
-
-export function encodeKeySequenceForEdit(seq: string): string {
-  let out = ''
-  for (let i = 0; i < seq.length; i += 1) {
-    const code = seq.charCodeAt(i)
-    if (code === 0x1b) out += '\\e'
-    else if (code === 0x0d) out += '\\r'
-    else if (code === 0x0a) out += '\\n'
-    else if (code === 0x09) out += '\\t'
-    else if (code < 0x20 || code === 0x7f) out += `\\x${code.toString(16).padStart(2, '0')}`
-    else out += seq.charAt(i)
-  }
-  return out
 }
 
 export interface AutoFocusTerminalGuardInput {

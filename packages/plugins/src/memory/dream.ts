@@ -11,16 +11,18 @@ import { randomUUID } from 'node:crypto'
 import {
   HelmxError,
   isJsonObject,
-  parseModelTierRef,
   type ConversationListFilter,
   type ConversationSummary,
   type ModelCatalog,
-  type ModelExecutionMode,
   type PluginDocHandle,
   type TurnSettledPayload,
 } from '@helmx/protocol'
 import { createDurableScheduler, parseNextCronTime, type SchedulerClock } from '../durable-scheduler.js'
-import { errorMessageOf, isTopLevelHumanConversation } from '../shared-helpers.js'
+import {
+  errorMessageOf,
+  isTopLevelHumanConversation,
+  resolveCatalogExecutionMode,
+} from '../shared-helpers.js'
 import {
   collapseTopicDescription,
   deriveTopicDescription,
@@ -191,24 +193,6 @@ export interface DreamRuntime {
   stop(): Promise<void>
   liveTasks(): string[]
   settle(): Promise<void>
-}
-
-function resolveDreamModelExecutionMode(
-  catalog: ModelCatalog,
-  modelRef: string | undefined,
-): ModelExecutionMode {
-  const trimmed = modelRef?.trim()
-  if (!trimmed) return 'llm'
-  const tierId = parseModelTierRef(trimmed)
-  if (tierId !== undefined) {
-    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
-    if (tier === undefined) return 'llm'
-    if (tier.executionMode !== undefined) return tier.executionMode
-    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
-    return target?.executionMode ?? 'llm'
-  }
-  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
-  return entry?.executionMode ?? 'llm'
 }
 
 export const dreamBudgetChars = (currentLength: number): number =>
@@ -1017,7 +1001,7 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
           profileModel = profiles.find((p) => p.id === profileId)?.model?.trim()
         }
         const effectiveModelRef = modelConv.model?.trim() || profileModel || catalog.defaultModel?.trim() || undefined
-        if (effectiveModelRef !== undefined && resolveDreamModelExecutionMode(catalog, effectiveModelRef) === 'agent_turn') {
+        if (effectiveModelRef !== undefined && resolveCatalogExecutionMode(catalog, effectiveModelRef) === 'agent_turn') {
           return skipForAgentTurnModel(effectiveModelRef)
         }
       }

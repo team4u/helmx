@@ -567,6 +567,63 @@ describe('WorkflowService.save：scriptPath（本地与远端节点）、skill �
       await failClosedService.close()
     }
   })
+
+  it('readNodeScriptFile 透传 AbortSignal 到 readFileBounded，并在中止时仍以未取消 context 关闭 reader', async () => {
+    const ac = new AbortController()
+    const observedReadSignals: Array<AbortSignal | undefined> = []
+    const observedCloseSignals: Array<AbortSignal | undefined> = []
+    const cancellingEnv = {
+      id: 'remote:gpu-1',
+      cwd: '/srv/repo',
+      async canonicalPath(p: string, ctx: { abortSignal?: AbortSignal }) {
+        observedReadSignals.push(ctx.abortSignal)
+        return { ok: true as const, value: p }
+      },
+      async openBinaryReader(_p: string, _opts: { noFollow?: boolean } | undefined, ctx: { abortSignal?: AbortSignal }) {
+        observedReadSignals.push(ctx.abortSignal)
+        return {
+          ok: true as const,
+          value: {
+            async info(infoCtx: { abortSignal?: AbortSignal }) {
+              observedReadSignals.push(infoCtx.abortSignal)
+              return { ok: true as const, value: { name: 'a.js', path: '/srv/repo/a.js', kind: 'file' as const, size: 16, mtimeMs: 1 } }
+            },
+            async read(_off: number, _len: number, readCtx: { abortSignal?: AbortSignal }) {
+              observedReadSignals.push(readCtx.abortSignal)
+              ac.abort()
+              return { ok: false as const, error: { code: 'aborted' as const, message: 'aborted' } }
+            },
+            async close(closeCtx: { abortSignal?: AbortSignal }) {
+              observedCloseSignals.push(closeCtx.abortSignal)
+            },
+          },
+        }
+      },
+    } as unknown as ExecutionEnv
+
+    await assertHelmxErrorAsync(
+      () =>
+        readNodeScriptFile({
+          rawPath: '/srv/repo/a.js',
+          nodeId: 'gpu-1',
+          cwd: '/srv/repo',
+          signal: ac.signal,
+          host: {
+            isNodeOnline: () => true,
+            executionEnv: () => cancellingEnv,
+          },
+          library: {
+            resolveExplicitPath: (p) => p,
+            readScriptFile: () => GOOD_SCRIPT,
+          },
+          redact: (t) => t,
+        }),
+      'aborted',
+      { status: 499 },
+    )
+    assert.ok(observedReadSignals.length >= 4 && observedReadSignals.every((s) => s === ac.signal))
+    assert.deepEqual(observedCloseSignals, [undefined])
+  })
 })
 
 describe('WorkflowService.get / delete / list', () => {

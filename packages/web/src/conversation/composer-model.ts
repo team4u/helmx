@@ -1,8 +1,11 @@
 import type { ContextReference, ConversationStatus, PromptModelScope } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { insertAtCaret, removeTokenBeforeCaret, replaceSlashToken } from '../lib/commands-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import type { EditRequestTarget } from '../conversation/timeline-model.js'
 import { contextReferenceKey, mergeContextReferences } from './context-references.js'
+import type { ApplyStarterOptions } from './prompt-templates-model.js'
+import { createTemplateSession } from './template-slots-model.js'
 
 // ---------------------------------------------------------------------------
 // Historical message editing state (pure logic, directly unit-tested)
@@ -330,4 +333,76 @@ export function envDraftError(draft: EnvDraft, t: WebMessageTranslator): string 
     return t('composer.env.errorAbsolute')
   }
   return null
+}
+
+// ---------------------------------------------------------------------------
+// Prompt starter / slash-template resolution (shared by Composer and Standby)
+// ---------------------------------------------------------------------------
+
+export type TemplateApplyReasonKey =
+  | 'composer.draft.handleBeforeStarter'
+  | 'composer.draft.clearTextBeforeTemplate'
+
+export type TemplateApplyDecision =
+  | { readonly kind: 'blocked'; readonly reasonKey: TemplateApplyReasonKey }
+  | { readonly kind: 'template'; readonly init: NonNullable<ReturnType<typeof createTemplateSession>> }
+  | { readonly kind: 'plain'; readonly text: string; readonly nextCaret: number; readonly shouldAutoSend: boolean }
+
+type TextareaSelection = Pick<HTMLTextAreaElement, 'selectionStart' | 'selectionEnd'> | null
+
+export function resolveStarterApplication(
+  currentText: string,
+  hasTemplateSession: boolean,
+  textarea: TextareaSelection,
+  prompt: string,
+  options?: ApplyStarterOptions,
+): TemplateApplyDecision {
+  if (hasTemplateSession) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
+  const onlyIfEmpty = options?.onlyIfEmpty === true
+  const templateInit = createTemplateSession(prompt)
+  const selStart = !onlyIfEmpty && textarea !== null ? (textarea.selectionStart ?? currentText.length) : 0
+  const selEnd = !onlyIfEmpty && textarea !== null ? (textarea.selectionEnd ?? selStart) : 0
+
+  if (templateInit !== null) {
+    const remainingText = onlyIfEmpty
+      ? currentText.trim()
+      : (currentText.slice(0, selStart) + currentText.slice(selEnd)).trim()
+    return remainingText !== ''
+      ? { kind: 'blocked', reasonKey: onlyIfEmpty ? 'composer.draft.handleBeforeStarter' : 'composer.draft.clearTextBeforeTemplate' }
+      : { kind: 'template', init: templateInit }
+  }
+
+  const draftTextWasEmpty = currentText.trim() === ''
+  const shouldAutoSend = options?.autoSend === true && draftTextWasEmpty
+  if (onlyIfEmpty) {
+    return draftTextWasEmpty
+      ? { kind: 'plain', text: prompt, nextCaret: prompt.length, shouldAutoSend }
+      : { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
+  }
+  if (textarea === null) {
+    const text = currentText + prompt
+    return { kind: 'plain', text, nextCaret: text.length, shouldAutoSend }
+  }
+  const { next, nextCaret } = insertAtCaret(currentText, selStart, prompt, selEnd)
+  return { kind: 'plain', text: next, nextCaret, shouldAutoSend }
+}
+
+export function resolveSlashTemplateApplication(
+  currentText: string,
+  hasTemplateSession: boolean,
+  textarea: TextareaSelection,
+  prompt: string,
+  options?: { autoSend?: boolean },
+): TemplateApplyDecision {
+  if (hasTemplateSession) return { kind: 'blocked', reasonKey: 'composer.draft.handleBeforeStarter' }
+  const caret = textarea?.selectionStart ?? currentText.length
+  const remainingText = removeTokenBeforeCaret(currentText, caret).next.trim()
+  const templateInit = createTemplateSession(prompt)
+  if (templateInit !== null) {
+    return remainingText !== ''
+      ? { kind: 'blocked', reasonKey: 'composer.draft.clearTextBeforeTemplate' }
+      : { kind: 'template', init: templateInit }
+  }
+  const { next, nextCaret } = replaceSlashToken(currentText, caret, prompt)
+  return { kind: 'plain', text: next, nextCaret, shouldAutoSend: options?.autoSend === true && remainingText === '' }
 }

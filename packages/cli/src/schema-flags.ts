@@ -5,11 +5,16 @@
  * (`commands/from-operations.ts`) so `--kebab-case` naming, aliases, collision handling,
  * type inference, and positional coercion stay identical across both CLI planes.
  */
-import type { JsonSchema } from '@helmx/protocol'
+import {
+  ACTION_CLI_RESERVED_FLAG_NAMES,
+  actionCliKebabCase,
+  type JsonSchema,
+} from '@helmx/protocol'
 import { parseStrictDecimalNumber, type FlagSpec } from './args.js'
 import { CliError } from './errors.js'
 
-export const RESERVED_FLAG_NAMES = new Set(['json', 'help', 'input', 'current', 'h'])
+export const RESERVED_FLAG_NAMES = ACTION_CLI_RESERVED_FLAG_NAMES
+export const kebabCase = actionCliKebabCase
 
 export interface SchemaFlagsOptions {
   /** Override flag name (without leading `--`) for specific schema property names. */
@@ -70,10 +75,6 @@ export function coercePositionalValue(raw: string, field: string, schema: unknow
     }
   }
   return raw
-}
-
-export function kebabCase(name: string): string {
-  return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
 }
 
 /** Safely read schema.properties: returns undefined when absent or non-object (further validated elsewhere). */

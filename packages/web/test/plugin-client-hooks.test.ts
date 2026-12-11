@@ -257,10 +257,10 @@ test('createPluginClientContext.openConversationDrawer：工作台打开时将�
     ],
     '打开子会话应作为同行标签加入右侧舞台，而非销毁工作台',
   )
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '激活帧为无表面页签会话时 workbenchOpen 为 false')
+  assert.equal(store.zustand.getState().workbench.workbenchOpen, false, '激活帧为无表面页签会话时 workbenchOpen 为 false')
   store.actions.closeRightTab('c:42')
   assert.deepEqual(store.getRightStage().tabs, [{ kind: 'workbench', tab: 'artifacts' }], '关闭子会话标签后工作台完整恢复')
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, true)
+  assert.equal(store.zustand.getState().workbench.workbenchOpen, true)
 })
 
 test('createPluginClientContext.openConversationDrawer：工作台关闭时同样只开右舞台会话，不强制打开工作台', () => {
@@ -269,7 +269,7 @@ test('createPluginClientContext.openConversationDrawer：工作台关闭时同�
   ctx.openConversationDrawer(7)
   assert.equal(store.getActiveModal(), null)
   assert.deepEqual(store.getRightStage().tabs, [{ kind: 'conversation', conversationId: 7 }])
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, false, '子会话入口不得强制展开工作台')
+  assert.equal(store.zustand.getState().workbench.workbenchOpen, false, '子会话入口不得强制展开工作台')
 })
 
 test('createPluginClientHostPort.openTarget：宽视口保留 split，窄视口 (<=860px) 且右舞台空闲时退化为主屏打开以防挤压', () => {

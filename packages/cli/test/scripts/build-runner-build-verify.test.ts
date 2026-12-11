@@ -126,13 +126,18 @@ test('scripts/typecheck.mjs & scripts/verify.mjs: TYPECHECK_TARGETS, parseVerify
   assert.ok(FULL_TIER_TRIGGERS.has('vitest.config.ts'), 'vitest.config.ts must trigger full-tier checks')
   assert.ok(FULL_TIER_TRIGGERS.has('scripts/vitest-setup.mjs'), 'scripts/vitest-setup.mjs must trigger full-tier checks')
   assert.ok(FULL_TIER_TRIGGERS.has('scripts/vitest-dom-setup.mjs'), 'scripts/vitest-dom-setup.mjs must trigger full-tier checks')
+  assert.ok(
+    FULL_TIER_TRIGGERS.has('packages/plugin-build/src/plugin-ui-hygiene.ts'),
+    'packages/plugin-build/src/plugin-ui-hygiene.ts must trigger full-tier checks',
+  )
   const scriptsTsconfig = JSON.parse(readFileSync(path.join(repoRoot, 'tsconfig.scripts.json'), 'utf8')) as {
-    compilerOptions?: { allowJs?: boolean; checkJs?: boolean; noEmit?: boolean }
+    compilerOptions?: { allowJs?: boolean; checkJs?: boolean; noEmit?: boolean; allowImportingTsExtensions?: boolean }
     include?: string[]
   }
   assert.equal(scriptsTsconfig.compilerOptions?.allowJs, true)
   assert.equal(scriptsTsconfig.compilerOptions?.checkJs, true)
   assert.equal(scriptsTsconfig.compilerOptions?.noEmit, true)
+  assert.equal(scriptsTsconfig.compilerOptions?.allowImportingTsExtensions, true)
   assert.ok(scriptsTsconfig.include?.includes('scripts/*.mjs'))
   assert.ok(scriptsTsconfig.include?.includes('scripts/lib/*.mjs'))
 

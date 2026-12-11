@@ -57,22 +57,20 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
   return {
     // ---- PluginClientAuthPort / PluginClientPrefsPort ----
     getAuthenticated: store.getAuthenticated,
-    subscribeAuthenticated: (listener) => store.subscribeDomain('authenticated', listener),
+    subscribeAuthenticated: (listener) => store.zustand.subscribe((s) => s.auth.authenticated, () => listener()),
     getTheme: store.getTheme,
     getLocale: store.getLocale,
     getTranslate,
-    subscribePrefs: (listener) => {
-      const offTheme = store.subscribeDomain('theme', listener)
-      const offLocale = store.subscribeDomain('locale', listener)
-      return () => {
-        offTheme()
-        offLocale()
-      }
-    },
+    subscribePrefs: (listener) =>
+      store.zustand.subscribe(
+        (s) => s.prefs,
+        () => listener(),
+        { equalityFn: (a, b) => a.theme === b.theme && a.locale === b.locale },
+      ),
 
     // ---- PluginClientConversationPort (incl. keyed load errors) ----
     getConversations: store.getConversations,
-    subscribeConversations: (listener) => store.subscribeDomain('conversations', listener),
+    subscribeConversations: (listener) => store.zustand.subscribe((s) => s.live.conversations, () => listener()),
     getConversationSummary: store.getConversationSummary,
     subscribeConversationSummary: store.subscribeConversationSummary,
     getConversationDetail: store.getConversationDetail,
@@ -86,11 +84,11 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
 
     // ---- PluginClientPluginsPort ----
     getPluginsSnapshot: store.getPluginsSnapshot,
-    subscribePlugins: (listener) => store.subscribeDomain('pluginsUi', listener),
+    subscribePlugins: (listener) => store.zustand.subscribe((s) => s.pluginsSnapshot, () => listener()),
 
     // ---- PluginClientModelsPort (three-state assetsLoaded gate) ----
     getModels: store.getHostModelsSlice,
-    subscribeModels: (listener) => store.subscribeDomain('hostModels', listener),
+    subscribeModels: (listener) => store.zustand.subscribe((s) => s.hostModelsSlice, () => listener()),
     refreshModels: async (): Promise<{ errors?: Record<string, string> }> => {
       const res = await assetsApi.refreshModels()
       await store.actions.refreshAssets()
@@ -99,12 +97,12 @@ export function createPluginClientHostPort(store: HelmxExternalStore): PluginCli
 
     // ---- PluginClientNodesPort (three-state nodesLoaded gate) ----
     getNodes: store.getHostNodesSlice,
-    subscribeNodes: (listener) => store.subscribeDomain('hostNodes', listener),
+    subscribeNodes: (listener) => store.zustand.subscribe((s) => s.hostNodesSlice, () => listener()),
     listNodeDirs: (nodeId, opts) => nodesApi.listDirs(nodeId, opts),
 
     // ---- PluginClientProfilesPort (three-state profilesLoaded gate) ----
     getProfiles: store.getHostProfilesSlice,
-    subscribeProfiles: (listener) => store.subscribeDomain('hostProfiles', listener),
+    subscribeProfiles: (listener) => store.zustand.subscribe((s) => s.hostProfilesSlice, () => listener()),
 
     // ---- PluginClientDocsPort ----
     getPluginDocValue: store.getPluginDoc,

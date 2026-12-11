@@ -9,9 +9,10 @@
  *   `<project_instructions_unavailable>` instead of silently degrading to absent;
  * - SecretStash redaction runs before character-limit truncation (`MAX_AGENTS_MD_CHARS`).
  */
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { readFileBounded, type BoundedReadFailure } from '@helmx/env-io'
 import { HelmxError, errorMessageOf, escapeXml, pathRulesForShape, targetPathShape } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
-import { readFileBounded, type BoundedReadFailure } from './bounded-file-reader.js'
 
 /** Workspace project instructions filename (community convention, re-read live per turn). */
 export const AGENTS_MD_FILENAME = 'AGENTS.md'
@@ -133,6 +134,7 @@ export async function computeAgentsMdSection(
     const read = await readFileBounded(env, agentsPath, {
       maxBytes: MAX_AGENTS_MD_BYTES,
       decoder: AGENTS_MD_UTF8_DECODER,
+      context: BACKGROUND_CONTEXT,
     })
     if (read.kind === 'absent') return { kind: 'none' }
     if (read.kind === 'refused') return unavailableSection(agentsPath, nodeId, formatAgentsMdFailure(agentsPath, read.failure, redact))

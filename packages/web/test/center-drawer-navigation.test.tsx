@@ -161,8 +161,8 @@ test('useCenterDrawerNavigation：分屏内读 rightTarget，select / close / na
 
   act(() => h.nav().select('a'))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'nodes', nodeId: 'a' }, opts: { split: true } })
-  assert.deepEqual(h.store.getLocationTargetsSlice().rightTarget, { kind: 'nodes', nodeId: 'a' })
-  assert.deepEqual(h.store.getLocationTargetsSlice().primaryTarget, { kind: 'nodes', nodeId: 'c' }, '主屏目标保持不变')
+  assert.deepEqual(h.store.zustand.getState().locationTargets.rightTarget, { kind: 'nodes', nodeId: 'a' })
+  assert.deepEqual(h.store.zustand.getState().locationTargets.primaryTarget, { kind: 'nodes', nodeId: 'c' }, '主屏目标保持不变')
 
   act(() => h.nav().navigate(nodesTarget(), { history: 'replace' }))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'nodes' }, opts: { split: true, history: 'replace' } })
@@ -203,6 +203,6 @@ test('useCenterDrawerNavigation：navigate 透传 history 且允许跨中心目�
   const h = mountNodes({}, { primaryTarget: { kind: 'nodes', nodeId: 'b' } })
   act(() => h.nav().navigate({ kind: 'skills', skillId: 'git-commit' }, { history: 'push' }))
   assert.deepEqual(h.calls().at(-1), { target: { kind: 'skills', skillId: 'git-commit' }, opts: { history: 'push' } })
-  assert.deepEqual(h.store.getLocationTargetsSlice().primaryTarget, { kind: 'skills', skillId: 'git-commit' })
+  assert.deepEqual(h.store.zustand.getState().locationTargets.primaryTarget, { kind: 'skills', skillId: 'git-commit' })
   assert.equal(h.nav().target, null, '主屏切走后当前中心目标为 null')
 })

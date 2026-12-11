@@ -5,7 +5,7 @@ import { Badge, Button, HelmxIcon, SegmentedControl, usePersistedState } from '@
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { assetsApi } from '../lib/api.js'
+import { assetsApi, coreRpc } from '../lib/api.js'
 import {
   useCredentials,
   useModelDefaults,
@@ -127,8 +127,8 @@ export function ModelCenter({
 
   useEffect(() => {
     let cancelled = false
-    void assetsApi
-      .listModelProviders()
+    void coreRpc
+      .call('models.providers')
       .then((cat) => {
         if (!cancelled && Array.isArray(cat)) setCatalog(cat)
       })
@@ -189,7 +189,7 @@ export function ModelCenter({
     setRefreshingCatalog(true)
     try {
       await assetsApi.refreshModels()
-      const cat = await assetsApi.listModelProviders().catch(() => [])
+      const cat = await coreRpc.call('models.providers').catch(() => [])
       if (Array.isArray(cat)) setCatalog(cat)
       if (refreshAssets) await refreshAssets()
       pushNotice?.({
@@ -227,7 +227,7 @@ export function ModelCenter({
           ...(data.label !== undefined ? { label: data.label || undefined } : {}),
           ...(data.customModelIds !== undefined ? { models: data.customModelIds } : {}),
         }
-        await assetsApi.saveProviders(gateways.map((g) => (g.id === providerId ? nextGateway : g)))
+        await coreRpc.call('providers.set', { providers: gateways.map((g) => (g.id === providerId ? nextGateway : g)) })
       }
       if (data.models && filterEligible) {
         const disabledModels = data.models.filter((m) => !m.enabled).map((m) => m.id)
@@ -257,7 +257,7 @@ export function ModelCenter({
       enabled: true,
     }
     try {
-      await assetsApi.saveProviders([...gateways, nextConfig])
+      await coreRpc.call('providers.set', { providers: [...gateways, nextConfig] })
       if (input.apiKey) await assetsApi.setCredential(input.id, input.apiKey)
       if (refreshAssets) await refreshAssets()
       pushNotice?.({
@@ -277,7 +277,7 @@ export function ModelCenter({
     const gateways = storeProviders ?? []
     const target = providers.find((p) => p.id === providerId)
     try {
-      await assetsApi.saveProviders(gateways.filter((g) => g.id !== providerId))
+      await coreRpc.call('providers.set', { providers: gateways.filter((g) => g.id !== providerId) })
       if (refreshAssets) await refreshAssets()
       pushNotice?.({
         type: 'notification',

@@ -341,5 +341,4 @@ export function resolveSkillKitSyncTarget(): Extract<ResolvedTarget, { kind: 'ag
 /** Skill HTTP API facade consumed by the skill center and drawer. */
 export const skillsApi = {
   read: (id: string, path?: string) => assetsApi.readSkill(id, path),
-  list: () => assetsApi.listSkills(),
 }

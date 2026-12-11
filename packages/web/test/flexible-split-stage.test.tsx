@@ -134,22 +134,22 @@ test('rightLocked keeps right stage across primary switches, auto-collapses on d
   // Open Terminal in right stage while on Conversation #1, then lock the right stage
   store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' }, { split: true })
   assert.equal(store.getRightOpen(), true)
-  assert.equal(store.getRightLocked(), false)
+  assert.equal(store.getNavSlice().rightLocked, false)
 
   store.actions.setRightLocked(true)
-  assert.equal(store.getRightLocked(), true)
+  assert.equal(store.getNavSlice().rightLocked, true)
 
   // Switch primary to Conversation #2: locked Terminal stays open & visible!
   store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
   assert.equal(store.getRightOpen(), true)
-  assert.equal(store.getRightLocked(), true)
+  assert.equal(store.getNavSlice().rightLocked, true)
   assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
 
   // Switch primary to Terminal itself (duplicate of locked right stage): auto-collapses without destroying locked frame
   store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
   assert.equal(store.getRightOpen(), false, 'duplicate primary auto-collapses locked right stage')
-  assert.equal(store.getRightLocked(), true, 'lock remains enabled while auto-collapsed')
+  assert.equal(store.getNavSlice().rightLocked, true, 'lock remains enabled while auto-collapsed')
   assert.equal(store.getRightStage().tabs.length, 1, 'locked frame is preserved non-destructively')
 
   // Leave Terminal back to Conversation #1: locked Terminal auto-restores!
@@ -198,7 +198,7 @@ test('rightLocked keeps right stage across primary switches, auto-collapses on d
 
   // Closing the right stage automatically clears rightLocked
   store.actions.closeRightStage()
-  assert.equal(store.getRightLocked(), false)
+  assert.equal(store.getNavSlice().rightLocked, false)
 })
 
 test('moveWorkspaceTabToRightStage moves active tab to right with MRU primary fallback, moves background tab cleanly, and honors close guards', () => {
@@ -367,7 +367,7 @@ test('WorkspaceTabBar SplitOpenMenu (empty -> open Terminal in split; collapsed 
   await act(async () => {
     lockBtn.click()
   })
-  assert.equal(store.getRightLocked(), true)
+  assert.equal(store.getNavSlice().rightLocked, true)
   assert.equal(lockBtn.getAttribute('aria-pressed'), 'true')
 
   // 3. Collapse right stage -> WorkspaceTabBar renders expand button -> clicking expands right stage
@@ -500,7 +500,7 @@ test('review regressions: SplitOpenMenu preserves right ssp.* params, lockedRigh
     store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
   })
   assert.equal(store.getRightOpen(), false)
-  assert.equal(store.getRightLocked(), true)
+  assert.equal(store.getNavSlice().rightLocked, true)
 
   // Cold-boot home landing while landing on duplicate Terminal must preserve lockedRight collapsed (not wipe it!)
   const snapshot = loadWorkspaceScene(uiState)

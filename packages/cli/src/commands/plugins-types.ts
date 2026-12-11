@@ -4,6 +4,7 @@
  * `@helmx/ui`, `@helmx/plugin-client`, plus minimal standalone shims) into an external plugin directory
  * without contacting Hub and without destructively modifying existing `tsconfig.json`.
  */
+import { isOutsideBase, swapDirectoryAtomically } from '@helmx/env-io'
 import { randomUUID } from 'node:crypto'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
@@ -12,7 +13,7 @@ import { inflateRawSync } from 'node:zlib'
 import { CliError } from '../errors.js'
 import { HELMX_SDK_TSCONFIG_PATHS } from './scaffold-templates.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { isOutsideDir, printResult, resolveDirArgument } from './shared.js'
+import { printResult, resolveDirArgument } from './shared.js'
 
 export const SDK_TYPES_SUBDIR = '.helmx/types'
 
@@ -80,15 +81,6 @@ function validateSdkTypesBundle(raw: unknown): SdkTypesBundle {
 
 function isNotFoundErrno(err: unknown): boolean {
   return err instanceof Error && (err as NodeJS.ErrnoException).code === 'ENOENT'
-}
-
-async function removeDirIfPresent(dirPath: string): Promise<void> {
-  try {
-    await fsp.rm(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-  } catch (err) {
-    if (isNotFoundErrno(err)) return
-    throw err
-  }
 }
 
 /** Inflate and validate a base64 raw-deflate bundle payload (the only wire format snapshots ship in). */
@@ -261,7 +253,7 @@ async function assertSafeManagedSubdir(dirReal: string, subPath: string, label: 
       throw new CliError(`expected directory at ${label}, found non-directory: ${subPath}`, 'invalid_target_dir')
     }
     const real = await fsp.realpath(subPath)
-    if (isOutsideDir(dirReal, real)) {
+    if (isOutsideBase(dirReal, real)) {
       throw new CliError(`${label} resolves outside target directory: ${subPath}`, 'invalid_target_dir')
     }
   } catch (err) {
@@ -314,21 +306,6 @@ async function inspectTsconfigStatus(pluginDir: string): Promise<TsconfigTypesSt
   return 'configured'
 }
 
-async function renameWithWindowsRetry(src: string, dest: string): Promise<void> {
-  const maxAttempts = process.platform === 'win32' ? 5 : 1
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await fsp.rename(src, dest)
-      return
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      const retryable = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
-      if (!retryable || attempt >= maxAttempts) throw err
-      await new Promise((resolve) => setTimeout(resolve, 50 * attempt))
-    }
-  }
-}
-
 type RenameFn = (src: string, dest: string) => Promise<void>
 
 /** Materialize `files` (posix-relative paths, pre-sorted) under `stagingDir`, creating each parent directory once. */
@@ -349,49 +326,11 @@ async function writeBundleFiles(
   }
 }
 
-/** Rename `from` to `to`; reports `false` when `from` does not exist and rethrows anything else. */
-async function renameIfPresent(doRename: RenameFn, from: string, to: string): Promise<boolean> {
-  try {
-    await doRename(from, to)
-    return true
-  } catch (err) {
-    if (!isNotFoundErrno(err)) throw err
-    return false
-  }
-}
-
-/** Put the parked previous tree back after a failed swap; a failed restore is reported alongside the swap error. */
-async function restoreBackupOrThrow(doRename: RenameFn, typesDir: string, backupDir: string, swapErr: unknown): Promise<void> {
-  try {
-    await doRename(backupDir, typesDir)
-  } catch (restoreErr) {
-    throw new CliError(
-      `failed to replace SDK types in ${typesDir} (${swapErr instanceof Error ? swapErr.message : String(swapErr)}) and failed to restore backup at ${backupDir} (${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)})`,
-      'write_failed',
-    )
-  }
-}
-
-/**
- * Swap `stagingDir` into place as `typesDir`: park the previous tree at `backupDir`, move the staging
- * tree in, and put the backup back if that move fails (the previous tree is never left half-replaced).
- */
-async function swapStagingIntoPlace(doRename: RenameFn, stagingDir: string, typesDir: string, backupDir: string): Promise<void> {
-  const backedUp = await renameIfPresent(doRename, typesDir, backupDir)
-  try {
-    await doRename(stagingDir, typesDir)
-  } catch (swapErr) {
-    if (backedUp) await restoreBackupOrThrow(doRename, typesDir, backupDir, swapErr)
-    throw swapErr
-  }
-  if (backedUp) await removeDirIfPresent(backupDir)
-}
-
 /** Remove the staging tree, then surface the failure with any cleanup failure attached as a diagnostic. */
 async function wrapStagingFailure(err: unknown, stagingDir: string, typesDir: string): Promise<Error> {
   let cleanupDiagnostic = ''
   try {
-    await removeDirIfPresent(stagingDir)
+    await fsp.rm(stagingDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   } catch (cleanupErr) {
     cleanupDiagnostic = ` (staging cleanup also failed: ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)})`
   }
@@ -410,7 +349,6 @@ export async function writeSdkTypesToDir(
   pluginDir: string,
   ops?: { rename?: RenameFn },
 ): Promise<SyncPluginTypesResult> {
-  const doRename = ops?.rename ?? renameWithWindowsRetry
   const resolvedDir = path.resolve(pluginDir)
   let dirStat
   try {
@@ -441,7 +379,14 @@ export async function writeSdkTypesToDir(
   await fsp.mkdir(stagingDir, { recursive: true })
   try {
     await writeBundleFiles(stagingDir, bundle.files, sortedRelPaths)
-    await swapStagingIntoPlace(doRename, stagingDir, typesDir, backupDir)
+    await swapDirectoryAtomically(stagingDir, typesDir, backupDir, {
+      ...(ops?.rename !== undefined ? { rename: ops.rename } : {}),
+      formatRestoreError: ({ swapError, restoreError }) =>
+        new CliError(
+          `failed to replace SDK types in ${typesDir} (${swapError instanceof Error ? swapError.message : String(swapError)}) and failed to restore backup at ${backupDir} (${restoreError instanceof Error ? restoreError.message : String(restoreError)})`,
+          'write_failed',
+        ),
+    })
   } catch (err) {
     throw await wrapStagingFailure(err, stagingDir, typesDir)
   }

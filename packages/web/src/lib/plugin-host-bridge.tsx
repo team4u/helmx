@@ -25,9 +25,12 @@ import type { HelmxExternalStore } from './helmx-store.js'
 import { createPluginClientHostPort } from './plugin-client-host.js'
 
 function MarkdownEditorHostBridge({ store, children }: { store: HelmxExternalStore; children: React.ReactNode }) {
-  const subscribePluginsUi = useCallback((listener: () => void) => store.subscribeDomain('pluginsUi', listener), [store])
-  const getUiContributions = useCallback(() => store.getPluginsUiSlice().uiContributions, [store])
-  const uiContributions = useSyncExternalStore(subscribePluginsUi, getUiContributions, getUiContributions)
+  const subscribeUiContributions = useCallback(
+    (listener: () => void) => store.zustand.subscribe((s) => s.live.uiContributions, () => listener()),
+    [store],
+  )
+  const getUiContributions = useCallback(() => store.zustand.getState().live.uiContributions, [store])
+  const uiContributions = useSyncExternalStore(subscribeUiContributions, getUiContributions, getUiContributions)
 
   const hasCodeBlockPreview = useCallback(
     (language: string) => {
@@ -56,7 +59,10 @@ function MarkdownEditorHostBridge({ store, children }: { store: HelmxExternalSto
 
 export function PluginClientHostBridge({ store, children }: { store: HelmxExternalStore; children: React.ReactNode }) {
   const port = useMemo<PluginClientHostPort>(() => createPluginClientHostPort(store), [store])
-  const subscribeLocale = useCallback((listener: () => void) => store.subscribeDomain('locale', listener), [store])
+  const subscribeLocale = useCallback(
+    (listener: () => void) => store.zustand.subscribe((s) => s.prefs.locale, () => listener()),
+    [store],
+  )
   const getLocale = useCallback(() => store.getLocale(), [store])
   return (
     <UiLocaleProvider subscribe={subscribeLocale} getLocale={getLocale}>

@@ -67,22 +67,6 @@ export function readOptEnum<T extends string>(
   return typeof v === 'string' && allowed.has(v as T) ? (v as T) : undefined
 }
 
-export function readStringList(rec: Record<string, unknown>, key: string, maxItems?: number): string[] {
-  const v = rec[key]
-  if (!Array.isArray(v)) return []
-  const out: string[] = []
-  for (const item of v) {
-    if (typeof item === 'string') {
-      const t = item.trim()
-      if (t !== '') {
-        out.push(t)
-        if (maxItems !== undefined && out.length >= maxItems) break
-      }
-    }
-  }
-  return out
-}
-
 export function readUniqueStringList(rec: Record<string, unknown>, key: string, maxItems?: number): string[] {
   const v = rec[key]
   if (!Array.isArray(v)) return []

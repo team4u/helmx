@@ -1,8 +1,11 @@
 import { useMemo, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { FilePreviewBody } from './FilePreviewBody.js'
-import { PreviewSurfaceShell } from './PreviewSurfaceShell.js'
+import {
+  PreviewShell,
+  type PreviewModalChromeOptions,
+  type PreviewPresentation,
+} from './PreviewShell.js'
 import { useArtifactPreview } from './preview-modal/use-artifact-preview.js'
 
 export interface ArtifactPreviewSurfaceProps {
@@ -10,40 +13,52 @@ export interface ArtifactPreviewSurfaceProps {
   conversationId?: number
 }
 
+export interface ArtifactPreviewProps extends ArtifactPreviewSurfaceProps {
+  modal?: PreviewModalChromeOptions
+}
+
 /**
- * Modal-free embedded right-stage preview surface for conversation artifacts.
- * Shares blob loading, metadata lookup, MIME fallback, text decoding, outline sync,
- * and browser download logic with `ArtifactPreviewModal` via `useArtifactPreview`.
+ * Shared artifact preview tree rendered either as a dockable modal
+ * (`ArtifactPreviewModal`) or an embedded right-stage surface (`ArtifactPreviewSurface`).
  */
-export function ArtifactPreviewSurface({
+export function ArtifactPreview({
   artifactId,
   conversationId,
-}: ArtifactPreviewSurfaceProps): ReactNode {
+  modal,
+}: ArtifactPreviewProps): ReactNode {
   const { t } = useWebLocale()
   const preview = useArtifactPreview({ artifactId, conversationId })
 
-  const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
+  const source = useMemo<PreviewToolbarSlotProps['source']>(
     () => ({
-      source: {
-        kind: 'artifact',
-        artifactId,
-        ...(conversationId !== undefined ? { conversationId } : {}),
-      },
-      name: preview.name,
-      mime: preview.mime,
-      markdown: preview.markdown,
-      loaded: preview.state.phase === 'loaded',
-      textExceeded: preview.textState === 'exceeded',
-      surface: 'surface',
+      kind: 'artifact',
+      artifactId,
+      ...(conversationId !== undefined ? { conversationId } : {}),
     }),
-    [artifactId, conversationId, preview.name, preview.mime, preview.markdown, preview.state.phase, preview.textState],
+    [artifactId, conversationId],
   )
 
+  const presentation: PreviewPresentation =
+    modal !== undefined
+      ? {
+          kind: 'modal',
+          ariaLabel: t('conv.artifact.previewAria', { name: preview.name }),
+          windowId: modal.windowId,
+          onWindowModeChange: modal.onWindowModeChange,
+          inline: modal.inline,
+          onClose: modal.onClose,
+          preferToolbar: preview.markdown,
+        }
+      : { kind: 'surface', surfaceKind: 'artifact' }
+
   return (
-    <PreviewSurfaceShell
-      surfaceKind="artifact"
+    <PreviewShell
+      presentation={presentation}
+      preview={preview}
       title={preview.name}
-      state={preview.state}
+      name={preview.name}
+      source={source}
+      conversationId={conversationId}
       fallbackSize={preview.meta?.size}
       loadingLabel={t('conv.artifact.loading')}
       errorLabel={
@@ -51,38 +66,15 @@ export function ArtifactPreviewSurface({
           ? t('conv.artifact.loadFailed', { message: preview.state.message })
           : ''
       }
-      copyText={preview.text}
-      onDownload={preview.download}
+      // Non-Markdown artifacts keep modal chrome toolbar-free without a copy button,
+      // while embedded surfaces always offer copy for decoded text artifacts.
+      copyText={modal !== undefined ? (preview.markdown ? preview.text : undefined) : preview.text}
       onRetry={preview.retry}
-      retrying={preview.refreshing}
-      modalBodyRef={preview.modalBodyRef}
-      toolbarSlotProps={toolbarSlotProps}
-      markdownControls={{
-        markdown: preview.markdown,
-        view: preview.view,
-        onViewChange: preview.setView,
-        text: preview.text,
-        outlineCount: preview.markdownOutline.length,
-        activeHeadingIndex: preview.activeMarkdownHeading,
-        onSelectHeading: preview.jumpToMarkdownHeading,
-      }}
-    >
-      {preview.state.phase === 'loaded' ? (
-        <FilePreviewBody
-          name={preview.name}
-          mime={preview.mime}
-          blobUrl={preview.state.blobUrl}
-          text={preview.text}
-          textState={preview.textState}
-          isTextLike={preview.isTextLike}
-          markdown={preview.markdown}
-          view={preview.view}
-          language={preview.language}
-          conversationId={conversationId}
-          markdownPreviewRef={preview.markdownPreviewRef}
-          showLineNumbers={preview.text !== null}
-        />
-      ) : null}
-    </PreviewSurfaceShell>
+    />
   )
+}
+
+/** Modal-free embedded right-stage preview surface for conversation artifacts. */
+export function ArtifactPreviewSurface(props: ArtifactPreviewSurfaceProps): ReactNode {
+  return <ArtifactPreview {...props} />
 }

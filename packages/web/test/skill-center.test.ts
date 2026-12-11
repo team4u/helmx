@@ -2100,7 +2100,7 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
       target: { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
       opts: { split: true },
     })
-    const afterCoreOwner = store.getLocationTargetsSlice()
+    const afterCoreOwner = store.zustand.getState().locationTargets
     assert.deepEqual(afterCoreOwner.primaryTarget, primary, '分屏跳转 core owner 不得覆盖主屏')
     assert.deepEqual(afterCoreOwner.rightTarget, {
       kind: 'plugins',
@@ -2141,7 +2141,7 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
       target: { kind: 'plugins', pluginId: 'builtin:workflow' },
       opts: { split: true },
     })
-    const afterPluginOwner = store.getLocationTargetsSlice()
+    const afterPluginOwner = store.zustand.getState().locationTargets
     assert.deepEqual(afterPluginOwner.primaryTarget, primary, '分屏跳转 plugin owner 不得覆盖主屏')
     assert.deepEqual(afterPluginOwner.rightTarget, {
       kind: 'plugins',
@@ -2204,8 +2204,8 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
       target: { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
       opts: { split: true },
     })
-    assert.deepEqual(standaloneStore.getLocationTargetsSlice().primaryTarget, primary)
-    assert.deepEqual(standaloneStore.getLocationTargetsSlice().rightTarget, {
+    assert.deepEqual(standaloneStore.zustand.getState().locationTargets.primaryTarget, primary)
+    assert.deepEqual(standaloneStore.zustand.getState().locationTargets.rightTarget, {
       kind: 'plugins',
       tab: 'core',
       coreOwner: 'core:host',
@@ -2245,11 +2245,11 @@ test('SkillCenter(isSplit=true) & SkillDetailDrawer: 分屏上下文反向跳转
       target: { kind: 'plugins', pluginId: 'builtin:workflow' },
       opts: undefined,
     })
-    assert.deepEqual(primaryStore.getLocationTargetsSlice().primaryTarget, {
+    assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, {
       kind: 'plugins',
       pluginId: 'builtin:workflow',
     })
-    assert.equal(primaryStore.getLocationTargetsSlice().rightTarget, null)
+    assert.equal(primaryStore.zustand.getState().locationTargets.rightTarget, null)
   } finally {
     globalThis.fetch = originalFetch
     await act(async () => {

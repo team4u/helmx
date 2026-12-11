@@ -5,7 +5,7 @@
  * sharing the exact `__helmx_shared_*` and `__helmx_import_chunk` ABI of `compilePluginClientModule`.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   HelmxError,
@@ -20,12 +20,12 @@ import {
   type PrebuiltClientManifest,
   type PrebuiltClientModuleEntry,
 } from '@helmx/protocol';
-import { renameAtomically } from '@helmx/env-io';
+import { swapDirectoryAtomically } from '@helmx/env-io';
 import { writeBundleFile, writePrebuiltModuleArtifacts } from './client-artifacts.js';
 import { compileClientBundle } from './client-bundler.js';
 import {
   assertEntryInsideRoot,
-  isInside,
+  isOutsideBase,
   nativeRealpathSync,
   normalizeContainmentPath,
   realPathOrThrow,
@@ -161,44 +161,20 @@ async function compileAndWriteModule(
 }
 
 /**
- * Moves `backupOut` back to `resolvedOut` after a failed swap. When the restore itself fails, both
- * failures are reported together because the previous bundle then only survives at `backupOut`.
- */
-async function restorePreviousBundle(pluginId: string, swapErr: unknown, backupOut: string, resolvedOut: string): Promise<void> {
-  try {
-    await renameAtomically(backupOut, resolvedOut);
-  } catch (restoreErr) {
-    throw new HelmxError(
-      'client_compile_failed',
-      `prebuilt client swap failed (${describeError(swapErr)}); backup restore failed (${describeError(restoreErr)}); previous bundle preserved at ${backupOut}`,
-      500,
-      { pluginId, outDir: resolvedOut, backupOut },
-    );
-  }
-}
-
-/**
  * Atomically replaces `resolvedOut` with `stagingOut`: the previous bundle is first moved aside to
  * `<stagingOut>.prev` and restored when the swap fails midway, so `outDir` never ends up missing.
  */
 export async function swapStagingIntoPlace(pluginId: string, stagingOut: string, resolvedOut: string): Promise<void> {
-  let backupOut: string | undefined;
-  try {
-    if (existsSync(resolvedOut)) {
-      backupOut = `${stagingOut}.prev`;
-      await renameAtomically(resolvedOut, backupOut);
-    }
-    await renameAtomically(stagingOut, resolvedOut);
-  } catch (swapErr) {
-    // Restore only when the previous bundle was moved aside and nothing has taken its place yet.
-    if (backupOut !== undefined && !existsSync(resolvedOut) && existsSync(backupOut)) {
-      await restorePreviousBundle(pluginId, swapErr, backupOut, resolvedOut);
-    }
-    throw swapErr;
-  }
-  if (backupOut !== undefined) {
-    rmSync(backupOut, { recursive: true, force: true });
-  }
+  const backupOut = `${stagingOut}.prev`;
+  await swapDirectoryAtomically(stagingOut, resolvedOut, backupOut, {
+    formatRestoreError: ({ swapError, restoreError }) =>
+      new HelmxError(
+        'client_compile_failed',
+        `prebuilt client swap failed (${describeError(swapError)}); backup restore failed (${describeError(restoreError)}); previous bundle preserved at ${backupOut}`,
+        500,
+        { pluginId, outDir: resolvedOut, backupOut },
+      ),
+  });
 }
 
 /**
@@ -288,24 +264,24 @@ export function isPrebuiltArtifactFileName(name: string): boolean {
 }
 
 /**
- * Allows `outDir` strictly nested inside `clientRoot` (e.g. `clientRoot: '.'` + default `dist-client/`),
- * while still rejecting `outDir` equal to or enclosing `clientRoot`.
+ * Allows `outDir` strictly nested inside `targetReal` (e.g. `clientRoot: '.'` + default `dist-client/`),
+ * while rejecting `outDir` equal to or enclosing `targetReal`.
  */
-function assertOutDirDoesNotEncloseClientRoot(
+export function assertOutDirDoesNotEncloseRoot(
   pluginId: string,
-  clientRoot: string,
-  rootReal: string,
+  targetLabel: string,
+  targetReal: string,
   outDir: string,
   outReal: string,
+  options?: { readonly reason?: string; readonly details?: Record<string, unknown> },
 ): void {
-  const rootCmp = normalizeContainmentPath(nativeRealpathSync(rootReal));
-  const outCmp = normalizeContainmentPath(outReal);
-  if (outCmp === rootCmp || isInside(outCmp, rootCmp)) {
+  if (!isOutsideBase(outReal, targetReal)) {
+    const reason = options?.reason ?? 'refusing build to prevent erasing source files';
     throw new HelmxError(
       'invalid_plugin_definition',
-      `plugin ${pluginId} outDir (${outDir}) equals or encloses clientRoot (${clientRoot}); refusing build to prevent erasing source files`,
+      `plugin ${pluginId} outDir (${outDir}) equals or encloses ${targetLabel}; ${reason}`,
       400,
-      { pluginId, clientRoot, outDir },
+      { pluginId, outDir, ...options?.details },
     );
   }
 }
@@ -346,12 +322,13 @@ export async function buildPluginClientBundleDir(
     throw new HelmxError('invalid_plugin_definition', 'buildPluginClientBundleDir requires a non-empty pluginId', 400);
   }
   const rootReal = resolveClientRootReal(pluginId, clientRoot);
+  const rootNativeReal = nativeRealpathSync(rootReal);
   const outReal = resolveOutDirReal(pluginId, outDir);
-  assertOutDirDoesNotEncloseClientRoot(pluginId, clientRoot, rootReal, outDir, outReal);
+  assertOutDirDoesNotEncloseRoot(pluginId, `clientRoot (${clientRoot})`, rootNativeReal, outDir, outReal, {
+    details: { clientRoot },
+  });
   assertOutDirSafeToReplace(pluginId, outDir, outReal);
-  const rootCmp = normalizeContainmentPath(nativeRealpathSync(rootReal));
-  const outCmp = normalizeContainmentPath(outReal);
-  const skipOutReal = isInside(rootCmp, outCmp) ? outReal : undefined;
+  const skipOutReal = !isOutsideBase(rootNativeReal, outReal) ? outReal : undefined;
   const targetModules = resolveTargetModules(pluginId, clientRoot, rootReal, options.modules, skipOutReal);
   const resolvedEntries: ResolvedClientEntry[] = targetModules.map((moduleRef) => ({
     moduleRef,

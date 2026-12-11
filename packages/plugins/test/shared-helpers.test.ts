@@ -4,6 +4,7 @@ import {
   HelmxError,
   errorMessageOf as protocolErrorMessageOf,
   type ConversationSummary,
+  type ModelCatalog,
   type PluginKvHandle,
 } from '@helmx/protocol'
 import { makeConversationSummary } from './helpers/plugin-test-env.js'
@@ -11,6 +12,7 @@ import {
   asConversationEntryEvent,
   asDeletedConversationId,
   createKeyedQueue,
+  createSerialQueue,
   errorMessageOf,
   getConversationOrUndefined,
   ignoreConversationNotFound,
@@ -18,6 +20,7 @@ import {
   isTopLevelHumanConversation,
   listAllKvEntries,
   reportPluginError,
+  resolveCatalogExecutionMode,
   resolveTargetConversationId,
 } from '../src/shared-helpers.js'
 
@@ -243,4 +246,61 @@ test('reportPluginError redacts title and detail before notification emission an
       },
     },
   ])
+})
+
+test('createSerialQueue executes FIFO, isolates rejections, and drains pending work', async () => {
+  const queue = createSerialQueue()
+  const log: string[] = []
+  let releaseFirst!: () => void
+  const firstGate = new Promise<void>((r) => { releaseFirst = r })
+
+  const p1 = queue.enqueue(async () => {
+    log.push('first:start')
+    await firstGate
+    log.push('first:fail')
+    throw new Error('boom')
+  })
+  const p2 = queue.enqueue(async () => {
+    log.push('second')
+    return 'ok'
+  })
+
+  releaseFirst()
+  await assert.rejects(p1, /boom/)
+  assert.equal(await p2, 'ok')
+  assert.deepEqual(log, ['first:start', 'first:fail', 'second'])
+
+  let finished = false
+  void queue.enqueue(async () => {
+    await new Promise((r) => setTimeout(r, 10))
+    finished = true
+  })
+  await queue.drain()
+  assert.equal(finished, true)
+})
+
+test('resolveCatalogExecutionMode resolves direct models, tier executionMode overrides, tier targets, and llm fallbacks', () => {
+  const catalog: ModelCatalog = {
+    defaultModel: 'openai/gpt-4o',
+    thinkingLevels: {},
+    models: [
+      { provider: 'openai', modelId: 'gpt-4o', executionMode: 'llm', available: true },
+      { provider: 'acp', modelId: 'codex/o3', executionMode: 'agent_turn', available: true },
+    ],
+    modelTiers: [
+      { id: 'explicit-acp', model: 'openai/gpt-4o', executionMode: 'agent_turn', description: 'explicit', available: true },
+      { id: 'inherited-acp', model: 'acp/codex/o3', description: 'inherited', available: true },
+      { id: 'llm-tier', model: 'openai/gpt-4o', description: 'llm', available: true },
+    ],
+  }
+
+  assert.equal(resolveCatalogExecutionMode(catalog, undefined), 'llm')
+  assert.equal(resolveCatalogExecutionMode(catalog, '   '), 'llm')
+  assert.equal(resolveCatalogExecutionMode(catalog, 'openai/gpt-4o'), 'llm')
+  assert.equal(resolveCatalogExecutionMode(catalog, '  acp/codex/o3  '), 'agent_turn')
+  assert.equal(resolveCatalogExecutionMode(catalog, 'unknown/model'), 'llm')
+  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/explicit-acp'), 'agent_turn')
+  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/inherited-acp'), 'agent_turn')
+  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/llm-tier'), 'llm')
+  assert.equal(resolveCatalogExecutionMode(catalog, 'tier/missing'), 'llm')
 })

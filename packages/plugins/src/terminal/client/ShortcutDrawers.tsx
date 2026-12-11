@@ -681,7 +681,7 @@ export function DesktopMacroStrip({
 }
 
 // ---------------------------------------------------------------------------
-// TerminalShortcutsDrawer & Tab Aliases
+// TerminalShortcutsDrawer
 // ---------------------------------------------------------------------------
 
 export interface TerminalShortcutCreateSeed {
@@ -1394,40 +1394,5 @@ export function TerminalShortcutsDrawer({
         </Stack>
       </div>
     </DetailDrawer>
-  )
-}
-
-export interface KeybindingManagerDrawerProps {
-  open: boolean
-  inline?: boolean
-  onClose: () => void
-  preferencesOverride?: TerminalPreferencesDoc
-  presets?: readonly TerminalPreset[]
-  initialMode?: 'list' | 'create'
-}
-
-export function KeybindingManagerDrawer(props: KeybindingManagerDrawerProps): ReactNode {
-  return <TerminalShortcutsDrawer {...props} initialTab="macros" />
-}
-
-export interface MobileToolbarManagerDrawerProps {
-  open: boolean
-  inline?: boolean
-  onClose: () => void
-  preferencesOverride?: TerminalPreferencesDoc
-  presets?: readonly TerminalPreset[]
-  onOpenKeybindingManager?: () => void
-}
-
-export function MobileToolbarManagerDrawer(props: MobileToolbarManagerDrawerProps): ReactNode {
-  return (
-    <TerminalShortcutsDrawer
-      open={props.open}
-      inline={props.inline}
-      onClose={props.onClose}
-      preferencesOverride={props.preferencesOverride}
-      presets={props.presets}
-      initialTab="keybar"
-    />
   )
 }

@@ -1244,7 +1244,7 @@ describe('omnibox-modal', () => {
     })
 
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'plugins', pluginId: 'builtin:memory' })
-    assert.equal(store.getSearchFocusAnchor()?.anchorId, 'config:builtin:memory/retentionDays')
+    assert.equal(store.getNavSlice().searchFocusAnchor?.anchorId, 'config:builtin:memory/retentionDays')
     const hash = formatLocationHash({
       primaryTarget: store.getPrimaryTarget(),
       rightFrame: null,

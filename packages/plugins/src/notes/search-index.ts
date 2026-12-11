@@ -12,6 +12,7 @@ import path from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { HelmxError, splitSearchTerms, type HelmxHostApi, type ScopedNodeFs } from '@helmx/protocol'
 import { compactOneLine } from '../search-utils.js'
+import { createSerialQueue } from '../shared-helpers.js'
 import {
   NOTES_IGNORED_DIR_NAMES,
   NOTES_MAX_FILE_BYTES,
@@ -1139,14 +1140,8 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
   const { dataDir, host, listAllVaults } = deps
   let searchIndex: NotesSearchIndex | null = null
   let stopped = false
-  let syncChain: Promise<void> = Promise.resolve()
+  const syncQueue = createSerialQueue()
   const lastVaultSyncMs = new Map<string, number>()
-
-  const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
-    const next = syncChain.then(fn, fn)
-    syncChain = next.then(() => undefined, () => undefined)
-    return next
-  }
 
   const get = (): NotesSearchIndex => (searchIndex ??= new NotesSearchIndex(resolveNotesIndexDbPath(dataDir)))
 
@@ -1162,7 +1157,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
     },
     get,
     async syncAllVaults(signal, opts = {}) {
-      return runSerialized(async () => {
+      return syncQueue.enqueue(async () => {
         if (signal?.aborted || stopped) return []
         const vaults = await listAllVaults(signal)
         if (signal?.aborted || stopped) return vaults
@@ -1196,7 +1191,7 @@ export function createNotesIndexSync(deps: NotesIndexSyncDeps): NotesIndexSync {
       })
     },
     async syncVault(vault, signal) {
-      return runSerialized(async () => {
+      return syncQueue.enqueue(async () => {
         if (signal?.aborted || stopped) return { updatedPaths: [], removedPaths: [] }
         const diff = await get().syncVaultWithChanges(vault.id, makeSyncTarget(vault, signal))
         lastVaultSyncMs.set(vault.id, Date.now())

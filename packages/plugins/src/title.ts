@@ -5,13 +5,13 @@ import {
   HelmxError,
   parseModelTierRef,
   type ModelCatalog,
-  type ModelExecutionMode,
   type PluginDefinition,
 } from '@helmx/protocol'
 import {
   asDeletedConversationId,
   errorMessageOf,
   getConversationOrUndefined,
+  resolveCatalogExecutionMode,
   resolveTargetConversationId,
 } from './shared-helpers.js'
 import {
@@ -74,24 +74,6 @@ interface AutoWriteGuard {
 interface TrackedTask<T> {
   controller: AbortController
   promise: Promise<T>
-}
-
-function resolveCatalogExecutionMode(
-  catalog: ModelCatalog,
-  modelRef: string | undefined,
-): ModelExecutionMode {
-  const trimmed = modelRef?.trim()
-  if (!trimmed) return 'llm'
-  const tierId = parseModelTierRef(trimmed)
-  if (tierId !== undefined) {
-    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
-    if (tier === undefined) return 'llm'
-    if (tier.executionMode !== undefined) return tier.executionMode
-    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
-    return target?.executionMode ?? 'llm'
-  }
-  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
-  return entry?.executionMode ?? 'llm'
 }
 
 function isAvailableLlmModel(catalog: ModelCatalog, modelRef: string | undefined): string | undefined {

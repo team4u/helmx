@@ -28,8 +28,8 @@ registerTerminalCssStub()
 
 const { TERMINAL_PLUGIN_ID } = await import('../src/terminal/client/types.ts')
 const {
+  DEFAULT_AGENT_KEYBINDINGS,
   DEFAULT_MOBILE_TOOLBAR_IDS,
-  DEFAULT_SHORTCUTS,
   INITIAL_MOBILE_MODIFIERS,
   MAX_SENDBOX_HEIGHT,
   MIN_SENDBOX_HEIGHT,
@@ -41,20 +41,19 @@ const {
   buildMacroStepsFromCommand,
   clampSendBoxHeight,
   consumeOneShotModifiers,
+  createKeybindingRunner,
   dispatchSendBoxText,
   extractAtMentionContext,
   extractSendBoxModifiedInput,
   extractSlashShortcutContext,
   filterSlashKeybindings,
   formatKeybindingStepsSummary,
-  formatShortcutSteps,
   inferMacroEditorDraft,
   isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   parseDesktopShortcutPinned,
   parsePersistedSendBoxDraft,
   parsePreferencesDoc,
-  runTerminalShortcut,
   sanitizeBracketedPasteText,
   suggestMacroLabel,
   syncXtermTextareaMobileLock,
@@ -80,8 +79,6 @@ const { MobileControls, MobileShortcutDeck } = await import(
 const { SendBox } = await import('../src/terminal/client/SendBox.tsx')
 const {
   DesktopShortcutPopover,
-  KeybindingManagerDrawer,
-  MobileToolbarManagerDrawer,
   TerminalShortcutsDrawer,
 } = await import('../src/terminal/client/ShortcutDrawers.tsx')
 
@@ -212,7 +209,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
     // Preferences & pin parsers
     const defaults = parsePreferencesDoc(undefined)
-    assert.equal(defaults.keybindings.length, DEFAULT_SHORTCUTS.length)
+    assert.equal(defaults.keybindings.length, DEFAULT_AGENT_KEYBINDINGS.length)
     assert.deepEqual(DEFAULT_MOBILE_TOOLBAR_IDS, [
       'shortcuts',
       'sendbox',
@@ -232,23 +229,19 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     assert.deepEqual(defaults.mobileToolbarIds, [...DEFAULT_MOBILE_TOOLBAR_IDS])
     assert.equal(parseDesktopShortcutPinned(true), true)
     assert.equal(parseDesktopShortcutPinned('invalid'), undefined)
-    assert.equal(formatShortcutSteps(DEFAULT_SHORTCUTS[1]!.steps), 'y → 40ms → ↵')
+    assert.equal(formatKeybindingStepsSummary(DEFAULT_AGENT_KEYBINDINGS[1]!.steps), 'y → 40ms → ↵')
 
-    // Abortable runTerminalShortcut with 40ms implicit delay
+    // Abortable keybinding runner with 40ms implicit delay
     const sent: string[] = []
     const delays: number[] = []
-    const ok = await runTerminalShortcut(
-      [
-        { kind: 'text', value: 'y' },
-        { kind: 'key', value: 'Enter' },
-      ],
-      (seq) => sent.push(seq),
-      {
-        sleep: async (ms) => {
-          delays.push(ms)
-        },
+    const ok = await createKeybindingRunner((seq) => sent.push(seq), {
+      sleep: async (ms) => {
+        delays.push(ms)
       },
-    )
+    }).run([
+      { kind: 'text', value: 'y' },
+      { kind: 'key', value: 'Enter' },
+    ])
     assert.equal(ok, true)
     assert.deepEqual(sent, ['y', '\r'])
     assert.deepEqual(delays, [40])
@@ -256,18 +249,16 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     // Aborted mid-sequence stops before second step
     const ac = new AbortController()
     const abortedSent: string[] = []
-    const abortedOk = await runTerminalShortcut(
+    const abortedOk = await createKeybindingRunner((seq) => abortedSent.push(seq), {
+      sleep: async () => {
+        ac.abort()
+      },
+    }).run(
       [
         { kind: 'text', value: 'first' },
         { kind: 'key', value: 'Enter' },
       ],
-      (seq) => abortedSent.push(seq),
-      {
-        signal: ac.signal,
-        sleep: async () => {
-          ac.abort()
-        },
-      },
+      { signal: ac.signal },
     )
     assert.equal(abortedOk, false)
     assert.deepEqual(abortedSent, ['first'])
@@ -2026,11 +2017,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       },
     })
 
-    // 1. KeybindingManagerDrawer Reset Defaults requires confirmation
+    // 1. TerminalShortcutsDrawer (macros tab) Reset Defaults requires confirmation
     const kbMounted = await mountInHost(
-      React.createElement(KeybindingManagerDrawer, {
+      React.createElement(TerminalShortcutsDrawer, {
         open: true,
         inline: true,
+        initialTab: 'macros',
         onClose: () => {},
       }),
       harness,
@@ -2105,11 +2097,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       },
     })
 
-    // 1. KeybindingManagerDrawer: create new macro via template + icon + save
+    // 1. TerminalShortcutsDrawer (macros tab): create new macro via template + icon + save
     const kbMounted = await mountInHost(
-      React.createElement(KeybindingManagerDrawer, {
+      React.createElement(TerminalShortcutsDrawer, {
         open: true,
         inline: true,
+        initialTab: 'macros',
         onClose: () => {},
       }),
       harness,
@@ -2175,12 +2168,13 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await kbMounted.unmount()
     }
 
-    // 2. MobileToolbarManagerDrawer: toggle item, reorder, and save
+    // 2. TerminalShortcutsDrawer (keybar tab): toggle item, reorder, and save
     let closedToolbar = 0
     const tbMounted = await mountInHost(
-      React.createElement(MobileToolbarManagerDrawer, {
+      React.createElement(TerminalShortcutsDrawer, {
         open: true,
         inline: true,
+        initialTab: 'keybar',
         onClose: () => {
           closedToolbar += 1
         },
@@ -2403,11 +2397,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await popMounted.unmount()
     }
 
-    // 5. KeybindingManagerDrawer: .term-kb-summary for long macros, .term-kb-step-chip-label & .term-kb-step-bar-label in editor
+    // 5. TerminalShortcutsDrawer (macros tab): .term-kb-summary for long macros, .term-kb-step-chip-label & .term-kb-step-bar-label in editor
     const mgrMounted = await mountInHost(
-      React.createElement(KeybindingManagerDrawer, {
+      React.createElement(TerminalShortcutsDrawer, {
         open: true,
         inline: true,
+        initialTab: 'macros',
         onClose: () => {},
         preferencesOverride: customPrefs,
       }),
@@ -2476,11 +2471,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       await mgrMounted.unmount()
     }
 
-    // 6. MobileToolbarManagerDrawer (Keybar tab): WYSIWYG wrapping keycap preview tray with zero raw code IDs
+    // 6. TerminalShortcutsDrawer (keybar tab): WYSIWYG wrapping keycap preview tray with zero raw code IDs
     const tbMgrMounted = await mountInHost(
-      React.createElement(MobileToolbarManagerDrawer, {
+      React.createElement(TerminalShortcutsDrawer, {
         open: true,
         inline: true,
+        initialTab: 'keybar',
         onClose: () => {},
         preferencesOverride: customPrefs,
       }),
@@ -3161,7 +3157,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     let openedManagerCount = 0
     const prefs: TerminalPreferencesDoc = {
       keybindings: [
-        ...DEFAULT_SHORTCUTS,
+        ...DEFAULT_AGENT_KEYBINDINGS,
         {
           id: 'kb-slot-diff',
           label: 'Diff Review',

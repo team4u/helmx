@@ -10,6 +10,7 @@
   "include": ["src/**/*.ts"],
   "exclude": ["src/*/client"],
   "references": [
-    { "path": "../protocol" }
+    { "path": "../protocol" },
+    { "path": "../env-io" }
   ]
 }

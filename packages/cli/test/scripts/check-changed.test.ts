@@ -7,7 +7,7 @@
  * reason enforcement, todo exemption, HELMX_TEST_SUITE_TIMEOUT_MS assignment, unsafe-dom-assert,
  * cross-package-test-helper), CLI exit code propagation (including missing executables),
  * child process-tree signal forwarding without orphan processes, PACKAGE_TIERS / test-suites.mjs
- * SUITES mirror synchronization, and the CSS :hover media gate scanner (scripts/lib/css-hygiene.mjs).
+ * SUITES mirror synchronization, and the shared CSS/UI hygiene scanner (@helmx/plugin-build).
  *
  * Runner: vitest (global 60s test/hook/teardown timeout enforced by vitest.config.ts).
  */
@@ -40,8 +40,11 @@ import {
   SUITES,
   TEST_SUFFIXES as TIERS_TEST_SUFFIXES,
 } from '../../../../scripts/lib/test-tiers.mjs'
+import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '@helmx/plugin-build'
 import {
   analyzeTestSource,
+  collectSourceCssFiles,
+  collectSourceUiFiles,
   isCrossPackageTestHelperImport,
   parseTestSourceFile,
   resolveInRepoRelativePath,
@@ -52,8 +55,6 @@ import {
   runManagedCommand,
   runSequentiallyDetailed,
 } from '../../../../scripts/lib/spawn-checked.mjs'
-import { collectSourceCssFiles, findFocusRingErasureRules, findUngatedHoverRules } from '../../../../scripts/lib/css-hygiene.mjs'
-import { analyzeUiSource, collectSourceUiFiles } from '../../../../scripts/lib/ui-hygiene.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
 const scriptsDir = path.join(repoRoot, 'scripts')
@@ -359,6 +360,7 @@ test('classifyChange: file classification and boundaries (scripts source trigger
   assert.deepEqual(classifyChange('scripts/run-tests.mjs'), { pkg: null, kind: 'root-trigger' })
   assert.deepEqual(classifyChange('scripts/check-changed.mjs'), { pkg: null, kind: 'root-trigger' })
   assert.deepEqual(classifyChange('scripts/lib/git-changes.mjs'), { pkg: null, kind: 'root-trigger' })
+  assert.deepEqual(classifyChange('packages/plugin-build/src/plugin-ui-hygiene.ts'), { pkg: null, kind: 'root-trigger' })
   assert.deepEqual(classifyChange('scripts/README-herdr-smoke.md'), { pkg: null, kind: 'outside' })
   assert.deepEqual(classifyChange('tsconfig.build.json'), { pkg: null, kind: 'root-trigger' })
   assert.deepEqual(classifyChange('tsconfig.check.json'), { pkg: null, kind: 'root-trigger' })
@@ -1190,10 +1192,12 @@ test('hold-sigkill', () => {
   })
 })
 
-// ---------------------------------------------------------------- CSS :hover media gate (scripts/lib/css-hygiene.mjs)
+// ---------------------------------------------------------------- CSS :hover media gate (@helmx/plugin-build)
 
-test('css-hygiene: findUngatedHoverRules reports every ungated :hover rule with exact line numbers, mixed selector lists counted once, comma-OR media lists and `not` branches never gate', () => {
-  const violations = findUngatedHoverRules(`/* 1: a comment mentioning :hover is not a rule */
+test('css-hygiene: scanPluginCssUiHygiene reports every ungated :hover rule with exact line numbers, mixed selector lists counted once, comma-OR media lists and `not` branches never gate', () => {
+  const violations = scanPluginCssUiHygiene(
+    'sample.css',
+    `/* 1: a comment mentioning :hover is not a rule */
 .a:hover {
   color: red;
 }
@@ -1229,24 +1233,30 @@ test('css-hygiene: findUngatedHoverRules reports every ungated :hover rule with 
 @media (hover: hover), (hover: none) {
   .e:hover { color: red; }
 }
-`)
-  assert.deepEqual(violations, [
-    { line: 2, selector: '.a:hover' },
-    { line: 6, selector: '.m:hover' },
-    { line: 9, selector: '.c:hover' },
-    { line: 12, selector: '.s:hover' },
-    { line: 15, selector: '.any:hover' },
-    { line: 17, selector: '.outer:has(.inner:hover)' },
-    { line: 20, selector: '.b:hover, .c:focus-visible' },
-    { line: 26, selector: '.a:hover' },
-    { line: 29, selector: '.b:hover' },
-    { line: 32, selector: '.c:hover' },
-    { line: 35, selector: '.e:hover' },
-  ])
+`,
+  )
+  assert.deepEqual(
+    violations.map((v) => ({ line: v.line, rule: v.rule, selector: v.message.slice(v.message.lastIndexOf(': ') + 2) })),
+    [
+      { line: 2, rule: 'hover-media-gate', selector: '.a:hover' },
+      { line: 6, rule: 'hover-media-gate', selector: '.m:hover' },
+      { line: 9, rule: 'hover-media-gate', selector: '.c:hover' },
+      { line: 12, rule: 'hover-media-gate', selector: '.s:hover' },
+      { line: 15, rule: 'hover-media-gate', selector: '.any:hover' },
+      { line: 17, rule: 'hover-media-gate', selector: '.outer:has(.inner:hover)' },
+      { line: 20, rule: 'hover-media-gate', selector: '.b:hover, .c:focus-visible' },
+      { line: 26, rule: 'hover-media-gate', selector: '.a:hover' },
+      { line: 29, rule: 'hover-media-gate', selector: '.b:hover' },
+      { line: 32, rule: 'hover-media-gate', selector: '.c:hover' },
+      { line: 35, rule: 'hover-media-gate', selector: '.e:hover' },
+    ],
+  )
 })
 
 test('css-hygiene: rules gated by (hover: hover)/(hover: none) in every OR branch, :not(:hover), comments, string literals and @keyframes frames are not reported', () => {
-  const violations = findUngatedHoverRules(`/* 1 */
+  const violations = scanPluginCssUiHygiene(
+    'clean.css',
+    `/* 1 */
 @media (hover: hover) {
   .g1:hover { color: red; }
 }
@@ -1275,7 +1285,8 @@ test('css-hygiene: rules gated by (hover: hover)/(hover: none) in every OR branc
   0% { opacity: 0.4; }
   .k:hover { color: red; }
 }
-`)
+`,
+  )
   assert.deepEqual(violations, [])
 })
 
@@ -1305,11 +1316,10 @@ test('css-hygiene: collectSourceCssFiles returns only packages/<pkg>/src/**/*.cs
   }
 })
 
-// ---------------------------------------------------------------- UI TSX hygiene gate (scripts/lib/ui-hygiene.mjs)
+// ---------------------------------------------------------------- UI TSX hygiene gate (@helmx/plugin-build)
 
 test('ui-hygiene: reports native <select>, <input type="search">, UI Emoji in JSX/strings, and raw .btn/.input on intrinsic tags', () => {
-  const report = analyzeUiSource(
-    ts,
+  const violations = scanPluginTsxUiHygiene(
     'sample.tsx',
     `import { Button, CopyButton, Select } from '@helmx/ui'
 export function BadView({ active, kind, variant }: { active: boolean; kind: string; variant: string }) {
@@ -1338,7 +1348,7 @@ export function BadView({ active, kind, variant }: { active: boolean; kind: stri
   )
 
   assert.deepEqual(
-    report.violations.map((v) => ({ line: v.line, rule: v.rule })),
+    violations.map((v) => ({ line: v.line, rule: v.rule })),
     [
       { line: 3, rule: 'no-ui-emoji' },
       { line: 4, rule: 'no-ui-emoji' },
@@ -1358,8 +1368,7 @@ export function BadView({ active, kind, variant }: { active: boolean; kind: stri
 })
 
 test('ui-hygiene: clean SDK components, comments with Emoji, typography glyphs, hyphenated domain classes, and ternary conditions produce zero violations', () => {
-  const report = analyzeUiSource(
-    ts,
+  const violations = scanPluginTsxUiHygiene(
     'clean.tsx',
     `// Comment with Emoji 🚀 ✅ 🔥 and <select> and type="search" must never trip hygiene
 /* Block comment 🎉 <button className="btn"> */
@@ -1392,12 +1401,11 @@ export function CleanView({ kind, prefix, mode }: { kind: string; prefix: string
 `,
   )
 
-  assert.deepEqual(report.violations, [])
+  assert.deepEqual(violations, [])
 })
 
 test('ui-hygiene: reports legacy container/modal/tab/kbd classes on intrinsic tags while allowing React components, hyphenated classes, and prefixed/suffixed templates', () => {
-  const bad = analyzeUiSource(
-    ts,
+  const bad = scanPluginTsxUiHygiene(
     'legacy-bad.tsx',
     `import { Card, ModalDialog, TabsList, TabsTrigger } from '@helmx/ui'
 export function LegacyBad({ active }: { active: boolean }) {
@@ -1432,7 +1440,7 @@ export function LegacyBad({ active }: { active: boolean }) {
   )
 
   assert.deepEqual(
-    bad.violations.map((v) => ({ line: v.line, rule: v.rule })),
+    bad.map((v) => ({ line: v.line, rule: v.rule })),
     [
       { line: 4, rule: 'no-raw-control-class' },
       { line: 5, rule: 'no-raw-control-class' },
@@ -1454,8 +1462,7 @@ export function LegacyBad({ active }: { active: boolean }) {
     ],
   )
 
-  const clean = analyzeUiSource(
-    ts,
+  const clean = scanPluginTsxUiHygiene(
     'legacy-clean.tsx',
     `import { Card, Kbd, ModalDialog, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 export function LegacyClean({ active, variant, suffix }: { active: boolean; variant: string; suffix: string }) {
@@ -1487,11 +1494,13 @@ export function LegacyClean({ active, variant, suffix }: { active: boolean; vari
 `,
   )
 
-  assert.deepEqual(clean.violations, [])
+  assert.deepEqual(clean, [])
 })
 
-test('css-hygiene: findFocusRingErasureRules rejects :focus-visible erasing both outline & box-shadow without focus ring/border or delegation, while allowing explicit rings, borders, :not(:focus-visible), :has() delegation, and ::after focus bars', () => {
-  const bad = findFocusRingErasureRules(`/* 1: clean comment */
+test('css-hygiene: scanPluginCssUiHygiene rejects :focus-visible erasing both outline & box-shadow without focus ring/border or delegation, while allowing explicit rings, borders, :not(:focus-visible), :has() delegation, and ::after focus bars', () => {
+  const bad = scanPluginCssUiHygiene(
+    'focus-bad.css',
+    `/* 1: clean comment */
 .bad-both:focus-visible { outline: none; box-shadow: none; }
 .bad-zero:focus-visible { outline: 0; background: var(--bg-hover); box-shadow: none !important; }
 .bad-has-no-ring:focus-visible { outline: none; box-shadow: none; }
@@ -1499,18 +1508,21 @@ test('css-hygiene: findFocusRingErasureRules rejects :focus-visible erasing both
 .bad-partial-a:focus-visible,
 .bad-partial-b:focus-visible { outline: none; box-shadow: none; }
 .wrap:has(.bad-partial-a:focus-visible) { box-shadow: 0 0 0 1px var(--border-focus); }
-`)
+`,
+  )
   assert.deepEqual(
-    bad.map((v) => ({ line: v.line, selector: v.selector })),
+    bad.map((v) => ({ line: v.line, rule: v.rule, selector: v.message.slice(v.message.lastIndexOf(': ') + 2) })),
     [
-      { line: 2, selector: '.bad-both:focus-visible' },
-      { line: 3, selector: '.bad-zero:focus-visible' },
-      { line: 4, selector: '.bad-has-no-ring:focus-visible' },
-      { line: 6, selector: '.bad-partial-a:focus-visible, .bad-partial-b:focus-visible' },
+      { line: 2, rule: 'focus-ring-erasure', selector: '.bad-both:focus-visible' },
+      { line: 3, rule: 'focus-ring-erasure', selector: '.bad-zero:focus-visible' },
+      { line: 4, rule: 'focus-ring-erasure', selector: '.bad-has-no-ring:focus-visible' },
+      { line: 6, rule: 'focus-ring-erasure', selector: '.bad-partial-a:focus-visible, .bad-partial-b:focus-visible' },
     ],
   )
 
-  const clean = findFocusRingErasureRules(`/* 1 */
+  const clean = scanPluginCssUiHygiene(
+    'focus-clean.css',
+    `/* 1 */
 .ok-shadow:focus-visible { outline: none; box-shadow: 0 0 0 1px var(--border-focus); }
 .ok-border:focus-visible { outline: none; box-shadow: none; border-color: var(--border-focus); }
 .ok-border-shorthand:focus-visible { outline: 0; box-shadow: none; border: 1px solid var(--accent); }
@@ -1521,13 +1533,13 @@ test('css-hygiene: findFocusRingErasureRules rejects :focus-visible erasing both
 .resizer:focus-visible { outline: none; box-shadow: none; }
 .resizer:focus-visible::after { opacity: 1; background: var(--accent); }
 @keyframes spin { from { outline: none; box-shadow: none; } to { opacity: 1; } }
-`)
+`,
+  )
   assert.deepEqual(clean, [])
 })
 
 test('ui-hygiene: keyboard hygiene rules enforce no-positive-tabindex, no-nested-interactive, no-unconditional-keydown-stop, and no-raw-global-keydown-in-plugin', () => {
-  const badPlugin = analyzeUiSource(
-    ts,
+  const badPlugin = scanPluginTsxUiHygiene(
     'packages/plugins/src/demo/client/index.tsx',
     `import { Button, IconButton } from '@helmx/ui'
 export function BadKeyboard({ active }: { active: boolean }) {
@@ -1551,7 +1563,7 @@ export function BadKeyboard({ active }: { active: boolean }) {
 `,
   )
   assert.deepEqual(
-    badPlugin.violations.map((v) => ({ line: v.line, rule: v.rule })),
+    badPlugin.map((v) => ({ line: v.line, rule: v.rule })),
     [
       { line: 3, rule: 'no-raw-global-keydown-in-plugin' },
       { line: 4, rule: 'no-raw-global-keydown-in-plugin' },
@@ -1569,8 +1581,7 @@ export function BadKeyboard({ active }: { active: boolean }) {
     ],
   )
 
-  const cleanPlugin = analyzeUiSource(
-    ts,
+  const cleanPlugin = scanPluginTsxUiHygiene(
     'packages/plugins/src/demo/client/clean.tsx',
     `import { Button, IconButton, Screen } from '@helmx/ui'
 export function CleanKeyboard({ active, refEl }: { active: boolean; refEl: HTMLElement | null }) {
@@ -1608,11 +1619,10 @@ export function CleanKeyboard({ active, refEl }: { active: boolean; refEl: HTMLE
 }
 `,
   )
-  assert.deepEqual(cleanPlugin.violations, [])
+  assert.deepEqual(cleanPlugin, [])
 
   // Host @helmx/web files are exempt from plugin-only no-raw-global-keydown-in-plugin
-  const hostWeb = analyzeUiSource(
-    ts,
+  const hostWeb = scanPluginTsxUiHygiene(
     'packages/web/src/shell/global-keys.tsx',
     `export function HostShell() {
   window.addEventListener('keydown', () => {})
@@ -1621,7 +1631,7 @@ export function CleanKeyboard({ active, refEl }: { active: boolean; refEl: HTMLE
 }
 `,
   )
-  assert.deepEqual(hostWeb.violations, [])
+  assert.deepEqual(hostWeb, [])
 })
 
 test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx and packages/plugins/src/*/client/**/*.tsx, sorted', () => {

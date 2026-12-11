@@ -45,7 +45,15 @@ export {
   type ClientCompileResult,
   type ClientNpmRoot,
 } from './client-compiler.js';
-export { buildPluginClientBundleDir } from './prebuilt-client.js';
+export {
+  assertContainedInPluginDir,
+  type PluginContainmentErrorOptions,
+} from './client-paths.js';
+export {
+  assertOutDirDoesNotEncloseRoot,
+  buildPluginClientBundleDir,
+  resolveOutDirReal,
+} from './prebuilt-client.js';
 export {
   buildPluginStandaloneBundle,
   STANDALONE_BUNDLE_SIZE_WARNING_BYTES,

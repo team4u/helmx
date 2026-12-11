@@ -22,7 +22,13 @@ import {
   assertPrebuiltClientManifest,
   prebuiltChunkFileName,
 } from '@helmx/protocol'
-import { buildPluginClientBundleDir, installNodeChunkBridge } from '../src/index.js'
+import {
+  assertContainedInPluginDir,
+  assertOutDirDoesNotEncloseRoot,
+  buildPluginClientBundleDir,
+  installNodeChunkBridge,
+  resolveOutDirReal,
+} from '../src/index.js'
 import { writePrebuiltModuleArtifacts } from '../src/client-artifacts.js'
 
 let workDir: string
@@ -354,6 +360,17 @@ test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while r
   assert.ok(symNestedRes.manifest.modules['index.tsx'])
   assert.equal(readFileSync(sourceFile, 'utf8'), 'export const KeepMe = () => "intact"\n')
   assert.equal(readFileSync(cardFile, 'utf8'), 'export const Card = () => "card"\n')
+
+  // 4. Direct root exports for CLI path-safety convergence: non-directory parent & enclosing outDir guards.
+  const pluginReal = resolveOutDirReal('test:overlap', pluginDir)
+  assert.throws(
+    () => assertContainedInPluginDir(pluginDir, pluginDir, pluginReal, './lib/helper.mjs/sub', join(libFile, 'sub'), 'clientRoot'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition' && /parent is not a directory/.test(err.message),
+  )
+  assert.throws(
+    () => assertOutDirDoesNotEncloseRoot('test:overlap', 'plugin directory', pluginReal, pluginDir, pluginReal),
+    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition' && /equals or encloses plugin directory/.test(err.message),
+  )
 })
 
 test('buildPluginClientBundleDir: emitGzip=false writes plaintext .mjs/.js and manifest.json without .gz siblings', async () => {

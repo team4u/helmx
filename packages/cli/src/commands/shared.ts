@@ -143,12 +143,6 @@ export function resolveConversationTargets(
   throw new CliError('missing conversation target: pass one or more <id> arguments or --current (reads HELMX_CONVERSATION_ID)', 'missing_conversation_target')
 }
 
-/** Check whether `target` resolves outside `base` (using relative path inspection). */
-export function isOutsideDir(base: string, target: string): boolean {
-  const rel = path.relative(base, target)
-  return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
-}
-
 /**
  * Guard against operating on the executing conversation itself when running inside a
  * Hub-managed tool process (`HELMX_ENV=1` + matching `HELMX_CONVERSATION_ID`).

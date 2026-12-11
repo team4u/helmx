@@ -2,9 +2,10 @@
  * Focused registration-time validators for `CapabilityRegistry.registerAction`.
  *
  * Mechanical shape checks compile from `@helmx/protocol`'s `ACTION_SPEC_SCHEMAS` via
- * `compileValidator`; cross-field & security invariants (prototype keys, `inputSchema.properties`
- * bindings, CLI flag collisions, provider tool naming, core namespace locks, intra-plugin
- * uniqueness) remain explicit.
+ * `compileValidator`; CLI extension metadata (`positional`, `timeoutMs`, `defaultCwd`,
+ * `resultExtract`, `jsonFileFields`) delegates to `@helmx/protocol`'s shared
+ * `validateActionCliExtensions`; provider tool naming, core namespace locks, and intra-plugin
+ * uniqueness remain here.
  */
 import {
   ACTION_SPEC_SCHEMAS,
@@ -16,6 +17,7 @@ import {
   isJsonObject,
   isPlainObject,
   stripBuiltinNamespace,
+  validateActionCliExtensions,
   type CompiledSchemaValidator,
   type ConversationScope,
   type PluginActionSpec,
@@ -25,22 +27,11 @@ import {
 import { assertConversationScope, assertValidId } from './shared.js';
 
 export const PROVIDER_SAFE_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
-const FORBIDDEN_CLI_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const CLI_RESERVED_FLAG_NAMES = new Set(['json', 'help', 'input', 'current', 'h']);
 export const KERNEL_TOOL_NAME_SET: ReadonlySet<string> = new Set<string>(KERNEL_TOOL_NAMES);
 const CORE_CLI_COMMAND_PATH_SET: ReadonlySet<string> = new Set<string>(CORE_CLI_COMMAND_PATHS);
 export const CORE_CLI_COMMAND_SEGMENT_LIST: ReadonlyArray<readonly string[]> = CORE_CLI_COMMAND_PATHS.map((p) => p.split(' '));
 
 const CLI_COMMAND_VALIDATOR = compileValidator<readonly string[]>(ACTION_SPEC_SCHEMAS.cliCommand);
-const CLI_POSITIONAL_VALIDATOR = compileValidator<{ field: string; required?: boolean; readFileInto?: string }>(
-  ACTION_SPEC_SCHEMAS.cliPositionalItem,
-);
-const CLI_DEFAULT_CWD_VALIDATOR = compileValidator<{ field: string; nodeIdField?: string; unlessFields?: string[] }>(
-  ACTION_SPEC_SCHEMAS.cliDefaultCwd,
-);
-const CLI_RESULT_EXTRACT_VALIDATOR = compileValidator<{ path: string[]; requiresFlag?: string }>(
-  ACTION_SPEC_SCHEMAS.cliResultExtract,
-);
 const EXPOSE_AS_TOOL_VALIDATOR = compileValidator<{
   name?: string;
   description?: string;
@@ -48,8 +39,6 @@ const EXPOSE_AS_TOOL_VALIDATOR = compileValidator<{
   formatOutput?: unknown;
 }>(ACTION_SPEC_SCHEMAS.exposeAsToolObject);
 const VISIBILITY_VALIDATOR = compileValidator<PluginActionVisibility>(ACTION_SPEC_SCHEMAS.visibility);
-
-const cliKebabCase = (name: string): string => name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
 
 function failSpec(message: string, details?: Record<string, unknown>): never {
   throw new HelmxError('invalid_action_spec', message, 400, details);
@@ -170,150 +159,19 @@ export function validateActionBasics<TIn, TOut>(
   }
 }
 
-function requireCliProperties<TIn, TOut>(
-  pluginId: string,
-  spec: RegistrableActionSpec<TIn, TOut>,
-  feature: string,
-): Record<string, unknown> {
-  if (spec.inputSchema.type === 'object' && isJsonObject(spec.inputSchema.properties)) {
-    return spec.inputSchema.properties as Record<string, unknown>;
-  }
-  failSpec(`Plugin ${pluginId} action ${spec.id} declared ${feature}, but inputSchema is not an object with properties`);
-}
-
-function assertSafeCliFieldRef(
-  pluginId: string,
-  actionId: string,
-  field: unknown,
-  label: string,
-  properties: Record<string, unknown>,
-  expectedType?: 'string' | 'boolean',
-): string {
-  const prefix = `Plugin ${pluginId} action ${actionId} ${label}`;
-  if (typeof field !== 'string' || field.length === 0) failSpec(`${prefix} must be a non-empty string`);
-  if (FORBIDDEN_CLI_FIELD_KEYS.has(field)) failSpec(`${prefix} "${field}" is forbidden (prototype key)`);
-  if (!Object.hasOwn(properties, field)) failSpec(`${prefix} "${field}" is not in inputSchema.properties`);
-  if (expectedType !== undefined) {
-    const prop = properties[field] as { type?: unknown } | null | undefined;
-    if (prop === null || typeof prop !== 'object' || prop.type !== expectedType) {
-      failSpec(`${prefix} "${field}" must have type: ${expectedType}`);
-    }
-  }
-  return field;
-}
-
 export function validateActionCliConfig<TIn, TOut>(pluginId: string, spec: RegistrableActionSpec<TIn, TOut>): void {
   const cli = spec.cli;
   if (cli === undefined) return;
-  const prefix = `Plugin ${pluginId} action ${spec.id}`;
-  if (cli.command !== undefined) parseActionShape(CLI_COMMAND_VALIDATOR, cli.command, `${prefix} cli.command`);
-  if (cli.positional !== undefined) {
-    if (!Array.isArray(cli.positional)) failSpec(`${prefix} cli.positional must be an array`);
-    validateCliPositionals(pluginId, spec.id, cli.positional, requireCliProperties(pluginId, spec, 'cli.positional'));
-  }
-  if (cli.timeoutMs !== undefined && (typeof cli.timeoutMs !== 'number' || !Number.isFinite(cli.timeoutMs) || cli.timeoutMs < 0)) {
-    failSpec(`${prefix} cli.timeoutMs must be a finite number >= 0 (0 disables timeout)`);
-  }
-  if (cli.defaultCwd !== undefined) {
-    const props = requireCliProperties(pluginId, spec, 'cli.defaultCwd');
-    const cfg = parseActionShape(CLI_DEFAULT_CWD_VALIDATOR, cli.defaultCwd, `${prefix} cli.defaultCwd`, true);
-    assertSafeCliFieldRef(pluginId, spec.id, cfg.field, 'cli.defaultCwd.field', props, 'string');
-    if (cfg.nodeIdField !== undefined) {
-      assertSafeCliFieldRef(pluginId, spec.id, cfg.nodeIdField, 'cli.defaultCwd.nodeIdField', props, 'string');
-    }
-    for (const item of cfg.unlessFields ?? []) {
-      assertSafeCliFieldRef(pluginId, spec.id, item, 'cli.defaultCwd.unlessFields[]', props);
-    }
-  }
-  if (cli.jsonFileFields !== undefined) {
-    validateCliJsonFileFields(
-      pluginId,
-      spec.id,
-      cli.jsonFileFields,
-      requireCliProperties(pluginId, spec, 'cli.jsonFileFields'),
-      cli.resultExtract !== undefined,
-    );
-  }
-  if (cli.resultExtract !== undefined) {
-    const props = requireCliProperties(pluginId, spec, 'cli.resultExtract');
-    const cfg = parseActionShape(CLI_RESULT_EXTRACT_VALIDATOR, cli.resultExtract, `${prefix} cli.resultExtract`, true);
-    if (cfg.path.some((seg) => FORBIDDEN_CLI_FIELD_KEYS.has(seg))) {
-      failSpec(`${prefix} cli.resultExtract.path segments must be safe non-empty strings`);
-    }
-    if (cfg.requiresFlag !== undefined) {
-      assertSafeCliFieldRef(pluginId, spec.id, cfg.requiresFlag, 'cli.resultExtract.requiresFlag', props, 'boolean');
-    }
-    for (const propName of Object.keys(props)) {
-      if (cliKebabCase(propName) === 'result-only') {
-        failSpec(`${prefix} cli.resultExtract "--result-only" collides with property "${propName}"`);
-      }
-    }
-  }
-}
-
-function validateCliJsonFileFields(
-  pluginId: string,
-  actionId: string,
-  raw: unknown,
-  properties: Record<string, unknown>,
-  hasResultExtract: boolean,
-): void {
-  const prefix = `Plugin ${pluginId} action ${actionId} cli.jsonFileFields`;
-  if (!Array.isArray(raw) || raw.length === 0) failSpec(`${prefix} must be a non-empty string array`);
-  const propFlags = new Set(Object.keys(properties).map(cliKebabCase));
-  const seenFields = new Set<string>();
-  const seenFlags = new Set<string>();
-  for (const item of raw) {
-    const field = assertSafeCliFieldRef(pluginId, actionId, item, 'cli.jsonFileFields[]', properties);
-    if (seenFields.has(field)) failSpec(`${prefix} duplicates field "${field}"`);
-    seenFields.add(field);
-    const derivedFlag = `${cliKebabCase(field)}-file`;
-    if (
-      CLI_RESERVED_FLAG_NAMES.has(derivedFlag) ||
-      (hasResultExtract && derivedFlag === 'result-only') ||
-      propFlags.has(derivedFlag) ||
-      seenFlags.has(derivedFlag)
-    ) {
-      failSpec(`${prefix} derived flag "--${derivedFlag}" collides with an existing or reserved flag`);
-    }
-    seenFlags.add(derivedFlag);
-  }
-}
-
-function validateCliPositionals(
-  pluginId: string,
-  actionId: string,
-  positional: readonly unknown[],
-  properties: Record<string, unknown>,
-): void {
-  const prefix = `Plugin ${pluginId} action ${actionId} cli.positional`;
-  const writeTargets = new Set<string>();
-  let seenOptional = false;
-  for (const pos of positional) {
-    const item = parseActionShape(CLI_POSITIONAL_VALIDATOR, pos, `${prefix}[]`, true);
-    for (const name of [item.field, item.readFileInto] as const) {
-      if (name === undefined) continue;
-      if (FORBIDDEN_CLI_FIELD_KEYS.has(name)) failSpec(`${prefix} field name "${name}" is forbidden (prototype key)`);
-      if (writeTargets.has(name)) {
-        failSpec(`${prefix} duplicates write target "${name}" (field and readFileInto must not overlap)`);
-      }
-      writeTargets.add(name);
-      if (!Object.hasOwn(properties, name)) failSpec(`${prefix} field "${name}" is not in inputSchema.properties`);
-    }
-    if (item.readFileInto !== undefined) {
-      const target = properties[item.readFileInto] as { type?: unknown } | null | undefined;
-      if (target === null || typeof target !== 'object' || target.type !== 'string') {
-        failSpec(`${prefix} "${item.field}" readFileInto target "${item.readFileInto}" must have type: string`);
-      }
-    }
-    if (item.required === true) {
-      if (seenOptional) {
-        failSpec(`${prefix} required field "${item.field}" appears after an optional positional (required fields must be contiguous)`);
-      }
-    } else {
-      seenOptional = true;
-    }
-  }
+  const subject = `Plugin ${pluginId} action ${spec.id}`;
+  if (!isPlainObject(cli)) failSpec(`${subject} cli must be an object`);
+  if (cli.command !== undefined) parseActionShape(CLI_COMMAND_VALIDATOR, cli.command, `${subject} cli.command`);
+  validateActionCliExtensions(cli, spec.inputSchema, {
+    subject,
+    fail: failSpec,
+    requireSchemaObjectType: true,
+    requirePropertiesForPositional: true,
+    rejectReservedPositionalFields: false,
+  });
 }
 
 export function parseExposeAsToolSpec<TIn, TOut>(

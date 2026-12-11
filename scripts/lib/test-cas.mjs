@@ -84,6 +84,7 @@ const ROOT_GLOBAL_FILES = [
   'tsconfig.build.json',
   'tsconfig.check.json',
   'tsconfig.scripts.json',
+  path.join('packages', 'plugin-build', 'src', 'plugin-ui-hygiene.ts'),
   '.oxlintrc.json',
   'vitest.config.ts',
   path.join('.github', 'workflows', 'ci.yml'),

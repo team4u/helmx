@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
 import { createTimelineToolCallsStore } from '@helmx/plugin-client'
-import { assetsApi, conversationsApi, ApiClientError } from '../src/lib/api.js'
+import { assetsApi, conversationsApi, coreRpc, ApiClientError } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { collectSubtreeIds } from '../src/conversation/ancestry-model.js'
 
@@ -981,21 +981,21 @@ test('withdraw 与 submitInput(replaceFromEntryId)：请求体构造与非法 su
   assert.deepEqual(captured[4]!.body, { text: '普通', origin: 'human' })
 })
 
-test('Web API 契约平权：conversationsApi.list(ownedBy/all/parent) / assetsApi.refreshModels(force)', async (t) => {
+test('Web API 契约平权：coreRpc conversations.list(ownedBy/all/parent) / assetsApi.refreshModels(force)', async (t) => {
   const captured = stubFetchOnce(t, () => [])
 
-  // conversationsApi.list: 透传 ownedBy / topLevelOnly / all / parent 与既有过滤项
-  await conversationsApi.list({ profileId: 'assistant', status: 'working', ownedBy: 'helmx', all: true })
+  // coreRpc conversations.list: 透传 ownedBy / topLevelOnly / all / parent 与既有过滤项
+  await coreRpc.call('conversations.list', { profileId: 'assistant', status: 'working', ownedBy: 'helmx', all: true })
   assert.equal(captured[0]!.path, '/api/conversations?profileId=assistant&status=working&ownedBy=helmx&all=true')
-  await conversationsApi.list({ parent: 7, tag: 'review', ownedBy: 'human' })
+  await coreRpc.call('conversations.list', { parentConversationId: 7, tag: 'review', ownedBy: 'human' })
   assert.equal(captured[1]!.path, '/api/conversations?tag=review&ownedBy=human&parent=7')
-  await conversationsApi.list({ all: false })
+  await coreRpc.call('conversations.list', { all: false })
   assert.equal(captured[2]!.path, '/api/conversations?all=false')
-  await conversationsApi.list()
+  await coreRpc.call('conversations.list')
   assert.equal(captured[3]!.path, '/api/conversations')
-  await conversationsApi.list({ topLevelOnly: true })
+  await coreRpc.call('conversations.list', { topLevelOnly: true })
   assert.equal(captured[4]!.path, '/api/conversations?topLevelOnly=true')
-  await conversationsApi.list({ topLevelOnly: false })
+  await coreRpc.call('conversations.list', { topLevelOnly: false })
   assert.equal(captured[5]!.path, '/api/conversations?topLevelOnly=false')
 
   // submitInput 透传 whenPendingAsk

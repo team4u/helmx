@@ -33,6 +33,8 @@ export declare function analyzeTestSource(
   existingSourceFile?: ts.SourceFile,
 ): HygieneReport
 export declare function collectAllTestFiles(repoRoot: string): string[]
+export declare function collectSourceCssFiles(repoRoot: string): string[]
+export declare function collectSourceUiFiles(repoRoot: string): string[]
 export declare function toPosixPath(filePath: string): string
 export declare function resolveInRepoRelativePath(
   repoRoot: string,

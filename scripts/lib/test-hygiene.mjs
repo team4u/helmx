@@ -667,8 +667,23 @@ export function analyzeTestSource(ts, filePath, source, existingSourceFile = und
   return { violations, stats };
 }
 
-/** Collect all test files across the repo (same enumeration scope as scripts/test-suites.mjs: *.test.ts / *.test.tsx under each package's test dir, subdirectories included). */
-export function collectAllTestFiles(repoRoot) {
+function walkFiles(dir, prefix, match, files) {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      walkFiles(path.join(dir, entry.name), `${prefix}/${entry.name}`, match, files);
+    } else if (entry.isFile() && match(entry.name)) {
+      files.push(`${prefix}/${entry.name}`);
+    }
+  }
+}
+
+function collectPackageSubdirFiles(repoRoot, subDir, match) {
   const packagesDir = path.join(repoRoot, 'packages');
   let entries;
   try {
@@ -677,24 +692,45 @@ export function collectAllTestFiles(repoRoot) {
     return [];
   }
   const files = [];
-  const walkTestDir = (dir, prefix) => {
-    let testEntries;
-    try {
-      testEntries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const f of testEntries) {
-      if (f.isFile() && TEST_SUFFIXES.some((s) => f.name.endsWith(s))) {
-        files.push(`${prefix}/${f.name}`);
-      } else if (f.isDirectory()) {
-        walkTestDir(path.join(dir, f.name), `${prefix}/${f.name}`);
-      }
-    }
-  };
   for (const e of entries) {
-    if (!e.isDirectory()) continue;
-    walkTestDir(path.join(packagesDir, e.name, 'test'), `packages/${e.name}/test`);
+    if (e.isDirectory()) {
+      walkFiles(path.join(packagesDir, e.name, subDir), `packages/${e.name}/${subDir}`, match, files);
+    }
+  }
+  return files.sort();
+}
+
+/** Collect all test files across the repo (same enumeration scope as scripts/test-suites.mjs: *.test.ts / *.test.tsx under each package's test dir, subdirectories included). */
+export function collectAllTestFiles(repoRoot) {
+  return collectPackageSubdirFiles(repoRoot, 'test', (name) => TEST_SUFFIXES.some((s) => name.endsWith(s)));
+}
+
+/** Collect source stylesheets: every .css under packages/<name>/src (recursive); test fixtures and dist are out of scope. */
+export function collectSourceCssFiles(repoRoot) {
+  return collectPackageSubdirFiles(repoRoot, 'src', (name) => name.endsWith('.css'));
+}
+
+/**
+ * Collect business UI TSX files across the repo:
+ * - `packages/web/src/**\/*.tsx`
+ * - `packages/plugins/src/*\/client/**\/*.tsx`
+ * Returns sorted POSIX repo-relative paths.
+ */
+export function collectSourceUiFiles(repoRoot) {
+  const files = [];
+  const isTsx = (name) => name.endsWith('.tsx');
+  walkFiles(path.join(repoRoot, 'packages', 'web', 'src'), 'packages/web/src', isTsx, files);
+  const pluginsSrcDir = path.join(repoRoot, 'packages', 'plugins', 'src');
+  let pluginEntries;
+  try {
+    pluginEntries = readdirSync(pluginsSrcDir, { withFileTypes: true });
+  } catch {
+    pluginEntries = [];
+  }
+  for (const entry of pluginEntries) {
+    if (entry.isDirectory()) {
+      walkFiles(path.join(pluginsSrcDir, entry.name, 'client'), `packages/plugins/src/${entry.name}/client`, isTsx, files);
+    }
   }
   return files.sort();
 }

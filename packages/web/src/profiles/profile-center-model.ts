@@ -1,5 +1,6 @@
 import type {
   ConversationSummary,
+  CoreRpcInput,
   HostModelsSlice,
   PluginSummary,
   ProfileStarterPrompt,
@@ -14,7 +15,7 @@ import {
   hasTemplateSlots,
   isValidCoreOwnerId,
 } from '@helmx/protocol/browser'
-import { assetsApi } from '../lib/api.js'
+import { coreRpc } from '../lib/api.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
@@ -363,12 +364,11 @@ export function summarizeProfileActivity(
 
 /** Profile HTTP API facade. */
 export const profilesApi = {
-  list: () => assetsApi.listProfiles(),
-  get: (id: string) => assetsApi.getProfile(id),
-  create: (profile: Profile) => assetsApi.createProfile(profile),
+  get: (id: string) => coreRpc.call('profiles.get', { id }),
+  create: (profile: Profile) => coreRpc.call('profiles.create', profile as CoreRpcInput<'profiles.create'>),
   update: (id: string, profile: Omit<Profile, 'id'> & { id?: string }) =>
-    assetsApi.updateProfile(id, profile),
-  delete: (id: string) => assetsApi.deleteProfile(id),
+    coreRpc.call('profiles.update', { profileId: id, ...profile } as CoreRpcInput<'profiles.update'>),
+  delete: (id: string) => coreRpc.call('profiles.delete', { id }),
 }
 
 // ---------------------------------------------------------------------------

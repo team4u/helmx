@@ -5,7 +5,7 @@
  * and resets all in-memory state cleanly as soon as the last subscriber unmounts.
  */
 import { useEffect, useState } from 'react'
-import { apiRequest } from '../lib/api.js'
+import { coreRpc } from '../lib/api.js'
 
 export interface HubUpdateStatusSnapshot {
   active?: boolean
@@ -64,7 +64,7 @@ export function publishHubUpdateStatus(next: HubUpdateStatusSnapshot): void {
 
 export async function fetchHubUpdateStatusOnce(signal?: AbortSignal): Promise<HubUpdateStatusSnapshot | null> {
   try {
-    return await apiRequest<HubUpdateStatusSnapshot>('GET', '/api/hub-update/status', undefined, signal)
+    return await coreRpc.request<HubUpdateStatusSnapshot>('GET', '/api/hub-update/status', undefined, signal !== undefined ? { signal } : undefined)
   } catch {
     return null
   }

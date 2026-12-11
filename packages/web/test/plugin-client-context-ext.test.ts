@@ -244,28 +244,28 @@ test('ctx.openWorkbench(panelId, params)：自动补全短面板 ID、写入 wor
   const ctx = createPluginClientContext(createPluginClientHostPort(store), 'builtin:workflow', 1)
 
   ctx.openWorkbench('tasks', { runId: 'wf_99', nodeId: 'step1' })
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, true)
-  assert.equal(store.getWorkbenchSlice().workbenchTab, 'plugin:builtin:workflow/tasks')
-  assert.deepEqual(store.getWorkbenchSlice().workbenchParams, {
+  assert.equal(store.zustand.getState().workbench.workbenchOpen, true)
+  assert.equal(store.zustand.getState().workbench.workbenchTab, 'plugin:builtin:workflow/tasks')
+  assert.deepEqual(store.zustand.getState().workbench.workbenchParams, {
     tab: 'plugin:builtin:workflow/tasks',
     conversationId: 1,
     params: { runId: 'wf_99', nodeId: 'step1' },
   })
 
   // 同 run 再次触发：生成新 params 对象引用以允许面板再次聚焦
-  const prevParamsRef = store.getWorkbenchSlice().workbenchParams?.params
+  const prevParamsRef = store.zustand.getState().workbench.workbenchParams?.params
   ctx.openWorkbench('tasks', { runId: 'wf_99' })
-  assert.notEqual(store.getWorkbenchSlice().workbenchParams?.params, prevParamsRef)
+  assert.notEqual(store.zustand.getState().workbench.workbenchParams?.params, prevParamsRef)
 
   // 手动切换页签或关闭工作台自动清理过期 workbenchParams
   store.actions.setWorkbenchTab('artifacts')
-  assert.equal(store.getWorkbenchSlice().workbenchParams, null)
+  assert.equal(store.zustand.getState().workbench.workbenchParams, null)
 
   ctx.openWorkbench('tasks', { runId: 'wf_100' })
-  assert.deepEqual(store.getWorkbenchSlice().workbenchParams?.params, { runId: 'wf_100' })
+  assert.deepEqual(store.zustand.getState().workbench.workbenchParams?.params, { runId: 'wf_100' })
   ctx.closeWorkbench()
-  assert.equal(store.getWorkbenchSlice().workbenchOpen, false)
-  assert.equal(store.getWorkbenchSlice().workbenchParams, null)
+  assert.equal(store.zustand.getState().workbench.workbenchOpen, false)
+  assert.equal(store.zustand.getState().workbench.workbenchParams, null)
 })
 
 test('ctx.fetchRoute：宿主命名空间拼装、权威 Bearer 注入与覆写、二进制/流透传及路径越界拒绝', async (t) => {

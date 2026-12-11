@@ -1,17 +1,14 @@
 /**
  * Single-track `AskDoc` bridge for ACP permission requests, `interaction_*` questions, and
- * `elicitation` forms, plus deterministic JSON Schema extraction & validation helpers.
+ * `elicitation` forms.
  */
 import {
-  compileValidator,
-  formatValidationIssues,
   isJsonObject,
   type AskAnswers,
   type AskCreateSpec,
   type AskFieldOption,
   type AskFieldSpec,
   type HelmxHostApi,
-  type JsonSchema,
 } from '@helmx/protocol'
 import { ACP_PLUGIN_ID, type AcpApprovalMode } from './contracts.js'
 
@@ -294,105 +291,4 @@ function coerceElicitationAnswers(
     }
   }
   return out
-}
-
-// ---------------------------------------------------------------------------
-// Structured Output (`request.schema`) helpers
-// ---------------------------------------------------------------------------
-
-export function buildSchemaPromptSuffix(schema: JsonSchema): string {
-  return [
-    '',
-    '<structured_output_requirement>',
-    'Return ONLY a single valid JSON value conforming strictly to the following JSON Schema (no surrounding prose or markdown fences):',
-    JSON.stringify(schema),
-    '</structured_output_requirement>',
-  ].join('\n')
-}
-
-export function buildSchemaRetryPrompt(schema: JsonSchema, reason: string): string {
-  return [
-    'Your previous response did not satisfy the required JSON Schema:',
-    reason,
-    'Reply again with ONLY a single valid JSON value matching this JSON Schema (no markdown fences or commentary):',
-    JSON.stringify(schema),
-  ].join('\n\n')
-}
-
-export function extractAndValidateJsonForSchema(
-  text: string,
-  schema: JsonSchema,
-): { ok: true; value: unknown } | { ok: false; parsed?: unknown; reason: string } {
-  const candidate = tryExtractJsonValue(text)
-  if (!candidate.parsedOk) {
-    return { ok: false, reason: `JSON parse failed: ${candidate.error}` }
-  }
-  const validator = compileValidator(schema)
-  if (validator.check(candidate.value)) {
-    return { ok: true, value: candidate.value }
-  }
-  const issues = formatValidationIssues(validator.errors(candidate.value))
-  return {
-    ok: false,
-    parsed: candidate.value,
-    reason: `Schema validation failed: ${issues}`,
-  }
-}
-
-function tryExtractJsonValue(
-  raw: string,
-): { parsedOk: true; value: unknown } | { parsedOk: false; error: string } {
-  const trimmed = raw.trim()
-  if (trimmed === '') {
-    return { parsedOk: false, error: 'empty response' }
-  }
-  // 1. Direct JSON parse
-  try {
-    return { parsedOk: true, value: JSON.parse(trimmed) }
-  } catch {
-    // Fall through to fence / balanced extraction.
-  }
-
-  // 2. Markdown ```json ... ``` or ``` ... ``` fenced block
-  const fenceRegex = /```(?:json)?\s*\r?\n([\s\S]*?)```/gi
-  let match: RegExpExecArray | null
-  let lastFenceCandidate: string | undefined
-  while ((match = fenceRegex.exec(trimmed)) !== null) {
-    if (match[1] !== undefined) lastFenceCandidate = match[1].trim()
-  }
-  if (lastFenceCandidate !== undefined && lastFenceCandidate !== '') {
-    try {
-      return { parsedOk: true, value: JSON.parse(lastFenceCandidate) }
-    } catch {
-      // Fall through to bracket scan.
-    }
-  }
-
-  // 3. First balanced JSON object or array
-  const startObj = trimmed.indexOf('{')
-  const startArr = trimmed.indexOf('[')
-  const start =
-    startObj === -1
-      ? startArr
-      : startArr === -1
-        ? startObj
-        : Math.min(startObj, startArr)
-  if (start !== -1) {
-    const endChar = trimmed[start] === '{' ? '}' : ']'
-    const end = trimmed.lastIndexOf(endChar)
-    if (end > start) {
-      try {
-        return { parsedOk: true, value: JSON.parse(trimmed.slice(start, end + 1)) }
-      } catch (err) {
-        return { parsedOk: false, error: err instanceof Error ? err.message : String(err) }
-      }
-    }
-  }
-
-  try {
-    JSON.parse(trimmed)
-  } catch (err) {
-    return { parsedOk: false, error: err instanceof Error ? err.message : String(err) }
-  }
-  return { parsedOk: false, error: 'unable to parse JSON' }
 }

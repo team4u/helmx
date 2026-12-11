@@ -611,13 +611,13 @@ describe("conversation-window-keepalive", () => {
     await mount('#/c/1', { limit: 2 })
     assert.ok(storeRef)
     assert.ok(storeRef!.getConversationDetail(1) !== undefined)
-    assert.ok(storeRef!.getConversationArtifacts(1) !== undefined)
+    assert.ok(storeRef!.getConversationArtifactsMap()[1] !== undefined)
 
     await openConversation(2)
     await openConversation(3)
     assert.equal(windowCount(), 2)
     assert.equal(storeRef!.getConversationDetail(1), undefined, '被窗口池 LRU 淘汰的会话 detail 应同步回收')
-    assert.equal(storeRef!.getConversationArtifacts(1), undefined, '被窗口池 LRU 淘汰的会话 artifacts 应同步回收')
+    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined, '被窗口池 LRU 淘汰的会话 artifacts 应同步回收')
     assert.ok(storeRef!.getConversationDetail(2) !== undefined && storeRef!.getConversationDetail(3) !== undefined)
 
     // Keep #1 absent from primary window pool (pool holds #2 and #3), then open #1 in right split
@@ -629,14 +629,14 @@ describe("conversation-window-keepalive", () => {
     await settle()
     assert.equal(windowCount(), 2, 'primary 窗口池仍只保留 #2 与 #3，不含 #1')
     assert.ok(storeRef!.getConversationDetail(1) !== undefined, '分屏中的 #1 即使不在 primary 窗口池也必须受保护保留')
-    assert.ok(storeRef!.getConversationArtifacts(1) !== undefined)
+    assert.ok(storeRef!.getConversationArtifactsMap()[1] !== undefined)
 
     await act(async () => {
       storeRef!.actions.closeRightStage()
     })
     await settle()
     assert.equal(storeRef!.getConversationDetail(1), undefined, '关闭分屏后不受保护的 #1 detail 应立即回收')
-    assert.equal(storeRef!.getConversationArtifacts(1), undefined, '关闭分屏后不受保护的 #1 artifacts 应立即回收')
+    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined, '关闭分屏后不受保护的 #1 artifacts 应立即回收')
   })
 
   test('pendingEntries ignores unloaded idle conversations and clears on detail abort or HTTP failure', async () => {

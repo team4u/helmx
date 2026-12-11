@@ -11,6 +11,7 @@ import {
   atomicWriteFile,
   atomicWriteFileSync,
   atomicWriteJson,
+  swapDirectoryAtomically,
 } from '../src/index.js'
 
 const isPosix = process.platform !== 'win32'
@@ -385,6 +386,82 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-sync')
 
       await assertNoTmpLeftovers(dir)
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('swapDirectoryAtomically swaps fresh/existing trees with rename retry, restores on failure, and honors formatRestoreError', async () => {
+    const dir = makeTempDir()
+    try {
+      const target = join(dir, 'target')
+      const staging1 = join(dir, 'staging-1')
+      const backup1 = join(dir, 'backup-1')
+      await fsp.mkdir(staging1)
+      await fsp.writeFile(join(staging1, 'v.txt'), 'v1')
+
+      // 1. Fresh swap (no existing target)
+      await swapDirectoryAtomically(staging1, target, backup1)
+      assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v1')
+      assert.equal(fs.existsSync(backup1), false)
+
+      // 2. Replace existing target with transient EPERM on rename -> retries via renameAtomically and removes backup
+      const staging2 = join(dir, 'staging-2')
+      const backup2 = join(dir, 'backup-2')
+      await fsp.mkdir(staging2)
+      await fsp.writeFile(join(staging2, 'v.txt'), 'v2')
+      const realRename = fsp.rename.bind(fsp)
+      let epermInjected = false
+      const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
+        if (!epermInjected) {
+          epermInjected = true
+          throw errnoError('EPERM')
+        }
+        return realRename(...args)
+      })
+      try {
+        await swapDirectoryAtomically(staging2, target, backup2)
+      } finally {
+        stub.mockRestore()
+      }
+      assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v2')
+      assert.equal(fs.existsSync(backup2), false)
+
+      // 3. Swap failure restores previous target and rethrows original error
+      const staging3 = join(dir, 'staging-3')
+      const backup3 = join(dir, 'backup-3')
+      await fsp.mkdir(staging3)
+      await fsp.writeFile(join(staging3, 'v.txt'), 'v3')
+      let call = 0
+      await assert.rejects(
+        swapDirectoryAtomically(staging3, target, backup3, {
+          async rename(src, dest) {
+            call += 1
+            if (call === 2) throw new Error('swap boom')
+            await realRename(src, dest)
+          },
+        }),
+        /swap boom/,
+      )
+      assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v2')
+      assert.equal(fs.existsSync(backup3), false)
+
+      // 4. Both swap and restore fail -> invokes formatRestoreError with both errors & backupDir
+      let call4 = 0
+      await assert.rejects(
+        swapDirectoryAtomically(staging3, target, backup3, {
+          async rename(src, dest) {
+            call4 += 1
+            if (call4 === 2) throw new Error('commit failed')
+            if (call4 === 3) throw new Error('restore failed')
+            await realRename(src, dest)
+          },
+          formatRestoreError: ({ swapError, restoreError, backupDir }) =>
+            new Error(`custom: ${(swapError as Error).message} | ${(restoreError as Error).message} | ${backupDir}`),
+        }),
+        new RegExp(`custom: commit failed \\| restore failed \\| ${backup3.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+      )
+      assert.equal(await fsp.readFile(join(backup3, 'v.txt'), 'utf8'), 'v2')
     } finally {
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }

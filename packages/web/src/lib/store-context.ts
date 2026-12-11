@@ -31,7 +31,6 @@ import type {
   PluginsUiSlice,
   PrefsSlice,
   ProfilesSlice,
-  StoreDomainKey,
   WorkbenchParamsState,
   WorkbenchSlice,
 } from './helmx-store.js'
@@ -202,7 +201,7 @@ export function useCatalogActions(enabled = true): ActionManifest[] {
   const value = useStore(store, (state) => {
     if (external === null) return UNSET
     if (!enabled) return EMPTY_ACTIONS_LIST
-    return state === UNSET ? external.getActionsList() : state.catalog.actions
+    return state === UNSET ? external.zustand.getState().catalog.actions : state.catalog.actions
   })
   if (value !== UNSET) return value
   throw new Error('useHelmxStore must be called inside <HelmxStoreProvider>')
@@ -445,7 +444,6 @@ export type {
   PluginsUiSlice,
   PrefsSlice,
   ProfilesSlice,
-  StoreDomainKey,
   WorkbenchParamsState,
   WorkbenchSlice,
 }

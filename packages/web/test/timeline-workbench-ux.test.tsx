@@ -362,7 +362,7 @@ describe("timeline-workbench-ux", () => {
       workbenchBtn.click()
     })
     assert.equal(baseStore.getRightOpen(), false)
-    assert.equal(baseStore.getLocationTargetsSlice().rightCollapsed, true)
+    assert.equal(baseStore.zustand.getState().locationTargets.rightCollapsed, true)
     assert.ok(baseStore.getRightStage().tabs.length > 0, '工作台收起应无损保留后台标签页')
 
     // 3) 统一右舞台会话态：零嵌套内联表面条、无冗余 [×]/工作台按钮，仅保留 [Move to main] 与更多菜单
@@ -771,7 +771,7 @@ describe("timeline-workbench-ux", () => {
           `${trigger.name} 窄屏下绝不能向 rightStage.tabs 插入主会话`,
         )
         assert.equal(narrowStore.getRightOpen(), false)
-        assert.equal(narrowStore.getLocationTargetsSlice().rightCollapsed, true)
+        assert.equal(narrowStore.zustand.getState().locationTargets.rightCollapsed, true)
         assert.equal(narrowStore.getRightMaximized(), false)
         assert.equal(narrowStore.getNavSlice().focusedPanel, 'primary')
 
@@ -784,7 +784,7 @@ describe("timeline-workbench-ux", () => {
         trigger.invoke(maxStore)
         assert.deepEqual(maxStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
         assert.equal(maxStore.getRightOpen(), false)
-        assert.equal(maxStore.getLocationTargetsSlice().rightCollapsed, true)
+        assert.equal(maxStore.zustand.getState().locationTargets.rightCollapsed, true)
         assert.equal(maxStore.getRightMaximized(), false)
         assert.equal(maxStore.getNavSlice().focusedPanel, 'primary')
 
@@ -796,7 +796,7 @@ describe("timeline-workbench-ux", () => {
         trigger.invoke(inlineStore)
         assert.deepEqual(inlineStore.getRightStage().tabs, [{ kind: 'conversation', conversationId: 11 }])
         assert.equal(inlineStore.getRightOpen(), true)
-        assert.equal(inlineStore.getLocationTargetsSlice().rightCollapsed, false)
+        assert.equal(inlineStore.zustand.getState().locationTargets.rightCollapsed, false)
         assert.equal(inlineStore.getNavSlice().focusedPanel, 'primary')
       }
 
@@ -1316,7 +1316,7 @@ describe("timeline-workbench-ux", () => {
     await act(async () => {
       store.actions.setWorkbenchTab('artifacts')
     })
-    assert.equal(store.getWorkbenchSlice().workbenchParams, null)
+    assert.equal(store.zustand.getState().workbench.workbenchParams, null)
     await act(async () => {
       store.actions.setWorkbenchTab('plugin:sample/tasks')
     })

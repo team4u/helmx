@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { authApi } from '../lib/api.js'
+import { coreRpc } from '../lib/api.js'
 import { Button, Card, Field, HelmxIcon, IconButton, Input, Stack } from '@helmx/ui'
 import { useAuthConnection, useStoreActions, useThemePreferencesState } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -39,8 +39,8 @@ export function AuthGate() {
     setSubmitting(true)
     try {
       const res = isSetup
-        ? await authApi.setup(password)
-        : await authApi.login(password)
+        ? await coreRpc.call('auth.setup', { password })
+        : await coreRpc.call('auth.login', { password })
       await onAuthenticated(res.token)
     } catch (err) {
       // err.message stays verbatim (server/execution text); only the generic fallback is locale copy.

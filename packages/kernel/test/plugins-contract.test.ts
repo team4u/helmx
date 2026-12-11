@@ -938,4 +938,49 @@ test('action cli extensions: accepts valid specs and rejects bad refs, flag coll
       }),
     'invalid_action_spec',
   );
+
+  // Positional / timeoutMs / prototype-key / typeless-schema guards wrap as HelmxError('invalid_action_spec')
+  const invalidCliCases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+    ['p:badpos-dup', baseSchema as Record<string, unknown>, { positional: [{ field: 'cwd' }, { field: 'cwd' }] }],
+    ['p:badpos-order', baseSchema as Record<string, unknown>, { positional: [{ field: 'cwd' }, { field: 'nodeId', required: true }] }],
+    ['p:badpos-proto', baseSchema as Record<string, unknown>, { positional: [{ field: '__proto__' }] }],
+    ['p:badpos-target', baseSchema as Record<string, unknown>, { positional: [{ field: 'cwd', readFileInto: 'wait' }] }],
+    ['p:badpos-noprops', { type: 'object' }, { positional: [] }],
+    ['p:badcwd-notype', { properties: { cwd: { type: 'string' } } }, { defaultCwd: { field: 'cwd' } }],
+    ['p:badtimeout', baseSchema as Record<string, unknown>, { timeoutMs: -5 }],
+  ];
+  for (const [id, inputSchema, cli] of invalidCliCases) {
+    await assertRejectsCode(
+      () =>
+        host.register({
+          id,
+          definePlugin: (ctx) => {
+            ctx.action({
+              id: 'a',
+              description: 'bad',
+              inputSchema,
+              outputSchema: { type: 'object' },
+              cli: cli as never,
+              handler: async () => ({}),
+            });
+          },
+        }),
+      'invalid_action_spec',
+    );
+  }
+
+  // Kernel registration retains its own positional policy (reserved CLI flag names are rejected at CLI boundary, not kernel registration)
+  await host.register({
+    id: 'p:pos-reserved-ok',
+    definePlugin: (ctx) => {
+      ctx.action({
+        id: 'a',
+        description: 'ok at kernel boundary',
+        inputSchema: { type: 'object', properties: { current: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+        cli: { command: ['posres', 'a'], positional: [{ field: 'current' }] },
+        handler: async () => ({}),
+      });
+    },
+  });
 });

@@ -8,11 +8,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as ts from 'typescript';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
-import { collectSourceCssFiles, findFocusRingErasureRules, findUngatedHoverRules } from '../../../scripts/lib/css-hygiene.mjs';
-import { analyzeUiSource, collectSourceUiFiles } from '../../../scripts/lib/ui-hygiene.mjs';
+import { collectSourceCssFiles, collectSourceUiFiles } from '../../../scripts/lib/test-hygiene.mjs';
 import { doctorPluginDir } from '../src/plugin-doctor.js';
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../src/plugin-ui-hygiene.js';
 import { makeStubDoctorHost } from './helpers/management-host-stub.js';
@@ -452,7 +450,8 @@ export function Nested({ active, prefix, variant }: { active: boolean; prefix: s
   );
 });
 
-test('plugin-ui-hygiene TSX scanner matches AST ui-hygiene.mjs across legacy container/modal/tab/kbd edge cases and all repo UI files', () => {
+test('plugin-ui-hygiene TSX scanner enforces legacy container/modal/tab/kbd edge cases, empty files, and passes all repo UI files', () => {
+  assert.deepEqual(scanPluginTsxUiHygiene('client/empty.tsx', ''), []);
   const edgeCorpus = `import { Card, Kbd, Tabs, TabsList, TabsTrigger } from '@helmx/ui'
 export function EdgeCorpus({ active, variant, suffix }: { active: boolean; variant: string; suffix: string }) {
   return (
@@ -492,25 +491,27 @@ export function EdgeCorpus({ active, variant, suffix }: { active: boolean; varia
 `;
 
   const zeroDepEdge = scanPluginTsxUiHygiene('client/edge.tsx', edgeCorpus);
-  const astEdge = analyzeUiSource(ts, 'client/edge.tsx', edgeCorpus).violations;
-  assert.deepEqual(zeroDepEdge, astEdge, 'zero-dep scanner must match AST scanner exactly on legacy edge corpus');
-  assert.equal(zeroDepEdge.length, 17, `expected 17 intrinsic legacy violations, got ${zeroDepEdge.length}`);
+  assert.deepEqual(
+    zeroDepEdge.map((v) => ({ line: v.line, rule: v.rule })),
+    [4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((line) => ({
+      line,
+      rule: 'no-raw-control-class',
+    })),
+  );
 
   const repoFiles = collectSourceUiFiles(repoRoot);
-  assert.ok(repoFiles.length > 0, 'expected repo UI files for cross-validation');
-  const mismatches: string[] = [];
+  assert.ok(repoFiles.length > 0, 'expected repo UI files');
+  const violations: string[] = [];
   for (const rel of repoFiles) {
     const source = readFileSync(join(repoRoot, rel), 'utf8');
-    const astViolations = analyzeUiSource(ts, rel, source).violations;
-    const zeroDepViolations = scanPluginTsxUiHygiene(rel, source);
-    if (JSON.stringify(zeroDepViolations) !== JSON.stringify(astViolations)) {
-      mismatches.push(`${rel}\n  AST: ${JSON.stringify(astViolations)}\n  ZeroDep: ${JSON.stringify(zeroDepViolations)}`);
-    }
+    const found = scanPluginTsxUiHygiene(rel, source);
+    if (found.length > 0) violations.push(`${rel}: ${JSON.stringify(found)}`);
   }
-  assert.deepEqual(mismatches, [], `zero-dep scanner drifted from AST scanner:\n${mismatches.join('\n')}`);
+  assert.deepEqual(violations, [], `repo UI files have hygiene violations:\n${violations.join('\n')}`);
 });
 
-test('plugin-ui-hygiene keyboard TSX & CSS scanners match in-repo AST/CSS scanners 1:1 across edge corpus and all repo CSS files', () => {
+test('plugin-ui-hygiene keyboard TSX & CSS scanners enforce edge corpus, empty files, and pass all repo CSS files', () => {
+  assert.deepEqual(scanPluginCssUiHygiene('client/empty.css', ''), []);
   const kbCorpus = `import { Button, IconButton, Screen } from '@helmx/ui'
 export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | null }) {
   window.addEventListener('keydown', () => {})
@@ -540,8 +541,6 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
 `;
 
   const zeroDepKb = scanPluginTsxUiHygiene('client/kb.tsx', kbCorpus);
-  const astKb = analyzeUiSource(ts, 'client/kb.tsx', kbCorpus).violations;
-  assert.deepEqual(zeroDepKb, astKb, 'zero-dep TSX scanner must match AST scanner on keyboard edge corpus');
   assert.deepEqual(
     zeroDepKb.map((v) => ({ line: v.line, rule: v.rule })),
     [
@@ -572,33 +571,22 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
 .ungated:hover { color: red; }
 `;
   const zeroDepCss = scanPluginCssUiHygiene('client/kb.css', cssCorpus);
-  const expectedCss = [
-    ...findUngatedHoverRules(cssCorpus).map((v) => ({ line: v.line, rule: 'hover-media-gate' })),
-    ...findFocusRingErasureRules(cssCorpus).map((v) => ({ line: v.line, rule: 'focus-ring-erasure' })),
-  ].sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
   assert.deepEqual(
     zeroDepCss.map((v) => ({ line: v.line, rule: v.rule })),
-    expectedCss,
+    [
+      { line: 1, rule: 'focus-ring-erasure' },
+      { line: 2, rule: 'focus-ring-erasure' },
+      { line: 10, rule: 'hover-media-gate' },
+    ],
   );
-  assert.deepEqual(expectedCss, [
-    { line: 1, rule: 'focus-ring-erasure' },
-    { line: 2, rule: 'focus-ring-erasure' },
-    { line: 10, rule: 'hover-media-gate' },
-  ]);
 
   const repoCssFiles = collectSourceCssFiles(repoRoot);
-  assert.ok(repoCssFiles.length > 0, 'expected repo CSS files for cross-validation');
-  const cssMismatches: string[] = [];
+  assert.ok(repoCssFiles.length > 0, 'expected repo CSS files');
+  const cssViolations: string[] = [];
   for (const rel of repoCssFiles) {
     const css = readFileSync(join(repoRoot, rel), 'utf8');
-    const zeroDep = scanPluginCssUiHygiene(rel, css).map((v) => ({ line: v.line, rule: v.rule }));
-    const repoScan = [
-      ...findUngatedHoverRules(css).map((v) => ({ line: v.line, rule: 'hover-media-gate' })),
-      ...findFocusRingErasureRules(css).map((v) => ({ line: v.line, rule: 'focus-ring-erasure' })),
-    ].sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
-    if (JSON.stringify(zeroDep) !== JSON.stringify(repoScan)) {
-      cssMismatches.push(`${rel}\n  repo: ${JSON.stringify(repoScan)}\n  zeroDep: ${JSON.stringify(zeroDep)}`);
-    }
+    const found = scanPluginCssUiHygiene(rel, css);
+    if (found.length > 0) cssViolations.push(`${rel}: ${JSON.stringify(found)}`);
   }
-  assert.deepEqual(cssMismatches, [], `zero-dep CSS scanner drifted from css-hygiene.mjs:\n${cssMismatches.join('\n')}`);
+  assert.deepEqual(cssViolations, [], `repo CSS files have hygiene violations:\n${cssViolations.join('\n')}`);
 });

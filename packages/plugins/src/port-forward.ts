@@ -17,6 +17,7 @@ import {
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { compactOneLine, descendingSuggestScore, normalizeSearchLimit, rankSearchCandidates } from './search-utils.js'
+import { createSerialQueue } from './shared-helpers.js'
 import {
   DELETE_OUTPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
@@ -132,14 +133,9 @@ export function createPortForwardPlugin(): PluginDefinition {
       const rulesDoc = ctx.doc<PortForwardRulesDoc>(PORT_FORWARD_RULES_DOC, { items: [] }, { public: true })
       const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(PORT_FORWARD_RUNTIME_DOC, { byId: {} }, { public: true, durable: false })
 
-      let writeChain: Promise<unknown> = Promise.resolve()
+      const writeQueue = createSerialQueue()
       let cachedRules: PortForwardRule[] | undefined
 
-      const enqueueWrite = <T>(op: () => Promise<T>): Promise<T> => {
-        const run = writeChain.then(op, op)
-        writeChain = run.then(() => undefined, () => undefined)
-        return run
-      }
       const readRules = (): PortForwardRule[] => (cachedRules ??= sanitizeRulesDoc(rulesDoc.get()).items)
       const persistRules = async (items: PortForwardRule[]): Promise<void> => {
         const sanitized = sanitizeRulesDoc({ items })
@@ -185,7 +181,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         reconcile: () => manager.reconcile(),
         async stop() {
           await manager.stop()
-          await writeChain
+          await writeQueue.drain()
           cachedRules = undefined
         },
         inUse: () => manager.inUseItems(),
@@ -208,7 +204,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: CREATE_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const nodeId = normalizeNodeId(input.nodeId)
             const listenHost = normalizeHost(input.listenHost, 'listenHost', '127.0.0.1')
             const listenPort = normalizePort(input.listenPort, 'listenPort')
@@ -260,7 +256,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: UPDATE_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = input.id.trim()
             const items = readRules()
             const index = requireRuleIndex(items, id)
@@ -311,7 +307,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: DELETE_INPUT_SCHEMA,
         outputSchema: DELETE_OUTPUT_SCHEMA,
         handler: (input) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = input.id.trim()
             const items = readRules()
             requireRuleIndex(items, id)
@@ -328,7 +324,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: START_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const items = readRules()
             const index = requireRuleIndex(items, input.id.trim())
             const rule = items[index]!
@@ -348,7 +344,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: STOP_INPUT_SCHEMA,
         outputSchema: MUTATION_OUTPUT_SCHEMA,
         handler: (input) =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const id = input.id.trim()
             const items = readRules()
             const index = requireRuleIndex(items, id)
@@ -368,7 +364,7 @@ export function createPortForwardPlugin(): PluginDefinition {
         inputSchema: SCHEMA_PRIMITIVES.emptyObject,
         outputSchema: STOP_ALL_OUTPUT_SCHEMA,
         handler: () =>
-          enqueueWrite(async () => {
+          writeQueue.enqueue(async () => {
             const items = readRules()
             const now = Date.now()
             let stopped = 0

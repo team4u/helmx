@@ -18,6 +18,7 @@ import {
   startMockHub,
   useTempDir,
 } from './helpers/cli-harness.js'
+import { CliError } from '../src/errors.js'
 import { writeSdkTypesToDir } from '../src/commands/plugins-types.js'
 import { computeInputsFingerprint, verifyBuiltSdkTypesSnapshot } from '../scripts/generate-sdk-types.mjs'
 
@@ -600,6 +601,25 @@ test('plugins build: local prebuilt bundle compilation (--json, --out, --module,
   const linkedErr = parseCliError(linkedClient)
   assert.equal(linkedErr.code, 'invalid_plugin_definition')
   assert.match(linkedErr.message, /clientRoot symlink escapes plugin directory/)
+
+  // 3c. Enclosing/symlink/root outDir and non-directory parent clientRoot map cleanly to CliError(invalid_plugin_definition)
+  // without leaking HelmxError or touching source files.
+  const outSym = path.join(dataDir, 'out-symlink')
+  await fsp.symlink(customOut, outSym, 'junction')
+  for (const badOut of [pluginDir, path.dirname(pluginDir), path.join(pluginDir, 'client'), outSym, path.parse(pluginDir).root]) {
+    const res = await runCliCaptured(['plugins', 'build', pluginDir, '--out', badOut, '--json'], env)
+    assert.notEqual(res.code, 0, `expected failure for --out ${badOut}`)
+    assert.equal(parseCliError(res).code, 'invalid_plugin_definition')
+  }
+  const fileParentPlugin = path.join(dataDir, 'file-parent-pl')
+  await fsp.mkdir(fileParentPlugin, { recursive: true })
+  await fsp.writeFile(path.join(fileParentPlugin, 'blocker'), 'not a dir\n')
+  await fsp.writeFile(path.join(fileParentPlugin, 'plugin.json'), JSON.stringify({ id: 'file-parent-pl', clientRoot: './blocker/sub' }))
+  const fileParentRes = await runCliCaptured(['plugins', 'build', fileParentPlugin, '--json'], env)
+  assert.notEqual(fileParentRes.code, 0)
+  const fileParentErr = parseCliError(fileParentRes)
+  assert.equal(fileParentErr.code, 'invalid_plugin_definition')
+  assert.match(fileParentErr.message, /parent is not a directory/)
 })
 
 test('plugins types: syncs offline .helmx/types, cleans stale files, preserves user tsconfig.json, and validates guards', async (t) => {
@@ -835,6 +855,26 @@ test('writeSdkTypesToDir backs up existing .helmx/types before atomic swap and r
   assert.equal(await fsp.readFile(path.join(typesDir, 'existing.d.ts'), 'utf8'), 'export const keep = true\n')
   const leftovers = await fsp.readdir(path.join(pluginDir, '.helmx'))
   assert.deepEqual(leftovers, ['types'])
+
+  // When both swap and restore fail, CLI surfaces its own CliError('write_failed') with both diagnostics.
+  let doubleFailCount = 0
+  await assert.rejects(
+    () =>
+      writeSdkTypesToDir(pluginDir, {
+        async rename(src, dest) {
+          doubleFailCount += 1
+          if (doubleFailCount === 2) throw new Error('swap fail')
+          if (doubleFailCount === 3) throw new Error('restore fail')
+          await fsp.rename(src, dest)
+        },
+      }),
+    (err: unknown) =>
+      err instanceof CliError &&
+      err.code === 'write_failed' &&
+      /failed to replace SDK types/.test(err.message) &&
+      /swap fail/.test(err.message) &&
+      /restore fail/.test(err.message),
+  )
 })
 
 test('SDK types snapshot reuse is content-verified: a built dist snapshot is trusted only while its fingerprint cache and output hash still match', async (t) => {

@@ -165,12 +165,12 @@
     "@earendil-works/chord": "1.9.1",
     "@earendil-works/pi-ai": "1.9.1",
     "@earendil-works/pi-durable": "1.9.1",
+    "@helmx/env-io": "workspace:*",
     "@helmx/protocol": "workspace:*",
     "cron-parser": "^5.10.4"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",
-    "@helmx/env-io": "workspace:*",
     "@helmx/hub-http": "workspace:*",
     "@helmx/kernel": "workspace:*",
     "@helmx/platform": "workspace:*",

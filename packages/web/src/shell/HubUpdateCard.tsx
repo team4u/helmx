@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Button, Card, HelmxIcon, Stack } from '@helmx/ui'
-import { apiRequest, ApiClientError } from '../lib/api.js'
+import { ApiClientError, coreRpc } from '../lib/api.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   DEFAULT_HUB_STATUS_POLL_MS,
@@ -94,7 +94,7 @@ export function HubUpdateCard(props: HubUpdateCardProps): ReactNode | null {
       setBusyCounts(null)
       setPhaseDetail(null)
       try {
-        const result = await apiRequest<{ ok: boolean; switching: boolean; targetVersion: string }>(
+        const result = await coreRpc.request<{ ok: boolean; switching: boolean; targetVersion: string }>(
           'POST',
           '/api/hub-update/apply',
           force ? { force: true } : {},
