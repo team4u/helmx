@@ -246,8 +246,31 @@
 .helmx-tab-strip-workspace .helmx-tab-strip-item.is-active + .helmx-tab-strip-item:not(.is-active)::before,
 .helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active):focus-within::before,
 .helmx-tab-strip-workspace .helmx-tab-strip-item:focus-within + .helmx-tab-strip-item:not(.is-active)::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item:not(.is-active)[data-context-menu-open='true']::before,
+.helmx-tab-strip-workspace .helmx-tab-strip-item[data-context-menu-open='true'] + .helmx-tab-strip-item:not(.is-active)::before,
 .helmx-tab-strip-workspace[data-reordering='true'] .helmx-tab-strip-item:not(.is-active)::before {
   opacity: 0;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item[data-context-menu-open='true']:not(.is-active) {
+  background: var(--tab-hover-bg);
+  color: var(--fg);
+  border-color: var(--border-focus);
+  box-shadow: none;
+}
+
+.helmx-tab-strip-workspace .helmx-tab-strip-item.is-active[data-context-menu-open='true'] {
+  --tab-active-border: var(--border-focus);
+  background: var(--bg);
+  border-color: var(--tab-active-border);
+  box-shadow: none;
+}
+
+.helmx-tab-strip-panel .helmx-tab-strip-item[data-context-menu-open='true'] {
+  color: var(--fg);
+  background: var(--bg-hover);
+  border-radius: var(--radius-xs) var(--radius-xs) 0 0;
+  box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
 /* Pointer drag reorder states (horizontal rail lock, sibling slide, dragged elevation) */

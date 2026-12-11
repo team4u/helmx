@@ -166,7 +166,7 @@ const ROVING_FALLBACK_SELECTOR = [
   'button:not([disabled])',
 ].join(', ')
 
-function isElementVisiblyFocusable(element: HTMLElement, excludeRoot?: HTMLElement | null): boolean {
+export function isElementVisiblyFocusable(element: HTMLElement, excludeRoot?: HTMLElement | null): boolean {
   if (!element.isConnected) return false
   if (excludeRoot != null && excludeRoot.contains(element)) return false
   if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') return false

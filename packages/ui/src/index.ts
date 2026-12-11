@@ -287,6 +287,27 @@ export type {
   DropdownMenuSeparatorProps,
   DropdownMenuLabelProps,
 } from './primitives/DropdownMenu.js'
+export { PointDropdownMenu } from './primitives/PointDropdownMenu.js'
+export type { PointDropdownMenuProps } from './primitives/PointDropdownMenu.js'
+export {
+  isEditableContextMenuTarget,
+  isKeyboardContextMenuEvent,
+  shouldBypassContextMenu,
+  resolveKeyboardContextMenuPoint,
+  resolveContextMenuPoint,
+  useContextMenuTrigger,
+} from './primitives/context-menu-model.js'
+export type {
+  ContextMenuPoint,
+  ContextMenuGuardEventLike,
+  ResolveContextMenuPointOptions,
+  ContextMenuItemTriggerOptions,
+  ContextMenuTriggerState,
+  UseContextMenuTriggerOptions,
+  ContextMenuSurfaceTriggerProps,
+  PointDropdownMenuBindingProps,
+  UseContextMenuTriggerResult,
+} from './primitives/context-menu-model.js'
 export {
   AlertDialog,
   AlertDialogPortal,
@@ -485,6 +506,7 @@ export {
 export type {
   ClickModifierEventLike,
   SplitKeyEventLike,
+  PlatformModifierOptions,
   NavigableItemHandlerOptions,
   NavigableItemHandlers,
 } from './primitives/navigation-gestures.js'

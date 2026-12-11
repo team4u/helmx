@@ -6,9 +6,11 @@
  *   `pruneTabs`, `updateTabMeta` auto-pin & field clearing, `computeKeptAliveKeys`);
  * - SSR `renderToString` safety (`workspace` & `panel` variants);
  * - DOM interactions & a11y (zero nested `<button>`, roving `ArrowLeft`/`ArrowRight`/`Home`/`End`,
- *   non-interception of `Mod+W`/`Ctrl+W` and `contextmenu`, double-click pin, close button & middle-click close,
+ *   non-interception of `Mod+W`/`Ctrl+W`, double-click pin, close button & middle-click close,
  *   auto-scroll active tab into view, `leading` slot, active-tab `...` actions menu,
- *   overflow "All open tabs" popover, and localized labels).
+ *   per-tab right-click & keyboard `ContextMenu`/`Shift+F10` coordinate menu including inactive
+ *   background tabs with `closeShortcut` hidden, focus return, drag gating, overflow "All open tabs"
+ *   popover, and localized labels).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -562,7 +564,7 @@ test('TabStrip DOM: zero nested buttons, roving keyboard nav, Mod+W ignored, cli
   }
 })
 
-test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions menu and overflow "All open tabs" popover work with custom labels', async () => {
+test('TabStrip DOM: per-tab contextmenu, active-tab "..." actions menu and overflow "All open tabs" popover work with custom labels', async () => {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
@@ -616,14 +618,47 @@ test('TabStrip DOM: contextmenu is not intercepted, active-tab "..." actions men
     assert.equal(stripRoot.getAttribute('data-overflowing'), 'true')
     assert.equal(stripRoot.getAttribute('data-multi-tabs'), 'true')
 
-    // 1. Right-click (`contextmenu`) on tab items is NOT intercepted and opens zero custom menus.
+    // 1. Right-click (`contextmenu`) on active tab `t1` opens coordinate menu with custom labels;
+    //    Shift+Right-click bypasses interception so the browser native menu remains reachable.
     const t1Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t1"]')!
-    const ctxEv = new MouseEvent('contextmenu', { clientX: 120, clientY: 20, bubbles: true, cancelable: true })
+    const t1Btn = t1Item.querySelector<HTMLButtonElement>('button[role="tab"]')!
+    const shiftCtxEv = new MouseEvent('contextmenu', {
+      clientX: 120,
+      clientY: 20,
+      button: 2,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      t1Item.dispatchEvent(shiftCtxEv)
+    })
+    assert.equal(shiftCtxEv.defaultPrevented, false, 'Shift+Right-click passes through to browser native menu')
+    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+
+    const ctxEv = new MouseEvent('contextmenu', {
+      clientX: 120,
+      clientY: 20,
+      button: 2,
+      bubbles: true,
+      cancelable: true,
+    })
     await act(async () => {
       t1Item.dispatchEvent(ctxEv)
     })
-    assert.equal(ctxEv.defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+    assert.equal(ctxEv.defaultPrevented, true)
+    assert.equal(t1Item.getAttribute('data-context-menu-open'), 'true')
+    const ctxLabels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(
+      (el) => el.textContent?.trim(),
+    )
+    assert.deepEqual(ctxLabels, ['固定页签', '关闭', '关闭其他', '关闭右侧', '全部关闭'])
+    const ctxMenuEl = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    await act(async () => {
+      ctxMenuEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await settleContextMenuClose()
+    assert.equal(t1Item.getAttribute('data-context-menu-open'), null)
+    assert.ok(document.activeElement === t1Btn, 'closing tab context menu restores focus to tab button')
 
     // 2. Active-tab `...` actions menu for preview tab `t1` exposes Pin, Close, Close Others, Close to Right, Close All.
     const stripMenuBtn = host.querySelector<HTMLButtonElement>('.helmx-tab-strip-menu-btn')!
@@ -784,14 +819,29 @@ test('TabStrip DOM: renderMenuItems renders custom items in active-tab actions m
 
     await settleContextMenuClose()
 
-    // Right-clicking the sole fixed tab does NOT intercept contextmenu or open a menu.
+    // Right-clicking the sole fixed tab with custom renderMenuItems opens its coordinate menu cleanly.
     const standbyItemEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="agent:assistant"]')!
-    const ctxEv = new MouseEvent('contextmenu', { clientX: 40, clientY: 20, bubbles: true, cancelable: true })
+    const ctxEv = new MouseEvent('contextmenu', {
+      clientX: 40,
+      clientY: 20,
+      button: 2,
+      bubbles: true,
+      cancelable: true,
+    })
     await act(async () => {
       standbyItemEl.dispatchEvent(ctxEv)
     })
-    assert.equal(ctxEv.defaultPrevented, false)
-    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+    assert.equal(ctxEv.defaultPrevented, true)
+    assert.deepEqual(
+      Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((el) => el.textContent?.trim()),
+      ['Split right', 'Close Others', 'Close Tabs to the Right', 'Close All'],
+    )
+    await act(async () => {
+      document.body.querySelector<HTMLElement>('[role="menu"]')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    })
+    await settleContextMenuClose()
 
     // 2. Strip with NO built-in close/pin/batch callbacks: custom items render without any trailing separator,
     //    and switching to a tab for which renderMenuItems returns null hides the `...` trigger instead of opening an empty menu.
@@ -2071,6 +2121,201 @@ test('TabStrip keyboard standard: close button tabIndex=-1, Delete/Backspace clo
       popItems[2]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
     })
     assert.ok(document.activeElement === popItems[1])
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+  }
+})
+
+test('TabStrip context menu: background tab hides closeShortcut, computes per-tab actions, supports keyboard (0,0) anchor, restores focus, and respects empty/reorder gates', async () => {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+
+  const events: string[] = []
+  const items: TabStripItem[] = [
+    { key: 'fixed', label: 'Fixed', fixed: true },
+    { key: 't1', label: 'Active Tab' },
+    { key: 't2', label: 'Background Preview', preview: true },
+    { key: 't3', label: 'Last Tab' },
+  ]
+
+  const stubGeometry = (): void => {
+    const listEl = host.querySelector<HTMLDivElement>('.helmx-tab-strip-list')!
+    listEl.getBoundingClientRect = () =>
+      ({ left: 0, right: 480, top: 0, bottom: 36, width: 480, height: 36, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect
+    const rects: Record<string, [number, number]> = {
+      fixed: [0, 80],
+      t1: [82, 110],
+      t2: [194, 130],
+      t3: [326, 110],
+    }
+    for (const [key, [left, width]] of Object.entries(rects)) {
+      const itemEl = host.querySelector<HTMLDivElement>(`.helmx-tab-strip-item[data-tab-key="${key}"]`)!
+      const btnEl = itemEl.querySelector<HTMLButtonElement>('button[role="tab"]')!
+      const rect = () =>
+        ({
+          left,
+          right: left + width,
+          top: 4,
+          bottom: 36,
+          width,
+          height: 32,
+          x: left,
+          y: 4,
+          toJSON: () => ({}),
+        }) as DOMRect
+      itemEl.getBoundingClientRect = rect
+      btnEl.getBoundingClientRect = rect
+    }
+  }
+
+  const renderStrip = async (overrides: Partial<Parameters<typeof TabStrip>[0]> = {}): Promise<void> => {
+    await act(async () => {
+      root.render(
+        e(TabStrip, {
+          items,
+          activeKey: 't1',
+          variant: 'workspace',
+          ariaLabel: 'Workspace tabs',
+          closeShortcut: 'Alt+W',
+          onActivate: (k: string) => events.push(`activate:${k}`),
+          onReorder: (k: string, idx: number) => events.push(`reorder:${k}:${idx}`),
+          onPin: (k: string) => events.push(`pin:${k}`),
+          onClose: (k: string) => events.push(`close:${k}`),
+          onCloseOthers: (k: string) => events.push(`closeOthers:${k}`),
+          onCloseToRight: (k: string) => events.push(`closeToRight:${k}`),
+          onCloseAll: () => events.push('closeAll'),
+          renderMenuItems: (item: TabStripItem, closeMenu: () => void) =>
+            e(
+              DropdownMenuItem,
+              {
+                onSelect: () => {
+                  closeMenu()
+                  events.push(`split:${item.key}`)
+                },
+              },
+              `Split ${item.label}`,
+            ),
+          ...overrides,
+        }),
+      )
+    })
+  }
+
+  try {
+    await renderStrip()
+    stubGeometry()
+
+    const t1Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t1"]')!
+    const t2Item = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t2"]')!
+    const t2Btn = t2Item.querySelector<HTMLButtonElement>('button[role="tab"]')!
+
+    // 1. Right-clicking inactive background tab `t2` computes menu for `t2`, marks `t2` (not `t1`),
+    //    and MUST HIDE `closeShortcut` (Alt+W) so users aren't misled into closing `t1`.
+    await act(async () => {
+      t2Item.dispatchEvent(
+        new MouseEvent('contextmenu', { clientX: 220, clientY: 18, button: 2, bubbles: true, cancelable: true }),
+      )
+    })
+    assert.equal(t2Item.getAttribute('data-context-menu-open'), 'true')
+    assert.equal(t1Item.getAttribute('data-context-menu-open'), null)
+    const bgMenuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+    assert.deepEqual(
+      bgMenuItems.map((el) => el.textContent?.trim()),
+      ['Split Background Preview', 'Keep Open', 'Close', 'Close Others', 'Close Tabs to the Right', 'Close All'],
+    )
+    const bgCloseItem = bgMenuItems.find((el) => el.textContent?.trim() === 'Close')!
+    assert.ok(
+      bgCloseItem.querySelector('.helmx-kbd') === null,
+      'background tab Close menu item must hide active-tab closeShortcut (Alt+W)',
+    )
+
+    // Clicking "Split Background Preview" targets `t2` and restores focus to `t2`'s button[role="tab"]
+    await act(async () => {
+      bgMenuItems[0]!.click()
+    })
+    await settleContextMenuClose()
+    assert.deepEqual(events, ['split:t2'])
+    assert.equal(t2Item.getAttribute('data-context-menu-open'), null)
+    assert.ok(document.activeElement === t2Btn, 'focus returns to background tab button[role="tab"]')
+
+    // 2. Right-clicking active tab `t1` DOES display closeShortcut (Alt+W) on Close item
+    await act(async () => {
+      t1Item.dispatchEvent(
+        new MouseEvent('contextmenu', { clientX: 110, clientY: 18, button: 2, bubbles: true, cancelable: true }),
+      )
+    })
+    const activeCloseItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+      (el) => (el.textContent ?? '').includes('Close') && !(el.textContent ?? '').includes('Others') && !(el.textContent ?? '').includes('Right') && !(el.textContent ?? '').includes('All'),
+    )!
+    assert.equal(activeCloseItem.querySelector('.helmx-kbd')?.textContent, 'Alt+W')
+    await act(async () => {
+      document.body.querySelector<HTMLElement>('[role="menu"]')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    })
+    await settleContextMenuClose()
+
+    // 3. Keyboard Shift+F10 / ContextMenu (`clientX: 0, clientY: 0`) on `t2` anchors at t2's rect bottom-left (194, 36)
+    await act(async () => {
+      t2Btn.focus()
+      t2Btn.dispatchEvent(
+        new MouseEvent('contextmenu', { clientX: 0, clientY: 0, button: 0, shiftKey: true, bubbles: true, cancelable: true }),
+      )
+    })
+    const kbAnchor = document.body.querySelector<HTMLElement>('.helmx-context-menu-anchor')!
+    assert.ok(kbAnchor !== null)
+    assert.equal(kbAnchor.style.getPropertyValue('--helmx-context-x'), '194px')
+    assert.equal(kbAnchor.style.getPropertyValue('--helmx-context-y'), '36px')
+
+    // visible=false dismisses open context menu
+    await renderStrip({ visible: false })
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
+    await settleContextMenuClose()
+    await renderStrip({ visible: true })
+    stubGeometry()
+
+    // 4. While dragging to reorder (`isReordering === true`), right-click is NOT intercepted
+    const t2ItemAgain = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="t2"]')!
+    await act(async () => {
+      t2ItemAgain.dispatchEvent(
+        new PointerEvent('pointerdown', { button: 0, pointerId: 31, pointerType: 'mouse', clientX: 220, clientY: 18, bubbles: true }),
+      )
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { pointerId: 31, pointerType: 'mouse', clientX: 260, clientY: 18, bubbles: true }),
+      )
+    })
+    assert.equal(host.querySelector('.helmx-tab-strip')?.getAttribute('data-reordering'), 'true')
+    const dragCtxEv = new MouseEvent('contextmenu', { clientX: 260, clientY: 18, button: 2, bubbles: true, cancelable: true })
+    await act(async () => {
+      t2ItemAgain.dispatchEvent(dragCtxEv)
+    })
+    assert.equal(dragCtxEv.defaultPrevented, false, 'must not intercept contextmenu while dragging to reorder')
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 31, pointerType: 'mouse', clientX: 260, clientY: 18, bubbles: true }))
+    })
+
+    // 5. Tab with zero renderable menu items does NOT intercept right-click
+    await renderStrip({
+      items: [{ key: 'only-fixed', label: 'Only Fixed', fixed: true }],
+      activeKey: 'only-fixed',
+      onPin: undefined,
+      onClose: undefined,
+      onCloseOthers: undefined,
+      onCloseToRight: undefined,
+      onCloseAll: undefined,
+      renderMenuItems: undefined,
+    })
+    const soleFixed = host.querySelector<HTMLDivElement>('.helmx-tab-strip-item[data-tab-key="only-fixed"]')!
+    const emptyCtxEv = new MouseEvent('contextmenu', { clientX: 40, clientY: 18, button: 2, bubbles: true, cancelable: true })
+    await act(async () => {
+      soleFixed.dispatchEvent(emptyCtxEv)
+    })
+    assert.equal(emptyCtxEv.defaultPrevented, false, 'tab with zero menu items must not intercept contextmenu')
+    assert.ok(document.body.querySelector('[role="menu"]') === null)
   } finally {
     act(() => root.unmount())
     host.remove()

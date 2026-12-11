@@ -10,8 +10,10 @@
  *   (`●`) transitioning to `×` on hover/focus-within inside `@media (hover: hover)`
  *   while keeping clear touch targets under `@media (hover: none)`;
  * - Middle-click close (`button === 1`), active-tab `...` actions `<DropdownMenu>`,
- *   and an overflow / narrow-pane "All open tabs" `<Popover>`, plus optional `leading`
- *   and `trailing` compact slots;
+ *   per-tab right-click / keyboard (`ContextMenu` / `Shift+F10`) `<PointDropdownMenu>`
+ *   (including inactive background tabs, omitting `closeShortcut` when targeting a
+ *   non-active tab), and an overflow / narrow-pane "All open tabs" `<Popover>`, plus
+ *   optional `leading` and `trailing` compact slots;
  * - Never binds browser-reserved `Mod+W` / `Ctrl+W`;
  * - SSR `renderToString` safe and Fast Refresh compliant (exports components + TS types only).
  */
@@ -23,6 +25,7 @@ import {
   useState,
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react'
 import { HelmxIcon } from '../icons.js'
@@ -36,6 +39,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from './DropdownMenu.js'
+import { PointDropdownMenu } from './PointDropdownMenu.js'
+import { useContextMenuTrigger } from './context-menu-model.js'
 import {
   Popover,
   PopoverContent,
@@ -91,7 +96,7 @@ export interface TabStripProps {
   onCloseOthers?: (key: string) => void
   onCloseToRight?: (key: string) => void
   onCloseAll?: () => void
-  /** Optional custom menu items rendered before built-in Pin/Close/batch items in the active-tab `...` actions menu. */
+  /** Optional custom menu items rendered before built-in Pin/Close/batch items in the tab actions (`...` and right-click) menu. */
   renderMenuItems?: (item: TabStripItem, closeMenu: () => void) => ReactNode
   /** Left-aligned compact actions slot rendered before the tablist (e.g. exit maximize or folders popover trigger). */
   leading?: ReactNode
@@ -273,6 +278,87 @@ function renderBuiltInTabMenuItems(
   )
 }
 
+interface ResolvedTabMenuData {
+  target: TabStripItem
+  builtIn: ComputedTabMenu | null
+  custom: ReactNode
+  hasCustom: boolean
+}
+
+function hasActionableBuiltInTabMenu(
+  builtIn: ComputedTabMenu | null,
+  callbacks: MenuCallbacks,
+  options: { requireBatchForClose: boolean },
+): boolean {
+  if (builtIn === null) return false
+  if (builtIn.canPin) return true
+  if (options.requireBatchForClose) {
+    const hasBatch = Boolean(
+      callbacks.onCloseOthers || callbacks.onCloseToRight || callbacks.onCloseAll,
+    )
+    return (
+      hasBatch &&
+      (builtIn.showClose ||
+        builtIn.canCloseOthers ||
+        builtIn.canCloseToRight ||
+        builtIn.canCloseAll)
+    )
+  }
+  return (
+    builtIn.showClose ||
+    builtIn.canCloseOthers ||
+    builtIn.canCloseToRight ||
+    builtIn.canCloseAll
+  )
+}
+
+function buildTabMenuData(
+  items: ReadonlyArray<TabStripItem>,
+  targetItem: TabStripItem,
+  callbacks: MenuCallbacks,
+  renderMenuItems: ((item: TabStripItem, closeMenu: () => void) => ReactNode) | undefined,
+  closeMenu: () => void,
+  options: { requireBatchForClose: boolean },
+): ResolvedTabMenuData | null {
+  const builtIn = computeTabMenu(items, targetItem.key, callbacks)
+  const custom = renderMenuItems ? renderMenuItems(targetItem, closeMenu) : null
+  const hasCustom = hasRenderableMenuItems(custom)
+  const hasActionableBuiltIn = hasActionableBuiltInTabMenu(builtIn, callbacks, options)
+  if (!hasCustom && !hasActionableBuiltIn) return null
+  return {
+    target: targetItem,
+    builtIn,
+    custom,
+    hasCustom,
+  }
+}
+
+function renderTabMenuSections(
+  data: ResolvedTabMenuData,
+  activeKey: string,
+  labels: ResolvedTabStripLabels,
+  callbacks: MenuCallbacks,
+  onActionDone: () => void,
+  closeShortcut?: string,
+): ReactNode {
+  // Never show the active-tab close shortcut (e.g. Alt+W) when targeting an inactive background tab.
+  const effectiveCloseShortcut = data.target.key === activeKey ? closeShortcut : undefined
+  return (
+    <>
+      {data.hasCustom && data.custom}
+      {data.hasCustom && data.builtIn !== null && <DropdownMenuSeparator />}
+      {data.builtIn !== null &&
+        renderBuiltInTabMenuItems(
+          data.builtIn,
+          labels,
+          callbacks,
+          onActionDone,
+          effectiveCloseShortcut,
+        )}
+    </>
+  )
+}
+
 export function TabStrip({
   items,
   activeKey,
@@ -337,13 +423,24 @@ export function TabStrip({
     itemRefs,
   })
 
+  const tabContextMenu = useContextMenuTrigger<string>({
+    returnFocusSelector: 'button[role="tab"]',
+    disabled: isReordering || !visible,
+    onOpen: () => {
+      setStripMenuOpen(false)
+      setOverflowOpen(false)
+    },
+  })
+  const closeTabContextMenu = tabContextMenu.close
+
   // Dismiss portalled overlays when the host container hides while staying mounted.
   useEffect(() => {
     if (visible) return
     setCompactSwitcherOpen(false)
     setOverflowOpen(false)
     setStripMenuOpen(false)
-  }, [visible])
+    closeTabContextMenu()
+  }, [visible, closeTabContextMenu])
 
   // Dismiss transient overflow/actions popovers on browser back/forward or hash navigation.
   const hasTransientMenuOpen = overflowOpen || stripMenuOpen
@@ -520,12 +617,11 @@ export function TabStrip({
 
   const closeStripMenu = useCallback(() => setStripMenuOpen(false), [])
 
-  const hasStripBatchActions = Boolean(onCloseOthers || onCloseToRight || onCloseAll)
   const activeStripItem = useMemo(
     () => (activeKey !== '' ? (items.find((item) => item.key === activeKey) ?? null) : null),
     [items, activeKey],
   )
-  const stripMenuData = useMemo(() => {
+  const stripMenuData = useMemo((): ResolvedTabMenuData | null => {
     if (activeStripItem === null) {
       if (!onCloseAll) return null
       const canCloseAll = items.some((item) => item.fixed !== true)
@@ -547,24 +643,14 @@ export function TabStrip({
         hasCustom: false,
       }
     }
-    const builtIn = computeTabMenu(items, activeStripItem.key, menuCallbacks)
-    const custom = renderMenuItems ? renderMenuItems(activeStripItem, closeStripMenu) : null
-    const hasCustom = hasRenderableMenuItems(custom)
-    const hasActionableBuiltIn =
-      builtIn !== null &&
-      (builtIn.canPin ||
-        (hasStripBatchActions &&
-          (builtIn.showClose ||
-            builtIn.canCloseOthers ||
-            builtIn.canCloseToRight ||
-            builtIn.canCloseAll)))
-    if (!hasCustom && !hasActionableBuiltIn) return null
-    return {
-      target: activeStripItem,
-      builtIn,
-      custom,
-      hasCustom,
-    }
+    return buildTabMenuData(
+      items,
+      activeStripItem,
+      menuCallbacks,
+      renderMenuItems,
+      closeStripMenu,
+      { requireBatchForClose: true },
+    )
   }, [
     activeStripItem,
     items,
@@ -572,15 +658,67 @@ export function TabStrip({
     onCloseAll,
     renderMenuItems,
     closeStripMenu,
-    hasStripBatchActions,
     stripMenuOpen,
   ])
+
+  const contextMenuTargetKey = tabContextMenu.target
+  const contextMenuTargetItem = useMemo(
+    () =>
+      contextMenuTargetKey !== null
+        ? (items.find((item) => item.key === contextMenuTargetKey) ?? null)
+        : null,
+    [items, contextMenuTargetKey],
+  )
+  const contextMenuData = useMemo((): ResolvedTabMenuData | null => {
+    if (contextMenuTargetItem === null) return null
+    return buildTabMenuData(
+      items,
+      contextMenuTargetItem,
+      menuCallbacks,
+      renderMenuItems,
+      closeTabContextMenu,
+      { requireBatchForClose: false },
+    )
+  }, [
+    contextMenuTargetItem,
+    items,
+    menuCallbacks,
+    renderMenuItems,
+    closeTabContextMenu,
+  ])
+
+  const handleItemContextMenu = useCallback(
+    (item: TabStripItem, event: ReactMouseEvent<HTMLDivElement>) => {
+      if (isReordering || !visible) return
+      const builtIn = computeTabMenu(items, item.key, menuCallbacks)
+      const hasActionableBuiltIn = hasActionableBuiltInTabMenu(builtIn, menuCallbacks, {
+        requireBatchForClose: false,
+      })
+      if (!hasActionableBuiltIn) {
+        if (renderMenuItems === undefined) return
+        const custom = renderMenuItems(item, closeTabContextMenu)
+        if (!hasRenderableMenuItems(custom)) return
+      }
+      const tabButton = tabButtonRefs.current.get(item.key) ?? null
+      tabContextMenu.openFor(item.key, event, {
+        returnFocusElement: tabButton,
+        keyboardAnchorElement: tabButton,
+      })
+    },
+    [isReordering, visible, items, menuCallbacks, renderMenuItems, closeTabContextMenu, tabContextMenu],
+  )
 
   useEffect(() => {
     if (stripMenuData === null && stripMenuOpen) {
       setStripMenuOpen(false)
     }
   }, [stripMenuData, stripMenuOpen])
+
+  useEffect(() => {
+    if (tabContextMenu.open && contextMenuData === null) {
+      closeTabContextMenu()
+    }
+  }, [tabContextMenu.open, contextMenuData, closeTabContextMenu])
 
   const showOverflowTrigger = isOverflowing || hasMultipleTabs
   const hasLeading = leading !== undefined && leading !== null && leading !== false
@@ -753,6 +891,7 @@ export function TabStrip({
           const hasIndicator = item.statusTone !== undefined || isDirty
           const closable = !isFixed && onClose !== undefined
           const isDragging = draggingKey === item.key
+          const isContextMenuOpen = tabContextMenu.isOpenFor(item.key)
           const offsetX = getItemOffsetX(itemIndex)
 
           return (
@@ -781,6 +920,8 @@ export function TabStrip({
               data-preview={isPreview ? 'true' : undefined}
               data-dirty={isDirty ? 'true' : undefined}
               data-dragging={isDragging ? 'true' : undefined}
+              data-context-menu-open={isContextMenuOpen ? 'true' : undefined}
+              onContextMenu={(event) => handleItemContextMenu(item, event)}
               onPointerDown={(event) => handleItemPointerDown(item, event)}
               onLostPointerCapture={handleItemLostPointerCapture}
               onMouseDown={(event) => {
@@ -983,7 +1124,13 @@ export function TabStrip({
           )}
 
           {stripMenuData !== null && (
-            <DropdownMenu open={visible && stripMenuOpen} onOpenChange={setStripMenuOpen}>
+            <DropdownMenu
+              open={visible && stripMenuOpen}
+              onOpenChange={(nextOpen) => {
+                if (nextOpen) closeTabContextMenu()
+                setStripMenuOpen(nextOpen)
+              }}
+            >
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
@@ -995,16 +1142,14 @@ export function TabStrip({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent portalled align="end" sideOffset={4}>
-                {stripMenuData.hasCustom && stripMenuData.custom}
-                {stripMenuData.hasCustom && stripMenuData.builtIn !== null && <DropdownMenuSeparator />}
-                {stripMenuData.builtIn !== null &&
-                  renderBuiltInTabMenuItems(
-                    stripMenuData.builtIn,
-                    resolvedLabels,
-                    menuCallbacks,
-                    closeStripMenu,
-                    closeShortcut,
-                  )}
+                {renderTabMenuSections(
+                  stripMenuData,
+                  activeKey,
+                  resolvedLabels,
+                  menuCallbacks,
+                  closeStripMenu,
+                  closeShortcut,
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           )}
@@ -1012,6 +1157,22 @@ export function TabStrip({
           {hasTrailing && <div className="helmx-tab-strip-trailing">{trailing}</div>}
         </div>
       )}
+
+      <PointDropdownMenu
+        {...tabContextMenu.menuProps}
+        point={visible && contextMenuData !== null ? tabContextMenu.point : null}
+        aria-label={resolvedLabels.tabActions}
+      >
+        {contextMenuData !== null &&
+          renderTabMenuSections(
+            contextMenuData,
+            activeKey,
+            resolvedLabels,
+            menuCallbacks,
+            closeTabContextMenu,
+            closeShortcut,
+          )}
+      </PointDropdownMenu>
     </div>
   )
 }

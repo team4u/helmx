@@ -15,6 +15,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuLabel,
+  PointDropdownMenu,
   Tooltip,
   TooltipProvider,
   TooltipRoot,
@@ -160,4 +161,28 @@ test('Tooltip 原语挂载、无障碍属性与独立使用能力（SSR）', () 
   )
   assert.match(disabledHtml, /class="raw-btn"/)
   assert.doesNotMatch(disabledHtml, /role="tooltip"/)
+})
+
+test('PointDropdownMenu 原语在无 DOM Node SSR 环境下的关闭态零渲染与打开态坐标渲染', () => {
+  const closedHtml = renderToString(
+    React.createElement(
+      PointDropdownMenu,
+      { point: null, onClose: () => {} },
+      React.createElement(DropdownMenuItem, null, 'Rename'),
+    ),
+  )
+  assert.equal(closedHtml, '')
+
+  const openHtml = renderToString(
+    React.createElement(
+      PointDropdownMenu,
+      { point: { x: 96, y: 32 }, onClose: () => {}, 'aria-label': 'Context actions' },
+      React.createElement(DropdownMenuItem, null, 'Rename'),
+    ),
+  )
+  assert.match(openHtml, /helmx-context-menu-anchor/)
+  assert.match(openHtml, /--helmx-context-x:96px/)
+  assert.match(openHtml, /--helmx-context-y:32px/)
+  assert.match(openHtml, /role="menu"/)
+  assert.match(openHtml, /Rename/)
 })

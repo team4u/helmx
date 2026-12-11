@@ -1,8 +1,9 @@
 /**
  * Shared navigation-row pointer & keyboard gesture primitives (`@helmx/ui`):
- * - `isPinnedOpenClick`: `Cmd/Ctrl + Click` (no Alt / Shift) -> open pinned in primary stage.
+ * - `isPinnedOpenClick`: platform-aware `Mod + Click` (Apple: `Cmd`, non-Apple: `Ctrl`, no Alt / Shift)
+ *   -> open pinned in primary stage (prevents macOS `Control+Click` context-menu conflicts).
  * - `isSplitOpenClick`: `Shift + Click` (no Alt / Ctrl / Meta) -> open in right split stage.
- * - `isSplitOpenKey`: IME-guarded `Cmd/Ctrl + Enter` (no Alt / Shift) -> open in right split stage.
+ * - `isSplitOpenKey`: IME-guarded platform-aware `Mod + Enter` (no Alt / Shift) -> open in right split stage.
  * - `createNavigableItemHandlers`: unified composite row (`div > button`) handlers shared across
  *   host sidebars (Conversations / Views / Settings) and plugin `<Screen sidebar>` lists.
  */
@@ -10,6 +11,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
 } from 'react'
+import { isApplePlatform } from '@helmx/protocol/browser'
 import { isImeComposingEvent, type ImeComposingEventLike } from './primitive-helpers.js'
 
 export interface ClickModifierEventLike {
@@ -23,9 +25,28 @@ export interface SplitKeyEventLike extends ClickModifierEventLike, ImeComposingE
   key: string
 }
 
-/** Whether a mouse click explicitly requests opening the target as a pinned primary tab (`Cmd/Ctrl + Click`). */
-export function isPinnedOpenClick(event: ClickModifierEventLike): boolean {
-  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+export interface PlatformModifierOptions {
+  /** Override platform detection (primarily for tests); defaults to `isApplePlatform()`. */
+  apple?: boolean
+}
+
+function isPrimaryModPressed(
+  event: Pick<ClickModifierEventLike, 'metaKey' | 'ctrlKey'>,
+  options?: PlatformModifierOptions,
+): boolean {
+  const apple = options?.apple ?? isApplePlatform()
+  return apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
+/**
+ * Whether a mouse click explicitly requests opening the target as a pinned primary tab
+ * (`Cmd + Click` on Apple platforms, `Ctrl + Click` on non-Apple platforms; never `Ctrl + Click` on macOS).
+ */
+export function isPinnedOpenClick(
+  event: ClickModifierEventLike,
+  options?: PlatformModifierOptions,
+): boolean {
+  return isPrimaryModPressed(event, options) && !event.altKey && !event.shiftKey
 }
 
 /** Whether a mouse click explicitly requests opening the target in the right split stage (`Shift + Click`). */
@@ -33,21 +54,29 @@ export function isSplitOpenClick(event: ClickModifierEventLike): boolean {
   return event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
 }
 
-/** Whether a keyboard event is the canonical IME-guarded right-split chord (`Cmd/Ctrl + Enter`). */
-export function isSplitOpenKey(event: SplitKeyEventLike): boolean {
+/**
+ * Whether a keyboard event is the canonical IME-guarded right-split chord
+ * (`Cmd + Enter` on Apple platforms, `Ctrl + Enter` on non-Apple platforms).
+ */
+export function isSplitOpenKey(
+  event: SplitKeyEventLike,
+  options?: PlatformModifierOptions,
+): boolean {
   if (isImeComposingEvent(event)) return false
-  return event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+  return event.key === 'Enter' && isPrimaryModPressed(event, options) && !event.altKey && !event.shiftKey
 }
 
 export interface NavigableItemHandlerOptions {
-  /** Open the item (`pinned: true` on Cmd/Ctrl+Click, double-click, or middle-click). */
+  /** Open the item (`pinned: true` on Mod+Click, double-click, or middle-click). */
   onOpen: (opts: { pinned: boolean }) => void
-  /** Optional right-split open handler (`Shift+Click` and IME-guarded `Cmd/Ctrl+Enter`). */
+  /** Optional right-split open handler (`Shift+Click` and IME-guarded `Mod+Enter`). */
   onOpenSplit?: () => void
   /** Optional predicate to ignore row-level pointer events originating inside nested controls. */
   shouldIgnoreRowEvent?: (target: EventTarget | null, currentTarget: HTMLElement) => boolean
   /** Disable all open/split handlers (e.g. while in batch-selection mode). */
   disabled?: boolean
+  /** Override platform detection (primarily for tests); defaults to `isApplePlatform()`. */
+  apple?: boolean
 }
 
 export interface NavigableItemHandlers {
@@ -72,7 +101,9 @@ export interface NavigableItemHandlers {
 export function createNavigableItemHandlers(
   options: NavigableItemHandlerOptions,
 ): NavigableItemHandlers {
-  const { onOpen, onOpenSplit, shouldIgnoreRowEvent, disabled = false } = options
+  const { onOpen, onOpenSplit, shouldIgnoreRowEvent, disabled = false, apple } = options
+  const platformOptions: PlatformModifierOptions | undefined =
+    apple === undefined ? undefined : { apple }
 
   const ignoreRow = (event: ReactMouseEvent<HTMLDivElement>): boolean =>
     disabled || (shouldIgnoreRowEvent !== undefined && shouldIgnoreRowEvent(event.target, event.currentTarget))
@@ -84,7 +115,7 @@ export function createNavigableItemHandlers(
       onOpenSplit()
       return
     }
-    const pinned = isPinnedOpenClick(event)
+    const pinned = isPinnedOpenClick(event, platformOptions)
     if (pinned) event.preventDefault()
     onOpen({ pinned })
   }
@@ -124,7 +155,7 @@ export function createNavigableItemHandlers(
       ...(onOpenSplit !== undefined
         ? {
             onKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-              if (disabled || !isSplitOpenKey(event)) return
+              if (disabled || !isSplitOpenKey(event, platformOptions)) return
               event.preventDefault()
               event.stopPropagation()
               onOpenSplit()

@@ -64,6 +64,34 @@
   min-width: 196px;
 }
 
+/* On-demand coordinate-anchored context menu virtual trigger (portalled to body when open) */
+.helmx-context-menu-anchor {
+  --helmx-context-x: 0px;
+  --helmx-context-y: 0px;
+  position: fixed;
+  left: var(--helmx-context-x);
+  top: var(--helmx-context-y);
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+
+.helmx-context-menu-content {
+  min-width: 180px;
+}
+
+/* Persistent surface highlight while a coordinate context menu targets it (zero specificity so component CSS overrides cleanly; never relies on :hover) */
+:where([data-context-menu-open='true']) {
+  background-color: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
 .helmx-dropdown-arrow {
   fill: var(--pop-bg);
   stroke: var(--border);
