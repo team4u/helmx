@@ -41,10 +41,12 @@ import {
   parseAcpModelId,
   resolveAgentModelAndThinking,
   type AcpAgentConfig,
+  type AcpContextOccupancy,
   type AcpExecutionRecord,
   type AcpToolCallRecord,
   type AcpUsage,
 } from './contracts.js'
+import { ignoreConversationNotFound } from '../shared-helpers.js'
 import {
   buildAcpPromptBlocksFromUsers,
   buildAcpWorkspaceHandoffSummary,
@@ -105,6 +107,10 @@ export interface AcpProviderHandle {
   readonly provider: Provider
   readonly syncModels: () => PiAcpModel[]
   readonly handleSlotClosed: (slot: AcpSessionSlot) => void
+  readonly invalidateConversationContextOccupancy: (
+    conversationId: number,
+    opts: { clearSize: boolean },
+  ) => void
   readonly buildBeforeTurnHandoffSection: (conversationId: number) => string | undefined
   readonly markLlmTurnSettled: (conversationId: number) => Promise<void>
   readonly resetDispatchedGuards: () => void
@@ -278,11 +284,32 @@ export function formatNonRetryablePostDispatchError(err: unknown, redact: (s: st
     : fallback
 }
 
+function occupancyFields(
+  occupancy: AcpContextOccupancy | undefined,
+): { contextUsed?: number; contextSize?: number } {
+  if (occupancy === undefined) return {}
+  return {
+    contextUsed: occupancy.used,
+    ...(occupancy.size !== undefined ? { contextSize: occupancy.size } : {}),
+  }
+}
+
+function stripBindingOccupancy(
+  binding: AcpBindingSummary,
+  clearSize: boolean,
+): AcpBindingSummary {
+  const next: AcpBindingSummary = { ...binding }
+  delete next.contextUsed
+  if (clearSize) delete next.contextSize
+  return next
+}
+
 export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const { ctx, pool, getAgents, getAgent, sessionDoc, turnsDoc, runtimeDoc, resolveTurnRequest } = deps
 
   let cachedModels: PiAcpModel[] = projectAcpModels(getAgents())
   const dispatchedTaskIds = new Set<number>()
+  const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
     cachedModels = projectAcpModels(getAgents())
@@ -307,6 +334,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       cwd: string
       processState: AcpProcessState
       mcpStatus: AcpMcpStatus
+      contextUsed?: number
+      contextSize?: number
     },
   ): void => {
     try {
@@ -316,6 +345,115 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       })
     } catch {
       // Ignore transient doc update errors during shutdown/delete.
+    }
+  }
+
+  const clearStaleRuntimeOccupancy = (conversationId: number, clearSize: boolean): void => {
+    ignoreConversationNotFound(() => {
+      const prev = runtimeDoc.get(conversationId)
+      if (!prev) return
+      if (prev.contextUsed === undefined && (!clearSize || prev.contextSize === undefined)) return
+      const next: AcpSessionRuntimeDoc = {
+        ...prev,
+        updatedAt: Date.now(),
+      }
+      delete next.contextUsed
+      if (clearSize) delete next.contextSize
+      runtimeDoc.set(conversationId, next)
+    })
+  }
+
+  const invalidateConversationContextOccupancy = (
+    conversationId: number,
+    opts: { clearSize: boolean },
+  ): void => {
+    const slot = pool.getConversationSlot(conversationId)
+    if (slot) {
+      slot.contextOccupancy = undefined
+    }
+    clearStaleRuntimeOccupancy(conversationId, opts.clearSize)
+    let needsFlush = false
+    ignoreConversationNotFound(() => {
+      const prevTurns = turnsDoc.get(conversationId)
+      if (!prevTurns?.lastBinding) return
+      const b = prevTurns.lastBinding
+      if (b.contextUsed === undefined && (!opts.clearSize || b.contextSize === undefined)) return
+      turnsDoc.set(conversationId, {
+        ...prevTurns,
+        lastBinding: {
+          ...stripBindingOccupancy(b, opts.clearSize),
+          updatedAt: Date.now(),
+        },
+      })
+      needsFlush = true
+    })
+    if (needsFlush) {
+      void turnsDoc.flush().catch(() => {})
+    }
+  }
+
+  const makeSlotOccupancyObserver = (
+    conversationId: number,
+    meta: {
+      agentId: string
+      agentName: string
+      nodeId: string
+      cwd: string
+      getSlot: () => AcpSessionSlot | undefined
+      fallbackMcpStatus: AcpMcpStatus
+      onObserve?: (occupancy: AcpContextOccupancy) => void
+    },
+  ): ((occupancy: AcpContextOccupancy) => void) => {
+    return (occupancy: AcpContextOccupancy): void => {
+      meta.onObserve?.(occupancy)
+      const currentSlot = meta.getSlot()
+      const processState: AcpProcessState = currentSlot
+        ? currentSlot.transport.isClosed
+          ? 'standby'
+          : currentSlot.status === 'idle'
+            ? 'warm'
+            : currentSlot.status
+        : 'running'
+      const mcpStatus = currentSlot?.mcpStatus ?? meta.fallbackMcpStatus
+
+      setRuntimeState(conversationId, {
+        agentId: meta.agentId,
+        agentName: meta.agentName,
+        nodeId: meta.nodeId,
+        cwd: meta.cwd,
+        processState,
+        mcpStatus,
+        ...occupancyFields(occupancy),
+      })
+
+      const activeHandler = activeTurnOccupancyHandlers.get(conversationId)
+      if (activeHandler) {
+        activeHandler(occupancy)
+        return
+      }
+
+      // Idle / between-turn / session-open updates keep `lastBinding` fresh across restarts/refreshes.
+      let flushed = false
+      ignoreConversationNotFound(() => {
+        const existingTurns = turnsDoc.get(conversationId)
+        if (!existingTurns?.lastBinding || existingTurns.lastBinding.agentId !== meta.agentId) return
+        const nextBinding: AcpBindingSummary = {
+          ...existingTurns.lastBinding,
+          ...occupancyFields(occupancy),
+          updatedAt: Date.now(),
+        }
+        if (occupancy.size === undefined) {
+          delete nextBinding.contextSize
+        }
+        turnsDoc.set(conversationId, {
+          ...existingTurns,
+          lastBinding: nextBinding,
+        })
+        flushed = true
+      })
+      if (flushed) {
+        void turnsDoc.flush().catch(() => {})
+      }
     }
   }
 
@@ -349,6 +487,9 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     }
     if (!prev) return
     if (prev.agentId !== slot.agentId) return
+    const occ = slot.contextOccupancy
+    const contextUsed = occ?.used ?? prev.contextUsed
+    const contextSize = occ !== undefined ? occ.size : prev.contextSize
     setRuntimeState(slot.conversationId, {
       agentId: prev.agentId,
       agentName: prev.agentName,
@@ -356,6 +497,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       cwd: prev.cwd,
       processState: 'standby',
       mcpStatus: slot.mcpStatus ?? prev.mcpStatus,
+      ...(contextUsed !== undefined ? { contextUsed } : {}),
+      ...(contextSize !== undefined ? { contextSize } : {}),
     })
   }
 
@@ -478,14 +621,24 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     let resolvedAgent: AcpAgentConfig | undefined
     let resolvedMcpStatus: AcpMcpStatus = 'unsupported'
     let mcpAllowKey = ''
+    let openedFreshSession = false
+    let latestObservedOccupancy: AcpContextOccupancy | undefined
 
-    const updateActiveTurnDoc = (trace: AcpTurnTrace): void => {
+    const updateActiveTurnDoc = (
+      trace: AcpTurnTrace,
+      opts?: { clearStaleBindingOccupancy?: boolean },
+    ): void => {
       try {
         const existing = turnsDoc.get(conversationId)
+        const nextLastBinding = existing?.lastBinding !== undefined
+          ? (opts?.clearStaleBindingOccupancy === true
+              ? stripBindingOccupancy(existing.lastBinding, true)
+              : existing.lastBinding)
+          : undefined
         turnsDoc.set(conversationId, {
           activeTurn: trace,
           turns: existing?.turns ?? [],
-          ...(existing?.lastBinding !== undefined ? { lastBinding: existing.lastBinding } : {}),
+          ...(nextLastBinding !== undefined ? { lastBinding: nextLastBinding } : {}),
         })
       } catch {
         // Ignore doc errors during shutdown/delete.
@@ -596,13 +749,30 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         nonSystem,
       })
 
+      const fallbackMcpStatus: AcpMcpStatus = mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported'
+
       const openFreshConversationSlot = async (): Promise<AcpSessionSlot> => {
+        openedFreshSession = true
+        latestObservedOccupancy = undefined
         if (existingSlot) {
           pool.destroySlot(existingSlot)
           existingSlot = undefined
         }
+        clearStaleRuntimeOccupancy(conversationId, true)
+        const slotRef: { current?: AcpSessionSlot } = {}
+        const onContextOccupancyUpdate = makeSlotOccupancyObserver(conversationId, {
+          agentId: agent.id,
+          agentName: agent.name,
+          nodeId,
+          cwd,
+          getSlot: () => slotRef.current,
+          fallbackMcpStatus,
+          onObserve: (occ) => {
+            latestObservedOccupancy = occ
+          },
+        })
         const minted = pool.mintConversationMcpSpec(conversationId, nodeId, mcpPlan)
-        return pool.openFreshSlot({
+        const opened = await pool.openFreshSlot({
           agent,
           executionId: slotExecId,
           conversationId,
@@ -620,8 +790,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             : {}),
           ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
           allowActionsKey: mcpAllowKey,
+          onContextOccupancyUpdate,
           signal: options?.signal,
         })
+        slotRef.current = opened
+        return opened
       }
 
       const openColdResumedConversationSlot = async (
@@ -631,6 +804,18 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           pool.destroySlot(existingSlot)
           existingSlot = undefined
         }
+        const slotRef: { current?: AcpSessionSlot } = {}
+        const onContextOccupancyUpdate = makeSlotOccupancyObserver(conversationId, {
+          agentId: agent.id,
+          agentName: agent.name,
+          nodeId,
+          cwd,
+          getSlot: () => slotRef.current,
+          fallbackMcpStatus,
+          onObserve: (occ) => {
+            latestObservedOccupancy = occ
+          },
+        })
         const minted = pool.mintConversationMcpSpec(conversationId, nodeId, mcpPlan)
         const syntheticRecord: AcpExecutionRecord = {
           executionId: slotExecId,
@@ -649,7 +834,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           createdAt: startedAt,
           updatedAt: startedAt,
         }
-        return pool.openColdResumedSlot({
+        const opened = await pool.openColdResumedSlot({
           agent,
           record: syntheticRecord,
           conversationId,
@@ -664,8 +849,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             : {}),
           ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
           allowActionsKey: mcpAllowKey,
+          onContextOccupancyUpdate,
           signal: options?.signal,
         })
+        slotRef.current = opened
+        return opened
       }
 
       let promptBlocks: Array<Record<string, unknown>>
@@ -673,6 +861,18 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       if (route.kind === 'incremental_warm') {
         slot = existingSlot!
+        const warmSlot = slot
+        warmSlot.onContextOccupancyUpdate = makeSlotOccupancyObserver(conversationId, {
+          agentId: agent.id,
+          agentName: agent.name,
+          nodeId,
+          cwd,
+          getSlot: () => warmSlot,
+          fallbackMcpStatus,
+          onObserve: (occ) => {
+            latestObservedOccupancy = occ
+          },
+        })
         await pool.applyModelAndThinking(slot, modelOption, thinkingLevel, options?.signal, isSyntheticDefault)
         promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
           supportsImages: slot.initInfo.supportsImages,
@@ -789,6 +989,17 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       bindingWrittenInFlight = true
 
       // Initialize public `acp_turns.activeTurn` and ephemeral `acp_runtime`.
+      let initialOccupancy: AcpContextOccupancy | undefined = slot.contextOccupancy
+      if (initialOccupancy === undefined && !openedFreshSession) {
+        const prevBinding = turnsDoc.get(conversationId)?.lastBinding
+        if (prevBinding !== undefined && prevBinding.agentId === agent.id && prevBinding.contextUsed !== undefined) {
+          initialOccupancy = prevBinding.contextSize !== undefined
+            ? { used: prevBinding.contextUsed, size: prevBinding.contextSize }
+            : { used: prevBinding.contextUsed }
+        }
+      }
+      latestObservedOccupancy = initialOccupancy
+
       activeTrace = {
         turnId,
         taskId: turnCtx.taskId,
@@ -804,12 +1015,15 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         completedToolCount: 0,
         toolCalls: [],
         outputPreview: '',
+        ...occupancyFields(initialOccupancy),
         mcpStatus: resolvedMcpStatus,
         assistantTimestamp: startedAt,
         startedAt,
         updatedAt: startedAt,
       }
-      updateActiveTurnDoc(activeTrace)
+      updateActiveTurnDoc(activeTrace, {
+        clearStaleBindingOccupancy: openedFreshSession && initialOccupancy === undefined,
+      })
       setRuntimeState(conversationId, {
         agentId: agent.id,
         agentName: agent.name,
@@ -817,6 +1031,21 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         cwd,
         processState: 'running',
         mcpStatus: resolvedMcpStatus,
+        ...occupancyFields(initialOccupancy),
+      })
+
+      activeTurnOccupancyHandlers.set(conversationId, (occupancy) => {
+        latestObservedOccupancy = occupancy
+        if (!activeTrace) return
+        activeTrace = {
+          ...activeTrace,
+          ...occupancyFields(occupancy),
+          updatedAt: Date.now(),
+        }
+        if (occupancy.size === undefined) {
+          delete activeTrace.contextSize
+        }
+        updateActiveTurnDoc(activeTrace)
       })
 
       stream.push({ type: 'start', partial })
@@ -909,6 +1138,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         },
         onAskStateChange: (awaitingAsk) => {
           const nextStatus: AcpTurnStatus = awaitingAsk ? 'awaiting_ask' : 'running'
+          const currentOcc = slot.contextOccupancy ?? latestObservedOccupancy
           setRuntimeState(conversationId, {
             agentId: agent.id,
             agentName: agent.name,
@@ -916,6 +1146,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             cwd,
             processState: awaitingAsk ? 'awaiting_ask' : 'running',
             mcpStatus: resolvedMcpStatus,
+            ...occupancyFields(currentOcc),
           })
           if (activeTrace) {
             activeTrace = {
@@ -961,6 +1192,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       await sessionDoc.flush()
       bindingWrittenInFlight = false
 
+      const finalOccupancy = slot.contextOccupancy ?? latestObservedOccupancy
       const finalCalls = sanitizeToolCallsForDoc(result.toolCalls, (s) => ctx.host.redact(s))
       const archivedTrace: AcpTurnTrace = {
         ...activeTrace,
@@ -972,10 +1204,14 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           : {}),
         outputPreview: trimPreview(ctx.host.redact(result.text), MAX_OUTPUT_PREVIEW_CHARS) ?? '',
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
+        ...occupancyFields(finalOccupancy),
         updatedAt: finishedAt,
         finishedAt,
       }
       delete archivedTrace.currentTool
+      if (finalOccupancy !== undefined && finalOccupancy.size === undefined) {
+        delete archivedTrace.contextSize
+      }
 
       const bindingSummary: AcpBindingSummary = {
         agentId: agent.id,
@@ -983,6 +1219,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         nodeId,
         cwd,
         mcpStatus: resolvedMcpStatus,
+        ...occupancyFields(finalOccupancy),
         updatedAt: finishedAt,
       }
       await archiveTurnDoc(archivedTrace, bindingSummary)
@@ -994,6 +1231,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         cwd,
         processState: slot.transport.isClosed ? 'standby' : 'warm',
         mcpStatus: resolvedMcpStatus,
+        ...occupancyFields(finalOccupancy),
       })
 
       stream.push({ type: 'done', reason: 'stop', message: partial })
@@ -1027,16 +1265,33 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           ? formatNonRetryablePostDispatchError(err, (s) => ctx.host.redact(s))
           : ctx.host.redact(errorMessageOf(err))
 
+      const finalOccupancy = activeSlot?.contextOccupancy ?? latestObservedOccupancy
       if (activeTrace) {
         const archivedTrace: AcpTurnTrace = {
           ...activeTrace,
           status: isAbort ? 'aborted' : 'failed',
+          ...occupancyFields(finalOccupancy),
           lastError: errorMessage,
           updatedAt: finishedAt,
           finishedAt,
         }
         delete archivedTrace.currentTool
-        await archiveTurnDoc(archivedTrace)
+        if (finalOccupancy !== undefined && finalOccupancy.size === undefined) {
+          delete archivedTrace.contextSize
+        }
+        const failureBindingSummary: AcpBindingSummary | undefined =
+          resolvedAgent && finalOccupancy !== undefined
+            ? {
+                agentId: resolvedAgent.id,
+                agentName: resolvedAgent.name,
+                nodeId: turnCtx.nodeId,
+                cwd: turnCtx.cwd,
+                mcpStatus: resolvedMcpStatus,
+                ...occupancyFields(finalOccupancy),
+                updatedAt: finishedAt,
+              }
+            : undefined
+        await archiveTurnDoc(archivedTrace, failureBindingSummary)
       }
 
       if (resolvedAgent) {
@@ -1047,6 +1302,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           cwd: turnCtx.cwd,
           processState: activeSlot && !activeSlot.transport.isClosed ? 'warm' : 'standby',
           mcpStatus: resolvedMcpStatus,
+          ...occupancyFields(finalOccupancy),
         })
       }
 
@@ -1057,6 +1313,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       stream.push({ type: 'error', reason: isAbort ? 'aborted' : 'error', error: partial })
       stream.end(partial)
     } finally {
+      activeTurnOccupancyHandlers.delete(conversationId)
       releaseInFlight()
     }
   }
@@ -1129,6 +1386,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     provider,
     syncModels,
     handleSlotClosed,
+    invalidateConversationContextOccupancy,
     buildBeforeTurnHandoffSection,
     markLlmTurnSettled,
     resetDispatchedGuards: () => dispatchedTaskIds.clear(),

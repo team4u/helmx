@@ -28,7 +28,11 @@ import {
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
-import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
+import {
+  asConversationEntryEvent,
+  asDeletedConversationId,
+  getConversationOrUndefined,
+} from './shared-helpers.js'
 import {
   ACP_AGENTS_DOC,
   ACP_CATALOG_SECTION_ID,
@@ -67,6 +71,7 @@ import {
   type AcpAgentSummary,
   type AcpAgentsDoc,
   type AcpApprovalMode,
+  type AcpContextOccupancy,
   type AcpExecutionRecord,
   type AcpInspectInput,
   type AcpInspectOutput,
@@ -135,6 +140,7 @@ export {
   type AcpAgentsDoc,
   type AcpApprovalMode,
   type AcpBindingSummary,
+  type AcpContextOccupancy,
   type AcpConversationBinding,
   type AcpExecutionRecord,
   type AcpInspectInput,
@@ -176,6 +182,11 @@ export interface CreateAcpPluginOptions {
 }
 
 const ACP_SEARCH_KEYWORDS = ['acp', 'external', 'agent', 'agy', 'codex', 'claude', '外部代理']
+const ACP_CONTEXT_INVALIDATION_ENTRY_KINDS: ReadonlySet<string> = new Set([
+  'pi.reset',
+  'pi.compaction',
+  'helmx.rewind',
+])
 
 export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinition {
   return {
@@ -210,6 +221,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       let writeChain: Promise<unknown> = Promise.resolve()
       let cachedAgents: AcpAgentConfig[] | undefined
       let unsubDeleted: (() => void) | undefined
+      let unsubEntry: (() => void) | undefined
       let providerHandle: AcpProviderHandle | undefined
 
       const enqueueWrite = <T>(op: () => Promise<T>): Promise<T> => {
@@ -408,6 +420,15 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               await pool.handleConversationDeleted(convId)
             }
           })
+          unsubEntry = ctx.host.onEvent('conversation.entry', (payload) => {
+            const entry = asConversationEntryEvent(payload)
+            if (!entry) return
+            if (ACP_CONTEXT_INVALIDATION_ENTRY_KINDS.has(entry.kind)) {
+              providerHandle?.invalidateConversationContextOccupancy(entry.conversationId, {
+                clearSize: entry.kind === 'pi.reset',
+              })
+            }
+          })
           await ctx.host.skills.ensureSkill(
             loadManagedSkillAsset({
               pluginId: ACP_PLUGIN_ID,
@@ -422,6 +443,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           await swarmDriver.reconcile()
         },
         async stop() {
+          unsubEntry?.()
+          unsubEntry = undefined
           unsubDeleted?.()
           unsubDeleted = undefined
           await swarmDriver.stop()

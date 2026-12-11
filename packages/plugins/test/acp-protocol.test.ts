@@ -41,6 +41,7 @@ import {
   isAgyCommand,
   isAgentConfigDirtyForPool,
   orderAuthMethodsForHeadless,
+  parseAcpContextOccupancy,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareAcpLaunch,
@@ -647,5 +648,68 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
       isAgentConfigDirtyForPool(sampleAgent, { ...sampleAgent, defaultCwd: '/srv/new-dir' }, false),
       false,
     )
+  })
+
+  test('parseAcpContextOccupancy separates rolling context occupancy from billable usage and preserves agy soft-error detection', () => {
+    // Top-level & nested forms
+    assert.deepEqual(parseAcpContextOccupancy({ sessionUpdate: 'usage_update', used: 23000, size: 1_000_000 }), {
+      used: 23000,
+      size: 1_000_000,
+    })
+    assert.deepEqual(parseAcpContextOccupancy({ used: 0, size: 1_000_000 }), { used: 0, size: 1_000_000 })
+    assert.deepEqual(parseAcpContextOccupancy({ used: 24500 }), { used: 24500 })
+    assert.deepEqual(parseAcpContextOccupancy({ usage: { used: 12345, size: 200_000 } }), {
+      used: 12345,
+      size: 200_000,
+    })
+    // Invalid size omitted while valid used stays intact
+    assert.deepEqual(parseAcpContextOccupancy({ used: 500, size: 0 }), { used: 500 })
+    assert.deepEqual(parseAcpContextOccupancy({ used: 500, size: -10 }), { used: 500 })
+    assert.deepEqual(parseAcpContextOccupancy({ used: 500, size: 1.5 }), { used: 500 })
+
+    // Invalid inputs rejected
+    for (const invalid of [null, undefined, 'bad', {}, { size: 1_000_000 }, { used: -1 }, { used: 1.5 }, { used: Number.NaN }, { used: '100' }]) {
+      assert.equal(parseAcpContextOccupancy(invalid), undefined)
+    }
+
+    // Strict non-interference: settleAcpUsage NEVER reads used/size into billable usage
+    const occupancyOnlyPayload = { sessionUpdate: 'usage_update', used: 25000, size: 1_000_000 }
+    assert.equal(settleAcpUsage(occupancyOnlyPayload), undefined)
+    assert.deepEqual(
+      settleAcpUsage({ used: 25000, size: 1_000_000, inputTokens: 100, outputTokens: 50, thoughtTokens: 20 }),
+      { inputTokens: 100, outputTokens: 50, thoughtTokens: 20, totalTokens: 150 },
+    )
+
+    // Agy turn 2+ soft error MUST still be caught when usage_update.used > 0 and no billable usage was settled
+    const softErr = extractAgySoftErrorDetail(
+      AGY_SOFT_ERROR_MARKER,
+      settleAcpUsage(occupancyOnlyPayload),
+      undefined,
+      (s) => s,
+    )
+    assert.equal(softErr, AGY_SOFT_ERROR_MARKER)
+
+    // Session catalog captures currentModelId from configOptions or models object
+    const fromConfig = parseSessionOpenResult({
+      sessionId: 's_cfg',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'm-active',
+          options: [
+            { value: 'm-active', name: 'Active' },
+            { value: 'm-other', name: 'Other' },
+          ],
+        },
+      ],
+    })
+    assert.equal(fromConfig.currentModelId, 'm-active')
+
+    const fromModels = parseSessionOpenResult({
+      sessionId: 's_mod',
+      models: { currentModelId: 'm-beta', availableModels: [{ id: 'm-alpha' }, { id: 'm-beta' }] },
+    })
+    assert.equal(fromModels.currentModelId, 'm-beta')
   })
 })

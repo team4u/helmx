@@ -59,6 +59,9 @@ export interface AcpTurnTrace {
   thoughtSummary?: string
   outputPreview: string
   usage?: AcpTurnUsage
+  /** Latest rolling upstream context occupancy (`usage_update.used` / `usage_update.size`) observed for this turn. */
+  contextUsed?: number
+  contextSize?: number
   lastError?: string
   mcpStatus: AcpMcpStatus
   /** Exact `AssistantMessage.timestamp` emitted by the ACP provider (for timeline correlation). */
@@ -74,6 +77,8 @@ export interface AcpBindingSummary {
   nodeId: string
   cwd: string
   mcpStatus: AcpMcpStatus
+  contextUsed?: number
+  contextSize?: number
   updatedAt: number
 }
 
@@ -94,6 +99,8 @@ export interface AcpSessionRuntimeDoc {
   cwd: string
   processState: AcpProcessState
   mcpStatus: AcpMcpStatus
+  contextUsed?: number
+  contextSize?: number
   updatedAt: number
 }
 

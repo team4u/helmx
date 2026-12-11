@@ -51,8 +51,12 @@ const { isAcpExternalExecution } = await import('../src/acp/client/execution-mod
 const {
   ACP_RUNTIME_SESSION_DOC,
   ACP_TURNS_SESSION_DOC,
+  formatAcpContextTokens,
   matchAcpTurnForAssistant,
+  resolveAcpContextOccupancy,
+  resolveAcpContextPillDisplay,
   resolveEffectiveAcpModel,
+  toneForAcpContextPercent,
 } = await import('../src/acp/client/turn-models.ts')
 const {
   ACP_AGENTS_DOC,
@@ -789,13 +793,65 @@ describe('builtin:acp Web UI & bundle checks', () => {
     }
   })
 
-  test('AcpComposerStatus (COMPOSER_STATUS_SLOT): hides on LLM models and renders honest processState + mcpStatus on ACP/tier', () => {
+  test('AcpComposerStatus (COMPOSER_STATUS_SLOT): Quiet Surface occupancy pill, tones, null when silent & healthy, hub_url_missing warning, and Popover + Drawer', async () => {
     assert.deepEqual(
       resolveEffectiveAcpModel('tier/coding', [{ id: 'coding', model: 'acp/codex/o3' }]),
       { agentId: 'codex', modelId: 'o3', canonicalModel: 'acp/codex/o3' },
     )
     assert.equal(resolveEffectiveAcpModel('openai/gpt-4o', []), null)
 
+    // Pure token/tone formatting helpers
+    assert.equal(formatAcpContextTokens(0), '0')
+    assert.equal(formatAcpContextTokens(850), '850')
+    assert.equal(formatAcpContextTokens(24_500), '24.5k')
+    assert.equal(formatAcpContextTokens(200_000), '200k')
+    assert.equal(formatAcpContextTokens(1_000_000), '1M')
+    assert.equal(formatAcpContextTokens(1_500_000), '1.5M')
+    assert.equal(toneForAcpContextPercent(70), 'default')
+    assert.equal(toneForAcpContextPercent(70.1), 'warn')
+    assert.equal(toneForAcpContextPercent(90), 'warn')
+    assert.equal(toneForAcpContextPercent(90.1), 'err')
+    assert.deepEqual(
+      resolveAcpContextPillDisplay({ used: 23_000, size: 1_000_000 }, 'mounted', 'MCP 未连通'),
+      {
+        text: '2.3%/1M',
+        tone: 'default',
+        isOccupancy: true,
+        showMcpWarningDot: false,
+        percent: 2.3,
+        usedLabel: '23k',
+        windowLabel: '1M',
+      },
+    )
+    assert.deepEqual(
+      resolveAcpContextPillDisplay({ used: 0, size: 1_000_000 }, 'mounted', 'MCP 未连通')?.text,
+      '0.0%/1M',
+    )
+    assert.deepEqual(
+      resolveAcpContextPillDisplay({ used: 24_500 }, 'mounted', 'MCP 未连通')?.text,
+      '24.5k',
+    )
+    assert.equal(resolveAcpContextPillDisplay(null, 'mounted', 'MCP 未连通'), null)
+    assert.equal(resolveAcpContextPillDisplay(null, 'unsupported', 'MCP 未连通'), null)
+    assert.equal(
+      resolveAcpContextOccupancy(
+        null,
+        null,
+        {
+          agentId: 'codex',
+          agentName: 'Codex',
+          nodeId: 'local',
+          cwd: '/repo',
+          mcpStatus: 'mounted',
+          contextUsed: 23_000,
+          contextSize: 1_000_000,
+          updatedAt: 1,
+        },
+      )?.used,
+      23_000,
+    )
+
+    // 1) Hides on LLM models
     const harnessLlm = createAcpUiHarness({
       locale: 'zh-CN',
       models: { models: [], modelTiers: [{ id: 'coding', model: 'acp/codex/o3', available: true }] },
@@ -805,24 +861,15 @@ describe('builtin:acp Web UI & bundle checks', () => {
       harnessLlm,
     )
     try {
-      assert.ok(llmMount.container.querySelector('.acp-composer-status') === null)
+      assert.ok(llmMount.container.querySelector('.acp-context-trigger') === null)
+      assert.equal(llmMount.container.textContent, '')
     } finally {
       llmMount.unmount()
     }
 
-    const scenarios: Array<{
-      processState: 'warm' | 'standby'
-      mcpStatus: 'mounted' | 'unsupported' | 'hub_url_missing'
-      expectedState: string
-      expectedMcp: string
-    }> = [
-      { processState: 'warm', mcpStatus: 'mounted', expectedState: '热保活', expectedMcp: 'MCP 已挂载' },
-      { processState: 'standby', mcpStatus: 'unsupported', expectedState: '待启动', expectedMcp: '仅原生工具' },
-      { processState: 'warm', mcpStatus: 'hub_url_missing', expectedState: '热保活', expectedMcp: '远端未配置 Hub URL' },
-    ]
-
-    for (const sc of scenarios) {
-      const harness = createAcpUiHarness({
+    // 2) Returns null (zero noise!) on ACP models when no occupancy reported AND mcpStatus is healthy
+    for (const mcpStatus of ['mounted', 'unsupported'] as const) {
+      const silentHarness = createAcpUiHarness({
         locale: 'zh-CN',
         conversationId: 9,
         models: { models: [], modelTiers: [{ id: 'coding', model: 'acp/codex/o3', available: true }] },
@@ -830,32 +877,220 @@ describe('builtin:acp Web UI & bundle checks', () => {
           [`9:${ACP_RUNTIME_SESSION_DOC}`]: {
             agentId: 'codex',
             agentName: 'Codex',
+            nodeId: 'local',
+            cwd: '/srv/repo',
+            processState: 'warm',
+            mcpStatus,
+            updatedAt: 1700000001000,
+          },
+        },
+      })
+      const silentMount = mountUi(
+        React.createElement(AcpComposerStatus, {
+          conversation: { id: 9, model: 'tier/coding' } as never,
+          effectiveModel: 'tier/coding',
+        }),
+        silentHarness,
+      )
+      try {
+        assert.ok(silentMount.container.querySelector('.acp-context-trigger') === null)
+        assert.equal(silentMount.container.textContent, '')
+      } finally {
+        silentMount.unmount()
+      }
+    }
+
+    // 3) Renders Quiet Surface 2.3%/1M pill (zero cpu icon, zero green dot, zero verbose text),
+    //    >70% warn / >90% err tones, and 24.5k without window
+    const toneCases: Array<{
+      contextUsed: number
+      contextSize?: number
+      expectedText: string
+      expectedClass?: string
+    }> = [
+      { contextUsed: 23_000, contextSize: 1_000_000, expectedText: '2.3%/1M' },
+      { contextUsed: 750_000, contextSize: 1_000_000, expectedText: '75.0%/1M', expectedClass: 'helmx-toolbar-pill--warn' },
+      { contextUsed: 950_000, contextSize: 1_000_000, expectedText: '95.0%/1M', expectedClass: 'helmx-toolbar-pill--err' },
+      { contextUsed: 24_500, expectedText: '24.5k' },
+    ]
+    for (const tc of toneCases) {
+      const harness = createAcpUiHarness({
+        locale: 'zh-CN',
+        conversationId: 10,
+        models: { models: [], modelTiers: [{ id: 'coding', model: 'acp/codex/o3', available: true }] },
+        sessionDocs: {
+          [`10:${ACP_RUNTIME_SESSION_DOC}`]: {
+            agentId: 'codex',
+            agentName: 'Codex',
             nodeId: 'gpu-1',
             cwd: '/srv/repo',
-            processState: sc.processState,
-            mcpStatus: sc.mcpStatus,
+            processState: 'warm',
+            mcpStatus: 'mounted',
+            contextUsed: tc.contextUsed,
+            ...(tc.contextSize !== undefined ? { contextSize: tc.contextSize } : {}),
             updatedAt: 1700000001000,
           },
         },
       })
       const mounted = mountUi(
         React.createElement(AcpComposerStatus, {
-          conversation: { id: 9, model: 'tier/coding' } as never,
+          conversation: { id: 10, model: 'tier/coding' } as never,
           effectiveModel: 'tier/coding',
+          inlinePopover: true,
         }),
         harness,
       )
       try {
-        const statusEl = mounted.container.querySelector('.acp-composer-status')
-        assert.ok(statusEl !== null)
-        const text = statusEl.textContent ?? ''
-        assert.ok(text.includes(sc.expectedState), `expected ${sc.expectedState} in "${text}"`)
-        assert.ok(text.includes(sc.expectedMcp), `expected ${sc.expectedMcp} in "${text}"`)
-        // Never fabricate percentage
-        assert.ok(!text.includes('%'))
+        const trigger = mounted.container.querySelector<HTMLButtonElement>('.acp-context-trigger')
+        assert.ok(trigger !== null)
+        assert.ok(trigger.classList.contains('helmx-toolbar-pill'))
+        if (tc.expectedClass) {
+          assert.ok(trigger.classList.contains(tc.expectedClass), `expected ${tc.expectedClass}`)
+        } else {
+          assert.equal(trigger.classList.contains('helmx-toolbar-pill--warn'), false)
+          assert.equal(trigger.classList.contains('helmx-toolbar-pill--err'), false)
+        }
+        assert.equal(trigger.textContent?.trim(), tc.expectedText)
+        assert.ok(trigger.querySelector('svg') === null, 'pill must not render cpu icon')
+        assert.ok(trigger.querySelector('[data-acp-mcp-warn-dot]') === null)
       } finally {
         mounted.unmount()
       }
+    }
+
+    // 4) No occupancy + hub_url_missing renders compact warning pill and opens Popover showing 未上报
+    const missingMcpHarness = createAcpUiHarness({
+      locale: 'zh-CN',
+      conversationId: 11,
+      sessionDocs: {
+        [`11:${ACP_RUNTIME_SESSION_DOC}`]: {
+          agentId: 'codex',
+          agentName: 'Codex Remote',
+          nodeId: 'remote-1',
+          cwd: '/srv/remote',
+          processState: 'standby',
+          mcpStatus: 'hub_url_missing',
+          updatedAt: 1700000001000,
+        },
+      },
+    })
+    const missingMcpMount = mountUi(
+      React.createElement(AcpComposerStatus, {
+        conversation: { id: 11, model: 'acp/codex/o3' } as never,
+        effectiveModel: 'acp/codex/o3',
+        inlinePopover: true,
+      }),
+      missingMcpHarness,
+    )
+    try {
+      const trigger = missingMcpMount.container.querySelector<HTMLButtonElement>('.acp-context-trigger')
+      assert.ok(trigger !== null)
+      assert.ok(trigger.classList.contains('helmx-toolbar-pill--warn'))
+      assert.equal(trigger.textContent?.trim(), 'MCP 未连通')
+      await act(async () => {
+        trigger.click()
+      })
+      const popText = missingMcpMount.container.textContent ?? ''
+      assert.ok(popText.includes('未上报'))
+      assert.ok(popText.includes('远端未配置 Hub URL'))
+      assert.ok(popText.includes('remote-1'))
+      assert.ok(popText.includes('/srv/remote'))
+    } finally {
+      missingMcpMount.unmount()
+    }
+
+    // 5) Occupancy from lastBinding (after restart when runtimeDoc is null) + hub_url_missing warning dot
+    //    + Popover details (occupancy, latest turn usage, runtime/MCP/node/cwd) + AcpExecutionDrawer trigger
+    const lastTurn = {
+      turnId: 'acp_turn_pop_1',
+      taskId: 55,
+      attempt: 1,
+      agentId: 'agy',
+      agentName: 'Antigravity CLI',
+      model: 'acp/agy/gemini-3-pro',
+      upstreamModelId: 'gemini-3-pro',
+      nodeId: 'gpu-2',
+      cwd: '/srv/project',
+      status: 'completed',
+      completedToolCount: 1,
+      toolCalls: [
+        { toolCallId: 'tc_p1', title: 'grep_search', status: 'completed', inputPreview: 'usage_update', outputPreview: '3 matches' },
+      ],
+      outputPreview: 'Inspection done.',
+      usage: { inputTokens: 1200, cacheReadTokens: 400, outputTokens: 340, thoughtTokens: 120, totalTokens: 1940 },
+      contextUsed: 24_500,
+      contextSize: 1_000_000,
+      mcpStatus: 'hub_url_missing',
+      assistantTimestamp: 1700000010000,
+      startedAt: 1700000000000,
+      updatedAt: 1700000010000,
+      finishedAt: 1700000010000,
+    }
+    const popHarness = createAcpUiHarness({
+      locale: 'zh-CN',
+      conversationId: 13,
+      sessionDocs: {
+        [`13:${ACP_TURNS_SESSION_DOC}`]: {
+          activeTurn: null,
+          turns: [lastTurn],
+          lastBinding: {
+            agentId: 'agy',
+            agentName: 'Antigravity CLI',
+            nodeId: 'gpu-2',
+            cwd: '/srv/project',
+            mcpStatus: 'hub_url_missing',
+            contextUsed: 24_500,
+            contextSize: 1_000_000,
+            updatedAt: 1700000010000,
+          },
+        },
+      },
+    })
+    const popMount = mountUi(
+      React.createElement(AcpComposerStatus, {
+        conversation: { id: 13, model: 'acp/agy/gemini-3-pro' } as never,
+        effectiveModel: 'acp/agy/gemini-3-pro',
+        inlinePopover: true,
+        inlineDrawer: true,
+      }),
+      popHarness,
+    )
+    try {
+      const trigger = popMount.container.querySelector<HTMLButtonElement>('.acp-context-trigger')
+      assert.ok(trigger !== null)
+      assert.equal(trigger.textContent?.trim(), '2.5%/1M')
+      assert.ok(trigger.querySelector('[data-acp-mcp-warn-dot="true"]') !== null, 'occupancy + hub_url_missing must show subtle warning dot')
+
+      // Click pill to open Popover
+      await act(async () => {
+        trigger.click()
+      })
+      const popText = popMount.container.textContent ?? ''
+      assert.ok(popText.includes('24.5k / 1M (2.5%)'))
+      assert.ok(popText.includes('usage_update'))
+      assert.ok(popText.includes('1.2k'))
+      assert.ok(popText.includes('400'))
+      assert.ok(popText.includes('340'))
+      assert.ok(popText.includes('120'))
+      assert.ok(popText.includes('Antigravity CLI'))
+      assert.ok(popText.includes('待启动'))
+      assert.ok(popText.includes('远端未配置 Hub URL'))
+      assert.ok(popText.includes('gpu-2'))
+      assert.ok(popText.includes('/srv/project'))
+
+      // Click Inspect execution trajectory button -> opens AcpExecutionDrawer with tool calls
+      const inspectBtn = [...popMount.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('查看执行轨迹'),
+      )
+      assert.ok(inspectBtn !== undefined)
+      await act(async () => {
+        inspectBtn.click()
+      })
+      const drawerText = popMount.container.textContent ?? ''
+      assert.ok(drawerText.includes('grep_search'))
+      assert.ok(drawerText.includes('Inspection done.'))
+    } finally {
+      popMount.unmount()
     }
   })
 

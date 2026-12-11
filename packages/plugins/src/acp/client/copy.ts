@@ -138,6 +138,49 @@ export const ACP_PROVIDER_DRAWER_NOTE: LocalizedText = {
   'zh-CN': 'ACP 代理使用自身原生编码工具执行回合，支持时通过 /api/mcp 挂载 Helmx 能力。',
 }
 
+export const ACP_CONTEXT_POPOVER_TITLE: LocalizedText = { en: 'ACP Context', 'zh-CN': 'ACP 上下文' }
+export const ACP_CONTEXT_CLOSE: LocalizedText = { en: 'Close', 'zh-CN': '关闭' }
+export const ACP_CONTEXT_OCCUPANCY_HEADING: LocalizedText = { en: 'Context occupancy', 'zh-CN': '上下文占用' }
+export const ACP_CONTEXT_UNREPORTED: LocalizedText = { en: 'Unreported', 'zh-CN': '未上报' }
+export const ACP_CONTEXT_SOURCE_NOTE: LocalizedText = {
+  en: 'Reported by upstream ACP usage_update (rolling session context, not a local prompt estimate).',
+  'zh-CN': '来自上游 ACP usage_update 实时上报（会话级上下文占用，非本地估算）。',
+}
+export const ACP_CONTEXT_NO_WINDOW_NOTE: LocalizedText = {
+  en: 'Upstream ACP usage_update reported used tokens without a context window size.',
+  'zh-CN': '上游 ACP usage_update 仅上报已用 token，未提供上下文窗口上限。',
+}
+export const ACP_CONTEXT_UNREPORTED_NOTE: LocalizedText = {
+  en: 'Upstream ACP has not reported context occupancy yet.',
+  'zh-CN': '上游 ACP 尚未上报上下文占用。',
+}
+export const ACP_CONTEXT_MCP_MISSING_PILL: LocalizedText = { en: 'MCP unconfigured', 'zh-CN': 'MCP 未连通' }
+export const ACP_CONTEXT_USAGE_HEADING: LocalizedText = { en: 'Latest turn usage', 'zh-CN': '最近回合 Token 用量' }
+export const ACP_CONTEXT_USAGE_IN: LocalizedText = { en: 'Input', 'zh-CN': '输入' }
+export const ACP_CONTEXT_USAGE_CACHE_READ: LocalizedText = { en: 'Cache read', 'zh-CN': '缓存读取' }
+export const ACP_CONTEXT_USAGE_OUT: LocalizedText = { en: 'Output', 'zh-CN': '输出' }
+export const ACP_CONTEXT_USAGE_THOUGHT: LocalizedText = { en: 'Thought', 'zh-CN': '思考' }
+export const ACP_CONTEXT_RUNTIME_HEADING: LocalizedText = { en: 'Runtime & environment', 'zh-CN': '运行态与环境' }
+export const ACP_CONTEXT_NODE_LABEL: LocalizedText = { en: 'Node', 'zh-CN': '节点' }
+export const ACP_CONTEXT_CWD_LABEL: LocalizedText = { en: 'Working dir', 'zh-CN': '工作目录' }
+export const ACP_CONTEXT_INSPECT_TURN: LocalizedText = { en: 'Inspect execution trajectory', 'zh-CN': '查看执行轨迹' }
+
+export function acpContextPillAriaLabel(opts: {
+  displayText: string
+  agentName: string
+  processStateLabel: string
+  mcpStatusLabel?: string
+  locale: HelmxLocale
+}): string {
+  const parts = [
+    opts.locale === 'zh-CN' ? `ACP 上下文 ${opts.displayText}` : `ACP context ${opts.displayText}`,
+    opts.agentName,
+    opts.processStateLabel,
+    ...(opts.mcpStatusLabel !== undefined ? [opts.mcpStatusLabel] : []),
+  ]
+  return parts.join(' · ')
+}
+
 export function acpMcpStatusLabel(status: 'mounted' | 'unsupported' | 'hub_url_missing', locale: HelmxLocale): string {
   const isZh = locale === 'zh-CN'
   switch (status) {

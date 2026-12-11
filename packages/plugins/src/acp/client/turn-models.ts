@@ -40,6 +40,8 @@ export interface AcpTurnTrace {
   readonly thoughtSummary?: string
   readonly outputPreview: string
   readonly usage?: AcpExecutionUsage
+  readonly contextUsed?: number
+  readonly contextSize?: number
   readonly lastError?: string
   readonly mcpStatus: AcpMcpStatus
   readonly assistantTimestamp: number
@@ -54,6 +56,8 @@ export interface AcpTurnsBindingSummary {
   readonly nodeId: string
   readonly cwd: string
   readonly mcpStatus: AcpMcpStatus
+  readonly contextUsed?: number
+  readonly contextSize?: number
   readonly updatedAt: number
 }
 
@@ -70,6 +74,8 @@ export interface AcpRuntimeState {
   readonly cwd: string
   readonly processState: AcpProcessState
   readonly mcpStatus: AcpMcpStatus
+  readonly contextUsed?: number
+  readonly contextSize?: number
   readonly updatedAt: number
 }
 
@@ -97,6 +103,14 @@ function readOptionalNonEmptyString(value: unknown): string | undefined {
 
 function readOptionalFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function readOptionalNonNegSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function readOptionalPosSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
 function parseMcpStatus(raw: unknown): AcpMcpStatus | undefined {
@@ -203,6 +217,8 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
       : undefined
   const outputPreview = typeof raw['outputPreview'] === 'string' ? raw['outputPreview'] : ''
   const usage = parseTurnUsage(raw['usage'])
+  const contextUsed = readOptionalNonNegSafeInt(raw['contextUsed'])
+  const contextSize = readOptionalPosSafeInt(raw['contextSize'])
   const lastError =
     typeof raw['lastError'] === 'string' && raw['lastError'].trim() !== ''
       ? raw['lastError']
@@ -227,6 +243,8 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
     ...(thoughtSummary !== undefined ? { thoughtSummary } : {}),
     outputPreview,
     ...(usage !== undefined ? { usage } : {}),
+    ...(contextUsed !== undefined ? { contextUsed } : {}),
+    ...(contextSize !== undefined ? { contextSize } : {}),
     ...(lastError !== undefined ? { lastError } : {}),
     mcpStatus,
     assistantTimestamp,
@@ -256,9 +274,20 @@ export function parseAcpTurnsDoc(raw: unknown): AcpTurnsSessionDoc | null {
     const nodeId = readOptionalNonEmptyString(b['nodeId']) ?? 'local'
     const cwd = readOptionalNonEmptyString(b['cwd']) ?? ''
     const mcpStatus = parseMcpStatus(b['mcpStatus'])
+    const contextUsed = readOptionalNonNegSafeInt(b['contextUsed'])
+    const contextSize = readOptionalPosSafeInt(b['contextSize'])
     const updatedAt = readOptionalFiniteNumber(b['updatedAt']) ?? 0
     if (agentId !== undefined && agentName !== undefined && mcpStatus !== undefined) {
-      lastBinding = { agentId, agentName, nodeId, cwd, mcpStatus, updatedAt }
+      lastBinding = {
+        agentId,
+        agentName,
+        nodeId,
+        cwd,
+        mcpStatus,
+        ...(contextUsed !== undefined ? { contextUsed } : {}),
+        ...(contextSize !== undefined ? { contextSize } : {}),
+        updatedAt,
+      }
     }
   }
   return {
@@ -276,6 +305,8 @@ export function parseAcpRuntimeDoc(raw: unknown): AcpRuntimeSessionDoc {
   const cwd = readOptionalNonEmptyString(raw['cwd']) ?? ''
   const processStateRaw = raw['processState']
   const mcpStatus = parseMcpStatus(raw['mcpStatus'])
+  const contextUsed = readOptionalNonNegSafeInt(raw['contextUsed'])
+  const contextSize = readOptionalPosSafeInt(raw['contextSize'])
   const updatedAt = readOptionalFiniteNumber(raw['updatedAt']) ?? 0
   if (
     agentId === undefined ||
@@ -293,6 +324,8 @@ export function parseAcpRuntimeDoc(raw: unknown): AcpRuntimeSessionDoc {
     cwd,
     processState: processStateRaw as AcpProcessState,
     mcpStatus,
+    ...(contextUsed !== undefined ? { contextUsed } : {}),
+    ...(contextSize !== undefined ? { contextSize } : {}),
     updatedAt,
   }
 }
@@ -371,4 +404,112 @@ export function acpProcessStateTone(state: AcpProcessState): StatusLightTone {
     case 'standby':
       return 'idle'
   }
+}
+
+export type AcpContextPillTone = 'default' | 'warn' | 'err'
+
+export interface AcpContextOccupancyState {
+  readonly used: number
+  readonly size?: number
+}
+
+export interface AcpContextPillDisplay {
+  readonly text: string
+  readonly tone: AcpContextPillTone
+  readonly isOccupancy: boolean
+  readonly showMcpWarningDot: boolean
+  readonly percent?: number
+  readonly usedLabel?: string
+  readonly windowLabel?: string
+}
+
+/** Format context token counts cleanly (`850`, `24.5k`, `200k`, `1M`, `1.5M`, `10M`). */
+export function formatAcpContextTokens(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '0'
+  if (count < 1000) return String(Math.round(count))
+  if (count < 100_000) return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`
+  if (count < 1_000_000) return `${Math.round(count / 1000)}k`
+  if (count < 10_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  return `${Math.round(count / 1_000_000)}M`
+}
+
+export function toneForAcpContextPercent(percent: number): AcpContextPillTone {
+  if (percent > 90) return 'err'
+  if (percent > 70) return 'warn'
+  return 'default'
+}
+
+/**
+ * Resolve ACP context occupancy with strict precedence:
+ * live `acp_runtime` -> `acp_turns.activeTurn` -> `acp_turns.lastBinding`.
+ */
+export function resolveAcpContextOccupancy(
+  runtime: AcpRuntimeState | null,
+  activeTurn: AcpTurnTrace | null,
+  lastBinding: AcpTurnsBindingSummary | null,
+): AcpContextOccupancyState | null {
+  if (runtime?.contextUsed !== undefined) {
+    return runtime.contextSize !== undefined
+      ? { used: runtime.contextUsed, size: runtime.contextSize }
+      : { used: runtime.contextUsed }
+  }
+  if (activeTurn?.contextUsed !== undefined) {
+    return activeTurn.contextSize !== undefined
+      ? { used: activeTurn.contextUsed, size: activeTurn.contextSize }
+      : { used: activeTurn.contextUsed }
+  }
+  if (lastBinding?.contextUsed !== undefined) {
+    return lastBinding.contextSize !== undefined
+      ? { used: lastBinding.contextUsed, size: lastBinding.contextSize }
+      : { used: lastBinding.contextUsed }
+  }
+  return null
+}
+
+/**
+ * Quiet Surface pill display resolver for `AcpComposerStatus`:
+ * - `{ used, size > 0 }` -> `2.3%/1M` (`>70%` warn, `>90%` err)
+ * - `{ used > 0 }` without window -> `24.5k` (`default`)
+ * - no occupancy + `mcpStatus === 'hub_url_missing'` -> warning pill (`warn`)
+ * - otherwise -> `null` (zero noise on status bar).
+ */
+export function resolveAcpContextPillDisplay(
+  occupancy: AcpContextOccupancyState | null,
+  mcpStatus: AcpMcpStatus | undefined,
+  mcpMissingPillLabel: string,
+): AcpContextPillDisplay | null {
+  const mcpMissing = mcpStatus === 'hub_url_missing'
+  if (occupancy !== null && occupancy.size !== undefined && occupancy.size > 0) {
+    const percent = (occupancy.used / occupancy.size) * 100
+    const usedLabel = formatAcpContextTokens(occupancy.used)
+    const windowLabel = formatAcpContextTokens(occupancy.size)
+    return {
+      text: `${percent.toFixed(1)}%/${windowLabel}`,
+      tone: toneForAcpContextPercent(percent),
+      isOccupancy: true,
+      showMcpWarningDot: mcpMissing,
+      percent,
+      usedLabel,
+      windowLabel,
+    }
+  }
+  if (occupancy !== null && occupancy.used > 0) {
+    const usedLabel = formatAcpContextTokens(occupancy.used)
+    return {
+      text: usedLabel,
+      tone: 'default',
+      isOccupancy: true,
+      showMcpWarningDot: mcpMissing,
+      usedLabel,
+    }
+  }
+  if (mcpMissing) {
+    return {
+      text: mcpMissingPillLabel,
+      tone: 'warn',
+      isOccupancy: false,
+      showMcpWarningDot: false,
+    }
+  }
+  return null
 }

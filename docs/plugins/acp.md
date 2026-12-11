@@ -7,7 +7,7 @@
 - **统一模型寻址与档位路由**：外部 ACP 代理直接进入模型选择器、Profile 与 `builtin:tiers`（如 `tier/coding -> acp/codex/gpt-5.3-codex`），无需维护平行派工参数（旧 `agentType: 'acp:<id>'` 与 `<available_acp_agents>` 冗余提示词已移除）。
 - **单轨接入 `pi-durable` 与跨模型无缝互切**：主对话与原生子会话选用 `acp/*` 模型时继续走唯一 `pi-durable` `GenerationTask` 状态机，支持同一会话内普通 LLM 与 ACP 代理自由互切、非系统消息游标精确对齐、32 KiB 历史交接、崩溃中断恢复与切回 LLM 时的 `<= 2 KiB` 工作区变更摘要注入。
 - **主对话全量 `/api/mcp` 能力平权与严格权限边界**：顶层主会话的 ACP 代理保留自身原生编码工具，同时经统一受限 `hxr~` 令牌（绝不签发全路由 `hxp~`）按 `Profile.skills` 挂载 `/api/mcp`，可发现并调用 `core:*`、业务插件与编排动作（含 `builtin:workflow.subagent`、`builtin:workflow.run_graph`、`swarm`、`worktree`、`plan`、`steps`、`tiers`）；子代理会话继续维持防套娃收紧策略；严守 `409 self_mutation_forbidden` 与只读 Plan Mode `403` 拦截。
-- **界面诚实展示**：模型选择器将 `executionMode === 'agent_turn'` 单独分组并标 `ACP` 徽章、`cpu` 图标，上下文压缩模型选择器自动过滤此类模型；运行中经 `COMPOSER_DOCK_SLOT` 展示单行活动托盘，底部 `COMPOSER_STATUS_SLOT` 展示真实进程态与 `mcpStatus`（隐藏假上下文窗口百分比），已回复消息提供默认折叠的 `<AcpExecutionDrawer>` 工具轨迹入口。
+- **界面诚实展示**：模型选择器将 `executionMode === 'agent_turn'` 单独分组并标 `ACP` 徽章、`cpu` 图标，上下文压缩模型选择器自动过滤此类模型；运行中经 `COMPOSER_DOCK_SLOT` 展示单行活动托盘，底部 `COMPOSER_STATUS_SLOT` 按 Quiet Surface `helmx-toolbar-pill` 样式仅在收到上游 ACP `usage_update` 时展示真实上下文占用（如 `2.3%/1M` 或 `24.5k`，`>70%` 警告、`>90%` 高压）或在 `hub_url_missing` 时展示告警胶囊（静默健康时返回 `null` 零噪音），点击打开 Popover 展示上游上下文占用、最近回合用量、进程态、MCP 状态、节点/目录与 `<AcpExecutionDrawer>` 入口；已回复消息提供默认折叠的 `<AcpExecutionDrawer>` 工具轨迹入口。
 - **严守合规与诚实边界**：仅使用标准 ACP JSON-RPC 2.0 与官方公开 CLI 参数；`initialize.clientInfo` 如实申报 `{ name: 'helmx', version }`，零二进制补丁、零伪造 IDE 身份、零私有数据库访问、零 `PATH` 劫持。
 
 ## 快速上手
@@ -65,7 +65,7 @@ helmx acp remove --id agy
 ### 1. 运行时 Provider 与无状态补全门禁
 
 - `builtin:acp` 通过 `ctx.provider(acpProvider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported' })` 注册单一供应商 `acp`。
-- 上游未上报真实窗口大小时，内部填占位正数并打标 `helmxContextWindowKnown: false`，对外 `ModelCatalogEntry` 省略 `contextWindow`，不伪造上下文百分比；同时透出 `helmxDefaultNodeId` / `helmxDefaultCwd` 供待命页无耦合初始化节点与目录。
+- `acp.probe` 会捕获探测期间上游发出的 `usage_update.size` 并回填至对应激活/唯一模型的 `contextWindow`；上游未上报真实窗口大小时，内部填占位正数并打标 `helmxContextWindowKnown: false`，对外 `ModelCatalogEntry` 省略 `contextWindow`，绝不伪造上下文百分比；同时透出 `helmxDefaultNodeId` / `helmxDefaultCwd` 供待命页无耦合初始化节点与目录。
 - `completeSimple` / `ctx.host.completeText` 等无状态补全入口（`ctx.host.resolveTurnRequest(signal)` 为 `undefined`）一律拒绝并返回 **`409 acp_stateless_completion_unsupported`**，绝不拉起子进程；`defaultCompactionModel` 拒绝 `agent_turn` 模型（`400 compaction_model_unsupported`），自动阈值压缩对 `acp/*` 动态关闭。
 - 若将全局 `defaultModel` 设为 `acp/*`，建议同时在设置中配置一个可用 LLM 作为 `defaultCompactionModel`（以及按需为 `builtin:title` / `builtin:btw` 配置独立 LLM）。
 
@@ -83,7 +83,7 @@ helmx acp remove --id agy
 ### 3. 纯净流式输出、轨迹双通道与切回 LLM 衔接
 
 - **纯净 `AssistantMessage`**：仅流式发出 `thinking_delta` + `text_delta`，回合以 `stopReason: 'stop'` 与真实 `usage` 结算，不写无配对的裸 `toolCall` 块，也不把机器日志摘要拼进助手正文。
-- **双通道轨迹**：进行中工具进度实时写入公开持久 `ctx.sessionDoc('acp_turns')` 的 `activeTurn`（结算后归档至 `turns`，上限 50 轮），实时进程态写入非持久 `ctx.sessionDoc('acp_runtime')`（重启自动归零为 `standby`）。
+- **双通道轨迹与上下文占用持久化**：进行中工具进度实时写入公开持久 `ctx.sessionDoc('acp_turns')` 的 `activeTurn`（结算后归档至 `turns`，上限 50 轮），实时进程态写入非持久 `ctx.sessionDoc('acp_runtime')`（重启自动归零为 `standby`）；全生命周期捕获上游 `usage_update` `{ used, size }` 并与回合计费 `usage` 严格分离，实时写入 `acp_runtime` / `activeTurn` 并在结算或异常结束时持久化至 `acp_turns.lastBinding`，在 `pi.reset` / `helmx.rewind` 时自动失效清理。
 - **按需工作区摘要**：仅在切回非 `acp/*` 模型且存在未被普通 LLM 吸收的 `acp_turns` 工具记录时，`onBeforeTurn` 注入 `<= 2 KiB` 只读 `<acp_workspace_summary>` 段落；连续 ACP 对话或无新轨迹时零注入。
 
 ### 4. 统一 `hxr~` 令牌、MCP 诚实状态与嵌套防自锁

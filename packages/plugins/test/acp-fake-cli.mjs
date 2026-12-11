@@ -16,6 +16,16 @@ const codexAuthMode = env['FAKE_ACP_CODEX_AUTH'] === '1'
 const alreadyAuth = env['FAKE_ACP_ALREADY_AUTH'] === '1'
 const grokMeta = env['FAKE_ACP_GROK_META'] === '1'
 const stateFile = env['FAKE_ACP_STATE_FILE']
+const usageWindow = env['FAKE_ACP_USAGE_WINDOW'] ? Number(env['FAKE_ACP_USAGE_WINDOW']) : 0
+
+function emitUsageUpdate(sessionId, used, size = usageWindow) {
+  const update = {
+    sessionUpdate: 'usage_update',
+    used,
+    ...(Number.isSafeInteger(size) && size > 0 ? { size } : {}),
+  }
+  notify('session/update', { sessionId, update })
+}
 
 let logFilePath
 for (let i = 2; i < process.argv.length; i += 1) {
@@ -172,6 +182,10 @@ async function handleRequest(id, method, params) {
       const sessionId = `sess_${process.pid}_${++sessionCounter}`
       activeSessions.set(sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
       recordEvent({ event: 'session/new', sessionId, cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
+      if (usageWindow > 0 || env['FAKE_ACP_USAGE_NEW_USED'] !== undefined) {
+        const initUsed = env['FAKE_ACP_USAGE_NEW_USED'] !== undefined ? Number(env['FAKE_ACP_USAGE_NEW_USED']) : 0
+        emitUsageUpdate(sessionId, initUsed, usageWindow)
+      }
       if (env['FAKE_ACP_NO_MODELS'] === '1') {
         send({
           jsonrpc: '2.0',
@@ -236,6 +250,10 @@ async function handleRequest(id, method, params) {
           content: { type: 'text', text: 'REPLAYED_HISTORY_SHOULD_NOT_APPEAR' },
         },
       })
+      if (usageWindow > 0 || env['FAKE_ACP_USAGE_LOAD_USED'] !== undefined) {
+        const loadUsed = env['FAKE_ACP_USAGE_LOAD_USED'] !== undefined ? Number(env['FAKE_ACP_USAGE_LOAD_USED']) : 15000
+        emitUsageUpdate(params.sessionId, loadUsed, usageWindow)
+      }
       activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
       send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } })
       return
@@ -301,7 +319,10 @@ async function handleRequest(id, method, params) {
         process.stderr.write(`debug leak: ${env['FAKE_ACP_STDERR_SECRET']}\n`)
       }
 
-      if (env['FAKE_ACP_SOFT_ERROR'] === '1') {
+      if (env['FAKE_ACP_SOFT_ERROR'] === '1' || (env['FAKE_ACP_SOFT_ERROR_ON_TURN_2'] === '1' && turnCount >= 2)) {
+        if (usageWindow > 0) {
+          emitUsageUpdate(params.sessionId, turnCount * 25000, usageWindow)
+        }
         if (logFilePath) {
           appendFileSync(
             logFilePath,
@@ -726,17 +747,26 @@ async function handleRequest(id, method, params) {
             content: { type: 'text', text: `Partial answer${secretTag}` },
           },
         })
+        if (usageWindow > 0) {
+          emitUsageUpdate(params.sessionId, 12000, usageWindow)
+        }
         while (!existsSync(gateFile)) {
           await new Promise((r) => setTimeout(r, 20))
         }
         const gateContent = readFileSync(gateFile, 'utf8').trim()
         if (gateContent.startsWith('FAIL')) {
+          if (usageWindow > 0) {
+            emitUsageUpdate(params.sessionId, 19500, usageWindow)
+          }
           send({
             jsonrpc: '2.0',
             id,
             error: { code: -32000, message: `Upstream boom${secretTag}` },
           })
           return
+        }
+        if (usageWindow > 0) {
+          emitUsageUpdate(params.sessionId, 34000, usageWindow)
         }
         notify('session/update', {
           sessionId: params.sessionId,
@@ -781,6 +811,12 @@ async function handleRequest(id, method, params) {
       })
       const secretEcho = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''
       const reply = `pid=${process.pid} turn=${turnCount} model=${currentModel} thinking=${currentThinking} images=${imageBlocks.length} echo=${textPrompt.slice(0, 80)}${secretEcho}`
+      if (usageWindow > 0 || env['FAKE_ACP_USAGE_TURN_USED'] !== undefined) {
+        const turnUsed = env['FAKE_ACP_USAGE_TURN_USED'] !== undefined
+          ? Number(env['FAKE_ACP_USAGE_TURN_USED'])
+          : turnCount * 23000
+        emitUsageUpdate(params.sessionId, turnUsed, usageWindow)
+      }
       notify('session/update', {
         sessionId: params.sessionId,
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } },
@@ -799,6 +835,14 @@ async function handleRequest(id, method, params) {
           },
         },
       })
+      if (env['FAKE_ACP_IDLE_USAGE_USED'] !== undefined && turnCount === 1) {
+        const idleUsed = Number(env['FAKE_ACP_IDLE_USAGE_USED'])
+        const delayMs = Number(env['FAKE_ACP_IDLE_USAGE_DELAY_MS'] ?? '40')
+        const idleSid = params.sessionId
+        setTimeout(() => {
+          emitUsageUpdate(idleSid, idleUsed, usageWindow)
+        }, delayMs)
+      }
       return
     }
 

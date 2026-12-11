@@ -137,6 +137,16 @@ export interface AcpUsage {
   totalTokens: number
 }
 
+/**
+ * Rolling upstream ACP session context occupancy (`sessionUpdate === 'usage_update'`).
+ * Kept strictly separate from per-turn billable `AcpUsage` so multi-step cumulative billing
+ * never inflates context percentage and agy soft-error detection (`usage.totalTokens > 0`) stays accurate.
+ */
+export interface AcpContextOccupancy {
+  readonly used: number
+  readonly size?: number
+}
+
 export interface AcpToolCallRecord {
   toolCallId: string
   title?: string

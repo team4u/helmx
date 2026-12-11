@@ -14,6 +14,7 @@ import {
   ACP_CLIENT_VERSION,
   sanitizeModelOptions,
   type AcpAgentConfig,
+  type AcpContextOccupancy,
   type AcpModelOption,
   type AcpUsage,
 } from './contracts.js'
@@ -41,6 +42,7 @@ export interface ParsedInitializeInfo {
 export interface ParsedSessionCatalog {
   sessionId: string
   models: AcpModelOption[]
+  currentModelId?: string
   modelConfigOptionId?: string
   thinkingConfigOptionId?: string
 }
@@ -227,6 +229,30 @@ export function settleAcpUsage(raw: unknown): AcpUsage | undefined {
   }
 }
 
+/**
+ * Parse rolling ACP context occupancy (`{ used, size? }`) from a `usage_update` payload,
+ * checking both top-level fields and nested `raw.usage`.
+ * Strictly requires a non-negative safe integer `used` and optional positive safe integer `size`.
+ */
+export function parseAcpContextOccupancy(raw: unknown): AcpContextOccupancy | undefined {
+  if (!isJsonObject(raw)) return undefined
+  const nested = isJsonObject(raw['usage']) ? raw['usage'] : undefined
+  const readNonNegInt = (obj: Record<string, unknown> | undefined, key: string): number | undefined => {
+    if (!obj) return undefined
+    const val = obj[key]
+    return typeof val === 'number' && Number.isSafeInteger(val) && val >= 0 ? val : undefined
+  }
+  const readPosInt = (obj: Record<string, unknown> | undefined, key: string): number | undefined => {
+    if (!obj) return undefined
+    const val = obj[key]
+    return typeof val === 'number' && Number.isSafeInteger(val) && val > 0 ? val : undefined
+  }
+  const used = readNonNegInt(raw, 'used') ?? readNonNegInt(nested, 'used')
+  if (used === undefined) return undefined
+  const size = readPosInt(raw, 'size') ?? readPosInt(nested, 'size')
+  return size !== undefined ? { used, size } : { used }
+}
+
 function asPositiveInt(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined
 }
@@ -314,12 +340,14 @@ function flattenConfigSelectOptions(raw: unknown): unknown[] {
 
 function parseConfigOptions(rawOptions: unknown): {
   models: AcpModelOption[]
+  currentModelId?: string
   modelConfigOptionId?: string
   thinkingConfigOptionId?: string
   thinkingValues?: string[]
 } {
   if (!Array.isArray(rawOptions)) return { models: [] }
 
+  let currentModelId: string | undefined
   let modelConfigOptionId: string | undefined
   let thinkingConfigOptionId: string | undefined
   let thinkingValues: string[] | undefined
@@ -350,6 +378,9 @@ function parseConfigOptions(rawOptions: unknown): {
     } else if (category === 'model' || id === 'model') {
       modelConfigOptionId = id || 'model'
       rawModelItems = options
+      if (typeof opt['currentValue'] === 'string' && opt['currentValue'].trim() !== '') {
+        currentModelId = opt['currentValue'].trim()
+      }
     }
   }
 
@@ -360,6 +391,7 @@ function parseConfigOptions(rawOptions: unknown): {
 
   return {
     models,
+    ...(currentModelId ? { currentModelId } : {}),
     ...(modelConfigOptionId ? { modelConfigOptionId } : {}),
     ...(thinkingConfigOptionId ? { thinkingConfigOptionId } : {}),
     ...(thinkingValues ? { thinkingValues } : {}),
@@ -431,7 +463,12 @@ export function parseSessionOpenResult(
   const fromConfig = parseConfigOptions(obj['configOptions'])
 
   let fromModelsField: AcpModelOption[] = []
+  let modelsFieldCurrentId: string | undefined
   if (isJsonObject(obj['models'])) {
+    const rawCurrent = obj['models']['currentModelId'] ?? obj['models']['currentModel']
+    if (typeof rawCurrent === 'string' && rawCurrent.trim() !== '') {
+      modelsFieldCurrentId = rawCurrent.trim()
+    }
     fromModelsField = parseRawModelArray(obj['models']['availableModels'] ?? obj['models']['models'], {
       ...(fromConfig.thinkingConfigOptionId ? { optionId: fromConfig.thinkingConfigOptionId } : {}),
       ...(fromConfig.thinkingValues ? { values: fromConfig.thinkingValues } : {}),
@@ -450,10 +487,12 @@ export function parseSessionOpenResult(
     fromConfig.thinkingConfigOptionId,
     fromConfig.thinkingValues,
   )
+  const currentModelId = fromConfig.currentModelId ?? modelsFieldCurrentId
 
   return {
     sessionId,
     models: merged,
+    ...(currentModelId ? { currentModelId } : {}),
     ...(fromConfig.modelConfigOptionId ? { modelConfigOptionId: fromConfig.modelConfigOptionId } : {}),
     ...(fromConfig.thinkingConfigOptionId ? { thinkingConfigOptionId: fromConfig.thinkingConfigOptionId } : {}),
   }

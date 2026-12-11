@@ -818,4 +818,222 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       await stack.close()
     }
   })
+
+  test('T13: acp.probe captures usage_update.size into active model contextWindow without fabricating other models', async () => {
+    const stack = await openHubStack('helmx-acp-t13-')
+    try {
+      const { kernel } = stack
+      const probed = (await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'probe', {
+        nodeId: 'local',
+        command: process.execPath,
+        args: [FAKE_ACP_CLI],
+        env: { FAKE_ACP_USAGE_WINDOW: '1000000' },
+      })) as {
+        ok: boolean
+        availableModels: Array<{ id: string; contextWindow?: number }>
+        diagnostics: string[]
+      }
+
+      assert.equal(probed.ok, true)
+      const activeModel = probed.availableModels.find((m) => m.id === 'fake-model-1')
+      const inactiveModel = probed.availableModels.find((m) => m.id === 'fake-model-2')
+      assert.equal(activeModel?.contextWindow, 1_000_000)
+      assert.equal(inactiveModel?.contextWindow, undefined, 'must never fabricate contextWindow for non-active models')
+      assert.ok(probed.diagnostics.some((d) => d.includes('contextWindow=1000000')))
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T14: full-lifecycle usage_update capture, live streaming, idle updates, park persistence, turn-2+ soft-error detection, and rewind/reset invalidation', async () => {
+    const stack = await openHubStack('helmx-acp-t14-')
+    const gateFile = join(stack.rootDir, 'live-occ.gate')
+    try {
+      const { kernel, dataDir } = stack
+
+      // 1) Live mid-turn streaming -> settlement -> park persistence
+      await saveFakeAcpAgent(kernel, {
+        id: 'occ-live',
+        name: 'Occupancy Live',
+        env: {
+          FAKE_ACP_USAGE_WINDOW: '1000000',
+          FAKE_ACP_LIVE_GATE_FILE: gateFile,
+        },
+      })
+      const conv1 = await kernel.conversations.createConversation({
+        title: 'occ-live-conv',
+        model: 'acp/occ-live/fake-model-1',
+      })
+      await kernel.conversations.submitInput(conv1.id, 'stream occupancy')
+
+      // Mid-turn usage_update (12000 / 1M) appears live on both acp_runtime and acp_turns.activeTurn
+      await waitFor(
+        () => {
+          const rt = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv1.id)
+            .value as AcpSessionRuntimeDoc | null
+          const turns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id)
+            .value as AcpTurnsSessionDoc | null
+          return (
+            rt?.contextUsed === 12000 &&
+            rt?.contextSize === 1_000_000 &&
+            turns?.activeTurn?.contextUsed === 12000 &&
+            turns?.activeTurn?.contextSize === 1_000_000
+          )
+        },
+        { timeoutMs: 10_000 },
+      )
+
+      // Release gate -> emits 34000 / 1M and settles
+      writeFileSync(gateFile, 'OK', 'utf8')
+      await waitForConvIdle(kernel, conv1.id, 1)
+
+      const settledRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv1.id)
+        .value as AcpSessionRuntimeDoc | null
+      const settledTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(settledRuntime?.processState, 'warm')
+      assert.equal(settledRuntime?.contextUsed, 34000)
+      assert.equal(settledRuntime?.contextSize, 1_000_000)
+      assert.equal(settledTurns?.lastBinding?.contextUsed, 34000)
+      assert.equal(settledTurns?.lastBinding?.contextSize, 1_000_000)
+      assert.equal(settledTurns?.turns[0]?.contextUsed, 34000)
+      assert.equal(settledTurns?.turns[0]?.contextSize, 1_000_000)
+      // Billable usage stays separate (12 + 8 = 20, NOT inflated by 34000)
+      assert.equal(settledTurns?.turns[0]?.usage?.totalTokens, 20)
+
+      // Parking process preserves contextUsed/contextSize in standby runtime and durable SQLite acp_turns.lastBinding
+      await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'occ-live' })
+      const parkedRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv1.id)
+        .value as AcpSessionRuntimeDoc | null
+      assert.equal(parkedRuntime?.processState, 'standby')
+      assert.equal(parkedRuntime?.contextUsed, 34000)
+      assert.equal(parkedRuntime?.contextSize, 1_000_000)
+      const persistedTurnsRow = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id) as AcpTurnsSessionDoc
+      assert.equal(persistedTurnsRow.lastBinding?.contextUsed, 34000)
+      assert.equal(persistedTurnsRow.lastBinding?.contextSize, 1_000_000)
+
+      // helmx.rewind clears stale contextUsed while keeping contextSize
+      await kernel.events.dispatchInternalOnly('conversation.entry', {
+        type: 'conversation.entry',
+        conversationId: conv1.id,
+        entry: { id: 'rw1', kind: 'helmx.rewind' },
+      })
+      const afterRewindRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv1.id)
+        .value as AcpSessionRuntimeDoc | null
+      const afterRewindTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(afterRewindRuntime?.contextUsed, undefined)
+      assert.equal(afterRewindRuntime?.contextSize, 1_000_000)
+      assert.equal(afterRewindTurns?.lastBinding?.contextUsed, undefined)
+      assert.equal(afterRewindTurns?.lastBinding?.contextSize, 1_000_000)
+
+      // pi.reset clears BOTH contextUsed and contextSize
+      await kernel.events.dispatchInternalOnly('conversation.entry', {
+        type: 'conversation.entry',
+        conversationId: conv1.id,
+        entry: { id: 'rs1', kind: 'pi.reset' },
+      })
+      const afterResetRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv1.id)
+        .value as AcpSessionRuntimeDoc | null
+      const afterResetTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(afterResetRuntime?.contextUsed, undefined)
+      assert.equal(afterResetRuntime?.contextSize, undefined)
+      assert.equal(afterResetTurns?.lastBinding?.contextUsed, undefined)
+      assert.equal(afterResetTurns?.lastBinding?.contextSize, undefined)
+
+      // 2) Idle usage_update after turn settlement + turn 2+ agy soft error STILL caught with usage_update.used > 0
+      await saveFakeAcpAgent(kernel, {
+        id: 'occ-idle-soft',
+        name: 'Occupancy Idle SoftErr',
+        env: {
+          FAKE_ACP_USAGE_WINDOW: '1000000',
+          FAKE_ACP_IDLE_USAGE_USED: '27500',
+          FAKE_ACP_IDLE_USAGE_DELAY_MS: '30',
+          FAKE_ACP_SOFT_ERROR_ON_TURN_2: '1',
+        },
+      })
+      const conv2 = await kernel.conversations.createConversation({
+        title: 'occ-idle-soft-conv',
+        model: 'acp/occ-idle-soft/fake-model-1',
+      })
+      await kernel.conversations.submitInput(conv2.id, 'turn 1 ok')
+      await waitForConvIdle(kernel, conv2.id, 1)
+
+      // Wait for post-turn idle usage_update (27500 / 1M) to be captured by restored idle slot listener
+      await waitFor(
+        () => {
+          const rt = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv2.id)
+            .value as AcpSessionRuntimeDoc | null
+          const turns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv2.id)
+            .value as AcpTurnsSessionDoc | null
+          return rt?.contextUsed === 27500 && turns?.lastBinding?.contextUsed === 27500
+        },
+        { timeoutMs: 5_000 },
+      )
+
+      // Turn 2 emits usage_update { used: 50000, size: 1000000 } + AGY_SOFT_ERROR_MARKER (no billable usage)
+      // Must settle as error (NOT swallowed) AND persist latest occupancy (50000 / 1M) on lastBinding + failed trace
+      await kernel.conversations.submitInput(conv2.id, 'turn 2 soft error')
+      const conv2AfterTurn2 = await waitForConvIdle(kernel, conv2.id, 2)
+      assert.equal(conv2AfterTurn2.status, 'error', 'turn 2+ agy soft error must still fail even when usage_update.used > 0')
+      const turnsAfterErr = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv2.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(turnsAfterErr?.lastBinding?.contextUsed, 50000)
+      assert.equal(turnsAfterErr?.lastBinding?.contextSize, 1_000_000)
+      const failedTrace = turnsAfterErr?.turns[turnsAfterErr.turns.length - 1]
+      assert.equal(failedTrace?.status, 'failed')
+      assert.equal(failedTrace?.contextUsed, 50000)
+      assert.equal(failedTrace?.contextSize, 1_000_000)
+
+      // 3) session/load captures usage_update while suppressing replay text; fresh session/new clears stale contextUsed
+      await saveFakeAcpAgent(kernel, {
+        id: 'occ-load',
+        name: 'Occupancy Load',
+        env: {
+          FAKE_ACP_RESUMABLE: '0',
+          FAKE_ACP_LOADABLE: '1',
+          FAKE_ACP_USAGE_WINDOW: '1000000',
+          FAKE_ACP_USAGE_LOAD_USED: '18500',
+          FAKE_ACP_USAGE_TURN_USED: '18500',
+        },
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'occ-silent',
+        name: 'Occupancy Silent',
+        env: {},
+      })
+      const conv3 = await kernel.conversations.createConversation({
+        title: 'occ-load-conv',
+        model: 'acp/occ-load/fake-model-1',
+      })
+      await kernel.conversations.submitInput(conv3.id, 'load turn 1')
+      await waitForConvIdle(kernel, conv3.id, 1)
+      await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'occ-load' })
+      // Clear runtime to prove cold session/load re-populates occupancy while suppressing replay chunks
+      await kernel.conversations.submitInput(conv3.id, 'load turn 2')
+      await waitForConvIdle(kernel, conv3.id, 2)
+      const afterLoadTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv3.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(afterLoadTurns?.lastBinding?.contextUsed, 18500)
+      assert.equal(afterLoadTurns?.lastBinding?.contextSize, 1_000_000)
+      const loadTurn2 = afterLoadTurns?.turns[afterLoadTurns.turns.length - 1]
+      assert.equal(loadTurn2?.outputPreview.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), false)
+
+      // Switching to a fresh session/new on a silent agent clears stale contextUsed/contextSize
+      await kernel.conversations.updateConversation(conv3.id, { model: 'acp/occ-silent/fake-model-1' })
+      await kernel.conversations.submitInput(conv3.id, 'fresh silent turn')
+      await waitForConvIdle(kernel, conv3.id, 3)
+      const afterSilentRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv3.id)
+        .value as AcpSessionRuntimeDoc | null
+      const afterSilentTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv3.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(afterSilentRuntime?.contextUsed, undefined)
+      assert.equal(afterSilentRuntime?.contextSize, undefined)
+      assert.equal(afterSilentTurns?.lastBinding?.contextUsed, undefined)
+      assert.equal(afterSilentTurns?.lastBinding?.contextSize, undefined)
+    } finally {
+      await stack.close()
+    }
+  })
 })

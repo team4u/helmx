@@ -34,6 +34,7 @@ import {
   secretEnvKey,
   type AcpAgentConfig,
   type AcpAgentStatusCounts,
+  type AcpContextOccupancy,
   type AcpExecutionRecord,
   type AcpInspectOutput,
   type AcpModelOption,
@@ -48,6 +49,7 @@ import {
   buildInitializeParams,
   extractAgySoftErrorDetail,
   orderAuthMethodsForHeadless,
+  parseAcpContextOccupancy,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareAcpLaunch,
@@ -101,6 +103,8 @@ export interface AcpSessionSlot {
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
   mcpStatus?: AcpMcpStatus
+  contextOccupancy?: AcpContextOccupancy
+  onContextOccupancyUpdate?: (occupancy: AcpContextOccupancy) => void
 }
 
 /** Inputs of a fresh slot open; `openColdResumedSlot` derives the identity fields from `record` instead. */
@@ -123,6 +127,7 @@ export interface AcpFreshSlotOptions {
   /** Handed over on entry: disposed whenever the open fails, owned by the slot once it succeeds. */
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
+  onContextOccupancyUpdate?: (occupancy: AcpContextOccupancy) => void
   signal?: AbortSignal
 }
 
@@ -633,6 +638,15 @@ export class AcpProcessPool {
       // Take ownership of the transport first so the `finally` below keeps closing it in the original order.
       const probeTransport = await this.openAcpTransport(launch, { nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal })
       transport = probeTransport
+      let probedContextSize: number | undefined
+      probeTransport.setHandlers({
+        onNotification: (method, params) => {
+          const size = extractUsageUpdateSize(method, params)
+          if (size !== undefined) {
+            probedContextSize = size
+          }
+        },
+      })
       const initInfo = await this.initializeTransport(probeTransport, this.probeTimeoutMs, signal)
       if (initInfo.agentVersion) diagnostics.push(`agentVersion=${initInfo.agentVersion}`)
 
@@ -649,6 +663,14 @@ export class AcpProcessPool {
           ),
       })
       const sessionCatalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
+      const availableModels = applyProbedContextWindow(
+        sessionCatalog.models,
+        sessionCatalog.currentModelId,
+        probedContextSize,
+      )
+      if (probedContextSize !== undefined) {
+        diagnostics.push(`contextWindow=${probedContextSize}`)
+      }
 
       return {
         ok: true,
@@ -658,7 +680,7 @@ export class AcpProcessPool {
         loadable: initInfo.loadable,
         supportsImages: initInfo.supportsImages,
         supportsMcpHttp: initInfo.supportsMcpHttp,
-        availableModels: sessionCatalog.models,
+        availableModels,
         diagnostics,
       }
     } catch (err) {
@@ -900,6 +922,14 @@ export class AcpProcessPool {
       onNotification: (method, params) => {
         if (method !== 'session/update') return
         const obj = isJsonObject(params) ? params : undefined
+        if (
+          obj &&
+          typeof obj['sessionId'] === 'string' &&
+          obj['sessionId'] !== '' &&
+          obj['sessionId'] !== slot.acpSessionId
+        ) {
+          return
+        }
         const update = obj && isJsonObject(obj['update']) ? obj['update'] : obj
         if (!update) return
         const kind = typeof update['sessionUpdate'] === 'string'
@@ -965,6 +995,10 @@ export class AcpProcessPool {
           opts.onToolCallUpdate?.(toolList, activeLabel)
           opts.onProgress?.(record, activeLabel)
         } else if (kind === 'usage_update' || kind === 'usage') {
+          const occupancy = parseAcpContextOccupancy(update)
+          if (occupancy !== undefined) {
+            this.recordSlotContextOccupancy(slot, occupancy)
+          }
           const parsed = settleAcpUsage(update['usage'] ?? update)
           if (parsed) {
             settledUsage = parsed
@@ -1131,9 +1165,9 @@ export class AcpProcessPool {
       slot.liveRecord = undefined
       opts.signal?.removeEventListener('abort', onExternalAbort)
       turnAbort.signal.removeEventListener('abort', onExternalAbort)
-      // Restore passive close handler once turn settles.
+      // Restore slot-level idle notification & close handlers once turn settles.
       if (!slot.transport.isClosed) {
-        slot.transport.setHandlers({ onClose: () => this.retireClosedSlot(slot) })
+        this.installIdleSlotHandlers(slot)
       }
     }
   }
@@ -1236,6 +1270,24 @@ export class AcpProcessPool {
         timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS,
         signal: params.signal,
       })
+      let openOccupancy: AcpContextOccupancy | undefined
+      let openedSlot: AcpSessionSlot | undefined
+      transport.setHandlers({
+        onNotification: (method, notifParams) => {
+          const occupancy = extractUsageUpdateOccupancy(method, notifParams, openedSlot?.acpSessionId)
+          if (occupancy === undefined) return
+          if (openedSlot !== undefined) {
+            this.recordSlotContextOccupancy(openedSlot, occupancy)
+          } else {
+            openOccupancy = occupancy
+            try {
+              params.onContextOccupancyUpdate?.(occupancy)
+            } catch {
+              // Isolate occupancy observer errors from transport loop.
+            }
+          }
+        },
+      })
       const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, params.signal)
 
       if (params.requireMcpHttp && !initInfo.supportsMcpHttp) {
@@ -1284,8 +1336,13 @@ export class AcpProcessPool {
         ...(tokenHandle !== undefined ? { tokenHandle } : {}),
         ...(params.allowActionsKey !== undefined ? { allowActionsKey: params.allowActionsKey } : {}),
         mcpStatus,
+        ...(openOccupancy !== undefined ? { contextOccupancy: openOccupancy } : {}),
+        ...(params.onContextOccupancyUpdate !== undefined
+          ? { onContextOccupancyUpdate: params.onContextOccupancyUpdate }
+          : {}),
       }
-      transport.setHandlers({ onClose: () => this.retireClosedSlot(slot) })
+      openedSlot = slot
+      this.installIdleSlotHandlers(slot)
 
       await this.applyModelAndThinking(
         slot,
@@ -1340,7 +1397,7 @@ export class AcpProcessPool {
   /**
    * `session/resume`, falling back to `session/load` when resume is unsupported or fails; callers have already
    * rejected agents supporting neither. Historical replay `session/update` notifications emitted during
-   * `session/load` are dropped; `openSlot` installs the slot handlers right after the session opens.
+   * `session/load` are ignored by `openSlot`'s notification handler while still capturing `usage_update`.
    */
   private async resumeOrLoadSession(
     transport: AcpJsonRpcTransport,
@@ -1361,7 +1418,6 @@ export class AcpProcessPool {
       }
     }
     if (initInfo.loadable) {
-      transport.setHandlers({ onNotification: () => undefined })
       try {
         return await transport.request('session/load', session, requestOpts)
       } catch (err) {
@@ -1537,6 +1593,27 @@ export class AcpProcessPool {
     return dropped > 0
   }
 
+  private recordSlotContextOccupancy(slot: AcpSessionSlot, occupancy: AcpContextOccupancy): void {
+    slot.contextOccupancy = occupancy
+    try {
+      slot.onContextOccupancyUpdate?.(occupancy)
+    } catch {
+      // Isolate occupancy observer errors from transport loop.
+    }
+  }
+
+  private installIdleSlotHandlers(slot: AcpSessionSlot): void {
+    slot.transport.setHandlers({
+      onNotification: (method, params) => {
+        const occupancy = extractUsageUpdateOccupancy(method, params, slot.acpSessionId)
+        if (occupancy !== undefined) {
+          this.recordSlotContextOccupancy(slot, occupancy)
+        }
+      },
+      onClose: () => this.retireClosedSlot(slot),
+    })
+  }
+
   private releaseSlotResources(slot: AcpSessionSlot): void {
     slot.liveRecord = undefined
     slot.tokenHandle?.dispose()
@@ -1578,6 +1655,73 @@ export class AcpProcessPool {
       // Ignore doc updates during plugin teardown.
     }
   }
+}
+
+function extractUsageUpdatePayload(
+  method: string,
+  params: unknown,
+  expectedSessionId?: string,
+): Record<string, unknown> | undefined {
+  if (method !== 'session/update') return undefined
+  const obj = isJsonObject(params) ? params : undefined
+  if (!obj) return undefined
+  if (
+    expectedSessionId !== undefined &&
+    typeof obj['sessionId'] === 'string' &&
+    obj['sessionId'] !== '' &&
+    obj['sessionId'] !== expectedSessionId
+  ) {
+    return undefined
+  }
+  const update = isJsonObject(obj['update']) ? obj['update'] : obj
+  const kind = typeof update['sessionUpdate'] === 'string'
+    ? update['sessionUpdate']
+    : typeof update['type'] === 'string'
+      ? update['type']
+      : ''
+  if (kind !== 'usage_update' && kind !== 'usage') return undefined
+  return update
+}
+
+function extractUsageUpdateOccupancy(
+  method: string,
+  params: unknown,
+  expectedSessionId?: string,
+): AcpContextOccupancy | undefined {
+  const update = extractUsageUpdatePayload(method, params, expectedSessionId)
+  return update !== undefined ? parseAcpContextOccupancy(update) : undefined
+}
+
+function extractUsageUpdateSize(method: string, params: unknown): number | undefined {
+  const update = extractUsageUpdatePayload(method, params)
+  if (!update) return undefined
+  const parsed = parseAcpContextOccupancy(update)
+  if (parsed?.size !== undefined) return parsed.size
+  const rawSize = update['size'] ?? (isJsonObject(update['usage']) ? update['usage']['size'] : undefined)
+  return typeof rawSize === 'number' && Number.isSafeInteger(rawSize) && rawSize > 0 ? rawSize : undefined
+}
+
+function applyProbedContextWindow(
+  models: readonly AcpModelOption[],
+  currentModelId: string | undefined,
+  probedContextSize: number | undefined,
+): AcpModelOption[] {
+  if (probedContextSize === undefined || probedContextSize <= 0 || models.length === 0) {
+    return [...models]
+  }
+  const targetId = currentModelId !== undefined && models.some((m) => m.id === currentModelId)
+    ? currentModelId
+    : models.length === 1
+      ? models[0]!.id
+      : undefined
+  if (targetId === undefined) {
+    return [...models]
+  }
+  return models.map((m) =>
+    m.id === targetId && m.contextWindow === undefined
+      ? { ...m, contextWindow: probedContextSize }
+      : m,
+  )
 }
 
 function extractChunkText(update: Record<string, unknown>): string {
