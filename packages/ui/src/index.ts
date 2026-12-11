@@ -392,6 +392,8 @@ export type {
   MarkdownControlAttributes,
   MarkdownEditorActiveState,
   MarkdownEditorCursorContext,
+  MarkdownEditorFocusPoint,
+  MarkdownEditorFocusPointOptions,
   MarkdownEditorImporter,
   MarkdownEditorLoader,
   MarkdownEditorResolvedImage,

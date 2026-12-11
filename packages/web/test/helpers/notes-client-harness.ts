@@ -78,7 +78,15 @@ let components: NotesClientComponents
  * background DOM polling intervals while exercising full lifecycle, toolbar commands,
  * undo/redo stack, `insertImage`/`insertLink`, `resolveImageSrc`, link clicks, and `Mod+S`).
  */
-export function createDomWysiwygLoader(counters?: { mounts: number; destroys: number }): MarkdownEditorLoader {
+export function createDomWysiwygLoader(counters?: {
+  mounts: number
+  destroys: number
+  focusCalls?: Array<
+    | { kind: 'focus'; pos?: 'start' | 'end' }
+    | { kind: 'focusAtPoint'; clientX: number; clientY: number; avoidCodeBlockPreview?: boolean }
+  >
+  focusAtPointResult?: boolean
+}): MarkdownEditorLoader {
   const emptyState: MarkdownEditorActiveState = {
     headingLevel: 0,
     bold: false,
@@ -322,7 +330,21 @@ export function createDomWysiwygLoader(counters?: { mounts: number; destroys: nu
           replaceAllPlainText: (nextText: string) => {
             mutate(nextText)
           },
-          focus: () => pm.focus(),
+          focus: (pos?: 'start' | 'end') => {
+            counters?.focusCalls?.push({ kind: 'focus', pos })
+            pm.focus()
+          },
+          focusAtPoint: (point, focusOpts) => {
+            counters?.focusCalls?.push({
+              kind: 'focusAtPoint',
+              clientX: point.clientX,
+              clientY: point.clientY,
+              avoidCodeBlockPreview: focusOpts?.avoidCodeBlockPreview,
+            })
+            if (counters?.focusAtPointResult === false) return false
+            pm.focus()
+            return true
+          },
           getActiveState: () => currentState,
           getMarkdown: () => currentMd,
           destroy: () => {

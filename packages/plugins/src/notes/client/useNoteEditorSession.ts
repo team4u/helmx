@@ -205,7 +205,7 @@ export interface NoteEditorSessionApi {
   fetchNote: (tabKey: string, opts?: { silent?: boolean; forceResetDraft?: boolean }) => Promise<void>
   createNote: (overrideFolder?: string) => Promise<void>
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
-  completeEdit: (tabKey: string) => Promise<void>
+  completeEdit: (tabKey: string, options?: { onBeforeExitEdit?: (finalTabKey: string) => void }) => Promise<void>
   setDraftContent: (tabKey: string, value: string) => void
   setDraftTitle: (tabKey: string, value: string) => void
   setEditorComposing: (tabKey: string, composing: boolean) => void
@@ -1011,7 +1011,10 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
   )
 
   const completeEdit = useCallback(
-    async (notePath: string): Promise<void> => {
+    async (
+      notePath: string,
+      options?: { onBeforeExitEdit?: (finalTabKey: string) => void },
+    ): Promise<void> => {
       const cur = sessionsRef.current[notePath]
       if (!cur?.editing || completingPathsRef.current.has(notePath)) return
       completingPathsRef.current.add(notePath)
@@ -1052,6 +1055,7 @@ export function useNoteEditorSession(input: UseNoteEditorSessionInput): NoteEdit
         pendingRemoteNoteByPathRef.current.delete(finalTabKey)
         composingByPathRef.current.delete(finalTabKey)
         if (!renamedInMultiDoc) {
+          options?.onBeforeExitEdit?.(finalTabKey)
           patchSession(finalTabKey, (existing) => ({
             ...existing,
             editing: false,

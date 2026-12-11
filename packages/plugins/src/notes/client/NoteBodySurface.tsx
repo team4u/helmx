@@ -21,6 +21,7 @@ import {
   EmptyState,
   LoadingState,
   Stack,
+  type MarkdownEditorHandle,
   type MarkdownEditorLoader,
 } from '@helmx/ui'
 import { MarkdownView, usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
@@ -92,7 +93,8 @@ export interface NoteBodySurfaceProps {
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onAskSelection?: (selectionText: string) => void
-  onDoubleClickParagraph?: () => void
+  onDoubleClickParagraph?: (event: MouseEvent<HTMLDivElement>) => void
+  onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   resolveImage?: MarkdownViewProps['resolveImage']
@@ -141,6 +143,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     onOpenNoteTarget,
     onAskSelection,
     onDoubleClickParagraph,
+    onBodyEditorReady,
     onSearchNotes,
     onRewriteSelection,
     resolveImage,
@@ -296,7 +299,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
         return
       }
       clearSelectionBar(false)
-      onDoubleClickParagraph()
+      onDoubleClickParagraph(event)
     },
     [clearSelectionBar, editing, onDoubleClickParagraph],
   )
@@ -395,6 +398,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
           onStageRemoveAsset={onStageRemoveAsset}
           onSearchNotes={onSearchNotes}
           onRewriteSelection={onRewriteSelection}
+          onBodyEditorReady={onBodyEditorReady}
           loader={editorLoader}
         />
       </div>

@@ -81,6 +81,7 @@ export interface NoteWysiwygEditorProps {
   onStageRemoveAsset?: (assetPath: string) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
+  onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   loader?: MarkdownEditorLoader
 }
 
@@ -201,6 +202,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
   const editorRef = useRef<MarkdownEditorHandle | null>(null)
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null)
   const didAutoFocusRef = useRef(false)
+  const didHandleBodyReadyRef = useRef(false)
   const skipNextTitleBlurCommitRef = useRef(false)
   const originalTrailingNewlineRef = useRef(originalContent.endsWith('\n'))
   const prevReloadSeqRef = useRef(reloadSeq)
@@ -246,10 +248,32 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
       } catch {
         // Ignore selection errors in non-interactive DOM environments.
       }
-    } else {
+    } else if (latestRef.current.props.onBodyEditorReady === undefined) {
       editorRef.current?.focus('start')
     }
   }, [])
+
+  const handleMarkdownEditorReady = useCallback((): void => {
+    if (didHandleBodyReadyRef.current) return
+    didHandleBodyReadyRef.current = true
+    const target = latestRef.current.props.initialFocus
+    if (target !== 'body') return
+    const onBodyReady = latestRef.current.props.onBodyEditorReady
+    if (onBodyReady !== undefined && editorRef.current !== null) {
+      onBodyReady(editorRef.current)
+      return
+    }
+    editorRef.current?.focus('start')
+  }, [])
+
+  const handleMarkdownEditorModeChange = useCallback(
+    (nextMode: 'wysiwyg' | 'source'): void => {
+      if (nextMode === 'source') {
+        handleMarkdownEditorReady()
+      }
+    },
+    [handleMarkdownEditorReady],
+  )
 
   const handleEditorChange = useCallback(
     (nextValue: string): void => {
@@ -761,6 +785,8 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           resolveImageSrc={resolveImageSrc}
           onUploadFiles={onUploadAsset !== undefined ? handleUploadFiles : undefined}
           uploading={uploading}
+          onReady={handleMarkdownEditorReady}
+          onModeChange={handleMarkdownEditorModeChange}
           loader={loader}
         />
         <NoteLinkCompleter

@@ -187,7 +187,7 @@ export interface NotesLibraryModel {
   historyDrawer: NoteHistoryDrawerModel
   createNote: (overrideFolder?: string) => Promise<void>
   startEdit: (tabKey: string, focusTarget?: 'title' | 'body') => void
-  completeEdit: (tabKey: string) => Promise<void>
+  completeEdit: (tabKey: string, options?: { onBeforeExitEdit?: (finalTabKey: string) => void }) => Promise<void>
   setDraftContent: (tabKey: string, value: string) => void
   setDraftTitle: (tabKey: string, value: string) => void
   setEditorComposing: (tabKey: string, composing: boolean) => void

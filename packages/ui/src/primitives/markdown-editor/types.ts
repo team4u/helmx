@@ -127,6 +127,16 @@ export interface MarkdownSetOptions {
   preserveSelection?: boolean
 }
 
+export interface MarkdownEditorFocusPoint {
+  readonly clientX: number
+  readonly clientY: number
+}
+
+export interface MarkdownEditorFocusPointOptions {
+  /** Avoid placing the caret inside preview-capable code blocks (e.g. Mermaid) when auto-focusing a viewport. */
+  readonly avoidCodeBlockPreview?: boolean
+}
+
 export interface MarkdownWysiwygEditorInstance {
   toggleHeading: (level: 1 | 2 | 3) => void
   toggleBold: () => void
@@ -159,6 +169,7 @@ export interface MarkdownWysiwygEditorInstance {
   insertText: (fragment: string) => void
   replaceAllPlainText: (text: string) => void
   focus: (pos?: 'start' | 'end') => void
+  focusAtPoint: (point: MarkdownEditorFocusPoint, options?: MarkdownEditorFocusPointOptions) => boolean
   getActiveState: () => MarkdownEditorActiveState
   getMarkdown: () => string
   destroy: () => void

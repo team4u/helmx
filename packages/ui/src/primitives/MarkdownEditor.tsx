@@ -36,6 +36,7 @@ import { resolveLocalizedText, useUiLocale } from '../ui-locale-context.js'
 import { Button, IconButton } from './Button.js'
 import { useFieldControlProps } from './field-context.js'
 import { Input, Textarea } from './Input.js'
+import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { useKeepAliveBoundary, type KeepAliveBoundaryHandle } from './keep-alive-context.js'
 import { LoadingState } from './FeedbackPrimitives.js'
 import {
@@ -67,6 +68,8 @@ import {
   type CodeLanguagePickerRequest,
   type MarkdownEditorActiveState,
   type MarkdownEditorCursorContext,
+  type MarkdownEditorFocusPoint,
+  type MarkdownEditorFocusPointOptions,
   type MarkdownEditorLoader,
   type MarkdownEditorResolvedImage,
   type MarkdownHardBreakStyle,
@@ -82,6 +85,7 @@ export interface MarkdownEditorKeyContext extends MarkdownEditorCursorContext {
 
 export interface MarkdownEditorHandle {
   focus: (pos?: 'start' | 'end') => void
+  focusAtPoint: (point: MarkdownEditorFocusPoint, options?: MarkdownEditorFocusPointOptions) => boolean
   getCursorContext: () => MarkdownEditorCursorContext
   replaceBeforeCursor: (deleteChars: number, insertText: string) => void
   insertText: (fragment: string) => void
@@ -698,6 +702,31 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       }
     }, [])
 
+    const focusEditorAtPoint = useCallback(
+      (point: MarkdownEditorFocusPoint, options?: MarkdownEditorFocusPointOptions): boolean => {
+        if (effectiveModeRef.current === 'wysiwyg') {
+          if (editorRef.current !== null && !editorLoadingRef.current) {
+            return editorRef.current.focusAtPoint(point, options)
+          }
+          return false
+        }
+        const ta = sourceTextareaRef.current
+        if (ta === null) return false
+        try {
+          ta.focus({ preventScroll: true })
+          return true
+        } catch {
+          try {
+            ta.focus()
+            return true
+          } catch {
+            return false
+          }
+        }
+      },
+      [],
+    )
+
     const codeBlockLabels = useMemo<CodeBlockLabels>(
       () => ({
         enableWrap: t(MARKDOWN_EDITOR_COPY.codeEnableWrap),
@@ -748,6 +777,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       ref,
       (): MarkdownEditorHandle => ({
         focus: focusEditor,
+        focusAtPoint: focusEditorAtPoint,
         getCursorContext: getCurrentCursorContext,
         replaceBeforeCursor: replaceBeforeCursorImpl,
         insertText: insertTextImpl,
@@ -769,6 +799,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       }),
       [
         focusEditor,
+        focusEditorAtPoint,
         getCurrentCursorContext,
         replaceBeforeCursorImpl,
         insertTextImpl,
@@ -1193,7 +1224,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     }, [effectiveMode, runtimeSchemaKey, loader, keepAliveBoundary, destroyLiveEditor, registerOrTouchKeepAlive])
 
     // Flush deferred focus and notify host once `editorLoading` clears and `.helmx-md-host--hidden` is removed from DOM.
-    useEffect(() => {
+    useIsomorphicLayoutEffect(() => {
       if (effectiveMode !== 'wysiwyg' || editorLoading) return
       const inst = editorRef.current
       if (inst === null) return

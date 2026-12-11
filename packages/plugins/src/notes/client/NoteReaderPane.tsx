@@ -13,8 +13,16 @@
  *   Attachments strip, and attachment uploads) to `NoteBodySurface`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useCallback, useEffect, useRef, type MouseEvent, type PointerEvent, type ReactNode } from 'react'
-import { HelmxIcon, type MarkdownEditorLoader } from '@helmx/ui'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type MouseEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
+import { HelmxIcon, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
 import { usePluginTranslator, type MarkdownViewProps } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import {
@@ -30,6 +38,14 @@ import { NoteBodySurface } from './NoteBodySurface.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
+import {
+  captureNoteViewportSnapshot,
+  computeEditorFocusTarget,
+  restoreNoteViewportSnapshot,
+  type NoteViewportSnapshot,
+} from './viewport-anchor.ts'
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface NoteReaderPaneProps {
   locale: HelmxLocale
@@ -55,6 +71,7 @@ export interface NoteReaderPaneProps {
   initialFocus?: 'title' | 'body' | null
   portalContainer?: HTMLElement | null
   onReaderBodyRef?: (el: HTMLDivElement | null) => void
+  consumePendingViewportSnapshot?: () => NoteViewportSnapshot | null
   onSelectFolder: (dirPath: string) => void
   onAskSelection?: (selectionText: string) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
@@ -104,6 +121,7 @@ export function NoteReaderPane({
   initialFocus = null,
   portalContainer,
   onReaderBodyRef,
+  consumePendingViewportSnapshot,
   onSelectFolder,
   onAskSelection,
   onOpenNoteTarget,
@@ -130,14 +148,47 @@ export function NoteReaderPane({
 }: NoteReaderPaneProps): ReactNode {
   const t = usePluginTranslator()
   const readerBodyRef = useRef<HTMLDivElement | null>(null)
+  const paperRef = useRef<HTMLDivElement | null>(null)
   const onReaderBodyRefRef = useRef(onReaderBodyRef)
   onReaderBodyRefRef.current = onReaderBodyRef
+  const consumePendingViewportSnapshotRef = useRef(consumePendingViewportSnapshot)
+  consumePendingViewportSnapshotRef.current = consumePendingViewportSnapshot
   const assignReaderBodyRef = useCallback((el: HTMLDivElement | null): void => {
     readerBodyRef.current = el
     onReaderBodyRefRef.current?.(el)
   }, [])
-  const pendingScrollTopRef = useRef<number | null>(null)
+  const localPendingSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
+  const activeEnterSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
+  const bodyReadyHandledForCycleRef = useRef(false)
+  const pendingReadRestoreRafRef = useRef<number | null>(null)
+  const prevEditingRef = useRef(editing)
+  const prevTabIdentityRef = useRef(sessionKey ?? notePath)
   const lastTitlePointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
+
+  const releaseHeightLock = useCallback((): void => {
+    if (paperRef.current !== null && paperRef.current.style.minHeight !== '') {
+      paperRef.current.style.minHeight = ''
+    }
+  }, [])
+
+  const cancelPendingReadRestoreRaf = useCallback((): void => {
+    if (pendingReadRestoreRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingReadRestoreRafRef.current)
+      pendingReadRestoreRafRef.current = null
+    }
+  }, [])
+
+  const takePendingEnterSnapshot = useCallback((): NoteViewportSnapshot | null => {
+    if (activeEnterSnapshotRef.current !== null) {
+      const snap = activeEnterSnapshotRef.current
+      activeEnterSnapshotRef.current = null
+      return snap
+    }
+    const fresh =
+      localPendingSnapshotRef.current ?? consumePendingViewportSnapshotRef.current?.() ?? null
+    localPendingSnapshotRef.current = null
+    return fresh
+  }, [])
 
   const handleTitlePointerDown = useCallback((event: PointerEvent<HTMLHeadingElement>): void => {
     lastTitlePointerTypeRef.current =
@@ -146,36 +197,126 @@ export function NoteReaderPane({
 
   const handleTitleDoubleClick = useCallback((): void => {
     if (onDoubleClickTitleToEdit === undefined || lastTitlePointerTypeRef.current !== 'mouse') return
-    if (readerBodyRef.current !== null) {
-      pendingScrollTopRef.current = readerBodyRef.current.scrollTop
-    }
+    localPendingSnapshotRef.current = null
     onDoubleClickTitleToEdit()
   }, [onDoubleClickTitleToEdit])
 
-  useEffect(() => {
-    if (!editing || pendingScrollTopRef.current === null) return
-    const savedScrollTop = pendingScrollTopRef.current
-    pendingScrollTopRef.current = null
-    const container = readerBodyRef.current
-    if (container === null) return
-    const restore = (): void => {
-      if (readerBodyRef.current !== null) {
-        readerBodyRef.current.scrollTop = savedScrollTop
+  useIsomorphicLayoutEffect(() => {
+    const tabIdentity = sessionKey ?? notePath
+    if (prevTabIdentityRef.current !== tabIdentity) {
+      prevTabIdentityRef.current = tabIdentity
+      prevEditingRef.current = editing
+      localPendingSnapshotRef.current = null
+      activeEnterSnapshotRef.current = null
+      bodyReadyHandledForCycleRef.current = false
+      cancelPendingReadRestoreRaf()
+      releaseHeightLock()
+      return
+    }
+
+    const wasEditing = prevEditingRef.current
+    if (wasEditing === editing) return
+    prevEditingRef.current = editing
+    cancelPendingReadRestoreRaf()
+
+    if (!wasEditing && editing) {
+      if (bodyReadyHandledForCycleRef.current) {
+        bodyReadyHandledForCycleRef.current = false
+        releaseHeightLock()
+        return
+      }
+      const snapshot =
+        localPendingSnapshotRef.current ?? consumePendingViewportSnapshotRef.current?.() ?? null
+      localPendingSnapshotRef.current = null
+      if (initialFocus === 'title') {
+        activeEnterSnapshotRef.current = null
+        releaseHeightLock()
+        return
+      }
+      activeEnterSnapshotRef.current = snapshot
+      // Hold pre-switch paper height while Milkdown hydrates asynchronously so
+      // `.notes-reader-body` does not collapse to a single-line loading state and flash back to top.
+      if (
+        snapshot !== null &&
+        snapshot.scrollTop > 4 &&
+        snapshot.contentHeight > 0 &&
+        paperRef.current !== null &&
+        readerBodyRef.current !== null
+      ) {
+        paperRef.current.style.minHeight = `${Math.ceil(snapshot.contentHeight)}px`
+        readerBodyRef.current.scrollTop = Math.round(snapshot.scrollTop)
+      }
+      return
+    }
+
+    // Exiting edit mode back to reading mode: restore anchor synchronously before paint.
+    activeEnterSnapshotRef.current = null
+    bodyReadyHandledForCycleRef.current = false
+    releaseHeightLock()
+    const exitSnapshot = consumePendingViewportSnapshotRef.current?.() ?? null
+    if (exitSnapshot !== null && readerBodyRef.current !== null) {
+      const firstResult = restoreNoteViewportSnapshot(readerBodyRef.current, 'read', exitSnapshot)
+      if (typeof requestAnimationFrame === 'function') {
+        const expectedTop = firstResult.appliedScrollTop
+        pendingReadRestoreRafRef.current = requestAnimationFrame(() => {
+          pendingReadRestoreRafRef.current = null
+          const scroller = readerBodyRef.current
+          if (scroller === null || prevEditingRef.current) return
+          if (Math.abs(scroller.scrollTop - expectedTop) <= 2) {
+            restoreNoteViewportSnapshot(scroller, 'read', exitSnapshot)
+          }
+        })
       }
     }
-    restore()
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(restore)
-    }
-  }, [editing])
+  }, [editing, initialFocus, notePath, sessionKey, cancelPendingReadRestoreRaf, releaseHeightLock])
 
-  const handleDoubleClickParagraph = useCallback((): void => {
-    if (onDoubleClickToEdit === undefined) return
-    if (readerBodyRef.current !== null) {
-      pendingScrollTopRef.current = readerBodyRef.current.scrollTop
-    }
-    onDoubleClickToEdit()
-  }, [onDoubleClickToEdit])
+  useEffect(
+    () => () => {
+      cancelPendingReadRestoreRaf()
+      releaseHeightLock()
+    },
+    [cancelPendingReadRestoreRaf, releaseHeightLock],
+  )
+
+  const handleBodyEditorReady = useCallback(
+    (editor: MarkdownEditorHandle): void => {
+      bodyReadyHandledForCycleRef.current = true
+      const snapshot = takePendingEnterSnapshot()
+      // Release the temporary loading-phase height hold now that ProseMirror DOM is visible
+      // so `scrollHeight` and block geometry reflect the true editing layout.
+      releaseHeightLock()
+      if (snapshot === null) {
+        editor.focus('start')
+        return
+      }
+      const restored = restoreNoteViewportSnapshot(readerBodyRef.current, 'edit', snapshot)
+      const focusTarget = computeEditorFocusTarget(restored, snapshot)
+      if (focusTarget !== null) {
+        const focused = editor.focusAtPoint(focusTarget.point, {
+          avoidCodeBlockPreview: focusTarget.avoidCodeBlockPreview,
+        })
+        if (!focused) {
+          editor.focus('start')
+        }
+        return
+      }
+      editor.focus('start')
+    },
+    [releaseHeightLock, takePendingEnterSnapshot],
+  )
+
+  const handleDoubleClickParagraph = useCallback(
+    (event: MouseEvent<HTMLDivElement>): void => {
+      if (onDoubleClickToEdit === undefined) return
+      localPendingSnapshotRef.current = captureNoteViewportSnapshot(readerBodyRef.current, 'read', {
+        clickedElement: event.target instanceof Element ? event.target : null,
+        clientX: event.clientX,
+        clientY: event.clientY,
+      })
+      onDoubleClickToEdit()
+    },
+    [onDoubleClickToEdit],
+  )
   const parentFolder = getParentFolder(notePath)
   const parentSegments = splitFolderSegments(parentFolder)
   const fullModifiedTs =
@@ -190,7 +331,7 @@ export function NoteReaderPane({
   return (
     <div className="notes-reader-surface flex-col flex-1">
       <div ref={assignReaderBodyRef} className="notes-reader-body flex-1">
-        <div className="notes-reader-paper flex-col w-full min-w-0">
+        <div ref={paperRef} className="notes-reader-paper flex-col w-full min-w-0">
           {!editing ? (
             <header className="notes-doc-header flex-col gap-2 min-w-0">
               <h1
@@ -277,6 +418,7 @@ export function NoteReaderPane({
             onOpenNoteTarget={onOpenNoteTarget}
             onAskSelection={onAskSelection}
             onDoubleClickParagraph={handleDoubleClickParagraph}
+            onBodyEditorReady={handleBodyEditorReady}
             onSearchNotes={onSearchNotes}
             onRewriteSelection={onRewriteSelection}
             resolveImage={resolveImage}

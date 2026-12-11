@@ -60,7 +60,7 @@ import {
 import { history, redoCommand, undoCommand } from '@milkdown/plugin-history'
 import { $prose } from '@milkdown/utils'
 import { lift, setBlockType } from '@milkdown/prose/commands'
-import { Fragment, Slice, type MarkType, type Node as ProseNode, type Schema } from '@milkdown/prose/model'
+import { Fragment, Slice, type MarkType, type Node as ProseNode, type ResolvedPos, type Schema } from '@milkdown/prose/model'
 import { liftListItem } from '@milkdown/prose/schema-list'
 import { type EditorState, Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
@@ -71,6 +71,8 @@ import type {
   MarkdownControlAttributes,
   MarkdownEditorActiveState,
   MarkdownEditorCursorContext,
+  MarkdownEditorFocusPoint,
+  MarkdownEditorFocusPointOptions,
   MarkdownEditorRuntime,
   MarkdownHardBreakStyle,
   MarkdownSetOptions,
@@ -198,6 +200,73 @@ function resolvePreservedTextSelection(doc: ProseNode, prevFrom: number): Select
     Selection.findFrom(resolved, -1, true) ??
     Selection.findFrom(resolved, 1, true) ??
     resolvePreferredTextSelection(doc, 'end')
+  )
+}
+
+function findEnclosingPreviewCodeBlockDepth(
+  $pos: ResolvedPos,
+  isPreviewCodeBlock: (node: ProseNode) => boolean,
+): number {
+  for (let depth = $pos.depth; depth >= 1; depth -= 1) {
+    const node = $pos.node(depth)
+    if (node.type.name === 'code_block' && isPreviewCodeBlock(node)) {
+      return depth
+    }
+  }
+  return -1
+}
+
+function findNonPreviewTextSelection(
+  doc: ProseNode,
+  startPos: number,
+  dir: 1 | -1,
+  isPreviewCodeBlock: (node: ProseNode) => boolean,
+): Selection | null {
+  let cursor = Math.max(0, Math.min(startPos, doc.content.size))
+  for (let guard = 0; guard < 128; guard += 1) {
+    const found = Selection.findFrom(doc.resolve(cursor), dir, true)
+    if (found === null) return null
+    const previewDepth = findEnclosingPreviewCodeBlockDepth(found.$from, isPreviewCodeBlock)
+    if (previewDepth === -1) return found
+    cursor = dir === 1 ? found.$from.after(previewDepth) : found.$from.before(previewDepth)
+  }
+  return null
+}
+
+function resolvePointTextSelection(
+  doc: ProseNode,
+  rawPos: number,
+  avoidCodeBlockPreview: boolean,
+  isPreviewCodeBlock: (node: ProseNode) => boolean,
+): Selection {
+  const clampedPos = Math.max(0, Math.min(rawPos, doc.content.size))
+  const resolved = doc.resolve(clampedPos)
+  if (resolved.parent.isTextblock) {
+    const previewDepth = avoidCodeBlockPreview
+      ? findEnclosingPreviewCodeBlockDepth(resolved, isPreviewCodeBlock)
+      : -1
+    if (previewDepth === -1) {
+      return TextSelection.create(doc, clampedPos)
+    }
+    return (
+      findNonPreviewTextSelection(doc, resolved.after(previewDepth), 1, isPreviewCodeBlock) ??
+      findNonPreviewTextSelection(doc, resolved.before(previewDepth), -1, isPreviewCodeBlock) ??
+      TextSelection.create(doc, clampedPos)
+    )
+  }
+  if (avoidCodeBlockPreview) {
+    return (
+      findNonPreviewTextSelection(doc, clampedPos, 1, isPreviewCodeBlock) ??
+      findNonPreviewTextSelection(doc, clampedPos, -1, isPreviewCodeBlock) ??
+      Selection.findFrom(resolved, 1, true) ??
+      Selection.findFrom(resolved, -1, true) ??
+      resolvePreferredTextSelection(doc, 'start')
+    )
+  }
+  return (
+    Selection.findFrom(resolved, 1, true) ??
+    Selection.findFrom(resolved, -1, true) ??
+    resolvePreferredTextSelection(doc, 'start')
   )
 }
 
@@ -553,6 +622,7 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     insertText: noop,
     replaceAllPlainText: noop,
     focus: noop,
+    focusAtPoint: () => false,
     getActiveState: () => EMPTY_ACTIVE_STATE,
     getMarkdown: () => initialMarkdown,
     destroy: noop,
@@ -1609,15 +1679,59 @@ export async function createMarkdownWysiwygEditor(
       focus(pos) {
         withView((view) => {
           if (pos === 'start') {
-            view.dispatch(view.state.tr.setSelection(resolvePreferredTextSelection(view.state.doc, 'start')))
+            view.dispatch(
+              view.state.tr
+                .setSelection(resolvePreferredTextSelection(view.state.doc, 'start'))
+                .setMeta('addToHistory', false),
+            )
           } else if (pos === 'end') {
-            view.dispatch(view.state.tr.setSelection(resolvePreferredTextSelection(view.state.doc, 'end')))
+            view.dispatch(
+              view.state.tr
+                .setSelection(resolvePreferredTextSelection(view.state.doc, 'end'))
+                .setMeta('addToHistory', false),
+            )
           }
           for (const ctrl of activeCodeBlockControllers) {
             ctrl.syncSelection(view.state)
           }
           view.focus()
         })
+      },
+      focusAtPoint(point: MarkdownEditorFocusPoint, focusOptions?: MarkdownEditorFocusPointOptions) {
+        if (destroyed || editor === null) return false
+        let focused = false
+        const isPreviewCodeBlock = (node: ProseNode): boolean => {
+          const rawLang = typeof node.attrs.language === 'string' ? node.attrs.language : ''
+          const normalizedLang = rawLang.trim().toLowerCase().split(/\s+/)[0] ?? ''
+          return normalizedLang !== '' && options.hasCodeBlockPreview?.(normalizedLang) === true
+        }
+        withView((view) => {
+          const domRect = view.dom.getBoundingClientRect()
+          let left = point.clientX
+          let top = point.clientY
+          if (domRect.width > 0 && domRect.height > 0) {
+            const insetX = Math.min(8, domRect.width / 2)
+            const insetY = Math.min(4, domRect.height / 2)
+            left = Math.max(domRect.left + insetX, Math.min(domRect.right - insetX, left))
+            top = Math.max(domRect.top + insetY, Math.min(domRect.bottom - insetY, top))
+          }
+          const hit = view.posAtCoords({ left, top })
+          if (hit === null) return
+          const selection = resolvePointTextSelection(
+            view.state.doc,
+            hit.pos,
+            focusOptions?.avoidCodeBlockPreview === true,
+            isPreviewCodeBlock,
+          )
+          view.dispatch(view.state.tr.setSelection(selection).setMeta('addToHistory', false))
+          for (const ctrl of activeCodeBlockControllers) {
+            ctrl.syncSelection(view.state)
+          }
+          view.focus()
+          focused = true
+        })
+        if (focused) emitSelectionAndCursor()
+        return focused
       },
       getActiveState() {
         if (destroyed || editor === null) return EMPTY_ACTIVE_STATE

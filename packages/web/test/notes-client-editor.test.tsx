@@ -1954,4 +1954,331 @@ describe('notes-client-editor', () => {
     }
   })
 
+  test('Reading <-> Editing viewport anchor preserves block position with sticky toolbar compensation, double-click relative coordinates, and loading minHeight guard', async () => {
+    const anchorMod = (await importBuiltinClientModule('builtin:notes', 'viewport-anchor.ts')) as {
+      captureNoteViewportSnapshot: (
+        scroller: HTMLElement | null,
+        sourceMode: 'read' | 'edit',
+        options?: { clickedElement?: Element | null; clientX?: number; clientY?: number },
+      ) => {
+        sourceMode: 'read' | 'edit'
+        intent: 'viewport' | 'double-click'
+        scrollTop: number
+        scrollRatio: number
+        contentHeight: number
+        block: {
+          tag: string
+          textKey: string
+          occurrence: number
+          offsetFromVisibleTop: number
+          pointer?: { clientX: number; ratioY: number }
+        } | null
+      } | null
+      restoreNoteViewportSnapshot: (
+        scroller: HTMLElement | null,
+        targetMode: 'read' | 'edit',
+        snapshot: unknown,
+      ) => {
+        matchedBlockEl: HTMLElement | null
+        toolbarHeight: number
+        appliedScrollTop: number
+      }
+      computeEditorFocusTarget: (
+        restoreResult: unknown,
+        snapshot: unknown,
+      ) => { point: { clientX: number; clientY: number }; avoidCodeBlockPreview: boolean } | null
+    }
+
+    const mockRect = (el: HTMLElement, top: number, height: number, left = 24, width = 640): void => {
+      Object.defineProperty(el, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          top,
+          bottom: top + height,
+          left,
+          right: left + width,
+          width,
+          height,
+          x: left,
+          y: top,
+          toJSON: () => ({}),
+        }),
+      })
+    }
+
+    // --- Part A: Pure DOM anchor capture/restore across reading <-> editing geometry differences ---
+    const scroller = document.createElement('div')
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2400 })
+    scroller.scrollTop = 900
+    mockRect(scroller, 100, 600, 0, 720)
+
+    const readHost = document.createElement('div')
+    readHost.className = 'notes-reader-prose-host'
+    const readP1 = document.createElement('p')
+    readP1.textContent = 'Repeated section'
+    const readList = document.createElement('ul')
+    const readTightLi = document.createElement('li')
+    readTightLi.textContent = 'Tight list item in reading view'
+    readList.appendChild(readTightLi)
+    const readP2 = document.createElement('p')
+    readP2.textContent = 'Repeated section'
+    readHost.append(readP1, readList, readP2)
+    scroller.appendChild(readHost)
+
+    // Reading layout: readP1 scrolled out above fold, tight <li> sits right at viewport top (+10px), readP2 below (+220px).
+    mockRect(readP1, -300, 40)
+    mockRect(readTightLi, 110, 32)
+    mockRect(readP2, 320, 60)
+
+    const readViewportSnap = anchorMod.captureNoteViewportSnapshot(scroller, 'read')
+    assert.ok(readViewportSnap !== null)
+    assert.equal(readViewportSnap.intent, 'viewport')
+    assert.equal(readViewportSnap.block?.tag, 'text')
+    assert.equal(readViewportSnap.block?.textKey, 'Tight list item in reading view')
+    assert.equal(readViewportSnap.block?.offsetFromVisibleTop, 10)
+
+    // Double-clicking readP2 (2nd occurrence of "Repeated section") records occurrence=1 and relative ratioY=0.5
+    const dblSnap = anchorMod.captureNoteViewportSnapshot(scroller, 'read', {
+      clickedElement: readP2,
+      clientX: 180,
+      clientY: 350, // top=320, height=60 -> ratioY=0.5
+    })
+    assert.ok(dblSnap !== null)
+    assert.equal(dblSnap.intent, 'double-click')
+    assert.equal(dblSnap.block?.occurrence, 1)
+    assert.equal(dblSnap.block?.pointer?.clientX, 180)
+    assert.equal(dblSnap.block?.pointer?.ratioY, 0.5)
+
+    // Switch scroller DOM to editing mode with a 40px sticky toolbar + expanded YAML frontmatter shifting all blocks down by +140px
+    scroller.replaceChildren()
+    const toolbar = document.createElement('div')
+    toolbar.className = 'helmx-md-toolbar'
+    mockRect(toolbar, 100, 40, 0, 720)
+    const pmHost = document.createElement('div')
+    pmHost.className = 'helmx-md-prosemirror'
+    const editP1 = document.createElement('p')
+    editP1.textContent = 'Repeated section'
+    const editList = document.createElement('ul')
+    const editLi = document.createElement('li')
+    const editLiP = document.createElement('p')
+    editLiP.textContent = 'Tight list item in reading view'
+    editLi.appendChild(editLiP)
+    editList.appendChild(editLi)
+    const editP2 = document.createElement('p')
+    editP2.textContent = 'Repeated section'
+    pmHost.append(editP1, editList, editP2)
+    scroller.append(toolbar, pmHost)
+
+    // Editing DOM starts at scrollTop=0; editLiP is at document Y=1150 (shifted +140px by frontmatter/header)
+    scroller.scrollTop = 0
+    const syncEditRects = (): void => {
+      mockRect(editP1, 100 + 700 - scroller.scrollTop, 40)
+      mockRect(editLiP, 100 + 1150 - scroller.scrollTop, 32)
+      mockRect(editP2, 100 + 1360 - scroller.scrollTop, 60)
+    }
+    syncEditRects()
+
+    // 1. Viewport restore aligns editLiP right below the 40px sticky toolbar (offset = 40 + 10 = 50 -> scrollTop = 1100)
+    const editRestored = anchorMod.restoreNoteViewportSnapshot(scroller, 'edit', readViewportSnap)
+    assert.ok(editRestored.matchedBlockEl === editLiP, 'tight reading <li> matches Milkdown <li><p>')
+    assert.equal(editRestored.appliedScrollTop, 1100, 'compensates for both frontmatter shift and 40px sticky toolbar')
+    syncEditRects()
+    const viewportFocusTarget = anchorMod.computeEditorFocusTarget(editRestored, readViewportSnap)
+    assert.ok(viewportFocusTarget !== null)
+    assert.equal(viewportFocusTarget.avoidCodeBlockPreview, true)
+    assert.ok(viewportFocusTarget.point.clientY >= 100 + 40 + 12, 'caret probe stays below sticky toolbar')
+
+    // 2. Double-click restore keeps readP2 at exact screen offset (+220px, well below 40px toolbar) and recomputes clientY
+    scroller.scrollTop = 0
+    syncEditRects()
+    const dblRestored = anchorMod.restoreNoteViewportSnapshot(scroller, 'edit', dblSnap)
+    assert.ok(dblRestored.matchedBlockEl === editP2, 'matches 2nd occurrence of repeated paragraph')
+    assert.equal(dblRestored.appliedScrollTop, 1140, 'keeps clicked block at exact reading screen Y (+220px)')
+    syncEditRects()
+    const dblFocusTarget = anchorMod.computeEditorFocusTarget(dblRestored, dblSnap)
+    assert.ok(dblFocusTarget !== null)
+    assert.equal(dblFocusTarget.avoidCodeBlockPreview, false)
+    assert.equal(dblFocusTarget.point.clientX, 180)
+    assert.equal(dblFocusTarget.point.clientY, 350)
+
+    // 3. Double-clicking near top edge (offset=+10px) nudges below sticky toolbar (40+8=48px) and recomputes clientY to match nudged rect
+    const topEdgeDblSnap = anchorMod.captureNoteViewportSnapshot(scroller, 'edit')!
+    assert.ok(topEdgeDblSnap !== null)
+    const nearTopReadDbl = {
+      ...dblSnap,
+      block: {
+        ...dblSnap.block!,
+        offsetFromVisibleTop: 10,
+      },
+    }
+    scroller.scrollTop = 0
+    syncEditRects()
+    const nudgedRestored = anchorMod.restoreNoteViewportSnapshot(scroller, 'edit', nearTopReadDbl)
+    assert.equal(nudgedRestored.appliedScrollTop, 1312, 'nudges top-edge clicked block down to clear 40px toolbar + 8px padding')
+    syncEditRects()
+    const nudgedFocus = anchorMod.computeEditorFocusTarget(nudgedRestored, nearTopReadDbl)
+    assert.ok(nudgedFocus !== null)
+    assert.equal(nudgedFocus.point.clientY, 100 + 48 + 30, 'recomputes clientY from post-nudge block rect')
+
+    // 4. Editing -> Reading exit reverses sticky toolbar compensation cleanly
+    scroller.scrollTop = 1100
+    syncEditRects()
+    const editExitSnap = anchorMod.captureNoteViewportSnapshot(scroller, 'edit')
+    assert.ok(editExitSnap !== null)
+    assert.equal(editExitSnap.block?.textKey, 'Tight list item in reading view')
+    assert.equal(editExitSnap.block?.offsetFromVisibleTop, 10)
+
+    scroller.replaceChildren(readHost)
+    scroller.scrollTop = 0
+    mockRect(readTightLi, 100 + 910, 32)
+    const backToRead = anchorMod.restoreNoteViewportSnapshot(scroller, 'read', editExitSnap)
+    assert.ok(backToRead.matchedBlockEl === readTightLi)
+    assert.equal(backToRead.appliedScrollTop, 900, 'restores original reading scrollTop without sticky toolbar drift')
+
+    // --- Part B: End-to-end NotesLibraryScreen integration with deferred editor hydration ---
+    setBuiltinClientStub({ docs: { meta: { rev: 1 } }, conversations: [] })
+    const focusCalls: Array<
+      | { kind: 'focus'; pos?: 'start' | 'end' }
+      | { kind: 'focusAtPoint'; clientX: number; clientY: number; avoidCodeBlockPreview?: boolean }
+    > = []
+    const editorCounters = { mounts: 0, destroys: 0, focusCalls }
+    const baseLoader = createDomWysiwygLoader(editorCounters)
+    let editorGate: ReturnType<typeof createDeferred<void>> | null = null
+    const gatedLoader: MarkdownEditorLoader = {
+      reset: () => baseLoader.reset(),
+      load: async () => {
+        if (editorGate !== null) {
+          const gate = editorGate
+          editorGate = null
+          await gate.promise
+        }
+        return await baseLoader.load()
+      },
+    }
+
+    const longBody = Array.from({ length: 18 }, (_, i) => `Section ${i + 1} paragraph content for long reading.`).join('\n\n')
+    const noteStore = structuredClone(SAMPLE_NOTES)
+    const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    noteStore[notePath] = {
+      ...noteStore[notePath]!,
+      content: longBody,
+      ...noteLineMeta(longBody),
+      sha256: 'sha-long-1',
+    }
+
+    const harness = createHarness({
+      locale: 'en',
+      hostedSidebar: true,
+      editorLoader: gatedLoader,
+      onAction: async (actionId, input) => {
+        if (actionId === 'index') return structuredClone(SAMPLE_INDEX)
+        if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+        if (actionId === 'save') {
+          const content = String(input['content'] ?? '')
+          noteStore[notePath] = { ...noteStore[notePath]!, content, sha256: 'sha-long-2' }
+          return { path: notePath, content, sha256: 'sha-long-2', modifiedAt: MODIFIED_IDEA_MS + 1000, size: content.length }
+        }
+        return {}
+      },
+    })
+
+    const mounted = await harness.mount({ path: notePath })
+    try {
+      const { stageHost } = mounted
+      const readerBody = stageHost.querySelector('.notes-reader-body') as HTMLDivElement
+      const paper = stageHost.querySelector('.notes-reader-paper') as HTMLDivElement
+      assert.ok(readerBody !== null && paper !== null)
+      Object.defineProperty(readerBody, 'clientHeight', { configurable: true, value: 500 })
+      Object.defineProperty(readerBody, 'scrollHeight', { configurable: true, value: 2500 })
+      mockRect(readerBody, 40, 500, 0, 760)
+
+      // 1. Scroll down to 1000px and click Edit while Milkdown load is gated:
+      //    minHeight must hold pre-switch height and scrollTop must stay at 1000 during loading!
+      readerBody.scrollTop = 1000
+      const loadGate = createDeferred<void>()
+      editorGate = loadGate
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      assert.equal(paper.style.minHeight, '2500px', 'temporary minHeight prevents scroll collapse while Milkdown hydrates')
+      assert.equal(readerBody.scrollTop, 1000, 'scrollTop stays preserved while editor is loading')
+
+      // Resolve Milkdown loader -> minHeight releases, scrollTop preserved, focusAtPoint used with avoidCodeBlockPreview=true
+      await act(async () => {
+        loadGate.resolve()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(paper.style.minHeight, '', 'minHeight lock releases once editor is ready')
+      assert.equal(readerBody.scrollTop, 1000, 'scrollTop stays at reading position after editor hydration')
+      assert.equal(focusCalls.length, 1)
+      assert.equal(focusCalls[0]!.kind, 'focusAtPoint')
+      if (focusCalls[0]!.kind === 'focusAtPoint') {
+        assert.equal(focusCalls[0]!.avoidCodeBlockPreview, true)
+      }
+
+      // 2. Click Done -> returns to reading mode and keeps scroll position
+      readerBody.scrollTop = 1200
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      assert.equal(readerBody.scrollTop, 1200, 'exiting edit mode preserves current scroll position')
+
+      // 3. At top of note (scrollTop=0), clicking Edit uses focus('start') fast path
+      focusCalls.length = 0
+      readerBody.scrollTop = 0
+      await act(async () => {
+        buttonByText(stageHost, 'Edit').click()
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(focusCalls.length, 1)
+      assert.deepEqual(focusCalls[0], { kind: 'focus', pos: 'start' })
+
+      // Return to reading mode
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+
+      // 4. Double-clicking a prose paragraph focuses at the clicked point with avoidCodeBlockPreview=false
+      focusCalls.length = 0
+      readerBody.scrollTop = 600
+      const mdBody = stageHost.querySelector('.notes-reader-prose-host .notes-markdown-body') as HTMLElement
+      assert.ok(mdBody !== null)
+      const targetPara = document.createElement('p')
+      targetPara.textContent = 'Section 6 paragraph content for long reading.'
+      mdBody.appendChild(targetPara)
+      mockRect(targetPara, 220, 40, 24, 680)
+      await act(async () => {
+        targetPara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 210, clientY: 240 }))
+      })
+      await waitForProseMirror(stageHost)
+      assert.equal(focusCalls.length, 1)
+      assert.equal(focusCalls[0]!.kind, 'focusAtPoint')
+      if (focusCalls[0]!.kind === 'focusAtPoint') {
+        assert.equal(focusCalls[0]!.clientX, 210)
+        assert.equal(focusCalls[0]!.avoidCodeBlockPreview, false)
+      }
+
+      // 5. Double-clicking title still focuses title textarea instead of body focusAtPoint
+      await act(async () => {
+        buttonByText(stageHost, 'Done').click()
+      })
+      await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
+      focusCalls.length = 0
+      const titleHeading = stageHost.querySelector('h1.notes-doc-title') as HTMLHeadingElement
+      await act(async () => {
+        titleHeading.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+      })
+      await waitForProseMirror(stageHost)
+      const titleInput = stageHost.querySelector('textarea.notes-wysiwyg-title-input') as HTMLTextAreaElement
+      assert.ok(titleInput !== null)
+      assert.ok(document.activeElement === titleInput, 'double-clicking title must keep focus on title input')
+      assert.equal(focusCalls.length, 0, 'title edit must not steal focus to body')
+    } finally {
+      mounted.unmount()
+    }
+  })
+
 })

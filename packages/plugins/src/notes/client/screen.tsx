@@ -56,6 +56,10 @@ import {
   readActiveProseSelection,
 } from './shortcuts.ts'
 import {
+  captureNoteViewportSnapshot,
+  type NoteViewportSnapshot,
+} from './viewport-anchor.ts'
+import {
   NOTES_COPY,
   notesActionFailed,
   notesConfirmDeleteBody,
@@ -197,14 +201,55 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
   const activeNoteTabKeyRef = useRef(activeNoteTabKey)
   activeNoteTabKeyRef.current = activeNoteTabKey
   const readerBodyElementsRef = useRef<Map<string, HTMLElement | null>>(new Map())
+  const pendingViewportSnapshotsRef = useRef<Map<string, NoteViewportSnapshot>>(new Map())
   const activeReaderContainerRef = useRef<HTMLElement | null>(null)
   activeReaderContainerRef.current =
     activeNoteTabKey !== '' ? (readerBodyElementsRef.current.get(activeNoteTabKey) ?? null) : null
 
   const setReaderBodyElement = useCallback((tabKey: string, el: HTMLDivElement | null): void => {
-    if (el === null) readerBodyElementsRef.current.delete(tabKey)
-    else readerBodyElementsRef.current.set(tabKey, el)
+    if (el === null) {
+      readerBodyElementsRef.current.delete(tabKey)
+      pendingViewportSnapshotsRef.current.delete(tabKey)
+    } else {
+      readerBodyElementsRef.current.set(tabKey, el)
+    }
     if (tabKey === activeNoteTabKeyRef.current) activeReaderContainerRef.current = el
+  }, [])
+
+  const startBodyEditWithViewport = useCallback(
+    (tabKey: string): void => {
+      if (tabKey === '') return
+      const scroller = readerBodyElementsRef.current.get(tabKey) ?? null
+      const snap = captureNoteViewportSnapshot(scroller, 'read')
+      if (snap !== null) pendingViewportSnapshotsRef.current.set(tabKey, snap)
+      else pendingViewportSnapshotsRef.current.delete(tabKey)
+      model.startEdit(tabKey, 'body')
+    },
+    [model.startEdit],
+  )
+
+  const completeEditWithViewport = useCallback(
+    (tabKey: string): void => {
+      if (tabKey === '') return
+      void model.completeEdit(tabKey, {
+        onBeforeExitEdit: (finalTabKey) => {
+          const scroller =
+            readerBodyElementsRef.current.get(finalTabKey) ??
+            readerBodyElementsRef.current.get(tabKey) ??
+            null
+          const snap = captureNoteViewportSnapshot(scroller, 'edit')
+          if (snap !== null) pendingViewportSnapshotsRef.current.set(finalTabKey, snap)
+          else pendingViewportSnapshotsRef.current.delete(finalTabKey)
+        },
+      })
+    },
+    [model.completeEdit],
+  )
+
+  const consumePendingViewportSnapshot = useCallback((tabKey: string): NoteViewportSnapshot | null => {
+    const snap = pendingViewportSnapshotsRef.current.get(tabKey) ?? null
+    if (snap !== null) pendingViewportSnapshotsRef.current.delete(tabKey)
+    return snap
   }, [])
 
   const activeContentForDerived =
@@ -234,7 +279,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     'edit-note',
     () => {
       if (docEditing || !hasActiveNote || !isNotesShortcutScopeActive(workspaceRef.current)) return
-      model.startEdit(activeNoteTabKey, 'body')
+      startBodyEditWithViewport(activeNoteTabKey)
     },
     { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
   )
@@ -370,7 +415,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           aria-label={t(NOTES_COPY.done)}
           disabled={completingActive}
           pending={completingActive}
-          onClick={() => void model.completeEdit(activeNoteTabKey)}
+          onClick={() => completeEditWithViewport(activeNoteTabKey)}
         >
           <span className="pane-action-label">{t(NOTES_COPY.done)}</span>
         </Button>
@@ -395,7 +440,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           title={notesEditShortcutTitle(model.locale)}
           aria-label={t(NOTES_COPY.edit)}
           disabled={disableWhenLoading && activeNote === undefined}
-          onClick={() => model.startEdit(activeNoteTabKey, 'body')}
+          onClick={() => startBodyEditWithViewport(activeNoteTabKey)}
         >
           <span className="pane-action-label">{t(NOTES_COPY.edit)}</span>
         </Button>
@@ -431,6 +476,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         initialFocus={session?.initialEditFocus ?? null}
         portalContainer={portalContainer}
         onReaderBodyRef={(el) => setReaderBodyElement(tabKey, el)}
+        consumePendingViewportSnapshot={() => consumePendingViewportSnapshot(tabKey)}
         onSelectFolder={model.selectFolder}
         onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
         onOpenNoteTarget={model.openNoteTarget}
@@ -444,7 +490,7 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onComposingChange={(composing) => model.setEditorComposing(tabKey, composing)}
         onSaveEdit={() => void model.saveEdit(tabKey)}
         onOverwriteSave={() => void model.overwriteSave(tabKey)}
-        onCompleteEdit={() => void model.completeEdit(tabKey)}
+        onCompleteEdit={() => completeEditWithViewport(tabKey)}
         onRetryRead={() => model.reloadNote(tabKey)}
         onCloseTab={() => model.requestCloseTab(tabKey)}
         onReloadFromDisk={() => model.requestReloadNote(tabKey)}

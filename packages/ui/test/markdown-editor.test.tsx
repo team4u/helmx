@@ -1841,4 +1841,130 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     const promptSafeEmptyLine = await runRoundTrip('first\n\nsecond\n', true)
     assert.equal(promptSafeEmptyLine.markdown.includes('<br'), false)
   })
+
+  test('focusAtPoint places TextSelection at coordinate without polluting undo history, avoids NodeSelection on <hr>, and skips preview code blocks when requested', async () => {
+    const rt = await preloadMarkdownEditorRuntime()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+
+    const markdown = [
+      'First paragraph alpha.',
+      '',
+      '---',
+      '',
+      '```mermaid',
+      'graph TD',
+      '  A --> B',
+      '```',
+      '',
+      'Target paragraph omega.',
+    ].join('\n')
+
+    const origElementFromPoint = document.elementFromPoint
+    const origCaretRangeFromPoint = (document as unknown as { caretRangeFromPoint?: unknown }).caretRangeFromPoint
+    let hitElement: Element | null = null
+    let hitCaret: { node: Node; offset: number } | null = null
+
+    try {
+      const inst = await rt.createMarkdownWysiwygEditor({
+        container,
+        initialMarkdown: markdown,
+        hasCodeBlockPreview: (lang) => lang === 'mermaid',
+        onUserMarkdownChange: () => {},
+      })
+
+      try {
+        const pm = container.querySelector('.helmx-md-prosemirror') as HTMLElement
+        assert.ok(pm !== null)
+
+        // Mock elementFromPoint / caretRangeFromPoint for happy-dom coordinate resolution.
+        Object.defineProperty(document, 'elementFromPoint', {
+          configurable: true,
+          writable: true,
+          value: () => hitElement,
+        })
+        Object.defineProperty(document, 'caretRangeFromPoint', {
+          configurable: true,
+          writable: true,
+          value: () => {
+            if (hitCaret === null) return null
+            const r = document.createRange()
+            r.setStart(hitCaret.node, hitCaret.offset)
+            r.collapse(true)
+            return r
+          },
+        })
+
+        // 1. Null hit returns false cleanly.
+        hitElement = null
+        hitCaret = null
+        assert.equal(inst.focusAtPoint({ clientX: 20, clientY: 20 }), false)
+
+        // 2. Exact coordinate inside final paragraph places caret mid-paragraph without polluting undo.
+        const paragraphs = [...pm.querySelectorAll('p')]
+        const targetP = paragraphs.find((p) => (p.textContent ?? '').includes('Target paragraph omega.'))!
+        assert.ok(targetP !== undefined)
+        const targetTextNode = targetP.firstChild!
+        hitElement = targetP
+        hitCaret = { node: targetTextNode, offset: 7 } // right after "Target "
+        assert.equal(inst.focusAtPoint({ clientX: 40, clientY: 200 }), true)
+        const ctxAfterTarget = inst.getCursorContext()
+        assert.equal(ctxAfterTarget.isAtDocStart, false)
+        assert.ok(ctxAfterTarget.textBeforeCursor.endsWith('Target '))
+
+        // Undo right after focusAtPoint must be a no-op (addToHistory: false).
+        const beforeUndoMd = inst.getMarkdown()
+        inst.undo()
+        assert.equal(inst.getMarkdown(), beforeUndoMd)
+
+        // 3. Hitting an atom <hr> resolves to a TextSelection instead of NodeSelection.
+        const hrEl = pm.querySelector('hr')!
+        assert.ok(hrEl !== null)
+        hitElement = hrEl
+        hitCaret = null
+        assert.equal(inst.focusAtPoint({ clientX: 40, clientY: 80 }), true)
+        assert.ok(pm.querySelector('.ProseMirror-selectednode') === null, 'focusAtPoint on <hr> must not create NodeSelection')
+
+        // 4. Hitting a preview-capable mermaid code block with avoidCodeBlockPreview=true skips into adjacent textblock.
+        const mermaidCodeEl = pm.querySelector('.helmx-md-codeblock pre code') as HTMLElement
+        assert.ok(mermaidCodeEl !== null)
+        const mermaidTextNode = mermaidCodeEl.firstChild!
+        hitElement = mermaidCodeEl
+        hitCaret = { node: mermaidTextNode, offset: 2 }
+        assert.equal(inst.focusAtPoint({ clientX: 40, clientY: 140 }, { avoidCodeBlockPreview: true }), true)
+        assert.equal(
+          inst.getActiveState().codeBlock,
+          false,
+          'avoidCodeBlockPreview=true must skip mermaid preview block instead of expanding it',
+        )
+        assert.ok(
+          inst.getCursorContext().textAfterCursor?.includes('Target paragraph omega.') ||
+            inst.getCursorContext().textBeforeCursor.includes('Target paragraph omega.'),
+          'skipped caret should land in adjacent textblock',
+        )
+
+        // 5. Explicit point focus (avoidCodeBlockPreview=false) allows entering the code block directly.
+        assert.equal(inst.focusAtPoint({ clientX: 40, clientY: 140 }, { avoidCodeBlockPreview: false }), true)
+        assert.equal(inst.getActiveState().codeBlock, true)
+      } finally {
+        inst.destroy()
+      }
+    } finally {
+      Object.defineProperty(document, 'elementFromPoint', {
+        configurable: true,
+        writable: true,
+        value: origElementFromPoint,
+      })
+      if (origCaretRangeFromPoint !== undefined) {
+        Object.defineProperty(document, 'caretRangeFromPoint', {
+          configurable: true,
+          writable: true,
+          value: origCaretRangeFromPoint,
+        })
+      } else {
+        delete (document as unknown as { caretRangeFromPoint?: unknown }).caretRangeFromPoint
+      }
+      container.remove()
+    }
+  })
 })
