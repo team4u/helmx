@@ -10,10 +10,10 @@
  *   `tools/list`, `tools/call` `swarm_board_post`).
  *
  * Verifies:
- * 1. Phase 1 E2E: `builtin:acp.probe` + `builtin:acp.save` -> `subagent({ agentType: 'acp:...', isolation: 'worktree' })`
- *    -> real git worktree + `executionId` binding -> warm `resume` -> `park` -> cold `session/resume`
+ * 1. Phase 1 E2E: `builtin:acp.probe` + `builtin:acp.save` -> `subagent({ model: 'acp/<agent>/<model>', isolation: 'worktree' })`
+ *    -> real git worktree + native child conversation -> warm `resume` -> `park` -> cold `session/resume`
  *    preserving the same worktree and re-applying model/effort.
- * 2. Phase 2 E2E: Swarm `dispatch_worker({ agentType: 'acp:...', isolation: 'worktree' })` ->
+ * 2. Phase 2 E2E: Swarm `dispatch_worker({ model: 'acp/<agent>/<model>', isolation: 'worktree' })` ->
  *    real `hxr~` token injected in `session/new.mcpServers` -> Fake ACP CLI calls real `/api/mcp` ->
  *    narrow flat tool list excludes `core:asks.answer` / `credentials.*` / `ui` actions ->
  *    `tools/call swarm_board_post` stamps unforgeable `callerPrincipal` -> board post lands ->
@@ -359,8 +359,7 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
           [
             fauxToolCall('swarm_dispatch_worker', {
               name: 'acp-coder',
-              agentType: 'acp:fake-swarm',
-              model: 'fake-model-1',
+              model: 'acp/fake-swarm/fake-model-1',
               isolation: 'worktree',
               prompt: 'Complete your slice and publish done to coordinator via swarm_board_post.',
             }),
@@ -574,6 +573,245 @@ test('Phase 1 E2E MCP: default assistant subagent(model: acp/...) mounts /api/mc
       body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'ping' }),
     })
     assert.equal(postParkPing.status, 401, 'Subagent hxr~ token must be revoked on park')
+  } finally {
+    await stack.close()
+  }
+})
+
+test('T9/T10 E2E: top-level human ACP conversation mounts /api/mcp with hxr~ token, enforces route & self-mutation guards, and dispatches background subagent via builtin:workflow.subagent', async () => {
+  const stack = await openRealHubStack('helmx-acp-t9-t10-e2e-')
+  const stateFile = join(stack.rootDir, 't9-t10-state.json')
+  try {
+    const { kernel, hub, faux, rootConvId } = stack
+
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'fake-top',
+      name: 'Fake Top-Level ACP',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_MCP_TOPLEVEL: '1',
+        FAKE_ACP_SELF_CONV_ID: String(rootConvId),
+      },
+      approvalMode: 'auto',
+      selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+      defaultModelId: 'fake-model-1',
+    })
+
+    // Switch top-level human conversation directly onto acp/fake-top/fake-model-1
+    await kernel.conversations.updateConversation(rootConvId, {
+      model: 'acp/fake-top/fake-model-1',
+    })
+
+    // Script child subagent's response on faux/faux-1
+    faux.setResponses([() => fauxAssistantMessage('child-from-top-acp-mcp-done')])
+
+    await kernel.conversations.submitInput(rootConvId, 'Dispatch child subagent via MCP')
+
+    // Wait for background subagent completion report to automatically wake rootConvId on turn 2
+    const wakeupEv = await waitFor(
+      () => readStateEvents(stateFile).find((e) => e['event'] === 'mcp_toplevel_wakeup'),
+      { timeoutMs: 25_000, label: 'top-level ACP automatic subagent report wakeup' },
+    )
+    await kernel.conversations.waitForIdle(rootConvId)
+
+    const events = readStateEvents(stateFile)
+    const flow = events.find((e) => e['event'] === 'mcp_toplevel_flow')
+    assert.ok(flow !== undefined, `Expected mcp_toplevel_flow event in ${JSON.stringify(events)}`)
+    assert.equal(flow['url'], `${hub.url}/api/mcp`)
+    assert.equal(flow['initStatus'], 200)
+    assert.equal(flow['listStatus'], 200)
+
+    const authHeader = String(flow['authHeader'] ?? '')
+    assert.ok(authHeader.startsWith('Bearer hxr~'), `Expected hxr~ token, got: ${authHeader.slice(0, 20)}`)
+
+    // T9: non-whitelisted HTTP route blocked with 403 process_token_action_forbidden
+    assert.equal(flow['forbiddenRouteStatus'], 403, 'hxr~ token must not access /api/conversations')
+    assert.ok(
+      String(flow['forbiddenRouteText'] ?? '').includes('process_token_action_forbidden'),
+      `Expected process_token_action_forbidden, got: ${String(flow['forbiddenRouteText'])}`,
+    )
+
+    // T9: top-level main conversation discovers workflow (subagent + run_graph) & swarm while keeping denylist
+    const discoverWfText = String(flow['discoverWfText'] ?? '')
+    assert.ok(discoverWfText.includes('builtin:workflow.subagent'), `Expected builtin:workflow.subagent: ${discoverWfText}`)
+    assert.ok(discoverWfText.includes('builtin:workflow.run_graph'), `Expected builtin:workflow.run_graph: ${discoverWfText}`)
+    const discoverSwarmText = String(flow['discoverSwarmText'] ?? '')
+    assert.ok(discoverSwarmText.includes('builtin:swarm.dispatch_worker'), `Expected builtin:swarm.dispatch_worker: ${discoverSwarmText}`)
+
+    const tools = (flow['tools'] ?? []) as Array<{ name: string; description: string }>
+    assert.equal(tools.some((t) => t.name.includes('asks_answer') || t.name.includes('credentials')), false)
+
+    // T9: self-mutation on own conversationId returns 409 self_mutation_forbidden
+    const selfAbortText = JSON.stringify(flow['selfAbortResult'] ?? {})
+    assert.ok(
+      selfAbortText.includes('self_mutation_forbidden'),
+      `Expected self_mutation_forbidden on self abort, got: ${selfAbortText}`,
+    )
+
+    // T10: human top-level MCP subagent call defaults to background returning runId immediately & wakes parent
+    const subagentResult = flow['subagentResult'] as {
+      result?: { isError?: boolean; content?: Array<{ text?: string }> }
+    }
+    assert.notEqual(subagentResult?.result?.isError, true, `subagent MCP call failed: ${JSON.stringify(subagentResult)}`)
+    const subagentText = subagentResult?.result?.content?.[0]?.text ?? ''
+    assert.ok(subagentText.includes('wf_'), `Expected background runId (wf_*) in MCP response: ${subagentText}`)
+    assert.ok(
+      String(wakeupEv['promptText'] ?? '').includes('child-from-top-acp-mcp-done'),
+      `Expected parent wakeup prompt to carry child report: ${String(wakeupEv['promptText'])}`,
+    )
+  } finally {
+    await stack.close()
+  }
+})
+
+test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(worktree) and Swarm dispatch_worker while rejecting legacy agentType', async () => {
+  const stack = await openRealHubStack('helmx-acp-t11-e2e-')
+  const stateFile = join(stack.rootDir, 't11-state.json')
+  try {
+    const { kernel, faux, rootConvId } = stack
+
+    // 1. Save ACP agent with thinking levels & MCP Swarm support
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'fake-t11',
+      name: 'Fake T11 ACP',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+      },
+      approvalMode: 'auto',
+      selectedModels: [
+        { id: 'fake-model-1', displayName: 'Fake Model 1', supportedThinkingValues: ['low', 'medium', 'high'] },
+      ],
+      defaultModelId: 'fake-model-1',
+    })
+
+    // 2. Bind tier/coding -> acp/fake-t11/fake-model-1 (thinkingLevel: high) & set global defaultModel to tier/coding
+    await kernel.plugins.invokeAction('builtin:tiers', 'set', {
+      id: 'coding',
+      description: 'Coding ACP',
+      model: 'acp/fake-t11/fake-model-1',
+      thinkingLevel: 'high',
+    })
+    await assert.rejects(
+      () => kernel.models.setDefaultModel(undefined, undefined, 'tier/coding'),
+      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'compaction_model_unsupported',
+    )
+    // Pin coordinator conversation onto scripted faux/faux-1 before switching global defaultModel to tier/coding
+    await kernel.conversations.updateConversation(rootConvId, { model: 'faux/faux-1' })
+    await kernel.models.setDefaultModel('tier/coding', undefined, 'faux/faux-1')
+
+    const catalog = await kernel.models.listModels()
+    const acpEntry = catalog.models.find((m) => m.provider === 'acp' && m.modelId === 'fake-t11/fake-model-1')
+    assert.equal(acpEntry?.executionMode, 'agent_turn')
+    const tierEntry = catalog.modelTiers?.find((t) => t.id === 'coding')
+    assert.equal(tierEntry?.available, true)
+    assert.equal(tierEntry?.executionMode, 'agent_turn')
+
+    // 3. Omitting `model` in subagent inherits global defaultModel (tier/coding -> acp/fake-t11/fake-model-1) + worktree
+    const capturedWakeups: string[] = []
+    faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [
+            fauxToolCall('subagent', {
+              label: 't11-inherited',
+              isolation: 'worktree',
+              prompt: 't11-inherited-tier-worktree',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        ),
+      () => fauxAssistantMessage('Dispatched inherited tier/coding worktree subagent.'),
+      (ctx) => {
+        const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+        capturedWakeups.push(typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content))
+        return fauxAssistantMessage('Received inherited tier/coding worktree subagent report.')
+      },
+    ])
+
+    await kernel.conversations.submitInput(rootConvId, 'Run T11 inherited subagent')
+    await waitFor(() => capturedWakeups.length >= 1, { timeoutMs: 25_000, label: 'T11 subagent wakeup' })
+    await kernel.conversations.waitForIdle(rootConvId)
+
+    const wtList = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as {
+      worktrees: Array<{ id: string; path: string }>
+    }
+    assert.equal(wtList.worktrees.length, 1, 'Expected 1 managed worktree for inherited tier/coding subagent')
+    const subNewEv = readStateEvents(stateFile).find((e) => e['event'] === 'session/new')
+    assert.equal(subNewEv?.['cwd'], wtList.worktrees[0]!.path, 'Inherited subagent must run in allocated worktree')
+
+    // 4. Enable Swarm MCP behavior on fake-t11 and verify Swarm dispatch_worker with model: 'tier/coding'
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'fake-t11',
+      name: 'Fake T11 ACP',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_MCP_SWARM: '1',
+      },
+      approvalMode: 'auto',
+      selectedModels: [
+        { id: 'fake-model-1', displayName: 'Fake Model 1', supportedThinkingValues: ['low', 'medium', 'high'] },
+      ],
+      defaultModelId: 'fake-model-1',
+    })
+
+    const swarmGroup = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'create_group',
+      { title: 'T11 Tier Swarm', objective: 'Route tier/coding to ACP Swarm driver' },
+      { conversationId: rootConvId },
+    )) as { groupId: string }
+
+    // Legacy agentType: 'acp:fake-t11' must be explicitly rejected with 400 validation_error
+    await assert.rejects(
+      () =>
+        kernel.plugins.invokeAction(
+          'builtin:swarm',
+          'dispatch_worker',
+          { groupId: swarmGroup.groupId, name: 'legacy-bad', agentType: 'acp:fake-t11', prompt: 'legacy' },
+          { conversationId: rootConvId },
+        ),
+      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
+    )
+
+    faux.setResponses([
+      (ctx) => {
+        const lastUser = [...ctx.messages].reverse().find((m) => m.role === 'user')
+        capturedWakeups.push(typeof lastUser?.content === 'string' ? lastUser.content : JSON.stringify(lastUser?.content))
+        return fauxAssistantMessage('Coordinator received tier/coding Swarm report.')
+      },
+    ])
+    const dispatched = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'dispatch_worker',
+      {
+        groupId: swarmGroup.groupId,
+        name: 'tier-coder',
+        model: 'tier/coding',
+        isolation: 'worktree',
+        prompt: 'Report back via swarm_board_post.',
+      },
+      { conversationId: rootConvId },
+    )) as { driver?: string; agentType?: string; worktreeId?: string }
+    assert.equal(dispatched.driver, 'external')
+    assert.equal(dispatched.agentType, 'acp:fake-t11')
+    assert.ok(dispatched.worktreeId !== undefined)
+
+    await waitFor(() => capturedWakeups.length >= 2, { timeoutMs: 25_000, label: 'T11 Swarm tier wakeup' })
+    await kernel.conversations.waitForIdle(rootConvId)
+    assert.ok(capturedWakeups[1]!.includes('@tier-coder'))
+    assert.ok(capturedWakeups[1]!.includes('ACP MCP turn 1 complete'))
   } finally {
     await stack.close()
   }

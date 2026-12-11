@@ -2534,6 +2534,21 @@
       ]
     },
     {
+      "qualifiedId": "builtin:workflow:run_graph",
+      "visibility": "public",
+      "inputFields": [
+        "args",
+        "background",
+        "conversationId",
+        "label",
+        "name",
+        "resumeFromRunId",
+        "script",
+        "scriptPath",
+        "skill"
+      ]
+    },
+    {
       "qualifiedId": "builtin:workflow:runs",
       "visibility": "public",
       "inputFields": [
@@ -2566,6 +2581,28 @@
       "inputFields": [
         "runId",
         "text"
+      ]
+    },
+    {
+      "qualifiedId": "builtin:workflow:subagent",
+      "visibility": "public",
+      "inputFields": [
+        "agentType",
+        "attachments",
+        "background",
+        "conversationId",
+        "cwd",
+        "effort",
+        "fork",
+        "gate",
+        "isolation",
+        "label",
+        "maxSubagentDepth",
+        "model",
+        "nodeId",
+        "prompt",
+        "resume",
+        "schema"
       ]
     },
     {
@@ -3300,6 +3337,10 @@
   ],
   "uiContributions": [
     "builtin:acp:commandPalette:acp-create",
+    "builtin:acp:plugin.slot:acp-active-tray",
+    "builtin:acp:plugin.slot:acp-composer-status",
+    "builtin:acp:plugin.slot:acp-provider-detail-section",
+    "builtin:acp:plugin.slot:acp-turn-trace",
     "builtin:acp:plugin.slot:workflow-external-execution-inspect",
     "builtin:acp:screen:acp",
     "builtin:acp:settings.panel:acp-settings",

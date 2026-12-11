@@ -1050,7 +1050,13 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     assert.equal(issuedTokens.length, 2)
     assert.equal(issuedTokens[0]!.disposed, true)
     assert.equal(issuedTokens[1]!.disposed, false)
-    assert.deepEqual(issuedTokens[1]!.allowActions, ['builtin:notes.list_vaults'])
+    // Top-level conversation in Plan Mode keeps only idempotent (read-only) public actions and strips mutations
+    assert.deepEqual(issuedTokens[1]!.allowActions, [
+      'builtin:acp.inspect',
+      'builtin:acp.list',
+      'builtin:acp.probe',
+      'builtin:notes.list_vaults',
+    ])
 
     // 3. Park revokes active token and flips runtime doc to standby
     await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'sub-mcp' })

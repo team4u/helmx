@@ -187,7 +187,7 @@ function makeFakeGroupCoordinator(
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
     readConversationOrUndefined: (id: number) => convs.get(id),
     readMemberRuntime: (member: GroupMemberState) => (member.conversationId !== undefined ? convs.get(member.conversationId) : undefined),
-    drivers: { disposeExternalMember: async () => {} },
+    drivers: { hasDrivers: () => false, disposeExternalMember: async () => {} },
     settlingWorkers: new Set<string>(),
     reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
@@ -328,7 +328,7 @@ function makeMockCollabRuntime(
       const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
       return reader(member.conversationId)
     },
-    drivers: { disposeExternalMember: async () => {} },
+    drivers: { hasDrivers: () => false, disposeExternalMember: async () => {} },
   } as never
   return { runtime: createCollabGroupRuntime(fakeCtx as never, () => fakeCoordinator), fakeCtx }
 }
@@ -2738,7 +2738,7 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
       member.conversationId !== undefined && statusByConv.has(member.conversationId)
         ? { status: statusByConv.get(member.conversationId)!, completionSeq: 0 }
         : undefined,
-    drivers: { disposeExternalMember: async () => {} },
+    drivers: { hasDrivers: () => false, disposeExternalMember: async () => {} },
     groups: {
       listGroups: () => [activeGroup, closedGroup],
       hasInflightWakeup: (groupId: string, memberName: string) => groupId === 'grp_active_newest' && memberName === 'waking_peer',
@@ -4089,7 +4089,7 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
       enqueueDispatch: <T>(_k: string, fn: () => Promise<T>): Promise<T> => fn(),
       track: async <T>(_l: string, fn: () => T | Promise<T>): Promise<T> => await fn(),
       groups: {} as never,
-      drivers: {} as never,
+      drivers: { hasDrivers: () => false } as never,
       settlingWorkers: new Map(),
     },
   )

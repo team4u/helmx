@@ -248,7 +248,7 @@ export class HookBridge {
              */
             beforeRequest: async (request, api, context) => {
               const conversationId = api.conversationId
-              const signal = context.abortSignal
+              const signal = context?.abortSignal
               this.options.onBeforeModelRequest?.({
                 signal,
                 conversationId,

@@ -16,7 +16,7 @@ import { ConversationTimeline } from '../src/conversation/ConversationTimeline.j
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import('react-dom/client')
-const { HelmxExternalStoreContext } = await import('./helpers/store.js')
+const { HostStoreProviders } = await import('./helpers/host-store.js')
 const e = React.createElement
 
 class NoopResizeObserver {
@@ -66,7 +66,7 @@ describe("context-divider", () => {
     await act(async () => {
       root!.render(
         e(
-          HelmxExternalStoreContext.Provider,
+          HostStoreProviders,
           { value: store },
           e(ConversationTimeline, {
             conversation: conv,

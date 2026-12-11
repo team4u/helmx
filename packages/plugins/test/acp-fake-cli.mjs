@@ -571,6 +571,133 @@ async function handleRequest(id, method, params) {
         return
       }
 
+      if (env['FAKE_ACP_MCP_TOPLEVEL'] === '1') {
+        if (turnCount === 1) {
+          const sess = activeSessions.get(params.sessionId)
+          const httpServer = (sess?.mcpServers ?? []).find((s) => s && s.type === 'http')
+          if (!httpServer || !httpServer.url) {
+            throw new Error('Missing HTTP mcpServer in top-level session/new')
+          }
+          const headers = { 'content-type': 'application/json' }
+          for (const h of httpServer.headers ?? []) {
+            if (h && typeof h.name === 'string' && typeof h.value === 'string') {
+              headers[h.name] = h.value
+            }
+          }
+          const mcpCall = async (rpcId, rpcMethod, rpcParams) => {
+            const res = await fetch(httpServer.url, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                ...(rpcId !== undefined ? { id: rpcId } : {}),
+                method: rpcMethod,
+                ...(rpcParams !== undefined ? { params: rpcParams } : {}),
+              }),
+            })
+            const text = await res.text()
+            return { status: res.status, json: text ? JSON.parse(text) : null }
+          }
+
+          const initRes = await mcpCall(1, 'initialize', {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'fake-acp-cli', version: '1.2.3' },
+          })
+          await mcpCall(undefined, 'notifications/initialized', {})
+          const listRes = await mcpCall(2, 'tools/list', {})
+          const tools = listRes.json?.result?.tools ?? []
+
+          // Check non-whitelisted HTTP route is blocked with 403 for hxr~ token
+          const convListUrl = httpServer.url.replace(/\/api\/mcp$/, '/api/conversations')
+          const forbiddenRouteRes = await fetch(convListUrl, {
+            method: 'GET',
+            headers: { authorization: headers['Authorization'] ?? headers['authorization'] ?? '' },
+          })
+          const forbiddenRouteText = await forbiddenRouteRes.text()
+
+          // Discover workflow & swarm actions via helmx_action
+          const discoverWfRes = await mcpCall(3, 'tools/call', {
+            name: 'helmx_action',
+            arguments: { discover: true, pluginId: 'builtin:workflow' },
+          })
+          const discoverSwarmRes = await mcpCall(4, 'tools/call', {
+            name: 'helmx_action',
+            arguments: { discover: true, pluginId: 'builtin:swarm' },
+          })
+
+          // Attempt self-mutation on own conversationId -> must be blocked with 409 self_mutation_forbidden
+          const selfConvId = Number(env['FAKE_ACP_SELF_CONV_ID'] ?? '1')
+          const selfAbortRes = await mcpCall(5, 'tools/call', {
+            name: 'helmx_action',
+            arguments: { actionId: 'core:conversations.abort', input: { conversationId: selfConvId } },
+          })
+
+          // Dispatch a child subagent via builtin:workflow.subagent (human top-level defaults to background)
+          const subagentRes = await mcpCall(6, 'tools/call', {
+            name: 'helmx_action',
+            arguments: {
+              actionId: 'builtin:workflow.subagent',
+              input: {
+                label: 'mcp-top-child',
+                model: 'faux/faux-1',
+                prompt: 'Reply with child-from-top-acp-mcp-done',
+              },
+            },
+          })
+
+          recordEvent({
+            event: 'mcp_toplevel_flow',
+            sessionId: params.sessionId,
+            turnCount,
+            url: httpServer.url,
+            authHeader: headers['Authorization'] ?? headers['authorization'] ?? '',
+            initStatus: initRes.status,
+            listStatus: listRes.status,
+            tools: tools.map((t) => ({ name: t.name, description: t.description })),
+            forbiddenRouteStatus: forbiddenRouteRes.status,
+            forbiddenRouteText,
+            discoverWfText: discoverWfRes.json?.result?.content?.[0]?.text ?? '',
+            discoverSwarmText: discoverSwarmRes.json?.result?.content?.[0]?.text ?? '',
+            selfAbortResult: selfAbortRes.json,
+            subagentResult: subagentRes.json,
+          })
+
+          const summaryText = `toplevel_mcp_dispatched tools=${tools.map((t) => t.name).join(',')}`
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: summaryText } },
+          })
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 35, outputTokens: 18 } },
+          })
+          return
+        }
+
+        // Subsequent turns (e.g. automatic background subagent report wakeup) echo the prompt
+        recordEvent({
+          event: 'mcp_toplevel_wakeup',
+          sessionId: params.sessionId,
+          turnCount,
+          promptText: textPrompt,
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `toplevel_wakeup_ack turn=${turnCount}` },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 10 } },
+        })
+        return
+      }
+
       if (env['FAKE_ACP_LIVE_GATE_FILE']) {
         const gateFile = env['FAKE_ACP_LIVE_GATE_FILE']
         const secretTag = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''

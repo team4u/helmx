@@ -14,7 +14,11 @@
  * - Quiet Surface management screen (`acp`), settings summary panel, and composer/timeline/model-center slots.
  */
 import {
+  COMPOSER_DOCK_SLOT,
+  COMPOSER_STATUS_SLOT,
+  CONVERSATION_TURN_AUX_SLOT,
   HelmxError,
+  MODEL_PROVIDER_DETAIL_SECTION_SLOT,
   SCHEMA_PRIMITIVES,
   isJsonObject,
   parseModelTierRef,
@@ -877,6 +881,34 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         target: `${WORKFLOW_PLUGIN_ID}/external-execution-inspect`,
         priority: 100,
         client: { module: 'execution-slot.tsx', export: 'AcpExecutionInspectSlot' },
+      })
+
+      ctx.ui.slot({
+        id: 'acp-active-tray',
+        target: COMPOSER_DOCK_SLOT,
+        order: 30,
+        client: { module: 'active-tray.tsx', export: 'AcpActiveTray' },
+      })
+
+      ctx.ui.slot({
+        id: 'acp-composer-status',
+        target: COMPOSER_STATUS_SLOT,
+        order: 6,
+        client: { module: 'composer-status.tsx', export: 'AcpComposerStatus' },
+      })
+
+      ctx.ui.slot({
+        id: 'acp-provider-detail-section',
+        target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+        order: 20,
+        client: { module: 'provider-detail-section.tsx', export: 'AcpProviderDetailSection' },
+      })
+
+      ctx.ui.slot({
+        id: 'acp-turn-trace',
+        target: CONVERSATION_TURN_AUX_SLOT,
+        order: 10,
+        client: { module: 'turn-trace-slot.tsx', export: 'AcpTurnTraceSlot' },
       })
     },
   }

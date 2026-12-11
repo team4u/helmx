@@ -177,10 +177,6 @@ function truncatePreview(value: unknown, maxLen = 512): string | undefined {
   return raw.length > maxLen ? `${raw.slice(0, maxLen - 3)}...` : raw
 }
 
-type ExtendedAllowActionsOptions = SynthesizeExternalAllowActionsOptions & {
-  isTopLevel?: boolean
-}
-
 export class AcpProcessPool {
   private readonly ctx: HelmxPluginContext
   private readonly getAgents: () => readonly AcpAgentConfig[]
@@ -1463,7 +1459,7 @@ export class AcpProcessPool {
       if (!profile) {
         return { allowActions: [], allowActionsKey: '', hubUrlMissing: false }
       }
-      const allowOpts: ExtendedAllowActionsOptions = {
+      const allowOpts: SynthesizeExternalAllowActionsOptions = {
         profile,
         conversationId: input.conversationId,
         isTopLevel: input.isTopLevel,
