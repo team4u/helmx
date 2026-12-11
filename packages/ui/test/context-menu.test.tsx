@@ -203,7 +203,14 @@ test('context-menu guardrails: editable controls, selection, pointer Shift+Right
       assert.equal(isStopped(), true)
     }
 
-    // 5. Disabled / already prevented / custom shouldIgnoreTarget bypass cleanly
+    // 5. Disabled / already prevented / portalled target outside currentTarget / custom shouldIgnoreTarget bypass cleanly
+    {
+      const { ev, isPrevented, isStopped } = makeEvent({ target: outsideText })
+      assert.equal(shouldBypassContextMenu(ev), true)
+      assert.equal(resolveContextMenuPoint(ev), null)
+      assert.equal(isPrevented(), false)
+      assert.equal(isStopped(), false)
+    }
     {
       const { ev, isPrevented } = makeEvent()
       assert.equal(resolveContextMenuPoint(ev, { disabled: true }), null)
@@ -340,6 +347,23 @@ test('useContextMenuTrigger + PointDropdownMenu: single JSX shares button & righ
               ),
               e(DropdownMenuContent, { portalled: true }, renderRowMenuItems(rowId, () => setBtnMenuRow(null))),
             ),
+            confirmRow === rowId
+              ? e(ConfirmDialog, {
+                  open: true,
+                  onOpenChange: (open: boolean) => {
+                    if (!open) setConfirmRow(null)
+                  },
+                  title: 'Confirm delete',
+                  description: `Delete ${rowId}?`,
+                  confirmText: 'Delete',
+                  cancelText: 'Cancel',
+                  danger: true,
+                  onConfirm: () => {
+                    events.push(`confirmed:${rowId}`)
+                    setConfirmRow(null)
+                  },
+                })
+              : null,
           ),
         ),
       ),
@@ -351,21 +375,6 @@ test('useContextMenuTrigger + PointDropdownMenu: single JSX shares button & righ
         },
         ctx.target !== null ? renderRowMenuItems(ctx.target, ctx.close) : null,
       ),
-      e(ConfirmDialog, {
-        open: confirmRow !== null,
-        onOpenChange: (open: boolean) => {
-          if (!open) setConfirmRow(null)
-        },
-        title: 'Confirm delete',
-        description: `Delete ${confirmRow ?? ''}?`,
-        confirmText: 'Delete',
-        cancelText: 'Cancel',
-        danger: true,
-        onConfirm: () => {
-          events.push(`confirmed:${confirmRow}`)
-          setConfirmRow(null)
-        },
-      }),
     )
   }
 
@@ -417,6 +426,32 @@ test('useContextMenuTrigger + PointDropdownMenu: single JSX shares button & righ
     assert.equal(row1.getAttribute('data-context-menu-open'), null)
     assert.ok(document.activeElement === row1Open, 'focus returns precisely to .nav-open')
 
+    // 2b. Right-clicking inside portalled `...` DropdownMenuContent (a React child of row1)
+    //     must NOT synthetically bubble up to re-open row1's PointDropdownMenu.
+    const row1More = row1.querySelector<HTMLButtonElement>('.row-more')!
+    await act(async () => {
+      row1More.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    const btnDropdownMenu = document.body.querySelector<HTMLElement>('[role="menu"]')!
+    assert.ok(btnDropdownMenu !== null, 'button dropdown opens')
+    const portalDropdownCtx = new MouseEvent('contextmenu', {
+      clientX: 190,
+      clientY: 72,
+      button: 2,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      btnDropdownMenu.dispatchEvent(portalDropdownCtx)
+    })
+    assert.equal(portalDropdownCtx.defaultPrevented, false, 'portalled dropdown right-click must not be intercepted by parent row')
+    assert.equal(row1.getAttribute('data-context-menu-open'), null, 'parent row must not open coordinate menu from portalled dropdown')
+    assert.equal(document.body.querySelectorAll('.helmx-context-menu-anchor').length, 0)
+    await act(async () => {
+      btnDropdownMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await settleMenuClose()
+
     // 3. Selecting "Delete…" opens <ConfirmDialog> — PointDropdownMenu yields focus to the alertdialog!
     await act(async () => {
       row1.dispatchEvent(
@@ -434,6 +469,20 @@ test('useContextMenuTrigger + PointDropdownMenu: single JSX shares button & righ
       alertDialog.contains(document.activeElement),
       'PointDropdownMenu must yield focus to follow-up ConfirmDialog instead of pulling focus back to .nav-open',
     )
+    // Right-clicking inside portalled ConfirmDialog (rendered as React child of row1) must NOT re-open row1's context menu
+    const portalDialogCtx = new MouseEvent('contextmenu', {
+      clientX: 200,
+      clientY: 120,
+      button: 2,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      alertDialog.dispatchEvent(portalDialogCtx)
+    })
+    assert.equal(portalDialogCtx.defaultPrevented, false, 'portalled ConfirmDialog right-click must not bubble to parent row')
+    assert.equal(row1.getAttribute('data-context-menu-open'), null)
+    assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
     // Dismiss ConfirmDialog via Cancel button
     const cancelBtn = Array.from(alertDialog.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === 'Cancel',

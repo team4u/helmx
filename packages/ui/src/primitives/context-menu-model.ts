@@ -11,7 +11,8 @@
  * 4. Keyboard `ContextMenu` / `Shift+F10` (`clientX === 0 && clientY === 0`) anchor fallback via
  *    `getBoundingClientRect()` (bottom-left of the resolved anchor element) instead of `(0, 0)`;
  * 5. Calls `preventDefault()` + `stopPropagation()` when taking over (prevents nested tree rows
- *    from bubbling to parent menus) and stamps `data-context-menu-open="true"` on the active surface.
+ *    from bubbling to parent menus), ignores React synthetic events bubbling out of portalled
+ *    overlays (`!currentTarget.contains(target)`), and stamps `data-context-menu-open="true"` on the active surface.
  */
 import {
   useCallback,
@@ -171,8 +172,9 @@ export function isKeyboardContextMenuEvent(
 
 /**
  * Returns `true` when a `contextmenu` event should be passed through to the browser's
- * native menu (disabled, already prevented, pointer `Shift+Right-click`, editable control,
- * active text selection inside the container, or custom `shouldIgnoreTarget` match).
+ * native menu (disabled, already prevented, React synthetic event bubbling from a portalled
+ * overlay outside `currentTarget`, pointer `Shift+Right-click`, editable control, active text
+ * selection inside the container, or custom `shouldIgnoreTarget` match).
  */
 export function shouldBypassContextMenu(
   event: Pick<
@@ -183,6 +185,14 @@ export function shouldBypassContextMenu(
 ): boolean {
   if (options?.disabled === true) return true
   if (event.defaultPrevented === true) return true
+  if (
+    event.currentTarget !== null &&
+    typeof Node !== 'undefined' &&
+    event.target instanceof Node &&
+    !event.currentTarget.contains(event.target)
+  ) {
+    return true
+  }
   if (event.shiftKey === true && !isKeyboardContextMenuEvent(event)) return true
   if (isEditableContextMenuTarget(event.target)) return true
   if (event.currentTarget !== null && hasSelectionInside(event.currentTarget)) return true

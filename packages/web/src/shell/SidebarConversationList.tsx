@@ -51,10 +51,7 @@ import {
   type OverviewGroupBy,
   type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
-import {
-  hasConversationRowActions,
-  isPortalledContextMenuTarget,
-} from '../overview/conversation-item-model.js'
+import { hasConversationRowActions } from '../overview/conversation-item-model.js'
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
@@ -350,7 +347,6 @@ const SidebarWorkingSetTreeItem = memo(
     const contextMenu = useContextMenuTrigger({
       returnFocusSelector: '.nav-open',
       disabled: batchMode || !hasActions,
-      shouldIgnoreTarget: isPortalledContextMenuTarget,
     })
 
     return (
@@ -542,7 +538,6 @@ const SidebarWorkingSetDescendantRow = memo(
     const contextMenu = useContextMenuTrigger({
       returnFocusSelector: '.nav-open',
       disabled: batchMode || !hasActions,
-      shouldIgnoreTarget: isPortalledContextMenuTarget,
     })
 
     const hasDescLeading = subtreeCount > 0 || chipAnchor !== undefined || presence.paneTag !== null

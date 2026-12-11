@@ -88,10 +88,7 @@ import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
-import {
-  hasConversationRowActions,
-  isPortalledContextMenuTarget,
-} from './conversation-item-model.js'
+import { hasConversationRowActions } from './conversation-item-model.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
@@ -273,7 +270,6 @@ const OverviewCardView = memo(function OverviewCardView({
   const contextMenu = useContextMenuTrigger({
     returnFocusSelector: '.overview-card-open',
     disabled: batchMode || !hasActions,
-    shouldIgnoreTarget: isPortalledContextMenuTarget,
   })
   return (
     <article

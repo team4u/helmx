@@ -36,23 +36,6 @@ export function hasConversationRowActions(options: {
   return false
 }
 
-/**
- * Ignores synthetic React `contextmenu` events that bubbled from portalled overlays
- * (such as `<ConfirmDialog>`, `<DropdownMenuContent>`, or `<PointDropdownMenu>` mounted on
- * `document.body`) rather than real DOM descendants of the row/card container.
- */
-export function isPortalledContextMenuTarget(
-  target: EventTarget | null,
-  currentTarget: HTMLElement | null,
-): boolean {
-  return (
-    typeof Node !== 'undefined' &&
-    target instanceof Node &&
-    currentTarget !== null &&
-    !currentTarget.contains(target)
-  )
-}
-
 /** 会话展示标题：空标题回退为「会话 #id」（可访问名称、tooltip 与文本共用同一口径）。 */
 export function conversationItemTitle(
   conv: Pick<ConversationSummary, 'id' | 'title'>,
