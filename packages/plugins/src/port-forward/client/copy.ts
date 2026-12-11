@@ -51,6 +51,9 @@ export const PF_NODE_UNKNOWN: LocalizedText = { en: 'Unknown', 'zh-CN': '未知'
 export const PF_NODES_LOADING: LocalizedText = { en: 'Loading nodes…', 'zh-CN': '节点列表加载中...' }
 export const PF_NODE_SELECT_PLACEHOLDER: LocalizedText = { en: 'Select a node', 'zh-CN': '选择计算节点' }
 
+export const PF_EDIT: LocalizedText = { en: 'Edit', 'zh-CN': '编辑' }
+export const PF_START: LocalizedText = { en: 'Start', 'zh-CN': '启动' }
+export const PF_STOP: LocalizedText = { en: 'Stop', 'zh-CN': '停止' }
 export const PF_DELETE: LocalizedText = { en: 'Delete', 'zh-CN': '删除' }
 export const PF_CANCEL: LocalizedText = { en: 'Cancel', 'zh-CN': '取消' }
 export const PF_SAVE: LocalizedText = { en: 'Save', 'zh-CN': '保存' }
