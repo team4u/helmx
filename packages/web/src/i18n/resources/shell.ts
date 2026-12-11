@@ -45,6 +45,14 @@ export const shellMessages = {
   'shell.tabs.directory': { en: 'Directory', 'zh-CN': '目录' },
   'shell.tabs.openGroupDirectory': { en: 'Open {group} directory', 'zh-CN': '打开{group}目录' },
   'shell.tabs.closeGroup': { en: 'Close group', 'zh-CN': '关闭本组' },
+  'shell.tabs.moveToRightSplit': { en: 'Move to right panel', 'zh-CN': '移至右侧分屏' },
+  'shell.split.openPicker': { en: 'Open in right panel', 'zh-CN': '打开右侧分屏' },
+  'shell.split.openPickerWithShortcut': { en: 'Open in right panel ({shortcut})', 'zh-CN': '打开右侧分屏 ({shortcut})' },
+  'shell.split.expandRight': { en: 'Show right panel ({count})', 'zh-CN': '展开右侧分屏（{count}）' },
+  'shell.split.expandRightWithShortcut': { en: 'Show right panel ({shortcut})', 'zh-CN': '展开右侧分屏 ({shortcut})' },
+  'shell.split.viewsSection': { en: 'Views', 'zh-CN': '视图' },
+  'shell.split.overviewItem': { en: 'Tasks overview', 'zh-CN': '任务总览' },
+  'shell.split.searchAny': { en: 'Search & open in right panel…', 'zh-CN': '搜索并分屏打开…' },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',
@@ -440,8 +448,13 @@ export const shellMessages = {
   // Sidebar chrome, spaces, centers, language switcher, theme & quiet notify
   'shell.sidebar.itemLabel': { en: 'Sidebar item {id}', 'zh-CN': '侧栏项 {id}' },
   'shell.sidebar.viewsHeader': { en: 'Views', 'zh-CN': '视图' },
+  'shell.sidebar.pinnedViewsHeader': { en: 'Pinned to sidebar', 'zh-CN': '快捷栏视图' },
   'shell.sidebar.allViews': { en: 'All views', 'zh-CN': '返回视图列表' },
   'shell.sidebar.openInRightSplit': { en: 'Open in right panel', 'zh-CN': '在右侧打开' },
+  'shell.sidebar.quickEntrySplitHint': {
+    en: '{label} · Shift+click to open in right panel',
+    'zh-CN': '{label} · Shift+点击在右侧分屏打开',
+  },
   'shell.sidebar.viewsManageOpen': { en: 'Customize sidebar views', 'zh-CN': '管理侧栏外露视图' },
   'shell.sidebar.viewsManageDone': { en: 'Done', 'zh-CN': '完成' },
   'shell.sidebar.viewsManageReset': { en: 'Reset', 'zh-CN': '恢复默认' },

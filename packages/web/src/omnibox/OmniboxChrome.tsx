@@ -37,6 +37,7 @@ export interface OmniboxHeaderProps {
   surfaceLabel: string
   surfaceIcon?: string
   onClearContextOnly: () => void
+  splitMode?: boolean
 }
 
 export function OmniboxHeader({
@@ -53,16 +54,23 @@ export function OmniboxHeader({
   surfaceLabel,
   surfaceIcon,
   onClearContextOnly,
+  splitMode = false,
 }: OmniboxHeaderProps): React.JSX.Element {
   const { t } = useWebLocale()
-  const placeholder =
-    contextOnly && !contextSuspended && surfaceLabel !== ''
+  const placeholder = splitMode
+    ? t('modals.palette.splitModePlaceholder')
+    : contextOnly && !contextSuspended && surfaceLabel !== ''
       ? t('modals.omnibox.contextSearchPlaceholder', { label: surfaceLabel })
       : t('modals.palette.searchPlaceholder')
 
   return (
     <div className="palette-header">
       <div className="palette-search-wrap">
+        {splitMode && (
+          <Badge tone="accent" className="omnibox-split-mode-badge" data-testid="omnibox-split-mode-badge">
+            {t('modals.palette.splitModeBadge')}
+          </Badge>
+        )}
         {contextOnly && surfaceLabel !== '' && (
           <span
             className={`helmx-toolbar-pill helmx-toolbar-pill--accent omnibox-context-pill${contextSuspended ? ' is-suspended' : ''}`}

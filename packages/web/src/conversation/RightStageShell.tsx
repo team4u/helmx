@@ -10,12 +10,7 @@ import {
   DialogOverlay,
   DialogPortal,
   DialogTitle,
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuPortal,
-  DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
   KeepAliveBoundary,
@@ -31,6 +26,7 @@ import { ScreenParamsContext } from '@helmx/plugin-client'
 import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
+import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import {
   activeRightStageFrame,
   canPromoteRightFrame,
@@ -49,13 +45,14 @@ import {
   useFocusedPanel,
   useGroupedUi,
   useLocationTargets,
+  useRightLocked,
   useRightMaximized,
   useRightStage,
   useStoreActions,
   useWorkbenchState,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import { MaximizeRightStageButton } from '../ui/SplitControls.js'
+import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
@@ -120,6 +117,7 @@ function RightStageTabBar({
   inline,
   visible,
   rightMaximized,
+  rightLocked,
   closeShortcut,
   activeConversationId,
   workbenchScopeConvId,
@@ -134,12 +132,14 @@ function RightStageTabBar({
   onOpenWorkbenchTab,
   onPromoteToPrimary,
   onToggleMaximize,
+  onToggleLock,
 }: {
   rightStage: RightStageState
   tabItems: ReadonlyArray<TabStripItem>
   inline: boolean
   visible: boolean
   rightMaximized: boolean
+  rightLocked: boolean
   closeShortcut?: string
   activeConversationId: number | undefined
   workbenchScopeConvId: number | undefined
@@ -154,29 +154,13 @@ function RightStageTabBar({
   onOpenWorkbenchTab: (tab: string) => void
   onPromoteToPrimary: (key: string) => void
   onToggleMaximize: () => void
+  onToggleLock: () => void
 }) {
   const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
   const scopedSummary = useConversationSummary(workbenchScopeConvId)
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedSummary ?? scopedDetail)
-  const hasWorkbenchPicker = workbenchScopeConvId !== undefined && availableWorkbenchTabs.length > 0
-  const [pickerOpen, setPickerOpen] = useState(false)
-
-  useEffect(() => {
-    if (!visible || !hasWorkbenchPicker) setPickerOpen(false)
-  }, [visible, hasWorkbenchPicker])
-
-  useEffect(() => {
-    if (!pickerOpen || typeof window === 'undefined') return
-    const close = (): void => setPickerOpen(false)
-    window.addEventListener('popstate', close)
-    window.addEventListener('hashchange', close)
-    return () => {
-      window.removeEventListener('popstate', close)
-      window.removeEventListener('hashchange', close)
-    }
-  }, [pickerOpen])
 
   const openWorkbenchTabIds = useMemo(() => {
     const ids = new Set<string>()
@@ -264,38 +248,18 @@ function RightStageTabBar({
 
   const trailing = (
     <div className="right-stage-tab-trailing">
-      {hasWorkbenchPicker ? (
-        <DropdownMenu open={visible && pickerOpen} onOpenChange={setPickerOpen}>
-          <Tooltip content={t('conv.rightStage.openWorkbenchPanel')} side="bottom">
-            <DropdownMenuTrigger asChild>
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="layers"
-                aria-label={t('conv.rightStage.openWorkbenchPanel')}
-                className="right-stage-wb-picker-btn"
-                data-badge-tone={unopenedBadgeTone}
-              />
-            </DropdownMenuTrigger>
-          </Tooltip>
-          <DropdownMenuPortal>
-            <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
-              <DropdownMenuLabel>{t('conv.rightStage.workbenchLabel')}</DropdownMenuLabel>
-              {availableWorkbenchTabs.map((panel) => (
-                <DropdownMenuItem
-                  key={panel.id}
-                  icon={resolveRightWorkbenchPanelIcon(panel.id, groupedUi)}
-                  checked={openWorkbenchTabIds.has(panel.id)}
-                  trailing={panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined}
-                  onSelect={() => onOpenWorkbenchTab(panel.id)}
-                >
-                  {panel.label}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenu>
-      ) : null}
+      <SplitOpenMenu
+        visible={visible}
+        workbenchScopeConvId={workbenchScopeConvId}
+        availableWorkbenchTabs={availableWorkbenchTabs}
+        openWorkbenchTabIds={openWorkbenchTabIds}
+        onOpenWorkbenchTab={onOpenWorkbenchTab}
+        triggerIcon="layers"
+        triggerLabel={t('conv.rightStage.openSplitMenu')}
+        triggerClassName="right-stage-wb-picker-btn"
+        badgeTone={unopenedBadgeTone}
+      />
+      <LockRightStageButton locked={rightLocked} onToggle={onToggleLock} />
       {inline ? <MaximizeRightStageButton maximized={rightMaximized} onToggle={onToggleMaximize} /> : null}
       <Tooltip content={t('conv.rightStage.collapseTitle', { shortcut: formatModShortcut('J') })} side="bottom">
         <IconButton
@@ -518,6 +482,7 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
   const { rightOpen } = useLocationTargets()
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
+  const rightLocked = useRightLocked()
   const conversations = useConversations()
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
@@ -610,6 +575,7 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
         inline={inline}
         visible={isVisibleStage}
         rightMaximized={rightMaximized}
+        rightLocked={rightLocked}
         closeShortcut={closeShortcut}
         activeConversationId={activeConversationId}
         workbenchScopeConvId={workbenchScopeConvId}
@@ -624,6 +590,7 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
         onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
         onPromoteToPrimary={actions.promoteRightTargetToPrimary}
         onToggleMaximize={actions.toggleRightMaximized}
+        onToggleLock={actions.toggleRightLocked}
       />
       <div className="right-stage-body">
         {rightStage.tabs.map((frame) => {

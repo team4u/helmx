@@ -71,6 +71,7 @@ import {
   composeSidebarBadgeLabel,
   extractSidebarViews,
   isPinnedOpenClickEvent,
+  isSplitOpenClickEvent,
   presenceNavClassSuffix,
   resolveSidebarTabTarget,
   resolveSidebarTargetPresence,
@@ -136,6 +137,11 @@ const SPACE_META: Record<
 
 function makeSidebarTargetRowHandlers(open: (pinned: boolean) => void, onOpenSplit?: () => void) {
   const onPrimaryClick = (e: ReactMouseEvent): void => {
+    if (onOpenSplit !== undefined && isSplitOpenClickEvent(e)) {
+      e.preventDefault()
+      onOpenSplit()
+      return
+    }
     const pinned = isPinnedOpenClickEvent(e)
     if (pinned) e.preventDefault()
     open(pinned)
@@ -238,12 +244,14 @@ function SidebarPluginSlotMount({
 
 function ViewNavGroup({
   store,
+  pinnedEntries = [],
   openSidebarTarget,
   onSelectView,
   canManageViews = false,
   onStartManageViews,
 }: {
   store: SidebarStoreView
+  pinnedEntries?: ReadonlyArray<SidebarViewItem>
   openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onSelectView?: () => void
   canManageViews?: boolean
@@ -267,11 +275,74 @@ function ViewNavGroup({
       ),
     [store.groupedUi.sidebarItems, store.groupedUi.screens, store.conversations, locale, sidebarViewsPref],
   )
-  const viewBadges = useSidebarBadges(viewItems)
+  const allViewItems = useMemo(
+    () => (pinnedEntries.length > 0 ? [...viewItems, ...pinnedEntries] : viewItems),
+    [viewItems, pinnedEntries],
+  )
+  const viewBadges = useSidebarBadges(allViewItems)
   const clientItems = store.groupedUi.sidebarItems.filter(
     (item) => item.spec.client !== undefined && resolveTargetString(item.spec.target ?? '', store.conversations) === null,
   )
-  if (viewItems.length === 0 && clientItems.length === 0) return null
+  if (viewItems.length === 0 && pinnedEntries.length === 0 && clientItems.length === 0) return null
+
+  const renderViewRow = (view: SidebarViewItem): ReactNode => {
+    const presence = resolveSidebarTargetPresence(store, (target) => matchesScreenEntryTarget(target, view.target))
+    const badge = viewBadges.get(view.key) ?? null
+    const viewLabel = composeSidebarBadgeLabel(view.label, badge)
+    const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
+      (pinned) => {
+        onSelectView?.()
+        openSidebarTarget(view.target, pinned ? { tabMode: 'pinned' } : undefined)
+      },
+      () => {
+        onSelectView?.()
+        store.openTarget(view.target, { split: true })
+      },
+    )
+    return (
+      <div key={view.key} className={`nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
+        <button
+          type="button"
+          className="nav-item-main nav-open"
+          title={viewLabel}
+          aria-label={viewLabel}
+          aria-current={presence.active ? 'page' : undefined}
+          {...buttonHandlers}
+        >
+          <HelmxIcon name={view.icon} size={14} />
+          <span className="nav-item-label">{view.label}</span>
+        </button>
+        <span className="nav-item-meta">
+          <SidebarPaneTag paneTag={presence.paneTag} />
+          {badge !== null && !badge.dot && badge.count > 0 && (
+            <Badge tone={badge.tone === 'error' ? 'err' : badge.tone} className="tabular-nums sidebar-view-badge">
+              {sidebarBadgeCountLabel(badge.count)}
+            </Badge>
+          )}
+          {badge !== null && badge.dot && (
+            <StatusLight
+              tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
+              size="sm"
+              decorative
+              className="sidebar-view-badge-dot"
+            />
+          )}
+          <span className="sidebar-split-action">
+            <HoverIconButton
+              className="split-toggle-btn sidebar-split-btn"
+              tabIndex={-1}
+              title={t('shell.sidebar.openInRightSplit')}
+              icon="columns"
+              onClick={(e) => {
+                e.stopPropagation()
+                store.openTarget(view.target, { split: true })
+              }}
+            />
+          </span>
+        </span>
+      </div>
+    )
+  }
 
   return (
     <div
@@ -307,64 +378,15 @@ function ViewNavGroup({
           />
         </div>
       ))}
-      {viewItems.map((view) => {
-        const presence = resolveSidebarTargetPresence(store, (target) => matchesScreenEntryTarget(target, view.target))
-        const badge = viewBadges.get(view.key) ?? null
-        const viewLabel = composeSidebarBadgeLabel(view.label, badge)
-        const { rowHandlers, buttonHandlers } = makeSidebarTargetRowHandlers(
-          (pinned) => {
-            onSelectView?.()
-            openSidebarTarget(view.target, pinned ? { tabMode: 'pinned' } : undefined)
-          },
-          () => {
-            onSelectView?.()
-            store.openTarget(view.target, { split: true })
-          },
-        )
-        return (
-          <div key={view.key} className={`nav-item${presenceNavClassSuffix(presence)}`} {...rowHandlers}>
-            <button
-              type="button"
-              className="nav-item-main nav-open"
-              title={viewLabel}
-              aria-label={viewLabel}
-              aria-current={presence.active ? 'page' : undefined}
-              {...buttonHandlers}
-            >
-              <HelmxIcon name={view.icon} size={14} />
-              <span className="nav-item-label">{view.label}</span>
-            </button>
-            <span className="nav-item-meta">
-              <SidebarPaneTag paneTag={presence.paneTag} />
-              {badge !== null && !badge.dot && badge.count > 0 && (
-                <Badge tone={badge.tone === 'error' ? 'err' : badge.tone} className="tabular-nums sidebar-view-badge">
-                  {sidebarBadgeCountLabel(badge.count)}
-                </Badge>
-              )}
-              {badge !== null && badge.dot && (
-                <StatusLight
-                  tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
-                  size="sm"
-                  decorative
-                  className="sidebar-view-badge-dot"
-                />
-              )}
-              <span className="sidebar-split-action">
-                <HoverIconButton
-                  className="split-toggle-btn sidebar-split-btn"
-                  tabIndex={-1}
-                  title={t('shell.sidebar.openInRightSplit')}
-                  icon="columns"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    store.openTarget(view.target, { split: true })
-                  }}
-                />
-              </span>
-            </span>
+      <div className="sidebar-views-unpinned">{viewItems.map(renderViewRow)}</div>
+      {pinnedEntries.length > 0 && (
+        <div className="sidebar-pinned-views-section" data-testid="sidebar-pinned-views-section">
+          <div className="sidebar-group-header sidebar-pinned-views-header">
+            {t('shell.sidebar.pinnedViewsHeader')}
           </div>
-        )
-      })}
+          {pinnedEntries.map(renderViewRow)}
+        </div>
+      )}
     </div>
   )
 }
@@ -525,6 +547,10 @@ function ActivityRail({
         <div className="activity-rail-quick">
           {quickEntries.map((entry) => {
             const matchesCurrent = matchesScreenEntryTarget(store.primaryTarget, entry.target)
+            const matchesSplit =
+              store.rightOpen &&
+              store.rightTarget !== null &&
+              matchesScreenEntryTarget(store.rightTarget, entry.target)
             const entryActive = !suppressQuickEntryActive && matchesCurrent
             const entryKey = targetToWorkspaceTabKey(entry.target, store.groupedUi.screens)
             const isMultiDocEntry = isMultiDocBaseTabKey(entryKey, store.groupedUi.screens)
@@ -534,19 +560,29 @@ function ActivityRail({
             const keepDrawerOpenOnSwitch = drawerMode && isMultiDocEntry
             const badge = quickEntryBadges.get(entry.key) ?? null
             const entryLabel = composeSidebarBadgeLabel(entry.label, badge)
+            const entryTooltip = t('shell.sidebar.quickEntrySplitHint', { label: entryLabel })
             const openPinnedEntry = () => {
               onQuickEntrySelect?.()
               openSidebarTarget(matchesCurrent ? store.primaryTarget : entry.target, { tabMode: 'pinned' })
               if (!keepDrawerOpenOnSwitch) onNavigate?.()
             }
+            const openSplitEntry = () => {
+              store.openTarget(entry.target, { split: true })
+              onNavigate?.()
+            }
             return (
-              <Tooltip content={entryLabel} side="right" key={entry.key}>
+              <Tooltip content={entryTooltip} side="right" key={entry.key}>
                 <button
                   type="button"
-                  className={`rail-btn rail-quick-btn${entryActive ? ' rail-btn-active' : ''}`}
+                  className={`rail-btn rail-quick-btn${entryActive ? ' rail-btn-active' : ''}${!entryActive && matchesSplit ? ' rail-btn-split' : ''}`}
                   aria-label={entryLabel}
                   aria-current={entryActive ? 'page' : undefined}
                   onClick={(e) => {
+                    if (isSplitOpenClickEvent(e)) {
+                      e.preventDefault()
+                      openSplitEntry()
+                      return
+                    }
                     const pinned = isPinnedOpenClickEvent(e)
                     if (pinned) e.preventDefault()
                     if (matchesCurrent && suppressQuickEntryActive && !pinned) {
@@ -574,6 +610,12 @@ function ActivityRail({
                       pinned ? { tabMode: 'pinned' } : undefined,
                     )
                     if (!keepDrawerOpenOnSwitch) onNavigate?.()
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isModEnter(e)) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    openSplitEntry()
                   }}
                   onDoubleClick={openPinnedEntry}
                   onMouseDown={(e) => {
@@ -664,11 +706,22 @@ function SettingsNavGroup({
               <HelmxIcon name={CENTER_META[key].icon} size={14} />
               <span className="nav-item-label">{t(CENTER_META[key].labelKey)}</span>
             </button>
-            {presence.paneTag !== null && (
-              <span className="nav-item-meta">
-                <SidebarPaneTag paneTag={presence.paneTag} />
+            <span className="nav-item-meta">
+              <SidebarPaneTag paneTag={presence.paneTag} />
+              <span className="sidebar-split-action">
+                <HoverIconButton
+                  className="split-toggle-btn sidebar-split-btn"
+                  tabIndex={-1}
+                  title={t('shell.sidebar.openInRightSplit')}
+                  icon="columns"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    store.openTarget({ kind: key }, { split: true })
+                    onNavigate?.()
+                  }}
+                />
               </span>
-            )}
+            </span>
           </div>
         )
       })}
@@ -1014,6 +1067,7 @@ export function Sidebar({
             ) : (
               <ViewNavGroup
                 store={sidebarStore}
+                pinnedEntries={railQuickEntries}
                 openSidebarTarget={openSidebarTarget}
                 onSelectView={() => setShowViewsCatalog(false)}
                 canManageViews={canonicalScreenEntries.length > 0}

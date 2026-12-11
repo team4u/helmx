@@ -65,6 +65,8 @@ import {
   type WorkspaceTabsControllerState,
 } from '../../shell/workspace-tabs-model.js'
 import {
+  activateRightStageTab,
+  activeRightStageFrame,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
@@ -137,6 +139,8 @@ export interface PrimaryOpenIntent {
   readonly external?: { readonly rightFrame: RightStageFrame | null; readonly activeModal: ActiveModal }
   /** Home landing restores the persisted scene's own companion placement verbatim. */
   readonly placement?: RememberedTabRightStage
+  /** Optional explicit lock override (e.g. home landing restoring a persisted locked split stage). */
+  readonly rightLocked?: boolean
   /** Catalog-invalidation fallbacks keep the live split untouched instead of swapping per-tab stages. */
   readonly keepRightStage?: boolean
 }
@@ -215,6 +219,8 @@ export class StoreWorkspaceTabsController {
   private standbyDirtyUnsubscribe: (() => void) | null = null
   private reconciling = false
   private sceneDirty = false
+  /** True while a locked right stage was temporarily auto-collapsed solely to avoid duplicating `primaryTarget`. */
+  private lockedAutoCollapsed = false
 
   constructor(deps: StoreWorkspaceTabsDeps) {
     this.deps = deps
@@ -485,6 +491,7 @@ export class StoreWorkspaceTabsController {
       this.deps.patchNav({
         primaryTarget: target,
         ...(placement !== null ? rightStageNavPatch(placement) : {}),
+        ...(intent.rightLocked !== undefined ? { rightLocked: intent.rightLocked } : {}),
         ...(intent.focus !== false ? { focusedPanel: 'primary' as const } : {}),
         ...(intent.highlightedEntry !== undefined ? { highlightedEntry: intent.highlightedEntry } : {}),
         // Browser history keeps transient workbench params; every other primary change drops them.
@@ -511,8 +518,9 @@ export class StoreWorkspaceTabsController {
     const live = this.liveRightStageEntry(nav)
 
     if (intent.promotedRightFrameKey !== undefined) {
+      this.lockedAutoCollapsed = false
       const remainder = closeRightStageTab(nav.rightStage, intent.promotedRightFrameKey)
-      if (sameSlot) {
+      if (sameSlot || nav.rightLocked) {
         return remainder.tabs.length > 0
           ? {
               stage: remainder,
@@ -529,23 +537,52 @@ export class StoreWorkspaceTabsController {
     }
 
     if (intent.external !== undefined) {
+      this.lockedAutoCollapsed = false
       const { rightFrame } = intent.external
-      if (!sameSlot) this.rememberTabRightStage(outgoingTabKey, live)
-      const base: RightStageState = sameSlot
-        ? nav.rightStage
-        : (this.tabRightMemory.get(incomingTabKey)?.stage ?? EMPTY_RIGHT_STAGE)
-      this.tabRightMemory.delete(incomingTabKey)
+      if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingTabKey, live)
+      const base: RightStageState =
+        sameSlot || nav.rightLocked
+          ? nav.rightStage
+          : (this.tabRightMemory.get(incomingTabKey)?.stage ?? EMPTY_RIGHT_STAGE)
+      if (!nav.rightLocked) this.tabRightMemory.delete(incomingTabKey)
       if (rightFrame === null || isDuplicateOfPrimaryTarget(rightFrame, target)) {
         // Non-destructive URL sync: a URL without `?right=` never deletes a saved stage; it stays collapsed
         // so one click expands it back.
-        const preserved = excludePrimaryTargetFrame(base, target)
+        const preserved = nav.rightLocked ? base : excludePrimaryTargetFrame(base, target)
         return preserved.tabs.length > 0 ? { stage: preserved, collapsed: true, maximized: false } : EMPTY_PLACEMENT
       }
-      const baseStage = excludePrimaryTargetFrame(base, target)
+      const baseStage = nav.rightLocked ? base : excludePrimaryTargetFrame(base, target)
       const key = rightStageFrameKey(rightFrame)
       const mode: RightStageTabMode = baseStage.previewKey === key ? 'preview' : 'pinned'
       return { stage: openRightStageTab(baseStage, rightFrame, { mode }), collapsed: false, maximized: false }
     }
+
+    if (nav.rightLocked && nav.rightStage.tabs.length > 0) {
+      const activeFrame = activeRightStageFrame(nav.rightStage)
+      const activeDuplicatesPrimary =
+        activeFrame !== undefined && isDuplicateOfPrimaryTarget(activeFrame, target)
+      if (!activeDuplicatesPrimary) {
+        if (this.lockedAutoCollapsed) {
+          this.lockedAutoCollapsed = false
+          const collapsed = !isInlineRightStageViewport()
+          return { stage: nav.rightStage, collapsed, maximized: false }
+        }
+        return null
+      }
+      const fallbackRight = nav.rightStage.tabs.find((frame) => !isDuplicateOfPrimaryTarget(frame, target))
+      if (fallbackRight !== undefined) {
+        this.lockedAutoCollapsed = false
+        return {
+          stage: activateRightStageTab(nav.rightStage, rightStageFrameKey(fallbackRight)),
+          collapsed: nav.rightCollapsed,
+          maximized: nav.rightCollapsed ? false : nav.rightMaximized,
+        }
+      }
+      if (!nav.rightCollapsed) this.lockedAutoCollapsed = true
+      return { stage: nav.rightStage, collapsed: true, maximized: false }
+    }
+
+    this.lockedAutoCollapsed = false
 
     if (sameSlot) {
       if (!primaryChanged || nav.rightStage.tabs.length === 0) return null
@@ -632,6 +669,7 @@ export class StoreWorkspaceTabsController {
       tabRightMemory: this.tabRightMemory,
       activePrimaryTarget: nav.primaryTarget,
       activeRightStage: this.liveRightStageEntry(nav),
+      rightLocked: nav.rightLocked,
       screens: this.deps.getGroupedUi().screens,
     })
   }
@@ -1022,6 +1060,10 @@ export class StoreWorkspaceTabsController {
       prev.nav.rightStage !== current.nav.rightStage ||
       prev.nav.rightCollapsed !== current.nav.rightCollapsed
     const rightMaximizedChanged = prev.nav.rightMaximized !== current.nav.rightMaximized
+    const rightLockedChanged = prev.nav.rightLocked !== current.nav.rightLocked
+    if (rightLockedChanged && !current.nav.rightLocked) {
+      this.lockedAutoCollapsed = false
+    }
     const profilesErrorChanged =
       prev.loadErrors['assets:profiles'] !== current.loadErrors['assets:profiles']
     const uiPreferencesChanged = prev.prefs.uiPreferences !== current.prefs.uiPreferences
@@ -1039,7 +1081,8 @@ export class StoreWorkspaceTabsController {
       prev.prefs.localePreference !== current.prefs.localePreference ||
       authChanged ||
       rightStageChanged ||
-      rightMaximizedChanged
+      rightMaximizedChanged ||
+      rightLockedChanged
 
     let hasRelevantPluginDocChange = false
     if (!domainChanged && !this.sceneDirty && prev.live.pluginDocs !== current.live.pluginDocs) {
@@ -1073,7 +1116,7 @@ export class StoreWorkspaceTabsController {
       let next = initialState
       let sceneChanged = this.sceneDirty
       // The live stage is the active tab's own storage: a direct change only needs the scene re-persisted.
-      if (rightStageChanged || rightMaximizedChanged) sceneChanged = true
+      if (rightStageChanged || rightMaximizedChanged || rightLockedChanged) sceneChanged = true
 
       if (!this.hydratedFromStorage) {
         this.hydratedFromStorage = true
@@ -1572,6 +1615,132 @@ export class StoreWorkspaceTabsController {
     this.reopenClosedTab()
   }
 
+  private finalizeMoveTabToRightStage(targetKey: string): void {
+    if (this.disposed || !this.deps.getAuthenticated()) return
+    const state = this.getState()
+    const tab = state.strip.tabs.find((t) => t.key === targetKey)
+    if (tab === undefined) return
+    const nav = this.deps.getNavSlice()
+    const isActive = targetKey === state.strip.activeKey
+
+    if (!isActive) {
+      const movedTarget = resolveWorkspaceTabTarget(state, targetKey)
+      if (movedTarget === null) return
+      if (isDuplicateOfPrimaryTarget(movedTarget, nav.primaryTarget)) return
+      const catalog = this.buildCatalog()
+      const rightByKey = this.snapshotRightByKey()
+      const nextTabs = closeWorkspaceTabSet(
+        state,
+        new Set([targetKey]),
+        catalog,
+        rightByKey,
+        this.dynamicMetaByKey,
+      )
+      this.deps.runInBatch(() => {
+        if (nextTabs !== state) this.deps.setWorkspaceTabs(nextTabs)
+        const nextRightStage = openRightStageTab(nav.rightStage, movedTarget, { mode: 'pinned' })
+        this.deps.patchNav({
+          rightStage: nextRightStage,
+          rightCollapsed: false,
+          rightMaximized: false,
+          focusedPanel: 'split',
+        })
+        this.persistScene()
+      })
+      return
+    }
+
+    if (state.strip.tabs.length <= 1) return
+    const movedTarget = nav.primaryTarget
+    const catalog = this.buildCatalog()
+    const rightByKey = this.snapshotRightByKey()
+    const nextTabs = closeWorkspaceTabSet(
+      state,
+      new Set([targetKey]),
+      catalog,
+      rightByKey,
+      this.dynamicMetaByKey,
+    )
+    if (nextTabs === state || nextTabs.strip.tabs.length === 0 || nextTabs.strip.activeKey === '') return
+    const fallbackKey = nextTabs.strip.activeKey
+    const fallbackTarget = resolveWorkspaceTabTarget(nextTabs, fallbackKey)
+    if (fallbackTarget === null || isSameResolvedTarget(fallbackTarget, movedTarget)) return
+
+    this.deps.runInBatch(() => {
+      this.lockedAutoCollapsed = false
+      const baseStage = nav.rightLocked
+        ? nav.rightStage
+        : this.takeRememberedRightStage(fallbackKey, fallbackTarget).stage
+      const cleanBase = nav.rightLocked ? baseStage : excludePrimaryTargetFrame(baseStage, fallbackTarget)
+      const nextRightStage = openRightStageTab(cleanBase, movedTarget, { mode: 'pinned' })
+      this.deps.setWorkspaceTabs(nextTabs)
+      this.deps.patchNav({
+        primaryTarget: fallbackTarget,
+        rightStage: nextRightStage,
+        rightCollapsed: false,
+        rightMaximized: false,
+        focusedPanel: 'split',
+        workbenchParams: null,
+      })
+      this.persistScene()
+    })
+  }
+
+  /**
+   * Move a workspace tab (`key`, or active tab when omitted) into the right split stage.
+   * Respects async close guards on dirty tabs before detaching them from the primary strip.
+   */
+  moveTabToRightStage = (key?: string): void => {
+    const state = this.getState()
+    const targetKey = key ?? state.strip.activeKey
+    const tab = state.strip.tabs.find((t) => t.key === targetKey)
+    if (tab === undefined || tab.fixed === true) return
+    const isActive = targetKey === state.strip.activeKey
+    if (isActive && state.strip.tabs.length <= 1) return
+    const guard = this.closeGuardsByKey.get(targetKey)
+    if (guard === undefined) {
+      this.finalizeMoveTabToRightStage(targetKey)
+      return
+    }
+    if (this.inFlightCloseGuardKeys.has(targetKey)) return
+    let result: boolean | Promise<boolean>
+    try {
+      result = guard()
+    } catch {
+      if (!isActive) this.activateTab(targetKey)
+      return
+    }
+    if (
+      result !== null &&
+      typeof result === 'object' &&
+      typeof (result as PromiseLike<boolean>).then === 'function'
+    ) {
+      this.inFlightCloseGuardKeys.add(targetKey)
+      void Promise.resolve(result)
+        .then((allowed) => {
+          if (allowed === true) {
+            this.finalizeMoveTabToRightStage(targetKey)
+          } else if (!isActive && this.getState().strip.tabs.some((t) => t.key === targetKey)) {
+            this.activateTab(targetKey)
+          }
+        })
+        .catch(() => {
+          if (!isActive && this.getState().strip.tabs.some((t) => t.key === targetKey)) {
+            this.activateTab(targetKey)
+          }
+        })
+        .finally(() => {
+          this.inFlightCloseGuardKeys.delete(targetKey)
+        })
+      return
+    }
+    if (result === true) {
+      this.finalizeMoveTabToRightStage(targetKey)
+    } else if (!isActive) {
+      this.activateTab(targetKey)
+    }
+  }
+
   /** Storage-side logout reset: forget the boot scene, hydration markers, known catalogs and per-tab side tables. */
   resetOnLogoutStorage(): void {
     this.bootSceneSnapshot = undefined
@@ -1592,6 +1761,7 @@ export class StoreWorkspaceTabsController {
     this.tabRightMemory.clear()
     this.clearPerTabSideTables()
     this.sceneDirty = false
+    this.lockedAutoCollapsed = false
   }
 
   /** Clears the reactive tab state plus the per-tab side tables (re-populatable between the two logout phases). */
@@ -1605,6 +1775,7 @@ export class StoreWorkspaceTabsController {
     this.tabRightMemory.clear()
     this.clearPerTabSideTables()
     this.sceneDirty = false
+    this.lockedAutoCollapsed = false
     if (hadState) {
       this.deps.setWorkspaceTabs(createEmptyWorkspaceTabsState())
     }

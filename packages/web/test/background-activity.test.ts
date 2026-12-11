@@ -946,7 +946,8 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
   assert.equal(singleProfiles.classList.contains('settings-nav-item'), true)
   assert.equal(singleProfiles.classList.contains('nav-item-active'), true)
   assert.equal(singleProfiles.classList.contains('nav-item-focused'), false)
-  assert.ok(singleProfiles.querySelector('.nav-item-meta') === null, 'single-screen SettingsNavGroup renders no .nav-item-meta')
+  assert.ok(singleProfiles.querySelector('.nav-item-meta .nav-pane-tag') === null, 'single-screen SettingsNavGroup renders no .nav-pane-tag')
+  assert.ok(singleProfiles.querySelector('.nav-item-meta .sidebar-split-btn') !== null, 'SettingsNavGroup exposes split button on every row')
 
   const splitSettingsHtml = renderSidebar(
     sidebarStore({
@@ -974,7 +975,8 @@ test('ViewNavGroup and SettingsNavGroup split double-open: main/split highlights
   assert.equal(modelsRow.querySelector('.nav-item-meta .nav-pane-tag')?.getAttribute('title'), 'Open in split view')
 
   const skillsRow = findNavRow(splitSettingsHtml, 'Skills')
-  assert.ok(skillsRow.querySelector('.nav-item-meta') === null, 'unhit settings entries render no .nav-item-meta')
+  assert.ok(skillsRow.querySelector('.nav-item-meta .nav-pane-tag') === null, 'unhit settings entries render no .nav-pane-tag')
+  assert.ok(skillsRow.querySelector('.nav-item-meta .sidebar-split-btn') !== null, 'unhit settings entries still expose split button')
 
   const sameSettingsHtml = renderSidebar(
     sidebarStore({

@@ -134,6 +134,7 @@ export function createInitialZustandState(options: {
   readonly initialRightStage?: RightStageState
   readonly initialRightCollapsed?: boolean
   readonly initialRightMaximized?: boolean
+  readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
 }): HelmxZustandState {
   const themePreference = getStoredPreference()
@@ -147,6 +148,7 @@ export function createInitialZustandState(options: {
   const initialRightCollapsed = initialRightStage.tabs.length > 0 && options.initialRightCollapsed === true
   const initialRightOpen = initialRightStage.tabs.length > 0 && !initialRightCollapsed
   const initialRightMaximized = initialRightOpen && options.initialRightMaximized === true
+  const initialRightLocked = initialRightStage.tabs.length > 0 && options.initialRightLocked === true
   const initialRightTarget = initialRightOpen ? rightStageActiveAsResolvedTarget(initialRightStage) : null
   const initialWbOpen = initialRightOpen && isActiveRightWorkbench(initialRightStage)
   const initialWbTab =
@@ -161,6 +163,7 @@ export function createInitialZustandState(options: {
     rightOpen: initialRightOpen,
     rightCollapsed: initialRightCollapsed,
     rightMaximized: initialRightMaximized,
+    rightLocked: initialRightLocked,
     focusedPanel: initialRightMaximized ? 'split' : 'primary',
     sidebarCollapsed: getStoredSidebarCollapsed(),
     pendingEscAbortConversationId: null,
@@ -240,6 +243,7 @@ export function createInitialZustandState(options: {
       rightOpen: nav.rightOpen,
       rightCollapsed: nav.rightCollapsed,
       rightMaximized: nav.rightMaximized,
+      rightLocked: nav.rightLocked,
       focusedPanel: nav.focusedPanel,
     },
     workbench: {
@@ -258,6 +262,7 @@ export function createHelmxZustandStore(options: {
   readonly initialRightStage?: RightStageState
   readonly initialRightCollapsed?: boolean
   readonly initialRightMaximized?: boolean
+  readonly initialRightLocked?: boolean
   readonly initialUiPreferences?: UiPreferences
 }): HelmxZustandStore {
   const store = createStore<HelmxZustandState>()(
@@ -403,7 +408,10 @@ export function deriveNextNavPatch(
   const next: NavSlice = { ...prevNav, ...patch }
   const rightStageChanged = !isSameRightStageState(prevNav.rightStage, next.rightStage)
   if (!rightStageChanged) next.rightStage = prevNav.rightStage
-  if (next.rightStage.tabs.length === 0) next.rightCollapsed = false
+  if (next.rightStage.tabs.length === 0) {
+    next.rightCollapsed = false
+    next.rightLocked = false
+  }
   next.rightOpen = next.rightStage.tabs.length > 0 && !next.rightCollapsed
   if (!next.rightOpen) {
     if (next.focusedPanel !== 'primary') next.focusedPanel = 'primary'
@@ -427,6 +435,7 @@ export function deriveNextNavPatch(
     next.rightOpen !== prevNav.rightOpen ||
     next.rightCollapsed !== prevNav.rightCollapsed ||
     next.rightMaximized !== prevNav.rightMaximized ||
+    next.rightLocked !== prevNav.rightLocked ||
     next.focusedPanel !== prevNav.focusedPanel ||
     next.sidebarCollapsed !== prevNav.sidebarCollapsed ||
     next.pendingEscAbortConversationId !== prevNav.pendingEscAbortConversationId ||
@@ -445,6 +454,7 @@ export function deriveNextNavPatch(
     next.rightOpen !== prevNav.rightOpen ||
     next.rightCollapsed !== prevNav.rightCollapsed ||
     next.rightMaximized !== prevNav.rightMaximized ||
+    next.rightLocked !== prevNav.rightLocked ||
     next.focusedPanel !== prevNav.focusedPanel
   ) {
     out.locationTargets = {
@@ -453,6 +463,7 @@ export function deriveNextNavPatch(
       rightOpen: next.rightOpen,
       rightCollapsed: next.rightCollapsed,
       rightMaximized: next.rightMaximized,
+      rightLocked: next.rightLocked,
       focusedPanel: next.focusedPanel,
     }
   }

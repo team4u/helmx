@@ -1055,8 +1055,11 @@ test('Sidebar renders sidebar.item badge as a pure StatusLight dot on the rail q
   )
   assert.ok(!doneQuickBtn.includes('>1<'), 'completed attention omits numeric counts on the rail quick entry')
 
-  // quickEntry 项不重复进入视图行列表
-  assert.equal(html.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="App Center[^"]*"[^>]*>/), null)
+  // quickEntry 项不进入未固定视图区，而是在底部的快捷栏视图分区中保留分屏入口
+  const unpinnedSectionHtml = html.split('data-testid="sidebar-pinned-views-section"')[0] ?? ''
+  const pinnedSectionHtml = html.split('data-testid="sidebar-pinned-views-section"')[1] ?? ''
+  assert.equal(unpinnedSectionHtml.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="App Center[^"]*"[^>]*>/), null)
+  assert.ok(pinnedSectionHtml.includes('title="App Center'), 'pinned views section exposes App Center with split access')
   // 普通视图行（views 空间）：紧凑语义徽标 + summary aria
   const viewBtn = html.match(/<button[^>]*class="nav-item-main nav-open"[^>]*title="Tasks View[^"]*"[^>]*>/)?.[0] ?? ''
   assert.ok(viewBtn.includes('aria-label="Tasks View · 2 awaiting review · 1 needs attention"'), `the views row button carries the badge summary (got: ${viewBtn})`)

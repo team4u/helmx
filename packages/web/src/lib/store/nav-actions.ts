@@ -131,6 +131,8 @@ export interface StoreNavActions {
   closeRightStage: () => void
   setRightMaximized: (maximized: boolean) => void
   toggleRightMaximized: () => void
+  setRightLocked: (locked: boolean) => void
+  toggleRightLocked: () => void
   pruneConversationFromRightStage: (conversationId: number) => void
   setWorkbenchOpen: (update: StoreUpdater<boolean>) => void
   setWorkbenchTab: (update: StoreUpdater<string>) => void
@@ -424,6 +426,7 @@ export function createStoreNavActions(
       rightStage: EMPTY_RIGHT_STAGE,
       rightCollapsed: false,
       rightMaximized: false,
+      rightLocked: false,
       focusedPanel: 'primary',
       workbenchParams: null,
     })
@@ -491,6 +494,17 @@ export function createStoreNavActions(
 
   const toggleRightMaximized = (): void => {
     setRightMaximized(!host.getNavSlice().rightMaximized)
+  }
+
+  const setRightLocked = (locked: boolean): void => {
+    const nav = host.getNavSlice()
+    const next = locked && nav.rightStage.tabs.length > 0
+    if (next === nav.rightLocked) return
+    host.patchNav({ rightLocked: next })
+  }
+
+  const toggleRightLocked = (): void => {
+    setRightLocked(!host.getNavSlice().rightLocked)
   }
 
   const pruneConversationFromRightStage = (conversationId: number): void => {
@@ -745,6 +759,7 @@ export function createStoreNavActions(
         collapsed: restored.rightCollapsed,
         maximized: restored.rightMaximized,
       },
+      rightLocked: restored.rightLocked,
     })
   }
 
@@ -855,6 +870,8 @@ export function createStoreNavActions(
     closeRightStage,
     setRightMaximized,
     toggleRightMaximized,
+    setRightLocked,
+    toggleRightLocked,
     pruneConversationFromRightStage,
     setWorkbenchOpen,
     setWorkbenchTab,

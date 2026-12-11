@@ -967,7 +967,7 @@ describe("timeline-workbench-ux", () => {
     assert.ok(pickerBtn!.querySelector('.right-stage-wb-picker-label') === null, '选择器应为纯图标按钮，不渲染文字标签')
     assert.ok(pickerBtn!.querySelector('svg.lucide-chevron-down') === null, '纯图标选择器不渲染冗余 chevron-down')
     assert.ok(pickerBtn!.querySelector('svg.lucide-layers') !== null, '纯图标选择器使用 layers 图标')
-    assert.equal(pickerBtn!.getAttribute('aria-label'), 'Open workbench panel')
+    assert.equal(pickerBtn!.getAttribute('aria-label'), 'Open in right panel')
     assert.equal(pickerBtn!.getAttribute('data-badge-tone'), null, '仅有已打开面板存在计数时选择器不显示未打开角标圆点')
     // Artifacts 标签自身渲染 paperclip 图标
     const artifactsTabEl = ui.host.querySelector('.right-stage-tab-bar [role="tab"]')!
@@ -1248,7 +1248,7 @@ describe("timeline-workbench-ux", () => {
     })
     await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
     const pickerLabels = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].map((el) => el.textContent?.trim())
-    assert.deepEqual(pickerLabels, ['动态队列3', 'Artifacts', '后置面板'])
+    assert.deepEqual(pickerLabels, ['动态队列3', 'Artifacts', '后置面板', 'Tasks overview', 'Search & open in right panel…'])
     await act(async () => {
       document.querySelector<HTMLElement>('.pane-more-popover [role="menuitem"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
@@ -1412,7 +1412,7 @@ describe("timeline-workbench-ux", () => {
     const pickerBtn = ui.host.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
     assert.ok(pickerBtn.querySelector('.right-stage-wb-picker-label') === null)
     assert.ok(pickerBtn.querySelector('svg.lucide-chevron-down') === null)
-    assert.equal(pickerBtn.getAttribute('aria-label'), 'Open workbench panel')
+    assert.equal(pickerBtn.getAttribute('aria-label'), 'Open in right panel')
     assert.equal(pickerBtn.getAttribute('data-badge-tone'), 'warn')
 
     // 点击紧凑触发器打开 TabSwitcherDialog：同时展示已打开标签（Artifacts + #11 子代理）与未打开的工作台面板分段

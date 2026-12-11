@@ -891,7 +891,7 @@ describe('mobile-workspace-tabs', () => {
     )
     assert.deepEqual(
       menuItems.map((el) => el.textContent?.trim()),
-      ['Reopen closed tab', 'Close others', 'Close all'],
+      ['Move to right panel', 'Reopen closed tab', 'Close others', 'Close all'],
     )
     assert.ok(
       menuItems.every((el) => !el.classList.contains('helmx-dropdown-item-danger')),
@@ -900,7 +900,7 @@ describe('mobile-workspace-tabs', () => {
 
     // Trigger "Reopen closed tab" -> reopens c/3 and closes switcher.
     await act(async () => {
-      menuItems[0]!.click()
+      menuItems[1]!.click()
     })
     await flushMacrotask(0)
     assert.equal(store.getWorkspaceTabs().strip.activeKey, 'c/3')

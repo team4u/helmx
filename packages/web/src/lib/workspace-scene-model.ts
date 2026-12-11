@@ -128,6 +128,7 @@ export interface WorkspaceSceneSnapshot {
   tabs: PersistedTabScene[]
   mru: string[]
   recentlyClosed: PersistedClosedTabScene[]
+  lockedRight?: PersistedTabRightStage
 }
 
 export interface SerializeWorkspaceSceneInput {
@@ -135,6 +136,7 @@ export interface SerializeWorkspaceSceneInput {
   readonly tabRightMemory: ReadonlyMap<string, RememberedTabRightStage>
   readonly activePrimaryTarget?: ResolvedTarget
   readonly activeRightStage?: RememberedTabRightStage
+  readonly rightLocked?: boolean
   readonly screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
 }
 
@@ -143,6 +145,7 @@ export interface BootSceneResolution {
   readonly rightStage: RightStageState
   readonly rightCollapsed: boolean
   readonly rightMaximized: boolean
+  readonly rightLocked: boolean
   readonly tabRightMemory: Map<string, RememberedTabRightStage>
 }
 
@@ -152,6 +155,7 @@ export interface HomeLandingSceneCandidate {
   readonly rightStage: RightStageState
   readonly rightCollapsed: boolean
   readonly rightMaximized: boolean
+  readonly rightLocked: boolean
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -343,19 +347,23 @@ export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapsho
     }
   }
 
+  const lockedRight = raw['lockedRight'] !== undefined ? parsePersistedTabRightStage(raw['lockedRight']) : undefined
+
   return {
     version: 1,
     activeKey,
     tabs,
     mru,
     recentlyClosed,
+    ...(lockedRight !== undefined ? { lockedRight } : {}),
   }
 }
 
 export function isWorkspaceSceneEmpty(snapshot: WorkspaceSceneSnapshot): boolean {
   return (
     snapshot.tabs.length === 0 &&
-    snapshot.recentlyClosed.length === 0
+    snapshot.recentlyClosed.length === 0 &&
+    snapshot.lockedRight === undefined
   )
 }
 
@@ -374,6 +382,7 @@ function fitSnapshotToMaxBytes(
     tabs: snapshot.tabs.map((tab) => ({ ...tab })),
     mru: [...snapshot.mru],
     recentlyClosed: snapshot.recentlyClosed.map((item) => ({ ...item })),
+    ...(snapshot.lockedRight !== undefined ? { lockedRight: snapshot.lockedRight } : {}),
   }
   while (copy.recentlyClosed.length > 0 && jsonUtf8Bytes(copy) > budget) {
     copy.recentlyClosed.pop()
@@ -394,15 +403,19 @@ export function serializeWorkspaceSceneSnapshot(
   input: SerializeWorkspaceSceneInput,
   mode: 'session' | 'local' = 'session',
 ): WorkspaceSceneSnapshot {
-  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, screens } =
+  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, rightLocked, screens } =
     input
   const activePrimaryKey =
     activePrimaryTarget !== undefined
       ? targetToWorkspaceTabKey(activePrimaryTarget, screens)
       : undefined
+  const persistedLockedRight =
+    rightLocked === true && activeRightStage !== undefined
+      ? serializeTabRightStage(activeRightStage)
+      : undefined
 
   const lookupRight = (key: string): PersistedTabRightStage | undefined => {
-    if (key === activePrimaryKey && activeRightStage !== undefined) {
+    if (persistedLockedRight === undefined && key === activePrimaryKey && activeRightStage !== undefined) {
       return serializeTabRightStage(activeRightStage)
     }
     return serializeTabRightStage(tabRightMemory.get(key))
@@ -469,6 +482,7 @@ export function serializeWorkspaceSceneSnapshot(
     tabs,
     mru,
     recentlyClosed,
+    ...(persistedLockedRight !== undefined ? { lockedRight: persistedLockedRight } : {}),
   })
 }
 
@@ -701,11 +715,14 @@ export function resolveBootSceneFromUrl(
     }
   }
   const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot)
-
-  const savedRight = tabRightMemory.get(activeTabKey)
+  const hydratedLocked = hydrateTabRightStage(snapshot?.lockedRight)
+  const savedRight = hydratedLocked ?? tabRightMemory.get(activeTabKey)
+  const isLocked = hydratedLocked !== undefined
   const sanitizedSavedStage =
     savedRight !== undefined
-      ? excludePrimaryTargetFrame(savedRight.stage, primaryTarget)
+      ? isLocked
+        ? savedRight.stage
+        : excludePrimaryTargetFrame(savedRight.stage, primaryTarget)
       : EMPTY_RIGHT_STAGE
 
   let rightStage: RightStageState
@@ -732,14 +749,17 @@ export function resolveBootSceneFromUrl(
     rightMaximized = false
   }
 
-  // The active tab's stage lives in nav (`rightStage`), never in the memory of non-active tabs.
-  tabRightMemory.delete(activeTabKey)
+  // The active tab's companion stage lives in nav (`rightStage`) only when unlocked.
+  if (!isLocked) {
+    tabRightMemory.delete(activeTabKey)
+  }
 
   return {
     primaryTarget,
     rightStage,
     rightCollapsed,
     rightMaximized,
+    rightLocked: isLocked && rightStage.tabs.length > 0,
     tabRightMemory,
   }
 }
@@ -775,7 +795,9 @@ export function resolveHomeLandingFromScene(
     if (catalog.pluginsLoaded && !isSpaceTargetAvailable(target, spaceInput)) return null
   }
 
-  const hydratedRight = hydrateTabRightStage(activeTab.right)
+  const hydratedLocked = hydrateTabRightStage(snapshot.lockedRight)
+  const isLocked = hydratedLocked !== undefined
+  const hydratedRight = hydratedLocked ?? hydrateTabRightStage(activeTab.right)
   const restored =
     hydratedRight === undefined
       ? null
@@ -796,5 +818,6 @@ export function resolveHomeLandingFromScene(
     rightStage: restored?.stage ?? EMPTY_RIGHT_STAGE,
     rightCollapsed: restored?.collapsed ?? false,
     rightMaximized: restored?.maximized ?? false,
+    rightLocked: isLocked && (restored?.stage.tabs.length ?? 0) > 0,
   }
 }

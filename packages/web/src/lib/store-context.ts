@@ -302,6 +302,10 @@ export function useRightMaximized(): boolean {
   return useHelmxSelector((s) => s.nav.rightMaximized)
 }
 
+export function useRightLocked(): boolean {
+  return useHelmxSelector((s) => s.nav.rightLocked)
+}
+
 export function useWorkbenchState(): WorkbenchSlice {
   return useHelmxSelector((s) => s.workbench)
 }

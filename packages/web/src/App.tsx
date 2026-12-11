@@ -877,7 +877,7 @@ function HelmxShellInner({
 
         {activeModal?.kind === 'command-palette' && (
           <Suspense fallback={<div className="screen-loading screen-loading-overlay"><LoadingState label={t('conv.shell.loadingCommandPalette')} iconSize={13} /></div>}>
-            <OmniboxModal onClose={closeModal} />
+            <OmniboxModal onClose={closeModal} splitMode={activeModal.splitMode === true} />
           </Suspense>
         )}
         {activeModal?.kind === 'shortcuts' && (

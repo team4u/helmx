@@ -65,6 +65,10 @@
   color: var(--nav-active-fg);
   box-shadow: var(--seg-edge), 0 0 0 1px var(--border-focus);
 }
+.rail-btn-split {
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
 
 @media (hover: hover) {
   .rail-btn:hover { background: var(--bg-hover); color: var(--fg); }
@@ -346,8 +350,24 @@
   .helmx-tab-strip.right-stage-tab-bar .right-stage-wb-picker-btn { display: none; }
 }
 
+.right-stage-lock-btn,
 .right-stage-maximize-btn,
 .right-stage-collapse-btn { flex-shrink: 0; }
+.workspace-tab-split-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.workspace-tab-split-expand-btn { position: relative; flex-shrink: 0; }
+.workspace-tab-split-expand-btn[data-badge-tone]::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 1.5px solid var(--tab-rail-bg, var(--bg-subtle));
+  box-sizing: content-box;
+  pointer-events: none;
+}
 
 /* SSE 浮动重连胶囊、Suspense 懒加载占位与首页落地骨架屏 */
 .connection-banner {

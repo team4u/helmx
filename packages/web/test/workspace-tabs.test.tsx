@@ -2089,11 +2089,18 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         'Views space opens default single-page view as preview tab',
       )
       assert.equal(
-        Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).some((btn) =>
+        Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-open')).some((btn) =>
           btn.textContent?.includes('Notes'),
         ),
         false,
-        'quickEntry Notes is excluded from ViewNavGroup',
+        'quickEntry Notes is excluded from unpinned views list',
+      )
+      assert.equal(
+        Array.from(
+          host.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-pinned-views-section"] .nav-open'),
+        ).some((btn) => btn.textContent?.includes('Notes')),
+        true,
+        'quickEntry Notes is exposed in pinned views section with split entry',
       )
       const triggersViewBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-open')).find(
         (btn) => btn.textContent?.includes('Triggers'),

@@ -2,6 +2,34 @@ import * as React from 'react'
 import { HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 
+export interface LockRightStageButtonProps {
+  locked: boolean
+  onToggle: () => void
+}
+
+/** Host-owned pin/lock toggle keeping the right stage stable across primary workspace tab switches. */
+export function LockRightStageButton({
+  locked,
+  onToggle,
+}: LockRightStageButtonProps): React.JSX.Element {
+  const { t } = useWebLocale()
+  const label = locked ? t('conv.rightStage.unlockSplit') : t('conv.rightStage.lockSplit')
+  return (
+    <Tooltip content={label} side="bottom">
+      <IconButton
+        variant="ghost"
+        size="sm"
+        active={locked}
+        className="right-stage-lock-btn"
+        icon={<HelmxIcon name={locked ? 'pin-off' : 'pin'} size={13} />}
+        aria-label={label}
+        aria-pressed={locked}
+        onClick={onToggle}
+      />
+    </Tooltip>
+  )
+}
+
 export interface MaximizeRightStageButtonProps {
   maximized: boolean
   onToggle: () => void

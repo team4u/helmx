@@ -34,6 +34,7 @@ import {
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
+  useRightStage,
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
@@ -42,7 +43,8 @@ import {
   SPLIT_NARROW_MAX_WIDTH,
 } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
-import { formatModShiftShortcut } from './shortcuts-model.js'
+import { formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
+import { SplitOpenMenu } from './SplitOpenMenu.js'
 import {
   buildWorkspaceTabGroups,
   resolvePrimaryNewTopicProfileId,
@@ -61,6 +63,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   const workspaceTabs = useWorkspaceTabs()
+  const rightStage = useRightStage()
   const conversations = useConversations()
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
@@ -75,6 +78,8 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     closeWorkspaceTabsToRight,
     closeAllWorkspaceTabs,
     reopenLastClosedWorkspaceTab,
+    moveWorkspaceTabToRightStage,
+    expandRightStage,
   } = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -139,11 +144,25 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       const group = resolveWorkspaceTabGroup(item.key, { groupedUi, locale, t })
       const showOpenDirectory =
         group.directoryTarget !== undefined && item.key !== group.id
-      if (!showOpenDirectory && !canReopenClosed) {
+      const isActiveItem = item.key === workspaceTabs.strip.activeKey
+      const canMoveToRight =
+        item.fixed !== true && (!isActiveItem || workspaceTabs.strip.tabs.length > 1)
+      if (!canMoveToRight && !showOpenDirectory && !canReopenClosed) {
         return null
       }
       return (
         <>
+          {canMoveToRight && (
+            <DropdownMenuItem
+              icon="panel-right"
+              onSelect={() => {
+                closeMenu()
+                moveWorkspaceTabToRightStage(item.key)
+              }}
+            >
+              {t('shell.tabs.moveToRightSplit')}
+            </DropdownMenuItem>
+          )}
           {showOpenDirectory && group.directoryTarget !== undefined && (
             <DropdownMenuItem
               icon="folder-open"
@@ -169,8 +188,54 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
         </>
       )
     },
-    [canReopenClosed, groupedUi, locale, openTarget, reopenLastClosedWorkspaceTab, t],
+    [
+      canReopenClosed,
+      groupedUi,
+      locale,
+      moveWorkspaceTabToRightStage,
+      openTarget,
+      reopenLastClosedWorkspaceTab,
+      t,
+      workspaceTabs.strip.activeKey,
+      workspaceTabs.strip.tabs.length,
+    ],
   )
+
+  const trailing = useMemo<ReactNode>(() => {
+    if (rightOpen) return undefined
+    const modJ = formatModShortcut('J')
+    if (rightStage.tabs.length > 0) {
+      const label = t('shell.split.expandRight', { count: rightStage.tabs.length })
+      const tooltip = t('shell.split.expandRightWithShortcut', { shortcut: modJ })
+      return (
+        <div className="workspace-tab-split-controls">
+          <Tooltip content={tooltip} side="bottom">
+            <IconButton
+              variant="ghost"
+              size="sm"
+              className="workspace-tab-split-expand-btn"
+              icon={<HelmxIcon name="panel-right-open" size={14} />}
+              aria-label={label}
+              data-badge-tone="accent"
+              data-testid="workspace-tab-split-expand-btn"
+              onClick={expandRightStage}
+            />
+          </Tooltip>
+        </div>
+      )
+    }
+    return (
+      <div className="workspace-tab-split-controls">
+        <SplitOpenMenu
+          triggerIcon="panel-right"
+          triggerLabel={t('shell.split.openPicker')}
+          triggerTooltip={t('shell.split.openPickerWithShortcut', { shortcut: modJ })}
+          triggerClassName="workspace-tab-split-picker-btn"
+          testId="workspace-tab-split-picker-btn"
+        />
+      </div>
+    )
+  }, [expandRightStage, rightOpen, rightStage.tabs.length, t])
 
   const labels = useMemo<TabStripLabels>(
     () => ({
@@ -214,6 +279,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       onCloseAll={closeAllWorkspaceTabs}
       renderMenuItems={renderMenuItems}
       afterList={afterList}
+      trailing={trailing}
       labels={labels}
       closeShortcut={closeShortcut}
     />

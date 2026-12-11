@@ -76,7 +76,7 @@ export type ResolvedTarget =
   | { kind: 'models'; providerId?: string; tab?: ModelsCenterTab }
 
 export type ActiveModal =
-  | { kind: 'command-palette' }
+  | { kind: 'command-palette'; splitMode?: boolean }
   | { kind: 'shortcuts' }
   | { kind: 'hub-changelog'; from?: string }
   | { kind: 'artifact-preview'; artifactId: string; conversationId?: number }
@@ -464,6 +464,8 @@ export interface HelmxStoreValue {
   rightCollapsed: boolean
   /** Desktop inline right-stage maximized state (memory only, not in the URL). */
   rightMaximized: boolean
+  /** Whether the right stage stays locked across primary workspace tab switches (persisted in WorkspaceScene, not in the URL). */
+  rightLocked: boolean
   /** Currently focused panel (memory only, not in the URL; reset to 'primary' when the right stage closes). */
   focusedPanel: FocusedPanel
   /** Desktop left secondary navigation collapsed state (localStorage persisted; not in the URL). */
@@ -548,6 +550,8 @@ export interface HelmxStoreValue {
   closeWorkspaceTabGroup(groupId: string, opts?: { force?: boolean }): void
   reopenClosedWorkspaceTab(key: string): void
   reopenLastClosedWorkspaceTab(): void
+  /** Move a workspace tab (active tab by default) into the right split stage; when moving the active tab, falls back primary to the MRU neighbor tab. */
+  moveWorkspaceTabToRightStage(key?: string): void
   /** Publishes the sidebar working-set display order (root conversation ids) consumed by Alt+ArrowUp / ArrowDown. */
   setSidebarWorkingSet(ids: readonly number[]): void
   /** Updates the currently focused panel; switching to 'split' is ignored while the right stage is closed. */
@@ -602,6 +606,10 @@ export interface HelmxStoreValue {
   setRightMaximized(maximized: boolean): void
   /** Toggle desktop inline right-stage maximization. */
   toggleRightMaximized(): void
+  /** Lock or unlock the right stage across primary workspace tab switches. */
+  setRightLocked(locked: boolean): void
+  /** Toggle right-stage lock across primary workspace tab switches. */
+  toggleRightLocked(): void
   /** Activity Rail space switch: navigates the primary pane to the most recently used open workspace tab in that space (or the space default when none is open), pushing history. */
   openSpace(space: SidebarSpace): void
   setActiveModal(modal: ActiveModal): void

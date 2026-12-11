@@ -340,6 +340,19 @@
   flex: 1;
   min-width: 0;
 }
+.sidebar-views-unpinned {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sidebar-pinned-views-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
 .sidebar-views-manage-btn { flex-shrink: 0; }
 
 .sidebar-views-manager {

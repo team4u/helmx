@@ -54,6 +54,7 @@ function isAltContextToggleKey(e: React.KeyboardEvent): boolean {
 
 export interface OmniboxModalProps {
   onClose: () => void
+  splitMode?: boolean
   searchDebounceMs?: number
   suggestNow?: () => number
 }
@@ -68,6 +69,7 @@ export interface OmniboxModalProps {
  */
 export function OmniboxModal({
   onClose,
+  splitMode = false,
   searchDebounceMs = 200,
   suggestNow,
 }: OmniboxModalProps) {
@@ -179,8 +181,18 @@ export function OmniboxModal({
     cancelPendingAction,
     close,
     invokePluginCommand,
-    executeItem,
+    executeItem: rawExecuteItem,
   } = catalog
+
+  const executeItem = useCallback(
+    (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => {
+      rawExecuteItem(item, {
+        ...options,
+        forceSplit: splitMode || options?.forceSplit === true,
+      })
+    },
+    [rawExecuteItem, splitMode],
+  )
 
   const remoteQuery = parsed.exactConversationId !== null ? '' : parsed.searchText
   const isSearchPending =
@@ -607,6 +619,7 @@ export function OmniboxModal({
               surfaceLabel={activeSurfaceSpec.label}
               {...(activeSurfaceSpec.icon !== undefined ? { surfaceIcon: activeSurfaceSpec.icon } : {})}
               onClearContextOnly={handleClearContextOnly}
+              splitMode={splitMode}
             />
 
             <OmniboxScopeBar

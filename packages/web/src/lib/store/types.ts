@@ -86,6 +86,7 @@ export interface LocationTargetsSlice {
   rightOpen: boolean
   rightCollapsed: boolean
   rightMaximized: boolean
+  rightLocked: boolean
   focusedPanel: FocusedPanel
 }
 
@@ -108,6 +109,7 @@ export interface NavSlice {
   rightOpen: boolean
   rightCollapsed: boolean
   rightMaximized: boolean
+  rightLocked: boolean
   focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
   pendingEscAbortConversationId: number | null
@@ -185,6 +187,7 @@ export type StoreDomainKey =
   | 'pendingEscAbort'
   | 'rightStage'
   | 'rightMaximized'
+  | 'rightLocked'
   | 'workspaceTabs'
   | 'workbench'
   | 'activeModal'

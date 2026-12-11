@@ -347,12 +347,17 @@ test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-vie
       (btn) => btn.getAttribute('aria-label') ?? '',
     )
   const getViewLabels = (): string[] =>
-    Array.from(container.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main .nav-item-label')).map(
+    Array.from(container.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main .nav-item-label')).map(
+      (el) => el.textContent ?? '',
+    )
+  const getPinnedViewLabels = (): string[] =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-pinned-views-section"] .nav-item-main .nav-item-label')).map(
       (el) => el.textContent ?? '',
     )
 
   assert.deepEqual(getQuickLabels(), ['笔记库', '终端'])
   assert.deepEqual(getViewLabels(), ['触发器', 'ACP 代理'])
+  assert.deepEqual(getPinnedViewLabels(), ['笔记库', '终端'])
 
   // 1. Open inline manager from ViewNavGroup header pin button
   const manageBtn = container.querySelector<HTMLButtonElement>('.sidebar-views-manage-btn')

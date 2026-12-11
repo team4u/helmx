@@ -287,6 +287,12 @@ export const conversationMessages = {
   'conv.rightStage.stageAria': { en: 'Right panel', 'zh-CN': '右侧面板' },
   'conv.rightStage.tabStripAria': { en: 'Right panel tabs', 'zh-CN': '右侧面板标签页' },
   'conv.rightStage.openWorkbenchPanel': { en: 'Open workbench panel', 'zh-CN': '打开工作台面板' },
+  'conv.rightStage.openSplitMenu': { en: 'Open in right panel', 'zh-CN': '在右侧分屏打开' },
+  'conv.rightStage.lockSplit': {
+    en: 'Lock right panel across tabs',
+    'zh-CN': '锁定右侧分屏（切换左侧标签保持不变）',
+  },
+  'conv.rightStage.unlockSplit': { en: 'Unlock right panel', 'zh-CN': '取消锁定右侧分屏' },
   'conv.rightStage.collapse': { en: 'Collapse right panel', 'zh-CN': '收起右侧面板' },
   'conv.rightStage.collapseTitle': {
     en: 'Collapse right panel ({shortcut})',

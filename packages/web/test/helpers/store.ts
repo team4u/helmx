@@ -143,7 +143,7 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     plugins, uiContributions, pluginDocs, nodes, nodesLoaded,
     conversationArtifacts, loadErrors,
     profiles, profilesLoaded, assetsLoaded, models, modelDefaults, providers, credentials, skills, actions, pluginConfigCatalog, templates,
-    primaryTarget, rightStage, rightCollapsed, rightTarget, rightMaximized, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
+    primaryTarget, rightStage, rightCollapsed, rightTarget, rightMaximized, rightLocked, focusedPanel, sidebarCollapsed, pendingEscAbortConversationId,
     workbenchOpen, workbenchTab, activeModal, highlightedEntry, searchFocusAnchor,
     notices,
     uiState,
@@ -220,6 +220,9 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
     })
     if (rightMaximized === true) {
       store.actions.setRightMaximized(true)
+    }
+    if (rightLocked === true) {
+      store.actions.setRightLocked(true)
     }
     store.updateLive(() => ({
       ...emptyLiveState(),

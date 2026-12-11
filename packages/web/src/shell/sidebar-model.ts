@@ -508,6 +508,16 @@ export function isPinnedOpenClickEvent(event: {
   return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
 }
 
+/** Whether a mouse click explicitly requests opening the target in the right split stage (`Shift+Click`). */
+export function isSplitOpenClickEvent(event: {
+  metaKey: boolean
+  ctrlKey: boolean
+  altKey: boolean
+  shiftKey: boolean
+}): boolean {
+  return event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+}
+
 export function resolveSidebarTabTarget(
   baseTarget: ResolvedTarget,
   workspaceTabs: WorkspaceTabsControllerState | undefined,

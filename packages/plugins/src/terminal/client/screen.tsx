@@ -130,6 +130,7 @@ interface SidebarListProps {
   onToggleNode: (nodeId: string) => void
   onOpenOverview: () => void
   onSelectTerminal: (id: string) => void
+  onOpenSplitTerminal: (id: string) => void
   onRequestRestart: (item: TerminalListItem) => void
   onRequestNewFromTerminal: (item: TerminalListItem) => void
   onRequestRename: (item: TerminalListItem) => void
@@ -172,6 +173,7 @@ function TerminalSidebar({
   onToggleNode,
   onOpenOverview,
   onSelectTerminal,
+  onOpenSplitTerminal,
   onRequestRestart,
   onRequestNewFromTerminal,
   onRequestRename,
@@ -320,6 +322,11 @@ function TerminalSidebar({
                           className={`term-sidebar-row${isActive ? ' term-sidebar-row--active' : ''}`}
                           onClick={(e) => {
                             if (shouldSkipTerminalRowClick(e.target, e.currentTarget)) return
+                            if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                              e.preventDefault()
+                              onOpenSplitTerminal(item.id)
+                              return
+                            }
                             onSelectTerminal(item.id)
                           }}
                         >
@@ -328,7 +335,21 @@ function TerminalSidebar({
                             className="term-sidebar-row-main"
                             data-sidebar-nav-close="true"
                             aria-current={isActive ? 'page' : undefined}
-                            onClick={() => onSelectTerminal(item.id)}
+                            onClick={(e) => {
+                              if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                                e.preventDefault()
+                                onOpenSplitTerminal(item.id)
+                                return
+                              }
+                              onSelectTerminal(item.id)
+                            }}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter') {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                onOpenSplitTerminal(item.id)
+                              }
+                            }}
                           >
                             <HelmxIcon name={resolvePresetIcon(item.presetId, presets)} size={13} />
                             <div className="term-sidebar-row-text">
@@ -368,6 +389,13 @@ function TerminalSidebar({
                                 </DropdownMenuTrigger>
                                 <DropdownMenuPortal>
                                   <DropdownMenuContent align="end" sideOffset={4}>
+                                    <DropdownMenuItem
+                                      icon="columns"
+                                      data-testid={`terminal-sidebar-split-${item.id}`}
+                                      onSelect={() => onOpenSplitTerminal(item.id)}
+                                    >
+                                      {t(TERMINAL_COPY.openInRightSplit)}
+                                    </DropdownMenuItem>
                                     {item.processState === 'exited' ? (
                                       <DropdownMenuItem
                                         icon="rotate-cw"
@@ -661,6 +689,15 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     [tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
   )
 
+  const handleOpenSplitTerminal = useCallback(
+    (id: string): void => {
+      setSidebarPopoverOpen(false)
+      touchRecentTerminal(id)
+      ctx.openSplitScreen(buildTerminalScreenTarget({ id }))
+    },
+    [ctx, touchRecentTerminal],
+  )
+
   const handleOpenOverview = useCallback((): void => {
     setSidebarPopoverOpen(false)
     if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget())
@@ -827,6 +864,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       }
       onOpenOverview={handleOpenOverview}
       onSelectTerminal={handleSelectTerminal}
+      onOpenSplitTerminal={handleOpenSplitTerminal}
       onRequestRestart={(item) => void handleRestart(item)}
       onRequestNewFromTerminal={handleNewFromTerminal}
       onRequestRename={startRename}
@@ -1137,6 +1175,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               onStatusFilterChange={setStatusFilter}
               searchQuery={searchQuery}
               onSelectTerminal={handleSelectTerminal}
+              onOpenSplitTerminal={handleOpenSplitTerminal}
               onRequestRestart={(item) => void handleRestart(item)}
               onRequestNewFromTerminal={handleNewFromTerminal}
               onRequestRename={startRename}

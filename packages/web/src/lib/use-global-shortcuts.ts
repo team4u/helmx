@@ -257,6 +257,9 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           return
         }
         if (activeTarget.kind !== 'conversation') {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.setActiveModal({ kind: 'command-palette', splitMode: true })
           return
         }
         event.preventDefault()

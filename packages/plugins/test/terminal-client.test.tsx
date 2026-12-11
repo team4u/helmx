@@ -9256,8 +9256,44 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         '[data-testid="terminal-sidebar-new-from-term-src"]',
       )
       assert.ok(newFromItem !== null, 'sidebar row actions menu must expose new-from-terminal action')
+      const splitMenuItem = document.body.querySelector<HTMLElement>(
+        '[data-testid="terminal-sidebar-split-term-src"]',
+      )
+      assert.ok(splitMenuItem !== null, 'sidebar row actions menu must expose open-in-right-split action')
       await act(async () => {
-        newFromItem.click()
+        splitMenuItem.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.deepEqual(harness.openSplitCalls, ['screen:builtin:terminal/workspace?id=term-src'])
+
+      // Re-open sidebar popover to exercise Shift+Click split & continue new-from-terminal check
+      await act(async () => {
+        sidebarToggle.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const sidebarRowBtn = document.body.querySelector<HTMLButtonElement>('.term-sidebar-row-main:not([data-testid="terminal-sidebar-all-btn"])')
+      assert.ok(sidebarRowBtn !== null)
+      await act(async () => {
+        sidebarRowBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      assert.equal(harness.openSplitCalls.length, 2, 'Shift+Click on terminal sidebar row opens terminal in split')
+      await act(async () => {
+        sidebarToggle.click()
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const rowActionsTriggerAgain = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="terminal-sidebar-actions-term-src"]',
+      )!
+      await act(async () => {
+        rowActionsTriggerAgain.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      const newFromItemAgain = document.body.querySelector<HTMLElement>(
+        '[data-testid="terminal-sidebar-new-from-term-src"]',
+      )!
+      await act(async () => {
+        newFromItemAgain.click()
         await new Promise((r) => setTimeout(r, 20))
       })
       const createBtn = [...mounted.container.querySelectorAll('button')].find((b) =>

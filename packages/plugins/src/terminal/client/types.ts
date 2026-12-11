@@ -1115,6 +1115,7 @@ export const TERMINAL_COPY = {
   nextMatch: { en: 'Next match', 'zh-CN': '下一处' },
   selectText: { en: 'Select Text', 'zh-CN': '自由选区' },
   splitChanges: { en: 'Diff Split', 'zh-CN': '分屏 Diff' },
+  openInRightSplit: { en: 'Open in right panel', 'zh-CN': '在右侧分屏打开' },
   restart: { en: 'Restart', 'zh-CN': '重启' },
   rename: { en: 'Rename', 'zh-CN': '重命名' },
   closeTerminal: { en: 'Close Terminal', 'zh-CN': '关闭终端' },

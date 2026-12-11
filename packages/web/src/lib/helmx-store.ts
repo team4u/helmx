@@ -196,6 +196,7 @@ const DOMAIN_SELECTORS: Record<StoreDomainKey, (s: HelmxZustandState) => unknown
   pendingEscAbort: (s) => s.nav.pendingEscAbortConversationId,
   rightStage: (s) => s.nav,
   rightMaximized: (s) => s.nav.rightMaximized,
+  rightLocked: (s) => s.nav.rightLocked,
   workspaceTabs: (s) => s.workspaceTabs,
   workbench: (s) => s.workbench,
   activeModal: (s) => s.nav.activeModal,
@@ -278,6 +279,7 @@ export class HelmxExternalStore {
             initialRightStage: bootResolution.rightStage,
             initialRightCollapsed: bootResolution.rightCollapsed,
             initialRightMaximized: bootResolution.rightMaximized,
+            initialRightLocked: bootResolution.rightLocked,
           }
         : {}),
     })
@@ -414,6 +416,7 @@ export class HelmxExternalStore {
       closeWorkspaceTabGroup: this.workspaceTabs.closeGroupTabs,
       reopenClosedWorkspaceTab: (key: string) => this.workspaceTabs.reopenClosedTab(key),
       reopenLastClosedWorkspaceTab: this.workspaceTabs.reopenLastClosedTab,
+      moveWorkspaceTabToRightStage: this.workspaceTabs.moveTabToRightStage,
       setFocusedPanel: this.navActions.setFocusedPanel,
       setSidebarCollapsed: this.navActions.setSidebarCollapsed,
       toggleSidebarCollapsed: this.navActions.toggleSidebarCollapsed,
@@ -436,6 +439,8 @@ export class HelmxExternalStore {
       closeRightStage: this.navActions.closeRightStage,
       setRightMaximized: this.navActions.setRightMaximized,
       toggleRightMaximized: this.navActions.toggleRightMaximized,
+      setRightLocked: this.navActions.setRightLocked,
+      toggleRightLocked: this.navActions.toggleRightLocked,
       openSpace: this.navActions.openSpace,
       setActiveModal: this.navActions.setActiveModal,
       setSidebarWorkingSet: this.setSidebarWorkingSet,
@@ -714,6 +719,7 @@ export class HelmxExternalStore {
   getRightTarget = (): ResolvedTarget | null => this.getState().nav.rightTarget
   getRightOpen = (): boolean => this.getState().nav.rightOpen
   getRightMaximized = (): boolean => this.getState().nav.rightMaximized
+  getRightLocked = (): boolean => this.getState().nav.rightLocked
   getFocusedPanel = (): FocusedPanel => this.getState().nav.focusedPanel
   getSidebarCollapsed = (): boolean => this.getState().nav.sidebarCollapsed
   getPendingEscAbort = (): number | null => this.getState().nav.pendingEscAbortConversationId
@@ -1152,6 +1158,7 @@ export class HelmxExternalStore {
         rightStage: EMPTY_RIGHT_STAGE,
         rightCollapsed: false,
         rightMaximized: false,
+        rightLocked: false,
         focusedPanel: 'primary',
         primaryTarget: { kind: 'profiles' },
         workbenchTab: DEFAULT_WORKBENCH_TAB,

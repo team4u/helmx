@@ -86,6 +86,7 @@ export function MobileWorkspaceTabControls({
     closeAllWorkspaceTabs,
     closeWorkspaceTabGroup,
     reopenLastClosedWorkspaceTab,
+    moveWorkspaceTabToRightStage,
   } = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -325,11 +326,29 @@ export function MobileWorkspaceTabControls({
     [newTopicProfileId, handleNewTopic, t],
   )
 
+  const activeTabItem = useMemo(
+    () => workspaceTabs.strip.tabs.find((tab) => tab.key === workspaceTabs.strip.activeKey),
+    [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
+  )
+  const canMoveActiveToRight =
+    activeTabItem !== undefined && activeTabItem.fixed !== true && workspaceTabs.strip.tabs.length > 1
+
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
-    if (!canReopenClosed && !hasBatchClose) return undefined
+    if (!canMoveActiveToRight && !canReopenClosed && !hasBatchClose) return undefined
     return (
       <>
+        {canMoveActiveToRight && (
+          <DropdownMenuItem
+            icon="panel-right"
+            onSelect={() => {
+              setSwitcherOpen(false)
+              moveWorkspaceTabToRightStage()
+            }}
+          >
+            {t('shell.tabs.moveToRightSplit')}
+          </DropdownMenuItem>
+        )}
         {canReopenClosed && (
           <DropdownMenuItem
             icon="rotate-ccw"
@@ -341,7 +360,7 @@ export function MobileWorkspaceTabControls({
             {t('shell.tabs.reopenClosed')}
           </DropdownMenuItem>
         )}
-        {canReopenClosed && hasBatchClose && <DropdownMenuSeparator />}
+        {(canMoveActiveToRight || canReopenClosed) && hasBatchClose && <DropdownMenuSeparator />}
         {hasClosableOthers && (
           <DropdownMenuItem onSelect={handleSwitcherCloseOthers}>
             {t('shell.tabs.closeOthers')}
@@ -360,9 +379,11 @@ export function MobileWorkspaceTabControls({
       </>
     )
   }, [
+    canMoveActiveToRight,
     canReopenClosed,
     hasClosableOthers,
     hasClosableAll,
+    moveWorkspaceTabToRightStage,
     reopenLastClosedWorkspaceTab,
     handleSwitcherCloseOthers,
     closeAllWorkspaceTabs,

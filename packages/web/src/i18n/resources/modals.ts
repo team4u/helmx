@@ -42,6 +42,11 @@ export const modalsMessages = {
     en: 'Search everywhere — pages, settings, > commands, # conversations...',
     'zh-CN': '全局搜索页面、设置、> 命令、# 会话或消息正文...',
   },
+  'modals.palette.splitModeBadge': { en: 'Right panel', 'zh-CN': '右侧分屏' },
+  'modals.palette.splitModePlaceholder': {
+    en: 'Search pages, conversations, or settings to open in right panel...',
+    'zh-CN': '搜索页面、会话或设置，回车直接在右侧分屏打开...',
+  },
   'modals.palette.searching': { en: 'Searching', 'zh-CN': '搜索中' },
   'modals.palette.searchingHint': { en: 'Searching remote resources and messages…', 'zh-CN': '正在搜索远端资源与消息记录…' },
   'modals.palette.searchUnavailable': {

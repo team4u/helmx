@@ -360,10 +360,14 @@ describe('screen-sidebar-portal', () => {
     assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Views')
     assert.ok(sidebar.querySelector('.sidebar-back-to-views-btn') === null)
 
-    const viewLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].map(
+    const viewLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main')].map(
       (btn) => btn.textContent ?? '',
     )
-    assert.ok(!viewLabels.some((label) => label.includes('Notes')), 'quickEntry Notes is excluded from ViewNavGroup')
+    assert.ok(!viewLabels.some((label) => label.includes('Notes')), 'quickEntry Notes is excluded from unpinned views list')
+    const pinnedLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('[data-testid="sidebar-pinned-views-section"] .nav-item-main')].map(
+      (btn) => btn.textContent ?? '',
+    )
+    assert.ok(pinnedLabels.some((label) => label.includes('Notes')), 'quickEntry Notes remains split-accessible in pinned views section')
 
     // Clicking the currently active view in ViewNavGroup returns to plugin sidebar without remounting state
     const docsViewBtn = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].find(
@@ -553,10 +557,10 @@ describe('screen-sidebar-portal', () => {
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:plain', screenId: 'board' })
     assert.equal(pluginSlot.hidden, true, 'leaving quickEntry hides plugin sidebar slot')
     assert.ok(sidebar.querySelector('.sidebar-group') !== null, 'ViewNavGroup renders for regular views')
-    const navLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-group .nav-item-main')].map(
+    const navLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main')].map(
       (btn) => btn.textContent ?? '',
     )
-    assert.ok(!navLabels.some((label) => label.includes('Notes')), 'quickEntry is absent from ViewNavGroup')
+    assert.ok(!navLabels.some((label) => label.includes('Notes')), 'quickEntry is absent from unpinned views list')
     assert.ok(viewsRailBtn.classList.contains('rail-btn-active'))
     assert.equal(viewsRailBtn.getAttribute('aria-current'), 'page')
     assert.ok(!quickBtn.classList.contains('rail-btn-active'))

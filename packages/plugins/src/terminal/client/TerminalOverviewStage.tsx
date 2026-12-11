@@ -55,6 +55,7 @@ export interface TerminalOverviewStageProps {
   onStatusFilterChange: (next: TerminalOverviewStatusFilter) => void
   searchQuery: string
   onSelectTerminal: (id: string) => void
+  onOpenSplitTerminal?: (id: string) => void
   onRequestRestart?: (item: TerminalListItem) => void
   onRequestNewFromTerminal?: (item: TerminalListItem) => void
   onRequestRename: (item: TerminalListItem) => void
@@ -106,6 +107,7 @@ export function TerminalOverviewStage({
   onStatusFilterChange,
   searchQuery,
   onSelectTerminal,
+  onOpenSplitTerminal,
   onRequestRestart,
   onRequestNewFromTerminal,
   onRequestRename,
@@ -317,6 +319,15 @@ export function TerminalOverviewStage({
                       </DropdownMenuTrigger>
                       <DropdownMenuPortal>
                         <DropdownMenuContent align="end" sideOffset={4}>
+                          {onOpenSplitTerminal !== undefined ? (
+                            <DropdownMenuItem
+                              icon="columns"
+                              data-testid={`terminal-overview-split-${item.id}`}
+                              onSelect={() => onOpenSplitTerminal(item.id)}
+                            >
+                              {t(TERMINAL_COPY.openInRightSplit)}
+                            </DropdownMenuItem>
+                          ) : null}
                           {item.processState === 'exited' && onRequestRestart ? (
                             <DropdownMenuItem
                               icon="rotate-cw"
