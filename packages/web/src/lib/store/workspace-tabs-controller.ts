@@ -41,6 +41,7 @@ import {
   collectScreenItemStatusDocKeys,
   createEmptyWorkspaceTabsState,
   demotePreCatalogAutoReplaceableScreenTabs,
+  detachWorkspaceTab,
   hasPersistedWorkspaceTabsChanged,
   promotePinnedQuickEntryPreviewTabs,
   isPluginRightStageFramePruned,
@@ -1063,6 +1064,17 @@ export class StoreWorkspaceTabsController {
     const rightLockedChanged = prev.nav.rightLocked !== current.nav.rightLocked
     if (rightLockedChanged && !current.nav.rightLocked) {
       this.lockedAutoCollapsed = false
+      // Unlocking transfers ownership of the live right stage to the active primary tab:
+      // discard any stale pre-lock companion entry for this active tab to preserve single ownership.
+      this.tabRightMemory.delete(this.tabKeyOf(current.nav.primaryTarget))
+    } else if (
+      this.lockedAutoCollapsed &&
+      isSameResolvedTarget(prev.nav.primaryTarget, current.nav.primaryTarget) &&
+      rightStageChanged
+    ) {
+      // Any direct right-stage mutation (manual expand/collapse/open) while staying on the same primary
+      // overrides the transient auto-collapse flag.
+      this.lockedAutoCollapsed = false
     }
     const profilesErrorChanged =
       prev.loadErrors['assets:profiles'] !== current.loadErrors['assets:profiles']
@@ -1628,14 +1640,8 @@ export class StoreWorkspaceTabsController {
       if (movedTarget === null) return
       if (isDuplicateOfPrimaryTarget(movedTarget, nav.primaryTarget)) return
       const catalog = this.buildCatalog()
-      const rightByKey = this.snapshotRightByKey()
-      const nextTabs = closeWorkspaceTabSet(
-        state,
-        new Set([targetKey]),
-        catalog,
-        rightByKey,
-        this.dynamicMetaByKey,
-      )
+      const nextTabs = detachWorkspaceTab(state, targetKey, catalog, this.dynamicMetaByKey)
+      this.tabRightMemory.delete(targetKey)
       this.deps.runInBatch(() => {
         if (nextTabs !== state) this.deps.setWorkspaceTabs(nextTabs)
         const nextRightStage = openRightStageTab(nav.rightStage, movedTarget, { mode: 'pinned' })
@@ -1653,14 +1659,7 @@ export class StoreWorkspaceTabsController {
     if (state.strip.tabs.length <= 1) return
     const movedTarget = nav.primaryTarget
     const catalog = this.buildCatalog()
-    const rightByKey = this.snapshotRightByKey()
-    const nextTabs = closeWorkspaceTabSet(
-      state,
-      new Set([targetKey]),
-      catalog,
-      rightByKey,
-      this.dynamicMetaByKey,
-    )
+    const nextTabs = detachWorkspaceTab(state, targetKey, catalog, this.dynamicMetaByKey)
     if (nextTabs === state || nextTabs.strip.tabs.length === 0 || nextTabs.strip.activeKey === '') return
     const fallbackKey = nextTabs.strip.activeKey
     const fallbackTarget = resolveWorkspaceTabTarget(nextTabs, fallbackKey)
@@ -1668,6 +1667,7 @@ export class StoreWorkspaceTabsController {
 
     this.deps.runInBatch(() => {
       this.lockedAutoCollapsed = false
+      this.tabRightMemory.delete(targetKey)
       const baseStage = nav.rightLocked
         ? nav.rightStage
         : this.takeRememberedRightStage(fallbackKey, fallbackTarget).stage

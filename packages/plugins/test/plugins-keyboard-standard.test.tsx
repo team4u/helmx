@@ -584,9 +584,10 @@ describe('builtin:notes keyboard standard', () => {
     }
   })
 
-  test('NotesSidebar chevron tabIndex=-1, ArrowRight/Left reaches ... menus, and Mod+Enter pins file tab', () => {
+  test('NotesSidebar chevron tabIndex=-1, ArrowRight/Left reaches ... menus, and Mod+Enter / Shift+Click opens file in right split', () => {
     const toggled: string[] = []
     const pinned: string[] = []
+    const splitOpened: string[] = []
     const tree = [
       {
         kind: 'dir' as const,
@@ -617,6 +618,7 @@ describe('builtin:notes keyboard standard', () => {
         onSelectFolder={() => {}}
         onSelectNote={() => {}}
         onOpenNotePinned={(p) => pinned.push(p)}
+        onOpenNoteSplit={(p) => splitOpened.push(p)}
         onResetFilters={() => {}}
         onRequestRenameFolder={() => {}}
         onRequestRenameNote={() => {}}
@@ -645,7 +647,7 @@ describe('builtin:notes keyboard standard', () => {
     dispatchKey(expandedDirBtn, { key: 'ArrowLeft' })
     assert.deepEqual(toggled, ['inbox', 'inbox'])
 
-    // File row: ArrowRight enters file ... menu, ArrowLeft returns, Mod+Enter pins
+    // File row: ArrowRight enters file ... menu, ArrowLeft returns, Mod+Enter & Shift+Click split, Mod+Click pins
     const fileBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-file')!
     const fileMoreBtn = mounted.host.querySelector<HTMLButtonElement>('.notes-tree-file-row .notes-tree-more-btn')!
     act(() => { fileBtn.focus() })
@@ -654,6 +656,14 @@ describe('builtin:notes keyboard standard', () => {
     dispatchKey(fileMoreBtn, { key: 'ArrowLeft' })
     assert.ok(document.activeElement === fileBtn, 'ArrowLeft from file ... menu returns to file button')
     dispatchKey(fileBtn, { key: 'Enter', ctrlKey: true })
+    assert.deepEqual(splitOpened, ['inbox/hello.md'])
+    act(() => {
+      fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))
+    })
+    assert.deepEqual(splitOpened, ['inbox/hello.md', 'inbox/hello.md'])
+    act(() => {
+      fileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }))
+    })
     assert.deepEqual(pinned, ['inbox/hello.md'])
   })
 

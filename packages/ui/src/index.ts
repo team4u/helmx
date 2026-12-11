@@ -476,6 +476,18 @@ export {
 } from './format.js'
 export type { ConversationTimingInput, ConversationTimingSnapshot } from './format.js'
 export { formatShortcutDisplay } from '@helmx/protocol/browser'
+export {
+  isPinnedOpenClick,
+  isSplitOpenClick,
+  isSplitOpenKey,
+  createNavigableItemHandlers,
+} from './primitives/navigation-gestures.js'
+export type {
+  ClickModifierEventLike,
+  SplitKeyEventLike,
+  NavigableItemHandlerOptions,
+  NavigableItemHandlers,
+} from './primitives/navigation-gestures.js'
 
 export {
   TimelineRow,

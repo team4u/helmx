@@ -1386,6 +1386,10 @@ export const UI_SHARED_EXPORTS = [
   'resolveConversationTiming',
   'formatBytes',
   'formatShortcutDisplay',
+  'isPinnedOpenClick',
+  'isSplitOpenClick',
+  'isSplitOpenKey',
+  'createNavigableItemHandlers',
 ] as const
 
 /** Single source of truth of runtime symbols exported by @helmx/plugin-client for plugin client.tsx (disjoint from UI_SHARED_EXPORTS). */

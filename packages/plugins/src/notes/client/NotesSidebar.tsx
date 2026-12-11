@@ -29,12 +29,13 @@ import {
   HelmxIcon,
   IconButton,
   SearchBox,
+  createNavigableItemHandlers,
   useArrowItemNavigation,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { getNoteBasenameTitle, type NotesVaultInfo, type NoteTreeNode } from './models.ts'
-import { isImeComposingEvent, isModEnterKey } from './shortcuts.ts'
+import { isImeComposingEvent } from './shortcuts.ts'
 import { VaultSwitcher } from './VaultSwitcher.tsx'
 import {
   NOTES_COPY,
@@ -63,6 +64,7 @@ export interface NotesSidebarProps {
   onSelectFolder: (dirPath: string) => void
   onSelectNote: (notePath: string) => void
   onOpenNotePinned: (notePath: string) => void
+  onOpenNoteSplit?: (notePath: string) => void
   onResetFilters: () => void
   onCreateNoteInFolder?: (folderPath: string) => void
   onRequestCreateFolder?: (parentFolder: string) => void
@@ -86,6 +88,7 @@ interface RenderTreeCallbacks {
   onSelectFolder: (dirPath: string) => void
   onSelectNote: (notePath: string) => void
   onOpenNotePinned: (notePath: string) => void
+  onOpenNoteSplit?: (notePath: string) => void
   onCreateNoteInFolder?: (folderPath: string) => void
   onRequestCreateFolder?: (parentFolder: string) => void
   onRequestRenameFolder?: (folderPath: string) => void
@@ -112,6 +115,7 @@ function renderTreeNodes(
     onSelectFolder,
     onSelectNote,
     onOpenNotePinned,
+    onOpenNoteSplit,
     onCreateNoteInFolder,
     onRequestCreateFolder,
     onRequestRenameFolder,
@@ -128,6 +132,7 @@ function renderTreeNodes(
     onRequestRenameFolder !== undefined ||
     onRequestDeleteFolder !== undefined
   const hasFileMenu =
+    onOpenNoteSplit !== undefined ||
     onRequestRenameNote !== undefined ||
     onRequestMoveNote !== undefined ||
     onRequestDeleteNote !== undefined
@@ -261,6 +266,21 @@ function renderTreeNodes(
 
     const fileSelected = node.path === selectedPath
     const displayTitle = node.title ?? getNoteBasenameTitle(node.path)
+    const { buttonHandlers } = createNavigableItemHandlers({
+      onOpen: ({ pinned }) => {
+        if (pinned) onOpenNotePinned(node.path)
+        else onSelectNote(node.path)
+        onNavigate?.()
+      },
+      ...(onOpenNoteSplit !== undefined
+        ? {
+            onOpenSplit: () => {
+              onOpenNoteSplit(node.path)
+              onNavigate?.()
+            },
+          }
+        : {}),
+    })
     return (
       <div
         key={node.path}
@@ -273,26 +293,7 @@ function renderTreeNodes(
           aria-current={fileSelected ? 'page' : undefined}
           style={{ paddingLeft: `${indentPx + 24}px` }}
           title={node.path}
-          onClick={(ev) => {
-            if (ev.metaKey || ev.ctrlKey) {
-              onOpenNotePinned(node.path)
-            } else {
-              onSelectNote(node.path)
-            }
-            onNavigate?.()
-          }}
-          onDoubleClick={() => {
-            onOpenNotePinned(node.path)
-            onNavigate?.()
-          }}
-          onKeyDown={(ev) => {
-            if (isImeComposingEvent(ev)) return
-            if (isModEnterKey(ev)) {
-              ev.preventDefault()
-              onOpenNotePinned(node.path)
-              onNavigate?.()
-            }
-          }}
+          {...buttonHandlers}
         >
           <span className="notes-tree-label flex-1 truncate">{node.title ?? node.name}</span>
         </button>
@@ -311,6 +312,18 @@ function renderTreeNodes(
             </DropdownMenuTrigger>
             <DropdownMenuPortal container={portalContainer ?? undefined}>
               <DropdownMenuContent align="end" sideOffset={4}>
+                {onOpenNoteSplit !== undefined ? (
+                  <DropdownMenuItem
+                    icon="columns"
+                    data-testid={`notes-sidebar-split-${node.path}`}
+                    onSelect={() => {
+                      onOpenNoteSplit(node.path)
+                      onNavigate?.()
+                    }}
+                  >
+                    {t(NOTES_COPY.openInRightSplit)}
+                  </DropdownMenuItem>
+                ) : null}
                 {onRequestRenameNote !== undefined ? (
                   <DropdownMenuItem
                     icon="edit-3"
@@ -377,6 +390,7 @@ export function NotesSidebar({
   onSelectFolder,
   onSelectNote,
   onOpenNotePinned,
+  onOpenNoteSplit,
   onResetFilters,
   onCreateNoteInFolder,
   onRequestCreateFolder,
@@ -499,6 +513,7 @@ export function NotesSidebar({
                 onSelectFolder,
                 onSelectNote,
                 onOpenNotePinned,
+                onOpenNoteSplit,
                 onCreateNoteInFolder,
                 onRequestCreateFolder,
                 onRequestRenameFolder,

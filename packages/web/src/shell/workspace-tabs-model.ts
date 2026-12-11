@@ -1812,6 +1812,41 @@ export function closeWorkspaceTabSet(
   )
 }
 
+/**
+ * Detach a single workspace tab from the primary strip WITHOUT recording it in `recentlyClosed`
+ * (used when transferring a tab from primary into the right split stage so it stays open, not closed).
+ */
+export function detachWorkspaceTab(
+  state: WorkspaceTabsControllerState,
+  key: string,
+  catalog: WorkspaceTabsCatalog,
+  dynamicMetaByKey?: ReadonlyMap<string, ScreenTabMetaUpdate>,
+): WorkspaceTabsControllerState {
+  if (state.strip.tabs.length === 0) return state
+  const keepKeys = new Set(
+    state.strip.tabs
+      .filter((tab) => tab.fixed === true || tab.key !== key)
+      .map((tab) => tab.key),
+  )
+  if (keepKeys.size === state.strip.tabs.length) return state
+  const nextStrip = pruneTabs(state.strip, keepKeys, { keepDirty: false })
+  if (nextStrip === state.strip) return state
+  const hasFallbackProfile = catalogHasFallbackProfile(catalog)
+  if (nextStrip.tabs.length === 0) {
+    return finalizeControllerState(state, EMPTY_STRIP, {}, {}, {}, [], state.recentlyClosed, hasFallbackProfile)
+  }
+  return finalizeControllerState(
+    state,
+    refreshAllTabMetadata(nextStrip, catalog, state.persistedLabels, dynamicMetaByKey),
+    state.targetByKey,
+    state.persistedLabels,
+    state.conversationBaselines,
+    state.suppressedAutoPinKeys,
+    state.recentlyClosed,
+    hasFallbackProfile,
+  )
+}
+
 export function reopenClosedWorkspaceTab(
   state: WorkspaceTabsControllerState,
   catalog: WorkspaceTabsCatalog,

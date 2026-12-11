@@ -33,6 +33,8 @@ import {
   type WorkspaceTabsControllerState,
 } from '../shell/workspace-tabs-model.js'
 import {
+  activateRightStageTab,
+  activeRightStageFrame,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
   isDuplicateOfPrimaryTarget,
@@ -796,8 +798,50 @@ export function resolveHomeLandingFromScene(
   }
 
   const hydratedLocked = hydrateTabRightStage(snapshot.lockedRight)
-  const isLocked = hydratedLocked !== undefined
-  const hydratedRight = hydratedLocked ?? hydrateTabRightStage(activeTab.right)
+  if (hydratedLocked !== undefined) {
+    const prunedLockedStage = pruneRightStageFrames(hydratedLocked.stage, (frame) =>
+      isRightStageFramePruned(frame, catalog),
+    )
+    if (prunedLockedStage.tabs.length > 0) {
+      const activeFrame = activeRightStageFrame(prunedLockedStage)
+      const activeDuplicatesPrimary =
+        activeFrame !== undefined && isDuplicateOfPrimaryTarget(activeFrame, target)
+      if (!activeDuplicatesPrimary) {
+        const collapsed = options.inlineDesktop ? hydratedLocked.collapsed : true
+        return {
+          tabKey: activeTab.key,
+          target,
+          rightStage: prunedLockedStage,
+          rightCollapsed: collapsed,
+          rightMaximized: options.inlineDesktop && !collapsed && hydratedLocked.maximized,
+          rightLocked: true,
+        }
+      }
+      const fallbackRight = prunedLockedStage.tabs.find((frame) => !isDuplicateOfPrimaryTarget(frame, target))
+      if (fallbackRight !== undefined) {
+        const collapsed = options.inlineDesktop ? hydratedLocked.collapsed : true
+        return {
+          tabKey: activeTab.key,
+          target,
+          rightStage: activateRightStageTab(prunedLockedStage, rightStageFrameKey(fallbackRight)),
+          rightCollapsed: collapsed,
+          rightMaximized: options.inlineDesktop && !collapsed && hydratedLocked.maximized,
+          rightLocked: true,
+        }
+      }
+      // All locked frames duplicate the landing primary target: keep the locked stage collapsed non-destructively.
+      return {
+        tabKey: activeTab.key,
+        target,
+        rightStage: prunedLockedStage,
+        rightCollapsed: true,
+        rightMaximized: false,
+        rightLocked: true,
+      }
+    }
+  }
+
+  const hydratedRight = hydrateTabRightStage(activeTab.right)
   const restored =
     hydratedRight === undefined
       ? null
@@ -818,6 +862,6 @@ export function resolveHomeLandingFromScene(
     rightStage: restored?.stage ?? EMPTY_RIGHT_STAGE,
     rightCollapsed: restored?.collapsed ?? false,
     rightMaximized: restored?.maximized ?? false,
-    rightLocked: isLocked && (restored?.stage.tabs.length ?? 0) > 0,
+    rightLocked: false,
   }
 }

@@ -31,7 +31,13 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
     groupedUi,
     locale,
     rightOpen,
+    rightLocked,
+    rightCollapsedTabCount,
+    workspaceTabs,
     closeRightStage,
+    expandRightStage,
+    toggleRightLocked,
+    moveWorkspaceTabToRightStage,
     t,
   } = ctx
 
@@ -66,6 +72,24 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
   })
 
   if (rightOpen) {
+    if (toggleRightLocked !== undefined) {
+      const locked = rightLocked === true
+      const title = locked ? t('modals.palette.cmd.unlockSplit') : t('modals.palette.cmd.lockSplit')
+      list.push({
+        id: 'builtin:toggle-right-lock',
+        kind: 'command',
+        scope: 'commands',
+        group: 'context',
+        title,
+        icon: locked ? 'pin-off' : 'pin',
+        emptyStateVisible: false,
+        searchTerms: {
+          primary: dedupeStrings([title, 'Lock right panel', 'Unlock right panel', 'Pin split panel', '锁定右侧分屏', '取消锁定右侧分屏']),
+          aliases: ['split', 'right', 'lock', 'pin', 'sticky', '分屏', '右侧', '锁定', '固定'],
+        },
+        intent: { type: 'run', run: () => toggleRightLocked() },
+      })
+    }
     list.push({
       id: 'builtin:close-split',
       kind: 'command',
@@ -79,6 +103,46 @@ function buildShellContextCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         aliases: ['split', 'right', 'close', '分屏', '右侧', '关闭'],
       },
       intent: { type: 'run', run: () => closeRightStage() },
+    })
+  } else if ((rightCollapsedTabCount ?? 0) > 0 && expandRightStage !== undefined) {
+    list.push({
+      id: 'builtin:expand-split',
+      kind: 'command',
+      scope: 'commands',
+      group: 'context',
+      title: t('modals.palette.cmd.expandSplit'),
+      shortcut: formatModShortcut('J'),
+      icon: 'panel-right-open',
+      emptyStateVisible: true,
+      searchTerms: {
+        primary: dedupeStrings([t('modals.palette.cmd.expandSplit'), 'Show right panel', 'Expand right split', '展开右侧分屏', '展开右侧面板']),
+        aliases: ['split', 'right', 'open', 'expand', 'show', '分屏', '右侧', '展开'],
+      },
+      intent: { type: 'run', run: () => expandRightStage() },
+    })
+  }
+
+  const activeTab = workspaceTabs?.strip.tabs.find((tab) => tab.key === workspaceTabs.strip.activeKey)
+  if (
+    moveWorkspaceTabToRightStage !== undefined &&
+    workspaceTabs !== undefined &&
+    workspaceTabs.strip.tabs.length > 1 &&
+    activeTab !== undefined &&
+    activeTab.fixed !== true
+  ) {
+    list.push({
+      id: 'builtin:move-tab-to-right',
+      kind: 'command',
+      scope: 'commands',
+      group: 'context',
+      title: t('modals.palette.cmd.moveTabToRight'),
+      icon: 'panel-right',
+      emptyStateVisible: false,
+      searchTerms: {
+        primary: dedupeStrings([t('modals.palette.cmd.moveTabToRight'), 'Move current tab to right panel', 'Move to split', '将当前标签移至右侧分屏', '移至右侧分屏']),
+        aliases: ['split', 'right', 'move', 'tab', '分屏', '右侧', '移动', '标签'],
+      },
+      intent: { type: 'run', run: () => moveWorkspaceTabToRightStage() },
     })
   }
 

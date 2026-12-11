@@ -38,6 +38,7 @@ import {
   usePlugins,
   useProfilesSlice,
   useProviders,
+  useRightStage,
   useSidebarCollapsed,
   useSkills,
   useStoreActions,
@@ -126,7 +127,8 @@ export function useOmniboxCatalog({
 }: UseOmniboxCatalogOptions): OmniboxCatalog {
   const conversations = useConversations()
   const { authenticated } = useAuthConnection()
-  const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
+  const { primaryTarget, rightTarget, rightOpen, rightLocked, focusedPanel } = useLocationTargets()
+  const rightStage = useRightStage()
   const { workbenchOpen } = useWorkbenchState()
   const sidebarCollapsed = useSidebarCollapsed()
   const { themePreference, localePreference: storeLocalePref, quietNotifyEnabled } = useThemePreferencesState()
@@ -257,6 +259,8 @@ export function useOmniboxCatalog({
         activeConversation,
         workbenchOpen,
         rightOpen,
+        rightLocked,
+        rightCollapsedTabCount: !rightOpen ? rightStage.tabs.length : 0,
         sidebarCollapsed,
         themePreference,
         localePref,
@@ -284,6 +288,9 @@ export function useOmniboxCatalog({
         t,
         setWorkbenchOpen: actions.setWorkbenchOpen,
         closeRightStage: actions.closeRightStage,
+        expandRightStage: actions.expandRightStage,
+        toggleRightLocked: actions.toggleRightLocked,
+        moveWorkspaceTabToRightStage: actions.moveWorkspaceTabToRightStage,
         reopenLastClosedWorkspaceTab: actions.reopenLastClosedWorkspaceTab,
         onInvokePluginCommand: invokePluginCommand,
         openTargetRaw,
@@ -301,6 +308,8 @@ export function useOmniboxCatalog({
       activeConversation,
       workbenchOpen,
       rightOpen,
+      rightLocked,
+      rightStage.tabs.length,
       sidebarCollapsed,
       themePreference,
       localePref,

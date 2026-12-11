@@ -71,6 +71,7 @@ import {
   buildNewTopicCandidates,
   getConversationPresence,
   isPinnedOpenClickEvent,
+  isSplitOpenClickEvent,
   openAgentStandby,
   presenceNavClassSuffix,
   resolveSidebarTargetPresence,
@@ -128,6 +129,11 @@ function makeConversationRowHandlers(options: {
     if (batchMode) {
       e.stopPropagation()
       if (selectable) onToggleSelect(selectConversationId)
+      return
+    }
+    if (isSplitOpenClickEvent(e)) {
+      e.preventDefault()
+      onOpenSplit(openConversationId)
       return
     }
     const pinned = isPinnedOpenClickEvent(e)

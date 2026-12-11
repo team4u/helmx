@@ -58,6 +58,8 @@ export interface OmniboxDomainBuildContext {
   activeConversation: ConversationSummary | undefined
   workbenchOpen: boolean
   rightOpen: boolean
+  rightLocked?: boolean
+  rightCollapsedTabCount?: number
   sidebarCollapsed: boolean
   themePreference: ThemePreference
   localePref: LocalePreference
@@ -85,6 +87,9 @@ export interface OmniboxDomainBuildContext {
   t: WebMessageTranslator
   setWorkbenchOpen: (open: boolean) => void
   closeRightStage: () => void
+  expandRightStage?: () => void
+  toggleRightLocked?: () => void
+  moveWorkspaceTabToRightStage?: () => void
   reopenLastClosedWorkspaceTab?: () => void
   onInvokePluginCommand: (cmd: QualifiedCommand) => void
   openTargetRaw: (target: string) => void

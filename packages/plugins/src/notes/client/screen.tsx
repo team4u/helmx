@@ -49,7 +49,7 @@ import {
 import { VaultManagerDrawer, type VaultDrawerMode } from './VaultManagerDrawer.tsx'
 import { isNoteSessionDirty } from './note-session.ts'
 import { useNotesLibraryModel, type NotesLibraryScreenProps } from './useNotesLibraryModel.ts'
-import { getNoteBasenameTitle, parseFolderNotEmptyError, parseNoteTabKey } from './models.ts'
+import { buildClientNoteDeepLinkTarget, getNoteBasenameTitle, parseFolderNotEmptyError, parseNoteTabKey } from './models.ts'
 import { extractMarkdownHeadings } from './toc.ts'
 import {
   isNotesShortcutScopeActive,
@@ -170,6 +170,8 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     onSelectFolder: model.selectFolder,
     onSelectNote: model.selectNote,
     onOpenNotePinned: model.openNotePinned,
+    onOpenNoteSplit: (notePath: string) =>
+      ctx.openSplitScreen(buildClientNoteDeepLinkTarget(notePath, model.activeVaultId)),
     onResetFilters: model.resetFilters,
     onCreateNoteInFolder: (dirPath: string) => void model.createNote(dirPath),
     onRequestCreateFolder: (parentFolder: string) => setFolderDialogMode({ kind: 'create', parentFolder }),

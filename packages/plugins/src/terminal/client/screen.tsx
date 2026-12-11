@@ -39,6 +39,7 @@ import {
   TabsList,
   TabsTrigger,
   TabStrip,
+  createNavigableItemHandlers,
   formatShortcutDisplay,
   useArrowItemNavigation,
   usePersistedState,
@@ -314,42 +315,25 @@ function TerminalSidebar({
                     {groupItems.map((item) => {
                       const isActive = item.id === activeId
                       const status = resolveTerminalStatusPresentation(item, locale)
+                      const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
+                        onOpen: () => onSelectTerminal(item.id),
+                        onOpenSplit: () => onOpenSplitTerminal(item.id),
+                        shouldIgnoreRowEvent: shouldSkipTerminalRowClick,
+                      })
                       return (
                         <div
                           key={item.id}
                           role="listitem"
                           data-sidebar-nav-close="true"
                           className={`term-sidebar-row${isActive ? ' term-sidebar-row--active' : ''}`}
-                          onClick={(e) => {
-                            if (shouldSkipTerminalRowClick(e.target, e.currentTarget)) return
-                            if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
-                              e.preventDefault()
-                              onOpenSplitTerminal(item.id)
-                              return
-                            }
-                            onSelectTerminal(item.id)
-                          }}
+                          {...rowHandlers}
                         >
                           <button
                             type="button"
                             className="term-sidebar-row-main"
                             data-sidebar-nav-close="true"
                             aria-current={isActive ? 'page' : undefined}
-                            onClick={(e) => {
-                              if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
-                                e.preventDefault()
-                                onOpenSplitTerminal(item.id)
-                                return
-                              }
-                              onSelectTerminal(item.id)
-                            }}
-                            onKeyDown={(e) => {
-                              if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter') {
-                                e.preventDefault()
-                                e.stopPropagation()
-                                onOpenSplitTerminal(item.id)
-                              }
-                            }}
+                            {...buttonHandlers}
                           >
                             <HelmxIcon name={resolvePresetIcon(item.presetId, presets)} size={13} />
                             <div className="term-sidebar-row-text">

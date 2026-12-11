@@ -48,9 +48,10 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v22: add `SplitButton` to `UI_SHARED_EXPORTS`;
  * v23: artifacts move into the prebuilt `dist-client` layout (`exports` / `chunks` live in `manifest.json`).
  * v24: add `MarkdownFrontmatterCard`, `extractMarkdownFrontmatter`, `composeMarkdownWithFrontmatter` to `UI_SHARED_EXPORTS`;
- * v25: add `PaneToolbar` to `UI_SHARED_EXPORTS`.
+ * v25: add `PaneToolbar` to `UI_SHARED_EXPORTS`;
+ * v26: add `isPinnedOpenClick`, `isSplitOpenClick`, `isSplitOpenKey`, `createNavigableItemHandlers` to `UI_SHARED_EXPORTS`.
  */
-export const DEPS_LIST_VERSION = 25;
+export const DEPS_LIST_VERSION = 26;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 

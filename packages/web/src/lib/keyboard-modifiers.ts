@@ -2,7 +2,7 @@
  * Keyboard modifier helpers shared by list / grid navigation surfaces.
  */
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { isImeComposingEvent } from '@helmx/ui'
+import { isSplitOpenKey } from '@helmx/ui'
 
 /** `Enter` with Mod/Ctrl held (no Alt / Shift): the host-wide "open in the right split" chord (Omnibox, sidebar, overview). */
 export function isModEnter(
@@ -12,6 +12,5 @@ export function isModEnter(
     nativeEvent?: { isComposing?: boolean; keyCode?: number }
   },
 ): boolean {
-  if (isImeComposingEvent(event)) return false
-  return event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+  return isSplitOpenKey(event)
 }

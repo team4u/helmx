@@ -47,6 +47,7 @@ const SAMPLE_CONVERSATIONS: ConversationSummary[] = [
     profileId: 'coder',
     ownedBy: 'human',
     state: 'idle',
+    cwd: '/repo',
     tags: [],
     createdAt: '2026-01-01T00:00:00Z',
     updatedAt: '2026-01-01T00:01:00Z',
@@ -58,6 +59,7 @@ const SAMPLE_CONVERSATIONS: ConversationSummary[] = [
     profileId: 'coder',
     ownedBy: 'human',
     state: 'idle',
+    cwd: '/repo',
     tags: [],
     createdAt: '2026-01-01T00:02:00Z',
     updatedAt: '2026-01-01T00:03:00Z',
@@ -218,6 +220,11 @@ test('moveWorkspaceTabToRightStage moves active tab to right with MRU primary fa
   assert.equal(store.getRightOpen(), true)
   assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
   assert.equal(store.getWorkspaceTabs().strip.tabs.length, 1)
+  assert.equal(
+    store.getWorkspaceTabs().recentlyClosed.length,
+    0,
+    'moving active tab to right split must NOT pollute recentlyClosed',
+  )
 
   // Open Conv #2 as primary, then move background Conv #1 into right stage while staying on Conv #2
   store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
@@ -229,6 +236,11 @@ test('moveWorkspaceTabToRightStage moves active tab to right with MRU primary fa
     store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === 'c/1'),
     false,
     'moved background tab is detached from primary strip',
+  )
+  assert.equal(
+    store.getWorkspaceTabs().recentlyClosed.length,
+    0,
+    'moving background tab to right split must NOT pollute recentlyClosed',
   )
 
   // Sole remaining tab cannot be moved out of primary (would leave primary empty)
@@ -407,4 +419,125 @@ test('WorkspaceTabBar SplitOpenMenu (empty -> open Terminal in split; collapsed 
   })
   assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 1 })
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' })
+})
+
+test('review regressions: SplitOpenMenu preserves right ssp.* params, lockedRight survives duplicate cold-boot & manual collapse override, and RightStage compact switcher lists unopened views', async () => {
+  const sessionStorage = createMemoryUiStateStorage()
+  const localStorage = createMemoryUiStateStorage()
+  const uiState = new UiStateStore({ sessionStorage, localStorage, autoBindUnload: false })
+  const store = makeTestStore({
+    locale: 'en',
+    uiState,
+    conversations: SAMPLE_CONVERSATIONS,
+    uiContributions: SAMPLE_UI,
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+  })
+  activeStore = store
+
+  // 1. Open parameterized Terminal in right split, switch to Conv #2 in right split, then pick Terminals from SplitOpenMenu -> ssp.id=term-2 MUST be preserved!
+  store.actions.openTarget(
+    { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace', params: { id: 'term-2' } },
+    { split: true },
+  )
+  store.actions.openRightConversation(2)
+  assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 2 })
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  root = createRoot(container)
+  await act(async () => {
+    root!.render(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(RightStageShell, {
+          inline: true,
+          activeConversationId: 1,
+          renderTargetPane: () => e('div', null, 'split'),
+        }),
+      ),
+    )
+  })
+
+  const pickerBtn = container.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
+  assert.ok(pickerBtn !== null)
+  await act(async () => {
+    pickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+  })
+  await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+  const termItem = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) =>
+    el.textContent?.includes('Terminals'),
+  )!
+  assert.ok(termItem !== undefined)
+  await act(async () => {
+    termItem.click()
+  })
+  assert.deepEqual(
+    store.getRightTarget(),
+    { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace', params: { id: 'term-2' } },
+    'selecting an already-open view in SplitOpenMenu must activate it without wiping ssp.* params',
+  )
+
+  // 2. RightStage compact switcher includes unopened Views section (Triggers)
+  const compactTrigger = container.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-compact-trigger')!
+  await act(async () => {
+    compactTrigger.click()
+  })
+  await waitForCondition(() => document.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
+  const triggersRow = document.querySelector<HTMLElement>('[data-section-item-key="view:builtin:triggers/triggers"]')
+  assert.ok(triggersRow !== null, 'RightStage compact switcher lists unopened plugin views')
+  await act(async () => {
+    triggersRow.querySelector<HTMLButtonElement>('.helmx-tab-switcher-item')!.click()
+  })
+  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' })
+
+  // 3. rightLocked duplicate cold-boot preservation & manual collapse override
+  await act(async () => {
+    store.actions.closeRightStage()
+    store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' }, { split: true })
+    store.actions.setRightLocked(true)
+    // Switch primary to duplicate Terminal -> auto-collapses without destroying locked stage
+    store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+  })
+  assert.equal(store.getRightOpen(), false)
+  assert.equal(store.getRightLocked(), true)
+
+  // Cold-boot home landing while landing on duplicate Terminal must preserve lockedRight collapsed (not wipe it!)
+  const snapshot = loadWorkspaceScene(uiState)
+  assert.ok(snapshot?.lockedRight !== undefined)
+  const homeOnDup = resolveHomeLandingFromScene(
+    snapshot,
+    {
+      conversations: SAMPLE_CONVERSATIONS,
+      conversationsLoaded: true,
+      background: new Map(),
+      plugins: [],
+      pluginsLoaded: false,
+      groupedUi: store.getGroupedUi(),
+      profiles: [],
+      profilesReady: true,
+      locale: 'en',
+      t: (k) => k,
+    },
+    {
+      conversations: SAMPLE_CONVERSATIONS,
+      profiles: [],
+      plugins: [],
+      assetsLoaded: true,
+      grouped: store.getGroupedUi(),
+    },
+    { inlineDesktop: true },
+  )
+  assert.ok(homeOnDup !== null)
+  assert.equal(homeOnDup.rightLocked, true, 'cold boot on duplicate primary must preserve rightLocked')
+  assert.equal(homeOnDup.rightCollapsed, true, 'cold boot on duplicate primary stays collapsed without duplicate render')
+  assert.equal(homeOnDup.rightStage.tabs.length, 1, 'cold boot on duplicate primary preserves locked frame')
+
+  // Manual expand + manual collapse on duplicate primary overrides lockedAutoCollapsed so leaving stays collapsed
+  await act(async () => {
+    store.actions.openTarget({ kind: 'overview' }, { split: true })
+    store.actions.collapseRightStage()
+    store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  })
+  assert.equal(store.getRightOpen(), false, 'manual collapse must not be overridden when leaving duplicate primary')
 })

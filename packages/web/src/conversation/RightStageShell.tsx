@@ -17,6 +17,7 @@ import {
   TabStrip,
   Tooltip,
   formatShortcutDisplay,
+  type HelmxIconName,
   type ScreenTabMetaUpdate,
   type TabStripItem,
   type TabStripLabels,
@@ -26,6 +27,10 @@ import { ScreenParamsContext } from '@helmx/plugin-client'
 import type { ScreenParamsScope } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
+import {
+  buildCanonicalScreenSidebarEntries,
+  partitionSidebarViewEntries,
+} from '../shell/rail-views-preference.js'
 import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import {
   activeRightStageFrame,
@@ -45,13 +50,15 @@ import {
   useFocusedPanel,
   useGroupedUi,
   useLocationTargets,
+  usePlugins,
   useRightLocked,
   useRightMaximized,
   useRightStage,
   useStoreActions,
+  useUiPreferences,
   useWorkbenchState,
 } from '../lib/store-context.js'
-import type { ResolvedTarget } from '../lib/types.js'
+import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
 import { ConversationPane } from './ConversationPane.js'
@@ -156,8 +163,13 @@ function RightStageTabBar({
   onToggleMaximize: () => void
   onToggleLock: () => void
 }) {
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
+  const { primaryTarget } = useLocationTargets()
+  const conversations = useConversations()
+  const plugins = usePlugins()
   const groupedUi = useGroupedUi()
+  const uiPreferences = useUiPreferences()
+  const { openTarget } = useStoreActions()
   const scopedSummary = useConversationSummary(workbenchScopeConvId)
   const scopedDetail = useConversationDetail(workbenchScopeConvId)
   const availableWorkbenchTabs = useWorkbenchTabs(workbenchScopeConvId, scopedSummary ?? scopedDetail)
@@ -183,10 +195,40 @@ function RightStageTabBar({
     return unopenedWorkbenchTabs.some((p) => p.count > 0) ? 'accent' : undefined
   }, [unopenedWorkbenchTabs])
 
+  const openRightKeys = useMemo(
+    () => new Set(rightStage.tabs.map(rightStageFrameKey)),
+    [rightStage.tabs],
+  )
+
+  const unopenedViews = useMemo(() => {
+    const canonical = buildCanonicalScreenSidebarEntries({
+      sidebarItems: groupedUi.sidebarItems,
+      screens: groupedUi.screens,
+      conversations,
+      locale,
+      plugins,
+    })
+    const { pinned, unpinned } = partitionSidebarViewEntries(canonical, uiPreferences.sidebarViews)
+    return [...pinned, ...unpinned].filter(
+      (entry) =>
+        !isSameResolvedTarget(entry.target, primaryTarget) &&
+        !openRightKeys.has(rightStageFrameKey(entry.target)),
+    )
+  }, [
+    groupedUi.sidebarItems,
+    groupedUi.screens,
+    conversations,
+    locale,
+    plugins,
+    uiPreferences.sidebarViews,
+    primaryTarget,
+    openRightKeys,
+  ])
+
   const compactSections = useMemo<ReadonlyArray<TabSwitcherSection> | undefined>(() => {
-    if (workbenchScopeConvId === undefined || unopenedWorkbenchTabs.length === 0) return undefined
-    return [
-      {
+    const sections: TabSwitcherSection[] = []
+    if (workbenchScopeConvId !== undefined && unopenedWorkbenchTabs.length > 0) {
+      sections.push({
         label: t('conv.rightStage.workbenchLabel'),
         items: unopenedWorkbenchTabs.map((panel) => ({
           key: panel.id,
@@ -195,9 +237,26 @@ function RightStageTabBar({
           trailing: panel.count > 0 ? <Badge tone={panel.tone}>{panel.count}</Badge> : undefined,
         })),
         onSelect: onOpenWorkbenchTab,
-      },
-    ]
-  }, [workbenchScopeConvId, unopenedWorkbenchTabs, t, groupedUi, onOpenWorkbenchTab])
+      })
+    }
+    if (unopenedViews.length > 0) {
+      const targetByScreenKey = new Map(unopenedViews.map((entry) => [entry.screenKey, entry.target] as const))
+      sections.push({
+        label: t('shell.split.viewsSection'),
+        items: unopenedViews.map((entry) => ({
+          key: `view:${entry.screenKey}`,
+          label: entry.label,
+          icon: entry.icon as HelmxIconName,
+        })),
+        onSelect: (key) => {
+          const screenKey = key.startsWith('view:') ? key.slice('view:'.length) : key
+          const target = targetByScreenKey.get(screenKey)
+          if (target !== undefined) openTarget(target, { split: true })
+        },
+      })
+    }
+    return sections.length > 0 ? sections : undefined
+  }, [workbenchScopeConvId, unopenedWorkbenchTabs, unopenedViews, t, groupedUi, onOpenWorkbenchTab, openTarget])
 
   const labels = useMemo<TabStripLabels>(
     () => ({

@@ -33,6 +33,7 @@ import {
   useLocationTargets,
   usePlugins,
   useProfilesSlice,
+  useRightStage,
   useStoreActions,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
@@ -71,7 +72,8 @@ export function MobileWorkspaceTabControls({
 }: MobileWorkspaceTabControlsProps): ReactNode {
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const homeLandingPending = useHomeLandingPending()
-  const { primaryTarget } = useLocationTargets()
+  const { primaryTarget, rightOpen } = useLocationTargets()
+  const rightStage = useRightStage()
   const workspaceTabs = useWorkspaceTabs()
   const conversations = useConversations()
   const plugins = usePlugins()
@@ -87,6 +89,7 @@ export function MobileWorkspaceTabControls({
     closeWorkspaceTabGroup,
     reopenLastClosedWorkspaceTab,
     moveWorkspaceTabToRightStage,
+    expandRightStage,
   } = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -332,12 +335,25 @@ export function MobileWorkspaceTabControls({
   )
   const canMoveActiveToRight =
     activeTabItem !== undefined && activeTabItem.fixed !== true && workspaceTabs.strip.tabs.length > 1
+  const canExpandCollapsedRight = !rightOpen && rightStage.tabs.length > 0
 
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
-    if (!canMoveActiveToRight && !canReopenClosed && !hasBatchClose) return undefined
+    const hasLeadingActions = canExpandCollapsedRight || canMoveActiveToRight || canReopenClosed
+    if (!hasLeadingActions && !hasBatchClose) return undefined
     return (
       <>
+        {canExpandCollapsedRight && (
+          <DropdownMenuItem
+            icon="panel-right-open"
+            onSelect={() => {
+              setSwitcherOpen(false)
+              expandRightStage()
+            }}
+          >
+            {t('shell.split.expandRight', { count: rightStage.tabs.length })}
+          </DropdownMenuItem>
+        )}
         {canMoveActiveToRight && (
           <DropdownMenuItem
             icon="panel-right"
@@ -360,7 +376,7 @@ export function MobileWorkspaceTabControls({
             {t('shell.tabs.reopenClosed')}
           </DropdownMenuItem>
         )}
-        {(canMoveActiveToRight || canReopenClosed) && hasBatchClose && <DropdownMenuSeparator />}
+        {hasLeadingActions && hasBatchClose && <DropdownMenuSeparator />}
         {hasClosableOthers && (
           <DropdownMenuItem onSelect={handleSwitcherCloseOthers}>
             {t('shell.tabs.closeOthers')}
@@ -379,14 +395,17 @@ export function MobileWorkspaceTabControls({
       </>
     )
   }, [
+    canExpandCollapsedRight,
     canMoveActiveToRight,
     canReopenClosed,
     hasClosableOthers,
     hasClosableAll,
+    expandRightStage,
     moveWorkspaceTabToRightStage,
     reopenLastClosedWorkspaceTab,
     handleSwitcherCloseOthers,
     closeAllWorkspaceTabs,
+    rightStage.tabs.length,
     setSwitcherOpen,
     t,
   ])

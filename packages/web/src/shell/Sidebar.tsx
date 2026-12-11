@@ -9,8 +9,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
   type ReactNode,
   type RefObject,
@@ -26,6 +24,7 @@ import {
   IconButton,
   StatusLight,
   Tooltip,
+  createNavigableItemHandlers,
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
 } from '@helmx/ui'
@@ -136,58 +135,11 @@ const SPACE_META: Record<
 }
 
 function makeSidebarTargetRowHandlers(open: (pinned: boolean) => void, onOpenSplit?: () => void) {
-  const onPrimaryClick = (e: ReactMouseEvent): void => {
-    if (onOpenSplit !== undefined && isSplitOpenClickEvent(e)) {
-      e.preventDefault()
-      onOpenSplit()
-      return
-    }
-    const pinned = isPinnedOpenClickEvent(e)
-    if (pinned) e.preventDefault()
-    open(pinned)
-  }
-  return {
-    rowHandlers: {
-      onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
-        if (!shouldSkipNavRowClick(e.target, e.currentTarget)) onPrimaryClick(e)
-      },
-      onDoubleClick: (e: ReactMouseEvent<HTMLDivElement>) => {
-        if (!shouldSkipNavRowClick(e.target, e.currentTarget)) open(true)
-      },
-      onMouseDown: (e: ReactMouseEvent<HTMLDivElement>) => {
-        if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) e.preventDefault()
-      },
-      onAuxClick: (e: ReactMouseEvent<HTMLDivElement>) => {
-        if (e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
-          e.preventDefault()
-          open(true)
-        }
-      },
-    },
-    buttonHandlers: {
-      onClick: onPrimaryClick,
-      onDoubleClick: () => open(true),
-      onMouseDown: (e: ReactMouseEvent<HTMLButtonElement>) => {
-        if (e.button === 1) e.preventDefault()
-      },
-      onAuxClick: (e: ReactMouseEvent<HTMLButtonElement>) => {
-        if (e.button === 1) {
-          e.preventDefault()
-          open(true)
-        }
-      },
-      ...(onOpenSplit !== undefined
-        ? {
-            onKeyDown: (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-              if (!isModEnter(e)) return
-              e.preventDefault()
-              e.stopPropagation()
-              onOpenSplit()
-            },
-          }
-        : {}),
-    },
-  }
+  return createNavigableItemHandlers({
+    onOpen: ({ pinned }) => open(pinned),
+    ...(onOpenSplit !== undefined ? { onOpenSplit } : {}),
+    shouldIgnoreRowEvent: shouldSkipNavRowClick,
+  })
 }
 
 /**

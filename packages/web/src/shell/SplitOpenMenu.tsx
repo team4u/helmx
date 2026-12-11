@@ -87,7 +87,7 @@ export function SplitOpenMenu({
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const uiPreferences = useUiPreferences()
-  const { openTarget, openRightWorkbench, setActiveModal } = useStoreActions()
+  const { openTarget, activateRightTab, openRightWorkbench, setActiveModal } = useStoreActions()
   const [open, setOpen] = useState(false)
 
   const resolvedConvId =
@@ -157,6 +157,11 @@ export function SplitOpenMenu({
   }
 
   const handleOpenTarget = (target: ResolvedTarget): void => {
+    const frameKey = rightStageFrameKey(target)
+    if (openRightKeys.has(frameKey)) {
+      activateRightTab(frameKey)
+      return
+    }
     openTarget(target, { split: true })
   }
 

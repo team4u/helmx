@@ -1,6 +1,7 @@
 /**
  * 侧栏「智能体站位」、视图入口分流与分屏在场推导纯函数（零 React 依赖）。
  */
+import { isPinnedOpenClick, isSplitOpenClick } from '@helmx/ui'
 import {
   resolveLocalizedText,
   type ConversationSummary,
@@ -505,7 +506,7 @@ export function isPinnedOpenClickEvent(event: {
   altKey: boolean
   shiftKey: boolean
 }): boolean {
-  return (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey
+  return isPinnedOpenClick(event)
 }
 
 /** Whether a mouse click explicitly requests opening the target in the right split stage (`Shift+Click`). */
@@ -515,7 +516,7 @@ export function isSplitOpenClickEvent(event: {
   altKey: boolean
   shiftKey: boolean
 }): boolean {
-  return event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+  return isSplitOpenClick(event)
 }
 
 export function resolveSidebarTabTarget(

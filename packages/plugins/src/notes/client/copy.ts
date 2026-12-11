@@ -148,6 +148,7 @@ export const NOTES_COPY = {
   newNoteInFolder: { en: 'New note here', 'zh-CN': '在此新建笔记' },
   renameFolder: { en: 'Rename / Move', 'zh-CN': '重命名 / 移动' },
   deleteFolder: { en: 'Delete folder', 'zh-CN': '删除目录' },
+  openInRightSplit: { en: 'Open in right panel', 'zh-CN': '在右侧分屏打开' },
   renameNote: { en: 'Rename', 'zh-CN': '重命名' },
   moveNote: { en: 'Move to...', 'zh-CN': '移动到…' },
   createFolderTitle: { en: 'New Folder', 'zh-CN': '新建目录' },
