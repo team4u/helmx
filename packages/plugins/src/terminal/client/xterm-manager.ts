@@ -289,45 +289,78 @@ function formatRgbHex(r: number, g: number, b: number): string {
   return `#${hex(r)}${hex(g)}${hex(b)}`
 }
 
-/**
- * Applies a deterministic ±1..±4 blue-channel micro-offset to an ANSI color so
- * WebGL texture atlas glyph keys stay strictly isolated across terminal instances
- * without ever altering `background`, `foreground`, or `cursorAccent` (zero `_core`
- * monkey-patching; parity with `tern`'s `getIsolatedTerminalTheme`).
- */
-export function applyAtlasColorOffset(color: string, offset: number): string {
-  if (offset === 0) return color
-  const rgb = parseColorRgb(color)
-  if (!rgb) return color
-  return formatRgbHex(rgb[0], rgb[1], rgb[2] + offset)
+const ATLAS_BLUE_DELTAS = [1, -1, 2, -2, 3, -3, 4, -4] as const
+const ATLAS_GREEN_DELTAS = [0, 1, -1, 2, -2] as const
+const atlasBucketSlots = new Map<string, number>()
+let nextAtlasBucketSlot = 0
+
+export function resetAtlasBucketRegistryForTest(): void {
+  atlasBucketSlots.clear()
+  nextAtlasBucketSlot = 0
 }
 
-function computeAtlasChannelOffsets(atlasBucket?: string | number): readonly [number, number, number] {
-  if (atlasBucket === undefined) return [0, 0, 0]
-  const str = String(atlasBucket)
-  let hash = 0
-  for (let i = 0; i < str.length; i += 1) {
-    hash = (hash * 31 + str.charCodeAt(i)) >>> 0
+function getAtlasBucketSlot(bucketKey: string): number {
+  const existing = atlasBucketSlots.get(bucketKey)
+  if (existing !== undefined) return existing
+  const slot = nextAtlasBucketSlot
+  nextAtlasBucketSlot += 1
+  atlasBucketSlots.set(bucketKey, slot)
+  return slot
+}
+
+/**
+ * Applies a deterministic imperceptible RGB micro-offset (`±1..±4` blue, optional `±1..±2` green)
+ * to an ANSI color so WebGL texture atlas glyph keys stay strictly isolated across terminal
+ * instances without ever altering `background`, `foreground`, or `cursorAccent` (zero `_core`
+ * monkey-patching; parity with `tern`'s `getIsolatedTerminalTheme`).
+ */
+export function applyAtlasColorOffset(color: string, blueOffset: number, greenOffset = 0): string {
+  if (blueOffset === 0 && greenOffset === 0) return color
+  const rgb = parseColorRgb(color)
+  if (!rgb) return color
+  return formatRgbHex(rgb[0], rgb[1] + greenOffset, rgb[2] + blueOffset)
+}
+
+function computeAtlasChannelOffsets(
+  atlasBucket?: string | number,
+): readonly [readonly [number, number], readonly [number, number], readonly [number, number]] {
+  if (atlasBucket === undefined) {
+    return [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ]
   }
-  const toDelta = (bits: number): number => {
-    const mag = (bits & 3) + 1 // 1..4
-    return (bits & 4) === 0 ? mag : -mag
-  }
+  // Assign strictly sequential slots (8^3 * 5^3 = 64,000 collision-free combinations) instead of
+  // hashing into 512 buckets, preventing birthday-paradox CharAtlasCache sharing across terminals.
+  let rem = getAtlasBucketSlot(String(atlasBucket))
+  const b0 = ATLAS_BLUE_DELTAS[rem % ATLAS_BLUE_DELTAS.length]!
+  rem = Math.floor(rem / ATLAS_BLUE_DELTAS.length)
+  const b1 = ATLAS_BLUE_DELTAS[rem % ATLAS_BLUE_DELTAS.length]!
+  rem = Math.floor(rem / ATLAS_BLUE_DELTAS.length)
+  const b2 = ATLAS_BLUE_DELTAS[rem % ATLAS_BLUE_DELTAS.length]!
+  rem = Math.floor(rem / ATLAS_BLUE_DELTAS.length)
+  const g0 = ATLAS_GREEN_DELTAS[rem % ATLAS_GREEN_DELTAS.length]!
+  rem = Math.floor(rem / ATLAS_GREEN_DELTAS.length)
+  const g1 = ATLAS_GREEN_DELTAS[rem % ATLAS_GREEN_DELTAS.length]!
+  rem = Math.floor(rem / ATLAS_GREEN_DELTAS.length)
+  const g2 = ATLAS_GREEN_DELTAS[rem % ATLAS_GREEN_DELTAS.length]!
   return [
-    toDelta(hash & 7),
-    toDelta((hash >>> 3) & 7),
-    toDelta((hash >>> 6) & 7),
+    [b0, g0],
+    [b1, g1],
+    [b2, g2],
   ]
 }
 
 export function buildXtermTheme(mode: 'light' | 'dark', atlasBucket?: string | number): ITheme {
   const base = mode === 'light' ? TERMINAL_LIGHT_THEME : TERMINAL_DARK_THEME
-  const [blackDelta, brightBlackDelta, blueDelta] = computeAtlasChannelOffsets(atlasBucket)
+  const [[blackBlue, blackGreen], [brightBlackBlue, brightBlackGreen], [blueBlue, blueGreen]] =
+    computeAtlasChannelOffsets(atlasBucket)
   return {
     ...base,
-    black: applyAtlasColorOffset(base.black, blackDelta),
-    brightBlack: applyAtlasColorOffset(base.brightBlack, brightBlackDelta),
-    blue: applyAtlasColorOffset(base.blue, blueDelta),
+    black: applyAtlasColorOffset(base.black, blackBlue, blackGreen),
+    brightBlack: applyAtlasColorOffset(base.brightBlack, brightBlackBlue, brightBlackGreen),
+    blue: applyAtlasColorOffset(base.blue, blueBlue, blueGreen),
   }
 }
 
@@ -1297,6 +1330,23 @@ export class XtermManager {
     }
   }
 
+  /**
+   * Rebuilds the WebGL renderer context and texture atlas (or clears the atlas on non-WebGL
+   * renderers) so any transient GPU/atlas corruption recovers immediately on manual Redraw.
+   */
+  resetRenderer(): void {
+    if (this.disposed) return
+    this.clearWebglRestoreTimer()
+    if (this.webglAddon !== null) {
+      this.detachWebgl()
+    }
+    this.clearTextureAtlas()
+    if (this.active && this.container) {
+      this.tryAttachWebgl()
+    }
+    this.refreshCanvas()
+  }
+
   /** Repaints all visible rows through xterm's public `refresh(0, rows - 1)` API. */
   refreshCanvas(): void {
     if (this.disposed) return
@@ -1848,7 +1898,7 @@ export class XtermManager {
     try {
       // Enable `preserveDrawingBuffer` so WebGL canvases retain their last rendered frame across
       // `<Activity mode="hidden">` (`display: none`) transitions and paint on Frame 0 on wake.
-      const addon = new this.WebglAddonCtor(true)
+      const addon = new this.WebglAddonCtor({ preserveDrawingBuffer: true })
       addon.onContextLoss(() => {
         this.detachWebgl()
         this.clearTextureAtlas()

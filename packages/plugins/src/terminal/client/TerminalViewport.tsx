@@ -555,6 +555,7 @@ export function TerminalViewport({
   }, [])
 
   const handleRedraw = useCallback((): void => {
+    managerRef.current?.resetRenderer()
     managerRef.current?.fitIfVisible(true)
     wsClientRef.current?.sendRedraw()
   }, [])

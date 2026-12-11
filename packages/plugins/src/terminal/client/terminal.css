@@ -395,12 +395,12 @@
   background-color: var(--term-canvas-bg);
 }
 
-/* Override xterm 6.0's inline 14px DOM scrollbar to match Helmx's global 8px track / 4px floating thumb. */
-.term-canvas-host .xterm .xterm-scrollable-element > .scrollbar.vertical {
+/* Override xterm 6.1's inline 14px DOM scrollbar to match Helmx's global 8px track / 4px floating thumb. */
+.term-canvas-host .xterm .xterm-scrollable-element > .xterm-scrollbar.xterm-vertical {
   width: 8px !important;
 }
 
-.term-canvas-host .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+.term-canvas-host .xterm .xterm-scrollable-element > .xterm-scrollbar.xterm-vertical > .xterm-slider {
   box-sizing: border-box;
   width: 8px !important;
   left: 0 !important;

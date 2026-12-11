@@ -4,7 +4,7 @@
  * https://github.com/chjj/term.js
  * @license MIT
  *
- * Inlined local copy of @xterm/xterm/css/xterm.css (6.0.0) for plugin-build
+ * Inlined local copy of @xterm/xterm/css/xterm.css (6.1.0-beta.340) for plugin-build
  * relative CSS scoping under :where([data-plugin-id="builtin:terminal"]).
  */
 
@@ -211,39 +211,51 @@
   position: relative;
 }
 
-/* Derived from vs/base/browser/ui/scrollbar/media/scrollbar.css (@xterm/xterm 6.0.0) */
+/* Derived from vs/base/browser/ui/scrollbar/media/scrollbar.css (@xterm/xterm 6.1.0-beta.340) */
 
-.xterm .xterm-scrollable-element > .scrollbar {
+.xterm .xterm-scrollable-element > .xterm-scrollbar {
   cursor: default;
 }
 
-.xterm .xterm-scrollable-element > .scrollbar > .scra {
+.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-scra {
   cursor: pointer;
-  font-size: 11px !important;
+  background-color: rgba(100, 100, 100, 0.4);
+  mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 11'><path d='M2.5 8.5 L5.5 2.5 L8.5 8.5 Z' fill='black'/></svg>");
+  -webkit-mask-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 11'><path d='M2.5 8.5 L5.5 2.5 L8.5 8.5 Z' fill='black'/></svg>");
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center center;
+  -webkit-mask-position: center center;
+  mask-size: 100% 100%;
+  -webkit-mask-size: 100% 100%;
 }
 
-.xterm .xterm-scrollable-element > .visible {
+.xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-scra.xterm-arrow-down {
+  transform: rotate(180deg);
+}
+
+.xterm .xterm-scrollable-element > .xterm-visible {
   opacity: 1;
   background: rgba(0, 0, 0, 0);
   transition: opacity 100ms linear;
   z-index: 11;
 }
 
-.xterm .xterm-scrollable-element > .invisible {
+.xterm .xterm-scrollable-element > .xterm-invisible {
   opacity: 0;
   pointer-events: none;
 }
 
-.xterm .xterm-scrollable-element > .invisible.fade {
+.xterm .xterm-scrollable-element > .xterm-invisible.xterm-fade {
   transition: opacity 800ms linear;
 }
 
-.xterm .xterm-scrollable-element > .shadow {
+.xterm .xterm-scrollable-element > .xterm-shadow {
   position: absolute;
   display: none;
 }
 
-.xterm .xterm-scrollable-element > .shadow.top {
+.xterm .xterm-scrollable-element > .xterm-shadow.xterm-shadow-top {
   display: block;
   top: 0;
   left: 3px;
@@ -252,7 +264,7 @@
   box-shadow: #000 0 6px 6px -6px inset;
 }
 
-.xterm .xterm-scrollable-element > .shadow.left {
+.xterm .xterm-scrollable-element > .xterm-shadow.xterm-shadow-left {
   display: block;
   top: 3px;
   left: 0;
@@ -261,7 +273,7 @@
   box-shadow: #000 6px 0 6px -6px inset;
 }
 
-.xterm .xterm-scrollable-element > .shadow.top-left-corner {
+.xterm .xterm-scrollable-element > .xterm-shadow.xterm-shadow-top-left-corner {
   display: block;
   top: 0;
   left: 0;
@@ -269,12 +281,12 @@
   width: 3px;
 }
 
-.xterm .xterm-scrollable-element > .shadow.top.left {
+.xterm .xterm-scrollable-element > .xterm-shadow.xterm-shadow-top.xterm-shadow-left {
   box-shadow: #000 6px 0 6px -6px inset;
 }
 
 @media (max-width: 860px), (pointer: coarse) {
-  .xterm .xterm-scrollable-element > .scrollbar {
+  .xterm .xterm-scrollable-element > .xterm-scrollbar {
     display: none;
   }
 }

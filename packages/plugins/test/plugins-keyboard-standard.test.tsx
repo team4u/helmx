@@ -39,7 +39,7 @@ import type {
   NodeInfo,
   PluginClientContext as PluginClientContextType,
 } from '@helmx/protocol/browser'
-import { registerTerminalCssStub } from './helpers/terminal-test-harness.js'
+import { createFakeXtermAddonConstructors, registerTerminalCssStub } from './helpers/terminal-test-harness.js'
 
 ensureHappyDom()
 registerTerminalCssStub()
@@ -401,7 +401,9 @@ describe('builtin:terminal keyboard standard', () => {
         },
       ],
     }
-    const { host } = mountWithHarness(<TerminalWorkspaceScreen inlineDrawer />, {
+    const { host } = mountWithHarness(
+      <TerminalWorkspaceScreen inlineDrawer xtermCtors={createFakeXtermAddonConstructors().ctors} />,
+      {
       pluginId: 'builtin:terminal',
       docs: {
         'builtin:terminal/sessions': sessionsDoc,

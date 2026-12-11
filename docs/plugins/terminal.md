@@ -83,8 +83,8 @@ helmx terminal workspaces --limit 20 --json
 ### 1. 隔离 `tmux -C` 单例 Actor 与水合协议
 
 - **实例级 Socket 隔离**：插件私有持久化文档 `identity` 生成 12 位 hex `ownerId`，所有 `tmux` 命令统一加 `-L helmx-<ownerId> -f /dev/null`，建会话即原子开启 `remain-on-exit on` 与 `history-limit 10000` 并打标 `@helmx_owner` 与 `@helmx_term_id`；`reconcile()` 严格校验归属后接管或清理离线 `closing` 墓碑，绝不触碰异主或未知会话。
-- **Hub 单例扇出与诚实水合**：每活跃终端在 Hub 仅维持 1 条 `detachable: true` 的 `tmux -C` 控制管道，按原始字节 `0x0A` 切行解码 `%output` 八进制转义（跨块多字节 UTF-8 零撕裂），向在线浏览器按独立 `512 KiB` 背压扇出；连接/重连时以 `{ type: 'reset' }` + `capture-pane` 快照 + `256 KiB` 有界水合队列同步可见画面，序号失步自动重水合，顶栏亦提供「刷新画面」手动重绘入口。
-- **公开 API WebGL 租约与浅/深色主题**：全页仅允许当前可见活跃终端持有单份 WebGL 纹理上下文，后台标签或 `<Activity mode="hidden">` 立即释放并阻断 `0x0` `ResizeObserver` 误缩放；终端画布默认跟随界面浅/深色主题切换（浅色采用与 Markdown 同源的 Helmx Quiet Paper `#f4f4f6` 纸面 + OKHSL 降饱和纸墨色系 + `minimumContrastRatio: 2.5` 低侵入兜底，深色采用 Dracula 风格 `#1e1e1e` 画布），并可在 `...` 菜单或终端设置中单独固定为浅色或深色；主题切换与上下文恢复完全基于 xterm 公开 `clearTextureAtlas()` 与 ANSI 通道微偏移实现纹理隔离（零 `_core` 私有属性侵入）。
+- **Hub 单例扇出与诚实水合**：每活跃终端在 Hub 仅维持 1 条 `detachable: true` 的 `tmux -C` 控制管道，按原始字节 `0x0A` 切行解码 `%output` 八进制转义（跨块多字节 UTF-8 零撕裂），向在线浏览器按独立 `512 KiB` 背压扇出；连接/重连时以 `{ type: 'reset' }` + `capture-pane` 快照 + `256 KiB` 有界水合队列同步可见画面，序号失步自动重水合，顶栏亦提供「刷新画面」手动重绘入口（同时卸载重挂 WebGL 上下文并重建纹理图集，确保偶发 GPU/图集异常可原地恢复）。
+- **公开 API WebGL 租约与浅/深色主题**：采用自适应有界 LRU WebGL 租约池（桌面 12 / 移动端 6，`preserveDrawingBuffer: true`），后台标签或 `<Activity mode="hidden">` 阻断 `0x0` `ResizeObserver` 误缩放并在超限后优雅回收最久未用实例；终端画布默认跟随界面浅/深色主题切换（浅色采用与 Markdown 同源的 Helmx Quiet Paper `#f4f4f6` 纸面 + OKHSL 降饱和纸墨色系 + `minimumContrastRatio: 2.5` 低侵入兜底，深色采用 Dracula 风格 `#1e1e1e` 画布），并可在 `...` 菜单或终端设置中单独固定为浅色或深色；主题切换与上下文恢复完全基于 xterm 公开 `clearTextureAtlas()` 与无碰撞顺序分配的 ANSI 通道微偏移实现纹理隔离（零 `_core` 私有属性侵入）。
 - **节点升级协同**：`detachable: true` 管道不计入 EnvFabric 阻塞管道计数，节点 `draining` 排空时主动摘除控制管道放行升级（不杀独立进程组的 `tmux` pane 进程）；仅当存在最近 `30s` 内有真实人类交互的活跃查看终端或未结单 `wait` 时，`nodeBusyReason` 才会推迟自动升级。
 
 ### 2. 声明式 Preset、CLI 模型探测与权限安全

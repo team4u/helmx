@@ -66,6 +66,7 @@ const {
   getMaxWebglLeases,
   getWebglLeaseOwners,
   proposeExactDimensions,
+  resetAtlasBucketRegistryForTest,
   resetWebglLeaseRegistryForTest,
   resolveHydrationScrollAnchorLine,
   setMaxWebglLeasesForTest,
@@ -440,15 +441,59 @@ describe('builtin:terminal client frontend', () => {
       `${bucketDarkThemeA.black}:${bucketDarkThemeA.brightBlack}:${bucketDarkThemeA.blue}`,
       `${bucketDarkThemeB.black}:${bucketDarkThemeB.brightBlack}:${bucketDarkThemeB.blue}`,
     )
+
+    // Sequential atlas bucket allocation stays strictly collision-free across >512 distinct buckets
+    // (crossing into green-channel micro-offsets) while staying deterministic per bucket key.
+    resetAtlasBucketRegistryForTest()
+    const seenAtlasKeys = new Set<string>()
+    for (let i = 0; i < 600; i += 1) {
+      const th = buildXtermTheme('dark', `seq-bucket-${i}`)
+      assert.equal(th.background, TERMINAL_DARK_THEME.background)
+      assert.equal(th.foreground, TERMINAL_DARK_THEME.foreground)
+      assert.notEqual(th.black, TERMINAL_DARK_THEME.black)
+      assert.notEqual(th.brightBlack, TERMINAL_DARK_THEME.brightBlack)
+      assert.notEqual(th.blue, TERMINAL_DARK_THEME.blue)
+      seenAtlasKeys.add(`${th.black}:${th.brightBlack}:${th.blue}`)
+    }
+    assert.equal(seenAtlasKeys.size, 600, 'sequential atlas buckets must be strictly collision-free')
+    assert.deepEqual(
+      buildXtermTheme('light', 'seq-bucket-42'),
+      buildXtermTheme('light', 'seq-bucket-42'),
+      'repeated buildXtermTheme calls for the same bucket must stay deterministic',
+    )
+
+    // resetRenderer() tears down WebGL, clears the texture atlas, re-attaches WebGL when active, and repaints.
+    const webglCreationsBeforeReset = tracker.webglCreations
+    const webglDisposalsBeforeReset = tracker.webglDisposals
+    const atlasClearsBeforeReset = tracker.atlasClears
+    const refreshBeforeReset = tracker.terminals[1]!.refreshCount
+    mgrB.resetRenderer()
+    assert.equal(tracker.webglDisposals, webglDisposalsBeforeReset + 1)
+    assert.equal(tracker.webglCreations, webglCreationsBeforeReset + 1)
+    assert.equal(tracker.atlasClears, atlasClearsBeforeReset + 1)
+    assert.equal(tracker.terminals[1]!.refreshCount, refreshBeforeReset + 1)
+    assert.equal(mgrB.hasWebgl, true)
+
+    // Inactive resetRenderer() detaches WebGL without re-attaching while hidden.
+    const webglCreationsBeforeHiddenReset = tracker.webglCreations
+    const webglDisposalsBeforeHiddenReset = tracker.webglDisposals
+    mgrA.resetRenderer()
+    assert.equal(tracker.webglDisposals, webglDisposalsBeforeHiddenReset + 1)
+    assert.equal(tracker.webglCreations, webglCreationsBeforeHiddenReset)
+    assert.equal(mgrA.hasWebgl, false)
+
+    // Restore bucketDarkThemeA / bucketLightTheme after registry reset for the setTheme assertions below.
+    const bucketLightThemeAfterReset = buildXtermTheme('light', 'bucket-a')
+    const bucketDarkThemeAfterReset = buildXtermTheme('dark', 'bucket-a')
     assert.equal(tracker.terminals[0]!.options['fontWeight'], '400')
     assert.equal(tracker.terminals[0]!.options['fontWeightBold'], '600')
     mgrA.setTheme('light', 'bucket-a')
     assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#f4f4f6')
-    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketLightTheme.blue)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketLightThemeAfterReset.blue)
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], LIGHT_MODE_MINIMUM_CONTRAST_RATIO)
     mgrA.setTheme('dark', 'bucket-a')
     assert.equal((tracker.terminals[0]!.options['theme'] as { background?: string }).background, '#1e1e1e')
-    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketDarkThemeA.blue)
+    assert.equal((tracker.terminals[0]!.options['theme'] as { blue?: string }).blue, bucketDarkThemeAfterReset.blue)
     assert.equal(tracker.terminals[0]!.options['minimumContrastRatio'], 1)
 
     // Extract buffer text & applyReset
@@ -604,11 +649,17 @@ describe('builtin:terminal client frontend', () => {
       })
       assert.equal(vp?.getAttribute('data-input-locked'), 'false')
 
-      // Controller redraw emits { type: 'redraw' }
+      // Controller redraw rebuilds WebGL + clears texture atlas and emits { type: 'redraw' }
       assert.ok(controllerRef.current !== null)
+      const redrawDisposalsBefore = tracker.webglDisposals
+      const redrawCreationsBefore = tracker.webglCreations
+      const redrawAtlasClearsBefore = tracker.atlasClears
       await act(async () => {
         controllerRef.current?.redraw()
       })
+      assert.equal(tracker.webglDisposals, redrawDisposalsBefore + 1)
+      assert.equal(tracker.webglCreations, redrawCreationsBefore + 1)
+      assert.ok(tracker.atlasClears > redrawAtlasClearsBefore)
       assert.ok(ws.sent.some((m) => m === JSON.stringify({ type: 'redraw' })))
 
       // Floating Search Pill opens with text input (never <input type="search">) and 0px height when closed
@@ -9222,10 +9273,12 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       },
     })
 
+    const { ctors } = createFakeXtermCtors()
     const mounted = await mountInHost(
       React.createElement(TerminalWorkspaceScreen, {
         inlineDrawer: true,
         params: { id: 'term-src' },
+        xtermCtors: ctors,
       }),
       harness,
     )

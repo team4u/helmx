@@ -779,9 +779,9 @@ export function createFakeXtermAddonConstructors(): {
 
   class FakeWebglAddon {
     disposed = false
-    constructor(preserveDrawingBuffer?: boolean) {
+    constructor(options?: { preserveDrawingBuffer?: boolean; customGlyphs?: boolean }) {
       tracker.webglCreations += 1
-      tracker.webglPreserveDrawingBufferArgs.push(preserveDrawingBuffer)
+      tracker.webglPreserveDrawingBufferArgs.push(options?.preserveDrawingBuffer)
     }
     activate(): void {}
     onContextLoss(): { dispose(): void } {
