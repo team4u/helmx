@@ -1970,6 +1970,8 @@ describe('notes-client-editor', () => {
           tag: string
           textKey: string
           occurrence: number
+          blockIndex: number
+          totalBlocks: number
           offsetFromVisibleTop: number
           pointer?: { clientX: number; ratioY: number }
         } | null
@@ -2015,6 +2017,12 @@ describe('notes-client-editor', () => {
 
     const readHost = document.createElement('div')
     readHost.className = 'notes-reader-prose-host'
+    const readFrontmatterCard = document.createElement('section')
+    readFrontmatterCard.className = 'md-frontmatter-card'
+    const readFrontmatterPre = document.createElement('pre')
+    readFrontmatterPre.className = 'md-frontmatter-block'
+    readFrontmatterPre.textContent = 'owner: alice\ntier: fast'
+    readFrontmatterCard.appendChild(readFrontmatterPre)
     const readP1 = document.createElement('p')
     readP1.textContent = 'Repeated section'
     const readList = document.createElement('ul')
@@ -2023,10 +2031,12 @@ describe('notes-client-editor', () => {
     readList.appendChild(readTightLi)
     const readP2 = document.createElement('p')
     readP2.textContent = 'Repeated section'
-    readHost.append(readP1, readList, readP2)
+    readHost.append(readFrontmatterCard, readP1, readList, readP2)
     scroller.appendChild(readHost)
 
-    // Reading layout: readP1 scrolled out above fold, tight <li> sits right at viewport top (+10px), readP2 below (+220px).
+    // Reading layout: frontmatter block scalar <pre> is ignored by anchor collection;
+    // readP1 scrolled out above fold, tight <li> sits right at viewport top (+10px), readP2 below (+220px).
+    mockRect(readFrontmatterPre, 105, 36)
     mockRect(readP1, -300, 40)
     mockRect(readTightLi, 110, 32)
     mockRect(readP2, 320, 60)
@@ -2036,6 +2046,8 @@ describe('notes-client-editor', () => {
     assert.equal(readViewportSnap.intent, 'viewport')
     assert.equal(readViewportSnap.block?.tag, 'text')
     assert.equal(readViewportSnap.block?.textKey, 'Tight list item in reading view')
+    assert.equal(readViewportSnap.block?.blockIndex, 1)
+    assert.equal(readViewportSnap.block?.totalBlocks, 3)
     assert.equal(readViewportSnap.block?.offsetFromVisibleTop, 10)
 
     // Double-clicking readP2 (2nd occurrence of "Repeated section") records occurrence=1 and relative ratioY=0.5

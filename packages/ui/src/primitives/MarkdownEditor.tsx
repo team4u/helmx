@@ -1805,9 +1805,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 <div className="helmx-md-codeblock helmx-md-frontmatter">
                   <div className="helmx-md-codeblock-header helmx-md-frontmatter-header">
                     <span className="helmx-md-frontmatter-lang">
-                      <span>yaml</span>
-                      <span className="helmx-md-frontmatter-sep" aria-hidden="true">·</span>
                       <span className="helmx-md-frontmatter-title">{t(MARKDOWN_EDITOR_COPY.frontmatterTitle)}</span>
+                      <span className="helmx-md-frontmatter-sep" aria-hidden="true">·</span>
+                      <span className="helmx-md-frontmatter-format mono" aria-hidden="true">yaml</span>
                     </span>
                     {canEdit ? (
                       <div className="helmx-md-codeblock-actions">

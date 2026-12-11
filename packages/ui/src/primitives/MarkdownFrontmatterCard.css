@@ -31,6 +31,13 @@
   user-select: none;
 }
 
+.md-frontmatter-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .md-frontmatter-title {
   font-size: 11px;
   font-weight: 500;
@@ -39,8 +46,15 @@
   line-height: 1;
 }
 
+.md-frontmatter-sep {
+  color: var(--fg-muted);
+  opacity: 0.6;
+  line-height: 1;
+}
+
 .md-frontmatter-lang {
   font-size: 10.5px;
+  font-weight: 500;
   color: var(--fg-muted);
   opacity: 0.72;
   line-height: 1;

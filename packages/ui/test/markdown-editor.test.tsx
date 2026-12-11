@@ -1716,6 +1716,9 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     // 1. YAML frontmatter renders as an isolated yaml code block, NOT as <hr> + Setext <h2> inside ProseMirror
     const fmBlock = host.querySelector('.helmx-md-frontmatter')
     assert.ok(fmBlock !== null, 'leading YAML frontmatter must render inside .helmx-md-frontmatter')
+    const fmHeaderLang = fmBlock.querySelector('.helmx-md-frontmatter-header .helmx-md-frontmatter-lang')
+    assert.ok(fmHeaderLang !== null, 'frontmatter editor header must group title and yaml format label')
+    assert.equal(fmHeaderLang.textContent?.replace(/\s+/g, ''), 'Metadata·yaml')
     const fmTextarea = fmBlock.querySelector<HTMLTextAreaElement>('textarea.helmx-md-frontmatter-textarea')
     assert.ok(fmTextarea !== null)
     assert.equal(fmTextarea.value, 'title: Legacy Note\ntags: [alpha, beta]')

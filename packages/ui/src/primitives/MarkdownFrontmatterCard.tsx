@@ -74,8 +74,11 @@ export function MarkdownFrontmatterCard({
     >
       {hasTitle ? (
         <div className="md-frontmatter-header">
-          <span className="md-frontmatter-title">{title}</span>
-          <span className="md-frontmatter-lang mono" aria-hidden="true">yaml</span>
+          <span className="md-frontmatter-heading">
+            <span className="md-frontmatter-title">{title}</span>
+            <span className="md-frontmatter-sep" aria-hidden="true">·</span>
+            <span className="md-frontmatter-lang mono" aria-hidden="true">yaml</span>
+          </span>
         </div>
       ) : null}
       <div className="md-frontmatter-body">

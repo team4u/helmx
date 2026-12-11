@@ -210,6 +210,9 @@ describe('FilePreviewBody & MarkdownFrontmatterCard rendering', () => {
 
     const card = host.querySelector('.md-frontmatter-card')
     assert.ok(card !== null, 'rich mode must render MarkdownFrontmatterCard')
+    const headerHeading = card.querySelector('.md-frontmatter-header .md-frontmatter-heading')
+    assert.ok(headerHeading !== null, 'frontmatter header must group title and yaml format label together')
+    assert.equal(headerHeading.textContent?.replace(/\s+/g, ''), 'Metadata·yaml')
     const kv = card.querySelector('.kv-grid')
     assert.ok(kv !== null, 'frontmatter card must use KvGrid')
     const badges = Array.from(card.querySelectorAll('.badge')).map((el) => el.textContent)

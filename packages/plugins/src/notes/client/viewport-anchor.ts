@@ -66,7 +66,7 @@ interface CollectedProseBlock {
 
 const PROSE_BLOCK_SELECTOR = 'h1, h2, h3, h4, h5, h6, p, li, pre, table'
 const EXCLUDED_ANCESTOR_SELECTOR =
-  '.helmx-md-frontmatter, .helmx-md-codeblock-header, .notes-attachments-strip, .notes-backlinks, .notes-outline-popover'
+  '.md-frontmatter-card, .helmx-md-frontmatter, .helmx-md-codeblock-header, .notes-attachments-strip, .notes-backlinks, .notes-outline-popover'
 const TOP_SCROLL_EPSILON_PX = 4
 const VISIBLE_LINE_MARGIN_PX = 4
 const STICKY_TOOLBAR_CLEARANCE_PX = 8

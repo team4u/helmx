@@ -649,6 +649,8 @@
 /* ---- Leading YAML Frontmatter Code-Block Editor (WYSIWYG mode) ---- */
 .helmx-md-frontmatter {
   margin: 10px 12px 2px;
+  border-color: var(--border);
+  background: var(--bg-subtle);
   transition: border-color var(--dur-fast) ease;
 }
 
@@ -662,6 +664,8 @@
 
 .helmx-md-frontmatter-header {
   position: static;
+  background: transparent;
+  border-bottom-color: color-mix(in srgb, var(--border) 60%, transparent);
 }
 
 .helmx-md-frontmatter-lang {
@@ -673,12 +677,25 @@
 
 .helmx-md-frontmatter-sep {
   color: var(--fg-muted);
+  opacity: 0.6;
+  line-height: 1;
 }
 
 .helmx-md-frontmatter-title {
   font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--fg-muted);
+  line-height: 1;
+}
+
+.helmx-md-frontmatter-format {
+  font-size: 10.5px;
   font-weight: 500;
   color: var(--fg-muted);
+  opacity: 0.72;
+  line-height: 1;
 }
 
 .helmx-md-frontmatter-remove {
