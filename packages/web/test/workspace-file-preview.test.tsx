@@ -20,13 +20,8 @@ import { setStoredToken } from '../src/lib/api.js'
 const { MarkdownView } = await import('../src/conversation/MarkdownView.js')
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
-const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { clearWorkspaceFilePrefetch } = await import('../src/conversation/preview-modal/workspace-file-prefetch.js')
-const {
-  extractBashCommandFileRefs,
-  parseInlineCodeFileRef,
-  parseWorkspaceFileRef,
-} = await import('../src/conversation/workspace-file-url.js')
+const { parseWorkspaceFileRef } = await import('../src/conversation/workspace-file-url.js')
 const { extractTurnTouchedFiles } = await import('../src/conversation/turn-touched-files.js')
 const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -1330,7 +1325,7 @@ describe('WorkspaceFilePreviewModal', () => {
     }
   })
 
-  test('auto-lights high-confidence inline code file paths, rejects false positives, and defers streaming tail', async () => {
+  test('keeps inline code file paths as plain code and only turns explicit Markdown links into file preview buttons', async () => {
     const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const store = makeTestStore({
@@ -1339,37 +1334,32 @@ describe('WorkspaceFilePreviewModal', () => {
     spyActiveModal(store, opened)
 
     const text = [
-      'Updated `~/.config/app.toml`, `/etc/nginx/nginx.conf:42`, `packages/web/src/App.tsx`, and `README.md`.',
+      'Mentioned `~/.config/app.toml`, `/etc/nginx/nginx.conf:42`, `packages/web/src/App.tsx`, and `README.md`.',
       '',
-      'Ignore `console.log`, `res.json`, `process.env`, `/api/v1/users`, `../lib/api.js`, `cat /etc/hosts`, `@helmx/protocol/browser`.',
+      'Linked [nginx.conf](/etc/nginx/nginx.conf:42) and [App.tsx](packages/web/src/App.tsx).',
     ].join('\n')
 
     resetBody()
-    const streamingMount = mount(
-      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Editing `~/.config/app.to`', conversationId: 31, streaming: true })),
-    )
-    try {
-      assert.equal(
-        streamingMount.host.querySelectorAll('button.md-code-file-link').length,
-        0,
-        'streaming tail block defers inline code path lighting until settled',
-      )
-    } finally {
-      streamingMount.unmount()
-      resetBody()
-    }
-
     const settledMount = mount(
       e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 31, streaming: false })),
     )
     try {
-      const codeButtons = [...settledMount.host.querySelectorAll<HTMLButtonElement>('button.md-code-file-link')]
+      const codeEls = [...settledMount.host.querySelectorAll('code')]
       assert.deepEqual(
-        codeButtons.map((b) => b.textContent),
+        codeEls.map((el) => el.textContent),
         ['~/.config/app.toml', '/etc/nginx/nginx.conf:42', 'packages/web/src/App.tsx', 'README.md'],
       )
+      for (const el of codeEls) {
+        assert.ok(el.closest('button') === null, 'inline code must stay plain <code> without a preview button')
+      }
+
+      const linkButtons = [...settledMount.host.querySelectorAll<HTMLButtonElement>('button.attachment-chip')]
+      assert.deepEqual(
+        linkButtons.map((b) => b.textContent),
+        ['nginx.conf', 'App.tsx'],
+      )
       await act(async () => {
-        codeButtons[1]!.click()
+        linkButtons[0]!.click()
         await flush()
       })
       assert.deepEqual(opened, [
@@ -1380,16 +1370,6 @@ describe('WorkspaceFilePreviewModal', () => {
       fetchStub.restore()
       resetBody()
     }
-
-    // Direct unit checks on false positives
-    const opts = { conversationId: 31, conversationCwd: '/repo' }
-    assert.equal(parseInlineCodeFileRef('console.log', opts), null)
-    assert.equal(parseInlineCodeFileRef('res.json', opts), null)
-    assert.equal(parseInlineCodeFileRef('process.env', opts), null)
-    assert.equal(parseInlineCodeFileRef('/api/v1/users', opts), null)
-    assert.equal(parseInlineCodeFileRef('../lib/api.js', opts), null)
-    assert.equal(parseInlineCodeFileRef('@helmx/protocol/browser', opts), null)
-    assert.equal(parseInlineCodeFileRef('cat /etc/hosts', opts), null)
   })
 
   test('prefetch-then-open toasts in place on 404 without opening error tab, and reuses prefetched blob once on success with Outside cwd badge', async () => {
@@ -1412,10 +1392,10 @@ describe('WorkspaceFilePreviewModal', () => {
     )
     resetBody()
     const missingMount = mount(
-      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Check `~/.config/missing.toml`', conversationId: 32 })),
+      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Check [missing.toml](~/.config/missing.toml)', conversationId: 32 })),
     )
     try {
-      const btn = missingMount.host.querySelector<HTMLButtonElement>('button.md-code-file-link')
+      const btn = missingMount.host.querySelector<HTMLButtonElement>('button.attachment-chip')
       assert.ok(btn !== null)
       await act(async () => {
         btn.click()
@@ -1443,10 +1423,10 @@ describe('WorkspaceFilePreviewModal', () => {
       }),
     )
     const okMount = mount(
-      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Edit `~/.config/app.toml`', conversationId: 32 })),
+      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: 'Edit [app.toml](~/.config/app.toml)', conversationId: 32 })),
     )
     try {
-      const btn = okMount.host.querySelector<HTMLButtonElement>('button.md-code-file-link')
+      const btn = okMount.host.querySelector<HTMLButtonElement>('button.attachment-chip')
       assert.ok(btn !== null)
       await act(async () => {
         btn.click()
@@ -1487,7 +1467,7 @@ describe('WorkspaceFilePreviewModal', () => {
     }
   })
 
-  test('renders turn-level modified files bar on AssistantTurnView and bash command file chips on BashToolBody', async () => {
+  test('renders turn-level modified files bar on AssistantTurnView', async () => {
     const fetchStub = installFilePreviewFetchStub()
     const opened: ActiveModal[] = []
     const conversation = conv(40, '/repo')
@@ -1776,47 +1756,6 @@ describe('WorkspaceFilePreviewModal', () => {
       assert.deepEqual(opened, [{ kind: 'workspace-file', conversationId: 40, path: 'docs/new.md' }])
     } finally {
       multiMount.unmount()
-      resetBody()
-    }
-
-    // Bash command path extraction & BashToolBody chip rendering
-    opened.length = 0
-    const bashCmd = "sed -i 's/old/new/' ~/.config/app.toml && tee /etc/nginx/nginx.conf < scripts/gen.sh"
-    const bashRefs = extractBashCommandFileRefs(bashCmd, { conversationId: 40, conversationCwd: '/repo' })
-    assert.deepEqual(
-      bashRefs.map((r) => r.path),
-      ['~/.config/app.toml', '/etc/nginx/nginx.conf', 'scripts/gen.sh'],
-    )
-
-    const bashMount = mount(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(ToolExpandedBody, {
-          conversationId: 40,
-          tool: {
-            key: 't-bash',
-            toolName: 'bash',
-            status: 'done',
-            isError: false,
-            input: { command: bashCmd },
-            resultText: 'a/packages/noise.ts\nnode_modules/x/index.js\n',
-          },
-        }),
-      ),
-    )
-    try {
-      const bashChips = [...bashMount.host.querySelectorAll<HTMLButtonElement>('.trace-bash-files button.turn-touched-file-chip')]
-      assert.equal(bashChips.length, 3, 'renders chips from bash command only, ignoring noisy stdout')
-      await act(async () => {
-        bashChips[0]!.click()
-        await flush()
-      })
-      assert.deepEqual(opened, [
-        { kind: 'workspace-file', conversationId: 40, path: '~/.config/app.toml' },
-      ])
-    } finally {
-      bashMount.unmount()
       fetchStub.restore()
       resetBody()
     }

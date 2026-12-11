@@ -34,7 +34,6 @@ import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
   isDisallowedFileUrl,
-  parseInlineCodeFileRef,
   resolveWorkspaceFileRef,
   type ResolvedWorkspaceFileTarget,
   type WorkspaceFileRef,
@@ -85,7 +84,6 @@ const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/
 
 const DeferWorkspaceMediaContext = createContext(false)
 const InsideMarkdownLinkContext = createContext(false)
-const InsideCodeBlockContext = createContext(false)
 
 export type { MarkdownViewProps }
 
@@ -670,58 +668,6 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   )
 })
 
-function extractPlainCodeText(children: ReactNode): string | null {
-  if (typeof children === 'string') return children
-  if (Array.isArray(children) && children.every((item) => typeof item === 'string')) {
-    return children.join('')
-  }
-  return null
-}
-
-function InlineCodeNode({
-  className,
-  children,
-  wsCtx,
-  onOpenFile,
-}: {
-  className?: string
-  children: ReactNode
-  wsCtx: Parameters<typeof parseInlineCodeFileRef>[1] | undefined
-  onOpenFile: (fileRef: ResolvedWorkspaceFileTarget) => void
-}): ReactNode {
-  const { t } = useWebLocale()
-  const insideCodeBlock = useContext(InsideCodeBlockContext)
-  const insideLink = useContext(InsideMarkdownLinkContext)
-  const defer = useContext(DeferWorkspaceMediaContext)
-
-  if (
-    insideCodeBlock ||
-    insideLink ||
-    defer ||
-    wsCtx === undefined ||
-    (typeof className === 'string' && className.includes('language-'))
-  ) {
-    return <code className={className}>{children}</code>
-  }
-
-  const rawText = extractPlainCodeText(children)
-  if (rawText === null) return <code className={className}>{children}</code>
-  const fileRef = parseInlineCodeFileRef(rawText, wsCtx)
-  if (fileRef === null) return <code className={className}>{children}</code>
-
-  return (
-    <button
-      type="button"
-      className="md-code-file-link"
-      title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
-      onClick={() => onOpenFile(fileRef)}
-    >
-      <HelmxIcon name="file-text" size={11} aria-hidden="true" />
-      <code className={className}>{children}</code>
-    </button>
-  )
-}
-
 export const MarkdownView = memo(function MarkdownView({
   text,
   conversationId,
@@ -773,11 +719,7 @@ export const MarkdownView = memo(function MarkdownView({
       pre: ({ children, node }) => {
         const block = extractCodeBlock(node)
         if (block === null) {
-          return (
-            <InsideCodeBlockContext.Provider value={true}>
-              <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
-            </InsideCodeBlockContext.Provider>
-          )
+          return <pre tabIndex={0} className="msg-md-pre-fallback code-block-pre selectable">{children}</pre>
         }
         const estimatedHeight = Math.min(420, Math.max(72, block.code.split('\n').length * 20 + 40))
         return (
@@ -799,11 +741,6 @@ export const MarkdownView = memo(function MarkdownView({
           </LazyMount>
         )
       },
-      code: ({ className, children }) => (
-        <InlineCodeNode className={className} wsCtx={wsCtx} onOpenFile={openWorkspace}>
-          {children}
-        </InlineCodeNode>
-      ),
       blockquote: ({ children, ...rest }) => {
         const rawAlert = (rest as Record<string, unknown>)['data-alert']
         if (!isGithubAlertType(rawAlert)) return <blockquote>{children}</blockquote>

@@ -599,7 +599,6 @@ export const conversationMessages = {
   'conv.turn.editStepsCount': { en: '{count} edits', 'zh-CN': '{count} 次编辑' },
   'conv.turn.editStepHeading': { en: 'Edit #{index}', 'zh-CN': '第 {index} 次编辑' },
   'conv.turn.diffPreviewAria': { en: 'Turn diff preview: {path}', 'zh-CN': '本轮改动预览：{path}' },
-  'conv.bash.commandFilesAria': { en: 'Files referenced in command', 'zh-CN': '命令中提到的文件' },
 
   // --- Workbench drawer & model ---------------------------------------------------------------------------
   'conv.workbench.artifactsTab': { en: 'Artifacts', 'zh-CN': '产物' },

@@ -10,9 +10,8 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { formatBytes } from '../lib/format.js'
 import { SyntaxCode } from './SyntaxCode.js'
-import { extractBashCommandFileRefs, resolveWorkspaceFileRef } from './workspace-file-url.js'
+import { resolveWorkspaceFileRef } from './workspace-file-url.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
-import { formatCompactFilePath } from './turn-touched-files.js'
 import type { ToolTrace } from './timeline-model.js'
 import { useToolResultFullText, type ToolResultFullTextState } from './use-tool-result-full-text.js'
 import {
@@ -611,21 +610,9 @@ function ReadToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
   )
 }
 
-function BashToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): ReactNode {
+function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => bashBodyData(tool), [tool])
-  const summary = useConversationSummary(conversationId)
-  const treeWorkspaces = useConversationTreeWorkspaces(conversationId)
-  const { openFile, openingKey } = useWorkspaceFileOpener()
-  const commandFiles = useMemo(
-    () =>
-      extractBashCommandFileRefs(data.command, {
-        conversationId,
-        conversationCwd: summary?.cwd,
-        treeWorkspaces,
-      }),
-    [data.command, conversationId, summary?.cwd, treeWorkspaces],
-  )
   const [expanded, setExpanded] = useState(false)
   const slice = data.output ? tailLines(data.output, BASH_TAIL_LINES) : undefined
   return (
@@ -637,34 +624,6 @@ function BashToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
             <code>{data.command}</code>
             <CopyButton text={data.command} />
           </div>
-          {commandFiles.length > 0 ? (
-            <div className="trace-bash-files" aria-label={t('conv.bash.commandFilesAria')}>
-              {commandFiles.map((fileRef) => {
-                const isOpening =
-                  openingKey === workspaceFileRequestKey({ conversationId: fileRef.conversationId, path: fileRef.path })
-                return (
-                  <button
-                    key={`${fileRef.conversationId}:${fileRef.path}`}
-                    type="button"
-                    className="turn-touched-file-chip"
-                    aria-busy={isOpening || undefined}
-                    title={t('conv.attachment.clickToPreviewWorkspaceFile', { path: fileRef.path })}
-                    onClick={() =>
-                      void openFile({
-                        conversationId: fileRef.conversationId,
-                        path: fileRef.path,
-                        ...(fileRef.startLine !== undefined ? { startLine: fileRef.startLine } : {}),
-                        ...(fileRef.endLine !== undefined ? { endLine: fileRef.endLine } : {}),
-                      })
-                    }
-                  >
-                    <HelmxIcon name={isOpening ? 'loader' : 'file-text'} size={11} className={isOpening ? 'spin' : undefined} aria-hidden="true" />
-                    <span className="turn-touched-file-path mono">{formatCompactFilePath(fileRef.path)}</span>
-                  </button>
-                )
-              })}
-            </div>
-          ) : null}
         </>
       ) : null}
       {data.timedOut || data.exitCode !== undefined ? (

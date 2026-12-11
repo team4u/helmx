@@ -358,14 +358,12 @@
   gap: 6px;
   max-width: 100%;
 }
-.turn-touched-files,
-.trace-bash-files {
+.turn-touched-files {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
-.trace-bash-files { margin-top: 6px; }
 .turn-touched-file-chip {
   display: inline-flex;
   align-items: center;
