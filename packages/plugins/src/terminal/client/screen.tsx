@@ -25,6 +25,7 @@ import {
   Input,
   LoadingState,
   ModalDialog,
+  PointDropdownMenu,
   Popover,
   PopoverContent,
   PopoverPortal,
@@ -42,6 +43,7 @@ import {
   createNavigableItemHandlers,
   formatShortcutDisplay,
   useArrowItemNavigation,
+  useContextMenuTrigger,
   usePersistedState,
   useScreenSidebarHosted,
   useScreenTabHost,
@@ -183,6 +185,13 @@ function TerminalSidebar({
 }: SidebarListProps): ReactNode {
   const locale = usePluginLocale()
   const t = usePluginTranslator()
+  const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
+  const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
+  const contextMenu = useContextMenuTrigger<string>({
+    returnFocusSelector: '.term-sidebar-row-main',
+    onOpen: closeBtnMenu,
+  })
+  const closeContextMenu = contextMenu.close
   const nav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: '.term-sidebar-row-main',
     rowSelector: '.term-sidebar-row',
@@ -212,6 +221,89 @@ function TerminalSidebar({
     }
     return sortNodeEntries(Array.from(groups.entries()))
   }, [filtered])
+
+  const contextTargetItem = useMemo(() => {
+    if (contextMenu.target === null) return null
+    const matched = filtered.find((item) => item.id === contextMenu.target)
+    if (matched === undefined || collapsedNodes[matched.nodeId] === true) return null
+    return matched
+  }, [filtered, collapsedNodes, contextMenu.target])
+
+  useEffect(() => {
+    if (contextMenu.open && contextTargetItem === null) {
+      closeContextMenu()
+    }
+  }, [contextMenu.open, contextTargetItem, closeContextMenu])
+
+  useEffect(() => {
+    if (openBtnMenuId === null) return
+    const matched = filtered.find((item) => item.id === openBtnMenuId)
+    if (matched === undefined || collapsedNodes[matched.nodeId] === true) {
+      setOpenBtnMenuId(null)
+    }
+  }, [openBtnMenuId, filtered, collapsedNodes])
+
+  const renderTerminalMenuItems = useCallback(
+    (item: TerminalListItem, closeMenu: () => void): ReactNode => (
+      <>
+        <DropdownMenuItem
+          icon="columns"
+          data-testid={`terminal-sidebar-split-${item.id}`}
+          onSelect={() => {
+            closeMenu()
+            onOpenSplitTerminal(item.id)
+          }}
+        >
+          {t(TERMINAL_COPY.openInRightSplit)}
+        </DropdownMenuItem>
+        {item.processState === 'exited' ? (
+          <DropdownMenuItem
+            icon="rotate-cw"
+            data-testid={`terminal-sidebar-restart-${item.id}`}
+            onSelect={() => {
+              closeMenu()
+              onRequestRestart(item)
+            }}
+          >
+            {t(TERMINAL_COPY.restart)}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem
+          icon="copy"
+          data-testid={`terminal-sidebar-new-from-${item.id}`}
+          onSelect={() => {
+            closeMenu()
+            onRequestNewFromTerminal(item)
+          }}
+        >
+          {t(TERMINAL_COPY.newFromTerminal)}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          icon="edit-3"
+          data-testid={`terminal-sidebar-rename-${item.id}`}
+          onSelect={() => {
+            closeMenu()
+            onRequestRename(item)
+          }}
+        >
+          {t(TERMINAL_COPY.rename)}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          icon="x"
+          danger
+          data-testid={`terminal-sidebar-close-${item.id}`}
+          onSelect={() => {
+            closeMenu()
+            onRequestClose(item)
+          }}
+        >
+          {t(TERMINAL_COPY.closeTerminal)}
+        </DropdownMenuItem>
+      </>
+    ),
+    [onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose, t],
+  )
 
   return (
     <div className="term-sidebar" data-testid="terminal-sidebar">
@@ -327,6 +419,7 @@ function TerminalSidebar({
                           data-sidebar-nav-close="true"
                           className={`term-sidebar-row${isActive ? ' term-sidebar-row--active' : ''}`}
                           {...rowHandlers}
+                          {...contextMenu.getTriggerProps(item.id)}
                         >
                           <button
                             type="button"
@@ -360,7 +453,13 @@ function TerminalSidebar({
                               data-sidebar-nav-close="false"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              <DropdownMenu>
+                              <DropdownMenu
+                                open={openBtnMenuId === item.id}
+                                onOpenChange={(open) => {
+                                  if (open) closeContextMenu()
+                                  setOpenBtnMenuId(open ? item.id : null)
+                                }}
+                              >
                                 <DropdownMenuTrigger asChild>
                                   <IconButton
                                     variant="ghost"
@@ -373,45 +472,7 @@ function TerminalSidebar({
                                 </DropdownMenuTrigger>
                                 <DropdownMenuPortal>
                                   <DropdownMenuContent align="end" sideOffset={4}>
-                                    <DropdownMenuItem
-                                      icon="columns"
-                                      data-testid={`terminal-sidebar-split-${item.id}`}
-                                      onSelect={() => onOpenSplitTerminal(item.id)}
-                                    >
-                                      {t(TERMINAL_COPY.openInRightSplit)}
-                                    </DropdownMenuItem>
-                                    {item.processState === 'exited' ? (
-                                      <DropdownMenuItem
-                                        icon="rotate-cw"
-                                        data-testid={`terminal-sidebar-restart-${item.id}`}
-                                        onSelect={() => onRequestRestart(item)}
-                                      >
-                                        {t(TERMINAL_COPY.restart)}
-                                      </DropdownMenuItem>
-                                    ) : null}
-                                    <DropdownMenuItem
-                                      icon="copy"
-                                      data-testid={`terminal-sidebar-new-from-${item.id}`}
-                                      onSelect={() => onRequestNewFromTerminal(item)}
-                                    >
-                                      {t(TERMINAL_COPY.newFromTerminal)}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      icon="edit-3"
-                                      data-testid={`terminal-sidebar-rename-${item.id}`}
-                                      onSelect={() => onRequestRename(item)}
-                                    >
-                                      {t(TERMINAL_COPY.rename)}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem
-                                      icon="x"
-                                      danger
-                                      data-testid={`terminal-sidebar-close-${item.id}`}
-                                      onSelect={() => onRequestClose(item)}
-                                    >
-                                      {t(TERMINAL_COPY.closeTerminal)}
-                                    </DropdownMenuItem>
+                                    {renderTerminalMenuItems(item, closeBtnMenu)}
                                   </DropdownMenuContent>
                                 </DropdownMenuPortal>
                               </DropdownMenu>
@@ -427,6 +488,11 @@ function TerminalSidebar({
           })
         )}
       </div>
+      <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
+        {contextTargetItem !== null
+          ? renderTerminalMenuItems(contextTargetItem, closeContextMenu)
+          : null}
+      </PointDropdownMenu>
     </div>
   )
 }

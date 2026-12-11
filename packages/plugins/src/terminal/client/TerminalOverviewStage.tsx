@@ -7,7 +7,7 @@
  *   sharp `5px` `<Badge tone="neutral">` tags, and single-line `tabular-nums` footer metadata.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -22,6 +22,7 @@ import {
   HelmxIcon,
   IconButton,
   PaneToolbar,
+  PointDropdownMenu,
   ScreenSection,
   SelectCard,
   StatusLight,
@@ -29,6 +30,7 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  useContextMenuTrigger,
   type CardTone,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -192,6 +194,99 @@ export function TerminalOverviewStage({
   }, [nodeScopedItems, statusFilter, searchQuery, nodeNames, presetNameById, recentOpenedAt])
 
   const [now, setNow] = useState<number>(() => Date.now())
+  const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
+  const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
+  const contextMenu = useContextMenuTrigger<string>({
+    returnFocusSelector: '.helmx-select-card-trigger',
+    onOpen: closeBtnMenu,
+  })
+  const closeContextMenu = contextMenu.close
+
+  const contextTargetItem = useMemo(
+    () =>
+      contextMenu.target !== null
+        ? (sortedFiltered.find((item) => item.id === contextMenu.target) ?? null)
+        : null,
+    [sortedFiltered, contextMenu.target],
+  )
+
+  useEffect(() => {
+    if (contextMenu.open && contextTargetItem === null) {
+      closeContextMenu()
+    }
+  }, [contextMenu.open, contextTargetItem, closeContextMenu])
+
+  useEffect(() => {
+    if (openBtnMenuId !== null && !sortedFiltered.some((item) => item.id === openBtnMenuId)) {
+      setOpenBtnMenuId(null)
+    }
+  }, [openBtnMenuId, sortedFiltered])
+
+  const renderCardMenuItems = useCallback(
+    (item: TerminalListItem, closeMenu: () => void): ReactNode => (
+      <>
+        {onOpenSplitTerminal !== undefined ? (
+          <DropdownMenuItem
+            icon="columns"
+            data-testid={`terminal-overview-split-${item.id}`}
+            onSelect={() => {
+              closeMenu()
+              onOpenSplitTerminal(item.id)
+            }}
+          >
+            {t(TERMINAL_COPY.openInRightSplit)}
+          </DropdownMenuItem>
+        ) : null}
+        {item.processState === 'exited' && onRequestRestart ? (
+          <DropdownMenuItem
+            icon="rotate-cw"
+            data-testid={`terminal-overview-restart-${item.id}`}
+            onSelect={() => {
+              closeMenu()
+              onRequestRestart(item)
+            }}
+          >
+            {t(TERMINAL_COPY.restart)}
+          </DropdownMenuItem>
+        ) : null}
+        {onRequestNewFromTerminal ? (
+          <DropdownMenuItem
+            icon="copy"
+            data-testid={`terminal-overview-new-from-${item.id}`}
+            onSelect={() => {
+              closeMenu()
+              onRequestNewFromTerminal(item)
+            }}
+          >
+            {t(TERMINAL_COPY.newFromTerminal)}
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem
+          icon="edit-3"
+          data-testid={`terminal-overview-rename-${item.id}`}
+          onSelect={() => {
+            closeMenu()
+            onRequestRename(item)
+          }}
+        >
+          {t(TERMINAL_COPY.rename)}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          icon="x"
+          danger
+          data-testid={`terminal-overview-close-${item.id}`}
+          onSelect={() => {
+            closeMenu()
+            onRequestClose(item)
+          }}
+        >
+          {t(TERMINAL_COPY.closeTerminal)}
+        </DropdownMenuItem>
+      </>
+    ),
+    [onOpenSplitTerminal, onRequestRestart, onRequestNewFromTerminal, onRequestRename, onRequestClose, t],
+  )
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -294,6 +389,7 @@ export function TerminalOverviewStage({
                   className="term-overview-card"
                   data-testid="terminal-overview-card"
                   data-terminal-id={item.id}
+                  {...contextMenu.getTriggerProps(item.id)}
                   icon={resolvePresetIcon(item.presetId, presets)}
                   title={item.title}
                   status={
@@ -307,7 +403,13 @@ export function TerminalOverviewStage({
                     ) : undefined
                   }
                   actions={
-                    <DropdownMenu>
+                    <DropdownMenu
+                      open={openBtnMenuId === item.id}
+                      onOpenChange={(open) => {
+                        if (open) closeContextMenu()
+                        setOpenBtnMenuId(open ? item.id : null)
+                      }}
+                    >
                       <DropdownMenuTrigger asChild>
                         <IconButton
                           variant="ghost"
@@ -319,49 +421,7 @@ export function TerminalOverviewStage({
                       </DropdownMenuTrigger>
                       <DropdownMenuPortal>
                         <DropdownMenuContent align="end" sideOffset={4}>
-                          {onOpenSplitTerminal !== undefined ? (
-                            <DropdownMenuItem
-                              icon="columns"
-                              data-testid={`terminal-overview-split-${item.id}`}
-                              onSelect={() => onOpenSplitTerminal(item.id)}
-                            >
-                              {t(TERMINAL_COPY.openInRightSplit)}
-                            </DropdownMenuItem>
-                          ) : null}
-                          {item.processState === 'exited' && onRequestRestart ? (
-                            <DropdownMenuItem
-                              icon="rotate-cw"
-                              data-testid={`terminal-overview-restart-${item.id}`}
-                              onSelect={() => onRequestRestart(item)}
-                            >
-                              {t(TERMINAL_COPY.restart)}
-                            </DropdownMenuItem>
-                          ) : null}
-                          {onRequestNewFromTerminal ? (
-                            <DropdownMenuItem
-                              icon="copy"
-                              data-testid={`terminal-overview-new-from-${item.id}`}
-                              onSelect={() => onRequestNewFromTerminal(item)}
-                            >
-                              {t(TERMINAL_COPY.newFromTerminal)}
-                            </DropdownMenuItem>
-                          ) : null}
-                          <DropdownMenuItem
-                            icon="edit-3"
-                            data-testid={`terminal-overview-rename-${item.id}`}
-                            onSelect={() => onRequestRename(item)}
-                          >
-                            {t(TERMINAL_COPY.rename)}
-                          </DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            icon="x"
-                            danger
-                            data-testid={`terminal-overview-close-${item.id}`}
-                            onSelect={() => onRequestClose(item)}
-                          >
-                            {t(TERMINAL_COPY.closeTerminal)}
-                          </DropdownMenuItem>
+                          {renderCardMenuItems(item, closeBtnMenu)}
                         </DropdownMenuContent>
                       </DropdownMenuPortal>
                     </DropdownMenu>
@@ -413,6 +473,9 @@ export function TerminalOverviewStage({
           </CardGrid>
         )}
       </ScreenSection>
+      <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
+        {contextTargetItem !== null ? renderCardMenuItems(contextTargetItem, closeContextMenu) : null}
+      </PointDropdownMenu>
     </div>
   )
 }

@@ -8,13 +8,14 @@ import { beforeAll, beforeEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type {
-  CloseScreenOptions,
-  ConversationSummary,
-  OpenAgentStandbyOptions,
-  OpenScreenOptions,
-  PluginClientContext as PluginClientContextType,
-  PluginSummary,
+import {
+  isApplePlatform,
+  type CloseScreenOptions,
+  type ConversationSummary,
+  type OpenAgentStandbyOptions,
+  type OpenScreenOptions,
+  type PluginClientContext as PluginClientContextType,
+  type PluginSummary,
 } from '@helmx/protocol/browser'
 import {
   KeepAliveBoundary,
@@ -470,7 +471,12 @@ describe('notes-client-multidoc', () => {
       })
 
       await act(async () => {
-        overviewFileBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }))
+        overviewFileBtn.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            ...(isApplePlatform() ? { metaKey: true } : { ctrlKey: true }),
+          }),
+        )
       })
       assert.deepEqual(listHarness.logs.openScreens.at(-1), {
         target: 'screen:builtin:notes/library?path=topics%2Foverview.md',

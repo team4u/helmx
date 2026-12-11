@@ -251,6 +251,18 @@
   box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 
+.term-sidebar-row[data-context-menu-open='true'] {
+  --term-row-bg: var(--nav-list-hover-bg);
+  background: var(--term-row-bg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
+.term-sidebar-row--active[data-context-menu-open='true'] {
+  --term-row-bg: var(--nav-list-active-bg);
+  background: var(--term-row-bg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
 .term-sidebar-row-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -631,12 +643,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+.term-overview-card[data-context-menu-open='true'] {
+  border-color: var(--border-focus);
+  background: var(--bg-subtle);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
 .term-overview-card .helmx-card-actions {
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 .term-overview-card:focus-within .helmx-card-actions,
-.term-overview-card:has([aria-expanded='true']) .helmx-card-actions { opacity: 1; }
+.term-overview-card:has([aria-expanded='true']) .helmx-card-actions,
+.term-overview-card[data-context-menu-open='true'] .helmx-card-actions { opacity: 1; }
 
 .term-select-overlay {
   position: absolute;
@@ -749,15 +768,18 @@
 
   .term-sidebar-row:hover .term-sidebar-row-actions,
   .term-sidebar-row:has(:focus-visible) .term-sidebar-row-actions,
-  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-row-actions { opacity: 1; }
+  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-row-actions,
+  .term-sidebar-row[data-context-menu-open='true'] .term-sidebar-row-actions { opacity: 1; }
 
   .term-sidebar-row:hover .term-sidebar-row-actions > *,
   .term-sidebar-row:has(:focus-visible) .term-sidebar-row-actions > *,
-  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-row-actions > * { pointer-events: auto; }
+  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-row-actions > *,
+  .term-sidebar-row[data-context-menu-open='true'] .term-sidebar-row-actions > * { pointer-events: auto; }
 
   .term-sidebar-row:hover .term-sidebar-status-slot,
   .term-sidebar-row:has(:focus-visible) .term-sidebar-status-slot,
-  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-status-slot { opacity: 0; }
+  .term-sidebar-row:has([aria-expanded='true']) .term-sidebar-status-slot,
+  .term-sidebar-row[data-context-menu-open='true'] .term-sidebar-status-slot { opacity: 0; }
 
   .term-scroll-bottom-pill:hover { background: var(--bg-hover); color: var(--fg); }
   .term-overview-card:hover .helmx-card-actions { opacity: 1; }

@@ -162,6 +162,7 @@ export function PortForwardManagerScreen(props: PortForwardManagerScreenProps): 
         editingId={model.editingId}
         busy={actions.pending}
         pendingKey={actions.pendingKey}
+        inlineMenu={props.inlineDrawer}
         onResetFilters={model.resetFilters}
         onToggle={model.toggleRule}
         onRequestDelete={model.requestDelete}
