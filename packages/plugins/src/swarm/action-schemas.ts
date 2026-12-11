@@ -52,7 +52,7 @@ export const dispatchInputSchema = s.object({
       minLength: 1,
       maxLength: 128,
       description:
-        'Optional external runtime identifier in "<namespace>:<kind>" format; omit for native Helmx worker conversations',
+        'Optional non-ACP external runtime identifier in "<namespace>:<kind>" format; omit for native workers and for ACP coding agents (address ACP agents via model: "acp/<agentId>/<modelId>" or "tier/<id>")',
     }),
   ),
   access: s.optional(

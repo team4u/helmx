@@ -614,3 +614,84 @@ test('performance: tiers readState caches sanitized TiersStateDoc across getTier
   }
 })
 
+test('T1 tiers: supports acp/<agentId>/<modelId> targets and propagates executionMode, defaultNodeId, defaultCwd on ModelTierCatalogEntry', async () => {
+  const { PluginHost } = await import('@helmx/kernel')
+  const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing')
+  const dataDir = await makeTempDir('helmx-tiers-acp-t1-')
+  const baseFixture = createPluginHostBackendFixture()
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
+    dataDir,
+    docs: new MemoryDocStore(),
+    kv: new MemoryKvStore(),
+    host: {
+      ...baseFixture,
+      emitEvent: () => {},
+      onEvent: () => () => {},
+      skills: { ...baseFixture.skills, ensureSkill: async () => {} },
+      profiles: { ...baseFixture.profiles, list: async () => [] },
+      listModels: async () => ({
+        models: [
+          {
+            provider: 'acp',
+            modelId: 'fake/m1',
+            available: true,
+            executionMode: 'agent_turn',
+            defaultNodeId: 'remote-box',
+            defaultCwd: '/srv/work',
+          },
+          {
+            provider: 'acp',
+            modelId: 'fake/default',
+            available: true,
+            executionMode: 'agent_turn',
+          },
+          {
+            provider: 'faux',
+            modelId: 'fast',
+            available: true,
+          },
+        ],
+        thinkingLevels: {
+          'acp/fake/m1': ['off', 'low', 'high'],
+          'faux/fast': ['off', 'low'],
+        },
+      }),
+    },
+  })
+  try {
+    await host.register(createTiersPlugin())
+    const setRes = (await host.invokeAction(TIERS_PLUGIN_ID, 'set', {
+      id: 'coding',
+      model: 'acp/fake/m1',
+      thinkingLevel: 'high',
+      description: 'External ACP coding agent',
+    })) as { tier: Record<string, unknown> }
+    assert.equal(setRes.tier['id'], 'coding')
+    assert.equal(setRes.tier['model'], 'acp/fake/m1')
+    assert.equal(setRes.tier['available'], true)
+    assert.equal(setRes.tier['executionMode'], 'agent_turn')
+    assert.equal(setRes.tier['defaultNodeId'], 'remote-box')
+    assert.equal(setRes.tier['defaultCwd'], '/srv/work')
+    assert.deepEqual(setRes.tier['thinkingLevels'], ['off', 'low', 'high'])
+
+    await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'default-acp', model: 'acp/fake/default' })
+    await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'fast', model: 'faux/fast', thinkingLevel: 'low' })
+
+    const listed = (await host.invokeAction(TIERS_PLUGIN_ID, 'list', {})) as {
+      tiers: Array<Record<string, unknown>>
+    }
+    const coding = listed.tiers.find((t) => t['id'] === 'coding')
+    const defaultAcp = listed.tiers.find((t) => t['id'] === 'default-acp')
+    const fast = listed.tiers.find((t) => t['id'] === 'fast')
+    assert.equal(coding?.['executionMode'], 'agent_turn')
+    assert.equal(defaultAcp?.['executionMode'], 'agent_turn')
+    assert.equal(defaultAcp?.['available'], true)
+    assert.equal(fast?.['available'], true)
+    assert.equal(fast?.['executionMode'], undefined)
+  } finally {
+    await host.dispose().catch(() => {})
+    await cleanupDir(dataDir)
+  }
+})
+

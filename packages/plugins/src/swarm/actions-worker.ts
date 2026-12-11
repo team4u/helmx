@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
-  HelmxError, agentTypeSyntaxError, assertDirectoryOnEnv, assertProfileId,
+  HelmxError, agentTypeSyntaxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
   type ConversationSummary, type HelmxPluginContext,
 } from '@helmx/protocol'
 import type { AcquireWorktreeResult, SwarmMemberDriverCapability } from '../contracts.js'
@@ -12,7 +12,12 @@ import {
   type CollabGroupRecord, type GroupMemberState, type MemberRuntimeSummary, type RetainedWorktreeInfo,
   type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
-import { synthesizeExternalAllowActions } from './driver-bridge.js'
+import {
+  parseNamespacedAgentModelRef,
+  resolveExternalDriverForModel,
+  resolveTierModelRef,
+  synthesizeExternalAllowActions,
+} from './driver-bridge.js'
 import { activeSwarmGroupWorkerSection } from './hooks.js'
 import {
   abortAndWaitForWorkerSettled, archiveMemberDraft, assertCoordinatorAuthority, buildWorkerCapacity,
@@ -143,28 +148,35 @@ export function createWorkerHandlers(
       if (syntaxErr !== undefined) {
         throw new HelmxError('validation_error', syntaxErr, 400, { agentType: input.agentType })
       }
-      if (trimmed !== '') rawAgentType = trimmed
-    }
-    const isExternal = rawAgentType !== undefined && rawAgentType.includes(':')
-
-    if (isExternal) {
-      if (input.forkFrom !== undefined || input.forkEntryId !== undefined) {
-        throw swarmError(
-          'unsupported_runtime',
-          `外部运行时 '${rawAgentType}' 不支持跨引擎 forkFrom / forkEntryId 派工`,
+      if (trimmed.startsWith('acp:')) {
+        throw new HelmxError(
+          'validation_error',
+          `agentType '${trimmed}' 已废弃；请改用 model: 'acp/${trimmed.slice(4)}/<modelId>' 或对应 'tier/<id>' 路由外部 ACP 成员`,
           400,
-          { agentType: rawAgentType },
+          { agentType: trimmed },
         )
       }
-    } else if (input.forkEntryId !== undefined && input.forkFrom === undefined) {
-      throw new HelmxError('validation_error', '指定 forkEntryId 时必须同时指定 forkFrom', 400, {})
+      if (trimmed !== '') rawAgentType = trimmed
     }
+    const explicitExternalAgentType = rawAgentType !== undefined && rawAgentType.includes(':') ? rawAgentType : undefined
+
     if (input.wake !== undefined && typeof input.wake !== 'boolean') {
       throw new HelmxError('validation_error', `wake 必须是布尔值（收到：${String(input.wake)}）`, 400, {})
     }
     const wake = input.wake ?? true
 
-    const externalDriver = isExternal ? drivers.requireDriver(rawAgentType!) : undefined
+    if (explicitExternalAgentType !== undefined) {
+      if (input.forkFrom !== undefined || input.forkEntryId !== undefined) {
+        throw swarmError(
+          'unsupported_runtime',
+          `外部运行时 '${explicitExternalAgentType}' 不支持跨引擎 forkFrom / forkEntryId 派工`,
+          400,
+          { agentType: explicitExternalAgentType },
+        )
+      }
+    } else if (input.forkEntryId !== undefined && input.forkFrom === undefined) {
+      throw new HelmxError('validation_error', '指定 forkEntryId 时必须同时指定 forkFrom', 400, {})
+    }
 
     let sourceConvId: number | undefined
     if (input.forkFrom !== undefined) {
@@ -193,7 +205,7 @@ export function createWorkerHandlers(
       if (typeof input.profileId !== 'string') throw new HelmxError('validation_error', 'profileId 必须是字符串', 400, {})
       assertProfileId(input.profileId)
       targetProfile = input.profileId
-    } else if (!isExternal && rawAgentType !== undefined) {
+    } else if (explicitExternalAgentType === undefined && rawAgentType !== undefined) {
       targetProfile = rawAgentType
     }
     const profileRecord = await ctx.host.profiles.get(targetProfile)
@@ -203,6 +215,35 @@ export function createWorkerHandlers(
     const requestedCwd = input.cwd === undefined ? undefined : assertWorkerCwd(input.cwd)
     const model = input.model?.trim() || undefined
     const effort = input.effort?.trim() || undefined
+
+    const modelDriverMatch =
+      explicitExternalAgentType === undefined
+        ? await resolveExternalDriverForModel(ctx, drivers, {
+            ...(model !== undefined ? { explicitModel: model } : {}),
+            ...(profileRecord.model !== undefined ? { profileModel: profileRecord.model } : {}),
+            ...(sourceSummary?.model !== undefined ? { forkSourceModel: sourceSummary.model } : {}),
+          })
+        : undefined
+    const effectiveExternalAgentType = explicitExternalAgentType ?? modelDriverMatch?.agentType
+    const isExternal = effectiveExternalAgentType !== undefined
+    if (isExternal && (input.forkFrom !== undefined || input.forkEntryId !== undefined)) {
+      throw swarmError(
+        'unsupported_runtime',
+        `外部运行时 '${effectiveExternalAgentType}' 不支持跨引擎 forkFrom / forkEntryId 派工`,
+        400,
+        {
+          agentType: effectiveExternalAgentType,
+          ...(modelDriverMatch !== undefined ? { model: modelDriverMatch.canonicalModel } : {}),
+        },
+      )
+    }
+    const externalDriver =
+      explicitExternalAgentType !== undefined
+        ? drivers.requireDriver(explicitExternalAgentType)
+        : modelDriverMatch?.driver
+    const externalSpawnModel =
+      modelDriverMatch !== undefined ? modelDriverMatch.driverModel : model
+    const externalSpawnEffort = effort ?? modelDriverMatch?.tierThinkingLevel
 
     type Admission =
       | { kind: 'cached'; result: DispatchWorkerResult }
@@ -280,7 +321,7 @@ export function createWorkerHandlers(
           : undefined
         const coordRestricted = coordProfile?.restrictToCwd === true
         const coordNodeId = activeCoord?.nodeId ?? 'local'
-        const externalDefaultTarget = isExternal ? externalDriver?.resolveDefaultTarget?.(rawAgentType!) : undefined
+        const externalDefaultTarget = isExternal ? externalDriver?.resolveDefaultTarget?.(effectiveExternalAgentType!) : undefined
         const effectiveRequestedNodeId = requestedNodeId ?? externalDefaultTarget?.nodeId
         const predictedExternalNodeId = effectiveRequestedNodeId ?? coordNodeId
         const defaultTargetNodeId = externalDefaultTarget?.nodeId ?? 'local'
@@ -289,7 +330,7 @@ export function createWorkerHandlers(
           (externalDefaultTarget?.cwd !== undefined && predictedExternalNodeId === defaultTargetNodeId
             ? externalDefaultTarget.cwd
             : undefined)
-        const resolveTargetProfileId = isExternal ? rawAgentType! : targetProfile
+        const resolveTargetProfileId = isExternal ? effectiveExternalAgentType! : targetProfile
 
         if (coordRestricted) {
           const activeSource = readConversationOrUndefined(sourceConvId!) ?? sourceSummary
@@ -335,7 +376,7 @@ export function createWorkerHandlers(
                 ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
                 hold: {
                   holdId: `${admission.groupId}:${memberName}`,
-                  label: `Swarm group "${admission.groupTitle}" (${admission.groupId}) external member @${memberName} (${rawAgentType})`,
+                  label: `Swarm group "${admission.groupTitle}" (${admission.groupId}) external member @${memberName} (${effectiveExternalAgentType})`,
                 },
               },
               signal ? { signal } : undefined,
@@ -351,12 +392,12 @@ export function createWorkerHandlers(
           const spawned = await externalDriver.spawn({
             groupId: admission.groupId,
             memberName,
-            agentType: rawAgentType!,
+            agentType: effectiveExternalAgentType!,
             parentConversationId: admission.coordinatorConversationId,
             nodeId: finalNodeId,
             cwd: finalCwd,
-            ...(model ? { model } : {}),
-            ...(effort ? { effort } : {}),
+            ...(externalSpawnModel ? { model: externalSpawnModel } : {}),
+            ...(externalSpawnEffort ? { effort: externalSpawnEffort } : {}),
             principal,
             allowActions,
             systemSection,
@@ -365,14 +406,14 @@ export function createWorkerHandlers(
           spawnedExecutionId = spawned.executionId
           spawnedDriver = externalDriver
 
-          const initialModel = spawned.model?.trim() || model || undefined
-          const initialThinkingLevel = normalizeThinkingLevel(spawned.thinkingLevel ?? effort)
+          const initialModel = spawned.model?.trim() || externalSpawnModel || modelDriverMatch?.canonicalModel || undefined
+          const initialThinkingLevel = normalizeThinkingLevel(spawned.thinkingLevel ?? externalSpawnEffort)
           const { group: updatedGroup, post } = await groups.addMemberWithBrief(
             admission.groupId,
             {
               name: memberName,
               driver: 'external',
-              agentType: rawAgentType!,
+              agentType: effectiveExternalAgentType!,
               executionId: spawned.executionId,
               profileId: targetProfile,
               access,
@@ -392,7 +433,7 @@ export function createWorkerHandlers(
 
           const result: DispatchWorkerResult = {
             driver: 'external',
-            agentType: rawAgentType!,
+            agentType: effectiveExternalAgentType!,
             executionId: spawned.executionId,
             groupId: admission.groupId,
             name: memberName,
@@ -574,9 +615,42 @@ export function createWorkerHandlers(
         }
         appliedMode = 'restarted'
       }
+      const rawRequestedModel = input.model.trim()
+      const tierRef = parseModelTierRef(rawRequestedModel)
+      const resolvedTier = await resolveTierModelRef(ctx, rawRequestedModel)
+      if (tierRef !== undefined && resolvedTier.canonicalModel === rawRequestedModel) {
+        throw new HelmxError(
+          'model_tier_not_found',
+          `Model tier '${rawRequestedModel}' not found`,
+          404,
+          { model: rawRequestedModel },
+        )
+      }
+      let targetDriverModel = resolvedTier.canonicalModel
+      const parsedModelRef = parseNamespacedAgentModelRef(resolvedTier.canonicalModel)
+      if (parsedModelRef !== undefined) {
+        const targetAgentType = `${parsedModelRef.provider}:${parsedModelRef.agentId}`
+        if (targetAgentType !== member.agentType) {
+          throw swarmError(
+            'unsupported_runtime',
+            `无法将外部成员 @${member.name} (${member.agentType}) 切换至不同外部运行时的模型 '${resolvedTier.canonicalModel}'`,
+            400,
+            { name: member.name, agentType: member.agentType, model: resolvedTier.canonicalModel },
+          )
+        }
+        targetDriverModel = parsedModelRef.modelId
+      } else if (member.agentType?.startsWith('acp:') && resolvedTier.canonicalModel.includes('/')) {
+        throw swarmError(
+          'unsupported_runtime',
+          `无法将外部 ACP 成员 @${member.name} (${member.agentType}) 切换至非 ACP 模型 '${resolvedTier.canonicalModel}'`,
+          400,
+          { name: member.name, agentType: member.agentType, model: resolvedTier.canonicalModel },
+        )
+      }
+      const targetDriverEffort = effort ?? resolvedTier.tierThinkingLevel
       const switched = await driver.switchModel(member.executionId, {
-        model: input.model.trim(),
-        ...(effort ? { effort } : {}),
+        model: targetDriverModel,
+        ...(targetDriverEffort ? { effort: targetDriverEffort } : {}),
       })
       const nextModel = switched.model.trim()
       const nextThinkingLevel = normalizeThinkingLevel(switched.thinkingLevel)

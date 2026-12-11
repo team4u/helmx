@@ -152,6 +152,7 @@ export function TiersRoster({
         const statusMeta = STATUS_META[item.status]
         const statusLabel = t(statusMeta.copy)
         const primaryLevel = resolveDefaultChainThinkingLevel(hostModels, item.spec.model, item.spec.thinkingLevel, 'tier')
+        const isAgentTurn = hostModels?.models.find((m) => m.id === item.spec.model)?.executionMode === 'agent_turn'
         return (
           <ListRow
             key={item.id}
@@ -167,6 +168,7 @@ export function TiersRoster({
                     <span className="tiers-model-level nowrap shrink-0">· {primaryLevel}</span>
                   )}
                 </span>
+                {isAgentTurn && <Badge tone="accent">ACP</Badge>}
                 {item.status !== 'available' && <Badge tone="warn">{statusLabel}</Badge>}
               </>
             }

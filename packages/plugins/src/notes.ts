@@ -12,8 +12,11 @@ import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   PREVIEW_TOOLBAR_SLOT,
+  parseModelTierRef,
   type ComposerCompletionItem,
   type ConversationEntry,
+  type ModelCatalog,
+  type ModelExecutionMode,
   type PluginActionSpec,
   type CommandSpec,
   type PluginContextResolver,
@@ -450,6 +453,64 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           visibility: 'public',
           exposeToPrompt: false,
         })
+      }
+
+      const resolveNotesCatalogExecutionMode = (
+        catalog: ModelCatalog,
+        modelRef: string | undefined,
+      ): ModelExecutionMode => {
+        const trimmed = modelRef?.trim()
+        if (!trimmed) return 'llm'
+        const tierId = parseModelTierRef(trimmed)
+        if (tierId !== undefined) {
+          const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
+          if (tier === undefined) return 'llm'
+          if (tier.executionMode !== undefined) return tier.executionMode
+          const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
+          return target?.executionMode ?? 'llm'
+        }
+        const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
+        return entry?.executionMode ?? 'llm'
+      }
+
+      const assertNotesStatelessLlmModel = async (
+        requestedModel: string | undefined,
+        conversationId: number | undefined,
+      ): Promise<void> => {
+        if (typeof ctx.host.listModels !== 'function') return
+        let catalog: ModelCatalog
+        try {
+          catalog = await ctx.host.listModels()
+        } catch (err) {
+          if (err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported')) return
+          throw err
+        }
+        let candidateModel = requestedModel?.trim() || undefined
+        if (candidateModel === undefined && conversationId !== undefined) {
+          const conv = getConversationOrUndefined(ctx.host, conversationId)
+          candidateModel = conv?.model?.trim() || undefined
+          if (candidateModel === undefined && conv?.profileId) {
+            try {
+              candidateModel = (await ctx.host.profiles.get(conv.profileId))?.model?.trim() || undefined
+            } catch (err) {
+              if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
+            }
+          }
+        }
+        if (candidateModel === undefined) {
+          candidateModel = catalog.defaultModel?.trim() || undefined
+        }
+        if (
+          candidateModel !== undefined &&
+          resolveNotesCatalogExecutionMode(catalog, candidateModel) === 'agent_turn'
+        ) {
+          throw new HelmxError(
+            'acp_stateless_completion_unsupported',
+            `Model '${candidateModel}' is an external agent_turn model and cannot perform stateless text completion; specify an LLM model explicitly or configure an LLM model for Notes`,
+            409,
+            { model: candidateModel },
+          )
+        }
       }
 
       const syncOnlineVaults = async (
@@ -1330,6 +1391,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
             userPromptParts.push('', 'Conversation transcript:', prepared.transcript)
 
             const requestedModel = input?.model?.trim() || undefined
+            await assertNotesStatelessLlmModel(requestedModel, conversationId)
             const rawCompletion = await ctx.host.completeText({
               conversationId,
               ...(requestedModel !== undefined ? { model: requestedModel } : {}),
@@ -1477,6 +1539,7 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
           const notesProfile = await ctx.host.profiles.get(NOTES_PROFILE_ID)
           const effectiveModel = input.model?.trim() || notesProfile?.model?.trim() || undefined
           const convId = input.conversationId ?? context.conversationId
+          await assertNotesStatelessLlmModel(effectiveModel, convId)
           const userPrompt = [
             typeof input.notePath === 'string' && input.notePath.trim() !== '' ? `Note path: ${input.notePath.trim()}\n` : '',
             `Instruction: ${instruction}`,

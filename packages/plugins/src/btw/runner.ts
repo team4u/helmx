@@ -12,10 +12,13 @@ import {
   HelmxError,
   isPluginSummaryActive,
   isProfileOwnerActive,
+  parseModelTierRef,
   type ConversationActionGuardCapability,
   type ConversationEntry,
   type ConversationSummary,
   type HelmxPluginContext,
+  type ModelCatalog,
+  type ModelExecutionMode,
   type PluginKvHandle,
   type PluginSessionDocHandle,
   type TurnOutcome,
@@ -206,6 +209,24 @@ const toKvRecord = (s: ManagedBtwSession): BtwKvRecord => ({
   parentProfileId: s.parentProfileId,
   ...(s.initialBaselineEntryId !== undefined ? { initialBaselineEntryId: s.initialBaselineEntryId } : {}),
 })
+
+function resolveBtwCatalogExecutionMode(
+  catalog: ModelCatalog,
+  modelRef: string | undefined,
+): ModelExecutionMode {
+  const trimmed = modelRef?.trim()
+  if (!trimmed) return 'llm'
+  const tierId = parseModelTierRef(trimmed)
+  if (tierId !== undefined) {
+    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
+    if (tier === undefined) return 'llm'
+    if (tier.executionMode !== undefined) return tier.executionMode
+    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
+    return target?.executionMode ?? 'llm'
+  }
+  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
+  return entry?.executionMode ?? 'llm'
+}
 
 export class BtwRunner {
   private readonly deps: BtwRunnerDeps
@@ -650,6 +671,7 @@ export class BtwRunner {
       let resolvedCrossTarget: { nodeId: string; sourceCwd: string } | undefined
       let crossParentEntries: ConversationEntry[] = []
       let crossPlanContext: UpstreamPlanContext | undefined
+      let crossTargetProfileModel: string | undefined
 
       // Validate cross-profile target and resolve node/cwd BEFORE destroying any existing #btw.
       if (isCrossProfile) {
@@ -659,6 +681,7 @@ export class BtwRunner {
             profileId: effectiveProfileId,
           })
         }
+        crossTargetProfileModel = targetProfile.model?.trim() || undefined
         const activePluginIds = new Set(
           this.deps.ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id),
         )
@@ -684,6 +707,43 @@ export class BtwRunner {
         const parentDetail = await this.deps.ctx.host.getConversationDetail(parentConversationId, { limit: 100 })
         crossParentEntries = parentDetail.entries
         crossPlanContext = await this.readParentPlanContext(parentConversationId)
+      }
+
+      // Guard against external agent_turn models BEFORE destroying any existing #btw or forking:
+      // external coding agents carry native write tools that bypass kernel read-only tool filtering.
+      if (typeof this.deps.ctx.host.listModels === 'function') {
+        let catalog: ModelCatalog | undefined
+        try {
+          catalog = await this.deps.ctx.host.listModels()
+        } catch (err) {
+          if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
+        }
+        if (catalog !== undefined) {
+          let candidateModel = effectiveModel
+          if (candidateModel === undefined) {
+            if (isCrossProfile) {
+              candidateModel = crossTargetProfileModel || catalog.defaultModel?.trim() || undefined
+            } else {
+              let parentProfileModel: string | undefined
+              if (!parent.model?.trim() && typeof this.deps.ctx.host.profiles?.get === 'function') {
+                try {
+                  parentProfileModel = (await this.deps.ctx.host.profiles.get(parent.profileId))?.model?.trim() || undefined
+                } catch (err) {
+                  if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
+                }
+              }
+              candidateModel = parent.model?.trim() || parentProfileModel || catalog.defaultModel?.trim() || undefined
+            }
+          }
+          if (candidateModel !== undefined && resolveBtwCatalogExecutionMode(catalog, candidateModel) === 'agent_turn') {
+            throw new HelmxError(
+              'btw_agent_turn_model_unsupported',
+              `Cannot run read-only /btw with external agent_turn model '${candidateModel}': external agents include native write tools that cannot be restricted by kernel tool filters; configure a dedicated read-only LLM model in builtin:btw settings (or pass --model <provider/model>)`,
+              409,
+              { parentConversationId, model: candidateModel },
+            )
+          }
+        }
       }
 
       // Replace any prior managed #btw on this parent before creating/forking cleanly.

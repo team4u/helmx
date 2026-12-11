@@ -14,6 +14,16 @@ import {
   type PluginActionCliPositionalSpec,
 } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
+import type { BackgroundPolicy } from './background.js'
+import {
+  InflightSubagentRegistry,
+  executeSubagentDispatch,
+  executeWorkflowGraphDispatch,
+  subagentInputSchema,
+  subagentOutputSchema,
+  workflowOutputSchema,
+  workflowToolInputSchema,
+} from './dispatch-core.js'
 import { WORKFLOW_SKILL_SOURCE_SCHEMA, type WorkflowService } from './runs/index.js'
 import { steerBackgroundSubagent } from './steer.js'
 import { switchWorkflowModel, type SwitchModelActionOutput } from './switch-model.js'
@@ -347,9 +357,29 @@ function runViewById(workflows: WorkflowService, runId: string): { run: Workflow
   }
 }
 
+const SUBAGENT_ACTION_INPUT_SCHEMA = s.extend(subagentInputSchema, {
+  conversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description: 'Parent conversation ID (inferred from current conversation or MCP token scope when omitted)',
+    }),
+  ),
+})
+
+const RUN_GRAPH_ACTION_INPUT_SCHEMA = s.extend(workflowToolInputSchema, {
+  conversationId: s.optional(
+    s.integer({
+      minimum: 1,
+      description: 'Parent conversation ID (inferred from current conversation or MCP token scope when omitted)',
+    }),
+  ),
+})
+
 export interface WorkflowActionDeps {
   workflows: WorkflowService
   assertCanSpawn(conversationId: number): void
+  resolveBackground: BackgroundPolicy['resolveBackground']
+  inflightSubagents?: InflightSubagentRegistry
   syncRunsDoc?: () => void
 }
 
@@ -368,7 +398,9 @@ function assertConversationIdConsistent(
 }
 
 export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowActionDeps): void {
-  const { workflows, assertCanSpawn, syncRunsDoc } = deps
+  const { workflows, assertCanSpawn, resolveBackground, syncRunsDoc } = deps
+  const inflightSubagents = deps.inflightSubagents ?? new InflightSubagentRegistry()
+  const dispatchDeps = { workflows, assertCanSpawn, resolveBackground, inflightSubagents, syncRunsDoc }
 
   ctx.action({
     id: 'list',
@@ -821,6 +853,69 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
       }
       syncRunsDoc?.()
       return { resumed, skipped }
+    },
+  })
+
+  ctx.action<Infer<typeof SUBAGENT_ACTION_INPUT_SCHEMA>, unknown>({
+    id: 'subagent',
+    description:
+      'Spawn a single subagent for a self-contained subtask (MCP/CLI/HTTP parity action for the native subagent tool; human-owned top-level conversations default to background async execution returning runId immediately and auto-reporting on completion, while automated sessions run synchronously)',
+    exposeToPrompt: false,
+    inputSchema: SUBAGENT_ACTION_INPUT_SCHEMA,
+    outputSchema: subagentOutputSchema,
+    cli: {
+      command: ['workflows', 'subagent'],
+      description: 'Spawn a subagent for a self-contained task attached to a conversation (--current or --conversation-id)',
+      timeoutMs: 0,
+    },
+    async handler(input, context) {
+      const { conversationId: inputConvId, ...rest } = input
+      assertConversationIdConsistent(inputConvId, context.conversationId)
+      const targetConversationId = inputConvId ?? context.conversationId
+      if (targetConversationId === undefined) {
+        throw new HelmxError(
+          'validation_error',
+          '缺少目标会话 conversationId（需在会话或 MCP 上下文调用，或显式传入 conversationId / --current）',
+          400,
+        )
+      }
+      const outcome = await executeSubagentDispatch(ctx, dispatchDeps, rest as Record<string, unknown>, {
+        conversationId: targetConversationId,
+        ...(context.signal !== undefined ? { signal: context.signal } : {}),
+      })
+      return outcome.payload
+    },
+  })
+
+  ctx.action<Infer<typeof RUN_GRAPH_ACTION_INPUT_SCHEMA>, unknown>({
+    id: 'run_graph',
+    description:
+      'Execute a deterministic SubagentWorkflow JS graph in a conversation (MCP/CLI/HTTP parity action for the native SubagentWorkflow tool; human-owned conversations default to background async execution returning the run handle immediately and auto-reporting on completion, while automated sessions run synchronously)',
+    exposeToPrompt: false,
+    inputSchema: RUN_GRAPH_ACTION_INPUT_SCHEMA,
+    outputSchema: workflowOutputSchema,
+    cli: {
+      command: ['workflows', 'run-graph'],
+      description: 'Run a deterministic SubagentWorkflow graph attached to a conversation (--current or --conversation-id)',
+      timeoutMs: 0,
+      jsonFileFields: ['args'],
+    },
+    async handler(input, context) {
+      const { conversationId: inputConvId, ...rest } = input
+      assertConversationIdConsistent(inputConvId, context.conversationId)
+      const targetConversationId = inputConvId ?? context.conversationId
+      if (targetConversationId === undefined) {
+        throw new HelmxError(
+          'validation_error',
+          '缺少目标会话 conversationId（需在会话或 MCP 上下文调用，或显式传入 conversationId / --current）',
+          400,
+        )
+      }
+      const outcome = await executeWorkflowGraphDispatch(dispatchDeps, rest as Record<string, unknown>, {
+        conversationId: targetConversationId,
+        ...(context.signal !== undefined ? { signal: context.signal } : {}),
+      })
+      return outcome.payload
     },
   })
 }

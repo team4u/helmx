@@ -211,6 +211,9 @@ export function projectTierEntries(tiers: Readonly<Record<string, ModelTierSpec>
       available: entry !== undefined && entry.available === true && !disabled,
       ...(disabled ? { disabled: true } : {}),
       ...(thinkingLevels ? { thinkingLevels } : {}),
+      ...(entry?.executionMode === 'agent_turn' ? { executionMode: entry.executionMode } : {}),
+      ...(entry?.defaultNodeId !== undefined ? { defaultNodeId: entry.defaultNodeId } : {}),
+      ...(entry?.defaultCwd !== undefined ? { defaultCwd: entry.defaultCwd } : {}),
     }
   })
 }

@@ -12,6 +12,7 @@ import {
   type ConversationEntry,
   type ConversationPatch,
   type ConversationSummary,
+  type ModelCatalog,
   type TurnSettledPayload,
 } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -176,7 +177,11 @@ interface TitleHarness {
   close: () => Promise<void>
 }
 
-async function openTitleHarness(options: { pluginOptions?: TitlePluginOptions; initialConfig?: Record<string, unknown> } = {}): Promise<TitleHarness> {
+async function openTitleHarness(options: {
+  pluginOptions?: TitlePluginOptions
+  initialConfig?: Record<string, unknown>
+  listModels?: () => Promise<ModelCatalog>
+} = {}): Promise<TitleHarness> {
   const dataDir = await makeTempDir('helmx-title-unit-')
   const conversations = new Map<number, ConversationSummary>()
   const entriesByConv = new Map<number, ConversationEntry[]>()
@@ -222,6 +227,7 @@ async function openTitleHarness(options: { pluginOptions?: TitlePluginOptions; i
       completeCalls.push(input)
       return await completeHandler(input)
     },
+    ...(options.listModels !== undefined ? { listModels: options.listModels } : {}),
     onEvent(type: string, listener: (payload: unknown) => Promise<void> | void): () => void {
       const set = listeners.get(type) ?? new Set()
       listeners.set(type, set)
@@ -493,6 +499,95 @@ test('lifecycle: liveTasks tracks active work, stop() aborts in-flight tasks, an
     await waitFor(() => h.completeCalls.length === 2)
     await h.close()
     assert.equal(h.completeCalls[1]!.signal?.aborted, true)
+  } finally {
+    await h.close()
+  }
+})
+
+test('T8 title agent_turn guard: auto falls back to available LLM or quietly skips when none; manual /title errors unless dedicated LLM is configured', async () => {
+  let catalog: ModelCatalog = {
+    models: [
+      { provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' },
+      { provider: 'openai', modelId: 'gpt-4o-mini', available: true },
+    ],
+    thinkingLevels: {},
+    defaultModel: 'acp/fake/m1',
+    modelTiers: [
+      { id: 'coding', model: 'acp/fake/m1', available: true, executionMode: 'agent_turn' },
+    ],
+  }
+
+  const h = await openTitleHarness({ listModels: async () => catalog })
+  try {
+    // 1. Auto mode with agent_turn conversation model + available global LLM -> falls back to LLM
+    const text1 = 'Refactor ACP process pool lifecycle'
+    const conv1 = makeConversationSummary({
+      id: 61,
+      title: deriveConversationTitle(text1),
+      model: 'tier/coding',
+      completionSeq: 1,
+      lastEntryId: 2,
+    })
+    h.conversations.set(61, conv1)
+    h.entriesByConv.set(61, [humanInputEntry('1', text1), assistantEntry('2', 'Refactored cleanly.')])
+    h.setCompleteHandler((req) => {
+      assert.equal(req.model, 'openai/gpt-4o-mini')
+      return 'ACP 进程池重构'
+    })
+    await h.host.runHook('turn_settled', settled(conv1, text1))
+    await waitFor(() => h.updateCalls.length === 1)
+    assert.equal(h.conversations.get(61)?.title, 'ACP 进程池重构')
+
+    // 2. Manual /title on agent_turn conversation without dedicated title LLM -> explicit 409 error
+    await assertRejectsCode(
+      () => h.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, { conversationId: 61 }),
+      'acp_stateless_completion_unsupported',
+      409,
+    )
+    assert.equal(h.completeCalls.length, 1, 'manual /title must reject before invoking completeText')
+
+    // 3. Auto mode when NO LLM is available -> quietly skips without calling completeText or throwing
+    catalog = {
+      models: [
+        { provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' },
+      ],
+      thinkingLevels: {},
+      defaultModel: 'acp/fake/m1',
+    }
+    const text2 = 'Investigate memory leak in worker pool'
+    const conv2 = makeConversationSummary({
+      id: 62,
+      title: deriveConversationTitle(text2),
+      model: 'acp/fake/m1',
+      completionSeq: 1,
+      lastEntryId: 2,
+    })
+    h.conversations.set(62, conv2)
+    h.entriesByConv.set(62, [humanInputEntry('1', text2), assistantEntry('2', 'Found root cause.')])
+    await h.host.runHook('turn_settled', settled(conv2, text2))
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(h.completeCalls.length, 1, 'auto-title must quietly skip when no LLM is available')
+    assert.equal(h.conversations.get(62)?.title, deriveConversationTitle(text2))
+
+    // 4. Configuring dedicated LLM title model enables manual /title even on an ACP conversation
+    catalog = {
+      models: [
+        { provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' },
+        { provider: 'openai', modelId: 'gpt-4o-mini', available: true },
+      ],
+      thinkingLevels: {},
+      defaultModel: 'acp/fake/m1',
+    }
+    await h.host.setConfig(TITLE_PLUGIN_ID, { model: 'openai/gpt-4o-mini' })
+    h.setCompleteHandler((req) => {
+      assert.equal(req.model, 'openai/gpt-4o-mini')
+      return '排查工作池内存泄漏'
+    })
+    const manualRes = (await h.host.invokeAction(TITLE_PLUGIN_ID, TITLE_ACTION_GENERATE, {
+      conversationId: 62,
+    })) as TitleGenerateResult
+    assert.equal(manualRes.changed, true)
+    assert.equal(manualRes.title, '排查工作池内存泄漏')
   } finally {
     await h.close()
   }

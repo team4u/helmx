@@ -2,6 +2,7 @@
 import {
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
+  MODEL_EXECUTION_MODES,
   MODEL_TIERS_CAPABILITY_ID,
   MODEL_TIER_DESCRIPTION_MAX_LENGTH,
   SCHEMA_PRIMITIVES,
@@ -80,6 +81,9 @@ const TIER_ENTRY_SCHEMA = s.object({
   available: s.boolean(),
   disabled: s.optional(s.boolean()),
   thinkingLevels: s.optional(s.array(s.string())),
+  executionMode: s.optional(s.enum(MODEL_EXECUTION_MODES)),
+  defaultNodeId: s.optional(s.string()),
+  defaultCwd: s.optional(s.string()),
 })
 const TEMPLATE_SCHEMA = s.object({
   id: s.string(),

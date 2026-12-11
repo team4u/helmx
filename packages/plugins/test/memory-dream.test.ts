@@ -1363,3 +1363,88 @@ test('dream 长会话采集与触发：assistantText 采集 / pi.compaction 摘�
   await abortPending
   assert.equal(h2.events.length, eventsBeforeStop)
 })
+
+test('T8 memory dream agent_turn guard: skips Dream cleanly when default/conversation model is agent_turn without dedicated LLM, and proceeds when dedicated dreamModel LLM is configured', async (t) => {
+  const dir = scratchDir(t, 'memory-dream-agent-turn')
+  const clock = new FakeClock(T0)
+  const docs = new MemoryDocStore()
+  const profiles = new ProfileService(dir)
+  await profiles.ensureDefault()
+  const store = new MemoryStore(createProfileFileHost(dir, profiles))
+  await store.updateMemory('assistant', '# Memory\n- Prefer strict TypeScript', 'replace')
+  seedEngineCandidates(dir, 'assistant', [
+    { id: 'c1', conversationId: 1, conversationTitle: 'ACP chat', humanText: 'Always keep diffs minimal', collectedAt: T0 },
+  ])
+
+  let configuredDreamModel: string | undefined
+  let completeCalls = 0
+  let listModelsImpl: () => Promise<import('@helmx/protocol').ModelCatalog> = async () => ({
+    models: [
+      { provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' },
+      { provider: 'openai', modelId: 'gpt-4o-mini', available: true },
+    ],
+    thinkingLevels: {},
+    defaultModel: 'acp/fake/m1',
+  })
+
+  let dreamDocState: DreamDoc = {
+    version: 1,
+    config: { enabled: true, hour: 3, timezone: 'UTC' },
+    runs: {},
+  }
+  const dreamDocHandle = {
+    get: () => dreamDocState,
+    set: (v: DreamDoc) => { dreamDocState = v },
+    update: (fn: (cur: DreamDoc) => DreamDoc) => { dreamDocState = fn(dreamDocState) },
+    flush: async () => {},
+  }
+  void docs
+
+  const engine = createDreamEngine(
+    {
+      dataDir: join(dir, 'plugins', 'builtin%3Amemory'),
+      doc: dreamDocHandle,
+      redact: (s) => s,
+      atomicWriteFile: async (p, c) => { writeFileSync(p, c, 'utf8') },
+      completeText: async () => {
+        completeCalls += 1
+        if (!configuredDreamModel) {
+          throw new HelmxError('acp_stateless_completion_unsupported', 'stateless completion unsupported', 409)
+        }
+        return JSON.stringify({ memory: '# Memory\n- Prefer strict TypeScript\n- Keep diffs minimal' })
+      },
+      getDreamModel: () => configuredDreamModel,
+      listModels: () => listModelsImpl(),
+      listConversations: () => [makeConversationSummary({ id: 1, profileId: 'assistant', model: 'acp/fake/m1' })],
+      getConversation: () => makeConversationSummary({ id: 1, profileId: 'assistant', model: 'acp/fake/m1' }),
+      store,
+      profiles: { list: async () => profiles.list() },
+      isMemoryEnabled: () => true,
+      emitError: () => { throw new Error('should not emit error on agent_turn skip') },
+      emitWarning: () => {},
+    },
+    { clock: clock.api },
+  )
+  t.onTestFinished(() => engine.stop().catch(() => {}))
+
+  // 1. Pre-check via listModels skips Dream cleanly without invoking completeText
+  const skipped1 = await engine.dreamFor('assistant', 'schedule')
+  assert.equal(skipped1.ran, false)
+  assert.equal(skipped1.reason, 'agent_turn_model_unsupported')
+  assert.equal(completeCalls, 0)
+  assert.equal(readCandidates(dir, 'assistant').length, 1, 'candidates preserved when skipped')
+
+  // 2. Defense-in-depth: even if listModels is unwired (501), 409 acp_stateless_completion_unsupported skips cleanly without throwing
+  listModelsImpl = async () => { throw new HelmxError('not_supported', 'unwired', 501) }
+  const skipped2 = await engine.dreamFor('assistant', 'schedule')
+  assert.equal(skipped2.ran, false)
+  assert.equal(skipped2.reason, 'agent_turn_model_unsupported')
+  assert.equal(completeCalls, 1)
+
+  // 3. Dedicated dreamModel LLM configured -> Dream proceeds normally
+  configuredDreamModel = 'openai/gpt-4o-mini'
+  const applied = await engine.dreamFor('assistant', 'manual')
+  assert.equal(applied.ran, true)
+  assert.equal(applied.applied, true)
+  assert.equal(completeCalls, 2)
+})

@@ -583,6 +583,7 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
             const raw = (ctx.getConfig() as { dreamModel?: unknown }).dreamModel
             return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined
           },
+          listModels: () => ctx.host.listModels(),
           listConversations: (f) => ctx.host.listConversations(f),
           getConversation: (id) => getConversationOrUndefined(ctx.host, id),
           store,

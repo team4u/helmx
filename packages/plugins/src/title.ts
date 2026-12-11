@@ -1,7 +1,13 @@
 /**
  * builtin:title: silent first-turn conversation titling + `/title` on-demand refresh command.
  */
-import { HelmxError, type PluginDefinition } from '@helmx/protocol'
+import {
+  HelmxError,
+  parseModelTierRef,
+  type ModelCatalog,
+  type ModelExecutionMode,
+  type PluginDefinition,
+} from '@helmx/protocol'
 import {
   asDeletedConversationId,
   errorMessageOf,
@@ -68,6 +74,50 @@ interface AutoWriteGuard {
 interface TrackedTask<T> {
   controller: AbortController
   promise: Promise<T>
+}
+
+function resolveCatalogExecutionMode(
+  catalog: ModelCatalog,
+  modelRef: string | undefined,
+): ModelExecutionMode {
+  const trimmed = modelRef?.trim()
+  if (!trimmed) return 'llm'
+  const tierId = parseModelTierRef(trimmed)
+  if (tierId !== undefined) {
+    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
+    if (tier === undefined) return 'llm'
+    if (tier.executionMode !== undefined) return tier.executionMode
+    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
+    return target?.executionMode ?? 'llm'
+  }
+  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
+  return entry?.executionMode ?? 'llm'
+}
+
+function isAvailableLlmModel(catalog: ModelCatalog, modelRef: string | undefined): string | undefined {
+  const trimmed = modelRef?.trim()
+  if (!trimmed) return undefined
+  const tierId = parseModelTierRef(trimmed)
+  const concreteRef =
+    tierId !== undefined
+      ? catalog.modelTiers?.find((entry) => entry.id === tierId)?.model
+      : trimmed
+  if (!concreteRef) return undefined
+  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === concreteRef)
+  if (entry === undefined || entry.available !== true || entry.disabled === true) return undefined
+  if (entry.executionMode === 'agent_turn') return undefined
+  return `${entry.provider}/${entry.modelId}`
+}
+
+function findFallbackAvailableLlmModel(catalog: ModelCatalog): string | undefined {
+  const preferred =
+    isAvailableLlmModel(catalog, catalog.defaultCompactionModel) ??
+    isAvailableLlmModel(catalog, catalog.defaultModel)
+  if (preferred !== undefined) return preferred
+  const first = catalog.models.find(
+    (m) => m.available === true && m.disabled !== true && m.executionMode !== 'agent_turn',
+  )
+  return first !== undefined ? `${first.provider}/${first.modelId}` : undefined
 }
 
 function titleAbortedError(conversationId: number): HelmxError {
@@ -181,6 +231,53 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
         }
 
         const configuredModel = configuredModelOf()
+        let effectiveCompleteModel = configuredModel
+
+        if (typeof ctx.host.listModels === 'function') {
+          let catalog: ModelCatalog | undefined
+          try {
+            catalog = await ctx.host.listModels()
+          } catch (err) {
+            if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
+          }
+          if (stopping || controller.signal.aborted) {
+            if (mode === 'auto') return undefined
+            throw titleAbortedError(conversationId)
+          }
+
+          if (catalog !== undefined) {
+            let targetModelRef = configuredModel
+            if (targetModelRef === undefined) {
+              const conv = getConversationOrUndefined(ctx.host, conversationId)
+              let profileModel: string | undefined
+              if (!conv?.model?.trim() && conv?.profileId && typeof ctx.host.profiles?.get === 'function') {
+                try {
+                  profileModel = (await ctx.host.profiles.get(conv.profileId))?.model?.trim()
+                } catch (err) {
+                  if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
+                }
+              }
+              targetModelRef = conv?.model?.trim() || profileModel || catalog.defaultModel?.trim() || undefined
+            }
+
+            if (targetModelRef !== undefined && resolveCatalogExecutionMode(catalog, targetModelRef) === 'agent_turn') {
+              if (mode === 'auto') {
+                if (configuredModel !== undefined) return undefined
+                const fallbackLlm = findFallbackAvailableLlmModel(catalog)
+                if (fallbackLlm === undefined) return undefined
+                effectiveCompleteModel = fallbackLlm
+              } else {
+                throw new HelmxError(
+                  'acp_stateless_completion_unsupported',
+                  `Current conversation model '${targetModelRef}' is an external agent_turn model and cannot perform stateless /title generation; configure a dedicated LLM title model in builtin:title settings`,
+                  409,
+                  { conversationId, model: targetModelRef },
+                )
+              }
+            }
+          }
+        }
+
         const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
         deadline.unref?.()
         let raw: string
@@ -188,7 +285,7 @@ export function createTitlePlugin(options: TitlePluginOptions = {}): PluginDefin
           raw = await raceWithAbort(
             ctx.host.completeText({
               conversationId,
-              ...(configuredModel !== undefined ? { model: configuredModel } : {}),
+              ...(effectiveCompleteModel !== undefined ? { model: effectiveCompleteModel } : {}),
               systemPrompt: TITLE_SYSTEM_PROMPT,
               text: buildTitleUserPrompt(transcript.turns),
               maxTokens: TITLE_MAX_TOKENS,

@@ -489,6 +489,7 @@ describe('BtwRunner lifecycle & guards', () => {
     config?: { model?: string; timeoutMs?: number; idleTtlMs?: number }
     profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; nodeId?: string; cwd?: string; model?: string }>
     plugins?: Array<{ id: string; enabled: boolean }>
+    modelCatalog?: import('@helmx/protocol').ModelCatalog
     planView?: unknown
     resolveSpawnError?: Error
     redact?: (s: string) => string
@@ -565,6 +566,7 @@ describe('BtwRunner lifecycle & guards', () => {
           return isClosing
         },
         redact: opts.redact ?? ((s: string) => s),
+        ...(opts.modelCatalog !== undefined ? { listModels: async () => opts.modelCatalog! } : {}),
         getConversation: (id: number) => {
           const c = convs.get(id)
           if (!c) throw new HelmxError('not_found', `missing #${id}`, 404)
@@ -1401,5 +1403,49 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(h.convs.has(btwId), false, 'join with dismiss:true must delete #btw')
     assert.equal(h.docMap.get(10) ?? null, null)
     assert.ok(h.deliveredReports[1]!.text.includes('<selected_points count="1">\n- Fix lock order\n</selected_points>'))
+  })
+
+  test('T8 btw agent_turn guard: rejects /btw when parent effective model is agent_turn without dedicated LLM, and succeeds when dedicated btw LLM is configured', async () => {
+    const modelCatalog: import('@helmx/protocol').ModelCatalog = {
+      models: [
+        { provider: 'acp', modelId: 'fake/m1', available: true, executionMode: 'agent_turn' },
+        { provider: 'openai', modelId: 'gpt-4o-mini', available: true },
+      ],
+      thinkingLevels: {},
+      defaultModel: 'acp/fake/m1',
+      modelTiers: [
+        { id: 'coding', model: 'acp/fake/m1', available: true, executionMode: 'agent_turn' },
+      ],
+    }
+
+    // 1. Parent uses `acp/fake/m1` (or `tier/coding`) with no dedicated btw LLM -> explicit 409 error, no fork/create
+    const h1 = createRunnerHarness({ modelCatalog })
+    h1.convs.set(10, makeConv(10, { title: 'ACP Parent', model: 'tier/coding' }))
+    await assert.rejects(
+      () => h1.runner.ask(10, { question: 'Explain this file' }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.status === 409 &&
+        err.code === 'btw_agent_turn_model_unsupported' &&
+        err.message.includes('builtin:btw'),
+    )
+    assert.equal(h1.forkParents.length, 0)
+    assert.equal(h1.createdInits.length, 0)
+
+    // 2. Explicit LLM override via input.model succeeds on ACP parent
+    const resOverride = await h1.runner.ask(10, {
+      question: 'Explain this file',
+      model: 'openai/gpt-4o-mini',
+      wait: false,
+    })
+    assert.equal(resOverride.status, 'working')
+    assert.ok(resOverride.btwConversationId !== undefined)
+
+    // 3. Dedicated LLM configured in builtin:btw plugin config succeeds on ACP parent
+    const h2 = createRunnerHarness({ modelCatalog, config: { model: 'openai/gpt-4o-mini' } })
+    h2.convs.set(10, makeConv(10, { title: 'ACP Parent', model: 'acp/fake/m1' }))
+    const resConfig = await h2.runner.ask(10, { question: 'Quick check', wait: false })
+    assert.equal(resConfig.status, 'working')
+    assert.ok(resConfig.btwConversationId !== undefined)
   })
 })

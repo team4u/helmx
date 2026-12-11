@@ -13,6 +13,7 @@ import { test } from 'vitest'
 import {
   HelmxError,
   type ConversationSummary,
+  type ModelCatalog,
   type PluginActionContext,
   type PluginClientContext as PluginClientContextType,
   type Profile,
@@ -281,6 +282,7 @@ class MockSwarmMemberDriver implements SwarmMemberDriverCapability {
 
 interface TestHarnessOptions {
   driver?: MockSwarmMemberDriver
+  modelCatalog?: ModelCatalog
   maxPeerHopsWithoutCoordinator?: number
   worktreeDirty?: boolean
   worktreeUnmergedCommits?: number
@@ -382,6 +384,9 @@ function createSwarmExternalHarness(dataDir: string, options: TestHarnessOptions
       profiles: {
         get: async (id: string) => profiles.get(id),
       },
+      ...(options.modelCatalog !== undefined
+        ? { listModels: async () => options.modelCatalog! }
+        : {}),
       skills: {
         list: async () => [
           { id: 'notes', name: 'Notes', description: 'Notes skill', managedByPlugin: 'builtin:notes' },
@@ -626,6 +631,7 @@ function createSwarmExternalHarness(dataDir: string, options: TestHarnessOptions
 
   return {
     driver,
+    profiles,
     coordinator: coordinatorRef,
     groups: groupsRuntime,
     groupHandlers,
@@ -1336,4 +1342,129 @@ test('swarm-external-driver: Profile.skills undefined defaults to all active ski
   for (const base of SWARM_EXTERNAL_WORKER_BASE_ACTIONS) {
     assert.ok(planActions.includes(base))
   }
+})
+
+test('T11 swarm-external-driver: routes ACP Swarm workers by resolved model & tier/* dereferencing and rejects legacy agentType acp:<id>', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-acp-model-'))
+  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+
+  const acpDriver = new MockSwarmMemberDriver('acp:', 'remote-node', '/srv/remote-repo')
+  const modelCatalog: ModelCatalog = {
+    models: [
+      {
+        provider: 'acp',
+        modelId: 'remote-codex/m1',
+        available: true,
+        executionMode: 'agent_turn',
+      },
+      {
+        provider: 'acp',
+        modelId: 'remote-codex/m2',
+        available: true,
+        executionMode: 'agent_turn',
+      },
+      {
+        provider: 'acp',
+        modelId: 'remote-codex/default',
+        available: true,
+        executionMode: 'agent_turn',
+      },
+      {
+        provider: 'openai',
+        modelId: 'gpt-5',
+        available: true,
+      },
+    ],
+    thinkingLevels: {
+      'acp/remote-codex/m1': ['off', 'low', 'high'],
+      'acp/remote-codex/m2': ['off', 'medium'],
+    },
+    defaultModel: 'tier/coding',
+    modelTiers: [
+      {
+        id: 'coding',
+        model: 'acp/remote-codex/m1',
+        thinkingLevel: 'high',
+        available: true,
+        thinkingLevels: ['off', 'low', 'high'],
+      },
+      {
+        id: 'fast-acp',
+        model: 'acp/remote-codex/m2',
+        thinkingLevel: 'medium',
+        available: true,
+        thinkingLevels: ['off', 'medium'],
+      },
+    ],
+  }
+
+  const h = createSwarmExternalHarness(dataDir, { driver: acpDriver, modelCatalog })
+  const group = await h.groupHandlers.createGroup({ title: 'ACP Model Routing' }, 1)
+
+  // 1. Legacy `agentType: 'acp:<id>'` is explicitly rejected (no backward-compat shim)
+  await assert.rejects(
+    () =>
+      h.workerHandlers.dispatchWorker(
+        { groupId: group.groupId, name: 'legacy-acp', agentType: 'acp:remote-codex', prompt: 'old style' },
+        1,
+      ),
+    (err: unknown) =>
+      err instanceof HelmxError && err.status === 400 && err.code === 'validation_error' && err.message.includes('acp/remote-codex'),
+  )
+
+  // 2. Dispatch via `model: 'tier/coding'` -> dereferences to `acp/remote-codex/m1`, inherits tier effort `'high'`, resolves remote default target
+  const viaTier = await h.workerHandlers.dispatchWorker(
+    { groupId: group.groupId, name: 'tier-coder', model: 'tier/coding', prompt: 'Implement slice via tier' },
+    1,
+  )
+  assert.equal(viaTier.driver, 'external')
+  assert.equal(viaTier.agentType, 'acp:remote-codex')
+  assert.ok(viaTier.executionId)
+  assert.equal(acpDriver.spawnRequests.length, 1)
+  assert.equal(acpDriver.spawnRequests[0]?.agentType, 'acp:remote-codex')
+  assert.equal(acpDriver.spawnRequests[0]?.model, 'm1')
+  assert.equal(acpDriver.spawnRequests[0]?.effort, 'high')
+  assert.equal(acpDriver.spawnRequests[0]?.nodeId, 'remote-node')
+  assert.equal(acpDriver.spawnRequests[0]?.cwd, '/srv/remote-repo')
+
+  // 3. Dispatch via direct `model: 'acp/remote-codex/default'` -> strips `'default'` to `model: undefined`
+  const viaDefault = await h.workerHandlers.dispatchWorker(
+    { groupId: group.groupId, name: 'default-coder', model: 'acp/remote-codex/default', prompt: 'Use default model' },
+    1,
+  )
+  assert.equal(viaDefault.driver, 'external')
+  assert.equal(acpDriver.spawnRequests[1]?.agentType, 'acp:remote-codex')
+  assert.equal(acpDriver.spawnRequests[1]?.model, undefined)
+
+  // 4. Omit `model` when profile has no model -> inherits global `defaultModel: 'tier/coding'` -> `AcpSwarmMemberDriver`
+  h.profiles.set('bare-profile', { id: 'bare-profile', name: 'Bare' } as Profile)
+  const viaGlobalDefault = await h.workerHandlers.dispatchWorker(
+    { groupId: group.groupId, name: 'global-coder', profileId: 'bare-profile', prompt: 'Inherit global default tier' },
+    1,
+  )
+  assert.equal(viaGlobalDefault.driver, 'external')
+  assert.equal(viaGlobalDefault.agentType, 'acp:remote-codex')
+  assert.equal(acpDriver.spawnRequests[2]?.model, 'm1')
+  assert.equal(acpDriver.spawnRequests[2]?.effort, 'high')
+
+  // 5. `switchWorkerModel` with `tier/fast-acp` dereferences tier, strips `acp/remote-codex/` prefix, and inherits effort `'medium'`
+  const switched = await h.workerHandlers.switchWorkerModel(
+    { groupId: group.groupId, name: 'tier-coder', model: 'tier/fast-acp' },
+    1,
+  )
+  assert.equal(switched.model, 'm2')
+  assert.equal(switched.effort, 'medium')
+  assert.equal(acpDriver.switchModelCalls.length, 1)
+  assert.equal(acpDriver.switchModelCalls[0]?.spec.model, 'm2')
+  assert.equal(acpDriver.switchModelCalls[0]?.spec.effort, 'medium')
+
+  // 6. `switchWorkerModel` rejects cross-agent (`acp/other/m1`) and non-ACP (`openai/gpt-5`) switches
+  await assert.rejects(
+    () => h.workerHandlers.switchWorkerModel({ groupId: group.groupId, name: 'tier-coder', model: 'acp/other/m1' }, 1),
+    (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'unsupported_runtime',
+  )
+  await assert.rejects(
+    () => h.workerHandlers.switchWorkerModel({ groupId: group.groupId, name: 'tier-coder', model: 'openai/gpt-5' }, 1),
+    (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'unsupported_runtime',
+  )
 })

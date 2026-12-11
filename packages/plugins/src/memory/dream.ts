@@ -11,8 +11,11 @@ import { randomUUID } from 'node:crypto'
 import {
   HelmxError,
   isJsonObject,
+  parseModelTierRef,
   type ConversationListFilter,
   type ConversationSummary,
+  type ModelCatalog,
+  type ModelExecutionMode,
   type PluginDocHandle,
   type TurnSettledPayload,
 } from '@helmx/protocol'
@@ -158,6 +161,7 @@ export interface DreamHostPorts {
     signal?: AbortSignal
   }): Promise<string>
   getDreamModel?(): string | undefined
+  listModels?(): Promise<ModelCatalog>
   listConversations(filter?: ConversationListFilter): ConversationSummary[]
   getConversation(id: number): ConversationSummary | undefined
   store: {
@@ -171,7 +175,7 @@ export interface DreamHostPorts {
       opts?: { guard?: () => boolean },
     ): Promise<DreamCommitResult>
   }
-  profiles: { list(): Promise<Array<{ id: string }>> }
+  profiles: { list(): Promise<Array<{ id: string; model?: string }>> }
   isMemoryEnabled(profileId: string): boolean
   emitError(title: string, detail: unknown): void
   emitWarning(title: string, detail: unknown): void
@@ -187,6 +191,24 @@ export interface DreamRuntime {
   stop(): Promise<void>
   liveTasks(): string[]
   settle(): Promise<void>
+}
+
+function resolveDreamModelExecutionMode(
+  catalog: ModelCatalog,
+  modelRef: string | undefined,
+): ModelExecutionMode {
+  const trimmed = modelRef?.trim()
+  if (!trimmed) return 'llm'
+  const tierId = parseModelTierRef(trimmed)
+  if (tierId !== undefined) {
+    const tier = catalog.modelTiers?.find((entry) => entry.id === tierId)
+    if (tier === undefined) return 'llm'
+    if (tier.executionMode !== undefined) return tier.executionMode
+    const target = catalog.models.find((m) => `${m.provider}/${m.modelId}` === tier.model)
+    return target?.executionMode ?? 'llm'
+  }
+  const entry = catalog.models.find((m) => `${m.provider}/${m.modelId}` === trimmed)
+  return entry?.executionMode ?? 'llm'
 }
 
 export const dreamBudgetChars = (currentLength: number): number =>
@@ -967,9 +989,42 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
     }
 
     if (controller.signal.aborted) throw dreamAbortedError()
+    const configuredModel = ports.getDreamModel?.()?.trim() || undefined
+
+    const skipForAgentTurnModel = async (modelRef: string | undefined): Promise<DreamRunSummary> => {
+      const label = modelRef ? `'${ports.redact(modelRef)}'` : 'default model'
+      process.stderr.write(
+        `[memory-dream] skipping dream for profile=${profileId}: effective model ${label} is an external agent_turn model and no dedicated LLM dreamModel is configured\n`,
+      )
+      return finish('agent_turn_model_unsupported', {
+        candidateCount: candidates.length,
+        beforeChars: snapshot.memory.length,
+      })
+    }
+
+    if (configuredModel === undefined && typeof ports.listModels === 'function') {
+      let catalog: ModelCatalog | undefined
+      try {
+        catalog = await ports.listModels()
+      } catch (err) {
+        if (!(err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported'))) throw err
+      }
+      if (controller.signal.aborted) throw dreamAbortedError()
+      if (catalog !== undefined) {
+        let profileModel: string | undefined
+        if (!modelConv.model?.trim()) {
+          const profiles = await ports.profiles.list()
+          profileModel = profiles.find((p) => p.id === profileId)?.model?.trim()
+        }
+        const effectiveModelRef = modelConv.model?.trim() || profileModel || catalog.defaultModel?.trim() || undefined
+        if (effectiveModelRef !== undefined && resolveDreamModelExecutionMode(catalog, effectiveModelRef) === 'agent_turn') {
+          return skipForAgentTurnModel(effectiveModelRef)
+        }
+      }
+    }
+
     const deadline = setTimeout(() => controller.abort(), modelTimeoutMs)
     deadline.unref?.()
-    const configuredModel = ports.getDreamModel?.()?.trim()
 
     const callModel = async (systemPrompt: string, text: string): Promise<string> => {
       if (controller.signal.aborted) throw dreamAbortedError()
@@ -1006,6 +1061,14 @@ export function createDreamEngine(ports: DreamHostPorts, options: DreamEngineOpt
         buildDreamUserText(snapshot.memory, shownTopics, indexOnlyTopics, sent, coreBudget),
       )
     } catch (err) {
+      if (
+        configuredModel === undefined &&
+        err instanceof HelmxError &&
+        (err.code === 'acp_stateless_completion_unsupported' || err.code === 'stateless_completion_unsupported')
+      ) {
+        clearTimeout(deadline)
+        return skipForAgentTurnModel(modelConv.model)
+      }
       return failModelCall(err)
     }
 

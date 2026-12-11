@@ -1830,3 +1830,53 @@ test('onTurnSettled dual-track reconcile: direct kernel write/edit/delete in not
   )
   assert.equal((await runGit(h.vaultDir, ['ls-files'])).includes('topics/Direct Tool Note.md'), false)
 })
+
+test('T8 notes agent_turn guard: rewrite_selection returns 409 acp_stateless_completion_unsupported when default model is agent_turn, while explicit LLM succeeds', async (t) => {
+  const { fauxProvider } = await import('@earendil-works/pi-ai/providers/faux')
+  const dir = await openNotesTestDir(t, 'helmx-notes-agent-turn-')
+  let agentTurnStreamCalls = 0
+  const fakeAcp = fauxProvider({ provider: 'acp', models: [{ id: 'fake/m1', name: 'Fake ACP m1' }] })
+  fakeAcp.setResponses([
+    () => {
+      agentTurnStreamCalls += 1
+      return fauxAssistantMessage('must never run')
+    },
+  ])
+  const agentTurnProviderPlugin = {
+    id: 'test:agent-turn-provider',
+    name: 'Test Agent Turn Provider',
+    description: 'Registers an executionMode: agent_turn provider for T8',
+    version: '0.1.0',
+    definePlugin(ctx: { provider: (provider: unknown, options?: unknown) => void }) {
+      ctx.provider(fakeAcp.provider, {
+        executionMode: 'agent_turn',
+        disableAutoCompaction: true,
+        statelessCompletionErrorCode: 'acp_stateless_completion_unsupported',
+      })
+    },
+  }
+
+  const rt = await openMinimalRuntime([agentTurnProviderPlugin as never, createNotesPlugin()], { dataDir: dir })
+  t.onTestFinished(() => rt.close())
+
+  // Set global default model to agent_turn `acp/fake/m1`
+  await rt.kernel.models.setDefaultModel('acp/fake/m1')
+
+  // 1. rewrite_selection without explicit LLM -> 409 acp_stateless_completion_unsupported (never spawns provider)
+  await assertRejectsCode(
+    () => rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', { text: 'Original sentence.', preset: 'concise' }),
+    'acp_stateless_completion_unsupported',
+    409,
+  )
+  assert.equal(agentTurnStreamCalls, 0)
+
+  // 2. rewrite_selection WITH explicit LLM model -> succeeds cleanly
+  rt.faux.setResponses([fauxAssistantMessage('Concise sentence.')])
+  const ok = (await rt.kernel.plugins.invokeAction(NOTES_PLUGIN_ID, 'rewrite_selection', {
+    text: 'Original sentence.',
+    preset: 'concise',
+    model: 'faux/faux-1',
+  })) as RewriteSelectionResult
+  assert.equal(ok.proposedText, 'Concise sentence.')
+  assert.equal(agentTurnStreamCalls, 0)
+})

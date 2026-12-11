@@ -40,6 +40,7 @@ import {
 import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from './workflow/actions.js'
 import { createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
 import { createManagedSubagentRegistry, type ManagedSubagentEntry } from './workflow/depth.js'
+import { InflightSubagentRegistry } from './workflow/dispatch-core.js'
 import { registerWorkflowHooks } from './workflow/hooks.js'
 import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
 import {
@@ -290,10 +291,12 @@ export function createWorkflowPlugin(): PluginDefinition {
         },
       })
 
+      const inflightSubagents = new InflightSubagentRegistry()
       registerWorkflowTools(ctx, {
         workflows,
         assertCanSpawn: (conversationId) => registry.assertCanSpawn(conversationId),
         resolveBackground: (conversationId, explicit) => backgroundPolicy.resolveBackground(conversationId, explicit),
+        inflightSubagents,
       })
       ctx.provide<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID, {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES],
@@ -315,6 +318,8 @@ export function createWorkflowPlugin(): PluginDefinition {
       registerWorkflowActions(ctx, {
         workflows,
         assertCanSpawn: (conversationId) => registry.assertCanSpawn(conversationId),
+        resolveBackground: (conversationId, explicit) => backgroundPolicy.resolveBackground(conversationId, explicit),
+        inflightSubagents,
       })
 
       registerWorkflowUi(ctx)
