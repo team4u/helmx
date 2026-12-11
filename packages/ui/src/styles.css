@@ -26,6 +26,7 @@
 @import './primitives/List.css' layer(ui-primitives);
 @import './primitives/DataTable.css' layer(ui-primitives);
 @import './primitives/Screen.css' layer(ui-primitives);
+@import './primitives/PaneToolbar.css' layer(ui-primitives);
 @import './primitives/Overlays.css' layer(ui-primitives);
 @import './primitives/ModalDialog.css' layer(ui-primitives);
 @import './primitives/DetailDrawer.css' layer(ui-primitives);

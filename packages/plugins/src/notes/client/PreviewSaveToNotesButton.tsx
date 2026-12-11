@@ -105,7 +105,7 @@ function buildSourceKey(source: PreviewToolbarSlotProps['source']): string {
 }
 
 export function PreviewSaveToNotesButton(props: PreviewSaveToNotesButtonProps): ReactNode {
-  const { source, markdown, loaded, textExceeded, surface, onImported } = props
+  const { source, markdown, loaded, textExceeded, onImported } = props
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const [pending, setPending] = useState(false)
@@ -153,7 +153,6 @@ export function PreviewSaveToNotesButton(props: PreviewSaveToNotesButtonProps): 
   if (!canImport) return null
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const buttonClassName = surface === 'modal' ? 'preview-toolbar-action-btn' : 'preview-surface-notes-btn'
 
   const runImport = async (vaultId?: string): Promise<void> => {
     if (inFlightRef.current) return
@@ -197,7 +196,6 @@ export function PreviewSaveToNotesButton(props: PreviewSaveToNotesButtonProps): 
         variant="secondary"
         size="sm"
         icon={<HelmxIcon name="check" size={12} />}
-        className={buttonClassName}
         data-notes-preview-open="true"
         title={openLabel}
         aria-label={openLabel}
@@ -221,7 +219,6 @@ export function PreviewSaveToNotesButton(props: PreviewSaveToNotesButtonProps): 
             size="sm"
             pending={pending}
             icon={<HelmxIcon name="notebook-pen" size={12} />}
-            className={buttonClassName}
             data-notes-preview-save="true"
             title={label}
             aria-label={label}
@@ -261,7 +258,6 @@ export function PreviewSaveToNotesButton(props: PreviewSaveToNotesButtonProps): 
       size="sm"
       pending={pending}
       icon={<HelmxIcon name="notebook-pen" size={12} />}
-      className={buttonClassName}
       data-notes-preview-save="true"
       title={label}
       aria-label={label}

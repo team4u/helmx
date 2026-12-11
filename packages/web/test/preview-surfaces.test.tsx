@@ -179,9 +179,11 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
       )
       assert.ok(pane !== null, 'root preview-surface-pane rendered')
       assert.ok(pane.querySelector('header.pane-topbar.preview-surface-topbar') === null, 'no duplicate 46px .pane-topbar rendered')
-      const topbar = pane.querySelector<HTMLElement>('.preview-surface-toolbar')
-      assert.ok(topbar !== null, 'compact .preview-surface-toolbar rendered')
-      const titleEl = topbar.querySelector<HTMLElement>('.preview-surface-path')
+      const topbar = pane.querySelector<HTMLElement>('.preview-surface-toolbar.helmx-pane-toolbar[role="toolbar"]')
+      assert.ok(topbar !== null, 'compact .preview-surface-toolbar rendered via <PaneToolbar>')
+      const metaSlot = topbar.querySelector<HTMLElement>('.helmx-pane-toolbar-meta')
+      assert.ok(metaSlot !== null, 'meta slot rendered')
+      const titleEl = metaSlot.querySelector<HTMLElement>('.preview-surface-path')
       assert.ok(titleEl !== null && titleEl.getAttribute('title') === 'docs/guide.md')
       assert.ok(
         pane.querySelector('.preview-modal-body.preview-surface-body .preview-modal-loading') !== null,
@@ -201,25 +203,30 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
         pane.querySelector('.artifact-markdown-preview') !== null,
         'Markdown rich view renders once loaded',
       )
+      const startSlot = topbar.querySelector<HTMLElement>('.helmx-pane-toolbar-start')
+      const actionsSlot = topbar.querySelector<HTMLElement>('.helmx-pane-toolbar-actions')
+      assert.ok(startSlot !== null && actionsSlot !== null, 'start and actions slots rendered')
       assert.ok(
-        topbar.querySelector('.helmx-tabs-segmented.helmx-tabs-sm') !== null,
-        'Markdown Rich/Source SegmentedControl renders at sm tier',
+        startSlot.querySelector('.helmx-tabs-segmented.helmx-tabs-sm') !== null,
+        'Markdown Rich/Source SegmentedControl renders in start slot at sm tier',
       )
       assert.ok(
-        topbar.querySelector('.conversation-outline-trigger') !== null,
-        'MarkdownOutlinePopover renders for headed markdown',
+        startSlot.querySelector('.conversation-outline-trigger') !== null,
+        'MarkdownOutlinePopover renders in start slot for headed markdown',
       )
       assert.ok(
-        topbar.querySelector('button[aria-label="Refresh file"]') !== null,
-        'manual refresh IconButton rendered',
+        actionsSlot.querySelector('button[aria-label="Refresh file"]') !== null,
+        'manual refresh IconButton rendered in actions slot',
       )
+      const copyBtn = actionsSlot.querySelector<HTMLButtonElement>('button[aria-label="Copy"]')
       assert.ok(
-        topbar.querySelector('button[aria-label="Copy"]') !== null,
-        'CopyButton rendered',
+        copyBtn !== null && copyBtn.querySelector('.pane-action-label') !== null,
+        'CopyButton rendered with responsiveLabel in actions slot',
       )
+      const downloadBtn = actionsSlot.querySelector<HTMLButtonElement>('button[aria-label="Download"]')
       assert.ok(
-        topbar.querySelector('.preview-surface-download-btn') !== null,
-        'Download Button rendered',
+        downloadBtn !== null && downloadBtn.querySelector('.pane-action-label') !== null,
+        'Download Button rendered with .pane-action-label in actions slot',
       )
 
       failNext = true
@@ -269,7 +276,19 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
       await flush()
       assert.ok(mounted.host.querySelector('.preview-modal-code') !== null, 'defaults to source view')
       assert.ok(mounted.host.querySelector('.artifact-markdown-preview') === null)
-      assert.match(mounted.host.textContent ?? '', /L2-3/)
+      const surfaceToolbar = mounted.host.querySelector<HTMLElement>('.preview-surface-toolbar.helmx-pane-toolbar[role="toolbar"]')
+      assert.ok(surfaceToolbar !== null, 'PreviewSurfaceShell renders <PaneToolbar>')
+      const surfaceStart = surfaceToolbar.querySelector<HTMLElement>('.helmx-pane-toolbar-start')
+      const surfaceMeta = surfaceToolbar.querySelector<HTMLElement>('.helmx-pane-toolbar-meta')
+      const surfaceActions = surfaceToolbar.querySelector<HTMLElement>('.helmx-pane-toolbar-actions')
+      assert.ok(surfaceStart !== null && surfaceMeta !== null && surfaceActions !== null)
+      assert.ok(surfaceStart.querySelector('.helmx-tabs-segmented') !== null, 'mode switch lives in start slot')
+      assert.match(surfaceMeta.textContent ?? '', /L2-3/, 'headerBadges (L2-3) live in meta slot')
+      assert.doesNotMatch(surfaceActions.textContent ?? '', /L2-3/, 'headerBadges must not live in actions slot')
+      assert.ok(
+        surfaceActions.querySelector('button[aria-label="Copy"] .pane-action-label') !== null,
+        'CopyButton uses responsiveLabel in actions slot',
+      )
 
       const line2 = mounted.host.querySelector<HTMLElement>('.code-line[data-line="2"]')
       const line3 = mounted.host.querySelector<HTMLElement>('.code-line[data-line="3"]')
@@ -530,8 +549,8 @@ describe('WorkspaceFileSurface & ArtifactPreviewSurface', () => {
         'artifact surface omits redundant path text rendered in tab label',
       )
       assert.ok(pane.querySelector('.artifact-markdown-preview') !== null, 'renders Markdown rich preview')
-      assert.ok(pane.querySelector('button[aria-label="Copy"]') !== null)
-      assert.ok(pane.querySelector('.preview-surface-download-btn') !== null)
+      assert.ok(pane.querySelector('button[aria-label="Copy"] .pane-action-label') !== null)
+      assert.ok(pane.querySelector('button[aria-label="Download"] .pane-action-label') !== null)
 
       const sourceTab = [...pane.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((el) =>
         el.textContent?.includes('Source'),

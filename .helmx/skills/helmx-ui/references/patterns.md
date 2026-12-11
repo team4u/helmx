@@ -10,47 +10,20 @@ Use for rules, port mappings, triggers, workflow libraries, run logs, templates,
 import { useMemo, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  EmptyState,
-  IconButton,
-  List,
-  ListRow,
-  LoadingState,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  SegmentedControl,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  usePersistedState,
+  Badge, Button, ConfirmDialog, EmptyState, IconButton, List, ListRow, LoadingState,
+  Screen, ScreenToolbar, SearchBox, SegmentedControl, StatusLight, TabCount, Tabs,
+  TabsList, TabsTrigger, usePersistedState,
 } from '@helmx/ui'
-import {
-  usePluginAction,
-  usePluginContext,
-  usePluginDoc,
-  useScreenDrawer,
-} from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginDoc, useScreenDrawer } from '@helmx/plugin-client'
 
 type RuleKindFilter = 'all' | 'cron' | 'webhook'
-
 const parseRuleKind = (raw: unknown): RuleKindFilter | undefined =>
   raw === 'all' || raw === 'cron' || raw === 'webhook' ? raw : undefined
-
 const parseSearchQuery = (raw: unknown): string | undefined =>
   typeof raw === 'string' ? raw : undefined
 
 interface RuleItem {
-  id: string
-  name: string
-  kind: 'cron' | 'webhook'
-  schedule: string
-  description?: string
-  enabled: boolean
+  id: string; name: string; kind: 'cron' | 'webhook'; schedule: string; description?: string; enabled: boolean
 }
 
 export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
@@ -60,33 +33,23 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
   const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
 
   const [view, setView] = useState<'rules' | 'history'>('rules')
-  const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', {
-    tier: 'local',
-    parse: parseRuleKind,
-  })
-  const [query, setQuery, clearQuery] = usePersistedState<string>('rules-query', '', {
-    tier: 'session',
-    parse: parseSearchQuery,
-  })
+  const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', { tier: 'local', parse: parseRuleKind })
+  const [query, setQuery, clearQuery] = usePersistedState<string>('rules-query', '', { tier: 'session', parse: parseSearchQuery })
   const [pendingDelete, setPendingDelete] = useState<RuleItem | null>(null)
 
   const rules = doc?.rules ?? []
   const filtered = useMemo(
-    () =>
-      rules.filter((item) => {
-        if (kind !== 'all' && item.kind !== kind) return false
-        if (query.trim() === '') return true
-        const q = query.trim().toLowerCase()
-        return item.name.toLowerCase().includes(q) || item.schedule.toLowerCase().includes(q)
-      }),
+    () => rules.filter((item) => {
+      if (kind !== 'all' && item.kind !== kind) return false
+      if (query.trim() === '') return true
+      const q = query.trim().toLowerCase()
+      return item.name.toLowerCase().includes(q) || item.schedule.toLowerCase().includes(q)
+    }),
     [rules, kind, query],
   )
 
-  const resetFilters = (): void => {
-    setKind('all')
-    clearQuery()
-  }
-
+  const resetFilters = (): void => { setKind('all'); clearQuery() }
+  const handleDeleteOpenChange = (open: boolean): void => { if (!open) setPendingDelete(null) }
   const handleConfirmDelete = (): void => {
     if (pendingDelete === null) return
     const target = pendingDelete
@@ -97,32 +60,16 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
     })
   }
 
-  const handleDeleteOpenChange = (open: boolean): void => {
-    if (!open) setPendingDelete(null)
-  }
-
   return (
     <Screen
       layout="contained"
       title="Automation Rules"
       actions={
         <>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="refresh-cw"
-            pending={actions.pendingKey === 'refresh'}
-            onClick={() => void actions.run('refresh', {}, { key: 'refresh' })}
-          >
+          <Button variant="secondary" size="sm" icon="refresh-cw" pending={actions.pendingKey === 'refresh'} onClick={() => void actions.run('refresh', {}, { key: 'refresh' })}>
             <span className="pane-action-label">Refresh</span>
           </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="plus"
-            disabled={actions.pending}
-            onClick={() => drawer.openCreate()}
-          >
+          <Button variant="primary" size="sm" icon="plus" disabled={actions.pending} onClick={() => drawer.openCreate()}>
             <span className="pane-action-label">New Rule</span>
           </Button>
         </>
@@ -130,47 +77,21 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
       toolbar={
         <ScreenToolbar
           label="Rule filters"
-          actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={query}
-              onChange={setQuery}
-              placeholder="Filter rules..."
-              ariaLabel="Filter rules"
-            />
-          }
+          actions={<SearchBox variant="toolbar" size="sm" value={query} onChange={setQuery} placeholder="Filter rules..." ariaLabel="Filter rules" />}
         >
           <SegmentedControl
             size="sm"
             aria-label="View mode"
             value={view}
             onValueChange={(next) => setView(next === 'history' ? 'history' : 'rules')}
-            items={[
-              { value: 'rules', label: 'Rules' },
-              { value: 'history', label: 'History' },
-            ]}
+            items={[{ value: 'rules', label: 'Rules' }, { value: 'history', label: 'History' }]}
           />
           {view === 'rules' && (
-            <Tabs
-              value={kind}
-              onValueChange={(next) => setKind(parseRuleKind(next) ?? 'all')}
-              variant="pills"
-              size="sm"
-            >
+            <Tabs value={kind} onValueChange={(next) => setKind(parseRuleKind(next) ?? 'all')} variant="pills" size="sm">
               <TabsList aria-label="Rule kind">
-                <TabsTrigger value="all">
-                  <span>All</span>
-                  <TabCount>{rules.length}</TabCount>
-                </TabsTrigger>
-                <TabsTrigger value="cron">
-                  <span>Cron</span>
-                  <TabCount>{rules.filter((r) => r.kind === 'cron').length}</TabCount>
-                </TabsTrigger>
-                <TabsTrigger value="webhook">
-                  <span>Webhook</span>
-                  <TabCount>{rules.filter((r) => r.kind === 'webhook').length}</TabCount>
-                </TabsTrigger>
+                <TabsTrigger value="all"><span>All</span><TabCount>{rules.length}</TabCount></TabsTrigger>
+                <TabsTrigger value="cron"><span>Cron</span><TabCount>{rules.filter((r) => r.kind === 'cron').length}</TabCount></TabsTrigger>
+                <TabsTrigger value="webhook"><span>Webhook</span><TabCount>{rules.filter((r) => r.kind === 'webhook').length}</TabCount></TabsTrigger>
               </TabsList>
             </Tabs>
           )}
@@ -187,13 +108,9 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           hintSubtle
           action={
             rules.length === 0 ? (
-              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>
-                New Rule
-              </Button>
+              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>New Rule</Button>
             ) : (
-              <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={resetFilters}>
-                Reset Filters
-              </Button>
+              <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={resetFilters}>Reset Filters</Button>
             )
           }
         />
@@ -248,40 +165,18 @@ Use for asset catalogs (Profiles, Models, Plugins, Skills, Nodes): static tags i
 ```tsx
 import { useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge,
-  Button,
-  CardGrid,
-  EmptyState,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  Select,
-  SelectCard,
-  Stack,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  Badge, Button, CardGrid, EmptyState, Screen, ScreenToolbar, SearchBox,
+  Select, SelectCard, Stack, StatusLight, TabCount, Tabs, TabsList, TabsTrigger,
 } from '@helmx/ui'
 
 interface CatalogEntry {
-  id: string
-  name: string
-  category: 'core' | 'community'
-  scope: string
-  icon: string
-  description: string
-  capabilities: ReadonlyArray<string>
-  enabled: boolean
+  id: string; name: string; category: 'core' | 'community'; scope: string
+  icon: string; description: string; capabilities: ReadonlyArray<string>; enabled: boolean
 }
 
 interface CatalogScreenProps {
-  entries: ReadonlyArray<CatalogEntry>
-  selectedId?: string
-  onSelect: (id: string) => void
-  onOpenView: (id: string) => void
-  onInstall: () => void
+  entries: ReadonlyArray<CatalogEntry>; selectedId?: string
+  onSelect: (id: string) => void; onOpenView: (id: string) => void; onInstall: () => void
 }
 
 export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onInstall }: CatalogScreenProps): ReactNode {
@@ -290,14 +185,13 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
   const [query, setQuery] = useState('')
 
   const visible = useMemo(
-    () =>
-      entries.filter((entry) => {
-        if (category !== 'all' && entry.category !== category) return false
-        if (scope !== 'all' && entry.scope !== scope) return false
-        if (query.trim() === '') return true
-        const q = query.trim().toLowerCase()
-        return entry.name.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q)
-      }),
+    () => entries.filter((e) => {
+      if (category !== 'all' && e.category !== category) return false
+      if (scope !== 'all' && e.scope !== scope) return false
+      if (query.trim() === '') return true
+      const q = query.trim().toLowerCase()
+      return e.name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)
+    }),
     [entries, category, scope, query],
   )
 
@@ -313,36 +207,13 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
       toolbar={
         <ScreenToolbar
           label="Extension filters"
-          actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={query}
-              onChange={setQuery}
-              placeholder="Search extensions..."
-              ariaLabel="Search extensions"
-            />
-          }
+          actions={<SearchBox variant="toolbar" size="sm" value={query} onChange={setQuery} placeholder="Search extensions..." ariaLabel="Search extensions" />}
         >
-          <Tabs
-            value={category}
-            onValueChange={(next) => setCategory(next as 'all' | 'core' | 'community')}
-            variant="pills"
-            size="sm"
-          >
+          <Tabs value={category} onValueChange={(next) => setCategory(next as 'all' | 'core' | 'community')} variant="pills" size="sm">
             <TabsList aria-label="Category">
-              <TabsTrigger value="all">
-                <span>All</span>
-                <TabCount>{entries.length}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="core">
-                <span>Core</span>
-                <TabCount>{entries.filter((e) => e.category === 'core').length}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="community">
-                <span>Community</span>
-                <TabCount>{entries.filter((e) => e.category === 'community').length}</TabCount>
-              </TabsTrigger>
+              <TabsTrigger value="all"><span>All</span><TabCount>{entries.length}</TabCount></TabsTrigger>
+              <TabsTrigger value="core"><span>Core</span><TabCount>{entries.filter((e) => e.category === 'core').length}</TabCount></TabsTrigger>
+              <TabsTrigger value="community"><span>Community</span><TabCount>{entries.filter((e) => e.category === 'community').length}</TabCount></TabsTrigger>
             </TabsList>
           </Tabs>
           <Select
@@ -350,11 +221,7 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
             aria-label="Scope"
             value={scope}
             onChange={(e) => setScope(e.target.value)}
-            options={[
-              { value: 'all', label: 'All scopes' },
-              { value: 'global', label: 'Global' },
-              { value: 'workspace', label: 'Workspace' },
-            ]}
+            options={[{ value: 'all', label: 'All scopes' }, { value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
           />
         </ScreenToolbar>
       }
@@ -377,24 +244,13 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
               footer={
                 <Stack direction="horizontal" align="center" justify="between" gap="sm">
                   <span className="text-muted mono">{entry.scope}</span>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="external-link"
-                    onClick={() => onOpenView(entry.id)}
-                  >
-                    Open
-                  </Button>
+                  <Button variant="secondary" size="xs" icon="external-link" onClick={() => onOpenView(entry.id)}>Open</Button>
                 </Stack>
               }
             >
               {entry.capabilities.length > 0 && (
                 <Stack direction="horizontal" gap="xs" wrap>
-                  {entry.capabilities.map((cap) => (
-                    <Badge key={cap} tone="neutral">
-                      {cap}
-                    </Badge>
-                  ))}
+                  {entry.capabilities.map((cap) => <Badge key={cap} tone="neutral">{cap}</Badge>)}
                 </Stack>
               )}
             </SelectCard>
@@ -408,65 +264,28 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
 
 ## 3. Right-Side `DetailDrawer` Form
 
-Pair with `useScreenDrawer` for URL-hash and Back-stack integration. Headers are minimal and icon-free (no left icon box); create mode shows only `"New <Entity>"`, while edit mode shows the entity title, status `<Badge>`, and `<MonoId>` in `meta`. Form fields use `md (32px)` height parity, `Input` native `prefix`/`suffix`, `ModelPickerControl variant="field"`, `Cmd/Ctrl + Enter` submission, dirty-state gating, and the canonical left-danger / right-cancel / rightmost-primary footer.
+Pair with `useScreenDrawer` for URL-hash and Back-stack integration. Headers are icon-free; create shows `"New <Entity>"`, edit shows title + status `<Badge>` + `<MonoId>`. Fields use `md (32px)` parity, `Input` `prefix`/`suffix`, `ModelPickerControl variant="field"`, `Mod+Enter` submit, dirty-state gating, and left-danger / right-cancel / rightmost-primary footer.
 
 ```tsx
 import type { KeyboardEvent, ReactNode } from 'react'
-import {
-  Badge,
-  Button,
-  Callout,
-  DetailDrawer,
-  Field,
-  Input,
-  MonoId,
-  SegmentedControl,
-  Stack,
-  Textarea,
-} from '@helmx/ui'
+import { Badge, Button, Callout, DetailDrawer, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 
 interface TierDraft {
-  id: string
-  scope: 'global' | 'workspace'
-  model: string
-  thinkingLevel: string
-  timeoutSec: string
-  description: string
+  id: string; scope: 'global' | 'workspace'; model: string; thinkingLevel: string; timeoutSec: string; description: string
 }
 
 interface TierFormDrawerProps {
-  open: boolean
-  mode: 'create' | 'edit'
-  draft: TierDraft
-  dirty: boolean
-  saving: boolean
-  error: string | null
-  onChange: (patch: Partial<TierDraft>) => void
-  onSave: () => void
-  onRequestDelete?: () => void
-  onClose: () => void
+  open: boolean; mode: 'create' | 'edit'; draft: TierDraft; dirty: boolean; saving: boolean; error: string | null
+  onChange: (patch: Partial<TierDraft>) => void; onSave: () => void; onRequestDelete?: () => void; onClose: () => void
 }
 
 export function TierFormDrawer({
-  open,
-  mode,
-  draft,
-  dirty,
-  saving,
-  error,
-  onChange,
-  onSave,
-  onRequestDelete,
-  onClose,
+  open, mode, draft, dirty, saving, error, onChange, onSave, onRequestDelete, onClose,
 }: TierFormDrawerProps): ReactNode {
   const canSave = !saving && (mode === 'create' || dirty)
-
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSave) {
-      e.preventDefault()
-      onSave()
-    }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSave) { e.preventDefault(); onSave() }
   }
 
   return (
@@ -479,22 +298,11 @@ export function TierFormDrawer({
       footer={
         <>
           {mode === 'edit' && onRequestDelete !== undefined && (
-            <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={onRequestDelete}>
-              Delete
-            </Button>
+            <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={onRequestDelete}>Delete</Button>
           )}
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="check"
-            pending={saving}
-            disabled={!canSave}
-            onClick={onSave}
-          >
+          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={!canSave} onClick={onSave}>
             {mode === 'create' ? 'Create' : 'Save'}
           </Button>
         </>
@@ -503,20 +311,11 @@ export function TierFormDrawer({
       <div onKeyDown={handleKeyDown}>
         <Stack gap="md">
           {error !== null && <Callout tone="err">{error}</Callout>}
-
           {mode === 'create' && (
             <Field label="Tier ID" required hint="Lowercase letters, digits, hyphens.">
-              <Input
-                prefix="tier/"
-                mono
-                value={draft.id}
-                disabled={saving}
-                placeholder="fast"
-                onChange={(e) => onChange({ id: e.target.value })}
-              />
+              <Input prefix="tier/" mono value={draft.id} disabled={saving} placeholder="fast" onChange={(e) => onChange({ id: e.target.value })} />
             </Field>
           )}
-
           <Field label="Scope" htmlFor={false}>
             <SegmentedControl
               size="sm"
@@ -524,13 +323,9 @@ export function TierFormDrawer({
               value={draft.scope}
               disabled={saving}
               onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
-              items={[
-                { value: 'global', label: 'Global' },
-                { value: 'workspace', label: 'Workspace' },
-              ]}
+              items={[{ value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
             />
           </Field>
-
           <Field label="Target Model" required>
             <ModelPickerControl
               variant="field"
@@ -545,28 +340,11 @@ export function TierFormDrawer({
               onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
             />
           </Field>
-
           <Field label="Timeout">
-            <Input
-              type="number"
-              mono
-              suffix="s"
-              min={5}
-              max={600}
-              value={draft.timeoutSec}
-              disabled={saving}
-              onChange={(e) => onChange({ timeoutSec: e.target.value })}
-            />
+            <Input type="number" mono suffix="s" min={5} max={600} value={draft.timeoutSec} disabled={saving} onChange={(e) => onChange({ timeoutSec: e.target.value })} />
           </Field>
-
           <Field label="Description">
-            <Textarea
-              rows={2}
-              value={draft.description}
-              disabled={saving}
-              placeholder="When should agents choose this tier?"
-              onChange={(e) => onChange({ description: e.target.value })}
-            />
+            <Textarea rows={2} value={draft.description} disabled={saving} placeholder="When should agents choose this tier?" onChange={(e) => onChange({ description: e.target.value })} />
           </Field>
         </Stack>
       </div>
@@ -577,59 +355,25 @@ export function TierFormDrawer({
 
 ## 4. Narrow `settingsPanel`, `workbenchPanel`, or Drawer `slot`
 
-In narrow containers (`360–520px`), lock controls to `sm (28px)` and `xs (22px)`, omit redundant view-level headers, and compose with `Card(variant="subtle")`, `KvGrid`, and `List(density="compact")`—never `CardGrid` or `> 3`-column `DataTable`. When a narrow drawer/container needs divider tabs, use `Tabs(variant="underline")` with `<TabsList scrollable>` and `<TabCount>`.
+In narrow containers (`360–520px`), lock controls to `sm (28px)` / `xs (22px)`, omit redundant headers, and compose with `Card(variant="subtle")`, `KvGrid`, and `List(density="compact")` (never `CardGrid` or `> 3`-column `DataTable`). Use `Tabs(variant="underline")` + `<TabsList scrollable>` for static dividers.
 
 ```tsx
 import type { ReactNode } from 'react'
-import {
-  Badge,
-  Button,
-  Card,
-  EmptyState,
-  IconButton,
-  KvGrid,
-  List,
-  ListRow,
-  Stack,
-  StatusLight,
-  Switch,
-} from '@helmx/ui'
+import { Badge, Button, Card, EmptyState, IconButton, KvGrid, List, ListRow, Stack, StatusLight, Switch } from '@helmx/ui'
 
-interface TunnelEntry {
-  id: string
-  listen: string
-  target: string
-  active: boolean
-  connections: number
-}
-
+interface TunnelEntry { id: string; listen: string; target: string; active: boolean; connections: number }
 interface NodeTunnelsSlotProps {
-  nodeId: string
-  isOnline: boolean
-  tunnels: ReadonlyArray<TunnelEntry>
-  onToggle: (id: string, next: boolean) => void
-  onOpenFullScreen: () => void
-  onStop: (id: string) => void
+  nodeId: string; isOnline: boolean; tunnels: ReadonlyArray<TunnelEntry>
+  onToggle: (id: string, next: boolean) => void; onOpenFullScreen: () => void; onStop: (id: string) => void
 }
 
-export function NodeTunnelsSlot({
-  nodeId,
-  isOnline,
-  tunnels,
-  onToggle,
-  onOpenFullScreen,
-  onStop,
-}: NodeTunnelsSlotProps): ReactNode {
+export function NodeTunnelsSlot({ nodeId, isOnline, tunnels, onToggle, onOpenFullScreen, onStop }: NodeTunnelsSlotProps): ReactNode {
   return (
     <Stack gap="md">
       <Card
         variant="subtle"
         title="Port Forwards"
-        actions={
-          <Button variant="secondary" size="sm" icon="external-link" onClick={onOpenFullScreen}>
-            Manage
-          </Button>
-        }
+        actions={<Button variant="secondary" size="sm" icon="external-link" onClick={onOpenFullScreen}>Manage</Button>}
       >
         <KvGrid
           items={[
@@ -653,24 +397,11 @@ export function NodeTunnelsSlot({
               trailing={
                 <Stack direction="horizontal" align="center" gap="sm">
                   <Badge tone="neutral" mono>{tunnel.connections}</Badge>
-                  <Switch
-                    checked={tunnel.active}
-                    disabled={!isOnline}
-                    aria-label={`Toggle ${tunnel.listen}`}
-                    onChange={(checked) => onToggle(tunnel.id, checked)}
-                  />
+                  <Switch checked={tunnel.active} disabled={!isOnline} aria-label={`Toggle ${tunnel.listen}`} onChange={(checked) => onToggle(tunnel.id, checked)} />
                 </Stack>
               }
               status={<StatusLight tone={tunnel.active ? 'done' : 'blocked'} label={tunnel.active ? 'Active' : 'Stopped'} />}
-              actions={
-                <IconButton
-                  icon="x"
-                  size="xs"
-                  variant="ghost"
-                  label={`Remove ${tunnel.listen}`}
-                  onClick={() => onStop(tunnel.id)}
-                />
-              }
+              actions={<IconButton icon="x" size="xs" variant="ghost" label={`Remove ${tunnel.listen}`} onClick={() => onStop(tunnel.id)} />}
             />
           ))}
         </List>
@@ -687,44 +418,17 @@ Use `<ModalDialog size="sm|md|lg|fullscreen">` (never legacy `.modal-*`), struct
 ```tsx
 import { useState, type ReactNode } from 'react'
 import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  Field,
-  IconButton,
-  Input,
-  Kbd,
-  ModalDialog,
-  SearchBox,
-  Stack,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+  DropdownMenuTrigger, Field, IconButton, Input, Kbd, ModalDialog, SearchBox, Stack,
+  TabCount, Tabs, TabsList, TabsTrigger,
 } from '@helmx/ui'
 
 interface SavePresetModalProps {
-  open: boolean
-  saving: boolean
-  activeMode: 'compact' | 'detailed'
-  onModeChange: (next: 'compact' | 'detailed') => void
-  onSave: (name: string) => void
-  onReset: () => void
-  onClose: () => void
+  open: boolean; saving: boolean; activeMode: 'compact' | 'detailed'
+  onModeChange: (next: 'compact' | 'detailed') => void; onSave: (name: string) => void; onReset: () => void; onClose: () => void
 }
 
-export function SavePresetModal({
-  open,
-  saving,
-  activeMode,
-  onModeChange,
-  onSave,
-  onReset,
-  onClose,
-}: SavePresetModalProps): ReactNode {
+export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave, onReset, onClose }: SavePresetModalProps): ReactNode {
   const [tab, setTab] = useState<'save' | 'browse'>('save')
   const [name, setName] = useState('')
   const [filter, setFilter] = useState('')
@@ -744,84 +448,39 @@ export function SavePresetModal({
             <IconButton icon="more-horizontal" size="sm" variant="ghost" label="Preset options" />
           </DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem
-              icon="layout-list"
-              description="Dense single-line rows"
-              shortcut={<Kbd size="sm" desktopOnly>1</Kbd>}
-              checked={activeMode === 'compact'}
-              onSelect={() => onModeChange('compact')}
-            >
+            <DropdownMenuItem icon="layout-list" description="Dense single-line rows" shortcut={<Kbd size="sm" desktopOnly>1</Kbd>} checked={activeMode === 'compact'} onSelect={() => onModeChange('compact')}>
               Compact density
             </DropdownMenuItem>
-            <DropdownMenuItem
-              icon="rows-3"
-              description="Show descriptions and tags"
-              shortcut={<Kbd size="sm" desktopOnly>2</Kbd>}
-              checked={activeMode === 'detailed'}
-              onSelect={() => onModeChange('detailed')}
-            >
+            <DropdownMenuItem icon="rows-3" description="Show descriptions and tags" shortcut={<Kbd size="sm" desktopOnly>2</Kbd>} checked={activeMode === 'detailed'} onSelect={() => onModeChange('detailed')}>
               Detailed density
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem icon="rotate-ccw" danger onSelect={onReset}>
-              Reset to defaults
-            </DropdownMenuItem>
+            <DropdownMenuItem icon="rotate-ccw" danger onSelect={onReset}>Reset to defaults</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       }
       footer={
         <>
-          <span className="text-muted">
-            Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close
-          </span>
+          <span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span>
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="check"
-            pending={saving}
-            disabled={name.trim() === ''}
-            onClick={() => onSave(name.trim())}
-          >
-            Save
-          </Button>
+          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button>
         </>
       }
     >
       <Stack gap="md">
         <Tabs value={tab} onValueChange={(next) => setTab(next === 'browse' ? 'browse' : 'save')} variant="underline">
           <TabsList scrollable aria-label="Preset sections">
-            <TabsTrigger value="save">
-              <span>New</span>
-            </TabsTrigger>
-            <TabsTrigger value="browse">
-              <span>Existing</span>
-              <TabCount>3</TabCount>
-            </TabsTrigger>
+            <TabsTrigger value="save"><span>New</span></TabsTrigger>
+            <TabsTrigger value="browse"><span>Existing</span><TabCount>3</TabCount></TabsTrigger>
           </TabsList>
         </Tabs>
-
         {tab === 'save' ? (
           <Field label="Preset Name" required>
-            <Input
-              value={name}
-              disabled={saving}
-              placeholder="e.g. active-errors"
-              onChange={(e) => setName(e.target.value)}
-            />
+            <Input value={name} disabled={saving} placeholder="e.g. active-errors" onChange={(e) => setName(e.target.value)} />
           </Field>
         ) : (
-          <SearchBox
-            size="sm"
-            surface="subtle"
-            value={filter}
-            onChange={setFilter}
-            placeholder="Filter saved presets..."
-            ariaLabel="Filter saved presets"
-          />
+          <SearchBox size="sm" surface="subtle" value={filter} onChange={setFilter} placeholder="Filter saved presets..." ariaLabel="Filter saved presets" />
         )}
       </Stack>
     </ModalDialog>
@@ -831,35 +490,17 @@ export function SavePresetModal({
 
 ## 6. Interactive Popover List, Collapsible Sections, `BatchBar`, and `MasterDetail`
 
-Compose `<MasterDetail>` inside `<Screen layout="full-bleed">` for responsive two-pane stages, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>` for grouped governance, and `<PopoverHeader>` + `<PopoverItem>` + `useListKeyboardNav` for keyboard-navigable picker popovers.
+Compose `<MasterDetail>` inside `<Screen layout="full-bleed">`, collapsible `<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>` + `<BatchBar>`, and `<PopoverHeader>` + `<PopoverItem>` + `useListKeyboardNav`.
 
 ```tsx
 import { useState, type ReactNode } from 'react'
 import {
-  BatchBar,
-  Button,
-  EmptyState,
-  Kbd,
-  List,
-  ListRow,
-  MasterDetail,
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverItem,
-  PopoverTrigger,
-  Screen,
-  ScreenSection,
-  ScreenToolbar,
-  SearchBox,
-  useListKeyboardNav,
+  BatchBar, Button, EmptyState, Kbd, List, ListRow, MasterDetail, Popover, PopoverContent,
+  PopoverHeader, PopoverItem, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
+  SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 
-interface WorkspaceItem {
-  id: string
-  name: string
-  path: string
-}
+interface WorkspaceItem { id: string; name: string; path: string }
 
 export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): ReactNode {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -868,19 +509,12 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
   const [query, setQuery] = useState('')
 
   const filtered = items.filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-  const pickItem = (id: string): void => {
-    setActiveId(id)
-    setPickerOpen(false)
-  }
+  const pickItem = (id: string): void => { setActiveId(id); setPickerOpen(false) }
   const nav = useListKeyboardNav({
     count: filtered.length,
     enabled: pickerOpen,
-    onSelect: (idx) => {
-      const picked = filtered[idx]
-      if (picked !== undefined) pickItem(picked.id)
-    },
+    onSelect: (idx) => { const picked = filtered[idx]; if (picked !== undefined) pickItem(picked.id) },
   })
-
   const selectedItem = items.find((item) => item.id === activeId)
 
   return (
@@ -891,20 +525,10 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
         <ScreenToolbar
           actions={
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger asChild>
-                <Button size="sm">Quick jump</Button>
-              </PopoverTrigger>
+              <PopoverTrigger asChild><Button size="sm">Quick jump</Button></PopoverTrigger>
               <PopoverContent align="end">
                 <PopoverHeader divider title="Jump to file" trailing={<Kbd size="sm">Enter</Kbd>} />
-                <SearchBox
-                  size="sm"
-                  surface="subtle"
-                  value={query}
-                  onChange={setQuery}
-                  onKeyDown={nav.onKeyDown}
-                  placeholder="Filter files..."
-                  ariaLabel="Filter files"
-                />
+                <SearchBox size="sm" surface="subtle" value={query} onChange={setQuery} onKeyDown={nav.onKeyDown} placeholder="Filter files..." ariaLabel="Filter files" />
                 {filtered.map((item, idx) => (
                   <PopoverItem
                     key={item.id}
@@ -943,13 +567,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
           <ScreenSection collapsible persistKey="changed-files" persistTier="local" rule title="Changed files" count={filtered.length}>
             <List density="compact">
               {filtered.map((item) => (
-                <ListRow
-                  key={item.id}
-                  title={item.name}
-                  meta={item.path}
-                  selected={item.id === activeId}
-                  onSelect={() => setActiveId(item.id)}
-                />
+                <ListRow key={item.id} title={item.name} meta={item.path} selected={item.id === activeId} onSelect={() => setActiveId(item.id)} />
               ))}
             </List>
           </ScreenSection>
@@ -971,7 +589,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
 
 ## 7. Single-Line Timeline Cards with `TimelineRow`
 
-For every `toolView` row and `timelineRenderer` header. With `replaceRow: true`, forward `props.disclosure` verbatim — the host still owns raw input, output, truncation and running diagnostics.
+For every `toolView` row and `timelineRenderer` header. With `replaceRow: true`, forward `props.disclosure` verbatim—host still owns raw input/output/truncation diagnostics.
 
 ```tsx
 import type { ReactNode } from 'react'
@@ -997,7 +615,57 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 ```
 
-- Zone DOM order: **Leading** (chevron + `icon`) → **Content** (`title`, `badges`, `secondary`, `summary`) → **Result** (`trailing`, `status` badges/stats) → `navigation` (`external-link`) → **Actions** → **Rightmost `statusLight`** (`<StatusLight>`). Slots supply content only; never wrap the row or size children. `timelineRenderer` cards own `open` (`useState`) + a local `disclosure` and render the body in `<div id={bodyId} hidden={!open}>` right after the row; copy / slot actions go in `actions` wrapped in `<TimelineRowAction>`.
-- `navigation` (`{ label, onClick }`) is the only way to express a jump target — never a bare `external-link` button in `actions`. With both `disclosure` and `navigation`, the disclosure owns chevron + icon and the navigation button owns title onwards; siblings, never nested.
-- Accessible name = real title / summary / status / elapsed nodes; `disclosure.label` / `navigation.label` are their button's hover `title`; `aria-describedby` stays free for `tooltip`.
-- Space: single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px`); `stacked` rows (subagent / workflow / report cards) keep `secondary` and stack title → `secondary` → summary in narrow panes.
+- **Zone order**: Leading (chevron + `icon`) → Content (`title`, `badges`, `secondary`, `summary`) → Result (`trailing`, `status`) → `navigation` → Actions (`<TimelineRowAction>`) → rightmost `statusLight`. `timelineRenderer` cards own `open` + local `disclosure` and render body in `<div id={bodyId} hidden={!open}>`.
+- **Jumps & space**: Express jumps strictly via `navigation` (`{ label, onClick }`, never nested with `disclosure`). Single-line across desktop and narrow panes (`title`/`status`/`trailing` complete, `summary` ellipsizes, `secondary` hides at `<= 450px` unless `stacked`).
+
+## 8. Compact Reader, Modal, and Workbench Toolbar (`PaneToolbar` + `CopyButton responsiveLabel`)
+
+Use `<PaneToolbar start meta actions />` for secondary, reader, preview, modal (`<ModalDialog toolbar>`), and workbench toolbars—never `<ScreenToolbar>` or bespoke toolbar CSS. Driven purely by `@container (max-width: 680px)` with zero JS `ResizeObserver`.
+
+```tsx
+import { useState, type ReactNode } from 'react'
+import { Badge, Button, CopyButton, PaneToolbar, SegmentedControl, formatBytes } from '@helmx/ui'
+
+interface DocumentReaderHeaderProps {
+  filePath: string; content: string; byteLength: number; lineCount: number; onDownload: () => void
+}
+
+export function DocumentReaderHeader({ filePath, content, byteLength, lineCount, onDownload }: DocumentReaderHeaderProps): ReactNode {
+  const [mode, setMode] = useState<'rendered' | 'source'>('rendered')
+
+  return (
+    <PaneToolbar
+      label="Document actions"
+      surface="subtle"
+      border="bottom"
+      start={
+        <SegmentedControl
+          size="sm"
+          aria-label="View mode"
+          value={mode}
+          onValueChange={(next) => setMode(next === 'source' ? 'source' : 'rendered')}
+          items={[{ value: 'rendered', label: 'Rendered' }, { value: 'source', label: 'Source' }]}
+        />
+      }
+      meta={
+        <>
+          <span className="helmx-pane-toolbar-title mono" title={filePath}>{filePath}</span>
+          <Badge tone="neutral" mono>{formatBytes(byteLength)}</Badge>
+          <Badge tone="neutral" mono>{lineCount} lines</Badge>
+        </>
+      }
+      actions={
+        <>
+          <CopyButton text={content} label="Copy" responsiveLabel />
+          <Button variant="secondary" size="sm" icon="download" aria-label="Download file" onClick={onDownload}>
+            <span className="pane-action-label">Download</span>
+          </Button>
+        </>
+      }
+    />
+  )
+}
+```
+
+- **Priority order at `@container (max-width: 680px)`**: P0 `start` (`SegmentedControl` `flex-shrink: 0`) stays Row 1 left; P1 `actions` pins Row 1 right while `.pane-action-label` buttons and `<CopyButton responsiveLabel />` auto-collapse to `28×28` square icons (buttons with sibling `<Badge>`, dual-icon dropdowns, or `.helmx-copy-menu-trigger` preserve readable width); P2 `.helmx-pane-toolbar-title` ellipsizes; P3 `meta` drops onto Row 2 full-width only when `start` is non-empty (stays Row 1 left without `start`; zero Row 2 markup when `meta` is omitted).
+- **Modal integration**: Inside `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />`, `.helmx-modal-toolbar > .helmx-pane-toolbar` strips outer chrome automatically so there are zero double borders.

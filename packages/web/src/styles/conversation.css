@@ -206,19 +206,6 @@
   max-width: min(1280px, 94vw);
   max-height: 90vh;
 }
-.preview-modal-toolbar-inner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-}
-.preview-modal-toolbar-start,
-.preview-modal-toolbar-end { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.preview-modal-toolbar-start { flex: 1 1 auto; }
-.preview-modal-toolbar-end { flex-shrink: 0; margin-left: auto; }
-.preview-modal-toolbar-inner .pane-action-label { display: inline; }
 .preview-modal-error-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .preview-modal-body {
   flex: 1 1 auto;
@@ -239,20 +226,7 @@
   .preview-modal-body { padding: 28px 40px; min-height: min(320px, 50vh); }
   .helmx-modal-docked .preview-modal-body { padding: 20px 24px; min-height: 0; }
 }
-@container (max-width: 499px) {
-  .preview-modal > .helmx-modal-toolbar { padding: 5px 12px; }
-  .preview-modal-toolbar-inner .pane-action-label,
-  .preview-modal-toolbar-inner .preview-toolbar-action-btn > span { display: none; }
-  .preview-modal-toolbar-inner .preview-toolbar-action-btn { width: var(--control-h-sm); padding: 0; }
-}
-@container (max-width: 680px) {
-  .preview-modal .preview-header-download-btn { width: var(--control-h-sm); padding: 0; }
-}
 @media (max-width: 680px) {
-  .preview-modal-toolbar-inner .pane-action-label,
-  .preview-modal-toolbar-inner .preview-toolbar-action-btn > span { display: none; }
-  .preview-modal-toolbar-inner .preview-toolbar-action-btn,
-  .preview-modal .preview-header-download-btn { width: var(--control-h-sm); padding: 0; }
   .preview-modal .preview-modal-body { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 }
 

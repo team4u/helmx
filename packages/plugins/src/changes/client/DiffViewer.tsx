@@ -11,6 +11,7 @@ import {
   EmptyState,
   IconButton,
   LoadingState,
+  PaneToolbar,
   resolveLocalizedText,
   type BadgeTone,
   type LocalizedText,
@@ -283,12 +284,16 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
 
   return (
     <div className="chg-viewer flex-col">
-      <div className="chg-viewer-head flex-between flex-wrap">
-        <div className="flex-row flex-wrap flex-1">
-          {onBack ? (
+      <PaneToolbar
+        surface="elevated"
+        density="compact"
+        className="chg-viewer-head"
+        label={filePath}
+        start={
+          onBack ? (
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               icon="arrow-left"
               className="chg-mobile-back"
               title={t(CHG_COPY.backToFilesTitle)}
@@ -296,71 +301,77 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
             >
               {t(CHG_COPY.backToFiles)}
             </Button>
-          ) : null}
-          <Badge tone={STATUS_TONE[effectiveStatus]}>{statusLabelText(effectiveStatus, locale)}</Badge>
-          <div className="chg-viewer-path truncate mono" title={effectiveOldPath ? `${effectiveOldPath} -> ${filePath}` : filePath}>
-            {effectiveOldPath ? (
-              <>
-                <span className="text-muted">{`${effectiveOldPath} -> `}</span>
-                <span className="chg-viewer-filename">{filePath}</span>
-              </>
-            ) : (
-              <>
-                {dir !== '' ? <span className="text-muted">{dir}</span> : null}
-                <span className="chg-viewer-filename">{name}</span>
-              </>
-            )}
-          </div>
-          {additions !== undefined && deletions !== undefined ? (
-            <span className="flex-row shrink-0 text-sm mono tabular-nums">
-              <span className="chg-stat-add">{`+${additions}`}</span>
-              <span className="chg-stat-del">{`−${deletions}`}</span>
-            </span>
-          ) : null}
-        </div>
-        <div className="flex-row flex-wrap shrink-0">
-          {showPager ? (
-            <div className="flex-row-sm">
-              <IconButton
-                variant="ghost"
-                size="xs"
-                icon="chevron-left"
-                disabled={!onPrevFile}
-                label={t(CHG_COPY.prevFile)}
-                onClick={onPrevFile}
-              />
-              <span className="chg-file-pager-count text-xs mono tabular-nums">{`${fileIndex + 1}/${totalFiles}`}</span>
-              <IconButton
-                variant="ghost"
-                size="xs"
-                icon="chevron-right"
-                disabled={!onNextFile}
-                label={t(CHG_COPY.nextFile)}
-                onClick={onNextFile}
-              />
+          ) : undefined
+        }
+        meta={
+          <>
+            <Badge tone={STATUS_TONE[effectiveStatus]}>{statusLabelText(effectiveStatus, locale)}</Badge>
+            <div className="chg-viewer-path truncate mono" title={effectiveOldPath ? `${effectiveOldPath} -> ${filePath}` : filePath}>
+              {effectiveOldPath ? (
+                <>
+                  <span className="text-muted">{`${effectiveOldPath} -> `}</span>
+                  <span className="chg-viewer-filename">{filePath}</span>
+                </>
+              ) : (
+                <>
+                  {dir !== '' ? <span className="text-muted">{dir}</span> : null}
+                  <span className="chg-viewer-filename">{name}</span>
+                </>
+              )}
             </div>
-          ) : null}
-          <IconButton
-            variant="ghost"
-            size="xs"
-            icon="wrap-text"
-            active={wrapLines}
-            label={t(wrapLines ? CHG_COPY.unwrapLines : CHG_COPY.wrapLines)}
-            onClick={() => setWrapLines((v) => !v)}
-          />
-          {onOpenFullFile ? (
+            {additions !== undefined && deletions !== undefined ? (
+              <span className="flex-row shrink-0 text-sm mono tabular-nums">
+                <span className="chg-stat-add">{`+${additions}`}</span>
+                <span className="chg-stat-del">{`−${deletions}`}</span>
+              </span>
+            ) : null}
+          </>
+        }
+        actions={
+          <>
+            {showPager ? (
+              <div className="flex-row-sm">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon="chevron-left"
+                  disabled={!onPrevFile}
+                  label={t(CHG_COPY.prevFile)}
+                  onClick={onPrevFile}
+                />
+                <span className="chg-file-pager-count text-xs mono tabular-nums">{`${fileIndex + 1}/${totalFiles}`}</span>
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon="chevron-right"
+                  disabled={!onNextFile}
+                  label={t(CHG_COPY.nextFile)}
+                  onClick={onNextFile}
+                />
+              </div>
+            ) : null}
             <IconButton
               variant="ghost"
-              size="xs"
-              icon="external-link"
-              pending={openingFullFile}
-              label={t(CHG_COPY.openFullFile)}
-              onClick={onOpenFullFile}
+              size="sm"
+              icon="wrap-text"
+              active={wrapLines}
+              label={t(wrapLines ? CHG_COPY.unwrapLines : CHG_COPY.wrapLines)}
+              onClick={() => setWrapLines((v) => !v)}
             />
-          ) : null}
-          <CopyButton text={filePath} label={t(CHG_COPY.copyPath)} className="btn btn-ghost btn-xs" />
-        </div>
-      </div>
+            {onOpenFullFile ? (
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon="external-link"
+                pending={openingFullFile}
+                label={t(CHG_COPY.openFullFile)}
+                onClick={onOpenFullFile}
+              />
+            ) : null}
+            <CopyButton text={filePath} label={t(CHG_COPY.copyPath)} responsiveLabel className="btn btn-ghost btn-sm" />
+          </>
+        }
+      />
       <div className="chg-viewer-body">
         <DiffContent
           filePath={filePath}

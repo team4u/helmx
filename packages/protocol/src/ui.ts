@@ -1366,6 +1366,7 @@ export const UI_SHARED_EXPORTS = [
   'useScreenTabHost',
   'ScreenSection',
   'ScreenToolbar',
+  'PaneToolbar',
   'MasterDetail',
   'BatchBar',
   'DataTable',

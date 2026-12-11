@@ -21,6 +21,7 @@ import {
   EmptyState,
   HelmxIcon,
   IconButton,
+  PaneToolbar,
   ScreenSection,
   SelectCard,
   StatusLight,
@@ -201,47 +202,58 @@ export function TerminalOverviewStage({
 
   return (
     <div className="term-overview-stage" data-testid="terminal-overview-stage">
-      <div className="term-overview-filter-bar">
-        <Tabs
-          variant="pills"
-          size="sm"
-          value={statusFilter}
-          onValueChange={(next) => onStatusFilterChange(next as TerminalOverviewStatusFilter)}
-        >
-          <TabsList scrollable>
-            <TabsTrigger value="all" data-testid="terminal-overview-filter-all">
-              {t(TERMINAL_COPY.statusFilterAll)}
-              <TabCount>{statusCounts.all}</TabCount>
-            </TabsTrigger>
-            <TabsTrigger value="attention" data-testid="terminal-overview-filter-attention">
-              {t(TERMINAL_COPY.statusFilterAttention)}
-              <TabCount>{statusCounts.attention}</TabCount>
-            </TabsTrigger>
-            <TabsTrigger value="running" data-testid="terminal-overview-filter-running">
-              {t(TERMINAL_COPY.statusFilterRunning)}
-              <TabCount>{statusCounts.running}</TabCount>
-            </TabsTrigger>
-            <TabsTrigger value="exited" data-testid="terminal-overview-filter-exited">
-              {t(TERMINAL_COPY.statusFilterExited)}
-              <TabCount>{statusCounts.exited}</TabCount>
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-
-        {statusCounts.exited > 0 && onPruneExited ? (
-          <Button
-            variant="secondary"
+      <PaneToolbar
+        surface="transparent"
+        border="none"
+        className="term-overview-filter-bar"
+        label={t(TERMINAL_COPY.recentTerminals)}
+        start={
+          <Tabs
+            variant="pills"
             size="sm"
-            icon="trash-2"
-            pending={pruningExited}
-            disabled={pruningExited}
-            data-testid="terminal-overview-prune-exited"
-            onClick={onPruneExited}
+            value={statusFilter}
+            onValueChange={(next) => onStatusFilterChange(next as TerminalOverviewStatusFilter)}
           >
-            {t(TERMINAL_COPY.pruneExited)} ({statusCounts.exited})
-          </Button>
-        ) : null}
-      </div>
+            <TabsList scrollable>
+              <TabsTrigger value="all" data-testid="terminal-overview-filter-all">
+                {t(TERMINAL_COPY.statusFilterAll)}
+                <TabCount>{statusCounts.all}</TabCount>
+              </TabsTrigger>
+              <TabsTrigger value="attention" data-testid="terminal-overview-filter-attention">
+                {t(TERMINAL_COPY.statusFilterAttention)}
+                <TabCount>{statusCounts.attention}</TabCount>
+              </TabsTrigger>
+              <TabsTrigger value="running" data-testid="terminal-overview-filter-running">
+                {t(TERMINAL_COPY.statusFilterRunning)}
+                <TabCount>{statusCounts.running}</TabCount>
+              </TabsTrigger>
+              <TabsTrigger value="exited" data-testid="terminal-overview-filter-exited">
+                {t(TERMINAL_COPY.statusFilterExited)}
+                <TabCount>{statusCounts.exited}</TabCount>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
+        }
+        actions={
+          statusCounts.exited > 0 && onPruneExited ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              icon="trash-2"
+              pending={pruningExited}
+              disabled={pruningExited}
+              title={`${t(TERMINAL_COPY.pruneExited)} (${statusCounts.exited})`}
+              aria-label={`${t(TERMINAL_COPY.pruneExited)} (${statusCounts.exited})`}
+              data-testid="terminal-overview-prune-exited"
+              onClick={onPruneExited}
+            >
+              <span className="pane-action-label">
+                {t(TERMINAL_COPY.pruneExited)} ({statusCounts.exited})
+              </span>
+            </Button>
+          ) : undefined
+        }
+      />
 
       <ScreenSection
         title={t(TERMINAL_COPY.recentTerminals)}

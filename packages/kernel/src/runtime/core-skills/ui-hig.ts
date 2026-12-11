@@ -18,100 +18,88 @@ export const HELMX_UI_HIG_BODY_MD = `# Helmx UI Human Interface Guidelines (HIG)
 > **Diverse list and stage patterns by domain; single unified shell, atoms, and interaction grammar across core and plugins.**
 > （模式随业务多元，外壳与原子零件全站唯一。）
 
-Core \`@helmx/web\` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins (built-in and external micro-apps) share **100% of the same \`@helmx/ui\` primitives, geometry tokens, and interaction grammar** (with plugin runtime hooks, slots, and host-coupled widgets such as \`ModelPickerControl\`, \`DirectoryInput\`, \`DirectoryPickerModal\`, \`SchemaFieldControl\`, and \`SchemaForm\` provided by \`@helmx/plugin-client\`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
+Core \`@helmx/web\` views (Five System Centers, Conversation Overview, workbench, modals) and all plugins share **100% of \`@helmx/ui\` primitives, tokens, and interaction grammar** (plugin hooks, slots, and host-coupled widgets \`ModelPickerControl\`, \`DirectoryInput\`, \`DirectoryPickerModal\`, \`SchemaFieldControl\`, and \`SchemaForm\` live in \`@helmx/plugin-client\`). Never create parallel page shells, legacy aliases, or per-page form/button restyles.
 
 ## 1. Quiet Surface Visual Principles
 
-- **Paper-neutral surfaces and hairline structure**: Build hierarchy with semantic surface tokens (\`--bg\`, \`--bg-elevated\`, \`--bg-subtle\`, \`--bg-muted\`) and \`1px\` hairlines (\`--border\`, \`--line-2\`), not heavy drop shadows or saturated fills.
-- **Unified 2-token WCAG >= 3:1 focus ring contract**: Every keyboard-focusable element relies on the two focus tokens in \`tokens.css\` (\`--border-focus\` for crisp \`1px\` hairlines and \`--focus-ring-soft\` for \`2px\` outer halos; legacy \`--focus-ring\` is retired; \`@media (forced-colors: active)\` enforces \`outline: 2px solid CanvasText !important\`). Follow the 4 focus tiers: (1) flat/ghost controls and delegated rows use \`1px\` hairline (\`0 0 0 1px var(--border-focus)\`, or \`inset 0 0 0 1px var(--border-focus)\` inside clipped/list containers; custom bare \`<button>\` must set \`border-radius\`); (2) bordered inputs/buttons/cards use \`border-color: var(--border-focus)\` + \`box-shadow: 0 0 0 2px var(--focus-ring-soft)\`; (3) solid \`primary\`/\`danger\` buttons use \`0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px <color>\`; (4) full-pane scroll regions use a \`2px\` left-edge bar only (never a full-perimeter box). Composite rows/cards (\`div > button.main + trailing actions\`) MUST delegate \`:focus-visible\` to the outer rounded container via exact-selector \`:has()\` (\`.row:has(.row-main:focus-visible) { box-shadow: inset 0 0 0 1px var(--border-focus); }\` paired with \`.row-main:focus-visible { outline: none; box-shadow: none; }\`, without ancestor prefixes), and nested \`<input>\`/\`<textarea>\` inside \`:focus-within\` frames MUST set \`box-shadow: none\`. Never erase both \`outline\` (\`none\`/\`0\`) and \`box-shadow: none\` on \`:focus-visible\` without an explicit focus border/ring or same-stylesheet \`:has(<selector>)\` / \`<selector>::after\` delegation.
-- **Restrained color semantics**: Reserve \`--accent\`, \`--ok\`, \`--warn\`, and \`--err\` (plus their \`*-bg\` / \`*-border\` pairs) for focal actions and honest status signals. Always style via host CSS tokens so light and dark themes stay balanced—never hardcode hex colors.
-- **Numeric and technical typography**: Use \`tabular-nums\` on counts, durations, quotas, and timestamps; use monospace (\`mono\` / \`--font-mono\`) for IDs, model keys, paths, ports, and cron expressions.
-- **Zero Emoji iron rule**: Never put Emoji anywhere in UI copy, titles, navigation, buttons, badges, or cards. Use plain text and \`lucide-react\` vector icons via \`<HelmxIcon>\`.
-- **Right-side \`StatusLight\` alignment invariant (6px)**: Every \`<StatusLight>\` sits at a constant distance from the right edge per container (no variable-width controls after it): **Execution rows** (\`ExecutionCard\`, \`TimelineRow\`) pin it rightmost after \`actions\` (\`[Telemetry/Badges] → [Navigation] → [Actions] → [StatusLight]\`); **Rosters/catalogs/sidebars/dialogs** lock trailing width (\`ListRow\` uniform \`actions\` + \`<Switch>\` in \`trailing\`; \`SelectCard\`/sidebars max 1 \`...\` menu; \`TabSwitcherDialog\` \`[Pin?] → dot → [fixed ×]\`; \`OmniboxRow\` fixed \`14px\` slot). Exceptions: KV prose, \`ScreenSection\`, \`TabStrip\` \`dot / ×\`.
+- **Paper-neutral surfaces & hairlines**: Build hierarchy with semantic surface tokens (\`--bg\`, \`--bg-elevated\`, \`--bg-subtle\`, \`--bg-muted\`) and \`1px\` hairlines (\`--border\`, \`--line-2\`), not heavy shadows or saturated fills.
+- **Unified 2-token WCAG >= 3:1 focus ring**: Every focusable element uses the two focus tokens in \`tokens.css\` (\`--border-focus\` \`1px\` hairline and \`--focus-ring-soft\` \`2px\` outer halo; legacy \`--focus-ring\` is retired; \`@media (forced-colors: active)\` enforces \`outline: 2px solid CanvasText !important\`). Four focus tiers: (1) flat/ghost controls and delegated rows use \`1px\` hairline (\`0 0 0 1px var(--border-focus)\`, or \`inset\` inside clipped/list containers; custom \`<button>\` must set \`border-radius\`); (2) bordered inputs/buttons/cards use \`border-color: var(--border-focus)\` + \`box-shadow: 0 0 0 2px var(--focus-ring-soft)\`; (3) solid \`primary\`/\`danger\` buttons use \`0 0 0 1.5px var(--bg-elevated), 0 0 0 2.5px <color>\`; (4) full-pane scroll regions use a \`2px\` left-edge bar only. Composite rows (\`div > button.main + trailing actions\`) MUST delegate \`:focus-visible\` to the outer rounded container via exact-selector \`:has()\` (\`.row:has(.row-main:focus-visible) { box-shadow: inset 0 0 0 1px var(--border-focus); }\` + \`.row-main:focus-visible { outline: none; box-shadow: none; }\`, no ancestor prefixes), and nested \`<input>\`/\`<textarea>\` inside \`:focus-within\` frames MUST set \`box-shadow: none\`. Never erase both \`outline\` (\`none\`/\`0\`) and \`box-shadow: none\` on \`:focus-visible\` without an explicit focus border/ring or same-stylesheet \`:has(<selector>)\` / \`<selector>::after\` delegation.
+- **Restrained color semantics**: Reserve \`--accent\`, \`--ok\`, \`--warn\`, \`--err\` (and \`*-bg\` / \`*-border\`) for focal actions and honest status signals. Never hardcode hex colors.
+- **Numeric & technical typography**: Use \`tabular-nums\` for counts, durations, quotas, timestamps; \`mono\` (\`--font-mono\`) for IDs, model keys, paths, ports, cron expressions.
+- **Zero Emoji iron rule**: Never put Emoji in UI copy, titles, navigation, buttons, badges, or cards. Use plain text and \`lucide-react\` icons via \`<HelmxIcon>\`.
+- **Right-side \`StatusLight\` alignment (6px)**: Every \`<StatusLight>\` sits at a constant distance from the container's right edge: **Execution rows** (\`ExecutionCard\`, \`TimelineRow\`) pin it rightmost after \`actions\` (\`[Telemetry/Badges] → [Navigation] → [Actions] → [StatusLight]\`); **Rosters/catalogs/sidebars/dialogs** lock trailing width (\`ListRow\` uniform \`actions\` + \`<Switch>\` in \`trailing\`; \`SelectCard\`/sidebars max 1 \`...\` menu; \`TabSwitcherDialog\` \`[Pin?] → dot → [fixed ×]\`; \`OmniboxRow\` fixed \`14px\` slot). Exceptions: KV prose, \`ScreenSection\`, \`TabStrip\` \`dot / ×\`.
 
 ## 2. Control Scale (32 / 28 / 22px Parity)
 
-All interactive controls share three locked height tiers defined in \`tokens.css\`. Controls placed side-by-side in the same row MUST use the same tier for exact pixel-height alignment.
+Side-by-side controls in the same row MUST share the same height tier (\`tokens.css\`).
 
 | Tier | Height Token | Radius Token | Font / Icon | Primary Placement | Exact Height-Parity Controls |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **\`md\`** | \`--control-h-md: 32px\` | \`--control-radius-md\` (\`--radius-sm\`, 7px) | \`--control-font-md: 13px\` / 14px | Drawer and modal form fields, standalone input rows, dialog footers | \`Button\`, \`IconButton\`, \`Input\`, \`Select\`, \`MultiSelect\`, \`SearchBox\`, \`SegmentedControl\`, \`ToggleChip\`, \`ModelPickerControl(variant="field")\`, \`DirectoryInput\` |
-| **\`sm\`** | \`--control-h-sm: 28px\` | \`--control-radius-sm\` (\`--radius-xs\`, 5px) | \`--control-font-sm: 12px\` / 13px | **Topbar actions, \`ScreenToolbar\`, narrow panels, list/card inline controls** | All controls above + \`Tabs(variant="pills")\` (radius \`999px\`) |
-| **\`xs\`** | \`--control-h-xs: 22px\` | \`--control-radius-xs\` (\`--radius-xs\`, 5px) | \`--control-font-xs: 11px\` / 12px | List/table trailing micro-buttons, \`SelectCard\` single-line footer actions, composer toolbar pills, tool trace actions | \`Button\`, \`IconButton\`, \`ToggleChip\`, \`.helmx-toolbar-pill\` (\`Badge\` is a fixed \`20px\` sharp \`5px\` tag; \`Kbd\` is \`20px\` \`md\` / \`18px\` \`sm\`) |
+| **\`md\`** | \`--control-h-md: 32px\` | \`--control-radius-md\` (\`--radius-sm\`, 7px) | \`--control-font-md: 13px\` / 14px | Drawer/modal form fields, standalone input rows, dialog footers | \`Button\`, \`IconButton\`, \`Input\`, \`Select\`, \`MultiSelect\`, \`SearchBox\`, \`SegmentedControl\`, \`ToggleChip\`, \`ModelPickerControl(variant="field")\`, \`DirectoryInput\` |
+| **\`sm\`** | \`--control-h-sm: 28px\` | \`--control-radius-sm\` (\`--radius-xs\`, 5px) | \`--control-font-sm: 12px\` / 13px | **Topbar actions, \`ScreenToolbar\`, \`PaneToolbar\`, narrow panels, list/card inline controls** | All controls above + \`Tabs(variant="pills")\` (radius \`999px\`) |
+| **\`xs\`** | \`--control-h-xs: 22px\` | \`--control-radius-xs\` (\`--radius-xs\`, 5px) | \`--control-font-xs: 11px\` / 12px | List/table trailing micro-buttons, \`SelectCard\` single-line footers, composer pills, tool trace actions | \`Button\`, \`IconButton\`, \`ToggleChip\`, \`.helmx-toolbar-pill\` (\`Badge\` \`20px\` sharp \`5px\` tag; \`Kbd\` \`20px\` \`md\` / \`18px\` \`sm\`) |
 
 ## 3. Base Controls Contract
 
 ### 5-Variant \`Button\` and \`IconButton\`
 
-The ambiguous \`'default'\` variant is **removed** from \`Button\`, \`IconButton\`, and \`Tabs\`—never write \`variant="default"\`. \`Button\` defaults to \`variant="secondary"\`, \`size="md"\`; \`IconButton\` defaults to \`variant="ghost"\`, \`size="md"\`.
+\`'default'\` is **removed** from \`Button\`, \`IconButton\`, and \`Tabs\`—never write \`variant="default"\`. \`Button\` defaults to \`variant="secondary"\`, \`size="md"\`; \`IconButton\` defaults to \`variant="ghost"\`, \`size="md"\`.
 
 | Variant | Role | Hard Rules |
 | :--- | :--- | :--- |
-| **\`secondary\`** | Standard actions (Refresh, Export, Import, Save template, Cancel) | Default \`Button\` variant; white surface + \`1px\` border. |
-| **\`primary\`** | Single primary create or submit action | **At most 1 \`primary\` per visual focus zone** (topbar actions, empty state, drawer footer, modal footer); always rightmost (immediately before the split toggle in topbars). |
+| **\`secondary\`** | Standard actions (Refresh, Export, Import, Cancel) | Default \`Button\` variant; white surface + \`1px\` border. |
+| **\`primary\`** | Single primary create or submit action | **At most 1 \`primary\` per focus zone** (topbar, empty state, drawer/modal footer); always rightmost (before split toggle in topbars). |
 | **\`ghost\`** | Row-trailing icons, close buttons, subtle cancel | Default \`IconButton\` variant; borderless transparent. |
 | **\`danger\`** | Destructive delete/remove/reset actions | Irreversible actions MUST be gated by \`<ConfirmDialog danger ... />\`. |
 | **\`inline\`** | Inline expand, retry, jump micro-actions | Borderless compact text action. |
 
-- **Async actions**: Always pass \`pending\` (pairs cleanly with \`usePluginAction\`).
-- **Icon-only buttons**: Always use \`<IconButton>\` with a non-empty \`label\` (or \`aria-label\`)—never an unlabeled \`<Button>\`.
-- **Split primary + dropdown actions**: Always use \`<SplitButton variant="secondary|primary|contrast" size="sm|md" pill? ...>\` instead of hand-rolling split send/dispatch capsules; omit \`label\` for compact icon-only split buttons (built-in >2:1 main-to-chevron ratio), and pass \`preventFocusOnPress\` alongside adjacent text inputs.
-- **Responsive topbar labels**: Wrap topbar action labels in \`<span className="pane-action-label">\` so narrow panes collapse cleanly to centered icons with zero ghost gap.
+- **Async & icon-only**: Pass \`pending\` (pairs with \`usePluginAction\`). Icon-only buttons use \`<IconButton>\` with non-empty \`label\`/\`aria-label\`.
+- **Split actions**: Use \`<SplitButton variant="secondary|primary|contrast" size="sm|md" pill? ...>\` instead of hand-rolled split capsules; omit \`label\` for compact icon-only splits (>2:1 ratio) and pass \`preventFocusOnPress\` beside text inputs.
+- **Responsive toolbar & topbar labels (\`.pane-action-label\` / \`<CopyButton responsiveLabel />\`)**: Wrap collapsible \`size="sm"\` button labels in \`<span className="pane-action-label">\` (keep \`aria-label\`/\`title\` on the button) and pass \`responsiveLabel\` on \`<CopyButton label="..." responsiveLabel />\` (direct and multi-option menu modes). At \`@container (max-width: 680px)\` / \`@media (max-width: 680px)\`, \`@helmx/ui\` hides \`.pane-action-label\` and auto-collapses single-icon \`sm\` buttons to \`28×28\` square icon buttons while preserving width for buttons with sibling \`<Badge>\`, dual-icon dropdown triggers, or \`.helmx-copy-menu-trigger\`. Never duplicate per-view icon-collapse CSS.
 
-### \`SearchBox\`, \`Input\`, and \`ModelPickerControl\`
+### \`SearchBox\`, \`Input\`, and Host Field Widgets
 
-- **\`SearchBox\`**: Accepts \`variant?: 'default' | 'toolbar'\`, \`surface?: 'default' | 'subtle' | 'frameless'\` (default \`'default'\`), and \`size?: 'sm' | 'md'\` (default \`'md'\`).
-  - \`surface="default"\`: elevated bordered input for toolbars (\`<SearchBox variant="toolbar" size="sm" />\`: \`28px\` height, \`200–260px\` adaptive on the right, auto-expands to \`100%\` at \`<= 680px\` \`@container\`/\`@media\`, single clear button, built-in \`Esc\` clear-then-blur inside \`ScreenToolbar\`).
-  - \`surface="subtle"\`: muted fill for sidebars, popovers, and searchable selects (also used internally by \`MultiSelect\`).
-  - \`surface="frameless"\`: borderless transparent input for command palettes and modal header search rows.
-  - **Never hand-roll search inputs in sidebars, popovers, or modals, and never use \`<input type="search">\`**.
-- **\`Input\`**: Supports \`size?: 'sm' | 'md'\`, \`prefix?: ReactNode\` (e.g. \`prefix="tier/"\`), \`suffix?: ReactNode\` (e.g. \`suffix="s"\`), \`inputClassName?: string\`, \`mono\`, and \`invalid\`. The outer \`.helmx-input-wrap\` carries the border and \`:focus-within\` ring with full \`FieldContext\` wiring—never build ad-hoc prefix wrapper divs.
-- **\`ModelPickerControl\`**: Supports \`variant?: 'composer' | 'field'\` (default \`'composer'\`), \`size?: 'sm' | 'md'\` (default \`'md'\`), \`invalid?: boolean\`, and \`className?: string\`. Use \`variant="field"\` inside all forms and drawers (\`32px\`/\`28px\` bordered trigger matching \`Select\`, defaults \`popoverSide="bottom"\`, auto-connects to enclosing \`<Field>\`). Never restyle \`.composer-model-button\` locally.
-- **\`DirectoryInput\` & \`DirectoryPickerModal\`** (\`@helmx/plugin-client\`): Use \`<DirectoryInput mode="directory|file" nodeId={...} size="md|sm" />\` for working-directory or file-path form inputs (32/28px parity \`<Input mono>\` + browse \`<Button>\` + integrated \`<DirectoryPickerModal />\` with host node-status honesty), or \`<DirectoryPickerModal mode="directory|file" />\` directly when pairing a custom trigger button. Never hand-roll filesystem directory/file browsers or shell commands in UI.
-- **\`SchemaFieldControl\` & \`SchemaForm\`** (\`@helmx/plugin-client\`): Shared schema-driven field control (\`boolean | select | multi-select | string-list | number | model | node | profile | directory | file | text\`) and full JSON Schema \`type: 'object'\` form renderer + validator (\`extractSchemaFormFields\` / \`buildSchemaFormInitialValues\` / \`validateAndBuildSchemaFormPayload\`); reuse them instead of duplicating form field switches or JSON Schema validation.
+- **\`SearchBox\`**: \`variant?: 'default' | 'toolbar'\`, \`surface?: 'default' | 'subtle' | 'frameless'\` (default \`'default'\`), \`size?: 'sm' | 'md'\` (default \`'md'\`). \`surface="default"\` for toolbars (\`<SearchBox variant="toolbar" size="sm" />\`: \`28px\`, \`200–260px\` right-aligned, expands \`100%\` at \`<= 680px\`, single clear, \`Esc\` clear-then-blur in \`ScreenToolbar\`); \`surface="subtle"\` for sidebars/popovers/searchable selects; \`surface="frameless"\` for command palettes/modal header search. **Never hand-roll search inputs or use \`<input type="search">\`**.
+- **\`Input\`**: Supports \`size?: 'sm' | 'md'\`, \`prefix\`, \`suffix\`, \`inputClassName\`, \`mono\`, \`invalid\` (\`.helmx-input-wrap\` owns border + \`:focus-within\` + \`FieldContext\`).
+- **\`ModelPickerControl\`** (\`@helmx/plugin-client\`): Use \`variant="field"\` (\`size="sm|md"\`) in forms/drawers (\`32px\`/\`28px\` parity with \`Select\`, auto-connects \`<Field>\`). Never restyle \`.composer-model-button\`.
+- **\`DirectoryInput\` & \`DirectoryPickerModal\`** (\`@helmx/plugin-client\`): Use \`<DirectoryInput mode="directory|file" nodeId={...} size="md|sm" />\` (or \`<DirectoryPickerModal mode="directory|file" />\` with a custom trigger). Never hand-roll filesystem browsers.
+- **\`SchemaFieldControl\` & \`SchemaForm\`** (\`@helmx/plugin-client\`): Reuse for schema-driven fields (\`boolean|select|multi-select|string-list|number|model|node|profile|directory|file|text\`) and JSON Schema \`object\` forms (\`extractSchemaFormFields\` / \`buildSchemaFormInitialValues\` / \`validateAndBuildSchemaFormPayload\`).
 
 ### Selector & Physical-Location Tab Rules
 
-Choose the selector strictly by physical placement and cardinality. \`TabsVariant\` is \`'underline' | 'segmented' | 'pills'\`—**zero \`variant="default"\`**.
+Choose strictly by placement and cardinality. \`TabsVariant\` is \`'underline' | 'segmented' | 'pills'\`—**zero \`variant="default"\`**.
 
-| Scenario / Physical Placement | Required Primitive | Hard Rules |
+| Scenario / Placement | Required Primitive | Hard Rules |
 | :--- | :--- | :--- |
-| **Dynamic closable multi-tab working sets** (workspace tabs, right-stage tabs, split-pane multi-doc screens) | \`<TabStrip variant="workspace\\|panel">\`, \`<TabCountButton>\`, \`<TabSwitcherDialog>\` + \`tab-strip-model\` | \`36px\` workspace (\`--tab-rail-bg\` rail, elastic tabs, \`afterList\` \`+\`, \`sm (28px)\` actions) / \`36px+\` panel strip with overflow popover and active-tab \`...\` menu (no right-click menus). Closable tabs put one dot (\`statusTone\` > \`dirty\`) in the close slot transitioning to \`×\` on hover/focus-within (\`@media (hover: hover)\`); fixed/popover/\`TabSwitcherDialog\` rows right-align that dot. Collapses at \`<= 680px\` viewport / \`<= 420px\` container to \`<TabSwitcherDialog>\` (mobile \`<= 860px\` uses \`<TabCountButton>\`); \`ScreenSpec.workspaceTabs\` flattens into peer host tabs. |
-| **Container or drawer divider tab bars** (e.g. inspector/drawer sub-panes, embedded spec views) | \`Tabs(variant="underline")\` + \`<TabsList scrollable>\` + \`<TabCount>\` | **Use \`underline\` ONLY for container/drawer divider tab bars** (\`36px\` Quiet Surface bar with crisp \`2px\` bottom indicator and built-in SSR-safe overflow fade masks via \`scrollable\`). Never stack an underline bar above \`ScreenToolbar\`. |
-| **2–5 mutually exclusive views or modes** | \`SegmentedControl(size="sm")\` or \`Tabs(variant="segmented", size="sm")\` | Keep labels short; place on the left of \`ScreenToolbar\` or inline in form fields. |
-| **Multi-filter status/category bars with live counts** | \`Tabs(variant="pills", size="sm")\` + \`<TabCount>\` (or \`Tabs.Count\`) | Uses borderless soft \`--bg-muted\` active fill + inline \`tabular-nums\` count; never nest bordered \`<Badge>\` inside triggers. |
-| **5+ options or dynamic resources (nodes, profiles, scopes)** | Radix \`Select\` / \`MultiSelect\` (\`searchable\` for long lists) | **Native \`<select>\` is strictly forbidden repo-wide.** |
-| **Boolean state** | \`Switch\` (immediate effect) or \`Checkbox\` (deferred submit / batch selection) | Pair with \`<Field htmlFor={false}>\` when rendering a self-labeled control or multi-control group. |
-| **Inline multi-select / single-select tag chips** (model routing catalogs, endpoint/preset/keybar pools, recent dirs) | \`ToggleChip\` + \`ToggleChipGroup\` (\`size="sm\\|xs\\|md"\`, \`mono\`, optional semantic \`icon\`) | Selection is expressed purely via accent highlight (\`--accent\` border/text + \`--accent-bg\` fill, \`font-weight: 500\`) — **never render redundant checkmarks or \`+\` icons**, and keep semantic leading icons unchanged when selected. Auto-binds \`aria-checked\` when \`role="checkbox\\|radio\\|switch"\`, otherwise \`aria-pressed\`. |
+| **Dynamic closable multi-tab working sets** | \`<TabStrip variant="workspace\\|panel">\`, \`<TabCountButton>\`, \`<TabSwitcherDialog>\` + \`tab-strip-model\` | \`36px\` workspace (\`--tab-rail-bg\`, \`afterList\` \`+\`, \`sm\` actions) / \`36px+\` panel strip with overflow popover & active \`...\` menu (no right-click). Closable tabs show one dot (\`statusTone\` > \`dirty\`) transitioning to \`×\` on hover/focus-within (\`@media (hover: hover)\`); fixed/popover/\`TabSwitcherDialog\` right-align the dot. Collapses at \`<= 680px\` viewport / \`<= 420px\` container (\`<= 860px\` mobile uses \`<TabCountButton>\`); \`ScreenSpec.workspaceTabs\` flattens into peer host tabs. |
+| **Container or drawer divider tab bars** | \`Tabs(variant="underline")\` + \`<TabsList scrollable>\` + \`<TabCount>\` | **Use \`underline\` ONLY for static container/drawer dividers** (\`36px\`, \`2px\` indicator, SSR-safe overflow fades via \`scrollable\`). Never stack above \`ScreenToolbar\`. |
+| **2–5 mutually exclusive views or modes** | \`SegmentedControl(size="sm")\` or \`Tabs(variant="segmented", size="sm")\` | Carries \`flex-shrink: 0; max-width: 100%\` by default (P0 non-crush invariant). Keep labels short; place left in \`ScreenToolbar\`, in \`<PaneToolbar start={...}>\`, or inline in forms. |
+| **Multi-filter status/category bars with counts** | \`Tabs(variant="pills", size="sm")\` + \`<TabCount>\` | Soft \`--bg-muted\` active fill + inline \`tabular-nums\` count; never nest bordered \`<Badge>\` inside triggers. |
+| **5+ options or dynamic resources** | Radix \`Select\` / \`MultiSelect\` (\`searchable\` for long lists) | **Native \`<select>\` is strictly forbidden repo-wide.** |
+| **Boolean state** | \`Switch\` (immediate) or \`Checkbox\` (deferred/batch) | Pair with \`<Field htmlFor={false}>\` for self-labeled or multi-control groups. |
+| **Inline multi/single-select tag chips** | \`ToggleChip\` + \`ToggleChipGroup\` (\`size="sm\\|xs\\|md"\`, \`mono\`, \`icon?\`) | Accent highlight only (\`--accent\` border/text + \`--accent-bg\`, \`font-weight: 500\`)—**never render checkmarks or \`+\` icons**; keep semantic \`icon\` unchanged. Auto-binds \`aria-checked\` (\`checkbox\\|radio\\|switch\`) else \`aria-pressed\`. |
 
 ### Overlays, Modals, Shortcuts, Composer Pills, and Empty / Loading States
 
-- **Unified Overlay Surface**: \`Popover\`, \`DropdownMenu\`, \`Select\`, and \`ModelPicker\` share one overlay surface (\`var(--pop-bg)\`, \`1px solid var(--border)\`, \`--radius-md\`, \`--shadow-lg\`). Use \`<DropdownMenuItem icon description shortcut trailing checked danger>\`, \`<PopoverHeader title subtitle trailing divider>\` + \`<PopoverItem active selected danger icon meta trailing>\`, and \`useListKeyboardNav\`.
-- **Focus hand-off on close**: \`DialogContent\` / \`ModalDialog\` restores prior focus on close; call \`preventDefault()\` in \`onCloseAutoFocus\` when moving focus elsewhere, never leaving focus on \`<body>\`.
-- **Roving lists, card grids, and zoomable canvases**:
-  - \`<List>\` and \`<CardGrid>\` enable single-stop WAI-ARIA roving by default (\`keyboardNav = true\` via \`useArrowItemNavigation({ roving: true })\`): Tab lands once on the active row/card trigger, \`ArrowUp\`/\`ArrowDown\` (and 4-way arrows in \`<CardGrid>\`) move across triggers, and \`ArrowRight\`/\`ArrowLeft\` step into/back from row/card trailing actions (\`tabIndex={-1}\`). Never nest interactive elements (\`button\`, \`a\`, \`Button\`, \`IconButton\`), never set positive \`tabIndex\` (\`> 0\`), and never unconditionally call \`e.stopPropagation()\` in \`onKeyDown\`.
-  - \`<ZoomPanStage>\` exposes \`tabIndex={0}\` + \`role="region"\` for container focus and supports arrow-key panning (\`ArrowUp\`/\`ArrowDown\`/\`ArrowLeft\`/\`ArrowRight\`) alongside zoom (\`+\`/\`-\`/\`0\`) when focused.
-- **Plugin keyboard commands (zero raw global listeners)**: Declare plugin shortcuts via \`ctx.ui.command({ id, title, shortcut, screenIds?, target: 'command:<id>' })\` and consume them in client components with \`usePluginCommand(commandId, handler, { enabled?, containerRef? })\` (auto-gated on \`useScreenTabHost().active\` and owning \`[data-helmx-panel]\`), or attach container-level \`onKeyDown\` handlers. Raw \`window\`/\`document\`/\`globalThis.addEventListener('keydown'|'keyup', ...)\` is forbidden in plugin client code (statically rejected by \`pnpm check:hygiene\` and \`helmx plugins doctor\`; the sole narrow opt-out \`// helmx-hygiene-allow(no-raw-global-keydown-in-plugin): <reason>\` is reserved for capture-phase key recorders or non-focusable floating overlays that explicitly gate \`screenActive\`, DOM visibility, and IME).
-- **\`<ModalDialog>\` & \`<Kbd>\`**:
-  - Use \`<ModalDialog size="sm|md|lg|fullscreen">\` instead of retired \`.modal-*\` classes (\`.modal-backdrop\`, \`.modal-confirm\`, \`.modal-header\`, \`.modal-title\`, \`.modal-body\`, \`.modal-footer\`, \`.modal-fullscreen\`). Pass \`dockable\` on read-only previews (files, artifacts, diagrams, media); omit on forms/confirmations.
-  - Use \`<Kbd size="sm|md" desktopOnly?>\` (\`20px\`/\`18px\`) instead of raw \`.kbd-hint\`.
-- **Composer Status Row & Toolbar Pills**: Inside \`.composer-status-row\` (\`COMPOSER_STATUS_SLOT\`), read-only telemetry (\`tok/s\`, stopwatch) stays plain text; clickable indicators use \`22px\` neutral \`.helmx-toolbar-pill\` (\`.helmx-toolbar-pill--accent|--warn|--err\`, \`-main\`, \`-clear\`; reserve \`--warn\`/\`--err\` for warnings/errors and \`--accent\` for active mode toggles in \`COMPOSER_TOOLBAR_SLOT\`).
-- **Empty & Loading States**: Always use \`<EmptyState compact|prominent>\` and \`<LoadingState>\` (\`DataTable\` renders \`<EmptyState compact>\` automatically).
-- **Client View-State Persistence**: Raw \`localStorage\`/\`sessionStorage\` is forbidden. Use \`usePersistedState<T>(key, initialValue, { tier, scopeKey, parse, debounceMs })\` (\`'local'\` durable, \`'session'\` per-tab, \`'hybrid'\` host \`WorkspaceScene\` only) with a \`parse\` validator and \`scopeKey: 'conv:<id>'\` for auto-GC, or \`<ScreenSection collapsible persistKey="..." persistTier?="local|session">\`.
+- **Unified Overlay Surface**: \`Popover\`, \`DropdownMenu\`, \`Select\`, \`ModelPicker\` share one surface (\`var(--pop-bg)\`, \`1px solid var(--border)\`, \`--radius-md\`, \`--shadow-lg\`). Use \`<DropdownMenuItem icon description shortcut trailing checked danger>\`, \`<PopoverHeader title subtitle trailing divider>\` + \`<PopoverItem active selected danger icon meta trailing>\`, and \`useListKeyboardNav\`.
+- **Focus hand-off**: \`DialogContent\` / \`ModalDialog\` restores prior focus on close; call \`preventDefault()\` in \`onCloseAutoFocus\` when moving focus elsewhere, never leaving focus on \`<body>\`.
+- **Roving lists, card grids & zoomable canvases**: \`<List>\` and \`<CardGrid>\` enable single-stop WAI-ARIA roving by default (\`keyboardNav = true\`): Tab lands once, \`ArrowUp\`/\`ArrowDown\` (4-way in \`CardGrid\`) move across triggers, \`ArrowRight\`/\`ArrowLeft\` step into/back from trailing actions (\`tabIndex={-1}\`). Never nest interactive elements, set positive \`tabIndex > 0\`, or unconditionally call \`e.stopPropagation()\` in \`onKeyDown\`. \`<ZoomPanStage>\` exposes \`tabIndex={0}\` + \`role="region"\` for arrow-key panning and \`+\`/\`-\`/\`0\` zoom.
+- **Plugin keyboard commands**: Register via \`ctx.ui.command({ id, title, shortcut, screenIds?, target: 'command:<id>' })\` and consume with \`usePluginCommand(commandId, handler, { enabled?, containerRef? })\` (auto-gated on \`useScreenTabHost().active\` and \`[data-helmx-panel]\`), or use container \`onKeyDown\`. Raw \`window\`/\`document\`/\`globalThis.addEventListener('keydown'|'keyup', ...)\` is forbidden in plugins (sole narrow opt-out \`// helmx-hygiene-allow(no-raw-global-keydown-in-plugin): <reason>\` for capture recorders / non-focusable overlays gating \`screenActive\`, visibility, and IME).
+- **\`<ModalDialog>\` & \`<Kbd>\`**: Use \`<ModalDialog size="sm|md|lg|fullscreen">\` (never retired \`.modal-*\`: \`.modal-backdrop\`, \`.modal-confirm\`, \`.modal-header\`, \`.modal-title\`, \`.modal-body\`, \`.modal-footer\`, \`.modal-fullscreen\`); pass \`dockable\` on read-only previews, omit on forms/confirmations. Use \`<Kbd size="sm|md" desktopOnly?>\` instead of \`.kbd-hint\`.
+- **Composer Status Row & Toolbar Pills**: In \`.composer-status-row\` (\`COMPOSER_STATUS_SLOT\`), read-only telemetry stays plain text; clickable indicators use \`22px\` \`.helmx-toolbar-pill\` (\`--accent|--warn|--err\`, \`-main\`, \`-clear\`; \`--accent\` for active mode toggles in \`COMPOSER_TOOLBAR_SLOT\`).
+- **Empty, Loading & View-State Persistence**: Always use \`<EmptyState compact|prominent>\` and \`<LoadingState>\`. Raw \`localStorage\`/\`sessionStorage\` is forbidden—use \`usePersistedState<T>(key, initialValue, { tier, scopeKey, parse, debounceMs })\` (\`'local'\` durable, \`'session'\` per-tab, \`'hybrid'\` host \`WorkspaceScene\` only; \`scopeKey: 'conv:<id>'\` for auto-GC) or \`<ScreenSection collapsible persistKey="..." persistTier?="local|session">\`.
 
 ## 4. Stage and List Archetypes (5 First-Class + Domain-Extensible)
 
-Choose the stage/list layout that best serves the domain's information model. **Hairline Roster List is NOT the only permitted list layout.**
+Choose the layout fitting the domain's information model (**Hairline Roster List is NOT the only layout**; custom domain stages like Kanban/calendar/waterfall are welcome when built from \`<Screen>\`, \`32/28/22px\` controls, and tokens).
 
 | Archetype | Shared SDK / Shell Primitive | Best Fit | Structure & Guardrails |
 | :--- | :--- | :--- | :--- |
-| **1. Hairline Roster List** | \`<List density="default\\|compact">\` + \`<ListRow>\` | Rules, configs, port mappings, triggers, workflow libraries, run histories, templates, narrow lists | \`1px\` hairline container; \`<button aria-pressed>\` trigger (identity-only \`leading\`) → \`trailing\` (facts + \`<Switch>\`) → \`status\` (\`<StatusLight>\`) → uniform-width hover/focus \`actions\` (\`@media (hover: hover)\`, visible on touch; use \`disabled\`, never omit); collapses to single column at \`<= 680px\`. |
-| **2. Object Card Grid** | \`<CardGrid minWidth="sm\\|md\\|lg">\` + \`<SelectCard>\` | Asset & marketplace catalogs (Profiles, Models, Plugins, Skills, Nodes) | \`32x32\` \`icon\` box, static header \`badges\`, right-aligned \`status\` (\`<StatusLight>\`, never in \`badges\`), 2-line \`description\`, optional single \`...\` menu in \`actions\`, body \`children\` (sharp \`5px\` \`<Badge>\`), and single-line \`size="xs"\` \`footer\`. |
-| **3. Grouped Triage Stage** | \`<Screen toolbar>\` + collapsible \`<ScreenSection collapsible rule leading count>\` + \`<BatchBar>\` + SDK controls | Multi-dimension operational boards (exemplar: \`ConversationOverview\`) with status/dimension groups, bulk governance, and aggregate cards with sub-chips | Uses the unified \`<Screen toolbar>\` shell, collapsible \`<ScreenSection>\` headers, \`<BatchBar>\` for multi-item batch actions, \`sm (28px)\` filter controls, \`sp.*\` URL params, and SDK buttons/menus/badges. |
-| **4. Structured Data Table** | \`<DataTable loading empty columns label>\` | **Only** multi-column horizontal numeric comparison and aligned scanning (quota matrices, ledgers, billing reports) | \`--bg-subtle\` header, \`tabular-nums\` numbers, automatic \`<LoadingState>\` and \`<EmptyState compact>\` rows. **Hard rule**: narrow panels/drawers (\`< 560px\`) MUST NEVER exceed 3 columns—use \`<List>\` instead. |
-| **5. Master-Detail / Full-Bleed Canvas** | \`<Screen layout="full-bleed">\` + \`<MasterDetail master detail mobilePane masterWidth>\` | Side-by-side Diff inspectors (\`builtin:changes\`), DAG/topology canvases, zoomable diagrams (\`builtin:mermaid\`), custom multi-pane workbenches | Edge-to-edge stage below the unified 46px topbar and optional sticky \`toolbar\`; \`<MasterDetail>\` automatically collapses to single-pane \`mobilePane\` switching (\`master\` / \`detail\`) at \`@container (max-width: 680px)\`. |
-
-**New domain-specific patterns are explicitly welcome**: when none of the 5 archetypes fits (e.g., Kanban lanes, calendar matrix, waterfall trace), design a domain-native stage while composing exclusively from the unified \`<Screen>\` topbar/toolbar/drawer shell, \`32/28/22px\` SDK controls, semantic tokens, and standard interaction grammar.
+| **1. Hairline Roster List** | \`<List density="default\\|compact">\` + \`<ListRow>\` | Rules, configs, port mappings, triggers, workflows, runs, templates, narrow lists | \`1px\` hairline; \`<button aria-pressed>\` (identity \`leading\`) → \`trailing\` (facts + \`<Switch>\`) → \`status\` (\`<StatusLight>\`) → uniform-width hover/focus \`actions\` (\`@media (hover: hover)\`, visible on touch; use \`disabled\`, never omit); single column at \`<= 680px\`. |
+| **2. Object Card Grid** | \`<CardGrid minWidth="sm\\|md\\|lg">\` + \`<SelectCard>\` | Asset/marketplace catalogs (Profiles, Models, Plugins, Skills, Nodes) | \`32x32\` \`icon\`, header \`badges\`, right-aligned \`status\` (\`<StatusLight>\`, never in \`badges\`), 2-line \`description\`, max 1 \`...\` menu in \`actions\`, sharp \`5px\` \`<Badge>\` in \`children\`, single-line \`xs\` \`footer\`. |
+| **3. Grouped Triage Stage** | \`<Screen toolbar>\` + \`<ScreenSection collapsible rule leading count>\` + \`<BatchBar>\` | Multi-dimension boards (\`ConversationOverview\`) with status groups and bulk governance | Unified \`<Screen toolbar>\`, collapsible \`<ScreenSection>\`, \`<BatchBar>\`, \`sm (28px)\` filters, \`sp.*\` URL params. |
+| **4. Structured Data Table** | \`<DataTable loading empty columns label>\` | **Only** multi-column horizontal numeric comparison (quotas, ledgers, billing) | \`--bg-subtle\` header, \`tabular-nums\`, built-in \`<LoadingState>\`/\`<EmptyState compact>\`. **Hard rule**: \`< 560px\` panels/drawers MUST NOT exceed 3 columns—use \`<List>\`. |
+| **5. Master-Detail / Full-Bleed Canvas** | \`<Screen layout="full-bleed">\` + \`<MasterDetail master detail mobilePane masterWidth>\` | Diff inspectors (\`builtin:changes\`), DAGs, zoomable diagrams (\`builtin:mermaid\`), multi-pane workbenches | Edge-to-edge stage below 46px topbar and optional sticky \`toolbar\`; collapses to \`mobilePane\` (\`master\`/\`detail\`) at \`@container (max-width: 680px)\`. |
 
 ## 5. Single Unified Page Shell and 4 Container Densities
 
@@ -119,56 +107,45 @@ Core System Centers, Conversation Overview, and Plugin Screens share ONE \`<Scre
 
 \`\`\`text
 +------------------------------------------------------------------------------+
-| 1. 46px Topbar (.pane-topbar — shared by Core Views & ScreenHost)            |
-|    [Icon] Title              [Secondary(sm)] [+ Primary(sm)] [Split Toggle]  |
-+------------------------------------------------------------------------------+
-| 2. Sticky Single-Layer Toolbar (<Screen toolbar={<ScreenToolbar />}>)        |
-|    Left:  View Switch (Segmented) / Scope (Select) / Category (Pills+Count)  |
-|    Right: Auxiliary Filters + SearchBox(variant="toolbar", size="sm")        |
-+------------------------------------------------------------------------------+
-| 3. Single Scroll Stage (.screen-host-body -> .screen-container)              |
-|    contained (default centered max-width) | full-bleed (edge-to-edge canvas) |
+| 1. 46px Topbar (.pane-topbar): [Icon] Title [Secondary(sm)] [+ Primary(sm)]  |
+| 2. Sticky Single-Layer <ScreenToolbar>: Left Filter/Switch | Right SearchBox |
+| 3. Single Scroll Stage: contained (centered max-width) | full-bleed (canvas) |
 +------------------------------------------------------------------------------+
 \`\`\`
 
-- **Locked single-layer toolbar**: Always **switch/filter on the left, search on the right** (\`<ScreenToolbar actions={<SearchBox ... />}>\` or flex-aligned right cluster). Never stack an underline tab row above a second toolbar, or put Create/Primary actions inside \`ScreenToolbar\`—view-level actions belong in \`<Screen actions={...}>\`.
-- **Host bridge props & multi-doc tab hooks**: \`<Screen>\` provides \`toolbar\`, \`topbar\`, \`icon\`, \`topbarEnd\`, \`banner\`, \`overlays\`, \`dataView\`, \`contentClassName\`, \`bodyId\`, and \`bodyRole\`, plus \`tabTitle\`, \`tabIcon\`, \`tabTooltip\`, \`tabDirty\`, and \`onBeforeTabClose\` (preserved across \`<Activity mode="hidden">\`). Multi-doc screens read \`useScreenTabHost()\` (\`{ multiDocHosted, active, pinTab, closeTab }\`) to omit nested tab strips when hosted, gate shortcuts on \`active\`, pin on edit, and close on delete.
-- **Single pane skeleton (\`ScreenFrame\`)**: \`.helmx-pane.screen-pane\` > 46px \`.pane-topbar\` > toolbar > \`.screen-host-body\` is one host-only \`@helmx/ui\` building block shared by \`<Screen topbar>\` and \`ScreenHost\`; extend \`ScreenFrame\` props instead of re-rolling it (not in \`UI_SHARED_EXPORTS\`).
+- **Locked \`<ScreenToolbar>\` vs compact \`<PaneToolbar>\`**:
+  - **\`<ScreenToolbar>\`** is strictly for the single sticky full-screen \`<Screen toolbar={<ScreenToolbar />}>\` filter/search bar (left switch/filter, right \`SearchBox\`; never stack underline tabs above it or place Create/Primary actions inside—view actions belong in \`<Screen actions>\`).
+  - **\`<PaneToolbar start meta actions surface? border? density? label? />\`** is the unified compact toolbar for secondary panes, readers, preview surfaces, modals (\`<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />\`, zero-chrome integration without double borders), and workbench panels. Pure CSS \`@container (max-width: 680px)\`, zero JS \`ResizeObserver\` (container contexts on \`.helmx-pane-toolbar\`, \`.helmx-pane\`, \`.helmx-right-pane\`, \`.helmx-workbench-view\`, \`.helmx-modal-docked\`, \`.helmx-modal-fullscreen\`, \`.primary-drawer-content\`), with 4-tier shrink priority:
+    1. **P0 (\`start\`)**: Mode switches (\`SegmentedControl\` \`flex-shrink: 0\`), outline triggers, file pickers—never crushed, Row 1 left.
+    2. **P1 (\`actions\`)**: Right-pinned action buttons & \`PluginSlot\` (\`margin-left: auto; flex-shrink: 0\`); \`sm (28px)\` buttons with \`<span className="pane-action-label">\` and \`<CopyButton responsiveLabel />\` auto-collapse to \`28×28\` icon buttons at \`<= 680px\` (wrapping as a group at ultra-narrow widths without clipping \`start\`).
+    3. **P2 (\`.helmx-pane-toolbar-title\` in \`meta\`)**: Single-line truncated path/title (\`text-overflow: ellipsis\`, \`min-width: 0\`).
+    4. **P3 (\`meta\` read-only badges & stats)**: Drops onto Row 2 full-width at \`<= 680px\` **only when \`start\` is non-empty**; stays Row 1 left when \`start\` is absent; emits zero Row 2 markup when \`meta\` is omitted. Recipe: \`references/patterns.md\` §8.
+- **Host bridge & \`ScreenFrame\`**: \`<Screen>\` provides \`toolbar\`, \`topbar\`, \`icon\`, \`topbarEnd\`, \`banner\`, \`overlays\`, \`dataView\`, \`contentClassName\`, \`bodyId\`, \`bodyRole\`, plus \`tabTitle\`/\`tabIcon\`/\`tabTooltip\`/\`tabDirty\`/\`onBeforeTabClose\` (preserved across \`<Activity mode="hidden">\`). Multi-doc screens read \`useScreenTabHost()\` (\`{ multiDocHosted, active, pinTab, closeTab }\`) to omit nested tab strips, gate shortcuts, pin on edit, and close on delete. Extend host-only \`ScreenFrame\` instead of re-rolling \`.helmx-pane.screen-pane\` (not in \`UI_SHARED_EXPORTS\`).
 
 ### 4 Container Density Boundaries
 
-1. **Full-Screen Stage (\`Screen\`)**: Topbar and toolbar locked to \`sm (28px)\`. All primary header bars (\`.pane-topbar\`, \`.right-stage-tab-bar\`, and \`<DetailDrawer>\`) share a unified \`46px\` single-line header baseline (\`8px\` top + \`28px\` title row / \`btn-icon-sm\` close button + \`9px\` bottom + \`1px\` border) with theme-aware \`--shadow-drawer\` elevation. Selecting or creating an item opens a right-side \`<DetailDrawer>\` (\`520–560px\` desktop, \`100vw\` at \`<= 680px\`) paired with \`useScreenDrawer\` for URL-hash and browser/mobile Back sync:
-   - **Minimal icon-free header**: \`DetailDrawer\` renders \`title\` + optional \`titleExtra\` status \`<Badge>\` + optional \`<MonoId>\` \`meta\` + optional \`belowTitle\` + right close button — never render a left \`36x36\` square icon box (\`DetailDrawer\` intentionally has no \`icon\` prop).
-   - **Create vs Edit parity**: Create drawers show only \`"New <Entity>"\` (no \`meta\` ID, no status badge); edit drawers show the entity name as \`title\`, status \`<Badge>\` in \`titleExtra\`, and \`<MonoId>\` in \`meta\`.
-   - **Initial focus & form submit**: Read-only detail drawers keep container focus (\`initialFocus="container"\`, title announced); create / edit form drawers pass \`initialFocus="first-field"\` so the first enabled control is focused on open, and wire \`onSubmit\` so \`Mod+Enter\` submits the form with built-in IME composition guard (\`isImeComposingEvent\`) while \`Esc\` closes (also IME-guarded; layered consumers hook \`onEscapeKeyDown\`).
-   - **Form grouping & footer**: Single-group forms (\`<= 6\` fields) stack \`<Field>\` in \`<Stack gap="md">\`; multi-section forms group sections in \`<Card variant="subtle">\`; all fields use \`md (32px)\` parity, dirty-state gating on edit, and a \`size="sm"\` sticky footer (\`variant="danger" size="sm"\` delete on edit—never \`ghost\` + \`.text-err\` or retired \`.btn-danger-sm\`—plus \`<div className="flex-1" />\`, \`ghost\` cancel, and rightmost \`primary\` create/save).
-2. **Side & Right-Stage Panels (\`workbenchPanel\`, \`settingsPanel\`, drawer \`slot\`, \`>= 1024px\` inline \`.helmx-right-pane\`)**: Compact panels (\`360–540px\`, \`settingsPanel\`, drawer \`slot\`, \`preferredWidth: 'compact'\`) lock controls to \`sm (28px)\` / \`xs (22px)\`, forbid multi-column \`<CardGrid>\` and \`> 3\`-column \`<DataTable>\`, and compose with \`<KvGrid>\`, \`<List density="compact">\`, single-column \`<Card variant="subtle">\`, and \`<ExecutionCard>\` + \`<ModelBadge>\` (4-layer Header/Meta/Live/Body, left \`disclosure\`, rightmost \`status\` pinned after \`timing\` → \`link\` → \`actions\` including \`<= 420px\` reflow, \`32px\` touch targets, zero header/tray Abort buttons—stop lives inside child drawer or \`<ConfirmDialog danger>\`-gated expanded footer). Use \`<TabStrip variant="panel">\` for top-level right-stage tabs and \`Tabs(variant="underline")\` + \`<TabsList scrollable>\` for static sub-pane dividers; never repeat the screen title. Rich \`workbenchPanel\` plugins (Diffs, DAGs, canvases) opt into \`layout: 'full-bleed'\` + \`preferredWidth: 'wide'\` (50% right stage) and adapt via \`@container\`—no duplicate split-open buttons inside workbench headers.
-3. **Timeline Inline Blocks (\`toolView\`, \`timelineRenderer\`, \`json-render\`)**: Every single-line card uses \`@helmx/ui\` \`<TimelineRow>\`—never hand-assemble \`.trace-row*\` markup or private row CSS (rejected by hygiene). \`<TimelineRow>\` owns single-line geometry (\`26px\` desktop, \`32px\` touch targets, muted leading icon, uniform \`--timeline-row-gap\`). Slots supply semantic content: \`title\`, \`trailing\` (elapsed), \`status\` (badges/diff stats left of \`navigation\`/\`actions\`), and \`statusLight\` (pinned far right after \`actions\`) stay complete; \`summary\` ellipsizes; \`secondary\` hides at \`<= 450px\` unless \`stacked\` (stacks title + metadata + summary lines at \`<= 450px\`, single-line on desktop). On \`replaceRow\` cards pass \`disclosure={props.disclosure}\`; use \`navigation\` for jumps (no bare external-link buttons); wrap copy/slot buttons in \`<TimelineRowAction>\` inside \`actions\` (never nested inside the main button). Recipe: \`references/patterns.md\` §7.
-4. **Centered Modals (\`<ModalDialog>\` / \`<ConfirmDialog>\`)**: Use \`<ModalDialog size="sm|md|lg|fullscreen">\` (\`sm\`/\`md\` \`440–560px\`; \`lg\`/\`fullscreen\` for rich previews/diffs/diagrams). Headers share the \`46px\` single-line baseline over \`--shadow-modal\` and \`--radius-lg\`. Limit to destructive confirmation, short forms (\`<= 4\` fields), single-credential entry, shortcuts modal, and media preview—never cram catalogs or management lists into a modal.
+1. **Full-Screen Stage (\`Screen\`)**: \`sm (28px)\` topbar/toolbar; \`46px\` unified single-line header baseline (\`.pane-topbar\`, \`.right-stage-tab-bar\`, \`<DetailDrawer>\`) over \`--shadow-drawer\`. Create/edit opens right-side \`<DetailDrawer>\` (\`520–560px\` desktop, \`100vw\` at \`<= 680px\`) with \`useScreenDrawer\`:
+   - **Header & mode parity**: Minimal icon-free header (\`title\`, optional \`titleExtra\` status \`<Badge>\`, optional \`<MonoId>\` \`meta\`, \`belowTitle\`, right close; no left icon box). Create shows only \`"New <Entity>"\`; edit shows entity \`title\`, status \`<Badge>\`, and \`<MonoId>\`.
+   - **Focus, submit & footer**: Read-only drawers keep \`initialFocus="container"\`; form drawers pass \`initialFocus="first-field"\` and \`onSubmit\` (\`Mod+Enter\` + \`Esc\`, both IME-guarded via \`isImeComposingEvent\`). Stack \`<= 6\` fields in \`<Stack gap="md">\`, group larger forms in \`<Card variant="subtle">\`; \`md (32px)\` fields, dirty-state gating on edit, sticky \`size="sm"\` footer (\`variant="danger" size="sm"\` delete on edit + \`<div className="flex-1" />\` + \`ghost\` cancel + rightmost \`primary\` create/save).
+2. **Side & Right-Stage Panels (\`workbenchPanel\`, \`settingsPanel\`, drawer \`slot\`, \`>= 1024px\` \`.helmx-right-pane\`)**: Compact panels (\`360–540px\`, \`preferredWidth: 'compact'\`) use \`sm (28px)\` / \`xs (22px)\` controls, \`<PaneToolbar>\` for compact headers, \`<KvGrid>\`, \`<List density="compact">\`, single-column \`<Card variant="subtle">\`, and \`<ExecutionCard>\` + \`<ModelBadge>\` (left \`disclosure\`, rightmost \`status\`, \`32px\` touch targets, zero header/tray Abort buttons—stop lives in child drawer or \`<ConfirmDialog danger>\` expanded footer). Forbid multi-column \`<CardGrid>\` and \`> 3\`-column \`<DataTable>\`. Use \`<TabStrip variant="panel">\` for right-stage tabs and \`Tabs(variant="underline")\` + \`<TabsList scrollable>\` for static sub-pane dividers. Rich \`workbenchPanel\`s opt into \`layout: 'full-bleed'\` + \`preferredWidth: 'wide'\` and adapt via \`@container\` (no duplicate split-open buttons).
+3. **Timeline Inline Blocks (\`toolView\`, \`timelineRenderer\`, \`json-render\`)**: Every single-line card uses \`<TimelineRow>\` (never \`.trace-row*\` markup; \`26px\` desktop, \`32px\` touch targets, \`--timeline-row-gap\`). \`title\`, \`trailing\` (elapsed), \`status\` (left of \`navigation\`/\`actions\`), and rightmost \`statusLight\` stay complete; \`summary\` ellipsizes; \`secondary\` hides at \`<= 450px\` unless \`stacked\`. \`replaceRow\` forwards \`disclosure={props.disclosure}\`; jumps use \`navigation\`; buttons wrap in \`<TimelineRowAction>\` inside \`actions\`. Recipe: \`references/patterns.md\` §7.
+4. **Centered Modals (\`<ModalDialog>\` / \`<ConfirmDialog>\`)**: \`<ModalDialog size="sm|md|lg|fullscreen">\` (\`sm\`/\`md\` \`440–560px\`; \`lg\`/\`fullscreen\` for previews/diffs/diagrams; \`46px\` header, \`--shadow-modal\`, \`--radius-lg\`; pass \`<PaneToolbar surface="transparent" border="none" />\` in \`toolbar\`). Restrict to confirmations, short forms (\`<= 4\` fields), single credentials, shortcuts, and media previews—never management lists.
 
 ## 6. Creative Zone Boundaries and CSS Hygiene
 
-- **Where to express domain craft**: Inside \`<Screen layout="full-bleed">\` canvases (Diff viewers, DAGs, zoomable diagrams, charts) and domain micro-visuals inside cards or \`ListRow\` slots (\`meta\`, \`leading\`, \`trailing\`, \`status\`).
-- **Zero private CSS by default**: Compose with SDK primitives and host tokens (\`--space-1..6\`, \`--bg-*\`, \`--fg-*\`, \`--border\`, \`--radius-*\`). Add a local \`styles.css\` only when host primitives do not cover a domain structure. Never copy host button/input/table/card/popover/modal CSS or edit \`packages/web/src/styles.css\` from a plugin.
-- **Legacy container & control class retirement (statically enforced)**: Raw \`.btn\`, \`.btn-*\`, \`.input\`, \`.input-sm\`, \`.section-flat\`, \`.form-grid\`, \`.kv-list\`, \`.card\`, \`.tabs-bar\`, \`.tab-btn\`, legacy \`modal\` / \`modal-*\` (\`.modal-backdrop\`, \`.modal-confirm\`, \`.modal-header\`, \`.modal-title\`, \`.modal-body\`, \`.modal-footer\`, \`.modal-fullscreen\`), \`.dropdown-panel\`, and \`.kbd-hint\` are forbidden on intrinsic JSX elements (enforced by \`pnpm check:hygiene\` and \`helmx plugins doctor\`). Use \`<Button>\`, \`<IconButton>\`, \`<Input>\`, \`<Card variant="subtle">\`, \`<Field>\`, \`<KvGrid>\`, \`<List>\`, \`<ModalDialog>\`, \`<Tabs>\`, \`<DropdownMenu>\`, and \`<Kbd>\`.
-- **Mandatory \`:hover\` & focus-ring CSS hygiene**: Every \`:hover\` rule MUST sit inside \`@media (hover: hover)\` (\`hover-media-gate\`), and every \`:focus-visible\` rule erasing both \`outline\` (\`none\`/\`0\`) and \`box-shadow: none\` MUST provide an explicit focus border/ring (\`border-color\`, \`border\`, \`--border-focus\`, \`--accent\`, or \`--focus-ring-soft\`) or delegate it in the same stylesheet via exact-selector \`:has(<selector>)\` / \`::after\` (\`focus-ring-erasure\`). Any hover-revealed control MUST remain visible under \`@media (hover: none)\` or via \`:focus-within\`.
-- **Static keyboard & a11y hygiene gates** (enforced 1:1 by \`pnpm check:hygiene\` and \`helmx plugins doctor\`): \`focus-ring-erasure\`, \`no-positive-tabindex\` (forbids \`tabIndex > 0\`), \`no-nested-interactive\` (forbids nesting \`button\`/\`a\`/\`Button\`/\`IconButton\`), \`no-unconditional-keydown-stop\` (forbids unguarded \`*.stopPropagation()\` in \`onKeyDown\`), and \`no-raw-global-keydown-in-plugin\` (forbids raw \`window\`/\`document\` \`keydown\`/\`keyup\` listeners in plugin client code).
-- **No bulk inline styles**: Avoid \`style\` objects except dynamic coordinates/dimensions; use SDK primitives (\`Stack\`, \`Card\`, \`List\`, \`KvGrid\`, \`Field\`) and tokens.
+- **Domain craft vs zero private CSS**: Express craft inside \`<Screen layout="full-bleed">\` canvases and card/\`ListRow\` slots. Compose from SDK primitives and host tokens; add local \`styles.css\` only for uncovered domain structures—never copy host component CSS or edit \`packages/web/src/styles.css\` from a plugin.
+- **Retired legacy classes (statically enforced)**: Raw \`.btn\`, \`.btn-*\`, \`.input\`, \`.input-sm\`, \`.section-flat\`, \`.form-grid\`, \`.kv-list\`, \`.card\`, \`.tabs-bar\`, \`.tab-btn\`, standalone \`modal\`/\`modal-*\` (\`.modal-backdrop\`, \`.modal-confirm\`, \`.modal-header\`, \`.modal-title\`, \`.modal-body\`, \`.modal-footer\`, \`.modal-fullscreen\`), \`.dropdown-panel\`, and \`.kbd-hint\` are forbidden on intrinsic JSX elements (\`pnpm check:hygiene\` / \`helmx plugins doctor\`).
+- **Mandatory \`:hover\` & static keyboard/a11y hygiene gates**: Every \`:hover\` MUST sit inside \`@media (hover: hover)\` (\`hover-media-gate\`), with hover-revealed controls visible under \`@media (hover: none)\` or \`:focus-within\`. Static 1:1 gates: \`focus-ring-erasure\`, \`no-positive-tabindex\`, \`no-nested-interactive\`, \`no-unconditional-keydown-stop\`, \`no-raw-global-keydown-in-plugin\`. Avoid bulk inline \`style\` objects except dynamic coordinates/dimensions.
 
 ## 7. Pre-Delivery Checklist
 
-- [ ] **Zero Emoji** across all UI copy, titles, icons, badges, and empty states.
-- [ ] **Zero \`variant="default"\`** on \`Button\`, \`IconButton\`, or \`Tabs\`; at most **1 \`primary\`** per focus zone (rightmost).
-- [ ] **Physical-location Tabs**: \`<TabStrip variant="workspace|panel">\` (+ \`<TabCountButton>\` / \`<TabSwitcherDialog>\`) for dynamic closable tabs (\`workspaceTabs\` screens use \`useScreenTabHost()\`, no nested \`<TabStrip>\`); \`underline\` + \`<TabsList scrollable>\` ONLY for static container/drawer dividers; \`segmented\` for 2–5 modes; \`pills\` + \`<TabCount>\` for filter bars.
-- [ ] **Timeline & Execution Cards**: single-line timeline cards use \`<TimelineRow>\` (\`replaceRow\` passes \`disclosure={props.disclosure}\`, jumps via \`navigation\`, buttons in \`<TimelineRowAction>\` inside \`actions\`; no \`.trace-row*\` markup); workbench units use \`<ExecutionCard>\` + \`<ModelBadge>\` with zero header/tray Abort buttons.
-- [ ] **Zero native \`<select>\` / \`<input type="search">\` / hand-rolled overlays**: use \`<Select>\`/\`<MultiSelect>\`, \`<SearchBox surface="default|subtle|frameless">\`, \`<PopoverHeader>\`/\`<PopoverItem>\`/\`useListKeyboardNav\`, \`<DropdownMenuItem>\`, \`<ModalDialog>\`, \`<MasterDetail>\`, \`<ScreenSection collapsible>\`, \`<BatchBar>\`, and \`<Kbd>\`.
-- [ ] **Zero retired legacy classes on intrinsic tags**: no \`.btn*\`, \`.input*\`, \`.section-flat\`, \`.form-grid\`, \`.kv-list\`, \`.card\`, \`.tabs-bar\`, \`.tab-btn\`, standalone \`modal\`/\`modal-*\`, \`.dropdown-panel\`, \`.kbd-hint\`, or \`.primary-drawer-icon-wrap\`.
-- [ ] **Height parity, status pills & right-side \`StatusLight\` (6px)**: \`md (32px)\` forms, \`sm (28px)\` topbars/toolbars/narrow panels, \`xs (22px)\` row micro-actions / \`SelectCard\` footers / \`.helmx-toolbar-pill\` clickable status pills (read-only telemetry plain text); constant \`StatusLight\` right-edge alignment per container.
-- [ ] **\`SelectCard\`, Empty/Loading & \`<Screen>\` shell**: sharp \`5px\` \`<Badge>\` inside card \`children\`, single-line \`xs\` \`footer\`, \`<EmptyState compact|prominent>\` + \`<LoadingState>\`; single-layer \`<Screen toolbar={<ScreenToolbar />}>\` (left filter, right \`SearchBox\`), view actions in \`<Screen actions>\` with \`<span className="pane-action-label">\`.
-- [ ] **\`DetailDrawer\` + \`useScreenDrawer\`**: \`46px\` icon-free header, Create vs Edit parity, \`initialFocus="first-field"\` + \`onSubmit\` (\`Mod+Enter\`, IME-guarded) on form drawers, \`size="sm"\` footer with \`variant="danger" size="sm"\` + \`<ConfirmDialog danger>\`; \`< 560px\` panels forbid \`CardGrid\` and \`> 3\` \`DataTable\` columns.
-- [ ] **Full-keyboard & static hygiene**: 2-token WCAG >= 3:1 focus rings (\`--border-focus\` \`1px\` hairline / \`--focus-ring-soft\` \`2px\` halo, composite rows delegate whole-row \`:has()\` ring, nested \`:focus-within\` inputs set \`box-shadow: none\`, zero \`focus-ring-erasure\`), zero \`tabIndex > 0\`, zero nested interactive elements, zero unconditional \`stopPropagation()\` in \`onKeyDown\`; \`:focus-within\` reveal on hover actions; \`<List>\`/\`<CardGrid>\` single-stop roving (\`ArrowRight\`/\`ArrowLeft\` into actions); \`<ZoomPanStage>\` and long scroll regions \`tabIndex={0}\`; plugins use \`ctx.ui.command\` + \`usePluginCommand\` (zero raw global \`keydown\`/\`keyup\`); accessible names on icon buttons/switches; dialog/drawer close restores trigger focus.
-- [ ] **Client view-state persistence**: zero raw \`localStorage\`/\`sessionStorage\`; use \`usePersistedState\` or \`<ScreenSection persistKey>\` with \`parse\`, \`'local'\`/\`'session'\` tier, and \`scopeKey: 'conv:<id>'\`.
-- [ ] **CSS & runtime hygiene**: \`:hover\` inside \`@media (hover: hover)\`, semantic tokens only, Fast Refresh compliant, SSR safe, \`cursor: var(--cursor-text, text)\` on text-selection surfaces.
+- [ ] **Zero Emoji** in all UI copy, titles, icons, badges, and empty states.
+- [ ] **Buttons & Tabs**: zero \`variant="default"\`; max 1 \`primary\` per focus zone (rightmost); \`<TabStrip variant="workspace|panel">\` for closable tabs (\`useScreenTabHost()\` on \`workspaceTabs\`); \`underline\` + \`<TabsList scrollable>\` ONLY for static dividers; \`segmented\` (\`flex-shrink: 0\`) for 2–5 modes; \`pills\` + \`<TabCount>\` for filters.
+- [ ] **Compact toolbars (\`<PaneToolbar>\`) & \`<Screen>\` shell**: \`<ScreenToolbar>\` ONLY for full-screen \`<Screen toolbar>\` (left filter, right \`SearchBox\`; view actions in \`<Screen actions>\`); reader/preview/modal (\`<ModalDialog toolbar>\`)/workbench toolbars use \`<PaneToolbar start meta actions />\` (zero bespoke CSS / \`ResizeObserver\`), enforcing \`@container (max-width: 680px)\` P0–P3 priority (\`start\` \`SegmentedControl\` \`flex-shrink: 0\`, P1 \`actions\` \`.pane-action-label\` / \`<CopyButton responsiveLabel />\` \`28×28\` collapse, P2 \`.helmx-pane-toolbar-title\`, P3 \`meta\` Row 2 drop only when \`start\` exists).
+- [ ] **Timeline & Execution Cards**: single-line timeline cards use \`<TimelineRow>\` (\`disclosure={props.disclosure}\`, jumps via \`navigation\`, \`<TimelineRowAction>\` in \`actions\`, no \`.trace-row*\`); workbench units use \`<ExecutionCard>\` + \`<ModelBadge>\` (zero header/tray Abort buttons).
+- [ ] **SDK primitives & zero retired classes**: zero native \`<select>\`, \`<input type="search">\`, or hand-rolled overlays; zero legacy \`.btn*\`, \`.input*\`, \`.section-flat\`, \`.form-grid\`, \`.kv-list\`, \`.card\`, \`.tabs-bar\`, \`.tab-btn\`, \`modal\`/\`modal-*\`, \`.dropdown-panel\`, \`.kbd-hint\`, \`.primary-drawer-icon-wrap\`; use \`<EmptyState compact|prominent>\` and \`<LoadingState>\`.
+- [ ] **Height parity, status & \`DetailDrawer\`**: \`md (32px)\` forms, \`sm (28px)\` topbars/toolbars/narrow panels, \`xs (22px)\` row micro-actions / \`SelectCard\` footers / \`.helmx-toolbar-pill\`; constant right-side \`StatusLight\` (6px); \`DetailDrawer\` + \`useScreenDrawer\` (\`46px\` icon-free header, \`initialFocus="first-field"\` + \`onSubmit\` on forms, \`size="sm"\` footer with \`danger\` + \`<ConfirmDialog danger>\`); \`< 560px\` panels forbid \`CardGrid\` and \`> 3\` \`DataTable\` columns.
+- [ ] **Keyboard, persistence & CSS hygiene**: 2-token WCAG >= 3:1 focus rings (zero \`focus-ring-erasure\`), zero \`tabIndex > 0\` / nested interactive / unconditional \`stopPropagation()\` in \`onKeyDown\` / raw global plugin \`keydown\`; \`ctx.ui.command\` + \`usePluginCommand\`; zero raw \`localStorage\`/\`sessionStorage\` (use \`usePersistedState\` / \`<ScreenSection persistKey>\`); \`:hover\` inside \`@media (hover: hover)\`; semantic tokens, Fast Refresh, SSR safe.
 - [ ] **Verification**: \`helmx plugins doctor <dir> --json\` (external) or \`pnpm verify\` (in-repo).
 
 > Canonical copy-pasteable JSX recipes: see \`references/patterns.md\` (when reading \`.helmx/skills/helmx-ui\`) or \`load_skill({ skillId: "plugin-dev", path: "references/ui-patterns.md" })\` (when reading \`plugin-dev\` \`references/ui-hig.md\`).
@@ -186,47 +163,20 @@ Use for rules, port mappings, triggers, workflow libraries, run logs, templates,
 import { useMemo, useState, type ReactNode } from 'react'
 import type { ScreenProps } from '@helmx/protocol/browser'
 import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  EmptyState,
-  IconButton,
-  List,
-  ListRow,
-  LoadingState,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  SegmentedControl,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  usePersistedState,
+  Badge, Button, ConfirmDialog, EmptyState, IconButton, List, ListRow, LoadingState,
+  Screen, ScreenToolbar, SearchBox, SegmentedControl, StatusLight, TabCount, Tabs,
+  TabsList, TabsTrigger, usePersistedState,
 } from '@helmx/ui'
-import {
-  usePluginAction,
-  usePluginContext,
-  usePluginDoc,
-  useScreenDrawer,
-} from '@helmx/plugin-client'
+import { usePluginAction, usePluginContext, usePluginDoc, useScreenDrawer } from '@helmx/plugin-client'
 
 type RuleKindFilter = 'all' | 'cron' | 'webhook'
-
 const parseRuleKind = (raw: unknown): RuleKindFilter | undefined =>
   raw === 'all' || raw === 'cron' || raw === 'webhook' ? raw : undefined
-
 const parseSearchQuery = (raw: unknown): string | undefined =>
   typeof raw === 'string' ? raw : undefined
 
 interface RuleItem {
-  id: string
-  name: string
-  kind: 'cron' | 'webhook'
-  schedule: string
-  description?: string
-  enabled: boolean
+  id: string; name: string; kind: 'cron' | 'webhook'; schedule: string; description?: string; enabled: boolean
 }
 
 export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
@@ -236,33 +186,23 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
   const drawer = useScreenDrawer({ param: 'edit', createParam: 'create', scope: props })
 
   const [view, setView] = useState<'rules' | 'history'>('rules')
-  const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', {
-    tier: 'local',
-    parse: parseRuleKind,
-  })
-  const [query, setQuery, clearQuery] = usePersistedState<string>('rules-query', '', {
-    tier: 'session',
-    parse: parseSearchQuery,
-  })
+  const [kind, setKind] = usePersistedState<RuleKindFilter>('rules-kind', 'all', { tier: 'local', parse: parseRuleKind })
+  const [query, setQuery, clearQuery] = usePersistedState<string>('rules-query', '', { tier: 'session', parse: parseSearchQuery })
   const [pendingDelete, setPendingDelete] = useState<RuleItem | null>(null)
 
   const rules = doc?.rules ?? []
   const filtered = useMemo(
-    () =>
-      rules.filter((item) => {
-        if (kind !== 'all' && item.kind !== kind) return false
-        if (query.trim() === '') return true
-        const q = query.trim().toLowerCase()
-        return item.name.toLowerCase().includes(q) || item.schedule.toLowerCase().includes(q)
-      }),
+    () => rules.filter((item) => {
+      if (kind !== 'all' && item.kind !== kind) return false
+      if (query.trim() === '') return true
+      const q = query.trim().toLowerCase()
+      return item.name.toLowerCase().includes(q) || item.schedule.toLowerCase().includes(q)
+    }),
     [rules, kind, query],
   )
 
-  const resetFilters = (): void => {
-    setKind('all')
-    clearQuery()
-  }
-
+  const resetFilters = (): void => { setKind('all'); clearQuery() }
+  const handleDeleteOpenChange = (open: boolean): void => { if (!open) setPendingDelete(null) }
   const handleConfirmDelete = (): void => {
     if (pendingDelete === null) return
     const target = pendingDelete
@@ -273,32 +213,16 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
     })
   }
 
-  const handleDeleteOpenChange = (open: boolean): void => {
-    if (!open) setPendingDelete(null)
-  }
-
   return (
     <Screen
       layout="contained"
       title="Automation Rules"
       actions={
         <>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="refresh-cw"
-            pending={actions.pendingKey === 'refresh'}
-            onClick={() => void actions.run('refresh', {}, { key: 'refresh' })}
-          >
+          <Button variant="secondary" size="sm" icon="refresh-cw" pending={actions.pendingKey === 'refresh'} onClick={() => void actions.run('refresh', {}, { key: 'refresh' })}>
             <span className="pane-action-label">Refresh</span>
           </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="plus"
-            disabled={actions.pending}
-            onClick={() => drawer.openCreate()}
-          >
+          <Button variant="primary" size="sm" icon="plus" disabled={actions.pending} onClick={() => drawer.openCreate()}>
             <span className="pane-action-label">New Rule</span>
           </Button>
         </>
@@ -306,47 +230,21 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
       toolbar={
         <ScreenToolbar
           label="Rule filters"
-          actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={query}
-              onChange={setQuery}
-              placeholder="Filter rules..."
-              ariaLabel="Filter rules"
-            />
-          }
+          actions={<SearchBox variant="toolbar" size="sm" value={query} onChange={setQuery} placeholder="Filter rules..." ariaLabel="Filter rules" />}
         >
           <SegmentedControl
             size="sm"
             aria-label="View mode"
             value={view}
             onValueChange={(next) => setView(next === 'history' ? 'history' : 'rules')}
-            items={[
-              { value: 'rules', label: 'Rules' },
-              { value: 'history', label: 'History' },
-            ]}
+            items={[{ value: 'rules', label: 'Rules' }, { value: 'history', label: 'History' }]}
           />
           {view === 'rules' && (
-            <Tabs
-              value={kind}
-              onValueChange={(next) => setKind(parseRuleKind(next) ?? 'all')}
-              variant="pills"
-              size="sm"
-            >
+            <Tabs value={kind} onValueChange={(next) => setKind(parseRuleKind(next) ?? 'all')} variant="pills" size="sm">
               <TabsList aria-label="Rule kind">
-                <TabsTrigger value="all">
-                  <span>All</span>
-                  <TabCount>{rules.length}</TabCount>
-                </TabsTrigger>
-                <TabsTrigger value="cron">
-                  <span>Cron</span>
-                  <TabCount>{rules.filter((r) => r.kind === 'cron').length}</TabCount>
-                </TabsTrigger>
-                <TabsTrigger value="webhook">
-                  <span>Webhook</span>
-                  <TabCount>{rules.filter((r) => r.kind === 'webhook').length}</TabCount>
-                </TabsTrigger>
+                <TabsTrigger value="all"><span>All</span><TabCount>{rules.length}</TabCount></TabsTrigger>
+                <TabsTrigger value="cron"><span>Cron</span><TabCount>{rules.filter((r) => r.kind === 'cron').length}</TabCount></TabsTrigger>
+                <TabsTrigger value="webhook"><span>Webhook</span><TabCount>{rules.filter((r) => r.kind === 'webhook').length}</TabCount></TabsTrigger>
               </TabsList>
             </Tabs>
           )}
@@ -363,13 +261,9 @@ export function RulesManagerScreen(props: Partial<ScreenProps>): ReactNode {
           hintSubtle
           action={
             rules.length === 0 ? (
-              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>
-                New Rule
-              </Button>
+              <Button variant="primary" size="sm" icon="plus" onClick={() => drawer.openCreate()}>New Rule</Button>
             ) : (
-              <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={resetFilters}>
-                Reset Filters
-              </Button>
+              <Button variant="secondary" size="sm" icon="rotate-ccw" onClick={resetFilters}>Reset Filters</Button>
             )
           }
         />
@@ -424,40 +318,18 @@ Use for asset catalogs (Profiles, Models, Plugins, Skills, Nodes): static tags i
 \`\`\`tsx
 import { useMemo, useState, type ReactNode } from 'react'
 import {
-  Badge,
-  Button,
-  CardGrid,
-  EmptyState,
-  Screen,
-  ScreenToolbar,
-  SearchBox,
-  Select,
-  SelectCard,
-  Stack,
-  StatusLight,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  Badge, Button, CardGrid, EmptyState, Screen, ScreenToolbar, SearchBox,
+  Select, SelectCard, Stack, StatusLight, TabCount, Tabs, TabsList, TabsTrigger,
 } from '@helmx/ui'
 
 interface CatalogEntry {
-  id: string
-  name: string
-  category: 'core' | 'community'
-  scope: string
-  icon: string
-  description: string
-  capabilities: ReadonlyArray<string>
-  enabled: boolean
+  id: string; name: string; category: 'core' | 'community'; scope: string
+  icon: string; description: string; capabilities: ReadonlyArray<string>; enabled: boolean
 }
 
 interface CatalogScreenProps {
-  entries: ReadonlyArray<CatalogEntry>
-  selectedId?: string
-  onSelect: (id: string) => void
-  onOpenView: (id: string) => void
-  onInstall: () => void
+  entries: ReadonlyArray<CatalogEntry>; selectedId?: string
+  onSelect: (id: string) => void; onOpenView: (id: string) => void; onInstall: () => void
 }
 
 export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onInstall }: CatalogScreenProps): ReactNode {
@@ -466,14 +338,13 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
   const [query, setQuery] = useState('')
 
   const visible = useMemo(
-    () =>
-      entries.filter((entry) => {
-        if (category !== 'all' && entry.category !== category) return false
-        if (scope !== 'all' && entry.scope !== scope) return false
-        if (query.trim() === '') return true
-        const q = query.trim().toLowerCase()
-        return entry.name.toLowerCase().includes(q) || entry.description.toLowerCase().includes(q)
-      }),
+    () => entries.filter((e) => {
+      if (category !== 'all' && e.category !== category) return false
+      if (scope !== 'all' && e.scope !== scope) return false
+      if (query.trim() === '') return true
+      const q = query.trim().toLowerCase()
+      return e.name.toLowerCase().includes(q) || e.description.toLowerCase().includes(q)
+    }),
     [entries, category, scope, query],
   )
 
@@ -489,36 +360,13 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
       toolbar={
         <ScreenToolbar
           label="Extension filters"
-          actions={
-            <SearchBox
-              variant="toolbar"
-              size="sm"
-              value={query}
-              onChange={setQuery}
-              placeholder="Search extensions..."
-              ariaLabel="Search extensions"
-            />
-          }
+          actions={<SearchBox variant="toolbar" size="sm" value={query} onChange={setQuery} placeholder="Search extensions..." ariaLabel="Search extensions" />}
         >
-          <Tabs
-            value={category}
-            onValueChange={(next) => setCategory(next as 'all' | 'core' | 'community')}
-            variant="pills"
-            size="sm"
-          >
+          <Tabs value={category} onValueChange={(next) => setCategory(next as 'all' | 'core' | 'community')} variant="pills" size="sm">
             <TabsList aria-label="Category">
-              <TabsTrigger value="all">
-                <span>All</span>
-                <TabCount>{entries.length}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="core">
-                <span>Core</span>
-                <TabCount>{entries.filter((e) => e.category === 'core').length}</TabCount>
-              </TabsTrigger>
-              <TabsTrigger value="community">
-                <span>Community</span>
-                <TabCount>{entries.filter((e) => e.category === 'community').length}</TabCount>
-              </TabsTrigger>
+              <TabsTrigger value="all"><span>All</span><TabCount>{entries.length}</TabCount></TabsTrigger>
+              <TabsTrigger value="core"><span>Core</span><TabCount>{entries.filter((e) => e.category === 'core').length}</TabCount></TabsTrigger>
+              <TabsTrigger value="community"><span>Community</span><TabCount>{entries.filter((e) => e.category === 'community').length}</TabCount></TabsTrigger>
             </TabsList>
           </Tabs>
           <Select
@@ -526,11 +374,7 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
             aria-label="Scope"
             value={scope}
             onChange={(e) => setScope(e.target.value)}
-            options={[
-              { value: 'all', label: 'All scopes' },
-              { value: 'global', label: 'Global' },
-              { value: 'workspace', label: 'Workspace' },
-            ]}
+            options={[{ value: 'all', label: 'All scopes' }, { value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
           />
         </ScreenToolbar>
       }
@@ -553,24 +397,13 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
               footer={
                 <Stack direction="horizontal" align="center" justify="between" gap="sm">
                   <span className="text-muted mono">{entry.scope}</span>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon="external-link"
-                    onClick={() => onOpenView(entry.id)}
-                  >
-                    Open
-                  </Button>
+                  <Button variant="secondary" size="xs" icon="external-link" onClick={() => onOpenView(entry.id)}>Open</Button>
                 </Stack>
               }
             >
               {entry.capabilities.length > 0 && (
                 <Stack direction="horizontal" gap="xs" wrap>
-                  {entry.capabilities.map((cap) => (
-                    <Badge key={cap} tone="neutral">
-                      {cap}
-                    </Badge>
-                  ))}
+                  {entry.capabilities.map((cap) => <Badge key={cap} tone="neutral">{cap}</Badge>)}
                 </Stack>
               )}
             </SelectCard>
@@ -584,65 +417,28 @@ export function CatalogScreen({ entries, selectedId, onSelect, onOpenView, onIns
 
 ## 3. Right-Side \`DetailDrawer\` Form
 
-Pair with \`useScreenDrawer\` for URL-hash and Back-stack integration. Headers are minimal and icon-free (no left icon box); create mode shows only \`"New <Entity>"\`, while edit mode shows the entity title, status \`<Badge>\`, and \`<MonoId>\` in \`meta\`. Form fields use \`md (32px)\` height parity, \`Input\` native \`prefix\`/\`suffix\`, \`ModelPickerControl variant="field"\`, \`Cmd/Ctrl + Enter\` submission, dirty-state gating, and the canonical left-danger / right-cancel / rightmost-primary footer.
+Pair with \`useScreenDrawer\` for URL-hash and Back-stack integration. Headers are icon-free; create shows \`"New <Entity>"\`, edit shows title + status \`<Badge>\` + \`<MonoId>\`. Fields use \`md (32px)\` parity, \`Input\` \`prefix\`/\`suffix\`, \`ModelPickerControl variant="field"\`, \`Mod+Enter\` submit, dirty-state gating, and left-danger / right-cancel / rightmost-primary footer.
 
 \`\`\`tsx
 import type { KeyboardEvent, ReactNode } from 'react'
-import {
-  Badge,
-  Button,
-  Callout,
-  DetailDrawer,
-  Field,
-  Input,
-  MonoId,
-  SegmentedControl,
-  Stack,
-  Textarea,
-} from '@helmx/ui'
+import { Badge, Button, Callout, DetailDrawer, Field, Input, MonoId, SegmentedControl, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
 
 interface TierDraft {
-  id: string
-  scope: 'global' | 'workspace'
-  model: string
-  thinkingLevel: string
-  timeoutSec: string
-  description: string
+  id: string; scope: 'global' | 'workspace'; model: string; thinkingLevel: string; timeoutSec: string; description: string
 }
 
 interface TierFormDrawerProps {
-  open: boolean
-  mode: 'create' | 'edit'
-  draft: TierDraft
-  dirty: boolean
-  saving: boolean
-  error: string | null
-  onChange: (patch: Partial<TierDraft>) => void
-  onSave: () => void
-  onRequestDelete?: () => void
-  onClose: () => void
+  open: boolean; mode: 'create' | 'edit'; draft: TierDraft; dirty: boolean; saving: boolean; error: string | null
+  onChange: (patch: Partial<TierDraft>) => void; onSave: () => void; onRequestDelete?: () => void; onClose: () => void
 }
 
 export function TierFormDrawer({
-  open,
-  mode,
-  draft,
-  dirty,
-  saving,
-  error,
-  onChange,
-  onSave,
-  onRequestDelete,
-  onClose,
+  open, mode, draft, dirty, saving, error, onChange, onSave, onRequestDelete, onClose,
 }: TierFormDrawerProps): ReactNode {
   const canSave = !saving && (mode === 'create' || dirty)
-
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSave) {
-      e.preventDefault()
-      onSave()
-    }
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canSave) { e.preventDefault(); onSave() }
   }
 
   return (
@@ -655,22 +451,11 @@ export function TierFormDrawer({
       footer={
         <>
           {mode === 'edit' && onRequestDelete !== undefined && (
-            <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={onRequestDelete}>
-              Delete
-            </Button>
+            <Button variant="danger" size="sm" icon="trash-2" disabled={saving} onClick={onRequestDelete}>Delete</Button>
           )}
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="check"
-            pending={saving}
-            disabled={!canSave}
-            onClick={onSave}
-          >
+          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={!canSave} onClick={onSave}>
             {mode === 'create' ? 'Create' : 'Save'}
           </Button>
         </>
@@ -679,20 +464,11 @@ export function TierFormDrawer({
       <div onKeyDown={handleKeyDown}>
         <Stack gap="md">
           {error !== null && <Callout tone="err">{error}</Callout>}
-
           {mode === 'create' && (
             <Field label="Tier ID" required hint="Lowercase letters, digits, hyphens.">
-              <Input
-                prefix="tier/"
-                mono
-                value={draft.id}
-                disabled={saving}
-                placeholder="fast"
-                onChange={(e) => onChange({ id: e.target.value })}
-              />
+              <Input prefix="tier/" mono value={draft.id} disabled={saving} placeholder="fast" onChange={(e) => onChange({ id: e.target.value })} />
             </Field>
           )}
-
           <Field label="Scope" htmlFor={false}>
             <SegmentedControl
               size="sm"
@@ -700,13 +476,9 @@ export function TierFormDrawer({
               value={draft.scope}
               disabled={saving}
               onValueChange={(next) => onChange({ scope: next === 'workspace' ? 'workspace' : 'global' })}
-              items={[
-                { value: 'global', label: 'Global' },
-                { value: 'workspace', label: 'Workspace' },
-              ]}
+              items={[{ value: 'global', label: 'Global' }, { value: 'workspace', label: 'Workspace' }]}
             />
           </Field>
-
           <Field label="Target Model" required>
             <ModelPickerControl
               variant="field"
@@ -721,28 +493,11 @@ export function TierFormDrawer({
               onResetDefault={() => onChange({ model: '', thinkingLevel: '' })}
             />
           </Field>
-
           <Field label="Timeout">
-            <Input
-              type="number"
-              mono
-              suffix="s"
-              min={5}
-              max={600}
-              value={draft.timeoutSec}
-              disabled={saving}
-              onChange={(e) => onChange({ timeoutSec: e.target.value })}
-            />
+            <Input type="number" mono suffix="s" min={5} max={600} value={draft.timeoutSec} disabled={saving} onChange={(e) => onChange({ timeoutSec: e.target.value })} />
           </Field>
-
           <Field label="Description">
-            <Textarea
-              rows={2}
-              value={draft.description}
-              disabled={saving}
-              placeholder="When should agents choose this tier?"
-              onChange={(e) => onChange({ description: e.target.value })}
-            />
+            <Textarea rows={2} value={draft.description} disabled={saving} placeholder="When should agents choose this tier?" onChange={(e) => onChange({ description: e.target.value })} />
           </Field>
         </Stack>
       </div>
@@ -753,59 +508,25 @@ export function TierFormDrawer({
 
 ## 4. Narrow \`settingsPanel\`, \`workbenchPanel\`, or Drawer \`slot\`
 
-In narrow containers (\`360–520px\`), lock controls to \`sm (28px)\` and \`xs (22px)\`, omit redundant view-level headers, and compose with \`Card(variant="subtle")\`, \`KvGrid\`, and \`List(density="compact")\`—never \`CardGrid\` or \`> 3\`-column \`DataTable\`. When a narrow drawer/container needs divider tabs, use \`Tabs(variant="underline")\` with \`<TabsList scrollable>\` and \`<TabCount>\`.
+In narrow containers (\`360–520px\`), lock controls to \`sm (28px)\` / \`xs (22px)\`, omit redundant headers, and compose with \`Card(variant="subtle")\`, \`KvGrid\`, and \`List(density="compact")\` (never \`CardGrid\` or \`> 3\`-column \`DataTable\`). Use \`Tabs(variant="underline")\` + \`<TabsList scrollable>\` for static dividers.
 
 \`\`\`tsx
 import type { ReactNode } from 'react'
-import {
-  Badge,
-  Button,
-  Card,
-  EmptyState,
-  IconButton,
-  KvGrid,
-  List,
-  ListRow,
-  Stack,
-  StatusLight,
-  Switch,
-} from '@helmx/ui'
+import { Badge, Button, Card, EmptyState, IconButton, KvGrid, List, ListRow, Stack, StatusLight, Switch } from '@helmx/ui'
 
-interface TunnelEntry {
-  id: string
-  listen: string
-  target: string
-  active: boolean
-  connections: number
-}
-
+interface TunnelEntry { id: string; listen: string; target: string; active: boolean; connections: number }
 interface NodeTunnelsSlotProps {
-  nodeId: string
-  isOnline: boolean
-  tunnels: ReadonlyArray<TunnelEntry>
-  onToggle: (id: string, next: boolean) => void
-  onOpenFullScreen: () => void
-  onStop: (id: string) => void
+  nodeId: string; isOnline: boolean; tunnels: ReadonlyArray<TunnelEntry>
+  onToggle: (id: string, next: boolean) => void; onOpenFullScreen: () => void; onStop: (id: string) => void
 }
 
-export function NodeTunnelsSlot({
-  nodeId,
-  isOnline,
-  tunnels,
-  onToggle,
-  onOpenFullScreen,
-  onStop,
-}: NodeTunnelsSlotProps): ReactNode {
+export function NodeTunnelsSlot({ nodeId, isOnline, tunnels, onToggle, onOpenFullScreen, onStop }: NodeTunnelsSlotProps): ReactNode {
   return (
     <Stack gap="md">
       <Card
         variant="subtle"
         title="Port Forwards"
-        actions={
-          <Button variant="secondary" size="sm" icon="external-link" onClick={onOpenFullScreen}>
-            Manage
-          </Button>
-        }
+        actions={<Button variant="secondary" size="sm" icon="external-link" onClick={onOpenFullScreen}>Manage</Button>}
       >
         <KvGrid
           items={[
@@ -829,24 +550,11 @@ export function NodeTunnelsSlot({
               trailing={
                 <Stack direction="horizontal" align="center" gap="sm">
                   <Badge tone="neutral" mono>{tunnel.connections}</Badge>
-                  <Switch
-                    checked={tunnel.active}
-                    disabled={!isOnline}
-                    aria-label={\`Toggle \${tunnel.listen}\`}
-                    onChange={(checked) => onToggle(tunnel.id, checked)}
-                  />
+                  <Switch checked={tunnel.active} disabled={!isOnline} aria-label={\`Toggle \${tunnel.listen}\`} onChange={(checked) => onToggle(tunnel.id, checked)} />
                 </Stack>
               }
               status={<StatusLight tone={tunnel.active ? 'done' : 'blocked'} label={tunnel.active ? 'Active' : 'Stopped'} />}
-              actions={
-                <IconButton
-                  icon="x"
-                  size="xs"
-                  variant="ghost"
-                  label={\`Remove \${tunnel.listen}\`}
-                  onClick={() => onStop(tunnel.id)}
-                />
-              }
+              actions={<IconButton icon="x" size="xs" variant="ghost" label={\`Remove \${tunnel.listen}\`} onClick={() => onStop(tunnel.id)} />}
             />
           ))}
         </List>
@@ -863,44 +571,17 @@ Use \`<ModalDialog size="sm|md|lg|fullscreen">\` (never legacy \`.modal-*\`), st
 \`\`\`tsx
 import { useState, type ReactNode } from 'react'
 import {
-  Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  Field,
-  IconButton,
-  Input,
-  Kbd,
-  ModalDialog,
-  SearchBox,
-  Stack,
-  TabCount,
-  Tabs,
-  TabsList,
-  TabsTrigger,
+  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+  DropdownMenuTrigger, Field, IconButton, Input, Kbd, ModalDialog, SearchBox, Stack,
+  TabCount, Tabs, TabsList, TabsTrigger,
 } from '@helmx/ui'
 
 interface SavePresetModalProps {
-  open: boolean
-  saving: boolean
-  activeMode: 'compact' | 'detailed'
-  onModeChange: (next: 'compact' | 'detailed') => void
-  onSave: (name: string) => void
-  onReset: () => void
-  onClose: () => void
+  open: boolean; saving: boolean; activeMode: 'compact' | 'detailed'
+  onModeChange: (next: 'compact' | 'detailed') => void; onSave: (name: string) => void; onReset: () => void; onClose: () => void
 }
 
-export function SavePresetModal({
-  open,
-  saving,
-  activeMode,
-  onModeChange,
-  onSave,
-  onReset,
-  onClose,
-}: SavePresetModalProps): ReactNode {
+export function SavePresetModal({ open, saving, activeMode, onModeChange, onSave, onReset, onClose }: SavePresetModalProps): ReactNode {
   const [tab, setTab] = useState<'save' | 'browse'>('save')
   const [name, setName] = useState('')
   const [filter, setFilter] = useState('')
@@ -920,84 +601,39 @@ export function SavePresetModal({
             <IconButton icon="more-horizontal" size="sm" variant="ghost" label="Preset options" />
           </DropdownMenuTrigger>
           <DropdownMenuContent portalled align="end">
-            <DropdownMenuItem
-              icon="layout-list"
-              description="Dense single-line rows"
-              shortcut={<Kbd size="sm" desktopOnly>1</Kbd>}
-              checked={activeMode === 'compact'}
-              onSelect={() => onModeChange('compact')}
-            >
+            <DropdownMenuItem icon="layout-list" description="Dense single-line rows" shortcut={<Kbd size="sm" desktopOnly>1</Kbd>} checked={activeMode === 'compact'} onSelect={() => onModeChange('compact')}>
               Compact density
             </DropdownMenuItem>
-            <DropdownMenuItem
-              icon="rows-3"
-              description="Show descriptions and tags"
-              shortcut={<Kbd size="sm" desktopOnly>2</Kbd>}
-              checked={activeMode === 'detailed'}
-              onSelect={() => onModeChange('detailed')}
-            >
+            <DropdownMenuItem icon="rows-3" description="Show descriptions and tags" shortcut={<Kbd size="sm" desktopOnly>2</Kbd>} checked={activeMode === 'detailed'} onSelect={() => onModeChange('detailed')}>
               Detailed density
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem icon="rotate-ccw" danger onSelect={onReset}>
-              Reset to defaults
-            </DropdownMenuItem>
+            <DropdownMenuItem icon="rotate-ccw" danger onSelect={onReset}>Reset to defaults</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       }
       footer={
         <>
-          <span className="text-muted">
-            Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close
-          </span>
+          <span className="text-muted">Press <Kbd size="sm" desktopOnly>Esc</Kbd> to close</span>
           <div className="flex-1" />
-          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon="check"
-            pending={saving}
-            disabled={name.trim() === ''}
-            onClick={() => onSave(name.trim())}
-          >
-            Save
-          </Button>
+          <Button variant="ghost" size="sm" disabled={saving} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" size="sm" icon="check" pending={saving} disabled={name.trim() === ''} onClick={() => onSave(name.trim())}>Save</Button>
         </>
       }
     >
       <Stack gap="md">
         <Tabs value={tab} onValueChange={(next) => setTab(next === 'browse' ? 'browse' : 'save')} variant="underline">
           <TabsList scrollable aria-label="Preset sections">
-            <TabsTrigger value="save">
-              <span>New</span>
-            </TabsTrigger>
-            <TabsTrigger value="browse">
-              <span>Existing</span>
-              <TabCount>3</TabCount>
-            </TabsTrigger>
+            <TabsTrigger value="save"><span>New</span></TabsTrigger>
+            <TabsTrigger value="browse"><span>Existing</span><TabCount>3</TabCount></TabsTrigger>
           </TabsList>
         </Tabs>
-
         {tab === 'save' ? (
           <Field label="Preset Name" required>
-            <Input
-              value={name}
-              disabled={saving}
-              placeholder="e.g. active-errors"
-              onChange={(e) => setName(e.target.value)}
-            />
+            <Input value={name} disabled={saving} placeholder="e.g. active-errors" onChange={(e) => setName(e.target.value)} />
           </Field>
         ) : (
-          <SearchBox
-            size="sm"
-            surface="subtle"
-            value={filter}
-            onChange={setFilter}
-            placeholder="Filter saved presets..."
-            ariaLabel="Filter saved presets"
-          />
+          <SearchBox size="sm" surface="subtle" value={filter} onChange={setFilter} placeholder="Filter saved presets..." ariaLabel="Filter saved presets" />
         )}
       </Stack>
     </ModalDialog>
@@ -1007,35 +643,17 @@ export function SavePresetModal({
 
 ## 6. Interactive Popover List, Collapsible Sections, \`BatchBar\`, and \`MasterDetail\`
 
-Compose \`<MasterDetail>\` inside \`<Screen layout="full-bleed">\` for responsive two-pane stages, collapsible \`<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>\` + \`<BatchBar>\` for grouped governance, and \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\` for keyboard-navigable picker popovers.
+Compose \`<MasterDetail>\` inside \`<Screen layout="full-bleed">\`, collapsible \`<ScreenSection collapsible persistKey="changed-files" persistTier="local" rule count>\` + \`<BatchBar>\`, and \`<PopoverHeader>\` + \`<PopoverItem>\` + \`useListKeyboardNav\`.
 
 \`\`\`tsx
 import { useState, type ReactNode } from 'react'
 import {
-  BatchBar,
-  Button,
-  EmptyState,
-  Kbd,
-  List,
-  ListRow,
-  MasterDetail,
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverItem,
-  PopoverTrigger,
-  Screen,
-  ScreenSection,
-  ScreenToolbar,
-  SearchBox,
-  useListKeyboardNav,
+  BatchBar, Button, EmptyState, Kbd, List, ListRow, MasterDetail, Popover, PopoverContent,
+  PopoverHeader, PopoverItem, PopoverTrigger, Screen, ScreenSection, ScreenToolbar,
+  SearchBox, useListKeyboardNav,
 } from '@helmx/ui'
 
-interface WorkspaceItem {
-  id: string
-  name: string
-  path: string
-}
+interface WorkspaceItem { id: string; name: string; path: string }
 
 export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): ReactNode {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
@@ -1044,19 +662,12 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
   const [query, setQuery] = useState('')
 
   const filtered = items.filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-  const pickItem = (id: string): void => {
-    setActiveId(id)
-    setPickerOpen(false)
-  }
+  const pickItem = (id: string): void => { setActiveId(id); setPickerOpen(false) }
   const nav = useListKeyboardNav({
     count: filtered.length,
     enabled: pickerOpen,
-    onSelect: (idx) => {
-      const picked = filtered[idx]
-      if (picked !== undefined) pickItem(picked.id)
-    },
+    onSelect: (idx) => { const picked = filtered[idx]; if (picked !== undefined) pickItem(picked.id) },
   })
-
   const selectedItem = items.find((item) => item.id === activeId)
 
   return (
@@ -1067,20 +678,10 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
         <ScreenToolbar
           actions={
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger asChild>
-                <Button size="sm">Quick jump</Button>
-              </PopoverTrigger>
+              <PopoverTrigger asChild><Button size="sm">Quick jump</Button></PopoverTrigger>
               <PopoverContent align="end">
                 <PopoverHeader divider title="Jump to file" trailing={<Kbd size="sm">Enter</Kbd>} />
-                <SearchBox
-                  size="sm"
-                  surface="subtle"
-                  value={query}
-                  onChange={setQuery}
-                  onKeyDown={nav.onKeyDown}
-                  placeholder="Filter files..."
-                  ariaLabel="Filter files"
-                />
+                <SearchBox size="sm" surface="subtle" value={query} onChange={setQuery} onKeyDown={nav.onKeyDown} placeholder="Filter files..." ariaLabel="Filter files" />
                 {filtered.map((item, idx) => (
                   <PopoverItem
                     key={item.id}
@@ -1119,13 +720,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
           <ScreenSection collapsible persistKey="changed-files" persistTier="local" rule title="Changed files" count={filtered.length}>
             <List density="compact">
               {filtered.map((item) => (
-                <ListRow
-                  key={item.id}
-                  title={item.name}
-                  meta={item.path}
-                  selected={item.id === activeId}
-                  onSelect={() => setActiveId(item.id)}
-                />
+                <ListRow key={item.id} title={item.name} meta={item.path} selected={item.id === activeId} onSelect={() => setActiveId(item.id)} />
               ))}
             </List>
           </ScreenSection>
@@ -1147,7 +742,7 @@ export function WorkspaceInspectorStage({ items }: { items: WorkspaceItem[] }): 
 
 ## 7. Single-Line Timeline Cards with \`TimelineRow\`
 
-For every \`toolView\` row and \`timelineRenderer\` header. With \`replaceRow: true\`, forward \`props.disclosure\` verbatim — the host still owns raw input, output, truncation and running diagnostics.
+For every \`toolView\` row and \`timelineRenderer\` header. With \`replaceRow: true\`, forward \`props.disclosure\` verbatim—host still owns raw input/output/truncation diagnostics.
 
 \`\`\`tsx
 import type { ReactNode } from 'react'
@@ -1173,8 +768,58 @@ export function StepsToolRow(props: ToolViewProps): ReactNode {
 }
 \`\`\`
 
-- Zone DOM order: **Leading** (chevron + \`icon\`) → **Content** (\`title\`, \`badges\`, \`secondary\`, \`summary\`) → **Result** (\`trailing\`, \`status\` badges/stats) → \`navigation\` (\`external-link\`) → **Actions** → **Rightmost \`statusLight\`** (\`<StatusLight>\`). Slots supply content only; never wrap the row or size children. \`timelineRenderer\` cards own \`open\` (\`useState\`) + a local \`disclosure\` and render the body in \`<div id={bodyId} hidden={!open}>\` right after the row; copy / slot actions go in \`actions\` wrapped in \`<TimelineRowAction>\`.
-- \`navigation\` (\`{ label, onClick }\`) is the only way to express a jump target — never a bare \`external-link\` button in \`actions\`. With both \`disclosure\` and \`navigation\`, the disclosure owns chevron + icon and the navigation button owns title onwards; siblings, never nested.
-- Accessible name = real title / summary / status / elapsed nodes; \`disclosure.label\` / \`navigation.label\` are their button's hover \`title\`; \`aria-describedby\` stays free for \`tooltip\`.
-- Space: single-line across desktop and narrow panes (\`title\`/\`status\`/\`trailing\` complete, \`summary\` ellipsizes, \`secondary\` hides at \`<= 450px\`); \`stacked\` rows (subagent / workflow / report cards) keep \`secondary\` and stack title → \`secondary\` → summary in narrow panes.
+- **Zone order**: Leading (chevron + \`icon\`) → Content (\`title\`, \`badges\`, \`secondary\`, \`summary\`) → Result (\`trailing\`, \`status\`) → \`navigation\` → Actions (\`<TimelineRowAction>\`) → rightmost \`statusLight\`. \`timelineRenderer\` cards own \`open\` + local \`disclosure\` and render body in \`<div id={bodyId} hidden={!open}>\`.
+- **Jumps & space**: Express jumps strictly via \`navigation\` (\`{ label, onClick }\`, never nested with \`disclosure\`). Single-line across desktop and narrow panes (\`title\`/\`status\`/\`trailing\` complete, \`summary\` ellipsizes, \`secondary\` hides at \`<= 450px\` unless \`stacked\`).
+
+## 8. Compact Reader, Modal, and Workbench Toolbar (\`PaneToolbar\` + \`CopyButton responsiveLabel\`)
+
+Use \`<PaneToolbar start meta actions />\` for secondary, reader, preview, modal (\`<ModalDialog toolbar>\`), and workbench toolbars—never \`<ScreenToolbar>\` or bespoke toolbar CSS. Driven purely by \`@container (max-width: 680px)\` with zero JS \`ResizeObserver\`.
+
+\`\`\`tsx
+import { useState, type ReactNode } from 'react'
+import { Badge, Button, CopyButton, PaneToolbar, SegmentedControl, formatBytes } from '@helmx/ui'
+
+interface DocumentReaderHeaderProps {
+  filePath: string; content: string; byteLength: number; lineCount: number; onDownload: () => void
+}
+
+export function DocumentReaderHeader({ filePath, content, byteLength, lineCount, onDownload }: DocumentReaderHeaderProps): ReactNode {
+  const [mode, setMode] = useState<'rendered' | 'source'>('rendered')
+
+  return (
+    <PaneToolbar
+      label="Document actions"
+      surface="subtle"
+      border="bottom"
+      start={
+        <SegmentedControl
+          size="sm"
+          aria-label="View mode"
+          value={mode}
+          onValueChange={(next) => setMode(next === 'source' ? 'source' : 'rendered')}
+          items={[{ value: 'rendered', label: 'Rendered' }, { value: 'source', label: 'Source' }]}
+        />
+      }
+      meta={
+        <>
+          <span className="helmx-pane-toolbar-title mono" title={filePath}>{filePath}</span>
+          <Badge tone="neutral" mono>{formatBytes(byteLength)}</Badge>
+          <Badge tone="neutral" mono>{lineCount} lines</Badge>
+        </>
+      }
+      actions={
+        <>
+          <CopyButton text={content} label="Copy" responsiveLabel />
+          <Button variant="secondary" size="sm" icon="download" aria-label="Download file" onClick={onDownload}>
+            <span className="pane-action-label">Download</span>
+          </Button>
+        </>
+      }
+    />
+  )
+}
+\`\`\`
+
+- **Priority order at \`@container (max-width: 680px)\`**: P0 \`start\` (\`SegmentedControl\` \`flex-shrink: 0\`) stays Row 1 left; P1 \`actions\` pins Row 1 right while \`.pane-action-label\` buttons and \`<CopyButton responsiveLabel />\` auto-collapse to \`28×28\` square icons (buttons with sibling \`<Badge>\`, dual-icon dropdowns, or \`.helmx-copy-menu-trigger\` preserve readable width); P2 \`.helmx-pane-toolbar-title\` ellipsizes; P3 \`meta\` drops onto Row 2 full-width only when \`start\` is non-empty (stays Row 1 left without \`start\`; zero Row 2 markup when \`meta\` is omitted).
+- **Modal integration**: Inside \`<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />\`, \`.helmx-modal-toolbar > .helmx-pane-toolbar\` strips outer chrome automatically so there are zero double borders.
 `

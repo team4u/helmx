@@ -8,8 +8,6 @@ import { useCallback, useMemo, useRef, type ReactNode } from 'react'
 import {
   Badge,
   Button,
-  HelmxIcon,
-  IconButton,
   ModalDialog,
   MonoId,
   Stack,
@@ -215,25 +213,16 @@ export function SkillPreviewModal({
       }
       headerActions={
         canOpenInCenter ? (
-          isMobile ? (
-            <IconButton
-              variant="ghost"
-              size="sm"
-              icon={<HelmxIcon name="arrow-up-right" size={13} />}
-              label={t('skills.preview.openInCenter')}
-              onClick={() => navigateAndCloseIfForeground(openCenterTarget)}
-            />
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              icon="arrow-up-right"
-              title={t('skills.preview.openInCenter')}
-              onClick={() => navigateAndCloseIfForeground(openCenterTarget)}
-            >
-              <span className="pane-action-label">{t('skills.preview.openInCenter')}</span>
-            </Button>
-          )
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="arrow-up-right"
+            title={t('skills.preview.openInCenter')}
+            aria-label={t('skills.preview.openInCenter')}
+            onClick={() => navigateAndCloseIfForeground(openCenterTarget)}
+          >
+            <span className="pane-action-label">{t('skills.preview.openInCenter')}</span>
+          </Button>
         ) : undefined
       }
       closeLabel={t('common.close')}

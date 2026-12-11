@@ -25,6 +25,7 @@ import {
   List,
   ListRow,
   LoadingState,
+  PaneToolbar,
   Screen,
   ScreenSection,
   ScreenToolbar,
@@ -1373,45 +1374,58 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
         </>
       ) : (
         <>
-          <div className="wf-runs-filter-bar flex-row-md flex-wrap">
-            <SegmentedControl
-              size="sm"
-              aria-label={t(COPY.runDrawerMode)}
-              value={runsModeFilter}
-              onValueChange={(next) =>
-                setRunsModeFilter(
-                  next === 'standalone' ? 'standalone' : next === 'conversation' ? 'conversation' : 'all',
-                )
-              }
-              items={[
-                { value: 'all', label: t(COPY.libRunsAllModes) },
-                { value: 'standalone', label: t(COPY.libModeStandalone) },
-                { value: 'conversation', label: t(COPY.libModeConversation) },
-              ]}
-            />
-            <div className="wf-runs-status-select">
-              <Select
-                size="sm"
-                inline={props.inlineDrawer}
-                value={runsStatusFilter}
-                options={statusOptions}
-                aria-label={t(COPY.libRunsStatusAria)}
-                onChange={(e) => setRunsStatusFilter(e.target.value as RunsStatusFilter)}
-              />
-            </div>
-            <div className="flex-1" />
-            {resumableStandaloneCount > 0 ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="rotate-cw"
-                pending={batchResumeCtl.pending}
-                onClick={handleResumeFailedStandalone}
-              >
-                {libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
-              </Button>
-            ) : null}
-          </div>
+          <PaneToolbar
+            surface="transparent"
+            border="none"
+            className="wf-runs-filter-bar"
+            label={t(COPY.runDrawerMode)}
+            start={
+              <>
+                <SegmentedControl
+                  size="sm"
+                  aria-label={t(COPY.runDrawerMode)}
+                  value={runsModeFilter}
+                  onValueChange={(next) =>
+                    setRunsModeFilter(
+                      next === 'standalone' ? 'standalone' : next === 'conversation' ? 'conversation' : 'all',
+                    )
+                  }
+                  items={[
+                    { value: 'all', label: t(COPY.libRunsAllModes) },
+                    { value: 'standalone', label: t(COPY.libModeStandalone) },
+                    { value: 'conversation', label: t(COPY.libModeConversation) },
+                  ]}
+                />
+                <div className="wf-runs-status-select">
+                  <Select
+                    size="sm"
+                    inline={props.inlineDrawer}
+                    value={runsStatusFilter}
+                    options={statusOptions}
+                    aria-label={t(COPY.libRunsStatusAria)}
+                    onChange={(e) => setRunsStatusFilter(e.target.value as RunsStatusFilter)}
+                  />
+                </div>
+              </>
+            }
+            actions={
+              resumableStandaloneCount > 0 ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="rotate-cw"
+                  pending={batchResumeCtl.pending}
+                  title={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
+                  aria-label={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
+                  onClick={handleResumeFailedStandalone}
+                >
+                  <span className="pane-action-label">
+                    {libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
+                  </span>
+                </Button>
+              ) : undefined
+            }
+          />
 
           {runsQuery.loading && runsQuery.runs === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
           {runsQuery.error ? (

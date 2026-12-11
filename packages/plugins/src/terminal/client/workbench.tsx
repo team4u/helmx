@@ -18,6 +18,7 @@ import {
   IconButton,
   Input,
   ModalDialog,
+  PaneToolbar,
   Select,
   formatShortcutDisplay,
   usePersistedState,
@@ -326,119 +327,131 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
 
   return (
     <div className="term-workbench" data-testid="terminal-workbench">
-      <div className="term-workbench-bar">
-        {selectableTerminals.length > 0 ? (
-          <div className="term-workbench-select">
-            <Select
-              size="sm"
-              inline={props.inlineDrawer}
-              value={activeTerminal?.id ?? ''}
-              options={selectOptions}
-              onChange={(e) => {
-                setSelectedId(e.target.value)
-                setExplicitFocusSeq((n) => n + 1)
-              }}
-            />
-          </div>
-        ) : (
-          <span className="term-workbench-scope mono truncate" title={targetCwd}>
-            {targetNodeId}
-            {targetCwd ? ` · ${targetCwd}` : ''}
-          </span>
-        )}
-
-        <div className="flex-row-sm shrink-0">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="secondary"
+      <PaneToolbar
+        surface="transparent"
+        density="compact"
+        className="term-workbench-bar"
+        label={t(TERMINAL_COPY.workbenchQuickLaunch)}
+        start={
+          selectableTerminals.length > 0 ? (
+            <div className="term-workbench-select">
+              <Select
                 size="sm"
-                icon="plus"
-                pending={launchingPresetId !== null}
-                disabled={launchingPresetId !== null}
-                data-testid="terminal-workbench-launch-menu"
-              >
-                <span>{t(TERMINAL_COPY.workbenchQuickLaunch)}</span>
-                <HelmxIcon name="chevron-down" size={12} />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" portalled inline={props.inlineDrawer}>
-              {presets.map((preset) => (
-                <DropdownMenuItem
-                  key={preset.id}
-                  icon={resolvePresetIcon(preset.id, presets)}
-                  disabled={launchingPresetId !== null}
-                  onSelect={() => void handleQuickLaunch(preset.id)}
-                >
-                  {preset.name}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {activeTerminal ? (
-            <div className="flex-row-sm">
-              <DesktopShortcutPopover
-                className="term-topbar-desktop-only"
-                open={shortcutsPopoverOpen}
-                onOpenChange={setShortcutsPopoverOpen}
-                activePresetId={activeTerminal.presetId}
-                activeProcess={activeTerminal.activeProcess}
-                foregroundCommand={activeTerminal.foregroundCommand}
-                processOverride={processOverride}
-                onProcessOverrideChange={setProcessOverride}
-                onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
-                onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
-                onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
-                onOpenManager={() => openDrawerInScreen('shortcuts')}
-                preferencesOverride={preferences}
-                pinned={shortcutsPinned}
-                onPinnedChange={setShortcutsPinned}
-              />
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="message-square"
-                active={viewportState.desktopSendBoxOpen}
-                aria-pressed={viewportState.desktopSendBoxOpen}
-                label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
-                title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay('Mod+Shift+E')})`}
-                data-testid="terminal-desktop-sendbox-toggle"
-                onClick={() => viewportControllerRef.current?.toggleSendBox()}
-              />
-              <TerminalMoreMenu
-                terminal={activeTerminal}
-                viewportState={viewportState}
-                controllerRef={viewportControllerRef}
                 inline={props.inlineDrawer}
-                onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
-                onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
-                onOpenFullScreen={() =>
-                  ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
-                }
-                onRequestDuplicate={() => void handleDuplicateActive()}
-                onRequestNewFromTerminal={() =>
-                  ctx.openScreen(
-                    buildTerminalScreenTarget({
-                      node: activeTerminal.nodeId,
-                      cwd: activeTerminal.cwd,
-                      preset: activeTerminal.presetId,
-                      model: activeTerminal.model,
-                      create: true,
-                    }),
-                  )
-                }
-                onRequestRename={() => {
-                  setRenameDraft(activeTerminal.title)
-                  setRenamingOpen(true)
+                value={activeTerminal?.id ?? ''}
+                options={selectOptions}
+                onChange={(e) => {
+                  setSelectedId(e.target.value)
+                  setExplicitFocusSeq((n) => n + 1)
                 }}
-                onRestart={handleRestartActive}
-                onRequestClose={handleRequestCloseActive}
               />
             </div>
-          ) : null}
-        </div>
-      </div>
+          ) : undefined
+        }
+        meta={
+          selectableTerminals.length === 0 ? (
+            <span className="term-workbench-scope mono truncate" title={targetCwd}>
+              {targetNodeId}
+              {targetCwd ? ` · ${targetCwd}` : ''}
+            </span>
+          ) : undefined
+        }
+        actions={
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon="plus"
+                  pending={launchingPresetId !== null}
+                  disabled={launchingPresetId !== null}
+                  title={t(TERMINAL_COPY.workbenchQuickLaunch)}
+                  aria-label={t(TERMINAL_COPY.workbenchQuickLaunch)}
+                  data-testid="terminal-workbench-launch-menu"
+                >
+                  <span className="pane-action-label">{t(TERMINAL_COPY.workbenchQuickLaunch)}</span>
+                  <HelmxIcon name="chevron-down" size={12} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" portalled inline={props.inlineDrawer}>
+                {presets.map((preset) => (
+                  <DropdownMenuItem
+                    key={preset.id}
+                    icon={resolvePresetIcon(preset.id, presets)}
+                    disabled={launchingPresetId !== null}
+                    onSelect={() => void handleQuickLaunch(preset.id)}
+                  >
+                    {preset.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {activeTerminal ? (
+              <>
+                <DesktopShortcutPopover
+                  className="term-topbar-desktop-only"
+                  open={shortcutsPopoverOpen}
+                  onOpenChange={setShortcutsPopoverOpen}
+                  activePresetId={activeTerminal.presetId}
+                  activeProcess={activeTerminal.activeProcess}
+                  foregroundCommand={activeTerminal.foregroundCommand}
+                  processOverride={processOverride}
+                  onProcessOverrideChange={setProcessOverride}
+                  onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
+                  onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
+                  onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
+                  onOpenManager={() => openDrawerInScreen('shortcuts')}
+                  preferencesOverride={preferences}
+                  pinned={shortcutsPinned}
+                  onPinnedChange={setShortcutsPinned}
+                />
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  icon="message-square"
+                  active={viewportState.desktopSendBoxOpen}
+                  aria-pressed={viewportState.desktopSendBoxOpen}
+                  label={t(TERMINAL_INPUT_COPY.toggleSendBox)}
+                  title={`${t(TERMINAL_INPUT_COPY.toggleSendBox)} (${formatShortcutDisplay('Mod+Shift+E')})`}
+                  data-testid="terminal-desktop-sendbox-toggle"
+                  onClick={() => viewportControllerRef.current?.toggleSendBox()}
+                />
+                <TerminalMoreMenu
+                  terminal={activeTerminal}
+                  viewportState={viewportState}
+                  controllerRef={viewportControllerRef}
+                  inline={props.inlineDrawer}
+                  onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
+                  onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
+                  onOpenFullScreen={() =>
+                    ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id }))
+                  }
+                  onRequestDuplicate={() => void handleDuplicateActive()}
+                  onRequestNewFromTerminal={() =>
+                    ctx.openScreen(
+                      buildTerminalScreenTarget({
+                        node: activeTerminal.nodeId,
+                        cwd: activeTerminal.cwd,
+                        preset: activeTerminal.presetId,
+                        model: activeTerminal.model,
+                        create: true,
+                      }),
+                    )
+                  }
+                  onRequestRename={() => {
+                    setRenameDraft(activeTerminal.title)
+                    setRenamingOpen(true)
+                  }}
+                  onRestart={handleRestartActive}
+                  onRequestClose={handleRequestCloseActive}
+                />
+              </>
+            ) : null}
+          </>
+        }
+      />
 
       <div className="term-workbench-body">
         {activeTerminal !== undefined ? (

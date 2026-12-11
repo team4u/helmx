@@ -62,6 +62,7 @@ export function ImageLightboxModal({
             rel="noreferrer noopener"
             className="image-lightbox-open-link"
             title={t('conv.preview.openOriginal')}
+            aria-label={t('conv.preview.openOriginal')}
           >
             <HelmxIcon name="external-link" size={12} />
             <span className="pane-action-label">{t('conv.preview.openOriginal')}</span>

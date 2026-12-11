@@ -82,6 +82,7 @@
   border: none;
   box-shadow: none;
   animation: none;
+  container-type: inline-size;
 }
 
 .helmx-modal-header {

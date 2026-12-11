@@ -172,6 +172,7 @@ function createComponentHarness<P>(initialProps: P) {
     LoadingState: (props: Record<string, unknown>) => ({ type: 'LoadingState', props }),
     SegmentedControl: (props: Record<string, unknown>) => ({ type: 'SegmentedControl', props }),
     ModalDialog: (props: Record<string, unknown>) => ({ type: 'ModalDialog', props }),
+    PaneToolbar: (props: Record<string, unknown>) => ({ type: 'PaneToolbar', props }),
     ZoomPanStage: (props: Record<string, unknown>) => ({ type: 'ZoomPanStage', props }),
     Dialog: (props: Record<string, unknown>) => ({ type: 'Dialog', props }),
     DialogPortal: (props: Record<string, unknown>) => ({ type: 'DialogPortal', props }),
@@ -180,7 +181,7 @@ function createComponentHarness<P>(initialProps: P) {
     DialogTitle: (props: Record<string, unknown>) => ({ type: 'DialogTitle', props }),
     DialogClose: (props: Record<string, unknown>) => ({ type: 'DialogClose', props }),
   }
-  g.__helmx_shared_react_jsx_runtime = { jsx: makeEl, jsxs: makeEl }
+  g.__helmx_shared_react_jsx_runtime = { jsx: makeEl, jsxs: makeEl, Fragment: Symbol.for('react.fragment') }
   g.__helmx_shared_ui = {
     resolveLocalizedText: (lt: Record<string, string>, locale: string) => lt[locale] ?? lt.en ?? '',
     ...ui,
@@ -613,32 +614,41 @@ test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失�
 
       const settledModal = collectNodes(tree, (n) => n.type === harness.ui.ModalDialog)[0]
       assert.ok(settledModal, '应渲染 ModalDialog 节点')
-      const headerZoomInBtn = collectNodes(
-        settledModal.props.headerActions,
+      assert.equal(settledModal.props.headerActions, undefined, '控制项应迁移至 ModalDialog toolbar 而非堆积在 headerActions')
+      const settledToolbar = collectNodes(
+        settledModal.props.toolbar,
+        (n) => n.type === harness.ui.PaneToolbar,
+      )[0]
+      assert.ok(settledToolbar, 'ModalDialog toolbar 应渲染共享 PaneToolbar')
+      assert.equal(settledToolbar.props.surface, 'transparent')
+      assert.equal(settledToolbar.props.border, 'none')
+      const toolbarZoomInBtn = collectNodes(
+        settledToolbar.props.actions,
         (n) => n.type === harness.ui.IconButton && n.props.icon === 'zoom-in',
       )[0]
-      assert.ok(headerZoomInBtn && typeof headerZoomInBtn.props.onClick === 'function', 'headerActions 应包含放大按钮')
-      ;(headerZoomInBtn.props.onClick as () => void)()
-      ;(headerZoomInBtn.props.onClick as () => void)()
+      assert.ok(toolbarZoomInBtn && typeof toolbarZoomInBtn.props.onClick === 'function', 'PaneToolbar actions 应包含放大按钮')
+      ;(toolbarZoomInBtn.props.onClick as () => void)()
+      ;(toolbarZoomInBtn.props.onClick as () => void)()
       tree = harness.render(mod.MermaidPreviewModal)
       const zoomedStage = collectNodes(tree, (n) => n.type === harness.ui.ZoomPanStage)[0]
       assert.equal(zoomedStage?.props.scale, 1.4, '快速连点两次放大按钮须累加至 140%，不得因陈旧 ref 卡在 120%')
-      const headerSegCtrl = collectNodes(
-        settledModal.props.headerActions,
+      const toolbarSegCtrl = collectNodes(
+        settledToolbar.props.start,
         (n) => n.type === harness.ui.SegmentedControl,
       )[0]
-      assert.ok(headerSegCtrl, 'headerActions 内应渲染 SegmentedControl')
-      assert.equal(headerSegCtrl.props.size, 'sm')
-      assert.equal(headerSegCtrl.props.value, 'diagram')
-      const headerCopyBtn = collectNodes(
-        settledModal.props.headerActions,
+      assert.ok(toolbarSegCtrl, 'PaneToolbar start 内应渲染 SegmentedControl')
+      assert.equal(toolbarSegCtrl.props.size, 'sm')
+      assert.equal(toolbarSegCtrl.props.value, 'diagram')
+      const toolbarCopyBtn = collectNodes(
+        settledToolbar.props.actions,
         (n) => n.type === harness.ui.CopyButton,
       )[0]
-      assert.ok(headerCopyBtn, 'headerActions 内应渲染 CopyButton')
-      assert.equal(headerCopyBtn.props.className, 'btn btn-secondary btn-sm')
+      assert.ok(toolbarCopyBtn, 'PaneToolbar actions 内应渲染 CopyButton')
+      assert.equal(toolbarCopyBtn.props.responsiveLabel, true)
+      assert.equal(toolbarCopyBtn.props.className, 'btn btn-secondary btn-sm')
 
-      assert.equal(typeof headerSegCtrl.props.onValueChange, 'function')
-      ;(headerSegCtrl.props.onValueChange as (v: 'diagram' | 'source') => void)('source')
+      assert.equal(typeof toolbarSegCtrl.props.onValueChange, 'function')
+      ;(toolbarSegCtrl.props.onValueChange as (v: 'diagram' | 'source') => void)('source')
       tree = harness.render(mod.MermaidPreviewModal)
       const sourcePre = collectNodes(
         tree,
@@ -646,8 +656,12 @@ test('MermaidPreviewModal 编译产物状态：独立按需加载 mermaid，失�
       )[0]
       assert.ok(sourcePre, '切换到 source 后应展示 .mermaid-source-pre 源码块')
       const sourceModal = collectNodes(tree, (n) => n.type === harness.ui.ModalDialog)[0]
+      const sourceToolbar = collectNodes(
+        sourceModal?.props.toolbar,
+        (n) => n.type === harness.ui.PaneToolbar,
+      )[0]
       const sourceSegCtrl = collectNodes(
-        sourceModal?.props.headerActions,
+        sourceToolbar?.props.start,
         (n) => n.type === harness.ui.SegmentedControl,
       )[0]
       assert.equal(sourceSegCtrl?.props.value, 'source')

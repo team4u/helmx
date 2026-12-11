@@ -23,6 +23,7 @@ import {
   LoadingState,
   MarkdownEditor,
   MonoId,
+  PaneToolbar,
   SegmentedControl,
   Stack,
   formatCompactTimestamp,
@@ -415,24 +416,32 @@ function PlanWorkbenchPanelInner({
               ) : (
                 <>
                   {previousDraft && diffResult ? (
-                    <div className="plan-view-bar flex-between flex-wrap">
-                      <SegmentedControl<'preview' | 'diff'>
-                        size="sm"
-                        aria-label={t(PLAN_COPY.viewModeAria)}
-                        value={viewMode}
-                        onValueChange={(next) => (next === 'preview' ? clearViewMode() : setViewMode(next))}
-                        items={[
-                          { value: 'preview', label: t(PLAN_COPY.viewModePreview) },
-                          { value: 'diff', label: planDiffTabLabel(previousDraft.version, locale) },
-                        ]}
-                      />
-                      {diffResult.kind === 'diff' ? (
-                        <span className="plan-diff-stats flex-row mono font-medium tabular-nums">
-                          <span className="plan-diff-stat-add">+{diffResult.addedLines}</span>
-                          <span className="plan-diff-stat-del">-{diffResult.removedLines}</span>
-                        </span>
-                      ) : null}
-                    </div>
+                    <PaneToolbar
+                      surface="transparent"
+                      border="none"
+                      className="plan-view-bar"
+                      label={t(PLAN_COPY.viewModeAria)}
+                      start={
+                        <SegmentedControl<'preview' | 'diff'>
+                          size="sm"
+                          aria-label={t(PLAN_COPY.viewModeAria)}
+                          value={viewMode}
+                          onValueChange={(next) => (next === 'preview' ? clearViewMode() : setViewMode(next))}
+                          items={[
+                            { value: 'preview', label: t(PLAN_COPY.viewModePreview) },
+                            { value: 'diff', label: planDiffTabLabel(previousDraft.version, locale) },
+                          ]}
+                        />
+                      }
+                      meta={
+                        diffResult.kind === 'diff' ? (
+                          <span className="plan-diff-stats flex-row mono font-medium tabular-nums">
+                            <span className="plan-diff-stat-add">+{diffResult.addedLines}</span>
+                            <span className="plan-diff-stat-del">-{diffResult.removedLines}</span>
+                          </span>
+                        ) : undefined
+                      }
+                    />
                   ) : null}
                   {viewMode === 'diff' && previousDraft && diffResult ? (
                     <PlanDiffSection diffResult={diffResult} locale={locale} />

@@ -8,6 +8,7 @@ import {
   CopyButton,
   HelmxIcon,
   LoadingState,
+  PaneToolbar,
   SegmentedControl,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -107,54 +108,65 @@ export function PreviewSurfaceShell({
 }: PreviewSurfaceShellProps): ReactNode {
   const { t } = useWebLocale()
   const displaySize = state.phase === 'loaded' ? state.blob.size : fallbackSize
+  const hasHeaderBadges =
+    headerBadges !== undefined && headerBadges !== null && typeof headerBadges !== 'boolean'
+  const metaNode =
+    surfaceKind === 'file' || displaySize !== undefined || hasHeaderBadges ? (
+      <>
+        {surfaceKind === 'file' ? (
+          <span className="preview-surface-path mono" title={title}>
+            {title}
+          </span>
+        ) : null}
+        {displaySize !== undefined ? (
+          <Badge tone="neutral" mono className="tabular-nums">
+            {formatBytes(displaySize)}
+          </Badge>
+        ) : null}
+        {hasHeaderBadges ? headerBadges : null}
+      </>
+    ) : undefined
 
   return (
     <div className="helmx-pane preview-surface-pane" data-preview-surface={surfaceKind}>
-      <div className="preview-surface-toolbar" role="toolbar" aria-label={title}>
-        <div className="preview-surface-meta">
-          {surfaceKind === 'file' ? (
-            <span className="preview-surface-path mono" title={title}>
-              {title}
-            </span>
-          ) : null}
-          {displaySize !== undefined ? (
-            <Badge tone="neutral" mono className="tabular-nums">
-              {formatBytes(displaySize)}
-            </Badge>
-          ) : null}
-          {headerBadges}
-        </div>
-        <div className="pane-actions preview-surface-actions">
-          <PreviewMarkdownControls {...markdownControls} />
-          {headerActions}
-          {toolbarSlotProps !== undefined ? (
-            <PluginSlot
-              ownerPluginId="builtin:preview"
-              name={PREVIEW_TOOLBAR_SLOT}
-              conversationId={toolbarSlotProps.source.conversationId}
-              inline
-              slotProps={{ ...toolbarSlotProps }}
-            />
-          ) : null}
-          {copyText !== undefined && copyText !== null ? (
-            <CopyButton
-              text={copyText}
-              label={t('conv.artifact.copy')}
-              className="btn btn-secondary btn-sm preview-surface-copy-btn"
-            />
-          ) : null}
-          <Button
-            size="sm"
-            icon={<HelmxIcon name="download" size={12} />}
-            className="preview-surface-download-btn"
-            onClick={onDownload}
-            title={t('common.download')}
-            aria-label={t('common.download')}
-          >
-            <span className="pane-action-label">{t('common.download')}</span>
-          </Button>
-        </div>
-      </div>
+      <PaneToolbar
+        density="compact"
+        className="preview-surface-toolbar"
+        aria-label={title}
+        start={markdownControls.markdown ? <PreviewMarkdownControls {...markdownControls} /> : undefined}
+        meta={metaNode}
+        actions={
+          <>
+            {headerActions}
+            {toolbarSlotProps !== undefined ? (
+              <PluginSlot
+                ownerPluginId="builtin:preview"
+                name={PREVIEW_TOOLBAR_SLOT}
+                conversationId={toolbarSlotProps.source.conversationId}
+                inline
+                slotProps={{ ...toolbarSlotProps }}
+              />
+            ) : null}
+            {copyText !== undefined && copyText !== null ? (
+              <CopyButton
+                text={copyText}
+                label={t('conv.artifact.copy')}
+                responsiveLabel
+                className="btn btn-secondary btn-sm"
+              />
+            ) : null}
+            <Button
+              size="sm"
+              icon={<HelmxIcon name="download" size={12} />}
+              onClick={onDownload}
+              title={t('common.download')}
+              aria-label={t('common.download')}
+            >
+              <span className="pane-action-label">{t('common.download')}</span>
+            </Button>
+          </>
+        }
+      />
       <div
         className="preview-modal-body preview-surface-body"
         ref={modalBodyRef}

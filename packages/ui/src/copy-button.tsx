@@ -30,6 +30,13 @@ export interface CopyButtonProps {
    */
   options?: ReadonlyArray<CopyOption>
   label?: string
+  /**
+   * When `true` and `label` is provided, renders the visible label inside
+   * `<span className="pane-action-label">` so narrow toolbars/panes (`<= 680px`)
+   * collapse the button to a compact `28×28` square icon button automatically
+   * via the shared `.pane-action-label` contract.
+   */
+  responsiveLabel?: boolean
   title?: string
   className?: string
   menuAlign?: 'start' | 'center' | 'end'
@@ -46,6 +53,7 @@ export function CopyButton({
   text,
   options,
   label,
+  responsiveLabel = false,
   title,
   className = 'btn btn-ghost btn-sm',
   menuAlign = 'end',
@@ -129,7 +137,9 @@ export function CopyButton({
         aria-label={ariaLabel}
       >
         <HelmxIcon name={stateIconName} size={12} />
-        {visibleLabel !== null ? <span>{visibleLabel}</span> : null}
+        {visibleLabel !== null ? (
+          <span className={responsiveLabel ? 'pane-action-label' : undefined}>{visibleLabel}</span>
+        ) : null}
       </button>
     )
   }
@@ -149,7 +159,9 @@ export function CopyButton({
           aria-label={ariaLabel}
         >
           <HelmxIcon name={stateIconName} size={12} />
-          {visibleLabel !== null ? <span>{visibleLabel}</span> : null}
+          {visibleLabel !== null ? (
+            <span className={responsiveLabel ? 'pane-action-label' : undefined}>{visibleLabel}</span>
+          ) : null}
           <HelmxIcon name="chevron-down" size={9} className="helmx-copy-menu-chevron" />
         </button>
       </DropdownMenuTrigger>

@@ -316,6 +316,15 @@
   margin-bottom: 10px;
 }
 
+.wf-runs-filter-bar > .helmx-pane-toolbar-inner {
+  padding: 0;
+  min-height: 0;
+}
+
+.wf-runs-filter-bar > .helmx-pane-toolbar-inner > .helmx-pane-toolbar-start {
+  flex-wrap: wrap;
+}
+
 .wf-runs-status-select {
   min-width: 140px;
 }

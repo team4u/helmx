@@ -1015,6 +1015,13 @@ test('SkillDetailDrawer: layout contract — the toolbar hugs the header; metada
   // The toolbar is the reader's first child: hugging the drawer header with no standalone blocks in between
   assert.equal(children.length, 2, 'the reader holds exactly the toolbar and the scroll area')
   assert.ok(children[0]?.classList.contains('skill-reader-toolbar'), 'the toolbar must be the first child')
+  assert.ok(children[0]?.classList.contains('helmx-pane-toolbar'), 'the toolbar must use unified <PaneToolbar>')
+  assert.equal(children[0]?.getAttribute('role'), 'toolbar', 'the toolbar must expose role="toolbar"')
+  assert.ok(children[0]?.querySelector('.helmx-pane-toolbar-start .skill-reader-file') !== null, 'file control lives in start slot')
+  assert.ok(children[0]?.querySelector('.helmx-pane-toolbar-meta .skill-reader-index') !== null, 'index badge lives in meta slot')
+  assert.ok(children[0]?.querySelector('.helmx-pane-toolbar-meta .skill-reader-lines') !== null, 'line count lives in meta slot')
+  assert.ok(children[0]?.querySelector('.helmx-pane-toolbar-actions .skill-reader-mode') !== null, 'mode switch lives in actions slot')
+  assert.ok(children[0]?.querySelector('.helmx-pane-toolbar-actions .skill-reader-copy .pane-action-label') !== null, 'copy button uses responsiveLabel in actions slot')
   assert.ok(children[1]?.classList.contains('skill-reader-scroll'), 'the second child must be the single scroll area')
 
   // Inside the scroll area only the body reader; the metadata table and body share the .skill-reader-doc flow

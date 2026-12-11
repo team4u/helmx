@@ -24,9 +24,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .conversation-topbar { gap: 8px; padding: 0 12px; }
   /* 移动端顶栏左侧让位汉堡菜单后标题在更窄的剩余空间里垂直居中 */
   .conversation-topbar .pane-title { line-height: normal; align-self: center; }
-  .conversation-topbar .pane-action-label,
-  .pane-topbar .pane-action-label,
-  .pane-action-label { display: none; }
   /* 手机仍保留远端身份：副标题切紧凑模式（仅 @node，本机不渲染），title 保留完整坐标 */
   .conversation-topbar .pane-cwd-subtitle { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .conversation-topbar .pane-cwd-subtitle .env-subtitle-full { display: none; }
@@ -269,19 +266,9 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .code-line-num { min-width: 36px; padding: 0 7px 0 8px; }
   .code-line-text { padding-left: 8px; }
   .md-frontmatter-grid { grid-template-columns: fit-content(38%) minmax(0, 1fr); gap: 3px 10px; }
-  /* 技能阅读器：移动端单行极致紧凑工具条（元数据表格与正文统一内容流，无移动端专属结构） */
-  .skill-reader-toolbar { flex-wrap: nowrap; padding: 6px 8px; gap: 6px; }
-  .skill-reader-file { flex: 1 1 auto; min-width: 0; }
-  .skill-file-select { min-width: 0; max-width: none; }
-  .skill-file-picker-trigger { min-width: 0; max-width: none; }
-  .skill-reader-toolbar-meta { flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end; gap: 6px; }
-  .skill-reader-mode .segmented-control-btn { padding: 0 8px; }
-  .skill-reader-lines { display: none; }
-  .skill-reader-copy > span { display: none; }
   .skill-drawer-content .primary-drawer-header { padding: 10px 14px; gap: 10px; }
   .skill-drawer-content .primary-drawer-body { padding: 10px 12px; gap: 8px; }
   .skill-reader-body { min-height: 0; }
-  .pane-action-label { display: none; }
   /* 移动端顶栏去重：隐藏独立「新话题」按钮，由 ConversationMoreMenu（...）与 [N] 标签切换器承接。 */
   .conversation-topbar .pane-actions .conv-new-topic-btn { display: none; }
   .pane-more-popover .conv-more-new-topic-item { display: flex; }

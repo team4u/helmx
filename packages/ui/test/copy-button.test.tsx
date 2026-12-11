@@ -208,3 +208,78 @@ test('CopyButton collapses 1 option to direct copy and opens Radix menu for >= 2
     }
   }
 })
+
+test('CopyButton responsiveLabel wraps visible label in .pane-action-label in both direct and menu modes while staying opt-in by default', async () => {
+  // Default (responsiveLabel omitted / false) preserves plain <span> for backward compatibility
+  const defaultDirectHtml = renderToString(e(CopyButton, { text: 'abc', label: 'Copy' }))
+  assert.match(defaultDirectHtml, /<span>Copy<\/span>/)
+  assert.doesNotMatch(defaultDirectHtml, /pane-action-label/)
+
+  // Opt-in responsiveLabel=true renders <span class="pane-action-label"> in direct mode
+  const responsiveDirectHtml = renderToString(
+    e(CopyButton, { text: 'abc', label: 'Copy', responsiveLabel: true, className: 'btn btn-secondary btn-sm' }),
+  )
+  assert.match(responsiveDirectHtml, /<span class="pane-action-label">Copy<\/span>/)
+
+  // Opt-in responsiveLabel=true renders <span class="pane-action-label"> in menu mode too
+  const responsiveMenuHtml = renderToString(
+    e(CopyButton, {
+      label: 'Copy',
+      responsiveLabel: true,
+      className: 'btn btn-secondary btn-sm',
+      options: [
+        { id: 'a', label: 'Raw', text: 'raw' },
+        { id: 'b', label: 'Formatted', text: 'fmt' },
+      ],
+    }),
+  )
+  assert.match(responsiveMenuHtml, /helmx-copy-menu-trigger/)
+  assert.match(responsiveMenuHtml, /<span class="pane-action-label">Copy<\/span>/)
+
+  // DOM state transition keeps .pane-action-label on copied state
+  const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async () => {},
+    },
+  })
+
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        e(CopyButton, {
+          text: 'hello world',
+          label: 'Copy',
+          responsiveLabel: true,
+          className: 'btn btn-secondary btn-sm',
+        }),
+      )
+    })
+    const btn = host.querySelector<HTMLButtonElement>('button')
+    assert.ok(btn !== null)
+    const span = btn.querySelector<HTMLSpanElement>(':scope > span.pane-action-label')
+    assert.ok(span !== null)
+    assert.equal(span.textContent, 'Copy')
+
+    await act(async () => {
+      btn.click()
+      await Promise.resolve()
+    })
+    const copiedSpan = btn.querySelector<HTMLSpanElement>(':scope > span.pane-action-label')
+    assert.ok(copiedSpan !== null)
+    assert.equal(copiedSpan.textContent, 'Copied')
+    assert.equal(btn.getAttribute('aria-label'), 'Copied')
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    if (origClipboard !== undefined) {
+      Object.defineProperty(navigator, 'clipboard', origClipboard)
+    } else {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  }
+})

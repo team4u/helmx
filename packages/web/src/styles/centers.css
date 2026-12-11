@@ -221,14 +221,6 @@
   box-shadow: inset 2px 0 0 0 var(--border-focus);
 }
 
-.skill-reader-toolbar {
-  gap: 8px 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-}
-
 .skill-file-select {
   min-width: 140px;
   max-width: 240px;
@@ -239,6 +231,23 @@
   max-width: 260px;
   justify-content: flex-start;
   gap: 6px;
+}
+
+@container (max-width: 680px) {
+  .skill-reader-toolbar > .helmx-pane-toolbar-inner > .helmx-pane-toolbar-start {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .skill-reader-file {
+    min-width: 0;
+  }
+
+  .skill-file-select,
+  .skill-file-picker-trigger {
+    min-width: 0;
+    max-width: none;
+  }
 }
 
 .skill-file-picker-trigger-icon,

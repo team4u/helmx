@@ -266,3 +266,42 @@
   opacity: 1;
   transform: rotate(180deg);
 }
+
+/* ==========================================================================
+ * 统一响应式动作按钮标签折叠（<= 680px 容器或视口）：
+ * 1. 隐藏 .pane-action-label，保留按钮 aria-label / title 无障碍语义；
+ * 2. 仅由单图标 + .pane-action-label 组成的 sm (28px) 按钮自动收敛为 28×28 居中正方图标钮；
+ * 3. 带附加徽章（.badge，如大纲/工作台计数）、双图标下拉箭头（svg ~ svg）或
+ *    .helmx-copy-menu-trigger 的按钮保持自然宽度或紧凑最小宽度，绝不挤压兄弟元素。
+ * ========================================================================== */
+@container (max-width: 680px) {
+  .pane-action-label {
+    display: none;
+  }
+  .btn.btn-sm:has(> svg):has(> .pane-action-label):not(:has(> .badge)):not(:has(> :not(svg):not(.pane-action-label))):not(:has(> svg ~ svg)):not(.helmx-copy-menu-trigger) {
+    width: var(--control-h-sm);
+    padding: 0;
+    gap: 0;
+    flex-shrink: 0;
+  }
+  .btn.btn-sm.helmx-copy-menu-trigger:has(> svg):has(> .pane-action-label) {
+    min-width: var(--control-h-sm);
+    padding: 0 5px;
+  }
+}
+
+@media (max-width: 680px) {
+  .pane-action-label {
+    display: none;
+  }
+  .btn.btn-sm:has(> svg):has(> .pane-action-label):not(:has(> .badge)):not(:has(> :not(svg):not(.pane-action-label))):not(:has(> svg ~ svg)):not(.helmx-copy-menu-trigger) {
+    width: var(--control-h-sm);
+    padding: 0;
+    gap: 0;
+    flex-shrink: 0;
+  }
+  .btn.btn-sm.helmx-copy-menu-trigger:has(> svg):has(> .pane-action-label) {
+    min-width: var(--control-h-sm);
+    padding: 0 5px;
+  }
+}

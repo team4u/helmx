@@ -60,13 +60,13 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ### 3.1 页面骨架、统一右侧舞台与详情抽屉
 
-- **唯一工具栏原则**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏，禁止在内容区再次叠放冗余页面级标题条。
-- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-right-pane` 与 `.helmx-workbench-view` 建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
+- **唯一主工具栏与紧凑二级工具条分工**：宿主功能页面通过 `<ScreenFrame>` 与 `<Screen>` 承载，插件独立 `screen` 复用 `@helmx/ui` 的 `<Screen>` 与 `<ScreenToolbar>`；每个功能页面只保留一个主工具栏（`<ScreenToolbar>` 仅用于全屏 `<Screen toolbar>` 的左筛右搜条），禁止在内容区再次叠放冗余页面级标题条。所有二级区域、阅读器、预览面、弹窗工具条（`<ModalDialog toolbar>`）与工作台面板统一使用 `@helmx/ui` 的 **`<PaneToolbar start meta actions surface? border? density? label? />`**，禁止各页面手写平行工具条样式或 JS `ResizeObserver`。
+- **统一右侧舞台与自适应容器（`RightStageShell`）**：桌面对话旁的插件工作台、子代理会话与分屏视图统一渲染在 `.helmx-right-pane`（内联门槛 **`>= 1024px`**，`RIGHT_STAGE_INLINE_MIN_WIDTH = 1024`），并由 `.helmx-pane-toolbar`、`.helmx-pane`、`.helmx-right-pane`、`.helmx-workbench-view`、`.helmx-modal-docked`、`.helmx-modal-fullscreen` 与 `.primary-drawer-content` 共同建立 **`container-type: inline-size`** 容器查询上下文；插件 `workbenchPanel` 可声明 `layout?: 'padded' | 'full-bleed'` 与 `preferredWidth?: 'compact' | 'wide'`，宿主在未落库自定义分割比例时为紧凑工作台启用 `0.58`（42% 右侧），为宽工作台（如 `builtin:changes`）、右侧会话与独立页面启用 `0.5`（50% 对半并可按需自动扩宽），并禁止在右侧舞台内再叠加第二套并排分屏按键。
 - **右侧详情抽屉（`DetailDrawer`）**：桌面宽度固定 **`min(540px, 94vw)`**，头部高度基准 **`min-height: 46px`**，窄屏自动贴边铺满。配置列表的创建/编辑统一使用 `DetailDrawer` 或 `MasterDetail`，禁止把管理型列表与长表单塞入居中模态框。
 
 ### 3.2 居中与可停靠弹窗（`ModalDialog`）与前端全量弹窗分类
 
-`<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`540px`，默认）、`lg`（`680px`）、`fullscreen`（`100vw x 100dvh`）**。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时内建三项通用工作台窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
+`<ModalDialog>` 提供四档尺寸：**`sm`（`440px`）、`md`（`540px`，默认）、`lg`（`680px`）、`fullscreen`（`100vw x 100dvh`）**；需要工具条的预览/检视弹窗通过 `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />` 零双重边框集成（`.helmx-modal-toolbar > .helmx-pane-toolbar` 自动剥离外层底色、边框与多余留白）。只读检视类弹窗（文件/产物预览、更新日志、图片灯箱、`builtin:mermaid` 图表预览及插件检视窗）统一启用 **`dockable`**，在保持默认居中弹窗的同时内建三项通用工作台窗口控制（同实例切换零卸载，完整保留滚动位置、缩放平移与内部状态）：
 
 - **侧边停靠（`docked`）**：桌面端（`> 860px`）消除遮罩并停靠于主舞台右侧 `ModalDockStageSlot`（带可拖拽分隔条调节 `--helmx-modal-dock-width`，退出模态 `overlayStack`；与内联 `RightStageShell` 保持双向互斥——切入内联右侧舞台时自动取消侧边停靠，点击侧边停靠时收起 `rightStack`）；
 - **最小化挂起（`minimized`）**：收起至主舞台底部的 `ModalMinimizedBar` 单行胶囊条，支持多窗口挂起与一键原位恢复；
@@ -103,13 +103,19 @@ Web 前端视觉体系以 [`.helmx/skills/helmx-ui/SKILL.md`](../../.helmx/skill
 
 ## 5. 响应式断点、触控规范与 `:hover` 门禁
 
-1. **核心布局断点**：
-   - **`<= 680px`（`COMPACT_MOBILE_MAX_WIDTH`）**：紧凑移动端布局，详情抽屉与对话框贴边全宽，`Kbd` 按键提示自动隐藏。
+1. **核心布局断点与容器查询优先原则**：
+   - **`<= 680px`（`COMPACT_MOBILE_MAX_WIDTH`）**：紧凑移动端与窄容器统一阈值（`@container (max-width: 680px)` 优先、`@media (max-width: 680px)` 兜底），详情抽屉与对话框贴边全宽，`Kbd` 按键提示自动隐藏。
    - **`<= 860px`**：主导航侧栏收起为 off-canvas 抽屉遮罩层。
    - **`>= 1024px`（`RIGHT_STAGE_INLINE_MIN_WIDTH`）**：右侧统一舞台切换为非模态内联分栏（`.helmx-right-pane`），工作台与会话视图均按容器查询 `@container` 随实际分配宽度自适应排版；`< 1024px` 时统一降级为单层叠加对话框（`.right-stage-overlay-dialog`）。
-2. **触控设备可达性**：在 `(max-width: 680px), (pointer: coarse)` 下增大高频按钮点击热区（如抽屉关闭按钮保障 `44px x 44px`），不把关键操作按钮藏在仅桌面端鼠标悬停才触发的隐式面板中。
-3. **`:hover` 媒介门禁（CI 强制检查）**：全部 CSS 中的 `:hover` 规则**必须置于 `@media (hover: hover) { ... }` 内**（或配套 `@media (hover: none)` 显式覆盖），杜绝移动端点击后持续粘滞悬停底色。
-4. **全键盘与焦点静态卫生门禁（`pnpm check:hygiene` 与 `helmx plugins doctor` 1:1 强制拦截）**：
+2. **统一紧凑工具条与响应式控件标准（`<PaneToolbar>`、P0–P3 收缩优先级）**：
+   - **纯 CSS `@container (max-width: 680px)` 驱动，零 JS `ResizeObserver`**：宽容器（`> 680px`）单行 `[start]` `[meta]` --- `[actions]`；窄容器（`<= 680px`）严格遵循四档收缩优先级：
+     - **P0（`start`）**：模式切换（`<SegmentedControl>` / `Tabs(variant="segmented")` 默认锁定 `flex-shrink: 0; max-width: 100%` 防压扁）、大纲开关与文件选择器，始终稳居首行左侧；
+     - **P1（`actions`）**：操作按钮与 `PluginSlot` 固定首行右侧（`margin-left: auto; flex-shrink: 0`，极窄屏整组折行而不裁切 `start`）；`sm (28px)` 按钮将文字包入 `<span className="pane-action-label">`（保留按钮 `aria-label` / `title`），`<CopyButton label="..." responsiveLabel />` 同源接入（单复制与多选项菜单均支持），在 `<= 680px` 下由 `@helmx/ui` `Button.css` 自动隐藏标签并收敛单图标按钮为 `28×28` 正方图标钮（带兄弟 `<Badge>`、双图标下拉箭头或 `.helmx-copy-menu-trigger` 的按钮自动豁免挤压，保持可读宽度）；
+     - **P2（`.helmx-pane-toolbar-title`）**：位于 `meta` 内的路径或标题单行截断（`text-overflow: ellipsis; min-width: 0`）；
+     - **P3（`meta` 只读徽标与统计）**：尺寸/状态 `<Badge>` 等只读上下文在 `<= 680px` 且存在非空 `start` 时自动退让至第二行全宽展示；无 `start` 时保留在首行左侧与 `actions` 同行；省略 `meta` 时绝不生成第二行 DOM。
+3. **触控设备可达性**：在 `(max-width: 680px), (pointer: coarse)` 下增大高频按钮点击热区（如抽屉关闭按钮保障 `44px x 44px`），不把关键操作按钮藏在仅桌面端鼠标悬停才触发的隐式面板中。
+4. **`:hover` 媒介门禁（CI 强制检查）**：全部 CSS 中的 `:hover` 规则**必须置于 `@media (hover: hover) { ... }` 内**（或配套 `@media (hover: none)` 显式覆盖），杜绝移动端点击后持续粘滞悬停底色。
+5. **全键盘与焦点静态卫生门禁（`pnpm check:hygiene` 与 `helmx plugins doctor` 1:1 强制拦截）**：
    - **`focus-ring-erasure`**（CSS）：禁止 `:focus-visible` 规则同时擦除 `outline`（`none`/`0`）与 `box-shadow: none` 且既无显式焦点边框/令牌（`border-color`、`border`、`--border-focus`、`--accent`、`--focus-ring-soft`），又无同样式表内的 `:has(<selector>)` 委托焦点环（`<selector>` 须与内层擦除规则选择器归一化精确匹配）或 `<selector>::after`/`::before` 焦点指示条（`:focus:not(:focus-visible)` 不受限）；
    - **`no-positive-tabindex`**（TSX）：禁止任何大于 `0` 的静态正整数 `tabIndex`（仅允许 `0` 或 `-1` 维持自然 DOM Tab 序）；
    - **`no-nested-interactive`**（TSX）：禁止在 JSX 子树中静态嵌套交互元素（`button`、`a`、`Button`、`IconButton`），行内次级动作必须采用兄弟槽位；

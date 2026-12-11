@@ -435,6 +435,13 @@ export type {
   DataTableProps,
   KvGridProps,
 } from './primitives.js'
+export { PaneToolbar } from './primitives/PaneToolbar.js'
+export type {
+  PaneToolbarProps,
+  PaneToolbarSurface,
+  PaneToolbarBorder,
+  PaneToolbarDensity,
+} from './primitives/PaneToolbar.js'
 export { MasterDetail, BatchBar } from './primitives/LayoutPrimitives.js'
 export type { MasterDetailMobilePane, MasterDetailProps, BatchBarProps } from './primitives/LayoutPrimitives.js'
 export { Callout } from './callout.js'

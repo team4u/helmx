@@ -36,10 +36,3 @@
   align-items: center; justify-content: center; padding: 24px; background: var(--bg);
 }
 .mermaid-modal-status .callout { max-width: 560px; width: 100%; }
-
-.mermaid-preview-modal .helmx-modal-header { align-items: center; }
-
-@media (max-width: 680px) {
-  .mermaid-preview-modal .helmx-modal-header { flex-wrap: wrap; padding-inline: 12px; gap: 8px; }
-  .mermaid-preview-modal .helmx-modal-header-actions { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
-}

@@ -29,6 +29,7 @@
   display: flex;
   flex-direction: column;
   outline: none;
+  container-type: inline-size;
   animation: drawerSlideIn var(--dur-normal) var(--ease-out);
 }
 

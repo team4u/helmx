@@ -8,6 +8,7 @@ import {
   IconButton,
   LoadingState,
   ModalDialog,
+  PaneToolbar,
   SegmentedControl,
   ZoomPanStage,
 } from '@helmx/ui'
@@ -123,24 +124,46 @@ export function MermaidPreviewModal({ code, svg, onClose }: { code: string; svg?
           stageEl.focus({ preventScroll: true })
         }
       }}
-      headerActions={
-        <div className="flex-row flex-wrap">
-          <Badge tone="neutral" mono className="tabular-nums">{Math.round(scale * 100)}%</Badge>
-          <IconButton variant="secondary" size="sm" icon="zoom-in" onClick={() => zoomBy(STEP)} label={t(C.zoomInTitle)} />
-          <IconButton variant="secondary" size="sm" icon="zoom-out" onClick={() => zoomBy(-STEP)} label={t(C.zoomOutTitle)} />
-          <Button variant="secondary" size="sm" onClick={resetView} title={t(C.resetTitle)}>{t(C.reset)}</Button>
-          <SegmentedControl<'diagram' | 'source'>
-            size="sm"
-            value={view}
-            onValueChange={(v) => setView(v)}
-            aria-label={t(C.viewModeAria)}
-            items={[
-              { value: 'diagram', label: t(C.viewDiagram) },
-              { value: 'source', label: t(C.viewSource) },
-            ]}
-          />
-          <CopyButton text={code} label={t(C.copySource)} className="btn btn-secondary btn-sm" />
-        </div>
+      toolbar={
+        <PaneToolbar
+          surface="transparent"
+          border="none"
+          label={t(C.previewTitle)}
+          start={
+            <SegmentedControl<'diagram' | 'source'>
+              size="sm"
+              value={view}
+              onValueChange={(v) => setView(v)}
+              aria-label={t(C.viewModeAria)}
+              items={[
+                { value: 'diagram', label: t(C.viewDiagram) },
+                { value: 'source', label: t(C.viewSource) },
+              ]}
+            />
+          }
+          meta={
+            <Badge tone="neutral" mono className="tabular-nums">
+              {Math.round(scale * 100)}%
+            </Badge>
+          }
+          actions={
+            <>
+              <IconButton variant="secondary" size="sm" icon="zoom-in" onClick={() => zoomBy(STEP)} label={t(C.zoomInTitle)} />
+              <IconButton variant="secondary" size="sm" icon="zoom-out" onClick={() => zoomBy(-STEP)} label={t(C.zoomOutTitle)} />
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="rotate-ccw"
+                onClick={resetView}
+                title={t(C.resetTitle)}
+                aria-label={t(C.resetTitle)}
+              >
+                <span className="pane-action-label">{t(C.reset)}</span>
+              </Button>
+              <CopyButton text={code} label={t(C.copySource)} responsiveLabel className="btn btn-secondary btn-sm" />
+            </>
+          }
+        />
       }
     >
       {view === 'source' ? (

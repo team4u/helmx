@@ -81,9 +81,12 @@
   min-width: 0;
 }
 
-/* 分段控制器原语（SegmentedControl & Tabs variant="segmented"） */
+/* 分段控制器原语（SegmentedControl & Tabs variant="segmented"）
+ * 默认不收缩（flex-shrink: 0），避免 2~5 项模式切换被同行兄弟元素压扁截断；
+ * 同时保留 max-width: 100% 作为极窄容器兜底。 */
 .helmx-tabs-segmented {
   display: inline-flex;
+  flex-shrink: 0;
   max-width: 100%;
   min-width: 0;
 }

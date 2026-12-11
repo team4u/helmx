@@ -528,7 +528,7 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   )
 
   // Phase 1 & Round 2 shared SDK exports documented in plugin-dev frontend-sdk.md
-  for (const symbol of ['List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd']) {
+  for (const symbol of ['List', 'ListRow', 'TabCount', 'ModalDialog', 'Kbd', 'PaneToolbar']) {
     assert.ok(
       PLUGIN_DEV_FRONTEND_SDK_MD.includes(symbol),
       `plugin-dev frontend-sdk.md must document shared SDK export ${symbol}`,
@@ -553,6 +553,10 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
     '<LoadingState>',
     '<TimelineRow>',
     'disclosure={props.disclosure}',
+    '<PaneToolbar',
+    'responsiveLabel',
+    '.helmx-pane-toolbar-title',
+    '@container (max-width: 680px)',
   ]) {
     assert.ok(
       HELMX_UI_HIG_BODY_MD.includes(ruleMarker),
@@ -605,7 +609,7 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   )
 
   const patternTsxBlocks = extractTsxBlocks(patternsRaw)
-  assert.equal(patternTsxBlocks.length, 7, '.helmx/skills/helmx-ui/references/patterns.md must provide all 7 canonical tsx recipes (incl. TimelineRow cards)')
+  assert.equal(patternTsxBlocks.length, 8, '.helmx/skills/helmx-ui/references/patterns.md must provide all 8 canonical tsx recipes (incl. TimelineRow cards and PaneToolbar)')
   for (const [index, block] of patternTsxBlocks.entries()) {
     assert.ok(
       !block.includes('variant="default"') &&

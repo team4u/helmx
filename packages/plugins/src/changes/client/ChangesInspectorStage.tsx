@@ -14,6 +14,7 @@ import {
   IconButton,
   LoadingState,
   MasterDetail,
+  PaneToolbar,
   Screen,
   ScreenToolbar,
   SearchBox,
@@ -483,9 +484,13 @@ export function ChangesInspectorStage({
   return (
     <div ref={stageRef} className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
       {activeSelection !== undefined ? (
-        <div className="chg-wb-toolbar flex-col shrink-0">
-          <div className="flex-between">
-            <div className="flex-row-md flex-wrap flex-1">{stageControls}</div>
+        <PaneToolbar
+          surface="elevated"
+          className="chg-wb-toolbar"
+          label={t(CHG_COPY.screenTitle)}
+          start={stageControls}
+          meta={hasReadySummary ? <ChangesSummaryBadges model={model} /> : undefined}
+          actions={
             <IconButton
               size="sm"
               variant="ghost"
@@ -494,13 +499,8 @@ export function ChangesInspectorStage({
               label={t(CHG_COPY.refresh)}
               onClick={refresh}
             />
-          </div>
-          {hasReadySummary ? (
-            <div className="flex-row flex-wrap text-xs">
-              <ChangesSummaryBadges model={model} />
-            </div>
-          ) : null}
-        </div>
+          }
+        />
       ) : null}
       {stageBody}
     </div>

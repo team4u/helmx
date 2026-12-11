@@ -130,7 +130,7 @@ export function SwarmWorktreeActionsSlot(props: SwarmWorktreeActionsSlotProps): 
  * (after normalizing `conversation.cwd` / `resolvedPath` against `repoRoot`).
  */
 export function PreviewFileDiffSlot(props: PreviewToolbarSlotProps): ReactNode {
-  const { source, loaded, surface } = props
+  const { source, loaded } = props
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const [matched, setMatched] = useState<{ key: string; entry: GitDiffFileEntry } | null>(null)
@@ -186,14 +186,12 @@ export function PreviewFileDiffSlot(props: PreviewToolbarSlotProps): ReactNode {
 
   const label = resolveLocalizedText(CHG_COPY.viewGitDiff, locale)
   const title = chgPreviewGitDiffTitle(matched.entry.additions, matched.entry.deletions, locale)
-  const className = surface === 'modal' ? 'preview-toolbar-action-btn' : 'preview-surface-changes-btn'
 
   return (
     <Button
       variant="secondary"
       size="sm"
       icon={<HelmxIcon name="file-diff" size={12} />}
-      className={className}
       data-changes-preview-diff="true"
       title={title}
       aria-label={label}

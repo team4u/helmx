@@ -9,6 +9,7 @@ import {
   HelmxIcon,
   LoadingState,
   ModalDialog,
+  PaneToolbar,
   type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -92,14 +93,11 @@ export function PreviewModalShell({
       variant="secondary"
       size="sm"
       icon={<HelmxIcon name="download" size={12} />}
-      className={showToolbar ? 'preview-toolbar-action-btn' : 'preview-header-download-btn'}
       onClick={onDownload}
       title={t('common.download')}
       aria-label={t('common.download')}
     >
-      <span className={showToolbar ? 'preview-toolbar-btn-label' : 'pane-action-label'}>
-        {t('common.download')}
-      </span>
+      <span className="pane-action-label">{t('common.download')}</span>
     </Button>
   )
 
@@ -115,22 +113,28 @@ export function PreviewModalShell({
     ) : null
 
   const toolbarNode = showToolbar ? (
-    <div className="preview-modal-toolbar-inner" role="toolbar" aria-label={t('conv.artifact.toolbarAria')}>
-      <div className="preview-modal-toolbar-start">{toolbarStart}</div>
-      <div className="preview-modal-toolbar-end">
-        {headerBadges}
-        {toolbarActions}
-        {previewSlotNode}
-        {hasCopy ? (
-          <CopyButton
-            text={copyText}
-            label={t('conv.artifact.copy')}
-            className="btn btn-secondary btn-sm preview-toolbar-action-btn"
-          />
-        ) : null}
-        {downloadButton}
-      </div>
-    </div>
+    <PaneToolbar
+      surface="transparent"
+      border="none"
+      aria-label={t('conv.artifact.toolbarAria')}
+      start={toolbarStart}
+      meta={headerBadges}
+      actions={
+        <>
+          {toolbarActions}
+          {previewSlotNode}
+          {hasCopy ? (
+            <CopyButton
+              text={copyText}
+              label={t('conv.artifact.copy')}
+              responsiveLabel
+              className="btn btn-secondary btn-sm"
+            />
+          ) : null}
+          {downloadButton}
+        </>
+      }
+    />
   ) : undefined
 
   // Escape dismissal in modal/fullscreen mode is delegated strictly to Radix Dialog's
