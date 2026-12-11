@@ -60,6 +60,7 @@ import {
   type WorkspaceTabsControllerState,
 } from '../src/shell/workspace-tabs-model.js'
 import { resolveSidebarTabTarget } from '../src/shell/sidebar-model.js'
+import { isApplePlatform } from '../src/shell/shortcuts-model.js'
 import { createPluginClientHostPort } from '../src/lib/plugin-client-host.js'
 import {
   WORKSPACE_SCENE_ADDRESS,
@@ -1169,7 +1170,7 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         'clicking Notes Library tab restores its last sp.* params',
       )
 
-      // 5. Bilingual en -> zh-CN switch updates screen label, close aria-label, and active-tab `...` menu copy in place (while contextmenu is unintercepted)!
+      // 5. Bilingual en -> zh-CN switch updates screen label, close aria-label, active-tab `...` menu, and per-tab right-click context menu in place!
       await act(async () => {
         store.setLocale('zh-CN')
       })
@@ -1182,11 +1183,51 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
         '已打开的工作区标签页',
       )
       const c2Item = host.querySelector<HTMLElement>('[data-tab-key="c/2"]')!
-      const c2Ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 20 })
+      const c2TabBtn = c2Item.querySelector<HTMLButtonElement>('[role="tab"]')!
+      const c2Ctx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 20 })
       await act(async () => {
         c2Item.dispatchEvent(c2Ctx)
       })
-      assert.equal(c2Ctx.defaultPrevented, false, 'workspace tab must not intercept contextmenu')
+      await flushMicrotasks()
+      assert.equal(c2Ctx.defaultPrevented, true, 'workspace tab right-click opens unified context menu')
+      assert.equal(c2Item.getAttribute('data-context-menu-open'), 'true')
+      assert.equal(
+        store.getWorkspaceTabs().strip.activeKey,
+        'screen:builtin:notes/library',
+        'right-clicking an inactive workspace tab does not switch active tab',
+      )
+      const c2CtxMenu = document.body.querySelector<HTMLElement>('[role="menu"]')
+      assert.ok(c2CtxMenu !== null, 'workspace tab right-click mounts PointDropdownMenu')
+      const c2CtxText = c2CtxMenu.textContent ?? ''
+      assert.ok(c2CtxText.includes('关闭'), 'zh-CN context menu renders 关闭')
+      assert.ok(c2CtxText.includes('关闭其他标签页'), 'zh-CN context menu renders 关闭其他标签页')
+      assert.ok(c2CtxText.includes('全部关闭'), 'zh-CN context menu renders 全部关闭')
+      assert.ok(
+        c2CtxMenu.querySelector('.helmx-kbd') === null,
+        'inactive tab context menu omits active-tab closeShortcut kbd hint',
+      )
+      await act(async () => {
+        c2CtxMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
+      assert.equal(c2Item.getAttribute('data-context-menu-open'), null)
+      assert.ok(document.activeElement === c2TabBtn, 'Escape restores focus to the originating tab button')
+
+      const c2ShiftCtx = new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        shiftKey: true,
+        clientX: 40,
+        clientY: 20,
+      })
+      await act(async () => {
+        c2Item.dispatchEvent(c2ShiftCtx)
+      })
+      assert.equal(c2ShiftCtx.defaultPrevented, false, 'Shift+Right-click passes through to native menu')
       assert.equal(document.body.querySelectorAll('[role="menu"]').length, 0)
 
       await act(async () => {
@@ -2033,9 +2074,10 @@ describe('<WorkspaceTabBar /> & App Stage Integration', () => {
       })
       assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/3')?.preview, false)
 
-      // 2. Mod+Click (metaKey / ctrlKey) on Conv Two remains idempotently pinned
+      // 2. Mod+Click (metaKey on Apple, ctrlKey on non-Apple) on Conv Two remains idempotently pinned
+      const modClickInit = isApplePlatform() ? { metaKey: true } : { ctrlKey: true }
       await act(async () => {
-        convTwoBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }))
+        convTwoBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...modClickInit }))
       })
       assert.equal(store.getWorkspaceTabs().strip.tabs.find((t) => t.key === 'c/2')?.preview, false)
 

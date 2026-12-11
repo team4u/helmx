@@ -7,7 +7,7 @@
  */
 import type { ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Checkbox, Kbd } from '@helmx/ui'
+import { Checkbox, Kbd, type PointDropdownMenuBindingProps } from '@helmx/ui'
 import type { ConversationStatusIndication } from '../overview/conversation-item-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
@@ -23,12 +23,15 @@ export function ConversationViewActionsMenu({
   targetConversationId,
   onOpenSplit,
   triggerTabIndex,
+  contextMenu,
 }: {
   conversation: ConversationSummary
   targetConversationId: number
   onOpenSplit: (conversationId: number) => void
   /** Roving-list owners take the trigger out of the Tab order (`-1`); it is reached with ArrowRight. */
   triggerTabIndex?: number
+  /** Coordinate context-menu binding from `useContextMenuTrigger().menuProps`. */
+  contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
   const { t } = useWebLocale()
   const prependItems: RowMenuPrependItem[] = [
@@ -46,6 +49,7 @@ export function ConversationViewActionsMenu({
       enableDelete
       prependItems={prependItems}
       triggerTabIndex={triggerTabIndex}
+      contextMenu={contextMenu}
     />
   )
 }

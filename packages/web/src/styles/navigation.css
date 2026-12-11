@@ -155,6 +155,24 @@
   --nav-row-bg: var(--nav-list-hover-bg);
   color: var(--fg);
 }
+.nav-item[data-context-menu-open="true"] {
+  --nav-row-bg: var(--bg-hover);
+  background: var(--nav-row-bg);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+.sidebar-context .nav-item[data-context-menu-open="true"]:not(.nav-item-active):not(.nav-item-split) {
+  --nav-row-bg: var(--nav-hover-bg);
+  background: var(--nav-row-bg);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+.sidebar-context .sidebar-overview-group .nav-item[data-context-menu-open="true"]:not(.nav-item-active):not(.nav-item-split) {
+  --nav-row-bg: var(--nav-list-hover-bg);
+  background: var(--nav-row-bg);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
 
 .nav-item-split,
 .sidebar-context .nav-item.nav-item-split {
@@ -186,20 +204,26 @@
 
 .nav-item.nav-item-active:focus-visible,
 .nav-item.nav-item-active:has(.nav-open:focus-visible),
+.nav-item.nav-item-active[data-context-menu-open="true"],
 .sidebar-context .nav-item.nav-item-active:focus-visible,
-.sidebar-context .nav-item.nav-item-active:has(.nav-open:focus-visible) {
+.sidebar-context .nav-item.nav-item-active:has(.nav-open:focus-visible),
+.sidebar-context .nav-item.nav-item-active[data-context-menu-open="true"] {
   box-shadow: var(--seg-edge), inset 0 0 0 1px var(--border-focus);
 }
 .sidebar-context .sidebar-overview-group .nav-item.nav-item-active:focus-visible,
 .sidebar-context .sidebar-overview-group .nav-item.nav-item-active:has(.nav-open:focus-visible),
+.sidebar-context .sidebar-overview-group .nav-item.nav-item-active[data-context-menu-open="true"],
 .sidebar-context .nav-item.nav-item-sub.nav-item-active:focus-visible,
-.sidebar-context .nav-item.nav-item-sub.nav-item-active:has(.nav-open:focus-visible) {
+.sidebar-context .nav-item.nav-item-sub.nav-item-active:has(.nav-open:focus-visible),
+.sidebar-context .nav-item.nav-item-sub.nav-item-active[data-context-menu-open="true"] {
   box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 .nav-item.nav-item-split:focus-visible,
 .nav-item.nav-item-split:has(.nav-open:focus-visible),
+.nav-item.nav-item-split[data-context-menu-open="true"],
 .sidebar-context .nav-item.nav-item-split:focus-visible,
-.sidebar-context .nav-item.nav-item-split:has(.nav-open:focus-visible) {
+.sidebar-context .nav-item.nav-item-split:has(.nav-open:focus-visible),
+.sidebar-context .nav-item.nav-item-split[data-context-menu-open="true"] {
   box-shadow: inset 0 0 0 1px var(--border-focus);
 }
 

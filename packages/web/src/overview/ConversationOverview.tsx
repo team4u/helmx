@@ -56,6 +56,7 @@ import {
   TabCount,
   Tooltip,
   useArrowItemNavigation,
+  useContextMenuTrigger,
   usePersistedState,
   type StatusLightTone,
 } from '@helmx/ui'
@@ -87,6 +88,10 @@ import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import { useGlobalAttention } from '../shell/use-attention-indicator.js'
 import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
+import {
+  hasConversationRowActions,
+  isPortalledContextMenuTarget,
+} from './conversation-item-model.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
@@ -260,10 +265,21 @@ const OverviewCardView = memo(function OverviewCardView({
         ? t('shell.overview.quietDescendantOne')
         : t('shell.overview.quietDescendants', { count: descendantItems.length })
       : t('shell.overview.moreDescendants', { count: hiddenDirectDescendantCount })
+  const hasActions = hasConversationRowActions({
+    conversation: card.root,
+    enableDelete: true,
+    prependItemsCount: 1,
+  })
+  const contextMenu = useContextMenuTrigger({
+    returnFocusSelector: '.overview-card-open',
+    disabled: batchMode || !hasActions,
+    shouldIgnoreTarget: isPortalledContextMenuTarget,
+  })
   return (
     <article
       className={`overview-card overview-card-${card.bucket}${selected ? ' is-selected' : ''}`}
       onClick={activateCard}
+      {...contextMenu.triggerProps}
     >
       <div className="overview-card-head">
         {batchMode && (
@@ -314,6 +330,7 @@ const OverviewCardView = memo(function OverviewCardView({
                 targetConversationId={card.targetConversationId}
                 onOpenSplit={onOpenSplit}
                 triggerTabIndex={-1}
+                contextMenu={contextMenu.menuProps}
               />
             )
           }

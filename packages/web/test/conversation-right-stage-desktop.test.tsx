@@ -671,16 +671,50 @@ describe('conversation-right-stage-desktop', () => {
       })
       await settle()
 
+      const openContextMenuForTab = async (tabKey: string): Promise<{ tabItem: HTMLElement; trigger: HTMLButtonElement; items: HTMLElement[] }> => {
+        const tabItem = document.querySelector<HTMLElement>(
+          `.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="${tabKey}"]`,
+        )
+        assert.ok(tabItem !== null, `应存在右舞台页签 ${tabKey}`)
+        const trigger = tabItem.querySelector<HTMLButtonElement>('[role="tab"]')
+        assert.ok(trigger !== null)
+        const ctxEv = new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 64,
+          clientY: 16,
+        })
+        await act(async () => {
+          tabItem.dispatchEvent(ctxEv)
+        })
+        await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+        assert.equal(ctxEv.defaultPrevented, true, `右舞台页签 ${tabKey} 右键应打开统一上下文菜单`)
+        assert.equal(tabItem.getAttribute('data-context-menu-open'), 'true')
+        return {
+          tabItem,
+          trigger,
+          items: [...document.body.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')],
+        }
+      }
+
       const openMenuForTab = async (tabKey: string): Promise<HTMLElement[]> => {
         const tabItem = document.querySelector<HTMLElement>(
           `.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="${tabKey}"]`,
         )
         assert.ok(tabItem !== null, `应存在右舞台页签 ${tabKey}`)
-        const ctxEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 64, clientY: 16 })
-        await act(async () => {
-          tabItem.dispatchEvent(ctxEv)
+        const shiftCtxEv = new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          shiftKey: true,
+          clientX: 64,
+          clientY: 16,
         })
-        assert.equal(ctxEv.defaultPrevented, false, '右舞台页签不得拦截 contextmenu')
+        await act(async () => {
+          tabItem.dispatchEvent(shiftCtxEv)
+        })
+        assert.equal(shiftCtxEv.defaultPrevented, false, 'Shift+右键应放行浏览器原生菜单')
 
         const trigger = tabItem.querySelector<HTMLButtonElement>('[role="tab"]')
         assert.ok(trigger !== null)
@@ -705,12 +739,23 @@ describe('conversation-right-stage-desktop', () => {
           menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
         })
         await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
-        // Flush Radix FocusScope deferred onCloseAutoFocus timer before opening the next non-modal menu.
+        // Flush Radix FocusScope deferred onCloseAutoFocus timer before opening the next menu.
         await flushMacrotask(0)
       }
 
-      // 1. workbench / file / artifact 页签动作菜单不得包含 Move to main
+      // 1. workbench / file / artifact 页签（含右键与 ··· 菜单）不得包含 Move to main
       for (const nonPromotableKey of ['wb:primary:artifacts', 'file:1:src/app.ts', 'artifact:art-ctx-1']) {
+        const ctxOpened = await openContextMenuForTab(nonPromotableKey)
+        assert.ok(ctxOpened.items.length > 0, `${nonPromotableKey} 右键应渲染内置页签菜单项`)
+        assert.equal(
+          ctxOpened.items.some((el) => el.textContent?.trim() === 'Move to main'),
+          false,
+          `${nonPromotableKey} 右键菜单不得显示 Move to main`,
+        )
+        await dismissMenu()
+        assert.equal(ctxOpened.tabItem.getAttribute('data-context-menu-open'), null)
+        assert.ok(document.activeElement === ctxOpened.trigger, `${nonPromotableKey} Esc 关闭后应把焦点归还给页签按钮`)
+
         const items = await openMenuForTab(nonPromotableKey)
         assert.ok(items.length > 0, `${nonPromotableKey} 应渲染内置页签菜单项`)
         assert.equal(
@@ -737,7 +782,7 @@ describe('conversation-right-stage-desktop', () => {
         '移至主屏后该 screen 使用自身独立伴生右舞台（初始为空，不混入 c/1 的右舞台）',
       )
 
-      // 3. 切回 c/1 恢复其保留的右舞台（不含已移走的 screen），对 conversation 页签执行 Move to main 晋升为主视图
+      // 3. 切回 c/1 恢复其保留的右舞台（不含已移走的 screen），直接右键 conversation 页签执行 Move to main 晋升为主视图
       await act(async () => {
         storeHandle!.openTarget({ kind: 'conversation', conversationId: 1 })
       })
@@ -748,9 +793,9 @@ describe('conversation-right-stage-desktop', () => {
         false,
         'c/1 记忆中已移走的 screen 页签已被移除',
       )
-      const convItems = await openMenuForTab('c:11')
-      const promoteConvItem = convItems.find((el) => el.textContent?.trim() === 'Move to main')
-      assert.ok(promoteConvItem !== undefined, 'conversation 页签动作菜单应显示 Move to main')
+      const convCtx = await openContextMenuForTab('c:11')
+      const promoteConvItem = convCtx.items.find((el) => el.textContent?.trim() === 'Move to main')
+      assert.ok(promoteConvItem !== undefined, 'conversation 页签右键菜单应显示 Move to main')
       await act(async () => {
         promoteConvItem.click()
       })

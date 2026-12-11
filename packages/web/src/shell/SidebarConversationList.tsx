@@ -27,6 +27,7 @@ import {
   SearchBox,
   Tooltip,
   useArrowItemNavigation,
+  useContextMenuTrigger,
   usePersistedState,
 } from '@helmx/ui'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
@@ -50,6 +51,10 @@ import {
   type OverviewGroupBy,
   type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
+import {
+  hasConversationRowActions,
+  isPortalledContextMenuTarget,
+} from '../overview/conversation-item-model.js'
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
@@ -337,12 +342,23 @@ const SidebarWorkingSetTreeItem = memo(
       onOpenConversation,
       onOpenSplit,
     })
+    const hasActions = hasConversationRowActions({
+      conversation: card.root,
+      enableDelete: true,
+      prependItemsCount: 1,
+    })
+    const contextMenu = useContextMenuTrigger({
+      returnFocusSelector: '.nav-open',
+      disabled: batchMode || !hasActions,
+      shouldIgnoreTarget: isPortalledContextMenuTarget,
+    })
 
     return (
       <div className="sidebar-overview-tree">
         <div
           className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${selected ? ' is-selected' : ''}`}
           {...rowHandlers}
+          {...contextMenu.triggerProps}
         >
           <div className="sidebar-overview-head">
             {batchMode && (
@@ -382,6 +398,7 @@ const SidebarWorkingSetTreeItem = memo(
                     targetConversationId={card.targetConversationId}
                     onOpenSplit={onOpenSplit}
                     triggerTabIndex={-1}
+                    contextMenu={contextMenu.menuProps}
                   />
                 )
               }
@@ -517,6 +534,16 @@ const SidebarWorkingSetDescendantRow = memo(
       onOpenConversation,
       onOpenSplit,
     })
+    const hasActions = hasConversationRowActions({
+      conversation: descendant.conv,
+      enableDelete: true,
+      prependItemsCount: 1,
+    })
+    const contextMenu = useContextMenuTrigger({
+      returnFocusSelector: '.nav-open',
+      disabled: batchMode || !hasActions,
+      shouldIgnoreTarget: isPortalledContextMenuTarget,
+    })
 
     const hasDescLeading = subtreeCount > 0 || chipAnchor !== undefined || presence.paneTag !== null
     const descLeading = hasDescLeading ? (
@@ -543,6 +570,7 @@ const SidebarWorkingSetDescendantRow = memo(
       <div
         className={`nav-item nav-item-sub sidebar-overview-descendant${presenceNavClassSuffix(presence)}`}
         {...rowHandlers}
+        {...contextMenu.triggerProps}
       >
         <button
           type="button"
@@ -568,6 +596,7 @@ const SidebarWorkingSetDescendantRow = memo(
                 targetConversationId={descendant.conv.id}
                 onOpenSplit={onOpenSplit}
                 triggerTabIndex={-1}
+                contextMenu={contextMenu.menuProps}
               />
             )
           }

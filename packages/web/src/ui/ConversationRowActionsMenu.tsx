@@ -16,7 +16,7 @@
  * - Trigger 点击不冒泡（不触发所在行切换会话）；
  * - scope 过滤由 action-model.matchConversationActions 按实际会话判定。
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
@@ -29,11 +29,14 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
+  PointDropdownMenu,
+  type PointDropdownMenuBindingProps,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useStoreActions } from '../lib/store-context.js'
 import { conversationsApi } from '../lib/api.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
+import { hasConversationRowActions } from '../overview/conversation-item-model.js'
 import { patchConversationArchived } from '../shell/archive-ops.js'
 import {
   isConversationArchivable,
@@ -54,6 +57,7 @@ export function ConversationRowActionsMenu({
   enableDelete = false,
   prependItems,
   triggerTabIndex,
+  contextMenu,
 }: {
   conversation: ConversationSummary
   /** Roving-list owners take the trigger out of the Tab order (`-1`); it is reached with ArrowRight. */
@@ -64,13 +68,23 @@ export function ConversationRowActionsMenu({
   /** 通用前置动作（视图速览/分屏等）：仅 prependItems 时菜单也渲染；
    * 其后还有任何宿主/删除动作时自动补一条分隔线。 */
   prependItems?: ReadonlyArray<RowMenuPrependItem>
+  /** 可选坐标右键菜单绑定（来自 `useContextMenuTrigger().menuProps`），与 `···` 按钮共享单份菜单项与业务态。 */
+  contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
-  const [open, setOpen] = useState(false)
+  const [buttonOpen, setButtonOpen] = useState(false)
   const [archiving, setArchiving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const deleteConfirmOpeningRef = useRef(false)
+
+  const contextMenuOpen = contextMenu !== undefined && contextMenu.point !== null
+  const effectiveButtonOpen = buttonOpen && !contextMenuOpen
+
+  useEffect(() => {
+    if (contextMenuOpen) setButtonOpen(false)
+  }, [contextMenuOpen])
 
   // 宿主归档动作可达性：人类自有的根会话可归档；已归档会话始终提供恢复
   // （当前会话若已归档，仍须提供恢复入口）。
@@ -84,7 +98,25 @@ export function ConversationRowActionsMenu({
   const hasPrependItems = prependItems !== undefined && prependItems.length > 0
   const hasFollowingActions = hostArchiveAction !== null || canDelete
 
-  if (!hasPrependItems && hostArchiveAction === null && !canDelete) return null
+  if (
+    !hasConversationRowActions({
+      conversation,
+      enableDelete,
+      prependItemsCount: prependItems?.length ?? 0,
+    })
+  ) {
+    return null
+  }
+
+  const closeMenus = (): void => {
+    setButtonOpen(false)
+    contextMenu?.onClose()
+  }
+
+  const handleButtonOpenChange = (nextOpen: boolean): void => {
+    if (nextOpen) contextMenu?.onClose()
+    setButtonOpen(nextOpen)
+  }
 
   const runHostArchiveAction = async (): Promise<void> => {
     if (archiving || hostArchiveAction === null) return
@@ -100,7 +132,7 @@ export function ConversationRowActionsMenu({
             ? t('conv.row.archivedBody', { id: conversation.id })
             : t('conv.row.restoredBody', { id: conversation.id }),
       })
-      setOpen(false)
+      closeMenus()
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -117,84 +149,113 @@ export function ConversationRowActionsMenu({
   }
 
   const menuLabel = hostArchiveAction === null ? t('conv.row.pluginActions') : t('conv.row.actions')
+  const menuAriaLabel = t('conv.row.menuAria', { id: conversation.id, label: menuLabel })
 
-  return (
-    <DropdownMenu open={open} onOpenChange={setOpen}>
-      <DropdownMenuTrigger asChild>
-        <IconButton
-          variant="ghost"
-          size="xs"
-          tabIndex={triggerTabIndex}
-          icon={<HelmxIcon name="more" size={13} />}
-          label={menuLabel}
-          aria-label={t('conv.row.menuAria', { id: conversation.id, label: menuLabel })}
-          onClick={(e) => e.stopPropagation()}
-        />
-      </DropdownMenuTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuContent className="pane-more-popover" align="end" sideOffset={4}>
-          {hasPrependItems && (
-            <>
-              {prependItems!.map((item) => (
-                <DropdownMenuItem
-                  key={`prepend:${item.key}`}
-                  icon={item.icon}
-                  shortcut={item.shortcut}
-                  title={item.label}
-                  onSelect={() => {
-                    setOpen(false)
-                    item.onSelect()
-                  }}
-                >
-                  {item.label}
-                </DropdownMenuItem>
-              ))}
-              {hasFollowingActions && <DropdownMenuSeparator className="popover-separator" />}
-            </>
-          )}
-          {hostArchiveAction !== null && (
+  const menuItems = (
+    <>
+      {hasPrependItems && (
+        <>
+          {prependItems!.map((item) => (
             <DropdownMenuItem
-              disabled={archiving}
-              title={
-                hostArchiveAction === 'archive'
-                  ? t('conv.row.archiveTitle')
-                  : t('conv.row.restoreTitle')
-              }
+              key={`prepend:${item.key}`}
+              icon={item.icon}
+              shortcut={item.shortcut}
+              title={item.label}
               onSelect={() => {
-                void runHostArchiveAction()
+                closeMenus()
+                item.onSelect()
               }}
             >
-              <span className="pane-more-item-label">
-                <HelmxIcon
-                  name={archiving ? 'loader' : hostArchiveAction === 'archive' ? 'archive' : 'rotate-ccw'}
-                  size={13}
-                  className={archiving ? 'spin-slow' : undefined}
-                />
-                {hostArchiveAction === 'archive' ? t('conv.pane.archiveConversation') : t('conv.pane.restoreConversation')}
-              </span>
+              {item.label}
             </DropdownMenuItem>
-          )}
-          {canDelete && (
-            <>
-              <DropdownMenuSeparator className="popover-separator" />
-              <DropdownMenuItem
-                className="popover-item popover-item-danger"
-                danger
-                disabled={deleting}
-                title={t('conv.pane.deleteConfirmDesc')}
-                onSelect={() => {
-                  setDeleteConfirmOpen(true)
-                }}
-              >
-                <span className="pane-more-item-label">
-                  <HelmxIcon name="trash-2" size={13} />
-                  {t('conv.pane.deleteConversation')}
-                </span>
-              </DropdownMenuItem>
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenuPortal>
+          ))}
+          {hasFollowingActions && <DropdownMenuSeparator className="popover-separator" />}
+        </>
+      )}
+      {hostArchiveAction !== null && (
+        <DropdownMenuItem
+          disabled={archiving}
+          title={
+            hostArchiveAction === 'archive'
+              ? t('conv.row.archiveTitle')
+              : t('conv.row.restoreTitle')
+          }
+          onSelect={() => {
+            void runHostArchiveAction()
+          }}
+        >
+          <span className="pane-more-item-label">
+            <HelmxIcon
+              name={archiving ? 'loader' : hostArchiveAction === 'archive' ? 'archive' : 'rotate-ccw'}
+              size={13}
+              className={archiving ? 'spin-slow' : undefined}
+            />
+            {hostArchiveAction === 'archive' ? t('conv.pane.archiveConversation') : t('conv.pane.restoreConversation')}
+          </span>
+        </DropdownMenuItem>
+      )}
+      {canDelete && (
+        <>
+          {hostArchiveAction !== null && <DropdownMenuSeparator className="popover-separator" />}
+          <DropdownMenuItem
+            className="popover-item popover-item-danger"
+            danger
+            disabled={deleting}
+            title={t('conv.pane.deleteConfirmDesc')}
+            onSelect={() => {
+              if (effectiveButtonOpen) deleteConfirmOpeningRef.current = true
+              setDeleteConfirmOpen(true)
+            }}
+          >
+            <span className="pane-more-item-label">
+              <HelmxIcon name="trash-2" size={13} />
+              {t('conv.pane.deleteConversation')}
+            </span>
+          </DropdownMenuItem>
+        </>
+      )}
+    </>
+  )
+
+  return (
+    <>
+      <DropdownMenu open={effectiveButtonOpen} onOpenChange={handleButtonOpenChange}>
+        <DropdownMenuTrigger asChild>
+          <IconButton
+            variant="ghost"
+            size="xs"
+            tabIndex={triggerTabIndex}
+            icon={<HelmxIcon name="more" size={13} />}
+            label={menuLabel}
+            aria-label={menuAriaLabel}
+            onClick={(e) => e.stopPropagation()}
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            className="pane-more-popover"
+            align="end"
+            sideOffset={4}
+            onCloseAutoFocus={(event) => {
+              if (deleteConfirmOpeningRef.current) {
+                deleteConfirmOpeningRef.current = false
+                event.preventDefault()
+              }
+            }}
+          >
+            {menuItems}
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenu>
+      {contextMenu !== undefined && (
+        <PointDropdownMenu
+          {...contextMenu}
+          className="pane-more-popover"
+          aria-label={menuAriaLabel}
+        >
+          {menuItems}
+        </PointDropdownMenu>
+      )}
       {canDelete && (
         <ConfirmDialog
           open={deleteConfirmOpen}
@@ -232,6 +293,6 @@ export function ConversationRowActionsMenu({
           onCancel={() => setDeleteConfirmOpen(false)}
         />
       )}
-    </DropdownMenu>
+    </>
   )
 }

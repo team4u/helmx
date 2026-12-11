@@ -8,13 +8,50 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { hasConversationStatusLight, type StatusAggregateCounts } from '../shell/background-activity-model.js'
 import type { ConversationBackgroundActivity } from '../shell/conversation-status-model.js'
-import { isConversationBulkSelectable } from '../shell/sidebar-model.js'
+import {
+  isConversationArchivable,
+  isConversationBulkSelectable,
+  isConversationDeletable,
+} from '../shell/sidebar-model.js'
 import type { OverviewCard, OverviewDescendant } from './overview-types.js'
 import {
   resolveOverviewCardRunStartedAt,
   resolveOverviewCardWaitingSince,
   resolveOverviewDescendantChipAnchor,
 } from './overview-timing.js'
+
+/**
+ * Whether `ConversationRowActionsMenu` renders at least one actionable item for this conversation.
+ * Callers reuse this single predicate to gate right-click interception (`disabled: !hasActions`)
+ * so rows with zero actions never swallow the browser's native context menu.
+ */
+export function hasConversationRowActions(options: {
+  conversation: Pick<ConversationSummary, 'id' | 'parentConversationId' | 'ownedBy' | 'tags' | 'status'>
+  enableDelete?: boolean
+  prependItemsCount?: number
+}): boolean {
+  if ((options.prependItemsCount ?? 0) > 0) return true
+  if (isConversationArchivable(options.conversation)) return true
+  if (options.enableDelete === true && isConversationDeletable(options.conversation)) return true
+  return false
+}
+
+/**
+ * Ignores synthetic React `contextmenu` events that bubbled from portalled overlays
+ * (such as `<ConfirmDialog>`, `<DropdownMenuContent>`, or `<PointDropdownMenu>` mounted on
+ * `document.body`) rather than real DOM descendants of the row/card container.
+ */
+export function isPortalledContextMenuTarget(
+  target: EventTarget | null,
+  currentTarget: HTMLElement | null,
+): boolean {
+  return (
+    typeof Node !== 'undefined' &&
+    target instanceof Node &&
+    currentTarget !== null &&
+    !currentTarget.contains(target)
+  )
+}
 
 /** 会话展示标题：空标题回退为「会话 #id」（可访问名称、tooltip 与文本共用同一口径）。 */
 export function conversationItemTitle(
