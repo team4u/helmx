@@ -44,6 +44,9 @@ test('HelmxIcon: supports laptop / server / circle-slash / file and the shared e
     ['package', /lucide-package/],
     ['user', /lucide-user(?!s)/],
     ['users', /lucide-users/],
+    ['panel-right', /lucide-panel-right(?!-)/],
+    ['panel-right-close', /lucide-panel-right-close/],
+    ['panel-right-open', /lucide-panel-right-open/],
   ]
   for (const [name, pattern] of cases) {
     const html = renderToString(e(HelmxIcon, { name, size: 16 }))

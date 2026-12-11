@@ -84,6 +84,7 @@ import NotebookPen from 'lucide-react/icons/notebook-pen'
 import Package from 'lucide-react/icons/package'
 import PanelRight from 'lucide-react/icons/panel-right'
 import PanelRightClose from 'lucide-react/icons/panel-right-close'
+import PanelRightOpen from 'lucide-react/icons/panel-right-open'
 import PanelsTopLeft from 'lucide-react/icons/panels-top-left'
 import Paperclip from 'lucide-react/icons/paperclip'
 import Pin from 'lucide-react/icons/pin'
@@ -182,6 +183,7 @@ export type HelmxIconName =
   | 'columns'
   | 'panel-right'
   | 'panel-right-close'
+  | 'panel-right-open'
   | 'copy'
   | 'edit'
   | 'edit-3'
@@ -312,6 +314,7 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   columns: Columns2,
   'panel-right': PanelRight,
   'panel-right-close': PanelRightClose,
+  'panel-right-open': PanelRightOpen,
   copy: Copy,
   edit: Edit3,
   'edit-3': Edit3,
