@@ -487,6 +487,11 @@ export const shellMessages = {
     en: 'Collapse navigation bar ({shortcut})',
     'zh-CN': '收起导航栏 ({shortcut})',
   },
+  'shell.sidebar.resizeAria': { en: 'Resize navigation sidebar', 'zh-CN': '调整左侧导航栏宽度' },
+  'shell.sidebar.resizeHint': {
+    en: 'Drag to resize sidebar (double-click to reset)',
+    'zh-CN': '拖拽调整导航栏宽度（双击恢复默认）',
+  },
   'shell.sidebar.spaceHeaderConversations': { en: 'Conversation', 'zh-CN': '会话' },
   'shell.sidebar.spaceHeaderSettings': { en: 'Settings', 'zh-CN': '设置' },
   'shell.sidebar.openCommandPalette': {

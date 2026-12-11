@@ -576,6 +576,7 @@ function HelmxShellInner({
     }
   }, [rightOpen, activeRightFrame, rightStage, groupedUi])
   const [resizingSplit, setResizingSplit] = useState(false)
+  const [resizingSidebar, setResizingSidebar] = useState(false)
   const handleCommitSplitRatio = useCallback((next: number) => {
     setSplitRatio(saveSplitRatio(next))
   }, [])
@@ -708,7 +709,7 @@ function HelmxShellInner({
     >
       <div
         ref={assignShellRef}
-        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${hasDockedModal ? ' has-modal-dock' : ''}`}
+        className={`helmx-shell${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${hasDockedModal ? ' has-modal-dock' : ''}${resizingSidebar && !isDrawerViewport && !sidebarCollapsed ? ' is-resizing-sidebar' : ''}`}
         onClick={(event) => {
           const target = event.target instanceof Element ? event.target : null
           if (target === null) return
@@ -750,6 +751,7 @@ function HelmxShellInner({
           onNavigateClose={closeMobileSidebarFromNavigation}
           onCloseAutoFocus={handleMobileDrawerCloseAutoFocus}
           onContainerTabKeyDown={handleMobileDrawerContainerTab}
+          onResizingChange={setResizingSidebar}
         />
 
         <main

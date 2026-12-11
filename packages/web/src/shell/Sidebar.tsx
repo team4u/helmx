@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type MutableRefObject,
   type ReactNode,
   type RefObject,
@@ -27,6 +28,7 @@ import {
   createNavigableItemHandlers,
   useArrowItemNavigation,
   useIsomorphicLayoutEffect,
+  usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
@@ -81,6 +83,16 @@ import {
 } from './sidebar-model.js'
 import { SidebarConversationList } from './SidebarConversationList.js'
 import { HoverIconButton, SidebarPaneTag, StatusDot } from './SidebarPrimitives.js'
+import { SidebarResizeHandle } from './SidebarResizeHandle.js'
+import {
+  DEFAULT_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  SIDEBAR_WIDTH_STATE_KEY,
+  clampSidebarWidth,
+  computeSidebarMaxWidth,
+  parsePersistedSidebarWidth,
+  resolveSidebarResizeActive,
+} from './sidebar-width-model.js'
 import { useGlobalAttention, useViewsSpaceAttention } from './use-attention-indicator.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { isMultiDocBaseTabKey, targetToWorkspaceTabKey } from './workspace-tabs-model.js'
@@ -691,6 +703,7 @@ export interface SidebarProps {
   portalContainer?: HTMLElement | null
   onCloseAutoFocus?: (event: Event) => void
   onContainerTabKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void
+  onResizingChange?: (resizing: boolean) => void
 }
 
 export function Sidebar({
@@ -703,6 +716,7 @@ export function Sidebar({
   portalContainer,
   onCloseAutoFocus,
   onContainerTabKeyDown,
+  onResizingChange,
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
@@ -825,6 +839,65 @@ export function Sidebar({
     (isQuickEntrySpace || (baseSpace === 'views' && !showViewsCatalog))
   const showBackToViewsBtn = !effectiveViewsOverride && baseSpace === 'views' && pluginSidebarActive
   const hideDesktopContext = !drawerMode && !effectiveViewsOverride && isQuickEntrySpace && sidebarClaim === null
+
+  const [viewportWidth, setViewportWidth] = useState<number | null>(() =>
+    typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+      ? window.innerWidth
+      : null,
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleResize = () => {
+      setViewportWidth(Number.isFinite(window.innerWidth) && window.innerWidth > 0 ? window.innerWidth : null)
+    }
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [])
+
+  const [persistedSidebarWidth, setPersistedSidebarWidth] = usePersistedState<number>(
+    SIDEBAR_WIDTH_STATE_KEY,
+    DEFAULT_SIDEBAR_WIDTH,
+    {
+      tier: 'local',
+      parse: parsePersistedSidebarWidth,
+    },
+  )
+  const [dragSidebarWidth, setDragSidebarWidth] = useState<number | null>(null)
+  const [resizingSidebar, setResizingSidebar] = useState(false)
+
+  const canResizeSidebar = resolveSidebarResizeActive({
+    drawerMode,
+    sidebarCollapsed,
+    railOnly: hideDesktopContext,
+  })
+  const maxSidebarWidth = computeSidebarMaxWidth(viewportWidth)
+  const effectiveSidebarWidth = clampSidebarWidth(dragSidebarWidth ?? persistedSidebarWidth, viewportWidth)
+
+  const handleCommitSidebarWidth = useCallback(
+    (nextWidth: number) => {
+      const clamped = clampSidebarWidth(nextWidth)
+      setDragSidebarWidth(null)
+      setPersistedSidebarWidth(clamped)
+    },
+    [setPersistedSidebarWidth],
+  )
+  const handleCancelSidebarDrag = useCallback(() => {
+    setDragSidebarWidth(null)
+  }, [])
+
+  useEffect(() => {
+    if (!canResizeSidebar) {
+      setDragSidebarWidth(null)
+      setResizingSidebar(false)
+    }
+  }, [canResizeSidebar])
+
+  useEffect(() => {
+    onResizingChange?.(canResizeSidebar && resizingSidebar)
+    return () => {
+      onResizingChange?.(false)
+    }
+  }, [canResizeSidebar, resizingSidebar, onResizingChange])
 
   const quietNotifyTooltip = !quietNotifyEnabled
     ? t('shell.quietNotify.off')
@@ -1041,13 +1114,32 @@ export function Sidebar({
 
   if (!drawerMode) {
     return (
-      <aside
-        id={id}
-        ref={assignSidebarRef}
-        className={`helmx-sidebar${hideDesktopContext ? ' helmx-sidebar-rail-only' : ''}`}
-      >
-        {sidebarContent}
-      </aside>
+      <>
+        <aside
+          id={id}
+          ref={assignSidebarRef}
+          className={`helmx-sidebar${hideDesktopContext ? ' helmx-sidebar-rail-only' : ''}${canResizeSidebar ? ' has-resizer' : ''}`}
+          style={
+            canResizeSidebar
+              ? ({ '--helmx-sidebar-width': `${effectiveSidebarWidth}px` } as CSSProperties)
+              : undefined
+          }
+          data-resizing={canResizeSidebar && resizingSidebar ? 'true' : undefined}
+        >
+          {sidebarContent}
+        </aside>
+        {canResizeSidebar ? (
+          <SidebarResizeHandle
+            width={effectiveSidebarWidth}
+            minWidth={MIN_SIDEBAR_WIDTH}
+            maxWidth={maxSidebarWidth}
+            onChange={setDragSidebarWidth}
+            onCommit={handleCommitSidebarWidth}
+            onCancel={handleCancelSidebarDrag}
+            onDraggingChange={setResizingSidebar}
+          />
+        ) : null}
+      </>
     )
   }
 
