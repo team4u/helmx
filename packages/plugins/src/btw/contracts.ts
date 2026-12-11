@@ -99,6 +99,7 @@ export interface BtwKvRecord {
   runId: string
   parentConversationId: number
   btwConversationId: number
+  question: string
   readOnly: boolean
   keepOpen: boolean
   startedAt: number
@@ -106,6 +107,8 @@ export interface BtwKvRecord {
   initialTempTitle: string
   profileId?: string
   parentProfileId?: string
+  initialBaselineEntryId?: string
+  orphaned?: boolean
 }
 
 export const BTW_PLUGIN_NAME: LocalizedText = {

@@ -232,6 +232,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         id: 'btw-runtime',
         prepare() {
           runner.setStopping(false)
+          runner.hydrateFromKv()
         },
         start() {
           runner.setStopping(false)
@@ -239,6 +240,7 @@ export function createBtwPlugin(options: BtwPluginOptions = {}): PluginDefinitio
         async reconcile() {
           await runner.reconcileOrphanedSessions()
         },
+        inUse: () => runner.inUseItems(),
         liveTasks: () => runner.liveTaskLabels(),
         stop: () => runner.stopAll(),
       })

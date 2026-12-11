@@ -48,12 +48,22 @@
 2. **`onBeforeTurn` 工具裁切（priority -50）**：未命中 `frozenPrefixes` 快路径时，裁掉副作用与派生工具（`ask_user`、`update_steps`、`plan_save`、`plan_propose`、`subagent`、`SubagentWorkflow`、`swarm_create_group`、`swarm_dispatch_worker`）。
 3. **Plan Mode 只读守卫延续**：继承父会话只读态（或在父会话动态切入 Plan Mode 时即时感知），在任意轮次将工具裁切为 `BTW_READ_ONLY_TOOLS`（`read`、`read_artifact`、`load_skill`、`bash`、`run_action`）、注入 `<btw_plan_mode>` 规则段，并通过 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 拦截非幂等 `run_action` / 插件动作（`403 action_read_only_violation`）。
 
-### 4. 锁边界、原地转正、闲置回收与崩溃兜底
+### 4. 锁边界、原地转正、闲置回收、重启生存与停用治理
 
-1. **`manageConversation` 与 `liveTasks()` 精确边界**：仅在 `#btw` 有活跃在途回合期间持有 `manageConversation(btwId)` 与计入 `liveTasks()`；回合进入空闲后立即释放保护锁，既允许人类直接在 `ConversationPane` 菜单删除会话，也不阻塞插件停用/重载。
+1. **`manageConversation`、`liveTasks()` 与 `inUse()` 两段式边界**：
+   - 在途回合期间持有 `manageConversation(btwId)` 并计入 `liveTasks()`，以 `409 plugin_has_live_tasks` 硬阻断插件停用/重载（不可 `--force`）。
+   - 回合进入空闲后立即释放保护锁，允许人类直接在 `ConversationPane` 菜单删除会话；同时 `service.inUse()` 将仍存活的空闲受管 `#btw` 声明为 `{ kind: 'btw_session', id, label }`，使显式停用/重载先报 `409 plugin_in_use`（可 `--force` 强制停用）。
 2. **0ms 原地转正（`keep`）**：解除托管、移除 `'btw'` 标签与自动生成的 `'btw: '` / `'btw(@<profileId>): '` 临时标题前缀（若用户已手动改名则尊重用户标题），调用 `ctx.host.markConversationOwnership(btwId, 'human')` 原地切换为正式人类会话，完整保留 `forkedFrom` 分叉血缘并解除所有 `#btw` 守卫。
 3. **闲置自动回收（`idleTtlMs`）**：保留态 `#btw` 在创建、收到 `conversation.entry`、`turn_settled` 或 `join` 时刷新 `lastActivityAt` 并重设闲置定时器（默认 30 分钟）；到期且会话仍为受管空闲态时自动调用 `deleteConversationGuarded` 销毁并清空指针与 KV。
-4. **崩溃恢复与停用清理**：`service.reconcile()` 清理异常中断残留的孤儿 `helmx` 会话；`service.stop()` 清理所有受管 `#btw` 会话。
+4. **Hub 重启生存与 `prepare()` 前置水合**：
+   - 发起旁问时，经脱敏的 `question` 与读取到的分叉基线 `initialBaselineEntryId` 在提交首轮输入前即落盘并 `flush` 到 `ctx.kv('btw')`，后续每次活动刷新均完整保留，确保重启后 `btw.join` 与前端基线切片绝不误把父会话历史回复当作 `#btw` 回复。
+   - **优雅停机（`ctx.host.isClosing === true`）**：`service.stop()` 仅释放定时器与内存句柄并刷盘 KV，保留 `#btw` 会话与 KV 原样不销毁、不中止在途回合。
+   - **`service.prepare()` 前置水合（早于 `harness.resume()`）**：内核按 `pluginHost.start()`（`prepare -> start`）→ `harness.resume()` → `pluginHost.reconcile()` 严格启动。`prepare()` 扫描 `ctx.kv('btw')`，跳过并登记待回收的记录（`keepOpen !== true` 的 CLI 单轮、`orphaned === true`、缺省/空 `question`、父或 `#btw` 会话缺失、`ownedBy !== 'helmx'`、同父重复只留最新一条、非在途且剩余 TTL 已到期）；对存活记录重新装配受管映射与 `btwDoc` 指针（诚实标记 `prefixInherited: false`）：
+     - 若 `#btw` 在重启时处于 `working | blocked`，立即持锁 `manageConversation` 并挂单轮兜底超时器（超时后调用 `abortConversationGuarded`），确保 `harness.resume()` 续跑的回合继续受 `onBeforeTurn` 工具裁切、Plan Mode 只读守卫与 `onAgentSpawn` `409 btw_spawn_forbidden` 约束，并在结算后自动释放保护锁与续期闲置定时器。
+     - 若 `#btw` 处于空闲/报错态，按剩余 TTL `Math.max(1_000, idleTtlMs - Math.max(0, now - lastActivityAt))` 挂闲置定时器（不重置为完整 30 分钟）。
+5. **显式停用 `orphaned` 标记与 `reconcile()` 物理回收**：
+   - **显式停用/重载（`ctx.host.isClosing === false`）**：因 `deleteConversationGuarded` 不在 `STOP_WINDOW_HOST_CALLS` 内，`service.stop()` 在 `stopWindow` 内不调删会话，而是释放内存态与 `btwDoc`、将残留 KV 标记 `orphaned: true` 并刷盘。
+   - **`service.reconcile()` 兜底清理**：统一回收 `prepare()` 入队的待清理目标及所有未水合 KV 记录；仅当目标 `#btw` 仍存在且 `ownedBy === 'helmx'` 时执行 `deleteConversationGuarded` 物理删除并清 KV，若会话已缺失或已被转为 `human` 则仅清 KV，绝不误删人类对话。
 
 ## 配置、动作与接口
 
@@ -72,7 +82,7 @@
 | UI 插槽 | `COMPOSER_DOCK_SLOT` (`id: 'btw-dock'`, `order: 25`) | 导出 React 组件 `BtwDockTray`（父会话注意力门控 `<DockTrayRow>` + `#btw` 内 28px 控制条与回灌 Popover） |
 | 时间线渲染器 | `timeline.renderer` (`id: 'btw-join-report'`, `kinds: ['helmx.input']`, `matchMeta: { renderer: 'btw:join-report' }`) | 导出 React 组件 `BtwJoinReportCard`（基于 `@helmx/ui` `<TimelineRow>`） |
 
-- **停用语义**：停用后 `/btw` 斜杠命令、`Ctrl+Shift+/` 快捷键、`helmx btw *` CLI 命令、`BtwDockTray` 插槽与 `BtwJoinReportCard` 渲染器即时消失；在途回合期间 `liveTasks()` 以 `409 plugin_has_live_tasks` 保护，空闲后可无阻停用并由 `stop()` 清理所有空闲受管 `#btw`。
+- **停用语义**：停用后 `/btw` 斜杠命令、`Ctrl+Shift+/` 快捷键、`helmx btw *` CLI 命令、`BtwDockTray` 插槽与 `BtwJoinReportCard` 渲染器即时消失；在途回合期间 `liveTasks()` 以 `409 plugin_has_live_tasks` 硬阻断停用，空闲受管 `#btw` 由 `inUse()` 报 `409 plugin_in_use`（可 `--force` 强制停用并在 `stop()` 内标记 `orphaned: true`，待重新启用或下次启动由 `reconcile()` 安全回收）。
 
 ## 源码与测试入口
 

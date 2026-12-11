@@ -485,10 +485,13 @@ describe('BtwRunner lifecycle & guards', () => {
   function createRunnerHarness(opts: {
     parentReadOnly?: boolean
     idleTtlMs?: number
+    isClosing?: boolean
+    config?: { model?: string; timeoutMs?: number; idleTtlMs?: number }
     profiles?: Record<string, { id: string; name?: string; managedByPlugin?: string; nodeId?: string; cwd?: string; model?: string }>
     plugins?: Array<{ id: string; enabled: boolean }>
     planView?: unknown
     resolveSpawnError?: Error
+    redact?: (s: string) => string
   } = {}) {
     const kvMap = new Map<string, BtwKvRecord>()
     const docMap = new Map<number, BtwSessionState | null>()
@@ -497,6 +500,8 @@ describe('BtwRunner lifecycle & guards', () => {
     let nextChildId = 700
     let nowValue = 5_000
     let parentReadOnly = opts.parentReadOnly === true
+    let isClosing = opts.isClosing === true
+    let kvFlushCount = 0
 
     const profilesMap = new Map(
       Object.entries(
@@ -511,7 +516,7 @@ describe('BtwRunner lifecycle & guards', () => {
       { id: 'builtin:plan', enabled: opts.planView !== undefined },
     ]
 
-    const submitted: Array<{ id: number; text: string }> = []
+    const submitted: Array<{ id: number; text: string; kvSnapshotAtSubmit?: BtwKvRecord }> = []
     const forkParents: number[] = []
     const createdInits: Array<Record<string, unknown>> = []
     const resolvedTargets: Array<Record<string, unknown>> = []
@@ -529,7 +534,7 @@ describe('BtwRunner lifecycle & guards', () => {
       delete: (k) => kvMap.delete(k),
       list: () => ({ items: [...kvMap.entries()].map(([key, value]) => ({ key, value, updatedAt: nowValue })) }),
       clear: () => kvMap.clear(),
-      flush: async () => {},
+      flush: async () => { kvFlushCount += 1 },
     }
     const btwDoc: PluginSessionDocHandle<BtwSessionState | null> = {
       get: (cid) => docMap.get(cid) ?? null,
@@ -556,7 +561,10 @@ describe('BtwRunner lifecycle & guards', () => {
             ]
           : [],
       host: {
-        redact: (s: string) => s,
+        get isClosing() {
+          return isClosing
+        },
+        redact: opts.redact ?? ((s: string) => s),
         getConversation: (id: number) => {
           const c = convs.get(id)
           if (!c) throw new HelmxError('not_found', `missing #${id}`, 404)
@@ -574,6 +582,10 @@ describe('BtwRunner lifecycle & guards', () => {
             status: 'working',
           })
           convs.set(id, child)
+          const parentEntries = entriesByConv.get(parentId)
+          if (parentEntries !== undefined && parentEntries.length > 0) {
+            entriesByConv.set(id, [...parentEntries])
+          }
           return child
         },
         manageConversation: (id: number) => {
@@ -646,7 +658,8 @@ describe('BtwRunner lifecycle & guards', () => {
           deliveredReports.push({ conversationId, text, opts: reportOpts })
         },
         submitInputGuarded: async (id: number, text: string) => {
-          submitted.push({ id, text })
+          const kvSnap = kvMap.get(String(id))
+          submitted.push({ id, text, ...(kvSnap !== undefined ? { kvSnapshotAtSubmit: { ...kvSnap } } : {}) })
         },
         abortConversationGuarded: async (id: number) => {
           abortedIds.push(id)
@@ -659,19 +672,23 @@ describe('BtwRunner lifecycle & guards', () => {
       },
     } as unknown as HelmxPluginContext
 
-    const runner = new BtwRunner({
-      ctx: fakeCtx,
-      kv,
-      btwDoc,
-      getConfig: () => ({}),
-      now: () => nowValue,
-      ...(opts.idleTtlMs !== undefined ? { idleTtlMs: opts.idleTtlMs } : {}),
-      scheduleTimer: fakeTimers.scheduleTimer,
-      clearScheduledTimer: fakeTimers.clearScheduledTimer,
-    })
+    const makeRunner = () =>
+      new BtwRunner({
+        ctx: fakeCtx,
+        kv,
+        btwDoc,
+        getConfig: () => opts.config ?? {},
+        now: () => nowValue,
+        ...(opts.idleTtlMs !== undefined ? { idleTtlMs: opts.idleTtlMs } : {}),
+        scheduleTimer: fakeTimers.scheduleTimer,
+        clearScheduledTimer: fakeTimers.clearScheduledTimer,
+      })
+
+    const runner = makeRunner()
 
     return {
       runner,
+      makeRunner,
       kvMap,
       docMap,
       convs,
@@ -687,8 +704,10 @@ describe('BtwRunner lifecycle & guards', () => {
       updatedPatches,
       managedLocks,
       fakeTimers,
+      getKvFlushCount: () => kvFlushCount,
       setNow: (v: number) => { nowValue = v },
       setParentReadOnly: (v: boolean) => { parentReadOnly = v },
+      setIsClosing: (v: boolean) => { isClosing = v },
     }
   }
 
@@ -825,13 +844,15 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(h.kvMap.size, 0)
   })
 
-  test('reconcileOrphanedSessions cleans crash-left KV records and stopAll cleans idle kept sessions', async () => {
+  test('reconcileOrphanedSessions cleans crash-left KV records, preserves human convs, and stopAll distinguishes isClosing vs disable', async () => {
     const h = createRunnerHarness({ idleTtlMs: 30_000 })
     h.convs.set(801, makeConv(801, { ownedBy: 'helmx', tags: [BTW_TAG] }))
+    h.convs.set(803, makeConv(803, { ownedBy: 'human', tags: [] }))
     h.kvMap.set('801', {
       runId: 'orphan-1',
       parentConversationId: 10,
       btwConversationId: 801,
+      question: 'orphan question',
       readOnly: false,
       keepOpen: true,
       startedAt: 100,
@@ -842,27 +863,376 @@ describe('BtwRunner lifecycle & guards', () => {
       runId: 'orphan-missing',
       parentConversationId: 10,
       btwConversationId: 802,
+      question: 'gone question',
       readOnly: false,
       keepOpen: true,
       startedAt: 100,
       lastActivityAt: 100,
       initialTempTitle: 'btw: gone',
     })
+    h.kvMap.set('803', {
+      runId: 'promoted-human',
+      parentConversationId: 10,
+      btwConversationId: 803,
+      question: 'promoted question',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 100,
+      lastActivityAt: 100,
+      initialTempTitle: 'btw: promoted',
+    })
 
     await h.runner.reconcileOrphanedSessions()
-    assert.deepEqual(h.deletedIds, [801, 802])
+    assert.deepEqual(h.deletedIds, [801], 'must only delete existing helmx conversation, never missing or human')
+    assert.equal(h.convs.has(801), false)
+    assert.equal(h.convs.has(803), true, 'externally promoted human conversation must never be deleted')
     assert.equal(h.kvMap.size, 0)
 
-    const openRes = await h.runner.ask(10, { question: 'kept until stopAll', keepOpen: true, wait: false })
+    // Explicit plugin disable (isClosing === false): stopAll must NOT call deleteConversationGuarded;
+    // instead it marks KV orphaned:true so re-enable / next boot reaps cleanly in reconcile().
+    const openRes = await h.runner.ask(10, { question: 'kept until disable', keepOpen: true, wait: false })
     const keptId = openRes.btwConversationId!
     h.convs.set(keptId, { ...h.convs.get(keptId)!, status: 'idle' })
     h.runner.handleTurnSettled(keptId, 'completed', undefined, 'ok')
     await new Promise((r) => setImmediate(r))
     assert.equal(h.convs.has(keptId), true)
+    assert.deepEqual(h.runner.inUseItems(), [
+      {
+        kind: 'btw_session',
+        id: String(keptId),
+        label: `Temporary /btw session #${keptId} (parent #10)`,
+      },
+    ])
 
+    h.setIsClosing(false)
+    const deletedBeforeStop = h.deletedIds.length
     await h.runner.stopAll()
-    assert.equal(h.convs.has(keptId), false, 'stopAll must clean up idle kept #btw sessions')
+    assert.equal(h.deletedIds.length, deletedBeforeStop, 'stopAll must never call deleteConversationGuarded in stopWindow')
+    assert.equal(h.convs.has(keptId), true)
+    assert.equal(h.kvMap.get(String(keptId))?.orphaned, true)
+    assert.equal(h.docMap.get(10) ?? null, null)
+
+    // Re-enable -> prepare() rejects orphaned record, reconcile() reaps it
+    const restartedAfterDisable = h.makeRunner()
+    restartedAfterDisable.hydrateFromKv()
+    assert.equal(restartedAfterDisable.isManagedBtwConversation(keptId), false)
+    await restartedAfterDisable.reconcileOrphanedSessions()
+    assert.equal(h.convs.has(keptId), false)
     assert.equal(h.kvMap.size, 0)
+
+    // Graceful Hub shutdown (isClosing === true): stopAll preserves conversation & KV without orphaned:true
+    const runner2 = h.makeRunner()
+    const res2 = await runner2.ask(10, { question: 'survive shutdown', keepOpen: true, wait: false })
+    const surviveId = res2.btwConversationId!
+    h.convs.set(surviveId, { ...h.convs.get(surviveId)!, status: 'idle' })
+    runner2.handleTurnSettled(surviveId, 'completed', undefined, 'saved')
+    await new Promise((r) => setImmediate(r))
+
+    h.setIsClosing(true)
+    const flushBefore = h.getKvFlushCount()
+    await runner2.stopAll()
+    assert.equal(h.convs.has(surviveId), true, 'Hub shutdown must preserve #btw conversation')
+    assert.equal(h.kvMap.get(String(surviveId))?.orphaned, undefined, 'Hub shutdown must NOT mark KV orphaned')
+    assert.equal(h.kvMap.get(String(surviveId))?.question, 'survive shutdown')
+    assert.ok(h.getKvFlushCount() > flushBefore, 'Hub shutdown must flush KV')
+  })
+
+  test('persists redacted question and initialBaselineEntryId to KV before submitInputGuarded and keeps them across activity', async () => {
+    const secret = 'sk-secret-btw-kv'
+    const h = createRunnerHarness({
+      idleTtlMs: 30_000,
+      redact: (s) => s.replaceAll(secret, '[REDACTED]'),
+    })
+    h.entriesByConv.set(10, [
+      { id: 'parent-u1', kind: 'helmx.input', data: { text: 'Parent prompt' } },
+      {
+        id: 'parent-a1',
+        kind: 'pi.assistant',
+        model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Parent pre-fork answer' }] }],
+      },
+    ])
+
+    const res = await h.runner.ask(10, {
+      question: `Inspect token ${secret} carefully`,
+      keepOpen: true,
+      wait: false,
+    })
+    const btwId = res.btwConversationId!
+    const submitSnap = h.submitted.at(-1)?.kvSnapshotAtSubmit
+    assert.ok(submitSnap !== undefined)
+    assert.equal(submitSnap.question, 'Inspect token [REDACTED] carefully')
+    assert.equal(submitSnap.initialBaselineEntryId, 'parent-a1', 'initialBaselineEntryId must be in KV before submitInputGuarded')
+
+    // Activity updates must preserve question and initialBaselineEntryId
+    h.setNow(9_000)
+    h.runner.handleConversationEntry({
+      type: 'conversation.entry',
+      conversationId: btwId,
+      entry: { id: 'btw-u1', kind: 'helmx.input', data: { text: 'q' } },
+    })
+    const kvAfterEntry = h.kvMap.get(String(btwId))
+    assert.equal(kvAfterEntry?.question, 'Inspect token [REDACTED] carefully')
+    assert.equal(kvAfterEntry?.initialBaselineEntryId, 'parent-a1')
+    assert.equal(kvAfterEntry?.lastActivityAt, 9_000)
+  })
+
+  test('hydrateFromKv restores idle sessions with remaining TTL, baselineEntryId, deduplication, and reaps invalid/expired records in reconcile', async () => {
+    const h = createRunnerHarness({ idleTtlMs: 30_000 })
+    h.convs.set(20, makeConv(20, { title: 'Second Parent', profileId: 'assistant' }))
+
+    // 1. Valid idle session on parent #10 (with older duplicate #901 that must be reaped)
+    h.convs.set(901, makeConv(901, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG] }))
+    h.convs.set(902, makeConv(902, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG], profileId: 'reviewer' }))
+    h.entriesByConv.set(902, [
+      {
+        id: 'parent-a1',
+        kind: 'pi.assistant',
+        model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Pre-fork parent answer' }] }],
+      },
+      { id: 'btw-u1', kind: 'helmx.input', data: { text: 'Hydrated question' } },
+    ])
+    h.kvMap.set('901', {
+      runId: 'dup-old',
+      parentConversationId: 10,
+      btwConversationId: 901,
+      question: 'older duplicate',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 1_000,
+      lastActivityAt: 2_000,
+      initialTempTitle: 'btw: older duplicate',
+    })
+    h.kvMap.set('902', {
+      runId: 'dup-new',
+      parentConversationId: 10,
+      btwConversationId: 902,
+      question: 'newest hydrated question',
+      readOnly: true,
+      keepOpen: true,
+      startedAt: 1_500,
+      lastActivityAt: 4_000,
+      initialTempTitle: 'btw(@reviewer): newest hydrated question',
+      profileId: 'reviewer',
+      parentProfileId: 'assistant',
+      initialBaselineEntryId: 'parent-a1',
+    })
+
+    // 2. keepOpen:false -> must NOT hydrate, reaped in reconcile
+    h.convs.set(903, makeConv(903, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG] }))
+    h.kvMap.set('903', {
+      runId: 'cli-one-shot',
+      parentConversationId: 20,
+      btwConversationId: 903,
+      question: 'cli question',
+      readOnly: false,
+      keepOpen: false,
+      startedAt: 3_000,
+      lastActivityAt: 4_500,
+      initialTempTitle: 'btw: cli question',
+    })
+
+    // 3. Missing question (legacy/incomplete) -> must NOT hydrate, reaped
+    h.convs.set(904, makeConv(904, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG] }))
+    h.kvMap.set('904', {
+      runId: 'no-question',
+      parentConversationId: 20,
+      btwConversationId: 904,
+      question: '   ',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 3_000,
+      lastActivityAt: 4_500,
+      initialTempTitle: 'btw: legacy',
+    })
+
+    // 4. Parent missing -> must NOT hydrate, reaped
+    h.convs.set(905, makeConv(905, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG] }))
+    h.kvMap.set('905', {
+      runId: 'missing-parent',
+      parentConversationId: 999,
+      btwConversationId: 905,
+      question: 'orphan parent',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 3_000,
+      lastActivityAt: 4_500,
+      initialTempTitle: 'btw: orphan parent',
+    })
+
+    // 5. Externally promoted human -> must NOT hydrate, must NOT be deleted in reconcile (only KV cleared)
+    h.convs.set(906, makeConv(906, { ownedBy: 'human', status: 'idle', tags: [] }))
+    h.kvMap.set('906', {
+      runId: 'human-owned',
+      parentConversationId: 20,
+      btwConversationId: 906,
+      question: 'already promoted',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 3_000,
+      lastActivityAt: 4_500,
+      initialTempTitle: 'btw: already promoted',
+    })
+
+    // 6. Expired idle session -> must NOT hydrate, reaped in reconcile
+    h.convs.set(907, makeConv(907, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG] }))
+    h.kvMap.set('907', {
+      runId: 'expired-idle',
+      parentConversationId: 20,
+      btwConversationId: 907,
+      question: 'expired question',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 1_000,
+      lastActivityAt: 2_000,
+      initialTempTitle: 'btw: expired question',
+    })
+
+    // Set clock to 24_000:
+    // - #902 lastActivityAt=4_000 -> elapsed=20_000 -> remaining=10_000 (VALID)
+    // - #907 lastActivityAt=2_000 -> elapsed=22_000 -> wait, make now=32_000 and #902 lastActivityAt=12_000
+    h.kvMap.get('902')!.lastActivityAt = 12_000
+    h.setNow(32_000) // #902 remaining = 30_000 - 20_000 = 10_000ms; #907 remaining = 30_000 - 30_000 = 0 -> expired
+
+    const freshRunner = h.makeRunner()
+    freshRunner.hydrateFromKv()
+
+    assert.equal(freshRunner.isManagedBtwConversation(902), true)
+    assert.equal(freshRunner.isReadOnlyBtwConversation(902), true)
+    assert.equal(freshRunner.isManagedBtwConversation(901), false)
+    assert.equal(freshRunner.isManagedBtwConversation(903), false)
+    assert.equal(freshRunner.isManagedBtwConversation(904), false)
+    assert.equal(freshRunner.isManagedBtwConversation(905), false)
+    assert.equal(freshRunner.isManagedBtwConversation(906), false)
+    assert.equal(freshRunner.isManagedBtwConversation(907), false)
+
+    // btwDoc published for both parent #10 and #btw #902 with baselineEntryId & cross-profile fields
+    assert.deepEqual(h.docMap.get(10), {
+      id: 'dup-new',
+      parentConversationId: 10,
+      btwConversationId: 902,
+      question: 'newest hydrated question',
+      readOnly: true,
+      startedAt: 1_500,
+      profileId: 'reviewer',
+      parentProfileId: 'assistant',
+      baselineEntryId: 'parent-a1',
+    })
+    assert.deepEqual(h.docMap.get(902), h.docMap.get(10))
+    assert.deepEqual(freshRunner.liveTaskLabels(), [])
+    assert.deepEqual(freshRunner.inUseItems(), [
+      { kind: 'btw_session', id: '902', label: 'Temporary /btw session #902 (parent #10)' },
+    ])
+
+    // Remaining TTL armed for 10_000ms (NOT reset to 30_000ms)
+    const idleTimers = h.fakeTimers.activeTimers()
+    assert.equal(idleTimers.length, 1)
+    assert.equal(idleTimers[0]!.ms, 10_000)
+
+    // btw.join after hydration MUST NOT mistake pre-fork parent-a1 reply for a #btw reply
+    await assert.rejects(
+      freshRunner.join(902),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_no_reply' && err.status === 409,
+    )
+
+    // Reconcile reaps 901, 903, 904, 905, 907; never deletes human 906; preserves hydrated 902
+    await freshRunner.reconcileOrphanedSessions()
+    assert.deepEqual([...h.deletedIds].sort((a, b) => a - b), [901, 903, 904, 905, 907])
+    assert.equal(h.convs.has(906), true, 'human conversation must survive reconcile')
+    assert.equal(h.convs.has(902), true, 'hydrated conversation must survive reconcile')
+    assert.deepEqual([...h.kvMap.keys()], ['902'])
+
+    // Firing the remaining 10_000ms TTL timer reaps #902 cleanly
+    h.fakeTimers.fireLatest(10_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(h.convs.has(902), false)
+    assert.equal(h.docMap.get(10) ?? null, null)
+    assert.equal(h.kvMap.size, 0)
+  })
+
+  test('hydrateFromKv arms manageLock, guards, and single-turn timeout safety for in-flight resumed turns, then releases lock and arms idleTimer on settle', async () => {
+    const h = createRunnerHarness({
+      idleTtlMs: 30_000,
+      config: { timeoutMs: 45_000 },
+    })
+    h.convs.set(950, makeConv(950, { ownedBy: 'helmx', status: 'working', tags: [BTW_TAG] }))
+    h.kvMap.set('950', {
+      runId: 'inflight-1',
+      parentConversationId: 10,
+      btwConversationId: 950,
+      question: 'in-flight question',
+      readOnly: true,
+      keepOpen: true,
+      startedAt: 1_000,
+      lastActivityAt: 1_000, // even if older than idleTtlMs, in-flight must still hydrate!
+      initialTempTitle: 'btw: in-flight question',
+      initialBaselineEntryId: 'parent-a1',
+    })
+    h.setNow(100_000)
+
+    const freshRunner = h.makeRunner()
+    freshRunner.hydrateFromKv()
+
+    assert.equal(freshRunner.isManagedBtwConversation(950), true)
+    assert.equal(h.managedLocks.get(950), 1, 'in-flight hydrated session must acquire manageConversation lock')
+    assert.deepEqual(freshRunner.liveTaskLabels(), ['btw:10->950'])
+    assert.deepEqual(freshRunner.inUseItems(), [], 'in-flight session is reported by liveTasks, not inUse')
+    assert.throws(
+      () => freshRunner.assertAgentSpawnAllowed(950),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_spawn_forbidden' && err.status === 409,
+    )
+    const filtered = freshRunner.filterBeforeTurn({
+      conversation: { id: 950 },
+      tools: [{ name: 'read' }, { name: 'write' }, { name: 'subagent' }],
+      sections: [],
+    })
+    assert.deepEqual(filtered?.tools.map((t) => t.name), ['read'])
+
+    // Single-turn resumed safety timer armed at configured timeoutMs (45_000)
+    const safetyTimers = h.fakeTimers.activeTimers().filter((t) => t.ms === 45_000)
+    assert.equal(safetyTimers.length, 1)
+
+    // Firing safety timer calls abortConversationGuarded
+    h.fakeTimers.fireLatest(45_000)
+    await new Promise((r) => setImmediate(r))
+    assert.deepEqual(h.abortedIds, [950])
+
+    // When resumed turn settles, lock releases, liveTasks clears, inUse reports idle, and idleTimer arms
+    h.convs.set(950, { ...h.convs.get(950)!, status: 'idle' })
+    freshRunner.handleTurnSettled(950, 'aborted')
+    await new Promise((r) => setImmediate(r))
+    assert.equal(h.managedLocks.has(950), false)
+    assert.deepEqual(freshRunner.liveTaskLabels(), [])
+    assert.deepEqual(freshRunner.inUseItems(), [
+      { kind: 'btw_session', id: '950', label: 'Temporary /btw session #950 (parent #10)' },
+    ])
+    assert.equal(h.fakeTimers.activeTimers().filter((t) => t.ms === 30_000).length, 1)
+
+    // Also verify handleConversationUpsert(idle) clears safety timer & releases lock if upsert arrives first
+    h.convs.set(951, makeConv(951, { ownedBy: 'helmx', status: 'blocked', tags: [BTW_TAG] }))
+    h.kvMap.set('951', {
+      runId: 'inflight-blocked',
+      parentConversationId: 20,
+      btwConversationId: 951,
+      question: 'blocked question',
+      readOnly: false,
+      keepOpen: true,
+      startedAt: 1_000,
+      lastActivityAt: 1_000,
+      initialTempTitle: 'btw: blocked question',
+    })
+    h.convs.set(20, makeConv(20, { title: 'Parent 20' }))
+
+    const runner2 = h.makeRunner()
+    runner2.hydrateFromKv()
+    const blockedTimer = h.fakeTimers.activeTimers().find((t) => t.ms === 45_000)
+    assert.ok(blockedTimer !== undefined)
+    runner2.handleConversationUpsert({
+      conversation: makeConv(951, { ownedBy: 'helmx', status: 'idle', tags: [BTW_TAG] }),
+    })
+    assert.equal(blockedTimer.cleared, true, 'upsert(idle) must clear resumed safety timer')
+    assert.equal(h.managedLocks.has(951), false)
+    assert.deepEqual(runner2.liveTaskLabels(), [])
+    assert.ok(h.fakeTimers.activeTimers().some((t) => t.ms === 30_000))
   })
 
   test('cross-profile ask validates profile/owner/node, builds upstream_context with plan, and preserves same-profile fast path', async () => {

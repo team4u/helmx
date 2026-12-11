@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterAll, beforeAll, test } from 'vitest'
 import {
   fauxAssistantMessage,
@@ -37,6 +38,7 @@ import {
   BTW_COMMAND_SLASH,
   BTW_JOIN_RENDERER_ID,
   BTW_JOIN_REPORT_RENDERER,
+  BTW_KV_NAMESPACE,
   BTW_PLUGIN_ID,
   BTW_SESSION_DOC,
   BTW_SLOT_ID,
@@ -45,6 +47,7 @@ import {
   type BtwDismissOutput,
   type BtwJoinOutput,
   type BtwKeepOutput,
+  type BtwKvRecord,
   type BtwSessionState,
   type BtwStopOutput,
 } from '../src/btw.js'
@@ -756,4 +759,538 @@ test('builtin:btw integration: cross-profile /btw @reviewer (anti-sycophancy pac
     !postResetUserText.includes('Parent assistant asserts lock B then A is fine.'),
     'pre-reset parent turns before pi.reset must not leak into cross-profile upstream_context',
   )
+})
+
+function readBtwDocOn(app: Awaited<ReturnType<typeof createHelmx>>, conversationId: number): BtwSessionState | null {
+  return (
+    (app.kernel.plugins.getPublicSessionDoc(BTW_PLUGIN_ID, BTW_SESSION_DOC, conversationId)
+      .value as BtwSessionState | null) ?? null
+  )
+}
+
+function readBtwKvRows(dataDir: string): Array<{ key: string; value: BtwKvRecord }> {
+  const db = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
+  try {
+    const rows = db
+      .prepare('SELECT key, value_json FROM helmx_plugin_kv WHERE plugin_id = ? AND namespace = ?')
+      .all(BTW_PLUGIN_ID, BTW_KV_NAMESPACE) as Array<{ key: string; value_json: string }>
+    return rows.map((row) => ({ key: row.key, value: JSON.parse(row.value_json) as BtwKvRecord }))
+  } finally {
+    db.close()
+  }
+}
+
+test('builtin:btw integration: idle keepOpen survives Hub restart with baselineEntryId & btwDoc intact, blocks pre-fork join leak, and reaps expired records', async () => {
+  const dataDir = await makeTempDir('helmx-btw-restart-idle-')
+  let app1: Awaited<ReturnType<typeof createHelmx>> | undefined
+  let app2: Awaited<ReturnType<typeof createHelmx>> | undefined
+  try {
+    // --- Boot #1 ---
+    const faux1 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    app1 = await createHelmx({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux1.provider],
+    })
+    if (app1.kernel.plugins.get('builtin:title')?.enabled) {
+      await app1.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+    }
+    const hold = deferred<string>()
+    let holdEntered = false
+    await app1.kernel.plugins.register({
+      id: 'test:btw-idle-restart-helper',
+      definePlugin(ctx) {
+        ctx.tool({
+          name: 'test_hold',
+          description: 'Hold turn until aborted',
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          async execute(_input, toolCtx) {
+            holdEntered = true
+            const onAbort = (): void => {
+              hold.reject(new HelmxError('aborted', 'aborted', 409))
+            }
+            toolCtx.signal?.addEventListener('abort', onAbort, { once: true })
+            try {
+              return await hold.promise
+            } finally {
+              toolCtx.signal?.removeEventListener('abort', onAbort)
+            }
+          },
+        })
+      },
+    })
+
+    // Parent A: completed #btw with a distinct post-fork reply
+    const parentA = await app1.kernel.conversations.createConversation({ title: 'Restart Parent A' })
+    // Parent B: forked #btw whose turn 1 is aborted before replying (must NOT leak parent reply on join after restart!)
+    const parentB = await app1.kernel.conversations.createConversation({ title: 'Restart Parent B' })
+    // Parent C: completed #btw whose KV lastActivityAt will be backdated past idleTtlMs before Boot #2
+    const parentC = await app1.kernel.conversations.createConversation({ title: 'Restart Parent C' })
+
+    faux1.setResponses([
+      fauxAssistantMessage('PREFORK_PARENT_A_REPLY'),
+      fauxAssistantMessage('PREFORK_PARENT_B_REPLY'),
+      fauxAssistantMessage('PREFORK_PARENT_C_REPLY'),
+      fauxAssistantMessage('BTW_A_POST_FORK_REPLY'),
+      fauxAssistantMessage([fauxToolCall('test_hold', {})], { stopReason: 'toolUse' }),
+    ])
+
+    await app1.kernel.conversations.submitInput(parentA.id, 'Seed parent A')
+    await app1.kernel.conversations.waitForIdle(parentA.id)
+    await app1.kernel.conversations.submitInput(parentB.id, 'Seed parent B')
+    await app1.kernel.conversations.waitForIdle(parentB.id)
+    await app1.kernel.conversations.submitInput(parentC.id, 'Seed parent C')
+    await app1.kernel.conversations.waitForIdle(parentC.id)
+
+    const btwA = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'Surviving idle question A',
+      conversationId: parentA.id,
+      keepOpen: true,
+    })) as BtwAskResult
+    assert.equal(btwA.status, 'completed')
+    const btwAId = btwA.btwConversationId!
+    const ptrABefore = readBtwDocOn(app1, parentA.id)
+    assert.ok(ptrABefore?.baselineEntryId !== undefined)
+
+    const btwBStart = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'Aborted before reply B',
+      conversationId: parentB.id,
+      keepOpen: true,
+      wait: false,
+    })) as BtwAskResult
+    const btwBId = btwBStart.btwConversationId!
+    await waitFor(() => holdEntered, { timeoutMs: 10_000 })
+    const stopB = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_STOP, {
+      conversationId: btwBId,
+    })) as BtwStopOutput
+    assert.equal(stopB.stopped, true)
+    assert.equal(stopB.keptOpen, true)
+    await app1.kernel.conversations.waitForIdle(btwBId)
+    const ptrBBefore = readBtwDocOn(app1, parentB.id)
+    assert.ok(ptrBBefore?.baselineEntryId !== undefined)
+
+    faux1.setResponses([fauxAssistantMessage('BTW_C_WILL_EXPIRE')])
+    const btwC = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'Expired idle question C',
+      conversationId: parentC.id,
+      keepOpen: true,
+    })) as BtwAskResult
+    assert.equal(btwC.status, 'completed')
+    const btwCId = btwC.btwConversationId!
+
+    // Graceful Hub shutdown must preserve conversations & KV without orphaned:true
+    await app1.close()
+    app1 = undefined
+
+    const kvAfterClose = readBtwKvRows(dataDir)
+    assert.equal(kvAfterClose.length, 3)
+    for (const row of kvAfterClose) {
+      assert.equal(row.value.orphaned, undefined, 'graceful shutdown must not mark KV orphaned')
+      assert.ok(typeof row.value.question === 'string' && row.value.question.length > 0)
+      assert.ok(typeof row.value.initialBaselineEntryId === 'string' && row.value.initialBaselineEntryId.length > 0)
+    }
+
+    // Backdate btwC's lastActivityAt past idleTtlMs (30m default) so Boot #2 treats it as expired
+    const db = new DatabaseSync(join(dataDir, 'state.sqlite'))
+    try {
+      const rowC = db
+        .prepare('SELECT value_json FROM helmx_plugin_kv WHERE plugin_id = ? AND namespace = ? AND key = ?')
+        .get(BTW_PLUGIN_ID, BTW_KV_NAMESPACE, String(btwCId)) as { value_json: string }
+      const parsedC = JSON.parse(rowC.value_json) as BtwKvRecord
+      parsedC.lastActivityAt = Date.now() - 3_600_000
+      db.prepare('UPDATE helmx_plugin_kv SET value_json = ? WHERE plugin_id = ? AND namespace = ? AND key = ?').run(
+        JSON.stringify(parsedC),
+        BTW_PLUGIN_ID,
+        BTW_KV_NAMESPACE,
+        String(btwCId),
+      )
+    } finally {
+      db.close()
+    }
+
+    // --- Boot #2 ---
+    const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    faux2.setResponses([fauxAssistantMessage('Parent A received joined reply after restart.')])
+    app2 = await createHelmx({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux2.provider],
+    })
+
+    // 1. btwA hydrated with btwDoc, question, and baselineEntryId intact; join delivers ONLY post-fork reply
+    const ptrAAfter = readBtwDocOn(app2, parentA.id)
+    assert.ok(ptrAAfter !== null)
+    assert.equal(ptrAAfter.btwConversationId, btwAId)
+    assert.equal(ptrAAfter.question, 'Surviving idle question A')
+    assert.equal(ptrAAfter.baselineEntryId, ptrABefore.baselineEntryId)
+    assert.deepEqual(readBtwDocOn(app2, btwAId), ptrAAfter)
+
+    const joinA = (await app2.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_JOIN, {
+      conversationId: btwAId,
+    })) as BtwJoinOutput
+    assert.equal(joinA.joined, true)
+    await app2.kernel.conversations.waitForIdle(parentA.id)
+    const parentADetail = await app2.kernel.conversations.getConversationDetail(parentA.id, { limit: 100 })
+    const joinEntry = [...parentADetail.entries]
+      .reverse()
+      .find(
+        (e) =>
+          e.kind === 'helmx.input' &&
+          typeof e.data === 'object' &&
+          e.data !== null &&
+          (e.data as { meta?: { renderer?: unknown } }).meta?.renderer === BTW_JOIN_REPORT_RENDERER,
+      )
+    assert.ok(joinEntry !== undefined)
+    const joinText = (joinEntry!.data as { text?: string }).text ?? ''
+    assert.ok(joinText.includes('BTW_A_POST_FORK_REPLY'))
+    assert.ok(!joinText.includes('PREFORK_PARENT_A_REPLY'))
+
+    // 2. btwB hydrated with baselineEntryId; join rejects with 409 btw_no_reply (never leaks PREFORK_PARENT_B_REPLY)
+    const ptrBAfter = readBtwDocOn(app2, parentB.id)
+    assert.ok(ptrBAfter !== null)
+    assert.equal(ptrBAfter.baselineEntryId, ptrBBefore.baselineEntryId)
+    await assert.rejects(
+      app2.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_JOIN, { conversationId: btwBId }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_no_reply' && err.status === 409,
+    )
+
+    // 3. Expired btwC was NOT hydrated and WAS reaped in reconcile()
+    assert.equal(readBtwDocOn(app2, parentC.id), null)
+    assert.equal(app2.kernel.conversations.listConversations().some((c) => c.id === btwCId), false)
+  } finally {
+    await app1?.close().catch(() => {})
+    await app2?.close().catch(() => {})
+    await cleanupDir(dataDir)
+  }
+})
+
+test('builtin:btw integration: in-flight working keepOpen hydrates in prepare() BEFORE harness.resume(), preserving Plan Mode / tool / spawn guards and releasing lock on settle', async () => {
+  const dataDir = await makeTempDir('helmx-btw-restart-inflight-')
+  let app1: Awaited<ReturnType<typeof createHelmx>> | undefined
+  let app2: Awaited<ReturnType<typeof createHelmx>> | undefined
+  const resumeHold = deferred<string>()
+  try {
+    // --- Boot #1: slow-streaming provider so #btw is mid-generation at graceful close ---
+    const faux1 = makeFauxProvider({
+      models: [{ id: 'faux-1' }],
+      tokensPerSecond: 10,
+      tokenSize: { min: 1, max: 1 },
+    })
+    app1 = await createHelmx({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux1.provider],
+    })
+    if (app1.kernel.plugins.get('builtin:title')?.enabled) {
+      await app1.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+    }
+
+    const turnContexts1: ConversationTurnContextEvent[] = []
+    await app1.kernel.plugins.register({
+      id: 'test:btw-inflight-observer',
+      definePlugin(ctx) {
+        ctx.host.onEvent('conversation.turn_context', (ev) => {
+          turnContexts1.push(ev)
+        })
+      },
+    })
+
+    const parent = await app1.kernel.conversations.createConversation({ title: 'In-flight Plan Parent' })
+    await app1.kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', {
+      conversationId: parent.id,
+      mode: 'planning',
+    })
+
+    faux1.setResponses([
+      fauxAssistantMessage('Streaming slowly across restart boundary '.repeat(25)),
+    ])
+    const startRes = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'Audit in-flight under plan mode',
+      conversationId: parent.id,
+      keepOpen: true,
+      wait: false,
+    })) as BtwAskResult
+    const btwId = startRes.btwConversationId!
+    assert.equal(startRes.readOnly, true)
+
+    await waitFor(
+      () =>
+        turnContexts1.some((c) => c.conversationId === btwId) &&
+        app1!.kernel.conversations.getConversation(btwId).status === 'working',
+      { timeoutMs: 10_000 },
+    )
+
+    // Graceful Hub shutdown while #btw generation is actively streaming
+    await app1.close()
+    app1 = undefined
+
+    // --- Boot #2: autoStart:false so observer registers BEFORE pluginHost.start() -> harness.resume() ---
+    const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    let holdReached = false
+    faux2.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall('run_action', {
+            actionId: 'test:btw-inflight-observer.non_idempotent_write',
+            input: { note: 'resumed write attempt' },
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage(
+        [
+          fauxToolCall('run_action', {
+            actionId: 'test:btw-inflight-observer.idempotent_hold',
+            input: {},
+          }),
+        ],
+        { stopReason: 'toolUse' },
+      ),
+      fauxAssistantMessage('Resumed btw completed safely.'),
+    ])
+
+    app2 = await createHelmx({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux2.provider],
+      autoStart: false,
+    })
+
+    const turnContexts2: ConversationTurnContextEvent[] = []
+    let spawnFrom2: ((parentConversationId: number) => Promise<unknown>) | undefined
+    await app2.kernel.plugins.register({
+      id: 'test:btw-inflight-observer',
+      definePlugin(ctx) {
+        spawnFrom2 = (parentConversationId) =>
+          ctx.host.spawnAgent({ parentConversationId, prompt: 'resumed nested spawn probe' })
+        ctx.host.onEvent('conversation.turn_context', (ev) => {
+          turnContexts2.push(ev)
+        })
+        ctx.action<{ note: string }, { ok: boolean }>({
+          id: 'non_idempotent_write',
+          description: 'Write action blocked by Plan Mode on resumed #btw',
+          visibility: 'public',
+          idempotent: false,
+          inputSchema: {
+            type: 'object',
+            properties: { note: { type: 'string', description: 'note' } },
+            required: ['note'],
+            additionalProperties: false,
+          },
+          outputSchema: {
+            type: 'object',
+            properties: { ok: { type: 'boolean', description: 'ok' } },
+            required: ['ok'],
+            additionalProperties: false,
+          },
+          handler() {
+            return { ok: true }
+          },
+        })
+        ctx.action<Record<string, never>, { resumed: boolean }>({
+          id: 'idempotent_hold',
+          description: 'Idempotent read-only probe that pauses resumed turn deterministically',
+          visibility: 'public',
+          idempotent: true,
+          inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          outputSchema: {
+            type: 'object',
+            properties: { resumed: { type: 'boolean', description: 'resumed' } },
+            required: ['resumed'],
+            additionalProperties: false,
+          },
+          async handler() {
+            holdReached = true
+            await resumeHold.promise
+            return { resumed: true }
+          },
+        })
+      },
+    })
+
+    // Start kernel: prepare() hydrates #btw -> harness.resume() automatically resumes #btw turn!
+    await app2.kernel.start()
+
+    await waitFor(() => holdReached, { timeoutMs: 10_000 })
+
+    // While resumed turn is in-flight:
+    // 1. liveTasks() hard-blocks disable (even with force:true)
+    await assert.rejects(
+      app2.kernel.plugins.disable(BTW_PLUGIN_ID, { force: true }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
+    )
+    // 2. manageConversation lock is held on #btw
+    await assert.rejects(
+      app2.kernel.conversations.deleteConversation(btwId),
+      (err: unknown) => err instanceof HelmxError && err.code === 'conversation_managed_by_plugin' && err.status === 409,
+    )
+    // 3. onAgentSpawn hard-blocks nested spawn with 409 btw_spawn_forbidden
+    await assert.rejects(
+      spawnFrom2!(btwId),
+      (err: unknown) => err instanceof HelmxError && err.code === 'btw_spawn_forbidden' && err.status === 409,
+    )
+    // 4. btwDoc pointer is already populated
+    assert.equal(readBtwDocOn(app2, parent.id)?.btwConversationId, btwId)
+    assert.equal(readBtwDocOn(app2, parent.id)?.readOnly, true)
+
+    // Release resumed turn and wait for settlement
+    resumeHold.resolve('go')
+    await app2.kernel.conversations.waitForIdle(btwId)
+
+    // Verify onBeforeTurn stripped write/delegation tools & injected btw.plan-mode on resumed turns
+    const resumedReceipts = turnContexts2.filter((c) => c.conversationId === btwId)
+    assert.ok(resumedReceipts.length >= 2)
+    for (const receipt of resumedReceipts) {
+      assert.ok(receipt.sections.some((s) => s.id === 'btw.plan-mode'))
+      for (const forbidden of ['write', 'edit', 'update_steps', 'plan_save', 'ask_user', 'subagent']) {
+        assert.equal(receipt.toolNames.includes(forbidden), false, `forbidden tool ${forbidden} leaked on resumed #btw`)
+      }
+    }
+
+    // Verify CONVERSATION_ACTION_GUARD_CAPABILITY_ID blocked non_idempotent_write during resumed turn
+    const detail = await app2.kernel.conversations.getConversationDetail(btwId, { limit: 100 })
+    const toolResults = detail.entries
+      .filter((e) => e.kind === 'pi.tool-result')
+      .map((e) => JSON.stringify(e.model))
+    assert.ok(
+      toolResults.some((t) => t.includes('Cannot execute non-idempotent action')),
+      'Plan Mode action guard must block non-idempotent run_action during resumed #btw turn',
+    )
+
+    // After settlement: liveTasks cleared, manageConversation lock released, inUse() reports idle btw_session
+    await assert.rejects(
+      app2.kernel.plugins.disable(BTW_PLUGIN_ID),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'plugin_in_use' &&
+        err.status === 409 &&
+        Array.isArray((err.details as { usages?: unknown[] } | undefined)?.usages) &&
+        ((err.details as { usages: Array<{ kind: string; id: string }> }).usages).some(
+          (item) => item.kind === 'btw_session' && item.id === String(btwId),
+        ),
+    )
+  } finally {
+    resumeHold.resolve('cleanup')
+    await app1?.close().catch(() => {})
+    await app2?.close().catch(() => {})
+    await cleanupDir(dataDir)
+  }
+})
+
+test('builtin:btw integration: keepOpen:false reaped on restart, inUse() blocks disable without --force, --force marks orphaned, and re-enable reaps helmx but preserves human', async () => {
+  const dataDir = await makeTempDir('helmx-btw-restart-reap-')
+  let app1: Awaited<ReturnType<typeof createHelmx>> | undefined
+  let app2: Awaited<ReturnType<typeof createHelmx>> | undefined
+  try {
+    // --- Boot #1: create slow keepOpen:false #btw + two idle keepOpen:true #btw sessions ---
+    const faux1 = makeFauxProvider({
+      models: [{ id: 'faux-1' }],
+      tokensPerSecond: 10,
+      tokenSize: { min: 1, max: 1 },
+    })
+    app1 = await createHelmx({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux1.provider],
+    })
+    if (app1.kernel.plugins.get('builtin:title')?.enabled) {
+      await app1.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+    }
+
+    const parentOneShot = await app1.kernel.conversations.createConversation({ title: 'One-shot Parent' })
+    const parentKeepA = await app1.kernel.conversations.createConversation({ title: 'Keep Parent A' })
+    const parentKeepB = await app1.kernel.conversations.createConversation({ title: 'Keep Parent B' })
+
+    faux1.setResponses([
+      fauxAssistantMessage('ok'),
+      fauxAssistantMessage('ok'),
+      fauxAssistantMessage('Slow one-shot stream interrupted by restart '.repeat(25)),
+    ])
+
+    const resA = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'Idle session A',
+      conversationId: parentKeepA.id,
+      keepOpen: true,
+    })) as BtwAskResult
+    const btwAId = resA.btwConversationId!
+
+    const resB = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'Idle session B',
+      conversationId: parentKeepB.id,
+      keepOpen: true,
+    })) as BtwAskResult
+    const btwBId = resB.btwConversationId!
+
+    const oneShotStart = (await app1.kernel.plugins.invokeAction(BTW_PLUGIN_ID, BTW_ACTION_ASK, {
+      question: 'CLI one-shot interrupted',
+      conversationId: parentOneShot.id,
+      keepOpen: false,
+      wait: false,
+    })) as BtwAskResult
+    const oneShotBtwId = oneShotStart.btwConversationId!
+    await waitFor(() => app1!.kernel.conversations.getConversation(oneShotBtwId).status === 'working', {
+      timeoutMs: 10_000,
+    })
+
+    // Close Hub #1 while one-shot keepOpen:false is mid-flight
+    await app1.close()
+    app1 = undefined
+
+    // --- Boot #2 ---
+    const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    app2 = await createHelmx({
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      providers: [faux2.provider],
+    })
+
+    // 1. keepOpen:false was NOT hydrated and WAS reaped in reconcile()
+    assert.equal(readBtwDocOn(app2, parentOneShot.id), null)
+    assert.equal(app2.kernel.conversations.listConversations().some((c) => c.id === oneShotBtwId), false)
+
+    // 2. Both idle keepOpen:true sessions survived; disable without --force rejects with 409 plugin_in_use
+    assert.equal(readBtwDocOn(app2, parentKeepA.id)?.btwConversationId, btwAId)
+    assert.equal(readBtwDocOn(app2, parentKeepB.id)?.btwConversationId, btwBId)
+    await assert.rejects(
+      app2.kernel.plugins.disable(BTW_PLUGIN_ID),
+      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_in_use' && err.status === 409,
+    )
+
+    // 3. Explicit disable with --force succeeds cleanly inside stopWindow and marks KV records orphaned:true
+    await app2.kernel.plugins.disable(BTW_PLUGIN_ID, { force: true })
+    const kvAfterForceDisable = readBtwKvRows(dataDir)
+    assert.equal(kvAfterForceDisable.length, 2)
+    for (const row of kvAfterForceDisable) {
+      assert.equal(row.value.orphaned, true, 'explicit disable must mark remaining KV records orphaned:true')
+    }
+
+    // While disabled:
+    // - Delete parentKeepA (parent deleted while plugin disabled)
+    // - Promote btwB externally to human ownership
+    await app2.kernel.conversations.deleteConversation(parentKeepA.id)
+    app2.kernel.ownership.markOwnership(btwBId, 'human')
+
+    // 4. Re-enable builtin:btw: reconcile() reaps helmx orphan btwA, preserves promoted human btwB, clears KV
+    await app2.kernel.plugins.enable(BTW_PLUGIN_ID)
+    assert.equal(app2.kernel.conversations.listConversations().some((c) => c.id === btwAId), false)
+    assert.equal(app2.kernel.conversations.getConversation(btwBId).ownedBy, 'human')
+    assert.equal(readBtwDocOn(app2, parentKeepB.id), null)
+    assert.equal(readBtwKvRows(dataDir).length, 0)
+  } finally {
+    await app1?.close().catch(() => {})
+    await app2?.close().catch(() => {})
+    await cleanupDir(dataDir)
+  }
 })
