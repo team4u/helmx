@@ -19,6 +19,8 @@ import { useLoadError, useModelDefaults, useStoreActions } from '../lib/store-co
 import {
   getStandbyDraft,
   inheritedEnvOf,
+  resolveStandbyEffectiveModel,
+  resolveStandbyModelDefaultEnv,
   standbyDraftKey,
   standbyEnvError,
   updateStandbyDraft,
@@ -107,6 +109,15 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
   }, [draftKey, inheritedNodeId, inheritedCwd])
 
   const envError = standbyEnvError(draft, t)
+  const effectiveModel = resolveStandbyEffectiveModel(
+    draft.model,
+    profile?.model,
+    modelDefaults.defaultModel,
+  )
+  const modelDefaultEnv = useMemo(
+    () => resolveStandbyModelDefaultEnv(effectiveModel, hostModels),
+    [effectiveModel, hostModels],
+  )
   const hasUsableModel = useMemo(() => {
     if (hostModels === undefined) return true
     if (hostModels.models.some((m) => m.available && m.disabled !== true)) return true
@@ -123,6 +134,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     profileId,
     inheritedNodeId,
     inheritedCwd,
+    modelDefaultEnv,
     isSplit,
     commandPendingRef: commands.commandPendingRef,
     executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
@@ -195,6 +207,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             draft={draft}
             profile={profile}
             modelDefaults={modelDefaults}
+            modelDefaultEnv={modelDefaultEnv}
             envError={envError}
             anchored={draft.conversationId !== undefined}
             anchoredConversation={anchoredConversation}

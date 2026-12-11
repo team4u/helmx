@@ -34,11 +34,16 @@ import {
   type AcpInspectDto,
 } from './execution-models.ts'
 import {
+  turnTraceToInspectDto,
+  type AcpTurnTrace,
+} from './turn-models.ts'
+import {
   ACP_EXEC_DRAWER_DEFAULT_TITLE,
   ACP_EXEC_DRAWER_ERROR,
   ACP_EXEC_DRAWER_ERROR_TITLE,
   ACP_EXEC_DRAWER_KV_CWD,
   ACP_EXEC_DRAWER_KV_EXECUTION,
+  ACP_EXEC_DRAWER_KV_MCP,
   ACP_EXEC_DRAWER_KV_MODEL,
   ACP_EXEC_DRAWER_KV_NODE,
   ACP_EXEC_DRAWER_KV_RUNTIME,
@@ -54,6 +59,7 @@ import {
   ACP_EXEC_DRAWER_TOOL_INPUT,
   ACP_EXEC_DRAWER_TOOL_OUTPUT,
   acpExecutionStatusLabel,
+  acpMcpStatusLabel,
   acpToolStatusLabel,
 } from './copy.ts'
 
@@ -61,7 +67,9 @@ const POLL_INTERVAL_MS = 2_000
 
 export interface AcpExecutionDrawerProps {
   open: boolean
-  executionId: string
+  executionId?: string
+  /** Direct turn trace from `acp_turns` sessionDoc (bypasses `inspect` RPC & polling). */
+  turn?: AcpTurnTrace
   agentType?: string
   label?: string
   nodeId?: string
@@ -74,6 +82,7 @@ export interface AcpExecutionDrawerProps {
 export function AcpExecutionDrawer({
   open,
   executionId,
+  turn,
   agentType,
   label,
   nodeId,
@@ -85,31 +94,34 @@ export function AcpExecutionDrawer({
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
 
+  const isDirectTurn = turn !== undefined
+  const resolvedExecutionId = turn?.turnId ?? executionId ?? ''
+
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const [data, setData] = useState<AcpInspectDto | undefined>(undefined)
+  const [fetchedData, setFetchedData] = useState<AcpInspectDto | undefined>(undefined)
   const [fetchNonce, setFetchNonce] = useState(0)
 
   // Reset cached payload if the target executionId changes.
   useEffect(() => {
-    setData(undefined)
+    setFetchedData(undefined)
     setError(undefined)
-  }, [executionId])
+  }, [resolvedExecutionId, isDirectTurn])
 
   useEffect(() => {
-    if (!open) return
+    if (!open || isDirectTurn || resolvedExecutionId === '') return
     let cancelled = false
     setLoading(true)
     setError(undefined)
     void ctx
-      .callAction('inspect', { executionId })
+      .callAction('inspect', { executionId: resolvedExecutionId })
       .then((res) => {
         if (cancelled) return
         const parsed = parseAcpInspectOutput(res)
         if (parsed === undefined) {
           setError(t(ACP_EXEC_DRAWER_ERROR))
         } else {
-          setData(parsed)
+          setFetchedData(parsed)
         }
       })
       .catch((err: unknown) => {
@@ -122,10 +134,11 @@ export function AcpExecutionDrawer({
     return () => {
       cancelled = true
     }
-  }, [ctx, open, executionId, fetchNonce])
+  }, [ctx, open, isDirectTurn, resolvedExecutionId, fetchNonce])
 
+  const data: AcpInspectDto | undefined = isDirectTurn ? turnTraceToInspectDto(turn) : fetchedData
   const effectiveStatus = data?.status ?? fallbackStatus
-  const shouldPoll = open && !loading && error === undefined && isActiveAcpStatus(data?.status)
+  const shouldPoll = !isDirectTurn && open && !loading && error === undefined && isActiveAcpStatus(data?.status)
 
   useEffect(() => {
     if (!shouldPoll) return
@@ -139,16 +152,33 @@ export function AcpExecutionDrawer({
 
   const runtimeLabel = data ? `acp:${data.agentId}` : agentType
   const effectiveNodeId = data?.nodeId ?? nodeId
-  const drawerTitle = label && label.trim() !== '' ? label.trim() : t(ACP_EXEC_DRAWER_DEFAULT_TITLE)
+  const drawerTitle =
+    label && label.trim() !== ''
+      ? label.trim()
+      : turn?.agentName && turn.agentName.trim() !== ''
+        ? turn.agentName.trim()
+        : t(ACP_EXEC_DRAWER_DEFAULT_TITLE)
 
   const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
     ...(runtimeLabel ? [{ key: t(ACP_EXEC_DRAWER_KV_RUNTIME), value: <Badge tone="accent" mono>{runtimeLabel}</Badge> }] : []),
-    { key: t(ACP_EXEC_DRAWER_KV_EXECUTION), value: <MonoId value={executionId} /> },
+    ...(resolvedExecutionId !== '' ? [{ key: t(ACP_EXEC_DRAWER_KV_EXECUTION), value: <MonoId value={resolvedExecutionId} /> }] : []),
     ...(effectiveNodeId ? [{ key: t(ACP_EXEC_DRAWER_KV_NODE), value: <span className="mono">{effectiveNodeId}</span> }] : []),
     ...(data?.cwd ? [{ key: t(ACP_EXEC_DRAWER_KV_CWD), value: <span className="mono break-word">{data.cwd}</span> }] : []),
     ...(data?.model ? [{ key: t(ACP_EXEC_DRAWER_KV_MODEL), value: <ModelBadge model={data.model} thinkingLevel={data.thinkingLevel} /> }] : []),
+    ...(turn !== undefined
+      ? [
+          {
+            key: t(ACP_EXEC_DRAWER_KV_MCP),
+            value: (
+              <Badge tone={turn.mcpStatus === 'mounted' ? 'ok' : turn.mcpStatus === 'hub_url_missing' ? 'warn' : 'neutral'}>
+                {acpMcpStatusLabel(turn.mcpStatus, locale)}
+              </Badge>
+            ),
+          },
+        ]
+      : []),
     ...(data?.usage ? [{ key: t(ACP_EXEC_DRAWER_KV_USAGE), value: <span className="mono tabular-nums">{formatAcpUsageText(data.usage)}</span> }] : []),
-    ...(data?.updatedAt !== undefined
+    ...(data?.updatedAt !== undefined && data.updatedAt > 0
       ? [{ key: t(ACP_EXEC_DRAWER_KV_UPDATED), value: <span className="tabular-nums">{formatCompactTimestamp(data.updatedAt)}</span> }]
       : []),
   ]
@@ -170,17 +200,19 @@ export function AcpExecutionDrawer({
           ) : null}
         </Stack>
       }
-      meta={<MonoId value={executionId} />}
+      meta={resolvedExecutionId !== '' ? <MonoId value={resolvedExecutionId} /> : undefined}
       footer={
-        <Button
-          variant="secondary"
-          size="sm"
-          icon="rotate-cw"
-          pending={loading}
-          onClick={() => setFetchNonce((n) => n + 1)}
-        >
-          {t(ACP_EXEC_DRAWER_REFRESH)}
-        </Button>
+        !isDirectTurn ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            icon="rotate-cw"
+            pending={loading}
+            onClick={() => setFetchNonce((n) => n + 1)}
+          >
+            {t(ACP_EXEC_DRAWER_REFRESH)}
+          </Button>
+        ) : undefined
       }
     >
       {loading && data === undefined ? (

@@ -237,6 +237,7 @@ export const composerMessages = {
   'composer.model.tiersHeader': { en: 'Model tiers', 'zh-CN': '模型档位' },
   'composer.model.tierRowTitle': { en: 'Use {tier} ({model})', 'zh-CN': '使用 {tier}（{model}）' },
   'composer.model.listHeader': { en: 'Model list', 'zh-CN': '模型列表' },
+  'composer.model.agentTurnHeader': { en: 'External agents', 'zh-CN': '外部代理' },
   'composer.model.emptyCatalog': {
     en: 'No models available; configure a provider key in Models & credentials first',
     'zh-CN': '暂无可用模型；请先在「模型与凭据」配置供应商密钥',

@@ -19,7 +19,7 @@ import {
   StatusLight,
   ToggleChip,
 } from '@helmx/ui'
-import { usePluginContext, usePluginSessionDoc, usePluginTranslator } from '@helmx/plugin-client'
+import { useHostModels, usePluginContext, usePluginSessionDoc, usePluginTranslator } from '@helmx/plugin-client'
 import type { ContextReceiptRecord, ContextReceiptSection, ContextReceiptSessionDoc } from '../contracts.js'
 import {
   CHANGE_REASON_COPY,
@@ -55,10 +55,26 @@ import './styles.css'
 export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
   const ctx = usePluginContext()
   const t = usePluginTranslator()
+  const hostModels = useHostModels()
   const conversation = props.conversation
   const conversationId = conversation?.id
   const rawDoc = usePluginSessionDoc<ContextReceiptSessionDoc | null>(RECEIPT_DOC_NAME)
   const doc = useMemo(() => parseReceiptSessionDoc(rawDoc), [rawDoc])
+
+  const isAgentTurnModel = useMemo(() => {
+    const rawRef = (conversation?.model || props.effectiveModel || '').trim()
+    if (rawRef === '' || hostModels === undefined) return false
+    if (rawRef.startsWith('tier/')) {
+      const tierId = rawRef.slice(5)
+      const tier = hostModels.modelTiers?.find((entry) => entry.id === tierId)
+      if (tier?.executionMode === 'agent_turn') return true
+      if (tier !== undefined) {
+        return hostModels.models.find((m) => m.id === tier.model)?.executionMode === 'agent_turn'
+      }
+      return false
+    }
+    return hostModels.models.find((m) => m.id === rawRef)?.executionMode === 'agent_turn'
+  }, [conversation?.model, props.effectiveModel, hostModels])
 
   const [open, setOpen] = useState(false)
   const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
@@ -140,7 +156,7 @@ export function ContextReceiptPill(props: ComposerStatusSlotProps): ReactNode {
     return matchedLatest ? merged : [latest, ...merged]
   }, [doc, historyReceipts])
 
-  if (conversationId === undefined) return null
+  if (conversationId === undefined || isAgentTurnModel) return null
   const usageDisplay = resolveContextUsageDisplay(
     conversation?.contextUsage,
     doc?.latest ?? null,

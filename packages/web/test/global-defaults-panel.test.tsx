@@ -78,7 +78,11 @@ interface PanelMount {
 
 interface MountDefaultsOptions {
   /** Catalog models (defaults to CATALOG_MODELS). */
-  models?: typeof CATALOG_MODELS
+  models?: Array<
+    (typeof CATALOG_MODELS)[number] & {
+      executionMode?: 'llm' | 'agent_turn'
+    }
+  >
   /** Saved global default chain (defaults to an unset chain carrying only `savedMap`). */
   modelDefaults?: {
     defaultModel?: string
@@ -92,6 +96,7 @@ interface MountDefaultsOptions {
       thinkingLevel?: string
       description?: string
       available: boolean
+      executionMode?: 'llm' | 'agent_turn'
       thinkingLevels?: string[]
     }>
   }
@@ -660,5 +665,69 @@ test('GlobalDefaultsPanel: unmounting while save is in flight suppresses post-un
     assert.equal(panel.requestedPaths.length, pathsBeforeUnmount)
   } finally {
     globalThis.fetch = restoredFetch
+  }
+})
+
+test('GlobalDefaultsPanel (T13): compaction model picker excludes agent_turn models and tiers resolving to them', async () => {
+  const panel = await mountDefaultsPanel(
+    {},
+    {
+      models: [
+        {
+          id: 'openai/gpt-4o-mini',
+          provider: 'openai',
+          modelId: 'gpt-4o-mini',
+          available: true,
+          thinkingLevels: ['off', 'low'],
+        },
+        {
+          id: 'acp/codex/o3',
+          provider: 'acp',
+          modelId: 'codex/o3',
+          available: true,
+          executionMode: 'agent_turn',
+          thinkingLevels: ['off', 'high'],
+        },
+      ],
+      modelDefaults: {
+        modelTiers: [
+          {
+            id: 'fast',
+            model: 'openai/gpt-4o-mini',
+            available: true,
+            thinkingLevels: ['off', 'low'],
+          },
+          {
+            id: 'coding',
+            model: 'acp/codex/o3',
+            available: true,
+            executionMode: 'agent_turn',
+            thinkingLevels: ['off', 'high'],
+          },
+        ],
+      },
+    },
+  )
+  try {
+    // Compaction model picker must filter out acp/codex/o3 and tier/coding
+    const compactionBtn = panel.container.querySelector<HTMLButtonElement>('#model-defaults-compaction-model')!
+    await click(compactionBtn)
+    const compactionPopover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    const compactionText = compactionPopover.textContent ?? ''
+    assert.ok(compactionText.includes('gpt-4o-mini'))
+    assert.ok(compactionText.includes('tier/fast'))
+    assert.ok(!compactionText.includes('acp/codex'))
+    assert.ok(!compactionText.includes('tier/coding'))
+    await click(compactionBtn)
+
+    // Default model picker still lists agent_turn models and tiers
+    const defaultBtn = panel.container.querySelector<HTMLButtonElement>('#model-defaults-model')!
+    await click(defaultBtn)
+    const defaultPopover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    const defaultText = defaultPopover.textContent ?? ''
+    assert.ok(defaultText.includes('acp/codex'))
+    assert.ok(defaultText.includes('tier/coding'))
+  } finally {
+    await panel.unmount()
   }
 })

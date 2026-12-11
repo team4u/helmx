@@ -28,6 +28,7 @@ import {
   requestStandbyFocus,
   resetEnvStandbyDraft,
   resetStandbyDrafts,
+  resolveStandbyModelDefaultEnv,
   setStandbyDraftInputMeta,
   shouldAutoFocusStandbyTextarea,
   standbyDirtyDraftKeys,
@@ -1016,5 +1017,75 @@ describe("standby-model", () => {
     assert.equal(await run(keyA, 'notes', makeDeps(log2)), 'sent')
     assert.equal(log2.submits[0]?.payload.text, '/skill:notes-tidy 请汇总重点')
     assert.deepEqual(log2.submits[0]?.payload.references, [overviewRef, linkedRef])
+  })
+
+  test('resolveStandbyModelDefaultEnv + buildStandbyCreateInit: adopts model/tier defaultNodeId & defaultCwd unless user customized env', () => {
+    const catalog = {
+      models: [
+        {
+          id: 'openai/gpt-5',
+          provider: 'openai',
+          modelId: 'gpt-5',
+          available: true,
+          thinkingLevels: ['off'],
+        },
+        {
+          id: 'acp/remote-codex/o3',
+          provider: 'acp',
+          modelId: 'remote-codex/o3',
+          available: true,
+          executionMode: 'agent_turn' as const,
+          defaultNodeId: 'gpu-1',
+          defaultCwd: '/srv/repo',
+          thinkingLevels: ['off', 'high'],
+        },
+      ],
+      modelTiers: [
+        {
+          id: 'coding',
+          model: 'acp/remote-codex/o3',
+          available: true,
+          executionMode: 'agent_turn' as const,
+          defaultNodeId: 'gpu-1',
+          defaultCwd: '/srv/repo',
+        },
+      ],
+    }
+
+    assert.equal(resolveStandbyModelDefaultEnv('openai/gpt-5', catalog), undefined)
+    assert.deepEqual(resolveStandbyModelDefaultEnv('acp/remote-codex/o3', catalog), {
+      nodeId: 'gpu-1',
+      cwd: '/srv/repo',
+    })
+    assert.deepEqual(resolveStandbyModelDefaultEnv('tier/coding', catalog), {
+      nodeId: 'gpu-1',
+      cwd: '/srv/repo',
+    })
+
+    // Uncustomized draft initializes from modelDefaultEnv
+    const initFromModel = buildStandbyCreateInit(
+      'assistant',
+      { envCustomized: false, envNodeId: undefined, envCwd: undefined, model: 'acp/remote-codex/o3' },
+      { nodeId: 'gpu-1', cwd: '/srv/repo' },
+    )
+    assert.deepEqual(initFromModel, {
+      profileId: 'assistant',
+      nodeId: 'gpu-1',
+      cwd: '/srv/repo',
+      model: 'acp/remote-codex/o3',
+    })
+
+    // Manual override always wins over modelDefaultEnv
+    const initCustomized = buildStandbyCreateInit(
+      'assistant',
+      { envCustomized: true, envNodeId: 'local', envCwd: '/work/custom', model: 'acp/remote-codex/o3' },
+      { nodeId: 'gpu-1', cwd: '/srv/repo' },
+    )
+    assert.deepEqual(initCustomized, {
+      profileId: 'assistant',
+      nodeId: 'local',
+      cwd: '/work/custom',
+      model: 'acp/remote-codex/o3',
+    })
   })
 })

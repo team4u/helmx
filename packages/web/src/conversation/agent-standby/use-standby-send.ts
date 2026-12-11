@@ -20,6 +20,7 @@ import {
   getStandbyDraft,
   standbyManageAction,
   updateStandbyDraft,
+  type StandbyModelDefaultEnv,
   type StandbySendResult,
 } from '../standby-model.js'
 
@@ -33,6 +34,7 @@ export function useStandbySend(input: {
   profileId: string
   inheritedNodeId: string | undefined
   inheritedCwd: string | undefined
+  modelDefaultEnv?: StandbyModelDefaultEnv
   isSplit?: boolean
   commandPendingRef: RefObject<boolean>
   executeStandbyPluginCommand: (
@@ -49,6 +51,7 @@ export function useStandbySend(input: {
     profileId,
     inheritedNodeId,
     inheritedCwd,
+    modelDefaultEnv,
     isSplit,
     commandPendingRef,
     executeStandbyPluginCommand,
@@ -116,7 +119,7 @@ export function useStandbySend(input: {
         )
       },
       isStillViewing: () => viewingRef.current,
-    }, t), [draftKey, profileId, isSplit, openTarget, pushNotice, t])
+    }, t, modelDefaultEnv), [draftKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv])
 
   const submitDraft = useCallback((): void => {
     const record = getStandbyDraft(draftKey)

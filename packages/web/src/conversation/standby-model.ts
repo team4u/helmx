@@ -3,11 +3,14 @@
  */
 import { useSyncExternalStore } from 'react'
 import {
+  MODEL_TIER_PREFIX,
   formatModelShortName,
+  parseModelTierRef,
   type ArtifactMetadata,
   type ContextReference,
   type ConversationInit,
   type ConversationSummary,
+  type HostModelsSlice,
   type Profile,
 } from '@helmx/protocol/browser'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
@@ -423,13 +426,54 @@ export function admitStandbyFiles(
   return { draft: { localFiles: next }, accepted, rejected }
 }
 
+export interface StandbyModelDefaultEnv {
+  readonly nodeId?: string
+  readonly cwd?: string
+}
+
+export function resolveStandbyModelDefaultEnv(
+  effectiveModel: string | undefined,
+  catalog: Pick<HostModelsSlice, 'models' | 'modelTiers'> | undefined,
+): StandbyModelDefaultEnv | undefined {
+  const ref = effectiveModel?.trim() ?? ''
+  if (ref === '' || catalog === undefined) return undefined
+  let nodeId: string | undefined
+  let cwd: string | undefined
+  if (parseModelTierRef(ref) !== undefined) {
+    const tier = catalog.modelTiers?.find((item) => `${MODEL_TIER_PREFIX}/${item.id}` === ref)
+    if (tier !== undefined) {
+      const concrete = catalog.models.find((m) => m.id === tier.model)
+      nodeId = firstNonEmpty(tier.defaultNodeId?.trim(), concrete?.defaultNodeId?.trim())
+      cwd = firstNonEmpty(tier.defaultCwd?.trim(), concrete?.defaultCwd?.trim())
+    }
+  } else {
+    const concrete = catalog.models.find((m) => m.id === ref)
+    nodeId = concrete?.defaultNodeId?.trim() || undefined
+    cwd = concrete?.defaultCwd?.trim() || undefined
+  }
+  if (nodeId === undefined && cwd === undefined) return undefined
+  return {
+    ...(nodeId !== undefined ? { nodeId } : {}),
+    ...(cwd !== undefined ? { cwd } : {}),
+  }
+}
+
 export function buildStandbyCreateInit(
   profileId: string,
   draft: Pick<StandbyDraftState, 'envCustomized' | 'envNodeId' | 'envCwd' | 'model'>,
+  modelDefaultEnv?: StandbyModelDefaultEnv,
 ): ConversationInit {
+  const envInit = draft.envCustomized
+    ? { nodeId: draft.envNodeId || 'local', cwd: (draft.envCwd ?? '').trim() }
+    : modelDefaultEnv !== undefined
+      ? {
+          ...(modelDefaultEnv.nodeId !== undefined ? { nodeId: modelDefaultEnv.nodeId } : {}),
+          ...(modelDefaultEnv.cwd !== undefined ? { cwd: modelDefaultEnv.cwd } : {}),
+        }
+      : {}
   return {
     profileId,
-    ...(draft.envCustomized ? { nodeId: draft.envNodeId || 'local', cwd: (draft.envCwd ?? '').trim() } : {}),
+    ...envInit,
     ...(draft.model ? { model: draft.model } : {}),
   }
 }
@@ -463,6 +507,7 @@ export async function executeStandbySend(
   profileId: string,
   deps: StandbySendDeps,
   t: WebMessageTranslator,
+  modelDefaultEnv?: StandbyModelDefaultEnv,
 ): Promise<StandbySendResult> {
   const record = getStandbyDraft(key)
   const payload = record.text.trim()
@@ -480,7 +525,7 @@ export async function executeStandbySend(
   let conversationId = record.conversationId
   try {
     if (conversationId === undefined) {
-      const created = await deps.create(buildStandbyCreateInit(profileId, record))
+      const created = await deps.create(buildStandbyCreateInit(profileId, record, modelDefaultEnv))
       if (stale()) return 'stale'
       conversationId = created.id
       updateStandbyDraft(key, { conversationId })

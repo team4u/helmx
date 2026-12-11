@@ -190,6 +190,8 @@ export interface ModelPickerControlCopy {
   tiersHeader: string
   tierRowTitle: string
   listHeader: string
+  agentTurnHeader?: string
+  agentTurnBadge?: string
   navHint: string
   emptyCatalog: string
   openModelsCenter?: string
@@ -222,6 +224,8 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Objec
   tiersHeader: 'Model tiers',
   tierRowTitle: 'Use {tier} ({model})',
   listHeader: 'Model list',
+  agentTurnHeader: 'External agents',
+  agentTurnBadge: 'ACP',
   navHint: '↑↓ select · Enter confirm',
   emptyCatalog: 'No models available; configure a provider key in Models & credentials first',
   openModelsCenter: 'Configure models',
@@ -254,6 +258,8 @@ export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.
   tiersHeader: '模型档位',
   tierRowTitle: '使用 {tier}（{model}）',
   listHeader: '模型列表',
+  agentTurnHeader: '外部代理',
+  agentTurnBadge: 'ACP',
   navHint: '↑↓ 选择 · Enter 确认',
   emptyCatalog: '暂无可用模型；请先在「模型与凭据」配置供应商密钥',
   openModelsCenter: '前往配置模型',
@@ -334,6 +340,8 @@ export interface ModelPickerControlProps {
   initialMode?: ModelPickerInitialMode
   showThinkingLevels?: boolean
   allowTiers?: boolean
+  /** Exclude stateful `executionMode === 'agent_turn'` models and tiers resolving to them (e.g. stateless compaction picker). */
+  excludeAgentTurnModels?: boolean
   disabled?: boolean
   pending?: boolean
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
@@ -344,9 +352,23 @@ export interface ModelPickerControlProps {
   onReturnFocus?: () => boolean | void
 }
 
+export function isAgentTurnModelEntry(model: Pick<HostModelEntry, 'executionMode'> | undefined): boolean {
+  return model?.executionMode === 'agent_turn'
+}
+
+export function isAgentTurnTierEntry(
+  tier: Pick<ModelTierCatalogEntry, 'model' | 'executionMode'> | undefined,
+  modelsById: ReadonlyMap<string, Pick<HostModelEntry, 'executionMode'>>,
+): boolean {
+  if (tier === undefined) return false
+  return tier.executionMode === 'agent_turn' || modelsById.get(tier.model)?.executionMode === 'agent_turn'
+}
+
 export interface ModelPickerFilteredCatalog {
   filteredTiers: ReadonlyArray<ModelTierCatalogEntry>
   filteredModels: ReadonlyArray<HostModelEntry>
+  filteredLlmModels: ReadonlyArray<HostModelEntry>
+  filteredAgentTurnModels: ReadonlyArray<HostModelEntry>
   navItems: ReadonlyArray<{ id: string }>
   syncKey: string
   initialActiveIndex: number
@@ -358,6 +380,8 @@ export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
 const CLOSED_FILTERED_CATALOG: ModelPickerFilteredCatalog = {
   filteredTiers: EMPTY_TIERS,
   filteredModels: EMPTY_MODELS,
+  filteredLlmModels: EMPTY_MODELS,
+  filteredAgentTurnModels: EMPTY_MODELS,
   navItems: [],
   syncKey: '',
   initialActiveIndex: -1,
@@ -369,10 +393,21 @@ export function filterModelPickerCatalog(
   query: string,
   rawTiers: ReadonlyArray<ModelTierCatalogEntry>,
   models: ReadonlyArray<HostModelEntry>,
+  excludeAgentTurnModels = false,
 ): ModelPickerFilteredCatalog {
   if (!open) return CLOSED_FILTERED_CATALOG
   const queryLower = query.toLowerCase()
-  const filteredTiers = rawTiers.filter((tier) => {
+  const modelsById = new Map<string, HostModelEntry>()
+  for (const model of models) modelsById.set(model.id, model)
+
+  const eligibleTiers = excludeAgentTurnModels
+    ? rawTiers.filter((tier) => !isAgentTurnTierEntry(tier, modelsById))
+    : rawTiers
+  const eligibleModels = excludeAgentTurnModels
+    ? models.filter((model) => !isAgentTurnModelEntry(model))
+    : models
+
+  const filteredTiers = eligibleTiers.filter((tier) => {
     if (!tier.available || tier.disabled === true) return false
     if (queryLower === '') return true
     const tierRef = `${MODEL_TIER_PREFIX}/${tier.id}`
@@ -382,19 +417,28 @@ export function filterModelPickerCatalog(
       (tier.description?.toLowerCase().includes(queryLower) ?? false)
     )
   })
-  const filteredModels = models.filter(
+  const matchingModels = eligibleModels.filter(
     (model) => model.available && model.disabled !== true && model.id.toLowerCase().includes(queryLower),
   )
+  const filteredLlmModels: HostModelEntry[] = []
+  const filteredAgentTurnModels: HostModelEntry[] = []
+  for (const model of matchingModels) {
+    if (isAgentTurnModelEntry(model)) filteredAgentTurnModels.push(model)
+    else filteredLlmModels.push(model)
+  }
+  const filteredModels = [...filteredLlmModels, ...filteredAgentTurnModels]
   const navItems: Array<{ id: string }> = [
     ...filteredTiers.map((tier) => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}` })),
     ...filteredModels.map((model) => ({ id: model.id })),
   ]
   const allUnavailable =
-    models.every((model) => !model.available || model.disabled === true) &&
-    rawTiers.every((tier) => !tier.available || tier.disabled === true)
+    eligibleModels.every((model) => !model.available || model.disabled === true) &&
+    eligibleTiers.every((tier) => !tier.available || tier.disabled === true)
   return {
     filteredTiers,
     filteredModels,
+    filteredLlmModels,
+    filteredAgentTurnModels,
     navItems,
     syncKey: `${query}\0${navItems.map((item) => item.id).join('|')}`,
     initialActiveIndex: initialModelActiveIndex(navItems, query),
@@ -414,6 +458,7 @@ export interface UseModelPickerStateOptions {
   initialMode?: ModelPickerInitialMode
   showThinkingLevels: boolean
   allowTiers: boolean
+  excludeAgentTurnModels?: boolean
   disabled: boolean
   pending: boolean
   onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
@@ -464,6 +509,7 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     initialMode,
     showThinkingLevels,
     allowTiers,
+    excludeAgentTurnModels = false,
     disabled,
     pending,
     onNotice,
@@ -555,8 +601,8 @@ export function useModelPickerState(options: UseModelPickerStateOptions): ModelP
     [allowTiers, catalog?.modelTiers],
   )
   const filtered = useMemo(
-    () => filterModelPickerCatalog(open, query, rawTiers, models),
-    [open, query, rawTiers, models],
+    () => filterModelPickerCatalog(open, query, rawTiers, models, excludeAgentTurnModels),
+    [open, query, rawTiers, models, excludeAgentTurnModels],
   )
   const [activeIndex, setActiveIndex] = useState(-1)
   const [activeLevelIndex, setActiveLevelIndex] = useState(-1)

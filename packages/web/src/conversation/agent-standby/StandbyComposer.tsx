@@ -42,7 +42,7 @@ import {
   buildComposerPlusMenuGroup,
 } from '../composer-shell-props.js'
 import { StandbyModelPicker } from '../StandbyControls.js'
-import { resolveStandbyEffectiveModel, setStandbyDraftInputMeta, updateStandbyDraft, getStandbyDraft, type StandbyDraftState } from '../standby-model.js'
+import { resolveStandbyEffectiveModel, setStandbyDraftInputMeta, updateStandbyDraft, getStandbyDraft, type StandbyDraftState, type StandbyModelDefaultEnv } from '../standby-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
 import { isComposerSubmitEnterEvent } from '../keybindings-model.js'
 import { useComposerAttachments } from '../use-composer-attachments.js'
@@ -75,6 +75,7 @@ interface StandbyComposerProps {
   draft: StandbyDraftState
   profile: Profile
   modelDefaults: ModelCatalogDefaults
+  modelDefaultEnv?: StandbyModelDefaultEnv
   envError: string | null
   anchored: boolean
   anchoredConversation: ConversationSummary | undefined
@@ -107,6 +108,7 @@ export function StandbyComposer({
   draft,
   profile,
   modelDefaults,
+  modelDefaultEnv,
   envError,
   anchored,
   anchoredConversation,
@@ -244,7 +246,9 @@ export function StandbyComposer({
     },
     [onApplySlashTemplate],
   )
-  const browseNodeId = draft.envCustomized ? (draft.envNodeId || 'local') : (profile.nodeId || 'local')
+  const browseNodeId = draft.envCustomized
+    ? (draft.envNodeId || 'local')
+    : (modelDefaultEnv?.nodeId || profile.nodeId || 'local')
 
   const standbyScope = useMemo(
     () => standbySkillScope(draft, profile),
@@ -419,6 +423,7 @@ export function StandbyComposer({
             draftKey={draftKey}
             draft={draft}
             profile={profile}
+            modelDefaultEnv={modelDefaultEnv}
             isSplit={isSplit}
             disabled={configLocked}
             onResetToDefault={onResetEnvToDefault}

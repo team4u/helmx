@@ -126,6 +126,8 @@
 .composer-model-scroll .popover-header { padding: 5px 8px 3px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; color: var(--fg-muted); }
 .composer-model-scroll .composer-model-row + .popover-header { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--line-2); }
 .composer-model-tier-icon { flex-shrink: 0; color: var(--fg-muted); }
+.composer-model-agent-icon { flex-shrink: 0; color: var(--fg-muted); }
+.composer-model-agent-badge { flex-shrink: 0; }
 
 .composer-model-popover .popover-item.composer-model-row {
   display: flex;

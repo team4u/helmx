@@ -26,6 +26,7 @@ import {
   resolveStandbyThinkingLevel,
   updateStandbyDraft,
   type StandbyDraftState,
+  type StandbyModelDefaultEnv,
 } from './standby-model.js'
 
 export interface StandbyModelPickerProps {
@@ -191,6 +192,7 @@ export interface StandbyEnvBarProps {
   draftKey: string
   draft: StandbyDraftState
   profile: Profile
+  modelDefaultEnv?: StandbyModelDefaultEnv
   disabled: boolean
   onResetToDefault: () => void
 }
@@ -199,6 +201,7 @@ export function StandbyEnvBar({
   draftKey,
   draft,
   profile,
+  modelDefaultEnv,
   disabled,
   onResetToDefault,
 }: StandbyEnvBarProps): React.JSX.Element {
@@ -231,13 +234,20 @@ export function StandbyEnvBar({
   }, [draft.envCustomized, draftKey, disabled, isMobile])
 
   if (!draft.envCustomized) {
+    const defaultNodeId =
+      modelDefaultEnv?.nodeId ??
+      (profile.nodeId !== undefined && profile.nodeId !== '' ? profile.nodeId : undefined)
+    const defaultCwd =
+      modelDefaultEnv?.nodeId !== undefined
+        ? (modelDefaultEnv.cwd ?? (modelDefaultEnv.nodeId === (profile.nodeId || 'local') ? profile.cwd : undefined))
+        : (modelDefaultEnv?.cwd ?? profile.cwd)
     return (
       <div className="composer-env-bar agent-standby-env-bar">
         <HelmxIcon name="monitor" size={12} />
         <span className="agent-standby-env-hint">
           {t('composer.standby.envFollowsProfile', {
-            node: profile.nodeId !== undefined && profile.nodeId !== '' ? t('composer.standby.envSuffix', { value: profile.nodeId }) : '',
-            cwd: profile.cwd ? t('composer.standby.envSuffix', { value: profile.cwd }) : '',
+            node: defaultNodeId !== undefined ? t('composer.standby.envSuffix', { value: defaultNodeId }) : '',
+            cwd: defaultCwd ? t('composer.standby.envSuffix', { value: defaultCwd }) : '',
           })}
         </span>
         <Button
@@ -248,8 +258,8 @@ export function StandbyEnvBar({
             pendingFocusKeyRef.current = draftKey
             updateStandbyDraft(draftKey, {
               envCustomized: true,
-              envNodeId: profile.nodeId || 'local',
-              envCwd: profile.cwd ?? '',
+              envNodeId: defaultNodeId || 'local',
+              envCwd: defaultCwd ?? '',
             })
           }}
         >

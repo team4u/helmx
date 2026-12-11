@@ -33,6 +33,7 @@ export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPicke
     tiersHeader: t('composer.model.tiersHeader'),
     tierRowTitle: t('composer.model.tierRowTitle'),
     listHeader: t('composer.model.listHeader'),
+    agentTurnHeader: t('composer.model.agentTurnHeader'),
     navHint: t('composer.kbd.navConfirm'),
     emptyCatalog: t('composer.model.emptyCatalog'),
     openModelsCenter: t('composer.model.openModelsCenter'),

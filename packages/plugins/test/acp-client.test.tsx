@@ -43,7 +43,17 @@ registerTerminalCssStub()
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
 const { AcpExecutionInspectSlot } = await import('../src/acp/client/execution-slot.tsx')
+const { AcpActiveTray } = await import('../src/acp/client/active-tray.tsx')
+const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')
+const { AcpTurnTraceSlot } = await import('../src/acp/client/turn-trace-slot.tsx')
+const { AcpProviderDetailSection } = await import('../src/acp/client/provider-detail-section.tsx')
 const { isAcpExternalExecution } = await import('../src/acp/client/execution-models.ts')
+const {
+  ACP_RUNTIME_SESSION_DOC,
+  ACP_TURNS_SESSION_DOC,
+  matchAcpTurnForAssistant,
+  resolveEffectiveAcpModel,
+} = await import('../src/acp/client/turn-models.ts')
 const {
   ACP_AGENTS_DOC,
   ACP_AGENT_PRESETS,
@@ -61,10 +71,17 @@ const ACP_CLIENT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../src/
 function createAcpUiHarness(opts?: {
   locale?: HelmxLocale
   docs?: Record<string, unknown>
+  sessionDocs?: Record<string, unknown>
+  models?: unknown
+  conversationId?: number
   onAction?: (actionId: string, input: unknown) => unknown | Promise<unknown>
 }) {
   const locale = opts?.locale ?? 'en'
   const docs = new Map<string, unknown>(Object.entries(opts?.docs ?? {}))
+  const sessionDocs = new Map<string, unknown>(Object.entries(opts?.sessionDocs ?? {}))
+  const sessionDocStateCache = new Map<string, { hasValue: boolean; value?: unknown; deleted: boolean; connected: boolean }>()
+  const EMPTY_SESSION_DOC_STATE = Object.freeze({ hasValue: false, deleted: false, connected: true })
+  const sessionDocListeners = new Set<() => void>()
   const nodes: NodeInfo[] = [
     { id: 'local', kind: 'local', online: true, hostname: 'dev-host', platform: 'linux' },
     { id: 'gpu-1', kind: 'byom', online: true, hostname: 'gpu-box', platform: 'linux' },
@@ -79,8 +96,19 @@ function createAcpUiHarness(opts?: {
     return { ok: true }
   }
 
+  const readSessionDoc = (docName: string, conversationId?: number): unknown => {
+    if (conversationId !== undefined && sessionDocs.has(`${conversationId}:${docName}`)) {
+      return sessionDocs.get(`${conversationId}:${docName}`)
+    }
+    if (conversationId !== undefined && sessionDocs.has(`${ACP_PLUGIN_ID}/${docName}@${conversationId}`)) {
+      return sessionDocs.get(`${ACP_PLUGIN_ID}/${docName}@${conversationId}`)
+    }
+    return sessionDocs.get(docName)
+  }
+
   const ctx: PluginClientContextType = {
     pluginId: ACP_PLUGIN_ID,
+    ...(opts?.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
     callAction: (actionId, input) => invokeAction(actionId, input),
     fetchRoute: async () => new Response('{}', { status: 200 }),
     submitInput: async () => {},
@@ -94,7 +122,7 @@ function createAcpUiHarness(opts?: {
     closeWorkbench: () => {},
     notify: (message, tone = 'info') => notifications.push({ message, tone }),
     getPluginDoc: async (docName) => docs.get(`${ACP_PLUGIN_ID}/${docName}`),
-    getPluginSessionDoc: async () => undefined,
+    getPluginSessionDoc: async (docName, convId) => readSessionDoc(docName, convId ?? opts?.conversationId),
     theme: 'light',
     locale,
     translate: (text) => resolveLocalizedText(text, locale),
@@ -127,13 +155,29 @@ function createAcpUiHarness(opts?: {
     listNodeDirs: async () => ({ path: '/workspace', entries: [] }),
     getProfiles: () => [],
     subscribeProfiles: () => () => {},
+    getModels: () => opts?.models,
+    subscribeModels: () => () => {},
     getPluginDocValue: (docKey: string) => docs.get(docKey),
     hasPluginDoc: (docKey: string) => docs.has(docKey),
     subscribePluginDoc: () => () => {},
     ensurePluginDoc: async (pid: string, name: string) => docs.get(`${pid}/${name}`),
-    getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: () => () => {},
-    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: true }),
+    getPluginSessionDoc: async (_pid: string, name: string, convId: number) => readSessionDoc(name, convId),
+    subscribeSessionDoc: (_key: { pluginId: string; docName: string; conversationId: number }, listener: () => void) => {
+      sessionDocListeners.add(listener)
+      return () => {
+        sessionDocListeners.delete(listener)
+      }
+    },
+    getSessionDocState: (key: { pluginId: string; docName: string; conversationId: number }) => {
+      const val = readSessionDoc(key.docName, key.conversationId)
+      if (val === undefined) return EMPTY_SESSION_DOC_STATE
+      const cacheKey = `${key.conversationId}:${key.docName}`
+      const cached = sessionDocStateCache.get(cacheKey)
+      if (cached !== undefined && cached.value === val) return cached
+      const next = { hasValue: true, value: val, deleted: false, connected: true }
+      sessionDocStateCache.set(cacheKey, next)
+      return next
+    },
     invokePluginAction: (_pid: string, actionId: string, input: unknown) => invokeAction(actionId, input),
     submitConversationInput: async () => {},
     openTarget: (target: string) => openScreenCalls.push(target),
@@ -155,6 +199,11 @@ function createAcpUiHarness(opts?: {
     actionCalls,
     openScreenCalls,
     notifications,
+    setSessionDoc: (key: string, value: unknown) => {
+      if (value === undefined) sessionDocs.delete(key)
+      else sessionDocs.set(key, value)
+      for (const listener of sessionDocListeners) listener()
+    },
     uiStore: new UiStateStore({ localStorage: null, sessionStorage: null }),
   }
 }
@@ -231,9 +280,17 @@ describe('builtin:acp Web UI & bundle checks', () => {
         pluginId: ACP_PLUGIN_ID,
         clientRoot: ACP_CLIENT_DIR,
         outDir,
-        modules: ['screen.tsx', 'settings.tsx', 'execution-slot.tsx'],
+        modules: [
+          'screen.tsx',
+          'settings.tsx',
+          'execution-slot.tsx',
+          'active-tray.tsx',
+          'composer-status.tsx',
+          'turn-trace-slot.tsx',
+          'provider-detail-section.tsx',
+        ],
       })
-      assert.equal(Object.keys(built.manifest.modules).length, 3)
+      assert.equal(Object.keys(built.manifest.modules).length, 7)
     } finally {
       await cleanupDir(outDir)
     }
@@ -638,6 +695,337 @@ describe('builtin:acp Web UI & bundle checks', () => {
       assert.ok(afterInputs.some((i) => i.value === 'NO_BROWSER'))
     } finally {
       drawerMounted.unmount()
+    }
+  })
+
+  test('AcpActiveTray (COMPOSER_DOCK_SLOT): renders live activeTurn, opens AcpExecutionDrawer, collapses on settle', async () => {
+    const activeTurn = {
+      turnId: 'acp_turn_1',
+      taskId: 42,
+      attempt: 1,
+      agentId: 'codex',
+      agentName: 'Codex CLI',
+      model: 'acp/codex/o3',
+      upstreamModelId: 'o3',
+      nodeId: 'local',
+      cwd: '/srv/repo',
+      status: 'running',
+      currentTool: 'edit src/app.ts',
+      completedToolCount: 3,
+      toolCalls: [
+        {
+          toolCallId: 'tc_1',
+          title: 'read_file',
+          status: 'completed',
+          inputPreview: '{"path":"src/app.ts"}',
+          outputPreview: 'export const x = 1',
+        },
+        {
+          toolCallId: 'tc_2',
+          title: 'edit src/app.ts',
+          status: 'running',
+          inputPreview: '{"path":"src/app.ts","diff":"+2"}',
+        },
+      ],
+      outputPreview: 'Updating app.ts...',
+      usage: { inputTokens: 1200, outputTokens: 340, totalTokens: 1540 },
+      mcpStatus: 'mounted',
+      assistantTimestamp: 1700000001000,
+      startedAt: 1700000000000,
+      updatedAt: 1700000001000,
+    }
+
+    const harness = createAcpUiHarness({
+      locale: 'zh-CN',
+      conversationId: 7,
+      sessionDocs: {
+        [`7:${ACP_TURNS_SESSION_DOC}`]: { activeTurn, turns: [] },
+      },
+    })
+
+    const mounted = mountUi(
+      React.createElement(AcpActiveTray, {
+        conversation: { id: 7 } as never,
+        inlineDrawer: true,
+      }),
+      harness,
+    )
+    try {
+      const trayBtn = mounted.container.querySelector<HTMLButtonElement>('.acp-active-tray-toggle')
+      assert.ok(trayBtn !== null, 'activeTurn non-null must render live tray button')
+      const text = trayBtn.textContent ?? ''
+      assert.ok(text.includes('Codex CLI'))
+      assert.ok(text.includes('edit src/app.ts'))
+      assert.ok(text.includes('3 步'))
+
+      // Clicking opens AcpExecutionDrawer with live tool calls & MCP status
+      await act(async () => {
+        trayBtn.click()
+      })
+      const drawerText = mounted.container.textContent ?? ''
+      assert.ok(drawerText.includes('read_file'))
+      assert.ok(drawerText.includes('MCP 已挂载'))
+      assert.ok(drawerText.includes('total 1,540'))
+      // Direct turn mode must not invoke inspect RPC
+      assert.equal(harness.actionCalls.length, 0)
+
+      // Close drawer, then settle activeTurn -> tray collapses to 0 DOM nodes
+      const closeBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => b.getAttribute('aria-label')?.includes('关闭') || b.getAttribute('aria-label')?.includes('Close'),
+      )
+      assert.ok(closeBtn !== undefined)
+      await act(async () => {
+        closeBtn.click()
+      })
+      await act(async () => {
+        harness.setSessionDoc(`7:${ACP_TURNS_SESSION_DOC}`, {
+          activeTurn: null,
+          turns: [{ ...activeTurn, status: 'completed', finishedAt: 1700000002000 }],
+        })
+      })
+      assert.ok(mounted.container.querySelector('.acp-active-tray') === null)
+    } finally {
+      mounted.unmount()
+    }
+  })
+
+  test('AcpComposerStatus (COMPOSER_STATUS_SLOT): hides on LLM models and renders honest processState + mcpStatus on ACP/tier', () => {
+    assert.deepEqual(
+      resolveEffectiveAcpModel('tier/coding', [{ id: 'coding', model: 'acp/codex/o3' }]),
+      { agentId: 'codex', modelId: 'o3', canonicalModel: 'acp/codex/o3' },
+    )
+    assert.equal(resolveEffectiveAcpModel('openai/gpt-4o', []), null)
+
+    const harnessLlm = createAcpUiHarness({
+      locale: 'zh-CN',
+      models: { models: [], modelTiers: [{ id: 'coding', model: 'acp/codex/o3', available: true }] },
+    })
+    const llmMount = mountUi(
+      React.createElement(AcpComposerStatus, { effectiveModel: 'openai/gpt-4o' }),
+      harnessLlm,
+    )
+    try {
+      assert.ok(llmMount.container.querySelector('.acp-composer-status') === null)
+    } finally {
+      llmMount.unmount()
+    }
+
+    const scenarios: Array<{
+      processState: 'warm' | 'standby'
+      mcpStatus: 'mounted' | 'unsupported' | 'hub_url_missing'
+      expectedState: string
+      expectedMcp: string
+    }> = [
+      { processState: 'warm', mcpStatus: 'mounted', expectedState: '热保活', expectedMcp: 'MCP 已挂载' },
+      { processState: 'standby', mcpStatus: 'unsupported', expectedState: '待启动', expectedMcp: '仅原生工具' },
+      { processState: 'warm', mcpStatus: 'hub_url_missing', expectedState: '热保活', expectedMcp: '远端未配置 Hub URL' },
+    ]
+
+    for (const sc of scenarios) {
+      const harness = createAcpUiHarness({
+        locale: 'zh-CN',
+        conversationId: 9,
+        models: { models: [], modelTiers: [{ id: 'coding', model: 'acp/codex/o3', available: true }] },
+        sessionDocs: {
+          [`9:${ACP_RUNTIME_SESSION_DOC}`]: {
+            agentId: 'codex',
+            agentName: 'Codex',
+            nodeId: 'gpu-1',
+            cwd: '/srv/repo',
+            processState: sc.processState,
+            mcpStatus: sc.mcpStatus,
+            updatedAt: 1700000001000,
+          },
+        },
+      })
+      const mounted = mountUi(
+        React.createElement(AcpComposerStatus, {
+          conversation: { id: 9, model: 'tier/coding' } as never,
+          effectiveModel: 'tier/coding',
+        }),
+        harness,
+      )
+      try {
+        const statusEl = mounted.container.querySelector('.acp-composer-status')
+        assert.ok(statusEl !== null)
+        const text = statusEl.textContent ?? ''
+        assert.ok(text.includes(sc.expectedState), `expected ${sc.expectedState} in "${text}"`)
+        assert.ok(text.includes(sc.expectedMcp), `expected ${sc.expectedMcp} in "${text}"`)
+        // Never fabricate percentage
+        assert.ok(!text.includes('%'))
+      } finally {
+        mounted.unmount()
+      }
+    }
+  })
+
+  test('AcpTurnTraceSlot: shows collapsed trace trigger for archived turn and opens AcpExecutionDrawer', async () => {
+    const archivedTurn = {
+      turnId: 'acp_turn_99',
+      taskId: 88,
+      attempt: 1,
+      agentId: 'claude',
+      agentName: 'Claude Code',
+      model: 'acp/claude/sonnet',
+      upstreamModelId: 'sonnet',
+      nodeId: 'local',
+      cwd: '/srv/app',
+      status: 'completed',
+      completedToolCount: 2,
+      toolCalls: [
+        { toolCallId: 'c1', title: 'bash', status: 'completed', inputPreview: 'pnpm test', outputPreview: 'PASS' },
+        { toolCallId: 'c2', title: 'edit', status: 'completed', inputPreview: 'a.ts', outputPreview: 'ok' },
+      ],
+      outputPreview: 'All tests pass.',
+      usage: { inputTokens: 800, outputTokens: 200, totalTokens: 1000 },
+      mcpStatus: 'mounted',
+      assistantTimestamp: 1700000099000,
+      startedAt: 1700000090000,
+      updatedAt: 1700000099000,
+      finishedAt: 1700000099000,
+    }
+    assert.equal(
+      matchAcpTurnForAssistant([archivedTurn as never], { responseId: 'acp_turn_99' })?.turnId,
+      'acp_turn_99',
+    )
+    assert.equal(
+      matchAcpTurnForAssistant([archivedTurn as never], { taskId: 88 })?.turnId,
+      'acp_turn_99',
+    )
+
+    const harness = createAcpUiHarness({
+      locale: 'zh-CN',
+      conversationId: 12,
+      sessionDocs: {
+        [`12:${ACP_TURNS_SESSION_DOC}`]: { activeTurn: null, turns: [archivedTurn] },
+      },
+    })
+
+    // While live=true, trigger stays hidden (live tray owns in-flight state)
+    const liveMount = mountUi(
+      React.createElement(AcpTurnTraceSlot, {
+        conversationId: 12,
+        responseId: 'acp_turn_99',
+        live: true,
+        inlineDrawer: true,
+      }),
+      harness,
+    )
+    try {
+      assert.ok(liveMount.container.querySelector('.acp-turn-trace-trigger') === null)
+    } finally {
+      liveMount.unmount()
+    }
+
+    const settledMount = mountUi(
+      React.createElement(AcpTurnTraceSlot, {
+        conversationId: 12,
+        responseId: 'acp_turn_99',
+        live: false,
+        inlineDrawer: true,
+      }),
+      harness,
+    )
+    try {
+      const btn = settledMount.container.querySelector<HTMLButtonElement>('.acp-turn-trace-trigger')
+      assert.ok(btn !== null)
+      assert.ok((btn.textContent ?? '').includes('ACP · 2 次工具调用'))
+      await act(async () => {
+        btn.click()
+      })
+      const text = settledMount.container.textContent ?? ''
+      assert.ok(text.includes('pnpm test'))
+      assert.ok(text.includes('total 1,000'))
+    } finally {
+      settledMount.unmount()
+    }
+  })
+
+  test('AcpProviderDetailSection (MODEL_PROVIDER_DETAIL_SECTION_SLOT): renders only for acp provider and navigates to screen', async () => {
+    const harness = createAcpUiHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: {
+          version: 1,
+          agents: [
+            {
+              id: 'claude',
+              name: 'Claude Code',
+              enabled: true,
+              defaultNodeId: 'local',
+              command: 'claude-agent-acp',
+              args: [],
+              env: {},
+              secretEnvKeys: [],
+              approvalMode: 'auto',
+              idleTimeoutSec: 600,
+              maxConcurrentSessions: 4,
+              selectedModels: [{ id: 'sonnet' }, { id: 'opus' }],
+            },
+            {
+              id: 'disabled-one',
+              name: 'Disabled Agent',
+              enabled: false,
+              defaultNodeId: 'local',
+              command: 'noop',
+              args: [],
+              env: {},
+              secretEnvKeys: [],
+              approvalMode: 'auto',
+              idleTimeoutSec: 600,
+              maxConcurrentSessions: 4,
+              selectedModels: [],
+            },
+          ],
+        },
+        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: {
+          byAgent: { claude: { active: 0, idle: 1 } },
+        },
+      },
+    })
+
+    // Non-ACP provider renders nothing
+    const otherMount = mountUi(
+      React.createElement(AcpProviderDetailSection, {
+        providerId: 'openai',
+        isDynamic: false,
+        isNew: false,
+      }),
+      harness,
+    )
+    try {
+      assert.equal(otherMount.container.textContent, '')
+    } finally {
+      otherMount.unmount()
+    }
+
+    // ACP provider renders enabled agents summary + shortcut to builtin:acp/acp
+    const acpMount = mountUi(
+      React.createElement(AcpProviderDetailSection, {
+        providerId: 'acp',
+        pluginId: ACP_PLUGIN_ID,
+        isDynamic: true,
+        isNew: false,
+      }),
+      harness,
+    )
+    try {
+      const text = acpMount.container.textContent ?? ''
+      assert.ok(text.includes('Claude Code'))
+      assert.ok(text.includes('2 个模型'))
+      assert.ok(text.includes('1 热保活'))
+      assert.ok(!text.includes('Disabled Agent'))
+
+      const manageBtn = [...acpMount.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('管理 ACP 代理'),
+      )
+      assert.ok(manageBtn !== undefined)
+      await act(async () => {
+        manageBtn.click()
+      })
+      assert.deepEqual(harness.openScreenCalls, ['screen:builtin:acp/acp'])
+    } finally {
+      acpMount.unmount()
     }
   })
 })

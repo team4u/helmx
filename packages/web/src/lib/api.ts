@@ -459,6 +459,12 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
     }
     const id = `${entry.provider}/${entry.modelId}`
     const levels = levelsRaw[id]
+    const executionMode =
+      entry.executionMode === 'agent_turn' || entry.executionMode === 'llm'
+        ? entry.executionMode
+        : undefined
+    const defaultNodeId = nonEmptyStr(entry.defaultNodeId)
+    const defaultCwd = nonEmptyStr(entry.defaultCwd)
     return {
       id,
       provider: entry.provider,
@@ -466,6 +472,9 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
       available: entry.available,
       ...(entry.disabled === true ? { disabled: true } : {}),
       ...(entry.contextWindow !== undefined ? { contextWindow: entry.contextWindow } : {}),
+      ...(executionMode !== undefined ? { executionMode } : {}),
+      ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
+      ...(defaultCwd !== undefined ? { defaultCwd } : {}),
       thinkingLevels:
         Array.isArray(levels) && levels.every((l) => typeof l === 'string') && levels.length > 0
           ? (levels as string[])
@@ -480,6 +489,12 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
       if (!nonEmptyStr(entry.id) || !nonEmptyStr(entry.model) || typeof entry.available !== 'boolean') {
         throw new Error('Invalid model tier entry format')
       }
+      const tierExecutionMode =
+        entry.executionMode === 'agent_turn' || entry.executionMode === 'llm'
+          ? entry.executionMode
+          : undefined
+      const tierDefaultNodeId = nonEmptyStr(entry.defaultNodeId)
+      const tierDefaultCwd = nonEmptyStr(entry.defaultCwd)
       modelTiers.push({
         id: entry.id!,
         model: entry.model!,
@@ -487,6 +502,9 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
         ...(entry.disabled === true ? { disabled: true } : {}),
         ...(nonEmptyStr(entry.thinkingLevel) ? { thinkingLevel: entry.thinkingLevel } : {}),
         ...(nonEmptyStr(entry.description) ? { description: entry.description } : {}),
+        ...(tierExecutionMode !== undefined ? { executionMode: tierExecutionMode } : {}),
+        ...(tierDefaultNodeId !== undefined ? { defaultNodeId: tierDefaultNodeId } : {}),
+        ...(tierDefaultCwd !== undefined ? { defaultCwd: tierDefaultCwd } : {}),
         ...(Array.isArray(entry.thinkingLevels) && entry.thinkingLevels.every((l) => typeof l === 'string')
           ? { thinkingLevels: entry.thinkingLevels }
           : {}),

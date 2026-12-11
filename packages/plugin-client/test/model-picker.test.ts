@@ -1099,3 +1099,147 @@ test('ModelPickerControl keyboard & ARIA: combobox/listbox roles, Home/End, Arro
     container.remove()
   }
 })
+
+test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, cpu trigger icon, and excludeAgentTurnModels', async () => {
+  const mixedCatalog: HostModelsSlice = {
+    models: [
+      {
+        id: 'openai/gpt-4o-mini',
+        provider: 'openai',
+        modelId: 'gpt-4o-mini',
+        available: true,
+        thinkingLevels: ['off', 'low'],
+      },
+      {
+        id: 'acp/codex/o3',
+        provider: 'acp',
+        modelId: 'codex/o3',
+        available: true,
+        executionMode: 'agent_turn',
+        thinkingLevels: ['off', 'high'],
+      },
+    ],
+    modelTiers: [
+      {
+        id: 'fast',
+        model: 'openai/gpt-4o-mini',
+        description: 'Fast LLM',
+        available: true,
+        thinkingLevels: ['off', 'low'],
+      },
+      {
+        id: 'coding',
+        model: 'acp/codex/o3',
+        description: 'External coding agent',
+        available: true,
+        executionMode: 'agent_turn',
+        thinkingLevels: ['off', 'high'],
+      },
+    ],
+  }
+  const handle: CatalogHandle = { slice: mixedCatalog, listeners: new Set() }
+  const port = makePort(handle)
+
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  try {
+    // 1. Trigger shows cpu icon for agent_turn model and tier resolving to agent_turn; omits for LLM
+    await act(async () => {
+      root.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: port },
+          e(ModelPickerControl, {
+            effectiveModel: 'acp/codex/o3',
+            activeThinkingLevel: '',
+            onApply: () => {},
+          }),
+        ),
+      )
+    })
+    const acpTrigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
+    assert.equal(acpTrigger.getAttribute('data-execution-mode'), 'agent_turn')
+    assert.ok(acpTrigger.querySelector('.composer-model-agent-icon') !== null)
+
+    await act(async () => {
+      root.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: port },
+          e(ModelPickerControl, {
+            effectiveModel: 'tier/coding',
+            activeThinkingLevel: '',
+            onApply: () => {},
+          }),
+        ),
+      )
+    })
+    const tierTrigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
+    assert.equal(tierTrigger.getAttribute('data-execution-mode'), 'agent_turn')
+    assert.ok(tierTrigger.querySelector('.composer-model-agent-icon') !== null)
+
+    // 2. LLM model omits cpu icon; open popover to inspect External agents group, ACP badge & tier subtitle
+    await act(async () => {
+      root.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: port },
+          e(ModelPickerControl, {
+            effectiveModel: 'openai/gpt-4o-mini',
+            activeThinkingLevel: '',
+            onApply: () => {},
+          }),
+        ),
+      )
+    })
+    const trigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
+    assert.equal(trigger.getAttribute('data-execution-mode'), null)
+    assert.ok(trigger.querySelector('.composer-model-agent-icon') === null)
+    await act(async () => {
+      trigger.click()
+    })
+    const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    const headers = [...popover.querySelectorAll('.popover-header')].map((h) => (h.textContent ?? '').trim())
+    assert.deepEqual(headers, ['Model tiers', 'Model list', 'External agents'])
+
+    const options = [...popover.querySelectorAll<HTMLElement>('[role="option"]')]
+    assert.equal(options.length, 4)
+    // Tier resolving to agent_turn carries ACP indicator in subtitle
+    const codingTierRow = options.find((opt) => (opt.textContent ?? '').includes('tier/coding'))!
+    assert.equal(codingTierRow.getAttribute('data-execution-mode'), 'agent_turn')
+    assert.ok((codingTierRow.querySelector('.composer-model-row-source')?.textContent ?? '').includes('ACP'))
+    // Concrete agent_turn model renders in External agents group with ACP badge
+    const acpModelRow = options.find((opt) => (opt.textContent ?? '').includes('acp/codex'))!
+    assert.equal(acpModelRow.getAttribute('data-execution-mode'), 'agent_turn')
+    assert.equal((acpModelRow.querySelector('.composer-model-agent-badge')?.textContent ?? '').trim(), 'ACP')
+
+    // 3. excludeAgentTurnModels={true} filters out both agent_turn models and tiers resolving to them
+    await act(async () => {
+      root.render(
+        e(
+          PluginClientHostContext.Provider,
+          { value: port },
+          e(ModelPickerControl, {
+            effectiveModel: 'openai/gpt-4o-mini',
+            activeThinkingLevel: '',
+            excludeAgentTurnModels: true,
+            onApply: () => {},
+          }),
+        ),
+      )
+    })
+    const filteredPopover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
+    const filteredHeaders = [...filteredPopover.querySelectorAll('.popover-header')].map((h) => (h.textContent ?? '').trim())
+    assert.deepEqual(filteredHeaders, ['Model tiers', 'Model list'])
+    const filteredOptions = [...filteredPopover.querySelectorAll<HTMLElement>('[role="option"]')]
+    assert.equal(filteredOptions.length, 2)
+    assert.ok(!filteredOptions.some((opt) => (opt.textContent ?? '').includes('tier/coding')))
+    assert.ok(!filteredOptions.some((opt) => (opt.textContent ?? '').includes('acp/codex')))
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+})

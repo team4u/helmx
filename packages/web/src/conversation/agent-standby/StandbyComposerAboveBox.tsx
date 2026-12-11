@@ -8,12 +8,13 @@ import { Button, HelmxIcon, Tooltip } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useStoreActions } from '../../lib/store-context.js'
 import { StandbyEnvBar } from '../StandbyControls.js'
-import type { StandbyDraftState } from '../standby-model.js'
+import type { StandbyDraftState, StandbyModelDefaultEnv } from '../standby-model.js'
 
 export interface StandbyComposerAboveBoxProps {
   draftKey: string
   draft: StandbyDraftState
   profile: Profile
+  modelDefaultEnv?: StandbyModelDefaultEnv
   isSplit?: boolean
   /** Environment / model config locked (sending or anchored to a persisted conversation). */
   disabled: boolean
@@ -22,7 +23,7 @@ export interface StandbyComposerAboveBoxProps {
   onRetry: () => void
 }
 
-export function StandbyComposerAboveBox({ draftKey, draft, profile, isSplit, disabled, onResetToDefault, onRetry }: StandbyComposerAboveBoxProps) {
+export function StandbyComposerAboveBox({ draftKey, draft, profile, modelDefaultEnv, isSplit, disabled, onResetToDefault, onRetry }: StandbyComposerAboveBoxProps) {
   const { openTarget } = useStoreActions()
   const { t } = useWebLocale()
   const conversationId = draft.conversationId
@@ -32,6 +33,7 @@ export function StandbyComposerAboveBox({ draftKey, draft, profile, isSplit, dis
         draftKey={draftKey}
         draft={draft}
         profile={profile}
+        modelDefaultEnv={modelDefaultEnv}
         disabled={disabled}
         onResetToDefault={onResetToDefault}
       />

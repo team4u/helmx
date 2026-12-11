@@ -15,7 +15,8 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
+import { CONVERSATION_TURN_AUX_SLOT, type ConversationEntry, type ConversationLive, type ConversationSummary } from '@helmx/protocol'
+import { normalizeModelCatalogInfo } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
   assistantModelFullLabel,
@@ -29,6 +30,7 @@ import {
 } from '../src/conversation/timeline-model.js'
 import { makeTestStore as makeMockStore } from './helpers/store.js'
 import { HostStoreProviders } from './helpers/host-store.js'
+import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 
 const enT = createWebTranslator('en')
 
@@ -528,4 +530,105 @@ test('ConversationTimeline：身份缺失不渲染边界与标签；busy 回合�
   )
   assert.ok(!working.includes('实际生成模型'), 'busy 回合不把待生成内容归属任何模型')
   assert.ok(!working.includes('model-boundary'))
+})
+
+test('normalizeModelCatalogInfo: preserves executionMode, defaultNodeId, and defaultCwd on models and modelTiers', () => {
+  const catalog = normalizeModelCatalogInfo({
+    models: [
+      {
+        provider: 'acp',
+        modelId: 'codex/o3',
+        available: true,
+        executionMode: 'agent_turn',
+        defaultNodeId: 'gpu-1',
+        defaultCwd: '/srv/repo',
+      },
+      {
+        provider: 'openai',
+        modelId: 'gpt-4o-mini',
+        available: true,
+      },
+    ],
+    thinkingLevels: { 'acp/codex/o3': ['off', 'high'] },
+    modelTiers: [
+      {
+        id: 'coding',
+        model: 'acp/codex/o3',
+        available: true,
+        executionMode: 'agent_turn',
+        defaultNodeId: 'gpu-1',
+        defaultCwd: '/srv/repo',
+      },
+    ],
+  })
+  assert.equal(catalog.models[0]?.executionMode, 'agent_turn')
+  assert.equal(catalog.models[0]?.defaultNodeId, 'gpu-1')
+  assert.equal(catalog.models[0]?.defaultCwd, '/srv/repo')
+  assert.equal(catalog.models[1]?.executionMode, undefined)
+  assert.equal(catalog.modelTiers?.[0]?.executionMode, 'agent_turn')
+  assert.equal(catalog.modelTiers?.[0]?.defaultNodeId, 'gpu-1')
+  assert.equal(catalog.modelTiers?.[0]?.defaultCwd, '/srv/repo')
+})
+
+test('AssistantTurn: mounts CONVERSATION_TURN_AUX_SLOT with anchorEntry metadata (responseId, timestamp, provider, model, isLive)', () => {
+  const received: Array<Record<string, unknown>> = []
+  function AuxProbe(props: Record<string, unknown>) {
+    received.push(props)
+    return e('span', { className: 'test-turn-aux-probe' }, String(props['responseId'] ?? ''))
+  }
+  seedPluginClientModule('test:aux-probe', 'aux.tsx', { AuxProbe })
+
+  const conv = makeSummary(5, 'idle')
+  const store = makeMockStore({
+    conversations: [conv],
+    uiContributions: [
+      {
+        pluginId: 'test:aux-probe',
+        surface: 'plugin.slot',
+        spec: {
+          id: 'aux-probe',
+          target: CONVERSATION_TURN_AUX_SLOT,
+          client: { module: 'aux.tsx', export: 'AuxProbe' },
+        },
+      },
+    ],
+  })
+
+  const entry: ConversationEntry = {
+    id: '42',
+    kind: 'pi.assistant',
+    taskId: 77,
+    model: [
+      {
+        role: 'assistant',
+        provider: 'acp',
+        model: 'codex/o3',
+        responseId: 'acp_turn_42',
+        timestamp: 1731234599000,
+        content: [{ type: 'text', text: 'Done.' }],
+        stopReason: 'stop',
+      },
+    ],
+  }
+  const html = renderToString(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(ConversationTimeline, {
+        conversation: conv,
+        detailEntries: [entry],
+        onRequestEdit: () => {},
+      }),
+    ),
+  )
+  assert.ok(html.includes('test-turn-aux-probe'))
+  assert.ok(html.includes('acp_turn_42'))
+  assert.equal(received.length, 1)
+  assert.equal(received[0]?.['entryId'], '42')
+  assert.equal(received[0]?.['taskId'], 77)
+  assert.equal(received[0]?.['provider'], 'acp')
+  assert.equal(received[0]?.['model'], 'codex/o3')
+  assert.equal(received[0]?.['responseId'], 'acp_turn_42')
+  assert.equal(received[0]?.['timestamp'], 1731234599000)
+  assert.equal(received[0]?.['isLive'], false)
 })

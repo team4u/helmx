@@ -825,4 +825,111 @@ describe('context-receipt-client-interactions', () => {
       container.remove()
     }
   })
+
+  test('hides ContextReceiptPill completely when conversation effective model has executionMode === agent_turn (direct or via tier)', async () => {
+    const receipt = makeReceipt({ seq: 3, outcome: 'ok' })
+    const harness = createSessionDocHarness({ latest: receipt, historyCount: 1 })
+    const modelsSlice = {
+      models: [
+        {
+          id: 'openai/gpt-5',
+          provider: 'openai',
+          modelId: 'gpt-5',
+          available: true,
+          thinkingLevels: ['off'],
+        },
+        {
+          id: 'acp/codex/o3',
+          provider: 'acp',
+          modelId: 'codex/o3',
+          available: true,
+          executionMode: 'agent_turn' as const,
+          thinkingLevels: ['off', 'high'],
+        },
+      ],
+      modelTiers: [
+        {
+          id: 'coding',
+          model: 'acp/codex/o3',
+          available: true,
+          executionMode: 'agent_turn' as const,
+        },
+      ],
+    }
+    const hostPortWithModels = {
+      ...harness.hostPort,
+      getModels: () => modelsSlice,
+      subscribeModels: () => () => {},
+    } as unknown as PluginClientHostPort
+    const { ctx } = makeCtx({ locale: 'en' })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      // 1. Direct agent_turn model suppresses LLM context pill even when stale contextUsage exists
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: hostPortWithModels },
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, {
+                conversation: {
+                  ...makeConv(10, { tokens: 50_000, contextWindow: 200_000 }),
+                  model: 'acp/codex/o3',
+                },
+              }),
+            ),
+          ),
+        )
+      })
+      assert.ok(container.querySelector('button.context-receipt-trigger') === null)
+
+      // 2. Tier resolving to agent_turn also suppresses LLM context pill
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: hostPortWithModels },
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, {
+                conversation: {
+                  ...makeConv(10, { tokens: 50_000, contextWindow: 200_000 }),
+                  model: 'tier/coding',
+                },
+              }),
+            ),
+          ),
+        )
+      })
+      assert.ok(container.querySelector('button.context-receipt-trigger') === null)
+
+      // 3. Ordinary LLM model renders the pill normally
+      await act(async () => {
+        root.render(
+          e(
+            PluginClientHostContext.Provider,
+            { value: hostPortWithModels },
+            e(
+              PluginClientContext.Provider,
+              { value: ctx },
+              e(ContextReceiptPill, {
+                conversation: makeConv(10, { tokens: 50_000, contextWindow: 200_000 }),
+              }),
+            ),
+          ),
+        )
+      })
+      assert.ok(container.querySelector('button.context-receipt-trigger') !== null)
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
 })
