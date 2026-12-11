@@ -341,6 +341,13 @@ export class PluginHostBackendFixtureBase implements PluginHostBackend {
     void args
     unsupported('host.issueScopedProcessToken')
   }
+
+  resolveTurnRequest(
+    ...args: Parameters<NonNullable<Port<'resolveTurnRequest'>>>
+  ): ReturnType<NonNullable<Port<'resolveTurnRequest'>>> {
+    void args
+    return undefined
+  }
 }
 
 /**
@@ -429,5 +436,6 @@ export function createPluginHostBackendFixture(): PluginHostBackend {
     onEvent: f(d.onEvent),
     emitEvent: f(d.emitEvent),
     issueScopedProcessToken: f(d.issueScopedProcessToken),
+    resolveTurnRequest: f(d.resolveTurnRequest),
   }
 }

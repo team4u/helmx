@@ -23,6 +23,7 @@ import type {
   HookResult,
   JsonSchema,
   MaybePromise,
+  TurnRequestContext,
 } from '@helmx/protocol'
 import {
   KERNEL_TOOL_PRESENTATION_META_SCHEMAS,
@@ -128,9 +129,20 @@ export class HookBridge {
   private readonly options: HookBridgeOptions
   private readonly lastConvergedPrefixes = new Map<number, ConvergedPromptPrefix>()
   private readonly frozenPrefixes = new Map<number, ConvergedPromptPrefix>()
+  private readonly activeTurnRequests = new WeakMap<AbortSignal, TurnRequestContext>()
 
   constructor(options: HookBridgeOptions) {
     this.options = options
+  }
+
+  /**
+   * Resolve read-only active turn request metadata registered in `GenerationTask.beforeRequest`
+   * keyed by the request's `AbortSignal`. Stateless calls (`completeSimple` / `completeText` / compaction)
+   * never pass through `beforeRequest` and always resolve `undefined`.
+   */
+  resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined {
+    if (signal === undefined) return undefined
+    return this.activeTurnRequests.get(signal)
   }
 
   /** Freeze `sourceConversationId`'s latest converged prompt prefix onto `targetConversationId` for byte-aligned cache reuse. */
@@ -236,13 +248,32 @@ export class HookBridge {
              */
             beforeRequest: async (request, api, context) => {
               const conversationId = api.conversationId
+              const signal = context.abortSignal
               this.options.onBeforeModelRequest?.({
-                signal: context.abortSignal,
+                signal,
                 conversationId,
                 taskId: api.taskId,
               })
               const summary = this.options.safeSummary(conversationId)
               if (!summary) return undefined
+              if (signal !== undefined) {
+                const attempt = Math.max(1, this.options.generationAttemptOf?.(conversationId) ?? 1)
+                this.activeTurnRequests.set(
+                  signal,
+                  Object.freeze({
+                    conversationId,
+                    taskId: api.taskId,
+                    attempt,
+                    nodeId: summary.nodeId ?? 'local',
+                    cwd: summary.cwd,
+                    profileId: summary.profileId,
+                    ...(summary.parentConversationId !== undefined
+                      ? { parentConversationId: summary.parentConversationId }
+                      : {}),
+                    ownedBy: summary.ownedBy ?? 'human',
+                  }),
+                )
+              }
               return this.transformBeforeTurn(request, summary, conversationId, api.taskId)
             },
             afterResponse: (message, api) => {

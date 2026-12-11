@@ -73,6 +73,7 @@ function coreBackend(runtime: RuntimeHostBackendSource): PluginHostCoreBackend {
         },
       }
     },
+    resolveTurnRequest: (signal) => runtime.resolveTurnRequest(signal),
   }
 }
 

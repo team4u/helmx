@@ -6,14 +6,25 @@
 import type { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { Provider } from '@earendil-works/pi-ai/models'
-import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
+import {
+  HelmxError,
+  MODEL_TIER_PREFIX,
+  type ModelExecutionMode,
+  type PluginProviderOptions,
+} from '@helmx/protocol'
 import type { ModelSource } from '../platform-ports.js'
 
 const builtinProviderIds = new Set(builtinProviders().map((p) => p.id))
 
+export interface RetiredRuntimeProviderState {
+  readonly owner: string | undefined
+  readonly options: PluginProviderOptions | undefined
+}
+
 export class RuntimeProviderTracker {
   private readonly providers = new Map<string, Provider>()
   private readonly owners = new Map<string, string>()
+  private readonly optionsByProvider = new Map<string, PluginProviderOptions>()
   private readonly usage = new Map<string, number>()
   private readonly retiring = new Set<string>()
 
@@ -46,6 +57,22 @@ export class RuntimeProviderTracker {
 
   ownerOf(id: string): string | undefined {
     return this.owners.get(id)
+  }
+
+  executionModeOf(id: string): ModelExecutionMode {
+    return this.optionsByProvider.get(id)?.executionMode ?? 'llm'
+  }
+
+  statelessCompletionErrorCodeOf(id: string): string {
+    return this.optionsByProvider.get(id)?.statelessCompletionErrorCode ?? 'stateless_completion_unsupported'
+  }
+
+  autoCompactionDisabledProviderIds(): string[] {
+    const ids: string[] = []
+    for (const [id, options] of this.optionsByProvider) {
+      if (options.disableAutoCompaction === true) ids.push(id)
+    }
+    return ids
   }
 
   /** Teardown preflight: rejects `409 plugin_has_live_tasks` while any owned runtime provider is in flight. */
@@ -83,20 +110,24 @@ export class RuntimeProviderTracker {
     return undefined
   }
 
-  addWrapped(provider: Provider, pluginId?: string): Provider {
+  addWrapped(provider: Provider, pluginId?: string, options?: PluginProviderOptions): Provider {
     const wrapped = this.wrap(provider)
     this.providers.set(provider.id, wrapped)
     if (pluginId !== undefined) this.owners.set(provider.id, pluginId)
+    if (options !== undefined) this.optionsByProvider.set(provider.id, Object.freeze({ ...options }))
+    else this.optionsByProvider.delete(provider.id)
     return wrapped
   }
 
   remove(providerId: string): void {
     this.providers.delete(providerId)
     this.owners.delete(providerId)
+    this.optionsByProvider.delete(providerId)
   }
 
-  beginRetire(providerId: string): string | undefined {
+  beginRetire(providerId: string): RetiredRuntimeProviderState {
     const owner = this.owners.get(providerId)
+    const options = this.optionsByProvider.get(providerId)
     if ((this.usage.get(providerId) ?? 0) > 0) {
       throw new HelmxError('plugin_has_live_tasks', `Provider '${providerId}' still has requests in flight`, 409, { providers: [providerId] })
     }
@@ -104,12 +135,14 @@ export class RuntimeProviderTracker {
     this.retiring.add(providerId)
     this.providers.delete(providerId)
     this.owners.delete(providerId)
-    return owner
+    this.optionsByProvider.delete(providerId)
+    return { owner, options }
   }
 
-  rollbackRetire(provider: Provider, owner: string | undefined): void {
+  rollbackRetire(provider: Provider, retired: RetiredRuntimeProviderState): void {
     this.providers.set(provider.id, provider)
-    if (owner !== undefined) this.owners.set(provider.id, owner)
+    if (retired.owner !== undefined) this.owners.set(provider.id, retired.owner)
+    if (retired.options !== undefined) this.optionsByProvider.set(provider.id, retired.options)
   }
 
   endRetire(providerId: string): void {

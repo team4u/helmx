@@ -9,6 +9,7 @@ import type {
   PluginSkillAsset,
   PluginSummary,
   ProcessTokenScope,
+  TurnRequestContext,
 } from '@helmx/protocol'
 import type { NodeForwardService } from '@helmx/envfabric'
 import type { ExecutionTargetPort } from './execution-ports.js'
@@ -96,4 +97,5 @@ export interface RuntimeHostBackendSource {
   ensurePluginSkill(asset: PluginSkillAsset, pluginId: string): Promise<void>
   onEvent(type: string, listener: (payload: unknown) => MaybePromise<void>): () => void
   emitHostEvent(type: string, payload: unknown, options?: { broadcast?: boolean }): MaybePromise<void>
+  resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined
 }

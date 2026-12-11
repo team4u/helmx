@@ -63,6 +63,7 @@ type SliceOwnership = [
     | 'onEvent'
     | 'emitEvent'
     | 'issueScopedProcessToken'
+    | 'resolveTurnRequest'
   >,
   Equal<keyof HelmxHostTriggerApi, 'dispatchTrigger'>,
   Equal<
@@ -118,6 +119,7 @@ type SignatureParity = [
   Equal<HelmxHostApi['onEvent'], HelmxHostCoreApi['onEvent']>,
   Equal<HelmxHostApi['emitEvent'], HelmxHostCoreApi['emitEvent']>,
   Equal<HelmxHostApi['issueScopedProcessToken'], HelmxHostCoreApi['issueScopedProcessToken']>,
+  Equal<HelmxHostApi['resolveTurnRequest'], HelmxHostCoreApi['resolveTurnRequest']>,
   Equal<HelmxHostApi['withFileLock'], HelmxHostEnvApi['withFileLock']>,
   Equal<HelmxHostApi['profiles'], HelmxHostProfilesPort>,
   Equal<HelmxHostApi['openTunnel'], HelmxHostOpenTunnelPort>,
@@ -131,6 +133,6 @@ test('ctx.host capability slices partition HelmxHostApi exactly, own their membe
   assert.deepEqual(partition, [true, true], 'slice key union must equal keyof HelmxHostApi with zero overlap')
   const ownership: SliceOwnership = [true, true, true, true, true, true, true, true]
   assert.deepEqual(ownership, [true, true, true, true, true, true, true, true], 'each slice must own its documented members')
-  const parity: SignatureParity = [true, true, true, true, true, true, true, true, true]
-  assert.deepEqual(parity, [true, true, true, true, true, true, true, true, true], 'slice members must keep the facade signatures')
+  const parity: SignatureParity = [true, true, true, true, true, true, true, true, true, true]
+  assert.deepEqual(parity, [true, true, true, true, true, true, true, true, true, true], 'slice members must keep the facade signatures')
 })

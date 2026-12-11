@@ -5,7 +5,7 @@
  * `UI_SURFACES` is the single descriptor of every `ctx.ui` surface (see the registry section).
  */
 
-import type { ModelCatalog, Profile } from './assets.js'
+import type { ModelCatalog, ModelExecutionMode, Profile } from './assets.js'
 import type { ContextReference } from './context-reference.js'
 import type { ConversationAttachmentRef, ConversationEntry, ConversationScope, ConversationSummary, ToolResultTruncation, WhenBusy } from './conversation.js'
 import type { NodeInfo } from './env-rpc.js'
@@ -439,7 +439,11 @@ export const OVERVIEW_CARD_META_SLOT = 'builtin:overview/card-meta' as const
  * Contribution components receive PreviewToolbarSlotProps and render compact sm (28px) action buttons next to copy/download. */
 export const PREVIEW_TOOLBAR_SLOT = 'builtin:preview/toolbar' as const
 
-/** Single source of truth of the 9 host-reserved sub-slot target identifiers. */
+/** Namespace reserved by the host conversation timeline assistant turn auxiliary area; does not imply a builtin:conversation plugin exists.
+ * Contribution components receive ConversationTurnAuxSlotProps and render compact auxiliary badges or drawer triggers below an assistant turn. */
+export const CONVERSATION_TURN_AUX_SLOT = 'builtin:conversation/turn-aux' as const
+
+/** Single source of truth of the 10 host-reserved sub-slot target identifiers. */
 export const HOST_SLOT_TARGETS = [
   PROFILE_DETAIL_SECTION_SLOT,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -450,6 +454,7 @@ export const HOST_SLOT_TARGETS = [
   COMPOSER_DOCK_SLOT,
   OVERVIEW_CARD_META_SLOT,
   PREVIEW_TOOLBAR_SLOT,
+  CONVERSATION_TURN_AUX_SLOT,
 ] as const
 
 export type HostSlotTarget = (typeof HOST_SLOT_TARGETS)[number]
@@ -464,7 +469,7 @@ export interface HostSlotCatalogEntry {
   readonly description: string
 }
 
-/** Single read-only protocol catalog of the 9 real host-mounted sub-slots. */
+/** Single read-only protocol catalog of the 10 real host-mounted sub-slots. */
 export const HOST_SLOT_CATALOG = Object.freeze([
   Object.freeze({
     target: PROFILE_DETAIL_SECTION_SLOT,
@@ -547,6 +552,15 @@ export const HOST_SLOT_CATALOG = Object.freeze([
     conversationContext: 'optional',
     description: 'Compact toolbar actions inside artifact and workspace-file previews (modal and right-stage surface)',
   }),
+  Object.freeze({
+    target: CONVERSATION_TURN_AUX_SLOT,
+    ownerPluginId: 'builtin:conversation',
+    slotName: 'turn-aux',
+    mode: 'list',
+    propsType: 'ConversationTurnAuxSlotProps',
+    conversationContext: 'required',
+    description: 'Compact auxiliary badges or drawer triggers rendered below an assistant turn in the conversation timeline',
+  }),
 ] as const satisfies readonly HostSlotCatalogEntry[])
 
 type _AssertAllHostSlotsCataloged =
@@ -625,6 +639,24 @@ export interface PreviewToolbarSlotProps {
   readonly textExceeded?: boolean
   /** Surface presentation (`modal` for PreviewModalShell, `surface` for PreviewSurfaceShell). */
   readonly surface: 'modal' | 'surface'
+}
+
+/** Props passed to plugin client.tsx components for the target: CONVERSATION_TURN_AUX_SLOT sub-slot. */
+export interface ConversationTurnAuxSlotProps {
+  /** Conversation owning this assistant turn. */
+  readonly conversation: ConversationSummary
+  /** Persisted `pi.assistant` anchor entry ID (stringified entry ID, if settled). */
+  readonly entryId?: string
+  /** Provider ID that produced this assistant turn (if known). */
+  readonly provider?: string
+  /** Model ID that produced this assistant turn (if known). */
+  readonly model?: string
+  /** Assistant message `responseId` (deterministic turn correlation ID emitted by providers, if present). */
+  readonly responseId?: string
+  /** Assistant message timestamp in epoch ms (if known). */
+  readonly timestamp?: number
+  /** Whether this turn is still actively streaming / live. */
+  readonly isLive?: boolean
 }
 
 /** commandPalette `target` wire limit; the registration boundary already rejects violations, this is the read-side guard. */
@@ -1166,6 +1198,12 @@ export interface HostModelEntry {
 
   /** Real known model context window (tokens); omitted when unknown. */
   contextWindow?: number
+  /** Model execution mode (omitted when `'llm'`; explicitly `'agent_turn'` for stateful agent-turn providers). */
+  executionMode?: ModelExecutionMode
+  /** Optional default compute node ID hint declared by a runtime provider model. */
+  defaultNodeId?: string
+  /** Optional default working directory hint declared by a runtime provider model. */
+  defaultCwd?: string
 }
 
 /**

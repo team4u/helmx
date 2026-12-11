@@ -2,7 +2,7 @@
  * Model configuration parsing, validation, and single-source defaults normalization helpers
  * (extracted from `model-registry.ts`).
  */
-import type { ModelCatalog, ModelTierCatalogEntry, ModelTierSpec } from '@helmx/protocol'
+import type { ModelCatalog, ModelExecutionMode, ModelTierCatalogEntry, ModelTierSpec } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
 import { THINKING_LEVELS } from './models.js'
 
@@ -156,6 +156,7 @@ export function buildModelTierCatalogEntries(
   catalog: ModelCatalog,
   tiers: Record<string, ModelTierSpec>,
   isModelDisabled: (providerId: string, modelId: string) => boolean,
+  executionModeOf?: (providerId: string) => ModelExecutionMode | undefined,
 ): ModelTierCatalogEntry[] {
   const modelMap = new Map<string, (typeof catalog.models)[number]>(
     catalog.models.map((m) => [`${m.provider}/${m.modelId}`, m]),
@@ -167,6 +168,9 @@ export function buildModelTierCatalogEntries(
     const primaryEntry = modelMap.get(spec.model)
     const thinkingLevels = catalog.thinkingLevels[spec.model]
     const available = primaryEntry !== undefined && primaryEntry.available === true && !primaryDisabled
+    const executionMode =
+      primaryEntry?.executionMode ??
+      (primaryTarget !== undefined ? executionModeOf?.(primaryTarget.provider) : undefined)
     modelTiers.push({
       id,
       model: spec.model,
@@ -175,6 +179,9 @@ export function buildModelTierCatalogEntries(
       available,
       ...(primaryDisabled ? { disabled: true } : {}),
       ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
+      ...(executionMode === 'agent_turn' ? { executionMode } : {}),
+      ...(primaryEntry?.defaultNodeId !== undefined ? { defaultNodeId: primaryEntry.defaultNodeId } : {}),
+      ...(primaryEntry?.defaultCwd !== undefined ? { defaultCwd: primaryEntry.defaultCwd } : {}),
     })
   }
   return modelTiers

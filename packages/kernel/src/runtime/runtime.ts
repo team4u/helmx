@@ -24,6 +24,7 @@ import {
   type ProcessTokenScope,
   type HubActivityCounts,
   type ConversationSummary,
+  type TurnRequestContext,
 } from '@helmx/protocol'
 import type {
   AccountPort,
@@ -286,6 +287,9 @@ export class KernelRuntime {
         this.models.modelThinkingLevelOf({ provider: providerId, modelId }),
       isDisabled: (providerId, modelId) => this.models.isModelDisabled(providerId, modelId),
     }))
+    this.init.setAutoCompactionDisabledModelsResolver(() =>
+      this.models.listAutoCompactionDisabledModelRefs(),
+    )
     this.init.setEnvResolver((target) => {
       const conversationId = target.conversationId as number
       if (this.store.isDeleted(conversationId)) {
@@ -337,7 +341,7 @@ export class KernelRuntime {
       redactText: (text) => this.stashService.redact(text),
       emitDiagnostic: (input) => this.emitDiagnostic(input),
       providers: {
-        register: (provider, pluginId) => this.models.registerRuntimeProvider(provider, pluginId),
+        register: (provider, pluginId, options) => this.models.registerRuntimeProvider(provider, pluginId, options),
         assertIdle: (pluginId) => this.models.assertRuntimeProvidersIdle(pluginId),
       },
       host: createPluginHostBackend(this, this.svc.pluginSecrets),
@@ -772,6 +776,11 @@ export class KernelRuntime {
 
   listPluginsSnapshot(): ReadonlyArray<PluginSummary> {
     return this.pluginHost !== undefined ? this.pluginHost.list() : []
+  }
+
+  /** Resolve read-only active turn request metadata keyed by the `GenerationTask.beforeRequest` `AbortSignal`. */
+  resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined {
+    return this.svc.hookBridge.resolveTurnRequest(signal)
   }
 
   /** External plugin management port (`undefined` when no provider was injected). */

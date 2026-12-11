@@ -11,6 +11,7 @@ import {
   type HookName,
   type HookOptions,
   type PluginConfigFieldSchema,
+  type PluginProviderOptions,
   type PluginServiceSpec,
   type UiSurfaceMethodName,
 } from '@helmx/protocol';
@@ -24,7 +25,7 @@ import type { PluginKvRegistry } from './kv-registry.js';
 import type { PluginChannelRegistry } from './channel-registry.js';
 import { assertValidId, idempotentRelease, jsonClone } from './shared.js';
 import { isPluginStateActive, resolveEffectiveConfig } from './lifecycle-helpers.js';
-import { assertValidProviderShape } from './provider-coordinator.js';
+import { assertValidProviderShape, normalizePluginProviderOptions } from './provider-coordinator.js';
 import { wrapHostApi, type HostApiDependencies } from './host-api.js';
 import { createHumanChannelHandle, normalizeHumanChannelSpec } from './human-channel.js';
 import type {
@@ -361,13 +362,18 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
       });
     },
 
-    provider: (provider: Provider) => {
+    provider: (provider: Provider, options?: PluginProviderOptions) => {
       assertOpen(`declare provider ${(provider as { id?: unknown })?.id ?? '<unknown>'}`);
       assertValidProviderShape(pluginId, provider);
+      const normalizedOptions = normalizePluginProviderOptions(`Plugin ${pluginId}`, provider.id, options);
       if (state.providers.some((p) => p.provider.id === provider.id)) {
         throw new HelmxError('duplicate_provider', `Plugin ${pluginId} declared duplicate provider ${provider.id}`, 409);
       }
-      state.providers.push({ provider, unregister: null });
+      state.providers.push({
+        provider,
+        ...(normalizedOptions !== undefined ? { options: normalizedOptions } : {}),
+        unregister: null,
+      });
     },
 
     ui,

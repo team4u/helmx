@@ -34,7 +34,14 @@ import {
   type Provider,
 } from '@earendil-works/pi-ai'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
-import { HelmxError, type ModelCatalog, type ModelCatalogEntry, type ModelProviderSummary, type ProviderConfig } from '@helmx/protocol'
+import {
+  HelmxError,
+  type ModelCatalog,
+  type ModelCatalogEntry,
+  type ModelExecutionMode,
+  type ModelProviderSummary,
+  type ProviderConfig,
+} from '@helmx/protocol'
 
 // Shared catalog entry types re-exported from `@helmx/protocol` (preserved here so existing consumer import paths keep working).
 export type { ModelCatalog, ModelCatalogEntry }
@@ -61,6 +68,10 @@ interface ModelGatewayOptions {
  */
 export interface HelmxModelSourceMeta {
   helmxContextWindowKnown?: boolean
+  /** Optional default compute node ID hint declared on a runtime provider model. */
+  helmxDefaultNodeId?: string
+  /** Optional default working directory hint declared on a runtime provider model. */
+  helmxDefaultCwd?: string
 }
 
 /** Returns a model's genuinely known context window only when positive, finite, and not flagged as a static default;
@@ -228,6 +239,7 @@ export async function listModelCatalog(
     compactionModel?: string
     compactionThinkingLevel?: string
     disabledModels?: Readonly<Record<string, readonly string[]>>
+    executionModeOf?: (providerId: string) => ModelExecutionMode | undefined
   },
 ): Promise<ModelCatalog> {
   const entries: ModelCatalogEntry[] = []
@@ -238,14 +250,27 @@ export async function listModelCatalog(
     const provider = providers[i]!
     const auth = authResults[i]
     const disabled = defaults?.disabledModels?.[provider.id]
+    const executionMode = defaults?.executionModeOf?.(provider.id)
     for (const model of models.getModels(provider.id)) {
       const contextWindow = knownContextWindowOf(model)
+      const sourceMeta = model as Model<Api> & HelmxModelSourceMeta
+      const defaultNodeId =
+        typeof sourceMeta.helmxDefaultNodeId === 'string' && sourceMeta.helmxDefaultNodeId.trim() !== ''
+          ? sourceMeta.helmxDefaultNodeId.trim()
+          : undefined
+      const defaultCwd =
+        typeof sourceMeta.helmxDefaultCwd === 'string' && sourceMeta.helmxDefaultCwd.trim() !== ''
+          ? sourceMeta.helmxDefaultCwd.trim()
+          : undefined
       entries.push({
         provider: provider.id,
         modelId: model.id,
         available: auth !== undefined,
         ...(contextWindow !== undefined ? { contextWindow } : {}),
         ...(disabled !== undefined && disabled.includes(model.id) ? { disabled: true } : {}),
+        ...(executionMode === 'agent_turn' ? { executionMode } : {}),
+        ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
+        ...(defaultCwd !== undefined ? { defaultCwd } : {}),
       })
       let levels = thinkingLevelsCache.get(model)
       if (levels === undefined) {
@@ -279,6 +304,8 @@ export interface ResolvedModelRef extends ModelRefParts {
   tierId?: string
   /** Preset thinking level carried by the resolved tier (if configured). */
   tierThinkingLevel?: string
+  /** Execution mode of the resolved concrete provider (omitted for `'llm'`; `'agent_turn'` for stateful agent-turn providers). */
+  executionMode?: ModelExecutionMode
 }
 
 /** Resolve default model reference; missing config fails explicitly instead of fabricating a model. */
@@ -378,10 +405,15 @@ export function clampThinkingLevelForModel(
 export interface CompactionModelResolution {
   model: string | undefined
   thinkingLevel?: string | undefined
-  /** Optional model-reference resolver (dereferences `tier/<id>` into concrete `{ provider, modelId, tierThinkingLevel }`). */
+  /** Optional model-reference resolver (dereferences `tier/<id>` into concrete `{ provider, modelId, tierThinkingLevel, executionMode }`). */
   resolveModelRef?: (
     ref: string,
-  ) => { provider: string; modelId: string; tierThinkingLevel?: string }
+  ) => {
+    provider: string
+    modelId: string
+    tierThinkingLevel?: string
+    executionMode?: ModelExecutionMode
+  }
   /** Per-model thinking default lookup (`config.json.modelThinkingLevels`); used only when no explicit compaction level is set. */
   modelThinkingLevel?: (providerId: string, modelId: string) => string | undefined
   isDisabled: (providerId: string, modelId: string) => boolean
@@ -460,11 +492,13 @@ export function wrapModelsForCompaction(
           let perModelDefault: string | undefined
           if (compactionRef) {
             let ref: ModelRefParts
+            let executionMode: ModelExecutionMode | undefined
             try {
               if (resolveModelRef !== undefined) {
                 const resolvedRef = resolveModelRef(compactionRef)
                 ref = { provider: resolvedRef.provider, modelId: resolvedRef.modelId }
                 tierThinkingLevel = resolvedRef.tierThinkingLevel
+                executionMode = resolvedRef.executionMode
               } else {
                 ref = parseModelRef(compactionRef)
               }
@@ -474,6 +508,14 @@ export function wrapModelsForCompaction(
                 model.provider,
                 model.id,
                 err instanceof Error ? err.message : String(err),
+              )
+            }
+            if (executionMode === 'agent_turn') {
+              return compactionErrorMessage(
+                model,
+                ref.provider,
+                ref.modelId,
+                `Compaction model ${ref.provider}/${ref.modelId} uses executionMode 'agent_turn' and does not support stateless summarization`,
               )
             }
             if (isDisabled(ref.provider, ref.modelId)) {

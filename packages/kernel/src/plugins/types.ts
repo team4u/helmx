@@ -29,6 +29,7 @@ import type {
   PluginDefinition,
   PluginDiagnosticError,
   PluginHumanChannelInfo,
+  PluginProviderOptions,
   PluginServiceSpec,
   PluginSkillAsset,
   WhenBusy,
@@ -60,7 +61,7 @@ export interface PluginConfigStore {
 
 export interface PluginProviderPort {
   /** Mount a provider and return an idempotent unregister callback (rejections must leave no partial state). */
-  register(provider: Provider, pluginId: string): Promise<() => Promise<void>>;
+  register(provider: Provider, pluginId: string, options?: PluginProviderOptions): Promise<() => Promise<void>>;
   /** Optional: preflight check for in-flight streams/refreshes before disabling/unloading; throws when busy (e.g. `plugin_has_live_tasks`). */
   assertIdle?(pluginId: string): void;
 }
@@ -87,10 +88,10 @@ export interface PluginProviderPort {
  *    (`listPlugins` / `listUi` / `listActions` / `invokeAction` / `prepareAction`).
  */
 
-/** Core domain: the public slice, with `isClosing` normalized to a function and optional catalog/token ports. */
+/** Core domain: the public slice, with `isClosing` normalized to a function and optional catalog/token/turn-request ports. */
 export interface PluginHostCoreBackend
-  extends Omit<HelmxHostCoreApi, 'isClosing' | 'listModels' | 'issueScopedProcessToken'>,
-    Partial<Pick<HelmxHostCoreApi, 'listModels' | 'issueScopedProcessToken'>> {
+  extends Omit<HelmxHostCoreApi, 'isClosing' | 'listModels' | 'issueScopedProcessToken' | 'resolveTurnRequest'>,
+    Partial<Pick<HelmxHostCoreApi, 'listModels' | 'issueScopedProcessToken' | 'resolveTurnRequest'>> {
   /** Host closing status (backing `ctx.host.isClosing` getter). */
   isClosing(): boolean
 }
@@ -259,7 +260,7 @@ export interface PluginHostBackend
 type PluginHostOptionalFunctionPorts = {
   [K in keyof PluginHostBackend as undefined extends PluginHostBackend[K]
     ? NonNullable<PluginHostBackend[K]> extends (...args: never[]) => unknown
-      ? Exclude<K, 'openTunnel' | 'openPipeProcess' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'issueScopedProcessToken'>
+      ? Exclude<K, 'openTunnel' | 'openPipeProcess' | 'withTargetLock' | 'scanNodeTree' | 'scopedFs' | 'issueScopedProcessToken' | 'resolveTurnRequest'>
       : never
     : never]: NonNullable<PluginHostBackend[K]>
 }
@@ -318,6 +319,7 @@ export interface ServiceEntry extends PluginServiceSpec {
 /** Provider entry collected during `definePlugin`, mounted on enable and unmounted in reverse order on disable. */
 export interface ProviderEntry {
   provider: Provider;
+  options?: PluginProviderOptions;
   /** Unregister callback returned after mount; `null` when unmounted. */
   unregister: (() => Promise<void>) | null;
 }

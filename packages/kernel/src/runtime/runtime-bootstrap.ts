@@ -173,6 +173,7 @@ export interface BootstrappedKernelContext {
   emitDiagnostic: KernelDiagnosticEmitter
   setModels(m: Models): void
   setCompactionModelResolver(fn: () => CompactionModelResolution): void
+  setAutoCompactionDisabledModelsResolver(fn: () => readonly string[]): void
   setStreamObserver(observer: ModelStreamObserver): void
   setEnvResolver(
     fn: (target: HarnessEnvTarget, context: Context) => ExecutionEnv | undefined | Promise<ExecutionEnv | undefined>,
@@ -337,6 +338,9 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
     const compactionResolverSlot: { current: () => CompactionModelResolution } = {
       current: () => ({ model: undefined, isDisabled: () => false }),
     }
+    const autoCompactionDisabledModelsSlot: { current: () => readonly string[] } = {
+      current: () => [],
+    }
     const compactionWrappedCache = new WeakMap<Models, Models>()
     const streamObserverSlot: { current: ModelStreamObserver | undefined } = { current: undefined }
     const streamWrappedCache = new WeakMap<Models, Models>()
@@ -361,9 +365,23 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
           ),
         env: (target, context) => envResolverSlot.current(target, context),
         registry,
-        settings: {
-          followUpMode: 'all',
-          steeringMode: 'all',
+        settings: () => {
+          const disabledRefs = autoCompactionDisabledModelsSlot.current()
+          if (disabledRefs.length === 0) {
+            return {
+              followUpMode: 'all',
+              steeringMode: 'all',
+            }
+          }
+          const modelOverrides: Record<string, { readonly enabled: false }> = {}
+          for (const ref of disabledRefs) {
+            modelOverrides[ref] = { enabled: false }
+          }
+          return {
+            followUpMode: 'all',
+            steeringMode: 'all',
+            compaction: { modelOverrides },
+          }
         },
         onReport: (report) => {
           const description =
@@ -421,6 +439,9 @@ export async function bootstrapKernelRuntime(options: KernelBootOptions): Promis
       },
       setCompactionModelResolver: (fn: () => CompactionModelResolution) => {
         compactionResolverSlot.current = fn
+      },
+      setAutoCompactionDisabledModelsResolver: (fn: () => readonly string[]) => {
+        autoCompactionDisabledModelsSlot.current = fn
       },
       setStreamObserver: (observer: ModelStreamObserver) => {
         streamObserverSlot.current = observer

@@ -3,7 +3,12 @@
  * validates tier ID uniqueness, resolves `tier/<id>` references, and propagates change notifications
  * and conversation alignments with structured diagnostics.
  */
-import type { ModelTiersCapability, ModelTierSpec, ProvidedCapability } from '@helmx/protocol'
+import type {
+  ModelExecutionMode,
+  ModelTiersCapability,
+  ModelTierSpec,
+  ProvidedCapability,
+} from '@helmx/protocol'
 import {
   HelmxError,
   MODEL_TIERS_CAPABILITY_ID,
@@ -30,6 +35,7 @@ export class ModelTiersCoordinator {
       readonly alignAllConversations: () => Promise<void>
       readonly isClosed: () => boolean
       readonly emitDiagnostic: KernelDiagnosticEmitter
+      readonly executionModeOf?: (providerId: string) => ModelExecutionMode | undefined
     },
   ) {}
 
@@ -190,10 +196,12 @@ export class ModelTiersCoordinator {
   resolveModelRef(ref: string): ResolvedModelRef {
     const parsed = parseModelRefOrThrow(ref)
     if (parsed.provider !== MODEL_TIER_PREFIX) {
+      const executionMode = this.deps.executionModeOf?.(parsed.provider)
       return {
         provider: parsed.provider,
         modelId: parsed.modelId,
         canonicalRef: `${parsed.provider}/${parsed.modelId}`,
+        ...(executionMode === 'agent_turn' ? { executionMode } : {}),
       }
     }
     const tier = this.getRegisteredTiers()[parsed.modelId]
@@ -214,6 +222,7 @@ export class ModelTiersCoordinator {
         { tierId: parsed.modelId, target: tier.model },
       )
     }
+    const executionMode = this.deps.executionModeOf?.(target.provider)
     return {
       provider: target.provider,
       modelId: target.modelId,
@@ -222,6 +231,7 @@ export class ModelTiersCoordinator {
       ...(tier.thinkingLevel !== undefined && tier.thinkingLevel !== ''
         ? { tierThinkingLevel: tier.thinkingLevel }
         : {}),
+      ...(executionMode === 'agent_turn' ? { executionMode } : {}),
     }
   }
 }

@@ -195,6 +195,7 @@ describe('host public mechanism suite', () => {
       () => captured!.setConversationRuntimeModel(1, { model: 'faux/faux-1' }),
       () => captured!.listModels(),
       () => captured!.refreshModels(),
+      () => captured!.resolveTurnRequest(),
       () => captured!.redact('x'),
       () => captured!.executionEnv('local', '/tmp').canonicalPath('/tmp/x', BACKGROUND_CONTEXT),
       () => captured!.withFileLock('/tmp/x', async () => 1),

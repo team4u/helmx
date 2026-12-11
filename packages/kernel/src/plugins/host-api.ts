@@ -27,6 +27,7 @@ import {
   type ScopedNodeFs,
   type ScopedProcessTokenHandle,
   type TargetPathRef,
+  type TurnRequestContext,
 } from '@helmx/protocol';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import {
@@ -598,6 +599,10 @@ export function wrapHostApi(
           release();
         },
       };
+    },
+    resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined {
+      guard('host.resolveTurnRequest');
+      return backend.resolveTurnRequest?.(signal);
     },
 
     // Trigger

@@ -619,6 +619,7 @@ export function assembleRuntimeServices(
       models: () => models.models,
       parseModelRefOrThrow: (ref) => models.parseModelRefOrThrow(ref),
       resolveModelRef: (ref) => models.resolveModelRef(ref),
+      statelessCompletionErrorCodeOf: (providerId) => models.statelessCompletionErrorCodeOf(providerId),
       assertModelEnabled: (provider, modelId) => models.assertModelEnabled(provider, modelId),
       trustedPlatformOf: trustedPlatformFromEnvFabric(envFabric),
       resolveForkCwd: (input) => {

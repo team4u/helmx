@@ -134,6 +134,8 @@ interface ConversationServiceOptions {
   readonly parseModelRefOrThrow: (ref: string) => { provider: string; modelId: string }
   /** Optional model-reference resolver (`ModelRegistry.resolveModelRef`); dereferences `tier/<id>` into concrete model + tier preset thinking level. */
   readonly resolveModelRef?: (ref: string) => ResolvedModelRef
+  /** Optional error code lookup for stateless completion rejections on `'agent_turn'` providers. */
+  readonly statelessCompletionErrorCodeOf?: (providerId: string) => string
   /** Disabled-model preflight check (ModelRegistry.assertModelEnabled; rejects selection and submission of disabled models). */
   readonly assertModelEnabled: (provider: string, modelId: string) => void
   /**
@@ -1127,6 +1129,7 @@ export class ConversationService {
           defaultModel: this.o.defaultModel,
           isModelDisabled: this.o.isModelDisabled ?? (() => false),
           resolveModelRef: this.o.resolveModelRef,
+          statelessCompletionErrorCodeOf: this.o.statelessCompletionErrorCodeOf,
         },
         stash: this.stash,
       },

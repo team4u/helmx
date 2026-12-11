@@ -214,6 +214,10 @@ export interface ModelTierSpec {
   description?: string
 }
 
+/** Execution mode of a model provider: `'llm'` (stateless LLM API, default) or `'agent_turn'` (stateful external agent turn driver with native tool loop, unsupported for stateless single-shot completions). */
+export const MODEL_EXECUTION_MODES = ['llm', 'agent_turn'] as const
+export type ModelExecutionMode = (typeof MODEL_EXECUTION_MODES)[number]
+
 /** Public model tier entry exposed in `GET /api/models` (`ModelCatalog.modelTiers`). */
 export interface ModelTierCatalogEntry extends ModelTierSpec {
   /** Tier identifier (addressed as `tier/<id>`). */
@@ -224,6 +228,12 @@ export interface ModelTierCatalogEntry extends ModelTierSpec {
   disabled?: boolean
   /** Supported thinking levels of the target model (omitted when target model is absent from catalog). */
   thinkingLevels?: string[]
+  /** Target model execution mode (omitted when `'llm'`; explicitly `'agent_turn'` for stateful agent-turn providers). */
+  executionMode?: ModelExecutionMode
+  /** Optional default compute node ID hint propagated from the resolved target model. */
+  defaultNodeId?: string
+  /** Optional default working directory hint propagated from the resolved target model. */
+  defaultCwd?: string
 }
 
 /** Public model catalog entry of `GET /api/models`. */
@@ -235,6 +245,12 @@ export interface ModelCatalogEntry {
   contextWindow?: number
   /** User explicitly disabled this model (catalog annotation; available still reflects credential usability — the two are independent). */
   disabled?: boolean
+  /** Model execution mode (omitted when `'llm'`; explicitly `'agent_turn'` for stateful agent-turn providers). */
+  executionMode?: ModelExecutionMode
+  /** Optional default compute node ID hint declared by a runtime provider model (used by standby composer when nodeId is not explicitly overridden). */
+  defaultNodeId?: string
+  /** Optional default working directory hint declared by a runtime provider model (paired with `defaultNodeId`). */
+  defaultCwd?: string
 }
 
 /** Full catalog of `GET /api/models`: model list + per-model thinking levels (off/minimal/low/medium/high/xhigh/max). */

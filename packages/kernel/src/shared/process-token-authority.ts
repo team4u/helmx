@@ -26,7 +26,7 @@ const RESTRICTED_PROCESS_TOKEN_PREFIX = 'hxr'
 const TOKEN_HEX_RE = /^[0-9a-f]{64}$/
 const NON_NEGATIVE_INT_RE = /^(?:0|[1-9]\d*)$/
 export const SCOPED_PRINCIPAL_RE = /^[A-Za-z0-9@._:/-]{1,128}$/
-export const MAX_SCOPED_ALLOW_ACTIONS = 128
+export const MAX_SCOPED_ALLOW_ACTIONS = 512
 
 /**
  * Actions permanently excluded from scoped (`hxr~`) process tokens and MCP tool exposure

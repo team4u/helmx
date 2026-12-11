@@ -11,7 +11,7 @@ import {
   type ScopedProcessTokenHandle,
 } from '@helmx/protocol'
 import { PluginHost } from '../src/plugins/index.js'
-import { ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
+import { MAX_SCOPED_ALLOW_ACTIONS, ProcessTokenAuthority } from '../src/shared/process-token-authority.js'
 import { SecretStash } from '../src/services/index.js'
 import { createPluginHostBackendFixture, MemoryDocStore } from '../src/testing.js'
 import { cleanupDir, makeTempDir } from './helpers.js'
@@ -123,6 +123,29 @@ test('ProcessTokenAuthority: rejects invalid inputs, wildcards, and permanently 
           nodeId: 'local',
           principal: 'plugin:ext:1',
           allowActions: ['ext.*'],
+        }),
+      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
+    )
+
+    // MAX_SCOPED_ALLOW_ACTIONS ceiling is 512 (covers full top-level MCP action set).
+    assert.equal(MAX_SCOPED_ALLOW_ACTIONS, 512)
+    const maxActions = Array.from({ length: MAX_SCOPED_ALLOW_ACTIONS }, (_, i) => `ext:bulk.act_${i}`)
+    const maxHandle = auth.createScopedProcessToken({
+      nodeId: 'local',
+      principal: 'plugin:builtin:bulk:top',
+      allowActions: maxActions,
+    })
+    const maxVerified = auth.verify(maxHandle.token)
+    assert.equal(maxVerified.kind, 'process')
+    assert.equal(maxVerified.kind === 'process' ? maxVerified.scope?.allowActions?.length : 0, 512)
+    maxHandle.dispose()
+
+    assert.throws(
+      () =>
+        auth.createScopedProcessToken({
+          nodeId: 'local',
+          principal: 'plugin:builtin:bulk:over',
+          allowActions: [...maxActions, 'ext:bulk.act_overflow'],
         }),
       (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
     )

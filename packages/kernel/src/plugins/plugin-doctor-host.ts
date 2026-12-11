@@ -136,6 +136,7 @@ function doctorBackend(): PluginHostBackend {
     onEvent: () => () => {},
     emitEvent: () => {},
     issueScopedProcessToken: () => unavailable('host.issueScopedProcessToken'),
+    resolveTurnRequest: () => unavailable('host.resolveTurnRequest'),
     withFileLock: <T,>(_path: string, fn: () => Promise<T>): Promise<T> => fn(),
     nodeIpc: undefined,
     openTunnel: undefined,

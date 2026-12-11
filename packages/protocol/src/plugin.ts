@@ -34,6 +34,7 @@ import type {
   PromptTemplate,
   SkillSummary,
   ModelCatalog,
+  ModelExecutionMode,
   ModelProvidersRefreshResult,
   ModelTierSpec,
 } from './assets.js'
@@ -747,6 +748,28 @@ export interface HelmxHostOpenPipeProcessPort {
   (nodeId: string, input: OpenPipeProcessInput, signal?: AbortSignal): Promise<PipeProcessHandle>
 }
 
+/** Optional execution & lifecycle declarations for a plugin-registered model `Provider` (`ctx.provider(provider, options?)`). */
+export interface PluginProviderOptions {
+  /** Defaults to `'llm'`; `'agent_turn'` marks a stateful agent-turn driver with its own native tool loop that does not support stateless single-shot text completions. */
+  readonly executionMode?: ModelExecutionMode
+  /** When `true`, the Harness dynamically disables automatic threshold compaction for all models belonging to this provider. */
+  readonly disableAutoCompaction?: boolean
+  /** Optional machine-readable error code thrown with HTTP `409` when stateless single-shot text completion (`completeText`) targets an `'agent_turn'` provider (defaults to `'stateless_completion_unsupported'`). */
+  readonly statelessCompletionErrorCode?: string
+}
+
+/** Read-only active turn request metadata exposed via `ctx.host.resolveTurnRequest(signal)` for requests originating from `GenerationTask.beforeRequest`. */
+export interface TurnRequestContext {
+  readonly conversationId: number
+  readonly taskId: number
+  readonly attempt: number
+  readonly nodeId: string
+  readonly cwd: string
+  readonly profileId: string
+  readonly parentConversationId?: number
+  readonly ownedBy: ConversationOwnership
+}
+
 /**
  * `ctx.host` 通用机制域：宿主关闭状态、全局脱敏、无工具文本补全、模型目录与事件总线。
  * 宿主未接线 `listModels` 时显式抛 501 `not_supported`。
@@ -822,6 +845,13 @@ export interface HelmxHostCoreApi {
    * revoked immediately on `handle.dispose()`, plugin disable/reload, or host shutdown.
    */
   issueScopedProcessToken(scope: ProcessTokenScope): ScopedProcessTokenHandle
+  /**
+   * Resolve the active turn's read-only request metadata keyed by the `AbortSignal` forwarded
+   * from `GenerationTask.beforeRequest` into `Provider.streamSimple`.
+   * Always returns `undefined` for stateless calls (`completeSimple` / `completeText` / compaction)
+   * or unknown/missing signals.
+   */
+  resolveTurnRequest(signal?: AbortSignal): TurnRequestContext | undefined
 }
 
 /** `ctx.host` 外部事件域：外部触发信封的统一投递入口（无显式目标时选最新无父链 human-owned assistant 会话）。 */
@@ -1419,7 +1449,7 @@ export interface HelmxPluginContext<TConfig = Record<string, unknown>> {
    *   失败（501），绝不静默丢弃或假装挂载。
    * Provider 类型来自 @earendil-works/pi-ai（type-only，protocol 零运行时新增依赖）。
    */
-  provider(provider: Provider): void
+  provider(provider: Provider, options?: PluginProviderOptions): void
 
   /** 前端 10 个全界面扩展点。 */
   ui: PluginUiRegistry

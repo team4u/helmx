@@ -9,6 +9,7 @@ import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
+  CONVERSATION_TURN_AUX_SLOT,
   HOST_SLOT_CATALOG,
   HOST_SLOT_TARGETS,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -37,11 +38,15 @@ test('PREVIEW_TOOLBAR_SLOT is exported and follows the builtin:preview/* namespa
   assert.equal(PREVIEW_TOOLBAR_SLOT, 'builtin:preview/toolbar')
 })
 
+test('CONVERSATION_TURN_AUX_SLOT is exported and follows the builtin:conversation/* namespace', () => {
+  assert.equal(CONVERSATION_TURN_AUX_SLOT, 'builtin:conversation/turn-aux')
+})
+
 test('MODEL_PROVIDER_DETAIL_SECTION_SLOT is exported and follows the builtin:model/* namespace', () => {
   assert.equal(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model/provider-detail-section')
 })
 
-test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 9 real host slots', () => {
+test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 10 real host slots', () => {
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT,
     MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -52,8 +57,9 @@ test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 9 real host
     COMPOSER_DOCK_SLOT,
     OVERVIEW_CARD_META_SLOT,
     PREVIEW_TOOLBAR_SLOT,
+    CONVERSATION_TURN_AUX_SLOT,
   ])
-  assert.equal(HOST_SLOT_CATALOG.length, 9)
+  assert.equal(HOST_SLOT_CATALOG.length, 10)
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)
   const seen = new Set<string>()
   for (const entry of HOST_SLOT_CATALOG) {

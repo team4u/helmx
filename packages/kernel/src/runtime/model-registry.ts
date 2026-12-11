@@ -10,11 +10,14 @@ import type { Models, Provider } from '@earendil-works/pi-ai/models'
 import type { ModelsStore } from '@earendil-works/pi-ai'
 import type {
   ModelCatalog,
+  ModelExecutionMode,
   ModelProvidersRefreshResult,
   ModelTierSpec,
+  PluginProviderOptions,
 } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
 import type { ModelDefaultsStore, ModelSource } from '../platform-ports.js'
+import { normalizePluginProviderOptions } from '../plugins/provider-coordinator.js'
 import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
@@ -118,6 +121,7 @@ export class ModelRegistry {
       alignAllConversations: this.alignAllConversations,
       isClosed: this.isClosed,
       emitDiagnostic,
+      executionModeOf: (providerId) => this.runtimeTracker.executionModeOf(providerId),
     })
     this.modelsCurrent = initialModels
     this.defaultModel = defaults.model
@@ -162,6 +166,7 @@ export class ModelRegistry {
   }
 
   async listModels(): Promise<ModelCatalog> {
+    const executionModeOf = (providerId: string): ModelExecutionMode => this.runtimeTracker.executionModeOf(providerId)
     const catalog = await listModelCatalog(this.modelsCurrent, {
       model: this.defaultModel,
       thinkingLevel: this.defaultThinkingLevel,
@@ -169,12 +174,41 @@ export class ModelRegistry {
       compactionModel: this.defaultCompactionModel,
       compactionThinkingLevel: this.defaultCompactionThinkingLevel,
       disabledModels: this.disabledModels,
+      executionModeOf,
     })
     const tiers = this.getRegisteredTiers()
     if (Object.keys(tiers).length > 0) {
-      catalog.modelTiers = buildModelTierCatalogEntries(catalog, tiers, (p, m) => this.isModelDisabled(p, m))
+      catalog.modelTiers = buildModelTierCatalogEntries(
+        catalog,
+        tiers,
+        (p, m) => this.isModelDisabled(p, m),
+        executionModeOf,
+      )
     }
     return catalog
+  }
+
+  /** Execution mode declared by the provider (`'agent_turn'` or `'llm'`). */
+  executionModeOf(providerId: string): ModelExecutionMode {
+    return this.runtimeTracker.executionModeOf(providerId)
+  }
+
+  /** Machine-readable 409 error code reported when stateless single-shot completion targets an `agent_turn` provider. */
+  statelessCompletionErrorCodeOf(providerId: string): string {
+    return this.runtimeTracker.statelessCompletionErrorCodeOf(providerId)
+  }
+
+  /** Canonical `'provider/modelId'` refs of all models owned by runtime providers with `disableAutoCompaction: true`. */
+  listAutoCompactionDisabledModelRefs(): string[] {
+    const providerIds = this.runtimeTracker.autoCompactionDisabledProviderIds()
+    if (providerIds.length === 0) return []
+    const refs: string[] = []
+    for (const providerId of providerIds) {
+      for (const model of this.modelsCurrent.getModels(providerId)) {
+        refs.push(`${providerId}/${model.id}`)
+      }
+    }
+    return refs
   }
 
   /** Collect active runtime model tiers from all mounted `'helmx.model-tiers'` capability providers. */
@@ -257,6 +291,14 @@ export class ModelRegistry {
     const trimmedCompaction = compactionModel?.trim()
     if (trimmedCompaction !== undefined && trimmedCompaction !== '') {
       const ref = this.resolveModelRef(trimmedCompaction)
+      if (ref.executionMode === 'agent_turn') {
+        throw new HelmxError(
+          'compaction_model_unsupported',
+          `Model '${trimmedCompaction}' (${ref.canonicalRef}) uses executionMode 'agent_turn' and cannot be configured as compactionModel`,
+          400,
+          { model: trimmedCompaction, canonicalRef: ref.canonicalRef, executionMode: ref.executionMode },
+        )
+      }
       checkEnabled(ref.provider, ref.modelId)
     }
     const normalizeLevel = (rawLevel: string | undefined): string | undefined => {
@@ -466,7 +508,11 @@ export class ModelRegistry {
   }
 
   /** Register a dynamic runtime provider (rejected on conflict or externally owned `Models`). */
-  async registerRuntimeProvider(provider: Provider, pluginId?: string): Promise<() => Promise<void>> {
+  async registerRuntimeProvider(
+    provider: Provider,
+    pluginId?: string,
+    options?: PluginProviderOptions,
+  ): Promise<() => Promise<void>> {
     this.assertWritable()
     if (this.externalModels) {
       throw new HelmxError(
@@ -478,12 +524,17 @@ export class ModelRegistry {
     if (typeof provider?.id !== 'string' || provider.id === '') {
       throw new HelmxError('validation_error', `Runtime provider ID must be a non-empty string: ${String(provider?.id)}`, 400)
     }
+    const normalizedOptions = normalizePluginProviderOptions(
+      pluginId !== undefined ? `Plugin ${pluginId}` : 'Runtime',
+      provider.id,
+      options,
+    )
     const registered = await this.enqueueModelsChange(async () => {
       const conflict = await this.runtimeTracker.findConflict(provider.id)
       if (conflict !== undefined) {
         throw new HelmxError('runtime_provider_conflict', conflict, 409)
       }
-      const wrapped = this.runtimeTracker.addWrapped(provider, pluginId)
+      const wrapped = this.runtimeTracker.addWrapped(provider, pluginId, normalizedOptions)
       try {
         await this.rebuildModelsLocked()
       } catch (error) {
@@ -508,11 +559,11 @@ export class ModelRegistry {
     if (this.externalModels) return
     await this.enqueueModelsChange(async () => {
       if (this.runtimeTracker.get(provider.id) !== provider) return
-      const owner = this.runtimeTracker.beginRetire(provider.id)
+      const retired = this.runtimeTracker.beginRetire(provider.id)
       try {
         await this.rebuildModelsLocked()
       } catch (error) {
-        this.runtimeTracker.rollbackRetire(provider, owner)
+        this.runtimeTracker.rollbackRetire(provider, retired)
         throw error
       } finally {
         this.runtimeTracker.endRetire(provider.id)

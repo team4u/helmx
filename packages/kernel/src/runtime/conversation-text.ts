@@ -2,7 +2,7 @@
  * Out-of-band single-shot text completion helper against a conversation's effective model.
  */
 import type { Models } from '@earendil-works/pi-ai'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type ModelExecutionMode } from '@helmx/protocol'
 import { requireModelRef } from './models.js'
 import type { HelmxStore } from './store.js'
 
@@ -22,7 +22,14 @@ export async function completeConversationTextHelper(
       isModelDisabled(providerId: string, modelId: string): boolean
       resolveModelRef?(
         ref: string,
-      ): { provider: string; modelId: string; canonicalRef: string; tierThinkingLevel?: string }
+      ): {
+        provider: string
+        modelId: string
+        canonicalRef: string
+        tierThinkingLevel?: string
+        executionMode?: ModelExecutionMode
+      }
+      statelessCompletionErrorCodeOf?(providerId: string): string
     }
     stash: { redact(text: string): string }
   },
@@ -82,6 +89,16 @@ export async function completeConversationTextHelper(
   }
   if (deps.models.isModelDisabled(ref.provider, ref.modelId)) {
     throw new HelmxError('model_disabled', `Model ${ref.provider}/${ref.modelId} is disabled; cannot run text completion`, 409, { model: effective })
+  }
+  if ('executionMode' in ref && ref.executionMode === 'agent_turn') {
+    const code = deps.models.statelessCompletionErrorCodeOf?.(ref.provider) ?? 'stateless_completion_unsupported'
+    const canonicalRef = `${ref.provider}/${ref.modelId}`
+    throw new HelmxError(
+      code,
+      `Model ${canonicalRef} uses executionMode 'agent_turn' and does not support stateless text completion`,
+      409,
+      { model: effective, canonicalRef, executionMode: ref.executionMode },
+    )
   }
   input.signal?.throwIfAborted()
   const message = await deps.models.models.completeSimple(

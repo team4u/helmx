@@ -2,7 +2,13 @@
  * Coordinates mounting, unmounting, and lifecycle guards for plugin model `Provider`s.
  */
 import type { Provider } from '@earendil-works/pi-ai';
-import { HelmxError, isPlainObject } from '@helmx/protocol';
+import {
+  HelmxError,
+  MODEL_EXECUTION_MODES,
+  isPlainObject,
+  type ModelExecutionMode,
+  type PluginProviderOptions,
+} from '@helmx/protocol';
 import {
   toJsonSafeError,
   type JsonSafeErrorInfo,
@@ -34,6 +40,65 @@ export function assertValidProviderShape(pluginId: string, provider: Provider): 
       throw fail(`(${id}) is missing ${fn} function`);
     }
   }
+}
+
+const VALID_EXECUTION_MODES: ReadonlySet<string> = new Set<string>(MODEL_EXECUTION_MODES);
+const ERROR_CODE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * Validates and normalizes optional `PluginProviderOptions` declared via `ctx.provider(provider, options?)`
+ * or `ModelRegistry.registerRuntimeProvider(provider, pluginId, options?)`.
+ */
+export function normalizePluginProviderOptions(
+  ownerLabel: string,
+  providerId: string,
+  options: PluginProviderOptions | undefined,
+): PluginProviderOptions | undefined {
+  if (options === undefined) return undefined;
+  const fail = (detail: string): HelmxError =>
+    new HelmxError(
+      'invalid_provider_spec',
+      `${ownerLabel} declared provider (${providerId}) options ${detail}`,
+      400,
+      { providerId },
+    );
+  if (!isPlainObject(options)) throw fail('must be a plain object');
+  const rawMode = (options as Record<string, unknown>)['executionMode'];
+  let executionMode: ModelExecutionMode | undefined;
+  if (rawMode !== undefined) {
+    if (typeof rawMode !== 'string' || !VALID_EXECUTION_MODES.has(rawMode)) {
+      throw fail(`executionMode must be one of ${MODEL_EXECUTION_MODES.join(' | ')}`);
+    }
+    executionMode = rawMode as ModelExecutionMode;
+  }
+  const rawDisable = (options as Record<string, unknown>)['disableAutoCompaction'];
+  let disableAutoCompaction: boolean | undefined;
+  if (rawDisable !== undefined) {
+    if (typeof rawDisable !== 'boolean') {
+      throw fail('disableAutoCompaction must be a boolean');
+    }
+    disableAutoCompaction = rawDisable;
+  }
+  const rawErrorCode = (options as Record<string, unknown>)['statelessCompletionErrorCode'];
+  let statelessCompletionErrorCode: string | undefined;
+  if (rawErrorCode !== undefined) {
+    if (typeof rawErrorCode !== 'string' || !ERROR_CODE_PATTERN.test(rawErrorCode)) {
+      throw fail(`statelessCompletionErrorCode must match ${ERROR_CODE_PATTERN.source}`);
+    }
+    statelessCompletionErrorCode = rawErrorCode;
+  }
+  if (
+    executionMode === undefined &&
+    disableAutoCompaction === undefined &&
+    statelessCompletionErrorCode === undefined
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    ...(executionMode !== undefined ? { executionMode } : {}),
+    ...(disableAutoCompaction !== undefined ? { disableAutoCompaction } : {}),
+    ...(statelessCompletionErrorCode !== undefined ? { statelessCompletionErrorCode } : {}),
+  });
 }
 
 /**
@@ -74,7 +139,7 @@ export async function registerProviders(state: PluginState, port?: PluginProvide
   const mounted: ProviderEntry[] = [];
   try {
     for (const entry of state.providers) {
-      entry.unregister = await port.register(entry.provider, pluginId);
+      entry.unregister = await port.register(entry.provider, pluginId, entry.options);
       mounted.push(entry);
     }
   } catch (err) {
