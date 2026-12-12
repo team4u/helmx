@@ -58,6 +58,12 @@ type CallArgs<K extends CoreHttpRouteKey> = K extends OptionalInputKeys
   ? [input?: CoreRpcInput<K>, opts?: CoreRpcCallOptions]
   : [input: CoreRpcInput<K>, opts?: CoreRpcCallOptions]
 
+export interface CoreHttpRequestTarget {
+  readonly method: CoreHttpRouteDescriptor['method']
+  readonly path: string
+  readonly body: Record<string, unknown> | undefined
+}
+
 function queryEntriesOf(
   queryParams: CoreHttpRouteDescriptor['queryParams'],
 ): Array<readonly [queryKey: string, fieldName: string]> {
@@ -68,15 +74,23 @@ function queryEntriesOf(
   return Object.entries(queryParams as Readonly<Record<string, string>>)
 }
 
-function buildRouteTarget(
+/**
+ * Single source of truth for serializing a `CoreHttpRouteDescriptor` + input record into
+ * an HTTP `{ method, path, body }` request target (path interpolation, query encoding, and
+ * body stripping of consumed path/query fields). Shared by browser `createCoreRpcClient`
+ * and CLI `commandsFromOperations` / `requestCoreRoute`.
+ */
+export function buildCoreHttpRequestTarget(
   route: CoreHttpRouteDescriptor,
-  input: Record<string, unknown>,
-): { path: string; body: Record<string, unknown> | undefined } {
+  input: Readonly<Record<string, unknown>> = {},
+  onMissingPathParam?: (field: string) => never,
+): CoreHttpRequestTarget {
   const consumed = new Set<string>()
   const interpolated = route.path.replace(/:([A-Za-z0-9_]+)/g, (_m, param: string) => {
     const field = route.pathParams?.[param] ?? param
     const val = input[field]
     if (val === undefined || val === null) {
+      if (onMissingPathParam) onMissingPathParam(field)
       throw new CoreRpcError('validation_error', `Missing required path parameter "${field}"`, 400, { field })
     }
     consumed.add(field)
@@ -93,16 +107,16 @@ function buildRouteTarget(
   const path = queryStr.length > 0 ? `${interpolated}?${queryStr}` : interpolated
 
   const bodyMode = route.bodyMode ?? (route.method === 'GET' || route.method === 'DELETE' ? 'none' : 'required')
-  if (bodyMode === 'none') return { path, body: undefined }
+  if (bodyMode === 'none') return { method: route.method, path, body: undefined }
 
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(input)) {
     if (!consumed.has(k) && v !== undefined) body[k] = v
   }
   if (Object.keys(body).length === 0 && bodyMode === 'optional') {
-    return { path, body: undefined }
+    return { method: route.method, path, body: undefined }
   }
-  return { path, body }
+  return { method: route.method, path, body }
 }
 
 async function parseError(res: Response): Promise<CoreRpcError> {
@@ -190,8 +204,8 @@ export function createCoreRpcClient<TSnapshot extends CoreRpcAuthSnapshot = Core
     async call<K extends CoreHttpRouteKey>(key: K, ...args: CallArgs<K>): Promise<CoreRpcOutput<K>> {
       const [input, opts] = args as [Record<string, unknown> | undefined, CoreRpcCallOptions | undefined]
       const route = CORE_HTTP_ROUTES[key]
-      const { path, body } = buildRouteTarget(route, input ?? {})
-      return request<CoreRpcOutput<K>>(route.method, path, body, opts)
+      const { method, path, body } = buildCoreHttpRequestTarget(route, input ?? {})
+      return request<CoreRpcOutput<K>>(method, path, body, opts)
     },
     request,
     requestRaw,

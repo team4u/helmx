@@ -161,6 +161,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'SCHEMA_PRIMITIVES',
     'CORE_HTTP_ROUTES',
     'CoreRpcError',
+    'buildCoreHttpRequestTarget',
     'createCoreRpcClient',
     'FORWARD_ID_PATTERN',
     'FORWARD_ID_REGEX',

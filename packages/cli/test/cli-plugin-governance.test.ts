@@ -415,8 +415,8 @@ test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conver
   }
   const hub = await startMockHub(
     {
-      'GET /api/omnibox/search?q=nebula%20deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: response }),
-      'GET /api/omnibox/search?q=nebula%20deploy&conversationId=12': () => ({ body: response }),
+      'GET /api/omnibox/search?q=nebula+deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: response }),
+      'GET /api/omnibox/search?q=nebula+deploy&conversationId=12': () => ({ body: response }),
     },
     { autoRegisterCleanup: t },
   )
@@ -493,7 +493,7 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
   const encodedParams = encodeURIComponent('{"folder":"work"}')
   const hub = await startMockHub(
     {
-      [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=1`]: () => ({
+      [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=true`]: () => ({
         body: searchResponse,
       }),
       [`GET /api/omnibox/suggest?limit=5&locale=zh-CN&conversationId=12&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}`]: () => ({
@@ -599,9 +599,10 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
   assert.equal(minimalSuggest.code, 0, minimalSuggest.err)
   assert.deepEqual(JSON.parse(minimalSuggest.out), { surface: { kind: 'models' }, items: [] })
 
-  // Client-side validation rejects invalid inputs without contacting Hub
+  // Client-side validation rejects invalid inputs without contacting Hub (including multi-error precedence)
+  const envNoCurrent = makeCliEnv(hub.url, dir)
   const hitsBeforeBad = hub.recorded.hits.length
-  const badCases: Array<{ argv: string[]; expectedCode: string }> = [
+  const badCases: Array<{ argv: string[]; expectedCode: string; envObj?: NodeJS.ProcessEnv }> = [
     { argv: ['omnibox', 'suggest'], expectedCode: 'missing_required_flag' },
     { argv: ['omnibox', 'suggest', '--surface', 'bogus'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'suggest', '--surface', 'screen', 'extra'], expectedCode: 'unexpected_positional' },
@@ -609,13 +610,25 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
     { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{bad-json'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{"__proto__":"x"}'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'search', 'alpha', '--surface', 'nope'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--plugin', '\x01'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'search', 'alpha', '--surface-params', '[1,2]'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--limit', '0', '--current', '--conversation', '1'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--locale', 'bogus', '--current', '--conversation', '1'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--current', '--surface', 'bogus'], expectedCode: 'current_conversation_missing', envObj: envNoCurrent },
   ]
   for (const tc of badCases) {
-    const res = await runCliCaptured([...tc.argv, '--json'], env)
+    const res = await runCliCaptured([...tc.argv, '--json'], tc.envObj ?? env)
     assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
     const errPayload = JSON.parse(res.err) as { error?: { code?: string } }
     assert.equal(errPayload.error?.code, tc.expectedCode, `wrong error code for ${tc.argv.join(' ')}`)
   }
+  const convBeforeParams = await runCliCaptured(
+    ['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad', '--json'],
+    env,
+  )
+  assert.equal(convBeforeParams.code, 1)
+  const convBeforeParamsErr = JSON.parse(convBeforeParams.err) as { error?: { code?: string; message?: string } }
+  assert.equal(convBeforeParamsErr.error?.code, 'invalid_flag_value')
+  assert.equal(convBeforeParamsErr.error?.message, '--conversation must be a positive integer conversation ID')
   assert.equal(hub.recorded.hits.length, hitsBeforeBad)
 })

@@ -8,15 +8,18 @@
  * overrides, and `customHandlers` for composite commands (e.g. `nodes upgrade`).
  */
 import {
+  buildCoreHttpRequestTarget,
   compileValidator,
+  CORE_HTTP_ROUTES,
   formatValidationIssues,
-  type CoreOperationHttpSpec,
+  type CoreHttpRouteKey,
   type CoreOperationKey,
   type CoreOperationPositionalSpec,
   type CoreOperationSpec,
 } from '@helmx/protocol'
 import type { FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
+import type { HubClient } from '../hub-client.js'
 import {
   coercePositionalValue,
   flagsFromSchema,
@@ -49,6 +52,11 @@ export type CoreCliCoercePositional = (
   ctx: CommandContext,
 ) => unknown
 
+export type CoreCliParsePositionals = (
+  input: Record<string, unknown>,
+  ctx: CommandContext,
+) => void
+
 export interface CoreCliCustomCommandHandler {
   readonly description?: string
   readonly flags?: readonly FlagSpec[]
@@ -65,6 +73,8 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly skipSchemaValidation?: ReadonlySet<CoreOperationKey<TOps>>
   /** Optional HTTP response shape check after request, keyed by `spec.key`. */
   readonly validateResponse?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateResponse>>
+  /** Optional CLI-local help description override keyed by `spec.key` (replaces default protocol description + HTTP suffix). */
+  readonly description?: Partial<Record<CoreOperationKey<TOps>, string>>
   /** Optional extra CLI flags appended to or overriding schema-derived flags, keyed by `spec.key`. */
   readonly extraFlags?: Partial<Record<CoreOperationKey<TOps>, readonly FlagSpec[]>>
   /**
@@ -72,10 +82,17 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
    * flag stays schema-derived (type, auto-collection and alias mapping untouched); unknown flag names fail at build time.
    */
   readonly flagHelp?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
+  /**
+   * Optional flag display order keyed by `spec.key` (flag names without leading `--`).
+   * Listed flags appear first in the given order; unknown or duplicate names fail at build time.
+   */
+  readonly flagOrder?: Partial<Record<CoreOperationKey<TOps>, readonly string[]>>
   /** Optional per-operation positional coercion overrides keyed by `spec.key` -> `pos.field`. */
   readonly coercePositionals?: Partial<
     Record<CoreOperationKey<TOps>, Readonly<Record<string, CoreCliCoercePositional>>>
   >
+  /** Optional custom positional collector (e.g. joining multi-token `<query>`), replacing default positional binding. */
+  readonly parsePositionals?: Partial<Record<CoreOperationKey<TOps>, CoreCliParsePositionals>>
   /** Custom composite command handlers keyed by joined CLI command path (e.g. `'nodes upgrade'`). */
   readonly customHandlers?: Readonly<Record<string, CoreCliCustomCommandHandler>>
   /** Non-JSON / standalone domain commands appended cleanly alongside generated operations. */
@@ -113,14 +130,25 @@ function formatPositionalSynopsis(
     .join(' ')
 }
 
-function normalizeQueryEntries(
-  queryParams: CoreOperationHttpSpec['queryParams'],
-): Array<readonly [queryKey: string, fieldName: string]> {
-  if (!queryParams) return []
-  if (Array.isArray(queryParams)) {
-    return (queryParams as readonly string[]).map((name) => [name, name] as const)
-  }
-  return Object.entries(queryParams as Readonly<Record<string, string>>)
+function missingCliPathParam(field: string): never {
+  throw new CliError(`missing required path parameter ${field}`, 'missing_id')
+}
+
+/**
+ * Send a Core HTTP route request built from `CORE_HTTP_ROUTES[key]` (shared protocol target builder),
+ * eliminating hand-coded `/api/...` paths and `URLSearchParams` in composite `customHandlers`.
+ */
+export function requestCoreRoute<T = unknown>(
+  hub: HubClient,
+  key: CoreHttpRouteKey,
+  input: Readonly<Record<string, unknown>> = {},
+  opts?: { readonly timeoutMs?: number },
+): Promise<T> {
+  const { method, path, body } = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], input, missingCliPathParam)
+  return hub.request<T>(method, path, {
+    ...(body !== undefined ? { body } : {}),
+    ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+  })
 }
 
 function mergeFlagsWithOverrides(
@@ -169,48 +197,31 @@ function applyFlagHelpOverrides(
   })
 }
 
-function resolveHttpRequestTarget(
+/** Reorder merged flags into a stable CLI help order; unknown or duplicate names are a build-time contract error. */
+function applyFlagOrder(
   spec: CoreOperationSpec,
-  input: Record<string, unknown>,
-): { path: string; body: Record<string, unknown> | undefined } {
-  const consumedFields = new Set<string>()
-  const path = spec.http.path.replace(/:([A-Za-z0-9_]+)/g, (_match, paramName: string) => {
-    const fieldName = spec.http.pathParams?.[paramName] ?? paramName
-    const value = input[fieldName]
-    if (value === undefined) {
-      throw new CliError(`missing required path parameter ${fieldName}`, 'missing_id')
+  flags: FlagSpec[],
+  order: readonly string[] | undefined,
+): FlagSpec[] {
+  if (order === undefined) return flags
+  const byName = new Map(flags.map((flag) => [flag.name, flag] as const))
+  const ordered: FlagSpec[] = []
+  const seen = new Set<string>()
+  for (const name of order) {
+    const flag = byName.get(name)
+    if (flag === undefined || seen.has(name)) {
+      throw new CliError(
+        `flagOrder["${spec.key}"] contains unknown or duplicate flag "${name}" (available: ${[...byName.keys()].join(', ') || '(none)'})`,
+        'command_table_conflict',
+      )
     }
-    consumedFields.add(fieldName)
-    return encodeURIComponent(String(value))
-  })
-
-  const query = new URLSearchParams()
-  for (const [queryKey, fieldName] of normalizeQueryEntries(spec.http.queryParams)) {
-    const value = input[fieldName]
-    if (value !== undefined) {
-      query.set(queryKey, String(value))
-    }
-    consumedFields.add(fieldName)
+    seen.add(name)
+    ordered.push(flag)
   }
-  const queryText = query.toString()
-  const fullPath = queryText.length > 0 ? `${path}?${queryText}` : path
-
-  const bodyMode =
-    spec.http.bodyMode ?? (spec.http.method === 'GET' || spec.http.method === 'DELETE' ? 'none' : 'required')
-  if (bodyMode === 'none') {
-    return { path: fullPath, body: undefined }
+  for (const flag of flags) {
+    if (!seen.has(flag.name)) ordered.push(flag)
   }
-
-  const body: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(input)) {
-    if (!consumedFields.has(key) && value !== undefined) {
-      body[key] = value
-    }
-  }
-  if (Object.keys(body).length === 0 && bodyMode === 'optional') {
-    return { path: fullPath, body: undefined }
-  }
-  return { path: fullPath, body }
+  return ordered
 }
 
 function buildStandardCommand(
@@ -228,12 +239,18 @@ function buildStandardCommand(
   const properties = schemaPropertiesOf(spec.inputSchema) ?? {}
   const extraFlags = options.extraFlags?.[spec.key] ?? []
   const { flags, overriddenNames } = mergeFlagsWithOverrides(schemaFlags, extraFlags)
-  const finalFlags = applyFlagHelpOverrides(spec, flags, options.flagHelp?.[spec.key])
+  const finalFlags = applyFlagOrder(
+    spec,
+    applyFlagHelpOverrides(spec, flags, options.flagHelp?.[spec.key]),
+    options.flagOrder?.[spec.key],
+  )
   const positionalSynopsis = formatPositionalSynopsis(spec.cli.positional)
 
   return {
     path: [...spec.cli.command],
-    description: `${spec.cli.description ?? spec.description} (${spec.http.method} ${spec.http.path})`,
+    description:
+      options.description?.[spec.key] ??
+      `${spec.cli.description ?? spec.description} (${spec.http.method} ${spec.http.path})`,
     ...(finalFlags.length > 0 ? { flags: finalFlags } : {}),
     ...(positionalSynopsis !== undefined ? { positional: positionalSynopsis } : {}),
     async run(ctx: CommandContext) {
@@ -246,29 +263,34 @@ function buildStandardCommand(
           input[propName] = value
         }
       }
-      const positionalCoercers = options.coercePositionals?.[spec.key]
-      for (const [index, pos] of positionals.entries()) {
-        const raw = ctx.positionals[index]
-        const label = pos.label ?? pos.field
-        if (raw === undefined) {
-          if (pos.required === true && input[pos.field] === undefined) {
-            requirePositional(ctx.positionals, index, label, 'missing_id')
+      const customParsePositionals = options.parsePositionals?.[spec.key]
+      if (customParsePositionals !== undefined) {
+        customParsePositionals(input, ctx)
+      } else {
+        const positionalCoercers = options.coercePositionals?.[spec.key]
+        for (const [index, pos] of positionals.entries()) {
+          const raw = ctx.positionals[index]
+          const label = pos.label ?? pos.field
+          if (raw === undefined) {
+            if (pos.required === true && input[pos.field] === undefined) {
+              requirePositional(ctx.positionals, index, label, 'missing_id')
+            }
+            continue
           }
-          continue
+          const customCoerce = positionalCoercers?.[pos.field]
+          const coerced = customCoerce
+            ? customCoerce(raw, pos, ctx)
+            : coercePositionalValue(raw, label, properties[pos.field])
+          if (input[pos.field] !== undefined) {
+            throw new CliError(
+              `field "${pos.field}" specified by both flag and positional <${label}>: provide only one`,
+              'conflicting_positional',
+            )
+          }
+          input[pos.field] = coerced
         }
-        const customCoerce = positionalCoercers?.[pos.field]
-        const coerced = customCoerce
-          ? customCoerce(raw, pos, ctx)
-          : coercePositionalValue(raw, label, properties[pos.field])
-        if (input[pos.field] !== undefined) {
-          throw new CliError(
-            `field "${pos.field}" specified by both flag and positional <${label}>: provide only one`,
-            'conflicting_positional',
-          )
-        }
-        input[pos.field] = coerced
+        assertNoExtraPositionals(ctx.positionals, positionals.length)
       }
-      assertNoExtraPositionals(ctx.positionals, positionals.length)
 
       const validator = options.validateInput?.[spec.key]
       const validatedInput = validator ? (validator(input, ctx) ?? input) : input
@@ -281,9 +303,9 @@ function buildStandardCommand(
           )
         }
       }
-      const { path, body } = resolveHttpRequestTarget(spec, validatedInput)
+      const { method, path, body } = buildCoreHttpRequestTarget(spec.http, validatedInput, missingCliPathParam)
       const hub = await ctx.hub()
-      const result = await hub.request<unknown>(spec.http.method, path, {
+      const result = await hub.request<unknown>(method, path, {
         ...(body !== undefined ? { body } : {}),
         ...(spec.cli.timeoutMs !== undefined ? { timeoutMs: spec.cli.timeoutMs } : {}),
       })

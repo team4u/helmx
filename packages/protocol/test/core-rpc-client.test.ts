@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
 import {
+  buildCoreHttpRequestTarget,
   CORE_HTTP_ROUTES,
   CoreRpcError,
   createCoreRpcClient,
@@ -132,5 +133,35 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
     assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 81)
+  })
+
+  test('buildCoreHttpRequestTarget: shares path/query/body construction and supports custom missing-param error mapper', () => {
+    const target = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES['conversations.send'], {
+      conversationId: 12,
+      wait: true,
+      text: 'ping',
+    })
+    assert.deepEqual(target, {
+      method: 'POST',
+      path: '/api/conversations/12/input?wait=true',
+      body: { text: 'ping' },
+    })
+
+    const optEmpty = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES['conversations.reset'], {
+      conversationId: 12,
+    })
+    assert.deepEqual(optEmpty, {
+      method: 'POST',
+      path: '/api/conversations/12/reset',
+      body: undefined,
+    })
+
+    assert.throws(
+      () =>
+        buildCoreHttpRequestTarget(CORE_HTTP_ROUTES['skills.read'], { id: null }, (field) => {
+          throw new Error(`custom_missing:${field}`)
+        }),
+      /custom_missing:id/,
+    )
   })
 })

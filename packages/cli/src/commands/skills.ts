@@ -38,7 +38,7 @@ import {
 import { CliError } from '../errors.js'
 import { flagValue, type FlagSpec } from '../args.js'
 import type { HubClient } from '../hub-client.js'
-import { commandsFromOperations } from './from-operations.js'
+import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
 import { schemaFlag } from './schema-flag-overrides.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
@@ -47,6 +47,7 @@ import {
   printPlainText,
   printResult,
   readLocalTextFile,
+  repeatedValues,
   requirePositional,
   resolveConversationTarget,
 } from './shared.js'
@@ -125,7 +126,7 @@ async function runSkillsSave(ctx: CommandContext): Promise<void> {
     body['references'] = validateReferencesMap(ctx.flags.get('references'), '--references')
   }
 
-  const refFiles = (ctx.flags.get('reference-file') as string[] | undefined) ?? []
+  const refFiles = repeatedValues(ctx.flags, 'reference-file')
   if (refFiles.length > 0) {
     const merged: Record<string, string> = {
       ...((body['references'] as Record<string, string> | undefined) ?? {}),
@@ -159,7 +160,7 @@ async function runSkillsSave(ctx: CommandContext): Promise<void> {
   }
 
   const hub = await ctx.hub()
-  printResult(ctx, await hub.put<SkillSummary>(`/api/skills/${encodeURIComponent(id)}`, body))
+  printResult(ctx, await requestCoreRoute<SkillSummary>(hub, 'skills.save', { ...body, id }))
 }
 
 /** Skill scope flags shared by `skills list` and `skills read`. */
@@ -202,7 +203,10 @@ async function resolveSkillScope(flags: Map<string, unknown>, env: NodeJS.Proces
   if (current) {
     const conversationId = resolveConversationTarget(flags, undefined, env)
     // limit=1 keeps the detail payload light: only the summary's nodeId/cwd are read here
-    const detail = await hub.get<Record<string, unknown>>(`/api/conversations/${conversationId}?limit=1`)
+    const detail = await requestCoreRoute<Record<string, unknown>>(hub, 'conversations.get', {
+      conversationId,
+      limit: 1,
+    })
     if (detail === null || typeof detail !== 'object' || Array.isArray(detail)) {
       throw new CliError(`conversation ${conversationId} returned an invalid response (expected a detail object)`, 'invalid_response')
     }
@@ -547,13 +551,9 @@ async function runSkillsKits(ctx: CommandContext): Promise<void> {
   assertNoExtraPositionals(ctx.positionals, 0)
   const hub = await ctx.hub()
   const scope = await resolveSkillScope(ctx.flags, ctx.env, hub)
-  const params = new URLSearchParams()
-  if (scope !== undefined) {
-    params.set('nodeId', scope.nodeId)
-    if (scope.cwd !== undefined) params.set('cwd', scope.cwd)
-  }
-  const qs = params.toString()
-  const res = parseSkillKitsStatusResponse(await hub.get(`/api/skills/kits${qs !== '' ? `?${qs}` : ''}`))
+  const res = parseSkillKitsStatusResponse(
+    await requestCoreRoute(hub, 'skills.kits_status', scope ? { ...scope } : {}),
+  )
   if (ctx.json) {
     printResult(ctx, res)
     return
@@ -584,15 +584,14 @@ async function runSkillsKitsRecord(ctx: CommandContext): Promise<void> {
   if (ctx.flags.get('remove') === true) {
     body['remove'] = true
   }
-  const profiles = (ctx.flags.get('profile') as string[] | undefined) ?? []
+  const profiles = repeatedValues(ctx.flags, 'profile')
   if (profiles.length > 0) body['profiles'] = profiles
-  const templates = (ctx.flags.get('template') as string[] | undefined) ?? []
+  const templates = repeatedValues(ctx.flags, 'template')
   if (templates.length > 0) body['templates'] = templates
-  const plugins = (ctx.flags.get('plugin') as string[] | undefined) ?? []
+  const plugins = repeatedValues(ctx.flags, 'plugin')
   if (plugins.length > 0) body['plugins'] = plugins
 
-  const res = await hub.post(`/api/skills/kits/${encodeURIComponent(id)}/record`, body)
-  printResult(ctx, res)
+  printResult(ctx, await requestCoreRoute(hub, 'skills.kits_record', { ...body, id }))
 }
 
 async function runSkillsExportKit(ctx: CommandContext): Promise<void> {
@@ -630,12 +629,12 @@ async function runSkillsExportKit(ctx: CommandContext): Promise<void> {
   const versionFlag = flagValue<string>(ctx.flags, 'version')
   if (versionFlag !== undefined) body['version'] = versionFlag
 
-  const profiles = (ctx.flags.get('profile') as string[] | undefined) ?? []
+  const profiles = repeatedValues(ctx.flags, 'profile')
   if (profiles.length > 0) body['profiles'] = profiles
-  const templates = (ctx.flags.get('template') as string[] | undefined) ?? []
+  const templates = repeatedValues(ctx.flags, 'template')
   if (templates.length > 0) body['templates'] = templates
 
-  const pluginFlags = (ctx.flags.get('plugin') as string[] | undefined) ?? []
+  const pluginFlags = repeatedValues(ctx.flags, 'plugin')
   if (pluginFlags.length > 0) {
     body['plugins'] = pluginFlags.map(parseExportPluginFlag)
   }
@@ -647,7 +646,7 @@ async function runSkillsExportKit(ctx: CommandContext): Promise<void> {
   }
 
   const hub = await ctx.hub()
-  const exported = parseSkillKitExportResult(await hub.post('/api/skills/kits/export', body))
+  const exported = parseSkillKitExportResult(await requestCoreRoute(hub, 'skills.kits_export', body))
   const writtenFiles = await writeExportedKitFilesAtomically(targetDir, exported.files)
 
   if (ctx.json) {
@@ -690,14 +689,15 @@ export function skillsCommands(): CommandSpec[] {
           const hub = await ctx.hub()
           const scope = await resolveSkillScope(ctx.flags, ctx.env, hub)
           if (scope === undefined) {
-            const qs = q !== undefined ? `?q=${encodeURIComponent(q)}` : ''
-            printResult(ctx, await hub.get<SkillSummary[]>(`/api/skills${qs}`))
+            printResult(
+              ctx,
+              await requestCoreRoute<SkillSummary[]>(hub, 'skills.list', q !== undefined ? { q } : {}),
+            )
             return
           }
-          const params = new URLSearchParams({ nodeId: scope.nodeId })
-          if (scope.cwd !== undefined) params.set('cwd', scope.cwd)
-          if (q !== undefined) params.set('q', q)
-          const result = parseSkillCatalogResult(await hub.get(`/api/skills/scoped/catalog?${params.toString()}`))
+          const result = parseSkillCatalogResult(
+            await requestCoreRoute(hub, 'skills.catalog', { ...scope, ...(q !== undefined ? { q } : {}) }),
+          )
           if (ctx.json) {
             printResult(ctx, result)
             return
@@ -729,14 +729,11 @@ export function skillsCommands(): CommandSpec[] {
           const p = flagValue<string>(ctx.flags, 'path')
           const hub = await ctx.hub()
           const scope = await resolveSkillScope(ctx.flags, ctx.env, hub)
-          const params = new URLSearchParams()
-          if (p !== undefined) params.set('path', p)
-          if (scope !== undefined) {
-            params.set('nodeId', scope.nodeId)
-            if (scope.cwd !== undefined) params.set('cwd', scope.cwd)
-          }
-          const qs = params.toString()
-          const res = await hub.get<{ text: string }>(`/api/skills/${encodeURIComponent(id)}${qs !== '' ? `?${qs}` : ''}`)
+          const res = await requestCoreRoute<{ text: string }>(hub, 'skills.read', {
+            id,
+            ...(p !== undefined ? { path: p } : {}),
+            ...(scope ?? {}),
+          })
           if (typeof res?.text !== 'string') {
             throw new CliError('Hub returned an invalid skills read response (expected { text })', 'invalid_response')
           }
