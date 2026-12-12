@@ -13,7 +13,7 @@
  * Static per-file AST and CSS results are cached on disk (`node_modules/.cache/helmx-test-hygiene-cache.json`)
  * keyed by `(mtimeMs, size)` and invalidated automatically whenever the schema version or the
  * hygiene rule scripts change. Warm whole-repo runs avoid
- * loading TypeScript completely.
+ * loading TypeScript, @babel/parser, and PostCSS completely.
  *
  * Usage (pnpm needs the -- separator; this script accepts and skips a leading literal --
  * that pnpm passes through verbatim):

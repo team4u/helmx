@@ -590,3 +590,96 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
   }
   assert.deepEqual(cssViolations, [], `repo CSS files have hygiene violations:\n${cssViolations.join('\n')}`);
 });
+
+test('plugin-ui-hygiene AST scanners: handle TS generics/assertions, escaped newlines in templates, helper chains, nested CSS, and reject malformed input explicitly', () => {
+  const tsxViolations = scanPluginTsxUiHygiene(
+    'client/ast-edges.tsx',
+    `const id = <T,>(x: T) => x
+const cmp = (a: number, b: number) => a < b && a / b / 2 > 0
+const re = /<select>🚀/u
+const singleLineEscaped = \`hello\\n🚀\`
+const multiLineTpl = \`line1
+line2 🔥\`
+const unicodeEscape = 'ok \\u{1F680}'
+export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?: number; foo: { window: Window } }) {
+  foo.window.addEventListener('keydown', () => {})
+  /* helmx-hygiene-allow(no-raw-global-keydown-in-plugin): modal trap */
+  window.addEventListener('keydown', () => {})
+  globalThis?.window?.addEventListener?.(('keydown'), () => {})
+  return (
+    <div
+      className={clsx('ok', active && ('btn' as string))}
+      tabIndex={+2}
+      onKeyDown={(e) => (e.preventDefault(), e.stopPropagation())}
+    >
+      <span
+        className={['row', active ? 'input-sm' : 'ok'].filter(Boolean).join(' ')}
+        tabIndex={1_000}
+        onKeyDown={(e) => void e.stopPropagation()}
+      />
+      <p
+        className={('card' satisfies string)!}
+        tabIndex={\`4\`}
+        onKeyDown={async (e) => { return e?.stopImmediatePropagation() }}
+      />
+      <div
+        tabIndex={fallback ?? 5}
+        onKeyDown={(e) => { switch (e.key) { case 'Enter': e.stopPropagation(); } }}
+      />
+      <div
+        tabIndex={1.5}
+        onKeyDown={(e) => (e.key === 'Enter' ? e.stopPropagation() : undefined)}
+      />
+      {id(cmp(1, 2) && re.test('x') && singleLineEscaped && multiLineTpl && unicodeEscape)}
+    </div>
+  )
+}
+`,
+  );
+
+  assert.deepEqual(
+    tsxViolations.map((v) => ({ line: v.line, rule: v.rule })),
+    [
+      { line: 4, rule: 'no-ui-emoji' },
+      { line: 6, rule: 'no-ui-emoji' },
+      { line: 7, rule: 'no-ui-emoji' },
+      { line: 12, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 15, rule: 'no-raw-control-class' },
+      { line: 16, rule: 'no-positive-tabindex' },
+      { line: 17, rule: 'no-unconditional-keydown-stop' },
+      { line: 20, rule: 'no-raw-control-class' },
+      { line: 21, rule: 'no-positive-tabindex' },
+      { line: 22, rule: 'no-unconditional-keydown-stop' },
+      { line: 25, rule: 'no-raw-control-class' },
+      { line: 26, rule: 'no-positive-tabindex' },
+      { line: 27, rule: 'no-unconditional-keydown-stop' },
+      { line: 30, rule: 'no-positive-tabindex' },
+    ],
+  );
+
+  const cssViolations = scanPluginCssUiHygiene(
+    'client/ast-edges.css',
+    `.a /* :hover */ { color: red; }
+.b /* c */ :hover { color: red; }
+.z[data-x="a:focus-visible"] { outline: none; box-shadow: none; }
+.card {
+  &:hover { color: red; }
+}
+@media (hover: hover) {
+  .card {
+    &:hover { color: green; }
+  }
+}
+`,
+  );
+  assert.deepEqual(
+    cssViolations.map((v) => ({ line: v.line, rule: v.rule })),
+    [
+      { line: 2, rule: 'hover-media-gate' },
+      { line: 5, rule: 'hover-media-gate' },
+    ],
+  );
+
+  assert.throws(() => scanPluginTsxUiHygiene('client/broken.tsx', 'export function Broken() { return <div }'));
+  assert.throws(() => scanPluginCssUiHygiene('client/broken.css', '.broken { color: red;'));
+});
