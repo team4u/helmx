@@ -162,8 +162,11 @@ export async function openLocalPipeProcess(
   })
   exited.catch(() => undefined)
 
-  // Suppress unhandled EPIPE errors on stdin when child exits before stdin flushes.
-  child.stdin.on('error', () => undefined)
+  // Suppress unhandled EPIPE / sibling-detach stream errors across stdio streams.
+  const noopError = (): void => undefined
+  child.stdin.on('error', noopError)
+  child.stdout.on('error', noopError)
+  child.stderr.on('error', noopError)
 
   child.once('close', (code, sig) => {
     if (exitedSettled) return

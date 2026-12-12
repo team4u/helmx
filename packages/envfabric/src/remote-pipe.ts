@@ -39,14 +39,7 @@ function toBuffer(raw: Buffer | Uint8Array | string, encoding: BufferEncoding = 
   return Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
 }
 
-function destroyStreamSafely(stream: { destroyed: boolean; listenerCount(event: string): number; destroy(err?: Error): unknown }, error?: Error): void {
-  if (stream.destroyed) return
-  if (error !== undefined && stream.listenerCount('error') > 0) {
-    stream.destroy(error)
-  } else {
-    stream.destroy()
-  }
-}
+const noopError = (): void => undefined
 
 function parseExitPayload(payload: Buffer): NodePipeExitPayload | undefined {
   let parsed: unknown
@@ -212,6 +205,12 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
     },
   })
 
+  // Permanent floor listeners prevent Node.js EventEmitter TOCTOU crashes when multi-stream callers
+  // detach sibling `'error'` listeners between synchronous `destroy(error)` and nextTick `emitErrorNT`.
+  stdin.on('error', noopError)
+  stdout.on('error', noopError)
+  stderr.on('error', noopError)
+
   const failTransport = (error: HelmxError): void => {
     if (transportFailure === undefined) transportFailure = error
     clearCloseTimer()
@@ -219,9 +218,9 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
       exitSettled = true
       rejectExited(error)
     }
-    destroyStreamSafely(stdin, error)
-    destroyStreamSafely(stdout, error)
-    destroyStreamSafely(stderr, error)
+    if (!stdin.destroyed) stdin.destroy(error)
+    if (!stdout.destroyed) stdout.destroy(error)
+    if (!stderr.destroyed) stderr.destroy(error)
     if (!duplex.destroyed) {
       duplex.destroy(error)
     }
@@ -277,7 +276,7 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
           clearCloseTimer()
           if (!stdout.destroyed) stdout.end()
           if (!stderr.destroyed) stderr.end()
-          destroyStreamSafely(stdin)
+          if (!stdin.destroyed) stdin.destroy()
           if (payload.spawnError !== undefined && payload.spawnError.length > 0) {
             rejectExited(
               new HelmxError(
@@ -331,6 +330,7 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
     if (exitSettled) return
     failTransport(normalizeCloseError(err))
   })
+  duplex.on('error', noopError)
   duplex.once('end', () => {
     // Peer ended the WS without sending a `0x06 exit` frame: treat as abnormal disconnect, never fake EOF.
     if (exitSettled) return
@@ -387,7 +387,7 @@ export function createRemotePipeHandle(options: CreateRemotePipeHandleOptions): 
         ),
       )
     }
-    destroyStreamSafely(stdin)
+    if (!stdin.destroyed) stdin.destroy()
   }
 
   return {

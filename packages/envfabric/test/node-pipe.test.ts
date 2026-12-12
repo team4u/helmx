@@ -501,3 +501,58 @@ test('PipeTable: tracks blocking vs detachable and finalize destroys active stre
   assert.ok(errorB instanceof HelmxError && errorB.code === 'node_pipe_closed')
   assert.deepEqual(table.counts(), { pending: 0, active: 0, blocking: 0 })
 })
+
+test('createRemotePipeHandle: detaching stdout error listener inside stdin error callback triggers zero unhandled error and never fakes end', async () => {
+  const { createRemotePipeHandle } = await import('../src/remote-pipe.js')
+  const duplex = new PassThrough()
+  const handle = createRemotePipeHandle({
+    pipeId: 'pipe-toctou',
+    nodeId: 'remote-node',
+    duplex,
+  })
+
+  const stdinErrors: Error[] = []
+  let sawCleanEnd = false
+  let sawUncaught: unknown
+
+  const onUncaught = (err: unknown): void => {
+    sawUncaught = err
+  }
+  process.on('uncaughtException', onUncaught)
+
+  try {
+    const onStdoutError = (): void => undefined
+    const onStderrError = (): void => undefined
+    const onStdinError = (err: Error): void => {
+      stdinErrors.push(err)
+      // Simulate multi-stream caller (e.g. AcpJsonRpcTransport.failAndClose) detaching sibling
+      // error listeners while stdout/stderr `emitErrorNT` callbacks are already queued on nextTick.
+      handle.stdout.off('error', onStdoutError)
+      handle.stderr.off('error', onStderrError)
+    }
+
+    handle.stdin.on('error', onStdinError)
+    handle.stdout.on('error', onStdoutError)
+    handle.stderr.on('error', onStderrError)
+    handle.stdout.once('end', () => {
+      sawCleanEnd = true
+    })
+
+    // Trigger abnormal transport disconnect before any EXIT frame.
+    duplex.destroy(new Error('websocket dropped'))
+
+    await assert.rejects(
+      handle.exited,
+      (err: unknown) => err instanceof HelmxError && err.code === 'node_pipe_closed',
+    )
+    // Flush nextTick + immediate queues so any queued emitErrorNT fires inside the test window.
+    await new Promise((r) => setImmediate(r))
+
+    assert.equal(sawUncaught, undefined, `unexpected uncaughtException: ${String(sawUncaught)}`)
+    assert.equal(stdinErrors.length, 1)
+    assert.ok(stdinErrors[0] instanceof HelmxError && stdinErrors[0].code === 'node_pipe_closed')
+    assert.equal(sawCleanEnd, false, 'abnormal transport disconnect must never emit clean stdout end')
+  } finally {
+    process.off('uncaughtException', onUncaught)
+  }
+})
