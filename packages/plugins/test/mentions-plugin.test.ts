@@ -798,9 +798,10 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline�
 
 test('scanWorkspaceFiles 错误边界：501 能力错误白名单脱敏重建，node_offline/aborted/timeout 语义保持不变', async () => {
   const marker = 'TOP-SENSITIVE-VALUE-8822'
-  const redact = (text: string) => text.replaceAll(marker, '[REDACTED]')
+  const edgeSpaceMarker = '  EDGE-SPACE-VALUE-7733  '
+  const redact = (text: string) => text.replaceAll(edgeSpaceMarker, '[REDACTED]').replaceAll(marker, '[REDACTED]')
 
-  // 1. 含未脱敏 message、capability、cause、额外字段与 Error.cause 的 501 错误会被安全重建
+  // 1. 含未脱敏 message、篡改 capability、cause、额外字段与 Error.cause 的 501 错误会被安全重建，capability 固定为 envScanTree
   const tainted = new HelmxError(
     'node_capability_unsupported',
     `daemon rejected envScanTree: ${marker}`,
@@ -825,14 +826,44 @@ test('scanWorkspaceFiles 错误边界：501 能力错误白名单脱敏重建，
       assert.equal((err as Error & { cause?: unknown }).cause, undefined)
       assert.deepEqual(err.details, {
         nodeId: 'remote-a',
-        capability: 'cap-[REDACTED]',
+        capability: 'envScanTree',
         cause: 'rpc=[REDACTED]',
       })
       return true
     },
   )
 
-  // 2. 空 message、非对象/非字符串 cause 或脱敏后为空的 cause 走安全缺省且不崩
+  // 2. 含首尾空白的已登记值：必须先 redact 再 trim，避免先 trim 破坏精确匹配导致机密泄漏
+  await assert.rejects(
+    () =>
+      scanWorkspaceFiles(
+        async () => {
+          throw new HelmxError('node_capability_unsupported', edgeSpaceMarker, 501, {
+            nodeId: 'remote-edge',
+            capability: 'envScanTree',
+            cause: edgeSpaceMarker,
+          })
+        },
+        'remote-edge',
+        '/srv/app',
+        { redact },
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'node_capability_unsupported')
+      assert.equal(err.status, 501)
+      assert.equal(err.message, '[REDACTED]')
+      assert.equal(err.message.includes('EDGE-SPACE-VALUE-7733'), false)
+      assert.deepEqual(err.details, {
+        nodeId: 'remote-edge',
+        capability: 'envScanTree',
+        cause: '[REDACTED]',
+      })
+      return true
+    },
+  )
+
+  // 3. 空 message、非对象/非字符串 cause 或脱敏后为空的 cause 走安全缺省且不崩
   await assert.rejects(
     () =>
       scanWorkspaceFiles(
@@ -879,7 +910,7 @@ test('scanWorkspaceFiles 错误边界：501 能力错误白名单脱敏重建，
     },
   )
 
-  // 3. node_offline / aborted / timeout 保持既有语义不变
+  // 4. node_offline / aborted / timeout 保持既有语义不变
   const offlineErr = new HelmxError('node_offline', 'node remote-a is offline', 409, { nodeId: 'remote-a' })
   await assert.rejects(
     () => scanWorkspaceFiles(async () => { throw offlineErr }, 'remote-a', '/srv/app', { redact }),

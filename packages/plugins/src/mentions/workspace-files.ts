@@ -261,6 +261,8 @@ export type WorkspaceTreeScanner = (
   signal?: AbortSignal,
 ) => Promise<EnvScanTreeResult>
 
+const ENV_SCAN_TREE_CAPABILITY = 'envScanTree'
+
 function sanitizeCapabilityUnsupportedError(
   error: HelmxError,
   nodeId: string,
@@ -271,19 +273,16 @@ function sanitizeCapabilityUnsupportedError(
     error.details !== null && typeof error.details === 'object' && !Array.isArray(error.details)
       ? (error.details as Record<string, unknown>)
       : undefined
-  const readRedactedDetail = (key: 'capability' | 'cause'): string => {
-    if (rawDetails === undefined || !Object.hasOwn(rawDetails, key)) return ''
-    const raw = rawDetails[key]
-    if (typeof raw !== 'string') return ''
-    const trimmed = raw.trim()
-    return trimmed !== '' ? redact(trimmed).trim() : ''
-  }
-  const capability = readRedactedDetail('capability') || 'envScanTree'
-  const cause = readRedactedDetail('cause')
-  const message = safeMsg.trim() || `node ${nodeId} daemon does not support ${capability}`
+  const rawCause =
+    rawDetails !== undefined && Object.hasOwn(rawDetails, 'cause') && typeof rawDetails['cause'] === 'string'
+      ? rawDetails['cause']
+      : undefined
+  // Redact before trimming so registered secrets with leading/trailing whitespace still match SecretStash exactly.
+  const cause = rawCause !== undefined ? redact(rawCause).trim() : ''
+  const message = safeMsg.trim() || `node ${nodeId} daemon does not support ${ENV_SCAN_TREE_CAPABILITY}`
   return new HelmxError('node_capability_unsupported', message, 501, {
     nodeId,
-    capability,
+    capability: ENV_SCAN_TREE_CAPABILITY,
     ...(cause !== '' ? { cause } : {}),
   })
 }
