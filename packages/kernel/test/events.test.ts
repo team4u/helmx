@@ -11,7 +11,7 @@ import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
 import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
-import { EventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
+import { EventHub, SessionDocEventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
 import { RecordingEventSink, RejectingLiveSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
 import { makeConversationSummary, waitFor } from './helpers.js'
 
@@ -57,6 +57,68 @@ function makeFixture(opts?: {
 // ---------------------------------------------------------------------------
 // openStream(): transport-neutral stream protocol
 // ---------------------------------------------------------------------------
+
+describe('event stream handoff', () => {
+  it('tears down all targets if a multiplexed stream closes during a snapshot', () => {
+    const docs = new SessionDocEventHub()
+    const sink = new RecordingEventSink()
+    const targets = [1, 2].map((conversationId) => ({ pluginId: 'p', name: 'state', conversationId }))
+    const stream = docs.openMultiplexStream(sink, targets, {
+      snapshot(target) {
+        docs.closeForConversation(2)
+        return { seq: 0, doc: { ...target, value: null } }
+      },
+    })
+    assert.equal(stream.goLive(), false)
+    assert.equal(sink.closeCount, 1)
+    assert.equal(docs.subscriberCount, 0)
+  })
+
+  it('detaches a throwing transient sink and still delivers to the healthy peer', () => {
+    const { hub } = makeFixture()
+    const broken = new RecordingEventSink()
+    const peer = new RecordingEventSink()
+    const handle = hub.openStream(broken)
+    startStream(handle, broken)
+    startStream(hub.openStream(peer), peer)
+    broken.send = () => { throw new Error('disconnected') }
+    hub.publishTransientLive({ conversationId: 1, text: 'test', tools: [], updatedAt: 1 })
+    assert.equal(handle.goLive(), false)
+    assert.equal(broken.closeCount, 1)
+    assert.equal(hub.subscriberCount, 1)
+    assert.deepEqual(peer.names(), ['snapshot', 'conversation.live'])
+    hub.close()
+  })
+
+  for (const mode of ['global', 'single', 'multiplex'] as const) {
+    it(`${mode} preserves buffered order when a delivery synchronously publishes another event`, () => {
+      const { hub } = makeFixture()
+      const docs = new SessionDocEventHub()
+      const target = { pluginId: 'p', name: 'state', conversationId: 1 }
+      const snapshot = () => ({ seq: 0, doc: { ...target, value: null } })
+      const publish = () => mode === 'global'
+        ? hub.publish('demo', {})
+        : docs.dispatch({ doc: { ...target, value: docs.seq } })
+      const sink = new RecordingEventSink()
+      const record = sink.send.bind(sink)
+      sink.send = (frame) => {
+        const accepted = record(frame)
+        if (sink.frames.length === 2) publish() // first update after the handshake
+        return accepted
+      }
+      const stream = mode === 'global' ? hub.openStream(sink)
+        : mode === 'single' ? docs.openStream(sink, { target, snapshot })
+        : docs.openMultiplexStream(sink, [target], { snapshot })
+      publish()
+      publish()
+      assert.ok(startStream(stream, sink))
+      publish()
+      stream.close()
+      assert.deepEqual(sink.frames.map(({ data }) => (data as { seq: number }).seq), [0, 1, 2, 3, 4])
+      assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
+    })
+  }
+})
 
 describe('EventHub.openStream stream port', () => {
   it('handshake is `snapshot` carrying HelmxSnapshot; goLive releases buffered frames then live {seq, event} deltas', () => {
@@ -173,6 +235,19 @@ describe('EventHub.openStream stream port', () => {
     hub.publishTransientLive({ conversationId: 1, text: 'late', tools: [], updatedAt: 1 })
     hub.publish('notification', { level: 'info', title: 'late durable' })
     assert.equal(sink.sendAttempts, attempts, 'closed handle delivers neither transient nor durable frames')
+    assert.equal(hub.subscriberCount, 0)
+  })
+
+  it('a rejected durable frame also detaches transient delivery without a transport callback', () => {
+    const { hub } = makeFixture()
+    const sink = new RejectingLiveSink()
+    const handle = hub.openStream(sink)
+    assert.ok(startStream(handle, sink))
+    hub.publish('notification', { level: 'info', title: 'rejected' })
+    hub.publishTransientLive({ conversationId: 2, text: 'later', tools: [], updatedAt: 2 })
+    assert.equal(sink.liveSends, 1)
+    assert.equal(sink.closeCount, 1)
+    assert.equal(handle.goLive(), false)
     assert.equal(hub.subscriberCount, 0)
   })
 
