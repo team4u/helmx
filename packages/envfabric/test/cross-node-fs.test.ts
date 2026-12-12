@@ -1337,6 +1337,69 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
     ['alive.md'],
   )
 
+  // 1b. Concurrent isolation: two simultaneous `envScanTree` calls on the same connection where only the
+  //     first fails its async `ws.send` callback -> first rejects 502, second still completes normally.
+  const secondCallGate = deferred<unknown>()
+  nextHandler = async (input) => {
+    const req = input as { path?: string }
+    if (req.path === '/repo-ok') return await secondCallGate.promise
+    return { ok: true, value: { entries: [{ relPath: 'unexpected.md', size: 1, mtimeMs: 1 }], truncated: false } }
+  }
+  let sendOrdinal = 0
+  let firstWriteCb: ((err?: Error) => void) | undefined
+  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    sendOrdinal += 1
+    const cb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+    if (sendOrdinal === 1) {
+      firstWriteCb = cb
+      return
+    }
+    originalSend(data as never, cb as never)
+  }) as typeof conn.socket.send
+  const concurrentFail = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo-fail')
+  const concurrentOk = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo-ok')
+  conn.socket.send = originalSend
+  assert.equal(typeof firstWriteCb, 'function')
+  firstWriteCb!(new Error('EPIPE concurrent call 1'))
+  await assert.rejects(
+    () => concurrentFail,
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'node_scan_tree_failed' &&
+      e.status === 502 &&
+      String((e.details as { cause?: string } | undefined)?.cause).includes('EPIPE concurrent call 1'),
+  )
+  secondCallGate.resolve({
+    ok: true,
+    value: { entries: [{ relPath: 'second-ok.md', size: 9, mtimeMs: 2 }], truncated: false },
+  })
+  const secondSnap = await concurrentOk
+  assert.deepEqual(
+    secondSnap.entries.map((entry) => entry.relPath),
+    ['second-ok.md'],
+  )
+
+  // 1c. Reply before delayed `ws.send` error callback: settled success stays succeeded and late write error is ignored.
+  nextHandler = async () => ({
+    ok: true,
+    value: { entries: [{ relPath: 'fast-reply.md', size: 4, mtimeMs: 3 }], truncated: false },
+  })
+  let delayedReplyCb: ((err?: Error) => void) | undefined
+  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    delayedReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+    // Transmit frame normally without passing the gateway's callback yet, so the reply arrives first.
+    originalSend(data as never)
+  }) as typeof conn.socket.send
+  const fastSnap = await hub.fabric.execution.scanTree('node-async-io', '/repo-fast')
+  conn.socket.send = originalSend
+  assert.deepEqual(
+    fastSnap.entries.map((entry) => entry.relPath),
+    ['fast-reply.md'],
+  )
+  assert.equal(typeof delayedReplyCb, 'function')
+  delayedReplyCb!(new Error('late EPIPE after reply'))
+  await new Promise((r) => setTimeout(r, 15))
+
   // 2. P1 race: explicit abort (499) settles BEFORE delayed `ws.send` error callback fires -> 499 and 0 unhandledRejections.
   let lateAbortCb: ((err?: Error) => void) | undefined
   conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {

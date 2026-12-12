@@ -92,22 +92,18 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
       heartbeat: (nodeId: string, input?: NodeHeartbeatInput) => registry.noteHeartbeat(nodeId, ws, input),
       onEnvExecOutput: (event: Parameters<HubConnectionLocal['onEnvExecOutput']>[0]) => callbacks?.onEnvExecOutput(event),
     }
-    const NO_SYNC_ERROR = Symbol('no-sync-error')
-    let dispatchInbound: ((data: unknown) => unknown) | undefined
+    // Maps each in-flight outbound `req` object (passed unchanged through identity `serialize`) to a single-use
+    // write-failure rejector for the synchronous `next() -> post(req)` handoff; WeakMap + immediate delete prevents leaks.
+    const writeRejectors = new WeakMap<object, (err: Error) => void>()
 
-    const failAsyncSend = (reqId: string | undefined, sendError: Error): void => {
-      if (reqId !== undefined) {
-        if (rpc.$closed) return
-        // Deliver a local error response for this exact pending outbound request id through birpc's `onMessage`:
-        // - If `$close()` or a peer reply already settled `reqId`, birpc ignores it (empty map lookup);
-        // - Otherwise birpc clears its timer, rejects only that call with `sendError`, and invokes `onGeneralError`.
-        // Keeping `post` synchronous guarantees birpc's `handler()` returns `promise` to `_call` before any
-        // async `ws.send` callback fires, avoiding `$close()` / fast-reply `unhandledRejection` races.
-        Promise.resolve(dispatchInbound?.({ t: 's', i: reqId, e: sendError })).catch(() => undefined)
-        return
-      }
-      // Inbound reply (`t: 's'`) or fire-and-forget event (`i === undefined`) async send failure:
-      // closed-socket failures are safely absorbed; online write failures log without killing the healthy socket.
+    const toSendError = (err: unknown): Error =>
+      ws.readyState !== ws.OPEN
+        ? new NodeTransportClosedError(ws.readyState, err instanceof Error ? err.message : String(err))
+        : err instanceof Error
+          ? err
+          : new Error(String(err))
+
+    const reportAsyncFailure = (sendError: Error): void => {
       if (!(sendError instanceof NodeTransportClosedError)) {
         log(`node RPC transport error (async-send): ${formatTransportError(sendError)}`)
       }
@@ -119,39 +115,66 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
     }
 
     const rpc = createBirpc<NodeSideFunctions, typeof local>(local, {
+      onRequest: async (req, next) => {
+        let rejectWrite: ((err: Error) => void) | undefined
+        const writeFailed = new Promise<never>((_, reject) => {
+          rejectWrite = reject
+        })
+        const onWriteErr = (err: Error): void => {
+          const reject = rejectWrite
+          if (reject === undefined) return
+          rejectWrite = undefined
+          reject(err)
+        }
+        writeRejectors.set(req, onWriteErr)
+        let callPromise: Promise<unknown>
+        try {
+          callPromise = next()
+        } finally {
+          writeRejectors.delete(req)
+        }
+        try {
+          await Promise.race([callPromise, writeFailed])
+        } finally {
+          rejectWrite = undefined
+        }
+      },
       post: (data) => {
-        if (ws.readyState !== ws.OPEN) throw new NodeTransportClosedError(ws.readyState)
-        const reqId =
-          typeof data === 'object' &&
-          data !== null &&
-          (data as { t?: unknown }).t === 'q' &&
-          typeof (data as { i?: unknown }).i === 'string'
-            ? (data as { i: string }).i
-            : undefined
-        let syncSendError: unknown = NO_SYNC_ERROR
-        let inSend = true
+        const onWriteErr =
+          typeof data === 'object' && data !== null ? writeRejectors.get(data) : undefined
+        if (onWriteErr !== undefined) writeRejectors.delete(data)
+        if (ws.readyState !== ws.OPEN) {
+          const closedError = new NodeTransportClosedError(ws.readyState)
+          // For outbound requests (`onWriteErr !== undefined`), deliver via `writeFailed` and return normally so
+          // birpc's `handler()` finishes `await send(req)` and attaches `callPromise` on the same microtask turn
+          // (avoiding `$close()` / fast-reply `unhandledRejection` races). Inbound replies / events throw directly
+          // so birpc exits `onMessage` immediately without attempting a second `post({ e })`.
+          if (onWriteErr !== undefined) {
+            onWriteErr(closedError)
+            return
+          }
+          throw closedError
+        }
         try {
           ws.send(JSON.stringify(data), (err) => {
             if (err === undefined || err === null) return
-            const sendError =
-              ws.readyState !== ws.OPEN
-                ? new NodeTransportClosedError(ws.readyState, err instanceof Error ? err.message : String(err))
-                : err instanceof Error
-                  ? err
-                  : new Error(String(err))
-            if (inSend) {
-              syncSendError = sendError
+            const sendError = toSendError(err)
+            if (onWriteErr !== undefined) {
+              onWriteErr(sendError)
               return
             }
-            failAsyncSend(reqId, sendError)
+            reportAsyncFailure(sendError)
           })
-        } finally {
-          inSend = false
+        } catch (err) {
+          const sendError = toSendError(err)
+          if (onWriteErr !== undefined) {
+            onWriteErr(sendError)
+            return
+          }
+          throw sendError
         }
-        if (syncSendError !== NO_SYNC_ERROR) throw syncSendError
       },
       on: (dispatch) => {
-        dispatchInbound = dispatch
         ws.on('message', (raw) => {
           if (!registered) {
             const bytes = typeof raw === 'string'
@@ -192,6 +215,7 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
         }
         return false
       },
+      // Identity `serialize`: `onRequest` keys `writeRejectors` WeakMap on the `req` reference handed to `post`.
       serialize: (data) => data,
       deserialize: (data) => data as never,
       // 35 min (> 30 min ENV_EXEC_MAX_TIMEOUT_MS) so max-timeout envExec + drain/spill never race birpc RPC timeout.
