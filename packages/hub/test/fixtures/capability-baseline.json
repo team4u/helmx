@@ -1265,13 +1265,6 @@
   ],
   "actions": [
     {
-      "qualifiedId": "builtin:acp:inspect",
-      "visibility": "public",
-      "inputFields": [
-        "executionId"
-      ]
-    },
-    {
       "qualifiedId": "builtin:acp:list",
       "visibility": "public",
       "inputFields": []
@@ -2028,7 +2021,6 @@
       "visibility": "public",
       "inputFields": [
         "access",
-        "agentType",
         "cwd",
         "effort",
         "forkEntryId",
@@ -3339,7 +3331,6 @@
     "builtin:acp:commandPalette:acp-create",
     "builtin:acp:plugin.slot:acp-composer-status",
     "builtin:acp:plugin.slot:acp-provider-detail-section",
-    "builtin:acp:plugin.slot:workflow-external-execution-inspect",
     "builtin:acp:screen:acp",
     "builtin:acp:settings.panel:acp-settings",
     "builtin:acp:sidebar.item:acp-agents",

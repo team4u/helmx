@@ -91,6 +91,8 @@ export interface WorktreeIsolationDeps {
     getProfile(profileId: string): Promise<{ restrictToCwd?: boolean } | undefined>
     /** 切换 / 恢复会话执行目录（内核 `conversation.configure({ cwd })` + 持久化 + 缓存驱逐）。 */
     updateConversation(id: number, patch: { nodeId?: string; cwd?: string }): Promise<unknown>
+    /** 可选：清理目录前通知已注册能力方释放空闲热保活进程。 */
+    releaseIdleHolders?(input: { nodeId: string; path: string; conversationId?: number; signal?: AbortSignal }): Promise<void>
     readonly isClosing?: boolean
   }
   kv: WorktreeKvHandles

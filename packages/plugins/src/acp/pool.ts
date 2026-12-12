@@ -407,6 +407,37 @@ export class AcpProcessPool {
     return true
   }
 
+  /**
+   * Release warm idle ACP processes whose working directory sits inside `dirPath` on `nodeId`
+   * (or belong to `conversationId` on `nodeId`) and wait for OS process exit so directory/worktree
+   * cleanup sees zero lingering process handles. Never interrupts `running` / `awaiting_ask` slots.
+   */
+  async releaseIdleHoldersForPath(
+    nodeId: string,
+    dirPath: string,
+    conversationId?: number,
+  ): Promise<number> {
+    const normTarget = normalizePathForPrefixMatch(dirPath)
+    if (normTarget === '') return 0
+    const closed: AcpSessionSlot[] = []
+    for (const slot of [...this.slots.values()]) {
+      if (slot.status !== 'idle' || slot.nodeId !== nodeId) continue
+      const matchesConv = conversationId !== undefined && slot.conversationId === conversationId
+      const normSlotCwd = normalizePathForPrefixMatch(slot.cwd)
+      const matchesPath =
+        normSlotCwd !== '' &&
+        (normSlotCwd === normTarget || normSlotCwd.startsWith(`${normTarget}/`))
+      if (!matchesConv && !matchesPath) continue
+      this.destroySlot(slot)
+      closed.push(slot)
+    }
+    if (closed.length > 0) {
+      this.publishStatus()
+      await Promise.allSettled(closed.map((slot) => slot.transport.waitForExit(2_000)))
+    }
+    return closed.length
+  }
+
   hasExtraMcpActionsForConversation(conversationId: number): boolean {
     if (typeof this.ctx.consume !== 'function') return false
     for (const provider of this.ctx.consume<ExternalMcpExtraActionsCapability>(
@@ -1931,6 +1962,12 @@ export class AcpProcessPool {
       // Ignore doc updates during plugin teardown.
     }
   }
+}
+
+function normalizePathForPrefixMatch(raw: string): string {
+  const replaced = raw.trim().replace(/\\/g, '/')
+  if (replaced === '' || replaced === '/') return replaced
+  return replaced.replace(/\/+$/, '')
 }
 
 function extractSessionUpdateEnvelope(

@@ -63,6 +63,12 @@ export class WorktreeIsolation {
       nodeCanonicalPath: (nodeId, path) => this.probeFs(nodeId, path, 'canonicalPath') as Promise<Result<string, FileError>>,
       executionEnv: (nodeId, path) => deps.host.executionEnv(nodeId, path),
       inspectPathUsage: (nodeId, path, signal) => deps.host.inspectNodePathUsage({ nodeId, path, signal }),
+      ...(deps.host.releaseIdleHolders
+        ? {
+            releaseIdleHolders: (nodeId, path, conversationId, signal) =>
+              deps.host.releaseIdleHolders!({ nodeId, path, ...(conversationId !== undefined ? { conversationId } : {}), ...(signal !== undefined ? { signal } : {}) }),
+          }
+        : {}),
       redact,
     })
   }

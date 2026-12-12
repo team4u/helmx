@@ -524,6 +524,10 @@ export async function cleanupWorktree(
         }
       }
 
+      if (deps.releaseIdleHolders !== undefined) {
+        await deps.releaseIdleHolders(fresh.nodeId, fresh.path, fresh.conversationId, input.signal)
+      }
+
       const usageCheck = await assertPathUnusedByProcesses(deps, redact, fresh, {
         allowUnverifiedUsage: input.allowUnverifiedUsage,
         signal: input.signal,

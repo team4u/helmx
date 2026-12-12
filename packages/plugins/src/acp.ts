@@ -105,8 +105,10 @@ import {
   type AcpTurnsSessionDoc,
 } from './acp/session-doc-types.js'
 import {
+  IDLE_PATH_RELEASE_CAPABILITY_ID,
   MODEL_MCP_READINESS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
+  type IdlePathReleaseCapability,
   type ModelMcpReadinessCapability,
 } from './contracts.js'
 
@@ -644,6 +646,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               { agentId: agent.id, nodeId },
             )
           }
+        },
+      })
+
+      ctx.provide<IdlePathReleaseCapability>(IDLE_PATH_RELEASE_CAPABILITY_ID, {
+        releaseIdleHolders: async ({ nodeId, path: dirPath, conversationId }) => {
+          await pool.releaseIdleHoldersForPath(nodeId, dirPath, conversationId)
         },
       })
 

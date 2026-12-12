@@ -207,6 +207,25 @@ export class AcpJsonRpcTransport {
     )
   }
 
+  /** Wait until the underlying OS child process exits (bounded by timeoutMs, never rejects). */
+  async waitForExit(timeoutMs = 2_000): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        this.pipe.exited.then(
+          () => undefined,
+          () => undefined,
+        ),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
   private writeFrame(frame: Record<string, unknown>): void {
     const serialized = `${JSON.stringify(frame)}\n`
     if (Buffer.byteLength(serialized, 'utf8') > this.maxLineBytes) {

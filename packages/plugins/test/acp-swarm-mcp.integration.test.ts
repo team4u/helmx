@@ -817,8 +817,8 @@ test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(wo
         prompt: 'Report back via swarm_board_post.',
       },
       { conversationId: rootConvId },
-    )) as { conversationId?: number; driver?: string; agentType?: string; worktreeId?: string }
-    assert.equal(typeof dispatched.conversationId, 'number')
+    )) as { workerConversationId?: number; driver?: string; agentType?: string; worktreeId?: string }
+    assert.equal(typeof dispatched.workerConversationId, 'number')
     assert.equal(dispatched.driver, undefined)
     assert.equal(dispatched.agentType, undefined)
     assert.ok(dispatched.worktreeId !== undefined)
@@ -827,6 +827,180 @@ test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(wo
     await kernel.conversations.waitForIdle(rootConvId)
     assert.ok(capturedWakeups[1]!.includes('@tier-coder'))
     assert.ok(capturedWakeups[1]!.includes('ACP MCP turn 1 complete'))
+  } finally {
+    await stack.close()
+  }
+})
+
+test('Single-track Swarm+ACP E2E: real Hub MODEL_MCP_READINESS 409, FIFO capacity wait (maxConcurrentSessions: 1), cross-model hot-switch, and forkFrom', async () => {
+  const stack = await openRealHubStack('helmx-acp-swarm-single-track-')
+  const stateFile = join(stack.rootDir, 'single-track-state.json')
+  try {
+    const { kernel, faux, rootConvId } = stack
+
+    // 1. Agent without HTTP MCP support -> probe records supportsMcpHttp: false -> Swarm rejects upfront with 409
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'no-mcp-agent',
+      name: 'No MCP ACP',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: { FAKE_ACP_MCP_HTTP: '0' },
+      approvalMode: 'auto',
+      selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+      defaultModelId: 'fake-model-1',
+    })
+    const noMcpProbe = (await kernel.plugins.invokeAction('builtin:acp', 'probe', {
+      id: 'no-mcp-agent',
+    })) as { ok: boolean; supportsMcpHttp?: boolean }
+    assert.equal(noMcpProbe.ok, true)
+    assert.equal(noMcpProbe.supportsMcpHttp, false)
+
+    // 2. Agent with maxConcurrentSessions: 1 & MCP Swarm support for FIFO async capacity queuing
+    await kernel.plugins.invokeAction('builtin:acp', 'save', {
+      id: 'cap-one',
+      name: 'Cap-1 ACP Swarm',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_ACP_CLI],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_MCP_SWARM: '1',
+        FAKE_ACP_DELAY_MS: '80',
+      },
+      approvalMode: 'auto',
+      maxConcurrentSessions: 1,
+      selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+      defaultModelId: 'fake-model-1',
+    })
+
+    const group = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'create_group',
+      { title: 'Single-Track Real Hub E2E', objective: 'Readiness 409 + FIFO + hot-switch + forkFrom' },
+      { conversationId: rootConvId },
+    )) as { groupId: string }
+
+    const convCountBefore = kernel.conversations.listConversations().length
+    await assert.rejects(
+      () =>
+        kernel.plugins.invokeAction(
+          'builtin:swarm',
+          'dispatch_worker',
+          {
+            groupId: group.groupId,
+            name: 'blocked-no-mcp',
+            model: 'acp/no-mcp-agent/fake-model-1',
+            isolation: 'worktree',
+            prompt: 'Should reject before creating conversation or worktree',
+          },
+          { conversationId: rootConvId },
+        ),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_mcp_http_unsupported',
+    )
+    assert.equal(
+      kernel.conversations.listConversations().length,
+      convCountBefore,
+      '409 readiness rejection must not create an orphan worker conversation',
+    )
+    const wtBefore = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as {
+      worktrees: unknown[]
+    }
+    assert.equal(wtBefore.worktrees.length, 0, '409 readiness rejection must not leak a worktree')
+
+    // 3. Dispatch two concurrent ACP workers onto cap-one (maxConcurrentSessions: 1) -> both finish via FIFO queue
+    faux.setResponses([
+      () => fauxAssistantMessage('Coordinator noted FIFO reports.'),
+      () => fauxAssistantMessage('Coordinator noted second report.'),
+      () => fauxAssistantMessage('Switched native worker response.'),
+      () => fauxAssistantMessage('Cross-model forked reviewer response.'),
+    ])
+
+    const [w1, w2] = (await Promise.all([
+      kernel.plugins.invokeAction(
+        'builtin:swarm',
+        'dispatch_worker',
+        {
+          groupId: group.groupId,
+          name: 'w1',
+          model: 'acp/cap-one/fake-model-1',
+          prompt: 'Worker 1 slice via FIFO slot 1',
+        },
+        { conversationId: rootConvId },
+      ),
+      kernel.plugins.invokeAction(
+        'builtin:swarm',
+        'dispatch_worker',
+        {
+          groupId: group.groupId,
+          name: 'w2',
+          model: 'acp/cap-one/fake-model-1',
+          prompt: 'Worker 2 slice queued FIFO behind w1',
+        },
+        { conversationId: rootConvId },
+      ),
+    ])) as Array<{ workerConversationId: number }>
+
+    await waitFor(async () => {
+      const st = (await kernel.plugins.invokeAction(
+        'builtin:swarm',
+        'board_status',
+        { groupId: group.groupId },
+        { conversationId: rootConvId },
+      )) as { posts: Array<{ from: string; kind: string }> }
+      const doneFrom = new Set(st.posts.filter((p) => p.kind === 'done').map((p) => p.from))
+      return doneFrom.has('w1') && doneFrom.has('w2')
+    }, { timeoutMs: 25_000, label: 'both FIFO cap-1 ACP workers post done' })
+
+    await Promise.all([
+      kernel.conversations.waitForIdle(w1.workerConversationId),
+      kernel.conversations.waitForIdle(w2.workerConversationId),
+      kernel.conversations.waitForIdle(rootConvId),
+    ])
+
+    // 4. Cross-model hot-switch: switch w1 from acp/cap-one/fake-model-1 -> faux/faux-1
+    const switched = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'switch_worker_model',
+      { groupId: group.groupId, name: 'w1', model: 'faux/faux-1' },
+      { conversationId: rootConvId },
+    )) as { workerConversationId: number; model: string }
+    assert.equal(switched.workerConversationId, w1.workerConversationId)
+    assert.equal(switched.model, 'faux/faux-1')
+
+    // 5. Cross-model switch back to unsupported ACP agent must reject upfront with 409
+    await assert.rejects(
+      () =>
+        kernel.plugins.invokeAction(
+          'builtin:swarm',
+          'switch_worker_model',
+          { groupId: group.groupId, name: 'w1', model: 'acp/no-mcp-agent/fake-model-1' },
+          { conversationId: rootConvId },
+        ),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_mcp_http_unsupported',
+    )
+
+    // 6. Cross-model forkFrom: fork a native LLM reviewer directly from ACP worker w2
+    const forked = (await kernel.plugins.invokeAction(
+      'builtin:swarm',
+      'dispatch_worker',
+      {
+        groupId: group.groupId,
+        name: 'reviewer',
+        forkFrom: 'w2',
+        model: 'faux/faux-1',
+        access: 'readonly',
+        prompt: 'Review w2 work using native LLM.',
+      },
+      { conversationId: rootConvId },
+    )) as { workerConversationId: number; name: string }
+    assert.equal(typeof forked.workerConversationId, 'number')
+    await kernel.conversations.waitForIdle(forked.workerConversationId)
+    const reviewerConv = kernel.conversations.getConversation(forked.workerConversationId)
+    assert.equal(reviewerConv.model, 'faux/faux-1')
+    assert.equal(reviewerConv.forkedFrom?.conversationId, w2.workerConversationId)
   } finally {
     await stack.close()
   }

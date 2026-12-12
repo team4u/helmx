@@ -518,9 +518,9 @@ test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront o
     ],
     thinkingLevels: {},
     modelTiers: [
-      { id: 'broken-mcp', name: 'Broken MCP', model: 'ext/no-mcp/default', thinkingLevel: 'high', available: true },
-      { id: 'remote-tier', name: 'Remote Tier', model: 'ext/remote-agent/v1', thinkingLevel: 'medium', available: true, defaultNodeId: 'remote-1', defaultCwd: '/srv/remote-repo' },
-      { id: 'ready-tier', name: 'Ready Tier', model: 'ext/ready-agent/v2', thinkingLevel: 'high', available: true },
+      { id: 'broken-mcp', model: 'ext/no-mcp/default', thinkingLevel: 'high', available: true },
+      { id: 'remote-tier', model: 'ext/remote-agent/v1', thinkingLevel: 'medium', available: true, defaultNodeId: 'remote-1', defaultCwd: '/srv/remote-repo' },
+      { id: 'ready-tier', model: 'ext/ready-agent/v2', thinkingLevel: 'high', available: true },
     ],
   }
 
@@ -947,12 +947,16 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
     openAgentStandby: () => {},
     openConversationDrawer: (id) => { openedConvDrawers.push(id) },
     openArtifact: () => {},
-    openWorkbench: (panelId, params) => { openedWorkbenches.push({ panelId, ...(params ? { params } : {}) }) },
+    openWorkbench: (panelId, params) => {
+      if (panelId !== undefined) openedWorkbenches.push({ panelId, ...(params ? { params } : {}) })
+    },
     closeWorkbench: () => {},
     notify: () => {},
     getPluginDoc: async () => undefined,
     getPluginSessionDoc: async () => undefined,
+    theme: 'light',
     locale: 'en',
+    translate: (text) => (typeof text === 'string' ? text : (text.en ?? Object.values(text).find((v): v is string => typeof v === 'string') ?? '')),
   }
 
   const host = document.createElement('div')

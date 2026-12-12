@@ -18,7 +18,12 @@ import {
   type PluginDefinition,
 } from '@helmx/protocol'
 import { loadManagedSkillAsset } from './asset-paths.js'
-import { WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID } from './contracts.js'
+import {
+  IDLE_PATH_RELEASE_CAPABILITY_ID,
+  WORKFLOW_PLUGIN_ID,
+  WORKTREE_PLUGIN_ID,
+  type IdlePathReleaseCapability,
+} from './contracts.js'
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
 import { registerWorktreeActions } from './worktree/actions.js'
@@ -76,6 +81,13 @@ export function createWorktreePlugin(): PluginDefinition {
           isNodeOnline: (nodeId) => ctx.host.nodeIpc.isOnline(nodeId),
           getProfile: (profileId) => ctx.host.profiles.get(profileId),
           updateConversation: (id, patch) => ctx.host.updateConversation(id, patch),
+          releaseIdleHolders: async (input) => {
+            if (typeof ctx.consume !== 'function') return
+            for (const entry of ctx.consume<IdlePathReleaseCapability>(IDLE_PATH_RELEASE_CAPABILITY_ID)) {
+              if (typeof entry.impl?.releaseIdleHolders !== 'function') continue
+              await entry.impl.releaseIdleHolders(input)
+            }
+          },
           get isClosing() {
             return ctx.host.isClosing
           },

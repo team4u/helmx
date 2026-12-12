@@ -28,6 +28,13 @@ export interface WorktreeAllocatorDeps {
     path: string,
     signal?: AbortSignal,
   ) => Promise<NodePathUsage>
+  /** 可选：清理前释放仅驻留于该目录的空闲热保活进程（绝不中断在途任务）。 */
+  releaseIdleHolders?: (
+    nodeId: string,
+    path: string,
+    conversationId?: number,
+    signal?: AbortSignal,
+  ) => Promise<void>
 }
 
 export interface AllocateInput {

@@ -28,8 +28,8 @@ export const ACP_PRESET_INSTALL_LABEL: LocalizedText = { en: 'Install', 'zh-CN':
 
 export const ACP_FIELD_ID: LocalizedText = { en: 'Agent ID', 'zh-CN': '代理 ID' }
 export const ACP_FIELD_ID_HINT: LocalizedText = {
-  en: 'Lowercase letters, digits, hyphen or underscore. Dispatched as agentType: acp:<id>.',
-  'zh-CN': '小写字母、数字、连字符或下划线，派工时写为 agentType: acp:<id>。',
+  en: 'Lowercase letters, digits, hyphen or underscore. Models are addressed as acp/<id>/<modelId>.',
+  'zh-CN': '小写字母、数字、连字符或下划线，模型寻址为 acp/<id>/<modelId>。',
 }
 export const ACP_FIELD_NAME: LocalizedText = { en: 'Display Name', 'zh-CN': '显示名称' }
 export const ACP_FIELD_NODE: LocalizedText = { en: 'Default Compute Node', 'zh-CN': '默认运行节点' }

@@ -39,7 +39,7 @@ flowchart LR
 | 协作与编排 | `builtin:swarm` | Swarm 对等协同 | 会话内扁平序号黑板、正交唤醒、`turn_settled` 纯事件防掉棒自愈、受管会话删除保护与按会话编排面板 | [swarm](swarm.md) |
 | 协作与编排 | `builtin:workflow` | 工作流与子代理 | `subagent` / `SubagentWorkflow` 工具、确定性 JS DSL 引擎、持久化账本与跨重启恢复 | [workflow](workflow.md) |
 | 协作与编排 | `builtin:worktree` | 受管工作树 | 当前会话经 `worktree_attach_current` / `worktree_detach_current` 原地取得 / 释放隔离 Git Worktree（不派子代理）；经 `agent_spawn` around 钩子为子代理分配、持久租约与持有锁（`ctx.kv`）、`cleanup_worktree` 工具与 `worktrees` CLI | [worktree](worktree.md) |
-| 协作与编排 | `builtin:acp` | 外部 ACP 代理 | 显式 Opt-In 外部 ACP 编码代理目录与运行时驱动（`agy` / `grok` / `generic`），经 `onAgentSpawn` 单轨接入 `subagent` / `SubagentWorkflow` / `worktree` / `gate` / `schema` / 冷热 `resume`，并提供 `helmx.swarm-member-driver` 能力配合 `hxr~` 受限令牌与 `/api/mcp` 接入 Swarm 异构协作 | [acp](acp.md) |
+| 协作与编排 | `builtin:acp` | 外部 ACP 代理 | 显式 Opt-In 外部 ACP 编码代理目录与一等运行时模型供应商（`acp/<agentId>/<modelId>`），直入模型选择器、Profile、`builtin:tiers`、主对话、`subagent`、`SubagentWorkflow` 与 Swarm 标准会话，经 `hxr~` 令牌与 `/api/mcp` 挂载全量工具并经 `helmx.model-mcp-readiness` 声明就绪前置门禁 | [acp](acp.md) |
 | 协作与编排 | `builtin:mentions` | 角色点名与文件引用 | 输入框 `@` 分组补全（`role-mentions` 角色点名与基于单 RPC `scanNodeTree` 的跨节点 `workspace-files` 工作区文件引用），并在存在派工工具时注入 `<available_profiles>` 协作目录 | [mentions](mentions.md) |
 | 助手与模型治理 | `builtin:memory` | 长期记忆 | 按 Profile 管理两层长期记忆（L0 `MEMORY.md` + L1 `memory/<topic>.md`）、`update_memory` 工具、Profile 详情插槽与压缩/每日 Dream 整理 | [memory](memory.md) |
 | 助手与模型治理 | `builtin:notes` | 笔记 | 受管 `notes` 角色与技能自举、本机与远端节点多笔记本平权挂载与「笔记库」视图、隔离 SQLite FTS5 全文检索（离线保缓存）与标准 Markdown 反向链接、AI `/capture` 与 `+` 菜单静默对话沉淀、`@` 行片引用解析、划词问 AI / 无状态选区改写、及只读 Git 历史与默认库 `.md` 自动提交 | [notes](notes.md) |

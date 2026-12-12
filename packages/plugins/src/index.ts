@@ -17,9 +17,11 @@ export { createWorktreePlugin, WORKTREE_PLUGIN_ID } from './worktree.js';
 export { createChangesPlugin, CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID, CHANGES_PANEL_ID } from './changes.js';
 export {
   EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID,
+  IDLE_PATH_RELEASE_CAPABILITY_ID,
   MODEL_MCP_READINESS_CAPABILITY_ID,
   WORKFLOW_SKILL_ID,
   type ExternalMcpExtraActionsCapability,
+  type IdlePathReleaseCapability,
   type ModelMcpReadinessCapability,
 } from './contracts.js';
 export { createSwarmPlugin, SWARM_PLUGIN_ID } from './swarm.js';

@@ -78,7 +78,7 @@ export interface AcpProbeSnapshot {
 }
 
 export interface AcpAgentConfig {
-  /** Agent ID matching `^[a-z0-9][a-z0-9_-]{0,31}$` (dispatched as `agentType: "acp:<id>"`). */
+  /** Agent ID matching `^[a-z0-9][a-z0-9_-]{0,31}$` (models addressed as `acp/<id>/<modelId>`). */
   id: string
   name: string
   enabled: boolean

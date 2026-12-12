@@ -65,7 +65,7 @@ Press `Ctrl+.` or type `/plan` to switch a top-level conversation into read-only
 | Make an isolated code change right in this conversation (no subagent) | `worktree_attach_current` ([Managed worktrees](docs/plugins/worktree.md)) |
 | Delegate one bounded task to an isolated assistant | `subagent` ([Workflow manual](docs/plugins/workflow.md)) |
 | Coordinate peers with back-and-forth review & handoffs | Swarm (`/skill:swarm`) |
-| Delegate to external ACP coding CLIs (`agy`, `grok`, custom) in worktrees or Swarm | `agentType: "acp:<id>"` ([External ACP Agents](docs/plugins/acp.md)) |
+| Use external ACP coding CLIs (`claude-agent-acp`, `codex-acp`, `agy`, `grok`, custom) in chat, worktrees, or Swarm | `model: "acp/<id>/<modelId>"` ([External ACP Agents](docs/plugins/acp.md)) |
 | Run a repeatable pipeline with test gates & resume | JS Workflow (`helmx workflows run`) |
 | Trigger work on a schedule or inbound HTTP event | Cron & Webhooks ([Triggers](docs/plugins/triggers.md)) |
 

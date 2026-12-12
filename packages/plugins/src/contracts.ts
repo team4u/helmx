@@ -548,6 +548,13 @@ export interface ModelMcpReadinessCapability {
   assertConversationMcpReady(input: { modelRef: string; nodeId: string }): Promise<void> | void
 }
 
+/** 能力契约 ID：清理目录/工作树前释放本插件持有的空闲驻留进程（仅释放空闲进程，绝不强杀活跃任务）。 */
+export const IDLE_PATH_RELEASE_CAPABILITY_ID = 'helmx.idle-path-release' as const
+
+export interface IdlePathReleaseCapability {
+  releaseIdleHolders(input: { nodeId: string; path: string; conversationId?: number; signal?: AbortSignal }): Promise<void> | void
+}
+
 export {
   TERMINAL_CHANNEL_ID,
   TERMINAL_IDENTITY_DOC,
