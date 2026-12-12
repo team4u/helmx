@@ -124,6 +124,28 @@ describe('event stream handoff', () => {
       stream.close()
       assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
     })
+
+    it(`${mode} keeps handing over when every delivery publishes one more frame`, () => {
+      const sink = new RecordingEventSink()
+      const { hub, docs, publish, stream } = openModeStream(mode, sink)
+      const record = sink.send.bind(sink)
+      let chained = 0
+      sink.send = (frame) => {
+        const accepted = record(frame)
+        if (accepted && chained < 2_000) {
+          chained += 1
+          publish()
+        }
+        return accepted
+      }
+      publish()
+      assert.ok(startStream(stream, sink))
+      stream.close()
+      assert.equal(sink.frames.length, 2_002, 'snapshot + 2 001 chained events, none dropped and the stream stays open')
+      assert.deepEqual(deliveredSeqs(sink).slice(1, 4), [1, 2, 3])
+      assert.equal(deliveredSeqs(sink).at(-1), 2_001)
+      assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
+    })
   }
 
   it('a session-doc sink that throws ends only its own stream, both while replaying and once live', () => {
@@ -168,7 +190,8 @@ describe('event stream handoff', () => {
   })
 
   it('a subscriber that corrupts the shared event and throws cannot break delivery to peers or the host dispatcher', () => {
-    const { hub } = makeFixture()
+    const diagnostics: KernelDiagnosticEvent[] = []
+    const { hub } = makeFixture({ emitDiagnostic: createDiagnosticEmitter({ sink: (event) => diagnostics.push(event) }) })
     const internal: unknown[] = []
     hub.setHostDispatcher((event) => {
       internal.push(event)
@@ -182,6 +205,37 @@ describe('event stream handoff', () => {
     assert.doesNotThrow(() => hub.publish('conversation.upsert', summary(7, 'still delivered')))
     assert.equal(peers.length, 1)
     assert.equal(internal.length, 1)
+    assert.equal(diagnostics[0]!.conversationId, 7, 'the id is read before subscribers can corrupt the event')
+    const ask = {
+      id: 'ask-1',
+      conversationId: 9,
+      title: 'deploy approval',
+      fields: [{ name: 'approve', label: 'allow deployment', type: 'confirm' }],
+      status: 'pending',
+      createdAt: 1_000,
+    }
+    assert.doesNotThrow(() => hub.publish('ask.upsert', ask))
+    assert.equal(peers.length, 2)
+    assert.equal(diagnostics[1]!.conversationId, 9, 'ask events are attributed through ask.conversationId')
+    hub.close()
+  })
+
+  it('a stream closed by an earlier sender in the same transient broadcast is not sent to again', () => {
+    const { hub } = makeFixture()
+    const late = new RejectingLiveSink()
+    const trigger = new RecordingEventSink()
+    const record = trigger.send.bind(trigger)
+    trigger.send = (frame) => {
+      const accepted = record(frame)
+      if (frame.name.startsWith('conversation.live')) hub.publish('notification', { level: 'info', title: 'closes late' })
+      return accepted
+    }
+    startStream(hub.openStream(trigger), trigger)
+    startStream(hub.openStream(late), late)
+    hub.publishTransientLive({ conversationId: 1, text: 'streaming', tools: [], updatedAt: 1 })
+    assert.equal(late.liveSends, 1, 'only the rejected durable frame reaches the late sink')
+    assert.equal(late.closeCount, 1)
+    assert.equal(hub.subscriberCount, 1, 'only the triggering stream stays subscribed')
     hub.close()
   })
 

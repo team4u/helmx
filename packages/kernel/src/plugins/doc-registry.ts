@@ -85,19 +85,21 @@ export class PluginDocRegistry {
     }
     const isPublic = opts?.public === true
     const durable = opts?.durable !== false
+    // Read the ports once: plugin code runs below and must never observe a second read of a host option.
+    const { sessionStore, assertConversationExists, emitSessionDocUpdated } = this.options
     if (kind === 'sessionDoc') {
       const declaration = `Plugin ${pluginId} declared`
-      if (durable && !this.options.sessionStore) {
+      if (durable && !sessionStore) {
         throw new HelmxError('session_doc_store_unavailable',
           `${declaration} durable sessionDoc ${name}, but no sessionDoc durable store is configured (sessionStore missing)`,
           501, { pluginId, name })
       }
-      if (!this.options.assertConversationExists) {
+      if (!assertConversationExists) {
         throw new HelmxError('session_doc_port_unavailable',
           `${declaration} sessionDoc ${name}, but no conversation existence check port is configured (assertConversationExists missing)`,
           501, { pluginId, name })
       }
-      if (isPublic && !this.options.emitSessionDocUpdated) {
+      if (isPublic && !emitSessionDocUpdated) {
         throw new HelmxError('session_doc_port_unavailable',
           `${declaration} public sessionDoc ${name}, but no public sessionDoc event port is configured (emitSessionDocUpdated missing)`,
           501, { pluginId, name })
@@ -112,11 +114,13 @@ export class PluginDocRegistry {
       throw new HelmxError('duplicate_doc', `Plugin ${pluginId} declared duplicate ${reason}`, 409)
     }
 
-    return { isPublic, durable, label, route }
+    return { isPublic, durable, label, route, sessionStore, emitSessionDocUpdated }
   }
 
   private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginDocOptions) {
-    const { isPublic, durable, label, route } = this.validateDeclaration(pluginId, name, kind, opts)
+    const { isPublic, durable, label, route, sessionStore, emitSessionDocUpdated } = this.validateDeclaration(
+      pluginId, name, kind, opts,
+    )
     // Reject before mutating either the mirror or transient state, even for initial values.
     const encode = (next: T, conversationId?: number) => {
       const value = redactJsonValue(next, this.options.redactText ?? identity) as T
@@ -152,7 +156,7 @@ export class PluginDocRegistry {
     }
     const docs = this.docs.get(pluginId) ?? new Map<string, Registration>()
     this.docs.set(pluginId, docs)
-    return { docs, isPublic, durable, fallback, encode }
+    return { docs, isPublic, durable, fallback, encode, sessionStore, emitSessionDocUpdated }
   }
 
   registerDoc<T>(
@@ -211,9 +215,9 @@ export class PluginDocRegistry {
     opts: PluginDocOptions | undefined,
     assertUsable: () => void,
   ): PluginSessionDocHandle<T> {
-    const { docs, isPublic, durable, fallback, encode } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
-    // validateDeclaration requires a store for durable entries and an emitter for public entries.
-    const { sessionStore: store, emitSessionDocUpdated: emit } = this.options
+    const {
+      docs, isPublic, durable, fallback, encode, sessionStore: store, emitSessionDocUpdated: emit,
+    } = this.prepare(pluginId, name, 'sessionDoc', initial, opts)
     const transient = durable ? undefined : new Map<number, T>()
     const guard = (id: number) => {
       assertUsable()

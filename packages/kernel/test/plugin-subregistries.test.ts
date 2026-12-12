@@ -521,6 +521,21 @@ test('PluginDocRegistry: a same-name registration re-entered from an initial val
     (err: unknown) => err instanceof HelmxError && err.code === 'duplicate_doc',
   )
   assert.deepEqual(f.registry.listPublicDocDescriptors('test-plugin'), [])
+
+  // The ports are read once per registration: a later read must not reopen the window.
+  let reads = 0
+  const tricky = new PluginDocRegistry(f.store, () => {}, {
+    get sessionStore() {
+      reads += 1
+      if (reads === 2) tricky.registerDoc('p2', 'state', {}, { public: true }, () => {})
+      return f.sessionStore
+    },
+    assertConversationExists: () => {},
+    emitSessionDocUpdated: () => {},
+  })
+  tricky.registerSessionDoc('p2', 'state', {}, { public: true }, () => {})
+  assert.equal(reads, 1)
+  assert.deepEqual(tricky.listPublicDocDescriptors('p2').map((d) => d.kind), ['sessionDoc'])
 });
 
 test('CapabilityRegistry: tool/action declaration, list projection, and scope validation', async () => {

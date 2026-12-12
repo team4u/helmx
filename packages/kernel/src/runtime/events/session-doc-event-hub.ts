@@ -66,7 +66,7 @@ export class SessionDocEventHub {
   }
 
   dispatch(payload: unknown): void {
-    const doc = redactJsonValue(assertSessionDocUpdateShape(payload), this.redactFn) as PublicPluginSessionDoc
+    const doc = redactJsonValue(assertSessionDocUpdateShape(payload), (t) => this.redactFn(t)) as PublicPluginSessionDoc
     const seq = ++this.seqValue
     const listeners = this.subscribers.get(keyOf(doc))
     if (!listeners) return

@@ -9,9 +9,8 @@ export function bufferedDelivery<T>(
 ) {
   let closed = false
   let started = false
+  /** Frames still waiting for their turn; `undefined` once live. Drained from the head so handed-over frames are released. */
   let pending: Array<{ seq: number; value: T; target: number }> | undefined = []
-  /** Frames at the head of `pending` already handed to the sink while `goLive` drains the backlog. */
-  let flushed = 0
 
   function close(): void {
     if (closed) return
@@ -33,16 +32,15 @@ export function bufferedDelivery<T>(
   function push(seq: number, value: T, target = 0): void {
     if (closed) return
     if (!pending) return deliver(value)
-    if (pending.length - flushed >= MAX_PENDING_EVENTS) return close()
+    if (pending.length >= MAX_PENDING_EVENTS) return close()
     pending.push({ seq, value, target })
   }
 
   function goLive(watermarks: readonly number[]): boolean {
     if (closed || started) return !closed
     started = true
-    // A send may synchronously publish. New frames queue behind the backlog until it has drained.
-    for (const item of pending!) {
-      flushed += 1
+    // A send may synchronously publish. Take one frame at a time so new frames queue behind the backlog.
+    for (let item = pending!.shift(); item !== undefined; item = pending!.shift()) {
       if (item.seq > watermarks[item.target]!) deliver(item.value)
       if (closed) return false
     }

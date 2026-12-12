@@ -31,13 +31,17 @@ interface EventPublishResult {
   readonly internal: MaybePromise<void> | undefined
 }
 
+/** Numeric member of a shared event object; `undefined` when absent or corrupted by a subscriber. */
+function numberOf(owner: unknown, member: string): number | undefined {
+  const value = owner !== null && typeof owner === 'object' ? (owner as Record<string, unknown>)[member] : undefined
+  return typeof value === 'number' ? value : undefined
+}
+
+/** Conversation a subscriber or stream diagnostic belongs to; read before broadcasting whenever possible. */
 function conversationOf(event: HelmxEvent): number | undefined {
-  if ('conversationId' in event && typeof event.conversationId === 'number') return event.conversationId
-  // Subscribers share the event object, so a field may have been corrupted by the time this runs.
-  const owner = 'conversation' in event ? event.conversation : 'ask' in event ? event.ask : undefined
-  return owner !== null && typeof owner === 'object' && typeof (owner as { id?: unknown }).id === 'number'
-    ? (owner as { id: number }).id
-    : undefined
+  if ('conversationId' in event) return numberOf(event, 'conversationId')
+  if ('conversation' in event) return numberOf(event.conversation, 'id')
+  return 'ask' in event ? numberOf(event.ask, 'conversationId') : undefined
 }
 
 export class EventHub {
@@ -168,6 +172,8 @@ export class EventHub {
     }
     if (bytes) {
       for (const send of [...this.transientStreamSenders]) {
+        // An earlier sender in this same broadcast may have closed this stream already.
+        if (!this.transientStreamSenders.has(send)) continue
         try {
           send(bytes)
         } catch (error) {
